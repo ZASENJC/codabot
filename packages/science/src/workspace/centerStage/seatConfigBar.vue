@@ -69,7 +69,7 @@
           class="headerActionBtn"
           :class="{ active: saveOpen }"
           :disabled="disabled || savingPreset"
-          title="将当前席位、角色、模型与互评设置保存为自定义预设"
+          title="将当前席位、模型与流程设置保存为自定义预设"
           @click="toggleSaveBar">
           <icon-bookmark-plus :size="13" aria-hidden="true" />
           <span>保存预设</span>
@@ -172,35 +172,146 @@
         </div>
       </transition-group>
 
-      <div class="seatRow moderatorRow">
-        <icon-gavel :size="14" class="moderatorIcon" aria-hidden="true" />
-        <span class="moderatorRoleLabel">主持收束</span>
-        <div class="cellPick cellModel">
-          <modelSelect
-            :modelValue="moderator.modelId"
-            class="modelPick"
-            placeholder="选择主持模型"
-            ariaLabel="选择主持模型"
-            :disabled="disabled"
-            @change="updateModeratorModel($event)" />
+      <transition name="sciPanelDown">
+        <div v-if="enableSynthesis" class="seatRow moderatorRow">
+          <icon-gavel :size="14" class="moderatorIcon" aria-hidden="true" />
+          <span class="moderatorRoleLabel">主持收束</span>
+          <div class="cellPick cellModel">
+            <modelSelect
+              :modelValue="moderator.modelId"
+              class="modelPick"
+              placeholder="选择主持模型"
+              ariaLabel="选择主持模型"
+              :disabled="disabled"
+              @change="updateModeratorModel($event)" />
+          </div>
+          <div class="cellPick cellThinking">
+            <selectBox
+              :modelValue="moderator.thinkingLevel"
+              size="small"
+              class="thinkingPick"
+              ariaLabel="选择主持思考强度"
+              :disabled="disabled"
+              @change="moderator.thinkingLevel = String($event) as ThinkingLevel">
+              <selectOption
+                v-for="lvl in thinkingOptionsFor(moderator.modelId)"
+                :key="lvl"
+                :label="thinkingLevelLabels[lvl]"
+                :value="lvl" />
+            </selectBox>
+          </div>
+          <div class="cellRemove" />
         </div>
-        <div class="cellPick cellThinking">
-          <selectBox
-            :modelValue="moderator.thinkingLevel"
-            size="small"
-            class="thinkingPick"
-            ariaLabel="选择主持思考强度"
+      </transition>
+    </div>
+
+    <div class="workflowControls" role="group" aria-label="圆桌流程编排">
+      <div class="workflowRow">
+        <div class="openingSegmented" role="radiogroup" aria-label="首轮发言方式">
+          <button
+            type="button"
+            class="openingOption"
+            role="radio"
+            :aria-checked="openingMode === 'parallel'"
             :disabled="disabled"
-            @change="moderator.thinkingLevel = String($event) as ThinkingLevel">
-            <selectOption
-              v-for="lvl in thinkingOptionsFor(moderator.modelId)"
-              :key="lvl"
-              :label="thinkingLevelLabels[lvl]"
-              :value="lvl" />
-          </selectBox>
+            title="首轮各席位互不可见，独立并发作答"
+            @click="openingMode = 'parallel'">
+            并行盲答
+          </button>
+          <button
+            type="button"
+            class="openingOption"
+            role="radio"
+            :aria-checked="openingMode === 'sequential'"
+            :disabled="disabled"
+            title="首轮按席位顺序依次发言，后席参考前席内容"
+            @click="openingMode = 'sequential'">
+            顺序接力
+          </button>
         </div>
-        <div class="cellRemove" />
+
+        <div class="iterStepper" role="group" aria-label="最大迭代轮数">
+          <span class="iterLabel">迭代</span>
+          <button
+            type="button"
+            class="stepBtn"
+            :disabled="disabled || maxIterations <= 1"
+            aria-label="减少迭代轮数"
+            @click="stepIterations(-1)">
+            <icon-minus :size="11" aria-hidden="true" />
+          </button>
+          <span class="iterValue tabularNums">{{ maxIterations }} 轮</span>
+          <button
+            type="button"
+            class="stepBtn"
+            :disabled="disabled || maxIterations >= maxRoundtableIterations"
+            aria-label="增加迭代轮数"
+            @click="stepIterations(1)">
+            <icon-plus :size="11" aria-hidden="true" />
+          </button>
+        </div>
+
+        <label
+          v-if="maxIterations > 1 && enablePeerReview"
+          class="switchControl consensusToggle"
+          title="若全部有效互评表决均赞成且无未处理插话，则提前收敛结束迭代">
+          <input v-model="stopOnConsensus" type="checkbox" class="nativeToggle" :disabled="disabled" />
+          <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
+          <span>达成共识即停</span>
+        </label>
+
+        <button
+          type="button"
+          class="workflowRuleBtn"
+          :class="{ active: rulesOpen, hasValue: hasWorkflowInstructions }"
+          :disabled="disabled"
+          :aria-expanded="rulesOpen"
+          title="展开或收起自定义流程规则（可选，最多 2000 字）"
+          @click="toggleRulesInput">
+          <icon-list-details :size="12" aria-hidden="true" />
+          <span>流程规则</span>
+          <span v-if="hasWorkflowInstructions" class="ruleValueDot" aria-hidden="true" />
+        </button>
       </div>
+
+      <transition name="sciPanelDown">
+        <div v-if="maxIterations > 1 && !enablePeerReview" class="workflowNote" role="status">
+          <icon-info-circle :size="13" class="noteIcon" aria-hidden="true" />
+          <span>已关闭交叉互评，将固定执行 {{ maxIterations }} 轮，每轮基于上一轮各席发言修订</span>
+        </div>
+      </transition>
+
+      <transition name="sciPanelDown">
+        <div v-if="rulesOpen" class="workflowRulesBox">
+          <textarea
+            ref="rulesTextareaRef"
+            v-model="workflowInstructions"
+            class="workflowRulesInput"
+            rows="2"
+            :maxlength="maxWorkflowInstructionsChars"
+            :disabled="disabled"
+            placeholder="可选：指定每轮讨论侧重点、收敛标准或角色分工要求…"
+            aria-label="自定义圆桌流程规则" />
+          <div class="workflowRulesFoot">
+            <span class="rulesHint">注入各阶段系统提示词，保存预设时一并保留</span>
+            <div class="rulesFootRight">
+              <span
+                class="rulesCount tabularNums"
+                :class="{ nearLimit: workflowInstructionsCharCount > maxWorkflowInstructionsChars - 200 }">
+                {{ workflowInstructionsCharCount }}/{{ maxWorkflowInstructionsChars }}
+              </span>
+              <button
+                v-if="workflowInstructions"
+                type="button"
+                class="rulesClearBtn"
+                :disabled="disabled"
+                @click="workflowInstructions = ''">
+                清空
+              </button>
+            </div>
+          </div>
+        </div>
+      </transition>
     </div>
 
     <footer class="configFooter">
@@ -215,20 +326,45 @@
       </button>
       <span v-else class="seatCapHint tabularNums">已满 4 个研讨席位</span>
 
-      <label class="reviewSwitchLabel">
-        <input v-model="enablePeerReview" type="checkbox" class="nativeToggle" :disabled="disabled" />
-        <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
-        <span>匿名互评表决</span>
-      </label>
+      <div class="footerToggles">
+        <label class="switchControl">
+          <input v-model="enablePeerReview" type="checkbox" class="nativeToggle" :disabled="disabled" />
+          <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
+          <span>交叉互评</span>
+        </label>
+
+        <label class="switchControl">
+          <input v-model="enableSynthesis" type="checkbox" class="nativeToggle" :disabled="disabled" />
+          <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
+          <span>主持综合</span>
+        </label>
+      </div>
     </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconRotateClockwise, IconX } from "@tabler/icons-vue";
+import {
+  IconAlertTriangle,
+  IconBookmarkPlus,
+  IconChevronUp,
+  IconGavel,
+  IconInfoCircle,
+  IconListDetails,
+  IconMinus,
+  IconPlus,
+  IconRotateClockwise,
+  IconX,
+} from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import { scienceErrorMessage, type RoundtableModeratorConfig, type RoundtableSeatConfig } from "../../api";
+import {
+  scienceErrorMessage,
+  type RoundtableModeratorConfig,
+  type RoundtableOpeningMode,
+  type RoundtableSeatConfig,
+  type RoundtableWorkflowConfig,
+} from "../../api";
 import { useScienceHost } from "../../host";
 import modelSelect from "../modelSelect.vue";
 import {
@@ -237,6 +373,9 @@ import {
   loadCustomRoundtablePresets,
   loadHiddenBuiltInRoundtablePresets,
   maxCustomRoundtablePresets,
+  maxRoundtableIterations,
+  maxWorkflowInstructionsChars,
+  normalizeRoundtableWorkflow,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
   resolveCustomRoundtablePreset,
@@ -270,7 +409,12 @@ const customRoundtableLabel = "自定义圆桌";
 
 const seats = defineModel<RoundtableSeatConfig[]>("seats", { required: true });
 const moderator = defineModel<RoundtableModeratorConfig>("moderator", { required: true });
+const openingMode = defineModel<RoundtableOpeningMode>("openingMode", { default: "parallel" });
 const enablePeerReview = defineModel<boolean>("enablePeerReview", { default: true });
+const enableSynthesis = defineModel<boolean>("enableSynthesis", { default: true });
+const maxIterations = defineModel<number>("maxIterations", { default: 1 });
+const stopOnConsensus = defineModel<boolean>("stopOnConsensus", { default: true });
+const workflowInstructions = defineModel<string>("workflowInstructions", { default: "" });
 const presetLabel = defineModel<string>("presetLabel", { default: "" });
 const appliedPresetId = defineModel<string>("appliedPresetId", { default: "" });
 const appliedSignature = defineModel<string>("appliedSignature", { default: "" });
@@ -284,8 +428,24 @@ const savingPreset = ref(false);
 const saveNameDraft = ref("");
 const saveNameInputRef = ref<HTMLInputElement>();
 const lastCustomPresetName = ref("");
+const rulesOpen = ref(false);
+const rulesTextareaRef = ref<HTMLTextAreaElement>();
 
-const currentSignature = computed(() => roundtableConfigSignature(seats.value, moderator.value, enablePeerReview.value));
+const hasWorkflowInstructions = computed(() => workflowInstructions.value.trim().length > 0);
+const workflowInstructionsCharCount = computed(() => Array.from(workflowInstructions.value).length);
+
+const currentWorkflow = computed<RoundtableWorkflowConfig>(() => ({
+  openingMode: openingMode.value,
+  enablePeerReview: enablePeerReview.value,
+  enableSynthesis: enableSynthesis.value,
+  maxIterations: maxIterations.value,
+  stopOnConsensus: stopOnConsensus.value,
+  workflowInstructions: workflowInstructions.value,
+}));
+
+const currentSignature = computed(() =>
+  roundtableConfigSignature(seats.value, moderator.value, currentWorkflow.value),
+);
 const activePresetId = computed(() =>
   appliedPresetId.value && currentSignature.value === appliedSignature.value ? appliedPresetId.value : "",
 );
@@ -368,9 +528,28 @@ function updateModeratorModel(modelId: string) {
   );
 }
 
-function markApplied(id: string, label: string, nextSeats: RoundtableSeatConfig[], nextMod: RoundtableModeratorConfig, nextPeer: boolean) {
+function stepIterations(delta: number) {
+  const next = Math.max(1, Math.min(maxRoundtableIterations, Math.trunc(maxIterations.value) + delta));
+  maxIterations.value = next;
+}
+
+async function toggleRulesInput() {
+  rulesOpen.value = !rulesOpen.value;
+  if (rulesOpen.value) {
+    await nextTick();
+    rulesTextareaRef.value?.focus();
+  }
+}
+
+function markApplied(
+  id: string,
+  label: string,
+  nextSeats: RoundtableSeatConfig[],
+  nextMod: RoundtableModeratorConfig,
+  nextWorkflow: RoundtableWorkflowConfig,
+) {
   appliedPresetId.value = id;
-  appliedSignature.value = roundtableConfigSignature(nextSeats, nextMod, nextPeer);
+  appliedSignature.value = roundtableConfigSignature(nextSeats, nextMod, nextWorkflow);
   presetLabel.value = label;
   void saveLastRoundtablePresetId(id);
 }
@@ -379,8 +558,21 @@ function applyBuiltInPreset(preset: RoundtablePreset) {
   const result = pickDistinctModelsForPreset(preset, availableModels.value, defaultModelId.value, defaultThinkingLevel.value);
   seats.value = result.seats;
   moderator.value = result.moderator;
+  openingMode.value = result.openingMode;
   enablePeerReview.value = result.enablePeerReview;
-  markApplied(preset.id, preset.label, result.seats, result.moderator, result.enablePeerReview);
+  enableSynthesis.value = result.enableSynthesis;
+  maxIterations.value = result.maxIterations;
+  stopOnConsensus.value = result.stopOnConsensus;
+  workflowInstructions.value = result.workflowInstructions;
+  rulesOpen.value = false;
+  markApplied(preset.id, preset.label, result.seats, result.moderator, {
+    openingMode: result.openingMode,
+    enablePeerReview: result.enablePeerReview,
+    enableSynthesis: result.enableSynthesis,
+    maxIterations: result.maxIterations,
+    stopOnConsensus: result.stopOnConsensus,
+    workflowInstructions: result.workflowInstructions,
+  });
   if (result.hasDuplicateModels) {
     toast.warning(`已套用「${preset.label}」，可用模型少于席位数，请手动调整防同质化`);
   }
@@ -390,9 +582,21 @@ function applyCustomPreset(preset: CustomRoundtablePreset) {
   const result = resolveCustomRoundtablePreset(preset, availableModels.value, defaultModelId.value, defaultThinkingLevel.value);
   seats.value = result.seats;
   moderator.value = result.moderator;
+  openingMode.value = result.openingMode;
   enablePeerReview.value = result.enablePeerReview;
+  enableSynthesis.value = result.enableSynthesis;
+  maxIterations.value = result.maxIterations;
+  stopOnConsensus.value = result.stopOnConsensus;
+  workflowInstructions.value = result.workflowInstructions;
   lastCustomPresetName.value = preset.label;
-  markApplied(preset.id, preset.label, result.seats, result.moderator, result.enablePeerReview);
+  markApplied(preset.id, preset.label, result.seats, result.moderator, {
+    openingMode: result.openingMode,
+    enablePeerReview: result.enablePeerReview,
+    enableSynthesis: result.enableSynthesis,
+    maxIterations: result.maxIterations,
+    stopOnConsensus: result.stopOnConsensus,
+    workflowInstructions: result.workflowInstructions,
+  });
   if (result.hasFallbackModels) {
     toast.warning(`已套用「${preset.label}」，部分原模型已不可用并自动回退`);
   } else if (result.hasDuplicateModels) {
@@ -432,7 +636,7 @@ async function confirmSavePreset() {
     modelId: moderator.value.modelId,
     thinkingLevel: moderator.value.thinkingLevel,
   };
-  const nextPeerReview = enablePeerReview.value;
+  const nextWorkflow = normalizeRoundtableWorkflow(currentWorkflow.value);
 
   const existing = customPresets.value.find(p => p.label.toLowerCase() === name.toLowerCase());
   if (!existing && customPresets.value.length >= maxCustomRoundtablePresets) {
@@ -444,7 +648,12 @@ async function confirmSavePreset() {
     ? {
       ...existing,
       label: name,
-      enablePeerReview: nextPeerReview,
+      enablePeerReview: nextWorkflow.enablePeerReview,
+      openingMode: nextWorkflow.openingMode,
+      enableSynthesis: nextWorkflow.enableSynthesis,
+      maxIterations: nextWorkflow.maxIterations,
+      stopOnConsensus: nextWorkflow.stopOnConsensus,
+      workflowInstructions: nextWorkflow.workflowInstructions || undefined,
       seats: nextSeats,
       moderator: nextMod,
       updatedAt: Date.now(),
@@ -452,7 +661,12 @@ async function confirmSavePreset() {
     : {
       id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       label: name,
-      enablePeerReview: nextPeerReview,
+      enablePeerReview: nextWorkflow.enablePeerReview,
+      openingMode: nextWorkflow.openingMode,
+      enableSynthesis: nextWorkflow.enableSynthesis,
+      maxIterations: nextWorkflow.maxIterations,
+      stopOnConsensus: nextWorkflow.stopOnConsensus,
+      workflowInstructions: nextWorkflow.workflowInstructions || undefined,
       seats: nextSeats,
       moderator: nextMod,
       updatedAt: Date.now(),
@@ -464,7 +678,7 @@ async function confirmSavePreset() {
     customPresets.value = savedList;
     const persisted = savedList.find(item => item.label.toLowerCase() === name.toLowerCase()) ?? savedPreset;
     lastCustomPresetName.value = persisted.label;
-    markApplied(persisted.id, persisted.label, snapshotSeats, nextMod, nextPeerReview);
+    markApplied(persisted.id, persisted.label, snapshotSeats, nextMod, nextWorkflow);
     saveOpen.value = false;
     toast.success(existing ? `已更新预设「${persisted.label}」` : `已保存预设「${persisted.label}」`);
   } catch (error) {
@@ -886,8 +1100,351 @@ function removeSeat(index: number) {
     }
   }
 
+  .switchControl {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+
+    .nativeToggle {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+
+      &:focus-visible + .toggleTrack {
+        background: var(--uiFocusPlate);
+      }
+
+      &:checked + .toggleTrack {
+        background: var(--uiAccent);
+        box-shadow: none;
+
+        .toggleThumb {
+          transform: translateX(11px);
+          background: var(--uiOnAccent);
+        }
+      }
+    }
+
+    .toggleTrack {
+      display: inline-flex;
+      align-items: center;
+      width: 28px;
+      height: 16px;
+      padding: 2px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillStrong);
+      box-shadow: inset 0 0 0 1px var(--uiBorderControl);
+      transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+      .toggleThumb {
+        width: 12px;
+        height: 12px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBorderControl);
+        transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+      }
+    }
+  }
+
+  .workflowControls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    padding-top: var(--uiSpace4);
+
+    .workflowRow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace6) var(--uiSpace10);
+
+      .openingSegmented {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+
+        .openingOption {
+          height: 20px;
+          padding: 0 var(--uiSpace8);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+          white-space: nowrap;
+          cursor: pointer;
+          user-select: none;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover:not(:disabled) {
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFocusPlate);
+            color: var(--uiTextPrimary);
+          }
+
+          &:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+          }
+
+          &[aria-checked="true"] {
+            background: var(--uiSegIndicator);
+            color: var(--uiTextPrimary);
+            font-weight: 600;
+          }
+        }
+      }
+
+      .iterStepper {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        height: 24px;
+        padding: 0 var(--uiSpace4) 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        user-select: none;
+
+        .iterLabel {
+          color: var(--uiTextTertiary);
+        }
+
+        .iterValue {
+          min-width: 28px;
+          color: var(--uiTextPrimary);
+          font-weight: 600;
+          text-align: center;
+        }
+
+        .stepBtn {
+          display: inline-grid;
+          place-items: center;
+          width: 18px;
+          height: 18px;
+          padding: 0;
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextSecondary);
+          cursor: pointer;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+          &:hover:not(:disabled) {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &:active:not(:disabled) {
+            transform: scale(0.92);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFocusPlate);
+            color: var(--uiTextPrimary);
+          }
+
+          &:disabled {
+            opacity: 0.35;
+            cursor: not-allowed;
+          }
+        }
+      }
+
+      .workflowRuleBtn {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        height: 24px;
+        margin-left: auto;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        user-select: none;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &:active:not(:disabled) {
+          transform: scale(0.96);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &:disabled {
+          opacity: 0.4;
+          cursor: not-allowed;
+        }
+
+        &.active {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &.hasValue {
+          color: var(--uiTextPrimary);
+        }
+
+        .ruleValueDot {
+          width: 6px;
+          height: 6px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrand);
+        }
+      }
+    }
+
+    .workflowNote {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      padding: var(--uiSpace4) var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+
+      .noteIcon {
+        flex-shrink: 0;
+        color: var(--uiInfoIcon);
+      }
+    }
+
+    .workflowRulesBox {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      padding: var(--uiSpace6) var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillDefault);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:focus-within {
+        background: var(--uiInputFocusBg);
+      }
+
+      .workflowRulesInput {
+        width: 100%;
+        min-height: 44px;
+        max-height: 120px;
+        padding: 0;
+        border: 0;
+        outline: none;
+        resize: vertical;
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineLabel);
+        caret-color: var(--uiBrand);
+
+        &::placeholder {
+          color: var(--uiTextTertiary);
+        }
+
+        &:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+      }
+
+      .workflowRulesFoot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--uiSpace8);
+        color: var(--uiTextTertiary);
+        font-size: 11px;
+        line-height: 16px;
+
+        .rulesHint {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .rulesFootRight {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+          flex-shrink: 0;
+
+          .rulesCount.nearLimit {
+            color: var(--uiWarningText);
+          }
+
+          .rulesClearBtn {
+            height: 18px;
+            padding: 0 var(--uiSpace6);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font-size: 11px;
+            cursor: pointer;
+
+            &:hover:not(:disabled) {
+              background: var(--uiFillStrong);
+              color: var(--uiTextPrimary);
+            }
+
+            &:focus-visible {
+              outline: none;
+              background: var(--uiFocusPlate);
+              color: var(--uiTextPrimary);
+            }
+
+            &:disabled {
+              opacity: 0.4;
+              cursor: not-allowed;
+            }
+          }
+        }
+      }
+    }
+  }
+
   .configFooter {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace8);
@@ -924,53 +1481,12 @@ function removeSeat(index: number) {
       user-select: none;
     }
 
-    .reviewSwitchLabel {
-      position: relative;
+    .footerToggles {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: var(--uiSpace6);
+      gap: var(--uiSpace6) var(--uiSpace12);
       margin-left: auto;
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      cursor: pointer;
-      user-select: none;
-
-      .nativeToggle {
-        position: absolute;
-        opacity: 0;
-        width: 1px;
-        height: 1px;
-
-        &:focus-visible + .toggleTrack {
-          background: var(--uiFocusPlate);
-        }
-
-        &:checked + .toggleTrack {
-          background: var(--uiAccent);
-          box-shadow: none;
-          .toggleThumb { transform: translateX(11px); background: var(--uiOnAccent); }
-        }
-      }
-
-      .toggleTrack {
-        display: inline-flex;
-        align-items: center;
-        width: 28px;
-        height: 16px;
-        padding: 2px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillStrong);
-        box-shadow: inset 0 0 0 1px var(--uiBorderControl);
-        transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
-
-        .toggleThumb {
-          width: 12px;
-          height: 12px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiBorderControl);
-          transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-        }
-      }
     }
   }
 
@@ -1024,8 +1540,11 @@ function removeSeat(index: number) {
   .seatConfigBar .configHeader .presetScroll .presetPill .presetRemove,
   .seatConfigBar .configHeader .headerActions .headerActionBtn,
   .seatConfigBar .savePresetBar .saveConfirmBtn,
+  .seatConfigBar .workflowControls .workflowRow .openingSegmented .openingOption,
+  .seatConfigBar .workflowControls .workflowRow .iterStepper .stepBtn,
+  .seatConfigBar .workflowControls .workflowRow .workflowRuleBtn,
   .seatConfigBar .configFooter .addSeatBtn,
-  .seatConfigBar .configFooter .reviewSwitchLabel .toggleTrack .toggleThumb {
+  .seatConfigBar .switchControl .toggleTrack .toggleThumb {
     transition: none;
   }
 }

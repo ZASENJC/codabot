@@ -6,7 +6,12 @@
         v-if="mode === 'roundtable' && roundtableConfigOpen && !streaming"
         v-model:seats="roundtableSeats"
         v-model:moderator="roundtableModerator"
+        v-model:openingMode="openingMode"
         v-model:enablePeerReview="enablePeerReview"
+        v-model:enableSynthesis="enableSynthesis"
+        v-model:maxIterations="maxIterations"
+        v-model:stopOnConsensus="stopOnConsensus"
+        v-model:workflowInstructions="workflowInstructions"
         v-model:presetLabel="roundtablePresetLabel"
         v-model:appliedPresetId="roundtablePresetId"
         v-model:appliedSignature="roundtablePresetSignature"
@@ -161,7 +166,7 @@
                 :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
             </span>
             <span class="triggerLabel">{{ roundtablePresetLabel }}</span>
-            <span class="triggerCount tabularNums">{{ roundtableSeats.length }}席</span>
+            <span class="triggerCount tabularNums">{{ roundtableTriggerSummary }}</span>
             <icon-alert-triangle v-if="hasDuplicateRoundtableModels" :size="12" class="triggerWarnIcon" aria-hidden="true" />
             <icon-chevron-down :size="13" class="triggerChevron" :class="{ open: roundtableConfigOpen }" aria-hidden="true" />
           </button>
@@ -229,7 +234,7 @@ import {
   IconX,
 } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
+import type { RoundtableModeratorConfig, RoundtableOpeningMode, RoundtableSeatConfig } from "../../api";
 import {
   buildQuotedPrompt,
   maxAttachedQuotes,
@@ -278,7 +283,12 @@ const emit = defineEmits<{
     quotes?: ScienceQuote[];
     seats: RoundtableSeatConfig[];
     moderator: RoundtableModeratorConfig;
+    openingMode: RoundtableOpeningMode;
     enablePeerReview: boolean;
+    enableSynthesis: boolean;
+    maxIterations: number;
+    stopOnConsensus: boolean;
+    workflowInstructions?: string;
   }];
   steer: [payload: { content: string; quotes?: ScienceQuote[]; targetSeatId?: string; targetSeatName?: string }];
   followUp: [payload: { prompt: string; quotes?: ScienceQuote[]; targetSeatId: string; targetSeatName: string }];
@@ -312,66 +322,84 @@ function resolveDefaultRoundtablePreset(
   const customList = loadCustomRoundtablePresets();
   const targetId = (preferredId ?? loadLastRoundtablePresetId()).trim();
 
+  const wrapResolved = (
+    id: string,
+    label: string,
+    resolved: {
+      seats: RoundtableSeatConfig[];
+      moderator: RoundtableModeratorConfig;
+      openingMode: RoundtableOpeningMode;
+      enablePeerReview: boolean;
+      enableSynthesis: boolean;
+      maxIterations: number;
+      stopOnConsensus: boolean;
+      workflowInstructions: string;
+    },
+    withSignature = true,
+  ) => ({
+    id,
+    label,
+    seats: resolved.seats,
+    moderator: resolved.moderator,
+    openingMode: resolved.openingMode,
+    enablePeerReview: resolved.enablePeerReview,
+    enableSynthesis: resolved.enableSynthesis,
+    maxIterations: resolved.maxIterations,
+    stopOnConsensus: resolved.stopOnConsensus,
+    workflowInstructions: resolved.workflowInstructions,
+    signature: withSignature
+      ? roundtableConfigSignature(resolved.seats, resolved.moderator, {
+        openingMode: resolved.openingMode,
+        enablePeerReview: resolved.enablePeerReview,
+        enableSynthesis: resolved.enableSynthesis,
+        maxIterations: resolved.maxIterations,
+        stopOnConsensus: resolved.stopOnConsensus,
+        workflowInstructions: resolved.workflowInstructions,
+      })
+      : "",
+  });
+
   if (targetId) {
     const matchedBuiltIn = visibleBuiltIns.find(item => item.id === targetId);
     if (matchedBuiltIn) {
-      const resolved = pickDistinctModelsForPreset(matchedBuiltIn, models, defId, defThinking);
-      return {
-        id: matchedBuiltIn.id,
-        seats: resolved.seats,
-        moderator: resolved.moderator,
-        enablePeerReview: resolved.enablePeerReview,
-        label: matchedBuiltIn.label,
-        signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
-      };
+      return wrapResolved(
+        matchedBuiltIn.id,
+        matchedBuiltIn.label,
+        pickDistinctModelsForPreset(matchedBuiltIn, models, defId, defThinking),
+      );
     }
     const matchedCustom = customList.find(item => item.id === targetId);
     if (matchedCustom) {
-      const resolved = resolveCustomRoundtablePreset(matchedCustom, models, defId, defThinking);
-      return {
-        id: matchedCustom.id,
-        seats: resolved.seats,
-        moderator: resolved.moderator,
-        enablePeerReview: resolved.enablePeerReview,
-        label: matchedCustom.label,
-        signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
-      };
+      return wrapResolved(
+        matchedCustom.id,
+        matchedCustom.label,
+        resolveCustomRoundtablePreset(matchedCustom, models, defId, defThinking),
+      );
     }
   }
 
   const firstBuiltIn = visibleBuiltIns[0];
   if (firstBuiltIn) {
-    const resolved = pickDistinctModelsForPreset(firstBuiltIn, models, defId, defThinking);
-    return {
-      id: firstBuiltIn.id,
-      seats: resolved.seats,
-      moderator: resolved.moderator,
-      enablePeerReview: resolved.enablePeerReview,
-      label: firstBuiltIn.label,
-      signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
-    };
+    return wrapResolved(
+      firstBuiltIn.id,
+      firstBuiltIn.label,
+      pickDistinctModelsForPreset(firstBuiltIn, models, defId, defThinking),
+    );
   }
   const firstCustom = customList[0];
   if (firstCustom) {
-    const resolved = resolveCustomRoundtablePreset(firstCustom, models, defId, defThinking);
-    return {
-      id: firstCustom.id,
-      seats: resolved.seats,
-      moderator: resolved.moderator,
-      enablePeerReview: resolved.enablePeerReview,
-      label: firstCustom.label,
-      signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
-    };
+    return wrapResolved(
+      firstCustom.id,
+      firstCustom.label,
+      resolveCustomRoundtablePreset(firstCustom, models, defId, defThinking),
+    );
   }
-  const fallback = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
-  return {
-    id: "",
-    seats: fallback.seats,
-    moderator: fallback.moderator,
-    enablePeerReview: fallback.enablePeerReview,
-    label: customRoundtableLabel,
-    signature: "",
-  };
+  return wrapResolved(
+    "",
+    customRoundtableLabel,
+    pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking),
+    false,
+  );
 }
 
 const initialPreset = resolveDefaultRoundtablePreset(
@@ -381,7 +409,12 @@ const initialPreset = resolveDefaultRoundtablePreset(
 );
 const roundtableSeats = ref<RoundtableSeatConfig[]>(initialPreset.seats);
 const roundtableModerator = ref<RoundtableModeratorConfig>(initialPreset.moderator);
+const openingMode = ref<RoundtableOpeningMode>(initialPreset.openingMode);
 const enablePeerReview = ref<boolean>(initialPreset.enablePeerReview);
+const enableSynthesis = ref<boolean>(initialPreset.enableSynthesis);
+const maxIterations = ref<number>(initialPreset.maxIterations);
+const stopOnConsensus = ref<boolean>(initialPreset.stopOnConsensus);
+const workflowInstructions = ref<string>(initialPreset.workflowInstructions);
 const roundtableConfigOpen = ref(true);
 const roundtablePresetId = ref(initialPreset.id);
 const roundtablePresetLabel = ref(initialPreset.label);
@@ -389,6 +422,13 @@ const roundtablePresetSignature = ref(initialPreset.signature);
 const hasDuplicateRoundtableModels = computed(() => {
   const chosen = roundtableSeats.value.map(s => s.modelId).filter(Boolean);
   return chosen.length > 1 && new Set(chosen).size < chosen.length;
+});
+const roundtableTriggerSummary = computed(() => {
+  const parts: string[] = [`${roundtableSeats.value.length}席`];
+  if (maxIterations.value > 1) parts.push(`最多${maxIterations.value}轮`);
+  if (openingMode.value === "sequential") parts.push("接力");
+  if (!enableSynthesis.value) parts.push("无综合");
+  return parts.join(" · ");
 });
 
 const mentionMenuOpen = ref(false);
@@ -441,7 +481,12 @@ watch(
       );
       roundtableSeats.value = nextPreset.seats;
       roundtableModerator.value = nextPreset.moderator;
+      openingMode.value = nextPreset.openingMode;
       enablePeerReview.value = nextPreset.enablePeerReview;
+      enableSynthesis.value = nextPreset.enableSynthesis;
+      maxIterations.value = nextPreset.maxIterations;
+      stopOnConsensus.value = nextPreset.stopOnConsensus;
+      workflowInstructions.value = nextPreset.workflowInstructions;
       roundtablePresetId.value = nextPreset.id;
       roundtablePresetLabel.value = nextPreset.label;
       roundtablePresetSignature.value = nextPreset.signature;
@@ -540,13 +585,19 @@ const inputPlaceholder = computed(() => {
   return "输入学术问题、文献研读或绘图分析需求… (Enter 发送，Shift+Enter 换行)";
 });
 
+const roundtableReady = computed(() =>
+  roundtableSeats.value.length >= 2
+  && roundtableSeats.value.every(s => Boolean(s.modelId))
+  && (!enableSynthesis.value || Boolean(roundtableModerator.value.modelId)),
+);
+
 const canSend = computed(() => {
   const hasContent = Boolean(draft.value.trim()) || hasQuoteComment.value;
   if (!hasContent) return false;
   if (props.streaming) return true;
   if (detectedTargetSeat.value) return true;
   if (mode.value === "single") return Boolean(singleModelId.value);
-  return roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
+  return roundtableReady.value;
 });
 
 const submitVariant = computed<"ink" | "brand">(() =>
@@ -772,7 +823,12 @@ function submit() {
     quotes: boundQuotes,
     seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
     moderator: { ...roundtableModerator.value },
+    openingMode: openingMode.value,
     enablePeerReview: enablePeerReview.value,
+    enableSynthesis: enableSynthesis.value,
+    maxIterations: maxIterations.value,
+    stopOnConsensus: stopOnConsensus.value,
+    workflowInstructions: workflowInstructions.value.trim() || undefined,
   });
 }
 
@@ -848,8 +904,7 @@ function sendQuickSingle(prompt: string): boolean {
 }
 
 function sendQuickRoundtable(prompt: string): boolean {
-  const ready = roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
-  if (props.streaming || !ready) {
+  if (props.streaming || !roundtableReady.value) {
     mode.value = "roundtable";
     draft.value = prompt;
     void nextTick(() => textareaRef.value?.focus());
@@ -859,7 +914,12 @@ function sendQuickRoundtable(prompt: string): boolean {
     prompt,
     seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
     moderator: { ...roundtableModerator.value },
+    openingMode: openingMode.value,
     enablePeerReview: enablePeerReview.value,
+    enableSynthesis: enableSynthesis.value,
+    maxIterations: maxIterations.value,
+    stopOnConsensus: stopOnConsensus.value,
+    workflowInstructions: workflowInstructions.value.trim() || undefined,
   });
   return true;
 }
@@ -1299,7 +1359,7 @@ defineExpose({
           gap: var(--uiSpace6);
           min-width: 0;
           height: 28px;
-          max-width: 240px;
+          max-width: 300px;
           padding: 0 var(--uiSpace10);
           border: 0;
           border-radius: var(--uiRadiusFull);

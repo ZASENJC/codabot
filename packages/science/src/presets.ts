@@ -1,5 +1,42 @@
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import type { RoundtableOpeningMode, RoundtableWorkflowConfig } from "./api";
 import { tryUseScienceHost, useScienceHost, type ScienceModelOption } from "./host";
+
+export const maxRoundtableIterations = 5;
+export const maxWorkflowInstructionsChars = 2000;
+
+export const defaultRoundtableWorkflow: RoundtableWorkflowConfig = {
+  openingMode: "parallel",
+  enablePeerReview: true,
+  enableSynthesis: true,
+  maxIterations: 1,
+  stopOnConsensus: true,
+  workflowInstructions: "",
+};
+
+export function normalizeRoundtableWorkflow(
+  raw?: Partial<RoundtableWorkflowConfig> | null,
+): RoundtableWorkflowConfig {
+  const openingMode: RoundtableOpeningMode = raw?.openingMode === "sequential" ? "sequential" : "parallel";
+  const enablePeerReview = typeof raw?.enablePeerReview === "boolean" ? raw.enablePeerReview : true;
+  const enableSynthesis = typeof raw?.enableSynthesis === "boolean" ? raw.enableSynthesis : true;
+  const rawIter = typeof raw?.maxIterations === "number" && Number.isFinite(raw.maxIterations)
+    ? Math.trunc(raw.maxIterations)
+    : 1;
+  const maxIterations = Math.max(1, Math.min(maxRoundtableIterations, rawIter));
+  const stopOnConsensus = typeof raw?.stopOnConsensus === "boolean" ? raw.stopOnConsensus : true;
+  const trimmedInstructions = typeof raw?.workflowInstructions === "string"
+    ? Array.from(raw.workflowInstructions.trim()).slice(0, maxWorkflowInstructionsChars).join("")
+    : "";
+  return {
+    openingMode,
+    enablePeerReview,
+    enableSynthesis,
+    maxIterations,
+    stopOnConsensus,
+    workflowInstructions: trimmedInstructions,
+  };
+}
 
 export type LiteratureSource = "arxiv" | "biorxiv" | "medrxiv" | "pubmed" | "openalex";
 
@@ -182,7 +219,12 @@ export function pickDistinctModelsForPreset(
       modelId: moderatorModel?.id ?? seats[0]?.modelId ?? defaultModelId ?? "",
       thinkingLevel: resolveActiveThinkingLevel(moderatorModel, preset.moderator.thinkingLevel, defaultThinking),
     },
+    openingMode: defaultRoundtableWorkflow.openingMode,
     enablePeerReview: preset.enablePeerReview,
+    enableSynthesis: defaultRoundtableWorkflow.enableSynthesis,
+    maxIterations: defaultRoundtableWorkflow.maxIterations,
+    stopOnConsensus: defaultRoundtableWorkflow.stopOnConsensus,
+    workflowInstructions: "",
     hasDuplicateModels: new Set(seats.map(s => s.modelId).filter(Boolean)).size < seats.filter(s => s.modelId).length,
   };
 }
@@ -197,6 +239,11 @@ export type CustomRoundtablePreset = {
   id: string;
   label: string;
   enablePeerReview: boolean;
+  openingMode?: RoundtableOpeningMode;
+  enableSynthesis?: boolean;
+  maxIterations?: number;
+  stopOnConsensus?: boolean;
+  workflowInstructions?: string;
   seats: CustomRoundtableSeat[];
   moderator: { modelId: string; thinkingLevel: ThinkingLevel };
   updatedAt: number;
@@ -253,10 +300,23 @@ export function parseStoredCustomRoundtablePresets(raw: unknown): CustomRoundtab
     }
     seenIds.add(id);
     seenLabels.add(labelKey);
+    const workflow = normalizeRoundtableWorkflow({
+      openingMode: obj.openingMode === "sequential" ? "sequential" : "parallel",
+      enablePeerReview: typeof obj.enablePeerReview === "boolean" ? obj.enablePeerReview : true,
+      enableSynthesis: typeof obj.enableSynthesis === "boolean" ? obj.enableSynthesis : true,
+      maxIterations: typeof obj.maxIterations === "number" ? obj.maxIterations : undefined,
+      stopOnConsensus: typeof obj.stopOnConsensus === "boolean" ? obj.stopOnConsensus : true,
+      workflowInstructions: typeof obj.workflowInstructions === "string" ? obj.workflowInstructions : "",
+    });
     out.push({
       id,
       label,
-      enablePeerReview: typeof obj.enablePeerReview === "boolean" ? obj.enablePeerReview : true,
+      enablePeerReview: workflow.enablePeerReview,
+      openingMode: workflow.openingMode,
+      enableSynthesis: workflow.enableSynthesis,
+      maxIterations: workflow.maxIterations,
+      stopOnConsensus: workflow.stopOnConsensus,
+      ...(workflow.workflowInstructions ? { workflowInstructions: workflow.workflowInstructions } : {}),
       seats: obj.seats.map(s => ({
         roleName: s.roleName.trim() || "席位",
         modelId: s.modelId,
@@ -389,12 +449,20 @@ export async function saveLastRoundtablePresetId(presetId: string): Promise<void
 export function roundtableConfigSignature(
   seatList: readonly { roleName: string; modelId: string; thinkingLevel: ThinkingLevel }[],
   mod: { modelId: string; thinkingLevel: ThinkingLevel },
-  peerReview: boolean,
+  workflow: boolean | Partial<RoundtableWorkflowConfig>,
 ): string {
+  const normalized = normalizeRoundtableWorkflow(
+    typeof workflow === "boolean" ? { enablePeerReview: workflow } : workflow,
+  );
   return JSON.stringify({
     seats: seatList.map(s => [s.roleName.trim(), s.modelId, s.thinkingLevel]),
-    moderator: [mod.modelId, mod.thinkingLevel],
-    enablePeerReview: peerReview,
+    moderator: normalized.enableSynthesis ? [mod.modelId, mod.thinkingLevel] : null,
+    openingMode: normalized.openingMode,
+    enablePeerReview: normalized.enablePeerReview,
+    enableSynthesis: normalized.enableSynthesis,
+    maxIterations: normalized.maxIterations,
+    stopOnConsensus: normalized.maxIterations > 1 && normalized.enablePeerReview ? normalized.stopOnConsensus : true,
+    workflowInstructions: normalized.workflowInstructions ?? "",
   });
 }
 
@@ -626,9 +694,12 @@ export function resolveCustomRoundtablePreset(
     };
   });
 
-  const exactMod = models.find(m => m.id === preset.moderator.modelId);
+  const workflow = normalizeRoundtableWorkflow(preset);
+  const exactMod = preset.moderator.modelId
+    ? models.find(m => m.id === preset.moderator.modelId)
+    : undefined;
   const modChosen = exactMod ?? models.find(m => m.id === defaultModelId) ?? models[0];
-  if (!exactMod && models.length) hasFallbackModels = true;
+  if (workflow.enableSynthesis && !exactMod && models.length) hasFallbackModels = true;
 
   return {
     seats,
@@ -636,7 +707,12 @@ export function resolveCustomRoundtablePreset(
       modelId: modChosen?.id ?? seats[0]?.modelId ?? defaultModelId ?? "",
       thinkingLevel: resolveActiveThinkingLevel(modChosen, preset.moderator.thinkingLevel, defaultThinking),
     },
-    enablePeerReview: preset.enablePeerReview,
+    openingMode: workflow.openingMode,
+    enablePeerReview: workflow.enablePeerReview,
+    enableSynthesis: workflow.enableSynthesis,
+    maxIterations: workflow.maxIterations,
+    stopOnConsensus: workflow.stopOnConsensus,
+    workflowInstructions: workflow.workflowInstructions ?? "",
     hasDuplicateModels: new Set(seats.map(s => s.modelId).filter(Boolean)).size < seats.filter(s => s.modelId).length,
     hasFallbackModels,
   };
