@@ -93,7 +93,7 @@ flowchart TB
 
 ### 3.3 Rust 优先（D13 及 R0 深化）
 
-1. 客户端各产品的后端、内核与**内置工具**统一用原生 Rust 实现（客户端遗留 `apps/desktop/server` 已退役，不得恢复）。新增客户端能力与内置工具的后端一律直接写在 Rust crate（`crates/codaRuntime::builtinTools` 等，严禁在 `packages/tools/*` 新建 TS 工具包），内置工具附带的 `.vue` 卡片与设置面板放 `apps/desktop/web` 按需懒加载；原 15 个 `packages/tools/*` 内置包已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)（R1–R3）迁入原生 Rust 并退役，现有 16 个原生内置工具组；客户端构建发版脚本待按 R4–R5 迁入 `crates/codaTask`（`cargo xtask`，尚未创建）。
+1. 客户端各产品的后端、内核与**内置工具**统一用原生 Rust 实现（客户端遗留 `apps/desktop/server` 已退役，不得恢复）。新增客户端能力与内置工具的后端一律直接写在 Rust crate（`crates/codaRuntime::builtinTools` 等，严禁在 `packages/tools/*` 新建 TS 工具包），内置工具附带的 `.vue` 卡片与设置面板放 `apps/desktop/web` 按需懒加载；原 15 个 `packages/tools/*` 内置包已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)（R1–R3）迁入原生 Rust 并退役，现有 17 个原生内置工具组；客户端构建发版脚本待按 R4–R5 迁入 `crates/codaTask`（`cargo xtask`，尚未创建）。
 2. 产品后端拆成可单独链接的 Rust crate（目录命名按 `AGENTS.md`，如 `crates/codaWork`、`crates/codaHarness`、`crates/codaScience`），这是独立 App 只链接本产品后端的前提。
 3. 例外仅限两类：宿主无关的纯策略 TS（`packages/bot` 的提示词与 `reviewToolCall()`，构建期经 `oxc` 内嵌）与**用户自定义/第三方 v2 工具插件**（`.tool.js`）在 `codaPluginHost` 的 QuickJS 中运行；界面仍是 Vue。
 4. 客户端与独立 App 运行时不打包 Bun，客户端编译、构建与打包发布工具链同步按 R1–R5 去 Bun 化。

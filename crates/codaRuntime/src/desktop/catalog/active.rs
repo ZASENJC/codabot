@@ -36,6 +36,8 @@ pub(super) struct Live {
     /// 同步工作区信任门的数据面（装配了 Harness 中枢的桌面回合才有）。
     pub syncGate: OnceLock<Arc<dyn crate::approval::SyncGate>>,
     pub handles: OnceLock<crate::driver::WeakDriverHandles>,
+    /// App 里主人的对话可以改 settings.json（`Profile::editsSettings`）。
+    settingsEditable: bool,
 }
 impl Live {
     #[allow(clippy::too_many_arguments)]
@@ -56,6 +58,7 @@ impl Live {
         metadata: BTreeMap<String, Value>,
         checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
         checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
+        settingsEditable: bool,
     ) -> Self {
         Self {
             probe,
@@ -78,6 +81,7 @@ impl Live {
             approval: OnceLock::new(),
             syncGate: OnceLock::new(),
             handles: OnceLock::new(),
+            settingsEditable,
         }
     }
     pub async fn bind(
@@ -291,7 +295,7 @@ impl ApprovalHost for Live {
         let mut context = self
             .probe
             .roots
-            .review(&self.home, &self.cwd, self.file.is_some())?;
+            .review(&self.home, &self.cwd, self.file.is_some(), self.settingsEditable)?;
         if let Some((team, _)) = self.delegation.as_ref().and_then(|d| d.teamMember()) {
             context.isBuiltinTeamContext = context
                 .builtinNames

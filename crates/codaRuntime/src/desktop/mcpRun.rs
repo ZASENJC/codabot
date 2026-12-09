@@ -414,6 +414,7 @@ impl DesktopHost {
             target,
             host: Arc::new(McpTeamApprovalHost { review }),
             policy,
+            standing: None,
             question: None,
             ownerWords: vec![],
             profile: Profile::new(Platform::Desktop, ProfileEntry::Mcp, workbench, false),

@@ -189,6 +189,12 @@ watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(
   rendererError.value = "";
   if (name === "subAgent" || waitingPermission.value) return;
   if (name === "codaNotice") { renderer.value = botToolLine; return; }
+  // 权限连接器待批卡（IM 与例行任务里被拒的操作），在 Coda 主会话里直接批准。
+  if (name === "codaGrantRequest") {
+    const component = await loadBuiltinToolComponent(name).catch(() => undefined);
+    if (active) renderer.value = component ?? botToolLine;
+    return;
+  }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   // messageBot 名称未匹配或重名时显示目标 Coda 选择卡；主人选定发送后切回协作状态行或成员消息，取消则留在卡片展示状态文字。

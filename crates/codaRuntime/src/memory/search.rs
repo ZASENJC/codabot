@@ -100,6 +100,7 @@ impl SearchItem {
                 "scope": match botFile.as_deref() {
                     Some(k) if k.starts_with("workspace:") => "工作区沉淀技能",
                     Some("__science__") => "本论文工作区沉淀技能",
+                    Some(super::context::qqChatDigestKey) => "本 QQ 会话沉淀技能",
                     Some(_) => "会话沉淀技能",
                     None => "全局共享技能",
                 },

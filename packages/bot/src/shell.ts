@@ -171,39 +171,41 @@ const hardline: [RegExp, string][] = [
 // 工作区以外的位置：绝对路径、盘符路径、~、..（共享目录除外），以及指向主目录或系统目录的环境变量。
 const outsideTarget = String.raw`(?:\/(?!dev\/null)|[a-z]:\/|~|\.\.(?!\/shared(?:\/|\s|$))|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|PROGRAMFILES|PROGRAMDATA|SYSTEMROOT|WINDIR)\b|\$env:|%\w+%)`;
 
-const outsideWriteRule: [RegExp, string] = [
+const outsideWriteRule: [RegExp, string, string] = [
   new RegExp(String.raw`(>{1,2}|\btee\s+(-a\s+)?)\s*${outsideTarget}|\b(mv|cp|ln|touch|mkdir|install|copy|move|xcopy|robocopy|mklink)\b[^|;&]*\s${outsideTarget}`, "i"),
   "会写入当前工作区或共享目录以外的位置",
+  "shell.outsideWrite",
 ];
 
 // 自动模式下仍要授权的危险命令：参照 Hermes 的危险命令清单与 Grok Bot 的建议，只拦删除覆盖、提权、改系统、对外发送与安装软件。
 // ACT: 正则判断的是意图，不是沙箱；去掉引号和反斜杠后再匹配，挡住 r''m、\rm 这类简单变形。需要更准时再加模型审查（Hermes 的 smart 模式）。
 // 内联代码要问，但先写成脚本文件再运行仍按“在工作区里运行脚本”直接执行；要严格把关用「每次询问」。
-const dangerous: [RegExp, string][] = [
-  [/\b(rm|rmdir|unlink|shred|srm|trash)\b|\bfind\b[^|;&]*\s-delete\b|\bgit\s+clean\b/, "会删除文件"],
+// 第三项是稳定的风险编码，权限连接器的任务卡授权按它匹配（docs/imConnectorDesign.md §5.3）：改原因文字不影响已批准的授权，编码只增不改。
+const dangerous: [RegExp, string, string][] = [
+  [/\b(rm|rmdir|unlink|shred|srm|trash)\b|\bfind\b[^|;&]*\s-delete\b|\bgit\s+clean\b/, "会删除文件", "shell.delete"],
   // rd、del 只在命令位置算删除，避开 ls -rd 这类选项。
-  [/(^\s*|[;&|(]\s*|\/[ck]\s+)(rd|del|erase)\b|\b(remove-item|clear-content|clear-recyclebin)\b/im, "会删除文件"],
-  [/\bgit\s+(reset\s+--hard|checkout\s+--|restore|stash\s+(drop|clear)|branch\s+-D|push|rebase|filter-branch)\b/, "会丢弃或推送 Git 改动"],
-  [/\b(sudo|su|doas|pkexec)\b/, "会提权运行"],
-  [/\b(runas|gsudo)\b|-verb\s+runas\b/i, "会提权运行"],
-  [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限"],
-  [/\b(icacls|cacls|takeown|attrib|set-acl)\b/i, "会修改文件权限"],
-  [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程"],
-  [/\b(taskkill|tskill|schtasks|bcdedit|wmic|netsh|setx|regedit|stop-process|stop-service|restart-computer|stop-computer|set-executionpolicy)\b|\breg(\.exe)?\s+(add|delete|import|restore|load|unload|copy)\b|\bsc(\.exe)?\s+(stop|start|delete|config|create)\b|\bnet1?\s+(stop|start|user|localgroup|share|use)\b/i, "会改动系统或其他进程"],
-  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码"],
+  [/(^\s*|[;&|(]\s*|\/[ck]\s+)(rd|del|erase)\b|\b(remove-item|clear-content|clear-recyclebin)\b/im, "会删除文件", "shell.delete"],
+  [/\bgit\s+(reset\s+--hard|checkout\s+--|restore|stash\s+(drop|clear)|branch\s+-D|push|rebase|filter-branch)\b/, "会丢弃或推送 Git 改动", "shell.git"],
+  [/\b(sudo|su|doas|pkexec)\b/, "会提权运行", "shell.elevate"],
+  [/\b(runas|gsudo)\b|-verb\s+runas\b/i, "会提权运行", "shell.elevate"],
+  [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限", "shell.permission"],
+  [/\b(icacls|cacls|takeown|attrib|set-acl)\b/i, "会修改文件权限", "shell.permission"],
+  [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程", "shell.system"],
+  [/\b(taskkill|tskill|schtasks|bcdedit|wmic|netsh|setx|regedit|stop-process|stop-service|restart-computer|stop-computer|set-executionpolicy)\b|\breg(\.exe)?\s+(add|delete|import|restore|load|unload|copy)\b|\bsc(\.exe)?\s+(stop|start|delete|config|create)\b|\bnet1?\s+(stop|start|user|localgroup|share|use)\b/i, "会改动系统或其他进程", "shell.system"],
+  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码", "shell.remoteCode"],
   // 内联代码不是 shell 写法，上面的清单看不懂：python -c、node -e、perl -e、heredoc 喂给解释器，以及不带 -File 的 PowerShell。
-  [/\bpython[\d.]*(\.exe)?\s+(-[WX]\s+\S+\s+|-\S+\s+)*-\w*c\b|(^|[\s;|&(])py(\.exe)?\s+(-\S+\s+)*-\w*c\b|\b(node|nodejs|bun|deno)(\.exe)?\s+(-r\s+\S+\s+|-\S+\s+)*(-[ep]{1,2}\b|--eval\b|--print\b|eval\s)/i, "会运行命令里内联的代码"],
-  [/\b(perl|ruby)\s+(-\S+\s+)*-\w*e\b|\bphp\s+(-\S+\s+)*-r\b|\b(lua[\d.]*|rscript)\s+(-\S+\s+)*-e\b|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)\b[^|;&\n]*<</i, "会运行命令里内联的代码"],
-  [/\b(powershell|pwsh)(\.exe)?(?![\w-])(?![^|;&\n]*\s-file\b)/i, "会运行命令里内联的代码"],
+  [/\bpython[\d.]*(\.exe)?\s+(-[WX]\s+\S+\s+|-\S+\s+)*-\w*c\b|(^|[\s;|&(])py(\.exe)?\s+(-\S+\s+)*-\w*c\b|\b(node|nodejs|bun|deno)(\.exe)?\s+(-r\s+\S+\s+|-\S+\s+)*(-[ep]{1,2}\b|--eval\b|--print\b|eval\s)/i, "会运行命令里内联的代码", "shell.inlineCode"],
+  [/\b(perl|ruby)\s+(-\S+\s+)*-\w*e\b|\bphp\s+(-\S+\s+)*-r\b|\b(lua[\d.]*|rscript)\s+(-\S+\s+)*-e\b|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)\b[^|;&\n]*<</i, "会运行命令里内联的代码", "shell.inlineCode"],
+  [/\b(powershell|pwsh)(\.exe)?(?![\w-])(?![^|;&\n]*\s-file\b)/i, "会运行命令里内联的代码", "shell.inlineCode"],
   // ssh-work 等带连字符的普通目录不是 ssh 命令。保留远程工具和 OpenSSH 辅助程序的审查。
-  [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器"],
-  [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
-  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件"],
-  [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],
+  [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器", "shell.remote"],
+  [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据", "shell.send"],
+  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件", "shell.install"],
+  [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥", "shell.secret"],
   outsideWriteRule,
-  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘"],
-  [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器"],
-  [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],
+  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘", "shell.disk"],
+  [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器", "shell.container"],
+  [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库", "shell.database"],
 ];
 
 // 远程联调「智能允许」的底线（harnessRemoteLinkDesign §16.3）：命中这几类时判断模型也不能放行，一律请主人确认。
@@ -458,7 +460,17 @@ function hasBoundedPathSubstring(haystack: string, target: string): boolean {
 }
 
 function isBotInternalProtectedTarget(target: string): boolean {
-  return /\/(?:\.agent|\.memory|bots\.json|\.coda\.json)$/.test(target) || target.includes("/.memory/");
+  return /\/(?:\.agent|\.memory|bots\.json|\.coda\.json)$/.test(target) || target.includes("/.memory/") || isSettingsTarget(target);
+}
+
+// Coda 设置、IM 连接与权限连接器的数据（docs/imConnectorDesign.md §8）：只能由主人在设置面板里改。
+export function isSettingsTarget(target: string): boolean {
+  return /\/(?:settings\.json|tooldata\/permissionconnector|tooldata\/qqofficial\/nativeqqmeta\.json|(?:qqofficial|qqonebot|permissionconnector)\.disabled)$/.test(target);
+}
+
+function protectedTargetReason(target: string): string {
+  if (isSettingsTarget(target)) return "会改动 Coda 的设置或 IM 连接数据，这些只能由主人在设置里改";
+  return isBotInternalProtectedTarget(target) ? "会改动或删除 Coda 内部受保护文件或目录" : "会改动或删除系统内置插件文件";
 }
 
 function blockedBuiltinPluginShellTarget(
@@ -485,7 +497,9 @@ function blockedBuiltinPluginShellTarget(
     if (cleanWs) baseCwds.add(cleanWs);
   }
   const expandedCommand = expandHomeVariables(command, home);
-  for (const match of expandedCommand.matchAll(/(?:\bcd|\bchdir|-C|--work-tree(?:=|\s+))\s*["']?([^\s"';|&<>)]+)/gi)) {
+  // 目录从去掉引号的文本里取，免得 cd ~/.co""da 这类写法只截到半个路径。
+  const unquotedCommand = expandHomeVariables(command.replace(/["']/g, ""), home);
+  for (const match of unquotedCommand.matchAll(/(?:\bcd|\bchdir|\bpushd|-C|--work-tree(?:=|\s+))\s*([^\s;|&<>)]+)/gi)) {
     const rawDir = match[1]?.trim();
     if (!rawDir || rawDir.startsWith("-")) continue;
     const resolvedDir = /^(?:\/|[a-z]:)/i.test(rawDir)
@@ -494,17 +508,20 @@ function blockedBuiltinPluginShellTarget(
     if (resolvedDir) baseCwds.add(resolvedDir);
   }
   const isDestructive = /\b(?:rm|rmdir|unlink|shred|srm|trash|rd|del|erase|remove-item|ri|mv|move)\b/i.test(command);
+  // 复制、解包、下载到目录：目标是设置文件所在的目录（如数据目录本身、-C、-d、cp 到 .）也算改设置。
+  const writesIntoDirectory = /\b(?:cp|install|rsync|tar|bsdtar|unzip|7z|7za|ditto|scp|ln|wget|copy|copy-item|cpi|xcopy|robocopy|expand-archive)\b/i.test(command);
+  const settingsParents = new Set<string>();
+  for (const item of normalizedProtected) {
+    const slash = item.lastIndexOf("/");
+    if (slash > 0 && isSettingsTarget(item)) settingsParents.add(item.slice(0, slash));
+  }
 
   for (const reading of readings(expandedCommand)) {
     const lowerReading = reading.replaceAll("\\", "/").toLowerCase();
     for (const target of normalizedProtected) {
-      if (hasBoundedPathSubstring(lowerReading, target)) {
-        return isBotInternalProtectedTarget(target)
-          ? "会改动或删除 Coda 内部受保护文件或目录"
-          : "会改动或删除系统内置插件文件";
-      }
+      if (hasBoundedPathSubstring(lowerReading, target)) return protectedTargetReason(target);
     }
-    if (!baseCwds.size) continue;
+    // 没有工作区与 cd 时相对路径无从解析，绝对路径照样核对。
     const rawTokens = reading.split(/[\s;|&<>()]+/).filter(Boolean);
     for (const rawToken of rawTokens) {
       const token = expandHomeVariables(rawToken.replace(/^(?:--\w[\w-]*=|-\w)/, "").replace(/^['"`]+|['"`]+$/g, ""), home);
@@ -516,11 +533,8 @@ function blockedBuiltinPluginShellTarget(
         const candidate = rawCand.replace(/\/(?:\*|\*\.\*|\.[*?])?$/, "").toLowerCase();
         if (!candidate) continue;
         const matchedProtected = normalizedProtected.find(target => candidate === target || candidate.startsWith(`${target}/`));
-        if (matchedProtected) {
-          return isBotInternalProtectedTarget(matchedProtected)
-            ? "会改动或删除 Coda 内部受保护文件或目录"
-            : "会改动或删除系统内置插件文件";
-        }
+        if (matchedProtected) return protectedTargetReason(matchedProtected);
+        if (writesIntoDirectory && settingsParents.has(candidate)) return protectedTargetReason(`${candidate}/settings.json`);
         if (isDestructive && containerParents.has(candidate)) {
           const hasPluginChild = normalizedProtected.some(target =>
             !isBotInternalProtectedTarget(target) && target.startsWith(`${candidate}/`),
@@ -549,16 +563,171 @@ export function reviewShellDeletion(command: string, home?: string, workspace?: 
     : { allow: true };
 }
 
-// 危险清单命中的全部原因（去重，按清单顺序）。
-export function shellDangerReasons(command: string, workspace?: string): string[] {
+function matchedDangerRules(command: string, workspace?: string) {
   const texts = readings(command);
   const maskedTexts = workspace ? texts.map(text => maskBoundWorkspacePaths(text, workspace)) : texts;
-  return [...new Set(dangerous.filter(rule => {
+  return dangerous.filter(rule => {
     const [pattern] = rule;
     const candidates = rule === outsideWriteRule ? maskedTexts : texts;
     return candidates.some(text => pattern.test(text));
-  }).map(([, reason]) => reason))];
+  });
 }
+
+// 危险清单命中的全部原因（去重，按清单顺序）。
+export function shellDangerReasons(command: string, workspace?: string): string[] {
+  return [...new Set(matchedDangerRules(command, workspace).map(([, reason]) => reason))];
+}
+
+// 危险清单命中的全部风险编码（去重，按清单顺序）。
+export function shellDangerCodes(command: string, workspace?: string): string[] {
+  return [...new Set(matchedDangerRules(command, workspace).map(([, , code]) => code))];
+}
+
+// 长期授权不覆盖的间接写法（docs/imConnectorDesign.md §8）：受保护路径只按命令原文核对，变量、命令替换、转义、
+// heredoc、通配、多次 cd、建链接、eval/source、解释器内联代码与管道交给 shell 都能把路径藏起来。这类命令记为
+// shell.opaque，只能逐次批准。用文件里的脚本或构建工具执行任意代码仍然不在此列，见设计文档的已知限制。
+const shellInterpreters = /^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua(?:jit)?|tclsh|osascript|pwsh|powershell|bash|sh|zsh|dash|ksh|fish|busybox|awk|gawk|mawk|nawk)$/;
+const indirectCommands = new Set(["eval", "source", ".", "exec", "xargs", "ln", "alias"]);
+const findActions = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/;
+// 包装命令：真正运行的是它后面的那个命令。
+const wrapperCommands = new Set(["sudo", "doas", "env", "command", "builtin", "nohup", "nice", "time", "timeout", "stdbuf", "ionice", "chrt", "taskset", "unbuffer"]);
+
+type PipeSegment = { text: string; piped: boolean };
+
+// 按引号外的 ; | & 换行切段，记下每段是不是接在单个 | 后面；引号没闭合返回 undefined。
+// 引号外以空白开头的 # 到行尾是注释，直接去掉。词中间夹引号（如 sett""ings）时 midQuote 为 true。
+function shellSegments(command: string): { segments: PipeSegment[]; midQuote: boolean } | undefined {
+  const segments: PipeSegment[] = [];
+  let current = "";
+  let piped = false;
+  let quote: "'" | "\"" | undefined;
+  let midQuote = false;
+  const separators = ";|&\n";
+  const boundary = (char: string | undefined) => char === undefined || /\s/.test(char) || separators.includes(char) || "=<>".includes(char);
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]!;
+    if (quote) {
+      current += char;
+      if (char === quote) {
+        quote = undefined;
+        const next = command[index + 1];
+        if (!boundary(next) && next !== ")") midQuote = true;
+      }
+      continue;
+    }
+    if (char === "'" || char === "\"") {
+      if (!boundary(command[index - 1]) && command[index - 1] !== "(") midQuote = true;
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "#" && (index === 0 || /\s/.test(command[index - 1]!))) {
+      while (index + 1 < command.length && command[index + 1] !== "\n") index++;
+      continue;
+    }
+    if (separators.includes(char)) {
+      const single = char === "|" && command[index + 1] !== "|" && command[index - 1] !== "|";
+      if (current.trim()) segments.push({ text: current.trim(), piped });
+      current = "";
+      piped = single;
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return undefined;
+  if (current.trim()) segments.push({ text: current.trim(), piped });
+  return { segments, midQuote };
+}
+
+// 去掉包装命令（及其选项、VAR=值），返回真正运行的命令名（不含目录）与其余的词。
+function unwrapCommand(words: string[]): { base: string; rest: string[] } {
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index]!;
+    const base = word.replace(/^.*\//, "");
+    if (/^\w+=/.test(word) || word.startsWith("-") || /^\d+(?:\.\d+)?[smhd]?$/.test(word) || wrapperCommands.has(base)) {
+      index++;
+      continue;
+    }
+    return { base, rest: words.slice(index + 1) };
+  }
+  return { base: "", rest: [] };
+}
+
+type ShellWord = { text: string; glob: boolean; group: boolean };
+
+// 一段命令按引号外的空白与重定向符号切词；通配与花括号只看引号外的字符。
+function segmentWords(text: string): ShellWord[] {
+  const words: ShellWord[] = [];
+  let word: ShellWord | undefined;
+  let quote: "'" | "\"" | undefined;
+  const push = () => { if (word) words.push(word); word = undefined; };
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else word!.text += char;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; word ??= { text: "", glob: false, group: false }; continue; }
+    if (/\s/.test(char) || char === ">" || char === "<") { push(); continue; }
+    word ??= { text: "", glob: false, group: false };
+    if ("*?[".includes(char)) word.glob = true;
+    if ("{}()".includes(char)) word.group = true;
+    word.text += char;
+  }
+  push();
+  // 只是比较或测试的方括号、网址里的 ? 不算通配。
+  for (const item of words) {
+    if (/^(?:\[\[?|\]\]?)$/.test(item.text) || /^[a-z][\w+.-]*:\/\//i.test(item.text)) item.glob = false;
+  }
+  return words;
+}
+
+function opaqueShellCommand(command: string): boolean {
+  if (/[$`\\]|<<|<\(|>\(/.test(command)) return true;
+  const parsed = shellSegments(command);
+  if (!parsed || parsed.midQuote) return true;
+  let sawCd = false;
+  for (const segment of parsed.segments) {
+    const parts = segmentWords(segment.text);
+    // 子 shell、花括号展开与命令组、引号外的通配都可能把路径藏起来。
+    if (parts.some(part => part.glob || part.group)) return true;
+    const { base, rest } = unwrapCommand(parts.map(part => part.text));
+    if (!base) continue;
+    if (indirectCommands.has(base)) return true;
+    if (base === "cd" || base === "pushd" || base === "chdir") {
+      const target = rest.find(word => !word.startsWith("-")) ?? "";
+      // 第二次起的相对 cd（.. 除外）按工作区核对会解析错，看不清最终在哪个目录。
+      if (sawCd && target && target !== ".." && target !== "-" && !/^(?:\/|~|[A-Za-z]:)/.test(target)) return true;
+      sawCd = true;
+    }
+    // 管道交给 shell 或解释器、又没给脚本文件：运行的是前面命令输出的代码。
+    if (segment.piped && shellInterpreters.test(base) && !rest.some(word => !word.startsWith("-") && word !== "-")) return true;
+    // shell 的 -c（含 -lc、-ec 等合写）：运行的是后面那串文本。
+    if (/^(?:bash|sh|zsh|dash|ksh|fish|busybox)$/.test(base)) {
+      const firstArg = rest.findIndex(word => !word.startsWith("-"));
+      const options = firstArg < 0 ? rest : rest.slice(0, firstArg);
+      if (options.some(word => /^-[a-z]*c[a-z]*$/i.test(word) || word === "--command")) return true;
+    }
+    if (/^(?:awk|gawk|mawk|nawk)$/.test(base) && rest.some(word => /\bsystem\s*\(|print\s*>|\|\s*"/.test(word))) return true;
+    if (base === "find" && rest.some(word => findActions.test(word))) return true;
+  }
+  // 解释器内联代码：危险清单已能认出（含包装命令、git 别名与 PowerShell），一并不进长期授权。
+  return matchedDangerRules(command).some(([, , code]) => code === "shell.inlineCode");
+}
+
+export function shellOpaqueCodes(command: string): string[] {
+  return opaqueShellCommand(command) ? ["shell.opaque"] : [];
+}
+
+// 风险编码的中文名，供授权卡与权限连接器设置显示。
+export const shellRiskCodeLabels: Readonly<Record<string, string>> = Object.fromEntries(
+  [
+    ...dangerous.map(([, reason, code]) => [code, reason.replace(/^会/, "")]),
+    ["shell.run", "运行命令"],
+    ["shell.opaque", "用变量、解释器内联代码等间接写法"],
+  ],
+);
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
 export function reviewShellDanger(command: string, workspace?: string): ShellReview {

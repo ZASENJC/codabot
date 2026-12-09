@@ -243,6 +243,15 @@ fn customMessage(r: &Value) -> Option<Value> {
             }
             item["parts"] = json!([{"id":format!("{id}:0"),"type":"tool","tool":{"id":id,"name":"codaNotice","args":args,"status":"success"}}]);
         }
+        ("custom", "codaGrantRequest") => {
+            // 权限连接器待批卡：卡片只带编号与摘要，详情与处理结果由前端按编号向权限连接器查询。
+            let requestId = trimmed(d, "requestId", 64)?;
+            let mut args = json!({"requestId":requestId,"source":trimmed(d, "source", 120)?,"label":trimmed(d, "label", 120)?});
+            if let Some(reason) = trimmed(d, "reason", 300) {
+                args["reason"] = json!(reason);
+            }
+            item["parts"] = json!([{"id":format!("{id}:0"),"type":"tool","tool":{"id":id,"name":"codaGrantRequest","args":args,"status":"success"}}]);
+        }
         ("custom_message", kind @ ("subAgentReport" | "codaGroupReport")) => {
             let details = &r["details"];
             let group = kind == "codaGroupReport";
