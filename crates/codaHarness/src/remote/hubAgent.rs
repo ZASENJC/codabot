@@ -29,7 +29,7 @@ impl RemoteHub {
             hostAlias: aliases.get(&view.hostId).cloned().unwrap_or_default(),
             terminalId: view.terminalId,
             hostId: view.hostId,
-            title: view.title,
+            title: term.agentTitle(),
             agent: view.agent,
             status: view.status,
             persistence: view.persistence,
