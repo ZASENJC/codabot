@@ -1,4 +1,5 @@
 import type { D1Database, D1PreparedStatement, Env, SourceKind, SourceRow } from "./bindings";
+import { syncSourceCatalog } from "./seed";
 import { canonicalizeUrl, clampText, makeItemId, parseTimestampMs } from "./sources";
 
 export interface ParsedFeedItem {
@@ -275,62 +276,6 @@ function parseV2ex(data: unknown, fallbackNow: number): ParsedFeedItem[] {
   return items;
 }
 
-function parseReddit(data: unknown, fallbackNow: number): ParsedFeedItem[] {
-  if (!data || typeof data !== "object") return [];
-  const listing = (data as Record<string, unknown>).data;
-  if (!listing || typeof listing !== "object") return [];
-  const children = Array.isArray((listing as Record<string, unknown>).children) ? ((listing as Record<string, unknown>).children as unknown[]) : [];
-  const items: ParsedFeedItem[] = [];
-  for (const child of children.slice(0, 20)) {
-    if (!child || typeof child !== "object") continue;
-    const post = (child as Record<string, unknown>).data;
-    if (!post || typeof post !== "object") continue;
-    const row = post as Record<string, unknown>;
-    if (row.stickied === true) continue;
-    const permalink = typeof row.permalink === "string" && row.permalink.startsWith("/")
-      ? `https://www.reddit.com${row.permalink}`
-      : "";
-    const url = typeof row.url === "string" && row.url.startsWith("http") ? row.url : permalink;
-    const title = typeof row.title === "string" ? clampText(decodeEntities(row.title), 260) : undefined;
-    if (!url || !title) continue;
-    items.push({
-      url,
-      originalTitle: title,
-      summary: clampText(typeof row.selftext === "string" ? decodeEntities(row.selftext) : undefined, 360),
-      author: typeof row.author === "string" ? row.author : undefined,
-      publishedAt: parseTimestampMs(row.created_utc, fallbackNow),
-      upstreamScore: typeof row.score === "number" ? row.score : 0,
-    });
-  }
-  return items;
-}
-
-function parseBilibili(data: unknown, fallbackNow: number): ParsedFeedItem[] {
-  if (!data || typeof data !== "object") return [];
-  const payload = (data as Record<string, unknown>).data;
-  if (!payload || typeof payload !== "object") return [];
-  const list = Array.isArray((payload as Record<string, unknown>).list) ? ((payload as Record<string, unknown>).list as unknown[]) : [];
-  const items: ParsedFeedItem[] = [];
-  for (const entry of list.slice(0, 15)) {
-    if (!entry || typeof entry !== "object") continue;
-    const video = entry as Record<string, unknown>;
-    const bvid = typeof video.bvid === "string" ? video.bvid : "";
-    const title = typeof video.title === "string" ? clampText(video.title, 260) : undefined;
-    if (!bvid || !title) continue;
-    const owner = video.owner && typeof video.owner === "object" ? (video.owner as Record<string, unknown>).name : undefined;
-    const stat = video.stat && typeof video.stat === "object" ? (video.stat as Record<string, unknown>).view : 0;
-    items.push({
-      url: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}`,
-      originalTitle: title,
-      summary: clampText(typeof video.desc === "string" ? video.desc : undefined, 360),
-      author: typeof owner === "string" ? owner : undefined,
-      publishedAt: parseTimestampMs(video.pubdate, fallbackNow),
-      upstreamScore: typeof stat === "number" ? Math.min(150, Math.round(stat / 5000)) : 0,
-    });
-  }
-  return items;
-}
-
 async function readBoundedText(response: Response): Promise<string | null> {
   const declared = Number(response.headers.get("content-length") ?? 0);
   if (Number.isFinite(declared) && declared > maxFeedBytes) return null;
@@ -426,21 +371,27 @@ async function parsePayload(
       return parseLobsters(json, now);
     case "v2exJson":
       return parseV2ex(json, now);
-    case "redditJson":
-      return parseReddit(json, now);
-    case "bilibiliJson":
-      return parseBilibili(json, now);
     default:
       return [];
   }
 }
 
+// 日报类订阅（如橘鸦 AI 早报）每期标题只有日期：改成「来源 月-日｜摘要第一条」，卡片上才看得出当天讲什么。
+function displayTitle(sourceName: string, parsed: ParsedFeedItem): string {
+  const date = /^\d{4}-(\d{2})-(\d{2})$/.exec(parsed.originalTitle.trim());
+  if (!date) return parsed.originalTitle;
+  const lead = parsed.summary?.split(/[；;]/)[0]?.trim();
+  return clampText(`${sourceName} ${date[1]}-${date[2]}${lead ? `｜${lead}` : ""}`, 260) ?? parsed.originalTitle;
+}
+
+// 每轮最多 12 个源：加上两个 HN 源各 10 次条目请求，正好落在 maxSubrequestsPerTick 内。
 export async function runCrawlCycle(
   db: D1Database,
   env: Env,
   now: number,
-  maxSources = 6,
+  maxSources = 12,
 ): Promise<CrawlReport> {
+  await syncSourceCatalog(db, now);
   const userAgent = env.NEWS_USER_AGENT?.trim() || "CodaNews/0.1 (+https://codabot.app)";
   const due = await db
     .prepare(
@@ -548,7 +499,7 @@ export async function runCrawlCycle(
               source.name,
               canonical,
               canonical,
-              parsed.originalTitle,
+              displayTitle(source.name, parsed),
               parsed.summary ?? null,
               parsed.author ?? null,
               parsed.publishedAt,

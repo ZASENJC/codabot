@@ -2,7 +2,7 @@ import { handleAdmin } from "./admin";
 import { handlePublicApi } from "./api";
 import type { Env, ExecutionContext, ScheduledController } from "./bindings";
 import { clusterAndScoreItems } from "./cluster";
-import { maybeFreezeDueEditions } from "./edition";
+import { amFreezeCron, maybeFreezeDueEditions, pmFreezeCron } from "./edition";
 import { runCrawlCycle } from "./fetcher";
 import { preprocessPendingItems } from "./preprocess";
 import { ensureSeeded } from "./seed";
@@ -67,13 +67,13 @@ export default {
     await ensureSeeded(env);
 
     let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
-    if (controller.cron === "15 0 * * *" || controller.cron === "15 10 * * *") {
+    if (controller.cron === amFreezeCron || controller.cron === pmFreezeCron) {
       await maybeFreezeDueEditions(env.DB, controller.cron, now, degraded);
       await bumpCacheVersion(env.DB, now);
       return;
     }
 
-    await runCrawlCycle(env.DB, env, now, 6);
+    await runCrawlCycle(env.DB, env, now);
     await clusterAndScoreItems(env.DB, now);
     const prep = await preprocessPendingItems(env.DB, env, now);
     degraded = degraded || prep.degraded;

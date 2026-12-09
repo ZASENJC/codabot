@@ -37,8 +37,8 @@ bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install�
 ## 定时任务、限额熔断与离线回退
 
 - **Cron Triggers（`wrangler.jsonc`）**：
-  - `*/30 * * * *`：按 `nextFetchAt` 增量拉取到期公开源（支持 RSS 2.0、Atom 1.0、JSON Feed 1.1 及公开 API；携带礼貌 `User-Agent`、`ETag` / `If-Modified-Since` 与指数退避/`Retry-After`），执行 URL 规范化去重、主题聚类与评分、快模型预处理及每日留存清理。
-  - `15 0 * * *` 与 `15 10 * * *`：分别冻结北京时间 08:15 早报与 18:15 晚报快照（按 `headline` / `modelsTools` / `funToys` / `communityBuzz` 四栏编排 8–12 条内容）。
+  - `*/30 * * * *`：先把 `src/sources.ts` 的官方信源目录同步到 D1（目录摘要未变时跳过；地址变更的源清空条件请求缓存并立即重抓，目录外旧源停用），再按 `nextFetchAt` 每轮最多拉取 12 个到期公开源（支持 RSS 2.0、Atom 1.0、JSON Feed 1.1 及公开 API；携带礼貌 `User-Agent`、`ETag` / `If-Modified-Since` 与指数退避/`Retry-After`），执行 URL 规范化去重、主题聚类与评分、快模型预处理及每日留存清理。
+  - `15 2 * * *` 与 `15 10 * * *`：分别冻结北京时间 10:15 早报与 18:15 晚报快照（与 `src/edition.ts` 的 `amFreezeCron` / `pmFreezeCron` 一致；冻结漏跑时由 30 分钟抓取按分钟补上）（按 `headline` / `modelsTools` / `funToys` / `communityBuzz` 四栏编排 8–12 条内容）。
 - **环境变量与密钥**：
   - 非敏感变量（`wrangler.jsonc` `vars`）：`NEWS_LLM_DAILY_CAP`（默认 `40`）、`NEWS_LLM_BATCH_LIMIT`（默认 `10`）、`NEWS_USER_AGENT`。
   - 机密绑定（通过 `wrangler secret put` 或本地 `.dev.vars` 注入）：`ADMIN_TOKEN`（管理员令牌，至少 32 字符）、可选 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`（OpenAI 兼容接口）。
