@@ -201,7 +201,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - 正文里的远端路径复用终端的路径识别（`terminalPaths.ts`），Ctrl / ⌘ 点击在远程文件查看器里打开。
 - 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。
 - 工作中发送按 CC 的排队行为（回车即排队并写 `queue-operation`）显示「排队中」，进会话后消失；停止按钮发 `Escape`；斜杠命令原样作为 `command` 发送；附件走现有上传（图片核对 `[Image #n]`）。
-- 终端输入框里已有半句时返回 `PROMPT_NOT_EMPTY`：中栏提示并提供「清空终端输入框后发送」或「去终端」，清空用 `Ctrl+U` 加退格循环（工作中也安全；不用 `Esc`，工作中会打断、空输入框连按两次会打开回退菜单），每轮核对输入框已空。
+- 终端输入框里已有半句时返回 `PROMPT_NOT_EMPTY`：中栏提示并提供「清空终端输入框后发送」或「去终端」，清空用 `Ctrl+U` 加退格循环（工作中也安全；不用 `Esc`，工作中会打断、空输入框连按两次会打开回退菜单），每轮核对输入框已空。后端按 `vt100` 单元格属性（SGR dim、中性灰前景与首字软件光标）把终端里的幽灵自动补全建议 / 占位文字视为空输入框，不误报 `PROMPT_NOT_EMPTY`，也不会在重按回车或回显确认时将其当成已输入正文；空闲时提取 CC 的幽灵补全（去掉 `↵ send` 等尾注并排除静态占位符）经 `term.live` 的 `suggestion` 同步到中栏输入框内以淡色展示，按 `Tab` 填入。
 - 草稿按会话记在本机（同 `acpDrafts.ts`），不含会话内容。
 
 ### 6.5 对话框（`TV-D6`）

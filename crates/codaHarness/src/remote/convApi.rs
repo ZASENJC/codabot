@@ -180,6 +180,9 @@ pub struct LiveView {
     /// 终端页脚上显示的当前思考强度（小写，如 `high`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 /// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。

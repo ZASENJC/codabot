@@ -21,9 +21,26 @@ const truncatedMin: usize = 5;
 const spinnerVerbMax: usize = 40;
 /// 对话框选项块内允许的相邻空行数。
 const blankGapMax: usize = 1;
+/// 幽灵自动补全建议的最大字符数（防止异常屏幕内容进入实时层）。
+const suggestionMaxChars: usize = 500;
 
 /// 选择箭头（光标所在选项行的行首标记）。
 const selectorGlyphs: &[char] = &['❯', '›', '>', '▶', '➤'];
+
+/// 输入框行尾可能附带的幽灵快捷键尾注（全部小写，仅在其单元格为幽灵样式时剥离）。
+const inlineGhostHints: &[&str] = &[
+    "tab to accept · ↵ send",
+    "tab to edit · ↵ send",
+    "tab · ↵ send",
+    "tab to accept",
+    "enter to send",
+    "↵ to send",
+    "⏎ to send",
+    "↵ send",
+    "⏎ send",
+    "↩ send",
+    "↵ accept",
+];
 
 /// 一个 CLI 的屏幕模式串（全部小写，除非另注）。
 pub(crate) struct Patterns {
@@ -54,8 +71,11 @@ pub(crate) struct Patterns {
 /// 输入框内容。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PromptBox {
+    /// 真实用户输入（纯幽灵自动补全或静态占位符时为空串）。
     pub text: String,
     pub empty: bool,
+    /// CLI 在空输入框里给出的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。
+    pub suggestion: Option<String>,
     /// 折叠粘贴占位的最大编号（无编号的 CLI 为个数）。
     pub pastedMax: u32,
     pub imageMax: u32,
@@ -86,22 +106,35 @@ fn patternsOf(adapter: Adapter) -> Option<&'static Patterns> {
     }
 }
 
-/// 由当前屏判定状态。`generic` 恒为 `unknown`。
+/// 由当前屏纯文本判定状态（无单元格样式；单测用）。`generic` 恒为 `unknown`。
+#[cfg(test)]
 pub(crate) fn observe(adapter: Adapter, contents: &str) -> Observation {
-    let Some(p) = patternsOf(adapter) else { return Observation::unknown(adapter) };
     let rows: Vec<&str> = contents.split('\n').collect();
-    let boxed = findBox(&rows, p);
-    if let Some(dialog) = detectDialog(&rows, p, boxed) {
+    observeRows(adapter, &rows, None)
+}
+
+/// 由 `vt100::Screen`（含单元格样式）判定状态：按物理行与单元格属性区分真实用户输入和暗淡/灰色的幽灵自动补全或占位文字。
+pub(crate) fn observeScreen(adapter: Adapter, screen: &vt100::Screen) -> Observation {
+    let cols = screen.size().1.get();
+    let ownedRows: Vec<String> = screen.rows(0, cols).collect();
+    let rows: Vec<&str> = ownedRows.iter().map(String::as_str).collect();
+    observeRows(adapter, &rows, Some(screen))
+}
+
+fn observeRows(adapter: Adapter, rows: &[&str], screen: Option<&vt100::Screen>) -> Observation {
+    let Some(p) = patternsOf(adapter) else { return Observation::unknown(adapter) };
+    let boxed = findBox(rows, p);
+    if let Some(dialog) = detectDialog(rows, p, boxed) {
         let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
         return Observation { view, dialog: Some(dialog), prompt: None, recognized: true };
     }
     let Some(boxed) = boxed else { return Observation::unknown(adapter) };
-    let busy = isBusy(&rows, boxed, p);
+    let busy = isBusy(rows, boxed, p);
     let state = if busy { AgentState::Working } else { AgentState::Idle };
     Observation {
         view: AgentView { adapter, state, dialog: None },
         dialog: None,
-        prompt: Some(readPrompt(&rows, boxed, p)),
+        prompt: Some(readPrompt(adapter, rows, boxed, p, screen)),
         recognized: true,
     }
 }
@@ -191,7 +224,7 @@ fn isPlaceholder(lower: &str, p: &Patterns) -> bool {
     if p.placeholders.contains(&lower) {
         return true;
     }
-    if p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre) && lower.ends_with('"')) {
+    if p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre) && (lower.ends_with('"') || lower.ends_with('…') || lower.ends_with("..."))) {
         return true;
     }
     // 窄终端里 TUI 会把占位文字末尾截成 `...` 或 `…`（如 agy 的 `accept-edits mode: file edits auto-app...`）
@@ -202,6 +235,343 @@ fn isPlaceholder(lower: &str, p: &Patterns) -> bool {
         return true;
     }
     false
+}
+
+/// 静态占位文案（如 `Try "…"`、`Press up to edit queued messages`）：虽是幽灵样式但不当作可按 Tab 填入的自动补全建议。
+fn isStaticPlaceholder(ghost: &str, p: &Patterns) -> bool {
+    let lower = ghost.trim().to_lowercase();
+    if isPlaceholder(&lower, p) || p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre)) {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "type a message"
+            | "type a message..."
+            | "type a message…"
+            | "type your message"
+            | "type your message..."
+            | "type your message…"
+            | "type / for commands"
+            | "ask claude"
+            | "ask claude..."
+            | "ask claude…"
+            | "what should claude do instead?"
+    ) || lower.starts_with("? for ")
+        || lower.starts_with("press up to edit")
+}
+
+/// 单元格前景色是否为暗淡中性灰（覆盖深/浅色真彩主题、256 色量化与 ANSI 亮黑 `\x1b[90m`）。
+fn isMutedColor(color: vt100::Color) -> bool {
+    match color {
+        vt100::Color::Default => false,
+        vt100::Color::Idx(8) => true,
+        vt100::Color::Idx(59 | 102 | 145) => true,
+        vt100::Color::Idx(237..=249) => true,
+        vt100::Color::Idx(_) => false,
+        vt100::Color::Rgb(r, g, b) => {
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let avg = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+            max - min <= 24 && (55..=182).contains(&avg)
+        }
+    }
+}
+
+/// 单元格是否为幽灵 / 占位暗淡样式：SGR dim（`\x1b[2m`）或非加粗的中性灰前景。
+fn isGhostCell(cell: &vt100::Cell, lineBg: vt100::Color) -> bool {
+    if cell.bold() {
+        return false;
+    }
+    if cell.dim() {
+        return true;
+    }
+    (cell.bgcolor() == lineBg || cell.inverse()) && isMutedColor(cell.fgcolor())
+}
+
+/// 单元格是否为 TUI 在输入框首字上绘制的软件光标（反显或不同于行底色的背景块）。
+fn isCursorCell(cell: &vt100::Cell, lineBg: vt100::Color) -> bool {
+    cell.inverse() || cell.bgcolor() != lineBg
+}
+
+fn isWideChar(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD
+    )
+}
+
+/// 把窄终端里软折行的幽灵建议重新接成单行（两端都是宽字符时不插空格）。
+fn joinWrappedLines(lines: &[String]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let normalized = line.replace('\u{a0}', " ");
+        let trimmed = normalized.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            let tight = out.chars().last().is_some_and(isWideChar) && trimmed.chars().next().is_some_and(isWideChar);
+            if !tight {
+                out.push(' ');
+            }
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+#[derive(Clone)]
+struct StyledCell<'a> {
+    col: u16,
+    width: u16,
+    text: &'a str,
+    ghost: bool,
+    cursor: bool,
+    blank: bool,
+}
+
+fn trimTrailingBlankCells(cells: &mut Vec<StyledCell<'_>>) {
+    while cells.last().is_some_and(|c| c.blank) {
+        cells.pop();
+    }
+}
+
+/// 行背景基准色：从行尾向左取第一个非反显空白格的背景色，避免受首字光标或高亮块影响。
+fn rowBackground(screen: &vt100::Screen, row: u16, cols: u16) -> vt100::Color {
+    for col in (0..cols).rev() {
+        if let Some(cell) = screen.cell(row, col)
+            && !cell.inverse()
+            && (!cell.has_contents() || cell.contents().chars().all(char::is_whitespace))
+        {
+            return cell.bgcolor();
+        }
+    }
+    vt100::Color::Default
+}
+
+/// 输入框首行提示符与紧跟空白之后的起始列。
+fn promptStartCol(screen: &vt100::Screen, row: u16, cols: u16, glyph: char) -> Option<u16> {
+    let mut col = 0u16;
+    while col < cols {
+        let cell = screen.cell(row, col)?;
+        if cell.is_wide_continuation() {
+            col += 1;
+            continue;
+        }
+        if !cell.has_contents() || cell.contents().chars().all(char::is_whitespace) {
+            col += if cell.is_wide() { 2 } else { 1 };
+            continue;
+        }
+        let mut chars = cell.contents().chars();
+        if chars.next() != Some(glyph) || chars.next().is_some() {
+            return None;
+        }
+        col += if cell.is_wide() { 2 } else { 1 };
+        if let Some(next) = screen.cell(row, col)
+            && (!next.has_contents() || next.contents().chars().all(char::is_whitespace))
+        {
+            col += if next.is_wide() { 2 } else { 1 };
+        }
+        return Some(col);
+    }
+    None
+}
+
+/// 输入框续行正文起始列（与 `row.strip_prefix("  ").unwrap_or(row.trim_start())` 一致）。
+fn contStartCol(screen: &vt100::Screen, row: u16, cols: u16) -> u16 {
+    let isSpace = |col: u16| screen.cell(row, col).is_some_and(|c| !c.has_contents() || c.contents() == " ");
+    if cols >= 2 && isSpace(0) && isSpace(1) {
+        return 2;
+    }
+    let mut col = 0u16;
+    while col < cols {
+        let Some(cell) = screen.cell(row, col) else { break };
+        if !cell.has_contents() || cell.contents().chars().all(char::is_whitespace) {
+            col += if cell.is_wide() { 2 } else { 1 };
+        } else {
+            break;
+        }
+    }
+    col
+}
+
+/// 从单元格序列末尾剥离由 CLI 附带的幽灵快捷键尾注（如右侧对齐的 `↵ send`、`Tab to accept`）。
+/// 只有当该尾注与前文以空白隔开（或在行首）且尾注内每个非空单元格都是幽灵样式时才剥离，不误伤用户正常输入。
+fn stripTrailingGhostHint(cells: &mut Vec<StyledCell<'_>>) {
+    for _ in 0..2 {
+        trimTrailingBlankCells(cells);
+        if cells.is_empty() {
+            return;
+        }
+        let mut lower = String::new();
+        let mut starts = Vec::with_capacity(cells.len());
+        for cell in cells.iter() {
+            starts.push(lower.len());
+            if cell.blank {
+                lower.push(' ');
+            } else {
+                for ch in cell.text.chars() {
+                    if ch == '\u{a0}' {
+                        lower.push(' ');
+                    } else {
+                        for lc in ch.to_lowercase() {
+                            lower.push(lc);
+                        }
+                    }
+                }
+            }
+        }
+        let matchedStart = inlineGhostHints
+            .iter()
+            .find_map(|hint| {
+                let cut = lower.len().checked_sub(hint.len())?;
+                (lower.is_char_boundary(cut) && &lower[cut..] == *hint).then_some(cut)
+            })
+            .and_then(|byteStart| {
+                let cellIdx = starts.iter().position(|&pos| pos == byteStart)?;
+                let sepOk = cellIdx == 0 || cells[cellIdx - 1].blank;
+                sepOk.then_some(cellIdx)
+            })
+            .or_else(|| {
+                let last = cells.len() - 1;
+                let isReturnGlyph = matches!(cells[last].text, "↵" | "⏎" | "↩");
+                let farRight = last >= 2 && cells[last - 1].blank && cells[last - 2].blank;
+                (isReturnGlyph && farRight).then_some(last)
+            });
+        let Some(cellIdx) = matchedStart else { return };
+        if !cells[cellIdx..].iter().filter(|c| !c.blank).all(|c| c.ghost) {
+            return;
+        }
+        cells.truncate(cellIdx);
+        trimTrailingBlankCells(cells);
+    }
+}
+
+/// 按单元格样式读取输入框：区分真实用户输入与暗淡/灰色的幽灵自动补全或占位文字。
+fn readPromptStyled(
+    adapter: Adapter,
+    screen: &vt100::Screen,
+    span: BoxSpan,
+    p: &Patterns,
+    pastedMax: u32,
+    imageMax: u32,
+    hasAttachment: bool,
+) -> Option<PromptBox> {
+    let cols = screen.size().1.get();
+    let mut startCol0 = 0u16;
+    let mut rowCells: Vec<Vec<StyledCell<'_>>> = Vec::new();
+    for (i, r) in (span.top + 1..span.bottom).enumerate() {
+        let rowIdx = u16::try_from(r).ok()?;
+        let lineBg = rowBackground(screen, rowIdx, cols);
+        let startCol = if i == 0 {
+            let col = promptStartCol(screen, rowIdx, cols, p.promptGlyph)?;
+            startCol0 = col;
+            col
+        } else {
+            contStartCol(screen, rowIdx, cols)
+        };
+        let mut cells = Vec::new();
+        for col in startCol..cols {
+            let Some(cell) = screen.cell(rowIdx, col) else { continue };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let raw = if cell.has_contents() { cell.contents() } else { " " };
+            let blank = !cell.has_contents() || raw.chars().all(char::is_whitespace);
+            let width = if cell.is_wide() { 2 } else { 1 };
+            let ghost = !blank && isGhostCell(cell, lineBg);
+            let cursor = !blank && !ghost && isCursorCell(cell, lineBg);
+            cells.push(StyledCell { col, width, text: raw, ghost, cursor, blank });
+        }
+        stripTrailingGhostHint(&mut cells);
+        rowCells.push(cells);
+    }
+    while rowCells.last().is_some_and(Vec::is_empty) {
+        rowCells.pop();
+    }
+
+    let firstNonBlank = rowCells
+        .iter()
+        .enumerate()
+        .find_map(|(ri, cells)| cells.iter().enumerate().find(|(_, c)| !c.blank).map(|(ci, c)| (ri, ci, c)));
+    let Some((firstRow, firstIdx, firstCell)) = firstNonBlank else {
+        return Some(PromptBox { text: String::new(), empty: !hasAttachment, suggestion: None, pastedMax, imageMax });
+    };
+
+    // Ink / CC 会在空输入框的幽灵建议首字上画反显/色块软件光标，其余字符为暗淡/灰色；
+    // 只有当后续紧邻且至少有一个非空单元格、且所有其余非空单元格均为幽灵样式时，才把首字光标视作幽灵建议的一部分。
+    let leadingCursor = firstRow == 0 && firstCell.col == startCol0 && firstCell.cursor;
+    let mut otherNonBlank = 0usize;
+    let mut otherAllGhost = true;
+    for (ri, cells) in rowCells.iter().enumerate() {
+        for (ci, cell) in cells.iter().enumerate() {
+            if cell.blank || (ri == firstRow && ci == firstIdx) {
+                continue;
+            }
+            otherNonBlank += 1;
+            if !cell.ghost {
+                otherAllGhost = false;
+                break;
+            }
+        }
+        if !otherAllGhost {
+            break;
+        }
+    }
+    let cursorFollowsTightly = !leadingCursor
+        || rowCells[0][firstIdx + 1..]
+            .iter()
+            .find(|c| !c.blank)
+            .is_none_or(|next| next.col <= firstCell.col.saturating_add(firstCell.width).saturating_add(1));
+    let allGhost = !hasAttachment
+        && ((firstCell.ghost && otherAllGhost) || (leadingCursor && otherNonBlank > 0 && otherAllGhost && cursorFollowsTightly));
+
+    if allGhost {
+        let lines: Vec<String> = rowCells
+            .iter()
+            .map(|cells| cells.iter().map(|c| c.text).collect::<String>().trim_end().to_owned())
+            .collect();
+        let ghostText = joinWrappedLines(&lines);
+        let suggestion = (adapter == Adapter::ClaudeCode
+            && !ghostText.is_empty()
+            && ghostText.chars().count() <= suggestionMaxChars
+            && !isStaticPlaceholder(&ghostText, p))
+            .then_some(ghostText);
+        return Some(PromptBox { text: String::new(), empty: true, suggestion, pastedMax, imageMax });
+    }
+
+    // 存在真实用户输入时，剥离行尾可能紧随的幽灵内联补全，避免污染回显比对与草稿文本
+    if !hasAttachment {
+        while let Some(cells) = rowCells.last_mut() {
+            while cells.last().is_some_and(|c| c.blank || c.ghost) {
+                cells.pop();
+            }
+            if cells.is_empty() {
+                rowCells.pop();
+            } else {
+                break;
+            }
+        }
+    }
+    let lines: Vec<String> = rowCells
+        .iter()
+        .map(|cells| cells.iter().map(|c| c.text).collect::<String>().trim_end().to_owned())
+        .collect();
+    let text = lines.join("\n");
+    let lower = text.trim().to_lowercase();
+    let empty = !hasAttachment && (text.trim().is_empty() || isPlaceholder(&lower, p));
+    Some(PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax })
 }
 
 /// 输入框上方的媒体附件数量（如 agy 的 `▸ 📎 1 media attached (...)`）。
@@ -216,7 +586,7 @@ fn countMediaAttached(rows: &[&str], top: usize) -> u32 {
     best
 }
 
-fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {
+fn readPrompt(adapter: Adapter, rows: &[&str], span: BoxSpan, p: &Patterns, screen: Option<&vt100::Screen>) -> PromptBox {
     let mut lines: Vec<String> = Vec::new();
     for (i, row) in rows[span.top + 1..span.bottom].iter().enumerate() {
         let body = if i == 0 { stripGlyph(row, p.promptGlyph).unwrap_or("") } else { row.strip_prefix("  ").unwrap_or(row.trim_start()) };
@@ -226,15 +596,21 @@ fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {
         lines.pop();
     }
     let text = lines.join("\n");
-    let lower = text.trim().to_lowercase();
-    let placeholder = isPlaceholder(&lower, p);
     let folded = text.to_lowercase();
     let pastedMax = countPlaceholders(&folded, p.pasted, p.pastedNumbered);
     let mut imageMax = countPlaceholders(&folded, p.image, true);
     if p.mediaAttached {
         imageMax = imageMax.max(countMediaAttached(rows, span.top));
     }
-    PromptBox { empty: text.trim().is_empty() || placeholder, text, pastedMax, imageMax }
+    let hasAttachment = pastedMax > 0 || imageMax > 0;
+    if let Some(screen) = screen
+        && let Some(styled) = readPromptStyled(adapter, screen, span, p, pastedMax, imageMax, hasAttachment)
+    {
+        return styled;
+    }
+    let lower = text.trim().to_lowercase();
+    let empty = !hasAttachment && (text.trim().is_empty() || isPlaceholder(&lower, p));
+    PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax }
 }
 
 /// 折叠占位：带编号时取最大编号，否则取个数。

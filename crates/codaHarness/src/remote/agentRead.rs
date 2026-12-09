@@ -1,7 +1,6 @@
 //! 本地 Harness 的只读与等待类工具（设计 §5.3–§5.5、§8.2）：读屏 `vpsTerminalSnapshot`、
 //! 零轮询等待 `vpsTerminalWait`、会话记录 `vpsAgentTranscript` 与非交互执行 `vpsExec`。
 
-use super::adapter::observe;
 use super::agentApi::{
     AgentSnapshot, ChangedRow, Cursor, ExecRequest, ExecResult, SnapshotRequest, SnapshotView, TranscriptPage, TranscriptRequest, WaitFor,
     WaitReason, WaitRequest, WaitResult, historyLinesMax, waitDefaultMs, waitMaxMs,
@@ -48,7 +47,8 @@ impl RemoteHub {
     /// `vpsTerminalSnapshot`
     pub async fn agentSnapshot(&self, terminalId: &str, request: SnapshotRequest) -> Result<AgentSnapshot, RemoteError> {
         let term = self.terminals.get(terminalId)?;
-        let now = term.screenNow();
+        let adapter = term.agentView().adapter;
+        let (now, obs) = term.observeScreen(adapter);
         let rows = screenRows(&now.contents);
         let changedRows = request.sinceFrameSeq.and_then(|since| term.ctx().changedSince(since, &rows)).map(|idx| {
             idx.into_iter().filter_map(|i| rows.get(i).map(|text| ChangedRow { row: i as u16, text: (*text).to_owned() })).collect()
@@ -62,8 +62,7 @@ impl RemoteHub {
                 if history.is_empty() { now.contents.clone() } else { format!("{history}\n{}", now.contents) }
             }
         };
-        let adapter = term.agentView().adapter;
-        let dialog = (adapter != Adapter::Generic).then(|| observe(adapter, &now.contents).dialog).flatten();
+        let dialog = (adapter != Adapter::Generic).then_some(obs.dialog).flatten();
         Ok(AgentSnapshot {
             terminalId: terminalId.to_owned(),
             text,

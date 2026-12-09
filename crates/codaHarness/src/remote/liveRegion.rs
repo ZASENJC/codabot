@@ -2,7 +2,8 @@
 //! 转圈行（动词、耗时、token 数）、正在生成的正文（TV0 实测 CC 会逐行画出，比会话记录早数秒）、运行中工具的输出尾部、
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
-use super::adapter::{observe, promptBoxTop};
+use super::adapter::promptBoxTop;
+use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, Event};
 use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
 use super::RemoteHub;
@@ -491,9 +492,14 @@ fn stripOptionLead(line: &str) -> &str {
     rest.strip_prefix('✔').map_or(rest, str::trim_start).trim()
 }
 
-/// 等待主人时屏幕上的编号菜单（TV5）：选项与指纹来自适配器的对话框识别，说明取选项之上的文字（去掉框线）。
+/// 等待主人时屏幕上的编号菜单（单测辅助：由纯文本转给 [`dialogViewFrom`]）。
+#[cfg(test)]
 pub(crate) fn dialogView(adapter: Adapter, contents: &str) -> Option<LiveDialog> {
-    let info = observe(adapter, contents).dialog?;
+    super::adapter::observe(adapter, contents).dialog.and_then(dialogViewFrom)
+}
+
+/// 由已有适配器对话框结果构造中栏卡片视图（与 `observeScreen` 共用同一份屏幕观察，避免指纹漂移）。
+pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
     if info.options.len() < 2 {
         return None;
     }
@@ -546,11 +552,11 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             continue;
         }
         let agent = term.agentView();
-        let screen = term.screenNow();
+        let (screen, obs) = term.observeScreen(agent.adapter);
         // 不看 `alternateScreen`：受管 tmux 客户端本身就画在备用屏上
         let mut live = match agent.state {
             AgentState::Working => extract(agent.adapter, &screen.contents, screen.cols),
-            AgentState::AwaitingHuman => dialogView(agent.adapter, &screen.contents).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
+            AgentState::AwaitingHuman => obs.dialog.and_then(dialogViewFrom).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
             _ => None,
         };
         if let Some(mode) = footerMode(agent.adapter, &screen.contents) {
@@ -565,6 +571,11 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         let background = footerBackground(agent.adapter, &screen.contents);
         if !background.is_empty() {
             live.get_or_insert_with(LiveView::default).background = background;
+        }
+        if obs.view.state == AgentState::Idle
+            && let Some(suggestion) = obs.prompt.and_then(|p| p.suggestion)
+        {
+            live.get_or_insert_with(LiveView::default).suggestion = Some(suggestion);
         }
         if sent && live == last {
             continue;

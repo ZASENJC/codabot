@@ -1467,6 +1467,8 @@ export interface HarnessConvLive {
   model?: string;
   /** 终端页脚上显示的当前思考强度（小写，如 `high`）。 */
   effort?: string;
+  /** 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。 */
+  suggestion?: string;
 }
 
 /** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */

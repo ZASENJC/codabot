@@ -2,7 +2,7 @@
 //! 并识别用户在 shell 里手动启动的 `claude` / `codex` / `agy`；同时负责定位会话记录文件。
 
 use super::RemoteHub;
-use super::adapter::{Observation, observe};
+use super::adapter::Observation;
 use super::api::{Adapter, AgentState, AgentView, TerminalStatus};
 use super::procTree::{self, ProcSnapshot};
 use super::terminal::Terminal;
@@ -90,10 +90,9 @@ fn decide(term: &Terminal, obs: &Observation) -> AgentView {
 /// 观察当前屏并发布；返回屏幕特征是否被识别。
 fn observeNow(term: &Terminal) -> (bool, u64) {
     let adapter = term.agentView().adapter;
-    let screen = term.screenNow();
+    let (screen, mut obs) = term.observeScreen(adapter);
     let rows: Vec<&str> = screen.contents.split('\n').collect();
     term.ctx().recordRows(screen.frameSeq, &rows);
-    let mut obs = observe(adapter, &screen.contents);
     obs.view = decide(term, &obs);
     let recognized = obs.recognized;
     let view = obs.view;

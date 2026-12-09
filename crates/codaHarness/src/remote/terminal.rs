@@ -2,6 +2,7 @@
 //! 提供 now / plain / seen 屏幕视图、2000 行回滚、`frameSeq` 与 `watch` 通知，按 `inputSeq` 去重排序写入输入（设计 §4.2、§4.3）。
 
 use super::RemoteError;
+use super::adapter::{Observation, observeScreen};
 use super::agentCtx::AgentCtx;
 use super::api::{
     Adapter, AgentState, AgentView, ControlView, Event, InputAck, InputEncoding, InputOrigin, Launch, OpenedBy,
@@ -505,6 +506,19 @@ impl Terminal {
     /// `now` 视图：当前屏文字、光标与 `frameSeq`。
     pub fn screenNow(&self) -> ScreenNow {
         self.state.lock().screen.now()
+    }
+
+    /// 用当前屏（含单元格属性）观察适配器状态与输入框。
+    pub(crate) fn observe(&self, adapter: Adapter) -> Observation {
+        observeScreen(adapter, self.state.lock().screen.screen())
+    }
+
+    /// 同一帧内同时取得 `ScreenNow` 与带单元格属性的观察结果。
+    pub(crate) fn observeScreen(&self, adapter: Adapter) -> (ScreenNow, Observation) {
+        let st = self.state.lock();
+        let now = st.screen.now();
+        let obs = observeScreen(adapter, st.screen.screen());
+        (now, obs)
     }
 
     /// `plain` 视图：自上次清屏标记以来绘制的文字（已去转义）。

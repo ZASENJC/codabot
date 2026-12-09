@@ -213,17 +213,20 @@
         </div>
 
         <div class="senderBody">
-          <div class="senderInput">
+          <div class="senderInput ccSenderInput">
             <textarea
               ref="textareaRef"
               v-model="text"
               class="ccTextarea"
               rows="1"
-              :placeholder="placeholder"
+              :placeholder="ghostDisplay ? '' : placeholder"
               :disabled="inputDisabled"
               :aria-label="`发给 ${brandName}`"
+              @compositionstart="composing = true"
+              @compositionend="composing = false"
               @keydown="onKeydown"
               @paste="onPaste" />
+            <div v-if="ghostDisplay" class="ccGhostOverlay" aria-hidden="true"><span class="ccGhostBody"><span v-if="ghostDisplay.prefix" class="ccGhostPrefix">{{ ghostDisplay.prefix }}</span><span class="ccGhostText">{{ ghostDisplay.suffix }}</span></span><kbd class="ccGhostTab">Tab</kbd></div>
           </div>
 
           <div
@@ -496,6 +499,8 @@ const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
 const text = ref("");
+const composing = ref(false);
+const dismissedSuggestion = ref("");
 const attachments = ref<File[]>([]);
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
@@ -552,6 +557,22 @@ const liveQueued = computed<string[]>(previous => {
   const next = live.value?.queued ?? [];
   if (previous && previous.length === next.length && previous.every((item, index) => item === next[index])) return previous;
   return next;
+});
+// 同步远端 Claude Code 空输入框里的幽灵自动补全建议，输入框为空或输入了前缀时淡色展示，按 Tab 填入。
+const liveSuggestion = computed(() => (idle.value && !isAgy.value && !awaiting.value ? conv.value?.live?.suggestion?.trim() ?? "" : ""));
+const activeSuggestion = computed(() => (liveSuggestion.value && liveSuggestion.value !== dismissedSuggestion.value ? liveSuggestion.value : ""));
+const ghostDisplay = computed(() => {
+  const suggestion = activeSuggestion.value;
+  if (!suggestion || inputDisabled.value || composing.value) return null;
+  const draft = text.value;
+  if (!draft) return { prefix: "", suffix: suggestion, full: suggestion };
+  if (draft.includes("\n") || draft.length >= suggestion.length) return null;
+  if (!suggestion.toLowerCase().startsWith(draft.toLowerCase())) return null;
+  const suffix = suggestion.slice(draft.length);
+  return { prefix: draft, suffix, full: `${draft}${suffix}` };
+});
+watch(liveSuggestion, next => {
+  if (next !== dismissedSuggestion.value) dismissedSuggestion.value = "";
 });
 
 /** 当前回合（最后一条用户消息之后）会话记录里的正文，规范化后用于比对。 */
@@ -1192,14 +1213,36 @@ async function onStop() {
   if (!result.ok) toast.error(result.message);
 }
 
+function acceptSuggestion() {
+  const full = ghostDisplay.value?.full;
+  if (!full) return;
+  text.value = full;
+  expandComposer(true);
+  void nextTick(() => {
+    autoGrow();
+    const el = textareaRef.value;
+    if (el) el.setSelectionRange(full.length, full.length);
+  });
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
+    event.preventDefault();
+    acceptSuggestion();
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     if (canSend.value) void submit();
-  } else if (event.key === "Escape" && working.value && !text.value) {
-    event.preventDefault();
-    void onStop();
+  } else if (event.key === "Escape" && !text.value) {
+    if (working.value) {
+      event.preventDefault();
+      void onStop();
+    } else if (activeSuggestion.value) {
+      event.preventDefault();
+      dismissedSuggestion.value = activeSuggestion.value;
+    }
   }
 }
 
@@ -1295,6 +1338,10 @@ function onPickImages(event: Event) {
 function autoGrow() {
   const el = textareaRef.value;
   if (!el) return;
+  if (!text.value) {
+    el.style.height = "";
+    return;
+  }
   el.style.height = "auto";
   el.style.height = `${Math.min(164, el.scrollHeight)}px`;
 }
@@ -1352,6 +1399,7 @@ watch(draftSlotKey, (next, previous) => {
   });
   const pending = conflict.value;
   conflict.value = null;
+  dismissedSuggestion.value = "";
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
   if (previous && props.store.replacements.get(previous) === next) return;
   const leaving = { text: text.value, files: [...attachments.value] };
@@ -1869,6 +1917,94 @@ defineExpose({ focusInput, fillPrompt });
   .ccModelLogo {
     width: 15px;
     height: 15px;
+  }
+
+  .ccSenderInput {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+
+    > .ccTextarea,
+    > .ccGhostOverlay {
+      grid-area: 1 / 1;
+      margin: 0;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 400;
+      line-height: 22px;
+      letter-spacing: normal;
+      overflow-wrap: break-word;
+    }
+
+    > .ccTextarea {
+      position: relative;
+      z-index: 2;
+    }
+
+    > .ccGhostOverlay {
+      position: relative;
+      z-index: 1;
+      box-sizing: border-box;
+      width: 100%;
+      min-width: 0;
+      max-height: 164px;
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .ccGhostPrefix {
+      color: transparent;
+    }
+
+    .ccGhostText {
+      color: var(--uiTextTertiary);
+      opacity: 0.72;
+    }
+
+    .ccGhostTab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      height: 18px;
+      padding: 0 5px;
+      border: 1px solid var(--uiBorderDefault);
+      border-radius: var(--uiRadiusXs, 4px);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextTertiary);
+      font-family: var(--uiFontMono);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      opacity: 0.85;
+    }
+  }
+
+  &.harnessCollapsed .ccSenderInput > .ccGhostOverlay {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 42px;
+    padding: 10px 44px 10px 14px;
+
+    .ccGhostBody {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  &.harnessExpanded .ccSenderInput > .ccGhostOverlay {
+    display: block;
+    min-height: 36px;
+    padding: 10px 14px 4px 14px;
+    white-space: pre-wrap;
+
+    .ccGhostTab {
+      margin-left: 6px;
+      vertical-align: 1px;
+    }
   }
 }
 

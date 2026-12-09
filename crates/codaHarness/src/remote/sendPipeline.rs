@@ -1,11 +1,11 @@
 //! `vpsTerminalSend`（设计 §5.4–§5.6）：发送前检查 `planSend` 与消息流水线 `agentSend`。
 //! 所有写入经 [`Terminal::writeAsHarness`]：每一步校验控制权凭据，真人收回时立即停下，不再回车，已进入输入框的文字保留。
 
-use super::adapter::{Observation, observe};
+use super::adapter::Observation;
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
 use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
-use super::liveRegion::{dialogView, footerMode, pickerEffort};
+use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort};
 use super::ptyChannel::claudeEfforts;
 use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
@@ -108,7 +108,7 @@ fn isConfirm(act: &Act) -> bool {
 }
 
 fn freshObs(term: &Terminal) -> Observation {
-    observe(term.agentView().adapter, &term.screenNow().contents)
+    term.observe(term.agentView().adapter)
 }
 
 fn endedError() -> RemoteError {
@@ -598,7 +598,7 @@ impl Flow<'_> {
         let adapter = self.adapter();
         let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
         let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model"));
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model"));
         let changed = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         // 重画中途的半帧可能认不出选择器：等一小会儿指纹一致的那一帧，等不到才算画面变了
         let same = || picker().filter(|d| d.fingerprint == fingerprint && d.selected.is_some());
@@ -646,7 +646,7 @@ impl Flow<'_> {
             self.clearPrompt().await?;
         }
         self.command("/model").await?;
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let Some(opened) = self.waitFor(pickerOpenWait, picker).await? else {
             return Err(RemoteError::conflict("PICKER_NOT_SHOWN", "发出 /model 后没有等到模型选择器，请在终端里查看"));
         };
@@ -664,7 +664,7 @@ impl Flow<'_> {
         let adapter = self.adapter();
         let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
         let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         self.settleDialog().await?;
         if let Some(name) = target.model.as_deref() {
@@ -687,8 +687,7 @@ impl Flow<'_> {
     /// 把选择器的高亮移到第 `index` 项（每按一次方向键等高亮变化）。
     async fn movePicker(&self, index: usize) -> Result<(), RemoteError> {
         let term = self.term;
-        let adapter = self.adapter();
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         for _ in 0..pickMovesMax {
             let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
@@ -729,8 +728,7 @@ impl Flow<'_> {
     /// 出错后关掉自己打开的模型选择器（`Esc` 保留原模型）；关不掉也不再报错，终端里照常可见。
     async fn closePicker(&self) {
         let term = self.term;
-        let adapter = self.adapter();
-        let open = || dialogView(adapter, &term.screenNow().contents).is_some_and(|d| d.picker.as_deref() == Some("model"));
+        let open = || freshObs(term).dialog.and_then(dialogViewFrom).is_some_and(|d| d.picker.as_deref() == Some("model"));
         if !open() || !self.lease.valid() {
             return;
         }
@@ -860,6 +858,9 @@ impl Flow<'_> {
         let shown = self
             .waitFor(timeout, || {
                 let p = freshObs(term).prompt?;
+                if p.empty {
+                    return None;
+                }
                 let flat = squash(&p.text);
                 ((flat.contains(tail) && flat.chars().count() > base.len) || p.pastedMax > base.pasted).then_some(())
             })
