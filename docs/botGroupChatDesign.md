@@ -1,6 +1,6 @@
 # Coda Bot 群聊架构设计（无主持 / 实时共享房间）
 
-> 状态：设计定稿（规划中，待协作者审阅后启动阶段 0）  
+> 状态：设计已确认（规划中，阶段 0 尚未开工）  
 > 目标：彻底移除「群聊主持（Host LLM）/ Router」调度层，将 Coda Bot 群聊重构为**去中心化、实时共享上下文、成员自治、流式并发、带消息引用、独立队列、两段式防抖合并与抢占重定向**的原生群聊架构；同时把涉及底层的 5 项能力抽象为全仓通用基础设施，避免群聊私有补丁。
 
 ---
@@ -42,7 +42,7 @@
 - **D7（全宿主统一的成员级轻互斥）**：经通用 `ActivityRegistry` 协调单聊 / 群聊 / 定时 / QQ——后台调用（例行任务、单聊 `messageBot`、QQ）遇忙 `try_acquire` 立即返回 `409 EBUSY`（例行任务按 `busyRetryMs` 顺延，杜绝 AB-BA 死锁）；主人单聊页面直发提示忙态并支持可取消等待。
 - **D8（保留群聊例行任务）**：群聊 `timers` 到点后直接投递进 `GroupRoom`（绕过防抖，按 `@` 直达或全员自决，使用成员自身模型，`botTimers.vue` 对群聊隐藏执行模型选择器）。
 - **D9（两段式防抖：2s 请求前防抖 + 15s 未提交态掐断合并）**：同时解决快节奏连发与慢节奏补句（详见 §4.2）。
-- **D10（强措辞职责自决 + 时效感知 + 锚定窗口）**：暂不列出其他群成员身份，强措辞打破模型过度服务惯性；成员出队与收尾前核对最新群进展，过期即简答或 `[NO_REPLY]`；上下文采用 20–30 条锚定窗口 + 滚动群纪要 + `room` 记忆。
+- **D10（强措辞职责自决 + 时效感知 + 锚定窗口）**：成员只拿到同伴名单（名字与 `@` 写法，用于 `@` 同伴与 `interruptGroupMember`，见 §4.7 第 5 条），不列同伴的人设与职责，强措辞打破模型过度服务惯性；成员出队与收尾前核对最新群进展，过期即简答或 `[NO_REPLY]`；上下文采用 20–30 条锚定窗口 + 滚动群纪要 + `room` 记忆。
 - **D11（成员强行打断重定向 + 原队列过时标记）**：群成员经 `interruptGroupMember` 切断本群另一成员正在进行的任务并插队头注入新提示；对原队列早于本次打断的旧项打 `preempted: true` 标记（详见 §4.5）。
 - **D12（短超时 `askUser`）**：在线群聊开放 `askUser`（例行任务关闭），经通用 `QuestionChannel` 超时能力设为 **`180s`（3 分钟）**；安全授权卡不可被同伴打断，`askUser` 卡片可被同伴 `interruptGroupMember` 关闭并注明打断者（详见 §4.6）。
 - **D13（V1 折中 C1 + V2 演进 C2）**：V1 成员单循环直接干活，在多步工具链间隙经 `replyInGroup` 顺手回话（C1）；V2 在同一套队列骨架上扩展按需异步后台任务（C2），V1 预留 5 处缝隙（详见 §6）。
@@ -53,7 +53,7 @@
 
 为避免给群聊写私有补丁，以下 5 项底层能力作为 `codaRuntime` 通用底座建设，供单聊、群聊、Work、Harness、Science 与未来 V2 后台任务共用：
 
-1. **`Interactions` 通用超时与结算事件**：`QuestionChannel` 原生支持 `timeout: Option<Duration>`（单聊 `None` 维持 1800s，群聊 `Some(180s)`），在 `interactions.rs` 为 `Slot::Question` 启用 `deadline`；任意卡片超时/取消/打断/回答统一发射 `questionSettled { callId, reason, interruptedBy?, taskId? }`；超时向 `askUser` 返回正常结果（`timedOut: true, skipped: true`，不走 `isError`），前端静默吸收已关卡片的竞态提交 `404`。
+1. **`Interactions` 通用超时与结算事件**：`QuestionChannel` 原生支持 `timeout: Option<Duration>`（单聊传 `None`，通道本身不设超时，仍只受 `askUser` 工具层现有的 1800s 超时约束；群聊传 `Some(180s)`），在 `interactions.rs` 为 `Slot::Question` 启用 `deadline`；任意卡片超时/取消/打断/回答统一发射 `questionSettled { callId, reason, interruptedBy?, taskId? }`；超时向 `askUser` 返回正常结果（`timedOut: true, skipped: true`，不走 `isError`），前端静默吸收已关卡片的竞态提交 `404`。
 2. **`ActivityRegistry` 全局资源活动租约表**：按资源键（`memberFile` 等）统一替代散落的 `isSessionActive`、`hasActiveBotThreads`、`groupBus` 检查；支持 `try_acquire`（后台/定时/单聊 `messageBot` 立即 409）与可取消等待（页面直发），并在 V2 平滑拆分为「聊天槽 + 工作区写租约」。
 3. **通用流式思考链过滤器（`ThinkingStreamFilter`）**：下沉到 `codaRuntime` 事件层，统一流式剥离原生 `Event::Thinking` 与文本混入的 `<think>`/`<thinking>`/`<thought>`、`vet_context:` 草稿前缀；群聊只需在其后挂载极薄的 `[NO_REPLY]` 首字门控。
 4. **通用 `SnapshotStream` 订阅原语**：封装「单调 `eventId` + 先 `subscribe()` 再锁拍首帧全量快照 + 丢弃 `<= snapshotEventId` + 20s 心跳 + 30–50ms 合批 + `RecvError::Lagged` 自动重发快照」，慢网络绝不反压业务 worker。
@@ -100,7 +100,7 @@
 1. **纯内存成员回合 + 工具边界实时注入**：
    - 成员单次回合跑在 `History::newMemory` + `Kernel::memoryOnly`；
    - 包装 `ToolHost::execute`，每次工具执行完成即将返回 `ToolResult` 前（`request_required == true`），拉取 Room Log `(lastSeenSeq + 1 ..= latestSeq)`，过滤 `ownEntryIds`（本轮自写 `memberAck`/`memberMidReply` ID，绝不漏消息与自回声），以 `SteeringMessage::Custom { custom_type: "codaGroupLiveUpdate", display: false }` 写入 `TurnInput`；纯生成无工具阶段绝不向 `TurnInput` 推送（杜绝幽灵续轮）；
-   - `<group_live_updates>` 区分 `memberAck`（处理中）、`memberMidReply`（中途回复）与 `memberReply`（已回复 `#N`）。
+   - `<group_live_updates>` 区分 `memberAck`（处理中）、`memberMidReply`（中途回复）与 `memberReply`（已回复 `#N`）；期间成员名表有变化（改名、加人、移出）时一并附上新的 `<group_members>`（§4.7 第 5 条）。
 2. **锚定窗口 + 滚动群纪要 + `room` 记忆（D10）**：
    - 默认投影最近 **20–30 条**并按块锚定截断（超 40 条整体前移一档，保护 Prompt Cache）；更早历史由后台按冷却维护 `codaGroupSummary` 滚动纪要并配合 `room` 记忆检索；
    - `GroupRoom` 级共享 `owner` + `room` 置顶记忆快照；非视觉模型遇图片附件降级为文本占位。
@@ -122,7 +122,7 @@
 
 ### 4.5 成员强行打断与重定向同伴任务（`interruptGroupMember`，D11）
 
-1. **工具契约**：`interruptGroupMember(member, reason, instruction)`（仅群成员开放，禁打断自己，不干涉 `RoomDebounce`）。
+1. **工具契约**：`interruptGroupMember(member, reason, instruction)`（仅群成员开放，禁打断自己，不干涉 `RoomDebounce`）。`member` 取同伴名单（§4.7 第 5 条）中的写法：`名字`、`名字(cd-<uuid>)` 或 `cd-<uuid>`，宿主按与 `@` 解析相同的实时成员名表解析为成员文件；重名未带 `cd-<uuid>`、无匹配或指向已移出成员时直接返回错误，绝不猜测目标。
 2. **单 `MemberWorker` 串行不变量与时序**：
    - **Step 1（状态锁内 CAS）**：目标 `idle` 或仅排队未启动 → 不计级联打断，按高优先级入队返回 `status: "targetIdleQueued"`；目标处于 `waitingPermission`（安全授权卡）→ 拒绝打断；目标处于 `waitingAskUser` → 允许打断并通过通用 `questionSettled { reason: "interrupted", interruptedBy }` 关窗；按 `activeRunId` 做 CAS 防并发双杀。
    - **Step 2（公开留痕 + 同临界区打标与 `push_front`）**：经 `RoomLogWriter` 落盘 `memberInterrupt` 拿到 `interruptSeq`；立即在 `RoomStateLock` 内把目标队列中早于 `interruptSeq` 的旧项统一标 `preempted: true`（附 `preemptedBy: { interruptSeq, byName, reason }` 提示语，保留不丢），将新提示 `push_front` 进队头，标记 `active.interruptedBy` 并触发 `memberCancel.cancel()`。
@@ -137,9 +137,10 @@
 ### 4.7 群成员系统提示词设计
 
 1. **去自报家门**：去掉 `introduce yourself`，明确界面已显示头像和名字，严禁正文开头写 `我是XX：`、`XX：`。
-2. **强措辞职责自决门控（`addressed == false` 时注入，不暴露其他成员身份）**：打破通用助手惯性，明确默认动作是 `[NO_REPLY]`，仅当明确命中自己名字、人设职责或绑定工作区时才认领；绝不越界热心代劳、给半吊子建议或回复「这不归我管但你可以…」。
+2. **强措辞职责自决门控（`addressed == false` 时注入，不暴露同伴的人设与职责）**：打破通用助手惯性，明确默认动作是 `[NO_REPLY]`，仅当明确命中自己名字、人设职责或绑定工作区时才认领；绝不越界热心代劳、给半吊子建议或回复「这不归我管但你可以…」。
 3. **时效感知**：出队或收尾前核对最新群消息（特别是带 `preempted` 标记的旧项），发现主人已换话题、取消或推翻原前提时简短表态或 `[NO_REPLY]`，绝不按过期前提继续干活或 `@` 同伴。
 4. **任务前必先应答 + 中途回话指引**：调工具前先输出一句简短自然应答（≤40 字）；多步任务中途遇实时追问可用 `replyInGroup` 顺手回应而不中断主任务。
+5. **同伴名单（只给名字）**：每回合注入 `<group_members>`，列出除本人外的全部当前成员，每人只有名字与 `@` 写法（重名时附 `(cd-<uuid>)` 区分），不含人设、职责、模型与工作区；这是成员 `@` 同伴与调用 `interruptGroupMember` 的唯一目标来源，`botGroupMembers` 仍对群成员禁开（§4.8）。名单取自 `GroupRoom` 的实时成员名表；回合进行中发生改名、加人或移出时，在下一个工具边界随 `codaGroupLiveUpdate` 下发新名单（§4.3），已移出的成员不可再被 `@` 或打断。
 
 ### 4.8 安全红线、工具登记边界与跨端守卫
 
