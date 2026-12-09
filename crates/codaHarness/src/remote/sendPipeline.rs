@@ -268,17 +268,36 @@ fn modelKey(text: &str) -> String {
 }
 
 /// 在选择器的选项里找目标模型：名称完全一致优先，其次按名称开头匹配（别名 `opus` 对 `Opus 5.5`、`default` 对 `Default (recommended)`），
-/// 最后按名称里含有它。
-/// 模型全名（`claude-opus-5-5`）先去掉 `claude-` 前缀与日期后缀再比。
+/// 最后按名称里含有它。同时兼容 `claude-opus-5-5-20261001` 与 `agy` 的 `gemini-4-neon-high` / `gemini-pro-orchestrator-neon`。
 fn matchModel(options: &[String], target: &str) -> Option<usize> {
-    let trimmed = target.trim().trim_start_matches("claude-");
+    let trimmed = target.trim();
     let trimmed = trimmed.rsplit_once('-').filter(|(_, tail)| tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit())).map_or(trimmed, |(head, _)| head);
-    let want = modelKey(trimmed);
-    if want.is_empty() {
-        return None;
+    let noEffort = trimmed.rsplit_once('-').filter(|(_, tail)| claudeEfforts.contains(tail)).map_or(trimmed, |(head, _)| head);
+    let mut candidates = vec![modelKey(noEffort)];
+    if let Some(rest) = noEffort.strip_prefix("claude-") {
+        candidates.push(modelKey(rest));
     }
+    if noEffort.to_ascii_lowercase().contains("orchestrator") {
+        candidates.push("orchestrator".to_owned());
+    }
+    candidates.retain(|c| !c.is_empty());
     let labels: Vec<String> = options.iter().map(|o| modelKey(&optionLabel(o))).collect();
-    labels.iter().position(|l| *l == want).or_else(|| labels.iter().position(|l| l.starts_with(&want))).or_else(|| labels.iter().position(|l| l.contains(&want)))
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l == want) {
+            return Some(i);
+        }
+    }
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l.starts_with(want)) {
+            return Some(i);
+        }
+    }
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l.contains(want)) {
+            return Some(i);
+        }
+    }
+    None
 }
 
 impl RemoteHub {
@@ -532,8 +551,8 @@ impl Flow<'_> {
     /// `MODE_UNAVAILABLE`。屏幕上有对话框时不按（`Shift+Tab` 在权限菜单里另有含义）。
     async fn switchMode(&self, target: &str) -> Result<String, RemoteError> {
         let adapter = self.adapter();
-        if adapter != Adapter::ClaudeCode {
-            return Err(RemoteError::conflict("MODE_UNKNOWN", "只有 Claude Code 终端能切权限模式"));
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::conflict("MODE_UNKNOWN", "只有 Claude Code 与 Antigravity 终端能切权限模式"));
         }
         let original = footerMode(adapter, &self.term.screenNow().contents).ok_or_else(|| RemoteError::conflict("MODE_UNKNOWN", "终端页脚上没认出权限模式"))?;
         if self.cycleMode(target).await? {
@@ -572,11 +591,13 @@ impl Flow<'_> {
         }
     }
 
-    /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后按 `s`（只改本会话）。
-    /// 绝不按回车：回车会把所选模型存成新会话的默认值。
+    /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后确认
+    /// （CC 按 `s` 只改本会话、绝不回车；`agy` 选择器只有 `Enter` 确认）。
     async fn pickModel(&self, index: usize, fingerprint: &str) -> Result<(), RemoteError> {
         let term = self.term;
         let adapter = self.adapter();
+        let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
+        let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
         let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model"));
         let changed = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         // 重画中途的半帧可能认不出选择器：等一小会儿指纹一致的那一帧，等不到才算画面变了
@@ -590,10 +611,10 @@ impl Flow<'_> {
             let now = self.waitFor(pickWait, same).await?.ok_or_else(changed)?;
             let selected = now.selected.ok_or_else(changed)?;
             if selected == index {
-                self.write(b"s").await?;
+                self.write(confirmBytes).await?;
                 return match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
                     Some(()) => Ok(()),
-                    None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+                    None => Err(RemoteError::conflict("PICK_NOT_APPLIED", format!("按 {confirmName} 后模型选择器没有关闭，请在终端里确认"))),
                 };
             }
             let key = if selected < index { "Down" } else { "Up" };
@@ -605,23 +626,26 @@ impl Flow<'_> {
     }
 
     /// 直接切换模型与思考强度（§6.6）：空闲时发 `/model`，等选择器出现；按名称找到目标、方向键移过去，再按 `←` / `→`
-    /// 把思考强度调到目标，核对后按 `s`（只改本会话，绝不回车——回车会存成新会话的默认值）。中途出错按 `Esc` 关掉选择器。
+    /// 把思考强度调到目标，核对后确认（CC 按 `s` 只改本会话、绝不回车；`agy` 按回车确认）。中途出错按 `Esc` 关掉选择器。
     async fn switchModel(&self, target: &ModelSwitch, clear: bool) -> Result<ModelSwitched, RemoteError> {
-        if self.adapter() != Adapter::ClaudeCode {
-            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 终端能切换模型"));
+        let adapter = self.adapter();
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 与 Antigravity 终端能切换模型"));
         }
         let term = self.term;
         let known = || Some(freshObs(term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
         match self.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(term).view.state) {
             AgentState::Idle => {}
             AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "终端上有对话框，先作答再切换模型")),
-            _ => return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在工作，回合结束后再切换模型")),
+            _ => {
+                let name = if adapter == Adapter::Agy { "Antigravity" } else { "Claude Code" };
+                return Err(RemoteError::conflict("AGENT_BUSY", format!("{name} 正在工作，回合结束后再切换模型")));
+            }
         }
         if clear {
             self.clearPrompt().await?;
         }
         self.command("/model").await?;
-        let adapter = self.adapter();
         let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let Some(opened) = self.waitFor(pickerOpenWait, picker).await? else {
             return Err(RemoteError::conflict("PICKER_NOT_SHOWN", "发出 /model 后没有等到模型选择器，请在终端里查看"));
@@ -638,6 +662,8 @@ impl Flow<'_> {
     async fn adjustPicker(&self, models: Vec<String>, target: &ModelSwitch) -> Result<ModelSwitched, RemoteError> {
         let term = self.term;
         let adapter = self.adapter();
+        let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
+        let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
         let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         self.settleDialog().await?;
@@ -651,10 +677,10 @@ impl Flow<'_> {
         let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
         let model = now.selected.and_then(|i| now.options.get(i)).map(|line| optionLabel(line)).unwrap_or_default();
         let effort = pickerEffort(&term.screenNow().contents);
-        self.write(b"s").await?;
+        self.write(confirmBytes).await?;
         match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
             Some(()) => Ok(ModelSwitched { model, effort, models }),
-            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", format!("按 {confirmName} 后模型选择器没有关闭，请在终端里确认"))),
         }
     }
 

@@ -174,6 +174,12 @@ pub struct LiveView {
     /// 终端页脚上的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`），供固定任务条在启动记录已翻出本页时仍提示。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<String>,
+    /// 终端页脚上显示的当前模型名称（如 `agy` 页脚的 `Gemini 4 Neon`），供新会话首条回复之前与切模型后即时反映。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 终端页脚上显示的当前思考强度（小写，如 `high`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。
@@ -294,12 +300,19 @@ pub struct ConvSubagent {
     pub truncated: bool,
 }
 
-/// 中栏 CC 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。
+fn defaultConvAdapter() -> super::api::Adapter {
+    super::api::Adapter::ClaudeCode
+}
+
+/// 中栏远程 TUI 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CcSession {
-    /// 中栏会话 id（即 CC 的 `--session-id`）。
+    /// 中栏会话 id（CC 为 `--session-id`，`agy` 新建时为本机索引 id、首条消息后由 `lastSessionId` 指向真实 conversation UUID）。
     pub sessionId: String,
+    /// 所属 CLI 适配器（缺省为 `claudeCode`，兼容已有索引文件）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
     pub hostId: String,
     /// 远端工作目录。
     pub cwd: String,
@@ -333,12 +346,15 @@ pub struct CcSessionList {
     pub sessions: Vec<CcSession>,
 }
 
-/// `POST /cc/sessions`：在远端新建一个 CC 会话（新开受管 tmux 终端，`launch: claudeCode`）。
+/// `POST /cc/sessions`：在远端新建一个中栏 TUI 会话（受管 tmux 终端，`claudeCode` 或 `agy`）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcCreate {
     pub hostId: String,
     pub cwd: String,
+    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -384,6 +400,9 @@ pub struct CcAttach {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcHistoryRequest {
     pub cwd: String,
+    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
 }
 
 /// `POST /hosts/:hostId/cc/history`：远端某目录下的 CC 会话（续接用，TV5）。

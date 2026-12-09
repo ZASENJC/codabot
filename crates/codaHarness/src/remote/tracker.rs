@@ -225,6 +225,12 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
         let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
         return transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await;
     }
+    if adapter == Adapter::Agy
+        && let Some(sid) = term.ctx().sessionId.as_deref()
+        && let Some(found) = transcript::locateAgyBySessionId(hub, hostId, sid).await
+    {
+        return Some(found);
+    }
     let snap = procTree::snapshot(hub, term).await.ok()?;
     let (found, proc) = snap.findAgent()?;
     if found != adapter {

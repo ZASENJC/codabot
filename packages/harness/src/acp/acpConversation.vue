@@ -18,6 +18,10 @@
 
       <!-- 未安装 / 不可用引导卡 -->
       <div v-else-if="status && !status.available" class="acpCenterCard">
+        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        </div>
         <div class="acpCardHead">
           <icon-terminal-2 :size="20" aria-hidden="true" />
           <h3>未检测到官方 Antigravity CLI（agy）</h3>
@@ -48,6 +52,10 @@
       <!-- 已安装但未登录官方认证引导卡（C-3：凭据零接触，完全委派 agy） -->
       <div v-else-if="status && status.authState === 'authRequired'" class="acpAuthStage">
         <div class="acpAuthCard" role="region" aria-label="登录官方 Antigravity 账号">
+          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+          </div>
           <div class="acpAuthIconBox" aria-hidden="true">
             <modelIcon v-if="modelIcon" model="gemini" :size="24" />
             <icon-sparkles v-else :size="22" />
@@ -116,6 +124,10 @@
 
       <!-- 空会话欢迎态 -->
       <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
+        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        </div>
         <div class="acpBadgeLine">
           <span class="acpEnginePill">Antigravity · ACP v1</span>
           <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
@@ -697,6 +709,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   switchToCoda: [];
+  switchToRemoteAgy: [];
   sessionCreated: [sessionId: string];
 }>();
 
@@ -1692,6 +1705,46 @@ defineExpose({ focusInput, fillPrompt });
     flex-direction: column;
     align-items: center;
     gap: var(--uiSpace10);
+  }
+
+  .acpLocationSwitch {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    margin-bottom: var(--uiSpace4);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+
+    .acpLocationBtn {
+      height: 26px;
+      padding: 0 var(--uiSpace12);
+      border: none;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontLabel);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(.active) {
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiBgSurface);
+        color: var(--uiTextPrimary);
+        font-weight: 500;
+        box-shadow: var(--uiShadowXs, 0 1px 2px rgb(0 0 0 / 0.06));
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--uiFocusRing, var(--uiBrand));
+        outline-offset: 1px;
+      }
+    }
   }
 
   .acpBadgeLine {

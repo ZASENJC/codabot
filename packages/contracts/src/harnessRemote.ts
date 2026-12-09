@@ -1463,6 +1463,10 @@ export interface HarnessConvLive {
   mode?: string;
   /** 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`）。 */
   background?: string[];
+  /** 终端页脚上显示的当前模型名称（如 `agy` 页脚的 `Gemini 4 Neon`）。 */
+  model?: string;
+  /** 终端页脚上显示的当前思考强度（小写，如 `high`）。 */
+  effort?: string;
 }
 
 /** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
@@ -1524,9 +1528,14 @@ export interface HarnessConvComposeOutcome {
   models?: string[];
 }
 
-/** 中栏 CC 会话索引的一项（本机只存元数据）。 */
+/** 中栏远程 TUI 会话支持的适配器（与 `HarnessRemoteAdapter` 中接入中栏的子集一致）。 */
+export type HarnessCcAdapter = "claudeCode" | "agy";
+
+/** 中栏远程 TUI 会话索引的一项（本机只存元数据）。 */
 export interface HarnessCcSession {
   sessionId: string;
+  /** 所属 CLI 适配器；缺省按 `claudeCode` 处理（兼容旧索引）。 */
+  adapter?: HarnessCcAdapter;
   hostId: string;
   cwd: string;
   tmuxSession?: string;
@@ -1546,10 +1555,12 @@ export interface HarnessCcSessionList {
   sessions: HarnessCcSession[];
 }
 
-/** `POST /cc/sessions`：在远端新建 CC 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
+/** `POST /cc/sessions`：在远端新建中栏远程 TUI 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
 export interface HarnessCcCreate {
   hostId: string;
   cwd: string;
+  /** 目标 CLI 适配器（缺省 `claudeCode`）。 */
+  adapter?: HarnessCcAdapter;
   project?: string;
   cols?: number;
   rows?: number;
@@ -1575,7 +1586,13 @@ export interface HarnessCcAttach {
   project?: string;
 }
 
-/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd }`）：远端某目录下最近的 CC 会话。 */
+/** `POST /hosts/:hostId/cc/history` 的正文。 */
+export interface HarnessCcHistoryRequest {
+  cwd: string;
+  adapter?: HarnessCcAdapter;
+}
+
+/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd, adapter? }`）：远端最近的 Claude Code（按目录）或 Antigravity（按主机）会话。 */
 export interface HarnessCcHistory {
   items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
 }

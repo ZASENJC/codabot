@@ -3,6 +3,8 @@
 //! 解析一律宽容：未知记录类型与坏行跳过；格式随 CLI 版本变化，只读确定存在的字段（TV0 实测，§13）。
 
 use super::convApi::{ConvBody, ConvEntry, ConvMeta};
+use super::ptyChannel::claudeEfforts;
+use super::transcript::{Format, agyUserRequest, stripAgyTimestamps};
 use serde_json::{Map, Value, json};
 
 /// 截断上限：给事件与分页用；按偏移另取全文时不截断。
@@ -155,6 +157,7 @@ pub(crate) fn switchNote(text: &str) -> (Option<String>, Option<String>) {
 }
 
 /// 一行记录 → 条目（`offset` 为该行起始偏移）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mapLine(line: &str, offset: u64, limits: Limits) -> Vec<ConvEntry> {
     let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
     mapRecord(&rec, offset, limits)
@@ -582,20 +585,174 @@ fn queueBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
 
 /// 一段字节里的完整行 → 条目（只到最后一个换行），同时合并元数据；返回（条目，消耗的字节数）。
 /// 单行超过 `maxLine` 且没有换行时整段跳过，避免卡死（这种记录只可能是巨大的工具输出）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mapChunk(data: &[u8], startOffset: u64, limits: Limits, meta: &mut ConvMeta) -> (Vec<ConvEntry>, usize) {
+    mapChunkFor(Format::Claude, data, startOffset, limits, meta)
+}
+
+/// 按会话格式把一段字节里的完整行映射成展示级条目并合并元数据。
+pub(crate) fn mapChunkFor(format: Format, data: &[u8], startOffset: u64, limits: Limits, meta: &mut ConvMeta) -> (Vec<ConvEntry>, usize) {
     let mut entries = Vec::new();
     let mut consumed = 0usize;
     let mut rest = data;
     while let Some(nl) = rest.iter().position(|b| *b == b'\n') {
         let line = String::from_utf8_lossy(&rest[..nl]);
         if let Ok(rec) = serde_json::from_str::<Value>(&line) {
-            foldMeta(&rec, meta);
-            entries.extend(mapRecord(&rec, startOffset + consumed as u64, limits));
+            foldMetaFor(format, &rec, meta);
+            entries.extend(mapRecordFor(format, &rec, startOffset + consumed as u64, limits));
         }
         consumed += nl + 1;
         rest = &rest[nl + 1..];
     }
     (entries, consumed)
+}
+
+pub(crate) fn mapLineFor(format: Format, line: &str, offset: u64, limits: Limits) -> Vec<ConvEntry> {
+    let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    mapRecordFor(format, &rec, offset, limits)
+}
+
+fn foldMetaFor(format: Format, rec: &Value, meta: &mut ConvMeta) -> bool {
+    match format {
+        Format::Claude => foldMeta(rec, meta),
+        Format::Agy => foldAgyMeta(rec, meta),
+        Format::Codex => false,
+    }
+}
+
+fn mapRecordFor(format: Format, rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
+    match format {
+        Format::Claude => mapRecord(rec, offset, limits),
+        Format::Agy => mapAgyRecord(rec, offset, limits),
+        Format::Codex => Vec::new(),
+    }
+}
+
+/// 从 `agy` 的模型标识拆分思考强度后缀（如 `gemini-4-neon-high` → `Some("high")`）。
+fn agyEffortSuffix(model: &str) -> Option<&str> {
+    let (_, tail) = model.rsplit_once('-')?;
+    claudeEfforts.contains(&tail).then_some(tail)
+}
+
+/// 从 `agy` 首条用户提问提取会话标题（单行，去控制字符，截断至 80 字符）。
+pub(crate) fn agyTitleFromContent(content: &str) -> Option<String> {
+    let req = agyUserRequest(content);
+    let line = req.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let clean: String = line.chars().filter(|c| !c.is_control()).take(80).collect();
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn foldAgyMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
+    let before = meta.clone();
+    match str(rec, "type") {
+        Some("PLANNER_RESPONSE") => {
+            if let Some(model) = str(rec, "model").filter(|m| !m.is_empty() && m.len() < 128) {
+                meta.model = Some(model.to_owned());
+                if let Some(effort) = agyEffortSuffix(model) {
+                    meta.effort = Some(effort.to_owned());
+                }
+            }
+            let input = rec.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cached = rec.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let total = input + cached;
+            if total > 0 {
+                meta.contextTokens = Some(total);
+            }
+        }
+        Some("USER_INPUT") if str(rec, "source") != Some("SYSTEM") && rec.get("step_index").and_then(Value::as_u64) == Some(0) => {
+            if meta.title.is_none()
+                && let Some(title) = str(rec, "content").and_then(agyTitleFromContent)
+            {
+                meta.title = Some(title);
+            }
+        }
+        _ => {}
+    }
+    *meta != before
+}
+
+/// `agy` 的 `tool_calls[].args` 字段值通常是 JSON 编码的字符串（如 `"\"/abs/path\""`），解一层 JSON 还原为类型化值。
+fn decodeAgyArgs(args: &Value) -> Value {
+    let Some(obj) = args.as_object() else { return args.clone() };
+    let mut out = Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        let decoded = match v.as_str() {
+            Some(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| v.clone()),
+            None => v.clone(),
+        };
+        out.insert(k.clone(), decoded);
+    }
+    Value::Object(out)
+}
+
+fn mapAgyRecord(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
+    let at = str(rec, "created_at").map(str::to_owned);
+    let stepIndex = rec.get("step_index").and_then(Value::as_u64);
+    let mut bodies = Vec::new();
+    match str(rec, "type") {
+        Some("USER_INPUT") => {
+            if str(rec, "source") == Some("SYSTEM") {
+                return Vec::new();
+            }
+            let raw = str(rec, "content").map(agyUserRequest).unwrap_or("");
+            let images = rec.get("media").and_then(Value::as_array).map_or(0, |a| a.len() as u32);
+            if !raw.is_empty() || images > 0 {
+                bodies.push(ConvBody::User { text: clip(raw, limits.text).0, images, queued: false });
+            }
+        }
+        Some("PLANNER_RESPONSE") => {
+            if let Some(thinking) = str(rec, "thinking").map(str::trim).filter(|t| !t.is_empty()) {
+                bodies.push(ConvBody::Thinking { text: clip(thinking, limits.text).0 });
+            }
+            if let Some(content) = str(rec, "content").map(str::trim).filter(|t| !t.is_empty()) {
+                let (text, truncated) = clip(content, limits.text);
+                bodies.push(ConvBody::Text {
+                    text,
+                    messageId: stepIndex.map(|s| format!("agy:{s}")),
+                    aborted: false,
+                    truncated,
+                });
+            }
+            if let Some(calls) = rec.get("tool_calls").and_then(Value::as_array) {
+                for (i, call) in calls.iter().enumerate() {
+                    let name = str(call, "name").unwrap_or("tool").to_owned();
+                    let toolUseId = stepIndex.map_or_else(|| format!("agy:{offset}:{i}"), |s| format!("agy:{}", s + 1 + i as u64));
+                    let decoded = decodeAgyArgs(call.get("args").unwrap_or(&Value::Null));
+                    let (input, truncated) = clipValue(decoded, limits.input);
+                    bodies.push(ConvBody::ToolUse { toolUseId, name, input, truncated });
+                }
+            }
+        }
+        Some("GENERIC") => {
+            let toolUseId = stepIndex.map_or_else(|| format!("agy:{offset}"), |s| format!("agy:{s}"));
+            let raw = str(rec, "content")
+                .map(stripAgyTimestamps)
+                .filter(|t| !t.is_empty())
+                .or_else(|| str(rec, "error").map(str::trim).filter(|t| !t.is_empty()));
+            let hasMedia = rec.get("media").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            let bodyText = match raw {
+                Some(t) => t,
+                None if hasMedia => "[图片]",
+                None => "",
+            };
+            let (text, truncated) = clip(bodyText, limits.result);
+            let isError = rec.get("error").is_some() || matches!(str(rec, "status"), Some("ERROR" | "CANCELED"));
+            bodies.push(ConvBody::ToolResult { toolUseId, text, isError, truncated, extra: None });
+        }
+        Some("ERROR_MESSAGE") => {
+            let err = str(rec, "error").or_else(|| str(rec, "content")).map(str::trim).unwrap_or("");
+            if !err.is_empty() {
+                bodies.push(ConvBody::Notice { text: clip(err, 2000).0, level: "error".to_owned() });
+            }
+        }
+        _ => {}
+    }
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| ConvEntry { id: format!("{offset}:{index}"), offset, at: at.clone(), body })
+        .collect()
 }
 
 #[cfg(test)]

@@ -36,15 +36,27 @@ fn isWide(c: char) -> bool {
         | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
 
-/// 转圈行：行首（不缩进）转圈字形 + 空格 + 以 `…` 收尾的动词，后面可带 `(耗时 · token 数 …)`。
-fn spinnerOf(row: &str) -> Option<LiveSpinner> {
+fn isBrailleSpinner(c: char) -> bool {
+    ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// 转圈行：CC 为行首转圈字形 + 空格 + 以 `…` 收尾的动词；`agy` 为盲文转圈字形 + 空格 + 以 `...` / `…` 收尾的动词。
+fn spinnerOf(adapter: Adapter, row: &str) -> Option<LiveSpinner> {
     let mut chars = row.chars();
     let glyph = chars.next()?;
-    if !spinnerGlyphs.contains(&glyph) || chars.next() != Some(' ') {
+    let matched = match adapter {
+        Adapter::ClaudeCode => spinnerGlyphs.contains(&glyph) && chars.next() == Some(' '),
+        Adapter::Agy => isBrailleSpinner(glyph) && chars.next() == Some(' '),
+        _ => false,
+    };
+    if !matched {
         return None;
     }
-    let rest = chars.as_str().trim_end();
-    let (verb, tail) = rest.split_once('…')?;
+    let rest = chars.as_str().trim();
+    if rest.is_empty() || isRule(rest) {
+        return None;
+    }
+    let (verb, tail) = rest.split_once('…').or_else(|| rest.split_once("..."))?;
     let verb = verb.trim();
     if verb.is_empty() || verb.contains('(') || verb.contains('·') || verb.chars().count() > 40 {
         return None;
@@ -73,12 +85,13 @@ fn textStart(row: &str) -> Option<&str> {
     rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\u{a0}'))
 }
 
-/// `⎿` 行（工具输出、排队提示）：两格缩进后的 `⎿`。
+/// `⎿` / `└` 行（工具输出、排队与提示）：两格缩进后的 `⎿` 或 `└`。
 fn hookOf(row: &str) -> Option<&str> {
-    row.strip_prefix("  ")?.trim_start().strip_prefix('⎿').map(str::trim)
+    let trimmed = row.strip_prefix("  ")?.trim_start();
+    trimmed.strip_prefix('⎿').or_else(|| trimmed.strip_prefix('└')).map(str::trim)
 }
 
-/// CLI 的使用提示（`⎿  Tip: …`）。
+/// CLI 的使用提示（`⎿  Tip: …`、`└ Tip: …`）。
 fn isTip(rest: &str) -> bool {
     rest.starts_with("Tip:") || rest.starts_with("Tip：")
 }
@@ -87,8 +100,13 @@ fn isQueuedMark(row: &str) -> bool {
     hookOf(row).is_some_and(|rest| rest.starts_with("Queued"))
 }
 
-fn promptText(row: &str) -> Option<&str> {
-    let rest = row.strip_prefix('❯')?;
+fn promptText(adapter: Adapter, row: &str) -> Option<&str> {
+    let glyph = match adapter {
+        Adapter::ClaudeCode => '❯',
+        Adapter::Agy => '>',
+        _ => return None,
+    };
+    let rest = row.strip_prefix(glyph)?;
     Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
@@ -153,23 +171,23 @@ fn clipTail(text: String) -> String {
     format!("…{}", &text[cut..])
 }
 
-/// 解析一屏（`contents` 为按行拼接的屏幕文字）；不是 Claude Code 或找不到输入框返回 `None`。
-/// 只取当前回合（最后一条非排队的 `❯` 用户行之后）里最后一个进行中的块：正在生成的正文或运行中的工具。
+/// 解析一屏（`contents` 为按行拼接的屏幕文字）；不是 Claude Code / Antigravity 或找不到输入框返回 `None`。
+/// 只取当前回合（最后一条非排队的用户提示行之后）里最后一个进行中的块：正在生成的正文或运行中的工具。
 pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<LiveView> {
-    if adapter != Adapter::ClaudeCode {
+    if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
         return None;
     }
     let rows: Vec<&str> = contents.split('\n').collect();
     let top = promptBoxTop(adapter, &rows)?;
     let region = &rows[..top];
 
-    // 自下而上：先收排队中的消息，遇到第一条非排队的 `❯` 行即当前回合开头
+    // 自下而上：先收排队中的消息，遇到第一条非排队的用户提示行即当前回合开头
     let mut queued: Vec<(usize, usize, String)> = Vec::new();
     let mut start = 0usize;
     let mut i = region.len();
     while i > 0 {
         i -= 1;
-        let Some(first) = promptText(region[i]) else { continue };
+        let Some(first) = promptText(adapter, region[i]) else { continue };
         let mut end = i + 1;
         let mut lines = vec![first.trim_end().to_owned()];
         while end < region.len() && region[end].starts_with("  ") && hookOf(region[end]).is_none() && !region[end].trim().is_empty() {
@@ -188,15 +206,18 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
 
     let turn: Vec<(usize, &str)> = region.iter().enumerate().skip(start).filter(|(row, _)| !inQueued(*row)).map(|(row, line)| (row, *line)).collect();
 
-    // 转圈行之下是它自己的附注（`⎿  Tip: …` 提示、待办摘要），不是会话内容：从转圈行起到输入框之间一概不取
+    // 转圈行之下是它自己的附注（`⎿  Tip: …` / `└ Tip: …` 提示、待办摘要、分隔线），不是会话内容：从转圈行起到输入框之间一概不取
     let mut spinner = None;
     let mut body: Vec<(usize, &str)> = Vec::new();
     for (row, line) in turn {
         if spinner.is_some() {
             continue;
         }
-        if let Some(found) = spinnerOf(line) {
+        if let Some(found) = spinnerOf(adapter, line) {
             spinner = Some(found);
+            continue;
+        }
+        if adapter == Adapter::Agy && line.chars().next().is_some_and(isBrailleSpinner) {
             continue;
         }
         if hookOf(line).is_some_and(isTip) {
@@ -289,16 +310,105 @@ fn footerRows<'a>(adapter: Adapter, rows: &'a [&'a str]) -> &'a [&'a str] {
     &rows[start..end]
 }
 
+/// 从 `agy` 页脚中取出右侧状态段（去掉左侧 `? for shortcuts` / `esc to cancel`）按 `·` 拆分的字段。
+fn agyFooterSegments<'a>(rows: &'a [&'a str]) -> Option<(bool, Vec<&'a str>)> {
+    let lines = footerRows(Adapter::Agy, rows);
+    let mut hasLeftHint = false;
+    let mut best: Vec<&'a str> = Vec::new();
+    for &row in lines {
+        let trimmed = row.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let rest = if lower.starts_with("? for shortcuts") {
+            hasLeftHint = true;
+            trimmed["? for shortcuts".len()..].trim()
+        } else if lower.starts_with("esc to cancel") {
+            hasLeftHint = true;
+            trimmed["esc to cancel".len()..].trim()
+        } else if lower.starts_with("esc to interrupt") {
+            hasLeftHint = true;
+            trimmed["esc to interrupt".len()..].trim()
+        } else {
+            trimmed
+        };
+        if !rest.is_empty() {
+            let parts: Vec<&str> = rest.split('·').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if parts.len() > best.len() {
+                best = parts;
+            }
+        }
+    }
+    (hasLeftHint || !best.is_empty()).then_some((hasLeftHint, best))
+}
+
+fn agyModeToken(token: &str) -> Option<&'static str> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "accept-edits" | "accept edits" => Some("acceptEdits"),
+        "plan" => Some("plan"),
+        "auto" => Some("auto"),
+        "bypass-permissions" | "full-access" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
 /// 终端页脚上的权限模式（输入框之下几行；CC 2.1 实测：`⏵⏵ auto mode on`、`⏸ manual mode on`、`⏵⏵ accept edits on`、
-/// `⏸ plan mode on`，旧版默认模式只显示 `? for shortcuts`）。认不出返回 `None`。
+/// `⏸ plan mode on`，旧版默认模式只显示 `? for shortcuts`；`agy` 1.5 实测：右侧以 `accept-edits` / `plan` / `auto` 标出，
+/// 默认模式省略模式名）。认不出返回 `None`。
 pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static str> {
-    if adapter != Adapter::ClaudeCode {
-        return None;
+    let rows: Vec<&str> = contents.split('\n').collect();
+    match adapter {
+        Adapter::ClaudeCode => {
+            let footer = footerRows(adapter, &rows).iter().map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
+            let marks = [("accept edits on", "acceptEdits"), ("plan mode on", "plan"), ("auto mode on", "auto"), ("manual mode on", "default"), ("bypass permissions on", "bypassPermissions")];
+            marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
+        }
+        Adapter::Agy => {
+            promptBoxTop(adapter, &rows)?;
+            let (hasLeftHint, parts) = agyFooterSegments(&rows)?;
+            if let Some(mode) = parts.first().and_then(|t| agyModeToken(t)) {
+                return Some(mode);
+            }
+            hasLeftHint.then_some("default")
+        }
+        _ => None,
+    }
+}
+
+/// `agy` 终端页脚右侧的模型名与思考强度（如 `auto · Gemini 4 Neon · high` → `(Some("Gemini 4 Neon"), Some("high"))`）。
+pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<String>, Option<String>) {
+    if adapter != Adapter::Agy {
+        return (None, None);
     }
     let rows: Vec<&str> = contents.split('\n').collect();
-    let footer = footerRows(adapter, &rows).iter().map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
-    let marks = [("accept edits on", "acceptEdits"), ("plan mode on", "plan"), ("auto mode on", "auto"), ("manual mode on", "default"), ("bypass permissions on", "bypassPermissions")];
-    marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
+    if promptBoxTop(adapter, &rows).is_none() {
+        return (None, None);
+    }
+    let Some((_, parts)) = agyFooterSegments(&rows) else { return (None, None) };
+    let rest = match parts.first().and_then(|t| agyModeToken(t)) {
+        Some(_) => &parts[1..],
+        None => &parts[..],
+    };
+    let cleanModel = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        let ok = !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && !trimmed.ends_with('…')
+            && !trimmed.ends_with("...")
+            && trimmed.chars().any(char::is_alphabetic)
+            && !trimmed.to_ascii_lowercase().contains("shortcut");
+        ok.then(|| trimmed.to_owned())
+    };
+    match rest {
+        [model, effort] => {
+            let eff = effort.trim().to_ascii_lowercase();
+            let validEff = super::ptyChannel::claudeEfforts.contains(&eff.as_str()).then_some(eff);
+            (cleanModel(model), validEff)
+        }
+        [model] => (cleanModel(model), None),
+        _ => (None, None),
+    }
 }
 
 fn wordPrefix(text: &str, word: &str) -> bool {
@@ -346,17 +456,39 @@ pub(crate) fn footerBackground(adapter: Adapter, contents: &str) -> Vec<String> 
     out
 }
 
-/// 模型选择器里的思考强度（`◉ xHigh effort ←/→ to adjust` → `xhigh`）；没有这一行（模型不支持调节）返回 `None`。
+/// 模型选择器里的思考强度：
+/// - CC：`◉ xHigh effort ←/→ to adjust` → `xhigh`；
+/// - `agy`：`Effort  ◂  ●━━●━━◉──○  ▸` 下一行 `low medium high xhigh`，按 `◉` 在圆点序列中的位置取对应档位。
+///
+/// 模型不支持调节时返回 `None`。
 pub(crate) fn pickerEffort(contents: &str) -> Option<String> {
-    contents.split('\n').find_map(|row| {
+    let rows: Vec<&str> = contents.split('\n').collect();
+    for (index, row) in rows.iter().enumerate() {
         let lower = row.to_lowercase();
-        let at = lower.find(" effort")?;
-        if !(lower.contains('←') || lower.contains("adjust")) || lower.contains("not supported") {
-            return None;
+        if let Some(at) = lower.find(" effort")
+            && (lower.contains('←') || lower.contains("adjust"))
+            && !lower.contains("not supported")
+            && let Some(word) = lower[..at].split_whitespace().last().map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+            && super::ptyChannel::claudeEfforts.contains(&word)
+        {
+            return Some(word.to_owned());
         }
-        let word = lower[..at].split_whitespace().last()?.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        super::ptyChannel::claudeEfforts.contains(&word).then(|| word.to_owned())
-    })
+        if lower.trim_start().starts_with("effort") && row.contains('◉') {
+            let dotIndex = row.chars().filter(|c| matches!(c, '●' | '◉' | '○')).position(|c| c == '◉')?;
+            let labelsRow = rows[index + 1..].iter().find(|r| !r.trim().is_empty())?;
+            let labels: Vec<&str> = labelsRow.split_whitespace().collect();
+            let word = labels.get(dotIndex)?.trim().to_ascii_lowercase();
+            if super::ptyChannel::claudeEfforts.contains(&word.as_str()) {
+                return Some(word);
+            }
+        }
+    }
+    None
+}
+
+fn stripOptionLead(line: &str) -> &str {
+    let rest = line.trim_start().trim_start_matches(['❯', '›', '>', '▶', '➤']).trim_start();
+    rest.strip_prefix('✔').map_or(rest, str::trim_start).trim()
 }
 
 /// 等待主人时屏幕上的编号菜单（TV5）：选项与指纹来自适配器的对话框识别，说明取选项之上的文字（去掉框线）。
@@ -365,8 +497,22 @@ pub(crate) fn dialogView(adapter: Adapter, contents: &str) -> Option<LiveDialog>
     if info.options.len() < 2 {
         return None;
     }
-    let title: Vec<&str> = info.text.lines().take_while(|line| !isOptionLine(line)).filter(|line| !isRule(line)).map(str::trim).filter(|line| !line.is_empty()).collect();
-    let picker = title.iter().any(|line| line.eq_ignore_ascii_case("Select model")).then(|| "model".to_owned());
+    let firstOption = info.options.first().map(String::as_str);
+    let mut title: Vec<&str> = info
+        .text
+        .lines()
+        .take_while(|line| !isOptionLine(line) && firstOption.is_none_or(|opt| stripOptionLead(line) != opt))
+        .filter(|line| !isRule(line))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(at) = title.iter().position(|line| line.eq_ignore_ascii_case("Switch Model")) {
+        title = title.split_off(at);
+    }
+    let picker = title
+        .iter()
+        .any(|line| line.eq_ignore_ascii_case("Select model") || line.eq_ignore_ascii_case("Switch Model"))
+        .then(|| "model".to_owned());
     Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker })
 }
 
@@ -409,6 +555,12 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         };
         if let Some(mode) = footerMode(agent.adapter, &screen.contents) {
             live.get_or_insert_with(LiveView::default).mode = Some(mode.to_owned());
+        }
+        let (model, effort) = footerModelEffort(agent.adapter, &screen.contents);
+        if model.is_some() || effort.is_some() {
+            let slot = live.get_or_insert_with(LiveView::default);
+            slot.model = model;
+            slot.effort = effort;
         }
         let background = footerBackground(agent.adapter, &screen.contents);
         if !background.is_empty() {

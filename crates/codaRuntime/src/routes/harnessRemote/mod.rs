@@ -539,7 +539,7 @@ pub(super) async fn handle(
         }
         Op::CcHistory => {
             let request: CcHistoryRequest = required(op, parts, body).await?;
-            data(&hub.ccHistory(&idAt(parts, 1)?, &request.cwd).await.map_err(remoteFail)?)
+            data(&hub.ccHistoryFor(&idAt(parts, 1)?, &request.cwd, request.adapter).await.map_err(remoteFail)?)
         }
         Op::CcConversation => {
             let before = numParam(parts, "before")?;

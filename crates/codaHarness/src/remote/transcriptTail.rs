@@ -12,7 +12,7 @@ use super::remoteShell::shellQuote;
 use super::terminal::Terminal;
 use super::tracker;
 use super::transcript::{self, Format, TranscriptRef};
-use super::transcriptView::{Limits, mapChunk};
+use super::transcriptView::{Limits, mapChunkFor};
 use super::RemoteHub;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -44,14 +44,21 @@ const locateRetry: Duration = Duration::from_millis(1500);
 /// 更大的从末尾接上，由前端按偏移缺口补页。
 const freshMax: u64 = 1024 * 1024;
 
-/// 会话记录只认 CLI 自己的项目目录（§8）：定位结果都在 `<配置目录>/projects/` 下，这里再挡一道。
+/// 会话记录只认 CLI 自己的受管目录（§8）：Claude Code 在 `<配置目录>/projects/*.jsonl`，
+/// Antigravity（`agy`）在 `$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（绝不触碰凭据文件）。
 pub(crate) fn safePath(path: &str) -> bool {
-    path.starts_with('/') && path.contains("/projects/") && path.ends_with(".jsonl") && !path.contains("/../") && !path.chars().any(char::is_control)
+    if !path.starts_with('/') || path.contains("/../") || path.chars().any(char::is_control) {
+        return false;
+    }
+    (path.contains("/projects/") && path.ends_with(".jsonl"))
+        || (path.contains("/.gemini/antigravity-cli/brain/") && path.ends_with("/.system_generated/logs/transcript.jsonl"))
 }
 
-/// 中栏可读的会话记录：Claude Code 格式、路径在项目目录下。
+/// 中栏可读的会话记录：Claude Code 或 Antigravity（`agy`）格式、路径位于允许的目录内。
 pub(crate) async fn conversationRef(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
-    tracker::transcriptFor(hub, term).await.filter(|tr| tr.format == Format::Claude && safePath(&tr.path))
+    tracker::transcriptFor(hub, term)
+        .await
+        .filter(|tr| matches!(tr.format, Format::Claude | Format::Agy) && safePath(&tr.path))
 }
 
 struct CachedConv {
@@ -540,7 +547,7 @@ impl Follow<'_> {
     /// 把缓冲里的完整行映射并推送；超长的无换行积压整段跳过。
     fn drain(&mut self, liveStream: bool) {
         let mut meta = ConvMeta::default();
-        let (entries, consumed) = mapChunk(&self.buf, self.offset, Limits::view, &mut meta);
+        let (entries, consumed) = mapChunkFor(self.tr.format, &self.buf, self.offset, Limits::view, &mut meta);
         if consumed > 0 {
             if entries.iter().any(|entry| matches!(&entry.body, ConvBody::Command { name, .. } if isSwitchCommand(name))) {
                 self.needRelocate = true;
@@ -571,35 +578,51 @@ impl Follow<'_> {
         self.hub.streams.sendConversation(self.term.terminalId(), &event);
     }
 
-    /// 按进程登记的会话核对是否换了文件（`/clear`、`/resume`）；换了返回新文件。
+    /// 按进程登记的会话核对是否换了文件（`/clear`、`/resume`、`/new`）；换了返回新文件。
     async fn relocate(&mut self) -> Option<TranscriptRef> {
-        if self.term.agentView().adapter != Adapter::ClaudeCode {
+        let adapter = self.term.agentView().adapter;
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
             return None;
         }
         let hostId = self.term.hostId();
         if self.pid.is_none() {
             let snap = procTree::snapshot(self.hub, self.term).await.ok()?;
-            let (adapter, proc) = snap.findAgent()?;
-            if adapter != Adapter::ClaudeCode {
+            let (found, proc) = snap.findAgent()?;
+            if found != adapter {
                 return None;
             }
             self.pid = Some(proc.pid);
         }
-        let Some(sid) = transcript::claudeSessionOfPid(self.hub, hostId, self.pid?).await else {
-            // 进程没了或还没登记：下次重新找进程
-            self.pid = None;
-            return None;
-        };
-        if self.tr.path.ends_with(&format!("/{sid}.jsonl")) {
-            return None;
+        match adapter {
+            Adapter::ClaudeCode => {
+                let Some(sid) = transcript::claudeSessionOfPid(self.hub, hostId, self.pid?).await else {
+                    // 进程没了或还没登记：下次重新找进程
+                    self.pid = None;
+                    return None;
+                };
+                if self.tr.path.ends_with(&format!("/{sid}.jsonl")) {
+                    return None;
+                }
+                let view = self.term.view();
+                let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+                transcript::locateClaudeBySessionHint(self.hub, hostId, &sid, cwd).await.filter(|found| safePath(&found.path))
+            }
+            Adapter::Agy => {
+                let Some(sid) = transcript::agySessionOfPid(self.hub, hostId, self.pid?).await else {
+                    self.pid = None;
+                    return None;
+                };
+                if transcript::agySessionIdOf(&self.tr.path) == Some(sid.as_str()) {
+                    return None;
+                }
+                transcript::locateAgyBySessionId(self.hub, hostId, &sid).await.filter(|found| safePath(&found.path))
+            }
+            _ => None,
         }
-        let view = self.term.view();
-        let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
-        transcript::locateClaudeBySessionHint(self.hub, hostId, &sid, cwd).await.filter(|found| safePath(&found.path))
     }
 }
 
 fn isSwitchCommand(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ")
+    lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ") || lower == "/new" || lower.starts_with("/new ")
 }

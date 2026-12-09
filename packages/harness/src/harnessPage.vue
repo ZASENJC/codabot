@@ -265,7 +265,7 @@
                 <span>连接并恢复同步</span>
               </button>
 
-              <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；agy 段仅检测到本机安装时显示，远程 Claude Code 段常驻），
+              <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；Antigravity 段常驻，支持本机 ACP 与远程 TUI 切换，远程 Claude Code 段常驻），
                    置于分支选择旁并保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
               <div
                 v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
@@ -290,18 +290,17 @@
                   Coda
                 </button>
                 <button
-                  v-if="acpKernelAvailable"
                   ref="agySwitchBtnRef"
                   type="button"
                   class="kernelSwitchBtn logo"
-                  :class="{ active: activeKernel === 'acp:agy' }"
-                  :aria-pressed="activeKernel === 'acp:agy'"
+                  :class="{ active: activeKernel === 'acp:agy' || activeKernel === 'tui:agy' }"
+                  :aria-pressed="activeKernel === 'acp:agy' || activeKernel === 'tui:agy'"
                   aria-label="Antigravity"
-                  :title="kernelSwitchTitle('acp:agy')"
-                  @click="selectKernel('acp:agy')">
+                  :title="kernelSwitchTitle(activeKernel === 'acp:agy' || activeKernel === 'tui:agy' ? activeKernel : agySwitchTarget)"
+                  @click="selectAgyKernel()">
                   <img :src="antigravityLogo" class="kernelLogo" alt="" aria-hidden="true" />
                   <span
-                    v-if="acpAuthRequired"
+                    v-if="acpAuthRequired && (activeKernel === 'acp:agy' || agySwitchTarget === 'acp:agy')"
                     class="kernelWarnDot"
                     title="尚未登录官方 Antigravity 账号"
                     aria-hidden="true" />
@@ -377,14 +376,18 @@
                 :store="acpStore"
                 :slashActions="sessionSlashActions"
                 :mirrorPendingCount="mirrorPendingCount"
-                @switchToCoda="selectKernel('codacli')" />
+                @switchToCoda="selectKernel('codacli')"
+                @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
-                v-if="activeKernel === 'tui:claudeCode'"
+                v-if="isRemoteTuiKernel(activeKernel)"
                 ref="ccViewRef"
                 :directory="currentDirectory"
                 :store="ccStore"
+                :adapter="activeKernel === 'tui:agy' ? 'agy' : 'claudeCode'"
+                :localAgyAvailable="acpKernelAvailable"
                 @openTerminal="openCcTerminal"
-                @openRemote="openRemoteForCc" />
+                @openRemote="openRemoteForCc"
+                @switchToLocalAgy="selectKernel('acp:agy', true)" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -713,7 +716,7 @@ import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
-import { ccFileKey, createCcStore, parseCcFileKey } from "./cc/ccSession";
+import { createCcStore, parseTuiFileKey, sessionAdapter, tuiFileKey } from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal from "./harnessSearchModal.vue";
@@ -921,6 +924,8 @@ const displayProjects = computed<readonly HarnessProject[]>(() => {
 const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.value));
 
 const activeKernel = ref<HarnessKernelId>("codacli");
+const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
+const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy";
 const acpViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean }>();
 const ccViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean }>();
 const kernelSwitchRef = ref<HTMLElement>();
@@ -937,7 +942,7 @@ const kernelThumbStyle = computed(() => ({
 let kernelSwitchObserver: ResizeObserver | undefined;
 
 function updateKernelThumb() {
-  const btn = activeKernel.value === "acp:agy"
+  const btn = activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy"
     ? agySwitchBtnRef.value
     : activeKernel.value === "tui:claudeCode" ? ccSwitchBtnRef.value : codaSwitchBtnRef.value;
   if (!btn || btn.offsetWidth <= 0) {
@@ -973,15 +978,12 @@ const acpKernelAvailable = computed(() => Boolean(acpStore.status.value?.availab
 const acpAuthRequired = computed(() =>
   acpKernelAvailable.value && acpStore.status.value?.authState === "authRequired",
 );
-
-watch(acpKernelAvailable, available => {
-  if (!available && activeKernel.value === "acp:agy") {
-    activeKernel.value = "codacli";
-  }
-});
+const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
+  preferredAgyKernel.value ?? (acpKernelAvailable.value ? "acp:agy" : "tui:agy"),
+);
 
 watch(
-  [activeKernel, acpAuthRequired, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef],
+  [activeKernel, acpAuthRequired, agySwitchTarget, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef],
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -1075,9 +1077,11 @@ const displaySessionFile = computed(() => {
     if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
     return acpFileKey(sessionId);
   }
-  if (activeKernel.value === "tui:claudeCode") {
+  if (isRemoteTuiKernel(activeKernel.value)) {
     const sessionId = ccStore.activeSessionId.value;
-    return sessionId ? ccFileKey(sessionId) : undefined;
+    if (!sessionId) return undefined;
+    const adapter = ccStore.activeSession.value ? sessionAdapter(ccStore.activeSession.value) : activeKernel.value === "tui:agy" ? "agy" : "claudeCode";
+    return tuiFileKey(adapter, sessionId);
   }
   return agentState.sessionFile;
 });
@@ -1090,7 +1094,7 @@ const displaySessionName = computed(() => {
       : "";
     return acpStore.activeSession.value?.title || loadingTitle || "新对话";
   }
-  if (activeKernel.value === "tui:claudeCode") {
+  if (isRemoteTuiKernel(activeKernel.value)) {
     const session = ccStore.activeSession.value;
     return session ? ccStore.title(session) : "新对话";
   }
@@ -1099,7 +1103,9 @@ const displaySessionName = computed(() => {
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...acpStore.runningFileKeys.value,
-  ...ccStore.sessions.value.filter(item => ccStore.terminalOf(item)?.agent.state === "working").map(item => ccFileKey(item.sessionId)),
+  ...ccStore.sessions.value
+    .filter(item => ccStore.terminalOf(item)?.agent.state === "working")
+    .map(item => tuiFileKey(item.adapter, item.sessionId)),
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
@@ -1108,7 +1114,7 @@ const isCurrentSessionDraft = computed(() => {
     const active = acpStore.activeSession.value;
     return !sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length);
   }
-  if (activeKernel.value === "tui:claudeCode") return !ccStore.activeSessionId.value;
+  if (isRemoteTuiKernel(activeKernel.value)) return !ccStore.activeSessionId.value;
   return !agentState.sessionFile;
 });
 
@@ -1662,16 +1668,19 @@ function openRemoteForCc() {
   remoteSession.pendingAddHost.value = true;
 }
 
-// 从左栏删除中栏 CC 会话（§6.2）：终端还开着时一并结束远端的 Claude Code。终端自己结束（在右栏关掉、CC 退出）不走这里，
-// 会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从「此目录的历史会话」续接。
+// 从左栏删除中栏远程 TUI 会话（Claude Code / Antigravity，§6.2）：终端还开着时一并结束远端 CLI。
+// 终端自己结束不走这里，会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从远端历史续接。
 async function closeCcSession(sessionId: string): Promise<boolean> {
   const item = ccStore.sessions.value.find(session => session.sessionId === sessionId);
+  const isAgy = sessionAdapter(item) === "agy";
+  const cliName = isAgy ? "Antigravity" : "Claude Code";
+  const historyHint = isAgy ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话";
   const running = Boolean(item && ccStore.isOpen(item));
   const message = running
-    ? "删除后左栏不再列出这个会话，远端终端里的 Claude Code 会一并结束。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。"
-    : "删除后左栏不再列出这个会话。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。";
+    ? `删除后左栏不再列出这个会话，远端终端里的 ${cliName} 会一并结束。远端的会话记录保留，新建会话时可从「${historyHint}」续接。`
+    : `删除后左栏不再列出这个会话。远端的会话记录保留，新建会话时可从「${historyHint}」续接。`;
   try {
-    await confirmDialog.confirm(message, "删除 Claude Code 会话", { type: "warning", confirmButtonText: "删除" });
+    await confirmDialog.confirm(message, `删除 ${cliName} 会话`, { type: "warning", confirmButtonText: "删除" });
   } catch {
     return false;
   }
@@ -1684,9 +1693,9 @@ async function closeCcSession(sessionId: string): Promise<boolean> {
   }
 }
 
-// 右栏跟随（§6.3）：中栏切到某个 CC 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
+// 右栏跟随（§6.3）：中栏切到某个远程 TUI 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
 watch(
-  () => (activeKernel.value === "tui:claudeCode" ? ccStore.activeSession.value?.terminalId : undefined),
+  () => (isRemoteTuiKernel(activeKernel.value) ? ccStore.activeSession.value?.terminalId : undefined),
   terminalId => {
     const session = ccStore.activeSession.value;
     if (!terminalId || !session || !remoteFaceOpen.value || inspectorTab.value !== "remote") return;
@@ -1946,12 +1955,26 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   if (target === "acp:agy" && acpAuthRequired.value) {
     return "本机已检测到 agy，尚未登录官方 Antigravity 账号（点击查看登录引导）";
   }
-  const label = target === "acp:agy" ? "官方 Antigravity (ACP)" : target === "tui:claudeCode" ? "远程 Claude Code" : "Coda (codacli)";
+  const label = target === "acp:agy"
+    ? "官方 Antigravity (本机 ACP)"
+    : target === "tui:agy"
+      ? "远程 Antigravity (TUI)"
+      : target === "tui:claudeCode"
+        ? "远程 Claude Code"
+        : "Coda (codacli)";
   if (activeKernel.value === target) return `当前会话使用 ${label} 内核`;
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
 
-function selectKernel(target: HarnessKernelId) {
+function selectAgyKernel() {
+  if (activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy") return;
+  selectKernel(agySwitchTarget.value);
+}
+
+function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
+  if (rememberAgyPreference && (target === "acp:agy" || target === "tui:agy")) {
+    preferredAgyKernel.value = target;
+  }
   if (activeKernel.value === target) return;
   const wasDraft = isCurrentSessionDraft.value;
   activeKernel.value = target;
@@ -1959,7 +1982,7 @@ function selectKernel(target: HarnessKernelId) {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
-  if (target === "tui:claudeCode") {
+  if (isRemoteTuiKernel(target)) {
     ccStore.clearActive();
     remoteSession.start();
     return;
@@ -1974,7 +1997,7 @@ function onNewChat() {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
-  if (activeKernel.value === "tui:claudeCode") {
+  if (isRemoteTuiKernel(activeKernel.value)) {
     ccStore.clearActive();
     return;
   }
@@ -2011,10 +2034,10 @@ function onRefreshSessions() {
 }
 
 function onSelectSession(file: string) {
-  const ccId = parseCcFileKey(file);
-  if (ccId) {
-    activeKernel.value = "tui:claudeCode";
-    ccStore.select(ccId);
+  const tui = parseTuiFileKey(file);
+  if (tui) {
+    activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
+    ccStore.select(tui.sessionId);
     remoteSession.start();
     return;
   }
@@ -2142,9 +2165,9 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
 // 删除失败或被拒绝时由删除方提示原因，置顶记录只在删掉后清理。
 async function onRemoveSession(file: string) {
   const directory = currentDirectory.value;
-  const ccId = parseCcFileKey(file);
-  if (ccId) {
-    if (await closeCcSession(ccId) && directory) prunePinnedSession(directory, file);
+  const tui = parseTuiFileKey(file);
+  if (tui) {
+    if (await closeCcSession(tui.sessionId) && directory) prunePinnedSession(directory, file);
     return;
   }
   const acpId = parseAcpFileKey(file);
@@ -2167,9 +2190,9 @@ async function onRemoveSession(file: string) {
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
-  const ccId = parseCcFileKey(file);
-  if (ccId) {
-    if (await closeCcSession(ccId)) prunePinnedSession(directory, file);
+  const tui = parseTuiFileKey(file);
+  if (tui) {
+    if (await closeCcSession(tui.sessionId)) prunePinnedSession(directory, file);
     return;
   }
   const acpId = parseAcpFileKey(file);
@@ -2396,7 +2419,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     event.preventDefault();
     const focusActiveInput = () => {
       if (activeKernel.value === "acp:agy") acpViewRef.value?.focusInput?.();
-      else if (activeKernel.value === "tui:claudeCode") ccViewRef.value?.focusInput?.();
+      else if (isRemoteTuiKernel(activeKernel.value)) ccViewRef.value?.focusInput?.();
       else agentView.value?.focusInput?.();
     };
     if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
@@ -2625,13 +2648,13 @@ watch(
       }
       return;
     }
-    if (kernel === "tui:claudeCode") {
+    if (isRemoteTuiKernel(kernel)) {
       if (!ccView?.fillPrompt) return;
       if (applyingNewsDraftKey === draftKey) return;
       applyingNewsDraftKey = draftKey;
       try {
         await nextTick();
-        if (pendingNewsDraft?.value !== draft || activeKernel.value !== "tui:claudeCode") return;
+        if (pendingNewsDraft?.value !== draft || !isRemoteTuiKernel(activeKernel.value)) return;
         const applied = Boolean(ccViewRef.value?.fillPrompt?.(draft.prompt, { append: true }));
         if (applied && pendingNewsDraft?.value === draft) {
           pendingNewsDraft.value = undefined;
@@ -2702,18 +2725,19 @@ watch(
   () => [pendingProjectAction.value, currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
   ([action, dir, initialized, loading, historyLoading]) => {
     if (!action || !samePath(dir, action.directory)) return;
-    // agy 会话与 agy 新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
-    const acpAction = action.kind === "select"
-      ? Boolean(parseAcpFileKey(action.file) || parseCcFileKey(action.file))
-      : activeKernel.value === "acp:agy" || activeKernel.value === "tui:claudeCode";
-    if (!acpAction && (!initialized || loading || historyLoading)) return;
+    // 外部内核会话与新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
+    const externalAction = action.kind === "select"
+      ? Boolean(parseAcpFileKey(action.file) || parseTuiFileKey(action.file))
+      : activeKernel.value === "acp:agy" || isRemoteTuiKernel(activeKernel.value);
+    if (!externalAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
       const acpId = parseAcpFileKey(action.file);
-      const ccId = parseCcFileKey(action.file);
-      if (ccId) {
-        activeKernel.value = "tui:claudeCode";
-        ccStore.select(ccId);
+      const tui = parseTuiFileKey(action.file);
+      if (tui) {
+        activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
+        ccStore.select(tui.sessionId);
+        remoteSession.start();
       } else if (acpId) {
         activeKernel.value = "acp:agy";
         void acpStore.openSession(dir, acpId);
@@ -2725,7 +2749,7 @@ watch(
       }
     } else if (activeKernel.value === "acp:agy") {
       void prepareAcpDraft(dir);
-    } else if (activeKernel.value === "tui:claudeCode") {
+    } else if (isRemoteTuiKernel(activeKernel.value)) {
       ccStore.clearActive();
     } else if (agentState.sessionFile || agentState.history.length > 0) {
       void agentView.value?.newConversation?.();

@@ -93,7 +93,7 @@ fn baseName(path: &str) -> &str {
 
 /// `agy` 的非交互子命令：在 shell 里运行这些命令时不把终端切到 `agy` TUI 适配器。
 const agySubcommands: &[&str] = &[
-    "acp", "agent", "agents", "changelog", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update",
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage",
 ];
 
 /// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex` / `agy`，或由 `node` / `bun` 运行其脚本。

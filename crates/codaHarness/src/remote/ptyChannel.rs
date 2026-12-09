@@ -181,7 +181,11 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, cla
             None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude{flags}\""),
         },
         Launch::Codex => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}codex\""),
-        Launch::Agy => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}agy\""),
+        Launch::Agy => match sessionId {
+            Some(id) if validSessionId(id) && resume => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}agy --conversation {id}{flags}\""),
+            Some(_) if resume => return Err(RemoteError::bad("会话标识无效")),
+            _ => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}agy{flags}\""),
+        },
     })
 }
 

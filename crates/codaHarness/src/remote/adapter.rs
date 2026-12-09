@@ -328,7 +328,7 @@ fn expandBlock(rows: &[&str], at: usize) -> Block {
         // 返回 Some(Some(标签))：选项行；Some(None)：选项说明行；None：不属于选项块
         match &numbered {
             Some((numCol, _)) => parseNumbered(line).map(|(_, l)| Some(l)).or_else(|| (indentOf(line) > *numCol).then_some(None)),
-            None => (indentOf(line) == sel.labelCol).then(|| Some(line.trim().to_owned())),
+            None => (indentOf(line) == sel.labelCol && !isPickerControlLine(line)).then(|| Some(line.trim().to_owned())),
         }
     };
     let mut first = at;
@@ -410,8 +410,9 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     if title.iter().all(|r| r.trim().is_empty()) {
         return None;
     }
-    // 模型选择器的思考强度行随高亮的模型和 `←` / `→` 变化：不入摘要，移动高亮、调强度不算画面变了
-    let around = clipText(&title.iter().copied().chain(below.iter().copied().filter(|r| !isEffortLine(r))).collect::<Vec<_>>());
+    // 模型选择器的思考强度 / Planner 控件行随高亮的模型和 `←` / `→` 变化：不入摘要，移动高亮、调强度不算画面变了
+    let stableBelow = stableBelowRows(&below);
+    let around = clipText(&title.iter().copied().chain(stableBelow).collect::<Vec<_>>());
     let region: Vec<&str> = title.into_iter().chain(rows[block.first..].iter().copied()).collect();
     let text = clipText(&region);
     let kind = classify(&text, p);
@@ -419,10 +420,47 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     Some(DialogInfo { kind, fingerprint: fingerprintOf(kind, &around, &block.options), text, options: block.options, selected: Some(block.selected) })
 }
 
-/// 模型选择器的思考强度行（`◉ xHigh effort ←/→ to adjust`、`Effort not supported for …`）。
-fn isEffortLine(row: &str) -> bool {
-    let lower = row.to_lowercase();
-    lower.contains("effort") && (lower.contains('←') || lower.contains("adjust") || lower.contains("not supported"))
+/// 模型选择器的思考强度行（CC：`◉ xHigh effort ←/→ to adjust`、`Effort not supported for …`；
+/// `agy`：`Effort  ◂  ●━━◉──○  ▸`、`Planner  [Neon]  Carbon  Argon`）。
+fn isPickerControlLine(row: &str) -> bool {
+    let trimmed = row.trim_start();
+    let lower = trimmed.to_lowercase();
+    if lower.contains("effort") && (lower.contains('←') || lower.contains("adjust") || lower.contains("not supported")) {
+        return true;
+    }
+    if lower.starts_with("effort") && (trimmed.contains('◂') || trimmed.contains('◉') || trimmed.contains('○')) {
+        return true;
+    }
+    if lower.starts_with("planner") && trimmed.contains('[') && trimmed.contains(']') {
+        return true;
+    }
+    false
+}
+
+/// 去掉选项块下方随光标或 `←`/`→` 动态变化的控件区域（思考强度滑块、档位说明、Planner 与 `Keyboard: …` 提示）。
+fn stableBelowRows<'a>(below: &[&'a str]) -> Vec<&'a str> {
+    let hasDynamicPicker = below.iter().any(|r| isPickerControlLine(r))
+        && below.iter().any(|r| r.trim_start().starts_with("Keyboard:"));
+    if hasDynamicPicker {
+        // `agy` 模型选择器底部从控件行到 `Keyboard:` 行全随选中模型和档位变化，仅保留其外围稳定行
+        let mut out = Vec::new();
+        let mut skipping = false;
+        for &row in below {
+            if isPickerControlLine(row) {
+                skipping = true;
+                continue;
+            }
+            if row.trim_start().starts_with("Keyboard:") {
+                skipping = false;
+                continue;
+            }
+            if !skipping {
+                out.push(row);
+            }
+        }
+        return out;
+    }
+    below.iter().copied().filter(|r| !isPickerControlLine(r)).collect()
 }
 
 fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {

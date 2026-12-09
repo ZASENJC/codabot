@@ -210,6 +210,17 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <span
+                            v-else-if="sess.kernel === 'tui:agy'"
+                            class="kernelLogoWrap remote"
+                            title="远程 Antigravity">
+                            <img
+                              class="kernelLogo"
+                              :src="antigravityLogo"
+                              width="14"
+                              height="14"
+                              alt="远程 Antigravity">
+                          </span>
                           <img
                             v-else-if="sess.kernel === 'tui:claudeCode'"
                             class="kernelLogo"
@@ -352,7 +363,7 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode'"
+            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -985,8 +996,8 @@ async function promptRename(item: HarnessAgentHistory, directory: string) {
 }
 
 async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
-  // 远程 Claude Code 会话由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
-  if (item.kernel === "tui:claudeCode") {
+  // 远程 TUI 会话（Claude Code / Antigravity）由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
+  if (item.kernel === "tui:claudeCode" || item.kernel === "tui:agy") {
     emit("removeProjectSession", directory, item.file);
     return;
   }
@@ -1533,6 +1544,31 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           width: 14px;
           height: 14px;
           margin-right: var(--uiSpace6);
+        }
+
+        .kernelLogoWrap {
+          position: relative;
+          display: inline-flex;
+          flex-shrink: 0;
+          width: 14px;
+          height: 14px;
+          margin-right: var(--uiSpace6);
+
+          > .kernelLogo {
+            margin-right: 0;
+          }
+
+          &.remote::after {
+            content: "";
+            position: absolute;
+            right: -2px;
+            bottom: -1px;
+            width: 5px;
+            height: 5px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBrand);
+            box-shadow: 0 0 0 1.5px var(--uiBgSurface);
+          }
         }
 
         .sessionTitle {

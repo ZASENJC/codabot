@@ -7,7 +7,7 @@ import type { RowMessage } from "../rows/toolMeta";
 type Kind = HarnessConvEntry["kind"];
 type EntryOf<K extends Kind> = Extract<HarnessConvEntry, { kind: K }>;
 
-// CC 工具名 → ACP 的 ToolKind（决定图标与默认展开）。
+// 远程 TUI（Claude Code / Antigravity）工具名 → ACP 的 ToolKind（决定图标与默认展开）。
 const toolKinds: Record<string, string> = {
   Bash: "execute",
   BashOutput: "execute",
@@ -28,6 +28,21 @@ const toolKinds: Record<string, string> = {
   WebSearch: "fetch",
   Task: "think",
   Agent: "think",
+  run_command: "execute",
+  manage_task: "execute",
+  schedule: "execute",
+  read_file: "read",
+  read_resource: "read",
+  list_resources: "read",
+  edit_file: "edit",
+  write_file: "edit",
+  search_web: "fetch",
+  search_marketplace: "search",
+  invoke_subagent: "think",
+  define_subagent: "think",
+  manage_subagents: "think",
+  send_message: "think",
+  call_mcp_tool: "fetch",
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -39,13 +54,20 @@ function text(value: unknown): string {
 }
 
 function toolDiffs(name: string, input: Record<string, unknown>): AcpDiffBlock[] | undefined {
-  const path = text(input.file_path) || text(input.notebook_path);
+  const path = text(input.file_path) || text(input.notebook_path) || text(input.Path);
   if (!path) return undefined;
   if (name === "Edit") return [{ path, oldText: text(input.old_string), newText: text(input.new_string) }];
   if (name === "Write") return [{ path, newText: text(input.content) }];
   if (name === "MultiEdit" && Array.isArray(input.edits)) {
     return input.edits.map(edit => ({ path, oldText: text(record(edit).old_string), newText: text(record(edit).new_string) }));
   }
+  if (name === "edit_file") {
+    if (Array.isArray(input.Edits)) {
+      return input.Edits.map(edit => ({ path, oldText: text(record(edit).Target), newText: text(record(edit).Replacement) }));
+    }
+    return [{ path, oldText: text(input.Target), newText: text(input.Replacement) }];
+  }
+  if (name === "write_file") return [{ path, newText: text(input.Content) }];
   return undefined;
 }
 
@@ -64,7 +86,10 @@ function questionArgs(input: Record<string, unknown>): unknown {
 function toolTitle(name: string, input: Record<string, unknown>): string {
   if (name === "Bash") return text(input.description) || name;
   if (name === "Task" || name === "Agent") return text(input.description) || name;
-  return name;
+  if (name === "run_command") return text(input.toolSummary) || name;
+  if (name === "invoke_subagent") return text(input.Role) || name;
+  if (name === "call_mcp_tool") return text(input.ToolName) || name;
+  return text(input.toolSummary) || name;
 }
 
 export function toolCallOf(entry: EntryOf<"toolUse">): AcpToolCall {
@@ -74,7 +99,7 @@ export function toolCallOf(entry: EntryOf<"toolUse">): AcpToolCall {
     toolCallId: entry.toolUseId,
     name: entry.name,
     title: toolTitle(entry.name, input),
-    kind: toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") ? "fetch" : "other"),
+    kind: toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") || entry.name.startsWith("mcp_") ? "fetch" : "other"),
     status: "in_progress",
     args: isQuestion ? questionArgs(input) : entry.input,
     diffs: toolDiffs(entry.name, input),

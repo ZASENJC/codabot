@@ -1,11 +1,25 @@
 <template>
   <div class="ccConversation">
     <div ref="scrollRef" class="ccScroll" @scroll.passive="onScroll">
-      <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 Claude Code（§6.2） -->
+      <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
       <div v-if="!session" class="ccDraft">
-        <img :src="claudeCodeLogo" class="ccDraftLogo" alt="" aria-hidden="true" />
-        <h2 class="ccDraftTitle">在远程主机上运行 Claude Code</h2>
-        <p class="ccDraftSub">中栏显示远端终端里原版 Claude Code 的会话，终端在右栏随时可看；不用 <code>claude -p</code>。</p>
+        <div v-if="isAgy" class="ccLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+          <button
+            type="button"
+            class="ccLocationBtn"
+            :aria-pressed="false"
+            :title="localAgyAvailable ? '切换到本机官方 Antigravity (ACP)' : '查看本机官方 Antigravity (ACP) 配置'"
+            @click="emit('switchToLocalAgy')">
+            本机 (ACP)
+          </button>
+          <button type="button" class="ccLocationBtn active" :aria-pressed="true">
+            远程主机 (TUI)
+          </button>
+        </div>
+        <img :src="brandLogo" class="ccDraftLogo" alt="" aria-hidden="true" />
+        <h2 class="ccDraftTitle">在远程主机上运行 {{ brandName }}</h2>
+        <p v-if="isAgy" class="ccDraftSub">中栏显示远端终端里原版 Antigravity（<code>agy</code>）的会话，终端在右栏随时可看；不用 <code>agy -p</code>。</p>
+        <p v-else class="ccDraftSub">中栏显示远端终端里原版 Claude Code 的会话，终端在右栏随时可看；不用 <code>claude -p</code>。</p>
 
         <div v-if="!remote.hosts.value.length" class="ccDraftEmpty">
           <span>还没有远程主机。</span>
@@ -35,22 +49,22 @@
         <!-- 接入已有终端与续接远端历史（TV5） -->
         <div v-if="hostConnected(draftHostId)" class="ccResume">
           <section v-if="attachable.length" class="ccResumeGroup" aria-label="可接入的终端">
-            <div class="ccResumeHead">这台主机上开着的 Claude Code 终端</div>
+            <div class="ccResumeHead">这台主机上开着的 {{ brandName }} 终端</div>
             <button v-for="item in attachable" :key="item.terminalId" type="button" class="ccResumeItem" :disabled="busyResume" @click="attachExisting(item.terminalId)">
-              <img :src="claudeCodeLogo" class="ccResumeLogo" alt="" aria-hidden="true" />
+              <img :src="brandLogo" class="ccResumeLogo" alt="" aria-hidden="true" />
               <span class="ccResumeName">{{ item.title }}</span>
               <span class="ccResumeMeta">{{ item.workDir || item.cwd || "" }}</span>
               <span class="ccResumeAction">接入</span>
             </button>
           </section>
-          <section v-if="draftCwd.startsWith('/')" class="ccResumeGroup" aria-label="此目录的历史会话">
+          <section v-if="isAgy || draftCwd.startsWith('/')" class="ccResumeGroup" :aria-label="historySectionLabel">
             <div class="ccResumeHead">
-              <span>此目录的历史会话</span>
+              <span>{{ historySectionLabel }}</span>
               <button type="button" class="ccLinkBtn" :disabled="historyState.loading" @click="loadHistory()">刷新</button>
             </div>
             <p v-if="historyState.loading && !historyState.items.length" class="ccResumeNote">正在读取…</p>
             <p v-else-if="historyState.error" class="ccResumeNote error">{{ historyState.error }}</p>
-            <p v-else-if="!historyState.items.length" class="ccResumeNote">这个目录下还没有 Claude Code 会话记录。</p>
+            <p v-else-if="!historyState.items.length" class="ccResumeNote">{{ historyEmptyText }}</p>
             <button v-for="item in historyState.items.slice(0, historyShown)" :key="item.sessionId" type="button" class="ccResumeItem" :disabled="busyResume" @click="resumeHistory(item.sessionId)">
               <span class="ccResumeName">{{ item.title || `会话 ${item.sessionId.slice(0, 8)}` }}</span>
               <span class="ccResumeMeta">{{ formatTime(item.modifiedAt) }}</span>
@@ -119,7 +133,7 @@
             </button>
           </div>
           <div class="ccDialogFoot">
-            <span>{{ dialogCard.picker === "model" ? "只改本会话，不改新会话的默认模型" : "与在终端里按对应数字等效；画面变了会提示重选" }}</span>
+            <span>{{ dialogCard.picker === "model" ? (isAgy ? "在远端 agy 终端中按回车切换模型" : "只改本会话，不改新会话的默认模型") : "与在终端里按对应数字等效；画面变了会提示重选" }}</span>
             <span class="ccSpacer" />
             <button type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
           </div>
@@ -207,7 +221,7 @@
               rows="1"
               :placeholder="placeholder"
               :disabled="inputDisabled"
-              aria-label="发给 Claude Code"
+              :aria-label="`发给 ${brandName}`"
               @keydown="onKeydown"
               @paste="onPaste" />
           </div>
@@ -252,7 +266,7 @@
                       :offset="10"
                       :width="268"
                       :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                      panelLabel="选择 Claude Code 模型">
+                      :panelLabel="`选择 ${brandName} 模型`">
                       <template #reference>
                         <button
                           type="button"
@@ -261,14 +275,14 @@
                           :disabled="!modelSwitchable"
                           :title="modelTitle"
                           :aria-label="`当前模型：${modelName}`">
-                          <modelIcon v-if="modelIcon" model="claude" :size="15" class="ccModelIcon" />
-                          <img v-else :src="claudeCodeLogo" class="ccModelIcon ccModelLogo" alt="" aria-hidden="true" />
+                          <modelIcon v-if="modelIcon" :model="modelIconName(currentModel || modelName)" :size="15" class="ccModelIcon" />
+                          <img v-else :src="brandLogo" class="ccModelIcon ccModelLogo" alt="" aria-hidden="true" />
                           <span class="ccModelName">{{ modelName }}</span>
                           <component :is="spinnerIcon" v-if="store.switchingModel.value" :size="12" class="ccModelChevron" />
                           <icon-chevron-down v-else :size="13" class="ccModelChevron" aria-hidden="true" />
                         </button>
                       </template>
-                      <div class="ccOptionMenu" role="radiogroup" aria-label="Claude Code 模型列表">
+                      <div class="ccOptionMenu" role="radiogroup" :aria-label="`${brandName} 模型列表`">
                         <button
                           v-for="choice in models"
                           :key="choice.value"
@@ -277,7 +291,7 @@
                           class="ccOptionRow"
                           :aria-checked="choice.value === currentModel"
                           @click="pickModelChoice(choice.value)">
-                          <modelIcon v-if="modelIcon" model="claude" :size="15" class="ccOptionLeadIcon" />
+                          <modelIcon v-if="modelIcon" :model="modelIconName(choice.value)" :size="15" class="ccOptionLeadIcon" />
                           <span class="ccOptionText">
                             <strong>{{ choice.label }}</strong>
                             <span v-if="choice.description">{{ choice.description }}</span>
@@ -310,7 +324,7 @@
                   :offset="10"
                   :width="288"
                   :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                  panelLabel="Claude Code 权限模式">
+                  :panelLabel="`${brandName} 权限模式`">
                   <template #reference>
                     <actionButton
                       class="ccActionIconBtn"
@@ -323,7 +337,7 @@
                       <component :is="modeIcon(currentMode)" :size="18" aria-hidden="true" />
                     </actionButton>
                   </template>
-                  <div class="ccOptionMenu ccPermissionMenu" role="radiogroup" aria-label="Claude Code 权限模式">
+                  <div class="ccOptionMenu ccPermissionMenu" role="radiogroup" :aria-label="`${brandName} 权限模式`">
                     <button
                       v-for="mode in modeChoices"
                       :key="mode"
@@ -424,8 +438,9 @@ import {
   IconShieldQuestion,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { harnessCcEfforts, type HarnessCcEffort, type HarnessCcHistory, type HarnessConvLive } from "@coda/contracts/harnessRemote";
+import { harnessCcEfforts, type HarnessCcAdapter, type HarnessCcEffort, type HarnessCcHistory, type HarnessConvLive } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
+import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
 import dirTreePicker from "../remote/files/dirTreePicker.vue";
@@ -442,20 +457,29 @@ import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
 import { buildCcMessages, normalizeText } from "./ccMessages";
-import { modelChoices, modelLabel, rememberModels, type CcLaunchChoice, type CcSendResult, type CcStore } from "./ccSession";
+import { modelChoices, modelLabel, parseModelOption, rememberModels, sessionAdapter, type CcLaunchChoice, type CcSendResult, type CcStore } from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
 
-const props = defineProps<{
-  /** 本机工程目录（左栏归属）。 */
-  directory: string;
-  store: CcStore;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** 本机工程目录（左栏归属）。 */
+    directory: string;
+    store: CcStore;
+    /** 草稿态目标 CLI（已有会话按会话自身 `adapter` 决定）。 */
+    adapter?: HarnessCcAdapter;
+    /** 本机官方 agy 是否可用（用于草稿态「本机 (ACP)」按钮提示）。 */
+    localAgyAvailable?: boolean;
+  }>(),
+  { adapter: "claudeCode", localAgyAvailable: false },
+);
 
 const emit = defineEmits<{
   /** 打开右栏远程面并切到该终端。 */
   openTerminal: [hostId: string, terminalId: string];
   /** 打开右栏远程面（添加主机）。 */
   openRemote: [];
+  /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
+  switchToLocalAgy: [];
   sessionCreated: [sessionId: string];
 }>();
 
@@ -491,6 +515,13 @@ const conflict = ref<CcOutgoing | null>(null);
 const stickToBottom = ref(true);
 
 const session = computed(() => props.store.activeSession.value);
+const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
+const isAgy = computed(() => effectiveAdapter.value === "agy");
+const brandName = computed(() => (isAgy.value ? "Antigravity" : "Claude Code"));
+const brandLogo = computed(() => (isAgy.value ? antigravityLogo : claudeCodeLogo));
+const historySectionLabel = computed(() => (isAgy.value ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话"));
+const historyEmptyText = computed(() => (isAgy.value ? "这台主机上还没有 Antigravity 会话记录。" : "这个目录下还没有 Claude Code 会话记录。"));
+const draftSlotKey = computed(() => props.store.activeSessionId.value || (isAgy.value ? "draft:agy" : ""));
 const terminal = computed(() => props.store.activeTerminal.value);
 const conv = computed(() => props.store.activeConversation.value);
 const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
@@ -572,7 +603,7 @@ const pendingQueue = computed(() => (working.value ? (view.value.pending.length 
 
 const spinnerText = computed(() => {
   const spinner = live.value?.spinner;
-  if (!spinner) return "Claude Code 正在执行…（可以继续输入，回车即排队）";
+  if (!spinner) return isAgy.value ? "Antigravity 正在执行…" : "Claude Code 正在执行…（可以继续输入，回车即排队）";
   return `${spinner.verb}…${spinner.detail ? `（${spinner.detail}）` : ""}`;
 });
 
@@ -602,7 +633,7 @@ const dialogCard = computed(() => {
 // 终端里打开过的模型选择器：记下这台主机的模型列表，供模型弹层使用
 watch(dialogCard, dialog => {
   const hostId = session.value?.hostId;
-  if (dialog?.picker === "model" && hostId) rememberModels(hostId, dialog.options);
+  if (dialog?.picker === "model" && hostId) rememberModels(hostId, dialog.options, effectiveAdapter.value);
 });
 
 const dialogCardLabel = computed(() => {
@@ -610,7 +641,7 @@ const dialogCardLabel = computed(() => {
   if (!dialog) return "";
   if (dialog.picker === "model") return "切换模型";
   if (dialog.kind === "permission") return "权限确认";
-  if (/^Ask\b/.test(dialog.title)) return "Claude Code 的提问";
+  if (/^Ask\b/.test(dialog.title)) return `${brandName.value} 的提问`;
   return dialogLabels[dialog.kind] ?? "需要你选择";
 });
 
@@ -620,11 +651,10 @@ const dialogCardIcon = computed(() => {
   return dialog?.kind === "permission" ? IconShieldCheck : IconMessageQuestion;
 });
 
-/** 选项文字：模型选择器一行是「名称  说明」（两个以上空格分隔，当前模型带 ✔），其余整行就是选项。 */
+/** 选项文字：模型选择器一行是「名称  说明」（两个以上空格分隔，当前模型带 `✔` 或 `(current)`），其余整行就是选项。 */
 function optionParts(option: string): { label: string; desc: string; current: boolean } {
-  const [label = option, ...rest] = option.split(/\s{2,}/);
-  const current = /\s*✔$/.test(label);
-  return { label: label.replace(/\s*✔$/, ""), desc: rest.join("  "), current };
+  const parsed = parseModelOption(option);
+  return { label: parsed.value, desc: parsed.description, current: parsed.current };
 }
 
 async function chooseOption(index: number) {
@@ -687,7 +717,8 @@ async function onModeCommand(mode: string) {
 // —— 模型与思考强度：新建与续接时是启动参数（`--model` / `--effort`），会话中直接切换（§6.6） ——
 
 /** 新建或续接时用的启动参数：新建按本工程上次的选择，续接按该会话上次的选择。 */
-const launchKey = (directory: string) => `coda.harness.cc.launch:${directory}`;
+const launchKey = (directory: string, adapter: HarnessCcAdapter) =>
+  adapter === "agy" ? `coda.harness.agy.launch:${directory}` : `coda.harness.cc.launch:${directory}`;
 const launch = reactive<CcLaunchChoice>({});
 
 function restoreLaunch() {
@@ -696,7 +727,7 @@ function restoreLaunch() {
   if (current) saved = { model: current.model, effort: harnessCcEfforts.find(e => e === current.effort) };
   else {
     try {
-      saved = JSON.parse(localStorage.getItem(launchKey(props.directory)) ?? "{}") as CcLaunchChoice;
+      saved = JSON.parse(localStorage.getItem(launchKey(props.directory, effectiveAdapter.value)) ?? "{}") as CcLaunchChoice;
     } catch {
       saved = {};
     }
@@ -705,17 +736,32 @@ function restoreLaunch() {
   launch.effort = harnessCcEfforts.find(e => e === saved.effort);
 }
 
-watch(() => [props.directory, props.store.activeSessionId.value] as const, restoreLaunch, { immediate: true });
+watch(() => [props.directory, props.store.activeSessionId.value, effectiveAdapter.value] as const, restoreLaunch, { immediate: true });
 
 function rememberLaunch() {
-  if (!session.value) localStorage.setItem(launchKey(props.directory), JSON.stringify({ model: launch.model, effort: launch.effort }));
+  if (!session.value) localStorage.setItem(launchKey(props.directory, effectiveAdapter.value), JSON.stringify({ model: launch.model, effort: launch.effort }));
 }
 
 /** 会话中（终端开着）：模型与强度直接切换；否则是启动参数。 */
 const liveSession = computed(() => Boolean(session.value) && !ended.value);
-const models = computed(() => modelChoices(session.value?.hostId ?? draftHostId.value));
+const models = computed(() => {
+  const list = modelChoices(session.value?.hostId ?? draftHostId.value, effectiveAdapter.value);
+  if (!isAgy.value) return list;
+  if (liveSession.value) return list.filter(choice => !isDefaultModel(choice.value));
+  return list.some(choice => isDefaultModel(choice.value))
+    ? list
+    : [{ value: "Default", label: "默认", description: "按 Antigravity 自己的默认模型" }, ...list];
+});
 const isDefaultModel = (value: string | undefined) => !value || /^(default|默认)\b/i.test(value);
-const modelKey = (value: string) => value.toLowerCase().replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/[^a-z0-9]/g, "");
+const modelKey = (value: string) => {
+  const cleaned = value.toLowerCase().replace(/-\d{8}$/, "").replace(/-(?:low|medium|high|xhigh|max)$/, "");
+  if (cleaned.includes("orchestrator")) return "orchestrator";
+  return (isAgy.value ? cleaned : cleaned.replace(/^claude-/, "")).replace(/[^a-z0-9]/g, "");
+};
+function modelIconName(value: string) {
+  if (!isAgy.value) return "claude";
+  return /\b(?:claude|opus|sonnet|haiku)\b/i.test(value) ? "claude" : "gemini";
+}
 
 /** 列表里与 `target`（别名、模型全名或选择器名称）对应的一项：名称一致优先，其次按开头。 */
 function findModel(target: string | undefined) {
@@ -724,23 +770,27 @@ function findModel(target: string | undefined) {
   return models.value.find(choice => modelKey(choice.value) === want) ?? models.value.find(choice => modelKey(choice.value).startsWith(want) || want.startsWith(modelKey(choice.value)));
 }
 
-const currentModel = computed(() => (liveSession.value ? findModel(meta.value.model) : findModel(launch.model))?.value ?? "");
+const liveModelRaw = computed(() => conv.value?.live?.model || meta.value.model);
+const currentModel = computed(() => (liveSession.value ? findModel(liveModelRaw.value) : findModel(launch.model))?.value ?? "");
 const modelName = computed(() => {
-  if (liveSession.value) return modelLabel(meta.value.model) || modelLabel(session.value?.model) || "模型";
+  if (liveSession.value) return modelLabel(liveModelRaw.value, effectiveAdapter.value) || modelLabel(session.value?.model, effectiveAdapter.value) || "模型";
   const choice = findModel(launch.model);
   if (!launch.model || (choice && isDefaultModel(choice.value))) return "默认模型";
-  return choice?.label ?? launch.model;
+  return choice?.label ?? modelLabel(launch.model, effectiveAdapter.value);
 });
 const modelSwitchable = computed(() =>
   liveSession.value ? idle.value && !switching.value && !props.store.switchingModel.value && !inputDisabled.value : !inputDisabled.value,
 );
 const modelTitle = computed(() => {
   if (!liveSession.value) return session.value ? "续接时用的模型" : "新会话用的模型";
-  return idle.value ? "切换模型（只改本会话）" : "Claude Code 空闲时才能切换模型";
+  if (!idle.value) return `${brandName.value} 空闲时才能切换模型`;
+  return isAgy.value ? "切换模型（经 /model）" : "切换模型（只改本会话）";
 });
 const modelFoot = computed(() => {
-  if (liveSession.value) return "直接切换，只改本会话，不改新会话的默认模型";
-  return session.value ? "续接时以所选模型启动；默认即 Claude Code 自己的默认模型" : "新会话以所选模型启动；默认即 Claude Code 自己的默认模型";
+  if (liveSession.value) return isAgy.value ? "在远端 agy 终端里经 /model 切换模型与思考强度" : "直接切换，只改本会话，不改新会话的默认模型";
+  return session.value
+    ? `续接时以所选模型启动；默认即 ${brandName.value} 自己的默认模型`
+    : `新会话以所选模型启动；默认即 ${brandName.value} 自己的默认模型`;
 });
 
 async function pickModelChoice(value: string) {
@@ -755,8 +805,8 @@ async function pickModelChoice(value: string) {
 }
 
 const effortLevels = harnessCcEfforts;
-/** 会话中的强度未知（新会话第一条回复之前）时，滑块先停在「默认」。 */
-const liveEffort = computed(() => harnessCcEfforts.find(e => e === meta.value.effort?.toLowerCase()));
+/** 会话中的强度未知（新会话第一条回复之前且页脚未给出）时，滑块先停在「默认」。 */
+const liveEffort = computed(() => harnessCcEfforts.find(e => e === (conv.value?.live?.effort ?? meta.value.effort)?.toLowerCase()));
 const effortValue = computed(() => (liveSession.value ? liveEffort.value ?? "" : launch.effort ?? ""));
 const effortAllowDefault = computed(() => !liveSession.value || !liveEffort.value);
 const effortSwitchable = computed(() => modelSwitchable.value);
@@ -777,7 +827,7 @@ async function switchTo(target: { model?: string; effort?: HarnessCcEffort }) {
   const result = await props.store.switchModel(target);
   if (result.ok) return;
   switch (result.code) {
-    case "AGENT_BUSY": toast.warning("Claude Code 正在工作，回合结束后再切换"); break;
+    case "AGENT_BUSY": toast.warning(`${brandName.value} 正在工作，回合结束后再切换`); break;
     case "EFFORT_UNAVAILABLE": toast.warning(result.message || "所选模型不支持这个思考强度"); break;
     case "PROMPT_NOT_EMPTY": toast.warning("终端输入框里有未发送的文字，先清空或发出后再切换"); break;
     default: toast.error(result.message);
@@ -786,16 +836,13 @@ async function switchTo(target: { model?: string; effort?: HarnessCcEffort }) {
 
 // —— 权限模式 ——
 
-const modeHints: Record<string, string> = {
-  default: "编辑文件与执行命令前都先问你",
-  acceptEdits: "文件编辑自动接受，命令仍会询问",
-  plan: "只读分析并给出计划，不改文件",
-  auto: "由 Claude Code 判断，安全的操作自动放行",
-  bypassPermissions: "不再询问，所有操作直接放行",
-};
-
 function modeHint(mode: string) {
-  return modeHints[mode] ?? "";
+  if (mode === "default") return "编辑文件与执行命令前都先问你";
+  if (mode === "acceptEdits") return "文件编辑自动接受，命令仍会询问";
+  if (mode === "plan") return "只读分析并给出计划，不改文件";
+  if (mode === "auto") return `由 ${brandName.value} 判断，安全的操作自动放行`;
+  if (mode === "bypassPermissions") return "不再询问，所有操作直接放行";
+  return "";
 }
 
 function modeIcon(mode: string) {
@@ -823,9 +870,9 @@ provide(subagentSlotKey, {
 const startPhaseText = computed(() => {
   switch (props.store.startPhase.value) {
     case "connecting": return "正在连接主机…";
-    case "opening": return "正在远端新开终端并启动 Claude Code…";
-    case "waiting": return "等待 Claude Code 就绪…";
-    case "blocked": return `Claude Code 启动时需要在终端作答（${dialogLabel.value}），完成后会自动发出第一条消息`;
+    case "opening": return `正在远端新开终端并启动 ${brandName.value}…`;
+    case "waiting": return `等待 ${brandName.value} 就绪…`;
+    case "blocked": return `${brandName.value} 启动时需要在终端作答（${dialogLabel.value}），完成后会自动发出第一条消息`;
     case "sending": return "正在发出第一条消息…";
     default: return "";
   }
@@ -841,9 +888,10 @@ const sendReady = computed(() => {
 });
 const canSend = computed(() => !sending.value && !inputDisabled.value && hasDraftContent.value && sendReady.value);
 const placeholder = computed(() => {
-  if (!session.value) return "在所选主机与目录启动 Claude Code 并发送…";
+  if (!session.value) return `在所选主机与目录启动 ${brandName.value} 并发送…`;
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
-  return working.value ? "回车排队，CC 本回合结束后送达…" : "发给 Claude Code（/ 开头为斜杠命令）";
+  if (working.value) return isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
+  return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
   if (working.value && !hasDraftContent.value) return "停止";
@@ -908,18 +956,20 @@ const draftHint = computed(() => {
 const busyResume = ref(false);
 const historyShown = 8;
 const historyState = reactive<{ key: string; loading: boolean; error: string; items: HarnessCcHistory["items"] }>({ key: "", loading: false, error: "", items: [] });
-const attachable = computed(() => (draftHostId.value ? props.store.attachableTerminals(draftHostId.value) : []));
+const attachable = computed(() => (draftHostId.value ? props.store.attachableTerminals(draftHostId.value, effectiveAdapter.value) : []));
 const openSessionIds = computed(() => new Set(props.store.sessions.value.filter(item => props.store.isOpen(item)).map(item => item.sessionId)));
 
 async function loadHistory() {
   const hostId = draftHostId.value;
   const cwd = draftCwd.value;
-  if (!hostConnected(hostId) || !cwd.startsWith("/")) return;
-  const key = `${hostId}:${cwd}`;
+  const adapter = effectiveAdapter.value;
+  if (!hostConnected(hostId)) return;
+  if (adapter !== "agy" && !cwd.startsWith("/")) return;
+  const key = `${adapter}:${hostId}:${adapter === "agy" ? "" : cwd}`;
   if (historyState.key !== key) historyState.items = [];
   Object.assign(historyState, { key, loading: true, error: "" });
   try {
-    const result = await props.store.history(hostId, cwd);
+    const result = await props.store.history(hostId, cwd || "/", adapter);
     if (historyState.key === key) historyState.items = result.items;
   } catch (error) {
     if (historyState.key === key) historyState.error = error instanceof Error ? error.message : "读取历史会话失败";
@@ -930,10 +980,10 @@ async function loadHistory() {
 
 let historyTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
-  () => [session.value ? "" : draftHostId.value, draftCwd.value, hostConnected(draftHostId.value)] as const,
-  ([hostId, cwd, connected]) => {
+  () => [session.value ? "" : draftHostId.value, draftCwd.value, hostConnected(draftHostId.value), effectiveAdapter.value] as const,
+  ([hostId, cwd, connected, adapter]) => {
     if (historyTimer) clearTimeout(historyTimer);
-    if (!hostId || !connected || !cwd.startsWith("/")) return;
+    if (!hostId || !connected || (adapter !== "agy" && !cwd.startsWith("/"))) return;
     historyTimer = setTimeout(() => void loadHistory(), 400);
   },
   { immediate: true },
@@ -959,11 +1009,23 @@ async function resumeHistory(sessionId: string) {
     emit("sessionCreated", sessionId);
     return;
   }
+  if (!draftCwd.value.startsWith("/")) {
+    toast.warning("请先填写或浏览选择远端目录再续接");
+    return;
+  }
   busyResume.value = true;
   try {
     rememberLocation();
     stickToBottom.value = true;
-    const created = await props.store.create({ hostId: draftHostId.value, cwd: draftCwd.value, project: props.directory, text: "", resume: sessionId, launch: { ...launch } });
+    const created = await props.store.create({
+      hostId: draftHostId.value,
+      cwd: draftCwd.value,
+      adapter: effectiveAdapter.value,
+      project: props.directory,
+      text: "",
+      resume: sessionId,
+      launch: { ...launch },
+    });
     if (created) emit("sessionCreated", created);
   } finally {
     busyResume.value = false;
@@ -1044,7 +1106,7 @@ let unmounted = false;
 
 /** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
 function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }) {
-  if (unmounted || props.store.activeSessionId.value !== sessionKey) {
+  if (unmounted || draftSlotKey.value !== sessionKey) {
     const saved = drafts.get(sessionKey);
     if (!saved?.text && !saved?.files.length) drafts.set(sessionKey, { text: draft.text, files: [...draft.files] });
     return;
@@ -1055,7 +1117,7 @@ function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }
 
 async function createAndSend(message: string, files: File[]) {
   if (!draftReady.value) return;
-  const sessionKey = props.store.activeSessionId.value;
+  const sessionKey = draftSlotKey.value;
   rememberLocation();
   text.value = "";
   attachments.value = [];
@@ -1063,6 +1125,7 @@ async function createAndSend(message: string, files: File[]) {
   const sessionId = await props.store.create({
     hostId: draftHostId.value,
     cwd: draftCwd.value,
+    adapter: effectiveAdapter.value,
     project: props.directory,
     text: message,
     launch: { ...launch },
@@ -1073,11 +1136,11 @@ async function createAndSend(message: string, files: File[]) {
   else restoreDraft(sessionKey, { text: message, files });
 }
 
-/** 续接已结束的会话（§6.2）：在原主机与目录 `--resume`，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
+/** 续接已结束的会话（§6.2）：在原主机与目录续接，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
 async function resumeNow(message = "", files: File[] = []) {
   const current = session.value;
   if (!current || !hostConnected(current.hostId)) return;
-  const sessionKey = props.store.activeSessionId.value;
+  const sessionKey = draftSlotKey.value;
   if (message || files.length) {
     text.value = "";
     attachments.value = [];
@@ -1094,7 +1157,7 @@ async function resumeNow(message = "", files: File[] = []) {
 }
 
 function handleResult(sessionKey: string, result: CcSendResult, original: CcOutgoing) {
-  const here = !unmounted && props.store.activeSessionId.value === sessionKey;
+  const here = !unmounted && draftSlotKey.value === sessionKey;
   if (result.ok) {
     if (here) conflict.value = null;
     if (result.outcome.tookControl) toast.info("已从 Harness 收回这个终端的控制权");
@@ -1106,7 +1169,7 @@ function handleResult(sessionKey: string, result: CcSendResult, original: CcOutg
     return;
   }
   if (result.code === "AWAITING_HUMAN") {
-    toast.warning(`Claude Code 正在等待在终端作答（${dialogLabel.value}），请先去终端处理`);
+    toast.warning(`${brandName.value} 正在等待在终端作答（${dialogLabel.value}），请先去终端处理`);
   } else {
     toast.error(result.message);
   }
@@ -1119,7 +1182,7 @@ function resolveConflict(action: "clear" | "terminal" | "cancel") {
   if (!pending) return;
   if (action === "clear") void submit(true, pending);
   else {
-    restoreDraft(props.store.activeSessionId.value, pending);
+    restoreDraft(draftSlotKey.value, pending);
     if (action === "terminal") openTerminal();
   }
 }
@@ -1281,7 +1344,7 @@ watch(
   },
 );
 
-watch(() => props.store.activeSessionId.value, (next, previous) => {
+watch(draftSlotKey, (next, previous) => {
   stickToBottom.value = true;
   void nextTick(() => {
     const el = scrollRef.value;
@@ -1295,7 +1358,8 @@ watch(() => props.store.activeSessionId.value, (next, previous) => {
   // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
   if (pending && !leaving.text && !leaving.files.length) Object.assign(leaving, { text: pending.text, files: [...pending.files] });
   // 离开的会话已被删除：它的草稿不再保留
-  const gone = Boolean(previous) && !props.store.sessions.value.some(item => item.sessionId === previous);
+  const isDraftSlot = !previous || previous.startsWith("draft:");
+  const gone = !isDraftSlot && !props.store.sessions.value.some(item => item.sessionId === previous);
   if ((leaving.text || leaving.files.length) && !gone) drafts.set(previous ?? "", leaving);
   else drafts.delete(previous ?? "");
   const saved = drafts.get(next ?? "");
@@ -1319,7 +1383,7 @@ function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
 
 onMounted(() => {
   // 切内核回来：还原这个会话离开时的草稿
-  const key = props.store.activeSessionId.value;
+  const key = draftSlotKey.value;
   const saved = drafts.get(key);
   if (saved) {
     drafts.delete(key);
@@ -1334,7 +1398,7 @@ onBeforeUnmount(() => {
   // 输入框为空而冲突卡还开着：那条没发出去的消息存为草稿
   const pending = conflict.value;
   const leaving = text.value || attachments.value.length ? { text: text.value, files: [...attachments.value] } : pending ? { text: pending.text, files: [...pending.files] } : null;
-  if (leaving) drafts.set(props.store.activeSessionId.value, leaving);
+  if (leaving) drafts.set(draftSlotKey.value, leaving);
 });
 
 defineExpose({ focusInput, fillPrompt });
@@ -1380,6 +1444,45 @@ defineExpose({ focusInput, fillPrompt });
 .ccDraftLogo {
   width: 32px;
   height: 32px;
+}
+
+.ccLocationSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace2);
+  margin-bottom: var(--uiSpace4);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+}
+
+.ccLocationBtn {
+  height: 26px;
+  padding: 0 var(--uiSpace12);
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(.active) {
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
+    font-weight: 500;
+    box-shadow: var(--uiShadowXs, 0 1px 2px rgb(0 0 0 / 0.06));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--uiFocusRing, var(--uiBrand));
+    outline-offset: 1px;
+  }
 }
 
 .ccDraftTitle {

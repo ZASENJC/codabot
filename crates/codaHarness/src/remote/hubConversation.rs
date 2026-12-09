@@ -1,10 +1,11 @@
 //! [`RemoteHub`] 的中栏会话方法（设计 harnessTermViewDesign §4.4）：按字节倒读会话记录末尾一页、按偏移取单条全文。
 //! 增量推送见 [`super::transcriptTail`]。会话内容只在内存里经过，不写本机磁盘（§8）。
 
+use super::api::Adapter;
 use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
-use super::transcript::{self, transcriptUnavailable};
+use super::transcript::{self, Format, TranscriptRef, transcriptUnavailable};
 use super::transcriptTail::{conversationRef, safePath};
-use super::transcriptView::{Limits, mapChunk, mapLine, mapSubagentLine};
+use super::transcriptView::{Limits, mapChunkFor, mapLineFor, mapSubagentLine};
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
 
@@ -115,6 +116,9 @@ pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEnt
 }
 
 pub(super) fn sessionIdOf(path: &str) -> String {
+    if let Some(id) = transcript::agySessionIdOf(path) {
+        return id.to_owned();
+    }
     path.rsplit('/').next().and_then(|name| name.strip_suffix(".jsonl")).unwrap_or_default().to_owned()
 }
 
@@ -129,7 +133,7 @@ impl RemoteHub {
         {
             return Ok(cached);
         }
-        let page = self.pageAt(term.hostId(), tr.path, before, Some(clamped)).await?;
+        let page = self.pageAt(term.hostId(), tr.format, tr.path, before, Some(clamped)).await?;
         if before.is_none() {
             self.convTails.seedPage(terminalId, &page);
         }
@@ -145,7 +149,7 @@ impl RemoteHub {
         if let Some(cached) = self.convTails.cachedAfter(terminalId, &tr.path, after, clamped) {
             return Ok(cached);
         }
-        let page = self.deltaAt(term.hostId(), tr.path, after, Some(clamped)).await?;
+        let page = self.deltaAt(term.hostId(), tr.format, tr.path, after, Some(clamped)).await?;
         if page.startOffset == after && page.endOffset >= after {
             let meta = (!page.meta.isEmpty()).then_some(&page.meta);
             self.convTails.appendDelta(terminalId, &page.path, after, page.endOffset, &page.entries, meta, false, false);
@@ -155,6 +159,14 @@ impl RemoteHub {
         Ok(page)
     }
 
+    async fn locateIndexedTranscript(&self, adapter: Adapter, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
+        match adapter {
+            Adapter::ClaudeCode => transcript::locateClaudeBySessionHint(self, hostId, id, cwd).await.filter(|tr| safePath(&tr.path)),
+            Adapter::Agy => transcript::locateAgyBySessionId(self, hostId, id).await.filter(|tr| safePath(&tr.path)),
+            _ => None,
+        }
+    }
+
     /// `GET /cc/sessions/:sessionId/conversation[?before=&limit=]`：终端已结束的中栏会话按索引里的主机与会话 id
     /// （`/clear` 后取最新的）在远端定位会话记录，读法同 [`Self::conversationPage`]；只读，不开终端。
     pub async fn ccConversationPage(self: &Arc<Self>, sessionId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
@@ -162,19 +174,19 @@ impl RemoteHub {
         let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
         let cwd = Some(session.cwd.as_str());
         let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
-        let tr = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+        let tr = self
+            .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
             .await
-            .filter(|tr| safePath(&tr.path))
             .ok_or_else(transcriptUnavailable)?;
-        match self.pageAt(&session.hostId, tr.path, before, limit).await {
+        match self.pageAt(&session.hostId, tr.format, tr.path, before, limit).await {
             Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
                 // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
                 self.forgetTranscriptPath(&session.hostId, id);
-                let fresh = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+                let fresh = self
+                    .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
                     .await
-                    .filter(|tr| safePath(&tr.path))
                     .ok_or_else(transcriptUnavailable)?;
-                self.pageAt(&session.hostId, fresh.path, before, limit).await
+                self.pageAt(&session.hostId, fresh.format, fresh.path, before, limit).await
             }
             other => other,
         }
@@ -186,28 +198,28 @@ impl RemoteHub {
         let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
         let cwd = Some(session.cwd.as_str());
         let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
-        let tr = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+        let tr = self
+            .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
             .await
-            .filter(|tr| safePath(&tr.path))
             .ok_or_else(transcriptUnavailable)?;
-        match self.deltaAt(&session.hostId, tr.path, after, limit).await {
+        match self.deltaAt(&session.hostId, tr.format, tr.path, after, limit).await {
             Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
                 self.forgetTranscriptPath(&session.hostId, id);
-                let fresh = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+                let fresh = self
+                    .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
                     .await
-                    .filter(|tr| safePath(&tr.path))
                     .ok_or_else(transcriptUnavailable)?;
-                self.deltaAt(&session.hostId, fresh.path, after, limit).await
+                self.deltaAt(&session.hostId, fresh.format, fresh.path, after, limit).await
             }
             other => other,
         }
     }
 
     /// 从 `after` 正向压缩读取增量；文件变短或积压超出上限时自动回退到末尾分页。
-    async fn deltaAt(self: &Arc<Self>, hostId: &str, path: String, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+    async fn deltaAt(self: &Arc<Self>, hostId: &str, format: Format, path: String, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let (size, data) = transcript::readRaw(self, hostId, &path, after, deltaReadMax).await?;
         if size < after || after.saturating_add(data.len() as u64) < size {
-            return self.pageAt(hostId, path, None, limit).await;
+            return self.pageAt(hostId, format, path, None, limit).await;
         }
         if data.is_empty() {
             return Ok(ConvPage {
@@ -221,7 +233,7 @@ impl RemoteHub {
             });
         }
         let mut meta = ConvMeta::default();
-        let (entries, consumed) = mapChunk(&data, after, Limits::view, &mut meta);
+        let (entries, consumed) = mapChunkFor(format, &data, after, Limits::view, &mut meta);
         Ok(ConvPage {
             sessionId: sessionIdOf(&path),
             path,
@@ -233,7 +245,7 @@ impl RemoteHub {
         })
     }
 
-    async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+    async fn pageAt(self: &Arc<Self>, hostId: &str, format: Format, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let limit = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
         let mut endOffset: Option<u64> = None;
         let (mut entries, mut meta) = (Vec::new(), ConvMeta::default());
@@ -246,7 +258,7 @@ impl RemoteHub {
                 if let Some(skip) = scan.feed(from, &data) {
                     let lineStart = from + skip as u64;
                     let mut older = ConvMeta::default();
-                    let (got, consumed) = mapChunk(&data[skip..], lineStart, Limits::view, &mut older);
+                    let (got, consumed) = mapChunkFor(format, &data[skip..], lineStart, Limits::view, &mut older);
                     endOffset = Some(lineStart + consumed as u64);
                     meta.fillFrom(older);
                     entries = got;
@@ -269,7 +281,7 @@ impl RemoteHub {
             let Some(skip) = scan.feed(from, &data) else { continue };
             let lineStart = from + skip as u64;
             let mut older = ConvMeta::default();
-            let (mut got, consumed) = mapChunk(&data[skip..], lineStart, Limits::view, &mut older);
+            let (mut got, consumed) = mapChunkFor(format, &data[skip..], lineStart, Limits::view, &mut older);
             endOffset.get_or_insert(lineStart + consumed as u64);
             meta.fillFrom(older);
             got.extend(entries);
@@ -300,6 +312,9 @@ impl RemoteHub {
         }
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
+        if tr.format != Format::Claude {
+            return Err(transcriptUnavailable());
+        }
         let path = subagentPath(&tr.path, agentId).ok_or_else(transcriptUnavailable)?;
         let hostId = term.hostId();
         let (_, from, data) = transcript::readTail(self, hostId, &path, subagentMax as usize)
@@ -327,7 +342,7 @@ impl RemoteHub {
             return Err(RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"));
         }
         let end = data.iter().position(|b| *b == b'\n').ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "这一条过长或尚未写完"))?;
-        mapLine(&String::from_utf8_lossy(&data[..end]), offset, Limits::full)
+        mapLineFor(tr.format, &String::from_utf8_lossy(&data[..end]), offset, Limits::full)
             .into_iter()
             .nth(index)
             .ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"))

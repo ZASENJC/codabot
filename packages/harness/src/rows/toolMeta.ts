@@ -171,7 +171,7 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
     const command = terminalCommand(tool);
     if (command) return oneLine(command);
   }
-  const path = tool.locations?.[0] ?? tool.diffs?.[0]?.path ?? readString(tool.args, ["path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
+  const path = tool.locations?.[0] ?? tool.diffs?.[0]?.path ?? readString(tool.args, ["path", "Path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
   if (path) return shortPath(path, directory);
   return oneLine(readString(tool.args, ["query", "pattern", "url", "Query", "Url"]));
 }

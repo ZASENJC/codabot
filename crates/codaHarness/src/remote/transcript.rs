@@ -233,7 +233,7 @@ fn codexOutput(payload: &Value) -> Vec<TranscriptEntry> {
 // ---- Antigravity (agy) ----
 
 /// 提取 `<USER_REQUEST>…</USER_REQUEST>` 中的用户原文（去掉 `agy` 追加的时间/设置元数据块）。
-fn agyUserRequest(content: &str) -> &str {
+pub(crate) fn agyUserRequest(content: &str) -> &str {
     if let Some(after) = content.split_once("<USER_REQUEST>").map(|(_, rest)| rest)
         && let Some((inner, _)) = after.split_once("</USER_REQUEST>")
     {
@@ -256,7 +256,7 @@ fn agyToolSummary(args: &Value) -> String {
 }
 
 /// 去掉 `GENERIC` 工具结果开头的 `Created At:` / `Completed At:` 时间头，给摘要留出正文预算。
-fn stripAgyTimestamps(text: &str) -> &str {
+pub(crate) fn stripAgyTimestamps(text: &str) -> &str {
     let mut rest = text;
     for prefix in ["Created At:", "Completed At:"] {
         if rest.starts_with(prefix) {
@@ -368,7 +368,15 @@ pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<St
             let isUser = rec.get("type").and_then(Value::as_str) == Some("USER_INPUT")
                 && rec.get("source").and_then(Value::as_str) != Some("SYSTEM");
             let text = rec.get("content").and_then(Value::as_str).map(agyUserRequest).unwrap_or("");
-            if isUser && !text.is_empty() { vec![text.to_owned()] } else { Vec::new() }
+            if !isUser {
+                Vec::new()
+            } else if !text.is_empty() {
+                vec![text.to_owned()]
+            } else if agyHasMedia(&rec) {
+                vec!["[图片]".to_owned()]
+            } else {
+                Vec::new()
+            }
         }
     }
 }
@@ -621,6 +629,63 @@ pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, starte
     validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
 }
 
+/// 从 `.../brain/<uuid>/.system_generated/logs/transcript.jsonl` 提取会话 UUID。
+pub(crate) fn agySessionIdOf(path: &str) -> Option<&str> {
+    let before = path.strip_suffix("/.system_generated/logs/transcript.jsonl")?;
+    let id = before.rsplit('/').next()?;
+    (before.contains("/.gemini/antigravity-cli/brain/") && validSessionId(id)).then_some(id)
+}
+
+/// 按已知 UUID 直接定位 `agy` 会话文件（续接、重启接回与已结束历史查看）；绝不触碰任何认证或凭据文件。
+pub(crate) async fn locateAgyBySessionId(hub: &RemoteHub, hostId: &str, sid: &str) -> Option<TranscriptRef> {
+    if !validSessionId(sid) {
+        return None;
+    }
+    if let Some(cached) = hub.cachedTranscriptPath(hostId, sid)
+        && cached.ends_with("/.system_generated/logs/transcript.jsonl")
+    {
+        return Some(TranscriptRef { path: cached, format: Format::Agy });
+    }
+    let script = format!(
+        "p=\"$HOME/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/transcript.jsonl\"\n[ -f \"$p\" ] && echo \"$p\"\nexit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let path = validPath(&out.stdoutText())?;
+    if !path.ends_with("/.system_generated/logs/transcript.jsonl") {
+        return None;
+    }
+    hub.rememberTranscriptPath(hostId, sid, &path);
+    Some(TranscriptRef { path, format: Format::Agy })
+}
+
+/// 读取 `agy` 进程当前打开的 `log/cli-*.log` 中最新一条会话 UUID（用于跟读换文件检测，不跨进程兜底）。
+pub(crate) async fn agySessionOfPid(hub: &RemoteHub, hostId: &str, pid: u32) -> Option<String> {
+    let script = format!(
+        "A=\"$HOME/.gemini/antigravity-cli\"\n\
+lf=\n\
+for fd in /proc/{pid}/fd/*; do\n\
+  t=$(readlink \"$fd\" 2>/dev/null) || continue\n\
+  case \"$t\" in */antigravity-cli/log/cli-*.log) lf=\"$t\"; break ;; esac\n\
+done\n\
+if [ -z \"$lf\" ] && [ -d \"$A/log\" ]; then\n\
+  lf=$(ls -t \"$A/log\"/cli-*.log 2>/dev/null | head -n 30 | while IFS= read -r f; do\n\
+    if head -n 5 \"$f\" 2>/dev/null | grep -q -E 'with pid {pid}([^0-9]|$)'; then printf '%s\\n' \"$f\"; break; fi\n\
+  done)\n\
+fi\n\
+[ -n \"$lf\" ] && [ -f \"$lf\" ] || exit 0\n\
+cid=$(tail -c 262144 \"$lf\" 2>/dev/null | grep -oE '(Created|Streaming|Sending user message to) conversation [0-9a-f-]+' | tail -n 1)\n\
+if [ -z \"$cid\" ]; then\n\
+  cid=$(grep -oE '(Created|Streaming|Sending user message to) conversation [0-9a-f-]+' \"$lf\" 2>/dev/null | tail -n 1)\n\
+fi\n\
+cid=${{cid##* }}\n\
+printf '%s\\n' \"$cid\"\n\
+exit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 256).await.ok()?;
+    let sid = out.stdoutText().lines().next()?.trim().to_owned();
+    validSessionId(&sid).then_some(sid)
+}
+
 /// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
 /// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
 /// 精确对应，不串到同机其他 `agy` 进程；找不到日志时回退到按启动时间之后修改的最新 `transcript.jsonl`。
@@ -655,5 +720,11 @@ exit 0\n"
     );
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     let path = validPath(&out.stdoutText())?;
-    path.ends_with("/.system_generated/logs/transcript.jsonl").then_some(TranscriptRef { path, format: Format::Agy })
+    if !path.ends_with("/.system_generated/logs/transcript.jsonl") {
+        return None;
+    }
+    if let Some(sid) = agySessionIdOf(&path) {
+        hub.rememberTranscriptPath(hostId, sid, &path);
+    }
+    Some(TranscriptRef { path, format: Format::Agy })
 }

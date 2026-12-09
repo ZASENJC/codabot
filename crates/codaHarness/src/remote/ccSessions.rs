@@ -5,10 +5,12 @@
 use super::api::{Adapter, CloseMode, Launch, OpenTerminal, OpenedBy, Persistence, TerminalStatus};
 use super::convApi::{CcAttach, CcCreate, CcHistory, CcHistoryItem, CcPatch, CcSession, CcSessionList};
 use super::hosts::{readJson, writeBytes};
+use super::hubConversation::sessionIdOf;
 use super::procTree::runSh;
 use super::remoteShell::shellQuote;
 use super::transcript::validSessionId;
 use super::transcriptTail::conversationRef;
+use super::transcriptView::agyTitleFromContent;
 use super::{RemoteError, RemoteHub};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -118,9 +120,15 @@ impl RemoteHub {
             .ok_or_else(notFound)
     }
 
-    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id`，`resume` 时 `--resume`；可带 `--model` / `--effort`），登记索引。
-    /// 续接索引里已有的会话（含它 `/clear` 后的最新 id）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
+    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id` / `--resume`）或 `agy`（新建 / `--conversation`，可带 `--model` / `--effort`），登记索引。
+    /// 续接索引里已有的会话（含它 `/clear` 或 `/new` 后的最新 id）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
     pub async fn ccCreate(self: &Arc<Self>, request: CcCreate) -> Result<CcSession, RemoteError> {
+        let adapter = request.adapter;
+        let (launch, defaultTitle) = match adapter {
+            Adapter::ClaudeCode => (Launch::ClaudeCode, "Claude Code"),
+            Adapter::Agy => (Launch::Agy, "Antigravity"),
+            _ => return Err(RemoteError::bad("中栏会话只支持 Claude Code 与 Antigravity")),
+        };
         let cwd = request.cwd.trim().to_owned();
         if !validCwd(&cwd) {
             return Err(RemoteError::bad("远端目录须是绝对路径"));
@@ -134,12 +142,12 @@ impl RemoteHub {
         }
         let open = OpenTerminal {
             hostId: request.hostId.clone(),
-            launch: Launch::ClaudeCode,
+            launch,
             persistence: Persistence::Tmux,
             cwd: Some(cwd.clone()),
             cols: request.cols.unwrap_or(defaultCols),
             rows: request.rows.unwrap_or(defaultRows),
-            title: Some("Claude Code".to_owned()),
+            title: Some(defaultTitle.to_owned()),
             attachSession: None,
             resumeSession: request.resume.clone(),
             model: request.model.clone(),
@@ -147,10 +155,16 @@ impl RemoteHub {
         };
         let view = self.openTerminalAs(open, OpenedBy::Human).await?;
         let term = self.terminals.get(&view.terminalId)?;
-        let sessionId = term.ctx().sessionId.clone().ok_or_else(|| RemoteError::new(500, None, "新终端没有会话标识"))?;
+        let sessionId = match adapter {
+            Adapter::ClaudeCode => term.ctx().sessionId.clone().ok_or_else(|| RemoteError::new(500, None, "新终端没有会话标识"))?,
+            // `agy` 新建时不在命令行传入虚拟 UUID，待首条消息写出 `transcript.jsonl` 后经 `lastSessionId` 指向真实 UUID
+            Adapter::Agy => term.ctx().sessionId.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            _ => unreachable!(),
+        };
         let now = nowMs();
         let mut session = CcSession {
             sessionId,
+            adapter,
             hostId: request.hostId,
             cwd,
             tmuxSession: term.tmux().map(|b| b.sessionName.clone()),
@@ -248,19 +262,24 @@ impl RemoteHub {
         Ok(())
     }
 
-    /// `POST /cc/attach`（TV5）：把已打开、正在运行 CC 的终端（手动启动的也行）认作中栏会话。
+    /// `POST /cc/attach`（TV5）：把已打开、正在运行 Claude Code 或 Antigravity 的终端（手动启动的也行）认作中栏会话。
     pub async fn ccAttach(self: &Arc<Self>, request: CcAttach) -> Result<CcSession, RemoteError> {
         let term = self.terminals.get(&request.terminalId)?;
-        if term.agentView().adapter != Adapter::ClaudeCode {
-            return Err(RemoteError::conflict("NOT_CLAUDE_CODE", "这个终端里没有运行 Claude Code"));
+        let adapter = term.agentView().adapter;
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::conflict("NOT_CLAUDE_CODE", "这个终端里没有运行 Claude Code 或 Antigravity"));
         }
         let tr = conversationRef(self, &term).await.ok_or_else(super::transcript::transcriptUnavailable)?;
-        let sessionId = tr.path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).filter(|s| validSessionId(s)).ok_or_else(super::transcript::transcriptUnavailable)?.to_owned();
+        let sessionId = sessionIdOf(&tr.path);
+        if !validSessionId(&sessionId) {
+            return Err(super::transcript::transcriptUnavailable());
+        }
         let view = term.view();
         let cwd = view.workDir.or(view.cwd).unwrap_or_default();
         let now = nowMs();
         let session = CcSession {
             sessionId,
+            adapter,
             hostId: term.hostId().to_owned(),
             cwd,
             tmuxSession: term.tmux().map(|b| b.sessionName.clone()),
@@ -282,8 +301,20 @@ impl RemoteHub {
         Ok(session)
     }
 
-    /// `POST /hosts/:hostId/cc/history`（TV5）：远端该目录下最近的 CC 会话（按修改时间），标题取各文件末尾最新的 `ai-title`。
+    /// `POST /hosts/:hostId/cc/history`（TV5）：远端最近的 Claude Code（按目录）或 Antigravity（按主机）历史会话（续接用）。
     pub async fn ccHistory(&self, hostId: &str, cwd: &str) -> Result<CcHistory, RemoteError> {
+        self.ccHistoryFor(hostId, cwd, Adapter::ClaudeCode).await
+    }
+
+    pub async fn ccHistoryFor(&self, hostId: &str, cwd: &str, adapter: Adapter) -> Result<CcHistory, RemoteError> {
+        match adapter {
+            Adapter::ClaudeCode => self.claudeHistory(hostId, cwd).await,
+            Adapter::Agy => self.agyHistory(hostId).await,
+            _ => Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity")),
+        }
+    }
+
+    async fn claudeHistory(&self, hostId: &str, cwd: &str) -> Result<CcHistory, RemoteError> {
         if !validCwd(cwd) {
             return Err(RemoteError::bad("远端目录须是绝对路径"));
         }
@@ -303,6 +334,47 @@ impl RemoteHub {
                 let size = parts.next()?.trim().parse().ok()?;
                 let modifiedAt = parts.next()?.trim().parse::<u64>().ok()? * 1000;
                 let title = cleanTitle(parts.next().unwrap_or_default());
+                validSessionId(&sessionId).then_some(CcHistoryItem { sessionId, title, modifiedAt, size })
+            })
+            .collect();
+        Ok(CcHistory { items })
+    }
+
+    /// 远端最近的 `agy` 会话（`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`，绝不触碰凭据）。
+    /// 取首行 JSON 在本机解出 `<USER_REQUEST>` 第一行作标题。
+    async fn agyHistory(&self, hostId: &str) -> Result<CcHistory, RemoteError> {
+        self.hosts.get(hostId).await?;
+        let script = format!(
+            "A=\"$HOME/.gemini/antigravity-cli/brain\"\n\
+[ -d \"$A\" ] || exit 0\n\
+tab=$(printf '\\t')\n\
+find \"$A\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f 2>/dev/null | while IFS= read -r f; do\n\
+  sm=$(stat -c '%Y %s' \"$f\" 2>/dev/null || stat -f '%m %z' \"$f\" 2>/dev/null) || continue\n\
+  set -- $sm\n\
+  printf '%s\\t%s\\t%s\\n' \"$1\" \"$2\" \"$f\"\n\
+done | sort -rn | head -n {historyMax} | while IFS=\"$tab\" read -r mt sz f; do\n\
+  id=${{f#\"$A/\"}}\n\
+  id=${{id%%/*}}\n\
+  first=$(head -n 1 \"$f\" 2>/dev/null | head -c 4096 | tr '\\r\\n' '  ')\n\
+  printf '%s\\t%s\\t%s\\t%s\\n' \"$id\" \"$sz\" \"$mt\" \"$first\"\n\
+done\n\
+exit 0\n"
+        );
+        let out = runSh(self, hostId, &script, Duration::from_secs(20), 256 * 1024).await?;
+        let items = out
+            .stdoutText()
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(4, '\t');
+                let sessionId = parts.next()?.trim().to_owned();
+                let size = parts.next()?.trim().parse().ok()?;
+                let modifiedAt = parts.next()?.trim().parse::<u64>().ok()? * 1000;
+                let rawFirst = parts.next().unwrap_or_default();
+                let title = serde_json::from_str::<serde_json::Value>(rawFirst)
+                    .ok()
+                    .and_then(|v| v.get("content").and_then(serde_json::Value::as_str).and_then(agyTitleFromContent))
+                    .map(|t| cleanTitle(&t))
+                    .unwrap_or_default();
                 validSessionId(&sessionId).then_some(CcHistoryItem { sessionId, title, modifiedAt, size })
             })
             .collect();

@@ -1,7 +1,9 @@
 import type {
+  HarnessCcAdapter,
   HarnessCcAttach,
   HarnessCcCreate,
   HarnessCcHistory,
+  HarnessCcHistoryRequest,
   HarnessCcPatch,
   HarnessCcSession,
   HarnessCcSessionList,
@@ -103,7 +105,8 @@ export const ccConversationPage = (sessionId: string, before?: number, limit?: n
 };
 export const deleteCcSession = (sessionId: string, mode?: HarnessRemoteCloseMode) => bridge().request<unknown>("DELETE", `/cc/sessions/${sessionId}${mode ? `?mode=${mode}` : ""}`);
 export const attachCcSession = (body: HarnessCcAttach) => bridge().request<HarnessCcSession>("POST", "/cc/attach", body);
-export const ccHistory = (hostId: string, cwd: string) => bridge().request<HarnessCcHistory>("POST", `/hosts/${hostId}/cc/history`, { cwd });
+export const ccHistory = (hostId: string, cwd: string, adapter?: HarnessCcAdapter) =>
+  bridge().request<HarnessCcHistory>("POST", `/hosts/${hostId}/cc/history`, (adapter ? { cwd, adapter } : { cwd }) satisfies HarnessCcHistoryRequest);
 
 export function errorCode(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.code ?? "";

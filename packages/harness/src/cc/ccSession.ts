@@ -1,9 +1,11 @@
-// 中栏 Claude Code 内核的前端状态（设计 harnessTermViewDesign §4、§6）：CC 会话索引、当前会话的会话记录（分页 + `term.transcript`
-// 增量推送 + `term.live` 实时层）、中栏发送与新建；TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
-// 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录 `--resume` 续接（§6.2）。
-// 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p`。
+// 中栏远程 TUI 内核（Claude Code 与 Antigravity）的前端状态（设计 harnessTermViewDesign §4、§6）：会话索引、
+// 当前会话的会话记录（分页 + `term.transcript` 增量推送 + `term.live` 实时层）、中栏发送与新建；
+// TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
+// 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录续接（`--resume` / `--conversation`，§6.2）。
+// 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p` / `agy -p`。
 import { computed, reactive, ref, watch } from "vue";
 import type {
+  HarnessCcAdapter,
   HarnessCcEffort,
   HarnessCcHistory,
   HarnessCcSession,
@@ -19,15 +21,44 @@ import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
 
 export const ccSessionPrefix = "tui:claudeCode:";
+export const agyTuiSessionPrefix = "tui:agy:";
+
+export function sessionAdapter(session: Pick<HarnessCcSession, "adapter"> | undefined): HarnessCcAdapter {
+  return session?.adapter === "agy" ? "agy" : "claudeCode";
+}
+
+export function tuiFileKey(adapter: HarnessCcAdapter | undefined, sessionId: string): string {
+  return `${adapter === "agy" ? agyTuiSessionPrefix : ccSessionPrefix}${sessionId}`;
+}
 
 export function ccFileKey(sessionId: string): string {
   return `${ccSessionPrefix}${sessionId}`;
 }
 
+export function parseTuiFileKey(file: string | undefined): { adapter: HarnessCcAdapter; sessionId: string } | null {
+  if (!file) return null;
+  if (file.startsWith(agyTuiSessionPrefix)) {
+    const id = file.slice(agyTuiSessionPrefix.length);
+    return id.length > 0 ? { adapter: "agy", sessionId: id } : null;
+  }
+  if (file.startsWith(ccSessionPrefix)) {
+    const id = file.slice(ccSessionPrefix.length);
+    return id.length > 0 ? { adapter: "claudeCode", sessionId: id } : null;
+  }
+  return null;
+}
+
 export function parseCcFileKey(file: string | undefined): string | null {
-  if (!file || !file.startsWith(ccSessionPrefix)) return null;
-  const id = file.slice(ccSessionPrefix.length);
-  return id.length > 0 ? id : null;
+  return parseTuiFileKey(file)?.sessionId ?? null;
+}
+
+/** 从会话记录路径抽出真实会话 UUID：兼容 `.../brain/<uuid>/.system_generated/logs/transcript.jsonl`（`agy`）与 `.../<uuid>.jsonl`（CC）。 */
+function extractTranscriptSessionId(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  const agy = /\/brain\/([0-9a-f-]{8,64})\/\.system_generated\/logs\/transcript\.jsonl$/i.exec(path)?.[1];
+  if (agy) return agy;
+  const leaf = path.split("/").at(-1)?.replace(/\.jsonl$/, "");
+  return leaf && /^[0-9a-f-]{8,64}$/i.test(leaf) ? leaf : undefined;
 }
 
 /** 一个会话的会话记录视图。条目 `id` 前加了文件代号（`/clear` 换文件后偏移从 0 重来，两份文件的 id 会撞）。 */
@@ -80,7 +111,7 @@ export interface CcModelChoice {
   description: string;
 }
 
-// 还没在这台主机上见过选择器时的缺省列表（CC 的模型别名，`claude --help` 列出）。
+// 还没在这台主机上见过选择器时的缺省列表。
 const fallbackModels: CcModelChoice[] = [
   { value: "Default", label: "默认", description: "按 Claude Code 自己的默认模型" },
   { value: "Opus", label: "Opus", description: "复杂工作与日常任务" },
@@ -89,57 +120,90 @@ const fallbackModels: CcModelChoice[] = [
   { value: "Haiku", label: "Haiku", description: "最快的简短回答" },
 ];
 
-const modelsKey = (hostId: string) => `coda.harness.cc.models:${hostId}`;
-// 本次运行里见过的选择器选项（按主机），切换或看到选择器后模型菜单随之更新；重启后从 localStorage 读回。
+const agyFallbackModels: CcModelChoice[] = [
+  { value: "Default", label: "默认", description: "按 Antigravity 自己的默认模型" },
+  { value: "Gemini 4 Neon", label: "Gemini 4 Neon", description: "均衡且强劲的默认主力" },
+  { value: "Gemini 4 Carbon", label: "Gemini 4 Carbon", description: "轻量快速" },
+  { value: "Gemini 4 Hydrogen", label: "Gemini 4 Hydrogen", description: "高性价比快速响应" },
+  { value: "Orchestrator", label: "Orchestrator", description: "多步规划编排" },
+  { value: "Claude Opus 5.5", label: "Claude Opus 5.5", description: "复杂任务与深度推理" },
+  { value: "Claude Sonnet 5.5", label: "Claude Sonnet 5.5", description: "日常编码均衡高效" },
+];
+
+const modelsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
+  adapter === "agy" ? `coda.harness.agy.models:${hostId}` : `coda.harness.cc.models:${hostId}`;
+const modelsCacheKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") => `${adapter}:${hostId}`;
+// 本次运行里见过的选择器选项（按主机与适配器），切换或看到选择器后模型菜单随之更新；重启后从 localStorage 读回。
 const knownModels = reactive<Record<string, readonly string[]>>({});
 
-/** 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔`）。 */
+/** 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔` 或 `(current)`）。 */
 export function parseModelOption(line: string): CcModelChoice & { current: boolean } {
   const [name = line, ...rest] = line.split(/\s{2,}/);
-  const current = /\s*✔$/.test(name);
+  const rawDesc = rest.join("  ").trim();
+  const current = /\s*✔$/.test(name) || /^\(current\)$/i.test(rawDesc);
   const label = name.replace(/\s*✔$/, "").trim();
-  return { value: label, label: /^default\b/i.test(label) ? "默认" : label, description: rest.join("  ").trim(), current };
+  const description = /^\(current\)$/i.test(rawDesc) ? "" : rawDesc;
+  return { value: label, label: /^default\b/i.test(label) ? "默认" : label, description, current };
 }
 
-/** 这台主机上最近一次见到的模型选择器选项（没有时用别名列表）。 */
-export function modelChoices(hostId: string | undefined): CcModelChoice[] {
-  if (!hostId) return fallbackModels;
-  const known = knownModels[hostId];
+/** 这台主机上最近一次见到的模型选择器选项（没有时用缺省列表）。 */
+export function modelChoices(hostId: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): CcModelChoice[] {
+  const fallback = adapter === "agy" ? agyFallbackModels : fallbackModels;
+  if (!hostId) return fallback;
+  const known = knownModels[modelsCacheKey(hostId, adapter)];
   if (known?.length) return known.map(line => parseModelOption(line));
   try {
-    const lines = JSON.parse(localStorage.getItem(modelsKey(hostId)) ?? "[]") as unknown;
+    const lines = JSON.parse(localStorage.getItem(modelsKey(hostId, adapter)) ?? "[]") as unknown;
     if (Array.isArray(lines) && lines.length && lines.every(line => typeof line === "string")) return lines.map(line => parseModelOption(line));
   } catch {
     // 缓存坏了就用缺省列表
   }
-  return fallbackModels;
+  return fallback;
 }
 
-export function rememberModels(hostId: string, lines: readonly string[]) {
-  if (!lines.length || knownModels[hostId]?.join("\n") === lines.join("\n")) return;
-  knownModels[hostId] = [...lines];
-  localStorage.setItem(modelsKey(hostId), JSON.stringify(lines));
+export function rememberModels(hostId: string, lines: readonly string[], adapter: HarnessCcAdapter = "claudeCode") {
+  const cacheKey = modelsCacheKey(hostId, adapter);
+  if (!lines.length || knownModels[cacheKey]?.join("\n") === lines.join("\n")) return;
+  knownModels[cacheKey] = [...lines];
+  localStorage.setItem(modelsKey(hostId, adapter), JSON.stringify(lines));
 }
 
 /**
- * 启动参数 `--model`：选择器名称取首个词作别名（`Opus 5.5` → `opus`，带 1M 上下文的加 `[1m]`），模型全名与别名原样，
+ * 启动参数 `--model`：
+ * - Claude Code：选择器名称取首个词作别名（`Opus 5.5` → `opus`，带 1M 上下文的加 `[1m]`），模型全名与别名原样；
+ * - Antigravity：展示名转为 slug（`Gemini 4 Neon` → `gemini-4-neon`、`Orchestrator` → `gemini-pro-orchestrator`、`Claude Opus 5.5` → `claude-opus-5-5`）。
  * `Default` 不传（用 CLI 自己的默认）。
  */
-export function launchModel(value: string | undefined): string | undefined {
+export function launchModel(value: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string | undefined {
   const text = value?.trim() ?? "";
   const word = text.split(/\s+/)[0]?.toLowerCase() ?? "";
   if (!word || word === "default" || word === "默认") return undefined;
+  if (adapter === "agy") {
+    const lower = text.toLowerCase();
+    if (lower === "orchestrator" || lower.startsWith("orchestrator ")) return "gemini-pro-orchestrator";
+    if (/^[a-z0-9._-]+$/i.test(text)) return lower.replace(/-(?:low|medium|high|xhigh|max)$/, "");
+    const slug = lower.replace(/[.\s]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    return slug || undefined;
+  }
   if (/^[a-z0-9.\-_]+(\[1m\])?$/i.test(text)) return text.toLowerCase();
   if (!/^[a-z0-9.\-_]+$/.test(word)) return undefined;
   return /\b1m\b/i.test(text) ? `${word}[1m]` : word;
 }
 
-/** 状态条上的模型名：`claude-opus-5-5` → `Opus 5.5`；选择器名称原样。 */
-export function modelLabel(model: string | undefined): string {
+/** 状态条上的模型名：`claude-opus-5-5` → `Opus 5.5`（`agy` 保留 `Claude Opus 5.5`）；`gemini-4-neon-high` → `Gemini 4 Neon`；选择器名称原样。 */
+export function modelLabel(model: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string {
   if (!model) return "";
-  if (!/^claude-/.test(model)) return /^default\b/i.test(model) ? "默认" : model;
-  const [family = "", ...version] = model.replace(/^claude-/, "").replace(/-\d{8}$/, "").split("-");
-  return `${family.charAt(0).toUpperCase()}${family.slice(1)}${version.length ? ` ${version.join(".")}` : ""}`;
+  if (/^default\b/i.test(model)) return "默认";
+  if (/^gemini-pro-orchestrator\b/i.test(model)) return "Orchestrator";
+  if (/^gemini-/i.test(model)) {
+    const stripped = model.replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+    return stripped.split("-").map(part => (part ? `${part.charAt(0).toUpperCase()}${part.slice(1)}` : "")).join(" ");
+  }
+  if (!/^claude-/.test(model)) return model;
+  const cleaned = model.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+  const [family = "", ...version] = cleaned.split("-");
+  const short = `${family.charAt(0).toUpperCase()}${family.slice(1)}${version.length ? ` ${version.join(".")}` : ""}`;
+  return adapter === "agy" ? `Claude ${short}` : short;
 }
 
 /** 首屏快速拉取末尾条数（常规一次往返出图）；向上翻页一次拉更多。 */
@@ -241,7 +305,7 @@ export function createCcStore(remote: RemoteSession) {
         if (sessions.value.some(other => reattachSeen.has(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
         reattachSeen.add(item.sessionId);
         void api
-          .openTerminal({ hostId: item.hostId, launch: "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
+          .openTerminal({ hostId: item.hostId, launch: sessionAdapter(item) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
           .then(terminal => {
             remote.upsertTerminal(terminal);
             void load();
@@ -265,15 +329,18 @@ export function createCcStore(remote: RemoteSession) {
     return `${name} · ${time}`;
   }
 
-  /** 左栏历史列表项（与 Coda / agy 会话合流）。 */
+  /** 左栏历史列表项（与 Coda / 本机 agy 会话合流）。 */
   function historyItemsForProject(project: string): HarnessAgentHistory[] {
-    return sessionsForProject(project).map(item => ({
-      file: ccFileKey(item.sessionId),
-      name: title(item),
-      modified: new Date(item.updatedAt).toISOString(),
-      messageCount: 1,
-      kernel: "tui:claudeCode",
-    }));
+    return sessionsForProject(project).map(item => {
+      const adapter = sessionAdapter(item);
+      return {
+        file: tuiFileKey(adapter, item.sessionId),
+        name: title(item),
+        modified: new Date(item.updatedAt).toISOString(),
+        messageCount: 1,
+        kernel: adapter === "agy" ? "tui:agy" : "tui:claudeCode",
+      };
+    });
   }
 
   // —— 会话记录 ——
@@ -525,13 +592,13 @@ export function createCcStore(remote: RemoteSession) {
     { immediate: true },
   );
 
-  // `/clear` 换了文件：记下最新的 CC 会话 id，之后读历史与续接都用它（§6.2）
+  // `/clear`、`/new` 换文件或 `agy` 首条消息生成真实 UUID 后：记下最新会话 id，之后读历史与续接都用它（§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.path] as const,
     ([sessionId, path]) => {
       const session = sessions.value.find(item => item.sessionId === sessionId);
-      const latest = path?.split("/").at(-1)?.replace(/\.jsonl$/, "");
-      if (!session || !latest || !/^[0-9a-f-]{8,64}$/i.test(latest) || latest === (session.lastSessionId ?? session.sessionId)) return;
+      const latest = extractTranscriptSessionId(path);
+      if (!session || !latest || latest === (session.lastSessionId ?? session.sessionId)) return;
       session.lastSessionId = latest === session.sessionId ? undefined : latest;
       void api.patchCcSession(session.sessionId, { lastSessionId: latest }).catch(() => undefined);
     },
@@ -640,7 +707,8 @@ export function createCcStore(remote: RemoteSession) {
     try {
       const result = await composeActive({ switchModel: target });
       if (result.ok && session) {
-        rememberModels(session.hostId, result.outcome.models ?? []);
+        const adapter = sessionAdapter(session);
+        rememberModels(session.hostId, result.outcome.models ?? [], adapter);
         const state = conversations[session.sessionId];
         if (state) state.meta = mergeMeta(state.meta, { model: result.outcome.model, effort: result.outcome.effort ?? (target.effort ? undefined : state.meta.effort) });
       }
@@ -708,10 +776,10 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 接入已有终端与远端历史（TV5） ——
 
-  /** 主机上开着、里面在运行 Claude Code、还没被中栏认领的终端（右栏手动开的或手动启动的 CC）。 */
-  function attachableTerminals(hostId: string): HarnessRemoteTerminal[] {
+  /** 主机上开着、里面在运行指定 CLI、还没被中栏认领的终端（右栏手动开的或手动启动的 CC / agy）。 */
+  function attachableTerminals(hostId: string, adapter: HarnessCcAdapter = "claudeCode"): HarnessRemoteTerminal[] {
     const claimed = new Set(sessions.value.map(item => item.terminalId).filter(Boolean));
-    return remote.terminals.value.filter(item => item.hostId === hostId && item.status === "running" && item.agent.adapter === "claudeCode" && !claimed.has(item.terminalId));
+    return remote.terminals.value.filter(item => item.hostId === hostId && item.status === "running" && item.agent.adapter === adapter && !claimed.has(item.terminalId));
   }
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
@@ -729,9 +797,9 @@ export function createCcStore(remote: RemoteSession) {
     }
   }
 
-  /** 远端某目录下最近的 CC 会话（续接用）。 */
-  function history(hostId: string, cwd: string): Promise<HarnessCcHistory> {
-    return api.ccHistory(hostId, cwd);
+  /** 远端最近的 CC（按目录）或 Antigravity（按主机）会话（续接用）。 */
+  function history(hostId: string, cwd: string, adapter: HarnessCcAdapter = "claudeCode"): Promise<HarnessCcHistory> {
+    return api.ccHistory(hostId, cwd, adapter);
   }
 
   // —— 新建 ——
@@ -762,12 +830,13 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   /**
-   * 在所选主机与远端目录新开受管 tmux 终端运行 CC，等它空闲后经 compose 发出第一条消息（§6.2）。
+   * 在所选主机与远端目录新开受管 tmux 终端运行 CC 或 agy，等它空闲后经 compose 发出第一条消息（§6.2）。
    * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时 `startError` 给出原因。
    */
   async function create(input: {
     hostId: string;
     cwd: string;
+    adapter?: HarnessCcAdapter;
     project?: string;
     text: string;
     resume?: string;
@@ -776,9 +845,11 @@ export function createCcStore(remote: RemoteSession) {
     launch?: CcLaunchChoice;
     /** 终端开好后上传附件，返回远端路径。 */
     upload?: (terminalId: string) => Promise<string[]>;
-    /** 会话已建好、第一条消息却没发出去（启动超时、CC 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
+    /** 会话已建好、第一条消息却没发出去（启动超时、CLI 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
     onUnsent?: (sessionId: string) => void;
   }): Promise<string | undefined> {
+    const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
+    const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
     const openingKey = activeSessionId.value;
     setStartError(openingKey, "");
     setStartPhase(openingKey, "opening");
@@ -787,14 +858,15 @@ export function createCcStore(remote: RemoteSession) {
       session = await api.createCcSession({
         hostId: input.hostId,
         cwd: input.cwd,
+        adapter,
         project: input.project,
         resume: input.resume,
-        model: launchModel(input.launch?.model),
+        model: launchModel(input.launch?.model, adapter),
         effort: input.launch?.effort,
       });
     } catch (error) {
       setStartPhase(openingKey, "");
-      setStartError(openingKey, api.errorMessage(error, "在远端启动 Claude Code 失败"));
+      setStartError(openingKey, api.errorMessage(error, `在远端启动 ${cliName} 失败`));
       return undefined;
     }
     setStartPhase(openingKey, "");
@@ -814,7 +886,7 @@ export function createCcStore(remote: RemoteSession) {
     if (started !== "idle" || !terminalId) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      setStartError(key, started === "gone" ? "远端的 Claude Code 已退出，请在终端里查看原因" : "等待 Claude Code 启动超时，请在终端里查看");
+      setStartError(key, started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
       input.onUnsent?.(key);
       return key;
     }
@@ -839,13 +911,14 @@ export function createCcStore(remote: RemoteSession) {
     return key;
   }
 
-  /** 续接已结束的会话：在原主机与目录以 `--resume`（`/clear` 后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
+  /** 续接已结束的会话：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
   function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
     const session = sessions.value.find(item => item.sessionId === sessionId);
     if (!session) return Promise.resolve(undefined);
     return create({
       hostId: session.hostId,
       cwd: session.cwd,
+      adapter: sessionAdapter(session),
       project: session.project,
       text: input.text ?? "",
       resume: session.lastSessionId ?? session.sessionId,

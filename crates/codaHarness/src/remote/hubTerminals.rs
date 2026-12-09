@@ -30,24 +30,32 @@ fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, ses
     PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, resume, claudeFlags, link }
 }
 
-/// 新建或续接 Claude Code 时的 `--model` / `--effort`（接入已有会话与其他程序没有）。
+/// 新建或续接 Claude Code / Antigravity 时的 `--model` / `--effort`（接入已有会话与其他程序没有）。
 fn launchFlags(request: &OpenTerminal) -> Result<String, RemoteError> {
-    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+    if !matches!(request.launch, Launch::ClaudeCode | Launch::Agy) || request.attachSession.is_some() {
         return Ok(String::new());
     }
     claudeFlags(request.model.as_deref(), request.effort.as_deref())
 }
 
-/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录；
-/// 续接已有会话（`resumeSession`）时用它的 id 以 `--resume` 启动。
+/// 新建 Claude Code 终端时预先定下会话 id（`--session-id`）；续接已有会话（`resumeSession`）时
+/// Claude Code 以 `--resume`、`agy` 以 `--conversation` 启动。新建 `agy` 不传未创建的 `--conversation`。
 fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteError> {
-    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+    if request.attachSession.is_some() {
         return Ok(None);
     }
-    match request.resumeSession.as_deref() {
-        Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
-        Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
-        None => Ok(Some(uuid::Uuid::new_v4().to_string())),
+    match request.launch {
+        Launch::ClaudeCode => match request.resumeSession.as_deref() {
+            Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
+            Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
+            None => Ok(Some(uuid::Uuid::new_v4().to_string())),
+        },
+        Launch::Agy => match request.resumeSession.as_deref() {
+            Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
+            Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
+            None => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 
