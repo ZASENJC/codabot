@@ -67,7 +67,7 @@
         </svg>
       </div>
       <div class="miniDockRow">
-        <div class="miniDockCard active">
+        <div class="miniDockCard">
           <span class="cardHead">
             <span class="cardSwatch" />
             <span class="cardName">主助手</span>
@@ -438,7 +438,7 @@ defineProps<{
         min-width: 0;
         padding: var(--uiSpace6) var(--uiSpace8);
         border-radius: 6px;
-        background: var(--uiFillSubtle);
+        background: var(--uiBgSurface);
         pointer-events: none;
 
         .cardHead {
@@ -452,14 +452,14 @@ defineProps<{
             width: 6px;
             height: 6px;
             border-radius: 2px;
-            background: var(--uiTextTertiary);
+            background: var(--uiBrand);
           }
 
           .cardName {
             overflow: hidden;
-            color: var(--uiTextSecondary);
+            color: var(--uiTextPrimary);
             font-size: 10.5px;
-            font-weight: 500;
+            font-weight: 600;
             line-height: 1.3;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -473,21 +473,6 @@ defineProps<{
           line-height: 1.3;
           text-overflow: ellipsis;
           white-space: nowrap;
-        }
-
-        &.active {
-          background: var(--uiBgSurface);
-
-          .cardHead {
-            .cardSwatch {
-              background: var(--uiBrand);
-            }
-
-            .cardName {
-              color: var(--uiTextPrimary);
-              font-weight: 600;
-            }
-          }
         }
       }
     }
