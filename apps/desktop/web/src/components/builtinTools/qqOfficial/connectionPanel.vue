@@ -60,6 +60,31 @@
         <textInput :modelValue="draft.ownerOpenid" dir="ltr" :disabled="disabled || busy" placeholder="可选，用于识别主人身份" @update:modelValue="setField('ownerOpenid', $event)" />
       </formField>
 
+      <formField label="接收 QQ 消息的 Coda">
+        <selectBox
+          class="modelSelect"
+          :modelValue="draft.inboundCoda"
+          fitInputWidth
+          :loading="codasLoading"
+          :disabled="disabled || busy"
+          placeholder="主 Coda"
+          noDataText="暂无可选 Coda"
+          ariaLabel="接收 QQ 消息的 Coda"
+          @update:modelValue="setField('inboundCoda', typeof $event === 'string' ? $event : '')">
+          <selectOption :label="mainCodaLabel" value="" />
+          <selectOption
+            v-if="missingInboundCoda"
+            :label="`${draft.inboundCoda}（已不存在，现由主 Coda 接收）`"
+            :value="draft.inboundCoda" />
+          <selectOption
+            v-for="item in inboundCodaOptions"
+            :key="item.storeId"
+            :label="item.name"
+            :value="item.storeId" />
+        </selectBox>
+        <p class="modelHint">QQ 里收到的消息只交给这个 Coda；所有 Coda 都能主动用 QQ 发消息。</p>
+      </formField>
+
       <formField label="在 QQ 内使用的模型">
         <selectBox
           class="modelSelect"
@@ -68,15 +93,15 @@
           filterable
           :loading="modelsLoading"
           :disabled="disabled || busy"
-          placeholder="跟随当前绑定的 Coda 会话模型"
+          placeholder="跟随接收 Coda 的会话模型"
           noDataText="暂无可用模型"
           noMatchText="无匹配模型"
           ariaLabel="在 QQ 内使用的模型"
           @update:modelValue="setModelId($event)">
-          <selectOption label="跟随当前绑定的 Coda 会话模型" value="" />
+          <selectOption label="跟随接收 Coda 的会话模型" value="" />
           <selectOption
             v-if="missingConfiguredModel"
-            :label="`${draft.modelId}（当前不可用，将自动回退跟随会话模型）`"
+            :label="`${draft.modelId}（当前不可用，将自动回退跟随接收 Coda 的会话模型）`"
             :value="draft.modelId" />
           <selectGroup v-for="group in modelGroups" :key="group.label" :label="group.label">
             <selectOption
@@ -147,7 +172,7 @@
           <toggleSwitch :modelValue="rule.enabled" :disabled="disabled || busy" :aria-label="`启用自动回表情 ${index + 1}`" @update:modelValue="setStickerRule(index, 'enabled', $event === true)" />
           <textInput :modelValue="rule.groupId" dir="ltr" :disabled="disabled || busy" placeholder="群 group_openid" @update:modelValue="setStickerRule(index, 'groupId', String($event ?? ''))" />
           <textInput :modelValue="rule.senderId" dir="ltr" :disabled="disabled || busy" placeholder="发送者 member_openid" @update:modelValue="setStickerRule(index, 'senderId', String($event ?? ''))" />
-          <textInput class="stickerPathInput" :modelValue="rule.imagePath" dir="ltr" :disabled="disabled || busy" placeholder="表情图路径（相对绑定的 Coda 工作区）" @update:modelValue="setStickerRule(index, 'imagePath', String($event ?? ''))" />
+          <textInput class="stickerPathInput" :modelValue="rule.imagePath" dir="ltr" :disabled="disabled || busy" placeholder="表情图路径（相对接收 Coda 的工作区）" @update:modelValue="setStickerRule(index, 'imagePath', String($event ?? ''))" />
           <numberInput :modelValue="rule.cooldownSeconds" :min="0" :max="86400" :step="5" :precision="0" :disabled="disabled || busy" aria-label="冷却秒数" @update:modelValue="setStickerCooldown(index, $event)" />
           <actionButton variant="danger" size="small" compactTouch :disabled="disabled || busy" @click="removeStickerRule(index)">删除</actionButton>
         </div>
@@ -179,6 +204,7 @@ import selectGroup from "@/components/ui/selectGroup.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import { botRequest, type BotSummary } from "@/components/bot/botState";
 import type { QqOfficialConfig, QqOfficialConnectionStatus, StickerReplyRule } from "./officialTypes";
 
 const authModeOptions: readonly SegmentedRadioOption<QqOfficialConfig["authMode"]>[] = [
@@ -212,6 +238,7 @@ const defaults: QqOfficialConfig = {
   appSecret: "",
   sandbox: false,
   ownerOpenid: "",
+  inboundCoda: "",
   modelId: "",
   autoReplyProbability: 100,
   proactiveReplyProbability: 0,
@@ -234,6 +261,8 @@ const error = ref("");
 const availableModels = ref<CatalogModelItem[]>([]);
 const modelsLoading = ref(false);
 const modelsError = ref("");
+const singleCodas = ref<BotSummary[]>([]);
+const codasLoading = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
 
@@ -322,10 +351,31 @@ const selectedModel = computed(() => availableModels.value.find(item => item.mod
 const modelsHint = computed(() => {
   if (modelsError.value) return modelsError.value;
   if (selectedModel.value && selectedModel.value.toolCalls === false && draft.value.ownerOpenid.trim()) {
-    return "该模型不支持工具调用：非主人聊天正常使用，主人触发对话时将自动回退跟随 Coda 会话模型。";
+    return "该模型不支持工具调用：非主人聊天正常使用，主人触发对话时将自动回退跟随接收 Coda 的会话模型。";
   }
-  return "留空时跟随当前绑定 Coda 会话所选模型；单独指定后不影响 Coda 会话自身的模型选择。";
+  return "留空时跟随接收 Coda 的会话模型；单独指定后不影响 Coda 会话自身的模型选择。";
 });
+
+// 接收 Coda 只能是单个 Coda（群聊主持不接 QQ）；主 Coda 固定为第一项「主 Coda」，不重复列出。
+const mainCoda = computed(() => singleCodas.value.find(item => item.isDefault));
+const mainCodaLabel = computed(() => mainCoda.value ? `主 Coda（${mainCoda.value.name}）` : "主 Coda");
+const inboundCodaOptions = computed(() => singleCodas.value.filter(item => !item.isDefault));
+const missingInboundCoda = computed(() => {
+  const configured = draft.value.inboundCoda.trim();
+  return Boolean(configured && !codasLoading.value && !singleCodas.value.some(item => item.storeId === configured));
+});
+
+async function loadCodas() {
+  codasLoading.value = true;
+  try {
+    const list = await botRequest<{ bots: BotSummary[] }>("get", "/api/bot/list");
+    singleCodas.value = list.bots.filter(item => !item.members);
+  } catch {
+    singleCodas.value = [];
+  } finally {
+    codasLoading.value = false;
+  }
+}
 
 function formatModelOptionLabel(item: CatalogModelItem) {
   const base = item.label && item.label !== item.modelId ? `${item.label}（${item.modelId}）` : item.modelId;
@@ -462,6 +512,7 @@ watch(() => draft.value.authMode, () => {
 onMounted(() => {
   void perform("status");
   void loadModels();
+  void loadCodas();
 });
 onBeforeUnmount(stopPolling);
 </script>

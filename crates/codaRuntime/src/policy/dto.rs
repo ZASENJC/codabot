@@ -236,6 +236,42 @@ pub struct ParsedBotIntro {
     pub suggestions: Vec<String>,
 }
 
+/// 权限连接器长期授权的作用范围（docs/imConnectorDesign.md §5.1）：IM 平台、一条例行任务或一张记忆卡。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GrantScope {
+    Connector { connector: String },
+    Routine { coda: String, routineId: String },
+    Memory { store: String, memoryId: String },
+}
+
+impl GrantScope {
+    /// 与 `packages/bot` 的 `standingGrantScopeKey()` 一致。
+    pub fn key(&self) -> String {
+        match self {
+            Self::Connector { connector } => format!("connector:{connector}"),
+            Self::Routine { coda, routineId } => format!("routine:{coda}:{routineId}"),
+            Self::Memory { store, memoryId } => format!("memory:{store}:{memoryId}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandingGrantRule {
+    pub id: String,
+    pub scope: GrantScope,
+    pub tool: String,
+    pub codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandingGrantCall {
+    pub tool: String,
+    pub codes: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(
     tag = "op",
@@ -317,6 +353,11 @@ pub enum PolicyInput {
     StatusTiming {},
     ProgressNote(ProgressInput),
     Review(ReviewInput),
+    MatchStandingGrant {
+        grants: Vec<StandingGrantRule>,
+        call: StandingGrantCall,
+        scopes: Vec<String>,
+    },
     ParseBotIntro {
         text: String,
     },
@@ -353,6 +394,7 @@ pub enum PolicyOutput {
     StatusTiming(StatusTiming),
     ProgressNote(Option<String>),
     Review(ReviewDecision),
+    MatchStandingGrant(Option<String>),
     ParseBotIntro(ParsedBotIntro),
     PickBotAvatar(String),
 }

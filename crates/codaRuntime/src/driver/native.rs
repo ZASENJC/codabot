@@ -138,6 +138,8 @@ pub struct MemoryExecutor {
     pub store: Arc<MemoryStore>,
     pub context: MemoryContext,
     pub embedder: Option<Arc<dyn MemoryEmbedder>>,
+    /// 权限连接器：检索到的流程类记忆卡记入本轮，任务卡授权据此匹配。
+    pub standing: Option<Arc<dyn crate::approval::StandingGrants>>,
 }
 #[async_trait]
 impl ApprovedExecutor for MemoryExecutor {
@@ -160,6 +162,12 @@ impl ApprovedExecutor for MemoryExecutor {
                 self.embedder.clone(),
             )
             .await;
+        if let (Some(standing), Ok(value)) = (&self.standing, &result) {
+            let cards = crate::approval::procedureCards(&value["details"]);
+            if !cards.is_empty() {
+                standing.noteMemoryCards(cards);
+            }
+        }
         finished(&approved, result.map_err(Into::into))
     }
 }

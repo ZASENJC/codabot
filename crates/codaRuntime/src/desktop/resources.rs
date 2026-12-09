@@ -236,18 +236,16 @@ impl DesktopHost {
                         name: "主人".into(),
                         owner: true,
                     });
-                if bg.externalConnector {
+                if let Some(chat) = &bg.connector {
                     BotChannel::Connector {
                         sender,
-                        groupId: bg
-                            .qqGroup
-                            .as_ref()
-                            .and_then(|g| g["groupId"].as_str().map(str::to_owned)),
+                        chat: chat.clone(),
                     }
                 } else if bg.relay.kind == crate::delegation::background::RelayKind::Timer {
                     BotChannel::Routine {
                         localClient: bg.localClient,
                         restricted: Some(bg.restricted),
+                        routineId: bg.routineId.clone(),
                     }
                 } else {
                     BotChannel::Relay {
@@ -381,7 +379,7 @@ impl DesktopHost {
                             speaker: bg.map_or("主人", |b| b.relay.name.as_str()),
                             isGroup: memberFiles.is_some(),
                             rooms: &rooms,
-                            externalConnector: bg.is_some_and(|b| b.externalConnector),
+                            externalConnector: bg.is_some_and(|b| b.connector.is_some()),
                             allowPinned: profile.ownerMemory(),
                         },
                         &convert(access.read),

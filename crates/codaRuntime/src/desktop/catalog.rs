@@ -50,6 +50,8 @@ use std::{
 type Executors = BTreeMap<String, Arc<dyn ApprovedExecutor>>;
 type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
 pub(crate) struct CatalogInput {
+    /// 权限连接器（IM 主人回合与例行任务运行），其余回合为 None。
+    pub standing: Option<Arc<dyn crate::approval::StandingGrants>>,
     pub data: PathBuf,
     pub bots: PathBuf,
     pub file: Option<String>,
@@ -817,6 +819,7 @@ async fn assemble(
                 embedder: input.model.embedding(&store).await?,
                 store,
                 context,
+                standing: input.standing.clone(),
             }),
             &mut executors,
             &mut metadata,
@@ -994,6 +997,7 @@ async fn assemble(
         host: live.clone(),
         policy: input.policy,
         question: asker,
+        standing: input.standing.clone(),
         ownerWords: input.ownerWords,
         profile: input.profile,
         initialGuard: input.initialGuard,

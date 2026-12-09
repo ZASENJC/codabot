@@ -10,6 +10,8 @@ export type QqOfficialConfig = {
   appSecret: string;
   sandbox: boolean;
   ownerOpenid: string;
+  // 接收 QQ 消息的 Coda（专属文件夹名 cd-<uuid>），空为主 Coda；所有 Coda 都能主动用 QQ 发消息。
+  inboundCoda: string;
   modelId: string;
   redactSecrets: boolean;
   readOnly: boolean;

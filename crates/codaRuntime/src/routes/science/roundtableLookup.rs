@@ -158,6 +158,7 @@ impl RoundtableChatClient {
                 bound: bound.clone(),
             }),
             policy,
+            standing: None,
             // 圆桌界面没有授权卡通道：需要主人确认的调用按拒绝回告模型。
             question: None,
             ownerWords: self.env.ownerWords.clone(),
