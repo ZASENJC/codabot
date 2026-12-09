@@ -113,8 +113,8 @@
                 :history="displayHistory"
                 :activeSessionFile="displaySessionFile"
                 :activeSessionName="displaySessionName"
-                :parentFile="agentState.parentFile"
-                :subAgents="agentState.subAgents"
+                :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
+                :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
                 :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
@@ -1048,9 +1048,14 @@ watch(kernelSwitchRef, (el, prev) => {
 });
 
 const acpStore = createAcpSessionStore({
-  onTurnSettled: () => {
-    rightInspectorRef.value?.refreshAfterTurn();
-    if (currentDirectory.value) void acpStore.loadDirectorySessions(currentDirectory.value);
+  onTurnSettled: sessionId => {
+    const dir = acpStore.openSessions[sessionId]?.directory
+      || Object.entries(acpStore.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
+      || currentDirectory.value;
+    if (!dir || dir === currentDirectory.value) {
+      rightInspectorRef.value?.refreshAfterTurn();
+    }
+    if (dir) void acpStore.loadDirectorySessions(dir);
   },
 });
 
@@ -1226,9 +1231,7 @@ const displaySessionName = computed(() => {
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...acpStore.runningFileKeys.value,
-  ...ccStore.sessions.value
-    .filter(item => ccStore.terminalOf(item)?.agent.state === "working")
-    .map(item => tuiFileKey(item.adapter, item.sessionId)),
+  ...ccStore.runningFileKeys.value,
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {

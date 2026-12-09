@@ -120,6 +120,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   // 事件流每次（重）连上加一。本页缓存的会话记下最后一次与后端对齐时的值：相同说明此后它的事件一条不落，内容以本页为准。
   let streamEpoch = 0;
   const syncedEpoch = new Map<string, number>();
+  // 每次经事件流、快照或关闭写下某会话的运行/后台态时递增，避免在途的目录列表快照回写覆盖较新事件。
+  let stateEventSeq = 0;
+  const sessionStateSeq = new Map<string, number>();
   // 同一会话的载入请求合并为一个：重复点击不让后端并发重放同一会话。
   const loads = new Map<string, Promise<AcpSessionDetail | null>>();
   // 载入请求途中收到的该会话事件：后端在某一刻拍下快照，途中的回合开始、结束与增量可能在快照之前也可能在之后。
@@ -151,11 +154,19 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     return draftIds.value.has(sessionId);
   }
 
-  function markRunning(sessionId: string, active: boolean) {
-    const next = new Set(runningIds.value);
-    if (active) next.add(sessionId);
-    else next.delete(sessionId);
-    runningIds.value = next;
+  function touchSessionState(sessionId: string) {
+    stateEventSeq += 1;
+    sessionStateSeq.set(sessionId, stateEventSeq);
+  }
+
+  function markRunning(sessionId: string, active: boolean, recordSeq = true) {
+    if (recordSeq) touchSessionState(sessionId);
+    if (runningIds.value.has(sessionId) !== active) {
+      const next = new Set(runningIds.value);
+      if (active) next.add(sessionId);
+      else next.delete(sessionId);
+      runningIds.value = next;
+    }
     const detail = openSessions[sessionId];
     if (detail) detail.running = active;
     for (const list of Object.values(sessionsByDirectory)) {
@@ -165,7 +176,13 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   // 后台运行结束（命令跑完、agy 说完或被停止）：像回合结束一样收起思考并刷新右栏 Git 状态。
-  function markBackground(sessionId: string, active: boolean) {
+  function markBackground(
+    sessionId: string,
+    active: boolean,
+    opts: { notify?: boolean; recordSeq?: boolean } = {},
+  ) {
+    const { notify = true, recordSeq = true } = opts;
+    if (recordSeq) touchSessionState(sessionId);
     const was = backgroundIds.value.has(sessionId);
     const detail = openSessions[sessionId];
     if (detail) detail.background = active;
@@ -180,7 +197,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     backgroundIds.value = next;
     if (!active) {
       if (detail) endThinking(detail.messages.at(-1));
-      options.onTurnSettled?.(sessionId);
+      if (notify) options.onTurnSettled?.(sessionId);
     }
   }
 
@@ -199,14 +216,24 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (detail?.directory) void loadSession(detail.directory, sessionId, { force: true, quiet: true });
   }
 
-  // 事件流断开又连上：断开期间的事件都没收到，正在运行的会话可能早已结束（停在运行中）或缺了几段回复，立即与后端对齐；
-  // 其余缓存的同步标记已过期，打开时再对齐。
+  // 事件流连上（含首连前已有运行中会话或断线重连）：未连上或断开期间的事件可能漏收，正在运行的会话可能早已结束或
+  // 缺了几段回复，立即与后端对齐；其余缓存的同步标记已过期，打开时再对齐。
   function resyncAfterReconnect() {
+    const dirsToRefresh = new Set<string>();
     for (const sessionId of busyIds.value) {
+      if (syncedEpoch.get(sessionId) === streamEpoch) continue;
       const detail = openSessions[sessionId];
-      if (!detail?.directory) continue;
-      if (sessionId === activeSessionId.value) void openSession(detail.directory, sessionId, { force: true, quiet: true });
-      else void loadSession(detail.directory, sessionId, { force: true, quiet: true });
+      if (detail?.directory) {
+        if (sessionId === activeSessionId.value) void openSession(detail.directory, sessionId, { force: true, quiet: true });
+        else void loadSession(detail.directory, sessionId, { force: true, quiet: true });
+        continue;
+      }
+      for (const [dir, list] of Object.entries(sessionsByDirectory)) {
+        if (list.some(item => item.sessionId === sessionId)) dirsToRefresh.add(dir);
+      }
+    }
+    for (const dir of dirsToRefresh) {
+      void loadDirectorySessions(dir);
     }
   }
 
@@ -219,7 +246,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         streamOnline.value = true;
         backoff = 500;
         streamEpoch += 1;
-        if (streamEpoch > 1) resyncAfterReconnect();
+        if (busyIds.value.length > 0) resyncAfterReconnect();
         return;
       case "acp.status":
         status.value = event.status;
@@ -439,11 +466,41 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (options.expand && !options.force && (loadedLimitByDirectory[directory] ?? 0) >= limit) return;
     const seq = (directoryLoadSeq.get(directory) ?? 0) + 1;
     directoryLoadSeq.set(directory, seq);
+    const beforeSeq = stateEventSeq;
     if (options.expand) loadingMoreByDirectory[directory] = true;
     try {
       const res = await api.listAcpSessions(directory, limit);
       if (directoryLoadSeq.get(directory) !== seq) return;
-      sessionsByDirectory[directory] = res.sessions;
+      const returnedIds = new Set<string>();
+      for (const item of res.sessions) {
+        returnedIds.add(item.sessionId);
+        if ((sessionStateSeq.get(item.sessionId) ?? 0) > beforeSeq) {
+          item.running = runningIds.value.has(item.sessionId);
+          item.background = backgroundIds.value.has(item.sessionId);
+        } else {
+          markRunning(item.sessionId, Boolean(item.running), false);
+          markBackground(item.sessionId, Boolean(item.background), { notify: false, recordSeq: false });
+        }
+      }
+      const prevList = sessionsByDirectory[directory] ?? [];
+      const liveExtras: AcpSessionSummary[] = [];
+      for (const sid of busyIds.value) {
+        if (returnedIds.has(sid)) continue;
+        const detail = openSessions[sid];
+        const prev = prevList.find(item => item.sessionId === sid);
+        if (detail?.directory !== directory && !prev) continue;
+        liveExtras.push(prev
+          ? { ...prev, running: runningIds.value.has(sid), background: backgroundIds.value.has(sid) }
+          : {
+            sessionId: detail!.sessionId,
+            cwd: detail!.directory,
+            title: detail!.title || "Antigravity 对话",
+            updatedAt: new Date().toISOString(),
+            running: runningIds.value.has(sid),
+            background: backgroundIds.value.has(sid),
+          });
+      }
+      sessionsByDirectory[directory] = liveExtras.length ? [...liveExtras, ...res.sessions] : res.sessions;
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
       if (res.sessions.some(item => item.running || item.background)) start();
@@ -633,7 +690,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     resyncAfterTurn.delete(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
-    markBackground(sessionId, false);
+    markBackground(sessionId, false, { notify: false });
     // 左栏条目来自会话列表，没在本页打开过的会话也要移掉。
     for (const [directory, list] of Object.entries(sessionsByDirectory)) {
       if (list.some(item => item.sessionId === sessionId)) {

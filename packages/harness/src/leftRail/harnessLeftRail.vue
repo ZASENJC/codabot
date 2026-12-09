@@ -466,6 +466,8 @@ import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
+import { parseAcpFileKey } from "../acp/acpSession";
+import { parseTuiFileKey } from "../cc/ccSession";
 import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
 
@@ -654,12 +656,13 @@ function visibleSessionsForProject(directory: string): readonly HarnessAgentHist
   const all = sessionsForProject(directory);
   if (isMoreExpanded(directory) || all.length <= defaultVisibleSessions) return all;
   const head = all.slice(0, defaultVisibleSessions);
+  const seen = new Set(head.map(item => item.file));
   const activeKey = directory === props.currentDirectory ? (props.parentFile || props.activeSessionFile) : undefined;
-  if (activeKey && !head.some(item => item.file === activeKey)) {
-    const active = all.find(item => item.file === activeKey);
-    if (active) return [...head, active];
-  }
-  return head;
+  const extras = all.filter(item =>
+    !seen.has(item.file)
+    && (item.file === activeKey || isProjectSessionRunning(directory, item.file) || hasSessionServices(directory, item.file)),
+  );
+  return extras.length ? [...head, ...extras] : head;
 }
 
 function hiddenSessionsCount(directory: string): number {
@@ -733,7 +736,10 @@ function isSessionRunning(file: string): boolean {
 }
 
 function isProjectSessionRunning(directory: string, file: string): boolean {
-  return directory === props.currentDirectory && isSessionRunning(file);
+  if (!isSessionRunning(file)) return false;
+  // codacli 会话文件名相对当前工程存放且仅在当前工程运行；本机 ACP 与远程 TUI 带全局唯一键且切走工程后仍在后台推进。
+  if (directory === props.currentDirectory) return true;
+  return Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
 }
 
 // 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
