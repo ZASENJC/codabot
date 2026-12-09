@@ -1,7 +1,7 @@
 // Coda Harness 外部内核（本机 ACP / 远程 TUI）共用的像素状态进度解析：
 // 与 Coda Bot（botProgress.vue + pixelStatusIcon.vue）对齐 5 组 5×5 像素状态分类、简洁中文阶段短语与长任务步数/耗时阈值。
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
-import { isActiveImageGenTool, isTerminalTool, questionItems, toolState, type RowMessage } from "./toolMeta";
+import { isActiveImageGenTool, isBrowserToolCall, isTerminalTool, questionItems, toolState, type RowMessage } from "./toolMeta";
 
 export type PixelStatusKind = "thinking" | "searching" | "writing" | "running" | "asking";
 export type HarnessProgressStatus = { kind: PixelStatusKind; text: string };
@@ -147,6 +147,7 @@ function classifyLiveToolTitle(title: string): HarnessProgressStatus | null {
 export function classifyToolStatus(tool: AcpToolCall): HarnessProgressStatus {
   if (questionItems(tool).length > 0) return { kind: "asking", text: "等你回答…" };
   if (isActiveImageGenTool(tool)) return { kind: "writing", text: "正在生成图片…" };
+  if (isBrowserToolCall(tool)) return { kind: "searching", text: "正在操作浏览器…" };
   if (tool.toolCallId === "live:tool") {
     const fromTitle = classifyLiveToolTitle(tool.title || tool.name);
     if (fromTitle) return fromTitle;

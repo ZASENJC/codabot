@@ -207,7 +207,16 @@
                         :data-streaming-bubble="block.streaming ? '1' : undefined"
                         :style="block.enterDelayMs ? { '--bubbleIndex': Math.min(block.bubbleIndex, 8), '--bubbleDelay': `${block.enterDelayMs}ms` } : { '--bubbleIndex': Math.min(block.bubbleIndex, 8) }"
                         @animationend.self="onBubbleAnimationEnd(item.id, block.key, $event)" />
-                      <template v-else>
+                      <browserPanel
+                        v-else-if="block.kind === 'browserPreview' && browserMessages.tools.has(item.id)"
+                        class="browserPreview"
+                        data-quote-skip="1"
+                        :tools="browserMessages.tools.get(item.id)!"
+                        :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
+                        :directory="directory"
+                        :active="active"
+                        :live="item.id === browserMessages.liveMessageId" />
+                      <template v-else-if="block.kind === 'single'">
                         <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning thinkingBlock" :class="{ live: isThinkingLive(item, block.part.id) }">
                           <button
                             type="button"
@@ -233,15 +242,6 @@
                     </template>
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
-                  <browserPanel
-                    v-if="browserMessages.tools.has(item.id)"
-                    class="browserPreview"
-                    data-quote-skip="1"
-                    :tools="browserMessages.tools.get(item.id)!"
-                    :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
-                    :directory="directory"
-                    :active="active"
-                    :live="item.id === browserMessages.liveMessageId" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
                     <template v-if="userQuoteParts(item)">
                       <div class="userQuoteList" aria-label="引用内容">
@@ -325,8 +325,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
 import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
-import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
-import { ensureElementPlus } from "@/lib/elementPlus";
+import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -350,25 +349,16 @@ import { useMessageMotion } from "./messageMotion";
 import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
-const browserPanel = defineAsyncComponent(async () => {
-  await ensureElementPlus();
-  return import("@/components/builtinTools/browser/browserPanel.vue");
-});
+const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
-  try {
-    const firstLine = (tool.result ?? "").trimStart().split("\n", 1)[0];
-    if (firstLine?.startsWith("{")) {
-      const parsed: unknown = JSON.parse(firstLine);
-      if (parsed && typeof parsed === "object" && "browserSessionId" in parsed && typeof parsed.browserSessionId === "string" && parsed.browserSessionId.trim()) {
-        const status = "status" in parsed ? parsed.status : undefined;
-        return { id: parsed.browserSessionId.trim(), closed: status === "closed" };
-      }
-    }
-  } catch { /* 工具失败可能返回纯文本。 */ }
+  const parsed = parseBrowserToolSession(tool.result);
+  if (parsed?.browserSessionId) {
+    return { id: parsed.browserSessionId, closed: parsed.status === "closed" };
+  }
   const argId = tool.args?.browserSessionId;
   return typeof argId === "string" && argId.trim() ? { id: argId.trim() } : {};
 }
@@ -486,7 +476,8 @@ type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
   | { kind: "textBubble"; key: string; partId: string; content: string; streaming: boolean; bubbleIndex: number; enterDelayMs: number; livePop: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
-  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary };
+  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary }
+  | { kind: "browserPreview"; key: string };
 
 type BubblePopState = { delay: number; done: boolean };
 const bubblePopSchedule = new Map<string, { lastAt: number; entries: Map<string, BubblePopState> }>();
@@ -692,6 +683,8 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   let seenTextSlots = 0;
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
+  const hasBrowserPreview = browserMessages.value.tools.has(message.id);
+  let browserEmitted = false;
 
   const flushNotices = () => {
     if (!noticeBuffer.length) return;
@@ -778,7 +771,15 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     if (part.type === "tool") {
       seenTools += 1;
       if (isHiddenGroupMessageTool(part.tool)) continue;
-      if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
+      if (isBrowserTool(part.tool)) {
+        if (hasBrowserPreview && !browserEmitted) {
+          flushNotices();
+          flushTimeline();
+          blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+          browserEmitted = true;
+        }
+        if (!part.tool.question?.permission) continue;
+      }
       if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
         if (part.id === todoState.anchorPartId) {
           flushNotices();
@@ -802,6 +803,9 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   }
   flushNotices();
   flushTimeline();
+  if (hasBrowserPreview && !browserEmitted) {
+    blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+  }
   if (cacheable) {
     visibleBlocksCache.set(message, { tools: customCardTools.value, blocks });
   }
@@ -1613,7 +1617,7 @@ const welcomeSuggestions = [
         margin-top: 4px;
       }
 
-      .browserPreview { align-self: flex-start; margin-top: 2px; }
+      .browserPreview { align-self: flex-start; margin: var(--uiSpace4) 0; }
 
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {

@@ -347,6 +347,7 @@ import { setupGuidePending } from "@/lib/setupGuide";
 import { createBrowserViewer } from "./browserClient";
 import {
   activeBrowserSessionId,
+  allBrowserSessionsVisibleInline,
   browserModalOpen,
   browserSessions,
   browserSidebarVisible,
@@ -423,6 +424,7 @@ const {
 const pillVisible = computed(() => (
   !browserModalOpen.value
   && !browserSidebarVisible.value
+  && !allBrowserSessionsVisibleInline.value
   && browserSessions.value.length > 0
   && !setupGuidePending.value
 ));

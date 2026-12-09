@@ -133,7 +133,7 @@
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
-        <messageRows :messages="session.messages" :busy="busy" :directory="directory" @openFile="emit('openFile', $event)" />
+        <messageRows :messages="session.messages" :busy="busy" :directory="session.directory || directory" showBrowserPreview @openFile="emit('openFile', $event)" />
 
         <!-- 非正常结束原因提示（max_tokens / max_turn_requests / refusal / cancelled） -->
         <div v-if="!busy && stopReasonNotice" class="acpStopNote" :class="stopReasonNotice.tone" role="status" data-quote-skip="1">
