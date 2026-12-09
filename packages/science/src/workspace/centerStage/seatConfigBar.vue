@@ -30,7 +30,7 @@
           <button
             type="button"
             class="customPresetRemove"
-            :disabled="disabled"
+            :disabled="disabled || savingPreset"
             :aria-label="`删除预设 ${preset.label}`"
             title="删除此预设"
             @click.stop="removeCustomPreset(preset)">
@@ -44,7 +44,7 @@
           type="button"
           class="headerActionBtn"
           :class="{ active: saveOpen }"
-          :disabled="disabled"
+          :disabled="disabled || savingPreset"
           title="将当前席位、角色、模型与互评设置保存为自定义预设"
           @click="toggleSaveBar">
           <icon-bookmark-plus :size="13" aria-hidden="true" />
@@ -70,11 +70,12 @@
           type="text"
           class="saveNameInput"
           maxlength="24"
+          :disabled="savingPreset"
           placeholder="输入预设名称（同名将覆盖已有自定义预设）"
           aria-label="预设名称"
-          @keydown.esc.prevent="saveOpen = false" />
-        <button type="submit" class="saveConfirmBtn" :disabled="!saveNameDraft.trim()">保存</button>
-        <button type="button" class="saveCancelBtn" @click="saveOpen = false">取消</button>
+          @keydown.esc.prevent="!savingPreset && (saveOpen = false)" />
+        <button type="submit" class="saveConfirmBtn" :disabled="savingPreset || !saveNameDraft.trim()">{{ savingPreset ? "保存中…" : "保存" }}</button>
+        <button type="button" class="saveCancelBtn" :disabled="savingPreset" @click="saveOpen = false">取消</button>
       </form>
     </transition>
 
@@ -203,10 +204,11 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconX } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
+import { scienceErrorMessage, type RoundtableModeratorConfig, type RoundtableSeatConfig } from "../../api";
 import { useScienceHost } from "../../host";
 import modelSelect from "../modelSelect.vue";
 import {
+  deleteCustomRoundtablePreset,
   loadCustomRoundtablePresets,
   maxCustomRoundtablePresets,
   pickDistinctModelsForPreset,
@@ -215,13 +217,14 @@ import {
   resolveModelThinkingLevels,
   roundtablePresets,
   roundtableSeatColorIndex,
-  saveCustomRoundtablePresets,
+  saveCustomRoundtablePreset,
   thinkingLevelLabels,
   type CustomRoundtablePreset,
   type RoundtablePreset,
 } from "../../presets";
 
 const {
+  settings,
   availableModels,
   defaultModelId,
   defaultThinkingLevel,
@@ -239,11 +242,20 @@ const moderator = defineModel<RoundtableModeratorConfig>("moderator", { required
 const enablePeerReview = defineModel<boolean>("enablePeerReview", { default: true });
 const presetLabel = defineModel<string>("presetLabel", { default: roundtablePresets[0]!.label });
 
-const customPresets = ref<CustomRoundtablePreset[]>(loadCustomRoundtablePresets());
+const customPresets = ref<CustomRoundtablePreset[]>([]);
 const saveOpen = ref(false);
+const savingPreset = ref(false);
 const saveNameDraft = ref("");
 const saveNameInputRef = ref<HTMLInputElement>();
 const lastCustomPresetName = ref("");
+
+watch(
+  () => (settings.value.science as Record<string, unknown> | undefined)?.roundtablePresets,
+  () => {
+    customPresets.value = loadCustomRoundtablePresets();
+  },
+  { immediate: true, deep: true },
+);
 
 function configSignature(
   seatList: readonly RoundtableSeatConfig[],
@@ -348,7 +360,8 @@ async function toggleSaveBar() {
   saveNameInputRef.value?.select();
 }
 
-function confirmSavePreset() {
+async function confirmSavePreset() {
+  if (savingPreset.value) return;
   const name = saveNameDraft.value.trim();
   if (!name) return;
   if (roundtablePresets.some(p => p.label.toLowerCase() === name.toLowerCase())) {
@@ -356,7 +369,8 @@ function confirmSavePreset() {
     return;
   }
 
-  const nextSeats = seats.value.map((s, idx) => ({
+  const snapshotSeats = seats.value.map(s => ({ ...s }));
+  const nextSeats = snapshotSeats.map((s, idx) => ({
     roleName: s.roleName.trim() || `席位${idx + 1}`,
     modelId: s.modelId,
     thinkingLevel: s.thinkingLevel,
@@ -365,45 +379,51 @@ function confirmSavePreset() {
     modelId: moderator.value.modelId,
     thinkingLevel: moderator.value.thinkingLevel,
   };
+  const nextPeerReview = enablePeerReview.value;
 
-  const existingIdx = customPresets.value.findIndex(p => p.label.toLowerCase() === name.toLowerCase());
-  const nextList = [...customPresets.value];
-  let savedPreset: CustomRoundtablePreset;
-  if (existingIdx >= 0) {
-    savedPreset = {
-      ...nextList[existingIdx]!,
-      label: name,
-      enablePeerReview: enablePeerReview.value,
-      seats: nextSeats,
-      moderator: nextMod,
-      updatedAt: Date.now(),
-    };
-    nextList[existingIdx] = savedPreset;
-  } else {
-    if (nextList.length >= maxCustomRoundtablePresets) {
-      toast.warning(`最多可保存 ${maxCustomRoundtablePresets} 个自定义预设，请先删除不常用的预设`);
-      return;
-    }
-    savedPreset = {
-      id: `custom-${Date.now().toString(36)}`,
-      label: name,
-      enablePeerReview: enablePeerReview.value,
-      seats: nextSeats,
-      moderator: nextMod,
-      updatedAt: Date.now(),
-    };
-    nextList.push(savedPreset);
+  const existing = customPresets.value.find(p => p.label.toLowerCase() === name.toLowerCase());
+  if (!existing && customPresets.value.length >= maxCustomRoundtablePresets) {
+    toast.warning(`最多可保存 ${maxCustomRoundtablePresets} 个自定义预设，请先删除不常用的预设`);
+    return;
   }
 
-  customPresets.value = nextList;
-  saveCustomRoundtablePresets(nextList);
-  lastCustomPresetName.value = savedPreset.label;
-  markApplied(savedPreset.id, savedPreset.label, seats.value, moderator.value, enablePeerReview.value);
-  saveOpen.value = false;
-  toast.success(existingIdx >= 0 ? `已更新预设「${savedPreset.label}」` : `已保存预设「${savedPreset.label}」`);
+  const savedPreset: CustomRoundtablePreset = existing
+    ? {
+      ...existing,
+      label: name,
+      enablePeerReview: nextPeerReview,
+      seats: nextSeats,
+      moderator: nextMod,
+      updatedAt: Date.now(),
+    }
+    : {
+      id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label: name,
+      enablePeerReview: nextPeerReview,
+      seats: nextSeats,
+      moderator: nextMod,
+      updatedAt: Date.now(),
+    };
+
+  savingPreset.value = true;
+  try {
+    const savedList = await saveCustomRoundtablePreset(savedPreset);
+    customPresets.value = savedList;
+    const persisted = savedList.find(item => item.label.toLowerCase() === name.toLowerCase()) ?? savedPreset;
+    lastCustomPresetName.value = persisted.label;
+    markApplied(persisted.id, persisted.label, snapshotSeats, nextMod, nextPeerReview);
+    saveOpen.value = false;
+    toast.success(existing ? `已更新预设「${persisted.label}」` : `已保存预设「${persisted.label}」`);
+  } catch (error) {
+    customPresets.value = loadCustomRoundtablePresets();
+    toast.error(scienceErrorMessage(error, "保存自定义圆桌预设失败，请稍后重试"));
+  } finally {
+    savingPreset.value = false;
+  }
 }
 
 async function removeCustomPreset(preset: CustomRoundtablePreset) {
+  if (savingPreset.value) return;
   const confirmed = await confirmDialog
     .confirm(`确认删除自定义圆桌预设「${preset.label}」？`, "删除预设", {
       confirmButtonText: "删除",
@@ -412,18 +432,25 @@ async function removeCustomPreset(preset: CustomRoundtablePreset) {
     })
     .then(() => true)
     .catch(() => false);
-  if (!confirmed) return;
+  if (!confirmed || savingPreset.value) return;
 
-  const nextList = customPresets.value.filter(item => item.id !== preset.id);
-  customPresets.value = nextList;
-  saveCustomRoundtablePresets(nextList);
-  if (appliedPresetId.value === preset.id) {
-    appliedPresetId.value = "";
-    appliedPresetLabel.value = "";
-    appliedSignature.value = "";
-    presetLabel.value = "自定义圆桌";
+  savingPreset.value = true;
+  try {
+    const nextList = await deleteCustomRoundtablePreset(preset.id);
+    customPresets.value = nextList;
+    if (appliedPresetId.value === preset.id) {
+      appliedPresetId.value = "";
+      appliedPresetLabel.value = "";
+      appliedSignature.value = "";
+      presetLabel.value = "自定义圆桌";
+    }
+    toast.success(`已删除预设「${preset.label}」`);
+  } catch (error) {
+    customPresets.value = loadCustomRoundtablePresets();
+    toast.error(scienceErrorMessage(error, "删除自定义圆桌预设失败，请稍后重试"));
+  } finally {
+    savingPreset.value = false;
   }
-  toast.success(`已删除预设「${preset.label}」`);
 }
 
 function addSeat() {
