@@ -665,8 +665,10 @@ watch(
       if (container) {
         layoutObserver.observe(container);
         const scrollEl = container.querySelector<HTMLElement>(":scope > .ccScroll");
+        const progressEl = container.querySelector<HTMLElement>(":scope > .harnessProgressDock");
         const composerEl = container.querySelector<HTMLElement>(":scope > .ccComposer");
         if (scrollEl) layoutObserver.observe(scrollEl);
+        if (progressEl) layoutObserver.observe(progressEl);
         if (composerEl) layoutObserver.observe(composerEl);
       }
     }

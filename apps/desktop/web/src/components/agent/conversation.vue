@@ -26,7 +26,7 @@
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
-      <div v-else-if="compacting" class="compactionStatus" role="status">
+      <div v-else-if="scope.surface !== 'harness' && compacting" class="compactionStatus" role="status">
         <spinnerIcon class="spinIcon" :size="14" />
         <span>正在压缩上下文…</span>
       </div>
@@ -40,6 +40,14 @@
         @resume="resumeGoal"
         @cancel="cancelGoal"
         @dismiss="dismissSessionGoal" />
+      <botProgress
+        v-if="scope.surface === 'harness'"
+        harness
+        :expanded="harnessComposerExpanded"
+        :messages="messages"
+        :retryAttempt="retryAttempt"
+        :running="busy || remoteRunning"
+        :compacting="compacting" />
       <messageInput
         ref="input"
         v-model:selectedModel="selectedModel"
@@ -160,6 +168,7 @@ const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
+const harnessComposerExpanded = computed(() => Boolean(input.value?.harnessExpanded));
 // 输入框上下方向键翻看的历史：本会话主人亲自发送的文字消息，相邻重复只留一条（跳过续跑轮宿主提示）。
 const inputHistory = computed(() => messages.value.reduce<string[]>((list, item) => {
   const text = item.role === "user" && !item.relay && !item.link && !item.report && !item.goalRound ? item.content.trim() : "";

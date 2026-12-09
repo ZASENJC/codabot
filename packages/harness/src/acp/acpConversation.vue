@@ -143,13 +143,6 @@
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
         <messageRows :messages="session.messages" :busy="busy" :directory="directory" />
 
-        <!-- 运行中指示；回合结束后后台命令还在跑（或 agy 跑完后自己接着汇报）时照样显示，会话不当作已结束 -->
-        <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar" data-quote-skip="1">
-          <component :is="spinnerIcon" class="acpSpin" :size="14" />
-          <span v-if="session.running">Antigravity 正在执行…（可继续输入进行插话引导）</span>
-          <span v-else>Antigravity 仍在后台执行，完成后会接着汇报…（可直接发送新消息）</span>
-        </div>
-
         <!-- 待审批权限卡（C-6） -->
         <div
           v-for="perm in session.pendingPermissions"
@@ -209,6 +202,16 @@
           :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
       </div>
     </div>
+
+    <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
+    <harnessProgress
+      v-if="isReady"
+      :status="progressStatus"
+      :timing="busy"
+      :sessionKey="session?.sessionId ?? ''"
+      :toolCount="turnProgress.toolCount"
+      :turnStartedAt="turnProgress.turnStartedAt"
+      :expanded="composerExpanded" />
 
     <!-- 底部输入浮岛（视觉与展开/收起交互与 Coda Harness messageInput.harnessSurface 保持一致） -->
     <div
@@ -703,6 +706,8 @@ import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
+import harnessProgress from "../rows/harnessProgress.vue";
+import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
@@ -790,6 +795,25 @@ const session = computed(() => props.store.activeSession.value);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
 const busy = computed(() => Boolean(session.value?.running || session.value?.background));
 const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
+const turnProgress = computed(() => {
+  const current = session.value;
+  if (!current || (!busy.value && !current.pendingPermissions.length && !current.pendingElicitations.length)) {
+    return { toolCount: 0, runningTool: undefined, lastPart: undefined, turnStartedAt: undefined };
+  }
+  return inspectCurrentTurn(current.messages, Boolean(!current.running && current.background));
+});
+const progressStatus = computed<HarnessProgressStatus | null>(() => {
+  const current = session.value;
+  if (!current) return null;
+  if (current.pendingPermissions.length) return { kind: "asking", text: "等你授权…" };
+  if (current.pendingElicitations.length) return { kind: "asking", text: "等你回答…" };
+  if (!busy.value) return null;
+  const { runningTool, lastPart } = turnProgress.value;
+  if (runningTool) return classifyToolStatus(runningTool);
+  if (!current.running && current.background) return { kind: "running", text: "正在后台执行…" };
+  if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
+  return { kind: "thinking", text: "正在思考…" };
+});
 const activeTierName = computed(() => session.value?.tier?.name || status.value?.tier?.name || "");
 
 const configOptions = computed<AcpConfigOption[]>(() => session.value?.configOptions ?? []);
@@ -908,6 +932,7 @@ const {
   expanded: composerExpanded,
   overflowVisible: composerOverflowVisible,
   expand: expandComposer,
+  collapseIfIdle: collapseComposerIfIdle,
   onPointerDown: onComposerPointerDown,
   onFocusIn: onComposerFocusIn,
   onFocusOut: onComposerFocusOut,
@@ -1375,12 +1400,18 @@ function onKeydown(event: KeyboardEvent) {
       return;
     }
   }
-  if (event.key === "Escape" && filePickerOpen.value) {
-    event.preventDefault();
-    filePickerOpen.value = false;
-    return;
+  if (event.key === "Escape") {
+    if (filePickerOpen.value) {
+      event.preventDefault();
+      filePickerOpen.value = false;
+      return;
+    }
+    if (collapseComposerIfIdle()) {
+      event.preventDefault();
+      return;
+    }
   }
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing) {
     event.preventDefault();
     void onSubmit();
   }
@@ -1954,17 +1985,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     color: var(--uiTextTertiary);
     font-family: var(--uiFontSans);
     font-size: var(--uiFontCaption);
-  }
-
-  // 与工具行同一条图标列，转圈落在 14px 图标位上。
-  .acpRunningBar {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace4) var(--uiSpace8);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-    color: var(--uiTextTertiary);
   }
 
   // 内嵌授权卡与内置内核的 permissionCard 同形：fillSubtle 底板、md 圆角、无描边，一张卡最多一个主按钮。

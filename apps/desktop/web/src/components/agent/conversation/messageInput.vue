@@ -270,7 +270,7 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
-import { isMobile } from "@/lib/platform";
+import { isMacWindow, isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
@@ -760,6 +760,29 @@ function updateMentionQuery() {
 }
 
 function handleSenderKeydown(event: KeyboardEvent) {
+  // x-sender 的 text-jump 拦截所有 Tab（含 Ctrl+Tab / Ctrl+Shift+Tab），且其 contenteditable 会让宿主把 ⌘/Ctrl+B 误判为富文本加粗；
+  // 捕获阶段直接转发给 window 快捷键总线，避免拦截或误触发富文本加粗，与 agy / CC 原生 textarea 保持一致。
+  if (!event.isComposing && event.keyCode !== 229) {
+    const isModTab = (event.ctrlKey || event.metaKey || event.altKey) && (event.key === "Tab" || event.code === "Tab");
+    const primaryMod = isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const isPrimaryB = primaryMod && !event.altKey && !event.shiftKey && event.code === "KeyB";
+    if (isModTab || isPrimaryB) {
+      event.stopPropagation();
+      const forwarded = new KeyboardEvent("keydown", {
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (!window.dispatchEvent(forwarded) || isPrimaryB) event.preventDefault();
+      return;
+    }
+  }
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
   if (id && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
@@ -1223,8 +1246,8 @@ watch(senderElement, (element, _previous, onCleanup) => {
     chatStyle: harnessSurface
       ? { minHeight: harnessExpanded.value ? "36px" : "42px", maxHeight: "164px", fontSize: "14px", lineHeight: "22px" }
       : { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
-    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
+    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   const stopCompositionGuard = guardXSenderComposition(instance);
@@ -1445,6 +1468,7 @@ async function clearDraft() {
 }
 
 defineExpose({
+  harnessExpanded,
   getDraft,
   snapshotDraft,
   hasUserDraft,

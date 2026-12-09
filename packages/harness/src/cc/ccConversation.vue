@@ -83,7 +83,7 @@
           <span>正在读取会话记录…</span>
         </div>
         <p v-else-if="conv?.error" class="ccCenter" data-quote-skip="1">{{ conv.error }}</p>
-        <p v-else-if="!view.messages.length && !startPhaseText && !ended" class="ccCenter" data-quote-skip="1">
+        <p v-else-if="!view.messages.length && !store.startPhase.value && !ended" class="ccCenter" data-quote-skip="1">
           {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
@@ -95,16 +95,11 @@
           <span class="ccQueuedText">{{ text }}</span>
         </div>
 
-        <!-- 新建过程：启动、等待空闲、遇到对话框 -->
-        <div v-if="startPhaseText" class="ccStatusRow" data-quote-skip="1" role="status">
-          <component :is="spinnerIcon" v-if="store.startPhase.value !== 'blocked'" :size="14" />
-          <span>{{ startPhaseText }}</span>
-        </div>
-
-        <!-- 运行中指示：实时层的转圈行（动词、耗时与 token 数，§5） -->
-        <div v-else-if="working" class="ccStatusRow" data-quote-skip="1" role="status">
-          <span class="ccPulse" aria-hidden="true" />
-          <span class="ccSpinnerText">{{ spinnerText }}</span>
+        <!-- 启动时遇终端交互对话框（信任目录、登录等）：留在消息流给出完整说明与跳转按钮 -->
+        <div v-if="store.startPhase.value === 'blocked'" class="ccAwait" data-quote-skip="1" role="alert">
+          <icon-alert-triangle :size="15" aria-hidden="true" />
+          <span>{{ brandName }} 启动时需要在终端作答（{{ dialogLabel }}），完成后会自动发出第一条消息</span>
+          <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
         </div>
 
         <!-- 等待主人：编号菜单与快捷键权限横幅在中栏作答（权限菜单、子代理权限横幅、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
@@ -156,7 +151,7 @@
         </div>
 
         <!-- 终端已结束或远端发现的历史会话：记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
-        <div v-if="ended && !startPhaseText" class="ccEnded" data-quote-skip="1" role="status">
+        <div v-if="ended && !store.startPhase.value" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
           <span v-if="hostConnected(session.hostId)">{{ store.isIndexed(session.sessionId) ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。" }}</span>
           <span v-else>{{ store.isIndexed(session.sessionId) ? "终端已结束" : "远端历史会话" }}，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
@@ -188,6 +183,16 @@
       <button type="button" class="ccLinkBtn" @click="resolveConflict('terminal')">去终端</button>
       <button type="button" class="ccLinkBtn muted" @click="resolveConflict('cancel')">取消</button>
     </div>
+
+    <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
+    <harnessProgress
+      :status="progressStatus"
+      :timing="working"
+      :sessionKey="session?.sessionId ?? ''"
+      :toolCount="turnProgress.toolCount"
+      :turnStartedAt="turnProgress.turnStartedAt"
+      :detail="progressDetail"
+      :expanded="composerExpanded" />
 
     <!-- 底部输入浮岛：与 agy 及 Coda Harness messageInput.harnessSurface 同一结构、展开收起与样式（rows/composerStyle.scss） -->
     <div
@@ -477,6 +482,8 @@ import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
+import harnessProgress from "../rows/harnessProgress.vue";
+import { classifySpinnerStatus, classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
@@ -693,11 +700,11 @@ const rows = computed<RowMessage[]>(() => {
 });
 
 const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : liveQueued.value) : []));
-
-const spinnerText = computed(() => {
-  const spinner = live.value?.spinner;
-  if (!spinner) return isAgy.value ? "Antigravity 正在执行…" : "Claude Code 正在执行…（可以继续输入，回车即排队）";
-  return `${spinner.verb}…${spinner.detail ? `（${spinner.detail}）` : ""}`;
+const spinnerVerb = computed(() => (working.value ? live.value?.spinner?.verb ?? "" : ""));
+const progressDetail = computed(() => (working.value ? live.value?.spinner?.detail?.trim() ?? "" : ""));
+const turnProgress = computed(() => {
+  if (!working.value) return { toolCount: 0, runningTool: undefined, lastPart: undefined, turnStartedAt: undefined };
+  return inspectCurrentTurn(rows.value);
 });
 
 const dialogLabels: Record<string, string> = {
@@ -1067,15 +1074,32 @@ provide(subagentSlotKey, {
   view: subagentView,
 });
 
-const startPhaseText = computed(() => {
+const progressStatus = computed<HarnessProgressStatus | null>(() => {
   switch (props.store.startPhase.value) {
-    case "connecting": return "正在连接主机…";
-    case "opening": return `正在远端新开终端并启动 ${brandName.value}…`;
-    case "waiting": return `等待 ${brandName.value} 就绪…`;
-    case "blocked": return `${brandName.value} 启动时需要在终端作答（${dialogLabel.value}），完成后会自动发出第一条消息`;
-    case "sending": return "正在发出第一条消息…";
-    default: return "";
+    case "connecting": return { kind: "running", text: "正在连接主机…" };
+    case "opening": return { kind: "running", text: `正在启动 ${brandName.value}…` };
+    case "waiting": return { kind: "thinking", text: `等待 ${brandName.value} 就绪…` };
+    case "blocked": return { kind: "asking", text: `等待在终端作答（${dialogLabel.value}）…` };
+    case "sending": return { kind: "writing", text: "正在发出消息…" };
   }
+  if (props.store.switchingModel.value) return { kind: "thinking", text: "正在切换模型…" };
+  const card = dialogCard.value;
+  if (card) {
+    if (card.picker === "model") return { kind: "asking", text: "等你选模型…" };
+    if (card.kind === "permission") return { kind: "asking", text: "等你授权…" };
+    return { kind: "asking", text: "等你回答…" };
+  }
+  if (awaiting.value && !checkingUsage.value) {
+    return { kind: "asking", text: `需要在终端作答（${dialogLabel.value}）…` };
+  }
+  if (!working.value) return null;
+  const { runningTool, lastPart } = turnProgress.value;
+  if (runningTool) return classifyToolStatus(runningTool);
+  if (liveText.value) return { kind: "writing", text: "正在回复…" };
+  if (lastPart?.type === "thinking" && !lastPart.endedAt) return { kind: "thinking", text: "正在思考…" };
+  if (spinnerVerb.value) return classifySpinnerStatus(spinnerVerb.value);
+  if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
+  return { kind: "thinking", text: "正在思考…" };
 });
 
 const inputDisabled = computed(() => Boolean(session.value) && Boolean(props.store.startPhase.value));
@@ -1474,6 +1498,8 @@ function onKeydown(event: KeyboardEvent) {
     } else if (activeSuggestion.value) {
       event.preventDefault();
       dismissedSuggestion.value = activeSuggestion.value;
+    } else if (collapseComposerIfIdle()) {
+      event.preventDefault();
     }
   }
 }
@@ -1553,6 +1579,7 @@ const {
   expanded: composerExpanded,
   overflowVisible: composerOverflowVisible,
   expand: expandComposer,
+  collapseIfIdle: collapseComposerIfIdle,
   onPointerDown: onComposerPointerDown,
   onFocusIn: onComposerFocusIn,
   onFocusOut: onComposerFocusOut,
@@ -1886,49 +1913,16 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   &.muted { color: var(--uiTextSecondary); }
 }
 
-.ccCenter,
-.ccStatusRow {
+.ccCenter {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--uiSpace8);
   margin: 0;
-  padding: 0 var(--uiSpace8);
+  padding: var(--uiSpace24) 0;
   color: var(--uiTextSecondary);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
-}
-
-.ccCenter { justify-content: center; padding: var(--uiSpace24) 0; }
-
-// 运行中：§9.4 品牌色光点，与行组件的 rowPulse 同形。
-.ccPulse {
-  display: inline-grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-
-  &::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiBrand);
-    animation: ccPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-  }
-}
-
-.ccSpinnerText {
-  font-variant-numeric: tabular-nums;
-}
-
-@keyframes ccPulse {
-  0%, 100% { transform: scale(1); opacity: 0.92; }
-  50% { transform: scale(1.16); opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ccPulse::before { animation: none; }
 }
 
 .ccOlder {

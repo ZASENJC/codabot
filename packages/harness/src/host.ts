@@ -274,6 +274,8 @@ export type HarnessHost = {
     imageEditor?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
+    // Coda Bot 同款 5×5 像素状态矩阵动画图标（thinking / searching / writing / running / asking）；缺省时回退 spinnerIcon。
+    pixelStatusIcon?: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址
     // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
     markdownView?: Component;

@@ -1,5 +1,5 @@
 <template>
-  <section v-show="visible" class="agent">
+  <section v-show="visible" class="agent" :class="{ harnessSurface: scope.surface === 'harness' }">
     <agentMenu
       v-if="!props.hideMenu"
       :key="conversationKey"
@@ -577,5 +577,10 @@ defineExpose({
   overflow: hidden;
   font-size: 13px;
   font-family: var(--uiFontSans);
+
+  // Harness 中栏下三套内核输入浮岛统一距底 28px（composerStyle / messageInput.harnessSurface），不再叠加 8px 底垫。
+  &.harnessSurface {
+    padding-bottom: 0;
+  }
 }
 </style>

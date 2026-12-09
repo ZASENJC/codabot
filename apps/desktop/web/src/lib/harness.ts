@@ -13,6 +13,7 @@ import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
+import pixelStatusIcon from "@/components/bot/pixelStatusIcon.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import { modelIcon } from "@coda/model-icons";
 import settingsPanel from "@/components/settings/index.vue";
@@ -251,6 +252,7 @@ function createHarnessHost(): HarnessHost {
       imageGenCard,
       imageEditor,
       spinnerIcon,
+      pixelStatusIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
       messageMarkdown,
     },

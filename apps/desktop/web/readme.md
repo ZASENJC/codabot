@@ -44,7 +44,7 @@
 ## 关键约定
 
 - **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。
-- **桌面通用快捷键**：`src/App.vue` 统一识别，只认平台主修饰键（macOS ⌘，其他 Ctrl）。Ctrl/⌘ + `=`（或 `+`）/ `-` / `0` 放大、缩小、复位「设置 → 界面 → 字体大小」，范围与步长以 `src/stores/settings.ts` 的 `fontScaleRange` 为准，画布缩放、终端字号等页面已处理（`preventDefault`）的按键优先；Ctrl/⌘+B 经 `src/lib/menuCommand.ts` 发出 `toggleSidebar`，由 Harness、Science 工作区、News 与协作空间在前台时收放各自左栏（窄屏为左侧抽屉），焦点在终端或富文本、代码编辑区时不拦截（留给 tmux 前缀与加粗）。一级入口切换仍是 Ctrl/⌘+Shift+B。
+- **桌面通用快捷键**：`src/App.vue` 统一识别，只认平台主修饰键（macOS ⌘，其他 Ctrl）。Ctrl/⌘ + `=`（或 `+`）/ `-` / `0` 放大、缩小、复位「设置 → 界面 → 字体大小」，范围与步长以 `src/stores/settings.ts` 的 `fontScaleRange` 为准，画布缩放、终端字号等页面已处理（`preventDefault`）的按键优先；Ctrl/⌘+B 经 `src/lib/menuCommand.ts` 发出 `toggleSidebar`，由 Harness、Science 工作区、News 与协作空间在前台时收放各自左栏（窄屏为左侧抽屉），焦点在终端或富文本（TipTap / ProseMirror）、代码编辑区时不拦截（留给 tmux 前缀与加粗）；聊天输入框 `x-sender` 不拦 Ctrl/⌘+B 与 Ctrl+Tab 等应用快捷键。一级入口切换仍是 Ctrl/⌘+Shift+B。
 - **输入法回车不算提交**：`src/lib/imeEnter.ts` 在窗口捕获阶段拦下属于输入法上屏的回车（组字中、`keyCode` 229，以及 WebKit 上同一输入区在无其他按键或交互插入的极短窗口内紧跟 `compositionend` 的那一下；非回车按键、按键抬起、重新组字、指针按下与失焦时立即清除）及其 keyup，组件里的「回车即发送 / 确认」不必各自判断组字；终端、代码编辑器与富文本编辑器自行处理组字，不受影响。
 - **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。

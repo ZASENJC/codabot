@@ -142,6 +142,15 @@ export function useComposerExpand(options: {
     }
   }
 
+  /** 空展开态按 Esc 收起并失焦（与 Coda 内核 messageInput.vue 保持一致）。 */
+  function collapseIfIdle(): boolean {
+    if (!engaged.value || options.keepOpen() || hasDomExpandedPopover()) return false;
+    engaged.value = false;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && composerRef.value?.contains(activeEl)) activeEl.blur();
+    return true;
+  }
+
   function onPointerDown(event: PointerEvent) {
     const target = event.target as HTMLElement | null;
     if (target?.closest(".harnessSendCluster")) return;
@@ -198,5 +207,5 @@ export function useComposerExpand(options: {
     if (overflowTimer !== undefined) clearTimeout(overflowTimer);
   });
 
-  return { engaged, expanded, overflowVisible, expand, onPointerDown, onFocusIn, onFocusOut };
+  return { engaged, expanded, overflowVisible, expand, collapseIfIdle, onPointerDown, onFocusIn, onFocusOut };
 }
