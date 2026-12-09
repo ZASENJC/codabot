@@ -359,6 +359,45 @@ export async function restoreBuiltInRoundtablePresets(): Promise<string[]> {
   return [];
 }
 
+export function loadLastRoundtablePresetId(): string {
+  const host = tryUseScienceHost();
+  const raw = readScienceSettings(host?.settings.value).lastRoundtablePresetId;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+export async function saveLastRoundtablePresetId(presetId: string): Promise<void> {
+  const host = tryUseScienceHost();
+  if (!host) return;
+  const targetId = presetId.trim();
+  try {
+    await host.saveSettings(current => {
+      const science = readScienceSettings(current);
+      const currentId = typeof science.lastRoundtablePresetId === "string" ? science.lastRoundtablePresetId.trim() : "";
+      if (currentId === targetId) return undefined;
+      return {
+        science: {
+          ...science,
+          lastRoundtablePresetId: targetId,
+        },
+      };
+    });
+  } catch {
+    // 记住上次所选预设属于轻量偏好，保存失败不阻塞主流程。
+  }
+}
+
+export function roundtableConfigSignature(
+  seatList: readonly { roleName: string; modelId: string; thinkingLevel: ThinkingLevel }[],
+  mod: { modelId: string; thinkingLevel: ThinkingLevel },
+  peerReview: boolean,
+): string {
+  return JSON.stringify({
+    seats: seatList.map(s => [s.roleName.trim(), s.modelId, s.thinkingLevel]),
+    moderator: [mod.modelId, mod.thinkingLevel],
+    enablePeerReview: peerReview,
+  });
+}
+
 function readLegacyCustomRoundtablePresets(): { hasKey: boolean; presets: CustomRoundtablePreset[] } {
   if (typeof localStorage === "undefined") return { hasKey: false, presets: [] };
   let raw: string | null;

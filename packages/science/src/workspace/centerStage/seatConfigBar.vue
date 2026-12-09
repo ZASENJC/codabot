@@ -242,8 +242,10 @@ import {
   resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
   restoreBuiltInRoundtablePresets,
+  roundtableConfigSignature,
   roundtableSeatColorIndex,
   saveCustomRoundtablePreset,
+  saveLastRoundtablePresetId,
   thinkingLevelLabels,
   visibleBuiltInRoundtablePresets,
   type CustomRoundtablePreset,
@@ -270,6 +272,8 @@ const seats = defineModel<RoundtableSeatConfig[]>("seats", { required: true });
 const moderator = defineModel<RoundtableModeratorConfig>("moderator", { required: true });
 const enablePeerReview = defineModel<boolean>("enablePeerReview", { default: true });
 const presetLabel = defineModel<string>("presetLabel", { default: "" });
+const appliedPresetId = defineModel<string>("appliedPresetId", { default: "" });
+const appliedSignature = defineModel<string>("appliedSignature", { default: "" });
 
 const customPresets = ref<CustomRoundtablePreset[]>(loadCustomRoundtablePresets());
 const hiddenBuiltInPresetIds = ref<string[]>(loadHiddenBuiltInRoundtablePresets());
@@ -281,57 +285,24 @@ const saveNameDraft = ref("");
 const saveNameInputRef = ref<HTMLInputElement>();
 const lastCustomPresetName = ref("");
 
-function configSignature(
-  seatList: readonly RoundtableSeatConfig[],
-  mod: RoundtableModeratorConfig,
-  peerReview: boolean,
-): string {
-  return JSON.stringify({
-    seats: seatList.map(s => [s.roleName.trim(), s.modelId, s.thinkingLevel]),
-    moderator: [mod.modelId, mod.thinkingLevel],
-    enablePeerReview: peerReview,
-  });
-}
-
-function resolveInitialAppliedPreset(): { id: string; label: string } {
-  const currentLabel = presetLabel.value.trim();
-  if (currentLabel === customRoundtableLabel) {
-    return { id: "", label: customRoundtableLabel };
-  }
-  if (currentLabel) {
-    const matchedBuiltIn = visibleBuiltInPresets.value.find(item => item.label === currentLabel);
-    if (matchedBuiltIn) {
-      return { id: matchedBuiltIn.id, label: matchedBuiltIn.label };
-    }
-    const matchedCustom = customPresets.value.find(item => item.label === currentLabel);
-    if (matchedCustom) {
-      return { id: matchedCustom.id, label: matchedCustom.label };
-    }
-  }
-  const firstBuiltIn = visibleBuiltInPresets.value[0];
-  if (firstBuiltIn) {
-    return { id: firstBuiltIn.id, label: firstBuiltIn.label };
-  }
-  return { id: "", label: customRoundtableLabel };
-}
-
-const initialApplied = resolveInitialAppliedPreset();
-const appliedPresetId = ref(initialApplied.id);
-const appliedPresetLabel = ref(initialApplied.label);
-const appliedSignature = ref(
-  initialApplied.id ? configSignature(seats.value, moderator.value, enablePeerReview.value) : "",
-);
-
-const currentSignature = computed(() => configSignature(seats.value, moderator.value, enablePeerReview.value));
+const currentSignature = computed(() => roundtableConfigSignature(seats.value, moderator.value, enablePeerReview.value));
 const activePresetId = computed(() =>
   appliedPresetId.value && currentSignature.value === appliedSignature.value ? appliedPresetId.value : "",
 );
+const appliedPresetLabel = computed(() => {
+  if (!appliedPresetId.value) return "";
+  return (
+    visibleBuiltInPresets.value.find(item => item.id === appliedPresetId.value)?.label
+    ?? customPresets.value.find(item => item.id === appliedPresetId.value)?.label
+    ?? presetLabel.value
+  );
+});
 
 function clearAppliedPreset() {
   appliedPresetId.value = "";
-  appliedPresetLabel.value = "";
   appliedSignature.value = "";
   presetLabel.value = customRoundtableLabel;
+  void saveLastRoundtablePresetId("");
 }
 
 watch(
@@ -363,7 +334,7 @@ watch(
 watch(
   activePresetId,
   id => {
-    presetLabel.value = id ? appliedPresetLabel.value : customRoundtableLabel;
+    presetLabel.value = id ? (appliedPresetLabel.value || customRoundtableLabel) : customRoundtableLabel;
   },
   { immediate: true },
 );
@@ -399,9 +370,9 @@ function updateModeratorModel(modelId: string) {
 
 function markApplied(id: string, label: string, nextSeats: RoundtableSeatConfig[], nextMod: RoundtableModeratorConfig, nextPeer: boolean) {
   appliedPresetId.value = id;
-  appliedPresetLabel.value = label;
-  appliedSignature.value = configSignature(nextSeats, nextMod, nextPeer);
+  appliedSignature.value = roundtableConfigSignature(nextSeats, nextMod, nextPeer);
   presetLabel.value = label;
+  void saveLastRoundtablePresetId(id);
 }
 
 function applyBuiltInPreset(preset: RoundtablePreset) {

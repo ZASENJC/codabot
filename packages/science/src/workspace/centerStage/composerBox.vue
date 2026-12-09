@@ -8,6 +8,8 @@
         v-model:moderator="roundtableModerator"
         v-model:enablePeerReview="enablePeerReview"
         v-model:presetLabel="roundtablePresetLabel"
+        v-model:appliedPresetId="roundtablePresetId"
+        v-model:appliedSignature="roundtablePresetSignature"
         :disabled="streaming"
         @collapse="roundtableConfigOpen = false" />
     </transition>
@@ -240,10 +242,12 @@ import { createModelLabeler } from "../../format";
 import { useScienceHost, type ScienceModelOption } from "../../host";
 import {
   loadCustomRoundtablePresets,
+  loadLastRoundtablePresetId,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
   resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
+  roundtableConfigSignature,
   roundtablePresets,
   roundtableSeatColorIndex,
   visibleBuiltInRoundtablePresets,
@@ -302,33 +306,71 @@ function resolveDefaultRoundtablePreset(
   models: readonly ScienceModelOption[],
   defId?: string,
   defThinking?: string,
+  preferredId?: string,
 ) {
-  const firstBuiltIn = visibleBuiltInRoundtablePresets()[0];
+  const visibleBuiltIns = visibleBuiltInRoundtablePresets();
+  const customList = loadCustomRoundtablePresets();
+  const targetId = (preferredId ?? loadLastRoundtablePresetId()).trim();
+
+  if (targetId) {
+    const matchedBuiltIn = visibleBuiltIns.find(item => item.id === targetId);
+    if (matchedBuiltIn) {
+      const resolved = pickDistinctModelsForPreset(matchedBuiltIn, models, defId, defThinking);
+      return {
+        id: matchedBuiltIn.id,
+        seats: resolved.seats,
+        moderator: resolved.moderator,
+        enablePeerReview: resolved.enablePeerReview,
+        label: matchedBuiltIn.label,
+        signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
+      };
+    }
+    const matchedCustom = customList.find(item => item.id === targetId);
+    if (matchedCustom) {
+      const resolved = resolveCustomRoundtablePreset(matchedCustom, models, defId, defThinking);
+      return {
+        id: matchedCustom.id,
+        seats: resolved.seats,
+        moderator: resolved.moderator,
+        enablePeerReview: resolved.enablePeerReview,
+        label: matchedCustom.label,
+        signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
+      };
+    }
+  }
+
+  const firstBuiltIn = visibleBuiltIns[0];
   if (firstBuiltIn) {
     const resolved = pickDistinctModelsForPreset(firstBuiltIn, models, defId, defThinking);
     return {
+      id: firstBuiltIn.id,
       seats: resolved.seats,
       moderator: resolved.moderator,
       enablePeerReview: resolved.enablePeerReview,
       label: firstBuiltIn.label,
+      signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
     };
   }
-  const firstCustom = loadCustomRoundtablePresets()[0];
+  const firstCustom = customList[0];
   if (firstCustom) {
     const resolved = resolveCustomRoundtablePreset(firstCustom, models, defId, defThinking);
     return {
+      id: firstCustom.id,
       seats: resolved.seats,
       moderator: resolved.moderator,
       enablePeerReview: resolved.enablePeerReview,
       label: firstCustom.label,
+      signature: roundtableConfigSignature(resolved.seats, resolved.moderator, resolved.enablePeerReview),
     };
   }
   const fallback = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
   return {
+    id: "",
     seats: fallback.seats,
     moderator: fallback.moderator,
     enablePeerReview: fallback.enablePeerReview,
     label: customRoundtableLabel,
+    signature: "",
   };
 }
 
@@ -341,7 +383,9 @@ const roundtableSeats = ref<RoundtableSeatConfig[]>(initialPreset.seats);
 const roundtableModerator = ref<RoundtableModeratorConfig>(initialPreset.moderator);
 const enablePeerReview = ref<boolean>(initialPreset.enablePeerReview);
 const roundtableConfigOpen = ref(true);
+const roundtablePresetId = ref(initialPreset.id);
 const roundtablePresetLabel = ref(initialPreset.label);
+const roundtablePresetSignature = ref(initialPreset.signature);
 const hasDuplicateRoundtableModels = computed(() => {
   const chosen = roundtableSeats.value.map(s => s.modelId).filter(Boolean);
   return chosen.length > 1 && new Set(chosen).size < chosen.length;
@@ -389,11 +433,18 @@ watch(
     singleThinkingLevel.value = resolveActiveThinkingLevel(selectedSingleModel.value, singleThinkingLevel.value, defThinking);
 
     if (models.length && roundtableSeats.value.every(s => !s.modelId || !models.some(m => m.id === s.modelId))) {
-      const nextPreset = resolveDefaultRoundtablePreset(models, defId, defThinking);
+      const nextPreset = resolveDefaultRoundtablePreset(
+        models,
+        defId,
+        defThinking,
+        roundtablePresetId.value || loadLastRoundtablePresetId(),
+      );
       roundtableSeats.value = nextPreset.seats;
       roundtableModerator.value = nextPreset.moderator;
       enablePeerReview.value = nextPreset.enablePeerReview;
+      roundtablePresetId.value = nextPreset.id;
       roundtablePresetLabel.value = nextPreset.label;
+      roundtablePresetSignature.value = nextPreset.signature;
     }
   },
   { immediate: true },
