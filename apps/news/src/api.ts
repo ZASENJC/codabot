@@ -140,7 +140,7 @@ async function serveCachedJson(
 }
 
 async function handleHealth(request: Request, env: Env): Promise<Response> {
-  const seeded = await ensureSeeded(env.DB);
+  const seeded = await ensureSeeded(env);
   const latest = await env.DB
     .prepare("SELECT id FROM editions ORDER BY publishedAt DESC LIMIT 1")
     .first<{ id: string }>();
@@ -157,7 +157,7 @@ async function handleHealth(request: Request, env: Env): Promise<Response> {
 }
 
 async function handleChannels(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   const cacheVersion = await getCacheVersion(env.DB);
   return serveCachedJson(request, ctx, `/v1/channels?v=${encodeURIComponent(cacheVersion)}`, 120, async () => {
     const srcRows = await env.DB
@@ -203,7 +203,7 @@ async function handleEditionLatest(request: Request, url: URL, env: Env, ctx: Ex
     return errorResponse(400, "INVALID_SLOT", "slot must be 'am' or 'pm'");
   }
 
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   const cacheVersion = await getCacheVersion(env.DB);
   const cachePath = `/v1/edition/latest?slot=${slotParam ?? ""}&v=${encodeURIComponent(cacheVersion)}`;
 
@@ -233,7 +233,7 @@ async function handleEditionById(
   if (!/^[A-Za-z0-9_-]{3,64}$/.test(editionId)) {
     return errorResponse(400, "INVALID_EDITION_ID", "Invalid edition ID");
   }
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   const cacheVersion = await getCacheVersion(env.DB);
   const cachePath = `/v1/edition/${encodeURIComponent(editionId)}?v=${encodeURIComponent(cacheVersion)}`;
 
@@ -281,7 +281,7 @@ async function handleFeed(request: Request, url: URL, env: Env, ctx: ExecutionCo
     since = Number(sinceRaw);
   }
 
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   const cacheVersion = await getCacheVersion(env.DB);
   const cachePath = `/v1/feed?channel=${encodeURIComponent(channel)}&cursor=${offset}&limit=${limit}&since=${since}&v=${encodeURIComponent(cacheVersion)}`;
 

@@ -44,7 +44,7 @@ bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install�
   - 机密绑定（通过 `wrangler secret put` 或本地 `.dev.vars` 注入）：`ADMIN_TOKEN`（管理员令牌，至少 32 字符）、可选 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`（OpenAI 兼容接口）。
 - **每日上限熔断与确定性回退**：
   - 每次远端快模型调用前在 D1 `daily_llm_usage` 原子预占当日（UTC+8）额度；达到 `NEWS_LLM_DAILY_CAP` 后自动熔断，剩余条目转入 `fallbackPreprocess()` 确定性规则提炼。
-  - 未配置 `LLM_API_KEY` / `LLM_BASE_URL` 或首次冷启动无外网时，自动调用 `ensureSeeded()` 注入 6 频道初始信源、示例条目与首期早晚报，确保本地开发开箱可用。
+  - 首次运行时 `ensureSeeded()` 只写入 6 频道初始信源；示例条目与首期早报是编造的演示内容，仅在本地开发（`bun run dev` 带 `--var NEWS_DEV_SEED:1`）时写入，线上部署不设该变量、绝不写入，确保本地开发开箱可用。
 
 ## 表结构变更
 

@@ -104,7 +104,7 @@ async function handleXIngest(request: Request, env: Env): Promise<Response> {
     return adminError(400, "INVALID_ITEMS", "items must be a non-empty array of at most 50 entries");
   }
 
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   const now = Date.now();
   const statements: D1PreparedStatement[] = [];
   const processedIds: string[] = [];
@@ -248,7 +248,7 @@ async function handleEditionTrigger(request: Request, env: Env): Promise<Respons
   const crawl = parsed.crawl === true;
   const force = parsed.force !== false;
 
-  await ensureSeeded(env.DB);
+  await ensureSeeded(env);
   let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
 
   if (crawl) {
