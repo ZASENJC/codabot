@@ -711,12 +711,25 @@ watch(keyboardOpen, open => {
   if (open && props.active && senderElement.value?.contains(document.activeElement)) emit("openKeyboard");
 });
 
+// x-sender 1.4.6 在 input 后经 requestAnimationFrame 才把 DOM 文字同步到 Write.text；
+// 输入或上屏后紧跟按回车发送时，Write.text 可能还是上一帧的旧值（空框时为空串导致首次回车静默不发送），直接回读已挂载节点的实时文字。
+function readDraftModel(instance: xSender): AnyTagProps[][] {
+  return instance.getModel().map((line, lineIndex) => line.map((tag, tagIndex) => {
+    if (tag.type !== "Write") return tag;
+    const live = instance.chatEditor.NODES[lineIndex]?.children[tagIndex];
+    return live?.type === "Write" && live.$el.isConnected
+      ? { ...tag, text: (live.$el.textContent ?? "").replaceAll("\ufeff", "") }
+      : tag;
+  }));
+}
+
 function getDraftContent() {
-  return sender?.getModel().map((line, lineIndex) => line.map((tag, tagIndex) => {
+  if (!sender) return "";
+  return readDraftModel(sender).map((line, lineIndex) => line.map((tag, tagIndex) => {
     if (tag.type === "Mention") return `{{mention:${tag.id}}}`;
     if (tag.type === "Write") return tag.text;
     return sender?.chatEditor.NODES[lineIndex]?.children[tagIndex]?.$el.textContent ?? "";
-  }).join("")).join("\n").replace(/[\ufeff\u200b]/g, "") ?? "";
+  }).join("")).join("\n").replace(/[\ufeff\u200b]/g, "");
 }
 
 function captureMentionPosition() {
@@ -854,7 +867,7 @@ async function removeDraftMention(id: string) {
 async function runSlashAction(action: SlashActionItem) {
   const instance = sender;
   if (!instance || locked.value) return;
-  if (/^\/[^\s/]*$/.test(instance.getText())) {
+  if (/^\/[^\s/]*$/.test(getDraftContent())) {
     skillQuery.value = undefined;
     await resetWithoutMentionTrigger(instance, { clearHistory: false }, () => { hasDraft.value = false; });
   }
@@ -864,7 +877,7 @@ async function runSlashAction(action: SlashActionItem) {
 async function selectSkill(name: string) {
   const instance = sender;
   if (!instance || locked.value) return;
-  const model = instance.getModel();
+  const model = readDraftModel(instance);
   const first = model[0]?.[0];
   if (first?.type === "Write") first.text = `/skill:${name} ${first.text.replace(skillQuery.value !== undefined ? /^\/\S*/ : /^\s*\/skill:\S+(?:\s+|$)/, "")}`;
   if (!model.length) model.push([]);
@@ -920,7 +933,7 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
     return true;
   }
   const nextModel = append && hasUserDraft()
-    ? mergePromptLines(instance.getModel(), promptLines)
+    ? mergePromptLines(readDraftModel(instance), promptLines)
     : promptLines;
   if (harnessSurface) harnessEngaged.value = true;
   await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: nextModel }, () => {
@@ -937,7 +950,7 @@ async function editMessage(item: AgentMessage) {
   const instance = sender;
   if (!instance || locked.value || props.remoteRunning || item.role !== "user") return;
   historyIndex = -1;
-  if (!editingId.value) editDraft = { model: instance.getModel(), mentions: [...draftMentions.value], attachments: [...draftAttachments.value] };
+  if (!editingId.value) editDraft = { model: readDraftModel(instance), mentions: [...draftMentions.value], attachments: [...draftAttachments.value] };
   editingId.value = item.id;
   draftMentions.value = [...item.mentions ?? []];
   draftAttachments.value = [...item.attachments ?? []];
@@ -1245,7 +1258,7 @@ function getDraft() {
 
 function snapshotDraft(): DraftSnapshot {
   return {
-    model: sender?.getModel(),
+    model: sender ? readDraftModel(sender) : undefined,
     mentions: draftMentions.value.map(item => ({ ...item })),
     attachments: draftAttachments.value.map(item => ({ ...item })),
   };

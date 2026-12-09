@@ -44,7 +44,7 @@
 ## 关键约定
 
 - **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。
-- **输入法回车不算提交**：`src/lib/imeEnter.ts` 在窗口捕获阶段拦下属于输入法上屏的回车（组字中、`keyCode` 229，以及 WebKit 上紧跟 `compositionend` 的那一下）及其 keyup，组件里的「回车即发送 / 确认」不必各自判断组字；终端、代码编辑器与富文本编辑器自行处理组字，不受影响。
+- **输入法回车不算提交**：`src/lib/imeEnter.ts` 在窗口捕获阶段拦下属于输入法上屏的回车（组字中、`keyCode` 229，以及 WebKit 上同一输入区在无其他按键或交互插入的极短窗口内紧跟 `compositionend` 的那一下；非回车按键、按键抬起、重新组字、指针按下与失焦时立即清除）及其 keyup，组件里的「回车即发送 / 确认」不必各自判断组字；终端、代码编辑器与富文本编辑器自行处理组字，不受影响。
 - **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **工程清单与账号**：清单读写经 `src/lib/projectManifest.ts`，账号状态与联网生产前清单校验经 `src/lib/cloudClient.ts`（见 [AGENTS.md §工程清单与工程位置](../../../AGENTS.md)）。
