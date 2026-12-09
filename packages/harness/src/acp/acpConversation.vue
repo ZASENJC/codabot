@@ -1467,7 +1467,7 @@ defineExpose({ focusInput, fillPrompt });
     padding: var(--uiSpace20);
     border-radius: var(--uiRadiusMd);
     border: 1px solid var(--uiBorderDefault);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
@@ -1487,7 +1487,7 @@ defineExpose({ focusInput, fillPrompt });
     text-align: center;
     padding: 28px 24px 20px;
     border-radius: var(--uiRadiusLg);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     box-shadow: none;
     gap: var(--uiSpace12);
 
@@ -1715,7 +1715,7 @@ defineExpose({ focusInput, fillPrompt });
     padding: var(--uiSpace2);
     margin-bottom: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
-    background: var(--uiFillSubtle);
+    background: var(--uiFillDefault);
 
     .acpLocationBtn {
       height: 26px;
@@ -1734,10 +1734,10 @@ defineExpose({ focusInput, fillPrompt });
       }
 
       &.active {
-        background: var(--uiBgSurface);
+        background: var(--uiSegIndicator);
         color: var(--uiTextPrimary);
         font-weight: 500;
-        box-shadow: var(--uiShadowXs, 0 1px 2px rgb(0 0 0 / 0.06));
+        box-shadow: none;
       }
 
       &:focus-visible {
@@ -1817,7 +1817,7 @@ defineExpose({ focusInput, fillPrompt });
     overflow: auto;
     overscroll-behavior: contain;
     border-radius: var(--uiRadiusSm);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
     font-family: var(--uiFontMono);
     font-size: var(--uiFontLabel);
@@ -1831,7 +1831,7 @@ defineExpose({ focusInput, fillPrompt });
     min-width: 0;
     overflow: hidden;
     border-radius: var(--uiRadiusSm);
-    background: var(--uiBgNode);
+    background: var(--uiFillSubtle);
   }
 
   .acpDiffPath {

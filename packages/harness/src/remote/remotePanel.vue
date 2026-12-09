@@ -959,7 +959,7 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace6);
-    height: 44px;
+    height: var(--harnessPanelHeaderHeight, 44px);
     padding: 0 var(--uiSpace8);
     min-width: 0;
     container-type: inline-size;

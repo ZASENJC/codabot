@@ -1425,12 +1425,12 @@ defineExpose({
         z-index: 1;
       }
 
-      // 独立卡片实体层位于光云之上，免去 mask 裁切与逐帧位图重绘。光云常亮，由光托起，不再加 Float 阴影。
+      // 独立卡片实体层位于光云之上，免去 mask 裁切与逐帧位图重绘。中栏已承接 bgSurface 底板，用不透明叠加的 fillSubtle 与中栏拉开一层明度，光云常亮由光托起。
       > .harnessCardShell {
         position: relative;
         z-index: 2;
         border-radius: inherit;
-        background: var(--uiBgSurface);
+        background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
         box-shadow: none;
         transition:
           background-color var(--uiDurationFast) var(--uiEaseStandard),

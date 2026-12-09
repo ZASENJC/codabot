@@ -1032,14 +1032,14 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   -webkit-user-select: none;
   user-select: none;
 
-  // 顶栏 44：与中栏、右栏顶栏同高同线（无上内边距）。
+  // 顶栏 44：与中栏顶栏同高同线（无上内边距）。
   .railHeader {
     display: flex;
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
     height: 44px;
-    padding: 0 var(--uiSpace8);
+    padding: 0 var(--railPadX, var(--uiSpace8));
 
     .railBrand {
       position: relative;
@@ -1138,7 +1138,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     align-items: center;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace8);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace8);
 
     .newChatRow {
       display: flex;
@@ -1201,7 +1201,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     flex-direction: column;
     gap: var(--uiSpace16);
     min-height: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace12);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace12);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -1209,7 +1209,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   // 底部设置：不加分隔线（§5 无分隔细线），与列表之间靠留白区分。
   .railFooter {
     flex-shrink: 0;
-    padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace8);
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) var(--railBottomPad, var(--uiSpace8));
 
     .railFooterBtn {
       display: flex;

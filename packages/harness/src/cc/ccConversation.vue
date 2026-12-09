@@ -1453,7 +1453,7 @@ defineExpose({ focusInput, fillPrompt });
   padding: var(--uiSpace2);
   margin-bottom: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
-  background: var(--uiFillSubtle);
+  background: var(--uiFillDefault);
 }
 
 .ccLocationBtn {
@@ -1473,10 +1473,10 @@ defineExpose({ focusInput, fillPrompt });
   }
 
   &.active {
-    background: var(--uiBgSurface);
+    background: var(--uiSegIndicator);
     color: var(--uiTextPrimary);
     font-weight: 500;
-    box-shadow: var(--uiShadowXs, 0 1px 2px rgb(0 0 0 / 0.06));
+    box-shadow: none;
   }
 
   &:focus-visible {
