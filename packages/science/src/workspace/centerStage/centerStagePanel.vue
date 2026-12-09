@@ -1702,8 +1702,8 @@ function locateQuote(quote: ScienceQuote) {
   emit("openQuote", quote);
 }
 
-function quoteSelection(quote: ScienceQuote) {
-  composerRef.value?.attachQuote(quote);
+function quoteSelection(quote: ScienceQuote, options?: { focus?: boolean }) {
+  return composerRef.value?.attachQuote(quote, undefined, options);
 }
 
 function quickAskQuote(quote: ScienceQuote, action: keyof typeof quoteActionPrompts) {
@@ -1738,6 +1738,7 @@ function sendQuickRoundtablePrompt(prompt: string): boolean {
 }
 
 defineExpose({
+  activeSessionId,
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
   createNewSession,

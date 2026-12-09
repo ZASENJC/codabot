@@ -239,7 +239,11 @@
       </transition>
     </template>
 
-    <selectionQuoteMenu :root="workspaceRef" @action="onQuoteAction" />
+    <selectionQuoteMenu
+      :root="workspaceRef"
+      :active="quoteMenuActive"
+      :contextKey="quoteContextKey"
+      @action="onQuoteAction" />
 
     <!-- 选择或新建目标文稿弹窗（用于划词插入文稿 / 圆桌转修改建议） -->
     <modalDialog v-model="manuscriptPicker.open" width="440px" alignCenter>
@@ -1191,11 +1195,23 @@ function onOpenBoundQuote(quote: ScienceQuote) {
   }
 }
 
-function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
+const quoteMenuActive = computed(() =>
+  (!host.appMode || host.appMode.value === "science")
+  && !manuscriptPicker.open,
+);
+const quoteContextKey = computed(() =>
+  `${props.directory}\0${centerStageRef.value?.activeSessionId ?? ""}\0${inspectorTab.value}\0${selectedPaperSlug.value ?? ""}\0${selectedMarkdown.value?.path ?? ""}`,
+);
+
+function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote, done?: (accepted: boolean) => void) {
   const stage = centerStageRef.value;
-  if (!stage) return;
+  if (!stage) {
+    done?.(false);
+    return;
+  }
   if (action === "saveCard") {
     stage.saveQuoteAsCard(quote);
+    done?.(true);
     return;
   }
   if (action === "insertManuscript") {
@@ -1203,6 +1219,7 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
     if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript") {
       rightInspectorRef.value?.insertIntoManuscript(block);
       toast.success(`已插入到「${selectedMarkdown.value.title || selectedMarkdown.value.slug}」`);
+      done?.(true);
       return;
     }
     manuscriptPicker.mode = "insertQuote";
@@ -1210,17 +1227,30 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
     manuscriptPicker.pendingSynthesis = "";
     manuscriptPicker.newTitle = "";
     manuscriptPicker.open = true;
+    done?.(true);
     return;
   }
-  // 窄屏下抽屉盖住输入框，提问前先收起。
+  // 窄屏下「解释 / 翻译」立即发送并收起抽屉查看回复；「引用回复」保留当前阅读抽屉便于继续多选引用。
+  if (action === "ask") {
+    if (!effectiveNarrow.value && inspectorMaximized.value) {
+      maximizedChatOpen.value = true;
+    }
+    const result = stage.quoteSelection(quote, { focus: false });
+    const accepted = result === "added" || result === "updated" || result === "duplicate";
+    if (result === "added" && effectiveNarrow.value && (leftDrawerOpen.value || rightDrawerOpen.value)) {
+      toast.info("已添加到引用列表");
+    }
+    done?.(accepted);
+    return;
+  }
   if (effectiveNarrow.value) {
     leftDrawerOpen.value = false;
     rightDrawerOpen.value = false;
   } else if (inspectorMaximized.value) {
     maximizedChatOpen.value = true;
   }
-  if (action === "ask") stage.quoteSelection(quote);
-  else stage.quickAskQuote(quote, action);
+  stage.quickAskQuote(quote, action);
+  done?.(true);
 }
 
 function onRequestRewrite(payload: {
@@ -1252,17 +1282,24 @@ function onEditorQuoteSelection(payload: {
   kind: "knowledge" | "manuscript";
   title: string;
   text: string;
+  comment?: string;
 }) {
   const stage = centerStageRef.value;
   if (!stage) return;
-  if (effectiveNarrow.value) rightDrawerOpen.value = false;
-  else if (inspectorMaximized.value) maximizedChatOpen.value = true;
-  stage.quoteSelection({
-    text: payload.text,
-    kind: payload.kind,
-    title: payload.title,
-    path: payload.path,
-  });
+  if (!effectiveNarrow.value && inspectorMaximized.value) maximizedChatOpen.value = true;
+  const result = stage.quoteSelection(
+    {
+      text: payload.text,
+      comment: payload.comment,
+      kind: payload.kind,
+      title: payload.title,
+      path: payload.path,
+    },
+    { focus: false },
+  );
+  if (result === "added" && effectiveNarrow.value && rightDrawerOpen.value) {
+    toast.info("已添加到引用列表");
+  }
 }
 
 function onConvertRoundtableToSuggestions(payload: { synthesisContent: string; entryId?: string }) {

@@ -50,7 +50,7 @@
         <div v-if="attachedQuotes.length" class="quotesTray" aria-label="已附带引用列表">
           <div v-if="attachedQuotes.length > 1" class="quotesTrayHeader">
             <span class="trayCount tabularNums">
-              已附带 {{ attachedQuotes.length }} 条引用 · {{ commentedQuoteCount }}/{{ attachedQuotes.length }} 已填评论
+              已引用 {{ attachedQuotes.length }} 条 · {{ commentedQuoteCount }}/{{ attachedQuotes.length }} 已填回复
             </span>
             <button type="button" class="trayClearBtn" @click="attachedQuotes = []">清空</button>
           </div>
@@ -80,8 +80,8 @@
                   :value="q.comment ?? ''"
                   rows="1"
                   class="quoteCommentInput"
-                  :placeholder="attachedQuotes.length > 1 ? `针对引用 #${idx + 1} 的评论或问题…` : '针对此引用的评论或问题…（Enter 发送，Shift+Enter 换行）'"
-                  :aria-label="`引用 #${idx + 1} 的对应评论`"
+                  :placeholder="attachedQuotes.length > 1 ? `针对引用 #${idx + 1} 的回复…` : '针对此引用的回复…（Enter 发送，Shift+Enter 换行）'"
+                  :aria-label="`引用 #${idx + 1} 的对应回复`"
                   @input="onQuoteCommentInput(idx, $event)"
                   @keydown="onQuoteCommentKeydown($event)" />
               </div>
@@ -435,8 +435,8 @@ const detectedTargetSeat = computed(() => {
 const inputPlaceholder = computed(() => {
   if (attachedQuotes.value.length) {
     return props.streaming || mode.value === "roundtable" || props.canFollowUpLastRound
-      ? "可选：补充对以上引用的整体说明或 @席位名…（各条引用均可在上方独立填写评论）"
-      : "可选：补充对以上引用的整体提问…（各条引用均可在上方独立填写评论）";
+      ? "可选：补充对以上引用的整体说明或 @席位名…（各条引用均可在上方继续编辑）"
+      : "可选：补充对以上引用的整体说明…（各条引用均可在上方继续编辑）";
   }
   if (props.streaming) {
     return mode.value === "roundtable"
@@ -549,6 +549,7 @@ function setQuoteCommentInputRef(quoteId: string | undefined, el: Element | Comp
   if (!quoteId) return;
   if (el instanceof HTMLTextAreaElement) {
     quoteCommentInputs.set(quoteId, el);
+    resizeQuoteCommentInput(el);
   } else {
     quoteCommentInputs.delete(quoteId);
   }
@@ -569,12 +570,21 @@ function onQuoteCommentInput(idx: number, event: Event) {
 }
 
 function onQuoteCommentKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return;
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     submit();
   }
 }
+
+watch(
+  () => attachedQuotes.value.map(item => `${item.id ?? ""}\0${item.comment ?? ""}`),
+  () => {
+    void nextTick(() => {
+      for (const el of quoteCommentInputs.values()) resizeQuoteCommentInput(el);
+    });
+  },
+);
 
 function focusQuoteComment(quoteId?: string) {
   void nextTick(() => {
@@ -675,29 +685,40 @@ function submit() {
   });
 }
 
-function attachQuote(quote: ScienceQuote, prefill?: string) {
+function attachQuote(quote: ScienceQuote, prefill?: string, options?: { focus?: boolean }): "added" | "updated" | "duplicate" | "limit" {
   const key = quoteDedupKey(quote);
-  const existing = attachedQuotes.value.find(item => quoteDedupKey(item) === key);
-  if (!existing) {
-    if (attachedQuotes.value.length >= maxAttachedQuotes) {
-      toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
-      return;
-    }
-    const id = quote.id ?? `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const normalized: ScienceQuote = {
-      ...quote,
-      id,
-      comment: quote.comment?.trim() || prefill || undefined,
-    };
-    attachedQuotes.value = [...attachedQuotes.value, normalized];
-    focusQuoteComment(id);
-    return;
+  const incomingComment = quote.comment?.trim() || prefill?.trim() || "";
+  const shouldFocus = options?.focus !== false;
+  const exactExisting = attachedQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.comment?.trim() || "") === incomingComment,
+  );
+  if (exactExisting) {
+    toast.info("该片段已在引用列表中");
+    if (shouldFocus) focusQuoteComment(exactExisting.id);
+    return "duplicate";
   }
-  if (prefill && !existing.comment?.trim()) {
-    existing.comment = prefill;
+  const emptyExisting = incomingComment
+    ? attachedQuotes.value.find(item => quoteDedupKey(item) === key && !item.comment?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.comment = incomingComment;
+    toast.info("已更新该引用的回复");
+    if (shouldFocus) focusQuoteComment(emptyExisting.id);
+    return "updated";
   }
-  toast.info("该片段已在引用列表中");
-  focusQuoteComment(existing.id);
+  if (attachedQuotes.value.length >= maxAttachedQuotes) {
+    toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
+    return "limit";
+  }
+  const id = quote.id ?? `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const normalized: ScienceQuote = {
+    ...quote,
+    id,
+    comment: incomingComment || undefined,
+  };
+  attachedQuotes.value = [...attachedQuotes.value, normalized];
+  if (shouldFocus) focusQuoteComment(id);
+  return "added";
 }
 
 // 解释、翻译固定走单模型立即发送；生成中或尚未选模型时退回挂到输入框，返回是否已发送。

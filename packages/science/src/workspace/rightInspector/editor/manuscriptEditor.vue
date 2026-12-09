@@ -389,6 +389,7 @@
     <editorSelectionMenu
       :visible="selectionBar.open"
       :rect="selectionBar.rect"
+      :selectedText="selectionBar.selectedText"
       @rewrite="onTriggerRewrite"
       @roundtableCritique="onTriggerRoundtable"
       @quote="onTriggerQuote" />
@@ -452,7 +453,7 @@ type OutlineHeading = {
   line?: number;
 };
 
-const { toast } = useScienceHost();
+const { toast, appMode } = useScienceHost();
 
 const props = withDefaults(defineProps<{
   directory: string;
@@ -486,7 +487,7 @@ const emit = defineEmits<{
   openPaperPage: [slug: string, page?: number];
   requestRewrite: [payload: { selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
   requestRoundtableCritique: [payload: { selectedText: string }];
-  quoteSelection: [payload: { text: string }];
+  quoteSelection: [payload: { text: string; comment?: string }];
 }>();
 
 const editor = shallowRef<Editor>();
@@ -506,6 +507,7 @@ let suppressDocUpdate = false;
 let serializeErrorNotified = false;
 let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined;
 let selectionSyncTimer: ReturnType<typeof setTimeout> | undefined;
+let selectionScrollFrame: number | null = null;
 
 const citationPicker = reactive<{
   open: boolean;
@@ -890,15 +892,58 @@ function buildEditor() {
 
 onMounted(() => {
   buildEditor();
-  document.addEventListener("pointerdown", onGlobalPointerDown);
+  document.addEventListener("pointerdown", onGlobalPointerDown, true);
+  document.addEventListener("focusin", onGlobalFocusIn, true);
+  window.addEventListener("scroll", onEditorScroll, true);
+  window.addEventListener("resize", onEditorScroll);
 });
 
 onBeforeUnmount(() => {
   cancelHoverClose();
   if (selectionSyncTimer) clearTimeout(selectionSyncTimer);
-  document.removeEventListener("pointerdown", onGlobalPointerDown);
+  if (selectionScrollFrame !== null) {
+    cancelAnimationFrame(selectionScrollFrame);
+    selectionScrollFrame = null;
+  }
+  document.removeEventListener("pointerdown", onGlobalPointerDown, true);
+  document.removeEventListener("focusin", onGlobalFocusIn, true);
+  window.removeEventListener("scroll", onEditorScroll, true);
+  window.removeEventListener("resize", onEditorScroll);
   editor.value?.destroy();
 });
+
+function repositionSelectionBar() {
+  selectionScrollFrame = null;
+  if (!selectionBar.open) return;
+  const current = editor.value;
+  if (!current || effectiveSourceMode.value || current.state.selection.empty || (appMode && appMode.value !== "science")) {
+    clearSelectionBar();
+    return;
+  }
+  const { from, to } = current.state.selection;
+  const startCoord = current.view.coordsAtPos(from);
+  const endCoord = current.view.coordsAtPos(to);
+  const top = Math.min(startCoord.top, endCoord.top);
+  const bottom = Math.max(startCoord.bottom, endCoord.bottom);
+  const left = Math.min(startCoord.left, endCoord.left);
+  const right = Math.max(startCoord.right, endCoord.right);
+  const scrollBox = tiptapScrollRef.value?.getBoundingClientRect();
+  if (scrollBox && (bottom < scrollBox.top || top > scrollBox.bottom)) {
+    clearSelectionBar();
+    return;
+  }
+  selectionBar.rect = {
+    left,
+    top,
+    width: Math.max(24, right - left),
+    bottom,
+  };
+}
+
+function onEditorScroll() {
+  if (!selectionBar.open || selectionScrollFrame !== null) return;
+  selectionScrollFrame = requestAnimationFrame(repositionSelectionBar);
+}
 
 function onGlobalPointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
@@ -910,7 +955,26 @@ function onGlobalPointerDown(event: PointerEvent) {
   if (citationPicker.open && !target.closest(".citationPickerMenu")) {
     citationPicker.open = false;
   }
+  if (selectionBar.open && !target.closest(".editorSelectionMenu") && !editor.value?.view.dom.contains(target)) {
+    clearSelectionBar();
+  }
 }
+
+function onGlobalFocusIn(event: FocusEvent) {
+  if (!selectionBar.open) return;
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (!target.closest(".editorSelectionMenu") && !editor.value?.view.dom.contains(target)) {
+    clearSelectionBar();
+  }
+}
+
+watch(
+  () => appMode?.value,
+  next => {
+    if (next && next !== "science") clearSelectionBar();
+  },
+);
 
 watch(
   () => [props.directory, props.path, props.loading, effectiveSourceMode.value] as const,
@@ -1225,11 +1289,11 @@ function onTriggerRoundtable() {
   emit("requestRoundtableCritique", { selectedText: text });
 }
 
-function onTriggerQuote() {
+function onTriggerQuote(comment?: string) {
   const text = selectionBar.selectedText;
   clearSelectionBar();
   if (!text) return;
-  emit("quoteSelection", { text });
+  emit("quoteSelection", { text, ...(comment?.trim() ? { comment: comment.trim() } : {}) });
 }
 
 function insertMarkdownAtEnd(markdown: string) {

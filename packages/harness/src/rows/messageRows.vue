@@ -5,6 +5,7 @@
     class="convMsg"
     :class="msg.role"
     :data-quote-role="msg.note ? undefined : msg.role"
+    :data-quote-message-id="msg.note ? undefined : msg.id"
     :data-quote-skip="msg.note ? '1' : undefined">
     <!-- 分界、提示、打断（CC 会话记录） -->
     <div v-if="msg.note" class="convNote" :class="[msg.note.kind, msg.note.level]" role="note">
@@ -19,25 +20,34 @@
           </span>
         </div>
         <template v-if="msg.text && userQuoteParts(msg)">
-          <div class="convUserQuotes" aria-label="引用内容">
+          <div class="convUserQuotes" aria-label="引用回复">
             <div
-              v-for="(quoteText, qIndex) in userQuoteParts(msg)!.quotes"
+              v-for="(quoteItem, qIndex) in userQuoteParts(msg)!.quotes"
               :key="qIndex"
               class="convUserQuoteCard">
-              <p
-                class="convUserQuoteText"
-                :class="{ expanded: expandedQuotes.has(`${msg.id}:${qIndex}`) }">
-                {{ quoteText }}
-              </p>
-              <button
-                v-if="isLongQuoteText(quoteText)"
-                type="button"
-                class="convUserQuoteToggle"
-                data-quote-skip="1"
-                :aria-expanded="expandedQuotes.has(`${msg.id}:${qIndex}`)"
-                @click="toggleQuote(`${msg.id}:${qIndex}`)">
-                {{ expandedQuotes.has(`${msg.id}:${qIndex}`) ? "收起" : "展开" }}
-              </button>
+              <div class="convUserQuoteSource">
+                <span v-if="userQuoteParts(msg)!.quotes.length > 1" class="convUserQuoteIndex tabularNums">#{{ qIndex + 1 }}</span>
+                <div class="convUserQuoteBody">
+                  <p
+                    class="convUserQuoteText"
+                    :class="{ expanded: expandedQuotes.has(`${msg.id}:${qIndex}`) }">
+                    {{ quoteItem.text }}
+                  </p>
+                  <button
+                    v-if="isLongQuoteText(quoteItem.text)"
+                    type="button"
+                    class="convUserQuoteToggle"
+                    data-quote-skip="1"
+                    :aria-expanded="expandedQuotes.has(`${msg.id}:${qIndex}`)"
+                    @click="toggleQuote(`${msg.id}:${qIndex}`)">
+                    {{ expandedQuotes.has(`${msg.id}:${qIndex}`) ? "收起" : "展开" }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="quoteItem.reply" class="convUserQuoteReply">
+                <icon-corner-down-right :size="13" class="convUserQuoteReplyIcon" aria-hidden="true" />
+                <span class="convUserQuoteReplyText">{{ quoteItem.reply }}</span>
+              </div>
             </div>
           </div>
           <p v-if="userQuoteParts(msg)!.body" class="convUserText">{{ userQuoteParts(msg)!.body }}</p>
@@ -170,7 +180,7 @@
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
 import { computed, reactive, ref } from "vue";
-import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconExternalLink, IconPaperclip } from "@tabler/icons-vue";
+import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconCornerDownRight, IconExternalLink, IconPaperclip } from "@tabler/icons-vue";
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
@@ -373,7 +383,7 @@ function toggleBlock(key: string) {
 .convUserQuotes {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace4);
+  gap: var(--uiSpace6);
   margin-bottom: var(--uiSpace6);
 
   &:last-child {
@@ -384,12 +394,43 @@ function toggleBlock(key: string) {
 .convUserQuoteCard {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace4);
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+}
+
+.convUserQuoteSource {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+  min-width: 0;
+  padding-left: var(--uiSpace8);
+  border-left: 2px solid var(--uiBorderControl);
+}
+
+.convUserQuoteIndex {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 var(--uiSpace4);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+  font-size: var(--uiFontCaption);
+  font-weight: 600;
+}
+
+.convUserQuoteBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   align-items: flex-start;
   gap: var(--uiSpace2);
-  padding: var(--uiSpace4) var(--uiSpace8);
-  border-left: 2px solid var(--uiBorderControl);
-  border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
-  background: var(--uiFillSubtle);
+  min-width: 0;
 }
 
 .convUserQuoteText {
@@ -431,6 +472,30 @@ function toggleBlock(key: string) {
     background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
+}
+
+.convUserQuoteReply {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+  padding-top: var(--uiSpace4);
+  border-top: 1px solid var(--uiBorderSubtle);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+}
+
+.convUserQuoteReplyIcon {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--uiBrandText);
+}
+
+.convUserQuoteReplyText {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .convAttachTags {

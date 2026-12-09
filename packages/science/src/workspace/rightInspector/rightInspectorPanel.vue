@@ -180,7 +180,7 @@ const emit = defineEmits<{
   switchMarkdown: [item: ScienceMarkdownItem];
   requestRewrite: [payload: { path: string; selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
   requestRoundtableCritique: [payload: { path: string; selectedText: string }];
-  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string }];
+  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string; comment?: string }];
   treeRefresh: [];
 }>();
 

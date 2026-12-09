@@ -748,7 +748,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       : undefined;
   const previousSourceError = source?.error;
   const hasDraftQuotes = Boolean((!source || editing) && !resend && !goalRequest && draft?.quotes.length);
-  if (hasDraftQuotes && !(draft?.rawPrompt.trim() || attachments.length)) return;
+  const hasDraftQuoteReply = Boolean(draft?.quotes.some(item => Boolean(item.reply?.trim())));
+  if (hasDraftQuotes && !(draft?.rawPrompt.trim() || attachments.length || hasDraftQuoteReply)) return;
   const hasUserBubble = Boolean(resend || source || prompt || attachments.length);
   if (locked.value || !instance || (goalRequest && remoteRunning.value) || (!hasUserBubble && goalRequest?.action !== "resume")) return;
   if (goalRequest?.action === "start" && (prompt.length < minGoalObjectiveChars || prompt.length > maxGoalObjectiveChars)) {

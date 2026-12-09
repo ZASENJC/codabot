@@ -296,7 +296,14 @@
         </div>
 
         <!-- 划词引用托盘 -->
-        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="store.loadingSession.value" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+        <quoteTray
+          v-if="draftQuotes.length"
+          :quotes="draftQuotes"
+          :disabled="store.loadingSession.value"
+          @remove="removeDraftQuote"
+          @clear="draftQuotes = []"
+          @updateReply="updateDraftQuoteReply"
+          @submit="onSubmit" />
 
         <!-- 附件预览行 -->
         <div v-if="draftAttachments.length" class="acpDraftAttachments">
@@ -329,7 +336,7 @@
               aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
-              :placeholder="draftQuotes.length ? '针对引用内容输入回复…' : session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
+              :placeholder="draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
               @input="adjustTextareaHeight"
               @keydown="onKeydown"
               @paste="onPaste" />
@@ -1066,7 +1073,8 @@ const filteredFiles = computed(() => {
   return files.filter(item => item.path.toLowerCase().includes(q)).slice(0, 20);
 });
 
-const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
+const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
 const canSend = computed(() =>
   Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value),
 );
@@ -1633,23 +1641,39 @@ function removeDraftQuote(id: string) {
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
 }
 
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (props.store.loadingSession.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (target) target.reply = reply;
+}
+
 function addQuote(quote: HarnessQuoteItem): boolean {
   if (!isReady.value || props.store.loadingSession.value) {
     toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
     return false;
   }
   const key = quoteDedupKey(quote);
-  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
     toast.info("该片段已在引用列表中");
-    expandComposer(true);
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    toast.info("已更新该引用的回复");
     return true;
   }
   if (draftQuotes.value.length >= maxAttachedQuotes) {
     toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
     return false;
   }
-  draftQuotes.value = [...draftQuotes.value, { ...quote }];
-  expandComposer(true);
+  draftQuotes.value = [...draftQuotes.value, { ...quote, ...(incomingReply ? { reply: incomingReply } : {}) }];
   return true;
 }
 

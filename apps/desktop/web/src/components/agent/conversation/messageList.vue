@@ -73,7 +73,7 @@
               </span>
               <span class="goalRoundLine" aria-hidden="true" />
             </div>
-            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" :data-quote-message-id="item.id" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考" data-quote-skip="1">
                   <thinkingOrb />
@@ -244,25 +244,34 @@
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
                     <template v-if="userQuoteParts(item)">
-                      <div class="userQuoteList" aria-label="引用内容">
+                      <div class="userQuoteList" aria-label="引用回复">
                         <div
-                          v-for="(quoteText, qIndex) in userQuoteParts(item)!.quotes"
+                          v-for="(quoteItem, qIndex) in userQuoteParts(item)!.quotes"
                           :key="qIndex"
                           class="userQuoteCard">
-                          <p
-                            class="userQuoteText"
-                            :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
-                            {{ quoteText }}
-                          </p>
-                          <button
-                            v-if="isLongQuoteText(quoteText)"
-                            type="button"
-                            class="userQuoteToggle"
-                            data-quote-skip="1"
-                            :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
-                            @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
-                            {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
-                          </button>
+                          <div class="userQuoteSource">
+                            <span v-if="userQuoteParts(item)!.quotes.length > 1" class="userQuoteIndex tabularNums">#{{ qIndex + 1 }}</span>
+                            <div class="userQuoteBody">
+                              <p
+                                class="userQuoteText"
+                                :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
+                                {{ quoteItem.text }}
+                              </p>
+                              <button
+                                v-if="isLongQuoteText(quoteItem.text)"
+                                type="button"
+                                class="userQuoteToggle"
+                                data-quote-skip="1"
+                                :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
+                                @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
+                                {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
+                              </button>
+                            </div>
+                          </div>
+                          <div v-if="quoteItem.reply" class="userQuoteReply">
+                            <icon-corner-down-right :size="13" class="userQuoteReplyIcon" aria-hidden="true" />
+                            <span class="userQuoteReplyText">{{ quoteItem.reply }}</span>
+                          </div>
                         </div>
                       </div>
                       <mentionContent
@@ -323,7 +332,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconCornerDownRight, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
@@ -529,7 +538,7 @@ const expandedUserQuotes = reactive(new Set<string>());
 function userQuoteParts(message: AgentMessage) {
   if (scope.surface !== "harness" || message.role !== "user" || message.relay || message.link) return null;
   const parsed = splitLeadingQuotes(message.content, Boolean(message.attachments?.length));
-  if (!parsed || parsed.quotes.some(quote => quote.includes("{{mention:"))) return null;
+  if (!parsed || parsed.quotes.some(quote => quote.text.includes("{{mention:") || Boolean(quote.reply?.includes("{{mention:")))) return null;
   return parsed;
 }
 
@@ -1863,7 +1872,7 @@ const welcomeSuggestions = [
         .userQuoteList {
           display: flex;
           flex-direction: column;
-          gap: var(--uiSpace4);
+          gap: var(--uiSpace6);
           margin-bottom: var(--uiSpace6);
 
           &:last-child {
@@ -1874,12 +1883,43 @@ const welcomeSuggestions = [
         .userQuoteCard {
           display: flex;
           flex-direction: column;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace6) var(--uiSpace8);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+        }
+
+        .userQuoteSource {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          min-width: 0;
+          padding-left: var(--uiSpace8);
+          border-left: 2px solid var(--uiBorderControl);
+        }
+
+        .userQuoteIndex {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          min-width: 20px;
+          height: 18px;
+          padding: 0 var(--uiSpace4);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
+          font-weight: 600;
+        }
+
+        .userQuoteBody {
+          display: flex;
+          flex: 1;
+          flex-direction: column;
           align-items: flex-start;
           gap: var(--uiSpace2);
-          padding: var(--uiSpace4) var(--uiSpace8);
-          border-left: 2px solid var(--uiBorderControl);
-          border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
-          background: var(--uiFillSubtle);
+          min-width: 0;
         }
 
         .userQuoteText {
@@ -1921,6 +1961,30 @@ const welcomeSuggestions = [
             background: var(--uiFocusPlate);
             color: var(--uiTextPrimary);
           }
+        }
+
+        .userQuoteReply {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          padding-top: var(--uiSpace4);
+          border-top: 1px solid var(--uiBorderSubtle);
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+        }
+
+        .userQuoteReplyIcon {
+          flex-shrink: 0;
+          margin-top: 3px;
+          color: var(--uiBrandText);
+        }
+
+        .userQuoteReplyText {
+          flex: 1;
+          min-width: 0;
+          white-space: pre-wrap;
+          word-break: break-word;
         }
       }
 

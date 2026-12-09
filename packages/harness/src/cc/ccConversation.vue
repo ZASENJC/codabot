@@ -220,7 +220,14 @@
           <small>支持常见图片格式</small>
         </div>
 
-        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="inputDisabled || sending" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+        <quoteTray
+          v-if="draftQuotes.length"
+          :quotes="draftQuotes"
+          :disabled="inputDisabled || sending"
+          @remove="removeDraftQuote"
+          @clear="draftQuotes = []"
+          @updateReply="updateDraftQuoteReply"
+          @submit="onQuoteTraySubmit" />
 
         <div v-if="attachments.length" class="ccDraftAttachments">
           <span v-for="(file, index) in attachments" :key="index" class="ccDraftChip">
@@ -1107,7 +1114,8 @@ const progressStatus = computed<HarnessProgressStatus | null>(() => {
 });
 
 const inputDisabled = computed(() => Boolean(session.value) && Boolean(props.store.startPhase.value));
-const hasSendableDraft = computed(() => Boolean(text.value.trim() || attachments.value.length));
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
+const hasSendableDraft = computed(() => Boolean(text.value.trim() || attachments.value.length || hasQuoteReply.value));
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
 /** 能发出：新建要选好执行位置，续接要主机连着。 */
 const sendReady = computed(() => {
@@ -1119,8 +1127,9 @@ const canSend = computed(() => !sending.value && !inputDisabled.value && hasSend
 const placeholder = computed(() => {
   if (draftQuotes.value.length) {
     if (session.value && ended.value && !hostConnected(session.value.hostId)) return "终端已结束，连接主机后可续接";
-    if (working.value) return "针对引用内容输入回复，回车排队发送…";
-    return "针对引用内容输入回复…";
+    if (hasQuoteReply.value) return working.value ? "可选：补充整体说明，回车排队发送…" : "可选：补充整体说明…";
+    if (working.value) return "针对引用内容输入回复，或在上方逐条填写，回车排队发送…";
+    return "针对引用内容输入回复，或在上方逐条填写…";
   }
   if (!session.value) return `在所选主机与目录启动 ${brandName.value} 并发送…`;
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
@@ -1319,7 +1328,8 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
   const quotes = pending ? (pending.quotes ?? []) : draftQuotes.value.map(item => ({ ...item }));
   const message = pending?.text ?? formatQuotedPrompt(rawText, quotes);
   const files = pending?.files ?? [...attachments.value];
-  if (!rawText.trim() && !files.length) {
+  const hasPerQuoteReply = quotes.some(item => Boolean(item.reply?.trim()));
+  if (!rawText.trim() && !files.length && !hasPerQuoteReply) {
     if (!pending && quotes.length) {
       toast.info("请输入针对引用内容的回复");
       textareaRef.value?.focus();
@@ -1687,23 +1697,46 @@ function removeDraftQuote(id: string) {
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
 }
 
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (inputDisabled.value || sending.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (target) target.reply = reply;
+}
+
+function onQuoteTraySubmit() {
+  if (canSend.value) void submit();
+  else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
+    toast.info("请输入针对引用内容的回复");
+  }
+}
+
 function addQuote(quote: HarnessQuoteItem): boolean {
   if (inputDisabled.value) {
     toast.warning("当前远程会话正在启动中，请稍后再试");
     return false;
   }
   const key = quoteDedupKey(quote);
-  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
     toast.info("该片段已在引用列表中");
-    expandComposer(true);
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    toast.info("已更新该引用的回复");
     return true;
   }
   if (draftQuotes.value.length >= maxAttachedQuotes) {
     toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
     return false;
   }
-  draftQuotes.value = [...draftQuotes.value, { ...quote }];
-  expandComposer(true);
+  draftQuotes.value = [...draftQuotes.value, { ...quote, ...(incomingReply ? { reply: incomingReply } : {}) }];
   return true;
 }
 

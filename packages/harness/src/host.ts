@@ -123,7 +123,10 @@ export type HarnessAgentState = {
 export type HarnessQuoteItem = {
   id: string;
   text: string;
+  /** 针对该条引用的一一对应回复（与 Science `comment` 语义对齐）。 */
+  reply?: string;
   source?: string;
+  sourceMessageId?: string;
   truncated?: boolean;
 };
 
