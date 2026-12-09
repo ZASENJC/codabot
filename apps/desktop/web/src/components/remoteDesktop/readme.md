@@ -1,6 +1,6 @@
 # `components/remoteDesktop` 远程桌面前端模块
 
-本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/状态提示界面**（当前阶段为 RD1b 仅查看闭环；RD1c-1 查看端虚拟指针叠层已实施，待实机验收），设计规范与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
+本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/状态提示界面**（当前阶段为 RD1b 仅查看闭环；RD1c-1 查看端虚拟指针叠层已实施并通过 Windows DXGI 单屏实机联调验收，高 DPI/多屏/GDI/跨版本待补验），设计规范与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
 
 ## 文件清单与职责
 
@@ -22,5 +22,5 @@
 
 ## 后续分期
 
-- **RD1c**：仅查看 / 控制模式切换、键鼠输入回传与无人值守 PIN（RD1c-1 光标分离与虚拟指针叠层已实施，待实机验收）。
+- **RD1c**：仅查看 / 控制模式切换、键鼠输入回传与无人值守 PIN（RD1c-1 光标分离与虚拟指针叠层已实施并通过 Windows DXGI 单屏实机联调验收，高 DPI/多屏/GDI/跨版本待补验）。
 - **RD4**：快捷键面板与宏、修饰键映射、移动端触控板与额外按键行、剪贴板与文件传输面板。
