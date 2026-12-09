@@ -159,7 +159,7 @@ pub fn activate(app: &AppHandle) {
                 return;
             }
             if let Err(err) = buildMainWindow(&handle, port, remote) {
-                eprintln!("建立主視窗失敗：{err}");
+                tracing::error!("建立主視窗失敗：{err}");
                 return;
             }
             if let Some((latestPort, latestRemote)) = *nav.deferredTarget.lock().unwrap()
@@ -174,7 +174,7 @@ pub fn activate(app: &AppHandle) {
         })
     {
         state.creatingWindow.store(false, Ordering::Release);
-        eprintln!("啟動主視窗建立執行緒失敗：{err}");
+        tracing::error!("啟動主視窗建立執行緒失敗：{err}");
     }
 }
 
@@ -295,10 +295,10 @@ pub fn protocol(app: &AppHandle, url: String) {
     match coda_runtime::routes::parseProtocolUrl(&url) {
         Ok(parsed) => {
             if let Err(err) = dispatchProtocol(app, parsed.action, parsed.detail) {
-                eprintln!("處理桌面協議連結失敗：{err}");
+                tracing::warn!("處理桌面協議連結失敗：{err}");
             }
         }
-        Err(_) => eprintln!("無效的 Coda 協議連結"),
+        Err(_) => tracing::warn!("無效的 Coda 協議連結"),
     }
 }
 
@@ -454,7 +454,12 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             state.protocolReady.store(false, Ordering::Release);
             state.remote.store(remote, Ordering::Release);
             state.policy.approve_loopback(port)?;
-            println!("桌面服务：http://127.0.0.1:{port}");
+            // 发布前启动检查（smokeLaunch.ts）从 stdout 读取这一行拿端口，保留终端输出。
+            #[allow(clippy::disallowed_macros)]
+            {
+                println!("桌面服务：http://127.0.0.1:{port}");
+            }
+            tracing::info!(port, "桌面服务已启动");
             if !state.trayCreated.swap(true, Ordering::AcqRel)
                 && let Err(err) = tray(app, &open, &quit)
             {
@@ -477,7 +482,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         activateRequested = true;
                         shouldCreate = true;
                     } else {
-                        println!("桌面服务已无窗常驻（托盘）");
+                        tracing::info!("桌面服务已无窗常驻（托盘）");
                     }
                 }
                 if shouldCreate {
@@ -522,9 +527,9 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 state.policy.mark_ready(generation, !failed);
             }
             if failed {
-                eprintln!("桌面頁面回報啟動失敗");
+                tracing::error!("桌面頁面回報啟動失敗");
             } else {
-                println!("桌面頁面已就緒");
+                tracing::info!("桌面頁面已就緒");
             }
         }
         Event::Navigate { .. } => {

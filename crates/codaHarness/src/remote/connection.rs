@@ -255,6 +255,17 @@ impl ConnectionPool {
         let conn = self.conn(&record.hostId);
         let torn = request.verify && self.verifyConnection(&conn).await;
         let result = self.connectFresh(&conn, store, record, request).await;
+        // 只记主机编号与错误码：主机地址、用户名与说明文字不进日志（反馈可能附带 warn 日志）。
+        match &result {
+            Ok(ConnectResult::Connected { .. }) => tracing::info!(host = %conn.hostId, "远程主机已连接"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                host = %conn.hostId,
+                status = error.status,
+                code = error.code.unwrap_or("-"),
+                "远程主机连接失败"
+            ),
+        }
         // 探活失败拆除了旧连接而新连接又没建成：旧连接上的 tmux 终端不必再等，随即结束。
         if torn && !matches!(result, Ok(ConnectResult::Connected { .. })) {
             let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });

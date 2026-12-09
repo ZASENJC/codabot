@@ -11,6 +11,7 @@ mod importLocal;
 #[cfg(feature = "work")]
 mod library;
 mod openFile;
+pub(crate) use openFile::openDirectory;
 pub(super) mod outbound;
 pub(super) mod pairedGuard;
 pub(super) mod sendFile;

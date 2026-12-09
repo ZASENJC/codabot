@@ -17,6 +17,8 @@
 //! 以 `link` 子命令运行时是远端的 `coda-local` 客户端（[`client`]、[`mcp`]），不读标准输入协议。
 //! 所有路径都经 [`paths`] 校验：相对、无 `..`、无绝对路径、无 NUL，且不穿过符号链接。
 #![allow(non_snake_case, non_upper_case_globals)]
+// 远端助手运行在 VPS 上，stderr 经 SSH 通道回到本机，不接入本机诊断日志。
+#![allow(clippy::disallowed_macros)]
 
 mod client;
 mod digest;

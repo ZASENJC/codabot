@@ -328,7 +328,7 @@ impl SingleSessions {
                 lock(&session.state).closed = true;
                 lock(&manager.sessions).insert(id, session.clone());
                 if let Err(error) = manager.release(id, session).await {
-                    eprintln!("释放未领取的临时会话失败（HTTP {}）", error.status);
+                    tracing::warn!("释放未领取的临时会话失败（HTTP {}）", error.status);
                 }
             }
         });

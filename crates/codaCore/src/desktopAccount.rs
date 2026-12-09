@@ -994,14 +994,14 @@ impl DesktopAccountAuthority {
             Ok(()) => {
                 state.legacyResetPending = false;
                 if let Err(err) = self.writeVaultState(state) {
-                    eprintln!(
+                    tracing::warn!(
                         "[desktopAccount] failed to clear legacyResetPending flag: {}",
                         err.code()
                     );
                 }
             }
             Err(err) => {
-                eprintln!(
+                tracing::warn!(
                     "[desktopAccount] deferred R2 legacy active state reset failed (will retry): {}",
                     err.code()
                 );
@@ -1884,6 +1884,7 @@ impl DesktopAccountAuthority {
         refreshToken: &str,
         message: &str,
     ) {
+        tracing::warn!("登录换取令牌失败：{message}");
         let mut inner = self.stateLock.lock().await;
         if let Some(state) = inner.loaded.as_mut() {
             let _ = self.flushPendingRevocations(state).await;
@@ -1957,6 +1958,7 @@ impl DesktopAccountAuthority {
     }
 
     pub async fn logout(&self) -> Result<LogoutResult, DesktopAccountError> {
+        tracing::info!("退出登录");
         self.signingOutCount.fetch_add(1, Ordering::SeqCst);
         self.authEpoch.fetch_add(1, Ordering::SeqCst);
 
@@ -2359,6 +2361,13 @@ impl DesktopAccountAuthority {
         {
             Ok(res) => res,
             Err(err) => {
+                tracing::warn!(
+                    audience = ?audience,
+                    status = ?err.httpStatus,
+                    oauthError = err.oauthError.as_deref().unwrap_or("-"),
+                    permanent = err.permanent,
+                    "刷新登录凭据失败"
+                );
                 if !err.permanent {
                     // Transient failure (429 / 5xx / network): preserve existing refreshToken.
                     if err.httpStatus == Some(429) {

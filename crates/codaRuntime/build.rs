@@ -1,4 +1,6 @@
 #![allow(non_snake_case)]
+// 构建脚本经 stdout 向 Cargo 输出指令。
+#![allow(clippy::disallowed_macros)]
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
 

@@ -316,7 +316,13 @@ impl McpClients {
             .get_or_init(|| async {
                 tokio::select! {
                     _ = entry.closed.cancelled() => Err(changed.to_owned()),
-                    result = connect(&entry.server, &self.home) => result.map(Arc::new),
+                    result = connect(&entry.server, &self.home) => {
+                        match &result {
+                            Ok(_) => tracing::info!(server = %entry.server.name, "外部 MCP 已连接"),
+                            Err(error) => tracing::warn!(server = %entry.server.name, "外部 MCP 连接失败：{error}"),
+                        }
+                        result.map(Arc::new)
+                    }
                 }
             })
             .await

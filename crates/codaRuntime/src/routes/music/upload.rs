@@ -528,7 +528,7 @@ async fn preprocessCoverAudio(
     } else {
         "pan=stereo|c0=0.75*c0-0.75*c1|c1=-0.75*c0+0.75*c1"
     };
-    eprintln!(
+    tracing::info!(
         "音乐来源上传预处理：{}分支（channels={channels}{}）",
         if channels == 1 {
             "单声道"
@@ -584,7 +584,7 @@ async fn preprocessCoverAudio(
         .ok()?;
     if !result.status.success() {
         let detail: String = result.stderrTail.trim().chars().take(300).collect();
-        eprintln!("音乐来源上传预处理转码失败，按原始字节上传：{detail}");
+        tracing::warn!("音乐来源上传预处理转码失败，按原始字节上传：{detail}");
         return None;
     }
     let readPath = temp.0.clone();

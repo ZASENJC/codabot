@@ -11,8 +11,8 @@
         @focusin="pause"
         @focusout="resume">
         <img class="noticeAvatar" :src="codaAvatar" width="32" height="32" alt="" />
-        <p class="noticeText">Oops！Coda 遇到了些问题</p>
-        <actionButton variant="ink" size="medium" compactTouch class="reportButton" @click="openFeedback(feedbackNotice)">报告给开发者</actionButton>
+        <p class="noticeText">{{ feedbackNotice.text }}</p>
+        <actionButton variant="ink" size="medium" compactTouch class="reportButton" @click="openFeedback(feedbackNotice.error)">报告给开发者</actionButton>
         <button type="button" class="closeButton" aria-label="关闭报错通知" title="关闭" @click="dismissFeedbackNotice">
           <icon-x :size="16" aria-hidden="true" />
         </button>

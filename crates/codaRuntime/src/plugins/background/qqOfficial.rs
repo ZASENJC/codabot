@@ -2165,7 +2165,7 @@ impl QqOfficialBackground {
         let meta = match self.migrateLegacyOnce(accountScope.clone()).await {
             Ok(meta) => meta,
             Err(err) => {
-                eprintln!("QQ 官方机器人旧密钥迁移失败（{}）：{}", err.code.as_str(), err.message);
+                tracing::warn!("QQ 官方机器人旧密钥迁移失败（{}）：{}", err.code.as_str(), err.message);
                 return;
             }
         };
@@ -4130,7 +4130,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + ttl);
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人查询群内机器人身份失败（group={}，HTTP {}）",
                     &groupOpenid[..groupOpenid.len().min(8)],
                     status
@@ -4141,7 +4141,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + botStateSoftNegativeTtlMs);
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人查询群内机器人身份出错（{}）：{}",
                     err.code.as_str(),
                     err.message
@@ -4152,7 +4152,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + botStateSoftNegativeTtlMs);
-                eprintln!("QQ 官方机器人查询群内机器人身份超时");
+                tracing::warn!("QQ 官方机器人查询群内机器人身份超时");
                 None
             }
         }
@@ -4510,7 +4510,7 @@ impl QqOfficialBackground {
         let Some((botFile, threadFile, resolvedModel)) =
             self.prepareInboundTarget(&cfg, chatType, targetId, !isOwner).await
         else {
-            eprintln!("QQ 官方机器人收到触发消息，但未解析到目标 Coda 会话或可用文本模型");
+            tracing::warn!("QQ 官方机器人收到触发消息，但未解析到目标 Coda 会话或可用文本模型");
             return;
         };
 
@@ -4629,7 +4629,7 @@ impl QqOfficialBackground {
                     activeRequestId = fallbackRequestId;
                     continue;
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人后台回合请求失败（HTTP {}，model={}）：{}",
                     status.as_u16(),
                     resolvedModel.modelId,
@@ -4779,7 +4779,7 @@ impl QqOfficialBackground {
                     activeRequestId = fallbackRequestId;
                     continue;
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人回复生成失败（model={}，code={}）：{}",
                     resolvedModel.modelId, errCode, errMsg
                 );
@@ -4835,7 +4835,7 @@ impl QqOfficialBackground {
             .sendQqReply(accountScope, chatType, targetId, messageId, &outboundText, false)
             .await
         {
-            eprintln!("QQ 官方机器人自动回复发送失败（{}）：{}", err.code.as_str(), err.message);
+            tracing::warn!("QQ 官方机器人自动回复发送失败（{}）：{}", err.code.as_str(), err.message);
         }
     }
 
@@ -4874,7 +4874,7 @@ impl QqOfficialBackground {
                         autoNegotiatedThinking,
                     });
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人配置的模型 {configured} 当前不可用或不支持工具调用，已回退跟随 Coda 会话模型"
                 );
             } else {

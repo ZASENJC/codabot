@@ -528,7 +528,7 @@ impl Execution {
                                 ) {
                                     return Err(turnError(err));
                                 }
-                                eprintln!("写入目标暂停状态失败：{err}");
+                                tracing::warn!("写入目标暂停状态失败：{err}");
                                 false
                             }
                         }

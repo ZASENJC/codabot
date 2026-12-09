@@ -36,6 +36,16 @@ use tokio_util::sync::CancellationToken;
 
 fn mediaFail(err: MediaFailure) -> Fail {
     let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    if status.is_server_error() || err.upstreamTerminal || err.upstreamAuth {
+        tracing::warn!(
+            status = err.status,
+            code = err.code.as_deref().unwrap_or("-"),
+            upstreamTerminal = err.upstreamTerminal,
+            upstreamAuth = err.upstreamAuth,
+            "媒体生成失败：{}",
+            err.message
+        );
+    }
     let message = if status.is_server_error() && err.message.is_empty() {
         "服务暂时不可用，请稍后再试".to_owned()
     } else {
