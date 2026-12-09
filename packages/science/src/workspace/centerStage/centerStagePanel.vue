@@ -1996,7 +1996,7 @@ defineExpose({
         box-sizing: border-box;
         padding: var(--uiSpace16) var(--uiSpace20);
         border-radius: var(--uiRadiusMd);
-        background: var(--uiBgNode);
+        background: var(--uiFillSubtle);
         box-shadow: none;
 
         .assistantHead {
@@ -2359,7 +2359,7 @@ defineExpose({
             white-space: nowrap;
             padding: var(--uiSpace8) var(--uiSpace10);
             border-bottom: 1.5px solid var(--uiBorderDefault);
-            background: var(--uiBgNode);
+            background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
             color: var(--uiTextSecondary);
             font-weight: 600;
             text-align: left;

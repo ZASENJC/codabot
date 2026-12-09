@@ -1296,7 +1296,7 @@ defineExpose({
     padding: var(--uiSpace6) var(--uiSpace12);
     border-top: 1px solid var(--uiBorderSubtle);
     border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgSurface);
+    background: transparent;
 
     .toolbarGroup {
       display: flex;
@@ -1463,7 +1463,7 @@ defineExpose({
     overflow-y: auto;
     padding: var(--uiSpace8) var(--uiSpace12);
     border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgSurface);
+    background: transparent;
 
     .sourceSuggestionCard {
       display: flex;
@@ -1649,7 +1649,7 @@ defineExpose({
       flex-shrink: 0;
       width: 204px;
       border-right: 1px solid var(--uiBorderSubtle);
-      background: var(--uiBgSurface);
+      background: transparent;
       overflow: hidden;
 
       .outlineHead {

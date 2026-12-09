@@ -88,103 +88,108 @@
       </transition>
     </template>
 
-    <!-- 中栏：强对话与异构多模型圆桌（可与右侧功能区互换位置） -->
-    <main
-      ref="centerDockRef"
-      class="centerDockWrap"
-      :class="{ dockedRight: !effectiveNarrow && centerRightSwapped && !rightCollapsed && !inspectorMaximized }"
-      :style="centerDockStyle"
-      :inert="centerDockHidden || undefined"
-      :aria-hidden="centerDockHidden || undefined">
-      <div class="centerDockInner">
-        <transition name="sciPanelDown">
-          <div v-if="treeError" class="treeErrorBanner" role="alert">
-            <icon-alert-circle :size="15" aria-hidden="true" />
-            <span class="errText">{{ treeError }}</span>
-            <actionButton variant="secondary" size="compact" compactTouch @click="loadTree">重试加载</actionButton>
-          </div>
-        </transition>
+    <!-- 中栏与右栏共用一个底板：中栏直接铺在共用底板上，右栏自带圆角分割底板并带轻微明度区隔 -->
+    <div class="workspacePlate">
+      <!-- 中栏：强对话与异构多模型圆桌（可与右侧功能区互换位置） -->
+      <main
+        ref="centerDockRef"
+        class="centerDockWrap"
+        :class="{ dockedRight: !effectiveNarrow && centerRightSwapped && !rightCollapsed && !inspectorMaximized }"
+        :style="centerDockStyle"
+        :inert="centerDockHidden || undefined"
+        :aria-hidden="centerDockHidden || undefined">
+        <div class="centerDockInner">
+          <transition name="sciPanelDown">
+            <div v-if="treeError" class="treeErrorBanner" role="alert">
+              <icon-alert-circle :size="15" aria-hidden="true" />
+              <span class="errText">{{ treeError }}</span>
+              <actionButton variant="secondary" size="compact" compactTouch @click="loadTree">重试加载</actionButton>
+            </div>
+          </transition>
 
-        <centerStagePanel
-          ref="centerStageRef"
-          :directory="directory"
-          :pinnedRefs="pinnedRefs"
-          :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
-          :rightCollapsed="effectiveRightCollapsed || (!effectiveNarrow && inspectorMaximized)"
-          :swapped="centerRightSwapped && !effectiveNarrow"
-          @expandLeft="expandLeft"
-          @expandRight="expandRight"
-          @treeRefresh="loadTree"
-          @cardSaved="onCardSaved"
-          @openQuote="onOpenBoundQuote"
-          @manuscriptSuggestionsUpdated="onManuscriptSuggestionsUpdated"
-          @convertRoundtableToSuggestions="onConvertRoundtableToSuggestions" />
-      </div>
-    </main>
-
-    <!-- 桌面停靠右栏 / 窄屏抽屉（桌面下可与中间对话互换位置） -->
-    <template v-if="!effectiveNarrow">
-      <div
-        class="columnResizer right"
-        :class="{ active: resizingSide === 'right', isCollapsed: rightResizerHidden }"
-        role="separator"
-        aria-orientation="vertical"
-        :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
-        :aria-valuemin="minRightSlotWidth"
-        :aria-valuemax="maxRightWidth"
-        :aria-valuenow="effectiveColumnWidths.right"
-        :aria-hidden="rightResizerHidden || undefined"
-        :tabindex="rightResizerHidden ? -1 : 0"
-        :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
-        @pointerdown="onResizerPointerDown('right', $event)"
-        @pointermove="onResizerPointerMove"
-        @pointerup="finishResize"
-        @pointercancel="finishResize"
-        @lostpointercapture="finishResize()"
-        @dblclick="resetColumnWidth('right')"
-        @keydown="onResizerKeydown('right', $event)" />
-      <div
-        ref="rightDockRef"
-        class="rightDockWrap"
-        :class="{ isCollapsed: rightDockHidden }"
-        :style="rightDockStyle"
-        :inert="rightDockHidden || undefined"
-        :aria-hidden="rightDockHidden || undefined">
-        <div class="dockInner">
-          <rightInspectorPanel
-            ref="rightInspectorRef"
-            v-model:activeTab="inspectorTab"
+          <centerStagePanel
+            ref="centerStageRef"
             :directory="directory"
-            :tree="tree"
-            :selectedPaperSlug="selectedPaperSlug"
-            :selectedMarkdown="selectedMarkdown"
-            :selectedFigureId="selectedFigureId"
             :pinnedRefs="pinnedRefs"
-            :canSwap="!effectiveNarrow"
-            :swapped="centerRightSwapped"
-            :canMaximize="!effectiveNarrow"
-            :maximized="!effectiveNarrow && inspectorMaximized"
-            :chatDrawerOpen="maximizedChatOpen"
-            :streaming="centerStageRef?.isStreaming() ?? false"
-            :showExpandLeft="centerRightSwapped && leftCollapsed"
-            @collapse="rightCollapsed = true"
-            @toggleSwap="toggleCenterRightSwap"
-            @toggleMaximize="toggleInspectorMaximize"
-            @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
+            :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
+            :rightCollapsed="effectiveRightCollapsed || (!effectiveNarrow && inspectorMaximized)"
+            :swapped="centerRightSwapped && !effectiveNarrow"
             @expandLeft="expandLeft"
-            @togglePin="togglePin"
-            @openPaper="onSelectPaper"
-            @openOcrFromPaper="onOpenOcrFromPaper"
-            @openOcrFromMarkdown="onOpenOcrFromMarkdown"
-            @switchMarkdown="onSelectMarkdown"
-            @requestRewrite="onRequestRewrite"
-            @requestRoundtableCritique="onRequestRoundtableCritique"
-            @quoteSelection="onEditorQuoteSelection"
-            @treeRefresh="loadTree" />
+            @expandRight="expandRight"
+            @treeRefresh="loadTree"
+            @cardSaved="onCardSaved"
+            @openQuote="onOpenBoundQuote"
+            @manuscriptSuggestionsUpdated="onManuscriptSuggestionsUpdated"
+            @convertRoundtableToSuggestions="onConvertRoundtableToSuggestions" />
         </div>
-      </div>
-    </template>
-    <template v-else>
+      </main>
+
+      <!-- 桌面停靠右栏（位于共用底板内，自带圆角分割底板；桌面下可与中间对话互换位置） -->
+      <template v-if="!effectiveNarrow">
+        <div
+          class="columnResizer right"
+          :class="{ active: resizingSide === 'right', isCollapsed: rightResizerHidden }"
+          role="separator"
+          aria-orientation="vertical"
+          :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
+          :aria-valuemin="minRightSlotWidth"
+          :aria-valuemax="maxRightWidth"
+          :aria-valuenow="effectiveColumnWidths.right"
+          :aria-hidden="rightResizerHidden || undefined"
+          :tabindex="rightResizerHidden ? -1 : 0"
+          :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
+          @pointerdown="onResizerPointerDown('right', $event)"
+          @pointermove="onResizerPointerMove"
+          @pointerup="finishResize"
+          @pointercancel="finishResize"
+          @lostpointercapture="finishResize()"
+          @dblclick="resetColumnWidth('right')"
+          @keydown="onResizerKeydown('right', $event)" />
+        <div
+          ref="rightDockRef"
+          class="rightDockWrap"
+          :class="{ isCollapsed: rightDockHidden }"
+          :style="rightDockStyle"
+          :inert="rightDockHidden || undefined"
+          :aria-hidden="rightDockHidden || undefined">
+          <div class="dockInner rightSplitPlate">
+            <rightInspectorPanel
+              ref="rightInspectorRef"
+              v-model:activeTab="inspectorTab"
+              :directory="directory"
+              :tree="tree"
+              :selectedPaperSlug="selectedPaperSlug"
+              :selectedMarkdown="selectedMarkdown"
+              :selectedFigureId="selectedFigureId"
+              :pinnedRefs="pinnedRefs"
+              :canSwap="!effectiveNarrow"
+              :swapped="centerRightSwapped"
+              :canMaximize="!effectiveNarrow"
+              :maximized="!effectiveNarrow && inspectorMaximized"
+              :chatDrawerOpen="maximizedChatOpen"
+              :streaming="centerStageRef?.isStreaming() ?? false"
+              :showExpandLeft="centerRightSwapped && leftCollapsed"
+              @collapse="rightCollapsed = true"
+              @toggleSwap="toggleCenterRightSwap"
+              @toggleMaximize="toggleInspectorMaximize"
+              @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
+              @expandLeft="expandLeft"
+              @togglePin="togglePin"
+              @openPaper="onSelectPaper"
+              @openOcrFromPaper="onOpenOcrFromPaper"
+              @openOcrFromMarkdown="onOpenOcrFromMarkdown"
+              @switchMarkdown="onSelectMarkdown"
+              @requestRewrite="onRequestRewrite"
+              @requestRoundtableCritique="onRequestRoundtableCritique"
+              @quoteSelection="onEditorQuoteSelection"
+              @treeRefresh="loadTree" />
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- 窄屏右侧抽屉 -->
+    <template v-if="effectiveNarrow">
       <transition name="sciDrawerRight">
         <div
           v-if="rightDrawerOpen"
@@ -1241,6 +1246,11 @@ defineExpose({
 
 <style scoped lang="scss">
 .scienceWorkspace {
+  // 对齐 Harness 三栏底板重排（D71）：左栏无底色透明，中栏与右栏共用一张 16px bgSurface 圆角底板，
+  // 右栏内嵌 6px 边距的 12px 圆角分割底板并以轻微明度区分（浅色叠 --uiFillSubtle，深色叠 70% --uiFillSubtle）。
+  --scienceRightPlateBg: var(--uiFillSubtle);
+  --scienceRightPlateInset: var(--uiSpace6);
+
   display: flex;
   box-sizing: border-box;
   width: 100%;
@@ -1266,6 +1276,7 @@ defineExpose({
     cursor: col-resize;
     user-select: none;
 
+    .workspacePlate,
     .leftDockWrap,
     .rightDockWrap,
     .centerDockWrap,
@@ -1300,46 +1311,23 @@ defineExpose({
     }
   }
 
+  // 左侧文献与知识脉络栏：取消底色卡片，直接承接页面基底（浅/深画布或 macGlass 原生玻璃）。
   .leftDockWrap {
     order: 1;
-    justify-content: flex-end;
-
-    > .dockInner {
-      transform: translateX(0);
-    }
-
-    &.isCollapsed > .dockInner {
-      transform: translateX(-16px);
-    }
-  }
-
-  .rightDockWrap {
-    order: 5;
-    justify-content: flex-start;
-
-    > .dockInner {
-      transform: translateX(0);
-    }
-
-    &.isCollapsed > .dockInner {
-      transform: translateX(16px);
-    }
-  }
-
-  .leftDockWrap,
-  .rightDockWrap {
     display: flex;
     flex: 0 0 auto;
+    justify-content: flex-end;
     width: var(--dockWidth);
     min-width: 0;
     height: 100%;
     min-height: 0;
     opacity: 1;
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
+    border-radius: 0;
+    background: transparent;
     box-shadow: none;
     contain: layout style;
     overflow: hidden;
+    --railPadX: var(--uiSpace4);
     transition:
       width var(--uiDurationFold) var(--uiEaseOutExpo),
       opacity var(--uiDurationBase) var(--uiEaseOutExpo);
@@ -1349,6 +1337,7 @@ defineExpose({
       width: var(--dockWidth);
       height: 100%;
       min-height: 0;
+      transform: translateX(0);
       transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
     }
 
@@ -1361,6 +1350,72 @@ defineExpose({
         opacity var(--uiDurationFast) var(--uiEaseExit);
 
       > .dockInner {
+        transform: translateX(-16px);
+        transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+      }
+    }
+  }
+
+  // 中栏与右栏共用一张 16px 圆角底板；中栏直接铺于底板上，右栏在底板内自成圆角分割底板。
+  .workspacePlate {
+    order: 3;
+    display: flex;
+    flex: 1 1 0%;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgSurface);
+    box-shadow: none;
+    contain: layout style;
+    overflow: hidden;
+  }
+
+  .rightDockWrap {
+    order: 3;
+    display: flex;
+    flex: 0 0 auto;
+    justify-content: flex-start;
+    box-sizing: border-box;
+    width: var(--dockWidth);
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    padding: var(--scienceRightPlateInset) var(--scienceRightPlateInset) var(--scienceRightPlateInset) 0;
+    opacity: 1;
+    contain: layout style;
+    overflow: hidden;
+    --sciencePanelHeaderHeight: var(--uiControlMd);
+    transition:
+      width var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding var(--uiDurationFold) var(--uiEaseOutExpo),
+      opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+    > .dockInner {
+      flex: 0 0 auto;
+      width: calc(var(--dockWidth) - var(--scienceRightPlateInset));
+      height: 100%;
+      min-height: 0;
+      border-radius: var(--uiRadiusControl);
+      background: var(--scienceRightPlateBg);
+      box-shadow: none;
+      overflow: hidden;
+      transform: translateX(0);
+      transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+    }
+
+    &.isCollapsed {
+      width: 0;
+      padding-right: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition:
+        width var(--uiDurationSlow) var(--uiEaseOutExpo),
+        padding var(--uiDurationSlow) var(--uiEaseOutExpo),
+        opacity var(--uiDurationFast) var(--uiEaseExit);
+
+      > .dockInner {
+        transform: translateX(16px);
         transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
       }
     }
@@ -1387,7 +1442,7 @@ defineExpose({
       opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
     &.left { order: 2; }
-    &.right { order: 4; }
+    &.right { order: 2; }
 
     &.isCollapsed {
       width: 0;
@@ -1440,13 +1495,14 @@ defineExpose({
   }
 
   .centerDockWrap {
-    order: 3;
+    order: 1;
     display: flex;
     flex-direction: column;
-    flex: 1;
+    flex: 1 1 0%;
     min-width: 0;
     height: 100%;
     min-height: 0;
+    background: transparent;
     contain: layout style;
 
     > .centerDockInner {
@@ -1476,100 +1532,106 @@ defineExpose({
   }
 
   &.swapped:not(.narrow) {
-    .rightDockWrap {
-      order: 3;
-      flex: 1 1 0%;
-      width: auto;
-      transition:
-        flex-grow var(--uiDurationFold) var(--uiEaseOutExpo),
-        opacity var(--uiDurationBase) var(--uiEaseOutExpo);
-
-      > .dockInner {
-        flex: 1 1 auto;
-        width: 100%;
-        min-width: 320px;
-      }
-
-      &.isCollapsed {
-        flex: 0 0 0%;
-        width: 0;
-        opacity: 0;
-        pointer-events: none;
+    .workspacePlate {
+      .rightDockWrap {
+        order: 1;
+        flex: 1 1 0%;
+        justify-content: flex-end;
+        width: auto;
+        padding: var(--scienceRightPlateInset) 0 var(--scienceRightPlateInset) var(--scienceRightPlateInset);
         transition:
-          flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo),
-          opacity var(--uiDurationFast) var(--uiEaseExit);
+          flex-grow var(--uiDurationFold) var(--uiEaseOutExpo),
+          padding var(--uiDurationFold) var(--uiEaseOutExpo),
+          opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
         > .dockInner {
-          transform: translateX(-16px);
+          flex: 1 1 auto;
+          width: 100%;
+          min-width: 320px;
+        }
+
+        &.isCollapsed {
+          flex: 0 0 0%;
+          width: 0;
+          padding-left: 0;
+          opacity: 0;
+          pointer-events: none;
+          transition:
+            flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo),
+            padding var(--uiDurationSlow) var(--uiEaseOutExpo),
+            opacity var(--uiDurationFast) var(--uiEaseExit);
+
+          > .dockInner {
+            transform: translateX(-16px);
+          }
         }
       }
-    }
 
-    .centerDockWrap {
-      order: 5;
-      flex: 1 1 var(--dockWidth);
-      transition: flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo);
+      .centerDockWrap {
+        order: 3;
+        flex: 1 1 var(--dockWidth);
+        transition: flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo);
 
-      &.dockedRight {
-        flex: 0 0 var(--dockWidth);
-        transition: flex-grow var(--uiDurationFold) var(--uiEaseOutExpo);
+        &.dockedRight {
+          flex: 0 0 var(--dockWidth);
+          transition: flex-grow var(--uiDurationFold) var(--uiEaseOutExpo);
+        }
       }
     }
   }
 
   &.maximized:not(.narrow) {
-    .rightDockWrap {
-      order: 3;
-      flex: 1 1 0%;
-      width: auto;
-      opacity: 1;
+    .workspacePlate {
+      .rightDockWrap {
+        order: 1;
+        flex: 1 1 0%;
+        width: auto;
+        padding: var(--scienceRightPlateInset);
+        opacity: 1;
 
-      > .dockInner {
-        flex: 1 1 auto;
-        width: 100%;
-        min-width: 0;
-        transform: none;
+        > .dockInner {
+          flex: 1 1 auto;
+          width: 100%;
+          min-width: 0;
+          transform: none;
+        }
+      }
+
+      .centerDockWrap {
+        display: flex;
+        flex-direction: row;
+        justify-content: flex-start;
+        order: 3;
+        flex: 0 0 0px;
+        width: 0;
+        opacity: 0;
+        pointer-events: none;
+        overflow: hidden;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+        transition:
+          width var(--uiDurationSlow) var(--uiEaseOutExpo),
+          flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
+          opacity var(--uiDurationFast) var(--uiEaseExit);
+
+        > .centerDockInner {
+          flex: 0 0 auto;
+          width: min(420px, 44vw);
+          transform: translateX(16px);
+          transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+        }
       }
     }
 
-    .centerDockWrap {
-      display: flex;
-      flex-direction: row;
-      justify-content: flex-start;
-      order: 5;
-      flex: 0 0 0px;
-      width: 0;
-      margin-left: 0;
-      opacity: 0;
-      pointer-events: none;
-      overflow: hidden;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiBgSurface);
-      box-shadow: var(--uiShadowModal);
-      transition:
-        width var(--uiDurationSlow) var(--uiEaseOutExpo),
-        flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
-        margin-left var(--uiDurationSlow) var(--uiEaseOutExpo),
-        opacity var(--uiDurationFast) var(--uiEaseExit);
-
-      > .centerDockInner {
-        flex: 0 0 auto;
-        width: min(420px, 44vw);
-        transform: translateX(16px);
-        transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
-      }
-    }
-
-    &.chatDrawerOpen .centerDockWrap {
+    &.chatDrawerOpen .workspacePlate .centerDockWrap {
       flex: 0 0 min(420px, 44vw);
       width: min(420px, 44vw);
-      margin-left: var(--uiSpace12);
       opacity: 1;
       pointer-events: auto;
       transition:
         width var(--uiDurationFold) var(--uiEaseOutExpo),
         flex-basis var(--uiDurationFold) var(--uiEaseOutExpo),
-        margin-left var(--uiDurationFold) var(--uiEaseOutExpo),
         opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
       > .centerDockInner {
@@ -1677,7 +1739,12 @@ defineExpose({
   }
 }
 
+html.dark .scienceWorkspace {
+  --scienceRightPlateBg: color-mix(in srgb, var(--uiFillSubtle) 70%, transparent);
+}
+
 html.macLiveResizing .scienceWorkspace {
+  .workspacePlate,
   .leftDockWrap,
   .rightDockWrap,
   .centerDockWrap,
@@ -1690,6 +1757,7 @@ html.macLiveResizing .scienceWorkspace {
 
 @media (prefers-reduced-motion: reduce) {
   .scienceWorkspace {
+    .workspacePlate,
     .leftDockWrap,
     .rightDockWrap,
     .centerDockWrap,
@@ -1702,8 +1770,8 @@ html.macLiveResizing .scienceWorkspace {
 
     .leftDockWrap.isCollapsed > .dockInner,
     .rightDockWrap.isCollapsed > .dockInner,
-    &.swapped:not(.narrow) .rightDockWrap.isCollapsed > .dockInner,
-    &.maximized:not(.narrow) .centerDockWrap > .centerDockInner {
+    &.swapped:not(.narrow) .workspacePlate .rightDockWrap.isCollapsed > .dockInner,
+    &.maximized:not(.narrow) .workspacePlate .centerDockWrap > .centerDockInner {
       transform: none;
     }
   }

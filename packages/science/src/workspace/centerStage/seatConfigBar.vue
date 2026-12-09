@@ -456,7 +456,7 @@ function removeSeat(index: number) {
   gap: var(--uiSpace8);
   padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
   box-shadow: none;
 
   .configHeader {

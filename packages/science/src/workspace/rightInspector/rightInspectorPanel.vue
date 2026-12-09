@@ -250,8 +250,8 @@ defineExpose({
     justify-content: space-between;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    height: 42px;
-    padding: var(--uiSpace4) var(--uiSpace8) 0;
+    height: var(--sciencePanelHeaderHeight, 42px);
+    padding: 0 var(--uiSpace8);
 
     .tabRow {
       display: flex;

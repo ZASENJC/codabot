@@ -497,7 +497,7 @@ async function onImportManuscriptFiles(event: Event) {
     gap: var(--uiSpace6);
     flex-shrink: 0;
     height: 44px;
-    padding: var(--uiSpace6) var(--uiSpace8) 0;
+    padding: 0 var(--railPadX, var(--uiSpace8));
 
     .workspaceTitleBox {
       display: flex;
@@ -552,7 +552,7 @@ async function onImportManuscriptFiles(event: Event) {
     flex-direction: column;
     gap: var(--uiSpace6);
     flex-shrink: 0;
-    margin: 0 var(--uiSpace8) var(--uiSpace4);
+    margin: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace4);
     padding: var(--uiSpace8) var(--uiSpace10);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
@@ -647,7 +647,7 @@ async function onImportManuscriptFiles(event: Event) {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace16);
+    padding: var(--uiSpace8) var(--railPadX, var(--uiSpace8)) var(--uiSpace16);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace20);
