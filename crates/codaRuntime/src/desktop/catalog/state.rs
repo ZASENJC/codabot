@@ -21,14 +21,12 @@ fn names(value: &Value) -> Result<BTreeSet<String>> {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(super) struct Claims {
     pub tools: Option<BTreeSet<String>>,
-    pub others: BTreeSet<String>,
     pub(super) workspace: Option<String>,
 }
 impl Claims {
     pub fn bindings(&self) -> Bindings {
         Bindings {
             tools: self.tools.clone(),
-            exclusiveClaimedByOthers: self.others.clone(),
         }
     }
 }
@@ -57,7 +55,7 @@ impl Roots {
         ensure!(value["formatVersion"] == 1, "Bot 登记版本无效");
         let bots = value["bots"].as_object().context("Bot 登记结构无效")?;
         let mut result = Claims::default();
-        for (key, row) in bots {
+        if let Some(row) = bots.get(file) {
             ensure!(row.is_object(), "Bot 登记项无效");
             let tools = row
                 .get("plugins")
@@ -69,15 +67,11 @@ impl Roots {
                         .map(Option::unwrap_or_default)
                 })
                 .transpose()?;
-            if key == file {
-                result.tools = tools;
-                result.workspace = row
-                    .get("workspace")
-                    .map(|v| v.as_str().map(str::to_owned).context("Bot 绑定目录无效"))
-                    .transpose()?;
-            } else if row.get("members").is_none() {
-                result.others.extend(tools.unwrap_or_default());
-            }
+            result.tools = tools;
+            result.workspace = row
+                .get("workspace")
+                .map(|v| v.as_str().map(str::to_owned).context("Bot 绑定目录无效"))
+                .transpose()?;
         }
         Ok(result)
     }
@@ -103,7 +97,15 @@ impl Roots {
     pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
         crate::plugins::installedTool(&self.data, self.bundle.as_deref(), id)
     }
-    pub fn review(&self, home: &Path, cwd: &Path, bot: bool) -> Result<TrustedReviewContext> {
+    /// `settingsEditable`：App 里主人的对话可以改 `settings.json`（见 `Profile::editsSettings`），
+    /// 其余回合把它当受保护路径。
+    pub fn review(
+        &self,
+        home: &Path,
+        cwd: &Path,
+        bot: bool,
+        settingsEditable: bool,
+    ) -> Result<TrustedReviewContext> {
         let conf = self.conf()?;
         let mode = conf
             .pointer("/settings/botPermissionMode")
@@ -116,6 +118,7 @@ impl Roots {
             self.bundle.as_deref(),
             &self.protected,
             bot,
+            settingsEditable,
         )?;
         let readonlyOperations = crate::registry::operations::appOperations()
             .iter()
@@ -147,6 +150,7 @@ pub(crate) fn collectProtectedPaths(
     bundle: Option<&Path>,
     extraProtected: &[PathBuf],
     bot: bool,
+    settingsEditable: bool,
 ) -> Result<ProtectedSnapshot> {
     let data = ScopedFiles::openUnleased(dataRoot)?;
     let mut paths = BTreeSet::new();
@@ -260,6 +264,19 @@ pub(crate) fn collectProtectedPaths(
             }
             let v2Dir = dataRoot.join("toolsV2");
             paths.insert(v2Dir.join("grants.json"));
+            // 权限连接器的授权、主人身份与待批（docs/imConnectorDesign.md §4.3）：只经宿主写入。
+            // IM 连接的设置（主人账号、接收 Coda）与连接器、权限连接器的停用标记也只能经设置面板改，
+            // 否则长期授权下的 bash 或写文件就能绕过「改 IM 连接永不长期授权」。
+            // App 里主人的对话可以改 settings.json，QQ、例行任务等其余回合不行。
+            paths.insert(dataRoot.join("toolData").join("permissionConnector"));
+            paths.insert(dataRoot.join("toolData").join("qqOfficial").join("nativeQqMeta.json"));
+            if !settingsEditable {
+                paths.insert(dataRoot.join("settings.json"));
+            }
+            for name in ["qqOfficial", "qqOnebot", "permissionConnector"] {
+                paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
+                paths.insert(v2Dir.join(format!("{name}.disabled")));
+            }
             paths.insert(v2Dir.join("bundled.json"));
             paths.insert(v2Dir.join(".staging"));
             for name in &entries {
@@ -334,6 +351,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "mailbox",
             "qqOfficial",
             "qqOnebot",
+            "permissionConnector",
             // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
             "assetOperator",
         ],

@@ -1,33 +1,67 @@
-// 中栏 Claude Code 内核的前端状态（设计 harnessTermViewDesign §4、§6）：CC 会话索引、当前会话的会话记录（分页 + `term.transcript`
-// 增量推送 + `term.live` 实时层）、中栏发送与新建；TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
-// 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录 `--resume` 续接（§6.2）。
-// 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p`。
+// 中栏远程 TUI 内核（Claude Code 与 Antigravity）的前端状态（设计 harnessTermViewDesign §4、§6）：会话索引、
+// 当前会话的会话记录（分页 + `term.transcript` 增量推送 + `term.live` 实时层）、中栏发送与新建；
+// TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
+// 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录续接（`--resume` / `--conversation`，§6.2）。
+// 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p` / `agy -p`。
 import { computed, reactive, ref, watch } from "vue";
-import type {
-  HarnessCcEffort,
-  HarnessCcHistory,
-  HarnessCcSession,
-  HarnessConvCompose,
-  HarnessConvComposeOutcome,
-  HarnessConvEntry,
-  HarnessConvLive,
-  HarnessConvMeta,
-  HarnessRemoteTerminal,
+import {
+  harnessCcEfforts,
+  type HarnessCcAdapter,
+  type HarnessCcEffort,
+  type HarnessCcHistory,
+  type HarnessCcSession,
+  type HarnessConvCompose,
+  type HarnessConvComposeOutcome,
+  type HarnessConvEntry,
+  type HarnessConvLive,
+  type HarnessConvMeta,
+  type HarnessRemoteTerminal,
 } from "@coda/contracts/harnessRemote";
-import type { HarnessAgentHistory } from "../host";
+import { useHost, type HarnessAgentHistory, type HarnessQuoteItem } from "../host";
 import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
+import { buildCcMessages } from "./ccMessages";
+import { createRemoteHistoryScheduler } from "./remoteHistoryScheduler";
 
 export const ccSessionPrefix = "tui:claudeCode:";
+export const agyTuiSessionPrefix = "tui:agy:";
+
+export function sessionAdapter(session: Pick<HarnessCcSession, "adapter"> | undefined): HarnessCcAdapter {
+  return session?.adapter === "agy" ? "agy" : "claudeCode";
+}
+
+export function tuiFileKey(adapter: HarnessCcAdapter | undefined, sessionId: string): string {
+  return `${adapter === "agy" ? agyTuiSessionPrefix : ccSessionPrefix}${sessionId}`;
+}
 
 export function ccFileKey(sessionId: string): string {
   return `${ccSessionPrefix}${sessionId}`;
 }
 
+export function parseTuiFileKey(file: string | undefined): { adapter: HarnessCcAdapter; sessionId: string } | null {
+  if (!file) return null;
+  if (file.startsWith(agyTuiSessionPrefix)) {
+    const id = file.slice(agyTuiSessionPrefix.length);
+    return id.length > 0 ? { adapter: "agy", sessionId: id } : null;
+  }
+  if (file.startsWith(ccSessionPrefix)) {
+    const id = file.slice(ccSessionPrefix.length);
+    return id.length > 0 ? { adapter: "claudeCode", sessionId: id } : null;
+  }
+  return null;
+}
+
 export function parseCcFileKey(file: string | undefined): string | null {
-  if (!file || !file.startsWith(ccSessionPrefix)) return null;
-  const id = file.slice(ccSessionPrefix.length);
-  return id.length > 0 ? id : null;
+  return parseTuiFileKey(file)?.sessionId ?? null;
+}
+
+/** 从会话记录路径抽出真实会话 UUID：兼容 `.../brain/<uuid>/.system_generated/logs/transcript.jsonl`（`agy`）与 `.../<uuid>.jsonl`（CC）。 */
+function extractTranscriptSessionId(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  const agy = /\/brain\/([0-9a-f-]{8,64})\/\.system_generated\/logs\/transcript\.jsonl$/i.exec(path)?.[1];
+  if (agy) return agy;
+  const leaf = path.split("/").at(-1)?.replace(/\.jsonl$/, "");
+  return leaf && /^[0-9a-f-]{8,64}$/i.test(leaf) ? leaf : undefined;
 }
 
 /** 一个会话的会话记录视图。条目 `id` 前加了文件代号（`/clear` 换文件后偏移从 0 重来，两份文件的 id 会撞）。 */
@@ -58,6 +92,7 @@ export interface CcSubagentView {
   error: string;
   entries: HarnessConvEntry[];
   truncated: boolean;
+  meta?: HarnessConvMeta;
 }
 
 export type CcSendResult =
@@ -80,7 +115,7 @@ export interface CcModelChoice {
   description: string;
 }
 
-// 还没在这台主机上见过选择器时的缺省列表（CC 的模型别名，`claude --help` 列出）。
+// 还没在这台主机上见过选择器时的缺省列表。
 const fallbackModels: CcModelChoice[] = [
   { value: "Default", label: "默认", description: "按 Claude Code 自己的默认模型" },
   { value: "Opus", label: "Opus", description: "复杂工作与日常任务" },
@@ -89,61 +124,228 @@ const fallbackModels: CcModelChoice[] = [
   { value: "Haiku", label: "Haiku", description: "最快的简短回答" },
 ];
 
-const modelsKey = (hostId: string) => `coda.harness.cc.models:${hostId}`;
-// 本次运行里见过的选择器选项（按主机），切换或看到选择器后模型菜单随之更新；重启后从 localStorage 读回。
-const knownModels = reactive<Record<string, readonly string[]>>({});
+const agyFallbackModels: CcModelChoice[] = [
+  { value: "Default", label: "默认", description: "按 Antigravity 自己的默认模型" },
+  { value: "Gemini 4 Neon", label: "Gemini 4 Neon", description: "均衡且强劲的默认主力" },
+  { value: "Gemini 4 Carbon", label: "Gemini 4 Carbon", description: "轻量快速" },
+  { value: "Gemini 4 Hydrogen", label: "Gemini 4 Hydrogen", description: "高性价比快速响应" },
+  { value: "Orchestrator", label: "Orchestrator", description: "多步规划编排" },
+  { value: "Claude Opus 5.5", label: "Claude Opus 5.5", description: "复杂任务与深度推理" },
+  { value: "Claude Sonnet 5.5", label: "Claude Sonnet 5.5", description: "日常编码均衡高效" },
+];
 
-/** 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔`）。 */
-export function parseModelOption(line: string): CcModelChoice & { current: boolean } {
-  const [name = line, ...rest] = line.split(/\s{2,}/);
-  const current = /\s*✔$/.test(name);
-  const label = name.replace(/\s*✔$/, "").trim();
-  return { value: label, label: /^default\b/i.test(label) ? "默认" : label, description: rest.join("  ").trim(), current };
+const modelsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
+  adapter === "agy" ? `coda.harness.agy.models:${hostId}` : `coda.harness.cc.models:${hostId}`;
+const modelEffortsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
+  adapter === "agy" ? `coda.harness.agy.modelEfforts:${hostId}` : `coda.harness.cc.modelEfforts:${hostId}`;
+const modelsCacheKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") => `${adapter}:${hostId}`;
+// 本次运行里见过的选择器选项与各模型支持的思考强度档位（按主机与适配器），切换或看到选择器后随之更新；重启后从 localStorage 读回。
+const knownModels = reactive<Record<string, readonly string[]>>({});
+const knownModelEfforts = reactive<Record<string, Record<string, readonly HarnessCcEffort[]>>>({});
+
+export function effortModelKey(model: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string {
+  const raw = model?.trim() ?? "";
+  if (!raw || /^(default|默认)\b/i.test(raw)) return "default";
+  const cleaned = raw.toLowerCase().replace(/-\d{8}$/, "").replace(/-(?:low|medium|high|xhigh|max)$/, "");
+  if (cleaned.includes("orchestrator")) return "orchestrator";
+  const base = adapter === "agy" ? cleaned : cleaned.replace(/^claude-/, "");
+  return base.replace(/[^a-z0-9]/g, "") || "default";
 }
 
-/** 这台主机上最近一次见到的模型选择器选项（没有时用别名列表）。 */
-export function modelChoices(hostId: string | undefined): CcModelChoice[] {
-  if (!hostId) return fallbackModels;
-  const known = knownModels[hostId];
+function loadSavedModelEfforts(hostId: string, adapter: HarnessCcAdapter): Record<string, readonly HarnessCcEffort[]> {
+  const cacheKey = modelsCacheKey(hostId, adapter);
+  const existing = knownModelEfforts[cacheKey];
+  if (existing) return existing;
+  const loaded: Record<string, readonly HarnessCcEffort[]> = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(modelEffortsKey(hostId, adapter)) ?? "{}") as unknown;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (Array.isArray(v)) {
+          loaded[k] = v.filter((item): item is HarnessCcEffort => harnessCcEfforts.includes(item as HarnessCcEffort));
+        }
+      }
+    }
+  } catch {
+    // 缓存损坏时退回内置按模型默认档位
+  }
+  knownModelEfforts[cacheKey] = loaded;
+  return loaded;
+}
+
+export function rememberModelEfforts(
+  hostId: string,
+  model: string | undefined,
+  levels: readonly string[] | undefined,
+  adapter: HarnessCcAdapter = "claudeCode",
+) {
+  if (!hostId || !model || levels === undefined) return;
+  const key = effortModelKey(model, adapter);
+  if (key === "default") return;
+  const valid = levels.filter((item): item is HarnessCcEffort => harnessCcEfforts.includes(item as HarnessCcEffort));
+  const map = loadSavedModelEfforts(hostId, adapter);
+  const prev = map[key];
+  if (prev && prev.length === valid.length && prev.every((item, idx) => item === valid[idx])) return;
+  map[key] = valid;
+  try {
+    localStorage.setItem(modelEffortsKey(hostId, adapter), JSON.stringify(map));
+  } catch {
+    // 存储空间受限时保留内存缓存
+  }
+}
+
+/**
+ * 指定模型支持的思考强度档位（空数组表示该模型不支持调节思考强度，应隐藏滑块）：
+ * 优先取这台主机上 `/model` 选择器实测记录到的档位；未观测过时按 CLI 实测默认值匹配（agy 1.5.27 / CC 2.1）。
+ */
+export function modelEffortLevels(
+  hostId: string | undefined,
+  model: string | undefined,
+  adapter: HarnessCcAdapter = "claudeCode",
+): HarnessCcEffort[] {
+  const key = effortModelKey(model, adapter);
+  if (hostId && key !== "default") {
+    const saved = loadSavedModelEfforts(hostId, adapter)[key];
+    if (saved !== undefined) return [...saved];
+  }
+  if (adapter === "agy") {
+    if (key === "orchestrator" || key.includes("haiku")) return [];
+    if (key.includes("carbon") || key.includes("opus") || key.includes("sonnet")) return ["low", "medium", "high"];
+    return ["low", "medium", "high", "xhigh"];
+  }
+  if (key.includes("haiku")) return [];
+  return [...harnessCcEfforts];
+}
+
+/** 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔` 或 `(current)`）。 */
+export function parseModelOption(line: string): CcModelChoice & { current: boolean } {
+  const [name = line, ...rest] = line.split(/\s{2,}/);
+  const rawDesc = rest.join("  ").trim();
+  const current = /\s*✔$/.test(name) || /^\(current\)$/i.test(rawDesc);
+  const label = name.replace(/\s*✔$/, "").trim();
+  const description = /^\(current\)$/i.test(rawDesc) ? "" : rawDesc;
+  return { value: label, label: /^default\b/i.test(label) ? "默认" : label, description, current };
+}
+
+/** 这台主机上最近一次见到的模型选择器选项（没有时用缺省列表）。 */
+export function modelChoices(hostId: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): CcModelChoice[] {
+  const fallback = adapter === "agy" ? agyFallbackModels : fallbackModels;
+  if (!hostId) return fallback;
+  const known = knownModels[modelsCacheKey(hostId, adapter)];
   if (known?.length) return known.map(line => parseModelOption(line));
   try {
-    const lines = JSON.parse(localStorage.getItem(modelsKey(hostId)) ?? "[]") as unknown;
+    const lines = JSON.parse(localStorage.getItem(modelsKey(hostId, adapter)) ?? "[]") as unknown;
     if (Array.isArray(lines) && lines.length && lines.every(line => typeof line === "string")) return lines.map(line => parseModelOption(line));
   } catch {
     // 缓存坏了就用缺省列表
   }
-  return fallbackModels;
+  return fallback;
 }
 
-export function rememberModels(hostId: string, lines: readonly string[]) {
-  if (!lines.length || knownModels[hostId]?.join("\n") === lines.join("\n")) return;
-  knownModels[hostId] = [...lines];
-  localStorage.setItem(modelsKey(hostId), JSON.stringify(lines));
+export function rememberModels(hostId: string, lines: readonly string[], adapter: HarnessCcAdapter = "claudeCode") {
+  const cacheKey = modelsCacheKey(hostId, adapter);
+  if (!lines.length || knownModels[cacheKey]?.join("\n") === lines.join("\n")) return;
+  knownModels[cacheKey] = [...lines];
+  localStorage.setItem(modelsKey(hostId, adapter), JSON.stringify(lines));
 }
 
 /**
- * 启动参数 `--model`：选择器名称取首个词作别名（`Opus 5.5` → `opus`，带 1M 上下文的加 `[1m]`），模型全名与别名原样，
+ * 启动参数 `--model`：
+ * - Claude Code：选择器名称取首个词作别名（`Opus 5.5` → `opus`，带 1M 上下文的加 `[1m]`），模型全名与别名原样；
+ * - Antigravity：展示名转为 slug（`Gemini 4 Neon` → `gemini-4-neon`、`Orchestrator` → `gemini-pro-orchestrator`、`Claude Opus 5.5` → `claude-opus-5-5`）。
  * `Default` 不传（用 CLI 自己的默认）。
  */
-export function launchModel(value: string | undefined): string | undefined {
+export function launchModel(value: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string | undefined {
   const text = value?.trim() ?? "";
   const word = text.split(/\s+/)[0]?.toLowerCase() ?? "";
   if (!word || word === "default" || word === "默认") return undefined;
+  if (adapter === "agy") {
+    const lower = text.toLowerCase();
+    if (lower === "orchestrator" || lower.startsWith("orchestrator ")) return "gemini-pro-orchestrator";
+    if (/^[a-z0-9._-]+$/i.test(text)) return lower.replace(/-(?:low|medium|high|xhigh|max)$/, "");
+    const slug = lower.replace(/[.\s]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    return slug || undefined;
+  }
   if (/^[a-z0-9.\-_]+(\[1m\])?$/i.test(text)) return text.toLowerCase();
   if (!/^[a-z0-9.\-_]+$/.test(word)) return undefined;
   return /\b1m\b/i.test(text) ? `${word}[1m]` : word;
 }
 
-/** 状态条上的模型名：`claude-opus-5-5` → `Opus 5.5`；选择器名称原样。 */
-export function modelLabel(model: string | undefined): string {
+/** 状态条上的模型名：`claude-opus-5-5` → `Opus 5.5`（`agy` 保留 `Claude Opus 5.5`）；`gemini-4-neon-high` → `Gemini 4 Neon`；选择器名称原样。 */
+export function modelLabel(model: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string {
   if (!model) return "";
-  if (!/^claude-/.test(model)) return /^default\b/i.test(model) ? "默认" : model;
-  const [family = "", ...version] = model.replace(/^claude-/, "").replace(/-\d{8}$/, "").split("-");
-  return `${family.charAt(0).toUpperCase()}${family.slice(1)}${version.length ? ` ${version.join(".")}` : ""}`;
+  if (/^default\b/i.test(model)) return "默认";
+  if (/^gemini-pro-orchestrator\b/i.test(model)) return "Orchestrator";
+  if (/^gemini-/i.test(model)) {
+    const stripped = model.replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+    return stripped.split("-").map(part => (part ? `${part.charAt(0).toUpperCase()}${part.slice(1)}` : "")).join(" ");
+  }
+  if (!/^claude-/.test(model)) return model;
+  const cleaned = model.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+  const [family = "", ...version] = cleaned.split("-");
+  const short = `${family.charAt(0).toUpperCase()}${family.slice(1)}${version.length ? ` ${version.join(".")}` : ""}`;
+  return adapter === "agy" ? `Claude ${short}` : short;
 }
 
-const pageLimit = 200;
+/** 首屏快速拉取末尾条数（常规一次往返出图）；向上翻页一次拉更多。 */
+const initialPageLimit = 60;
+const olderPageLimit = 150;
 const startWaitMs = 90_000;
+/** 连上远程主机后默认每个绑定工作区只验证前 10 条主会话；用户点展开后再按需读取更多。 */
+export const remoteDefaultHistoryLimit = 10;
+export const remoteExpandedHistoryLimit = 100;
+const hiddenHistoryStorageKey = "coda.harness.cc.hiddenHistory";
+const maxHiddenHistory = 500;
+
+export interface RemoteHistoryTarget {
+  hostId: string;
+  cwd: string;
+}
+
+export interface BoundWorkspaceEntry {
+  project: string;
+  hostId: string;
+  cwd: string;
+}
+
+function normalizeRemoteCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || "/";
+}
+
+function targetKey(hostId: string, cwd: string): string {
+  return `${hostId}|${normalizeRemoteCwd(cwd)}`;
+}
+
+function scanKey(hostId: string, adapter: HarnessCcAdapter, cwd: string): string {
+  return `${hostId}|${adapter}|${normalizeRemoteCwd(cwd)}`;
+}
+
+function hiddenHistoryKey(hostId: string, adapter: HarnessCcAdapter, sessionId: string): string {
+  return `${hostId}:${adapter}:${sessionId}`;
+}
+
+function loadHiddenHistory(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(hiddenHistoryStorageKey) ?? "[]") as unknown;
+    if (Array.isArray(raw)) {
+      return raw.filter((item): item is string => typeof item === "string" && item.length > 0).slice(-maxHiddenHistory);
+    }
+  } catch {
+    // 存储损坏时退回空列表
+  }
+  return [];
+}
+
+function saveHiddenHistory(list: readonly string[]) {
+  try {
+    localStorage.setItem(hiddenHistoryStorageKey, JSON.stringify(list.slice(-maxHiddenHistory)));
+  } catch {
+    // 存储空间受限时保留内存状态
+  }
+}
 
 function emptyConversation(terminalId: string): CcConversation {
   return {
@@ -164,6 +366,7 @@ function mergeMeta(base: HarnessConvMeta, patch: HarnessConvMeta | undefined): H
 }
 
 export function createCcStore(remote: RemoteSession) {
+  const { toast } = useHost();
   const sessions = ref<HarnessCcSession[]>([]);
   const loaded = ref(false);
   const activeSessionId = ref("");
@@ -172,25 +375,131 @@ export function createCcStore(remote: RemoteSession) {
   // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
   const startPhases = reactive<Record<string, CcStartPhase>>({});
   const startPhase = computed<CcStartPhase>(() => startPhases[activeSessionId.value] ?? "");
-  // 启动或接入失败的原因同样按会话记，只在出错的会话里显示
-  const startErrors = reactive<Record<string, string>>({});
-  const startError = computed(() => startErrors[activeSessionId.value] ?? "");
   // 正在发出（上传附件、等启动）的会话：只挡住这些会话的重复发送，别的会话照常可发
   const sendingKeys = reactive(new Set<string>());
   // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
-  const drafts = new Map<string, { text: string; files: File[] }>();
+  const drafts = new Map<string, { text: string; files: File[]; quotes?: HarnessQuoteItem[] }>();
   // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
   const replacements = new Map<string, string>();
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
+  // 从已连接远程主机自动发现的未入索引可读主会话（按本机工程目录分桶，仅存内存）。
+  const remoteHistoryByProject = reactive<Record<string, HarnessCcSession[]>>({});
+  // 工程是否仍有更多未展开的远端主会话（后端精确返回 `hasMore`）。
+  const remoteHasMoreByProject = reactive<Record<string, boolean>>({});
+  // 工程点击「展开更多」后远端批量拉取中的加载态。
+  const loadingMoreByProject = reactive<Record<string, boolean>>({});
+  // 已经由用户点击展开过的工程（后续刷新沿用展开条数，未展开工程始终只验证前 10 条）。
+  const expandedProjects = reactive(new Set<string>());
+  // 按 `(hostId, adapter, cwd)` 缓存最近一次远端扫描出的主会话与 `hasMore`，供多绑定工程无损合流与断线精准清理。
+  const remoteGroupsByScan = new Map<
+    string,
+    { hostId: string; cwd: string; adapter: HarnessCcAdapter; items: HarnessCcHistory["items"]; hasMore: boolean }
+  >();
+  // 记录每个工程关联的远端工作区目标，便于任意主机单批完成后增量重算对应工程。
+  const projectTargetList = new Map<string, RemoteHistoryTarget[]>();
+  // 记录每个 `(hostId, cwd)` 在当前连接代次已扫描到或正在扫描的条数上限，避免多主机陆续连上时重复发 SSH。
+  const fetchedLimitByTarget = new Map<string, { limit: number; epoch: number }>();
+  const inflightLimitByTarget = new Map<string, { limit: number; epoch: number }>();
+  const hostConnectEpoch = new Map<string, number>();
+  const prevHostStatus = new Map<string, string>();
+  // 远端扫描确认含可读历史的会话 ID 集合（用于核验旧索引条目是否仍存在可读历史）。
+  const remoteReadableIds = reactive<Record<string, { ids: Set<string>; truncated: boolean }>>({});
+  // 本次运行中已确认无可读历史的会话 ID（含空记录或远端记录已不存在的已结束会话）。
+  const emptyCheckedIds = reactive(new Set<string>());
+  // 用户主动从左栏移除的远端历史会话（持久化键列表，避免下次刷新重新出现；显式续接时自动取消隐藏）。
+  const hiddenHistoryList = ref<string[]>(loadHiddenHistory());
+  const hiddenHistorySet = computed(() => new Set(hiddenHistoryList.value));
 
   const terminalsById = computed(() => new Map(remote.terminals.value.map(item => [item.terminalId, item])));
-  const activeSession = computed(() => sessions.value.find(item => item.sessionId === activeSessionId.value));
+  const indexedIds = computed(() => new Set(sessions.value.map(item => item.sessionId)));
+
+  function isIndexed(sessionId: string): boolean {
+    return indexedIds.value.has(sessionId);
+  }
+
+  function sessionById(sessionId: string): HarnessCcSession | undefined {
+    if (!sessionId) return undefined;
+    const indexed = sessions.value.find(item => item.sessionId === sessionId);
+    if (indexed) return indexed;
+    for (const list of Object.values(remoteHistoryByProject)) {
+      const found = list.find(item => item.sessionId === sessionId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  const activeSession = computed(() => sessionById(activeSessionId.value));
   const activeTerminal = computed<HarnessRemoteTerminal | undefined>(() => {
     const id = activeSession.value?.terminalId;
     return id ? terminalsById.value.get(id) : undefined;
   });
   const activeConversation = computed(() => (activeSessionId.value ? conversations[activeSessionId.value] : undefined));
+
+  function hideHistoryEntries(keys: readonly string[]) {
+    const next = [...hiddenHistoryList.value];
+    let changed = false;
+    for (const key of keys) {
+      if (!key || hiddenHistorySet.value.has(key)) continue;
+      next.push(key);
+      changed = true;
+    }
+    if (!changed) return;
+    hiddenHistoryList.value = next.slice(-maxHiddenHistory);
+    saveHiddenHistory(hiddenHistoryList.value);
+  }
+
+  function unhideHistoryEntries(keys: readonly string[]) {
+    const removeSet = new Set(keys.filter(Boolean));
+    if (!removeSet.size) return;
+    const next = hiddenHistoryList.value.filter(key => !removeSet.has(key));
+    if (next.length === hiddenHistoryList.value.length) return;
+    hiddenHistoryList.value = next;
+    saveHiddenHistory(next);
+  }
+
+  function removeDiscovered(sessionId: string) {
+    for (const group of remoteGroupsByScan.values()) {
+      if (group.items.some(item => item.sessionId === sessionId)) {
+        group.items = group.items.filter(item => item.sessionId !== sessionId);
+      }
+    }
+    for (const [project, list] of Object.entries(remoteHistoryByProject)) {
+      if (list.some(item => item.sessionId === sessionId)) {
+        remoteHistoryByProject[project] = list.filter(item => item.sessionId !== sessionId);
+      }
+    }
+  }
+
+  function markEmptyHistory(sessionId: string) {
+    emptyCheckedIds.add(sessionId);
+    const indexed = sessions.value.find(item => item.sessionId === sessionId);
+    if (indexed) {
+      if (indexed.hasHistory !== false) {
+        indexed.hasHistory = false;
+        void api.patchCcSession(indexed.sessionId, { hasHistory: false }).catch(() => undefined);
+      }
+    } else {
+      removeDiscovered(sessionId);
+    }
+  }
+
+  function inspectConversationEntries(sessionId: string, state: CcConversation, finalEmpty: boolean) {
+    const session = sessionById(sessionId);
+    if (!session) return;
+    const hasMessages = buildCcMessages(state.entries).messages.length > 0;
+    if (hasMessages) {
+      emptyCheckedIds.delete(sessionId);
+      if (isIndexed(sessionId) && session.hasHistory !== true) {
+        session.hasHistory = true;
+        void api.patchCcSession(session.sessionId, { hasHistory: true }).catch(() => undefined);
+      }
+      return;
+    }
+    if (finalEmpty && state.ended && !state.hasMore) {
+      markEmptyHistory(sessionId);
+    }
+  }
 
   function terminalOf(session: HarnessCcSession): HarnessRemoteTerminal | undefined {
     return session.terminalId ? terminalsById.value.get(session.terminalId) : undefined;
@@ -200,6 +509,12 @@ export function createCcStore(remote: RemoteSession) {
   function isOpen(session: HarnessCcSession): boolean {
     const terminal = terminalOf(session);
     return Boolean(terminal && (terminal.status === "running" || terminal.status === "reconnecting"));
+  }
+
+  /** 远程会话是否在线已连接：所属主机已连接，且该会话的远端终端处于运行态。 */
+  function isConnected(session: HarnessCcSession): boolean {
+    if (remote.hostStates.value[session.hostId]?.status !== "connected") return false;
+    return terminalOf(session)?.status === "running";
   }
 
   async function load() {
@@ -239,7 +554,7 @@ export function createCcStore(remote: RemoteSession) {
         if (sessions.value.some(other => reattachSeen.has(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
         reattachSeen.add(item.sessionId);
         void api
-          .openTerminal({ hostId: item.hostId, launch: "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
+          .openTerminal({ hostId: item.hostId, launch: sessionAdapter(item) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
           .then(terminal => {
             remote.upsertTerminal(terminal);
             void load();
@@ -263,52 +578,458 @@ export function createCcStore(remote: RemoteSession) {
     return `${name} · ${time}`;
   }
 
-  /** 左栏历史列表项（与 Coda / agy 会话合流）。 */
+  const historyAdapters: readonly HarnessCcAdapter[] = ["claudeCode", "agy"];
+
+  function rebuildProjectRemoteHistory(project: string) {
+    const targets = projectTargetList.get(project) ?? [];
+    if (!targets.length) {
+      remoteHistoryByProject[project] = [];
+      remoteHasMoreByProject[project] = false;
+      return;
+    }
+    const assignedIndexedIds = new Set<string>();
+    const indexedByEffectiveId = new Map<string, HarnessCcSession>();
+    for (const item of sessions.value) {
+      if (item.project) {
+        assignedIndexedIds.add(item.sessionId);
+        if (item.lastSessionId) assignedIndexedIds.add(item.lastSessionId);
+      }
+      indexedByEffectiveId.set(item.sessionId, item);
+      if (item.lastSessionId) indexedByEffectiveId.set(item.lastSessionId, item);
+    }
+
+    const discovered = new Map<string, HarnessCcSession>();
+    let hasMore = false;
+    for (const target of targets) {
+      if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+      for (const adapter of historyAdapters) {
+        const group = remoteGroupsByScan.get(scanKey(target.hostId, adapter, target.cwd));
+        if (!group) continue;
+        if (group.hasMore) hasMore = true;
+        for (const item of group.items) {
+          const existing = indexedByEffectiveId.get(item.sessionId);
+          if (existing && existing.hostId === group.hostId && sessionAdapter(existing) === group.adapter) {
+            emptyCheckedIds.delete(existing.sessionId);
+            if (existing.hasHistory !== true) {
+              existing.hasHistory = true;
+              void api.patchCcSession(existing.sessionId, { hasHistory: true }).catch(() => undefined);
+            }
+            if (!existing.title && item.title) {
+              existing.title = item.title;
+              void api.patchCcSession(existing.sessionId, { title: item.title }).catch(() => undefined);
+            }
+          }
+          if (assignedIndexedIds.has(item.sessionId)) continue;
+          if (hiddenHistorySet.value.has(hiddenHistoryKey(group.hostId, group.adapter, item.sessionId))) continue;
+          if (emptyCheckedIds.has(item.sessionId)) continue;
+          const dedupKey = `${group.adapter}:${item.sessionId}`;
+          const prev = discovered.get(dedupKey);
+          if (prev && prev.updatedAt >= item.modifiedAt) continue;
+          discovered.set(dedupKey, {
+            sessionId: item.sessionId,
+            adapter: group.adapter,
+            hostId: group.hostId,
+            cwd: item.cwd || group.cwd,
+            title: item.title || "",
+            project,
+            hasHistory: true,
+            createdAt: item.modifiedAt,
+            updatedAt: item.modifiedAt,
+          });
+        }
+      }
+    }
+    remoteHistoryByProject[project] = Array.from(discovered.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    remoteHasMoreByProject[project] = hasMore;
+  }
+
+  const scheduler = createRemoteHistoryScheduler({
+    getHostState: hostId => remote.hostStates.value[hostId],
+    onBatchResult: (hostId, limit, epoch, batch, cwdProjects) => {
+      const currentEpoch = hostConnectEpoch.get(hostId) ?? 0;
+      if (epoch < currentEpoch) return;
+      const affectedProjects = new Set<string>();
+      for (const group of batch.groups) {
+        const cwd = normalizeRemoteCwd(group.cwd);
+        const sKey = scanKey(hostId, group.adapter, cwd);
+        remoteGroupsByScan.set(sKey, {
+          hostId,
+          cwd,
+          adapter: group.adapter,
+          items: group.items,
+          hasMore: Boolean(group.hasMore),
+        });
+        remoteReadableIds[sKey] = {
+          ids: new Set(group.items.map(item => item.sessionId)),
+          truncated: Boolean(group.hasMore),
+        };
+        const tKey = targetKey(hostId, cwd);
+        const prev = fetchedLimitByTarget.get(tKey);
+        if (!prev || prev.epoch !== epoch || prev.limit < limit) {
+          fetchedLimitByTarget.set(tKey, { limit, epoch });
+        }
+        for (const project of cwdProjects.get(cwd) ?? []) {
+          affectedProjects.add(project);
+        }
+      }
+      for (const project of affectedProjects) {
+        rebuildProjectRemoteHistory(project);
+      }
+    },
+  });
+
+  // 监听主机连接状态切换：新连上递增连接代次，断开时取消排队并清理该主机缓存。
+  watch(
+    () =>
+      Object.entries(remote.hostStates.value)
+        .map(([id, st]) => `${id}:${st.status}`)
+        .sort()
+        .join(","),
+    () => {
+      const currentHosts = new Set(Object.keys(remote.hostStates.value));
+      for (const hostId of new Set([...prevHostStatus.keys(), ...currentHosts])) {
+        const nextStatus = remote.hostStates.value[hostId]?.status ?? "disconnected";
+        const prevStatus = prevHostStatus.get(hostId);
+        if (nextStatus === prevStatus) continue;
+        prevHostStatus.set(hostId, nextStatus);
+        if (nextStatus === "connected") {
+          hostConnectEpoch.set(hostId, (hostConnectEpoch.get(hostId) ?? 0) + 1);
+        } else {
+          scheduler.cancelHost(hostId);
+          for (const key of Array.from(fetchedLimitByTarget.keys())) {
+            if (key.startsWith(`${hostId}|`)) fetchedLimitByTarget.delete(key);
+          }
+          for (const key of Array.from(inflightLimitByTarget.keys())) {
+            if (key.startsWith(`${hostId}|`)) inflightLimitByTarget.delete(key);
+          }
+          for (const key of Array.from(remoteGroupsByScan.keys())) {
+            if (key.startsWith(`${hostId}|`)) remoteGroupsByScan.delete(key);
+          }
+          for (const key of Object.keys(remoteReadableIds)) {
+            if (key.startsWith(`${hostId}|`)) delete remoteReadableIds[key];
+          }
+          for (const [project, targets] of projectTargetList) {
+            if (targets.some(item => item.hostId === hostId)) {
+              rebuildProjectRemoteHistory(project);
+            }
+          }
+        }
+      }
+    },
+    { immediate: true },
+  );
+
+  /**
+   * 按已绑定工作区同步远端可读主会话：连上远程主机后默认每个绑定工作区只验证前 10 条主会话（已由用户展开的工程沿用展开条数），
+   * 按主机与工作区分组批量验证，当前激活工程优先调度，其余按主机实时连接状况自适应并发。
+   */
+  function syncBoundHistories(
+    entries: readonly BoundWorkspaceEntry[],
+    options: { activeProject?: string; force?: boolean } = {},
+  ) {
+    const nextByProject = new Map<string, RemoteHistoryTarget[]>();
+    for (const entry of entries) {
+      const cwd = normalizeRemoteCwd(entry.cwd);
+      if (!entry.project || !entry.hostId || !cwd.startsWith("/")) continue;
+      let list = nextByProject.get(entry.project);
+      if (!list) {
+        list = [];
+        nextByProject.set(entry.project, list);
+      }
+      if (!list.some(item => item.hostId === entry.hostId && item.cwd === cwd)) {
+        list.push({ hostId: entry.hostId, cwd });
+      }
+    }
+
+    // 清理已不再有任何绑定工作区的工程缓存（已手动展开过的工程保留其目标直至显式清除或主机断开）。
+    for (const project of Array.from(projectTargetList.keys())) {
+      if (!nextByProject.has(project) && !expandedProjects.has(project)) {
+        projectTargetList.delete(project);
+        remoteHistoryByProject[project] = [];
+        remoteHasMoreByProject[project] = false;
+      }
+    }
+
+    for (const [project, targets] of nextByProject) {
+      // 保留用户展开工程时额外纳入的目录目标，同时并入最新绑定工作区。
+      if (expandedProjects.has(project)) {
+        const merged = [...targets];
+        for (const old of projectTargetList.get(project) ?? []) {
+          if (!merged.some(item => item.hostId === old.hostId && item.cwd === old.cwd)) {
+            merged.push(old);
+          }
+        }
+        projectTargetList.set(project, merged);
+      } else {
+        projectTargetList.set(project, targets);
+      }
+      rebuildProjectRemoteHistory(project);
+    }
+
+    if (options.force) {
+      fetchedLimitByTarget.clear();
+      inflightLimitByTarget.clear();
+    }
+
+    for (const [project, targets] of projectTargetList) {
+      const limit = expandedProjects.has(project) ? remoteExpandedHistoryLimit : remoteDefaultHistoryLimit;
+      const priority: 0 | 1 = project === options.activeProject ? 0 : 1;
+      for (const target of targets) {
+        if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+        const epoch = hostConnectEpoch.get(target.hostId) ?? 1;
+        const tKey = targetKey(target.hostId, target.cwd);
+        const done = fetchedLimitByTarget.get(tKey);
+        if (!options.force && done && done.epoch === epoch && done.limit >= limit) continue;
+        const running = inflightLimitByTarget.get(tKey);
+        if (!options.force && running && running.epoch === epoch && running.limit >= limit) continue;
+        inflightLimitByTarget.set(tKey, { limit, epoch });
+        scheduler.enqueue({
+          hostId: target.hostId,
+          cwd: target.cwd,
+          project,
+          limit,
+          priority,
+          epoch,
+          onSettled: () => {
+            const cur = inflightLimitByTarget.get(tKey);
+            if (cur && cur.epoch === epoch && cur.limit <= limit) {
+              inflightLimitByTarget.delete(tKey);
+            }
+          },
+        });
+      }
+    }
+  }
+
+  /** 用户在左栏点击某工程的「展开更多」：高优先级按需读取该工程的其余远端主会话。 */
+  async function expandProjectHistory(project: string, targets: readonly RemoteHistoryTarget[]) {
+    if (!project) return;
+    expandedProjects.add(project);
+    const merged: RemoteHistoryTarget[] = [...(projectTargetList.get(project) ?? [])];
+    for (const target of targets) {
+      const cwd = normalizeRemoteCwd(target.cwd);
+      if (!target.hostId || !cwd.startsWith("/")) continue;
+      if (!merged.some(item => item.hostId === target.hostId && item.cwd === cwd)) {
+        merged.push({ hostId: target.hostId, cwd });
+      }
+    }
+    projectTargetList.set(project, merged);
+
+    const pending: Promise<void>[] = [];
+    for (const target of merged) {
+      if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+      const epoch = hostConnectEpoch.get(target.hostId) ?? 1;
+      const prev = fetchedLimitByTarget.get(targetKey(target.hostId, target.cwd));
+      if (prev && prev.epoch === epoch && prev.limit >= remoteExpandedHistoryLimit) continue;
+      pending.push(
+        new Promise<void>(resolve => {
+          scheduler.enqueue({
+            hostId: target.hostId,
+            cwd: target.cwd,
+            project,
+            limit: remoteExpandedHistoryLimit,
+            priority: 0,
+            epoch,
+            onSettled: resolve,
+          });
+        }),
+      );
+    }
+
+    if (!pending.length) {
+      rebuildProjectRemoteHistory(project);
+      return;
+    }
+    loadingMoreByProject[project] = true;
+    try {
+      await Promise.all(pending);
+    } finally {
+      loadingMoreByProject[project] = false;
+    }
+  }
+
+  function hasMoreForProject(project: string): boolean {
+    return Boolean(remoteHasMoreByProject[project]);
+  }
+
+  function dispose() {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = undefined;
+    }
+    scheduler.dispose();
+  }
+
+  /** 判断一条索引会话是否应出现在左栏：只保留确认可读（或正在发送/运行中）的会话，过滤无历史信息的空对话。 */
+  function isSessionReadableForRail(session: HarnessCcSession): boolean {
+    const adapter = sessionAdapter(session);
+    const open = isOpen(session);
+    const activeRun =
+      Boolean(startPhases[session.sessionId]) ||
+      pendingFirst.value?.sessionId === session.sessionId ||
+      sendingKeys.has(session.sessionId) ||
+      (open && (terminalOf(session)?.agent.state === "working" || terminalOf(session)?.agent.state === "awaitingHuman"));
+    if (activeRun) return true;
+    if (emptyCheckedIds.has(session.sessionId)) return false;
+    if (session.hasHistory === false) return false;
+    const scan = remoteReadableIds[scanKey(session.hostId, adapter, session.cwd)];
+    if (scan) {
+      const effectiveId = session.lastSessionId ?? session.sessionId;
+      if (scan.ids.has(effectiveId)) return true;
+      // 远端未截断扫描结果里查无此会话，说明远端记录为空或已不存在，左栏不再列出
+      if (!scan.truncated && !open) return false;
+    }
+    return true;
+  }
+
+  /** 左栏历史列表项（合并已索引且可读的会话与从已连接远程主机发现的可读历史会话）。 */
   function historyItemsForProject(project: string): HarnessAgentHistory[] {
-    return sessionsForProject(project).map(item => ({
-      file: ccFileKey(item.sessionId),
-      name: title(item),
-      modified: new Date(item.updatedAt).toISOString(),
-      messageCount: 1,
-      kernel: "tui:claudeCode",
-    }));
+    const merged: HarnessCcSession[] = [];
+    const seen = new Set<string>();
+    for (const item of sessionsForProject(project)) {
+      if (!isSessionReadableForRail(item)) continue;
+      merged.push(item);
+      seen.add(item.sessionId);
+      if (item.lastSessionId) seen.add(item.lastSessionId);
+    }
+    for (const item of remoteHistoryByProject[project] ?? []) {
+      const adapter = sessionAdapter(item);
+      if (seen.has(item.sessionId)) continue;
+      if (hiddenHistorySet.value.has(hiddenHistoryKey(item.hostId, adapter, item.sessionId))) continue;
+      if (emptyCheckedIds.has(item.sessionId)) continue;
+      if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
+      merged.push(item);
+      seen.add(item.sessionId);
+    }
+    return merged.map(item => {
+      const adapter = sessionAdapter(item);
+      return {
+        file: tuiFileKey(adapter, item.sessionId),
+        name: title(item),
+        modified: new Date(item.updatedAt).toISOString(),
+        messageCount: 1,
+        kernel: adapter === "agy" ? "tui:agy" : "tui:claudeCode",
+        remoteConnected: isConnected(item),
+      };
+    });
   }
 
   // —— 会话记录 ——
 
   let detach: (() => void) | undefined;
   let attachedTerminal = "";
+  // 同一 `(sessionId, terminalId)` 正在拉取末页时合并并发请求，避免重复发 SSH 短命令。
+  const loadingPages = new Map<string, Promise<void>>();
 
-  /** 一页会话记录：终端开着读终端的，已结束的按索引读。 */
-  function fetchPage(sessionId: string, state: CcConversation, before?: number) {
-    return state.ended ? api.ccConversationPage(sessionId, before, pageLimit) : api.conversationPage(state.terminalId, before, pageLimit);
+  /** 一页会话记录：终端开着读终端的，已结束的按索引读；未入索引的远端历史带上主机、适配器与目录线索直读。 */
+  function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit, after?: number) {
+    if (!state.ended) return api.conversationPage(state.terminalId, before, limit, after);
+    if (isIndexed(sessionId)) return api.ccConversationPage(sessionId, before, limit, after);
+    const session = sessionById(sessionId);
+    const lookup = session
+      ? { hostId: session.hostId, adapter: sessionAdapter(session), cwd: session.cwd || undefined }
+      : undefined;
+    return api.ccConversationPage(sessionId, before, limit, after, lookup);
   }
 
-  async function loadPage(sessionId: string) {
+  /** 增量追平已有缓存：保留当前画面不闪加载态，仅拉取 `endOffset` 之后的新条目（后端命中内存热缓存时 0 次 SSH）。 */
+  function syncDelta(sessionId: string) {
     const state = conversations[sessionId];
-    if (!state) return;
+    if (!state || !state.path) return loadPage(sessionId);
     const terminalId = state.terminalId;
+    const ended = state.ended;
+    const key = `${sessionId}|${terminalId}|${ended ? "ended" : "live"}`;
+    const inflight = loadingPages.get(key);
+    if (inflight) return inflight;
+    const after = state.endOffset;
+    const prevPath = state.path;
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        const page = await fetchPage(sessionId, state, undefined, initialPageLimit, after);
+        if (conversations[sessionId] !== state || state.terminalId !== terminalId || state.ended !== ended) return;
+        if (page.path !== prevPath || page.endOffset < after) {
+          // 离开期间换了文件（`/clear`、`/resume`）或文件被截断重写：替换成最新末页并递增值代次
+          const generation = state.generation + 1;
+          Object.assign(state, {
+            path: page.path,
+            entries: tagged(page.entries, generation),
+            startOffset: page.startOffset,
+            endOffset: page.endOffset,
+            hasMore: page.hasMore,
+            meta: mergeMeta({}, page.meta),
+            error: "",
+            generation,
+          });
+          inspectConversationEntries(sessionId, state, false);
+          return;
+        }
+        if (page.startOffset !== after && page.startOffset > state.endOffset) {
+          // 增量过大或后端热缓存已滑过：后端已回退返回最新末页，整体替换
+          Object.assign(state, {
+            entries: tagged(page.entries, state.generation),
+            startOffset: page.startOffset,
+            endOffset: page.endOffset,
+            hasMore: page.hasMore,
+            meta: mergeMeta(state.meta, page.meta),
+            error: "",
+          });
+          inspectConversationEntries(sessionId, state, false);
+          return;
+        }
+        const fresh = page.entries.filter(entry => entry.offset >= state.endOffset);
+        if (fresh.length) state.entries = [...state.entries, ...tagged(fresh, state.generation)];
+        state.endOffset = Math.max(state.endOffset, page.endOffset);
+        state.meta = mergeMeta(state.meta, page.meta);
+        state.error = "";
+        inspectConversationEntries(sessionId, state, false);
+      } catch {
+        // 增量追平失败不影响已有缓存展示；后续推送若出现缺口会自动再追平
+      } finally {
+        if (loadingPages.get(key) === job) loadingPages.delete(key);
+      }
+    })();
+    loadingPages.set(key, job);
+    return job;
+  }
+
+  function loadPage(sessionId: string) {
+    const state = conversations[sessionId];
+    if (!state) return Promise.resolve();
+    const terminalId = state.terminalId;
+    const key = `${sessionId}|${terminalId}|${state.ended ? "ended" : "live"}`;
+    const inflight = loadingPages.get(key);
+    if (inflight) return inflight;
     state.loading = true;
-    try {
-      const page = await fetchPage(sessionId, state);
-      if (conversations[sessionId] !== state || state.terminalId !== terminalId) return;
-      const generation = state.path && state.path !== page.path ? state.generation + 1 : state.generation;
-      Object.assign(state, {
-        path: page.path,
-        entries: tagged(page.entries, generation),
-        startOffset: page.startOffset,
-        endOffset: page.endOffset,
-        hasMore: page.hasMore,
-        meta: mergeMeta(state.meta, page.meta),
-        error: "",
-        generation,
-      });
-    } catch (error) {
-      // 新会话在首条消息之前没有会话记录：保持空列表，等推送
-      if (!state.entries.length) state.error = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE" ? "" : api.errorMessage(error, "读取会话记录失败");
-    } finally {
-      state.loading = false;
-    }
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        const page = await fetchPage(sessionId, state);
+        if (conversations[sessionId] !== state || state.terminalId !== terminalId) return;
+        const generation = state.path && state.path !== page.path ? state.generation + 1 : state.generation;
+        Object.assign(state, {
+          path: page.path,
+          entries: tagged(page.entries, generation),
+          startOffset: page.startOffset,
+          endOffset: page.endOffset,
+          hasMore: page.hasMore,
+          meta: mergeMeta(state.meta, page.meta),
+          error: "",
+          generation,
+        });
+        inspectConversationEntries(sessionId, state, true);
+      } catch (error) {
+        // 新会话在首条消息之前没有会话记录：保持空列表，等推送；已结束会话确认无记录时标记为空并从左栏剔除
+        const unavailable = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE";
+        if (unavailable && state.ended && !state.entries.length) markEmptyHistory(sessionId);
+        if (!state.entries.length) state.error = unavailable ? "" : api.errorMessage(error, "读取会话记录失败");
+      } finally {
+        state.loading = false;
+        if (loadingPages.get(key) === job) loadingPages.delete(key);
+      }
+    })();
+    loadingPages.set(key, job);
+    return job;
   }
 
   async function loadOlder() {
@@ -317,7 +1038,7 @@ export function createCcStore(remote: RemoteSession) {
     if (!state || !state.hasMore || state.loadingOlder) return;
     state.loadingOlder = true;
     try {
-      const page = await fetchPage(sessionId, state, state.startOffset);
+      const page = await fetchPage(sessionId, state, state.startOffset, olderPageLimit);
       if (page.path !== state.path) return;
       const known = new Set(state.entries.map(entry => entry.id));
       const older = tagged(page.entries, state.generation).filter(entry => !known.has(entry.id));
@@ -336,7 +1057,7 @@ export function createCcStore(remote: RemoteSession) {
     const state = conversations[sessionId];
     if (!state) return;
     if (event.type === "resync") {
-      void loadPage(sessionId);
+      void (state.path ? syncDelta(sessionId) : loadPage(sessionId));
       return;
     }
     if (event.type === "term.live") {
@@ -374,13 +1095,14 @@ export function createCcStore(remote: RemoteSession) {
       return;
     }
     if (event.fromOffset > state.endOffset) {
-      void loadPage(sessionId);
+      void syncDelta(sessionId);
       return;
     }
     const fresh = event.entries.filter(entry => entry.offset >= state.endOffset);
     if (fresh.length) state.entries = [...state.entries, ...tagged(fresh, state.generation)];
     state.endOffset = Math.max(state.endOffset, event.nextOffset);
     state.meta = mergeMeta(state.meta, event.meta);
+    if (fresh.length) inspectConversationEntries(sessionId, state, false);
   }
 
   function attach(sessionId: string, terminalId: string) {
@@ -388,6 +1110,19 @@ export function createCcStore(remote: RemoteSession) {
     detach?.();
     attachedTerminal = terminalId;
     const existing = conversations[sessionId];
+    if (existing && existing.path) {
+      // 命中前端内存缓存：立即沿用现有列表不闪加载态，后台只按偏移增量追平
+      const changedTerminal = existing.terminalId !== terminalId;
+      existing.terminalId = terminalId;
+      existing.ended = false;
+      if (changedTerminal) {
+        existing.live = null;
+        existing.liveSeq = 0;
+      }
+      detach = remote.attachConversation(terminalId, event => onFeed(sessionId, event));
+      void syncDelta(sessionId);
+      return;
+    }
     if (!existing || existing.terminalId !== terminalId) conversations[sessionId] = emptyConversation(terminalId);
     detach = remote.attachConversation(terminalId, event => onFeed(sessionId, event));
     void loadPage(sessionId);
@@ -399,10 +1134,17 @@ export function createCcStore(remote: RemoteSession) {
     attachedTerminal = "";
   }
 
-  /** 终端已结束的会话：主机连着就按索引读末页（不推送）；没连上时先空着，连上后再读。 */
+  /** 终端已结束的会话：主机连着就按索引读末页（不推送）；已有缓存时保留列表仅补齐末尾增量。 */
   function openEnded(sessionId: string) {
     const existing = conversations[sessionId];
     if (existing?.ended && (existing.loading || existing.path)) return;
+    if (existing && existing.path && existing.entries.length) {
+      existing.ended = true;
+      existing.terminalId = "";
+      existing.live = null;
+      void syncDelta(sessionId);
+      return;
+    }
     const state = emptyConversation("");
     state.ended = true;
     conversations[sessionId] = state;
@@ -432,28 +1174,31 @@ export function createCcStore(remote: RemoteSession) {
     { immediate: true },
   );
 
-  // `/clear` 换了文件：记下最新的 CC 会话 id，之后读历史与续接都用它（§6.2）
+  // `/clear`、`/new` 换文件或 `agy` 首条消息生成真实 UUID 后：记下最新会话 id，之后读历史与续接都用它（§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.path] as const,
     ([sessionId, path]) => {
       const session = sessions.value.find(item => item.sessionId === sessionId);
-      const latest = path?.split("/").at(-1)?.replace(/\.jsonl$/, "");
-      if (!session || !latest || !/^[0-9a-f-]{8,64}$/i.test(latest) || latest === (session.lastSessionId ?? session.sessionId)) return;
+      const latest = extractTranscriptSessionId(path);
+      if (!session || !latest || latest === (session.lastSessionId ?? session.sessionId)) return;
       session.lastSessionId = latest === session.sessionId ? undefined : latest;
       void api.patchCcSession(session.sessionId, { lastSessionId: latest }).catch(() => undefined);
     },
   );
 
-  // 标题跟随会话记录的 `ai-title`（只写本机索引里的标题，§6.2）
+  // 标题跟随会话记录与远端标题索引（`ai-title` / `custom-title` / `agy` `conversation_summaries.db`，只回写本机索引，§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.meta.title] as const,
     ([sessionId, metaTitle]) => {
-      const session = sessions.value.find(item => item.sessionId === sessionId);
+      const session = sessionById(sessionId);
       const next = metaTitle?.trim();
       if (!session || !next || next === session.title) return;
       session.title = next;
-      void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      if (isIndexed(session.sessionId)) {
+        void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      }
     },
+    { immediate: true },
   );
 
   // —— 发送 ——
@@ -476,14 +1221,10 @@ export function createCcStore(remote: RemoteSession) {
     else delete startPhases[key];
   }
 
-  function setStartError(key: string, message: string) {
-    if (message) startErrors[key] = message;
-    else delete startErrors[key];
-  }
-
-  /** 清掉当前会话上次启动或接入失败的提示（再次发送前）。 */
-  function clearStartError() {
-    setStartError(activeSessionId.value, "");
+  function warnStartFailure(message: string, code?: string) {
+    if (!message) return;
+    if (code === "SESSION_LIMIT") toast.warning({ message, duration: 6000, showClose: true });
+    else toast.warning(message);
   }
 
   /**
@@ -535,6 +1276,23 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 正在直接切换模型或思考强度：期间选择器不在中栏弹卡片。 */
   const switchingModel = ref(false);
+  /** 正在按需读取某主机 Claude Code `/usage` 面板：期间暂不把瞬时 `/usage` 浮窗当中栏对话框提示。 */
+  const checkingUsageHosts = reactive<Record<string, number>>({});
+
+  function markCheckingUsage(hostId: string, active: boolean) {
+    if (!hostId) return;
+    if (active) {
+      checkingUsageHosts[hostId] = (checkingUsageHosts[hostId] ?? 0) + 1;
+    } else {
+      const next = (checkingUsageHosts[hostId] ?? 0) - 1;
+      if (next <= 0) delete checkingUsageHosts[hostId];
+      else checkingUsageHosts[hostId] = next;
+    }
+  }
+
+  function isCheckingUsage(hostId: string | undefined): boolean {
+    return Boolean(hostId && (checkingUsageHosts[hostId] ?? 0) > 0);
+  }
 
   /**
    * 直接切换模型与（或）思考强度（§6.6）：后端打开 `/model`、移到目标、`←` / `→` 调强度、按 `s`（只改本会话）。
@@ -547,9 +1305,22 @@ export function createCcStore(remote: RemoteSession) {
     try {
       const result = await composeActive({ switchModel: target });
       if (result.ok && session) {
-        rememberModels(session.hostId, result.outcome.models ?? []);
+        const adapter = sessionAdapter(session);
+        rememberModels(session.hostId, result.outcome.models ?? [], adapter);
+        if (result.outcome.effortLevels !== undefined) {
+          rememberModelEfforts(session.hostId, result.outcome.model, result.outcome.effortLevels, adapter);
+        }
         const state = conversations[session.sessionId];
-        if (state) state.meta = mergeMeta(state.meta, { model: result.outcome.model, effort: result.outcome.effort ?? (target.effort ? undefined : state.meta.effort) });
+        if (state) {
+          const unsupported = result.outcome.effortLevels !== undefined && result.outcome.effortLevels.length === 0;
+          const nextEffort = unsupported
+            ? undefined
+            : result.outcome.effort ?? (target.model || target.effort ? undefined : state.meta.effort);
+          state.meta = {
+            ...mergeMeta(state.meta, { model: result.outcome.model }),
+            effort: nextEffort,
+          };
+        }
       }
       return result;
     } finally {
@@ -563,12 +1334,22 @@ export function createCcStore(remote: RemoteSession) {
   const agentIds = computed(() => {
     const map = new Map<string, string>();
     for (const entry of activeConversation.value?.entries ?? []) {
-      if (entry.kind !== "toolResult") continue;
-      const agentId = entry.extra?.agentId;
-      if (typeof agentId === "string" && agentId) map.set(entry.toolUseId, agentId);
+      if (entry.kind === "toolResult") {
+        const agentId = entry.extra?.agentId;
+        if (typeof agentId === "string" && agentId) map.set(entry.toolUseId, agentId);
+      } else if (entry.kind === "taskNotification" && entry.taskKind === "subagent" && entry.toolUseId && entry.taskId) {
+        map.set(entry.toolUseId, entry.taskId);
+      }
     }
     return map;
   });
+
+  /** 按偏移取当前会话文件里某一行的完整条目（不截断，供查看完整子代理 / 后台任务输出）。 */
+  async function loadConversationItem(offset: number, index: number): Promise<HarnessConvEntry | null> {
+    const terminal = liveTerminalId.value ? activeTerminal.value : undefined;
+    if (!terminal) return null;
+    return api.conversationItem(terminal.terminalId, offset, index);
+  }
 
   const subagents = reactive<Record<string, CcSubagentView>>({});
 
@@ -596,6 +1377,7 @@ export function createCcStore(remote: RemoteSession) {
       const result = await api.conversationSubagent(terminal.terminalId, agentId);
       state.entries = result.entries;
       state.truncated = result.truncated;
+      state.meta = result.meta;
     } catch (error) {
       state.error = api.errorMessage(error, "读取子代理记录失败");
     } finally {
@@ -605,30 +1387,28 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 接入已有终端与远端历史（TV5） ——
 
-  /** 主机上开着、里面在运行 Claude Code、还没被中栏认领的终端（右栏手动开的或手动启动的 CC）。 */
-  function attachableTerminals(hostId: string): HarnessRemoteTerminal[] {
+  /** 主机上开着、里面在运行指定 CLI、还没被中栏认领的终端（右栏手动开的或手动启动的 CC / agy）。 */
+  function attachableTerminals(hostId: string, adapter: HarnessCcAdapter = "claudeCode"): HarnessRemoteTerminal[] {
     const claimed = new Set(sessions.value.map(item => item.terminalId).filter(Boolean));
-    return remote.terminals.value.filter(item => item.hostId === hostId && item.status === "running" && item.agent.adapter === "claudeCode" && !claimed.has(item.terminalId));
+    return remote.terminals.value.filter(item => item.hostId === hostId && item.status === "running" && item.agent.adapter === adapter && !claimed.has(item.terminalId));
   }
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
-    const key = activeSessionId.value;
-    setStartError(key, "");
     try {
       const session = await api.attachCcSession({ terminalId, project });
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
       activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
-      setStartError(key, api.errorMessage(error, "接入这个终端失败"));
+      warnStartFailure(api.errorMessage(error, "接入这个终端失败"), api.errorCode(error));
       return undefined;
     }
   }
 
-  /** 远端某目录下最近的 CC 会话（续接用）。 */
-  function history(hostId: string, cwd: string): Promise<HarnessCcHistory> {
-    return api.ccHistory(hostId, cwd);
+  /** 远端最近的 CC（按目录）或 Antigravity（按主机或按目录）可读历史会话（续接用）。 */
+  function history(hostId: string, cwd: string, adapter: HarnessCcAdapter = "claudeCode", filterByCwd?: boolean): Promise<HarnessCcHistory> {
+    return api.ccHistory(hostId, cwd, adapter, filterByCwd);
   }
 
   // —— 新建 ——
@@ -659,42 +1439,58 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   /**
-   * 在所选主机与远端目录新开受管 tmux 终端运行 CC，等它空闲后经 compose 发出第一条消息（§6.2）。
-   * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时 `startError` 给出原因。
+   * 在所选主机与远端目录新开受管 tmux 终端运行 CC 或 agy，等它空闲后经 compose 发出第一条消息（§6.2）。
+   * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时经顶部提醒提示原因。
    */
   async function create(input: {
     hostId: string;
     cwd: string;
+    adapter?: HarnessCcAdapter;
     project?: string;
     text: string;
     resume?: string;
-    /** 续接的是索引里的哪个会话（左栏里它被新条目替换）。 */
+    /** 续接远端发现的历史会话时沿用其既有标题。 */
+    title?: string;
+    /** 续接的是索引或发现列表里的哪个会话（左栏里它被新条目替换）。 */
     replaces?: string;
     launch?: CcLaunchChoice;
     /** 终端开好后上传附件，返回远端路径。 */
     upload?: (terminalId: string) => Promise<string[]>;
-    /** 会话已建好、第一条消息却没发出去（启动超时、CC 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
+    /** 会话已建好、第一条消息却没发出去（启动超时、CLI 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
     onUnsent?: (sessionId: string) => void;
   }): Promise<string | undefined> {
+    const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
+    const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
     const openingKey = activeSessionId.value;
-    setStartError(openingKey, "");
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
       session = await api.createCcSession({
         hostId: input.hostId,
         cwd: input.cwd,
+        adapter,
         project: input.project,
         resume: input.resume,
-        model: launchModel(input.launch?.model),
+        model: launchModel(input.launch?.model, adapter),
         effort: input.launch?.effort,
       });
     } catch (error) {
       setStartPhase(openingKey, "");
-      setStartError(openingKey, api.errorMessage(error, "在远端启动 Claude Code 失败"));
+      warnStartFailure(api.errorMessage(error, `在远端启动 ${cliName} 失败`), api.errorCode(error));
       return undefined;
     }
     setStartPhase(openingKey, "");
+    if (input.resume) {
+      unhideHistoryEntries([hiddenHistoryKey(input.hostId, adapter, input.resume), hiddenHistoryKey(input.hostId, adapter, session.sessionId)]);
+      emptyCheckedIds.delete(input.resume);
+      emptyCheckedIds.delete(session.sessionId);
+    }
+    if (!session.title && input.title?.trim()) {
+      session.title = input.title.trim();
+      void api.patchCcSession(session.sessionId, { title: session.title }).catch(() => undefined);
+    }
+    removeDiscovered(session.sessionId);
+    if (input.replaces) removeDiscovered(input.replaces);
     const key = session.sessionId;
     if (input.replaces && input.replaces !== session.sessionId) {
       delete conversations[input.replaces];
@@ -711,7 +1507,7 @@ export function createCcStore(remote: RemoteSession) {
     if (started !== "idle" || !terminalId) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      setStartError(key, started === "gone" ? "远端的 Claude Code 已退出，请在终端里查看原因" : "等待 Claude Code 启动超时，请在终端里查看");
+      warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
       input.onUnsent?.(key);
       return key;
     }
@@ -722,7 +1518,7 @@ export function createCcStore(remote: RemoteSession) {
     } catch (error) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      setStartError(key, api.errorMessage(error, "上传附件失败"));
+      warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
       input.onUnsent?.(key);
       return key;
     }
@@ -730,22 +1526,24 @@ export function createCcStore(remote: RemoteSession) {
     setStartPhase(key, "");
     pendingFirst.value = null;
     if (!result.ok) {
-      setStartError(key, result.message);
+      warnStartFailure(result.message, result.code);
       input.onUnsent?.(key);
     }
     return key;
   }
 
-  /** 续接已结束的会话：在原主机与目录以 `--resume`（`/clear` 后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
+  /** 续接已结束的会话（含从远端历史发现的只读会话）：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
   function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
-    const session = sessions.value.find(item => item.sessionId === sessionId);
+    const session = sessionById(sessionId);
     if (!session) return Promise.resolve(undefined);
     return create({
       hostId: session.hostId,
       cwd: session.cwd,
+      adapter: sessionAdapter(session),
       project: session.project,
       text: input.text ?? "",
       resume: session.lastSessionId ?? session.sessionId,
+      title: session.title || undefined,
       replaces: session.sessionId,
       launch: input.launch,
       upload: input.upload,
@@ -759,24 +1557,34 @@ export function createCcStore(remote: RemoteSession) {
 
   function clearActive() {
     activeSessionId.value = "";
-    setStartError("", "");
   }
 
   async function remove(sessionId: string, kill: boolean) {
-    await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
-    sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
+    const target = sessionById(sessionId);
+    const indexed = isIndexed(sessionId);
+    if (indexed) {
+      await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
+      sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
+    }
+    if (target) {
+      const adapter = sessionAdapter(target);
+      const keys = [hiddenHistoryKey(target.hostId, adapter, target.sessionId)];
+      if (target.lastSessionId) keys.push(hiddenHistoryKey(target.hostId, adapter, target.lastSessionId));
+      hideHistoryEntries(keys);
+    }
+    removeDiscovered(sessionId);
     delete conversations[sessionId];
-    setStartError(sessionId, "");
     drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
   }
 
   return {
-    sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
-    load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
-    agentIds, subagentOf, loadSubagent, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
-    terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,
+    sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
+    startPhase, sendingKeys, drafts, replacements, pendingFirst,
+    load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
+    select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
+    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
+    terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }
 

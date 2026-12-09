@@ -785,11 +785,22 @@ struct ClientPublishThrottle {
     lastPublishedAt: u64,
 }
 
+struct CachedMemoryAccessToken {
+    token: Zeroizing<String>,
+    expiresAt: u64,
+    issuer: String,
+    userId: String,
+    sid: String,
+    tenant: Tenant,
+    epoch: u64,
+}
+
 struct InnerState {
     loaded: Option<VaultStateFile>,
     refreshBlockedIssuers: HashSet<String>,
     uncertainExchangeIssuers: HashSet<String>,
     refreshCooldowns: HashMap<String, RefreshCooldown>,
+    accessTokenCache: HashMap<DesktopAudience, CachedMemoryAccessToken>,
     activePending: Option<PendingLoginSession>,
     nextPendingId: u64,
     gatewayModelsCache: Option<CachedGatewayModels>,
@@ -853,6 +864,7 @@ impl DesktopAccountAuthority {
                 refreshBlockedIssuers: HashSet::new(),
                 uncertainExchangeIssuers: HashSet::new(),
                 refreshCooldowns: HashMap::new(),
+                accessTokenCache: HashMap::new(),
                 activePending: None,
                 nextPendingId: 1,
                 gatewayModelsCache: None,
@@ -982,14 +994,14 @@ impl DesktopAccountAuthority {
             Ok(()) => {
                 state.legacyResetPending = false;
                 if let Err(err) = self.writeVaultState(state) {
-                    eprintln!(
+                    tracing::warn!(
                         "[desktopAccount] failed to clear legacyResetPending flag: {}",
                         err.code()
                     );
                 }
             }
             Err(err) => {
-                eprintln!(
+                tracing::warn!(
                     "[desktopAccount] deferred R2 legacy active state reset failed (will retry): {}",
                     err.code()
                 );
@@ -1030,6 +1042,25 @@ impl DesktopAccountAuthority {
         let handle = self
             .vault
             .bindRecordChunkedAsync(binding, Zeroizing::new(secret))
+            .await
+            .map_err(DesktopAccountError::fromVault)?;
+        self.vault
+            .authorizeRecordChunkedAsync(&handle, binding)
+            .await
+            .map_err(DesktopAccountError::fromVault)?;
+        Ok(handle.toWire())
+    }
+
+    async fn replaceToken(
+        &self,
+        existingWireHandle: Option<&str>,
+        binding: &str,
+        secret: String,
+    ) -> Result<String, DesktopAccountError> {
+        let existing = existingWireHandle.and_then(|wire| CredentialHandle::fromWire(wire).ok());
+        let handle = self
+            .vault
+            .replaceRecordChunkedAsync(existing.as_ref(), binding, Zeroizing::new(secret))
             .await
             .map_err(DesktopAccountError::fromVault)?;
         self.vault
@@ -1177,6 +1208,7 @@ impl DesktopAccountAuthority {
         inner.gatewayModelsCache = None;
         inner.sameAccountCache = None;
         inner.refreshCooldowns.clear();
+        inner.accessTokenCache.clear();
         let removedAccount = {
             let state = inner.loaded.as_mut().expect("loaded");
             state.account.take()
@@ -1706,29 +1738,17 @@ impl DesktopAccountAuthority {
         };
         let gatewayExpiresAt =
             (gatewayClaims.exp * 1000).min(now.saturating_add(tokenRes.expires_in * 1000));
+        let gatewayTokenVal = Zeroizing::new(tokenRes.access_token);
 
-        // Bind all new tokens into OS keychain before acquiring stateLock to commit.
+        // Bind durable tokens into OS keychain before acquiring stateLock to commit.
+        // Short-lived access tokens stay in Rust memory (`accessTokenCache`); `refreshTokenHandle`
+        // already serves logout/revocation without writing a duplicate `revocationTokenHandle`.
         let idTokenHandle = match self
             .bindToken(&bindingForIdToken(&self.issuer), idToken)
             .await
         {
             Ok(h) => h,
             Err(err) => {
-                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
-                    .await;
-                return;
-            }
-        };
-        let gatewayTokenHandle = match self
-            .bindToken(
-                &bindingForAccess(&self.issuer, "codaGateway"),
-                tokenRes.access_token,
-            )
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => {
-                self.removeHandleQuietly(&idTokenHandle).await;
                 self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
                     .await;
                 return;
@@ -1741,24 +1761,6 @@ impl DesktopAccountAuthority {
             Ok(h) => h,
             Err(err) => {
                 self.removeHandleQuietly(&idTokenHandle).await;
-                self.removeHandleQuietly(&gatewayTokenHandle).await;
-                self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
-                    .await;
-                return;
-            }
-        };
-        let revocationTokenHandle = match self
-            .bindToken(
-                &bindingForRevocationToken(&self.issuer),
-                refreshToken.clone(),
-            )
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => {
-                self.removeHandleQuietly(&idTokenHandle).await;
-                self.removeHandleQuietly(&gatewayTokenHandle).await;
-                self.removeHandleQuietly(&refreshTokenHandle).await;
                 self.failExchangeAndRevoke(pendingId, epoch, &refreshToken, err.message())
                     .await;
                 return;
@@ -1772,9 +1774,7 @@ impl DesktopAccountAuthority {
             .is_some_and(|p| p.id == pendingId);
         if epoch != self.authEpoch.load(Ordering::SeqCst) || !isStillValid {
             self.removeHandleQuietly(&idTokenHandle).await;
-            self.removeHandleQuietly(&gatewayTokenHandle).await;
             self.removeHandleQuietly(&refreshTokenHandle).await;
-            self.removeHandleQuietly(&revocationTokenHandle).await;
             if let Some(state) = inner.loaded.as_mut() {
                 let _ = self.flushPendingRevocations(state).await;
             }
@@ -1787,9 +1787,7 @@ impl DesktopAccountAuthority {
             .is_some()
         {
             self.removeHandleQuietly(&idTokenHandle).await;
-            self.removeHandleQuietly(&gatewayTokenHandle).await;
             self.removeHandleQuietly(&refreshTokenHandle).await;
-            self.removeHandleQuietly(&revocationTokenHandle).await;
             if let Some(state) = inner.loaded.as_mut() {
                 let _ = self.flushPendingRevocations(state).await;
             }
@@ -1812,22 +1810,17 @@ impl DesktopAccountAuthority {
             idTokenHandle,
             idClaims,
             nonce: nonce.to_owned(),
-            accessTokens: VaultAccessTokens {
-                codaGateway: Some(VaultAccessEntry {
-                    tokenHandle: gatewayTokenHandle,
-                    claims: gatewayClaims,
-                    expiresAt: gatewayExpiresAt,
-                }),
-                codaWorkbench: None,
-            },
+            accessTokens: VaultAccessTokens::default(),
             refreshTokenHandle: Some(refreshTokenHandle),
-            revocationTokenHandle: Some(revocationTokenHandle),
+            revocationTokenHandle: None,
         };
         let user = userFromAccount(&newAccount);
         let tenant = newAccount.tenant;
+        let accountSid = newAccount.sid.clone();
 
         inner.refreshBlockedIssuers.remove(&self.issuer);
         inner.refreshCooldowns.clear();
+        inner.accessTokenCache.clear();
         inner.gatewayModelsCache = None;
         inner.sameAccountCache = None;
 
@@ -1860,6 +1853,18 @@ impl DesktopAccountAuthority {
             }
             let _ = self.flushPendingRevocations(state).await;
         }
+        inner.accessTokenCache.insert(
+            DesktopAudience::CodaGateway,
+            CachedMemoryAccessToken {
+                token: gatewayTokenVal,
+                expiresAt: gatewayExpiresAt,
+                issuer: self.issuer.clone(),
+                userId: user.id.clone(),
+                sid: accountSid,
+                tenant,
+                epoch,
+            },
+        );
 
         if let Some(p) = inner.activePending.as_mut()
             && p.id == pendingId
@@ -1879,6 +1884,7 @@ impl DesktopAccountAuthority {
         refreshToken: &str,
         message: &str,
     ) {
+        tracing::warn!("登录换取令牌失败：{message}");
         let mut inner = self.stateLock.lock().await;
         if let Some(state) = inner.loaded.as_mut() {
             let _ = self.flushPendingRevocations(state).await;
@@ -1952,12 +1958,14 @@ impl DesktopAccountAuthority {
     }
 
     pub async fn logout(&self) -> Result<LogoutResult, DesktopAccountError> {
+        tracing::info!("退出登录");
         self.signingOutCount.fetch_add(1, Ordering::SeqCst);
         self.authEpoch.fetch_add(1, Ordering::SeqCst);
 
         let priorUncertain = {
             let mut inner = self.stateLock.lock().await;
             inner.refreshCooldowns.clear();
+            inner.accessTokenCache.clear();
             inner.gatewayModelsCache = None;
             inner.sameAccountCache = None;
             if let Some(p) = inner.activePending.take() {
@@ -1975,6 +1983,7 @@ impl DesktopAccountAuthority {
             self.ensureLoadedLocked(&mut inner).await?;
             inner.refreshBlockedIssuers.remove(&self.issuer);
             inner.refreshCooldowns.clear();
+            inner.accessTokenCache.clear();
 
             let removedAccount = inner.loaded.as_mut().expect("loaded").account.take();
             if let Some(acc) = &removedAccount {
@@ -2009,6 +2018,13 @@ impl DesktopAccountAuthority {
     ) -> Result<(), DesktopAccountError> {
         let mut inner = self.stateLock.lock().await;
         self.ensureLoadedLocked(&mut inner).await?;
+        let shouldDropMem = inner.accessTokenCache.get(&audience).is_some_and(|cached| {
+            expectedTokenSha256
+                .is_none_or(|expectedHash| sha256Hex(cached.token.as_bytes()) == expectedHash)
+        });
+        if shouldDropMem {
+            inner.accessTokenCache.remove(&audience);
+        }
         let Some(acc) = inner.loaded.as_ref().and_then(|s| s.account.as_ref()) else {
             return Ok(());
         };
@@ -2128,7 +2144,10 @@ impl DesktopAccountAuthority {
         }
 
         // Try valid cached access token first.
-        if let Some(cachedToken) = self.tryValidCachedAccess(&account, audience).await? {
+        if let Some(cachedToken) = self
+            .tryValidCachedAccess(inner, &account, audience, epoch)
+            .await?
+        {
             let snapshot = snapshotFromAccount(&self.issuer, &account, epoch);
             let user = userFromAccount(&account);
             return Ok((cachedToken, snapshot, user));
@@ -2177,12 +2196,81 @@ impl DesktopAccountAuthority {
         }
     }
 
-    async fn tryValidCachedAccess(
+    async fn verifyAccessTokenExp(
         &self,
         account: &StoredAccountMetadata,
         audience: DesktopAudience,
+        token: &str,
+    ) -> Result<Option<u64>, DesktopAccountError> {
+        let expected = ExpectedIdentity {
+            sub: &account.userId,
+            sid: &account.sid,
+            tenant: account.tenant,
+        };
+        match audience {
+            DesktopAudience::CodaGateway => {
+                match verifyGatewayAccessToken(
+                    &self.jwks,
+                    &self.ssoOrigin,
+                    &self.issuer,
+                    token,
+                    Some(expected),
+                )
+                .await
+                {
+                    Ok(c) => Ok(Some(c.exp)),
+                    Err(err) if err.status() >= 500 => Err(err),
+                    Err(_) => Ok(None),
+                }
+            }
+            DesktopAudience::CodaWorkbench => {
+                match verifyWorkbenchAccessToken(
+                    &self.jwks,
+                    &self.ssoOrigin,
+                    &self.issuer,
+                    token,
+                    Some(expected),
+                )
+                .await
+                {
+                    Ok(c) => Ok(Some(c.exp)),
+                    Err(err) if err.status() >= 500 => Err(err),
+                    Err(_) => Ok(None),
+                }
+            }
+        }
+    }
+
+    async fn tryValidCachedAccess(
+        &self,
+        inner: &mut InnerState,
+        account: &StoredAccountMetadata,
+        audience: DesktopAudience,
+        epoch: u64,
     ) -> Result<Option<Zeroizing<String>>, DesktopAccountError> {
         let now = nowMillis();
+        if let Some(cached) = inner.accessTokenCache.get(&audience) {
+            let identityMatches = cached.epoch == epoch
+                && cached.issuer == self.issuer
+                && cached.userId == account.userId
+                && cached.sid == account.sid
+                && cached.tenant == account.tenant;
+            if identityMatches && cached.expiresAt > now.saturating_add(accessRefreshWindowMs) {
+                let token = cached.token.clone();
+                let expiresAt = cached.expiresAt;
+                if let Some(verifiedExpSecs) =
+                    self.verifyAccessTokenExp(account, audience, &token).await?
+                {
+                    let effectiveExp = expiresAt.min(verifiedExpSecs * 1000);
+                    if effectiveExp > nowMillis().saturating_add(accessRefreshWindowMs) {
+                        return Ok(Some(token));
+                    }
+                }
+            }
+            inner.accessTokenCache.remove(&audience);
+        }
+
+        // Backward-compatible fallback for legacy Keychain-persisted access tokens.
         let binding = bindingForAccess(&self.issuer, audience.asStr());
         let (handle, expiresAt) = match audience {
             DesktopAudience::CodaGateway => {
@@ -2204,47 +2292,26 @@ impl DesktopAccountAuthority {
         let Ok(token) = self.loadToken(handle, &binding).await else {
             return Ok(None);
         };
-        let expected = ExpectedIdentity {
-            sub: &account.userId,
-            sid: &account.sid,
-            tenant: account.tenant,
-        };
-        let verifiedExpSecs = match audience {
-            DesktopAudience::CodaGateway => {
-                match verifyGatewayAccessToken(
-                    &self.jwks,
-                    &self.ssoOrigin,
-                    &self.issuer,
-                    &token,
-                    Some(expected),
-                )
-                .await
-                {
-                    Ok(c) => c.exp,
-                    Err(err) if err.status() >= 500 => return Err(err),
-                    Err(_) => return Ok(None),
-                }
-            }
-            DesktopAudience::CodaWorkbench => {
-                match verifyWorkbenchAccessToken(
-                    &self.jwks,
-                    &self.ssoOrigin,
-                    &self.issuer,
-                    &token,
-                    Some(expected),
-                )
-                .await
-                {
-                    Ok(c) => c.exp,
-                    Err(err) if err.status() >= 500 => return Err(err),
-                    Err(_) => return Ok(None),
-                }
-            }
+        let Some(verifiedExpSecs) = self.verifyAccessTokenExp(account, audience, &token).await?
+        else {
+            return Ok(None);
         };
         let effectiveExp = expiresAt.min(verifiedExpSecs * 1000);
         if effectiveExp <= nowMillis().saturating_add(accessRefreshWindowMs) {
             return Ok(None);
         }
+        inner.accessTokenCache.insert(
+            audience,
+            CachedMemoryAccessToken {
+                token: token.clone(),
+                expiresAt: effectiveExp,
+                issuer: self.issuer.clone(),
+                userId: account.userId.clone(),
+                sid: account.sid.clone(),
+                tenant: account.tenant,
+                epoch,
+            },
+        );
         Ok(Some(token))
     }
 
@@ -2294,6 +2361,13 @@ impl DesktopAccountAuthority {
         {
             Ok(res) => res,
             Err(err) => {
+                tracing::warn!(
+                    audience = ?audience,
+                    status = ?err.httpStatus,
+                    oauthError = err.oauthError.as_deref().unwrap_or("-"),
+                    permanent = err.permanent,
+                    "刷新登录凭据失败"
+                );
                 if !err.permanent {
                     // Transient failure (429 / 5xx / network): preserve existing refreshToken.
                     if err.httpStatus == Some(429) {
@@ -2352,32 +2426,9 @@ impl DesktopAccountAuthority {
             ));
         }
 
-        // Step 1 (critical): Persist rotated R1 into OS keychain & vaultState FIRST,
-        // and execute R2 legacy active state reset so old R0 on disk can never be reused.
-        let newRefreshHandle = match self
-            .bindToken(
-                &bindingForRefreshToken(&self.issuer),
-                nextRefreshToken.clone(),
-            )
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => return Err((err, None)),
-        };
-        let newRevocationHandle = match self
-            .bindToken(
-                &bindingForRevocationToken(&self.issuer),
-                nextRefreshToken.clone(),
-            )
-            .await
-        {
-            Ok(h) => h,
-            Err(err) => {
-                self.removeHandleQuietly(&newRefreshHandle).await;
-                return Err((err, None));
-            }
-        };
-
+        // Step 1 (critical): Persist rotated R1 into OS keychain FIRST (in-place on the
+        // existing refresh handle to avoid macOS Keychain add+delete churn), and clean up any
+        // legacy duplicate revocation/access handles or pending R2 legacy active state reset.
         let oldRefreshHandle = account.refreshTokenHandle.clone();
         let oldRevocationHandle = account.revocationTokenHandle.clone();
         let oldAudienceHandle = match audience {
@@ -2393,25 +2444,52 @@ impl DesktopAccountAuthority {
                 .map(|e| e.tokenHandle.clone()),
         };
 
+        let newRefreshHandle = if nextRefreshToken.as_str() == refreshToken.as_str() {
+            refreshHandle.clone()
+        } else {
+            match self
+                .replaceToken(
+                    oldRefreshHandle.as_deref(),
+                    &bindingForRefreshToken(&self.issuer),
+                    nextRefreshToken.clone(),
+                )
+                .await
+            {
+                Ok(h) => h,
+                Err(err) => return Err((err, None)),
+            }
+        };
+
+        let refreshHandleChanged = oldRefreshHandle.as_deref() != Some(newRefreshHandle.as_str());
+        let needsStep1Save = refreshHandleChanged
+            || oldRevocationHandle.is_some()
+            || oldAudienceHandle.is_some()
+            || inner.loaded.as_ref().is_some_and(|s| s.legacyResetPending)
+            || legacyActiveStateNeedsReset(&self.accountDir, &self.issuer, &self.issuerHash);
+
+        inner.accessTokenCache.remove(&audience);
         if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
             acc.refreshTokenHandle = Some(newRefreshHandle.clone());
-            acc.revocationTokenHandle = Some(newRevocationHandle.clone());
+            acc.revocationTokenHandle = None;
             match audience {
                 DesktopAudience::CodaGateway => acc.accessTokens.codaGateway = None,
                 DesktopAudience::CodaWorkbench => acc.accessTokens.codaWorkbench = None,
             }
         }
-        {
+        if needsStep1Save {
             let state = inner.loaded.as_mut().expect("loaded");
             if let Err(err) = self.saveState(state, true) {
-                // Failed to write vaultState before committing R1 pointer.
-                self.removeHandleQuietly(&newRefreshHandle).await;
-                self.removeHandleQuietly(&newRevocationHandle).await;
+                // Failed to write vaultState before committing a newly allocated R1 pointer.
+                if refreshHandleChanged {
+                    self.removeHandleQuietly(&newRefreshHandle).await;
+                }
                 return Err((err, None));
             }
         }
-        // Clean up superseded R0 handles after R1 is safely committed.
-        if let Some(h) = oldRefreshHandle {
+        // Clean up superseded legacy/rotated handles after R1 is safely committed.
+        if refreshHandleChanged
+            && let Some(h) = oldRefreshHandle
+        {
             self.removeHandleQuietly(&h).await;
         }
         if let Some(h) = oldRevocationHandle {
@@ -2421,7 +2499,7 @@ impl DesktopAccountAuthority {
             self.removeHandleQuietly(&h).await;
         }
 
-        // Step 2: Verify new access_token (and optional id_token) with JWKS and commit.
+        // Step 2: Verify new access_token (and optional id_token) with JWKS and update memory cache.
         let now = nowMillis();
         let expected = ExpectedIdentity {
             sub: &account.userId,
@@ -2430,13 +2508,8 @@ impl DesktopAccountAuthority {
         };
         let accessTokenVal = Zeroizing::new(tokenResponse.access_token.clone());
 
-        let verifiedResult: Result<(), DesktopAccountError> = async {
-            let accessBinding = bindingForAccess(&self.issuer, audience.asStr());
-            let newAccessHandle = self
-                .bindToken(&accessBinding, tokenResponse.access_token.clone())
-                .await?;
-
-            match audience {
+        let verifiedResult: Result<u64, DesktopAccountError> = async {
+            let verifiedExpiresAt = match audience {
                 DesktopAudience::CodaGateway => {
                     let claims = verifyGatewayAccessToken(
                         &self.jwks,
@@ -2445,17 +2518,8 @@ impl DesktopAccountAuthority {
                         &tokenResponse.access_token,
                         Some(expected),
                     )
-                    .await
-                    .inspect_err(|_| {})?;
-                    let expiresAt = (claims.exp * 1000)
-                        .min(now.saturating_add(tokenResponse.expires_in * 1000));
-                    if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
-                        acc.accessTokens.codaGateway = Some(VaultAccessEntry {
-                            tokenHandle: newAccessHandle,
-                            claims,
-                            expiresAt,
-                        });
-                    }
+                    .await?;
+                    (claims.exp * 1000).min(now.saturating_add(tokenResponse.expires_in * 1000))
                 }
                 DesktopAudience::CodaWorkbench => {
                     let claims = verifyWorkbenchAccessToken(
@@ -2466,18 +2530,13 @@ impl DesktopAccountAuthority {
                         Some(expected),
                     )
                     .await?;
-                    let expiresAt = (claims.exp * 1000)
-                        .min(now.saturating_add(tokenResponse.expires_in * 1000));
-                    if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
-                        acc.accessTokens.codaWorkbench = Some(VaultAccessEntry {
-                            tokenHandle: newAccessHandle,
-                            claims,
-                            expiresAt,
-                        });
-                    }
+                    (claims.exp * 1000).min(now.saturating_add(tokenResponse.expires_in * 1000))
                 }
-            }
+            };
 
+            let mut idMetadataDirty = false;
+            let mut oldIdHandleToRemove: Option<String> = None;
+            let mut allocatedIdHandle: Option<String> = None;
             if let Some(nextIdToken) = tokenResponse.id_token {
                 let nextIdClaims = verifyIdToken(
                     &self.jwks,
@@ -2496,43 +2555,74 @@ impl DesktopAccountAuthority {
                         "刷新后的身份声明与当前账号不一致",
                     ));
                 }
-                let newIdHandle = self
-                    .bindToken(&bindingForIdToken(&self.issuer), nextIdToken)
-                    .await?;
                 let oldIdHandle = inner
                     .loaded
                     .as_ref()
                     .and_then(|s| s.account.as_ref())
                     .map(|a| a.idTokenHandle.clone());
+                let newIdHandle = self
+                    .replaceToken(
+                        oldIdHandle.as_deref(),
+                        &bindingForIdToken(&self.issuer),
+                        nextIdToken,
+                    )
+                    .await?;
+                if oldIdHandle.as_deref() != Some(newIdHandle.as_str()) {
+                    oldIdHandleToRemove = oldIdHandle;
+                    allocatedIdHandle = Some(newIdHandle.clone());
+                }
                 if let Some(acc) = inner.loaded.as_mut().and_then(|s| s.account.as_mut()) {
                     acc.idTokenHandle = newIdHandle;
                     if let Some(n) = &nextIdClaims.nonce {
                         acc.nonce = n.clone();
                     }
                     acc.idClaims = nextIdClaims;
-                }
-                if let Some(old) = oldIdHandle {
-                    self.removeHandleQuietly(&old).await;
+                    idMetadataDirty = true;
                 }
             }
 
             if epoch != self.authEpoch.load(Ordering::SeqCst) {
+                if let Some(h) = allocatedIdHandle {
+                    self.removeHandleQuietly(&h).await;
+                }
                 return Err(DesktopAccountError::unauthorized("登录已取消，请重新登录"));
             }
-            let state = inner.loaded.as_mut().expect("loaded");
-            self.saveState(state, false)?;
-            Ok(())
+            if idMetadataDirty {
+                let state = inner.loaded.as_mut().expect("loaded");
+                if let Err(err) = self.saveState(state, false) {
+                    if let Some(h) = allocatedIdHandle {
+                        self.removeHandleQuietly(&h).await;
+                    }
+                    return Err(err);
+                }
+                if let Some(old) = oldIdHandleToRemove {
+                    self.removeHandleQuietly(&old).await;
+                }
+            }
+            Ok(verifiedExpiresAt)
         }
         .await;
 
         match verifiedResult {
-            Ok(()) => {
+            Ok(verifiedExpiresAt) => {
                 let updated = inner
                     .loaded
                     .as_ref()
                     .and_then(|s| s.account.as_ref())
                     .cloned()
                     .ok_or_else(|| (DesktopAccountError::unauthorized("尚未登录账号"), None))?;
+                inner.accessTokenCache.insert(
+                    audience,
+                    CachedMemoryAccessToken {
+                        token: accessTokenVal.clone(),
+                        expiresAt: verifiedExpiresAt,
+                        issuer: self.issuer.clone(),
+                        userId: updated.userId.clone(),
+                        sid: updated.sid.clone(),
+                        tenant: updated.tenant,
+                        epoch,
+                    },
+                );
                 Ok((accessTokenVal, updated))
             }
             Err(err) => {

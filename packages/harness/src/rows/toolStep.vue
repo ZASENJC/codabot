@@ -7,7 +7,7 @@
       :status="imageGenLabel"
       :aspectRatio="imageGenRatio" />
     <template v-else>
-      <button type="button" class="stepRow" :aria-expanded="open" @click="emit('toggle')">
+      <button type="button" class="stepRow" data-quote-skip="1" :aria-expanded="open" @click="emit('toggle')">
         <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
         <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
         <span class="rowName">{{ label }}</span>
@@ -26,13 +26,13 @@
       <div v-if="open" class="stepBody" :class="{ railed: !inTimeline }">
         <!-- 终端：命令 + 输出，底板 --uiTerminalBg（§11.11 终端输出块） -->
         <div v-if="terminal" class="terminalBlock">
-          <div v-if="command" class="terminalCommand"><span class="terminalPrompt" aria-hidden="true">$</span>{{ command }}</div>
+          <div v-if="command" class="terminalCommand"><span class="terminalPrompt" data-quote-skip="1" aria-hidden="true">$</span>{{ command }}</div>
           <pre class="terminalOutput" tabindex="0" aria-label="终端输出">{{ tool.output || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
         </div>
 
         <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
         <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
-          <div class="diffHead">
+          <div class="diffHead" data-quote-skip="1">
             <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
             <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
             <span class="rowDiff">
@@ -42,7 +42,7 @@
           </div>
           <div class="diffBody" tabindex="0" :aria-label="`${shortPath(view.path, directory)} 代码变更`">
             <template v-for="(row, rowIndex) in view.rows" :key="rowIndex">
-              <div v-if="row.kind === 'gap'" class="diffGap">··· {{ row.hidden }} 行未改动</div>
+              <div v-if="row.kind === 'gap'" class="diffGap" data-quote-skip="1">··· {{ row.hidden }} 行未改动</div>
               <div v-else class="diffLine" :class="row.kind">
                 <span class="diffPrefix" aria-hidden="true">{{ row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ' }}</span>
                 <span class="diffCode">{{ row.text || '​' }}</span>
@@ -62,15 +62,15 @@
         <!-- 其余工具：参数与输出 -->
         <template v-if="!terminal">
           <div v-if="!diffs.length && !questions.length && hasArgs(tool.args)" class="dataBlock">
-            <span class="dataLabel">参数</span>
+            <span class="dataLabel" data-quote-skip="1">参数</span>
             <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
           </div>
           <div v-if="tool.output" class="dataBlock">
-            <span class="dataLabel">{{ questions.length ? "回答" : "输出" }}</span>
+            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : "输出" }}</span>
             <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
           </div>
         </template>
-        <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty">
+        <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
           {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
         </div>
 
@@ -210,7 +210,7 @@ const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
   min-width: 0;
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
 
   .diffHead {
     display: flex;

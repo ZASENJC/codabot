@@ -652,7 +652,7 @@ async fn flushSlotLoop(
             slot.inbox.insert(0, nextPost);
             if !shouldRetry {
                 slot.sending = false;
-                eprintln!(
+                tracing::warn!(
                     "群聊消息插话未送达（group={group}, member={memberFile}, status={}），已保留在收件箱",
                     status.as_u16()
                 );

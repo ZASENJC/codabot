@@ -40,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@coda/i18n/vue";
 import { toast } from "@/components/ui/toast";
@@ -51,6 +51,7 @@ import type { AgentConversation, AgentHistory } from "./types";
 import type { AgentEvent, AgentSubAgent } from "@coda/contracts/agent/types";
 import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
+import type { QuoteReplyItem } from "./conversation/quoteReply";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ hideMenu?: boolean }>();
@@ -262,12 +263,15 @@ async function loadHistory(openLatest = false) {
     // 首条回复结束前会话可能尚未落盘，仍允许从历史菜单切回。
     for (const item of conversations.value) if (item.file) setSessionFile(item, item.file);
     if (openLatest) {
-      const latest = scope.surface === "harness"
-        ? data.data.find(item => !item.archived)
-        : data.data[0];
-      const session = latest ? await readConversation(directory, latest.file) : null;
-      if (currentRequest !== requestId) return;
-      showConversation(session);
+      if (scope.surface === "harness") {
+        // Harness 首次打开或重启后默认停在创建新对话页，不自动打开最近一条历史会话。
+        showConversation(null);
+      } else {
+        const latest = data.data[0];
+        const session = latest ? await readConversation(directory, latest.file) : null;
+        if (currentRequest !== requestId) return;
+        showConversation(session);
+      }
       initialized.value = true;
     }
   } catch (error) {
@@ -282,10 +286,19 @@ async function loadHistory(openLatest = false) {
 
 async function selectConversation(file: string) {
   const directory = scope.directory();
-  if (!directory || loading.value || historyLoading.value || file === sessionFile.value) return;
+  if (!directory || loading.value || historyLoading.value) return;
+  if (file === sessionFile.value) {
+    if (scope.surface === "harness") {
+      const key = selectedConversation.value?.key;
+      if (key !== undefined) void nextTick(() => conversationRefs.get(key)?.scrollToBottom());
+    }
+    return;
+  }
   const existing = conversations.value.find(item => item.file === file);
   if (existing) {
+    if (scope.surface === "harness") conversationRefs.get(existing.key)?.scrollToBottom();
     conversationKey.value = existing.key;
+    if (scope.surface === "harness") void nextTick(() => conversationRefs.get(existing.key)?.scrollToBottom());
     return;
   }
   const currentRequest = ++requestId;
@@ -518,6 +531,11 @@ async function fillPrompt(prompt: string, options?: { append?: boolean }): Promi
   if (!view || loading.value || historyLoading.value || !initialized.value) return false;
   return Boolean(await view.fillPrompt?.(prompt, options));
 }
+async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
+  const view = conversationRefs.get(conversationKey.value);
+  if (!view || loading.value || historyLoading.value || !initialized.value) return false;
+  return Boolean(await view.addQuote?.(quote));
+}
 // 宿主扩展点（Harness 远程联调）：把远端来信投到已打开的那个会话（可以不在前台，回复照常在后台接收）；
 // 会话没打开、加载中或正忙时返回 false，由 Harness 页面稍后再投。
 function sendLink(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
@@ -532,6 +550,7 @@ defineExpose({
   stopAll,
   send,
   fillPrompt,
+  addQuote,
   sendLink,
   newConversation,
   selectConversation,

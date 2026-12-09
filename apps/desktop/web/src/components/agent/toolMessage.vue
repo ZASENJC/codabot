@@ -5,7 +5,7 @@
   <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
   <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name) && !activeImageGen">
     <div v-if="harnessDiff" class="harnessDiffCard" :data-status="tool.status">
-      <div class="diffHeader">
+      <div class="diffHeader" data-quote-skip="1">
         <button
           type="button"
           class="diffHeaderToggle"
@@ -32,12 +32,12 @@
           <span class="diffPrefix" aria-hidden="true">{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }}</span>
           <span class="diffCode"><template v-for="(seg, segIndex) in line.segments" :key="segIndex"><mark v-if="seg.strong" :class="line.kind === 'add' ? 'diffMarkAdd' : 'diffMarkDel'">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="!line.segments.length || (line.segments.length === 1 && line.segments[0]!.text === '')">&#8203;</template></span>
         </div>
-        <div v-if="harnessDiff.truncated" class="diffTruncated">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
+        <div v-if="harnessDiff.truncated" class="diffTruncated" data-quote-skip="1">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
       </div>
-      <div v-if="tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
+      <div v-if="!diffCollapsed && tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
     </div>
     <div v-else-if="harnessTerminal" class="harnessTerminalCard" :data-status="tool.status">
-      <div class="terminalHeader">
+      <div class="terminalHeader" data-quote-skip="1">
         <button
           type="button"
           class="terminalHeaderToggle"
@@ -74,7 +74,7 @@
       <div class="toolDetails">
         <template v-for="(data, index) in [args, result]" :key="index">
           <template v-if="data">
-            <span class="toolLabel">
+            <span class="toolLabel" data-quote-skip="1">
               {{ index === 0 ? "参数" : "结果" }}
               <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
                 <icon-copy :size="14" aria-hidden="true" />
@@ -90,6 +90,7 @@
       <button
         type="button"
         class="reasoningToggle"
+        data-quote-skip="1"
         :aria-expanded="!collapsed"
         @click="collapsed = !collapsed">
         <icon-chevron-right class="expandIcon" :class="{ open: !collapsed }" :size="14" aria-hidden="true" />
@@ -106,7 +107,7 @@
       <div v-if="!collapsed" class="toolDetails">
         <template v-for="(data, index) in [args, result]" :key="index">
           <template v-if="data">
-            <span class="toolLabel">
+            <span class="toolLabel" data-quote-skip="1">
               {{ index === 0 ? "参数" : "结果" }}
               <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
                 <icon-copy :size="14" aria-hidden="true" />
@@ -188,6 +189,12 @@ watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(
   rendererError.value = "";
   if (name === "subAgent" || waitingPermission.value) return;
   if (name === "codaNotice") { renderer.value = botToolLine; return; }
+  // 权限连接器待批卡（IM 与例行任务里被拒的操作），在 Coda 主会话里直接批准。
+  if (name === "codaGrantRequest") {
+    const component = await loadBuiltinToolComponent(name).catch(() => undefined);
+    if (active) renderer.value = component ?? botToolLine;
+    return;
+  }
   // Coda 生成媒体前先显示模型选择卡，由主人选用哪个模型。
   if (tool.question?.modelChoice) { renderer.value = modelChoiceCard; return; }
   // messageBot 名称未匹配或重名时显示目标 Coda 选择卡；主人选定发送后切回协作状态行或成员消息，取消则留在卡片展示状态文字。
@@ -237,8 +244,23 @@ onErrorCaptured(error => {
   return false;
 });
 const collapsed = defineModel<boolean>("collapsed", { default: true });
-const diffCollapsed = ref(false);
-const terminalCollapsed = ref(false);
+const innerDiffCollapsed = ref(false);
+const innerTerminalCollapsed = ref(false);
+// 单独出现的 Diff / 终端卡复用 collapsed（默认折叠）；时间线步骤点开后直接展示内容，不再二次折叠。
+const diffCollapsed = computed({
+  get: () => (inTimeline ? innerDiffCollapsed.value : collapsed.value),
+  set: value => {
+    if (inTimeline) innerDiffCollapsed.value = value;
+    else collapsed.value = value;
+  },
+});
+const terminalCollapsed = computed({
+  get: () => (inTimeline ? innerTerminalCollapsed.value : collapsed.value),
+  set: value => {
+    if (inTimeline) innerTerminalCollapsed.value = value;
+    else collapsed.value = value;
+  },
+});
 const toolStatusLabels = { running: "调用中…", success: "已完成", error: "调用失败", interrupted: "已中断" };
 const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
 const isHarnessSurface = computed(() => scope.surface === "harness");
@@ -284,7 +306,7 @@ function formatToolData(value: unknown) {
   min-width: 0;
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
   box-shadow: none;
 
   .diffHeader {

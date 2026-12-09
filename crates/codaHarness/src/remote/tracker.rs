@@ -1,8 +1,8 @@
 //! 适配器状态跟踪（设计 §5.3）：每个终端一个轻量任务，画面变化经短去抖后由当前屏判定 `AgentView`，
-//! 并识别用户在 shell 里手动启动的 `claude` / `codex`；同时负责定位会话记录文件。
+//! 并识别用户在 shell 里手动启动的 `claude` / `codex` / `agy`；同时负责定位会话记录文件。
 
 use super::RemoteHub;
-use super::adapter::{Observation, observe};
+use super::adapter::Observation;
 use super::api::{Adapter, AgentState, AgentView, TerminalStatus};
 use super::procTree::{self, ProcSnapshot};
 use super::terminal::Terminal;
@@ -60,6 +60,7 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
         retry = step(&hub, &term).await;
     }
     if let Some(hub) = hub.upgrade() {
+        hub.convTails.forget(term.terminalId());
         hub.noteTerminalGone(&term);
     }
 }
@@ -89,10 +90,9 @@ fn decide(term: &Terminal, obs: &Observation) -> AgentView {
 /// 观察当前屏并发布；返回屏幕特征是否被识别。
 fn observeNow(term: &Terminal) -> (bool, u64) {
     let adapter = term.agentView().adapter;
-    let screen = term.screenNow();
+    let (screen, mut obs) = term.observeScreen(adapter);
     let rows: Vec<&str> = screen.contents.split('\n').collect();
     term.ctx().recordRows(screen.frameSeq, &rows);
-    let mut obs = observe(adapter, &screen.contents);
     obs.view = decide(term, &obs);
     let recognized = obs.recognized;
     let view = obs.view;
@@ -114,11 +114,11 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
         // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
         hub.noteTerminalWorking(term, now == AgentState::Working);
     }
-    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
-        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录
+    let adapter = term.agentView().adapter;
+    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) && adapter != Adapter::Agy {
+        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录（`agy` 会话记录不带 `cwd`）
         refreshWorkDir(hub, term);
     }
-    let adapter = term.agentView().adapter;
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
         return None;
     }
@@ -160,8 +160,15 @@ async fn readWorkDirOnce(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
             return;
         }
         let Some(tr) = transcriptFor(hub, term).await else { continue };
-        if let Some(work) = transcript::readWorkDir(hub, term.hostId(), &tr).await {
+        let (work, title) = tokio::join!(
+            transcript::readWorkDir(hub, term.hostId(), &tr),
+            transcript::readSessionTitle(hub, term.hostId(), &tr),
+        );
+        if let Some(work) = work {
             term.setWorkDir(Some((work.path, work.branch)));
+        }
+        if let Some(title) = title {
+            term.setSessionTitle(&title);
         }
         return;
     }
@@ -194,7 +201,7 @@ fn switchTo(term: &Terminal, adapter: Adapter, manual: bool) {
 
 // ---- 会话记录定位 ----
 
-/// 终端当前适配器的会话记录；尚未定位时按需定位（带节流），没有会话记录的适配器返回 `None`。
+/// 终端当前适配器的会话记录；尚未定位时按需单飞定位（带节流），没有会话记录的适配器返回 `None`。
 pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
     let ctx = term.ctx();
     if let Some(found) = ctx.transcript() {
@@ -202,6 +209,11 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
     }
     let adapter = term.agentView().adapter;
     Format::of(adapter)?;
+    // 单飞合并：同时到达的 `conversationPage` 与 `transcriptTail` 共享同一次定位结果，避免后者撞节流误报 `404`
+    let _guard = ctx.locateLock.lock().await;
+    if let Some(found) = ctx.transcript() {
+        return Some(found);
+    }
     if !ctx.locateDue(locateGap) {
         return None;
     }
@@ -215,18 +227,29 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
     if adapter == Adapter::ClaudeCode
         && let Some(sid) = term.ctx().sessionId.as_deref()
     {
-        return transcript::locateClaudeBySession(hub, hostId, sid).await;
+        let view = term.view();
+        let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+        return transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await;
+    }
+    if adapter == Adapter::Agy
+        && let Some(sid) = term.ctx().sessionId.as_deref()
+        && let Some(found) = transcript::locateAgyBySessionId(hub, hostId, sid).await
+    {
+        return Some(found);
     }
     let snap = procTree::snapshot(hub, term).await.ok()?;
     let (found, proc) = snap.findAgent()?;
     if found != adapter {
         return None;
     }
-    let cwd = procTree::processCwd(hub, hostId, proc.pid).await;
     let startedAt = startOf(&snap, proc.elapsed);
     match adapter {
-        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, cwd.as_deref(), startedAt).await,
-        Adapter::Codex => transcript::locateCodex(hub, hostId, &cwd?, startedAt).await,
+        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, startedAt).await,
+        Adapter::Codex => {
+            let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
+            transcript::locateCodex(hub, hostId, &cwd, startedAt).await
+        }
+        Adapter::Agy => transcript::locateAgy(hub, hostId, proc.pid, startedAt).await,
         Adapter::Generic => None,
     }
 }

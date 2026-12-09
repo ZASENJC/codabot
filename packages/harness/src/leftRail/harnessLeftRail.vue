@@ -31,7 +31,7 @@
           type="button"
           class="railIconBtn"
           aria-label="全局快速搜索"
-          title="搜索会话、文件、工程与命令 (Cmd/Ctrl+K)"
+          :title="withShortcut('搜索会话、文件、工程与命令', 'harness.search')"
           @click="emit('openSearch')">
           <icon-search :size="15" aria-hidden="true" />
         </button>
@@ -181,7 +181,7 @@
                   </div>
                 </li>
                 <li
-                  v-for="sess in sessionsForProject(project.directory)"
+                  v-for="sess in visibleSessionsForProject(project.directory)"
                   :key="`${project.directory}::${sess.file}`"
                   class="sessionFold"
                   :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
@@ -210,6 +210,30 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <span
+                            v-else-if="sess.kernel === 'tui:agy'"
+                            class="kernelLogoWrap remote"
+                            :class="{ connected: sess.remoteConnected }"
+                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <img
+                              class="kernelLogo"
+                              :src="antigravityLogo"
+                              width="14"
+                              height="14"
+                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <svg
+                              class="remoteCloudBadge"
+                              viewBox="-1 2 26 19"
+                              fill="none"
+                              aria-hidden="true">
+                              <path
+                                class="remoteCloudPath"
+                                d="M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round" />
+                            </svg>
+                          </span>
                           <img
                             v-else-if="sess.kernel === 'tui:claudeCode'"
                             class="kernelLogo"
@@ -279,6 +303,38 @@
                         </li>
                       </ul>
                     </div>
+                  </div>
+                </li>
+                <li
+                  v-if="hasFoldedMore(project.directory) || loadingMoreDirectories?.[project.directory] || canCollapseMore(project.directory)"
+                  class="sessionFold sessionMoreRow"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                  <div class="sessionFoldInner">
+                    <button
+                      v-if="loadingMoreDirectories?.[project.directory]"
+                      type="button"
+                      class="sessionMoreBtn loading"
+                      disabled>
+                      <component :is="spinnerIcon" :size="11" />
+                      <span>正在读取更多会话…</span>
+                    </button>
+                    <button
+                      v-else-if="hasFoldedMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onExpandProjectMore(project.directory)">
+                      <icon-chevron-down :size="12" aria-hidden="true" />
+                      <span>{{ moreButtonLabel(project.directory) }}</span>
+                    </button>
+                    <button
+                      v-else-if="canCollapseMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onCollapseProjectMore(project.directory)">
+                      <icon-chevron-up :size="12" aria-hidden="true" />
+                      <span>收起更早会话</span>
+                    </button>
                   </div>
                 </li>
               </ul>
@@ -352,7 +408,7 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode'"
+            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -388,6 +444,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   IconArchive,
   IconArrowLeft,
+  IconChevronDown,
+  IconChevronUp,
   IconDots,
   IconFolder,
   IconFolderOpen,
@@ -405,6 +463,7 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
@@ -415,8 +474,14 @@ const {
   isStandaloneApp = false,
   confirmDialog,
   services,
+  appShortcutHint,
   components: { dropdownMenu, dropdownItem, harnessMark, spinnerIcon },
 } = useHost();
+
+function withShortcut(text: string, command: AppShortcutId) {
+  const hint = appShortcutHint?.(command);
+  return hint ? `${text} (${hint})` : text;
+}
 
 const props = defineProps<{
   isGuidePreview?: boolean;
@@ -426,6 +491,8 @@ const props = defineProps<{
   pinnedSessions?: Readonly<Record<string, readonly string[]>>;
   sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
   loadingDirectories?: Readonly<Record<string, boolean>>;
+  hasMoreDirectories?: Readonly<Record<string, boolean>>;
+  loadingMoreDirectories?: Readonly<Record<string, boolean>>;
   canRemoveProject?: boolean;
   /** 工作树工程（设计 §3.4）：分支名、主工程名，`nested` 时缩进在主工程之下。 */
   worktreeProjects?: Readonly<Record<string, { label: string; parentName: string; nested: boolean }>>;
@@ -458,6 +525,7 @@ const emit = defineEmits<{
   refreshSessions: [];
   selectSession: [file: string];
   selectProjectSession: [directory: string, file: string];
+  expandProjectMore: [directory: string];
   renameProjectSession: [directory: string, file: string, name: string];
   removeProjectSession: [directory: string, file: string];
 }>();
@@ -483,7 +551,9 @@ type PendingProjectDrag = {
   active: boolean;
 };
 
+const defaultVisibleSessions = 10;
 const collapsedProjects = ref<Set<string>>(new Set());
+const expandedMoreProjects = ref<Set<string>>(new Set());
 const openMenuKey = ref<string | null>(null);
 const itemMenuRef = ref<DropdownMenuHandle>();
 const menuTarget = ref<ItemMenuTarget | null>(null);
@@ -581,6 +651,60 @@ function rawSessionsForProject(directory: string): readonly HarnessAgentHistory[
 
 function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
   return sortSessionsByPinned(directory, rawSessionsForProject(directory));
+}
+
+function isMoreExpanded(directory: string): boolean {
+  return expandedMoreProjects.value.has(directory);
+}
+
+function visibleSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  const all = sessionsForProject(directory);
+  if (isMoreExpanded(directory) || all.length <= defaultVisibleSessions) return all;
+  const head = all.slice(0, defaultVisibleSessions);
+  const activeKey = directory === props.currentDirectory ? (props.parentFile || props.activeSessionFile) : undefined;
+  if (activeKey && !head.some(item => item.file === activeKey)) {
+    const active = all.find(item => item.file === activeKey);
+    if (active) return [...head, active];
+  }
+  return head;
+}
+
+function hiddenSessionsCount(directory: string): number {
+  if (isMoreExpanded(directory)) return 0;
+  return Math.max(0, sessionsForProject(directory).length - visibleSessionsForProject(directory).length);
+}
+
+function hasFoldedMore(directory: string): boolean {
+  if (isMoreExpanded(directory)) return false;
+  return hiddenSessionsCount(directory) > 0 || Boolean(props.hasMoreDirectories?.[directory]);
+}
+
+function canCollapseMore(directory: string): boolean {
+  return isMoreExpanded(directory) && sessionsForProject(directory).length > defaultVisibleSessions;
+}
+
+function moreButtonLabel(directory: string): string {
+  const hidden = hiddenSessionsCount(directory);
+  const hasRemoteMore = Boolean(props.hasMoreDirectories?.[directory]);
+  if (hidden > 0 && hasRemoteMore) return `展开更多（另有 ${hidden}+ 条）`;
+  if (hidden > 0) return `展开其余 ${hidden} 条会话`;
+  return "展开更多会话";
+}
+
+function onExpandProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) {
+    const next = new Set(expandedMoreProjects.value);
+    next.add(directory);
+    expandedMoreProjects.value = next;
+  }
+  emit("expandProjectMore", directory);
+}
+
+function onCollapseProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) return;
+  const next = new Set(expandedMoreProjects.value);
+  next.delete(directory);
+  expandedMoreProjects.value = next;
 }
 
 const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
@@ -985,8 +1109,8 @@ async function promptRename(item: HarnessAgentHistory, directory: string) {
 }
 
 async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
-  // 远程 Claude Code 会话由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
-  if (item.kernel === "tui:claudeCode") {
+  // 远程 TUI 会话（Claude Code / Antigravity）由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
+  if (item.kernel === "tui:claudeCode" || item.kernel === "tui:agy") {
     emit("removeProjectSession", directory, item.file);
     return;
   }
@@ -1021,14 +1145,14 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   -webkit-user-select: none;
   user-select: none;
 
-  // 顶栏 44：与中栏、右栏顶栏同高同线（无上内边距）。
+  // 顶栏 44：与中栏顶栏同高同线（无上内边距）。
   .railHeader {
     display: flex;
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
     height: 44px;
-    padding: 0 var(--uiSpace8);
+    padding: 0 var(--railPadX, var(--uiSpace8));
 
     .railBrand {
       position: relative;
@@ -1127,7 +1251,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     align-items: center;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace8);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace8);
 
     .newChatRow {
       display: flex;
@@ -1190,7 +1314,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     flex-direction: column;
     gap: var(--uiSpace16);
     min-height: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace12);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace12);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -1198,7 +1322,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   // 底部设置：不加分隔线（§5 无分隔细线），与列表之间靠留白区分。
   .railFooter {
     flex-shrink: 0;
-    padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace8);
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) var(--railBottomPad, var(--uiSpace8));
 
     .railFooterBtn {
       display: flex;
@@ -1535,6 +1659,58 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           margin-right: var(--uiSpace6);
         }
 
+        .kernelLogoWrap {
+          $remoteCloudMask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='19' viewBox='-1 2 26 19'><path d='M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z' fill='black' stroke='black' stroke-width='5.2' stroke-linejoin='round'/></svg>");
+
+          position: relative;
+          display: inline-flex;
+          flex-shrink: 0;
+          width: 14px;
+          height: 14px;
+          margin-right: var(--uiSpace6);
+
+          > .kernelLogo {
+            margin-right: 0;
+          }
+
+          &.remote {
+            // 透明镂空右下角小云区域，确保浅深底色、悬停选中态与 macGlass 玻璃材质下均无实色补丁
+            > .kernelLogo {
+              -webkit-mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              -webkit-mask-position: 0 0, 6px 8px;
+              -webkit-mask-size: 100% 100%, 11px 8px;
+              -webkit-mask-repeat: no-repeat, no-repeat;
+              -webkit-mask-composite: xor;
+              mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              mask-position: 0 0, 6px 8px;
+              mask-size: 100% 100%, 11px 8px;
+              mask-repeat: no-repeat, no-repeat;
+              mask-composite: exclude;
+            }
+
+            .remoteCloudBadge {
+              position: absolute;
+              right: -3px;
+              bottom: -2px;
+              width: 11px;
+              height: 8px;
+              overflow: visible;
+              pointer-events: none;
+
+              .remoteCloudPath {
+                stroke: var(--uiTextTertiary);
+                stroke-dasharray: 3.5 4.8;
+                transition: stroke var(--uiDurationFast) var(--uiEaseStandard);
+              }
+            }
+
+            &.connected .remoteCloudBadge .remoteCloudPath {
+              stroke: var(--uiBrand);
+              stroke-dasharray: none;
+            }
+          }
+        }
+
         .sessionTitle {
           flex: 1;
           min-width: 0;
@@ -1692,6 +1868,46 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       overflow: hidden;
       // 水平左内边距在 padding-box 内，保证运行中圆点（left: -10.5px）不被裁切，同时收起时纵向高度归零
       padding-left: calc(var(--uiSpace6) + 15px);
+    }
+
+    &.sessionMoreRow {
+      .sessionMoreBtn {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        width: 100%;
+        height: 26px;
+        margin-bottom: var(--uiSpace2);
+        padding: 0 var(--uiSpace6);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        line-height: 1;
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &.loading {
+          cursor: default;
+          opacity: 0.85;
+        }
+      }
     }
   }
 

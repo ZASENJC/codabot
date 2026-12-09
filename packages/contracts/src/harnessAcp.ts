@@ -3,8 +3,8 @@
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-/** 中栏内核：内置 Coda、外部 ACP（`agy`）、远程 Claude Code 原版 TUI（`tui:claudeCode`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode";
+/** 中栏内核：内置 Coda、本机外部 ACP（`agy`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode" | "tui:agy";
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 
@@ -91,8 +91,16 @@ export type AcpSessionSummary = {
   background: boolean;
 };
 
+export type AcpListSessionsRequest = {
+  directory: string;
+  /** 可选返回条数上限（左栏首屏默认传 10，点击展开后再拉取更多）。 */
+  limit?: number;
+};
+
 export type AcpListSessionsResponse = {
   sessions: AcpSessionSummary[];
+  /** 当前目录下是否仍有更多未展开的可读（或待探测）会话。 */
+  hasMore?: boolean;
 };
 
 export type AcpPermissionOption = {
@@ -150,6 +158,44 @@ export type AcpUsage = {
   cachedWriteTokens: number;
   thoughtTokens: number;
   totalTokens: number;
+};
+
+/** 单个外部账号额度时间窗（与 `crates/codaHarness/src/quota.rs` 逐字段对应）。 */
+export type HarnessQuotaBucket = {
+  id: string;
+  name: string;
+  /** `"5h"` | `"weekly"` | `"extra"` | `"other"` */
+  window: "5h" | "weekly" | "extra" | "other" | string;
+  /** 剩余比例 `0..1`（停用时缺省）。 */
+  remainingFraction?: number;
+  /** 已用百分比 `0..100`（停用时缺省）。 */
+  usedPercent?: number;
+  /** ISO 8601 重置时间（`agy usage --json` 提供）。 */
+  resetTime?: string;
+  /** 人类可读的重置时间说明（Claude Code `/usage` 面板提供）。 */
+  resetText?: string;
+  description?: string;
+  disabled?: boolean;
+};
+
+/** 一组共享额度池的模型分组。 */
+export type HarnessQuotaGroup = {
+  name: string;
+  description?: string;
+  buckets: HarnessQuotaBucket[];
+};
+
+/** 外部账号额度快照（本地 ACP `acp:agy`、远程 `tui:agy` 与远程 `tui:claudeCode` 共用，仅驻留内存不落盘）。 */
+export type HarnessAccountQuota = {
+  source: "acp:agy" | "tui:agy" | "tui:claudeCode" | string;
+  tier?: string;
+  authMethod?: string;
+  description?: string;
+  notice?: string;
+  groups: HarnessQuotaGroup[];
+  rawLines?: string[];
+  fetchedAt: number;
+  cached?: boolean;
 };
 
 export type AcpMessageAttachment = {

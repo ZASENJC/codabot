@@ -94,7 +94,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isCloudRelay, isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
-import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
+import { darkTheme, resolveUiFontStack, saveSettings, settings, stepFontScale, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, newsAvailable, workRoute } from "@/lib/appMode";
@@ -102,12 +102,14 @@ import { workbenchInstalled } from "@/lib/workbenchState";
 import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
-import { dispatchMenuCommand } from "@/lib/menuCommand";
+import { installAppShortcuts } from "@/lib/appShortcuts";
+import { dispatchMenuCommand, useMenuCommand } from "@/lib/menuCommand";
+import { requestSettingsReveal, revealInOpenSettings } from "@/lib/settingsReveal";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
-import { toast } from "@/components/ui/toast";
+import { toast, type ToastHandle } from "@/components/ui/toast";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import {
@@ -303,29 +305,29 @@ function preventPageZoom(event: WheelEvent) {
 function preventGestureZoom(event: Event) {
   event.preventDefault();
 }
-function preventPageZoomShortcut(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) {
-    event.preventDefault();
-    return;
-  }
-  // 非 macOS 桌面端没有原生菜单拦截 CmdOrCtrl+N / CmdOrCtrl+,，统一经菜单命令总线交给当前前台页面处理。
-  if (isDesktop && !isMacWindow && !event.defaultPrevented && !event.isComposing && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    const key = event.key.toLowerCase();
-    if (key === "n") {
-      event.preventDefault();
-      dispatchMenuCommand("new");
-    } else if (key === ",") {
-      event.preventDefault();
-      dispatchMenuCommand("settings");
-    }
-  }
+let fontScaleToast: ToastHandle | undefined;
+function adjustFontScale(direction: "in" | "out" | "reset") {
+  const before = uiSettings.value.fontScale;
+  const next = stepFontScale(direction);
+  const edge = next === before && direction !== "reset" ? (direction === "in" ? "，已是最大" : "，已是最小") : "";
+  fontScaleToast?.close();
+  fontScaleToast = toast.info({ message: `字体大小 ${next}%${edge}`, duration: 1500 });
 }
 // 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。
 window.addEventListener("wheel", preventPageZoom, { capture: true, passive: false });
 window.addEventListener("gesturestart", preventGestureZoom, { passive: false });
 window.addEventListener("gesturechange", preventGestureZoom, { passive: false });
-// 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
-window.addEventListener("keydown", preventPageZoomShortcut);
+// 应用快捷键统一在冒泡阶段识别：工作台、终端字号等页面在此之前已处理的按键优先。
+const uninstallAppShortcuts = installAppShortcuts();
+useMenuCommand("zoomIn", () => adjustFontScale("in"));
+useMenuCommand("zoomOut", () => adjustFontScale("out"));
+useMenuCommand("zoomReset", () => adjustFontScale("reset"));
+// 「查看快捷键」：已有设置弹窗开着就在其中切到快捷键子栏，否则让前台页面照「打开设置」打开自己的设置并切过去。
+useMenuCommand("showShortcuts", () => {
+  if (revealInOpenSettings("shortcuts")) return;
+  requestSettingsReveal("shortcuts");
+  dispatchMenuCommand("settings");
+});
 
 function isRemoteDesktopQueryEnabled(value: unknown): boolean {
   return value === "1" || (Array.isArray(value) && value.includes("1"));
@@ -390,7 +392,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("wheel", preventPageZoom, true);
   window.removeEventListener("gesturestart", preventGestureZoom);
   window.removeEventListener("gesturechange", preventGestureZoom);
-  window.removeEventListener("keydown", preventPageZoomShortcut);
+  uninstallAppShortcuts();
   window.removeEventListener("hashchange", checkRemoteDesktopLaunchTrigger);
   window.removeEventListener("coda:open-remote-desktop", handleOpenRemoteDesktopEvent);
   document.removeEventListener("visibilitychange", syncPageVisible);

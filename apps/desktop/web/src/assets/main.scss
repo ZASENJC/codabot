@@ -8,7 +8,11 @@ html:root {
 html,
 body,
 #app {
+  width: 100%;
+  height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--uiBgSurface);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
@@ -53,6 +57,7 @@ html {
     --uiBgAppNested: transparent;
     --uiBgSurface: rgba(255, 255, 255, 0.78);
     --uiBgNode: rgba(255, 255, 255, 0.88);
+    --uiBgSplitPlate: rgba(20, 23, 29, 0.045);
     --uiMaterialGlass: rgba(255, 255, 255, 0.74);
     --uiGlassSurface: rgba(255, 255, 255, 0.82);
     --uiGlassMenu: rgba(255, 255, 255, 0.92);
@@ -75,6 +80,7 @@ html {
       --uiBgAppNested: transparent;
       --uiBgSurface: rgba(23, 24, 28, 0.8);
       --uiBgNode: rgba(23, 24, 28, 0.88);
+      --uiBgSplitPlate: rgba(231, 233, 238, 0.0455);
       --uiMaterialGlass: rgba(23, 24, 28, 0.78);
       --uiGlassSurface: rgba(31, 33, 37, 0.84);
       --uiGlassMenu: rgba(31, 33, 37, 0.92);
@@ -85,6 +91,37 @@ html {
       --uiBorderSubtle: rgba(231, 233, 238, 0.075);
       --uiChatBubbleAssistant: rgba(231, 233, 238, 0.07);
       --uiChatBubbleUser: rgba(231, 233, 238, 0.11);
+    }
+
+    // 10-bit / 广色域半透底板（OKLCH 264°，与 macChrome.rs Display P3 / RGBA16Float 原生色膜对齐，D72）
+    @supports (color: oklch(0.5 0 0)) {
+      @media (min-color: 10), (color-gamut: p3), (dynamic-range: high) {
+        --uiBgSurface: oklch(1 0 264 / 0.78);
+        --uiBgNode: oklch(1 0 264 / 0.88);
+        --uiBgSplitPlate: oklch(0.2042 0.0129 264 / 0.045);
+        --uiMaterialGlass: oklch(1 0 264 / 0.74);
+        --uiGlassSurface: oklch(1 0 264 / 0.82);
+        --uiGlassMenu: oklch(1 0 264 / 0.92);
+        --uiFillSubtle: oklch(0.2042 0.0129 264 / 0.045);
+        --uiFillDefault: oklch(0.2042 0.0129 264 / 0.075);
+        --uiFillStrong: oklch(0.2042 0.0129 264 / 0.11);
+        --uiChatBubbleAssistant: oklch(1 0 264 / 0.72);
+        --uiChatBubbleUser: oklch(0.2042 0.0129 264 / 0.07);
+
+        &.dark {
+          --uiBgSurface: oklch(0.2105 0.0076 264 / 0.8);
+          --uiBgNode: oklch(0.2105 0.0076 264 / 0.88);
+          --uiBgSplitPlate: oklch(0.9339 0.0071 264 / 0.0455);
+          --uiMaterialGlass: oklch(0.2105 0.0076 264 / 0.78);
+          --uiGlassSurface: oklch(0.2473 0.0081 264 / 0.84);
+          --uiGlassMenu: oklch(0.2473 0.0081 264 / 0.92);
+          --uiFillSubtle: oklch(0.9339 0.0071 264 / 0.065);
+          --uiFillDefault: oklch(0.9339 0.0071 264 / 0.1);
+          --uiFillStrong: oklch(0.9339 0.0071 264 / 0.14);
+          --uiChatBubbleAssistant: oklch(0.9339 0.0071 264 / 0.07);
+          --uiChatBubbleUser: oklch(0.9339 0.0071 264 / 0.11);
+        }
+      }
     }
 
     // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
@@ -152,7 +189,8 @@ html {
       }
     }
 
-    .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell {
+    .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell,
+    .harnessPage .harnessSurface:not(.voiceActive) > .harnessCardShell {
       background: var(--uiMaterialGlass);
       box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -160,9 +198,11 @@ html {
     }
 
     .agentConversation .messageInput.harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
-    .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
+    .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell,
+    .harnessPage .harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
+    .harnessPage .harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
       background: var(--uiGlassMenu);
-      box-shadow: none;
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderSubtle);
     }
 
     .botCard:where(:not(.add):not(.open)) .surface {
@@ -218,6 +258,7 @@ html {
       --uiBgAppNested: var(--uiBgCanvas);
       --uiBgSurface: #FFFFFF;
       --uiBgNode: #FFFFFF;
+      --uiBgSplitPlate: rgba(20, 23, 29, 0.04);
       --uiMaterialGlass: #FFFFFF;
       --uiGlassSurface: var(--uiBgElevated);
       --uiGlassMenu: var(--uiBgElevated);
@@ -243,6 +284,7 @@ html {
         --uiBgAppNested: var(--uiBgCanvas);
         --uiBgSurface: #17181C;
         --uiBgNode: #17181C;
+        --uiBgSplitPlate: rgba(231, 233, 238, 0.035);
         --uiMaterialGlass: #1F2125;
         --uiGlassSurface: var(--uiBgElevated);
         --uiGlassMenu: var(--uiBgElevated);
@@ -253,6 +295,28 @@ html {
         --uiBorderSubtle: #27292D;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
+      }
+
+      @supports (color: oklch(0.5 0 0)) {
+        @media (min-color: 10), (color-gamut: p3), (dynamic-range: high) {
+          --uiBgSurface: oklch(1 0 264);
+          --uiBgNode: oklch(1 0 264);
+          --uiBgSplitPlate: oklch(0.2042 0.0129 264 / 0.04);
+          --uiMaterialGlass: oklch(1 0 264);
+          --uiFillSubtle: oklch(0.2042 0.0129 264 / 0.04);
+          --uiFillDefault: oklch(0.2042 0.0129 264 / 0.065);
+          --uiFillStrong: oklch(0.2042 0.0129 264 / 0.1);
+
+          &.dark {
+            --uiBgSurface: oklch(0.2105 0.0076 264);
+            --uiBgNode: oklch(0.2105 0.0076 264);
+            --uiBgSplitPlate: oklch(0.9339 0.0071 264 / 0.035);
+            --uiMaterialGlass: oklch(0.2473 0.0081 264);
+            --uiFillSubtle: oklch(0.9339 0.0071 264 / 0.05);
+            --uiFillDefault: oklch(0.9339 0.0071 264 / 0.08);
+            --uiFillStrong: oklch(0.9339 0.0071 264 / 0.12);
+          }
+        }
       }
 
       .agentConversation:has(> .composerDock.covering) {
@@ -269,7 +333,9 @@ html {
       .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface),
       .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface):focus-within,
       .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell,
-      .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
+      .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell,
+      .harnessPage .harnessSurface:not(.voiceActive) > .harnessCardShell,
+      .harnessPage .harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
         background: var(--uiFillDefault);
         box-shadow: none;
         -webkit-backdrop-filter: none;
@@ -310,6 +376,7 @@ html {
     .floatButton,
     .agentConversation .messageInput,
     .agentConversation .messageInput > .harnessCardShell,
+    .harnessPage .harnessSurface > .harnessCardShell,
     .botCard .surface,
     .popoverSurface,
     .dropdownMenuSurface,
@@ -333,10 +400,12 @@ html {
   }
 
   // Windows 窗口：顶部 36px 用于拖动窗口，右侧 138px 留给最小化、最大化与关闭按钮。
+  // --windowControlsTop 是页面卡片与抽屉的起排线：按钮带之下再留与其余三边相同的 12px 外边距，
+  // 让各栏右上角的放大、收起等按钮不紧贴在最大化与关闭按钮正下方，避免误触。
   &.winWindowInset {
     --windowInsetTop: 36px;
     --windowInsetRight: 138px;
-    --windowControlsTop: 36px;
+    --windowControlsTop: 48px;
   }
 
   &.macWindowInset,
@@ -377,7 +446,9 @@ html {
 
 .startupErrorFallback {
   box-sizing: border-box;
-  min-height: var(--appHeight);
+  height: var(--appHeight);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding-top: var(--windowInsetTop);
 }
 
@@ -454,6 +525,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow: auto;
+    overscroll-behavior: contain;
   }
 
   .modalDialogFooter {
@@ -525,6 +597,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow: auto;
+    overscroll-behavior: contain;
   }
 
   .modalDialogFooter {
@@ -662,6 +735,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .accountPanel {
@@ -782,7 +856,7 @@ textarea {
     }
   }
 
-  .modalDialogPanel.is-fullscreen { height: var(--appHeight); overflow: auto; }
+  .modalDialogPanel.is-fullscreen { height: var(--appHeight); overflow: auto; overscroll-behavior: contain; }
   .settingRowControl { max-width: 100%; }
 }
 

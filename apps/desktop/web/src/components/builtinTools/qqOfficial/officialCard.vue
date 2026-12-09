@@ -7,7 +7,7 @@
     <p v-if="summaryText" class="summaryText">{{ summaryText }}</p>
     <div v-if="qrDataUrl && !isConnected" class="qrBox">
       <img class="qrImage" :src="qrDataUrl" alt="QQ 官方机器人扫码绑定二维码" />
-      <p class="qrHint">请使用手机 QQ 扫描二维码选择机器人并确认授权（单会话绑定单账号）</p>
+      <p class="qrHint">请使用手机 QQ 扫描二维码选择机器人并确认授权</p>
       <el-button size="small" :loading="refreshing" @click="refreshQr">刷新二维码</el-button>
     </div>
   </el-card>

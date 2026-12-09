@@ -7,6 +7,7 @@ import type {
   AcpSetConfigResponse,
   AcpSettingsUpdateRequest,
   AcpStatusResponse,
+  HarnessAccountQuota,
 } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 
@@ -17,14 +18,22 @@ const req = <T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?
 export const fetchAcpStatus = (connect = true, signal?: AbortSignal) =>
   req<AcpStatusResponse>("GET", `/status?connect=${connect ? "1" : "0"}`, undefined, signal);
 
+export const fetchAcpUsage = (force = false, signal?: AbortSignal) =>
+  req<HarnessAccountQuota>("GET", `/usage${force ? "?force=1" : ""}`, undefined, signal);
+
 export const updateAcpSettings = (patch: AcpSettingsUpdateRequest) =>
   req<AcpStatusResponse>("PATCH", "/settings", patch);
 
 export const triggerAcpAuth = (methodId: string) =>
   req<AcpAuthResponse>("POST", "/auth", { methodId });
 
-export const listAcpSessions = (directory: string, signal?: AbortSignal) =>
-  req<AcpListSessionsResponse>("POST", "/sessions/list", { directory }, signal);
+export const listAcpSessions = (directory: string, limit?: number, signal?: AbortSignal) =>
+  req<AcpListSessionsResponse>(
+    "POST",
+    "/sessions/list",
+    limit === undefined ? { directory } : { directory, limit },
+    signal,
+  );
 
 export const createAcpSession = (directory: string) =>
   req<AcpSessionDetail>("POST", "/sessions/create", { directory });

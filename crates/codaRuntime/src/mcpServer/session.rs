@@ -96,7 +96,7 @@ pub(super) fn open(
             Ok(running) => {
                 let _ = running.waiting().await;
             }
-            Err(error) => eprintln!("MCP 会话结束：{error}"),
+            Err(error) => tracing::warn!("MCP 会话结束：{error}"),
         }
         let mut streams = streams.lock();
         streams.pending.clear();

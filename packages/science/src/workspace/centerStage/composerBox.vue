@@ -770,7 +770,7 @@ defineExpose({
   flex-shrink: 0;
   width: min(100%, 784px);
   margin: 0 auto;
-  padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace4);
+  padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace16);
   box-sizing: border-box;
 
   @media (max-width: 640px) {
@@ -792,7 +792,7 @@ defineExpose({
     font-size: var(--uiFontLabel);
   }
 
-  // 光云藏在浮岛卡片下方；亮起时卡片换成不透明底并卸下 Float 阴影，由光托起。
+  // 光云藏在浮岛卡片下方；亮起时卡片换成不透明叠加的 fillSubtle 底并卸下 Float 阴影，由光托起且在 bgSurface 中栏底板上保持轮廓清晰。
   .inputHalo {
     position: relative;
     isolation: isolate;
@@ -807,7 +807,7 @@ defineExpose({
     }
 
     &.glowLit > .inputShell {
-      background: var(--uiGlassMenu);
+      background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
       box-shadow: none;
     }
 
@@ -834,7 +834,6 @@ defineExpose({
 
     &:focus-within {
       background: var(--uiGlassMenu);
-      box-shadow: none;
     }
 
     .mentionAutocomplete {
@@ -1292,6 +1291,11 @@ defineExpose({
       }
     }
   }
+}
+
+html.macGlass .composerDock .inputHalo.glowLit > .inputShell {
+  background: var(--uiGlassMenu);
+  box-shadow: inset 0 0 0 0.5px var(--uiBorderSubtle);
 }
 
 @media (prefers-reduced-motion: reduce) {

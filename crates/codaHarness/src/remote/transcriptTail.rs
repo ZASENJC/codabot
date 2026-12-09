@@ -4,27 +4,36 @@
 //! `/clear`、`/resume` 之后 CLI 换文件：按进程登记的会话（`sessions/<pid>.json`）重新定位，从新文件开头读起并带 `reset`。
 
 use super::api::{Adapter, AgentState, Event, TerminalStatus};
-use super::convApi::ConvMeta;
+use super::convApi::{ConvBody, ConvEntry, ConvMeta, ConvPage};
 use super::execStream::{ExecStream, StreamClass, StreamItem};
+use super::hubConversation::{keepLast, sessionIdOf};
 use super::procTree;
 use super::remoteShell::shellQuote;
 use super::terminal::Terminal;
 use super::tracker;
 use super::transcript::{self, Format, TranscriptRef};
-use super::transcriptView::{Limits, mapChunk};
+use super::transcriptView::{Limits, mapChunkFor};
 use super::RemoteHub;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 没人订阅后再保留多久（页面切换、重订阅的空窗）。
-const unwantedGrace: Duration = Duration::from_secs(5);
+/// 没人订阅后再保留多久（页面切换、会话来回切换、重订阅的空窗；`liveRegion` 共用此时长）。
+pub(super) const unwantedGrace: Duration = Duration::from_secs(20);
+/// 内存热缓存上界（只在进程内存里保留、绝不落本机磁盘，遵循 TV-D7）。
+const cacheTerminalsMax: usize = 16;
+const cacheEntriesMax: usize = 300;
 const tick: Duration = Duration::from_millis(250);
 const pollWorking: Duration = Duration::from_millis(500);
 const pollIdle: Duration = Duration::from_secs(2);
-/// 按进程登记核对会话文件是否换了的间隔。
-const relocateGap: Duration = Duration::from_secs(3);
+/// 按进程登记核对会话文件是否换了的间隔：空闲与稳态拉长，降低后台短命令抢占；
+/// 看到真人输入或 `/clear`、`/resume` 记录时短延迟主动核对，保证换文件检测不延迟。
+const relocateWorking: Duration = Duration::from_secs(10);
+const relocateIdle: Duration = Duration::from_secs(20);
+const relocateSoon: Duration = Duration::from_millis(800);
+const relocateInputFirst: Duration = Duration::from_millis(1500);
+const relocateInputSecond: Duration = Duration::from_secs(4);
 /// 轮询一次读取的上限。
 const pollChunk: usize = 1024 * 1024;
 /// 没有换行的单行积压上限：超过就跳过这一行（只可能是巨大的工具输出）。
@@ -35,19 +44,71 @@ const locateRetry: Duration = Duration::from_millis(1500);
 /// 更大的从末尾接上，由前端按偏移缺口补页。
 const freshMax: u64 = 1024 * 1024;
 
-/// 会话记录只认 CLI 自己的项目目录（§8）：定位结果都在 `<配置目录>/projects/` 下，这里再挡一道。
+/// 会话记录只认 CLI 自己的受管目录（§8）：Claude Code 在 `<配置目录>/projects/*.jsonl`，
+/// Antigravity（`agy`）在 `$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（绝不触碰凭据文件）。
 pub(crate) fn safePath(path: &str) -> bool {
-    path.starts_with('/') && path.contains("/projects/") && path.ends_with(".jsonl") && !path.contains("/../") && !path.chars().any(char::is_control)
+    if !path.starts_with('/') || path.contains("/../") || path.chars().any(char::is_control) {
+        return false;
+    }
+    (path.contains("/projects/") && path.ends_with(".jsonl"))
+        || (path.contains("/.gemini/antigravity-cli/brain/") && path.ends_with("/.system_generated/logs/transcript.jsonl"))
 }
 
-/// 中栏可读的会话记录：Claude Code 格式、路径在项目目录下。
+/// 中栏可读的会话记录：Claude Code 或 Antigravity（`agy`）格式、路径位于允许的目录内。
 pub(crate) async fn conversationRef(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
-    tracker::transcriptFor(hub, term).await.filter(|tr| tr.format == Format::Claude && safePath(&tr.path))
+    tracker::transcriptFor(hub, term)
+        .await
+        .filter(|tr| matches!(tr.format, Format::Claude | Format::Agy) && safePath(&tr.path))
+}
+
+struct CachedConv {
+    path: String,
+    startOffset: u64,
+    endOffset: u64,
+    hasMore: bool,
+    entries: Vec<ConvEntry>,
+    meta: ConvMeta,
+    /// 仅当当前有活跃 `tail -F` 实时跟读同一文件且无偏移缺口时为真。
+    live: bool,
+    lastUsed: Instant,
+}
+
+struct FollowMark {
+    path: String,
+    startedAt: u64,
+}
+
+#[derive(Default)]
+struct CacheState {
+    cache: HashMap<String, CachedConv>,
+    follows: HashMap<String, FollowMark>,
 }
 
 #[derive(Default)]
 pub(crate) struct ConvTails {
     active: Mutex<HashSet<String>>,
+    state: Mutex<CacheState>,
+}
+
+fn mergeNewerMeta(base: &ConvMeta, newer: &ConvMeta) -> ConvMeta {
+    let mut merged = newer.clone();
+    merged.fillFrom(base.clone());
+    merged
+}
+
+fn trimCache(cache: &mut HashMap<String, CachedConv>) {
+    while cache.len() > cacheTerminalsMax {
+        let victim = cache
+            .iter()
+            .min_by_key(|(_, entry)| (entry.live, entry.lastUsed))
+            .map(|(id, _)| id.clone());
+        match victim {
+            Some(id) => {
+                cache.remove(&id);
+            }
+            None => break,
+        }
+    }
 }
 
 impl ConvTails {
@@ -71,6 +132,239 @@ impl ConvTails {
                 break;
             }
         });
+    }
+
+    /// 终端结束或被移除时立刻释放该终端的内存热缓存。
+    pub(crate) fn forget(&self, terminalId: &str) {
+        let mut st = self.state.lock();
+        st.follows.remove(terminalId);
+        st.cache.remove(terminalId);
+    }
+
+    /// 若 `tail -F` 正紧跟该终端的同一文件且缓存覆盖 `limit`（或已到文件开头），直接从内存返回末页（0 次 SSH）。
+    pub(crate) fn cachedPage(&self, terminalId: &str, path: &str, limit: usize) -> Option<ConvPage> {
+        let mut st = self.state.lock();
+        let entry = st.cache.get_mut(terminalId)?;
+        if !entry.live || entry.path != path || (entry.entries.len() < limit && entry.hasMore) {
+            return None;
+        }
+        entry.lastUsed = Instant::now();
+        let trimmed = entry.entries.len() > limit;
+        let entries = keepLast(entry.entries.clone(), limit);
+        let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
+        Some(ConvPage {
+            sessionId: sessionIdOf(path),
+            path: path.to_owned(),
+            startOffset,
+            endOffset: entry.endOffset,
+            hasMore: startOffset > 0,
+            entries,
+            meta: entry.meta.clone(),
+        })
+    }
+
+    /// 若 `tail -F` 正紧跟该文件：
+    /// - `after` 落在缓存 `[startOffset, endOffset]` 内：直接从内存切片返回增量（0 次 SSH）；
+    /// - `after < startOffset`（离开期间更新超过缓存上限）：直接返回缓存末页（`startOffset > after`），免去 SSH 往返。
+    pub(crate) fn cachedAfter(&self, terminalId: &str, path: &str, after: u64, limit: usize) -> Option<ConvPage> {
+        let mut st = self.state.lock();
+        let entry = st.cache.get_mut(terminalId)?;
+        if !entry.live || entry.path != path {
+            return None;
+        }
+        entry.lastUsed = Instant::now();
+        if after >= entry.startOffset && after <= entry.endOffset {
+            let entries: Vec<ConvEntry> = entry.entries.iter().filter(|e| e.offset >= after).cloned().collect();
+            return Some(ConvPage {
+                sessionId: sessionIdOf(path),
+                path: path.to_owned(),
+                startOffset: after,
+                endOffset: entry.endOffset,
+                hasMore: after > 0,
+                entries,
+                meta: entry.meta.clone(),
+            });
+        }
+        if after < entry.startOffset && (entry.entries.len() >= limit || !entry.hasMore) {
+            let trimmed = entry.entries.len() > limit;
+            let entries = keepLast(entry.entries.clone(), limit);
+            let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
+            return Some(ConvPage {
+                sessionId: sessionIdOf(path),
+                path: path.to_owned(),
+                startOffset,
+                endOffset: entry.endOffset,
+                hasMore: startOffset > 0,
+                entries,
+                meta: entry.meta.clone(),
+            });
+        }
+        None
+    }
+
+    /// 首次拉末页完成后填充内存热缓存；若已有活跃 `tail -F` 覆盖到该偏移且已先推了新条目，保留新条目并标为 `live`。
+    pub(crate) fn seedPage(&self, terminalId: &str, page: &ConvPage) {
+        let mut st = self.state.lock();
+        let followCovers = st
+            .follows
+            .get(terminalId)
+            .is_some_and(|mark| mark.path == page.path && mark.startedAt <= page.endOffset);
+        let now = Instant::now();
+        let merged = match st.cache.get(terminalId) {
+            Some(existing) if existing.path == page.path && existing.endOffset >= page.endOffset && existing.startOffset <= page.endOffset => {
+                let mut combined = page.entries.clone();
+                combined.extend(existing.entries.iter().filter(|e| e.offset >= page.endOffset).cloned());
+                let trimmed = combined.len() > cacheEntriesMax;
+                let kept = keepLast(combined, cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset.min(existing.startOffset) };
+                CachedConv {
+                    path: page.path.clone(),
+                    startOffset,
+                    endOffset: existing.endOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: mergeNewerMeta(&page.meta, &existing.meta),
+                    live: existing.live || followCovers,
+                    lastUsed: now,
+                }
+            }
+            _ => {
+                let trimmed = page.entries.len() > cacheEntriesMax;
+                let kept = keepLast(page.entries.clone(), cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
+                CachedConv {
+                    path: page.path.clone(),
+                    startOffset,
+                    endOffset: page.endOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: page.meta.clone(),
+                    live: followCovers,
+                    lastUsed: now,
+                }
+            }
+        };
+        st.cache.insert(terminalId.to_owned(), merged);
+        trimCache(&mut st.cache);
+    }
+
+    /// `tail -F`、轮询或远端 `?after=` 拿到增量后推进内存热缓存；偏移有缺口时清掉缓存避免提供断裂视图。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn appendDelta(
+        &self,
+        terminalId: &str,
+        path: &str,
+        fromOffset: u64,
+        nextOffset: u64,
+        entries: &[ConvEntry],
+        meta: Option<&ConvMeta>,
+        reset: bool,
+        liveStream: bool,
+    ) {
+        let mut st = self.state.lock();
+        let now = Instant::now();
+        if reset {
+            let trimmed = entries.len() > cacheEntriesMax;
+            let kept = keepLast(entries.to_vec(), cacheEntriesMax);
+            let startOffset = if trimmed { kept[0].offset } else { 0 };
+            st.cache.insert(
+                terminalId.to_owned(),
+                CachedConv {
+                    path: path.to_owned(),
+                    startOffset,
+                    endOffset: nextOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: meta.cloned().unwrap_or_default(),
+                    live: liveStream,
+                    lastUsed: now,
+                },
+            );
+            trimCache(&mut st.cache);
+            return;
+        }
+        match st.cache.get_mut(terminalId) {
+            Some(existing) if existing.path == path => {
+                if fromOffset > existing.endOffset {
+                    st.cache.remove(terminalId);
+                    return;
+                }
+                for entry in entries {
+                    if entry.offset >= existing.endOffset {
+                        existing.entries.push(entry.clone());
+                    }
+                }
+                existing.endOffset = existing.endOffset.max(nextOffset);
+                if let Some(newer) = meta {
+                    existing.meta = mergeNewerMeta(&existing.meta, newer);
+                }
+                if existing.entries.len() > cacheEntriesMax {
+                    existing.entries = keepLast(std::mem::take(&mut existing.entries), cacheEntriesMax);
+                    existing.startOffset = existing.entries[0].offset;
+                    existing.hasMore = existing.startOffset > 0;
+                }
+                if liveStream {
+                    existing.live = true;
+                }
+                existing.lastUsed = now;
+            }
+            _ if fromOffset == 0 => {
+                let trimmed = entries.len() > cacheEntriesMax;
+                let kept = keepLast(entries.to_vec(), cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { 0 };
+                st.cache.insert(
+                    terminalId.to_owned(),
+                    CachedConv {
+                        path: path.to_owned(),
+                        startOffset,
+                        endOffset: nextOffset,
+                        hasMore: startOffset > 0,
+                        entries: kept,
+                        meta: meta.cloned().unwrap_or_default(),
+                        live: liveStream,
+                        lastUsed: now,
+                    },
+                );
+                trimCache(&mut st.cache);
+            }
+            _ => {}
+        }
+    }
+
+    /// 活跃 `tail -F` 流已成功打开并从 `startOffset` 开始跟读：若已有同文件且偏移对齐的缓存，立刻标为 `live`。
+    fn markStreamLive(&self, terminalId: &str, path: &str, startOffset: u64) {
+        let mut st = self.state.lock();
+        st.follows.insert(terminalId.to_owned(), FollowMark { path: path.to_owned(), startedAt: startOffset });
+        match st.cache.get_mut(terminalId) {
+            Some(c) if c.path == path && c.endOffset == startOffset => {
+                c.live = true;
+                c.lastUsed = Instant::now();
+            }
+            Some(c) if c.path != path || c.endOffset < startOffset => {
+                st.cache.remove(terminalId);
+            }
+            _ => {}
+        }
+    }
+
+    /// `tail -F` 流断开或跟读任务退出：取消 `live` 标记（缓存条目保留供增量核对）。
+    fn endFollow(&self, terminalId: &str) {
+        let mut st = self.state.lock();
+        st.follows.remove(terminalId);
+        if let Some(c) = st.cache.get_mut(terminalId) {
+            c.live = false;
+        }
+    }
+}
+
+struct FollowGuard<'a> {
+    hub: &'a RemoteHub,
+    terminalId: String,
+}
+
+impl Drop for FollowGuard<'_> {
+    fn drop(&mut self) {
+        self.hub.convTails.endFollow(&self.terminalId);
     }
 }
 
@@ -106,11 +400,27 @@ async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         // 换了文件就从新文件开头读，并让前端插入分界线；首次跟读从当前末尾接上（之前的由分页读取），
         // 订阅后才出现的小文件从开头读（前端按偏移去重）
         let switched = lastPath.as_deref().is_some_and(|p| p != tr.path);
-        let size = transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0);
-        let fresh = lastPath.is_none() && missed && size <= freshMax;
-        let start = if switched || fresh { 0 } else { size };
+        let start = if switched {
+            0
+        } else {
+            let size = transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0);
+            if lastPath.is_none() && missed && size <= freshMax { 0 } else { size }
+        };
         lastPath = Some(tr.path.clone());
-        Follow { hub, term: &term, tr: &tr, offset: start, buf: Vec::new(), pid: None }.run(switched, &mut wanted).await;
+        Follow {
+            hub,
+            term: &term,
+            tr: &tr,
+            offset: start,
+            buf: Vec::new(),
+            pid: None,
+            needRelocate: false,
+            agyTitle: None,
+            agyTitleDue: (tr.format == Format::Agy).then(|| Instant::now() + Duration::from_secs(2)),
+            agyTitleTries: 0,
+        }
+        .run(switched, &mut wanted)
+        .await;
     }
 }
 
@@ -121,6 +431,14 @@ struct Follow<'a> {
     offset: u64,
     buf: Vec<u8>,
     pid: Option<u32>,
+    /// 在刚读到的记录里看到 `/clear` 或 `/resume` 命令时置位，尽快核对是否已切换会话文件。
+    needRelocate: bool,
+    /// `agy` 最近一次从 `conversation_summaries.db` 读到的 AI 生成会话标题（不落 `transcript.jsonl`）。
+    agyTitle: Option<String>,
+    /// 下次轮询 `conversation_summaries.db` 标题的时刻。
+    agyTitleDue: Option<Instant>,
+    /// 连续未查到 `agy` DB 标题时的退避计数。
+    agyTitleTries: u8,
 }
 
 enum Next {
@@ -131,12 +449,20 @@ enum Next {
 
 impl Follow<'_> {
     async fn run(mut self, reset: bool, wanted: &mut Wanted) {
-        if reset {
-            self.emit(self.offset, Vec::new(), None, true);
-        }
+        let _guard = FollowGuard { hub: self.hub, terminalId: self.term.terminalId().to_owned() };
         let mut stream = self.openTail().await;
+        let mut liveStream = stream.is_some();
+        if liveStream {
+            self.hub.convTails.markStreamLive(self.term.terminalId(), &self.tr.path, self.offset);
+        }
+        if reset {
+            self.emit(self.offset, Vec::new(), None, true, liveStream);
+        }
         let mut lastPoll = Instant::now() - pollIdle;
         let mut lastRelocate = Instant::now();
+        let mut lastInputSeen = self.term.lastHumanInput();
+        let mut inputCheckStage = 0u8;
+        let mut lastAgentState = self.term.agentView().state;
         loop {
             let next = match stream.as_mut() {
                 Some(s) => tokio::select! {
@@ -155,10 +481,14 @@ impl Follow<'_> {
             match next {
                 Next::Stdout(bytes) => {
                     self.buf.extend_from_slice(&bytes);
-                    self.drain();
+                    self.drain(liveStream);
                     continue;
                 }
-                Next::Ended => stream = None,
+                Next::Ended => {
+                    stream = None;
+                    liveStream = false;
+                    self.hub.convTails.endFollow(self.term.terminalId());
+                }
                 Next::Tick => {}
             }
             if !wanted.check(self.hub, self.term.terminalId()) || self.hub.terminals.find(self.term.terminalId()).is_none() {
@@ -177,11 +507,47 @@ impl Follow<'_> {
                     }
                 }
             }
-            if lastRelocate.elapsed() >= relocateGap && self.term.status() == TerminalStatus::Running {
-                lastRelocate = Instant::now();
-                if let Some(found) = self.relocate().await {
-                    self.term.ctx().setTranscript(Some(found));
-                    return;
+            if self.term.status() == TerminalStatus::Running {
+                let currentState = self.term.agentView().state;
+                if self.tr.format == Format::Agy {
+                    if lastAgentState == AgentState::Working && currentState == AgentState::Idle && self.agyTitle.is_none() {
+                        self.agyTitleDue = Some(Instant::now() + Duration::from_secs(1));
+                        self.agyTitleTries = 0;
+                    }
+                    if self.agyTitleDue.is_some_and(|at| Instant::now() >= at) {
+                        self.agyTitleDue = None;
+                        self.refreshAgyTitle(liveStream).await;
+                    }
+                }
+                lastAgentState = currentState;
+                let latestInput = self.term.lastHumanInput();
+                if latestInput != lastInputSeen {
+                    lastInputSeen = latestInput;
+                    inputCheckStage = 1;
+                }
+                let inputDue = match (inputCheckStage, lastInputSeen) {
+                    (1, Some(at)) if at.elapsed() >= relocateInputFirst => {
+                        inputCheckStage = 2;
+                        true
+                    }
+                    (2, Some(at)) if at.elapsed() >= relocateInputSecond => {
+                        inputCheckStage = 0;
+                        true
+                    }
+                    _ => false,
+                };
+                let periodicGap = if currentState == AgentState::Working { relocateWorking } else { relocateIdle };
+                let due = (self.needRelocate && lastRelocate.elapsed() >= relocateSoon) || inputDue || lastRelocate.elapsed() >= periodicGap;
+                if due {
+                    self.needRelocate = false;
+                    lastRelocate = Instant::now();
+                    if let Some(found) = self.relocate().await {
+                        self.term.ctx().setTranscript(Some(found));
+                        return;
+                    }
+                    if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
+                        self.refreshAgyTitle(liveStream).await;
+                    }
                 }
             }
         }
@@ -206,7 +572,7 @@ impl Follow<'_> {
             Ok((size, _)) if size < at => false,
             Ok((_, data)) => {
                 self.buf.extend_from_slice(&data);
-                self.drain();
+                self.drain(false);
                 true
             }
             Err(_) => true,
@@ -214,23 +580,56 @@ impl Follow<'_> {
     }
 
     /// 把缓冲里的完整行映射并推送；超长的无换行积压整段跳过。
-    fn drain(&mut self) {
+    fn drain(&mut self, liveStream: bool) {
         let mut meta = ConvMeta::default();
-        let (entries, consumed) = mapChunk(&self.buf, self.offset, Limits::view, &mut meta);
+        let (entries, consumed) = mapChunkFor(self.tr.format, &self.buf, self.offset, Limits::view, &mut meta);
         if consumed > 0 {
+            if entries.iter().any(|entry| matches!(&entry.body, ConvBody::Command { name, .. } if isSwitchCommand(name))) {
+                self.needRelocate = true;
+            }
+            if let Some(title) = meta.title.as_deref() {
+                self.term.setSessionTitle(title);
+            }
+            if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
+                self.agyTitleDue = Some(Instant::now() + Duration::from_secs(2));
+                self.agyTitleTries = 0;
+            }
             let from = self.offset;
             self.buf.drain(..consumed);
             self.offset += consumed as u64;
-            self.emit(from, entries, (!meta.isEmpty()).then_some(meta), false);
+            self.emit(from, entries, (!meta.isEmpty()).then_some(meta), false, liveStream);
         } else if self.buf.len() > lineMax {
             let from = self.offset;
             self.offset += self.buf.len() as u64;
             self.buf.clear();
-            self.emit(from, Vec::new(), None, false);
+            self.emit(from, Vec::new(), None, false, liveStream);
         }
     }
 
-    fn emit(&self, fromOffset: u64, entries: Vec<super::convApi::ConvEntry>, meta: Option<ConvMeta>, reset: bool) {
+    /// 查远端 `conversation_summaries.db` 获取 `agy` 异步生成的真实会话标题；有新标题时以纯元数据增量推送给中栏与终端标签。
+    async fn refreshAgyTitle(&mut self, liveStream: bool) {
+        let Some(sid) = transcript::agySessionIdOf(&self.tr.path) else {
+            return;
+        };
+        let found = transcript::readAgyTitle(self.hub, self.term.hostId(), sid).await;
+        if let Some(title) = found.title {
+            if self.agyTitle.as_deref() != Some(title.as_str()) {
+                self.agyTitle = Some(title.clone());
+                self.term.setSessionTitle(&title);
+                let meta = ConvMeta { title: Some(title), ..ConvMeta::default() };
+                self.emit(self.offset, Vec::new(), Some(meta), false, liveStream);
+            }
+            return;
+        }
+        if self.agyTitle.is_none() && self.agyTitleTries < 3 {
+            let delay = 4u64 << self.agyTitleTries;
+            self.agyTitleTries += 1;
+            self.agyTitleDue = Some(Instant::now() + Duration::from_secs(delay));
+        }
+    }
+
+    fn emit(&self, fromOffset: u64, entries: Vec<ConvEntry>, meta: Option<ConvMeta>, reset: bool, liveStream: bool) {
+        self.hub.convTails.appendDelta(self.term.terminalId(), &self.tr.path, fromOffset, self.offset, &entries, meta.as_ref(), reset, liveStream);
         let event = Event::TermTranscript {
             terminalId: self.term.terminalId().to_owned(),
             path: self.tr.path.clone(),
@@ -243,28 +642,51 @@ impl Follow<'_> {
         self.hub.streams.sendConversation(self.term.terminalId(), &event);
     }
 
-    /// 按进程登记的会话核对是否换了文件（`/clear`、`/resume`）；换了返回新文件。
+    /// 按进程登记的会话核对是否换了文件（`/clear`、`/resume`、`/new`）；换了返回新文件。
     async fn relocate(&mut self) -> Option<TranscriptRef> {
-        if self.term.agentView().adapter != Adapter::ClaudeCode {
+        let adapter = self.term.agentView().adapter;
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
             return None;
         }
         let hostId = self.term.hostId();
         if self.pid.is_none() {
             let snap = procTree::snapshot(self.hub, self.term).await.ok()?;
-            let (adapter, proc) = snap.findAgent()?;
-            if adapter != Adapter::ClaudeCode {
+            let (found, proc) = snap.findAgent()?;
+            if found != adapter {
                 return None;
             }
             self.pid = Some(proc.pid);
         }
-        let Some(sid) = transcript::claudeSessionOfPid(self.hub, hostId, self.pid?).await else {
-            // 进程没了或还没登记：下次重新找进程
-            self.pid = None;
-            return None;
-        };
-        if self.tr.path.ends_with(&format!("/{sid}.jsonl")) {
-            return None;
+        match adapter {
+            Adapter::ClaudeCode => {
+                let Some(sid) = transcript::claudeSessionOfPid(self.hub, hostId, self.pid?).await else {
+                    // 进程没了或还没登记：下次重新找进程
+                    self.pid = None;
+                    return None;
+                };
+                if self.tr.path.ends_with(&format!("/{sid}.jsonl")) {
+                    return None;
+                }
+                let view = self.term.view();
+                let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+                transcript::locateClaudeBySessionHint(self.hub, hostId, &sid, cwd).await.filter(|found| safePath(&found.path))
+            }
+            Adapter::Agy => {
+                let Some(sid) = transcript::agySessionOfPid(self.hub, hostId, self.pid?).await else {
+                    self.pid = None;
+                    return None;
+                };
+                if transcript::agySessionIdOf(&self.tr.path) == Some(sid.as_str()) {
+                    return None;
+                }
+                transcript::locateAgyBySessionId(self.hub, hostId, &sid).await.filter(|found| safePath(&found.path))
+            }
+            _ => None,
         }
-        transcript::locateClaudeBySession(self.hub, hostId, &sid).await.filter(|found| safePath(&found.path))
     }
+}
+
+fn isSwitchCommand(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ") || lower == "/new" || lower.starts_with("/new ")
 }

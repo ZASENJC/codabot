@@ -36,7 +36,7 @@ impl BuiltinToolPlugin for HarnessRemotePlugin {
     }
 
     fn description(&self) -> &'static str {
-        "在本机主人的页面对话中操作 Coda Harness 已连接的远程 VPS：连接主机、查看会话、读屏、向远端 Claude Code / Codex / shell 的原生终端发送内容、等待状态与非交互执行命令；浏览与读取远端文件、上传下载、端口转发与远端 Git 审阅；查看与控制镜像同步、处理冲突、新建与归档工作树工程。交接控制权、代批远端授权、传文件、删除、推回与处理冲突必须经主人授权卡；录入凭据、信任主机指纹与批准待审改动只由主人在侧边栏完成。"
+        "在本机主人的页面对话中操作 Coda Harness 已连接的远程 VPS：连接主机、查看会话、读屏、向远端 Claude Code / Codex / Antigravity / shell 的原生终端发送内容、等待状态与非交互执行命令；浏览与读取远端文件、上传下载、端口转发与远端 Git 审阅；查看与控制镜像同步、处理冲突、新建与归档工作树工程。交接控制权、代批远端授权、传文件、删除、推回与处理冲突必须经主人授权卡；录入凭据、信任主机指纹与批准待审改动只由主人在侧边栏完成。"
     }
 
     fn prompt(&self) -> &'static str {

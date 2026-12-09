@@ -26,7 +26,7 @@ export interface HarnessRemoteHost {
   defaultRemoteDir?: string;
   /** 已确认的主机公钥，如 `SHA256:...`；未确认时缺省。 */
   fingerprint?: string;
-  /** 单跳 `ProxyJump`：经另一台已保存主机（其自身不得再有跳板）连接。 */
+  /** `ProxyJump`：经另一台已保存主机连接（指向直接前驱，沿链上溯最多 4 跳）。 */
   jumpHostId?: string;
   persistencePreference: HarnessRemotePersistencePreference;
 }
@@ -63,7 +63,7 @@ export interface HarnessRemoteHostState {
   status: HarnessRemoteConnectionStatus;
   /** 失败或重连原因（不含凭据）。 */
   error?: string;
-  /** 当前占用的会话通道数与上限（默认按 OpenSSH `MaxSessions 10`，遇拒绝自动收紧）。 */
+  /** 当前占用的终端数与观测到的服务端会话上限（`0` 表示未受限/尚未观测到上限；客户端不对终端数设硬上限，遇服务端拒绝时记录作后台退让参考）。 */
   sessionsUsed: number;
   sessionsLimit: number;
   /** 最近一次 keepalive 往返延迟。 */
@@ -143,21 +143,25 @@ export interface HarnessRemotePrompt {
  * - `connected`：已建立；
  * - `hostKeyUntrusted`：首次连接，需用户确认指纹后携带 `trustFingerprint` 重新请求；
  * - `prompt`：服务器要求 keyboard-interactive（提示文字来自服务器），携带 `attemptId` + `answers` 续答，答案不落盘。
- * 指纹与已确认的不一致时不返回本结果，而是 `409 HOST_KEY_CHANGED` 硬阻断。
+ * 后两者的 `hostId` 是要确认或作答的主机：经跳板连接时可能是跳板链上尚未确认指纹或需要交互验证的那一跳
+ * （最远的先来），确认与作答都发往该 `hostId`，它连上后再重新连接原主机，逐跳推进。
+ * 指纹与已确认的不一致时不返回本结果，而是 `409 HOST_KEY_CHANGED` 硬阻断；失败信封的 `data.hostId` 是指纹变化的主机
+ * （经跳板连接时可能是途经的一跳），可对它 `forgetFingerprint` 后重新连接原主机。
  */
 export type HarnessRemoteConnectResult =
   | { state: "connected"; host: HarnessRemoteHostState }
   | {
       state: "hostKeyUntrusted";
+      hostId: string;
       keyType: string;
       fingerprint: string;
       /** 与本机 `~/.ssh/known_hosts`（只读参考）的比对结果；记录不一致时同样以 `409 HOST_KEY_CHANGED` 硬阻断。 */
       knownHosts: "match" | "absent";
     }
-  | { state: "prompt"; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
+  | { state: "prompt"; hostId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
 
 /** 终端启动内容：登录 shell，或在登录 shell 中直接运行远端 CLI（程序退出即终端结束）。 */
-export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex";
+export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex" | "agy";
 
 /** `plain`：普通 PTY，断线即结束；`tmux`：受管 `tmux -L coda-harness -f /dev/null` 会话，断线后自动接回。 */
 export type HarnessRemotePersistence = "plain" | "tmux";
@@ -195,7 +199,7 @@ export interface HarnessRemoteTerminal {
 }
 
 /** 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。 */
-export type HarnessRemoteAdapter = "claudeCode" | "codex" | "generic";
+export type HarnessRemoteAdapter = "claudeCode" | "codex" | "agy" | "generic";
 
 /** 远端 CLI 等待真人的对话框种类；`trust`、`signIn`、`permission` 上的确认类按键一律须主人授权卡。 */
 export type HarnessRemoteDialogKind = "trust" | "signIn" | "onboarding" | "resume" | "permission" | "unknownDialog";
@@ -1410,6 +1414,20 @@ export type HarnessConvBody =
   | { kind: "turnEnd"; durationMs: number }
   | { kind: "divider"; reason: "compact" | "clear" | string }
   | { kind: "notice"; text: string; level: "info" | "warning" | "error" | string }
+  | {
+    kind: "taskNotification";
+    taskId?: string;
+    toolUseId?: string;
+    taskKind: "subagent" | "background" | string;
+    status?: string;
+    summary: string;
+    result?: string;
+    truncated?: boolean;
+    outputFile?: string;
+    tokens?: number;
+    toolUses?: number;
+    durationMs?: number;
+  }
   | { kind: "queue"; op: "enqueue" | "remove" | "dequeue" | "popAll" | string; text: string };
 
 /** 一条条目：`id` 为 `<offset>:<index>`，`offset` 为来源行的起始字节偏移。 */
@@ -1426,7 +1444,7 @@ export interface HarnessConvMeta {
   gitBranch?: string;
 }
 
-/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页；终端已结束的中栏会话用 `GET /cc/sessions/:sessionId/conversation`（同样的参数与结果）。 */
+/** `GET /terminals/:terminalId/conversation[?before=&after=&limit=]`：会话记录末尾（`before` 之前）分页，或 `after` 之后的增量追平；终端已结束的中栏会话用 `GET /cc/sessions/:sessionId/conversation`（同样的参数与结果）。 */
 export interface HarnessConvPage {
   path: string;
   sessionId: string;
@@ -1447,9 +1465,35 @@ export interface HarnessConvLive {
   dialog?: HarnessConvLiveDialog;
   /** `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`；会话记录只在下次提交时才写，状态条以这里为准。 */
   mode?: string;
+  /** 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`）。 */
+  background?: string[];
+  /** 终端页脚上显示的当前模型名称（如 `agy` 页脚的 `Gemini 4 Neon`）。 */
+  model?: string;
+  /** 终端页脚上显示的当前思考强度（小写，如 `high`）。 */
+  effort?: string;
+  /** 终端屏幕状态槽里实时列出的运行中子代理 / 后台任务（如 `agy` 输入框下方的 `● Agent(type: role)  Reading file · 18s`）。 */
+  tasks?: HarnessConvLiveTask[];
+  /** 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。 */
+  suggestion?: string;
 }
 
-/** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
+/** 终端屏幕状态槽里实时显示的一条子代理或后台任务。 */
+export interface HarnessConvLiveTask {
+  kind: "subagent" | "background" | string;
+  status: "running" | "waiting" | "completed" | "failed" | "stopped" | string;
+  title: string;
+  subagentType?: string;
+  activity?: string;
+  elapsed?: string;
+}
+
+/** 快捷键作答动作（如 `agy` 远程终端权限横幅的 `ctrl+k approve · alt+j manage`）。 */
+export interface HarnessConvLiveDialogAction {
+  key: string;
+  label: string;
+}
+
+/** 屏幕上的编号菜单或快捷键权限横幅（权限菜单、提问菜单、模型选择器、子代理权限横幅）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
 export interface HarnessConvLiveDialog {
   kind: HarnessRemoteDialogKind;
   /** 选项之上的说明（已去掉框线）。 */
@@ -1459,6 +1503,10 @@ export interface HarnessConvLiveDialog {
   fingerprint: string;
   /** `model`：`/model` 打开的模型选择器，作答用 `modelPick`（只改本会话），绝不回车。 */
   picker?: "model" | string;
+  /** 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示未列出全部档位）。 */
+  effortLevels?: HarnessCcEffort[];
+  /** 快捷键作答动作（如 `agy` 的 `Ctrl+K` / `Alt+J`）；非空时按对应快捷键按钮作答而非数字键。 */
+  actions?: HarnessConvLiveDialogAction[];
 }
 
 /** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */
@@ -1466,6 +1514,8 @@ export interface HarnessConvSubagent {
   agentId: string;
   entries: HarnessConvEntry[];
   truncated: boolean;
+  /** 子代理自身记录中汇总的元数据（模型、思考强度、上下文用量等）。 */
+  meta?: HarnessConvMeta;
 }
 
 /** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
@@ -1506,11 +1556,18 @@ export interface HarnessConvComposeOutcome {
   effort?: string;
   /** `switchModel` 时选择器里的模型选项行（原样，名称与说明以两个以上空格分隔）。 */
   models?: string[];
+  /** `switchModel` 时选择器里观测到的所选模型支持的思考强度档位（空数组表示明确不支持）。 */
+  effortLevels?: HarnessCcEffort[];
 }
 
-/** 中栏 CC 会话索引的一项（本机只存元数据）。 */
+/** 中栏远程 TUI 会话支持的适配器（与 `HarnessRemoteAdapter` 中接入中栏的子集一致）。 */
+export type HarnessCcAdapter = "claudeCode" | "agy";
+
+/** 中栏远程 TUI 会话索引的一项（本机只存元数据）。 */
 export interface HarnessCcSession {
   sessionId: string;
+  /** 所属 CLI 适配器；缺省按 `claudeCode` 处理（兼容旧索引）。 */
+  adapter?: HarnessCcAdapter;
   hostId: string;
   cwd: string;
   tmuxSession?: string;
@@ -1522,6 +1579,8 @@ export interface HarnessCcSession {
   effort?: string;
   /** `/clear` 换文件后最新的 CC 会话 id（续接与读历史用它）。 */
   lastSessionId?: string;
+  /** 是否已确认存在可读对话历史（新建尚未发消息时为 `false`，旧索引缺省）。 */
+  hasHistory?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -1530,10 +1589,12 @@ export interface HarnessCcSessionList {
   sessions: HarnessCcSession[];
 }
 
-/** `POST /cc/sessions`：在远端新建 CC 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
+/** `POST /cc/sessions`：在远端新建中栏远程 TUI 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
 export interface HarnessCcCreate {
   hostId: string;
   cwd: string;
+  /** 目标 CLI 适配器（缺省 `claudeCode`）。 */
+  adapter?: HarnessCcAdapter;
   project?: string;
   cols?: number;
   rows?: number;
@@ -1551,6 +1612,8 @@ export interface HarnessCcPatch {
   lastSessionId?: string;
   /** 受管 tmux 会话已不在远端：清掉会话名，之后不再自动接回（会话仍留在历史里）。 */
   ended?: boolean;
+  /** 更新该会话是否已有可读对话历史（左栏据此隐藏无历史信息的空会话）。 */
+  hasHistory?: boolean;
 }
 
 /** `POST /cc/attach`：把已打开的终端认作中栏会话。 */
@@ -1559,8 +1622,53 @@ export interface HarnessCcAttach {
   project?: string;
 }
 
-/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd }`）：远端某目录下最近的 CC 会话。 */
+/** `POST /hosts/:hostId/cc/history` 的正文。 */
+export interface HarnessCcHistoryRequest {
+  cwd: string;
+  adapter?: HarnessCcAdapter;
+  /** 是否严格按 `cwd` 过滤（左栏按工程聚合时为 `true`，`agy` 只返回匹配该工作区的可读会话；缺省 `false`）。 */
+  filterByCwd?: boolean;
+  /** 最多返回的主会话条数（缺省 30，左栏首屏默认传 10，展开后按需放大）。 */
+  limit?: number;
+}
+
+export interface HarnessCcHistoryItem {
+  sessionId: string;
+  title: string;
+  modifiedAt: number;
+  size: number;
+  cwd?: string;
+}
+
+/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd, adapter?, filterByCwd?, limit? }`）：远端最近有可读历史的 Claude Code（按目录）或 Antigravity 主会话。 */
 export interface HarnessCcHistory {
-  items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
+  items: HarnessCcHistoryItem[];
+  /** 是否仍有更多未返回的可读主会话。 */
+  hasMore?: boolean;
+}
+
+/** `POST /hosts/:hostId/cc/history/batch`：按工作区批量验证远端可读主会话（单次 SSH 合并扫描多工作区与多内核，按连接状况自适应分批并发）。 */
+export interface HarnessCcHistoryBatchRequest {
+  /** 远端工作区绝对路径列表（单次最多 32 个）。 */
+  workspaces: string[];
+  /** 需要扫描的适配器列表（缺省为 `["claudeCode", "agy"]`）。 */
+  adapters?: HarnessCcAdapter[];
+  /** 每个工作区、每个适配器最多返回的主会话条数（缺省 10，上限 100）。 */
+  limit?: number;
+}
+
+export interface HarnessCcHistoryBatchGroup {
+  cwd: string;
+  adapter: HarnessCcAdapter;
+  items: HarnessCcHistoryItem[];
+  hasMore?: boolean;
+}
+
+export type { HarnessAccountQuota, HarnessQuotaBucket, HarnessQuotaGroup } from "./harnessAcp";
+
+export interface HarnessCcHistoryBatch {
+  groups: HarnessCcHistoryBatchGroup[];
+  /** 本次远端扫描耗时（毫秒），供前端自适应并发调度参考。 */
+  durationMs: number;
 }
 

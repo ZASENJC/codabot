@@ -164,6 +164,9 @@ pub struct AcpAuthResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AcpListSessionsRequest {
     pub directory: String,
+    /// 可选返回条数上限（左栏首屏默认传 10，点击展开后再探测其余会话）。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,6 +186,9 @@ pub struct AcpSessionSummary {
 #[serde(rename_all = "camelCase")]
 pub struct AcpListSessionsResponse {
     pub sessions: Vec<AcpSessionSummary>,
+    /// 当前目录下是否仍有更多未探测或被 `limit` 折叠的会话。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hasMore: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

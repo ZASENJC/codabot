@@ -7,8 +7,8 @@
 | 入口 | 源文件 | 用途 |
 | --- | --- | --- |
 | `@coda/tokens` | `src/index.ts` | 纯 TypeScript 设计常量与推导函数（节点色索引、Science 圆桌席位色索引、z-index、动效时长、五档弹簧与效果弹簧曲线、辉光时长、Coda Blue 色值 `uiBrandHex`） |
-| `@coda/tokens/tokens.css` | `src/tokens.css` | 浅色（冷中性 `#F4F6F8`）与深色（石墨 `#0D0E11`，`:root.dark` / `:root[data-theme="dark"]`）完整 `--ui*` 语义 Token（Coda Blue、墨色强调 `--uiAccent`、反色面、辉光 `--uiGlow*`、状态层 `--uiState*`）、`.uiPaperSurface`、多语言字体栈、五档空间弹簧 + 效果弹簧与 `prefers-reduced-motion` |
-| `@coda/tokens/autoDark.css` | `src/autoDark.css` | 供 `apps/site` 引入的系统深色偏好跟随层（`@media (prefers-color-scheme: dark)`）；桌面端由 JS 精确控制 `html.dark`，不引入此入口 |
+| `@coda/tokens/tokens.css` | `src/tokens.css` | 浅色（冷中性 `#F4F6F8`）与深色（石墨 `#0D0E11`，`:root.dark` / `:root[data-theme="dark"]`）完整 `--ui*` 语义 Token（含 `--uiBgSplitPlate` 与 10-bit / 广色域 OKLCH 264° 浮点底板增强层、Coda Blue、墨色强调 `--uiAccent`、反色面、辉光 `--uiGlow*`、状态层 `--uiState*`）、`.uiPaperSurface`、多语言字体栈、五档空间弹簧 + 效果弹簧与 `prefers-reduced-motion` |
+| `@coda/tokens/autoDark.css` | `src/autoDark.css` | 供 `apps/site` 引入的系统深色偏好跟随层（`@media (prefers-color-scheme: dark)`，含同步 10-bit / 广色域 OKLCH 264° 浮点底板层）；桌面端由 JS 精确控制 `html.dark`，不引入此入口 |
 
 ## 使用边界
 

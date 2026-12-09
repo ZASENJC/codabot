@@ -102,17 +102,25 @@ impl Parsed {
 }
 
 /// 读取并解析本机 SSH 配置；文件不存在时返回空预览。`records` 为已有主机，用于标记 `exists` 并比对差异。
+/// `ProxyJump` 里不是 `Host` 别名的跳板（`user@host:port`、未单独配置的主机名）按 OpenSSH 规则求值后放进 `hops`，导入目标时一并建档。
 pub(crate) fn previewFromDisk(records: &[HostRecord]) -> ImportPreview {
     let mut parsed = Parsed::default();
     if let Some(home) = std::env::home_dir() {
         let dir = home.join(".ssh");
         parseFile(&dir.join("config"), &dir, 0, Some(&[]), &mut parsed);
     }
-    let entries = parsed.aliases.iter().map(|alias| entryFor(alias, &parsed.blocks, records)).collect();
-    ImportPreview { entries, unsupported: parsed.unsupportedLines(), failures: Vec::new() }
+    let entries: Vec<ImportEntry> = parsed.aliases.iter().map(|alias| entryFor(alias, &parsed.blocks, records)).collect();
+    let mut hops: Vec<ImportEntry> = Vec::new();
+    for spec in entries.iter().filter_map(|e| hopSpecs(e.proxyJump.as_deref())).flatten() {
+        let listed = |alias: &String| alias.eq_ignore_ascii_case(&spec.key);
+        if !parsed.aliases.iter().any(listed) && !hops.iter().any(|h| listed(&h.alias)) {
+            hops.push(hopEntry(&spec, &parsed.blocks, records));
+        }
+    }
+    ImportPreview { entries, unsupported: parsed.unsupportedLines(), failures: Vec::new(), hops }
 }
 
-/// 待导入的一项：创建输入，以及 `ProxyJump` 的原文与按连接顺序解析出的跳板别名（任一元素不是别名或超过跳数上限则为 `None`）。
+/// 待导入的一项：创建输入，以及 `ProxyJump` 的原文与按连接顺序解析出的跳板别名（任一元素无法解析或超过跳数上限则为 `None`）。
 pub(crate) struct ImportItem {
     pub input: HostInput,
     pub proxyJump: Option<String>,
@@ -125,9 +133,9 @@ pub(crate) fn importOrder(preview: &ImportPreview, aliases: &[String]) -> Vec<Im
     preview.entries.iter().filter(|e| !e.exists && aliases.contains(&e.alias)).map(itemOf).collect()
 }
 
-/// 按别名取预览中的一项（大小写不敏感，已存在的条目不返回）。
+/// 按别名取预览中的一项，含只出现在 `ProxyJump` 里的跳板（大小写不敏感，已存在的条目不返回）。
 pub(crate) fn importItem(preview: &ImportPreview, alias: &str) -> Option<ImportItem> {
-    preview.entries.iter().find(|e| !e.exists && e.alias.eq_ignore_ascii_case(alias)).map(itemOf)
+    preview.entries.iter().chain(&preview.hops).find(|e| !e.exists && e.alias.eq_ignore_ascii_case(alias)).map(itemOf)
 }
 
 fn itemOf(e: &ImportEntry) -> ImportItem {
@@ -146,11 +154,65 @@ fn itemOf(e: &ImportEntry) -> ImportItem {
     ImportItem { input, proxyJump: e.proxyJump.clone(), hopAliases: hopAliases(e.proxyJump.as_deref()) }
 }
 
-/// `ProxyJump a,b` 表示先连 a、再连 b、最后到目标；每个元素都须写成纯别名（不含 `@`、`:`、`/`、空白），且不超过跳数上限。
+/// `ProxyJump a,b` 表示先连 a、再连 b、最后到目标；返回各跳在 Coda 中的别名（见 [`HopSpec`]），
+/// 任一元素无法解析或超过跳数上限时为 `None`。
 pub(crate) fn hopAliases(proxyJump: Option<&str>) -> Option<Vec<String>> {
-    let hops: Vec<String> = proxyJump?.split(',').map(|p| p.trim().to_owned()).collect();
-    let plain = |h: &String| !h.is_empty() && !h.contains(['@', ':', '/']) && !h.chars().any(char::is_whitespace);
-    (hops.len() <= super::hosts::maxJumpHops && hops.iter().all(plain)).then_some(hops)
+    hopSpecs(proxyJump).map(|specs| specs.into_iter().map(|s| s.key).collect())
+}
+
+/// `ProxyJump` 的一个元素：`[ssh://][user@]host[:port]`，IPv6 地址写成 `[addr]`。
+/// `key` 为该跳在 Coda 中的别名：去掉 `ssh://` 后的原文，纯主机名即配置里的 `Host` 别名本身。
+struct HopSpec {
+    key: String,
+    name: String,
+    user: Option<String>,
+    port: Option<u16>,
+}
+
+fn hopSpecs(proxyJump: Option<&str>) -> Option<Vec<HopSpec>> {
+    let specs = proxyJump?.split(',').map(|p| parseHop(p.trim())).collect::<Option<Vec<_>>>()?;
+    (specs.len() <= super::hosts::maxJumpHops).then_some(specs)
+}
+
+/// 与 OpenSSH 一致：用户名取最后一个 `@` 之前的部分；端口须为 1–65535；不接受路径与空白。
+fn parseHop(raw: &str) -> Option<HopSpec> {
+    let key = raw.strip_prefix("ssh://").unwrap_or(raw);
+    if key.is_empty() || key.contains('/') || key.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (user, rest) = match key.rsplit_once('@') {
+        Some(("", _)) => return None,
+        Some((user, rest)) => (Some(user.to_owned()), rest),
+        None => (None, key),
+    };
+    let port = |text: &str| text.parse::<u16>().ok().filter(|p| *p != 0);
+    let (name, port) = match rest.strip_prefix('[') {
+        Some(inner) => {
+            let (addr, tail) = inner.split_once(']')?;
+            (addr, if tail.is_empty() { None } else { Some(port(tail.strip_prefix(':')?)?) })
+        }
+        None => match rest.split_once(':') {
+            Some((host, text)) => (host, Some(port(text)?)),
+            None => (rest, None),
+        },
+    };
+    (!name.is_empty() && !name.contains(['[', ']'])).then(|| HopSpec { key: key.to_owned(), name: name.to_owned(), user, port })
+}
+
+/// 只出现在 `ProxyJump` 里的跳板：与 OpenSSH 一样按主机名套用配置（通配块、全局指令、同名 `Host`），
+/// 写明的用户名与端口优先；该跳自己的 `ProxyJump` 不沿用，跳板链只按目标的 `ProxyJump` 建立。
+fn hopEntry(spec: &HopSpec, blocks: &[Block], records: &[HostRecord]) -> ImportEntry {
+    let mut entry = entryFor(&spec.name, blocks, &[]);
+    entry.alias = spec.key.clone();
+    entry.proxyJump = None;
+    if let Some(user) = &spec.user {
+        entry.username = user.clone();
+    }
+    if let Some(port) = spec.port {
+        entry.port = port;
+    }
+    entry.exists = records.iter().any(|r| r.alias.eq_ignore_ascii_case(&spec.key));
+    entry
 }
 
 /// `base`：本文件第一个 `Host` 之前的指令的生效条件，`None` 表示 `Include` 位于未解析的 `Match` 块内（这些指令被忽略）；

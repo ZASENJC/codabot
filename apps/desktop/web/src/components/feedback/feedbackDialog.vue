@@ -131,9 +131,11 @@ import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import { isMobile } from "@/lib/platform";
 import {
+  backendFeedbackLogs,
   buildFeedbackReport,
   closeFeedback,
   formatFeedbackPreview,
+  loadBackendFeedbackLogs,
   maxFeedbackImages,
   openFeedbackIssueUrl,
   prepareFeedbackImage,
@@ -172,7 +174,10 @@ const build = () => buildFeedbackReport({
   includeLogs: includeLogs.value,
   error,
   images: images.value,
+  backendLogs: backendFeedbackLogs.value,
 });
+// 打开时取一次后端最近的 error / warn，随「附带日志」一起提交。
+void loadBackendFeedbackLogs();
 // 展开预览时取一份快照，提交时发送的就是这份；之后新产生的日志不会悄悄混进去。表单改动时快照跟着刷新。
 const preview = shallowRef<FeedbackReport>();
 
@@ -180,7 +185,7 @@ function togglePreview(event: Event) {
   preview.value = (event.target as HTMLDetailsElement).open ? build() : undefined;
 }
 
-watch([description, steps, includeLogs, images], () => {
+watch([description, steps, includeLogs, images, backendFeedbackLogs], () => {
   if (preview.value) preview.value = build();
 }, { deep: true });
 

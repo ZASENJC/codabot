@@ -290,6 +290,7 @@
       :flow="connector.flow.value"
       :busy="connector.busy.value"
       :hostLabel="flowHostLabel"
+      :goalLabel="flowGoalLabel"
       :canForget="flowCanForget"
       @close="connector.close"
       @trust="connector.trust"
@@ -321,7 +322,7 @@ import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession, type RemotePanelView } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
-import { agentBadge } from "./agentBadge";
+import { agentBadge, agentName } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
@@ -377,6 +378,7 @@ const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
   { launch: "claudeCode", label: "Claude Code" },
   { launch: "codex", label: "Codex" },
+  { launch: "agy", label: "Antigravity" },
 ];
 // 当前主机的跳板路径，显示在连接状态的提示里。
 const selectedJumpPath = computed(() => jumpPathText(session.hosts.value, session.selectedHostId.value));
@@ -399,6 +401,7 @@ const rttText = computed(() => {
 const statusTitle = computed(() => [statusTexts[status.value], rttText.value].filter(Boolean).join(" · "));
 const flowHost = computed(() => session.hosts.value.find(item => item.hostId === connector.flow.value?.hostId));
 const flowHostLabel = computed(() => (flowHost.value ? `${flowHost.value.alias}（${flowHost.value.host}）` : "该主机"));
+const flowGoalLabel = computed(() => session.hosts.value.find(item => item.hostId === connector.viaGoalId.value)?.alias ?? "");
 const flowCanForget = computed(() => Boolean(flowHost.value?.fingerprint));
 
 function openAdd() {
@@ -656,9 +659,11 @@ const isCurrentProject = (status: HarnessSyncStatus) => samePath(syncStore.proje
 const linkOf = (status: HarnessSyncStatus | undefined) => (status ? syncStore.linkSessions.value[status.binding.bindingId] : undefined);
 
 function tabTitle(item: HarnessRemoteTerminal) {
+  const cli = item.agent.adapter === "generic" ? "" : agentName(item);
+  const head = cli && item.title !== cli ? `${cli} · ${item.title}` : item.title;
   const tree = terminalTrees.value[item.terminalId];
-  if (!tree) return item.title;
-  const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
+  if (!tree) return head;
+  const lines = [head, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
   if (item.terminalId in awayTerminals.value) lines.push(followText(awayTerminals.value[item.terminalId]!));
   return lines.join("\n");
 }
@@ -958,7 +963,7 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace6);
-    height: 44px;
+    height: var(--harnessPanelHeaderHeight, 44px);
     padding: 0 var(--uiSpace8);
     min-width: 0;
     container-type: inline-size;

@@ -828,7 +828,8 @@ function buildEditor() {
         "aria-label": "论文文稿富文本编辑器",
       },
       handleKeyDown: (_view, event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        // 只认 ⌘S / Ctrl+S：⇧⌘S / Ctrl+Shift+S 是 TipTap 的删除线，不能被保存截走。
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
           event.preventDefault();
           emit("save");
           return true;
@@ -1296,7 +1297,7 @@ defineExpose({
     padding: var(--uiSpace6) var(--uiSpace12);
     border-top: 1px solid var(--uiBorderSubtle);
     border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgSurface);
+    background: transparent;
 
     .toolbarGroup {
       display: flex;
@@ -1463,7 +1464,7 @@ defineExpose({
     overflow-y: auto;
     padding: var(--uiSpace8) var(--uiSpace12);
     border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgSurface);
+    background: transparent;
 
     .sourceSuggestionCard {
       display: flex;
@@ -1649,7 +1650,7 @@ defineExpose({
       flex-shrink: 0;
       width: 204px;
       border-right: 1px solid var(--uiBorderSubtle);
-      background: var(--uiBgSurface);
+      background: transparent;
       overflow: hidden;
 
       .outlineHead {

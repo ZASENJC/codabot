@@ -107,6 +107,7 @@ import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
+import { stripLeadingQuotes, type QuoteReplyItem } from "./conversation/quoteReply";
 import botProgress from "@/components/bot/botProgress.vue";
 import goalStartDialog from "@/components/bot/goalStartDialog.vue";
 import goalStatusBar from "@/components/bot/goalStatusBar.vue";
@@ -130,7 +131,7 @@ const pendingSends = pendingBotMessages(scope.kind === "bot" ? props.initialSess
 const recovered = pendingSends.recover(props.initialSession?.requestReceipts);
 const messages = ref<AgentMessage[]>([...(props.initialSession?.messages ?? []).map(normalizeSessionMessage), ...recovered]);
 if (recovered.length) emit("reconnect");
-const stream = createConversationStream(messages);
+const stream = createConversationStream(messages, { autoExpandThinking: scope.surface !== "harness" });
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
@@ -405,14 +406,16 @@ defineExpose({
     if (!input.value) return false;
     return await input.value.fillPrompt(prompt, options);
   },
+  addQuote: async (quote: QuoteReplyItem): Promise<boolean> => {
+    if (!input.value) return false;
+    return await input.value.addQuote(quote);
+  },
   sendLink,
   stop: () => stopMessage("detach"),
-  // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
-  hasDraft: () => {
-    const draft = input.value?.getDraft();
-    return Boolean(draft && (draft.prompt.trim() || draft.attachments.length || draft.mentionedIds.length));
-  },
+  // 输入框里还有未发送的文字、附件、提及或引用：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
+  hasDraft: () => Boolean(input.value?.hasUserDraft()),
   focusInput: () => input.value?.focus(),
+  scrollToBottom: () => list.value?.scrollToBottom(),
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>
@@ -470,7 +473,7 @@ function runLocalCommand() {
   const instance = input.value;
   if (!scope.command || !instance || editingId.value !== undefined || directTarget.value) return false;
   const draft = instance.getDraft();
-  if (draft.attachments.length || draft.mentionedIds.length || !scope.command(draft.prompt.trim())) return false;
+  if (draft.attachments.length || draft.mentionedIds.length || draft.quotes.length || !scope.command(draft.prompt.trim())) return false;
   void instance.clearDraft();
   return true;
 }
@@ -680,6 +683,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       ? source.entryId ?? (source.unconfirmed ? undefined : messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId)
       : undefined;
   const previousSourceError = source?.error;
+  const hasDraftQuotes = Boolean((!source || editing) && !resend && !goalRequest && draft?.quotes.length);
+  if (hasDraftQuotes && !(draft?.rawPrompt.trim() || attachments.length)) return;
   const hasUserBubble = Boolean(resend || source || prompt || attachments.length);
   if (locked.value || !instance || (goalRequest && remoteRunning.value) || (!hasUserBubble && goalRequest?.action !== "resume")) return;
   if (goalRequest?.action === "start" && (prompt.length < minGoalObjectiveChars || prompt.length > maxGoalObjectiveChars)) {
@@ -865,7 +870,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     }
     if (source && !accepted && !forwarded) throw new Error("服务端未确认重发，请重新打开对话后重试");
     finishStats("success");
-    emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || (goalRequest ? "继续会话目标" : "新对话"));
+    emit("sent", mentionPlainText(stripLeadingQuotes(prompt) || prompt, mentions) || attachments[0]?.name || (goalRequest ? "继续会话目标" : "新对话"));
   } catch (error) {
     // 后台生成：服务端已接下这轮 Coda 回复，连接断开或页面卸载时不报错也不算取消，改由读取会话续上进度。
     // ACT: 断开后本轮结果未知，不上报匿名统计。
@@ -1154,9 +1159,16 @@ onBeforeUnmount(() => {
     overflow: clip visible;
   }
 
-  // Harness 中栏输入条居中限宽 660px，目标状态条同步居中对齐，避免跨满宽中栏。
+  // Harness 中栏满宽承载滚动区，输入条居中限宽 660px，压缩提示与目标状态条同步居中对齐。
   &.harnessSurface {
     .composerDock {
+      .compactionStatus {
+        box-sizing: border-box;
+        width: calc(100% - var(--uiSpace48));
+        max-width: 660px;
+        margin: 0 auto var(--uiSpace8);
+      }
+
       .goalStatusBar {
         width: calc(100% - var(--uiSpace48));
         max-width: 660px;

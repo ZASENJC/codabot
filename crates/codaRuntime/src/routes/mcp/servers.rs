@@ -51,7 +51,7 @@ fn requireClients(control: &Control) -> Result<Arc<McpClients>, Fail> {
 /// 连接池仍会定期对照并在调用前重核配置。
 async fn reconcileBestEffort(clients: &McpClients) {
     if let Err(error) = clients.reconcile().await {
-        eprintln!("MCP 连接对照失败：{}", error.message);
+        tracing::warn!("MCP 连接对照失败：{}", error.message);
     }
 }
 

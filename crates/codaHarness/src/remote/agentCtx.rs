@@ -12,8 +12,10 @@ use tokio::sync::watch;
 const ringCapacity: usize = 24;
 
 pub(crate) struct AgentCtx {
-    /// 以 `--session-id` 启动的 Claude Code 会话 id。
+    /// 以 `--session-id` 启动或接回受管 tmux 时已知的 Claude Code 会话 id。
     pub sessionId: Option<String>,
+    /// 单飞定位锁：同时到达的 `conversationPage` 与 `transcriptTail` 复用同一次定位，不撞节流返回 `404`。
+    pub(crate) locateLock: tokio::sync::Mutex<()>,
     state: Mutex<CtxState>,
     tick: watch::Sender<u64>,
 }
@@ -48,7 +50,12 @@ fn hashRow(row: &str) -> u64 {
 
 impl AgentCtx {
     pub(crate) fn new(sessionId: Option<String>) -> Self {
-        Self { sessionId, state: Mutex::new(CtxState { since: Some(Instant::now()), ..CtxState::default() }), tick: watch::channel(0).0 }
+        Self {
+            sessionId,
+            locateLock: tokio::sync::Mutex::new(()),
+            state: Mutex::new(CtxState { since: Some(Instant::now()), ..CtxState::default() }),
+            tick: watch::channel(0).0,
+        }
     }
 
     /// 适配器状态变化通知（值为单调递增的计数）。

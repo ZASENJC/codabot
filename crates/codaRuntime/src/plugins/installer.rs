@@ -569,6 +569,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "loadTools",
         "teamResources",
         "codaNotice",
+        "codaGrantRequest",
         "listBots",
         "readBotChat",
         "messageBot",
@@ -1169,7 +1170,7 @@ fn recoverJournalFile(
             && let Err(err) =
                 grant::restoreGrant(dataRoot, &journal.id, journal.previousGrant.as_ref())
         {
-            eprintln!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
+            tracing::warn!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
         }
     }
     if runDir.starts_with(stagingRoot) && runDir != stagingRoot && !isSymlinkPath(&runDir) {
@@ -1481,7 +1482,7 @@ pub async fn installToolV2(
             let _ = fs::remove_file(&publishedPath);
         }
         if let Err(err) = grant::restoreGrant(dataRoot, &name, previousGrant.as_ref()) {
-            eprintln!("插件「{name}」回滚旧授权记录失败：{err}");
+            tracing::warn!("插件「{name}」回滚旧授权记录失败：{err}");
         }
         let _ = fs::remove_file(&journalPath);
         let _ = fs::remove_dir_all(&runDir);

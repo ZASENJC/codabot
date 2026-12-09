@@ -98,6 +98,9 @@ export function resolveUiFontStack(preset: UiFontPreset, customFontFamily = ""):
   return uiFontPresets.find(item => item.value === preset)?.stack ?? null;
 }
 
+// 字体大小（百分比）的范围与步长：「设置 → 界面」滑块与 Ctrl/⌘ + = / - / 0 快捷键共用。
+export const fontScaleRange = { min: 85, max: 125, step: 5 } as const;
+
 export const defaultUiSettings = {
   theme: "dark",
   language: "system",
@@ -118,7 +121,7 @@ export const uiSettings = computed(() => {
     theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : isMobile ? "light" : defaultUiSettings.theme,
     fontFamily: rawFont,
     customFontFamily: typeof ui.customFontFamily === "string" ? ui.customFontFamily.slice(0, 200) : defaultUiSettings.customFontFamily,
-    fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(125, Math.max(85, ui.fontScale)) : defaultUiSettings.fontScale,
+    fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(fontScaleRange.max, Math.max(fontScaleRange.min, ui.fontScale)) : defaultUiSettings.fontScale,
     mobileScale: typeof ui.mobileScale === "number" && Number.isFinite(ui.mobileScale) ? Math.min(100, Math.max(50, ui.mobileScale)) : defaultUiSettings.mobileScale,
     // 默认开启，只有主人手动关闭（false）时不律动。
     musicPulse: ui.musicPulse !== false,
@@ -128,6 +131,15 @@ export const uiSettings = computed(() => {
 export function updateUiSettings(patch: Partial<typeof defaultUiSettings>) {
   const current = settings.value.ui;
   settings.value = { ...settings.value, ui: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
+}
+
+/** 字体大小放大、缩小一档或复位，返回调整后的百分比；已到上下限时不改设置。 */
+export function stepFontScale(direction: "in" | "out" | "reset") {
+  const current = uiSettings.value.fontScale;
+  const { min, max, step } = fontScaleRange;
+  const next = direction === "reset" ? defaultUiSettings.fontScale : Math.min(max, Math.max(min, current + (direction === "in" ? step : -step)));
+  if (next !== current) updateUiSettings({ fontScale: next });
+  return next;
 }
 
 const systemTheme = typeof window === "undefined" ? undefined : window.matchMedia("(prefers-color-scheme: dark)");

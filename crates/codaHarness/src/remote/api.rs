@@ -174,6 +174,9 @@ pub struct ImportPreview {
     /// 本次导入或更新未成功的条目及原因。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<String>,
+    /// 只出现在 `ProxyJump` 里（不是 `Host` 别名）的跳板，导入目标时随之建档；不回传前端。
+    #[serde(skip)]
+    pub(crate) hops: Vec<ImportEntry>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -221,14 +224,18 @@ pub enum ConnectResult {
     Connected {
         host: HostState,
     },
+    /// `hostId`：要确认指纹的主机，即所连主机或其跳板链上尚未确认的那一跳。
     #[serde(rename_all = "camelCase")]
     HostKeyUntrusted {
+        hostId: String,
         keyType: String,
         fingerprint: String,
         knownHosts: KnownHostsMatch,
     },
+    /// `hostId`：要作答的主机，即所连主机或其跳板链上需要交互验证的那一跳。
     #[serde(rename_all = "camelCase")]
     Prompt {
+        hostId: String,
         attemptId: String,
         name: String,
         instructions: String,
@@ -242,6 +249,7 @@ pub enum Launch {
     Shell,
     ClaudeCode,
     Codex,
+    Agy,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,11 +302,12 @@ pub struct TerminalView {
 }
 
 /// 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Adapter {
     ClaudeCode,
     Codex,
+    Agy,
     Generic,
 }
 
@@ -309,6 +318,7 @@ impl Adapter {
             Launch::Shell => Self::Generic,
             Launch::ClaudeCode => Self::ClaudeCode,
             Launch::Codex => Self::Codex,
+            Launch::Agy => Self::Agy,
         }
     }
 }
@@ -701,7 +711,7 @@ pub enum Event {
     TermLive {
         terminalId: String,
         seq: u64,
-        live: Option<super::convApi::LiveView>,
+        live: Option<Box<super::convApi::LiveView>>,
     },
     #[serde(rename = "term.portHint", rename_all = "camelCase")]
     TermPortHint {

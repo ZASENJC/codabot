@@ -244,13 +244,13 @@ defineExpose({
   background: transparent;
   color: var(--uiTextPrimary);
 
-  // 顶栏 44：与左栏、中栏顶栏同高同线（无上内边距），标签在左、面板动作在右。
+  // 顶栏默认 44；停靠在共用底板的内嵌圆角分割底板内时收为 36（dense 面板头），使按钮中线贴齐左/中栏顶栏。
   .inspectorTabs {
     display: flex;
     align-items: center;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    height: 44px;
+    height: var(--harnessPanelHeaderHeight, 44px);
     padding: 0 var(--uiSpace8);
     -webkit-user-select: none;
     user-select: none;
@@ -375,9 +375,6 @@ defineExpose({
       padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace24);
       overflow-y: auto;
       overscroll-behavior: contain;
-      scrollbar-width: none;
-
-      &::-webkit-scrollbar { display: none; }
 
       .memoryPreviewNote {
         display: flex;

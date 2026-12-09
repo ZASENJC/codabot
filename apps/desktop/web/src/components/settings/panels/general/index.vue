@@ -97,25 +97,6 @@
         </div>
       </section>
 
-      <section class="workFoldSection" :class="{ collapsed: !expanded.shortcuts }" aria-label="工作台快捷键">
-        <button
-          type="button"
-          class="workFoldToggle"
-          :aria-expanded="expanded.shortcuts"
-          :aria-controls="`${sectionId}-shortcuts`"
-          @click="toggleSection('shortcuts')">
-          <span class="workFoldText">
-            <span class="workFoldTitle">工作台快捷键</span>
-            <span class="workFoldDesc">配置编辑、分组、选择与视图缩放快捷键</span>
-          </span>
-          <icon-chevron-down class="workFoldChevron" :size="16" aria-hidden="true" />
-        </button>
-        <div :id="`${sectionId}-shortcuts`" class="workFoldBody" :inert="!expanded.shortcuts">
-          <div class="workFoldInner">
-            <canvasShortcuts v-if="mountedSections.shortcuts" hideTitle />
-          </div>
-        </div>
-      </section>
     </template>
   </div>
 </template>
@@ -129,13 +110,12 @@ import { toast } from "@/components/ui/toast";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";
 
-type FoldSectionKey = "nodeMenu" | "shortcuts";
+type FoldSectionKey = "nodeMenu";
 const sectionId = useId();
-const expanded = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false, shortcuts: false });
-const mountedSections = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false, shortcuts: false });
+const expanded = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false });
+const mountedSections = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false });
 
 function toggleSection(key: FoldSectionKey) {
   const next = !expanded[key];

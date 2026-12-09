@@ -1,0 +1,9 @@
+# 运行日志一律走 tracing，写入数据目录 logs/（docs/diagnosticLogDesign.md）。
+# 确需写终端的位置（协议通道、构建脚本、远端助手）显式 #[allow(clippy::disallowed_macros)] 并注明原因。
+disallowed-macros = [
+    { path = "std::println", reason = "运行日志用 tracing，见 docs/diagnosticLogDesign.md" },
+    { path = "std::print", reason = "运行日志用 tracing，见 docs/diagnosticLogDesign.md" },
+    { path = "std::eprintln", reason = "运行日志用 tracing，见 docs/diagnosticLogDesign.md" },
+    { path = "std::eprint", reason = "运行日志用 tracing，见 docs/diagnosticLogDesign.md" },
+    { path = "std::dbg", reason = "调试输出不要提交，运行日志用 tracing" },
+]

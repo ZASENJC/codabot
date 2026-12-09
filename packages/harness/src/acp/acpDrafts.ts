@@ -1,6 +1,11 @@
 import type { AcpPromptAttachment } from "@coda/contracts/harnessAcp";
+import type { HarnessQuoteItem } from "../host";
 
-export type AcpDraft = { text: string; attachments: { label: string; payload: AcpPromptAttachment }[] };
+export type AcpDraft = {
+  text: string;
+  attachments: { label: string; payload: AcpPromptAttachment }[];
+  quotes?: HarnessQuoteItem[];
+};
 export type AcpDraftTarget = { directory: string; sessionId: string; fresh: boolean };
 
 // agy 输入框里没发出的草稿，按「工程 + 会话」记在模块里：切换会话时存下当前会话的、换上目标会话的；切换内核、离开 Harness 页面
@@ -12,8 +17,16 @@ function keyOf(target: AcpDraftTarget) {
 }
 
 export function keepAcpDraft(target: AcpDraftTarget, draft: AcpDraft) {
-  if (draft.text.trim() || draft.attachments.length) drafts.set(keyOf(target), draft);
+  if (draft.text.trim() || draft.attachments.length || draft.quotes?.length) drafts.set(keyOf(target), draft);
   else drafts.delete(keyOf(target));
+}
+
+export function keepAcpDraftIfEmpty(target: AcpDraftTarget, draft: AcpDraft) {
+  if (!(draft.text.trim() || draft.attachments.length || draft.quotes?.length)) return;
+  const key = keyOf(target);
+  const existing = drafts.get(key);
+  if (existing && (existing.text.trim() || existing.attachments.length || existing.quotes?.length)) return;
+  drafts.set(key, draft);
 }
 
 export function takeAcpDraft(target: AcpDraftTarget): AcpDraft | undefined {

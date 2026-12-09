@@ -30,28 +30,43 @@ fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, ses
     PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, resume, claudeFlags, link }
 }
 
-/// 新建或续接 Claude Code 时的 `--model` / `--effort`（接入已有会话与其他程序没有）。
+/// 新建或续接 Claude Code / Antigravity 时的 `--model` / `--effort`（接入已有会话与其他程序没有）。
 fn launchFlags(request: &OpenTerminal) -> Result<String, RemoteError> {
-    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+    if !matches!(request.launch, Launch::ClaudeCode | Launch::Agy) || request.attachSession.is_some() {
         return Ok(String::new());
     }
     claudeFlags(request.model.as_deref(), request.effort.as_deref())
 }
 
-/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录；
-/// 续接已有会话（`resumeSession`）时用它的 id 以 `--resume` 启动。
+/// 新建 Claude Code 终端时预先定下会话 id（`--session-id`）；续接已有会话（`resumeSession`）时
+/// Claude Code 以 `--resume`、`agy` 以 `--conversation` 启动。新建 `agy` 不传未创建的 `--conversation`。
 fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteError> {
-    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+    if request.attachSession.is_some() {
         return Ok(None);
     }
-    match request.resumeSession.as_deref() {
-        Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
-        Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
-        None => Ok(Some(uuid::Uuid::new_v4().to_string())),
+    match request.launch {
+        Launch::ClaudeCode => match request.resumeSession.as_deref() {
+            Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
+            Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
+            None => Ok(Some(uuid::Uuid::new_v4().to_string())),
+        },
+        Launch::Agy => match request.resumeSession.as_deref() {
+            Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
+            Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
+            None => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 
-fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy, sessionId: Option<String>) -> TerminalSpec {
+fn terminalSpec(
+    terminalId: String,
+    tmux: Option<TmuxBinding>,
+    request: OpenTerminal,
+    openedBy: OpenedBy,
+    sessionId: Option<String>,
+    cwdHint: Option<String>,
+) -> TerminalSpec {
     TerminalSpec {
         terminalId,
         tmux,
@@ -61,7 +76,11 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         cols: request.cols,
         rows: request.rows,
         title: request.title,
-        cwd: if request.attachSession.is_some() { None } else { request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) },
+        cwd: if request.attachSession.is_some() {
+            cwdHint
+        } else {
+            request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty())
+        },
         openedBy,
         sessionId,
     }
@@ -115,7 +134,7 @@ impl RemoteHub {
         let link = LinkEnv { socket: self.linkSocketName().await?, terminal: terminalId.clone(), mcp: self.linkActiveOnHost(&request.hostId) };
         let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone(), flags, Some(link));
         let io = self.connections.openPty(&request.hostId, spec).await?;
-        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
+        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId, None), io);
         tracker::start(self, &term);
         Ok(term.view())
     }
@@ -133,7 +152,12 @@ impl RemoteHub {
             None => None,
         };
         let target = self.tmuxTarget(&request.hostId).await?;
-        let sessionId = newClaudeSession(&request)?;
+        let attachedCc = request.attachSession.as_deref().and_then(|name| self.ccSessionByTmux(&request.hostId, name));
+        let sessionId = match newClaudeSession(&request)? {
+            Some(id) => Some(id),
+            None => attachedCc.as_ref().map(|s| s.lastSessionId.clone().unwrap_or_else(|| s.sessionId.clone())),
+        };
+        let cwdHint = attachedCc.map(|s| s.cwd);
         let flags = launchFlags(&request)?;
         let resume = sessionId.is_some() && request.resumeSession.is_some();
         let (sessionName, command) = match request.attachSession.as_deref() {
@@ -150,7 +174,7 @@ impl RemoteHub {
         let terminalId = self.terminals.newTerminalId();
         let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, String::new(), None)).await?;
         let binding = TmuxBinding { sessionName, target };
-        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
+        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId, cwdHint), io);
         tracker::start(self, &term);
         Ok(term.view())
     }

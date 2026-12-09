@@ -1,5 +1,6 @@
 import type { Component, Ref, VNode } from "vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 
 export { scienceHostVersion } from "@coda/contracts/desktop";
 
@@ -117,7 +118,10 @@ export type ScienceHost = {
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
   appMode?: Readonly<Ref<string>>;
-  useMenuCommand?: (command: "settings" | "new", handler: () => void) => void;
+  /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）。 */
+  useMenuCommand?: (command: AppShortcutId, handler: () => void) => void;
+  /** 提示文字用的当前快捷键，未绑定为空串。 */
+  appShortcutHint?: (command: AppShortcutId) => string;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
   clientId?: () => string;

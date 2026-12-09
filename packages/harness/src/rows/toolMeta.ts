@@ -162,7 +162,7 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
     const command = terminalCommand(tool);
     if (command) return oneLine(command);
   }
-  const path = tool.locations?.[0] ?? tool.diffs?.[0]?.path ?? readString(tool.args, ["path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
+  const path = tool.locations?.[0] ?? tool.diffs?.[0]?.path ?? readString(tool.args, ["path", "Path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
   if (path) return shortPath(path, directory);
   return oneLine(readString(tool.args, ["query", "pattern", "url", "Query", "Url"]));
 }
@@ -183,12 +183,33 @@ export function formatJson(value: unknown): string {
 export type AcpDiffView = { path: string; rows: DiffRow[]; added: number; removed: number };
 
 const diffCache = new WeakMap<AcpDiffBlock, AcpDiffView>();
+const diffLruMax = 256;
+const diffLru = new Map<string, { oldText: string; newText: string; view: AcpDiffView }>();
 
-/** 按行对比旧文与新文，只留改动附近的上下文；同一个块只算一次。 */
+function hashText(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** 按行对比旧文与新文，只留改动附近的上下文；按对象与内容双层缓存，避免重建消息数组时重复做行级 diff。 */
 export function diffView(diff: AcpDiffBlock): AcpDiffView {
   const cached = diffCache.get(diff);
   if (cached) return cached;
-  const lines = diffLines(diff.oldText ?? "", diff.newText);
+  const oldText = diff.oldText ?? "";
+  const newText = diff.newText;
+  const key = `${diff.path}\0${oldText.length}\0${newText.length}\0${hashText(oldText)}\0${hashText(newText)}`;
+  const hit = diffLru.get(key);
+  if (hit && hit.oldText === oldText && hit.newText === newText) {
+    diffLru.delete(key);
+    diffLru.set(key, hit);
+    diffCache.set(diff, hit.view);
+    return hit.view;
+  }
+  const lines = diffLines(oldText, newText);
   let added = 0;
   let removed = 0;
   for (const line of lines) {
@@ -197,6 +218,12 @@ export function diffView(diff: AcpDiffBlock): AcpDiffView {
   }
   const view = { path: diff.path, rows: collapseDiff(lines), added, removed };
   diffCache.set(diff, view);
+  if (diffLru.has(key)) diffLru.delete(key);
+  diffLru.set(key, { oldText, newText, view });
+  if (diffLru.size > diffLruMax) {
+    const oldest = diffLru.keys().next().value;
+    if (oldest !== undefined) diffLru.delete(oldest);
+  }
   return view;
 }
 

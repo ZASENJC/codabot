@@ -251,7 +251,7 @@ impl NativeLink {
                 self.state.lock().directCert = Some(cert);
             }
             Err(err) => {
-                eprintln!("设备互联 TLS 凭据初始化失败：{}", err.code());
+                tracing::warn!("设备互联 TLS 凭据初始化失败：{}", err.code());
             }
         }
 
@@ -308,7 +308,7 @@ impl NativeLink {
                     }
                 }
                 Err(err) => {
-                    eprintln!("设备互联监听启动失败：{}", err.message());
+                    tracing::warn!("设备互联监听启动失败：{}", err.message());
                 }
             }
         }
@@ -375,7 +375,7 @@ impl NativeLink {
                 }
             }
             Err(err) => {
-                eprintln!("局域网接力监听启动失败，仅启用云端中继：{}", err.message());
+                tracing::warn!("局域网接力监听启动失败，仅启用云端中继：{}", err.message());
             }
         }
 
@@ -584,7 +584,7 @@ impl NativeLink {
                 self.pushRelayStateToAgent().await;
             }
             Err(err) => {
-                eprintln!("局域网接力 TLS 证书轮换失败：{}", err.message());
+                tracing::warn!("局域网接力 TLS 证书轮换失败：{}", err.message());
             }
         }
         self.rotatingRelayTls.store(false, Ordering::Release);

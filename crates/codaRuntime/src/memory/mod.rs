@@ -7,6 +7,7 @@ mod context;
 mod document;
 mod ephemeral;
 mod extraction;
+mod qqChat;
 mod search;
 pub mod secret;
 pub mod sidecar;
@@ -24,8 +25,9 @@ pub use consolidate::{
     ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation,
     runTargetConsolidation, tickIfDue,
 };
-pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
+pub use context::{BotMemoryBinding, MemoryContext, MemoryScope, qqChatDigestKey, qqChatScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
+pub use qqChat::QqChatOverview;
 pub use extraction::{
     ExtractionCursor, ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason,
 };
@@ -283,14 +285,18 @@ impl MemoryStore {
         drainLegacy: impl FnOnce() -> MemoryResult<()>,
     ) -> MemoryResult<Self> {
         drainLegacy()?;
+        Ok(Self::fromOpened(store::open(dataRoot)?, workspaceLeaseDir))
+    }
+
+    fn fromOpened(opened: store::Opened, workspaceLeaseDir: Option<PathBuf>) -> Self {
         let store::Opened {
             db,
             ephDb,
             documents,
             memoryDir,
             share,
-        } = store::open(dataRoot)?;
-        Ok(Self {
+        } = opened;
+        Self {
             identity: Uuid::new_v4(),
             memoryDir,
             workspaceLeaseDir,
@@ -314,7 +320,7 @@ impl MemoryStore {
                 failedAt: None,
             }),
             sidecar: Arc::new(SidecarExtractor::new()),
-        })
+        }
     }
 
     pub fn sidecar(&self) -> &Arc<SidecarExtractor> {

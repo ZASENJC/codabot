@@ -19,7 +19,7 @@
         :aria-label="label"
         :aria-pressed="recording"
         :title="recording ? '按键录制，Esc 取消' : '点击修改快捷键'"
-        @click="draft = code; recording = true"
+        @click="startRecording"
         @keydown.stop="capture"
         @keyup.stop="finishModifiers"
         @blur="cancelRecording">
@@ -62,15 +62,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { IconX, IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@coda/contracts/canvasShortcuts";
+import { appShortcutFromEvent } from "@coda/contracts/appShortcuts";
+import { registerEscDismiss } from "@/lib/floating";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 
-const { code, mode, label, hold = false, disabled = false, allowNone = false } = defineProps<{
-  code: string; mode: "listen" | "input"; label: string; hold?: boolean; disabled?: boolean; allowNone?: boolean;
+// layoutKeys：应用快捷键按所印字符录制（与 lib/appShortcuts.ts 的识别一致），画布快捷键按物理键位。
+const { code, mode, label, hold = false, disabled = false, allowNone = false, layoutKeys = false } = defineProps<{
+  code: string; mode: "listen" | "input"; label: string; hold?: boolean; disabled?: boolean; allowNone?: boolean; layoutKeys?: boolean;
 }>();
 const emit = defineEmits<{ change: [value: string] }>();
 const draft = ref(code);
@@ -78,6 +81,18 @@ const recording = ref(false);
 const optionsVisible = ref(false);
 watch(() => [code, mode], () => { draft.value = code; });
 watch(() => mode, () => { recording.value = false; });
+// 录制期间把 Esc 登记到弹层 Esc 栈最上层：按 Esc 只取消录制，不关掉外面的设置弹窗。
+let releaseEsc: (() => void) | undefined;
+watch(recording, active => {
+  releaseEsc?.();
+  releaseEsc = active ? registerEscDismiss(cancelRecording) : undefined;
+});
+onBeforeUnmount(() => releaseEsc?.());
+
+function startRecording() {
+  draft.value = code;
+  recording.value = true;
+}
 
 function capture(event: KeyboardEvent) {
   if (!recording.value) return;
@@ -87,7 +102,7 @@ function capture(event: KeyboardEvent) {
     cancelRecording();
     return;
   }
-  const binding = shortcutFromEvent(event);
+  const binding = layoutKeys ? appShortcutFromEvent(event) : shortcutFromEvent(event);
   if (!hold && isModifierShortcut(binding)) return;
   draft.value = binding;
   if (!isModifierShortcut(binding)) {

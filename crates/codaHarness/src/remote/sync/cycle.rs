@@ -14,15 +14,12 @@ use super::pack::{Progress, PullEnv, PullItem, pullItems};
 use super::remoteScan::{hashPaths, scanRemote, statPaths};
 use super::runtime::{Runtime, TransferInfo, changeKind, kindText};
 use super::trash::LocalTrash;
-use coda_core::storage::{LockKind, PathKey, WriteQueue};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// 超过这个数量的脏路径直接做完整扫描。
 const targetedMax: usize = 200;
-/// 小于等于此数量的批次才对根目录加 `WriteQueue` 写锁；更大的批次（首次镜像）落在专用目录里，不加锁。
-const lockedBatchMax: usize = 2000;
 
 /// 一条待登记的冲突：路径、原因、原记录、本机与远端条目。
 type ConflictItem = (String, SyncConflictReason, Option<FileRow>, Option<Entry>, Option<Entry>);
@@ -127,26 +124,39 @@ async fn localView(rt: &Arc<Runtime>, dirty: &mut super::runtime::Dirty) -> View
     let root = rt.root();
     let filter = rt.binding().filter;
     let rulesHit = dirty.local.iter().any(|p| super::rules::RuleSet::isRuleFile(p));
-    let hasDir = dirty.local.iter().any(|p| root.join(p).is_dir());
-    let full = dirty.fullLocal || rulesHit || hasDir || dirty.local.len() > targetedMax || rt.rules.lock().local.is_none();
-    if full {
-        dirty.local.clear();
-        let scan = tokio::task::spawn_blocking(move || scanLocal(&root, &filter)).await.unwrap_or_else(|_| panic!("本机扫描任务异常"));
-        rt.st.lock().nestedLocal = scan.nested;
-        rt.rules.lock().local = Some(Arc::new(scan.rules));
-        return View::full(scan.entries);
-    }
-    let paths: Vec<String> = dirty.local.drain().collect();
     let rules = rt.rules.lock().local.clone();
-    let mut entries = HashMap::new();
-    for p in &paths {
-        if rules.as_ref().is_none_or(|r| r.allowed(p, false))
-            && let Ok(Some(e)) = statLocal(&root, p)
-        {
-            entries.insert(p.clone(), e);
+    let needFull = dirty.fullLocal || rulesHit || dirty.local.len() > targetedMax || rules.is_none();
+    if !needFull {
+        let paths: Vec<String> = dirty.local.drain().collect();
+        let rootForStat = root.clone();
+        let rulesForStat = rules.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            if paths.iter().any(|p| rulesForStat.as_ref().is_none_or(|r| r.allowed(p, true)) && rootForStat.join(p).is_dir()) {
+                return None;
+            }
+            let mut entries = HashMap::new();
+            for p in &paths {
+                if rulesForStat.as_ref().is_none_or(|r| r.allowed(p, false))
+                    && let Ok(Some(e)) = statLocal(&rootForStat, p)
+                {
+                    entries.insert(p.clone(), e);
+                }
+            }
+            Some(View { entries, coverage: paths })
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(view) = checked {
+            return view;
         }
+    } else {
+        dirty.local.clear();
     }
-    View { entries, coverage: paths }
+    let scan = tokio::task::spawn_blocking(move || scanLocal(&root, &filter)).await.unwrap_or_else(|_| panic!("本机扫描任务异常"));
+    rt.st.lock().nestedLocal = scan.nested;
+    rt.rules.lock().local = Some(Arc::new(scan.rules));
+    View::full(scan.entries)
 }
 
 /// 取（并缓存）该主机当前连接代次的远端工具探测结果。
@@ -169,7 +179,7 @@ pub(crate) fn summarize(side: SyncSide, kind: SyncBurstKind, rels: &[String], by
     SyncBurst { side, kind, files: rels.len() as u32, bytes, samples: rels.iter().take(20).cloned().collect(), dir: common }
 }
 
-fn burstOf(rt: &Runtime, plan: &Plan) -> Option<SyncBurst> {
+fn burstOf(rt: &Runtime, plan: &Plan, tracked: f64) -> Option<SyncBurst> {
     let limits = rt.binding().limits;
     if !limits.enabled {
         return None;
@@ -180,7 +190,6 @@ fn burstOf(rt: &Runtime, plan: &Plan) -> Option<SyncBurst> {
         return Some(summarize(SyncSide::Remote, SyncBurstKind::Add, &rels, bytes));
     }
     let n = plan.deletes.len() as f64;
-    let tracked = rt.db.count("WHERE remoteMtime IS NOT NULL") as f64;
     if plan.deletes.len() as u32 > limits.deleteFiles || (n >= 20.0 && n > limits.deleteRatio * tracked) {
         let rels: Vec<String> = plan.deletes.iter().map(|r| r.relPath.clone()).collect();
         let bytes = plan.deletes.iter().map(|r| r.size.max(0) as u64).sum();
@@ -266,15 +275,39 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
     let remoteHashes = hashPaths(hub, hostId, root, &files).await?;
     let localRoot = rt.root();
     let ctx = Arc::new(LandCtx { root: localRoot.clone(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, SyncTrashReason::Overwrite), base: BaseStore::new(&rt.dir), caseInsensitive: rt.caseInsensitive, windows: cfg!(windows) });
-    let _guard = lockRoot(rt, plan.boths.len()).await;
+    let boths = std::mem::take(&mut plan.boths);
+    // 先在阻塞线程批量算本机摘要并把两端已一致的基准内容入库，避免在 Tokio 异步线程上同步读盘或跨 SFTP 持写锁。
+    let toHash: Vec<(String, Entry, Option<String>)> = boths
+        .iter()
+        .map(|(rel, remote, local, _)| {
+            let rSha = if remote.kind == EntryKind::Link {
+                remote.linkTarget.as_ref().map(|t| super::localScan::sha256Bytes(format!("link:{t}").as_bytes()))
+            } else {
+                remoteHashes.get(rel).cloned()
+            };
+            (rel.clone(), local.clone(), rSha)
+        })
+        .collect();
+    let (hashRoot, hashCtx) = (localRoot.clone(), ctx.clone());
+    let hashed = tokio::task::spawn_blocking(move || {
+        toHash
+            .into_iter()
+            .map(|(rel, local, rSha)| {
+                let lSha = hashEntry(&hashRoot, &rel, &local);
+                if rSha.is_some() && rSha == lSha
+                    && let Some(sha) = &lSha
+                {
+                    hashCtx.base.capture(&hashRoot.join(&rel), sha);
+                }
+                (rSha, lSha)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "本机摘要计算异常"))?;
     let mut copies = Vec::new();
-    for (rel, remote, local, row) in std::mem::take(&mut plan.boths) {
-        let rSha = if remote.kind == EntryKind::Link { remote.linkTarget.as_ref().map(|t| super::localScan::sha256Bytes(format!("link:{t}").as_bytes())) } else { remoteHashes.get(&rel).cloned() };
-        let lSha = hashEntry(&localRoot, &rel, &local);
+    for ((rel, remote, local, row), (rSha, lSha)) in boths.into_iter().zip(hashed) {
         if rSha.is_some() && rSha == lSha {
-            if let Some(sha) = &lSha {
-                ctx.base.capture(&localRoot.join(&rel), sha);
-            }
             let mut r = row.unwrap_or_else(|| FileRow::new(&rel, remote.kind.text()));
             r.kind = remote.kind.text().to_owned();
             r.baseSha = lSha;
@@ -303,7 +336,8 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
             }
         }
     }
-    ctx.trash.finish();
+    let trashCtx = ctx.clone();
+    let _ = tokio::task::spawn_blocking(move || trashCtx.trash.finish()).await;
     saveRemoteCopies(hub, hostId, root, &rt.dir.join("conflicts"), &copies).await;
     Ok(())
 }
@@ -433,28 +467,14 @@ fn skippedRow(item: &PullItem) -> FileRow {
     r
 }
 
-async fn lockRoot(rt: &Runtime, count: usize) -> Option<coda_core::storage::WriteGuard> {
-    if count == 0 || count > lockedBatchMax {
-        return None;
-    }
-    let root = rt.root();
-    tokio::task::spawn_blocking(move || {
-        let key = PathKey::resolve(&root).ok()?;
-        WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, Some(Duration::from_secs(15))).ok()
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 /// 对一批远端改动落盘并更新状态库；返回（成功数，删除数，待重试路径，新增冲突）。
+/// 单文件 `WriteQueue(Write)` 写锁下沉到 `LandCtx` 磁盘提交临界区，不再跨 SFTP/tar 网络传输锁住整个根目录。
 async fn applyPulls(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, plan: &mut Plan, localTools: super::remoteWatch::Tools) -> Result<Applied, RemoteError> {
     let reason = if plan.pulls.is_empty() && !plan.deletes.is_empty() { SyncTrashReason::Delete } else { SyncTrashReason::Overwrite };
     let caseInsensitive = rt.caseInsensitive;
     let collisions = findCollisions(plan.pulls.iter().map(|p| p.rel.as_str()), caseInsensitive);
     let (blocked, pulls): (Vec<PullItem>, Vec<PullItem>) = std::mem::take(&mut plan.pulls).into_iter().partition(|p| collisions.contains_key(&p.rel));
     let ctx = Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), base: BaseStore::new(&rt.dir), caseInsensitive, windows: cfg!(windows) });
-    let _guard = lockRoot(rt, pulls.len() + plan.deletes.len()).await;
     let progress = Arc::new(Progress::default());
     let bytes: u64 = pulls.iter().map(|p| p.entry.size).sum();
     rt.st.lock().transfer = Some(TransferInfo { direction: SyncDirection::Pull, files: pulls.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
@@ -467,7 +487,8 @@ async fn applyPulls(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str
         applied.conflicts.push((p.rel.clone(), reason, p.row.clone(), None, Some(p.entry.clone())));
     }
     applyDeletes(rt, &ctx, &plan.deletes, &mut applied).await;
-    ctx.trash.finish();
+    let trashCtx = ctx.clone();
+    let _ = tokio::task::spawn_blocking(move || trashCtx.trash.finish()).await;
     rt.st.lock().transfer = None;
     Ok(applied)
 }
@@ -548,15 +569,26 @@ pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: Cycl
 
 #[allow(clippy::too_many_arguments)]
 async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &str, tools: super::remoteWatch::Tools, rview: View, lview: View, opts: CycleOptions) -> Result<CycleReport, RemoteError> {
-    let rows = if rview.isFull() || lview.isFull() {
-        rt.db.all()?
+    let fullQuery = rview.isFull() || lview.isFull();
+    let coverage: Vec<String> = if fullQuery {
+        Vec::new()
     } else {
-        let mut map = HashMap::new();
-        for c in rview.coverage.iter().chain(lview.coverage.iter()) {
-            map.extend(rt.db.under(c)?);
-        }
-        map
+        rview.coverage.iter().chain(lview.coverage.iter()).cloned().collect()
     };
+    let dbRt = rt.clone();
+    let rows = tokio::task::spawn_blocking(move || -> Result<HashMap<String, FileRow>, RemoteError> {
+        if fullQuery {
+            dbRt.db.all()
+        } else {
+            let mut map = HashMap::new();
+            for c in &coverage {
+                map.extend(dbRt.db.under(c)?);
+            }
+            Ok(map)
+        }
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "状态库读取异常"))??;
     let (localRules, remoteRules) = {
         let r = rt.rules.lock();
         (r.local.clone(), r.remote.clone())
@@ -601,7 +633,15 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     });
     resolveBoths(hub, rt, hostId, root, &mut plan, prefer).await?;
     let bypass = std::mem::take(&mut rt.st.lock().bypassBurst) || opts.ignoreBurst;
-    if !bypass && let Some(burst) = burstOf(rt, &plan) {
+    let tracked = if !bypass && !plan.deletes.is_empty() {
+        let dbRt = rt.clone();
+        tokio::task::spawn_blocking(move || dbRt.db.count("WHERE remoteMtime IS NOT NULL") as f64)
+            .await
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    if !bypass && let Some(burst) = burstOf(rt, &plan, tracked) {
         pauseForBurst(rt, burst, &plan);
         rt.requestFull();
         return Ok(CycleReport { paused: true, ..Default::default() });
@@ -634,10 +674,17 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     rowsOut.append(&mut applied.rows);
     // 待审名单命中的远端改动，内容已为本机 git 所知（本机从 origin 等取到过）的不再待审
     super::gitTrust::clearKnown(rt, &mut rowsOut).await;
-    rt.db.putMany(&rowsOut)?;
     let mut removes = std::mem::take(&mut plan.forgets);
     removes.append(&mut applied.removes);
-    rt.db.removeMany(&removes)?;
+    let dbRt = rt.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), RemoteError> {
+        dbRt.db.putMany(&rowsOut)?;
+        dbRt.db.removeMany(&removes)?;
+        dbRt.reloadReviews();
+        Ok(())
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "状态库写入异常"))??;
     finish(rt, &applied, &mut report);
     super::live::afterApply(hub, rt, &applied.changed, bypass, &mut report).await?;
     Ok(report)
@@ -667,7 +714,6 @@ fn finish(rt: &Arc<Runtime>, applied: &Applied, report: &mut CycleReport) {
     if !applied.retry.is_empty() {
         rt.markDirtyRemote(applied.retry.clone());
     }
-    rt.reloadReviews();
     {
         let mut st = rt.st.lock();
         st.prefer = None;

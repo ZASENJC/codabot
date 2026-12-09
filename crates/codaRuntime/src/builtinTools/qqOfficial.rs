@@ -26,7 +26,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fs,
     net::IpAddr,
     sync::{Arc, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -34,6 +33,14 @@ use std::{
 use url::Url;
 
 const maxImageBytes: usize = 20 * 1024 * 1024;
+
+/// Coda 专属文件夹名 `cd-<uuid>`（与 `desktop::reads::storeId` 一致，uuid 小写带连字符）。
+fn isStoreIdShape(value: &str) -> bool {
+    value
+        .strip_prefix("cd-")
+        .and_then(|rest| uuid::Uuid::parse_str(rest).ok())
+        .is_some_and(|id| format!("cd-{id}") == value)
+}
 const duplicateWindowMs: u64 = 45_000;
 const maxTrackedSignatures: usize = 12;
 
@@ -537,11 +544,19 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
             }),
             json!({
                 "type": "input",
+                "field": "inboundCoda",
+                "title": "接收 QQ 消息的 Coda",
+                "value": "",
+                "props": { "placeholder": "留空为主 Coda；填 Coda 的专属文件夹名 cd-<uuid>" },
+                "info": "QQ 里收到的消息只交给这个 Coda 处理；所有 Coda 都能主动用 QQ 发消息。指定的 Coda 不存在时回到主 Coda。"
+            }),
+            json!({
+                "type": "input",
                 "field": "modelId",
                 "title": "在 QQ 内使用的模型",
                 "value": "",
-                "props": { "placeholder": "留空则跟随当前绑定的 Coda 会话模型" },
-                "info": "单独指定在 QQ 内回复与提炼群记忆时使用的文本模型 ID；留空时跟随所绑定 Coda 会话的模型。"
+                "props": { "placeholder": "留空则跟随接收 QQ 消息的 Coda 的会话模型" },
+                "info": "单独指定在 QQ 内回复与提炼群记忆时使用的文本模型 ID；留空时跟随接收 QQ 消息的 Coda 的会话模型。"
             }),
             json!({
                 "type": "inputNumber",
@@ -593,6 +608,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     | "appSecret"
                     | "sandbox"
                     | "ownerOpenid"
+                    | "inboundCoda"
                     | "modelId"
                     | "autoReplyProbability"
                     | "proactiveReplyProbability"
@@ -600,6 +616,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     | "redactSecrets"
                     | "readOnly"
                     | "stickerReplyRules"
+                    | "chatMemory"
             ) {
                 return Err("QQ 官方机器人配置包含未知字段".into());
             }
@@ -644,6 +661,10 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         let sandbox = readBool("sandbox", false)?;
         let ownerOpenid = readStr("ownerOpenid", 256)?;
         let modelId = readStr("modelId", 256)?;
+        let inboundCoda = readStr("inboundCoda", 64)?;
+        if !inboundCoda.is_empty() && !isStoreIdShape(&inboundCoda) {
+            return Err("inboundCoda 必须为空或 Coda 的专属文件夹名 cd-<uuid>".into());
+        }
         let autoReplyProbability = readProb("autoReplyProbability", 100)?;
         let proactiveReplyProbability = readProb("proactiveReplyProbability", 0)?;
         let redactSecrets = readBool("redactSecrets", true)?;
@@ -672,6 +693,8 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
             }
         }
 
+        let chatMemory = crate::qqChatMemory::validateConfig(merged.get("chatMemory"))?;
+
         let stickerReplyRules = match merged.get("stickerReplyRules") {
             None => Vec::new(),
             Some(Value::Array(arr)) if arr.len() <= 100 => arr.clone(),
@@ -684,6 +707,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         out.insert("appSecret".into(), Value::String(appSecret));
         out.insert("sandbox".into(), Value::Bool(sandbox));
         out.insert("ownerOpenid".into(), Value::String(ownerOpenid));
+        out.insert("inboundCoda".into(), Value::String(inboundCoda));
         out.insert("modelId".into(), Value::String(modelId));
         out.insert("autoReplyProbability".into(), json!(autoReplyProbability));
         out.insert(
@@ -694,6 +718,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         out.insert("redactSecrets".into(), Value::Bool(redactSecrets));
         out.insert("readOnly".into(), Value::Bool(readOnly));
         out.insert("stickerReplyRules".into(), Value::Array(stickerReplyRules));
+        out.insert("chatMemory".into(), chatMemory);
         Ok(out)
     }
 
@@ -757,7 +782,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                 "groupQuery": {
                     "type": "string",
                     "maxLength": 200,
-                    "description": "readGroupMemory only: group name keyword or group_openid."
+                    "description": "readGroupMemory only: note/name keyword or chat ID. Reads the memory of whitelisted QQ chats (groups and private chats); group rules there apply only inside that group."
                 },
                 "limit": {
                     "type": "integer",
@@ -1020,7 +1045,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         "qrDataUrl": status["qrDataUrl"],
                         "authUrl": status["authUrl"],
                         "singleSessionExclusive": true,
-                        "message": "已生成 QQ 官方机器人绑定二维码（单会话绑定单账号）。请使用手机 QQ 扫描二维码选择机器人并确认授权，扫码完成后将自动连接并发送测试消息。"
+                        "message": "已生成 QQ 官方机器人绑定二维码。请使用手机 QQ 扫描二维码选择机器人并确认授权，扫码完成后将自动连接并发送测试消息。"
                     })
                 }
                 "connect" => {
@@ -1342,73 +1367,18 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .unwrap_or_default()
-                        .to_lowercase();
-                    let kv = ctx.openKv()?;
-                    let memoryMap = kv
-                        .getValue("qqOfficial.groupMemory")
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_object().cloned())
-                        .unwrap_or_default();
-
-                    let mut diskMatches = Vec::new();
-                    if let Some(bg) = background::forDataRoot(ctx.dataRoot)
-                        && let Some(botHome) = bg.qqOfficial().botHome()
-                    {
-                        let memDir = botHome.join(".agent").join("qqMemories");
-                        if let Ok(entries) = fs::read_dir(&memDir) {
-                            for entry in entries.flatten() {
-                                let path = entry.path();
-                                if !path.is_file() {
-                                    continue;
-                                }
-                                let fileName = entry.file_name().to_string_lossy().into_owned();
-                                let Ok(content) = fs::read_to_string(&path) else {
-                                    continue;
-                                };
-                                let lowerName = fileName.to_lowercase();
-                                let lowerBody = content.to_lowercase();
-                                let matchesTarget = targetId.is_empty()
-                                    || lowerName.contains(&targetId.to_lowercase())
-                                    || lowerBody.contains(&targetId.to_lowercase());
-                                let matchesQuery = groupQuery.is_empty()
-                                    || lowerName.contains(&groupQuery)
-                                    || lowerBody.contains(&groupQuery);
-                                if matchesTarget && matchesQuery {
-                                    diskMatches.push(json!({
-                                        "file": fileName,
-                                        "content": content,
-                                    }));
-                                }
-                            }
-                        }
-                    }
-
-                    if !targetId.is_empty() {
-                        json!({
-                            "targetId": targetId,
-                            "memory": memoryMap.get(&targetId).cloned().unwrap_or(Value::Null),
-                            "matched": diskMatches,
-                        })
-                    } else if !groupQuery.is_empty() {
-                        let filteredKv: Map<String, Value> = memoryMap
-                            .into_iter()
-                            .filter(|(k, v)| {
-                                k.to_lowercase().contains(&groupQuery)
-                                    || v.to_string().to_lowercase().contains(&groupQuery)
-                            })
-                            .collect();
-                        json!({
-                            "kvMemory": filteredKv,
-                            "matched": diskMatches,
-                        })
-                    } else {
-                        json!({
-                            "kvMemory": memoryMap,
-                            "matched": diskMatches,
-                        })
-                    }
+                        .to_owned();
+                    let Some(bg) = background::forDataRoot(ctx.dataRoot) else {
+                        return Err(fail(503, "UNAVAILABLE", "QQ 官方机器人后台还没就绪"));
+                    };
+                    let host = bg.qqOfficial().desktopHost().clone();
+                    // QQ 会话记忆只读白名单里的会话（docs/imConnectorDesign.md §7.1、§7.3）。
+                    tokio::task::spawn_blocking(move || {
+                        crate::qqChatMemory::readForTool(&host, &targetId, &groupQuery)
+                    })
+                    .await
+                    .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
+                    .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))?
                 }
                 "setReplyPolicy" => {
                     if ctx.trusted.restricted || !ctx.trusted.isOwner {

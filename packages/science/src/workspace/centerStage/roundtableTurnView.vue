@@ -1158,7 +1158,7 @@ function saveSynthesisCard() {
     gap: var(--uiSpace10);
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiBgNode);
+    background: var(--uiFillSubtle);
     box-shadow: none;
   }
 
@@ -1169,7 +1169,7 @@ function saveSynthesisCard() {
       transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
     &:hover {
-      background: var(--uiBgElevated);
+      background: var(--uiFillDefault);
       transform: translateY(-2px);
     }
 
@@ -1180,7 +1180,7 @@ function saveSynthesisCard() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiFillSubtle);
+      background: var(--uiFocusPlate);
     }
   }
 

@@ -79,6 +79,7 @@ impl RemoteHub {
         let launch = match request.adapter {
             Adapter::ClaudeCode => Launch::ClaudeCode,
             Adapter::Codex => Launch::Codex,
+            Adapter::Agy => Launch::Agy,
             Adapter::Generic => Launch::Shell,
         };
         let goal = request.title.clone().unwrap_or_else(|| "由 Harness 打开".to_owned());

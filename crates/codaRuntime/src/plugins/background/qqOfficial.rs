@@ -5,7 +5,9 @@
 //! 经 `Vault::exchangeQqAppToken`、`Vault::fetchPlugin` 与 `Vault::buildSocketAuthFrame` 使用，
 //! 明文密钥与访问令牌绝不进入 Bun、QuickJS、KV 或日志。
 use crate::{
-    delegation::background::{BackgroundRequest, BackgroundTurn, Relay, RelayKind, Sender},
+    delegation::background::{
+        BackgroundRequest, BackgroundTurn, ConnectorTurn, Relay, RelayKind, Sender,
+    },
     desktop::DesktopHost,
     dispatch::NativeDispatch,
     history::HistoryDirectory,
@@ -143,6 +145,8 @@ struct QqRuntimeConfig {
     appId: String,
     sandbox: bool,
     ownerOpenid: String,
+    /// 接收 QQ 消息的 Coda（专属文件夹名 `cd-<uuid>`），空为主 Coda。
+    inboundCoda: String,
     modelId: String,
     autoReplyProbability: u32,
     proactiveReplyProbability: u32,
@@ -233,6 +237,32 @@ struct RunningGateway {
     secretHandle: String,
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// 一个要跑的 QQ 入站回合（新消息或批准后的续跑）。
+struct InboundTurn<'a> {
+    accountScope: Option<&'a str>,
+    chatType: &'a str,
+    targetId: &'a str,
+    messageId: &'a str,
+    senderId: &'a str,
+    senderName: &'a str,
+    text: &'a str,
+    trigger: &'a str,
+    recentLines: Vec<String>,
+    isOwner: bool,
+    /// 发送者的统一 ID（平台提供时）。
+    senderUnion: Option<&'a str>,
+    /// 批准后续跑：待批编号与批准说明。
+    resume: Option<(&'a str, &'a str)>,
+}
+
+/// 后台回合因会话正忙没能开始时的错误前缀（批准后续跑据此重试）。
+const busyTurnPrefix: &str = "会话正忙，回合没能开始";
+
+fn isClaimCodeShape(text: &str) -> bool {
+    let code = text.trim();
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub(crate) struct QqOfficialBackground {
@@ -680,12 +710,32 @@ fn extractAttachmentNotes(d: &Value) -> Vec<String> {
     notes
 }
 
+fn parseSessionModelField(model: &Value) -> Option<String> {
+    if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(id.to_owned());
+    }
+    let id = model["modelId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let key = match model["customProviderId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(provider) => format!("custom:{provider}:{id}"),
+        None => id.to_owned(),
+    };
+    Some(key)
+}
+
 fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<String>) {
     let path = home.join(".agent").join("sessions").join(botFile);
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return (None, None);
     };
     let mut modelId: Option<String> = None;
+    let mut fallbackModelId: Option<String> = None;
     let mut thinkingLevel: Option<String> = None;
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -696,6 +746,11 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
             continue;
         };
         match row["type"].as_str() {
+            Some("model") => {
+                if let Some(id) = parseSessionModelField(&row["model"]) {
+                    modelId = Some(id);
+                }
+            }
             Some("model_change") => {
                 if let Some(id) = row["modelId"]
                     .as_str()
@@ -705,16 +760,27 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
                     modelId = Some(id.to_owned());
                 }
             }
+            Some("usage") => {
+                if let Some(id) = parseSessionModelField(&row["model"]) {
+                    fallbackModelId = Some(id);
+                }
+            }
             Some("message") => {
-                if modelId.is_none()
-                    && row["message"]["role"].as_str() == Some("assistant")
+                if row["message"]["role"].as_str() == Some("assistant")
                     && let Some(id) = row["message"]["model"]
                         .as_str()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                 {
-                    modelId = Some(id.to_owned());
+                    fallbackModelId = Some(id.to_owned());
                 }
+            }
+            Some("custom") if row["name"].as_str() == Some("codaReasoning") => {
+                thinkingLevel = row["data"]["value"]["thinkingLevel"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
             }
             Some("custom") if row["customType"].as_str() == Some("codaReasoning") => {
                 thinkingLevel = row["data"]["thinkingLevel"]
@@ -722,6 +788,15 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+            }
+            Some("thinkingLevel") => {
+                if let Some(level) = row["level"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thinkingLevel = Some(level.to_owned());
+                }
             }
             Some("thinking_level_change") => {
                 if let Some(level) = row["thinkingLevel"]
@@ -735,7 +810,7 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
             _ => {}
         }
     }
-    (modelId, thinkingLevel)
+    (modelId.or(fallbackModelId), thinkingLevel)
 }
 
 fn isKnownNativeReasoningModel(modelId: &str) -> bool {
@@ -788,15 +863,27 @@ fn resolvePreferredQqThinking(
 }
 
 fn isThinkingFallbackError(code: &str, message: &str) -> bool {
-    if code == "UNSUPPORTED_REASONING_EFFORT" {
+    if matches!(
+        code,
+        "UNSUPPORTED_REASONING_EFFORT" | "MODEL_THINKING_BUDGET"
+    ) || message.contains("不支持所选思考强度")
+        || message.contains("不支持这一档思考强度")
+    {
         return true;
     }
     let lower = message.to_ascii_lowercase();
-    (lower.contains("400") || lower.contains("422") || lower.contains("http 4"))
-        && (lower.contains("thinking")
-            || lower.contains("reasoning")
-            || lower.contains("budget_tokens")
-            || lower.contains("effort"))
+    let mentionsThinking = lower.contains("thinking")
+        || lower.contains("reasoning")
+        || lower.contains("budget_tokens")
+        || lower.contains("effort");
+    mentionsThinking
+        && (code == "upstream_invalid_request"
+            || lower.contains("400")
+            || lower.contains("422")
+            || lower.contains("http 4")
+            || lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("invalid"))
 }
 
 fn redactOutbound(text: &str) -> String {
@@ -1268,6 +1355,7 @@ impl QqOfficialBackground {
             appId: getStr("appId"),
             sandbox: cfg.get("sandbox").and_then(Value::as_bool).unwrap_or(false),
             ownerOpenid: getStr("ownerOpenid"),
+            inboundCoda: getStr("inboundCoda"),
             modelId: getStr("modelId"),
             autoReplyProbability: cfg
                 .get("autoReplyProbability")
@@ -2104,11 +2192,12 @@ impl QqOfficialBackground {
 
     /// 桌面启动时一次性迁移旧凭据并自动连接已绑定的 QQ 官方机器人（单 owner：由 Rust 执行）。
     pub(crate) async fn autoStart(self: &Arc<Self>) {
+        self.migrateChatMemoryOnce();
         let accountScope = currentAccountScope(self.account.as_deref()).await;
         let meta = match self.migrateLegacyOnce(accountScope.clone()).await {
             Ok(meta) => meta,
             Err(err) => {
-                eprintln!("QQ 官方机器人旧密钥迁移失败（{}）：{}", err.code.as_str(), err.message);
+                tracing::warn!("QQ 官方机器人旧密钥迁移失败（{}）：{}", err.code.as_str(), err.message);
                 return;
             }
         };
@@ -2381,8 +2470,101 @@ impl QqOfficialBackground {
         self.buildStatusPayload(&cfg, meta.as_ref(), accountScope, None)
     }
 
-    pub(crate) fn botHome(&self) -> Option<PathBuf> {
-        self.desktopHost.ensureBotHome().ok()
+    pub(crate) fn desktopHost(&self) -> &Arc<DesktopHost> {
+        &self.desktopHost
+    }
+
+    /// 旧版 `.agent/qqMemories/` 群记忆迁入各群独立记忆库（每个进程只跑一次），迁入的群自动加入记忆白名单。
+    fn migrateChatMemoryOnce(self: &Arc<Self>) {
+        static started: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let host = this.desktopHost.clone();
+            let migrated = tokio::task::spawn_blocking(move || crate::qqChatMemory::migrateLegacy(&host))
+                .await
+                .unwrap_or_default();
+            if migrated.is_empty() {
+                return;
+            }
+            let result = this.updateConfigFields(|qq| {
+                let mut config: crate::qqChatMemory::Config = qq
+                    .get("chatMemory")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                for (groupId, note) in migrated {
+                    if config.entry("group", &groupId).is_none() {
+                        config.whitelist.push(crate::qqChatMemory::WhitelistEntry {
+                            chatType: crate::qqChatMemory::ChatType::Group,
+                            targetId: groupId,
+                            note,
+                        });
+                    }
+                }
+                config.whitelist.truncate(crate::qqChatMemory::maxWhitelist);
+                if let Ok(value) = serde_json::to_value(config) {
+                    qq.insert("chatMemory".into(), value);
+                }
+            });
+            if let Err(err) = result {
+                tracing::warn!("旧版 QQ 群记忆已迁入，但加入记忆白名单失败：{}", err.message);
+            }
+        });
+    }
+
+    /// 最近有消息的 QQ 会话（设置面板从这里挑白名单）：（类型、ID、昵称、最近时间），新的在前，最多 30 个。
+    async fn recentChats(
+        &self,
+        accountScope: Option<&str>,
+    ) -> Vec<(crate::qqChatMemory::ChatType, String, String, i64)> {
+        let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "qqOfficial",
+            "qqOfficial",
+            accountScope,
+        ) else {
+            return Vec::new();
+        };
+        let items = kv
+            .getValue("qqOfficial.messages")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|store| store["items"].as_array().cloned())
+            .unwrap_or_default();
+        let mut latest: HashMap<(crate::qqChatMemory::ChatType, String), (String, i64)> = HashMap::new();
+        for item in &items {
+            let Some(kind) = item["chatType"]
+                .as_str()
+                .and_then(crate::qqChatMemory::ChatType::parse)
+            else {
+                continue;
+            };
+            let Some(target) = item["targetId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let at = item["timestamp"].as_i64().unwrap_or_default();
+            let name = if kind == crate::qqChatMemory::ChatType::C2c {
+                item["senderName"].as_str().unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            };
+            let slot = latest.entry((kind, target.to_owned())).or_insert((name.clone(), at));
+            if at >= slot.1 {
+                *slot = (if name.is_empty() { slot.0.clone() } else { name }, at);
+            }
+        }
+        let mut out: Vec<_> = latest
+            .into_iter()
+            .map(|((kind, target), (name, at))| (kind, target, name, at))
+            .collect();
+        out.sort_by_key(|item| std::cmp::Reverse(item.3));
+        out.truncate(30);
+        out
     }
 
     pub(crate) fn updateConfigFields(
@@ -2423,6 +2605,16 @@ impl QqOfficialBackground {
     ) -> Result<Map<String, Value>, HostFailure> {
         let mut sanitized = rawConfig.clone();
         sanitized.insert("appSecret".into(), Value::String(String::new()));
+        // 扫码连接只改连接字段：没带 QQ 会话记忆设置时沿用现有的，免得被缺省值清空。
+        if !sanitized.contains_key("chatMemory")
+            && let Ok(root) = self.settings.read()
+            && let Some(existing) = root
+                .get("toolConfigs")
+                .and_then(|c| c.get("qqOfficial"))
+                .and_then(|c| c.get("chatMemory"))
+        {
+            sanitized.insert("chatMemory".into(), existing.clone());
+        }
         let validated = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get("qqOfficial") {
             let merged = crate::builtinTools::mergeRuleDefaults(
                 &plugin.configRules(),
@@ -2736,7 +2928,7 @@ impl QqOfficialBackground {
                         "c2c",
                         &effectiveOwner,
                         "",
-                        "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+                        "咕噜噜~ QQ 官方机器人已连接，主动发送测试成功！",
                         false,
                     )
                     .await;
@@ -3155,6 +3347,22 @@ impl QqOfficialBackground {
                     accountScope.as_deref(),
                     None,
                 ))
+            }
+            // QQ 会话记忆（docs/imConnectorDesign.md §7）：设置面板的会话列表与删除。
+            "chatMemoryList" => {
+                let recent = self.recentChats(accountScope.as_deref()).await;
+                let host = self.desktopHost.clone();
+                tokio::task::spawn_blocking(move || crate::qqChatMemory::listForPanel(&host, &recent))
+                    .await
+                    .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
+                    .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))
+            }
+            "chatMemoryDelete" => {
+                let dir = input.get("dir").and_then(Value::as_str).unwrap_or_default();
+                crate::qqChatMemory::deleteChat(&self.desktopHost, dir)
+                    .await
+                    .map_err(|err| fail(400, "INVALID_INPUT", format!("{err:#}")))?;
+                Ok(json!({ "deleted": true }))
             }
             _ => Err(fail(400, "INVALID_INPUT", "未知 QQ 管理动作")),
         }
@@ -3808,6 +4016,17 @@ impl QqOfficialBackground {
                                     meta.selfNickname = selfNickname.clone();
                                     metaChanged = true;
                                 }
+                                if meta.selfId.is_none() || meta.selfNickname.is_none() {
+                                    metaChanged |= self
+                                        .ensureSelfProfile(
+                                            &vault,
+                                            apiOrigin,
+                                            &mut accessHandle,
+                                            meta,
+                                            accountScope,
+                                        )
+                                        .await;
+                                }
                                 if metaChanged {
                                     let _ = self.saveMetaForScope(meta);
                                 }
@@ -3832,18 +4051,31 @@ impl QqOfficialBackground {
                             } else if eventType == "RESUMED" {
                                 receivedReady = true;
                                 awaitingHeartbeatAck = false;
+                                if (meta.selfId.is_none() || meta.selfNickname.is_none())
+                                    && self
+                                        .ensureSelfProfile(
+                                            &vault,
+                                            apiOrigin,
+                                            &mut accessHandle,
+                                            meta,
+                                            accountScope,
+                                        )
+                                        .await
+                                {
+                                    let _ = self.saveMetaForScope(meta);
+                                }
                                 {
                                     let mut st = self.status.lock();
                                     st.accountScope = accountScope.map(str::to_owned);
                                     st.connected = true;
                                     st.phase = "ready".into();
-                                    if st.selfId.is_none() {
+                                    if meta.selfId.is_some() {
                                         st.selfId = meta.selfId.clone();
                                     }
-                                    if st.selfUnionOpenid.is_none() {
+                                    if meta.selfUnionOpenid.is_some() {
                                         st.selfUnionOpenid = meta.selfUnionOpenid.clone();
                                     }
-                                    if st.selfNickname.is_none() {
+                                    if meta.selfNickname.is_some() {
                                         st.selfNickname = meta.selfNickname.clone();
                                     }
                                     st.lastError = None;
@@ -3872,6 +4104,98 @@ impl QqOfficialBackground {
                 }
             }
         }
+    }
+
+    async fn ensureSelfProfile(
+        &self,
+        vault: &Vault,
+        apiOrigin: &str,
+        accessHandle: &mut CredentialHandle,
+        meta: &mut QqMeta,
+        accountScope: Option<&str>,
+    ) -> bool {
+        if meta.selfId.is_some() && meta.selfNickname.is_some() {
+            return false;
+        }
+        let url = format!("{apiOrigin}/users/@me");
+        let mut headers = HashMap::new();
+        headers.insert("accept".to_owned(), "application/json".to_owned());
+        let fetched = tokio::time::timeout(botStateTimeout, async {
+            match vault
+                .fetchPlugin(
+                    accessHandle,
+                    apiOrigin,
+                    &url,
+                    PluginHttpMethod::Get,
+                    &headers,
+                    None,
+                    64 * 1024,
+                )
+                .await
+            {
+                Ok(resp) if resp.status != 401 => Ok(resp),
+                Ok(_) | Err(VaultError::Missing) => {
+                    let staleWire = accessHandle.toWire();
+                    let (fresh, _) = self
+                        .ensureAccessToken(meta, accountScope, true, Some(&staleWire))
+                        .await
+                        .map_err(|_| ())?;
+                    *accessHandle = fresh;
+                    vault
+                        .fetchPlugin(
+                            accessHandle,
+                            apiOrigin,
+                            &url,
+                            PluginHttpMethod::Get,
+                            &headers,
+                            None,
+                            64 * 1024,
+                        )
+                        .await
+                        .map_err(|_| ())
+                }
+                Err(_) => Err(()),
+            }
+        })
+        .await;
+        let Ok(Ok(resp)) = fetched else {
+            return false;
+        };
+        if !(200..300).contains(&resp.status) {
+            return false;
+        }
+        let Ok(body) = serde_json::from_slice::<Value>(&resp.body) else {
+            return false;
+        };
+        let fetchedId = body["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let fetchedUnionOpenid = body["union_openid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let fetchedNickname = body["username"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut changed = false;
+        if fetchedId.is_some() && meta.selfId != fetchedId {
+            meta.selfId = fetchedId;
+            changed = true;
+        }
+        if fetchedUnionOpenid.is_some() && meta.selfUnionOpenid != fetchedUnionOpenid {
+            meta.selfUnionOpenid = fetchedUnionOpenid;
+            changed = true;
+        }
+        if fetchedNickname.is_some() && meta.selfNickname != fetchedNickname {
+            meta.selfNickname = fetchedNickname;
+            changed = true;
+        }
+        changed
     }
 
     fn chatLockPair(&self, chatKey: &str) -> ChatLockPair {
@@ -3957,7 +4281,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + ttl);
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人查询群内机器人身份失败（group={}，HTTP {}）",
                     &groupOpenid[..groupOpenid.len().min(8)],
                     status
@@ -3968,7 +4292,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + botStateSoftNegativeTtlMs);
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人查询群内机器人身份出错（{}）：{}",
                     err.code.as_str(),
                     err.message
@@ -3979,7 +4303,7 @@ impl QqOfficialBackground {
                 self.groupBotMemberFailedUntil
                     .lock()
                     .insert(groupOpenid.to_owned(), nowMs() + botStateSoftNegativeTtlMs);
-                eprintln!("QQ 官方机器人查询群内机器人身份超时");
+                tracing::warn!("QQ 官方机器人查询群内机器人身份超时");
                 None
             }
         }
@@ -4049,18 +4373,38 @@ impl QqOfficialBackground {
             .selfNickname
             .clone()
             .unwrap_or_else(|| "QQ官方机器人".to_owned());
-        let mut states = self.chatStates.lock().await;
-        let state = states.entry(chatKey).or_default();
-        state.recentItems.push_back(BufferedChatItem {
+        let item = BufferedChatItem {
             messageId: format!("self:{ts}"),
             senderName: nickname,
             isSelf: true,
             timeText: formatLocalTimeText(ts),
             text: clean.to_owned(),
-        });
-        while state.recentItems.len() > maxBufferedPerChat {
-            state.recentItems.pop_front();
+        };
+        let memoryLine = (chatType == "group").then(|| bufferedLine(&item)).flatten();
+        {
+            let mut states = self.chatStates.lock().await;
+            let state = states.entry(chatKey).or_default();
+            state.recentItems.push_back(item);
+            while state.recentItems.len() > maxBufferedPerChat {
+                state.recentItems.pop_front();
+            }
         }
+        if let Some(line) = memoryLine {
+            self.noteChatMemoryLine(targetId, line);
+        }
+    }
+
+    /// 白名单群里的公开发言（群友、主人与 Coda 发到群里的回复）交给 QQ 会话记忆攒批提炼（docs/imConnectorDesign.md §7.4）。
+    fn noteChatMemoryLine(&self, targetId: &str, line: String) {
+        let Ok(root) = self.settings.read() else {
+            return;
+        };
+        let settings = Value::Object(root);
+        let modelHint = settings["toolConfigs"]["qqOfficial"]["modelId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        crate::qqChatMemory::noteGroupLine(&self.desktopHost, &settings, targetId, line, &modelHint);
     }
 
     async fn handleDispatchEvent(
@@ -4233,7 +4577,7 @@ impl QqOfficialBackground {
                 }
             };
 
-            let (shouldRecordKv, chosenTrigger, recentLines) = {
+            let (shouldRecordKv, chosenTrigger, recentLines, memoryLine) = {
                 let mut states = self.chatStates.lock().await;
                 let state = states.entry(chatKey.clone()).or_default();
                 if let Some(existing) = state.dispatchRecords.get_mut(messageId) {
@@ -4266,7 +4610,7 @@ impl QqOfficialBackground {
                     } else {
                         Vec::new()
                     };
-                    (true, trigger, lines)
+                    (true, trigger, lines, None)
                 } else {
                     let roll = (nowMs() % 100) as u32;
                     let trigger = decideTrigger(classification, roll);
@@ -4289,19 +4633,24 @@ impl QqOfficialBackground {
                     } else {
                         Vec::new()
                     };
-                    state.recentItems.push_back(BufferedChatItem {
+                    let item = BufferedChatItem {
                         messageId: messageId.to_owned(),
                         senderName: senderName.clone(),
                         isSelf,
                         timeText,
                         text: text.clone(),
-                    });
+                    };
+                    let memoryLine = (chatType == "group").then(|| bufferedLine(&item)).flatten();
+                    state.recentItems.push_back(item);
                     while state.recentItems.len() > maxBufferedPerChat {
                         state.recentItems.pop_front();
                     }
-                    (true, trigger, lines)
+                    (true, trigger, lines, memoryLine)
                 }
             };
+            if let Some(line) = memoryLine {
+                self.noteChatMemoryLine(targetId, line);
+            }
 
             if shouldRecordKv {
                 self.recordInboundMessage(
@@ -4314,6 +4663,54 @@ impl QqOfficialBackground {
                     &text,
                 )
                 .await;
+            }
+            // 权限连接器群认领（docs/imConnectorDesign.md §4.2）：在群里 @ 机器人发出设置里显示的 6 位认领码，
+            // 码对了只记为候选，主人在 App 里确认后才生效；错码累计 5 次作废，错码不在群里回复。
+            if chatType == "group"
+                && classification == MentionClassification::Mention
+                && !isSelf
+                && isClaimCodeShape(&text)
+            {
+                use crate::permissionConnector::ClaimOutcome;
+                let data = self.dataRoot.clone();
+                let owner = if !cfg.ownerOpenid.is_empty() {
+                    cfg.ownerOpenid.clone()
+                } else {
+                    fallbackOwnerOpenid.to_owned()
+                };
+                let (group, member, name, code) = (
+                    targetId.to_owned(),
+                    senderId.to_owned(),
+                    senderName.clone(),
+                    text.clone(),
+                );
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::permissionConnector::tryClaim(
+                        &data,
+                        "qqOfficial",
+                        &owner,
+                        &group,
+                        &member,
+                        &name,
+                        &code,
+                    )
+                })
+                .await
+                .unwrap_or(ClaimOutcome::NotClaim);
+                match outcome {
+                    ClaimOutcome::NotClaim => {}
+                    ClaimOutcome::Candidate => {
+                        if !cfg.readOnly {
+                            let reply = "收到认领码。请在 Coda App 的权限连接器设置里确认是你本人，确认后才会在这个群里按主人对待。";
+                            let _ = self
+                                .sendQqReply(accountScope, chatType, targetId, messageId, reply, false)
+                                .await;
+                        }
+                        return;
+                    }
+                    // 错码或还没绑定主人：不在群里回复，只在设置面板说明，避免暴露认领状态。
+                    ClaimOutcome::Ignored => return,
+                }
             }
             let Some(trigger) = chosenTrigger else {
                 return;
@@ -4331,16 +4728,199 @@ impl QqOfficialBackground {
         } else {
             fallbackOwnerOpenid
         };
-        // 是否为主人只看已绑定的 ownerOpenid，绝不信任消息文本或昵称。
-        let isOwner = !effectiveOwner.is_empty() && senderId == effectiveOwner;
+        let unionId = d["author"]["union_openid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let isOwner = self
+            .senderIsOwner(effectiveOwner, chatType, targetId, senderId, unionId.clone())
+            .await;
 
         let Some((botFile, threadFile, resolvedModel)) =
-            self.prepareInboundTarget(&cfg, chatType, targetId, !isOwner).await
+            self.prepareInboundTarget(&cfg, chatType, targetId, !isOwner, None).await
         else {
-            eprintln!("QQ 官方机器人收到触发消息，但未解析到目标 Coda 会话或可用文本模型");
+            tracing::warn!("QQ 官方机器人收到触发消息，但未解析到目标 Coda 会话或可用文本模型");
             return;
         };
+        let _ = self
+            .runInboundTurn(
+                &cfg,
+                InboundTurn {
+                    accountScope,
+                    chatType,
+                    targetId,
+                    messageId,
+                    senderId,
+                    senderName: &senderName,
+                    text: &text,
+                    trigger,
+                    recentLines,
+                    isOwner,
+                    senderUnion: unionId.as_deref(),
+                    resume: None,
+                },
+                botFile,
+                threadFile,
+                resolvedModel,
+            )
+            .await;
+    }
 
+    /// 是否为主人只看已绑定的身份，绝不信任消息文本或昵称：私聊看绑定的 ownerOpenid（同时记下平台给的统一 ID），
+    /// 群聊看权限连接器里的统一 ID 或该群认领记录（插件停用时群里一律不是主人）。
+    async fn senderIsOwner(
+        &self,
+        effectiveOwner: &str,
+        chatType: &str,
+        targetId: &str,
+        senderId: &str,
+        unionId: Option<String>,
+    ) -> bool {
+        if !effectiveOwner.is_empty() && senderId == effectiveOwner {
+            if chatType == "c2c"
+                && let Some(union) = unionId
+            {
+                let data = self.dataRoot.clone();
+                let owner = effectiveOwner.to_owned();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::permissionConnector::recordOwnerUnion(&data, "qqOfficial", &owner, &union);
+                })
+                .await;
+            }
+            return true;
+        }
+        if chatType != "group" || senderId.is_empty() {
+            return false;
+        }
+        let data = self.dataRoot.clone();
+        let (owner, group, member) = (
+            effectiveOwner.to_owned(),
+            targetId.to_owned(),
+            senderId.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || {
+            crate::permissionConnector::isGroupOwner(
+                &data,
+                "qqOfficial",
+                &owner,
+                &group,
+                &member,
+                unionId.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// 权限连接器批准后回到原 QQ 会话续跑（§6.3）：重新确认发送者仍是主人，在原来的 Coda 与线程里按原话与批准说明再跑一回合，
+    /// 回复先按原消息被动回复，超出被动回复时限时改为主动消息。会话正忙时每 10 秒重试，最多 5 分钟。
+    pub(crate) async fn continueAfterGrant(
+        self: &Arc<Self>,
+        pending: &crate::permissionConnector::Pending,
+        note: &str,
+    ) -> Result<String, String> {
+        let crate::permissionConnector::PendingSource::Connector {
+            chatType,
+            targetId,
+            senderId,
+            senderName,
+            messageId,
+            text,
+            senderUnion,
+            ..
+        } = &pending.source
+        else {
+            return Err("不是 QQ 来的请求".into());
+        };
+        let cfg = self.readConfig();
+        if cfg.readOnly {
+            return Err("QQ 官方机器人处于只读模式".into());
+        }
+        let accountScope = currentAccountScope(self.account.as_deref()).await;
+        let metaOwner = self
+            .readMetaForScope(accountScope.as_deref())
+            .map(|m| m.ownerOpenid)
+            .unwrap_or_default();
+        let effectiveOwner = if !cfg.ownerOpenid.is_empty() {
+            cfg.ownerOpenid.clone()
+        } else {
+            metaOwner
+        };
+        let chatKey = format!("{chatType}:{targetId}");
+        let (_, replyLock) = self.chatLockPair(&chatKey);
+        // 每轮内部还会先等会话空闲约 10 秒，15 轮合计约 5 分钟。
+        for attempt in 0..15 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            let _replyGuard = replyLock.lock().await;
+            if !self
+                .senderIsOwner(&effectiveOwner, chatType, targetId, senderId, senderUnion.clone())
+                .await
+            {
+                return Err("发起人已不再被认作主人，没有继续".into());
+            }
+            let Some((botFile, threadFile, resolvedModel)) = self
+                .prepareInboundTarget(&cfg, chatType, targetId, false, Some(&pending.file))
+                .await
+            else {
+                return Err("原来的 Coda 已不存在，或没有可用的文本模型".into());
+            };
+            let outcome = self
+                .runInboundTurn(
+                    &cfg,
+                    InboundTurn {
+                        accountScope: accountScope.as_deref(),
+                        chatType,
+                        targetId,
+                        messageId,
+                        senderId,
+                        senderName,
+                        text,
+                        trigger: "grant",
+                        recentLines: Vec::new(),
+                        isOwner: true,
+                        senderUnion: senderUnion.as_deref(),
+                        resume: Some((pending.id.as_str(), note)),
+                    },
+                    botFile,
+                    threadFile,
+                    resolvedModel,
+                )
+                .await;
+            match outcome {
+                Err(message) if message.starts_with(busyTurnPrefix) => continue,
+                other => return other,
+            }
+        }
+        Err("会话一直在忙，没能自动继续；请在 QQ 里再发一次".into())
+    }
+
+    /// 跑一个 QQ 入站回合并把最终文本发回 QQ。返回发出的情况（续跑时写在待批卡上）。
+    async fn runInboundTurn(
+        &self,
+        cfg: &QqRuntimeConfig,
+        turn: InboundTurn<'_>,
+        botFile: String,
+        threadFile: String,
+        resolvedModel: ResolvedInboundModel,
+    ) -> Result<String, String> {
+        let InboundTurn {
+            accountScope,
+            chatType,
+            targetId,
+            messageId,
+            senderId,
+            senderName,
+            text,
+            trigger,
+            recentLines,
+            isOwner,
+            senderUnion,
+            resume,
+        } = turn;
+        let chatKey = format!("{chatType}:{targetId}");
         let chatLabel = match chatType {
             "c2c" => "QQ私聊",
             "group" => "QQ群聊",
@@ -4356,10 +4936,14 @@ impl QqOfficialBackground {
             },
             owner: isOwner,
         };
-        let replyInstruction = if trigger == "proactive" {
-            "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
+        let replyInstruction = if let Some((_, note)) = resume {
+            format!(
+                "{note}。这是批准后的续跑：请从刚才被拒的那一步继续完成主人这条消息的要求，已经做过的步骤不要重复；最后用你自己的语气写出要发给对方的回复正文（系统会自动发送到该 QQ 会话）。"
+            )
+        } else if trigger == "proactive" {
+            "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。".to_owned()
         } else {
-            "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
+            "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。".to_owned()
         };
         let mut promptSections = vec![format!(
             "【收到来自{chatLabel}（QQ 官方机器人）的消息（chatType={chatType}, targetId={targetId}, messageId={messageId}, trigger={trigger}）】"
@@ -4379,10 +4963,20 @@ impl QqOfficialBackground {
         ));
         promptSections.push(format!("内容：{text}"));
         promptSections.push(String::new());
-        promptSections.push(replyInstruction.to_owned());
+        promptSections.push(replyInstruction);
         let prompt = promptSections.join("\n");
 
-        let requestId = deterministicUuid(&["connector", &botFile, &threadFile, messageId]);
+        let (requestId, fallbackRequestId) = match resume {
+            Some((pendingId, _)) => (
+                deterministicUuid(&["grant", &botFile, &threadFile, pendingId]),
+                deterministicUuid(&["grant", &botFile, &threadFile, pendingId, "noThinking"]),
+            ),
+            None => (
+                deterministicUuid(&["connector", &botFile, &threadFile, messageId]),
+                deterministicUuid(&["connector", &botFile, &threadFile, messageId, "noThinking"]),
+            ),
+        };
+        let mut activeRequestId = requestId;
         let turnStartMs = nowMs();
         let mut activeThinkingLevel = resolvedModel.thinkingLevel;
         let mut canFallbackThinking =
@@ -4392,7 +4986,7 @@ impl QqOfficialBackground {
 
         for attempt in 0..6 {
             let bgTurn = BackgroundTurn {
-                requestId,
+                requestId: activeRequestId,
                 file: botFile.clone(),
                 thread: threadFile.clone(),
                 relay: Relay {
@@ -4410,18 +5004,19 @@ impl QqOfficialBackground {
                 maxOutputTokens: None,
                 localClient: false,
                 restricted: false,
-                externalConnector: true,
+                connector: Some(ConnectorTurn {
+                    plugin: "qqOfficial".to_owned(),
+                    chatType: chatType.to_owned(),
+                    targetId: targetId.to_owned(),
+                    messageId: messageId.to_owned(),
+                    senderUnion: senderUnion.map(str::to_owned),
+                }),
                 sender: Some(senderObj.clone()),
                 cloudRelay: None,
-                qqGroup: (chatType == "group").then(|| {
-                    json!({
-                        "pluginName": "qqOfficial",
-                        "groupId": targetId,
-                    })
-                }),
                 depth: None,
-                intent: isOwner.then(|| text.clone()),
-                queryText: Some(text.clone()),
+                intent: isOwner.then(|| text.to_owned()),
+                queryText: Some(text.to_owned()),
+                routineId: None,
             };
 
             let response = self
@@ -4450,15 +5045,19 @@ impl QqOfficialBackground {
                 if canFallbackThinking && isThinkingFallbackError(errCode, errMsg) {
                     canFallbackThinking = false;
                     activeThinkingLevel = None;
+                    activeRequestId = fallbackRequestId;
                     continue;
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人后台回合请求失败（HTTP {}，model={}）：{}",
                     status.as_u16(),
                     resolvedModel.modelId,
                     errMsg
                 );
-                return;
+                if busy {
+                    return Err(format!("{busyTurnPrefix}：{errMsg}"));
+                }
+                return Err(format!("回合没能开始：{errMsg}"));
             }
 
             let mut body = response.into_body();
@@ -4467,6 +5066,7 @@ impl QqOfficialBackground {
             let mut blockOrder: Vec<String> = Vec::new();
             let mut finalBlocks: Vec<String> = Vec::new();
             let mut finalBlockSet: HashSet<String> = HashSet::new();
+            let mut preToolBlocks: HashSet<String> = HashSet::new();
             let mut seenTools: HashSet<String> = HashSet::new();
             let mut statusTexts: HashSet<String> = HashSet::new();
             let mut stepPrefixes: Vec<String> = Vec::new();
@@ -4497,13 +5097,15 @@ impl QqOfficialBackground {
                         } else if let Some(delta) = ev["delta"].as_str() {
                             entry.push_str(delta);
                         }
-                        if finalBlockSet.insert(blockId.clone()) {
+                        if !preToolBlocks.contains(&blockId) && finalBlockSet.insert(blockId.clone())
+                        {
                             finalBlocks.push(blockId);
                         }
                     }
                     Some("tool") => {
                         let blockId = ev["blockId"].as_str().unwrap_or_default();
                         if !blockId.is_empty() && seenTools.insert(blockId.to_owned()) {
+                            preToolBlocks.extend(blocks.keys().cloned());
                             finalBlocks.clear();
                             finalBlockSet.clear();
                         }
@@ -4596,16 +5198,17 @@ impl QqOfficialBackground {
                 if canFallbackThinking && isThinkingFallbackError(&errCode, &errMsg) {
                     canFallbackThinking = false;
                     activeThinkingLevel = None;
+                    activeRequestId = fallbackRequestId;
                     continue;
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人回复生成失败（model={}，code={}）：{}",
                     resolvedModel.modelId, errCode, errMsg
                 );
-                return;
+                return Err(format!("回复生成失败：{errMsg}"));
             }
             if cancelled {
-                return;
+                return Err("回合已取消".into());
             }
 
             let primary: Vec<String> = finalBlocks
@@ -4643,18 +5246,34 @@ impl QqOfficialBackground {
                 .unwrap_or(0)
                 >= turnStartMs
         {
-            return;
+            return Ok("已继续，回复已在回合里发出".into());
         }
         let outboundText = if cfg.redactSecrets {
             redactOutbound(&finalText)
         } else {
             finalText
         };
-        if let Err(err) = self
+        let sent = self
             .sendQqReply(accountScope, chatType, targetId, messageId, &outboundText, false)
-            .await
-        {
-            eprintln!("QQ 官方机器人自动回复发送失败（{}）：{}", err.code.as_str(), err.message);
+            .await;
+        let sent = match sent {
+            // 批准可能已超出被动回复时限：续跑时改发主动消息再试一次。
+            Err(_) if resume.is_some() => {
+                self.sendQqReply(accountScope, chatType, targetId, "", &outboundText, false)
+                    .await
+            }
+            other => other,
+        };
+        match sent {
+            Ok(()) => Ok("已继续并回复到 QQ".into()),
+            Err(err) => {
+                tracing::warn!(
+                    "QQ 官方机器人自动回复发送失败（{}）：{}",
+                    err.code.as_str(),
+                    err.message
+                );
+                Err("已继续，但回复没能发到 QQ（结果在 Coda 的 QQ 会话里）".into())
+            }
         }
     }
 
@@ -4666,49 +5285,6 @@ impl QqOfficialBackground {
         cfg: &QqRuntimeConfig,
         requireToolCalls: bool,
     ) -> Option<ResolvedInboundModel> {
-        let homeOwned = home.to_path_buf();
-        let botFileOwned = botFile.to_owned();
-        let fallbacksOwned = fallbackFiles.to_vec();
-        let settings = self.settings.clone();
-        let (recordedModelId, recordedThinking) = tokio::task::spawn_blocking(move || {
-            let mut modelId: Option<String> = None;
-            let mut thinking: Option<String> = None;
-            for file in std::iter::once(botFileOwned.as_str())
-                .chain(fallbacksOwned.iter().map(String::as_str))
-            {
-                let (m, t) = readSessionLastModel(&homeOwned, file);
-                if let Some(id) = m {
-                    modelId = Some(id);
-                    thinking = t;
-                    break;
-                }
-            }
-            if modelId.is_none()
-                && let Ok(root) = settings.read()
-            {
-                let pick = root
-                    .get("settings")
-                    .and_then(|s| s.get("botLastModel"))
-                    .or_else(|| root.get("botLastModel"));
-                if let Some(pickObj) = pick {
-                    modelId = pickObj["modelId"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    thinking = pickObj["thinkingLevel"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                }
-            }
-            (modelId, thinking)
-        })
-        .await
-        .ok()
-        .unwrap_or((None, None));
-
         let catalog: Vec<Value> = match self.desktopHost.model() {
             Some(authority) => authority
                 .listTextCatalog(true, None, false)
@@ -4736,7 +5312,7 @@ impl QqOfficialBackground {
                         autoNegotiatedThinking,
                     });
                 }
-                eprintln!(
+                tracing::warn!(
                     "QQ 官方机器人配置的模型 {configured} 当前不可用或不支持工具调用，已回退跟随 Coda 会话模型"
                 );
             } else {
@@ -4748,8 +5324,8 @@ impl QqOfficialBackground {
             }
         }
 
-        if !catalog.is_empty() {
-            let eligible: Vec<&Value> = if requireToolCalls {
+        let eligible: Vec<&Value> = if !catalog.is_empty() {
+            if requireToolCalls {
                 let withTools: Vec<&Value> = catalog
                     .iter()
                     .filter(|item| item["toolCalls"].as_bool() != Some(false))
@@ -4761,17 +5337,89 @@ impl QqOfficialBackground {
                 }
             } else {
                 catalog.iter().collect()
+            }
+        } else {
+            Vec::new()
+        };
+        let eligibleIds: HashSet<String> = eligible
+            .iter()
+            .filter_map(|item| item["modelId"].as_str().map(str::to_owned))
+            .collect();
+
+        let host = self.desktopHost.clone();
+        let homeOwned = home.to_path_buf();
+        let botFileOwned = botFile.to_owned();
+        let fallbacksOwned = fallbackFiles.to_vec();
+        let settings = self.settings.clone();
+        let (matchedCandidate, firstRecorded) = tokio::task::spawn_blocking(move || {
+            let readSession = |file: &str| {
+                host.readSessionLastModelSync(&homeOwned, file)
+                    .unwrap_or_else(|| readSessionLastModel(&homeOwned, file))
             };
-            if let Some(recId) = recordedModelId.as_deref()
+            let readBotLastModel = || -> (Option<String>, Option<String>) {
+                let Ok(root) = settings.read() else {
+                    return (None, None);
+                };
+                let Some(pickObj) = root
+                    .get("settings")
+                    .and_then(|s| s.get("botLastModel"))
+                    .or_else(|| root.get("botLastModel"))
+                else {
+                    return (None, None);
+                };
+                let id = pickObj["modelId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let thinking = pickObj["thinkingLevel"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                (id, thinking)
+            };
+
+            let mut first: Option<(String, Option<String>)> = None;
+            let mut consider = |(m, t): (Option<String>, Option<String>)| -> Option<(String, Option<String>)> {
+                let id = m?;
+                if first.is_none() {
+                    first = Some((id.clone(), t.clone()));
+                }
+                if eligibleIds.is_empty() || eligibleIds.contains(&id) {
+                    return Some((id, t));
+                }
+                None
+            };
+
+            if let Some(hit) = consider(readSession(&botFileOwned)) {
+                return (Some(hit), first);
+            }
+            if let Some(hit) = consider(readBotLastModel()) {
+                return (Some(hit), first);
+            }
+            for file in &fallbacksOwned {
+                if let Some(hit) = consider(readSession(file)) {
+                    return (Some(hit), first);
+                }
+            }
+            (None, first)
+        })
+        .await
+        .ok()
+        .unwrap_or((None, None));
+
+        if !catalog.is_empty() {
+            if let Some((recId, recThinking)) = &matchedCandidate
                 && let Some(entry) = eligible
                     .iter()
                     .copied()
-                    .find(|item| item["modelId"].as_str() == Some(recId))
+                    .find(|item| item["modelId"].as_str() == Some(recId.as_str()))
             {
                 let (thinkingLevel, autoNegotiatedThinking) =
-                    resolvePreferredQqThinking(entry, recordedThinking.as_deref());
+                    resolvePreferredQqThinking(entry, recThinking.as_deref());
                 return Some(ResolvedInboundModel {
-                    modelId: recId.to_owned(),
+                    modelId: recId.clone(),
                     thinkingLevel,
                     autoNegotiatedThinking,
                 });
@@ -4792,11 +5440,13 @@ impl QqOfficialBackground {
             }
         }
 
-        recordedModelId.map(|modelId| ResolvedInboundModel {
-            modelId,
-            thinkingLevel: recordedThinking,
-            autoNegotiatedThinking: false,
-        })
+        matchedCandidate
+            .or(firstRecorded)
+            .map(|(modelId, thinkingLevel)| ResolvedInboundModel {
+                modelId,
+                thinkingLevel,
+                autoNegotiatedThinking: false,
+            })
     }
 
     async fn prepareInboundTarget(
@@ -4805,10 +5455,13 @@ impl QqOfficialBackground {
         chatType: &str,
         targetId: &str,
         guest: bool,
+        preferFile: Option<&str>,
     ) -> Option<(String, String, ResolvedInboundModel)> {
         let host = self.desktopHost.clone();
         let chatTypeOwned = chatType.to_owned();
         let targetOwned = targetId.to_owned();
+        let inboundCoda = cfg.inboundCoda.clone();
+        let preferFile = preferFile.map(str::to_owned);
         let (home, botFile, fallbackFiles, threadPath) = tokio::task::spawn_blocking(move || {
             let home = host.ensureBotHome().ok()?;
             let reg = host.botRegistry().read().ok()?;
@@ -4817,17 +5470,11 @@ impl QqOfficialBackground {
                 .iter()
                 .filter(|(_, m)| m.members.is_none())
                 .collect();
-            let target = singles
-                .iter()
-                .find(|(_, m)| {
-                    m.plugins
-                        .as_ref()
-                        .is_some_and(|p| p.tools.iter().any(|t| t == "qqOfficial"))
-                })
-                .or_else(|| singles.iter().find(|(_, m)| m.preset.as_deref() == Some("fish")))
-                .or_else(|| singles.iter().find(|(_, m)| m.isDefault == Some(true)))
-                .or_else(|| singles.first())?;
-            let botFile = target.0.clone();
+            // 批准后续跑回到原来的 Coda；它已删除或变成群聊时不改投别的 Coda。
+            let botFile = match preferFile {
+                Some(file) => singles.iter().any(|(f, _)| **f == file).then_some(file)?,
+                None => inboundCodaFile(&singles, &inboundCoda)?,
+            };
             let fallbackFiles: Vec<String> = singles
                 .iter()
                 .map(|(f, _)| (*f).clone())
@@ -4929,47 +5576,69 @@ impl QqOfficialBackground {
     }
 }
 
+/// 群聊记录的一行：`[时间] 群成员 "昵称": 正文`（Coda 自己的发言写作「我」）；空消息返回 None。
+fn bufferedLine(item: &BufferedChatItem) -> Option<String> {
+    let clean: String = item
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() || clean == "[空消息]" {
+        return None;
+    }
+    let clipped: String = clean.chars().take(500).collect();
+    let safeName: String = item
+        .senderName
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(64)
+        .collect();
+    let quotedName = serde_json::to_string(if safeName.is_empty() {
+        "QQ 用户"
+    } else {
+        safeName.as_str()
+    })
+    .unwrap_or_else(|_| "\"QQ 用户\"".into());
+    let speaker = if item.isSelf {
+        format!("我（{quotedName}）")
+    } else {
+        format!("群成员 {quotedName}")
+    };
+    Some(format!("[{}] {}: {}", item.timeText, speaker, clipped))
+}
+
 fn collectPassiveGroupContext(
     recentItems: &VecDeque<BufferedChatItem>,
     excludeMessageId: &str,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
-    for item in recentItems {
-        if item.messageId == excludeMessageId {
-            continue;
-        }
-        let clean: String = item
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if clean.is_empty() || clean == "[空消息]" {
-            continue;
-        }
-        let clipped: String = clean.chars().take(500).collect();
-        let safeName: String = item
-            .senderName
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(64)
-            .collect();
-        let quotedName = serde_json::to_string(if safeName.is_empty() {
-            "QQ 用户"
-        } else {
-            safeName.as_str()
-        })
-        .unwrap_or_else(|_| "\"QQ 用户\"".into());
-        let speaker = if item.isSelf {
-            format!("我（{quotedName}）")
-        } else {
-            format!("群成员 {quotedName}")
-        };
-        lines.push(format!("[{}] {}: {}", item.timeText, speaker, clipped));
-    }
+    let mut lines: Vec<String> = recentItems
+        .iter()
+        .filter(|item| item.messageId != excludeMessageId)
+        .filter_map(bufferedLine)
+        .collect();
     if lines.len() > passiveGroupContextLimit {
         lines.drain(0..lines.len() - passiveGroupContextLimit);
     }
     lines
+}
+
+/// 接收 QQ 消息的 Coda：插件设置里指定的 Coda（按专属文件夹名），不存在或已变成群聊时回到主 Coda。
+/// 主 Coda 也找不到时（登记损坏）取第一个单个 Coda，保证消息有处可去。
+fn inboundCodaFile(
+    singles: &[(&String, &crate::routes::bot::registry::BotMeta)],
+    inboundCoda: &str,
+) -> Option<String> {
+    let chosen = (!inboundCoda.is_empty())
+        .then(|| {
+            singles
+                .iter()
+                .find(|(file, _)| crate::desktop::reads::storeId(file) == inboundCoda)
+        })
+        .flatten();
+    chosen
+        .or_else(|| singles.iter().find(|(_, m)| m.isDefault == Some(true)))
+        .or_else(|| singles.first())
+        .map(|(file, _)| (*file).clone())
 }

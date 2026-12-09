@@ -832,7 +832,7 @@ const rainDots = computed(() => {
   gap: var(--uiSpace8) var(--uiSpace10);
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
   box-shadow: none;
   color: var(--uiTextSecondary);
   font-size: var(--uiFontBodySm);

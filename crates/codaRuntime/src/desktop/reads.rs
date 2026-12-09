@@ -73,12 +73,17 @@ impl Route {
         let data = match self {
             #[cfg(feature = "bot")]
             Self::State => {
-                let dir = host.ensureBotHome()?;
-                let files = ScopedFiles::openUnleased(&dir).map_err(turnError)?;
-                let binding = model::project(&files).map_err(|_| {
-                    TurnError::new(StatusCode::CONFLICT, "项目清单无效，不能进行生产")
-                })?;
-                json!({"directory":dir,"projectId":binding.projectId})
+                let host = host.clone();
+                tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
+                    let dir = host.ensureBotHome()?;
+                    let files = ScopedFiles::openUnleased(&dir).map_err(turnError)?;
+                    let binding = model::project(&files).map_err(|_| {
+                        TurnError::new(StatusCode::CONFLICT, "项目清单无效，不能进行生产")
+                    })?;
+                    Ok(json!({"directory":dir,"projectId":binding.projectId}))
+                })
+                .await
+                .map_err(turnError)??
             }
             #[cfg(feature = "bot")]
             Self::List => {
@@ -89,41 +94,51 @@ impl Route {
                     .map_err(turnError)??
             }
             Self::Settings => {
-                let conf = host.settings().map_err(turnError)?;
-                let mut view = conf.get("settings").cloned().unwrap_or_else(|| json!({}));
-                if !view.is_object() {
-                    return Err(TurnError::new(StatusCode::CONFLICT, "设置文件无效"));
-                }
-                // Bun 启动时清理的废弃配置可能仍存在于尚未启动过 sidecar 的数据目录。
-                if let Some(settings) = view.as_object_mut() {
-                    for key in [
-                        "developerConfirmed",
-                        "customProviders",
-                        "mediaProviderConfigs",
-                        "tide",
-                    ] {
-                        settings.remove(key);
+                let host = host.clone();
+                let keepSecrets = local && context.localOwner;
+                tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
+                    let conf = host.settings().map_err(turnError)?;
+                    let mut view = conf.get("settings").cloned().unwrap_or_else(|| json!({}));
+                    if !view.is_object() {
+                        return Err(TurnError::new(StatusCode::CONFLICT, "设置文件无效"));
                     }
-                }
-                for (section, key) in [("general", "systemPrompt"), ("stores", "coda.developer")] {
-                    if let Some(obj) = view.get_mut(section).and_then(Value::as_object_mut) {
-                        obj.remove(key);
+                    // Bun 启动时清理的废弃配置可能仍存在于尚未启动过 sidecar 的数据目录。
+                    if let Some(settings) = view.as_object_mut() {
+                        for key in [
+                            "developerConfirmed",
+                            "customProviders",
+                            "mediaProviderConfigs",
+                            "tide",
+                        ] {
+                            settings.remove(key);
+                        }
                     }
-                }
-                settings::cleanMenu(&mut view, &host.data).map_err(turnError)?;
-                if !local || !context.localOwner {
-                    view = redactSecrets(&view);
-                }
-                if view["botLastModel"]["modelId"]
-                    .as_str()
-                    .and_then(|v| v.trim().strip_prefix("custom:magpie:"))
-                    .is_some_and(|id| {
-                        !id.is_empty() && !id.contains(',') && !id.chars().any(char::is_whitespace)
-                    })
-                {
-                    view.as_object_mut().unwrap().remove("botLastModel");
-                }
-                view
+                    for (section, key) in
+                        [("general", "systemPrompt"), ("stores", "coda.developer")]
+                    {
+                        if let Some(obj) = view.get_mut(section).and_then(Value::as_object_mut) {
+                            obj.remove(key);
+                        }
+                    }
+                    settings::cleanMenu(&mut view, &host.data).map_err(turnError)?;
+                    if !keepSecrets {
+                        view = redactSecrets(&view);
+                    }
+                    if view["botLastModel"]["modelId"]
+                        .as_str()
+                        .and_then(|v| v.trim().strip_prefix("custom:magpie:"))
+                        .is_some_and(|id| {
+                            !id.is_empty()
+                                && !id.contains(',')
+                                && !id.chars().any(char::is_whitespace)
+                        })
+                    {
+                        view.as_object_mut().unwrap().remove("botLastModel");
+                    }
+                    Ok(view)
+                })
+                .await
+                .map_err(turnError)??
             }
             Self::Models => unreachable!(),
         };

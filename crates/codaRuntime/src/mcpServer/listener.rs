@@ -72,7 +72,7 @@ pub(super) fn removeRuntime(data: &Path, file: &Path) {
         Ok(())
     });
     if let Err(error) = result {
-        eprintln!("清理 MCP 运行信息失败：{}", error.code());
+        tracing::warn!("清理 MCP 运行信息失败：{}", error.code());
     }
 }
 
@@ -134,7 +134,7 @@ impl McpServer {
                     ""
                 }
             );
-            eprintln!("{message}");
+            tracing::warn!("{message}");
             listening.error = Some(message);
         }
         let listening = self.listening.lock();

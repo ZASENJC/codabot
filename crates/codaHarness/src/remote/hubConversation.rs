@@ -1,21 +1,27 @@
 //! [`RemoteHub`] 的中栏会话方法（设计 harnessTermViewDesign §4.4）：按字节倒读会话记录末尾一页、按偏移取单条全文。
 //! 增量推送见 [`super::transcriptTail`]。会话内容只在内存里经过，不写本机磁盘（§8）。
 
-use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
-use super::transcript::{self, transcriptUnavailable};
+use super::api::Adapter;
+use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent, HistoryLookup};
+use super::procTree::runSh;
+use super::remoteShell::shellQuote;
+use super::transcript::{self, Format, TranscriptRef, transcriptUnavailable};
 use super::transcriptTail::{conversationRef, safePath};
-use super::transcriptView::{Limits, mapChunk, mapLine, mapSubagentLine};
+use super::transcriptView::{Limits, foldMetaFor, mapChunkFor, mapLineFor, mapSubagentRecordFor};
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// 一页条目数的缺省与范围。
-const pageDefault: usize = 200;
+const pageDefault: usize = 60;
 const pageMin: usize = 20;
 const pageMax: usize = 1000;
-/// 倒读：首块大小、单块上限与一次请求读的总量上限。
-const backFirst: u64 = 256 * 1024;
+/// 倒读：首块大小（512 KiB 经 gzip 约 60–100 KiB，常规首屏 1 次往返即可读齐）、单块上限与一次请求读的总量上限。
+const backFirst: u64 = 512 * 1024;
 const backChunkMax: u64 = 8 * 1024 * 1024;
 const backTotalMax: u64 = 16 * 1024 * 1024;
+/// 增量追平（`?after=`）单次正向读取上限：超出则自动回退返回最新末页，避免阻塞解析数 MB 缺口。
+const deltaReadMax: usize = 2 * 1024 * 1024;
 /// 单条全文的读取上限。
 const itemMax: usize = 32 * 1024 * 1024;
 /// 子代理会话记录只读末尾这么多字节。
@@ -62,10 +68,10 @@ impl BackScan {
         }
     }
 
-    /// 块里从 `lineStart` 起的行已映射完，下一块从它往前读。
+    /// 块里从 `lineStart` 起的行已映射完，下一块从它往前读，并自适应加倍块长减少长会话串行往返次数。
     fn advance(&mut self, lineStart: u64) {
         self.end = lineStart;
-        self.chunk = backFirst.max(self.chunk);
+        self.chunk = self.chunk.saturating_mul(2).clamp(backFirst, backChunkMax);
     }
 }
 
@@ -79,9 +85,34 @@ fn subagentPath(transcript: &str, agentId: &str) -> Option<String> {
     Some(format!("{base}/subagents/agent-{agentId}.jsonl"))
 }
 
+/// `agy` 子代理自己的会话记录：同处 `/.gemini/antigravity-cli/brain/` 下、按子代理 UUID 定位。
+fn agySubagentPath(transcript: &str, agentId: &str) -> Option<String> {
+    if !transcript::validSessionId(agentId) {
+        return None;
+    }
+    let (head, _) = transcript.split_once("/.gemini/antigravity-cli/brain/")?;
+    let path = format!("{head}/.gemini/antigravity-cli/brain/{agentId}/.system_generated/logs/transcript.jsonl");
+    safePath(&path).then_some(path)
+}
+
+/// `agy` 的 `transcript.jsonl` 某行带 `truncated_fields` 时，按相同行号从同级 `transcript_full.jsonl` 取未截断原行并核对 `step_index`。
+async fn readAgyFullLine(hub: &RemoteHub, hostId: &str, compactPath: &str, offset: u64, stepIndex: u64) -> Option<String> {
+    let fullPath = format!("{}transcript_full.jsonl", compactPath.strip_suffix("transcript.jsonl")?);
+    let script = format!(
+        "c={}\nf={}\n[ -f \"$f\" ] || exit 0\nn=$(head -c {offset} \"$c\" 2>/dev/null | wc -l | tr -d '[:space:]')\n[ -n \"$n\" ] || exit 0\nsed -n \"$((n + 1))p\" \"$f\" 2>/dev/null | head -c {itemMax}\nexit 0\n",
+        shellQuote(compactPath),
+        shellQuote(&fullPath),
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(15), itemMax + 64).await.ok()?;
+    let line = out.stdoutText();
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let rec: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    (rec.get("step_index").and_then(serde_json::Value::as_u64) == Some(stepIndex)).then(|| trimmed.to_owned())
+}
+
 impl ConvMeta {
     /// 用更早的记录补上还没有的字段（倒读时新的优先）。
-    fn fillFrom(&mut self, older: ConvMeta) {
+    pub(super) fn fillFrom(&mut self, older: ConvMeta) {
         let fill = |slot: &mut Option<String>, value: Option<String>| {
             if slot.is_none() {
                 *slot = value;
@@ -100,7 +131,7 @@ impl ConvMeta {
 }
 
 /// 截到最后 `limit` 条，切点对齐到行首（同一行的条目不拆开）。
-fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
+pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
     if entries.len() <= limit {
         return entries;
     }
@@ -112,7 +143,10 @@ fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
     entries.split_off(cut)
 }
 
-fn sessionIdOf(path: &str) -> String {
+pub(super) fn sessionIdOf(path: &str) -> String {
+    if let Some(id) = transcript::agySessionIdOf(path) {
+        return id.to_owned();
+    }
     path.rsplit('/').next().and_then(|name| name.strip_suffix(".jsonl")).unwrap_or_default().to_owned()
 }
 
@@ -121,37 +155,242 @@ impl RemoteHub {
     pub async fn conversationPage(self: &Arc<Self>, terminalId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
-        self.pageAt(term.hostId(), tr.path, before, limit).await
+        let clamped = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
+        if before.is_none()
+            && let Some(cached) = self.convTails.cachedPage(terminalId, &tr.path, clamped)
+        {
+            return Ok(cached);
+        }
+        let page = self.pageAt(term.hostId(), tr.format, tr.path, before, Some(clamped)).await?;
+        if before.is_none() {
+            self.convTails.seedPage(terminalId, &page);
+        }
+        Ok(page)
+    }
+
+    /// `GET /terminals/:terminalId/conversation?after=<offset>[&limit=]`：增量追平 `after` 之后的新条目；
+    /// 活跃跟读流命中内存热缓存时 0 次 SSH 直接返回；文件变短或增量过大时自动回退返回最新末页。
+    pub async fn conversationAfter(self: &Arc<Self>, terminalId: &str, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
+        let clamped = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
+        if let Some(cached) = self.convTails.cachedAfter(terminalId, &tr.path, after, clamped) {
+            return Ok(cached);
+        }
+        let page = self.deltaAt(term.hostId(), tr.format, tr.path, after, Some(clamped)).await?;
+        if page.startOffset == after && page.endOffset >= after {
+            let meta = (!page.meta.isEmpty()).then_some(&page.meta);
+            self.convTails.appendDelta(terminalId, &page.path, after, page.endOffset, &page.entries, meta, false, false);
+        } else {
+            self.convTails.seedPage(terminalId, &page);
+        }
+        Ok(page)
+    }
+
+    async fn locateIndexedTranscript(&self, adapter: Adapter, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
+        match adapter {
+            Adapter::ClaudeCode => transcript::locateClaudeBySessionHint(self, hostId, id, cwd).await.filter(|tr| safePath(&tr.path)),
+            Adapter::Agy => transcript::locateAgyBySessionId(self, hostId, id).await.filter(|tr| safePath(&tr.path)),
+            _ => None,
+        }
+    }
+
+    async fn resolveTranscriptTarget(
+        &self,
+        sessionId: &str,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<(String, Adapter, String, Option<String>), RemoteError> {
+        if let Ok(session) = self.ccSession(sessionId) {
+            let id = session.lastSessionId.unwrap_or(session.sessionId);
+            return Ok((session.hostId, session.adapter, id, Some(session.cwd)));
+        }
+        let Some(lookup) = lookup else {
+            return Err(RemoteError::notFound("CC_SESSION_NOT_FOUND", "中栏会话不存在"));
+        };
+        if !transcript::validSessionId(sessionId) {
+            return Err(RemoteError::bad("会话标识无效"));
+        }
+        if !matches!(lookup.adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity"));
+        }
+        let cwd = match lookup.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            Some(c) if super::ccSessions::validCwd(c) => Some(c.to_owned()),
+            Some(_) => return Err(RemoteError::bad("远端目录须是绝对路径")),
+            None => None,
+        };
+        self.hosts.get(&lookup.hostId).await?;
+        Ok((lookup.hostId, lookup.adapter, sessionId.to_owned(), cwd))
     }
 
     /// `GET /cc/sessions/:sessionId/conversation[?before=&limit=]`：终端已结束的中栏会话按索引里的主机与会话 id
     /// （`/clear` 后取最新的）在远端定位会话记录，读法同 [`Self::conversationPage`]；只读，不开终端。
     pub async fn ccConversationPage(self: &Arc<Self>, sessionId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
-        let session = self.ccSession(sessionId)?;
-        let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
-        let tr = transcript::locateClaudeBySession(self, &session.hostId, id).await.filter(|tr| safePath(&tr.path)).ok_or_else(transcriptUnavailable)?;
-        self.pageAt(&session.hostId, tr.path, before, limit).await
+        self.ccConversationPageWithLookup(sessionId, before, limit, None).await
     }
 
-    async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
-        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(transcriptUnavailable)?;
+    /// 支持未入本机索引的远端历史会话（由 `lookup` 指定主机、适配器与可选目录）直接只读翻页。
+    pub async fn ccConversationPageWithLookup(
+        self: &Arc<Self>,
+        sessionId: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<ConvPage, RemoteError> {
+        let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        let cwdRef = cwd.as_deref();
+        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
+        let tr = self
+            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+            .await
+            .ok_or_else(transcriptUnavailable)?;
+        match self.pageAt(&hostId, tr.format, tr.path, before, limit).await {
+            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
+                self.forgetTranscriptPath(&hostId, &id);
+                let fresh = self
+                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                    .await
+                    .ok_or_else(transcriptUnavailable)?;
+                self.pageAt(&hostId, fresh.format, fresh.path, before, limit).await
+            }
+            other => other,
+        }
+    }
+
+    /// `GET /cc/sessions/:sessionId/conversation?after=<offset>[&limit=]`：已结束会话的增量追平。
+    pub async fn ccConversationAfter(self: &Arc<Self>, sessionId: &str, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        self.ccConversationAfterWithLookup(sessionId, after, limit, None).await
+    }
+
+    /// 支持未入本机索引的远端历史会话增量追平。
+    pub async fn ccConversationAfterWithLookup(
+        self: &Arc<Self>,
+        sessionId: &str,
+        after: u64,
+        limit: Option<usize>,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<ConvPage, RemoteError> {
+        let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        let cwdRef = cwd.as_deref();
+        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
+        let tr = self
+            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+            .await
+            .ok_or_else(transcriptUnavailable)?;
+        match self.deltaAt(&hostId, tr.format, tr.path, after, limit).await {
+            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                self.forgetTranscriptPath(&hostId, &id);
+                let fresh = self
+                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                    .await
+                    .ok_or_else(transcriptUnavailable)?;
+                self.deltaAt(&hostId, fresh.format, fresh.path, after, limit).await
+            }
+            other => other,
+        }
+    }
+
+    /// 从 `after` 正向压缩读取增量；文件变短或积压超出上限时自动回退到末尾分页。
+    async fn deltaAt(self: &Arc<Self>, hostId: &str, format: Format, path: String, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let (size, data) = transcript::readRaw(self, hostId, &path, after, deltaReadMax).await?;
+        if size < after || after.saturating_add(data.len() as u64) < size {
+            return self.pageAt(hostId, format, path, None, limit).await;
+        }
+        if data.is_empty() {
+            return Ok(ConvPage {
+                sessionId: sessionIdOf(&path),
+                path,
+                startOffset: after,
+                endOffset: after,
+                hasMore: after > 0,
+                entries: Vec::new(),
+                meta: ConvMeta::default(),
+            });
+        }
+        let mut meta = ConvMeta::default();
+        let (entries, consumed) = mapChunkFor(format, &data, after, Limits::view, &mut meta);
+        Ok(ConvPage {
+            sessionId: sessionIdOf(&path),
+            path,
+            startOffset: after,
+            endOffset: after + consumed as u64,
+            hasMore: after > 0,
+            entries,
+            meta,
+        })
+    }
+
+    async fn pageAt(self: &Arc<Self>, hostId: &str, format: Format, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let limit = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
-        let mut scan = BackScan::new(before.map_or(size, |b| b.min(size)));
         let mut endOffset: Option<u64> = None;
         let (mut entries, mut meta) = (Vec::new(), ConvMeta::default());
+
+        // 首次拉末页（`before` 缺省）：合并 `wc -c` + `tail` + `gzip -1` 进一次往返，消灭单独的 `fileSize` RTT；
+        // `agy` 并行查 `conversation_summaries.db` 取真实会话标题（不增加额外往返耗时）。
+        let mut agyDbTitle = transcript::AgyDbTitle::default();
+        let mut scan = match before {
+            None => {
+                let (size, from, data) = if format == Format::Agy {
+                    let sid = sessionIdOf(&path);
+                    let (tailRes, dbTitle) = tokio::join!(
+                        transcript::readTail(self, hostId, &path, backFirst as usize),
+                        transcript::readAgyTitle(self, hostId, &sid),
+                    );
+                    agyDbTitle = dbTitle;
+                    tailRes?
+                } else {
+                    transcript::readTail(self, hostId, &path, backFirst as usize).await?
+                };
+                let mut scan = BackScan::new(size);
+                if let Some(skip) = scan.feed(from, &data) {
+                    let lineStart = from + skip as u64;
+                    let mut older = ConvMeta::default();
+                    let (got, consumed) = mapChunkFor(format, &data[skip..], lineStart, Limits::view, &mut older);
+                    endOffset = Some(lineStart + consumed as u64);
+                    meta.fillFrom(older);
+                    entries = got;
+                    scan.advance(lineStart);
+                }
+                scan
+            }
+            Some(bound) => BackScan::new(bound),
+        };
+
         while entries.len() < limit
             && let Some(from) = scan.next()
         {
-            let (_, data) = transcript::readRaw(self, hostId, &path, from, (scan.end - from) as usize).await?;
+            let (size, data) = transcript::readRaw(self, hostId, &path, from, (scan.end - from) as usize).await?;
+            // 往前翻页时文件被截断变短：重定游标到最新文件尾，不额外跑前置 `fileSize`
+            if scan.end > size {
+                scan = BackScan::new(size);
+                continue;
+            }
             let Some(skip) = scan.feed(from, &data) else { continue };
             let lineStart = from + skip as u64;
             let mut older = ConvMeta::default();
-            let (mut got, consumed) = mapChunk(&data[skip..], lineStart, Limits::view, &mut older);
+            let (mut got, consumed) = mapChunkFor(format, &data[skip..], lineStart, Limits::view, &mut older);
             endOffset.get_or_insert(lineStart + consumed as u64);
             meta.fillFrom(older);
             got.extend(entries);
             entries = got;
             scan.advance(lineStart);
+        }
+        if before.is_none() {
+            match format {
+                Format::Agy => {
+                    if let Some(title) = agyDbTitle.title {
+                        meta.title = Some(title);
+                    } else if meta.title.is_none()
+                        && let Some(preview) = agyDbTitle.preview
+                    {
+                        meta.title = Some(preview);
+                    }
+                }
+                Format::Claude if meta.title.is_none() => {
+                    meta.title = transcript::readClaudeTitle(self, hostId, &path).await;
+                }
+                _ => {}
+            }
         }
         let end = scan.end;
         let trimmed = entries.len() > limit;
@@ -169,30 +408,44 @@ impl RemoteHub {
         })
     }
 
-    /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5），
-    /// 只读末尾 4 MiB、至多 400 条。
+    /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（CC `Task`/`Agent` 或 `agy` `invoke_subagent`）自己的会话记录（TV5），
+    /// 只读末尾 4 MiB、至多 400 条（单次往返压缩读取）。
     pub async fn conversationSubagent(self: &Arc<Self>, terminalId: &str, agentId: &str) -> Result<ConvSubagent, RemoteError> {
         if !validAgentId(agentId) {
             return Err(RemoteError::bad("agentId 只能含字母、数字、`-` 与 `_`".to_owned()));
         }
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
-        let path = subagentPath(&tr.path, agentId).ok_or_else(transcriptUnavailable)?;
+        let path = match tr.format {
+            Format::Claude => subagentPath(&tr.path, agentId),
+            Format::Agy => agySubagentPath(&tr.path, agentId),
+            _ => None,
+        }
+        .ok_or_else(transcriptUnavailable)?;
         let hostId = term.hostId();
-        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(|| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
-        let from = size.saturating_sub(subagentMax);
-        let (_, data) = transcript::readRaw(self, hostId, &path, from, (size - from) as usize).await?;
+        let (_, from, data) = transcript::readTail(self, hostId, &path, subagentMax as usize)
+            .await
+            .map_err(|_| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
         let skip = if from == 0 { 0 } else { data.iter().position(|b| *b == b'\n').map_or(data.len(), |nl| nl + 1) };
         let mut entries = Vec::new();
+        let mut meta = ConvMeta::default();
         let mut at = from + skip as u64;
         for line in data[skip..].split_inclusive(|b| *b == b'\n') {
-            if line.ends_with(b"\n") {
-                entries.extend(mapSubagentLine(&String::from_utf8_lossy(line), at, Limits::view));
+            if line.ends_with(b"\n")
+                && let Ok(rec) = serde_json::from_slice::<serde_json::Value>(line)
+            {
+                foldMetaFor(tr.format, &rec, &mut meta);
+                entries.extend(mapSubagentRecordFor(tr.format, &rec, at, Limits::view));
             }
             at += line.len() as u64;
         }
         let truncated = from > 0 || entries.len() > subagentEntriesMax;
-        Ok(ConvSubagent { agentId: agentId.to_owned(), entries: keepLast(entries, subagentEntriesMax), truncated })
+        Ok(ConvSubagent {
+            agentId: agentId.to_owned(),
+            entries: keepLast(entries, subagentEntriesMax),
+            truncated,
+            meta: (!meta.isEmpty()).then_some(meta),
+        })
     }
 
     /// `GET /terminals/:terminalId/conversation/item?offset=&index=`：按偏移取当前会话文件里某一行的某条全文（不截断）。
@@ -204,7 +457,18 @@ impl RemoteHub {
             return Err(RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"));
         }
         let end = data.iter().position(|b| *b == b'\n').ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "这一条过长或尚未写完"))?;
-        mapLine(&String::from_utf8_lossy(&data[..end]), offset, Limits::full)
+        let compact = String::from_utf8_lossy(&data[..end]);
+        let fullLine = if tr.format == Format::Agy
+            && let Ok(rec) = serde_json::from_str::<serde_json::Value>(&compact)
+            && rec.get("truncated_fields").and_then(serde_json::Value::as_array).is_some_and(|a| !a.is_empty())
+            && let Some(step) = rec.get("step_index").and_then(serde_json::Value::as_u64)
+        {
+            readAgyFullLine(self, term.hostId(), &tr.path, offset, step).await
+        } else {
+            None
+        };
+        let line = fullLine.as_deref().unwrap_or(compact.as_ref());
+        mapLineFor(tr.format, line, offset, Limits::full)
             .into_iter()
             .nth(index)
             .ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"))

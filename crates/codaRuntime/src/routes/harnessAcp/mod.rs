@@ -32,6 +32,7 @@ const maxSessionIdLen: usize = 128;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     Status,
+    Usage,
     SettingsUpdate,
     Auth,
     SessionsList,
@@ -73,6 +74,7 @@ impl Op {
         let refs: Vec<&str> = lowerParts.iter().map(String::as_str).collect();
         Some(match (method.as_str(), refs.as_slice()) {
             ("GET", ["status"]) => Self::Status,
+            ("GET", ["usage"]) => Self::Usage,
             ("PATCH", ["settings"]) => Self::SettingsUpdate,
             ("POST", ["auth"]) => Self::Auth,
             ("POST", ["sessions", "list"]) => Self::SessionsList,
@@ -203,6 +205,10 @@ pub(super) async fn handle(
         Op::Status => {
             let probeConnect = queryFlag(parts, "connect") != Some("0");
             data(&hub.status(probeConnect).await)
+        }
+        Op::Usage => {
+            let force = queryFlag(parts, "force") == Some("1");
+            data(&hub.usage(force).await.map_err(acpFail)?)
         }
         Op::SettingsUpdate => {
             let patch: AcpSettingsUpdateRequest = required(op, parts, body).await?;

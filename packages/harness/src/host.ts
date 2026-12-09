@@ -1,5 +1,6 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
@@ -86,8 +87,10 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`，远程 Claude Code 会话为 `"tui:claudeCode"`。 */
-  kernel?: "codacli" | "acp:agy" | "tui:claudeCode";
+  /** 所属内核标识；缺省为 `codacli`，本机外部 ACP 为 `"acp:agy"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
+  kernel?: "codacli" | "acp:agy" | "tui:claudeCode" | "tui:agy";
+  /** 远程 TUI 会话是否在线已连接（所属主机已连接且远端终端处于运行态）。 */
+  remoteConnected?: boolean;
 };
 
 export type HarnessAgentState = {
@@ -102,6 +105,13 @@ export type HarnessAgentState = {
   initialized: boolean;
 };
 
+export type HarnessQuoteItem = {
+  id: string;
+  text: string;
+  source?: string;
+  truncated?: boolean;
+};
+
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
@@ -111,6 +121,8 @@ export type AgentHandle = {
   send?(text: string): boolean;
   /** 仅将外部参考草稿预填进输入框，不自动发送；不可用时返回 `false`。 */
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => Promise<boolean> | boolean;
+  /** 将会话中选中的片段挂入输入框引用托盘，供用户补充回复后一并发送；不可用时返回 `false`。 */
+  addQuote?: (quote: HarnessQuoteItem) => Promise<boolean> | boolean;
   /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
   sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;
@@ -131,7 +143,8 @@ export type HarnessAgentScope = {
 };
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
-export type HarnessRemoteRequestError = Error & { status: number; code: string };
+/** `hostId`：出错的主机，取自失败信封的 `data.hostId`（目前只有 `HOST_KEY_CHANGED` 填写，经跳板连接时可能是途经的一跳）。 */
+export type HarnessRemoteRequestError = Error & { status: number; code: string; hostId?: string };
 
 /** 桌面外壳转发的系统拖放事件：`x`、`y` 为窗口内容区的物理像素坐标（用 `devicePixelRatio` 换算为 CSS 像素）。 */
 export type HarnessFileDropEvent = {
@@ -228,7 +241,12 @@ export type HarnessHost = {
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings" | "new", handler: () => void): void;
+  /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）；页面只在前台时响应。 */
+  useMenuCommand(command: AppShortcutId, handler: () => void): void;
+  /** 提示文字用的当前快捷键（如 ⇧⌘M / Ctrl+Shift+M），未绑定为空串。 */
+  appShortcutHint?(command: AppShortcutId): string;
+  /** 按键是否命中当前生效的应用快捷键：终端据此把它放行给宿主，不发往远端。 */
+  isAppShortcut?(event: KeyboardEvent): boolean;
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;

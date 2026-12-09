@@ -346,8 +346,8 @@
               variant="ghost"
               size="compact"
               iconOnly
-              :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区 (⌘⇧M)'"
-              :title="rightMaximized ? '恢复三栏视图 (⌘⇧M)' : '放大阅读区 (⌘⇧M)'"
+              :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区'"
+              :title="`${rightMaximized ? '恢复三栏视图' : '放大阅读区'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
               @click="rightMaximized = !rightMaximized">
               <icon-minimize v-if="rightMaximized" :size="15" aria-hidden="true" />
               <icon-maximize v-else :size="15" aria-hidden="true" />
@@ -702,15 +702,10 @@ function syncViewport() {
   viewportWidth.value = window.innerWidth;
 }
 
-const isMac = /mac|iphone|ipad/i.test(navigator.platform);
 function onGlobalKeydown(event: KeyboardEvent) {
   if (host.appMode.value !== "news") return;
   if (event.defaultPrevented || event.isComposing || event.altKey) return;
-  const modMatch = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
-  if (modMatch && event.shiftKey && event.code === "KeyM" && !isNarrow.value) {
-    event.preventDefault();
-    rightMaximized.value = !rightMaximized.value;
-  } else if (event.key === "Escape" && isNarrow.value) {
+  if (event.key === "Escape" && isNarrow.value) {
     if (narrowReaderOpen.value) {
       narrowReaderOpen.value = false;
     } else if (narrowNavOpen.value) {
@@ -718,6 +713,19 @@ function onGlobalKeydown(event: KeyboardEvent) {
     }
   }
 }
+
+// Ctrl/⌘+B：收放左栏（窄屏为频道抽屉）。
+host.useMenuCommand?.("toggleSidebar", () => {
+  if (host.appMode.value !== "news") return;
+  if (isNarrow.value) narrowNavOpen.value = !narrowNavOpen.value;
+  else leftCollapsed.value = !leftCollapsed.value;
+});
+
+// 默认 ⇧⌘M：放大阅读区 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
+const maximizeHint = computed(() => host.appShortcutHint?.("news.toggleMaximize") ?? "");
+host.useMenuCommand?.("news.toggleMaximize", () => {
+  if (host.appMode.value === "news" && !isNarrow.value) rightMaximized.value = !rightMaximized.value;
+});
 
 onMounted(() => {
   window.addEventListener("resize", syncViewport);
@@ -741,7 +749,7 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   width: 100%;
   height: var(--appHeight, 100vh);
-  padding: max(var(--uiSpace12), var(--windowInsetTop, 0px)) var(--uiSpace12) var(--uiSpace12) max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+  padding: max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) var(--uiSpace12) var(--uiSpace12) max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);
   overflow: hidden;
@@ -755,7 +763,7 @@ onBeforeUnmount(() => {
     top: 0;
     left: 0;
     right: 0;
-    height: var(--windowInsetTop, 0px);
+    height: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px));
     z-index: 2;
   }
 
@@ -1345,7 +1353,7 @@ onBeforeUnmount(() => {
 
   .drawerBackdrop {
     position: fixed;
-    inset: 0;
+    inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
     z-index: var(--uiZModeOverlay);
     display: flex;
     background: var(--uiScrim);

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// 语义按键表（设计 §5.4）：Rust 层转译为标准 xterm 序列。
 pub const semanticKeys: &[&str] = &[
     "Enter", "Tab", "Shift+Tab", "Escape", "Backspace", "Up", "Down", "Left", "Right", "Home", "End", "PageUp",
-    "PageDown", "Ctrl+C", "Ctrl+D", "Ctrl+L", "Ctrl+U", "Ctrl+Z",
+    "PageDown", "Ctrl+C", "Ctrl+D", "Ctrl+K", "Ctrl+L", "Ctrl+U", "Ctrl+Z", "Alt+J",
 ];
 
 /// `vpsTerminalSnapshot` 的 `historyLines` 上限。
@@ -121,7 +121,17 @@ pub struct AgentSnapshot {
     pub dialog: Option<DialogInfo>,
 }
 
-/// 屏幕底部识别出的对话框（设计 §5.2 按选项行匹配）。
+/// 快捷键作答动作（如 `agy` 远程终端权限横幅的 `ctrl+k approve · alt+j manage`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogAction {
+    /// 语义按键名（如 `Ctrl+K`、`Alt+J`，与 [`semanticKeys`] 一致）。
+    pub key: String,
+    /// 屏幕上的动作说明（如 `approve`、`manage`）。
+    pub label: String,
+}
+
+/// 屏幕底部识别出的对话框（设计 §5.2 按选项行匹配；`agy` 另支持快捷键权限横幅）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogInfo {
@@ -133,6 +143,9 @@ pub struct DialogInfo {
     pub selected: Option<usize>,
     /// 原文与选项的摘要：主人授权后发送前核对对话框未变。
     pub fingerprint: String,
+    /// 快捷键作答动作（无编号选项的横幅权限提示）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<DialogAction>,
 }
 
 /// `vpsTerminalSend` 的单个动作：`message`、`files`、`command`、`text`、`key` 恰好一个有值；

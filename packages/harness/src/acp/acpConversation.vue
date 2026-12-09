@@ -18,6 +18,10 @@
 
       <!-- 未安装 / 不可用引导卡 -->
       <div v-else-if="status && !status.available" class="acpCenterCard">
+        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        </div>
         <div class="acpCardHead">
           <icon-terminal-2 :size="20" aria-hidden="true" />
           <h3>未检测到官方 Antigravity CLI（agy）</h3>
@@ -48,6 +52,10 @@
       <!-- 已安装但未登录官方认证引导卡（C-3：凭据零接触，完全委派 agy） -->
       <div v-else-if="status && status.authState === 'authRequired'" class="acpAuthStage">
         <div class="acpAuthCard" role="region" aria-label="登录官方 Antigravity 账号">
+          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+          </div>
           <div class="acpAuthIconBox" aria-hidden="true">
             <modelIcon v-if="modelIcon" model="gemini" :size="24" />
             <icon-sparkles v-else :size="22" />
@@ -116,6 +124,10 @@
 
       <!-- 空会话欢迎态 -->
       <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
+        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        </div>
         <div class="acpBadgeLine">
           <span class="acpEnginePill">Antigravity · ACP v1</span>
           <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
@@ -128,11 +140,11 @@
       </div>
 
       <!-- 消息流 -->
-      <div v-else ref="messageListRef" class="acpMessageList">
+      <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
         <messageRows :messages="session.messages" :busy="busy" :directory="directory" />
 
         <!-- 运行中指示；回合结束后后台命令还在跑（或 agy 跑完后自己接着汇报）时照样显示，会话不当作已结束 -->
-        <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar">
+        <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar" data-quote-skip="1">
           <component :is="spinnerIcon" class="acpSpin" :size="14" />
           <span v-if="session.running">Antigravity 正在执行…（可继续输入进行插话引导）</span>
           <span v-else>Antigravity 仍在后台执行，完成后会接着汇报…（可直接发送新消息）</span>
@@ -143,6 +155,7 @@
           v-for="perm in session.pendingPermissions"
           :key="perm.requestId"
           class="acpPermissionCard"
+          data-quote-skip="1"
           role="region"
           aria-label="Antigravity 权限确认">
           <div class="acpPermHead">
@@ -191,6 +204,7 @@
         <acpQuestionCard
           v-for="elicit in session.pendingElicitations"
           :key="elicit.requestId"
+          data-quote-skip="1"
           :elicit="elicit"
           :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
       </div>
@@ -271,6 +285,9 @@
           <small>支持常见图片格式</small>
         </div>
 
+        <!-- 划词引用托盘 -->
+        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="store.loadingSession.value" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+
         <!-- 附件预览行 -->
         <div v-if="draftAttachments.length" class="acpDraftAttachments">
           <span v-for="(item, idx) in draftAttachments" :key="idx" class="acpDraftChip">
@@ -302,7 +319,7 @@
               aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
-              :placeholder="session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
+              :placeholder="draftQuotes.length ? '针对引用内容输入回复…' : session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
               @input="adjustTextareaHeight"
               @keydown="onKeydown"
               @paste="onPaste" />
@@ -574,7 +591,7 @@
           <!-- 右下角锚定发送/中止圆形按钮簇（与 Coda Harness harnessSendCluster 一致） -->
           <div class="harnessSendCluster">
             <actionButton
-              v-if="busy && hasDraftContent"
+              v-if="busy && hasSendableDraft"
               class="sendButton stopButton"
               variant="brand"
               iconOnly
@@ -586,14 +603,14 @@
             </actionButton>
             <actionButton
               class="sendButton"
-              :variant="busy && !hasDraftContent ? 'brand' : 'ink'"
+              :variant="busy && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
               :disabled="slashMenuOrigin === 'empty' || (!busy && store.loadingSession.value)"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
-              <icon-player-stop-filled v-if="busy && !hasDraftContent" :size="14" aria-hidden="true" />
+              <icon-player-stop-filled v-if="busy && !hasSendableDraft" :size="14" aria-hidden="true" />
               <icon-arrow-up v-else :size="16" aria-hidden="true" />
             </actionButton>
           </div>
@@ -680,12 +697,15 @@ import {
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import type { AcpSessionStore } from "./acpSession";
-import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
+import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpQuestionCard from "./acpQuestionCard.vue";
-import { useComposerExpand } from "../rows/composerExpand";
+import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
+import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
+import quoteTray from "../rows/quoteTray.vue";
+import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/toolMeta";
 
 const props = defineProps<{
@@ -697,6 +717,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   switchToCoda: [];
+  switchToRemoteAgy: [];
   sessionCreated: [sessionId: string];
 }>();
 
@@ -731,6 +752,7 @@ let attachmentDragDepth = 0;
 
 type DraftAttachment = { label: string; payload: AcpPromptAttachment };
 const draftAttachments = ref<DraftAttachment[]>([]);
+const draftQuotes = ref<HarnessQuoteItem[]>([]);
 const editingDraftImage = ref<{ open: boolean; index: number; src: string; label: string } | null>(null);
 
 function openDraftImageEditor(index: number) {
@@ -868,11 +890,12 @@ const filteredFiles = computed(() => {
   return files.filter(item => item.path.toLowerCase().includes(q)).slice(0, 20);
 });
 
+const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
 const canSend = computed(() =>
-  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && (inputText.value.trim() || draftAttachments.value.length)),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value),
 );
 
-const hasDraftContent = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
+const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
 const hasAnyOpenPopover = computed(() =>
   filePickerOpen.value
   || pathDialogOpen.value
@@ -902,21 +925,12 @@ const {
 // 回合结束后仍在后台执行：停止会让 agy 结束它的后台命令。
 const stopLabel = computed(() => (session.value?.running ? "停止生成" : "停止后台任务"));
 const sendButtonLabel = computed(() => {
-  if (busy.value && !hasDraftContent.value) return stopLabel.value;
+  if (busy.value && !hasSendableDraft.value) return stopLabel.value;
   if (session.value?.running) return "发送插话引导";
   return "发送消息";
 });
 
-function adjustTextareaHeight() {
-  const el = textareaRef.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.min(164, el.scrollHeight)}px`;
-}
-
-watch(inputText, () => {
-  void nextTick(adjustTextareaHeight);
-});
+const adjustTextareaHeight = useAutoGrowTextarea(textareaRef, inputText);
 
 // 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
 // 按选中的会话 id 记：选中的会话还在载入（本页尚无内容）时也算它的，不把输入框当成新对话。
@@ -931,7 +945,11 @@ const draftTarget = computed<AcpDraftTarget>(() => {
 });
 
 function keepInputDraft(target: AcpDraftTarget) {
-  keepAcpDraft(target, { text: slashMenuOrigin.value === "empty" ? "" : inputText.value, attachments: [...draftAttachments.value] });
+  keepAcpDraft(target, {
+    text: slashMenuOrigin.value === "empty" ? "" : inputText.value,
+    attachments: [...draftAttachments.value],
+    quotes: draftQuotes.value.map(item => ({ ...item })),
+  });
 }
 
 function restoreInputDraft(target: AcpDraftTarget) {
@@ -941,6 +959,7 @@ function restoreInputDraft(target: AcpDraftTarget) {
   const draft = takeAcpDraft(target);
   inputText.value = draft?.text ?? "";
   draftAttachments.value = draft?.attachments ?? [];
+  draftQuotes.value = draft?.quotes?.map(item => ({ ...item })) ?? [];
 }
 
 watch(draftTarget, (next, previous) => {
@@ -1135,7 +1154,7 @@ function onDropFiles(event: DragEvent) {
 }
 
 function onSendClusterClick() {
-  if (busy.value && session.value && !hasDraftContent.value) {
+  if (busy.value && session.value && !hasSendableDraft.value) {
     void props.store.cancelTurn(session.value.sessionId);
     return;
   }
@@ -1146,9 +1165,11 @@ function onSendClusterClick() {
   void onSubmit();
 }
 
+let unmounted = false;
+
 onBeforeUnmount(() => {
+  unmounted = true;
   keepInputDraft(draftTarget.value);
-  followObserver.disconnect();
 });
 
 watch(
@@ -1160,41 +1181,41 @@ watch(
   { immediate: true },
 );
 
-// 贴底跟随（与 Coda 内核的对话一致）：停在底部附近时，回复、思考、工具步骤与权限卡带来的增高都自动滚到底；
-// 主人往上滚离开底部后不再跟随，滚回底部附近、发出消息或切换会话时恢复。
-const followGap = 48;
-let following = true;
-let lastTop = 0;
-
-function scrollToEnd() {
-  const el = scrollRef.value;
-  if (!el) return;
-  el.scrollTop = el.scrollHeight;
-  lastTop = el.scrollTop;
-}
-
-// 往上滚（哪怕一点）即解除跟随，触控板慢慢上滑时不会被新内容拽回；内容变矮时回弹停在最底部，不算往上滚。
-// 往下滚回离底部 48px 以内恢复跟随。
-function onScroll() {
-  const el = scrollRef.value;
-  if (!el) return;
-  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
-  if (el.scrollTop < lastTop - 0.5 && gap > 1) following = false;
-  else if (gap <= followGap) following = true;
-  lastTop = el.scrollTop;
-}
-
-// 消息流变高与视口变矮（输入浮岛展开）都要跟上。
-const followObserver = new ResizeObserver(() => { if (following) scrollToEnd(); });
-watch([scrollRef, messageListRef], elements => {
-  followObserver.disconnect();
-  for (const el of elements) if (el) followObserver.observe(el);
+// 贴底跟随（与 Coda / 远程 TUI 内核一致）：点进或切换会话默认滚到最底展示最新消息；
+// 停在底部附近时回复、思考、工具步骤与权限卡增高自动跟随，往上滚立即解除跟随。
+const { following, scrollToEnd, pinToBottom, onScroll } = useBottomFollow({
+  scrollRef,
+  contentRef: messageListRef,
 });
 
-watch(() => session.value?.sessionId, () => {
-  following = true;
-  void nextTick(scrollToEnd);
-});
+watch(
+  () => [props.store.activeSessionId.value, session.value?.sessionId] as const,
+  () => {
+    pinToBottom();
+  },
+  { immediate: true, flush: "post" },
+);
+
+watch(
+  () => props.store.loadingSession.value,
+  (loading, previous) => {
+    if (!loading && previous && following.value) pinToBottom();
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => [
+    session.value?.messages.length,
+    session.value?.pendingPermissions.length,
+    session.value?.pendingElicitations.length,
+    busy.value,
+  ] as const,
+  () => {
+    if (following.value) scrollToEnd();
+  },
+  { flush: "post" },
+);
 
 function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
@@ -1365,10 +1386,44 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+function removeDraftQuote(id: string) {
+  if (props.store.loadingSession.value) return;
+  draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
+}
+
+function addQuote(quote: HarnessQuoteItem): boolean {
+  if (!isReady.value || props.store.loadingSession.value) {
+    toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
+    return false;
+  }
+  const key = quoteDedupKey(quote);
+  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+    toast.info("该片段已在引用列表中");
+    expandComposer(true);
+    return true;
+  }
+  if (draftQuotes.value.length >= maxAttachedQuotes) {
+    toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
+    return false;
+  }
+  draftQuotes.value = [...draftQuotes.value, { ...quote }];
+  expandComposer(true);
+  return true;
+}
+
 async function onSubmit() {
-  if (!canSend.value) return;
-  const text = inputText.value;
-  const attachments = draftAttachments.value.map(item => item.payload);
+  if (!canSend.value) {
+    if (draftQuotes.value.length && !hasSendableDraft.value && isReady.value && !props.store.loadingSession.value) {
+      toast.info("请输入针对引用内容的回复");
+      textareaRef.value?.focus();
+    }
+    return;
+  }
+  const rawText = inputText.value;
+  const savedAttachments = draftAttachments.value.map(item => ({ ...item }));
+  const savedQuotes = draftQuotes.value.map(item => ({ ...item }));
+  const text = formatQuotedPrompt(rawText, savedQuotes);
+  const attachments = savedAttachments.map(item => item.payload);
 
   let targetSessionId = session.value?.sessionId ?? "";
   if (!targetSessionId) {
@@ -1377,11 +1432,26 @@ async function onSubmit() {
     targetSessionId = created.sessionId;
     emit("sessionCreated", targetSessionId);
   }
+  const sentTarget: AcpDraftTarget = {
+    directory: session.value?.directory || props.directory,
+    sessionId: targetSessionId,
+    fresh: props.store.isDraft(targetSessionId) && !session.value?.messages.length,
+  };
 
   inputText.value = "";
   draftAttachments.value = [];
-  following = true;
-  await props.store.sendPrompt(targetSessionId, text, attachments);
+  draftQuotes.value = [];
+  pinToBottom();
+  const sent = await props.store.sendPrompt(targetSessionId, text, attachments);
+  if (!sent) {
+    if (!unmounted && sameDraftSession(draftTarget.value, sentTarget)) {
+      if (!inputText.value) inputText.value = rawText;
+      if (!draftAttachments.value.length && savedAttachments.length) draftAttachments.value = savedAttachments;
+      if (!draftQuotes.value.length && savedQuotes.length) draftQuotes.value = savedQuotes;
+    } else {
+      keepAcpDraftIfEmpty(sentTarget, { text: rawText, attachments: savedAttachments, quotes: savedQuotes });
+    }
+  }
 }
 
 function focusInput() {
@@ -1390,6 +1460,7 @@ function focusInput() {
 
 function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   if (!isReady.value || props.store.loadingSession.value) return false;
+  if (!options?.append) draftQuotes.value = [];
   inputText.value = options?.append && inputText.value.trim()
     ? `${inputText.value.trimEnd()}\n\n${prompt}`
     : prompt;
@@ -1397,7 +1468,7 @@ function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   return true;
 }
 
-defineExpose({ focusInput, fillPrompt });
+defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 </script>
 
 <style lang="scss" scoped>
@@ -1416,7 +1487,9 @@ defineExpose({ focusInput, fillPrompt });
     display: flex;
     align-items: flex-start;
     gap: var(--uiSpace8);
-    margin: var(--uiSpace6) var(--uiSpace12) 0;
+    box-sizing: border-box;
+    width: min(calc(100% - var(--uiSpace48)), 880px);
+    margin: var(--uiSpace6) auto 0;
     padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     border: 1px solid var(--uiWarningIcon);
@@ -1441,7 +1514,8 @@ defineExpose({ focusInput, fillPrompt });
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace16) var(--uiSpace20);
+    box-sizing: border-box;
+    padding: var(--uiSpace16) var(--uiSpace24);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace14);
@@ -1449,12 +1523,13 @@ defineExpose({ focusInput, fillPrompt });
 
   .acpCenterCard {
     margin: auto;
+    box-sizing: border-box;
     max-width: 480px;
     width: 100%;
     padding: var(--uiSpace20);
     border-radius: var(--uiRadiusMd);
     border: 1px solid var(--uiBorderDefault);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
@@ -1462,6 +1537,7 @@ defineExpose({ focusInput, fillPrompt });
 
   .acpAuthStage {
     margin: auto;
+    box-sizing: border-box;
     width: 100%;
     max-width: 432px;
     padding: var(--uiSpace12);
@@ -1474,7 +1550,7 @@ defineExpose({ focusInput, fillPrompt });
     text-align: center;
     padding: 28px 24px 20px;
     border-radius: var(--uiRadiusLg);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     box-shadow: none;
     gap: var(--uiSpace12);
 
@@ -1694,6 +1770,46 @@ defineExpose({ focusInput, fillPrompt });
     gap: var(--uiSpace10);
   }
 
+  .acpLocationSwitch {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    margin-bottom: var(--uiSpace4);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+
+    .acpLocationBtn {
+      height: 26px;
+      padding: 0 var(--uiSpace12);
+      border: none;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontLabel);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(.active) {
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiSegIndicator);
+        color: var(--uiTextPrimary);
+        font-weight: 500;
+        box-shadow: none;
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--uiFocusRing, var(--uiBrand));
+        outline-offset: 1px;
+      }
+    }
+  }
+
   .acpBadgeLine {
     display: flex;
     flex-wrap: wrap;
@@ -1764,7 +1880,7 @@ defineExpose({ focusInput, fillPrompt });
     overflow: auto;
     overscroll-behavior: contain;
     border-radius: var(--uiRadiusSm);
-    background: var(--uiBgSurface);
+    background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
     font-family: var(--uiFontMono);
     font-size: var(--uiFontLabel);
@@ -1778,7 +1894,7 @@ defineExpose({ focusInput, fillPrompt });
     min-width: 0;
     overflow: hidden;
     border-radius: var(--uiRadiusSm);
-    background: var(--uiBgNode);
+    background: var(--uiFillSubtle);
   }
 
   .acpDiffPath {

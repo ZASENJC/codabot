@@ -1041,7 +1041,7 @@ function openHarnessForWorkspace() {
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace12) var(--uiSpace16);
-    background: var(--uiBgSurface);
+    background: transparent;
   }
 }
 

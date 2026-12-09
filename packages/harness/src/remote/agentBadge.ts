@@ -25,7 +25,12 @@ export function agentBadge(terminal: HarnessRemoteTerminal): AgentBadge | null {
 }
 
 export function agentName(terminal: HarnessRemoteTerminal) {
-  return terminal.agent.adapter === "claudeCode" ? "Claude Code" : terminal.agent.adapter === "codex" ? "Codex" : "终端";
+  switch (terminal.agent.adapter) {
+    case "claudeCode": return "Claude Code";
+    case "codex": return "Codex";
+    case "agy": return "Antigravity";
+    default: return "终端";
+  }
 }
 
 export const isHarnessControlled = (terminal: HarnessRemoteTerminal) => terminal.control.kind === "harness";

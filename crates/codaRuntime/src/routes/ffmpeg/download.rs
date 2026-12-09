@@ -788,7 +788,7 @@ async fn installFfmpeg(
                     Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                     Err(_) if attempt < 4 => std::thread::sleep(Duration::from_millis(200)),
                     Err(e) => {
-                        eprintln!("FFmpeg 临时目录清理失败：{} ({e})", tempToClean.display());
+                        tracing::warn!("FFmpeg 临时目录清理失败：{} ({e})", tempToClean.display());
                     }
                 }
             }

@@ -1175,7 +1175,7 @@ defineExpose({
       min-height: 0;
       margin: 0 var(--uiSpace10) var(--uiSpace10);
       overflow: hidden;
-      border-radius: var(--uiRadiusMd);
+      border-radius: var(--uiRadiusSm);
       background: var(--uiBgNode);
       box-shadow: none;
 

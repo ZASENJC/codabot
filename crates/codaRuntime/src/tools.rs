@@ -17,16 +17,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub struct BotToolPolicy {
     pub botToolGroups: Vec<ToolGroup>,
     pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
+    pub connectorBotToolPlugins: Vec<String>,
     pub coreBotToolPlugins: Vec<String>,
-    pub exclusiveBotToolPlugins: Vec<String>,
     pub readOnlyTools: Vec<String>,
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct Bindings {
-    /// None 表示使用所有已启用插件，Some(空集) 只保留核心插件。
+    /// None 表示使用所有已启用插件，Some(空集) 只保留核心与连接器插件。
     pub tools: Option<BTreeSet<String>>,
-    pub exclusiveClaimedByOthers: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +128,7 @@ fn restrictedPlugin(name: &str) -> bool {
     matches!(
         name,
         "qqOfficial"
+            | "permissionConnector"
             | "mailbox"
             | "pluginBuilder"
             | "ffmpeg"
@@ -222,6 +222,8 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
         "canvas" => profile.hasCanvas(),
         "askUser" => profile.hasQuestion(),
         "mailbox" => profile.mainMailbox(),
+        // 会话内授予只在 App 页面上主人的单聊回合（本机与同账号接力）：后台回合不能给自己授权。
+        "permissionConnector" => profile.grantControl(),
         "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
         "files" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
         "harnessRemote" => {
@@ -376,7 +378,7 @@ impl ToolCatalog {
                 && checkSource(item.name(), builtin.then_some(plugin.as_str()), rules).is_err()
                 && rejected.insert(plugin)
             {
-                eprintln!(
+                tracing::warn!(
                     "插件「{plugin}」不是受信发行身份却提供了保留工具名「{}」（内置插件被改写？），本插件暂不可用",
                     item.name()
                 );
@@ -466,16 +468,11 @@ impl BotToolPolicy {
         let Some(plugin) = plugin else {
             return true;
         };
-        if self.exclusiveBotToolPlugins.contains(plugin) {
-            return bindings.tools.as_ref().map_or_else(
-                || !bindings.exclusiveClaimedByOthers.contains(plugin),
-                |bound| bound.contains(plugin),
-            );
-        }
-        bindings
-            .tools
-            .as_ref()
-            .is_none_or(|bound| self.coreBotToolPlugins.contains(plugin) || bound.contains(plugin))
+        bindings.tools.as_ref().is_none_or(|bound| {
+            self.coreBotToolPlugins.contains(plugin)
+                || self.connectorBotToolPlugins.contains(plugin)
+                || bound.contains(plugin)
+        })
     }
 }
 

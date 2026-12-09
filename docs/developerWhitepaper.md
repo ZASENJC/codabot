@@ -54,7 +54,7 @@
 ### 2.3 凭据隔离与钥匙串硬错误准则
 
 1. **明文凭据绝不出 Rust**：桌面 SSO 令牌（`DesktopAccountAuthority`）、离线自定义供应商 API Key（`OfflineProviderStore`）、局域网自签 TLS 私钥（`LanTlsManager`）、插件外部账号凭据（`Vault::plugin`）及远端 A2A 凭据统一存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service，支持 4096 B 透明分片）。
-2. **磁盘只存非机密元数据**：`data/` 下对应 JSON（如 `vaultState*.json`、`lanTlsVault.json`）仅保存非机密元数据与 43 字符随机 opaque handle。严禁新增任何形式的 `getToken` 接口，严禁将明文密钥传入 WebView、QuickJS、事件流、会话历史或日志。
+2. **磁盘只存非机密元数据**：`data/` 下对应 JSON（如 `vaultState*.json`、`lanTlsVault.json`）仅保存非机密元数据与 43 字符随机 opaque handle。严禁新增任何形式的 `getToken` 接口，严禁将明文密钥传入 WebView、QuickJS、事件流、会话历史或日志。客户端诊断日志（`coda_core::diagnostics`，数据目录 `logs/`）写盘前统一脱敏，且只记状态与错误、不记对话与文件内容，规则见 `docs/diagnosticLogDesign.md` §5。
 3. **故障直接报错、禁止降级**：钥匙串不可用、未解锁或权限被拒时，必须直接返回明确错误码（`503`/`401`/`403`/`409`），**严禁静默回退到内存明文或旧版加密文件**。
 
 ### 2.4 存储根、工程租约与 `WriteQueue` 锁规范
@@ -260,7 +260,7 @@ bun run typecheck
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` 的 `toolActions` | **必须** | 工具名 → `[动词, 宾语]`，用于对话进度行展示（含宿主工具与子动作标签） |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | 按需（带对话卡片或设置配置面板时） | 以动态 `import()` 登记 `.vue` 组件按需懒加载映射 |
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（仅当需向自定义第三方 v2 插件开放新 C1 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
-| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `exclusiveBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、单会话独占连接器（后台连接器另接 `codaRuntime/src/plugins/background/`） |
+| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `connectorBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、对所有 Coda 开放且不进插件绑定的连接器插件（后台连接器另接 `codaRuntime/src/plugins/background/`，收到的消息交给插件设置里的接收 Coda） |
 | `crates/codaRuntime/src/plugins/installer.rs`（或 `builtinTools` 默认态表） | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不启用项 |
 | `crates/codaRuntime/readme.md` | **必须** | 同步更新原生内置工具目录与边界说明 |
 

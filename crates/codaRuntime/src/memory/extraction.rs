@@ -87,6 +87,10 @@ impl MemoryExtraction {
                     MemoryScope::Agent if key == "science:workspace" => {
                         (Scope::SelfMemory, "本论文工作区专属的研究结论、假设与规范")
                     }
+                    MemoryScope::Agent if key == super::context::qqChatScope => (
+                        Scope::SelfMemory,
+                        "这个 QQ 会话里的长期事实、话题结论与约定；群里任何人对你说话方式的长期要求记为 rule 类",
+                    ),
                     MemoryScope::Agent => (Scope::SelfMemory, "这个 Coda 自己长期负责的事"),
                     MemoryScope::Room => (Scope::Room, "本群的决议与共同约定"),
                 };
@@ -274,6 +278,9 @@ impl<'a, 'conn> ExtractionTx<'a, 'conn> {
             ..self.context.bind(content)
         };
         if effectiveRawTier == Some("ephemeral") {
+            if self.context.noEphemeral {
+                return Ok(false);
+            }
             let kind = match rawKind {
                 Some("rule" | "preference" | "fact" | "procedure" | "episode") => {
                     rawKind.unwrap_or("episode")
