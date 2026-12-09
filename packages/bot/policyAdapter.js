@@ -1,8 +1,8 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
   buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
-  buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
-  exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
+  buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, coreBotToolPlugins, createProgressTracker,
+  extractShortStatusReplies, formatGroupPost, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
   parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
@@ -75,7 +75,7 @@ export function callBot(op, input) {
     case "senderTools":
       return toolsForSender(input.tools, input.sender).map(tool => tool.name);
     case "botToolPolicy":
-      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins, readOnlyTools };
+      return { botToolGroups, builtinToolPlugins, connectorBotToolPlugins, coreBotToolPlugins, readOnlyTools };
     case "memoryAccess":
       return memoryAccess(input);
     case "buildMemoryExtraction":

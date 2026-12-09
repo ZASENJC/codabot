@@ -9,7 +9,7 @@ use super::{
         BotMeta, BotPlugins, BotRegistry, CloudRelayIdentity,
         findBotPreset, forgetBot, isBuiltinBotAvatarId, isValidBotFile, isValidDockOrderItem,
         isValidWordId, maxGroupMembers, maxPersonaLength, normalizeBotWorkspace, parseTimerInput,
-        pickBotAvatarViaPolicy, releaseExclusivePluginsFromOthers,
+        isConnectorToolPlugin, pickBotAvatarViaPolicy,
     },
 };
 use crate::{
@@ -410,14 +410,6 @@ pub(super) async fn create(
                         forgetBot(registry, &otherFile);
                         cleanedOrphanPreset = true;
                     }
-                    let presetTools: Vec<String> = presetObj["plugins"]["tools"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    releaseExclusivePluginsFromOthers(registry, &file, &presetTools);
                 }
                 if let Some(ref prepared) = preparedAvatar {
                     writePreparedBotAvatar(homePath, prepared)?;
@@ -436,7 +428,12 @@ pub(super) async fn create(
                 } else if let Some(presetObj) = preset {
                     let intro = serde_json::from_value(presetObj["intro"].clone()).ok();
                     let plugins: Option<BotPlugins> =
-                        serde_json::from_value(presetObj["plugins"].clone()).ok();
+                        serde_json::from_value::<BotPlugins>(presetObj["plugins"].clone())
+                            .ok()
+                            .map(|mut p| {
+                                p.tools.retain(|name| !isConnectorToolPlugin(name));
+                                p
+                            });
                     BotMeta {
                         preset: presetObj["id"].as_str().map(str::to_owned),
                         avatar: chosenAvatar

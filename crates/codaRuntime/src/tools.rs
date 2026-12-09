@@ -17,16 +17,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub struct BotToolPolicy {
     pub botToolGroups: Vec<ToolGroup>,
     pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
+    pub connectorBotToolPlugins: Vec<String>,
     pub coreBotToolPlugins: Vec<String>,
-    pub exclusiveBotToolPlugins: Vec<String>,
     pub readOnlyTools: Vec<String>,
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct Bindings {
-    /// None 表示使用所有已启用插件，Some(空集) 只保留核心插件。
+    /// None 表示使用所有已启用插件，Some(空集) 只保留核心与连接器插件。
     pub tools: Option<BTreeSet<String>>,
-    pub exclusiveClaimedByOthers: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,16 +465,11 @@ impl BotToolPolicy {
         let Some(plugin) = plugin else {
             return true;
         };
-        if self.exclusiveBotToolPlugins.contains(plugin) {
-            return bindings.tools.as_ref().map_or_else(
-                || !bindings.exclusiveClaimedByOthers.contains(plugin),
-                |bound| bound.contains(plugin),
-            );
-        }
-        bindings
-            .tools
-            .as_ref()
-            .is_none_or(|bound| self.coreBotToolPlugins.contains(plugin) || bound.contains(plugin))
+        bindings.tools.as_ref().is_none_or(|bound| {
+            self.coreBotToolPlugins.contains(plugin)
+                || self.connectorBotToolPlugins.contains(plugin)
+                || bound.contains(plugin)
+        })
     }
 }
 

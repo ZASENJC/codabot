@@ -65,7 +65,7 @@
 
 ### 3.3 连接器标识贯通
 
-- `BackgroundTurn.externalConnector: bool` 改为 `connector: Option<String>`（连接器 ID）；`BotChannel::Connector` 与 `BotChannel::Relay` 同步带上连接器 ID 与会话键（会话类型 + 目标 ID）。授权与会话记忆都按它们查，不再从 `Sender.id` 的前缀里猜。
+- `BackgroundTurn` 的 `externalConnector: bool` 与 `qqGroup` 合并为 `connector: Option<ConnectorTurn>`（连接器 ID、会话类型、目标 ID）；`BotChannel::Connector` 同步带上它。授权与会话记忆都按它查，不再从 `Sender.id` 的前缀里猜。
 - `turn/background.rs` 的 `threadMatches()` 把线程前缀改为 `qq/<stem>/<连接器 ID>-`，不再写死 `qqOfficial`。
 
 ### 3.4 文案与提示词

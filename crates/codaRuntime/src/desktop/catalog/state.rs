@@ -21,14 +21,12 @@ fn names(value: &Value) -> Result<BTreeSet<String>> {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(super) struct Claims {
     pub tools: Option<BTreeSet<String>>,
-    pub others: BTreeSet<String>,
     pub(super) workspace: Option<String>,
 }
 impl Claims {
     pub fn bindings(&self) -> Bindings {
         Bindings {
             tools: self.tools.clone(),
-            exclusiveClaimedByOthers: self.others.clone(),
         }
     }
 }
@@ -57,7 +55,7 @@ impl Roots {
         ensure!(value["formatVersion"] == 1, "Bot 登记版本无效");
         let bots = value["bots"].as_object().context("Bot 登记结构无效")?;
         let mut result = Claims::default();
-        for (key, row) in bots {
+        if let Some(row) = bots.get(file) {
             ensure!(row.is_object(), "Bot 登记项无效");
             let tools = row
                 .get("plugins")
@@ -69,15 +67,11 @@ impl Roots {
                         .map(Option::unwrap_or_default)
                 })
                 .transpose()?;
-            if key == file {
-                result.tools = tools;
-                result.workspace = row
-                    .get("workspace")
-                    .map(|v| v.as_str().map(str::to_owned).context("Bot 绑定目录无效"))
-                    .transpose()?;
-            } else if row.get("members").is_none() {
-                result.others.extend(tools.unwrap_or_default());
-            }
+            result.tools = tools;
+            result.workspace = row
+                .get("workspace")
+                .map(|v| v.as_str().map(str::to_owned).context("Bot 绑定目录无效"))
+                .transpose()?;
         }
         Ok(result)
     }

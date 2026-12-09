@@ -580,7 +580,7 @@ impl Execution {
             && opts
                 .request
                 .and_then(|r| r.background.as_ref())
-                .is_some_and(|bg| bg.externalConnector && !bg.restricted && bg.cloudRelay.is_none());
+                .is_some_and(|bg| bg.connector.is_some() && !bg.restricted && bg.cloudRelay.is_none());
         let model = self
             .host
             .bindModelWithAccess(

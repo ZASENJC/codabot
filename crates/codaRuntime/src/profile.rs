@@ -66,10 +66,10 @@ pub enum BotChannel {
         localClient: bool,
         bridges: PageBridges,
     },
-    /// sender 已由连接器对照绑定账号判定，群 ID 取自已验证的入站事件。
+    /// sender 已由连接器对照绑定账号判定，会话取自已验证的入站事件。
     Connector {
         sender: Sender,
-        groupId: Option<String>,
+        chat: crate::delegation::background::ConnectorTurn,
     },
     /// 旧记录缺少 restricted 时，沿用调度器按 localClient 推导的保守边界。
     Routine {
@@ -242,7 +242,7 @@ impl Profile {
     }
 
     pub fn ownerWordsOnly(&self) -> bool {
-        matches!(self.channel(), Some(BotChannel::Connector { sender, groupId: Some(_) }) if sender.owner)
+        matches!(self.channel(), Some(BotChannel::Connector { sender, chat }) if sender.owner && chat.groupId().is_some())
     }
 
     pub fn chatOnly(&self) -> bool {
@@ -276,10 +276,12 @@ impl Profile {
             return QqMemory::None;
         }
         match self.channel() {
-            Some(BotChannel::Connector {
-                groupId: Some(id),
-                sender,
-            }) if !sender.owner || self.platform == Platform::Desktop => QqMemory::CurrentGroup(id),
+            Some(BotChannel::Connector { chat, sender })
+                if chat.groupId().is_some()
+                    && (!sender.owner || self.platform == Platform::Desktop) =>
+            {
+                QqMemory::CurrentGroup(&chat.targetId)
+            }
             Some(_) if self.platform == Platform::Desktop && self.sender().owner => {
                 QqMemory::MatchQuery
             }

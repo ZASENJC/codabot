@@ -5,7 +5,9 @@
 //! 经 `Vault::exchangeQqAppToken`、`Vault::fetchPlugin` 与 `Vault::buildSocketAuthFrame` 使用，
 //! 明文密钥与访问令牌绝不进入 Bun、QuickJS、KV 或日志。
 use crate::{
-    delegation::background::{BackgroundRequest, BackgroundTurn, Relay, RelayKind, Sender},
+    delegation::background::{
+        BackgroundRequest, BackgroundTurn, ConnectorTurn, Relay, RelayKind, Sender,
+    },
     desktop::DesktopHost,
     dispatch::NativeDispatch,
     history::HistoryDirectory,
@@ -143,6 +145,8 @@ struct QqRuntimeConfig {
     appId: String,
     sandbox: bool,
     ownerOpenid: String,
+    /// 接收 QQ 消息的 Coda（专属文件夹名 `cd-<uuid>`），空为主 Coda。
+    inboundCoda: String,
     modelId: String,
     autoReplyProbability: u32,
     proactiveReplyProbability: u32,
@@ -1325,6 +1329,7 @@ impl QqOfficialBackground {
             appId: getStr("appId"),
             sandbox: cfg.get("sandbox").and_then(Value::as_bool).unwrap_or(false),
             ownerOpenid: getStr("ownerOpenid"),
+            inboundCoda: getStr("inboundCoda"),
             modelId: getStr("modelId"),
             autoReplyProbability: cfg
                 .get("autoReplyProbability")
@@ -2793,7 +2798,7 @@ impl QqOfficialBackground {
                         "c2c",
                         &effectiveOwner,
                         "",
-                        "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+                        "咕噜噜~ QQ 官方机器人已连接，主动发送测试成功！",
                         false,
                     )
                     .await;
@@ -4586,15 +4591,13 @@ impl QqOfficialBackground {
                 maxOutputTokens: None,
                 localClient: false,
                 restricted: false,
-                externalConnector: true,
+                connector: Some(ConnectorTurn {
+                    plugin: "qqOfficial".to_owned(),
+                    chatType: chatType.to_owned(),
+                    targetId: targetId.to_owned(),
+                }),
                 sender: Some(senderObj.clone()),
                 cloudRelay: None,
-                qqGroup: (chatType == "group").then(|| {
-                    json!({
-                        "pluginName": "qqOfficial",
-                        "groupId": targetId,
-                    })
-                }),
                 depth: None,
                 intent: isOwner.then(|| text.clone()),
                 queryText: Some(text.clone()),
@@ -5021,6 +5024,7 @@ impl QqOfficialBackground {
         let host = self.desktopHost.clone();
         let chatTypeOwned = chatType.to_owned();
         let targetOwned = targetId.to_owned();
+        let inboundCoda = cfg.inboundCoda.clone();
         let (home, botFile, fallbackFiles, threadPath) = tokio::task::spawn_blocking(move || {
             let home = host.ensureBotHome().ok()?;
             let reg = host.botRegistry().read().ok()?;
@@ -5029,17 +5033,7 @@ impl QqOfficialBackground {
                 .iter()
                 .filter(|(_, m)| m.members.is_none())
                 .collect();
-            let target = singles
-                .iter()
-                .find(|(_, m)| {
-                    m.plugins
-                        .as_ref()
-                        .is_some_and(|p| p.tools.iter().any(|t| t == "qqOfficial"))
-                })
-                .or_else(|| singles.iter().find(|(_, m)| m.preset.as_deref() == Some("fish")))
-                .or_else(|| singles.iter().find(|(_, m)| m.isDefault == Some(true)))
-                .or_else(|| singles.first())?;
-            let botFile = target.0.clone();
+            let botFile = inboundCodaFile(&singles, &inboundCoda)?;
             let fallbackFiles: Vec<String> = singles
                 .iter()
                 .map(|(f, _)| (*f).clone())
@@ -5184,4 +5178,23 @@ fn collectPassiveGroupContext(
         lines.drain(0..lines.len() - passiveGroupContextLimit);
     }
     lines
+}
+
+/// 接收 QQ 消息的 Coda：插件设置里指定的 Coda（按专属文件夹名），不存在或已变成群聊时回到主 Coda。
+/// 主 Coda 也找不到时（登记损坏）取第一个单个 Coda，保证消息有处可去。
+fn inboundCodaFile(
+    singles: &[(&String, &crate::routes::bot::registry::BotMeta)],
+    inboundCoda: &str,
+) -> Option<String> {
+    let chosen = (!inboundCoda.is_empty())
+        .then(|| {
+            singles
+                .iter()
+                .find(|(file, _)| crate::desktop::reads::storeId(file) == inboundCoda)
+        })
+        .flatten();
+    chosen
+        .or_else(|| singles.iter().find(|(_, m)| m.isDefault == Some(true)))
+        .or_else(|| singles.first())
+        .map(|(file, _)| (*file).clone())
 }

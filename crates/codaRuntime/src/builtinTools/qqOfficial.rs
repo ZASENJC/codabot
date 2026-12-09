@@ -34,6 +34,14 @@ use std::{
 use url::Url;
 
 const maxImageBytes: usize = 20 * 1024 * 1024;
+
+/// Coda 专属文件夹名 `cd-<uuid>`（与 `desktop::reads::storeId` 一致，uuid 小写带连字符）。
+fn isStoreIdShape(value: &str) -> bool {
+    value
+        .strip_prefix("cd-")
+        .and_then(|rest| uuid::Uuid::parse_str(rest).ok())
+        .is_some_and(|id| format!("cd-{id}") == value)
+}
 const duplicateWindowMs: u64 = 45_000;
 const maxTrackedSignatures: usize = 12;
 
@@ -537,11 +545,19 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
             }),
             json!({
                 "type": "input",
+                "field": "inboundCoda",
+                "title": "接收 QQ 消息的 Coda",
+                "value": "",
+                "props": { "placeholder": "留空为主 Coda；填 Coda 的专属文件夹名 cd-<uuid>" },
+                "info": "QQ 里收到的消息只交给这个 Coda 处理；所有 Coda 都能主动用 QQ 发消息。指定的 Coda 不存在时回到主 Coda。"
+            }),
+            json!({
+                "type": "input",
                 "field": "modelId",
                 "title": "在 QQ 内使用的模型",
                 "value": "",
-                "props": { "placeholder": "留空则跟随当前绑定的 Coda 会话模型" },
-                "info": "单独指定在 QQ 内回复与提炼群记忆时使用的文本模型 ID；留空时跟随所绑定 Coda 会话的模型。"
+                "props": { "placeholder": "留空则跟随接收 QQ 消息的 Coda 的会话模型" },
+                "info": "单独指定在 QQ 内回复与提炼群记忆时使用的文本模型 ID；留空时跟随接收 QQ 消息的 Coda 的会话模型。"
             }),
             json!({
                 "type": "inputNumber",
@@ -593,6 +609,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     | "appSecret"
                     | "sandbox"
                     | "ownerOpenid"
+                    | "inboundCoda"
                     | "modelId"
                     | "autoReplyProbability"
                     | "proactiveReplyProbability"
@@ -644,6 +661,10 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         let sandbox = readBool("sandbox", false)?;
         let ownerOpenid = readStr("ownerOpenid", 256)?;
         let modelId = readStr("modelId", 256)?;
+        let inboundCoda = readStr("inboundCoda", 64)?;
+        if !inboundCoda.is_empty() && !isStoreIdShape(&inboundCoda) {
+            return Err("inboundCoda 必须为空或 Coda 的专属文件夹名 cd-<uuid>".into());
+        }
         let autoReplyProbability = readProb("autoReplyProbability", 100)?;
         let proactiveReplyProbability = readProb("proactiveReplyProbability", 0)?;
         let redactSecrets = readBool("redactSecrets", true)?;
@@ -684,6 +705,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         out.insert("appSecret".into(), Value::String(appSecret));
         out.insert("sandbox".into(), Value::Bool(sandbox));
         out.insert("ownerOpenid".into(), Value::String(ownerOpenid));
+        out.insert("inboundCoda".into(), Value::String(inboundCoda));
         out.insert("modelId".into(), Value::String(modelId));
         out.insert("autoReplyProbability".into(), json!(autoReplyProbability));
         out.insert(
@@ -1020,7 +1042,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         "qrDataUrl": status["qrDataUrl"],
                         "authUrl": status["authUrl"],
                         "singleSessionExclusive": true,
-                        "message": "已生成 QQ 官方机器人绑定二维码（单会话绑定单账号）。请使用手机 QQ 扫描二维码选择机器人并确认授权，扫码完成后将自动连接并发送测试消息。"
+                        "message": "已生成 QQ 官方机器人绑定二维码。请使用手机 QQ 扫描二维码选择机器人并确认授权，扫码完成后将自动连接并发送测试消息。"
                     })
                 }
                 "connect" => {

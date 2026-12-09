@@ -722,6 +722,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
             t.enabled
                 && t.loadError.is_none()
                 && !coreSet.contains(t.name.as_str())
+                && !crate::routes::bot::registry::isConnectorToolPlugin(&t.name)
                 && t.name != "mailbox"
         })
         .collect();
@@ -743,6 +744,13 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         let mut out = json!({
             "mode": if current.is_some() { "bound" } else { "all" },
             "coreTools": coreBotToolPlugins,
+            "connectorTools": allTools
+                .iter()
+                .filter(|t| t.enabled
+                    && t.loadError.is_none()
+                    && crate::routes::bot::registry::isConnectorToolPlugin(&t.name))
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
             "bound": current,
             "available": {
                 "tools": bindableTools.iter().map(|t| json!({
@@ -787,7 +795,9 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .filter(|n| !coreSet.contains(n.as_str()))
+        .filter(|n| {
+            !coreSet.contains(n.as_str()) && !crate::routes::bot::registry::isConnectorToolPlugin(n)
+        })
         .collect();
     let reqSkills: Vec<String> = skillsArg.clone().unwrap_or_default();
 

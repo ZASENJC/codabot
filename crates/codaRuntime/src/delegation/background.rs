@@ -37,13 +37,27 @@ pub struct BackgroundTurn {
     pub maxOutputTokens: Option<u32>,
     pub localClient: bool,
     pub restricted: bool,
-    pub externalConnector: bool,
+    /// IM 连接器转来的回合：连接器插件与入站会话，由连接器按已验证的入站事件填写。
+    pub connector: Option<ConnectorTurn>,
     pub sender: Option<Sender>,
     pub cloudRelay: Option<CloudRelay>,
-    pub qqGroup: Option<Value>,
     pub depth: Option<u32>,
     pub intent: Option<String>,
     pub queryText: Option<String>,
+}
+/// IM 连接器回合的来源会话。`chatType` 取连接器自己的会话类型（QQ 为 `c2c` / `group` / `channel` / `dms`）。
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorTurn {
+    pub plugin: String,
+    pub chatType: String,
+    pub targetId: String,
+}
+impl ConnectorTurn {
+    /// 群聊会话的群 ID；私聊、频道不算群聊。
+    pub fn groupId(&self) -> Option<&str> {
+        (self.chatType == "group").then_some(self.targetId.as_str())
+    }
 }
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
