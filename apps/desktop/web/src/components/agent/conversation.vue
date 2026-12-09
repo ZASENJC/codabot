@@ -188,13 +188,21 @@ function pauseAllMedia() {
 watch(() => props.active, active => {
   if (!active) pauseAllMedia();
 });
-// 输入区高度（进度行 + 输入框，多行输入时会变高），消息流按它在底部留出位置。
+// 输入区高度（进度行 + 输入框，多行输入时会变高），仅 bot 对话用它给消息流底部留白；Harness 不使用 bottomInset，不挂观察器。
 const dock = ref<HTMLDivElement>();
 const dockHeight = ref(0);
 watch(dock, (element, _previous, onCleanup) => {
-  if (!element) return;
+  if (!element || scope.kind !== "bot") {
+    dockHeight.value = 0;
+    return;
+  }
   dockHeight.value = element.offsetHeight;
-  const observer = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; });
+  const observer = new ResizeObserver(entries => {
+    const entry = entries[0];
+    const nextHeight = entry?.borderBoxSize?.[0]?.blockSize ?? element.offsetHeight;
+    const rounded = Math.round(nextHeight);
+    if (dockHeight.value !== rounded) dockHeight.value = rounded;
+  });
   observer.observe(element);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });

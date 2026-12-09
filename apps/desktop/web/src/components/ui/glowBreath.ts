@@ -15,7 +15,9 @@ export function prefersReducedMotion() {
 }
 
 function liveResizing() {
-  return typeof document !== "undefined" && document.documentElement.classList.contains("macLiveResizing");
+  if (typeof document === "undefined") return false;
+  const cls = document.documentElement.classList;
+  return cls.contains("macLiveResizing") || cls.contains("panelResizing");
 }
 
 // 返回停止函数。onPause 在暂停状态变化时回调，供调用方同步暂停 CSS 漂移动画。

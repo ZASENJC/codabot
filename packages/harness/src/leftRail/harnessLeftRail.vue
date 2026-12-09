@@ -564,30 +564,60 @@ const draggingDirectory = ref<string | null>(null);
 const dropIndicator = ref<ProjectDropIndicator | null>(null);
 
 let brandObserver: ResizeObserver | undefined;
+let cachedBrandWidth = 0;
+let cachedTitleWidth = 0;
 let lastClosedKey: string | null = null;
 let lastClosedAt = 0;
 let pendingDrag: PendingProjectDrag | null = null;
 let suppressClickUntil = 0;
 let prevBodyCursor = "";
 
-function updateTitleCollapsed() {
+function syncTitleCollapsed() {
   if (!brandRef.value || !titleRef.value) {
     titleCollapsed.value = false;
     return;
   }
-  const available = brandRef.value.clientWidth - 26;
-  const needed = titleRef.value.offsetWidth;
-  titleCollapsed.value = needed > available;
+  const available = cachedBrandWidth - 26;
+  const collapsed = cachedTitleWidth > available;
+  if (titleCollapsed.value !== collapsed) titleCollapsed.value = collapsed;
+}
+
+function measureTitleCollapsed() {
+  if (!brandRef.value || !titleRef.value) {
+    titleCollapsed.value = false;
+    return;
+  }
+  cachedBrandWidth = brandRef.value.clientWidth;
+  cachedTitleWidth = titleRef.value.offsetWidth;
+  syncTitleCollapsed();
 }
 
 onMounted(() => {
-  updateTitleCollapsed();
+  measureTitleCollapsed();
   if (typeof ResizeObserver !== "undefined" && brandRef.value) {
-    brandObserver = new ResizeObserver(updateTitleCollapsed);
+    brandObserver = new ResizeObserver(entries => {
+      let changed = false;
+      for (const entry of entries) {
+        if (entry.target === brandRef.value) {
+          const width = entry.contentRect.width;
+          if (Math.abs(width - cachedBrandWidth) >= 0.5) {
+            cachedBrandWidth = width;
+            changed = true;
+          }
+        } else if (entry.target === titleRef.value) {
+          const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+          if (Math.abs(width - cachedTitleWidth) >= 0.5) {
+            cachedTitleWidth = width;
+            changed = true;
+          }
+        }
+      }
+      if (changed) syncTitleCollapsed();
+    });
     brandObserver.observe(brandRef.value);
     if (titleRef.value) brandObserver.observe(titleRef.value);
   }
-  void document.fonts?.ready.then(updateTitleCollapsed);
+  void document.fonts?.ready.then(measureTitleCollapsed);
 });
 
 onBeforeUnmount(() => {
@@ -1189,10 +1219,8 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           top: 50%;
           left: 24px;
           opacity: 1;
-          filter: blur(0px);
           transform: translate(0, -50%) scale(1);
           transform-origin: left center;
-          will-change: opacity, filter, transform;
           transition:
             opacity var(--uiDurationBase) var(--uiEaseOutExpo),
             filter var(--uiDurationBase) var(--uiEaseOutExpo),
@@ -1377,6 +1405,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       position: relative;
       display: flex;
       flex-direction: column;
+      contain: layout style;
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
       &.pinnedBoundary {

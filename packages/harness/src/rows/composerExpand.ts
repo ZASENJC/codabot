@@ -49,19 +49,30 @@ export function useAutoGrowTextarea(
   maxHeight = 164,
 ) {
   let lastWidth = 0;
+  let deferredTimer: ReturnType<typeof setTimeout> | undefined;
   const sync = () => syncTextareaHeight(textareaRef.value, maxHeight);
   const observer = typeof ResizeObserver !== "undefined"
-    ? new ResizeObserver(() => {
+    ? new ResizeObserver(entries => {
         const el = textareaRef.value;
         if (!el) return;
-        const width = el.clientWidth;
+        const width = entries[0]?.contentRect.width ?? el.clientWidth;
         if (width <= 0) {
           lastWidth = 0;
           return;
         }
         if (Math.abs(width - lastWidth) < 0.5) return;
         lastWidth = width;
-        if (el.value) sync();
+        if (!el.value) return;
+        // 拖拽分栏缩放期间延迟合并重测高度，避免逐帧把 textarea 归零测 scrollHeight 造成强制同步回流。
+        if (typeof document !== "undefined" && document.documentElement.classList.contains("panelResizing")) {
+          if (deferredTimer !== undefined) clearTimeout(deferredTimer);
+          deferredTimer = setTimeout(() => {
+            deferredTimer = undefined;
+            sync();
+          }, 96);
+          return;
+        }
+        sync();
       })
     : undefined;
 
@@ -83,6 +94,7 @@ export function useAutoGrowTextarea(
   });
 
   onBeforeUnmount(() => {
+    if (deferredTimer !== undefined) clearTimeout(deferredTimer);
     observer?.disconnect();
   });
 

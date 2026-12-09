@@ -21,10 +21,10 @@
           ref="leftDockRef"
           class="leftDockWrap"
           :class="{ isCollapsed: leftDockHidden }"
-          :style="{ '--dockWidth': `${effectiveColumnWidths.left}px` }"
+          :style="leftDockStyle"
           :inert="leftDockHidden || undefined"
           :aria-hidden="leftDockHidden || undefined">
-          <div class="dockInner">
+          <div class="dockInner" :style="leftDockInnerStyle">
             <harnessLeftRail
               :isGuidePreview="isGuidePreview && !currentDirectory"
               :currentDirectory="displayDirectory"
@@ -524,7 +524,7 @@
             :style="rightDockStyle"
             :inert="rightDockHidden || undefined"
             :aria-hidden="rightDockHidden || undefined">
-            <div class="dockInner rightSplitPlate">
+            <div class="dockInner rightSplitPlate" :style="rightDockInnerStyle">
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
@@ -1300,6 +1300,7 @@ type ActiveResizeState = {
   pointerId: number;
   target: HTMLElement;
   dockEl: HTMLElement | null;
+  styleProp: "width" | "flexBasis";
   startX: number;
   startWidth: number;
   minWidth: number;
@@ -1463,17 +1464,38 @@ const effectiveColumnWidths = computed(() => {
   return { left: Math.round(left), right: Math.round(right) };
 });
 
+// 直接写入非继承属性 width / flexBasis（不用继承的自定义属性），避免拖拽每帧触发整棵子树的样式失效。
+const leftDockStyle = computed<Record<string, string>>(() => ({
+  width: leftDockHidden.value ? "0px" : `${effectiveColumnWidths.value.left}px`,
+}));
+
+const leftDockInnerStyle = computed<Record<string, string>>(() => ({
+  width: `${effectiveColumnWidths.value.left}px`,
+}));
+
 const centerDockStyle = computed<Record<string, string> | undefined>(() =>
   !effectiveNarrow.value && centerRightSwapped.value && !inspectorMaximized.value
-    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
+    ? { flexBasis: `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
 
 const rightDockStyle = computed<Record<string, string> | undefined>(() =>
-  !effectiveNarrow.value
-    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
+  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
+    ? { width: rightDockHidden.value ? "0px" : `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
+
+const rightDockInnerStyle = computed<Record<string, string> | undefined>(() =>
+  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
+    ? { width: `calc(${effectiveColumnWidths.value.right}px - var(--harnessRightPlateInset))` }
+    : undefined,
+);
+
+function setPanelResizingClass(active: boolean) {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("panelResizing", active);
+  }
+}
 
 let narrowQuery: MediaQueryList | undefined;
 let workspaceObserver: ResizeObserver | undefined;
@@ -1506,9 +1528,8 @@ function flushResizeFrame() {
   if (!activeResize) return;
   const width = activeResize.currentWidth;
   if (activeResize.dockEl) {
-    activeResize.dockEl.style.setProperty("--dockWidth", `${width}px`);
+    activeResize.dockEl.style[activeResize.styleProp] = `${width}px`;
   }
-  activeResize.target.setAttribute("aria-valuenow", String(width));
 }
 
 function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
@@ -1521,20 +1542,23 @@ function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
   const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
   const minWidth = side === "left" ? minLeftWidth : minRightSlotWidth.value;
   const maxWidth = maxAllowedWidth(side);
+  const useFlexBasis = side === "right" && centerRightSwapped.value;
   const dockEl = side === "left"
     ? (leftDockRef.value ?? null)
-    : (centerRightSwapped.value ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
+    : (useFlexBasis ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
   activeResize = {
     side,
     pointerId: event.pointerId,
     target,
     dockEl,
+    styleProp: useFlexBasis ? "flexBasis" : "width",
     startX: event.clientX,
     startWidth,
     minWidth,
     maxWidth,
     currentWidth: startWidth,
   };
+  setPanelResizingClass(true);
   resizingSide.value = side;
 }
 
@@ -1550,7 +1574,7 @@ function onResizerPointerMove(event: PointerEvent) {
   }
 }
 
-function finishResize(event?: PointerEvent) {
+function finishResize(event?: PointerEvent, layoutChanged = false) {
   if (!activeResize) return;
   if (event && event.pointerId !== activeResize.pointerId) return;
   if (resizeRafId !== null) {
@@ -1564,14 +1588,15 @@ function finishResize(event?: PointerEvent) {
       finished.target.releasePointerCapture(finished.pointerId);
     }
   } catch { /* 忽略已释放指针 */ }
-  if (finished.dockEl) {
-    finished.dockEl.style.setProperty("--dockWidth", `${finished.currentWidth}px`);
+  if (finished.dockEl && !layoutChanged) {
+    finished.dockEl.style[finished.styleProp] = `${finished.currentWidth}px`;
   }
   if (finished.side === "left") {
     leftWidth.value = finished.currentWidth;
   } else {
     rightWidth.value = finished.currentWidth;
   }
+  setPanelResizingClass(false);
   resizingSide.value = null;
   saveColumnWidths(leftWidth.value, rightWidth.value);
 }
@@ -3016,8 +3041,8 @@ watch(appMode, (mode, prev) => {
   }
 });
 
-watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped], () => {
-  if (activeResize) finishResize();
+watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped, inspectorMaximized], () => {
+  if (activeResize) finishResize(undefined, true);
 });
 
 watch(() => [agentState.sessionFile, agentState.parentFile], () => {
@@ -3176,6 +3201,7 @@ onBeforeUnmount(() => {
     resizeRafId = null;
   }
   activeResize = null;
+  setPanelResizingClass(false);
   resizingSide.value = null;
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
   disposeScrollReveal?.();
@@ -3302,14 +3328,62 @@ onBeforeUnmount(() => {
       cursor: col-resize;
       user-select: none;
 
+      // 拖拽期间只改外层 dockWrap 宽度，内层按 100% 同步填满，且禁用面板命中测试避免逐帧 HitTest 与悬停重绘。
+      .leftDockWrap,
+      .centerDockWrap,
+      .rightDockWrap {
+        pointer-events: none;
+      }
+
+      .leftDockWrap > .dockInner {
+        width: 100% !important;
+      }
+
+      &:not(.swapped) .rightDockWrap > .dockInner {
+        width: 100% !important;
+      }
+
       .workspacePlate,
       .leftDockWrap,
       .rightDockWrap,
       .centerDockWrap,
       .columnResizer,
       .dockInner,
-      .centerDockInner {
+      .centerDockInner,
+      .stageTopBar .kernelSwitcher .kernelSwitchThumb,
+      :deep(.brandTitle),
+      :deep(.sessionFold),
+      :deep(.messageInput.harnessSurface),
+      :deep(.botProgressDock),
+      :deep(.harnessProgressDock),
+      :deep(.acpPlanDock),
+      :deep(.ccTaskDock) {
         transition: none !important;
+      }
+
+      // 拖拽列宽期间暂停高开销离屏模糊、装饰光云/扫光动画与多遍排版（对齐 macLiveResizing 原则）。
+      :deep(.harnessCardShell),
+      :deep([data-stream-markdown="table-controls"]) {
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+      }
+
+      :deep(.glowField),
+      :deep(.glowField *),
+      :deep(.progressText),
+      :deep(.shimmer),
+      :deep(.rowPulse::before),
+      :deep(.acpTaskPulse),
+      :deep(.timelinePulseDot),
+      :deep(.timelinePulseDot::after) {
+        animation-play-state: paused !important;
+      }
+
+      :deep(p),
+      :deep(h1),
+      :deep(h2),
+      :deep(h3) {
+        text-wrap: wrap !important;
       }
     }
 
@@ -3319,7 +3393,6 @@ onBeforeUnmount(() => {
       display: flex;
       flex: 0 0 auto;
       justify-content: flex-end;
-      width: var(--dockWidth);
       min-width: 0;
       height: 100%;
       min-height: 0;
@@ -3327,7 +3400,7 @@ onBeforeUnmount(() => {
       border-radius: 0;
       background: transparent;
       box-shadow: none;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
       --railPadX: var(--uiSpace4);
       --railBottomPad: var(--uiSpace2);
@@ -3337,7 +3410,6 @@ onBeforeUnmount(() => {
 
       > .dockInner {
         flex: 0 0 auto;
-        width: var(--dockWidth);
         height: 100%;
         min-height: 0;
         transform: translateX(0);
@@ -3370,7 +3442,7 @@ onBeforeUnmount(() => {
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
       box-shadow: none;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
     }
 
@@ -3380,13 +3452,12 @@ onBeforeUnmount(() => {
       flex: 0 0 auto;
       justify-content: flex-start;
       box-sizing: border-box;
-      width: var(--dockWidth);
       min-width: 0;
       height: 100%;
       min-height: 0;
       padding: var(--harnessRightPlateInset) var(--harnessRightPlateInset) var(--harnessRightPlateInset) 0;
       opacity: 1;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
       --harnessPanelHeaderHeight: var(--uiControlMd);
       transition:
@@ -3396,7 +3467,6 @@ onBeforeUnmount(() => {
 
       > .dockInner {
         flex: 0 0 auto;
-        width: calc(var(--dockWidth) - var(--harnessRightPlateInset));
         height: 100%;
         min-height: 0;
         border-radius: var(--uiRadiusControl);
@@ -3494,7 +3564,7 @@ onBeforeUnmount(() => {
       height: 100%;
       min-height: 0;
       background: transparent;
-      contain: layout style;
+      contain: layout style paint;
 
       > .centerDockInner {
         display: flex;
@@ -3796,11 +3866,11 @@ onBeforeUnmount(() => {
 
         .centerDockWrap {
           order: 3;
-          flex: 1 1 var(--dockWidth);
+          flex: 1 1 auto;
           transition: flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo);
 
           &.dockedRight {
-            flex: 0 0 var(--dockWidth);
+            flex: 0 0 auto;
             transition: flex-grow var(--uiDurationFold) var(--uiEaseOutExpo);
           }
         }

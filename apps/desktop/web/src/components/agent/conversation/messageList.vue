@@ -650,7 +650,31 @@ function isHarnessTimelinePart(part: ToolPart): boolean {
   return true;
 }
 
+const visibleBlocksCache = new WeakMap<AgentMessage, { tools: ReadonlySet<string>; blocks: VisibleMessageBlock[] }>();
+
+function canCacheVisibleBlocks(message: AgentMessage): boolean {
+  if (message.streaming) return false;
+  if (scope.kind === "bot") {
+    const group = bubblePopSchedule.get(message.id);
+    if (group) {
+      for (const state of group.entries.values()) {
+        if (!state.done) return false;
+      }
+    }
+  }
+  const parts = message.parts;
+  if (!parts?.length) return true;
+  return !parts.some(part =>
+    part.type === "tool" && (part.tool.status === "running" || (part.tool.question && !part.tool.question.answered)),
+  );
+}
+
 function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
+  const cacheable = canCacheVisibleBlocks(message);
+  if (cacheable) {
+    const cached = visibleBlocksCache.get(message);
+    if (cached && cached.tools === customCardTools.value) return cached.blocks;
+  }
   const parts = message.parts ?? [];
   const blocks: VisibleMessageBlock[] = [];
   let noticeBuffer: ToolPart[] = [];
@@ -770,6 +794,9 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   }
   flushNotices();
   flushTimeline();
+  if (cacheable) {
+    visibleBlocksCache.set(message, { tools: customCardTools.value, blocks });
+  }
   return blocks;
 }
 
@@ -956,19 +983,27 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     useCachedMeasurements: !props.active,
     // ACT: 实时行读取当前高度，避免延后执行的观察记录覆盖本轮同步测量；历史行仍使用缓存。
     measureElement: (element, entry, instance) => props.active && element.dataset.liveMessage ? element.offsetHeight : measureElement(element, entry, instance),
-    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；视口被软键盘压缩时同步贴底。
-    observeElementRect: (instance, onChange) => observeElementRect(instance, rect => {
-      if (!rect.height) return;
-      if (!messageListInitialized.value && atLatestMessage.value) {
-        instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-        instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
-      } else if (props.active) {
-        if (!syncViewportHeightScroll?.() && atLatestMessage.value) {
-          syncBottomScroll?.(rect.height);
+    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；
+    // 纵向虚拟列表不依赖视口宽度，纯水平缩放（高度不变）时跳过强制贴底测量与虚拟列表刷新，避免拖拽分栏逐帧回流。
+    observeElementRect: (instance, onChange) => {
+      let lastObservedHeight = 0;
+      return observeElementRect(instance, rect => {
+        if (!rect.height) return;
+        const heightChanged = rect.height !== lastObservedHeight;
+        lastObservedHeight = rect.height;
+        if (!messageListInitialized.value && atLatestMessage.value) {
+          instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+          instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
+        } else if (messageListInitialized.value && !heightChanged) {
+          return;
+        } else if (props.active) {
+          if (!syncViewportHeightScroll?.() && atLatestMessage.value) {
+            syncBottomScroll?.(rect.height);
+          }
         }
-      }
-      onChange(rect);
-    }),
+        onChange(rect);
+      });
+    },
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...retained])].sort((left, right) => left - right),
     onChange(instance) {
       if (!messageListInitialized.value) {
@@ -1084,7 +1119,9 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
   // 实时行与首次挂载、还没量过的行都在本次 DOM 提交内量真实高度：滚动中库会跳过同步测量，留给下一帧的 ResizeObserver，
   // 快速滚动时新行先按估算高度排一帧再跳到真实位置（行间重叠或空出一截），看起来是闪烁；实时行则会随换行先下移再被拉回。
   if (!live && instance.itemSizeCache.has(key)) {
-    instance.measureElement(element);
+    if (instance.elementsCache.get(key) !== element) {
+      instance.measureElement(element);
+    }
     return;
   }
   const height = element.offsetHeight;
@@ -2252,6 +2289,13 @@ const welcomeSuggestions = [
 
   &.harnessSurface {
     .messageViewport {
+      // 保持 .messageList 满宽承接左右留空滚轮热区与右缘滚动条，同时把 .messageSpace 居中限宽为阅读列：
+      // 宽屏拖拽左右分栏时行宽不变，避免虚拟列表对每条 .messageRow 逐帧触发 ResizeObserver 与 rAF 测量。
+      .messageSpace {
+        width: min(100%, calc(880px + var(--uiSpace24) * 2));
+        margin-inline: auto;
+      }
+
       .messageRow {
         padding-inline: var(--uiSpace24);
       }

@@ -657,9 +657,20 @@ watch(
     layoutObserver?.disconnect();
     if (!dock) return;
     const container = dock.parentElement;
+    const observedHeights = new WeakMap<Element, number>();
     if (typeof ResizeObserver !== "undefined") {
-      layoutObserver ??= new ResizeObserver(() => {
-        updateDockLayout();
+      layoutObserver = new ResizeObserver(entries => {
+        // 任务栏布局只依赖纵向高度，过滤纯水平缩放触发的 ResizeObserver，避免逐帧 getBoundingClientRect 回流。
+        let heightChanged = false;
+        for (const entry of entries) {
+          const nextHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+          const prevHeight = observedHeights.get(entry.target);
+          observedHeights.set(entry.target, nextHeight);
+          if (prevHeight === undefined || Math.abs(nextHeight - prevHeight) >= 0.5) {
+            heightChanged = true;
+          }
+        }
+        if (heightChanged) updateDockLayout();
       });
       layoutObserver.observe(dock);
       if (container) {

@@ -140,9 +140,9 @@
                   </template>
                 </dropdownMenu>
                 <div
+                  ref="harnessModelSlotRef"
                   class="harnessModelSlot"
-                  :class="{ isCompact: harnessCompactModel }"
-                  :style="harnessCompactModel ? { '--harnessModelPillW': `${harnessCompactModelPillWidth}px` } : undefined">
+                  :class="{ isCompact: harnessCompactModel }">
                   <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" :compact="harnessCompactModel" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
                 </div>
               </div>
@@ -314,6 +314,7 @@ let pendingDraft: DraftSnapshot | undefined;
 let restorePromise: Promise<void> | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
+const harnessModelSlotRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
 const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
@@ -558,16 +559,31 @@ function onHarnessSendClick() {
   trySubmit();
 }
 
+watch(
+  [harnessModelSlotRef, harnessCompactModel, harnessCompactModelPillWidth],
+  ([slot, isCompact, pillW]) => {
+    if (!slot) return;
+    if (isCompact) slot.style.setProperty("--harnessModelPillW", `${pillW}px`);
+    else slot.style.removeProperty("--harnessModelPillW");
+  },
+  { immediate: true },
+);
+
 watch(messageInputRef, (el, _previous, onCleanup) => {
   if (!harnessSurface || !el) return;
   const host = el.parentElement ?? el;
-  const syncWidth = () => {
-    const width = Math.round(host.getBoundingClientRect().width);
-    if (width > 0) harnessContainerWidth.value = width;
+  const syncWidth = (rawWidth?: number) => {
+    const width = Math.round(rawWidth ?? host.getBoundingClientRect().width);
+    if (width <= 0) return;
+    // 超过 708px（660 + 48）时 harnessExpandedWidth 恒为 660，夹紧上限避免宽屏拖拽每帧触发响应式更新。
+    const capped = Math.min(708, width);
+    if (harnessContainerWidth.value !== capped) harnessContainerWidth.value = capped;
   };
   syncWidth();
   if (typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(syncWidth);
+  const observer = new ResizeObserver(entries => {
+    syncWidth(entries[0]?.contentRect.width);
+  });
   observer.observe(host);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });

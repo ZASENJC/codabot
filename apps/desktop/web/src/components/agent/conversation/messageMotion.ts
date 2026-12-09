@@ -155,7 +155,10 @@ export function useMessageMotion(options: {
       if (!syncViewportHeight() && atLatestMessage.value) syncBottom();
     };
     const resizeObserver = typeof ResizeObserver !== "undefined"
-      ? new ResizeObserver(() => {
+      ? new ResizeObserver(entries => {
+          const entry = entries[0];
+          const nextHeight = entry?.contentBoxSize?.[0]?.blockSize ?? entry?.contentRect.height;
+          if (nextHeight !== undefined && lastHeight > 0 && Math.abs(nextHeight - lastHeight) < 0.5) return;
           syncViewportHeight();
         })
       : undefined;
