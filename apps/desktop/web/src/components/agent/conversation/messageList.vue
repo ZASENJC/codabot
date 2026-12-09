@@ -947,14 +947,26 @@ const messageTrack = ref<HTMLDivElement>();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let motionReady = false;
 let motionFrame = 0;
-onBeforeUnmount(() => { if (motionFrame) cancelAnimationFrame(motionFrame); });
+let bottomFrame = 0;
+onBeforeUnmount(() => {
+  if (motionFrame) cancelAnimationFrame(motionFrame);
+  if (bottomFrame) cancelAnimationFrame(bottomFrame);
+});
 // 本页发出的消息两种对话都滚到底；动效只在 bot 对话就绪后播放，避免首次打开历史消息时触发推移动画。
 const { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle } = useMessageMotion({
   list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages, atLatestMessage,
   active: () => props.active, animated: () => motionReady && scope.kind === "bot" && !reducedMotion.matches,
 });
 syncBottomScroll = syncBottom;
-defineExpose({ scrollToBottom });
+function scrollToLatest() {
+  scrollToBottom();
+  if (bottomFrame) cancelAnimationFrame(bottomFrame);
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0;
+    if (props.active && atLatestMessage.value) syncBottom();
+  });
+}
+defineExpose({ scrollToBottom: scrollToLatest });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
@@ -1044,6 +1056,10 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     motionFrame = 0;
   }
   if (!active || !element) {
+    if (bottomFrame) {
+      cancelAnimationFrame(bottomFrame);
+      bottomFrame = 0;
+    }
     motionReady = false;
     settleAllPoppingBubbles();
     return;
@@ -1140,6 +1156,10 @@ const welcomeSuggestions = [
 
 <style lang="scss">
 .agentConversation {
+  &.harnessSurface .messageViewport .messageList {
+    scrollbar-gutter: auto;
+  }
+
   .messageViewport {
     position: relative;
     display: flex;

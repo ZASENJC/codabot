@@ -1496,8 +1496,13 @@ defineExpose({
 
         &::-webkit-scrollbar-thumb {
           border-radius: var(--uiRadiusFull);
-          background: var(--uiFillStrong);
+          background: var(--harnessScrollbarThumb, transparent);
           box-shadow: none;
+
+          &:hover,
+          &:active {
+            background: var(--harnessScrollbarThumbHover, transparent);
+          }
         }
       }
 

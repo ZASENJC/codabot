@@ -697,6 +697,7 @@ import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { useComposerExpand } from "../rows/composerExpand";
+import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
 import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/toolMeta";
 
@@ -1161,7 +1162,6 @@ function onSendClusterClick() {
 
 onBeforeUnmount(() => {
   keepInputDraft(draftTarget.value);
-  followObserver.disconnect();
 });
 
 watch(
@@ -1173,41 +1173,41 @@ watch(
   { immediate: true },
 );
 
-// 贴底跟随（与 Coda 内核的对话一致）：停在底部附近时，回复、思考、工具步骤与权限卡带来的增高都自动滚到底；
-// 主人往上滚离开底部后不再跟随，滚回底部附近、发出消息或切换会话时恢复。
-const followGap = 48;
-let following = true;
-let lastTop = 0;
-
-function scrollToEnd() {
-  const el = scrollRef.value;
-  if (!el) return;
-  el.scrollTop = el.scrollHeight;
-  lastTop = el.scrollTop;
-}
-
-// 往上滚（哪怕一点）即解除跟随，触控板慢慢上滑时不会被新内容拽回；内容变矮时回弹停在最底部，不算往上滚。
-// 往下滚回离底部 48px 以内恢复跟随。
-function onScroll() {
-  const el = scrollRef.value;
-  if (!el) return;
-  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
-  if (el.scrollTop < lastTop - 0.5 && gap > 1) following = false;
-  else if (gap <= followGap) following = true;
-  lastTop = el.scrollTop;
-}
-
-// 消息流变高与视口变矮（输入浮岛展开）都要跟上。
-const followObserver = new ResizeObserver(() => { if (following) scrollToEnd(); });
-watch([scrollRef, messageListRef], elements => {
-  followObserver.disconnect();
-  for (const el of elements) if (el) followObserver.observe(el);
+// 贴底跟随（与 Coda / 远程 TUI 内核一致）：点进或切换会话默认滚到最底展示最新消息；
+// 停在底部附近时回复、思考、工具步骤与权限卡增高自动跟随，往上滚立即解除跟随。
+const { following, scrollToEnd, pinToBottom, onScroll } = useBottomFollow({
+  scrollRef,
+  contentRef: messageListRef,
 });
 
-watch(() => session.value?.sessionId, () => {
-  following = true;
-  void nextTick(scrollToEnd);
-});
+watch(
+  () => [props.store.activeSessionId.value, session.value?.sessionId] as const,
+  () => {
+    pinToBottom();
+  },
+  { immediate: true, flush: "post" },
+);
+
+watch(
+  () => props.store.loadingSession.value,
+  (loading, previous) => {
+    if (!loading && previous && following.value) pinToBottom();
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => [
+    session.value?.messages.length,
+    session.value?.pendingPermissions.length,
+    session.value?.pendingElicitations.length,
+    busy.value,
+  ] as const,
+  () => {
+    if (following.value) scrollToEnd();
+  },
+  { flush: "post" },
+);
 
 function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
@@ -1393,7 +1393,7 @@ async function onSubmit() {
 
   inputText.value = "";
   draftAttachments.value = [];
-  following = true;
+  pinToBottom();
   await props.store.sendPrompt(targetSessionId, text, attachments);
 }
 
@@ -1410,7 +1410,7 @@ function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   return true;
 }
 
-defineExpose({ focusInput, fillPrompt });
+defineExpose({ focusInput, fillPrompt, scrollToBottom: pinToBottom });
 </script>
 
 <style lang="scss" scoped>

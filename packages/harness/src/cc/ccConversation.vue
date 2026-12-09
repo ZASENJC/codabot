@@ -75,7 +75,7 @@
         <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
       </div>
 
-      <div v-else class="ccMessageList">
+      <div v-else ref="messageListRef" class="ccMessageList">
         <button v-if="conv?.hasMore" type="button" class="ccOlder" :disabled="conv.loadingOlder" @click="store.loadOlder()">
           {{ conv.loadingOlder ? "正在载入…" : "载入更早的消息" }}
         </button>
@@ -461,6 +461,7 @@ import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import { useComposerExpand } from "../rows/composerExpand";
+import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
@@ -514,6 +515,7 @@ const syncStore = useSyncStore();
 const connector = useConnectFlow(remote);
 
 const scrollRef = ref<HTMLElement>();
+const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
@@ -536,7 +538,13 @@ interface CcOutgoing {
   uploaded?: string[];
 }
 const conflict = ref<CcOutgoing | null>(null);
-const stickToBottom = ref(true);
+const { following: stickToBottom, scrollToEnd, pinToBottom, onScroll } = useBottomFollow({
+  scrollRef,
+  contentRef: messageListRef,
+  onReachTop: () => {
+    if (conv.value?.hasMore) void props.store.loadOlder();
+  },
+});
 
 const session = computed(() => props.store.activeSession.value);
 const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
@@ -1468,30 +1476,33 @@ function formatTokens(value: number) {
 
 // —— 贴底跟随 ——
 
-function onScroll() {
-  const el = scrollRef.value;
-  if (!el) return;
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-  if (el.scrollTop < 40 && conv.value?.hasMore) void props.store.loadOlder();
-}
+watch(
+  () => props.store.activeSessionId.value,
+  () => {
+    pinToBottom();
+  },
+  { immediate: true, flush: "post" },
+);
+
+watch(
+  () => [conv.value?.path, conv.value?.generation, conv.value?.loading] as const,
+  ([path, _generation, loading], [prevPath, _prevGeneration, prevLoading]) => {
+    if (!stickToBottom.value) return;
+    if ((!loading && prevLoading) || (path && path !== prevPath)) pinToBottom();
+  },
+  { flush: "post" },
+);
 
 watch(
   () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, liveTool.value?.lines.length],
   () => {
-    if (!stickToBottom.value) return;
-    void nextTick(() => {
-      const el = scrollRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
+    if (stickToBottom.value) scrollToEnd();
   },
+  { flush: "post" },
 );
 
 watch(draftSlotKey, (next, previous) => {
-  stickToBottom.value = true;
-  void nextTick(() => {
-    const el = scrollRef.value;
-    if (el && stickToBottom.value) el.scrollTop = el.scrollHeight;
-  });
+  pinToBottom();
   const pending = conflict.value;
   conflict.value = null;
   dismissedSuggestion.value = "";
@@ -1544,7 +1555,7 @@ onBeforeUnmount(() => {
   if (leaving) drafts.set(draftSlotKey.value, leaving);
 });
 
-defineExpose({ focusInput, fillPrompt });
+defineExpose({ focusInput, fillPrompt, scrollToBottom: pinToBottom });
 </script>
 
 <style lang="scss" scoped>

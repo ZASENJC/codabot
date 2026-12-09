@@ -161,7 +161,9 @@
 
     &::-webkit-scrollbar { width: 5px; }
     &::-webkit-scrollbar-track { background: transparent; }
-    &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
+    &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--harnessScrollbarThumb, transparent); }
+    &::-webkit-scrollbar-thumb:hover,
+    &::-webkit-scrollbar-thumb:active { background: var(--harnessScrollbarThumbHover, transparent); }
   }
 
   .harnessActionsDrawer {

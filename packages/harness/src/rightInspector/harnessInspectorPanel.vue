@@ -375,9 +375,6 @@ defineExpose({
       padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace24);
       overflow-y: auto;
       overscroll-behavior: contain;
-      scrollbar-width: none;
-
-      &::-webkit-scrollbar { display: none; }
 
       .memoryPreviewNote {
         display: flex;

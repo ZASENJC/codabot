@@ -413,6 +413,7 @@ defineExpose({
     return Boolean(draft && (draft.prompt.trim() || draft.attachments.length || draft.mentionedIds.length));
   },
   focusInput: () => input.value?.focus(),
+  scrollToBottom: () => list.value?.scrollToBottom(),
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>

@@ -726,6 +726,7 @@ import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal from "./harnessSearchModal.vue";
 import { availableSlashActions, type HarnessCommandId } from "./slashActions";
+import { installScrollReveal } from "./scrollReveal";
 import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
@@ -931,8 +932,8 @@ const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.val
 const activeKernel = ref<HarnessKernelId>("codacli");
 const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
 const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy";
-const acpViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean }>();
-const ccViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean }>();
+const acpViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean; scrollToBottom?: () => void }>();
+const ccViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean; scrollToBottom?: () => void }>();
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
@@ -1320,6 +1321,7 @@ const rightDockStyle = computed<Record<string, string> | undefined>(() =>
 
 let narrowQuery: MediaQueryList | undefined;
 let workspaceObserver: ResizeObserver | undefined;
+let disposeScrollReveal: (() => void) | undefined;
 let activeResize: ActiveResizeState | null = null;
 let resizeRafId: number | null = null;
 
@@ -2044,12 +2046,14 @@ function onSelectSession(file: string) {
     activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
     ccStore.select(tui.sessionId);
     remoteSession.start();
+    void nextTick(() => ccViewRef.value?.scrollToBottom?.());
     return;
   }
   const acpId = parseAcpFileKey(file);
   if (acpId && currentDirectory.value) {
     activeKernel.value = "acp:agy";
     void acpStore.openSession(currentDirectory.value, acpId);
+    void nextTick(() => acpViewRef.value?.scrollToBottom?.());
     return;
   }
   activeKernel.value = "codacli";
@@ -2540,9 +2544,7 @@ function applyPulseTarget(target: HarnessPulseTarget) {
   activeKernel.value = "codacli";
   if (target.sessionId && currentDirectory.value) {
     if (agentState.initialized && !agentState.loading && !agentState.historyLoading) {
-      if (agentState.sessionFile !== target.sessionId) {
-        void agentView.value?.selectConversation?.(target.sessionId);
-      }
+      void agentView.value?.selectConversation?.(target.sessionId);
     } else {
       pendingProjectAction.value = { kind: "select", directory: currentDirectory.value, file: target.sessionId };
     }
@@ -2743,9 +2745,11 @@ watch(
         activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
         ccStore.select(tui.sessionId);
         remoteSession.start();
+        void nextTick(() => ccViewRef.value?.scrollToBottom?.());
       } else if (acpId) {
         activeKernel.value = "acp:agy";
         void acpStore.openSession(dir, acpId);
+        void nextTick(() => acpViewRef.value?.scrollToBottom?.());
       } else {
         activeKernel.value = "codacli";
         if (agentState.sessionFile !== action.file) {
@@ -2816,6 +2820,7 @@ onMounted(() => {
     narrowQuery.addEventListener("change", syncNarrowMedia);
   }
   window.addEventListener("keydown", onWindowKeydown);
+  if (pageRef.value) disposeScrollReveal = installScrollReveal(pageRef.value);
   if (!isGuidePreview.value) {
     void Promise.all([remoteSession.refresh(), syncStore.load(), ccStore.load()]).then(() => {
       // 已有连接、终端或同步绑定时常驻事件流，使顶栏连接数与同步状态实时更新；否则等用户打开远程标签再连。
@@ -2877,6 +2882,8 @@ onBeforeUnmount(() => {
   activeResize = null;
   resizingSide.value = null;
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
+  disposeScrollReveal?.();
+  disposeScrollReveal = undefined;
   workspaceObserver?.disconnect();
   kernelSwitchObserver?.disconnect();
   kernelSwitchObserver = undefined;
@@ -2909,6 +2916,44 @@ onBeforeUnmount(() => {
 
   &.standalone {
     --harnessTopGutter: max(var(--uiSpace12), var(--windowControlsTop, 0px), var(--windowInsetTop, 0px));
+  }
+
+  // 三栏与内部滚动容器去掉固定滚动条，仅在用户滚动或拖动滑块时显现（由 scrollReveal.ts 切换内联变量与属性）。
+  // 单行水平标签栏与面包屑（tabButtons / tabStrip / breadcrumbs / sessionBar / crumbs）选择器权重更高，仍保持隐藏。
+  :deep(*) {
+    --harnessScrollbarThumb: transparent;
+    --harnessScrollbarThumbHover: transparent;
+  }
+
+  :deep(*::-webkit-scrollbar) {
+    width: 6px;
+    height: 6px;
+  }
+
+  :deep(*::-webkit-scrollbar-track),
+  :deep(*::-webkit-scrollbar-corner) {
+    background-color: transparent;
+  }
+
+  :deep(*::-webkit-scrollbar-thumb) {
+    border-radius: var(--uiRadiusFull);
+    background-color: var(--harnessScrollbarThumb);
+  }
+
+  :deep(*::-webkit-scrollbar-thumb:hover),
+  :deep(*::-webkit-scrollbar-thumb:active) {
+    background-color: var(--harnessScrollbarThumbHover);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    :deep(*) {
+      scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+
+    :deep(*[data-harness-scrolling="1"]) {
+      scrollbar-color: var(--uiBorderDefault) transparent;
+    }
   }
 
   // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
