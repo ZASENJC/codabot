@@ -28,6 +28,7 @@
     "./modelData": "./src/modelData.ts",
     "./canvas": "./src/canvas.ts",
     "./canvasShortcuts": "./src/canvasShortcuts.ts",
+    "./appShortcuts": "./src/appShortcuts.ts",
     "./workspace": "./src/workspace.ts"
   },
   "scripts": {

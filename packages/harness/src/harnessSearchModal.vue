@@ -159,7 +159,7 @@ import {
 import { formatShortPath, formatShortTime, mediaKindForPath, projectBaseName, splitFilePath } from "./format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "./host";
 
-import type { availableSlashActions, HarnessCommandId } from "./slashActions";
+import { harnessCommandShortcuts, type availableSlashActions, type HarnessCommandId } from "./slashActions";
 
 export type SearchCategory = "commands" | "files" | "conversations" | "projects";
 
@@ -206,6 +206,7 @@ const previewFiles = [
 const {
   useWorkspaceFiles,
   isMediaFile,
+  appShortcutHint,
   components: { spinnerIcon, modalDialog, dropdownMenu, dropdownItem },
 } = useHost();
 
@@ -282,7 +283,7 @@ function matchesTokens(haystack: string, needle: string): boolean {
 }
 
 const commandItems = computed<PaletteResultItem[]>(() => {
-  const list: { id: HarnessCommandId; title: string; subtitle: string; keywords: string; icon: Component; shortcut?: string; hidden?: boolean }[] = [
+  const list: { id: HarnessCommandId; title: string; subtitle: string; keywords: string; icon: Component; hidden?: boolean }[] = [
     ...props.actions.map(action => ({ ...action, subtitle: action.description })),
     { id: "pickDirectory", title: "打开项目文件夹…", subtitle: "添加或切换本地代码目录", keywords: "open folder project add", icon: IconFolderPlus },
     { id: "refreshSessions", title: "刷新工程与会话列表", subtitle: "重新读取所有工程的历史对话", keywords: "refresh reload sync", icon: IconRefresh },
@@ -315,7 +316,6 @@ const commandItems = computed<PaletteResultItem[]>(() => {
       subtitle: "专注审阅 Diff 与代码编辑",
       keywords: "maximize focus fullscreen",
       icon: props.inspectorMaximized ? IconArrowsMinimize : IconArrowsMaximize,
-      shortcut: "⌘⇧M",
       hidden: Boolean(props.effectiveNarrow),
     },
   ];
@@ -323,15 +323,18 @@ const commandItems = computed<PaletteResultItem[]>(() => {
   const q = normalizedQuery.value;
   return list
     .filter(item => !item.hidden && matchesTokens(`${item.title} ${item.subtitle} ${item.keywords}`, q))
-    .map(item => ({
-      key: `cmd:${item.id}`,
-      icon: item.icon,
-      title: item.title,
-      subtitle: item.subtitle,
-      meta: item.shortcut,
-      metaBadge: Boolean(item.shortcut),
-      run: () => emit("runCommand", item.id),
-    }));
+    .map(item => {
+      const shortcut = appShortcutHint?.(harnessCommandShortcuts[item.id]) || undefined;
+      return {
+        key: `cmd:${item.id}`,
+        icon: item.icon,
+        title: item.title,
+        subtitle: item.subtitle,
+        meta: shortcut,
+        metaBadge: Boolean(shortcut),
+        run: () => emit("runCommand", item.id),
+      };
+    });
 });
 
 const conversationItems = computed<PaletteResultItem[]>(() => {

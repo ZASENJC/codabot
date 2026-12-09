@@ -50,7 +50,7 @@
           :class="{ active: maximized }"
           :aria-pressed="Boolean(maximized)"
           :aria-label="maximized ? '还原三栏视图' : '一键放大文稿/检视区'"
-          :title="maximized ? '还原三栏视图 (Cmd/Ctrl+Shift+M)' : '一键放大 (Cmd/Ctrl+Shift+M)'"
+          :title="`${maximized ? '还原三栏视图' : '一键放大'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
           @click="emit('toggleMaximize')">
           <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
           <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
@@ -129,7 +129,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   IconArrowsExchange,
   IconArrowsMaximize,
@@ -195,7 +195,8 @@ const emit = defineEmits<{
   treeRefresh: [];
 }>();
 
-const { components: { memoryPanel } } = useScienceHost();
+const { appShortcutHint, components: { memoryPanel } } = useScienceHost();
+const maximizeHint = computed(() => appShortcutHint?.("science.toggleMaximize") ?? "");
 const paperRef = ref<InstanceType<typeof paperInspector>>();
 const markdownRef = ref<InstanceType<typeof markdownInspector>>();
 const ocrWorkflowRef = ref<InstanceType<typeof ocrWorkflowInspector>>();
