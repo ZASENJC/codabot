@@ -45,6 +45,7 @@
 - [Coda News 立项与架构设计](./newsDesign.md)：N0 立项定稿（`N-D1`～`N-D12`）及 N1 桌面内置模块 MVP 随 `v0.2.1` 合入 `dev`，面向 vibe coding / AI 编程间隙的科技与 AI 情报伴侣模块，涵盖 `/news` 一级入口与全局右侧伴随抽屉双形态、`apps/news` 公开只读边缘聚合与 `crates/codaNews` 本地 SQLite/RSS 混合架构、X 仅走云端合规供源、早晚报刊物感与三口吻按需 AI 锐评、Harness Agent 脉搏条与只预填不发送联动及 N1–N3 路线。
 - [Coda Bot Android 重构立项设计（卡牌舞台 MVP）](./mobileCodaDesign.md)：MA1 卡牌舞台 MVP 与 MA2 本机真机修复已合入 `dev`（Android 16 真机已完成冷启动、生命周期重开、全量舞台与设置交互、长按语音三态及流式保活实测，线上账号主力机自动接力待联机验收）。按当前单 Rust 宿主架构重做 Android：MVP 只做 Coda 对话，一屏卡牌舞台取代页面栈（底部卡牌带滑到中央即选中会话、常驻辉光输入浮岛），长按输入框进入跟随声波的辉光语音胶囊（松开发送、左取消、右转文字，Android 原生语音识别），登录后自动接力主力机、未接力用本机宿主，以及 Android 目标的桌面专用模块条件编译。
 - [客户端诊断日志立项设计（LG1–LG4）](./diagnosticLogDesign.md)：LG1–LG4 已合入 `dev`，待实机验收。后端统一用 `tracing` 写入数据目录 `logs/`（按天切分、7 天 / 50 MB 封顶、写盘前脱敏、只存本机），worker 与更新助手日志并入，5xx 带请求编号，反馈附带后端问题，设置「隐私 → 诊断日志」可导出、清空与临时开详细日志。
+- [Coda Bot 群聊架构设计（无主持 / 实时共享房间）](./botGroupChatDesign.md)：设计已确认，规划中。彻底移除群主持 / Router，改为显式 `@` 直达与未 `@` 全员并行自决、两段式 `2s/15s` 防抖合并、共享 Room Log 实时增量注入、成员独立配置与独立 FIFO 队列、强制 `replyTo` 引用、任务前必先应答与 C1 `replyInGroup` 中途回话、`interruptGroupMember` 强行打断重定向与过时标记、180s 短超时 `askUser`、4 层 / 48 条原子级联护栏、5 项全仓通用底层底座及 V2 C2 异步后台任务预留。
 
 ## 主目录、应用、Crate 与包说明
 
