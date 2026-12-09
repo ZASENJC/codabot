@@ -14,6 +14,7 @@ pub mod bot;
 mod compat;
 mod connection;
 mod desktop;
+mod diagnostics;
 mod fetchModels;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod ffmpeg;
@@ -766,6 +767,8 @@ enum Route {
     Desktop(desktop::Op),
     /// N4-C：桌面更新。
     Update(update::Op),
+    /// 诊断日志（8 条，仅本机应用页面）。
+    Diagnostics(diagnostics::Op),
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
@@ -922,6 +925,9 @@ impl Route {
                     if let Some(op) = ocr::Op::lookup(method, other) {
                         return Some(Self::Ocr(op));
                     }
+                    if let Some(op) = diagnostics::Op::lookup(method, other) {
+                        return Some(Self::Diagnostics(op));
+                    }
                     if let Some(op) = music::Op::lookup(method, other) {
                         return Some(Self::Music(op));
                     }
@@ -1031,6 +1037,7 @@ impl Route {
             Self::Music(op) => op.noStore(),
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
+            Self::Diagnostics(_) => true,
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
             #[cfg(feature = "harness")]
@@ -1142,10 +1149,16 @@ impl ControlRoutes {
         source: RequestSource,
         appPage: bool,
     ) -> Response {
-        match self.lookup(request.method(), request.uri().path()) {
+        let (method, path, started) = (
+            request.method().clone(),
+            request.uri().path().to_owned(),
+            std::time::Instant::now(),
+        );
+        let response = match self.lookup(request.method(), request.uri().path()) {
             Some(route) => self.serve(route, request, source, appPage).await,
             None => self.dispatch.handleVerified(request, source, appPage).await,
-        }
+        };
+        observe(&method, &path, started, response)
     }
 
     async fn serve(
@@ -1208,6 +1221,10 @@ impl ControlRoutes {
                 .await
                 .map(renderOut),
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
+            Route::Diagnostics(op) => self
+                .diagnosticsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
@@ -1329,15 +1346,21 @@ impl ControlRoutes {
         let Fail { mut error, data } = fail;
         error.message = self.locale.translate(language, &error.message);
         match data {
-            Some(payload) => (
-                error.status,
-                Json(json!({
-                    "code": error.status.as_u16(),
-                    "data": payload,
-                    "message": error.message,
-                })),
-            )
-                .into_response(),
+            Some(payload) => {
+                let mut response = (
+                    error.status,
+                    Json(json!({
+                        "code": error.status.as_u16(),
+                        "data": payload,
+                        "message": error.message,
+                    })),
+                )
+                    .into_response();
+                if let Some(code) = error.code {
+                    response.extensions_mut().insert(crate::turn::ErrorCode(code));
+                }
+                response
+            }
             None => error.response(),
         }
     }
@@ -1373,6 +1396,18 @@ impl ControlRoutes {
     ) -> Result<Out, Fail> {
         devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         desktop::handle(op, &self.control, caller, parts, body).await
+    }
+
+    async fn diagnosticsRoute(
+        &self,
+        op: diagnostics::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
+        let input = input(parts, body).await?;
+        diagnostics::handle(op, caller, &input).await
     }
 
     async fn updateRoute(
@@ -1641,6 +1676,7 @@ impl ControlRoutes {
             | Route::Music(_)
             | Route::Desktop(_)
             | Route::Update(_)
+            | Route::Diagnostics(_)
             | Route::Ai(_)
             | Route::Browser(_)
             | Route::Plugins(_)
@@ -1718,6 +1754,43 @@ async fn input(parts: &axum::http::request::Parts, body: Body) -> Result<Map<Str
     }
 }
 
+const slowRequest: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 原生路由总入口：5xx 与慢请求写诊断日志，5xx 响应带请求编号供反馈对照（`docs/diagnosticLogDesign.md` §8.1）。
+/// 只记方法、路径（不含查询串）、状态码、耗时与错误码，不记请求与响应正文。
+fn observe(
+    method: &Method,
+    path: &str,
+    started: std::time::Instant,
+    mut response: Response,
+) -> Response {
+    let status = response.status();
+    let elapsedMs = started.elapsed().as_millis() as u64;
+    if status.is_server_error() {
+        let requestId = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
+        let code = response
+            .extensions()
+            .get::<crate::turn::ErrorCode>()
+            .map(|code| code.0.clone());
+        tracing::error!(
+            %method,
+            path,
+            status = status.as_u16(),
+            elapsedMs,
+            code = code.as_deref().unwrap_or("-"),
+            requestId = %requestId,
+            "接口返回 {}",
+            status.as_u16()
+        );
+        if let Ok(value) = HeaderValue::from_str(&requestId) {
+            response.headers_mut().insert("x-coda-request-id", value);
+        }
+    } else if started.elapsed() >= slowRequest {
+        tracing::info!(%method, path, status = status.as_u16(), elapsedMs, "慢请求");
+    }
+    response
+}
+
 impl NativeRoutes for ControlRoutes {
     fn switching(&self, acceptLanguage: Option<&str>) -> Response {
         self.inner.switching(acceptLanguage)
@@ -1730,12 +1803,19 @@ impl NativeRoutes for ControlRoutes {
         request: Request,
         origin: PageOrigin,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
-        match self.lookup(request.method(), request.uri().path()) {
-            Some(route) => {
-                Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
-            }
-            None => self.inner.handle(request, origin),
-        }
+        let (method, path, started) = (
+            request.method().clone(),
+            request.uri().path().to_owned(),
+            std::time::Instant::now(),
+        );
+        let response: Pin<Box<dyn Future<Output = Response> + Send + '_>> =
+            match self.lookup(request.method(), request.uri().path()) {
+                Some(route) => {
+                    Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
+                }
+                None => self.inner.handle(request, origin),
+            };
+        Box::pin(async move { observe(&method, &path, started, response.await) })
     }
     fn handleRemote(
         &self,

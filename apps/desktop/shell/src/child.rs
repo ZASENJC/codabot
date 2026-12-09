@@ -73,7 +73,7 @@ impl Backend {
             },
         ) {
             if let Err(stopErr) = self.stop() {
-                eprintln!("导航失败后停止桌面宿主出错：{stopErr}");
+                tracing::warn!("导航失败后停止桌面宿主出错：{stopErr}");
             }
             return Err(io::Error::other(err));
         }

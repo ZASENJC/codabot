@@ -54,7 +54,7 @@
 ### 2.3 凭据隔离与钥匙串硬错误准则
 
 1. **明文凭据绝不出 Rust**：桌面 SSO 令牌（`DesktopAccountAuthority`）、离线自定义供应商 API Key（`OfflineProviderStore`）、局域网自签 TLS 私钥（`LanTlsManager`）、插件外部账号凭据（`Vault::plugin`）及远端 A2A 凭据统一存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service，支持 4096 B 透明分片）。
-2. **磁盘只存非机密元数据**：`data/` 下对应 JSON（如 `vaultState*.json`、`lanTlsVault.json`）仅保存非机密元数据与 43 字符随机 opaque handle。严禁新增任何形式的 `getToken` 接口，严禁将明文密钥传入 WebView、QuickJS、事件流、会话历史或日志。
+2. **磁盘只存非机密元数据**：`data/` 下对应 JSON（如 `vaultState*.json`、`lanTlsVault.json`）仅保存非机密元数据与 43 字符随机 opaque handle。严禁新增任何形式的 `getToken` 接口，严禁将明文密钥传入 WebView、QuickJS、事件流、会话历史或日志。客户端诊断日志（`coda_core::diagnostics`，数据目录 `logs/`）写盘前统一脱敏，且只记状态与错误、不记对话与文件内容，规则见 `docs/diagnosticLogDesign.md` §5。
 3. **故障直接报错、禁止降级**：钥匙串不可用、未解锁或权限被拒时，必须直接返回明确错误码（`503`/`401`/`403`/`409`），**严禁静默回退到内存明文或旧版加密文件**。
 
 ### 2.4 存储根、工程租约与 `WriteQueue` 锁规范

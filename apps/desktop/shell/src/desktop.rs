@@ -39,7 +39,7 @@ fn install_or_start(
 ) {
     match app.state::<update::Updater>().install_staged(app, staged) {
         Ok(()) => return,
-        Err(fault) => eprintln!(
+        Err(fault) => tracing::warn!(
             "啟動時安裝 {} 未完成，照常啟動：{fault:?}",
             staged.version()
         ),
@@ -49,7 +49,7 @@ fn install_or_start(
         .startWithHidden(app, layout, startHidden)
     {
         app.state::<window::splash::Splash>().cancel_now(app);
-        eprintln!("桌面服務啟動失敗：{error}");
+        tracing::error!("桌面服務啟動失敗：{error}");
         let app_name = crate::native::currentAppName();
         app.dialog()
             .message(format!("無法啟動 {app_name}：{error}"))
@@ -57,6 +57,30 @@ fn install_or_start(
             .kind(MessageDialogKind::Error)
             .blocking_show();
         app.exit(1);
+    }
+}
+
+fn initDiagnostics(app: &AppHandle, layout: &layout::Layout) {
+    let Ok((roots, _, _)) = layout.resolve_data_roots() else {
+        return;
+    };
+    let version = app.package_info().version.to_string();
+    let options = coda_core::diagnostics::Options {
+        dir: roots.data.join("logs"),
+        home: layout::user_home_dir().ok(),
+        totalBytes: coda_core::diagnostics::desktopTotalBytes,
+        development: cfg!(debug_assertions),
+        trackExit: true,
+        version: version.clone(),
+    };
+    if coda_core::diagnostics::init(options).is_ok() {
+        tracing::info!(
+            version,
+            product = crate::native::currentAppProduct(),
+            os = std::env::consts::OS,
+            arch = std::env::consts::ARCH,
+            "Coda 启动"
+        );
     }
 }
 
@@ -79,6 +103,8 @@ pub(crate) fn run(options: crate::LaunchOptions) {
         std::env::remove_var("CODA_SMOKE_ISOLATED");
     }
     let layout = layout::Layout::load().expect("無法辨識桌面安裝位置");
+    // tauri 生成的上下文代码内含 eprintln!，不是本仓库的日志点。
+    #[allow(clippy::disallowed_macros)]
     let mut context = tauri::generate_context!();
     if cfg!(debug_assertions) || smoke {
         context.config_mut().identifier.push_str(if cfg!(debug_assertions) {
@@ -123,6 +149,8 @@ pub(crate) fn run(options: crate::LaunchOptions) {
         )
         .setup(move |app| {
             let handle = app.handle();
+            // 单实例已确立：此后本进程是该数据目录日志的唯一写入者。
+            initDiagnostics(handle, &layout);
             #[cfg(target_os = "macos")]
             window::menu::install(handle)?;
             #[cfg(not(debug_assertions))]
@@ -188,8 +216,9 @@ pub(crate) fn run(options: crate::LaunchOptions) {
         RunEvent::Exit => {
             app.state::<window::splash::Splash>().cancel_now(app);
             if app.state::<child::Backend>().isRunning() {
-                eprintln!("桌面宿主在退出确认前结束");
+                tracing::warn!("桌面宿主在退出确认前结束");
             }
+            coda_core::diagnostics::markCleanExit();
         }
         _ => (),
     });

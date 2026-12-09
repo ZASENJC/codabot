@@ -200,7 +200,7 @@ async fn runTick(
     {
         Ok(Ok(items)) => items,
         Ok(Err(err)) => {
-            eprintln!("例行任务读取登记失败：{}", err.message);
+            tracing::warn!("例行任务读取登记失败：{}", err.message);
             return;
         }
         Err(_) => return,
@@ -461,8 +461,10 @@ async fn fireTimer(
         return;
     }
     let (timer, lastRunAt) = claimed;
+    tracing::info!(timer = id, "例行任务触发");
     if let Err(err) = runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt).await
     {
+        tracing::warn!(timer = id, busy = err.busy, "例行任务未能执行：{}", err.message);
         let storePatch = store.clone();
         let filePatch = file.to_owned();
         let _ = tokio::task::spawn_blocking(move || {

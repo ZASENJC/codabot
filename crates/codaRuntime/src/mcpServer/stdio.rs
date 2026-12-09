@@ -7,6 +7,8 @@
 //!   每次工具调用最长等待 30 分钟，禁用客户端响应缓存以始终读取最新目录与内容；
 //! - stdout 只传 MCP JSON-RPC 消息，错误与帮助只写 stderr；
 //! - 兼容 `2025-03-26`、`2025-06-18`、`2025-11-25`（及更早 `2024-11-05`/`2024-10-07`）协议初始化与自动回退。
+// 由外部 MCP 客户端启动：stdout 是协议通道，stderr 归外部客户端，帮助与参数错误照常写终端。
+#![allow(clippy::disallowed_macros)]
 
 use super::handler::supportedVersions;
 use crate::dispatch::LocaleService;

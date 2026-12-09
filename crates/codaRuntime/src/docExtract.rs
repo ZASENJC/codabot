@@ -584,7 +584,7 @@ mod desktopWorker {
     use std::{
         io::{Read, Write},
         panic::{AssertUnwindSafe, catch_unwind},
-        process::{Command, Stdio},
+        process::Command,
         time::{Duration, Instant},
     };
 
@@ -953,6 +953,9 @@ mod desktopWorker {
             std::io::pipe().map_err(|_| ExtractError::unavailable())?;
         let (mut stdoutReader, stdoutWriter) =
             std::io::pipe().map_err(|_| ExtractError::unavailable())?;
+        let (stderrReader, stderrWriter) =
+            std::io::pipe().map_err(|_| ExtractError::unavailable())?;
+        coda_core::diagnostics::forwardStderr("docExtract", stderrReader);
 
         let mut command = Command::new(exe);
         command
@@ -961,7 +964,7 @@ mod desktopWorker {
             .env("RAYON_NUM_THREADS", "2")
             .stdin(stdinReader)
             .stdout(stdoutWriter)
-            .stderr(Stdio::null());
+            .stderr(stderrWriter);
         #[cfg(windows)]
         for key in ["SYSTEMROOT", "SystemRoot", "WINDIR"] {
             if let Some(val) = std::env::var_os(key) {
@@ -1082,6 +1085,9 @@ mod desktopWorker {
             .map_err(|_| ExtractError::docFailed(name, "文档内容损坏或无法解析"))?
             .map_err(|_| ExtractError::docFailed(name, "文档内容损坏或无法解析"))?;
 
+        if !status.success() {
+            tracing::warn!(exitCode = ?status.code(), "文档解析进程异常退出");
+        }
         if status.code() == Some(workerOomExitCode) {
             return Err(ExtractError::docFailed(
                 name,

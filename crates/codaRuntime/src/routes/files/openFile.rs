@@ -55,6 +55,17 @@ fn opener(op: Op, path: &Path) -> Command {
     }
 }
 
+/// 在系统文件管理器中打开目录（诊断日志文件夹等宿主自有目录，调用方负责授权）。
+pub(crate) fn openDirectory(path: &Path) -> std::io::Result<()> {
+    let mut child = opener(Op::FileOpen, path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<Out, Fail> {
     if cfg!(target_os = "android") {
         return Err(forbidden("移动端不支持直接打开本地文件"));

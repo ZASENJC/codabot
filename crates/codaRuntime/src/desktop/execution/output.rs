@@ -127,7 +127,7 @@ impl DriverHost for OutputHost {
                 summary,
             )
         {
-            eprintln!("整理压缩摘要失败：{e}");
+            tracing::warn!("整理压缩摘要失败：{e}");
         }
     }
 }

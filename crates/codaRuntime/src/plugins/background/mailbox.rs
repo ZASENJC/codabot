@@ -1060,7 +1060,7 @@ impl MailboxBackground {
                 if err.code.as_str() == "EBUSY" || err.status == 409 {
                     *this.nextPollAt.lock() = None;
                 } else {
-                    eprintln!("邮箱提醒检查失败（{}）", err.code.as_str());
+                    tracing::warn!("邮箱提醒检查失败（{}）", err.code.as_str());
                 }
             }
             *this.polling.lock() = false;

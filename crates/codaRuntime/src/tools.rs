@@ -376,7 +376,7 @@ impl ToolCatalog {
                 && checkSource(item.name(), builtin.then_some(plugin.as_str()), rules).is_err()
                 && rejected.insert(plugin)
             {
-                eprintln!(
+                tracing::warn!(
                     "插件「{plugin}」不是受信发行身份却提供了保留工具名「{}」（内置插件被改写？），本插件暂不可用",
                     item.name()
                 );

@@ -7,6 +7,14 @@ static workerAlloc: coda_runtime::docExtract::BoundedWorkerAlloc =
     coda_runtime::docExtract::BoundedWorkerAlloc::new();
 
 fn main() {
+    // worker 子进程（参数均以 `--coda-` 开头）只把日志写到 stderr，由父进程并入主日志。
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--coda-")))
+    {
+        coda_core::diagnostics::initStderr();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(code) = coda_runtime::plugins::tryRunCompilerWorker() {
         std::process::exit(code);

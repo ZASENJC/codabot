@@ -15,7 +15,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ### `POST /report`
 
-请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检），文本与日志部分上限 64 KB，可选附最多 4 张图片（单张解码 ≤ 512 KB、总图 ≤ 2 MB，校验 PNG/JPEG/WebP/GIF 魔数，请求体总上限 3 MB）。字段结构以 `src/report.ts` 的 `parseReport()` 为准，客户端在 `feedback.ts` 的 `buildFeedbackReport()` 里构造，两边同时改。
+请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检），文本与日志部分上限 64 KB，可选附最多 4 张图片（单张解码 ≤ 512 KB、总图 ≤ 2 MB，校验 PNG/JPEG/WebP/GIF 魔数，请求体总上限 3 MB）。字段结构以 `src/report.ts` 的 `parseReport()` 为准，客户端在 `feedback.ts` 的 `buildFeedbackReport()` 里构造，两边同时改。本机客户端会把宿主诊断日志里最近的 error / warn 合并进 `logs`（契约不变，级别仍只用 `error` / `warn`）：这类条目的 `message` 以来源前缀开头，`[rust <模块>]` 是宿主 Rust 代码，`[worker:<名> stderr]` 是插件编译、文档解析、远程桌面子进程的输出，`[rust panic]` 是 panic（更新助手自己的 `update.log` 不进反馈，只在导出的诊断日志里；助手失败时外壳另记一条 `[rust coda_desktop_lib::update]`）；没有前缀的是前端自己的记录。5xx 失败请求会带「请求编号」，与用户导出的诊断日志对应。
 
 入库成功后，仅当客户端显式声明已知悉公开 Issue 同步（`publicIssueSync: true`）时，Worker 才在 5 秒窗口内等待 GitHub Issue 同步完成并返回 Issue 链接供客户端一键跳转；若 GitHub 响应超时或未配置令牌则保留 `pending` 交由 `ctx.waitUntil()` 与定时任务在后台补同步；若触达当日建单/评论上限，或来自未携带 `publicIssueSync: true` 的旧版客户端及升级前历史记录，则直接记为 `skipped` 仅留存私有 D1，不触发公开建单或定时补发。
 

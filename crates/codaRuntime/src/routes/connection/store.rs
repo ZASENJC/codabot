@@ -584,7 +584,7 @@ pub(crate) fn loadStoredConnections(
                             ) {
                                 Ok(_) => savedDirect = Some(conn),
                                 Err(err) => {
-                                    eprintln!(
+                                    tracing::warn!(
                                         "迁移旧配对连接明文令牌覆写失败，放弃该连接：{}",
                                         err.code()
                                     );
@@ -600,7 +600,7 @@ pub(crate) fn loadStoredConnections(
                         }
                     }
                     ParseDirectOutcome::KeychainUnavailable => {
-                        eprintln!("读取已保存配对连接的钥匙串凭据失败，保留原文件");
+                        tracing::warn!("读取已保存配对连接的钥匙串凭据失败，保留原文件");
                         directReadFailed = true;
                     }
                     ParseDirectOutcome::Invalid => {
@@ -614,7 +614,7 @@ pub(crate) fn loadStoredConnections(
             Err(StorageError::NotFound) => {}
             Err(StorageError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                eprintln!("读取已保存的配对连接失败，保留原文件：{}", err.code());
+                tracing::warn!("读取已保存的配对连接失败，保留原文件：{}", err.code());
                 directReadFailed = true;
             }
         }
@@ -633,7 +633,7 @@ pub(crate) fn loadStoredConnections(
         Err(StorageError::NotFound) => None,
         Err(StorageError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
-            eprintln!(
+            tracing::warn!(
                 "读取设备连接状态失败，保持本机独立模式并保留原文件：{}",
                 err.code()
             );
@@ -738,7 +738,7 @@ pub(crate) fn loadStoredConnections(
                                     match writeJsonAtomic(dataDir, connectionFile, &diskVal) {
                                         Ok(rewritten) => Some(rewritten),
                                         Err(err) => {
-                                            eprintln!(
+                                            tracing::warn!(
                                                 "迁移旧设备连接明文令牌覆写失败，保持本机独立模式：{}",
                                                 err.code()
                                             );
@@ -768,7 +768,7 @@ pub(crate) fn loadStoredConnections(
                             }
                         }
                         ParseDirectOutcome::KeychainUnavailable => {
-                            eprintln!("读取已保存连接的钥匙串凭据失败，保持本机独立模式并保留原文件");
+                            tracing::warn!("读取已保存连接的钥匙串凭据失败，保持本机独立模式并保留原文件");
                             manualDisconnect = true;
                         }
                         ParseDirectOutcome::Invalid => {
@@ -778,7 +778,7 @@ pub(crate) fn loadStoredConnections(
                 }
             }
             _ => {
-                eprintln!("设备连接状态文件语法损坏，保持本机独立模式并保留原文件");
+                tracing::warn!("设备连接状态文件语法损坏，保持本机独立模式并保留原文件");
                 manualDisconnect = true;
             }
         }

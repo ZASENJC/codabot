@@ -273,7 +273,7 @@ impl ModelAuthority {
             match self.customEmbedder(modelId).await {
                 Ok(embedder) => Some(embedder),
                 Err(err) => {
-                    eprintln!("[memory] 后台记忆向量索引跳过：{}", err.message);
+                    tracing::warn!("[memory] 后台记忆向量索引跳过：{}", err.message);
                     None
                 }
             }
@@ -281,7 +281,7 @@ impl ModelAuthority {
             let current = match self.account.currentAccount().await {
                 Ok(current) => current,
                 Err(_) => {
-                    eprintln!("[memory] 后台记忆向量索引失败：无法读取账号状态");
+                    tracing::warn!("[memory] 后台记忆向量索引失败：无法读取账号状态");
                     return None;
                 }
             };
@@ -324,7 +324,7 @@ impl ModelAuthority {
             Ok(None) => return,
             Err(err) if err.status == 409 => return,
             Err(err) => {
-                eprintln!("[memory] 后台记忆向量索引预检查失败 (status={}): {}", err.status, err.message);
+                tracing::warn!("[memory] 后台记忆向量索引预检查失败 (status={}): {}", err.status, err.message);
                 return;
             }
         };
@@ -341,7 +341,7 @@ impl ModelAuthority {
                 && let Err(err) = store.indexMemoriesWithLease(embedder, leaseClient)
                 && err.status != 409
             {
-                eprintln!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);
+                tracing::warn!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);
             }
         });
     }

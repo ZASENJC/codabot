@@ -354,7 +354,7 @@ impl MemoryStore {
             if let Some(error) = failed {
                 if state.db.is_some() {
                     state.failedAt = Some(Instant::now());
-                    eprintln!("记忆向量索引失败，稍后重试：{error}");
+                    tracing::warn!("记忆向量索引失败，稍后重试：{error}");
                 }
             } else if state.db.is_some()
                 && state.settings.enabled

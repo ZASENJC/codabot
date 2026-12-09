@@ -669,7 +669,7 @@ fn spawnTaskExecution(ctx: TaskExecContext, delivery: Delivery) {
         let result = match execHandle.await {
             Ok(res) => res,
             Err(joinErr) => {
-                eprintln!("[a2a] 团队任务 {taskId} 后台执行异常中止: {joinErr}");
+                tracing::warn!("[a2a] 团队任务 {taskId} 后台执行异常中止: {joinErr}");
                 ExecResult::Task(settlePanic(&server, &taskId, &contextId, runSeq))
             }
         };
@@ -751,7 +751,7 @@ async fn executeTask(ctx: TaskExecContext) -> ExecResult {
                     runner
                 }
                 Err(err) => {
-                    eprintln!("[a2a] 打开团队 {teamName} 失败: {err:#}");
+                    tracing::warn!("[a2a] 打开团队 {teamName} 失败: {err:#}");
                     return settleStartupError(
                         &server,
                         &taskId,
@@ -963,7 +963,7 @@ fn settleTask(
                 }));
                 task.runner = None;
             } else {
-                eprintln!("[a2a] 团队任务 {taskId} 未完成 (status={status}): {text}");
+                tracing::warn!(textChars = text.chars().count(), "[a2a] 团队任务 {taskId} 未完成 (status={status})");
                 task.state = "TASK_STATE_FAILED".into();
                 task.statusText = Some("团队未完成任务".into());
                 task.runner = None;
@@ -974,7 +974,7 @@ fn settleTask(
                 task.state = "TASK_STATE_CANCELED".into();
                 task.statusText = Some("任务已取消".into());
             } else {
-                eprintln!("[a2a] 团队任务 {taskId} 执行失败: {err:#}");
+                tracing::warn!("[a2a] 团队任务 {taskId} 执行失败: {err:#}");
                 task.state = "TASK_STATE_FAILED".into();
                 task.statusText = Some("团队执行失败".into());
             }

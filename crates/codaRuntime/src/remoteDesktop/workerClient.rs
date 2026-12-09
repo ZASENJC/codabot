@@ -300,8 +300,11 @@ impl Drop for ManagedChild {
 
 fn buildIsolatedCommand(arg: &str) -> Result<Command, String> {
     let exe = std::env::current_exe().map_err(|_| "无法定位当前宿主机可执行文件".to_owned())?;
+    let (stderrReader, stderrWriter) =
+        std::io::pipe().map_err(|_| "无法创建远控工作进程输出管道".to_owned())?;
+    coda_core::diagnostics::forwardStderr("remoteDesktop", stderrReader);
     let mut command = Command::new(exe);
-    command.arg(arg).env_clear().stderr(Stdio::null());
+    command.arg(arg).env_clear().stderr(stderrWriter);
     for key in allowedEnvKeys {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -414,6 +417,7 @@ fn runProbeBlocking() -> ProbeResult {
     }
 
     if !exitedInTime || exitCode != Some(0) || rawOutput.is_empty() {
+        tracing::warn!(exitedInTime, exitCode = ?exitCode, "远控能力探测进程未正常结束");
         return fallbackProbeResult();
     }
 
@@ -523,6 +527,9 @@ impl WorkerSession {
 
                 let exitCode = waitBrieflyAndReap(&childReader, gracefulStopTimeout);
                 let expectedStop = stoppingReader.load(Ordering::Acquire);
+                if !expectedStop {
+                    tracing::warn!(exitCode = ?exitCode, "远控工作进程意外退出");
+                }
                 let _ = eventTx.send(WorkerEvent::Exited {
                     unexpected: !expectedStop,
                     exitCode,

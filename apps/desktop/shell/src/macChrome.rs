@@ -397,7 +397,7 @@ define_class!(
                             }))
                             .is_err()
                         {
-                            eprintln!("macOS 視窗拖動例外");
+                            tracing::warn!("macOS 視窗拖動例外");
                         }
                     }
                     "titlebarDoubleClick" => {

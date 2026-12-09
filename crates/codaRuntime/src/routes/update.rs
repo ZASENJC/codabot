@@ -598,6 +598,8 @@ fn assertNotDowngrade(local: &LocalUpdateInfo, version: &str) -> Result<(), Upda
 
 fn faultToFail(fault: UpdateFault) -> Fail {
     let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    // 页面只看到概括提示，原因写进诊断日志。
+    tracing::warn!(status = fault.status, "更新失败：{}", fault.message);
     let message = if status.is_server_error() {
         "服务暂时不可用，请稍后再试".into()
     } else {
@@ -607,6 +609,9 @@ fn faultToFail(fault: UpdateFault) -> Fail {
 }
 
 fn aggregateFailures(failures: &[(String, UpdateFault)]) -> Fail {
+    for (message, fault) in failures {
+        tracing::warn!(status = fault.status, "更新源不可用：{message}");
+    }
     let statuses: Vec<u16> = failures.iter().map(|(_, f)| f.status).collect();
     let status = if !statuses.is_empty() && statuses.iter().all(|&s| s == 400) {
         400
@@ -1208,10 +1213,12 @@ pub(super) async fn handle(
         }
         Op::Download => {
             guard::desktopPost(caller)?;
+            tracing::info!("开始下载更新");
             handleDownload(control, &caller.language).await
         }
         Op::Apply => {
             guard::desktopPost(caller)?;
+            tracing::info!("开始安装更新");
             handleApply(control, &caller.language).await
         }
     }

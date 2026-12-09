@@ -2,6 +2,7 @@
 pub mod credentials;
 #[cfg(feature = "desktopAccount")]
 pub mod desktopAccount;
+pub mod diagnostics;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 #[cfg(feature = "lanTls")]
@@ -25,6 +26,7 @@ pub mod oidc;
 #[cfg(feature = "credentials")]
 pub mod origin;
 pub mod path;
+pub mod redact;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "supervisor")]

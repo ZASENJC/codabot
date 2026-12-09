@@ -1,6 +1,6 @@
 # 客户端诊断日志立项设计（LG1–LG4）
 
-> 状态（2026-12-09）：**设计已确认，规划中**（§10 拍板项均按推荐执行）。立项分支 `plan/diagnosticLog`，LG1–LG4 实施中。
+> 状态（2026-12-09）：**LG1–LG4 已实现并合入 `dev`，待实机验收**（§10 拍板项均按推荐执行；立项分支 `plan/diagnosticLog`，Draft PR #74）。实现与本文的出入见 §14。
 
 ## 1. 目标与决策
 
@@ -180,13 +180,13 @@ MCP stdio worker（不写文件，stderr 归外部 MCP 客户端）
 ### 8.2 前端汇入（`LG-D11`）
 
 - `feedback.ts` 的内存缓冲与采集点不变（接力页面、线上 Web 也照旧使用）。
-- 本机页面（桌面 WebView、Android 未连接电脑时的本机模式）另把 `warn`、`error`、`request`、`route` 条目每 2 秒或满 50 条批量发到 `POST /api/diagnostics/logs`；页面隐藏或卸载时用 `navigator.sendBeacon` 补发。发送失败直接丢弃，不重试、不再记录（避免自激）。
+- 本机页面（桌面 WebView、Android 未连接电脑时的本机模式）另把全部条目每 2 秒或满 50 条批量发到 `POST /api/diagnostics/logs`（`error` 记 ERROR，`warn` / `request` 记 WARN，`toast` / `route` 记 INFO）；页面隐藏或卸载时用 `fetch(..., { keepalive: true })` 补发。用被观察前的原始 `fetch` 发送，发送失败直接丢弃，不重试、不再记录（避免自激）；宿主返回 403 / 404 / 503 时本次会话停止汇入。
 - 该路由列入 `relayLocalOnly` 与 `pairedLocalOnly`，只接受本机页面；单次请求 ≤ 64 KB、≤ 100 条，单条截断 4 KB，后端按 `source=web` 写入。
 
 ### 8.3 反馈附带日志（`LG-D12`）
 
 - 本机页面打开反馈弹窗时取一次 `GET /api/diagnostics/recent`：后端最近的 `error` / `warn`（不含前端汇入的条目，前端自带一份），最多 200 条，主目录已替换为 `~`。勾选「附带运行日志」时与前端缓冲按时间合并，从最新往前放，仍受 200 条与 64 KB 上限约束。
-- 反馈收集端是生产服务，契约不变：日志级别只认 `error`、`warn`、`request`、`toast`、`route`，所以后端只带 `error` / `warn`；来源写进消息前缀（如 `[rust coda_runtime::memory::vector]`、`[worker:docExtract stderr]`、`[update codaUpdate]`）。弹窗里「查看将发送的内容」照常显示合并后的全部条目。
+- 反馈收集端是生产服务，契约不变：日志级别只认 `error`、`warn`、`request`、`toast`、`route`，所以后端只带 `error` / `warn`；来源写进消息前缀（如 `[rust coda_runtime::memory::vector]`、`[worker:docExtract stderr]`、`[rust panic]`；`update.log` 不进反馈，助手失败时外壳另记一条）。弹窗里「查看将发送的内容」照常显示合并后的全部条目。
 - 后端不可达或非本机页面时只带前端缓冲（与现状一致）。
 
 ## 9. 设置入口（`LG-D13`）
@@ -196,7 +196,7 @@ MCP stdio worker（不写文件，stderr 归外部 MCP 客户端）
 - **状态行**：「诊断日志只保存在本机，保留 7 天」+ 当前占用（如「3.2 MB」）。
 - **操作**：「打开文件夹」（仅桌面）、「导出」（全部日志按时间拼成一个文本文件 `codaLogs<日期>.log`，经现有 `saveFile()`：桌面弹系统保存对话框，Android 走导出分享）、「清空」（二次确认，清空后继续写新文件）。导出内容已把主目录替换为 `~`。
 - **详细日志**：开关，开启后显示截止时间，24 小时后自动关闭。
-- 对应路由（`/api/diagnostics/*` 共 8 条）：`POST logs`（前端汇入）、`GET recent`（反馈用）、`GET status`、`GET export`、`POST clear`、`POST verbose`、`POST reveal`（仅桌面）、`POST previousexit`（取走上次没有正常退出的记录）。全部要求本机来源的应用页面，并列入 `relayLocalOnly` 与 `pairedLocalOnly`；Android 本机模式经 `mobileLocalApiAllowlist` 放行（`reveal` 除外）。
+- 对应路由（`/api/diagnostics/*` 共 8 条）：`POST logs`（前端汇入）、`GET recent`（反馈用）、`GET status`、`GET export`、`POST clear`、`POST verbose`、`POST reveal`（仅桌面）、`POST previousExit`（取走上次没有正常退出的记录）。全部要求本机来源的应用页面，并列入 `relayLocalOnly` 与 `pairedLocalOnly`；Android 本机模式经 `mobileLocalApiAllowlist` 放行（`reveal` 除外）。
 
 ## 10. 拍板记录（2026-12-09）
 
@@ -228,7 +228,7 @@ MCP stdio worker（不写文件，stderr 归外部 MCP 客户端）
 | --- | --- | --- |
 | **LG1 后端落盘** | `diagnostics` 模块、桌面与 Android 初始化、写盘器与保留清理、统一脱敏、panic 钩子、`eprintln!` 全量迁移、`clippy.toml`、worker stderr 接管、`codaUpdate` 的 `update.log`、路由入口 5xx 记录与 `x-coda-request-id` | `cargo check --workspace --locked`、受影响 crate `cargo clippy --locked`；Linux 无界面跑网关与 worker：人为触发 5xx、worker 退出与 panic 看日志；灌满测试上限看轮换与清理；Windows 正式版构建确认能写日志 |
 | **LG2 前端汇入与反馈** | 汇入路由、`feedback.ts` 批量发送与请求编号、反馈取合并日志、契约登记 | 各包 `typecheck`；反馈弹窗「展开查看完整内容」核对前后端条目与 `~` 替换；接力页面确认不汇入 |
-| **LG3 设置入口** | 「诊断日志」分组、导出、打开文件夹、清空、详细日志 24 小时 | 实机：导出压缩包内容、清空后继续写、详细日志到期自动关闭；Android 导出分享 |
+| **LG3 设置入口** | 「诊断日志」分组、导出、打开文件夹、清空、详细日志 24 小时 | 实机：导出文本内容、清空后继续写、详细日志到期自动关闭；Android 导出分享 |
 | **LG4 关键链路与异常退出** | 按 §5.1 给更新、账号、接力、外部 MCP、Harness 远程、例行任务、媒体任务补日志点；运行中标记与「上次异常退出」提示 | 实机强杀进程后重启看提示与日志；各链路人为断网 / 令牌过期看记录 |
 
 ## 13. 风险与限制
@@ -237,3 +237,20 @@ MCP stdio worker（不写文件，stderr 归外部 MCP 客户端）
 - 脱敏是规则匹配，不保证覆盖所有写法；靠「只存本机 + 发出前主人确认 + 内容红线」三层兜底。
 - 写盘队列满时会丢日志（计数可见），换取不阻塞业务。
 - `eprintln!` 迁移触及约 79 处、跨 5 个 crate，必须一次迁完再上 `clippy.toml`，否则 clippy 会报错。
+
+## 14. 实施记录（2026-12-09）
+
+- **检查**：`cargo clippy --workspace --exclude coda-desktop --locked --all-targets` 通过（新增代码无告警；`routes/workspaceCollab/toolkit.rs` 的 `never_loop` 与另外十余条告警在 `dev` 上已存在，未在本次处理）；`coda-desktop` 在带 GTK 的一次性 Linux 构建容器里单独 `cargo clippy`；`apps/desktop/web` `vue-tsc` 通过；`packages/contracts` `validate:inventory` 通过（新增 8 条路由）。
+- **与设计的出入**：
+  - 根 `Cargo.toml` 没有改：`tracing`、`log`、`chrono` 已在依赖树里，各 crate 直接声明，`Cargo.lock` 只多了依赖行，没有新包。
+  - 前端补发用 `fetch` 的 `keepalive`，不用 `sendBeacon`（`sendBeacon` 不能带 `application/json`，宿主的 JSON 解析会当作空正文）。
+  - 前端全部级别都汇入（含 `toast`），便于对照用户看到的提示。
+  - 一直往终端写的保留处：`桌面服务：http://127.0.0.1:<端口>` 一行（发布前启动检查从 stdout 读端口）、MCP stdio 入口、`codaUpdate` 的 JSON 协议输出、Harness 远端助手、构建脚本与端到端验证，均以 `#[allow(clippy::disallowed_macros)]` 注明原因。
+  - Harness 远程连接只记主机编号、状态码与错误码，不记主机地址与用户名（运行日志在反馈收集端只存私有后台，仍按最少原则）。
+  - worker 子进程在外壳 `main()` 里按「第一个参数以 `--coda-` 开头」统一调用 `initStderr()`；MCP stdio 入口同样只写 stderr，stderr 归外部客户端。
+- **审查后补充**：
+  - panic 消息默认只留前 160 字，并在 `` of ` `` 处截断（切片越界与 `unwrap()` 的消息可能带出被处理的原文），详细日志开启时保留全文；panic 行在队列满时最多等 1 秒再放弃。
+  - 前端汇入防刷屏：页面每分钟最多 120 条、连续重复的消息合并为「上一条重复 N 次」；后端对 `web` 来源再限每分钟 300 条，超出的记一行跳过计数。页面关闭时的 keepalive 补发从最新条目往前装，不超过 60 KB。
+  - 先脱敏再截断；日志目录在运行中被删时自动重建；当天重启或总量清理删掉前面的分片时，接着当天最大的分片号写。
+  - `Route::lookup` 先把路径转成小写再匹配，路由表里写 `/api/diagnostics/previousexit`；前端与契约仍写 `previousExit`。
+- **待实机验收**：Windows / macOS 正式版写日志与轮换、强杀后「上次没有正常退出」提示、设置页导出 / 清空 / 打开文件夹 / 详细日志、Android 本机模式汇入与导出分享、反馈预览里的后端条目。
