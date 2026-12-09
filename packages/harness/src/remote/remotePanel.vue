@@ -798,14 +798,15 @@ watch(
   { immediate: true },
 );
 
-// 标签名用「前台程序 · 目录名」，读不到时退回会话名。
+// 标签名优先用已知的会话标题，缺省退回「前台程序 · 目录名」，再读不到退回会话名。
 function sessionLabel(item: HarnessRemoteTmuxSession) {
-  return [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
+  return item.title?.trim() || [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
 }
 
 function sessionTitle(item: HarnessRemoteTmuxSession) {
+  const proc = [item.command, item.cwd].filter(Boolean).join(" · ");
   const meta = `${item.local ? "本机" : "其他电脑"} · ${item.attachedClients} 个接入 · ${formatActivity(item.lastActivity)}`;
-  return [item.name, item.cwd, meta, "点击接入"].filter(Boolean).join("\n");
+  return [item.title, proc, item.name, meta, "点击接入"].filter(Boolean).join("\n");
 }
 const hostForwards = computed(() => session.forwards.value[hostId.value] ?? []);
 
@@ -1267,13 +1268,13 @@ onBeforeUnmount(() => {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
-    max-width: 160px;
+    max-width: 210px;
     border-radius: var(--uiRadiusSm);
     color: var(--uiTextSecondary);
 
     // 带分支的标签放宽一些；挤不下时先缩标题，分支至少留几个字
     &.withTree {
-      max-width: 224px;
+      max-width: 264px;
     }
     -webkit-user-select: none;
     user-select: none;

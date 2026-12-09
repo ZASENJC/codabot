@@ -580,7 +580,7 @@ if row:
     print("{}\t{}".format(clean(row[0]), clean(row[1])))
 "#;
 
-/// Claude Code 会话标题查询脚本：取最新 `custom-title` / `ai-title`，缺省回退首条可读用户消息。
+/// Claude Code 会话标题查询脚本：优先级 `custom-title` > `ai-title` > 首条可读用户消息（大文件分块按字节扫描，不漏中段标题）。
 const claudeTitlePy: &str = r#"import json, os, re, sys
 
 path = sys.argv[1]
@@ -651,11 +651,12 @@ def user_cand(text):
         return ""
     return first_line(ansi_re.sub("", unwrap_pasted(s)))
 
-title = ""
+custom_title = ""
+ai_title = ""
 first = ""
 
-def visit(raw):
-    global title, first
+def visit(raw, titles_only=False):
+    global custom_title, ai_title, first
     try:
         rec = json.loads(raw)
     except Exception:
@@ -666,14 +667,14 @@ def visit(raw):
     if t == "custom-title":
         v = rec.get("customTitle")
         if isinstance(v, str) and v.strip():
-            title = v.strip()
+            custom_title = v.strip()
         return
     if t == "ai-title":
         v = rec.get("aiTitle")
         if isinstance(v, str) and v.strip():
-            title = v.strip()
+            ai_title = v.strip()
         return
-    if first or rec.get("isSidechain") is True or rec.get("agentId"):
+    if titles_only or first or rec.get("isSidechain") is True or rec.get("agentId"):
         return
     if t == "user":
         if rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True:
@@ -689,24 +690,42 @@ def visit(raw):
 
 try:
     with open(path, "rb") as fh:
-        if size <= 1048576:
-            for raw in fh:
-                visit(raw)
-        else:
-            read_b = 0
-            for raw in fh:
-                read_b += len(raw)
-                visit(raw)
-                if read_b >= 262144:
+        read_b = 0
+        for raw in fh:
+            read_b += len(raw)
+            if b'"custom-title"' in raw or b'"ai-title"' in raw or (not first and b'"user"' in raw):
+                visit(raw, False)
+            if first and read_b >= 262144:
+                break
+            if read_b >= 524288:
+                break
+        if size > read_b:
+            max_scan = 64 * 1024 * 1024
+            if size - read_b > max_scan:
+                fh.seek(size - max_scan)
+                fh.readline()
+            carry = b""
+            while True:
+                chunk = fh.read(524288)
+                if not chunk:
                     break
-            fh.seek(max(0, size - 262144))
-            fh.readline()
-            for raw in fh:
-                visit(raw)
+                buf = carry + chunk
+                nl = buf.rfind(b"\n")
+                if nl < 0:
+                    carry = buf if len(buf) <= 262144 else b""
+                    continue
+                body = buf[:nl + 1]
+                carry = buf[nl + 1:]
+                if b'"custom-title"' in body or b'"ai-title"' in body:
+                    for raw in body.splitlines():
+                        if b'"custom-title"' in raw or b'"ai-title"' in raw:
+                            visit(raw, True)
+            if carry and (b'"custom-title"' in carry or b'"ai-title"' in carry):
+                visit(carry, True)
 except OSError:
     sys.exit(0)
 
-out = (title or first).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+out = (custom_title or ai_title or first).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
 if out:
     print(out)
 "#;
@@ -753,7 +772,7 @@ exit 0\n",
     AgyDbTitle { title, preview }
 }
 
-/// 读远端 Claude Code 会话文件的最新标题（`custom-title` / `ai-title`，缺省回退首条可读用户消息）。
+/// 读远端 Claude Code 会话文件的最新标题（`custom-title` > `ai-title` > 首条可读用户消息）。
 pub(crate) async fn readClaudeTitle(hub: &RemoteHub, hostId: &str, path: &str) -> Option<String> {
     let quoted = shellQuote(path);
     let script = format!(
@@ -762,7 +781,7 @@ pub(crate) async fn readClaudeTitle(hub: &RemoteHub, hostId: &str, path: &str) -
   exit 0\n\
 fi\n\
 [ -f {quoted} ] || exit 0\n\
-tail -c 262144 {quoted} 2>/dev/null | awk -F'\"(customTitle|aiTitle)\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{if(s!=\"\") print s}}'\n\
+awk 'BEGIN{{ct=\"\";at=\"\"}} /\"customTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"customTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") ct=s}} /\"aiTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"aiTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") at=s}} END{{if(ct!=\"\") print ct; else if(at!=\"\") print at}}' {quoted} 2>/dev/null\n\
 exit 0\n",
         shellQuote(claudeTitlePy),
     );
@@ -821,17 +840,19 @@ pub(crate) async fn locateClaudeBySessionHint(hub: &RemoteHub, hostId: &str, sid
     Some(TranscriptRef { path, format: Format::Claude })
 }
 
-/// 手动启动的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、定位 `.jsonl` 与按 `/proc/<pid>/cwd` 回退查找。
+/// 手动启动或切换会话后的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、优先匹配 `cwd` 精确路径再通配定位 `.jsonl`，未命中再按 `/proc/<pid>/cwd` 回退查找。
 pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
     let script = format!(
         "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
-sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1 | sed 's/^\"sessionId\":\"//;s/\"$//')\n\
+cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
+dir=\n\
+[ -n \"$cwd\" ] && dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
+sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
 if [ -n \"$sid\" ]; then\n\
+  if [ -n \"$dir\" ] && [ -f \"$H/projects/$dir/$sid.jsonl\" ]; then echo \"$H/projects/$dir/$sid.jsonl\"; exit 0; fi\n\
   for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
 fi\n\
-cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
-[ -n \"$cwd\" ] || exit 0\n\
-dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
+[ -n \"$dir\" ] || exit 0\n\
 find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
 exit 0\n"
     );
@@ -845,11 +866,10 @@ exit 0\n"
 
 /// 进程登记的当前会话 id（`<配置目录>/sessions/<pid>.json`）；`/clear`、`/resume` 之后随之更新（TV0 实测）。
 pub(crate) async fn claudeSessionOfPid(hub: &RemoteHub, hostId: &str, pid: u32) -> Option<String> {
-    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nhead -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1\nexit 0\n");
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nhead -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//'\nexit 0\n");
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
-    let text = out.stdoutText();
-    let sid = text.trim().strip_prefix("\"sessionId\":\"").and_then(|s| s.strip_suffix('"'))?;
-    validSessionId(sid).then(|| sid.to_owned())
+    let sid = out.stdoutText().lines().next()?.trim().to_owned();
+    validSessionId(&sid).then_some(sid)
 }
 
 /// 工作目录在 Claude Code 项目目录名里的写法：非字母数字一律换成 `-`。

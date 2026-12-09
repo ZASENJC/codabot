@@ -139,12 +139,12 @@ if "claudeCode" in adapters:
         if t == "ai-title":
             v = rec.get("aiTitle")
             if isinstance(v, str) and v.strip():
-                state["title"] = v.strip()
+                state["ai_title"] = v.strip()
             return
         if t == "custom-title":
             v = rec.get("customTitle")
             if isinstance(v, str) and v.strip():
-                state["title"] = v.strip()
+                state["custom_title"] = v.strip()
             return
         if rec.get("isSidechain") is True or rec.get("agentId"):
             if not state["seen_turn"] and t in ("user", "assistant", "attachment", "progress"):
@@ -224,7 +224,7 @@ if "claudeCode" in adapters:
         found = 0
         has_more = False
         for sid, (mtime, size, path) in ranked[:scan_max]:
-            state = {"readable": False, "title": "", "first": "", "seen_turn": False, "subagent": False}
+            state = {"readable": False, "custom_title": "", "ai_title": "", "first": "", "seen_turn": False, "subagent": False}
             try:
                 with open(path, "rb") as fh:
                     read_bytes = 0
@@ -251,26 +251,44 @@ if "claudeCode" in adapters:
                         if read_bytes >= 131072:
                             break
                     if not state["subagent"] and size > read_bytes:
-                        tail_start = max(read_bytes, size - 131072)
-                        fh.seek(tail_start)
-                        if tail_start > read_bytes:
+                        max_scan = 64 * 1024 * 1024
+                        if size - read_bytes > max_scan:
+                            fh.seek(size - max_scan)
                             fh.readline()
-                        tail_data = fh.read()
-                        want_all = not state["readable"]
-                        if want_all or b'"ai-title"' in tail_data or b'"custom-title"' in tail_data:
-                            for raw in tail_data.splitlines():
-                                if want_all:
-                                    if not (b'"user"' in raw or b'"assistant"' in raw or b'"ai-title"' in raw or b'"custom-title"' in raw):
+                        carry = b""
+                        while True:
+                            chunk = fh.read(524288)
+                            if not chunk:
+                                break
+                            buf = carry + chunk
+                            nl = buf.rfind(b"\n")
+                            if nl < 0:
+                                carry = buf if len(buf) <= 262144 else b""
+                                continue
+                            body = buf[:nl + 1]
+                            carry = buf[nl + 1:]
+                            want_all = not state["readable"]
+                            if want_all or b'"ai-title"' in body or b'"custom-title"' in body:
+                                for raw in body.splitlines():
+                                    if want_all:
+                                        if not (b'"user"' in raw or b'"assistant"' in raw or b'"ai-title"' in raw or b'"custom-title"' in raw):
+                                            continue
+                                    else:
+                                        if not (b'"ai-title"' in raw or b'"custom-title"' in raw):
+                                            continue
+                                    try:
+                                        rec = json.loads(raw)
+                                    except Exception:
                                         continue
-                                else:
-                                    if not (b'"ai-title"' in raw or b'"custom-title"' in raw):
-                                        continue
-                                try:
-                                    rec = json.loads(raw)
-                                except Exception:
-                                    continue
-                                if isinstance(rec, dict):
-                                    inspect_cc_record(rec, state)
+                                    if isinstance(rec, dict):
+                                        inspect_cc_record(rec, state)
+                        if carry and ((not state["readable"]) or b'"ai-title"' in carry or b'"custom-title"' in carry):
+                            try:
+                                rec = json.loads(carry)
+                            except Exception:
+                                rec = None
+                            if isinstance(rec, dict):
+                                inspect_cc_record(rec, state)
             except OSError:
                 continue
             if state["subagent"] or not state["readable"]:
@@ -278,7 +296,7 @@ if "claudeCode" in adapters:
             if found >= limit:
                 has_more = True
                 break
-            title = (state["title"] or state["first"]).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+            title = (state["custom_title"] or state["ai_title"] or state["first"]).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
             print("I\t{}\tclaudeCode\t{}\t{}\t{}\t{}\t{}".format(idx, sid, size, int(mtime), cwd, title))
             found += 1
         if not has_more and len(ranked) > scan_max and found >= limit:
@@ -750,6 +768,13 @@ impl RemoteHub {
             .flatten()
     }
 
+    /// 按受管 tmux 会话名取索引里已记录的非占位会话标题（供后台受管会话标签展示，零额外 SSH）。
+    pub(crate) fn ccTitleByTmux(&self, hostId: &str, tmuxSession: &str) -> Option<String> {
+        self.ccSessionByTmux(hostId, tmuxSession)
+            .map(|s| s.title)
+            .filter(|t| !super::terminal::isDefaultTitle(t))
+    }
+
     /// 索引里的一项（带上当前接入的终端）。
     pub(crate) fn ccSession(&self, sessionId: &str) -> Result<CcSession, RemoteError> {
         self.ccIndex
@@ -934,11 +959,19 @@ impl RemoteHub {
         }
         let view = term.view();
         let cwd = view.workDir.or(view.cwd).unwrap_or_default();
-        let seedTitle = match view.title.trim() {
-            "" | "Claude Code" | "Antigravity" | "Codex" | "终端" => String::new(),
-            t if t.starts_with("终端 ") => String::new(),
-            t => cleanTitle(t),
+        let mut seedTitle = if super::terminal::isDefaultTitle(&view.title) {
+            String::new()
+        } else {
+            cleanTitle(&view.title)
         };
+        if seedTitle.is_empty()
+            && let Some(found) = super::transcript::readSessionTitle(self, term.hostId(), &tr).await
+        {
+            seedTitle = cleanTitle(&found);
+            if !seedTitle.is_empty() {
+                term.setSessionTitle(&seedTitle);
+            }
+        }
         let now = nowMs();
         let session = CcSession {
             sessionId,
@@ -1292,7 +1325,7 @@ ls -t 2>/dev/null | awk '/\\.jsonl$/ && !/^agent-/{{print}}' | while IFS= read -
     printf '__MORE__\\t1\\n'\n\
     break\n\
   fi\n\
-  t=$(tail -c 131072 \"$f\" 2>/dev/null | awk -F'\"(customTitle|aiTitle)\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{printf \"%s\", s}}')\n\
+  t=$(awk 'BEGIN{{ct=\"\";at=\"\"}} /\"customTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"customTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") ct=s}} /\"aiTitle\"[[:space:]]*:/{{s=$0;sub(/.*\"aiTitle\"[[:space:]]*:[[:space:]]*\"/,\"\",s);sub(/\".*/,\"\",s);if(s!=\"\") at=s}} END{{if(ct!=\"\") printf \"%s\", ct; else if(at!=\"\") printf \"%s\", at}}' \"$f\" 2>/dev/null)\n\
   printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\n\
   [ \"$n\" -ge {probeLimit} ] && break\n\
 done\n\

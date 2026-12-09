@@ -24,15 +24,20 @@ pub(crate) struct AgentCtx {
 struct CtxState {
     /// 当前适配器开始的时刻：「启动中」只在刚启动的一小段时间内成立。
     since: Option<Instant>,
+    /// 已识别态短暂失配（Ink 全屏重绘中间帧）的起始时刻：宽限期内保持原状态，不闪烁「状态未知」。
+    unrecognizedSince: Option<Instant>,
+    /// 屏幕顶分隔线上最近一次观测到的会话名（用于发现 `/rename` / `/clear`）。
+    lastScreenTitle: Option<String>,
     obs: Option<Observation>,
     dialogSince: Option<(String, Instant)>,
     transcript: Option<TranscriptRef>,
     /// 已交给 Harness 的会话记录位置（文件，偏移）：下一次等待从这里接着读，不漏掉两次调用之间写入的回复。
     delivered: Option<(String, u64)>,
     lastLocate: Option<Instant>,
-    /// 正在读会话记录里的工作目录；`workAgain`：读的过程中又有请求，读完再读一次。
+    /// 正在读会话记录里的工作目录与标题；`workAgain`：读的过程中又有请求，读完再读一次。
     workReading: bool,
     workAgain: bool,
+    workRelocate: bool,
     rows: VecDeque<(u64, Vec<u64>)>,
     /// 适配器是由进程探测从 `generic` 切换来的。
     manual: bool,
@@ -119,30 +124,58 @@ impl AgentCtx {
         true
     }
 
-    /// 请求读工作目录：已有读取在进行时只记下「读完再读一次」并返回 `false`（状态来回跳时请求合并，不并发读远端文件）。
-    pub(crate) fn beginWorkRead(&self) -> bool {
+    /// 请求读工作目录与会话标题：已有读取在进行时只记下「读完再读一次」并返回 `false`（状态来回跳时请求合并，不并发读远端文件）。
+    pub(crate) fn beginWorkRead(&self, relocate: bool) -> bool {
         let mut st = self.state.lock();
         if st.workReading {
             st.workAgain = true;
+            st.workRelocate |= relocate;
             return false;
         }
         st.workReading = true;
+        st.workRelocate = false;
         true
     }
 
-    /// 一次读取结束：期间又有请求时返回 `true`，由调用方接着再读一次。
-    pub(crate) fn endWorkRead(&self) -> bool {
+    /// 一次读取结束：期间又有请求时返回 `Some(relocate)`，由调用方接着再读一次。
+    pub(crate) fn endWorkRead(&self) -> Option<bool> {
         let mut st = self.state.lock();
         if std::mem::take(&mut st.workAgain) {
-            return true;
+            return Some(std::mem::take(&mut st.workRelocate));
         }
         st.workReading = false;
-        false
+        st.workRelocate = false;
+        None
     }
 
     /// 适配器刚切换（或终端刚创建）：重新计时「启动中」。
     pub(crate) fn restart(&self) {
-        self.state.lock().since = Some(Instant::now());
+        let mut st = self.state.lock();
+        st.since = Some(Instant::now());
+        st.unrecognizedSince = None;
+        st.lastScreenTitle = None;
+    }
+
+    /// 本帧已成功识别屏幕特征：清除短暂失配计时。
+    pub(crate) fn noteRecognized(&self) {
+        self.state.lock().unrecognizedSince = None;
+    }
+
+    /// 记录并查询当前连续未识别屏幕特征的时长。
+    pub(crate) fn unrecognizedElapsed(&self) -> Duration {
+        let mut st = self.state.lock();
+        let since = *st.unrecognizedSince.get_or_insert_with(Instant::now);
+        since.elapsed()
+    }
+
+    /// 更新屏幕顶分隔线上观测到的会话名；有变化时返回 `true`。
+    pub(crate) fn updateScreenTitle(&self, next: Option<&str>) -> bool {
+        let mut st = self.state.lock();
+        if st.lastScreenTitle.as_deref() == next {
+            return false;
+        }
+        st.lastScreenTitle = next.map(str::to_owned);
+        true
     }
 
     /// 当前适配器已运行多久。

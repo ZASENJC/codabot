@@ -216,6 +216,7 @@ impl RemoteHub {
                 terminalId: attached.get(&s.name).cloned(),
                 command: s.command.clone(),
                 cwd: s.cwd.clone(),
+                title: self.ccTitleByTmux(hostId, &s.name).or_else(|| s.title.clone()),
             })
             .collect();
         let usable = data.tmuxUsable();

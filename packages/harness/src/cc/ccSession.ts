@@ -571,8 +571,17 @@ export function createCcStore(remote: RemoteSession) {
     return sessions.value.filter(item => item.project === project);
   }
 
+  const placeholderTitleRe = /^(?:Claude Code|Antigravity|Codex|终端)(?:\s+[0-9a-f]{4})?$/i;
+
+  function isPlaceholderTitle(value: string | undefined): boolean {
+    const trimmed = value?.trim() ?? "";
+    return !trimmed || placeholderTitleRe.test(trimmed);
+  }
+
   function title(session: HarnessCcSession): string {
-    if (session.title) return session.title;
+    if (session.title && !isPlaceholderTitle(session.title)) return session.title;
+    const liveTitle = terminalOf(session)?.title?.trim();
+    if (liveTitle && !isPlaceholderTitle(liveTitle)) return liveTitle;
     const name = session.cwd.split("/").filter(Boolean).at(-1) ?? session.cwd;
     const time = new Date(session.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return `${name} · ${time}`;
@@ -614,7 +623,7 @@ export function createCcStore(remote: RemoteSession) {
               existing.hasHistory = true;
               void api.patchCcSession(existing.sessionId, { hasHistory: true }).catch(() => undefined);
             }
-            if (!existing.title && item.title) {
+            if (item.title && (!existing.title || isPlaceholderTitle(existing.title))) {
               existing.title = item.title;
               void api.patchCcSession(existing.sessionId, { title: item.title }).catch(() => undefined);
             }
@@ -1192,10 +1201,25 @@ export function createCcStore(remote: RemoteSession) {
     ([sessionId, metaTitle]) => {
       const session = sessionById(sessionId);
       const next = metaTitle?.trim();
-      if (!session || !next || next === session.title) return;
+      if (!session || !next || isPlaceholderTitle(next) || next === session.title) return;
       session.title = next;
       if (isIndexed(session.sessionId)) {
         void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      }
+    },
+    { immediate: true },
+  );
+
+  // 终端跟踪器在后台同步到真实会话标题（屏幕顶分隔线或 JSONL）时，及时回写本机索引，使中栏顶栏、左栏与终端栏保持一致
+  watch(
+    () => sessions.value.map(item => `${item.sessionId}:${terminalOf(item)?.title ?? ""}`).join("\n"),
+    () => {
+      for (const item of sessions.value) {
+        const next = terminalOf(item)?.title?.trim();
+        if (!next || isPlaceholderTitle(next) || next === item.title) continue;
+        if (item.title && !isPlaceholderTitle(item.title) && (next.endsWith("…") || next.endsWith("..."))) continue;
+        item.title = next;
+        void api.patchCcSession(item.sessionId, { title: next }).catch(() => undefined);
       }
     },
     { immediate: true },
