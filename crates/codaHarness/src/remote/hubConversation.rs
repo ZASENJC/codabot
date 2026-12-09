@@ -129,8 +129,24 @@ impl RemoteHub {
     pub async fn ccConversationPage(self: &Arc<Self>, sessionId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let session = self.ccSession(sessionId)?;
         let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
-        let tr = transcript::locateClaudeBySession(self, &session.hostId, id).await.filter(|tr| safePath(&tr.path)).ok_or_else(transcriptUnavailable)?;
-        self.pageAt(&session.hostId, tr.path, before, limit).await
+        let cwd = Some(session.cwd.as_str());
+        let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
+        let tr = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+            .await
+            .filter(|tr| safePath(&tr.path))
+            .ok_or_else(transcriptUnavailable)?;
+        match self.pageAt(&session.hostId, tr.path, before, limit).await {
+            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
+                self.forgetTranscriptPath(&session.hostId, id);
+                let fresh = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+                    .await
+                    .filter(|tr| safePath(&tr.path))
+                    .ok_or_else(transcriptUnavailable)?;
+                self.pageAt(&session.hostId, fresh.path, before, limit).await
+            }
+            other => other,
+        }
     }
 
     async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {

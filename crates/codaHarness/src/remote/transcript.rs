@@ -449,25 +449,50 @@ pub(crate) fn validSessionId(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// Claude Code 会话文件：`<配置目录>/projects/*/<sessionId>.jsonl`。
-pub(crate) async fn locateClaudeBySession(hub: &RemoteHub, hostId: &str, sid: &str) -> Option<TranscriptRef> {
+/// Claude Code 会话文件：先查内存缓存，再优先 O(1) 测 `cwd` 精确路径，未命中回退 `<配置目录>/projects/*/<sessionId>.jsonl`。
+pub(crate) async fn locateClaudeBySessionHint(hub: &RemoteHub, hostId: &str, sid: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
     if !validSessionId(sid) {
         return None;
     }
-    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nfor f in \"$H\"/projects/*/{sid}.jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; break; }}; done\nexit 0\n");
+    if let Some(cached) = hub.cachedTranscriptPath(hostId, sid) {
+        return Some(TranscriptRef { path: cached, format: Format::Claude });
+    }
+    let fast = cwd
+        .filter(|c| c.starts_with('/'))
+        .map(|c| format!("exact=\"$H/projects/\"{}/{sid}.jsonl\n[ -f \"$exact\" ] && {{ echo \"$exact\"; exit 0; }}\n", shellQuote(&claudeProjectDir(c))))
+        .unwrap_or_default();
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n{fast}for f in \"$H\"/projects/*/{sid}.jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; break; }}; done\nexit 0\n");
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
-    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Claude })
+    let path = validPath(&out.stdoutText())?;
+    hub.rememberTranscriptPath(hostId, sid, &path);
+    Some(TranscriptRef { path, format: Format::Claude })
 }
 
-/// 手动启动的 Claude Code：先读进程自己登记的会话（`<配置目录>/sessions/<pid>.json`），
-/// 取不到再按工作目录与启动时间找最新的会话文件。
-pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, cwd: Option<&str>, startedAt: u64) -> Option<TranscriptRef> {
-    if let Some(sid) = claudeSessionOfPid(hub, hostId, pid).await
-        && let Some(found) = locateClaudeBySession(hub, hostId, &sid).await
-    {
-        return Some(found);
+/// Claude Code 会话文件：`<配置目录>/projects/*/<sessionId>.jsonl`。
+pub(crate) async fn locateClaudeBySession(hub: &RemoteHub, hostId: &str, sid: &str) -> Option<TranscriptRef> {
+    locateClaudeBySessionHint(hub, hostId, sid, None).await
+}
+
+/// 手动启动的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、定位 `.jsonl` 与按 `/proc/<pid>/cwd` 回退查找。
+pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
+    let script = format!(
+        "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
+sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1 | sed 's/^\"sessionId\":\"//;s/\"$//')\n\
+if [ -n \"$sid\" ]; then\n\
+  for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
+fi\n\
+cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
+[ -n \"$cwd\" ] || exit 0\n\
+dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
+find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let path = validPath(&out.stdoutText())?;
+    if let Some(sid) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).filter(|s| validSessionId(s)) {
+        hub.rememberTranscriptPath(hostId, sid, &path);
     }
-    locateClaudeByCwd(hub, hostId, cwd?, startedAt).await
+    Some(TranscriptRef { path, format: Format::Claude })
 }
 
 /// 进程登记的当前会话 id（`<配置目录>/sessions/<pid>.json`）；`/clear`、`/resume` 之后随之更新（TV0 实测）。
@@ -482,13 +507,6 @@ pub(crate) async fn claudeSessionOfPid(hub: &RemoteHub, hostId: &str, pid: u32) 
 /// 工作目录在 Claude Code 项目目录名里的写法：非字母数字一律换成 `-`。
 fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
-async fn locateClaudeByCwd(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64) -> Option<TranscriptRef> {
-    let dir = claudeProjectDir(cwd);
-    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nfind \"$H/projects/\"{} -maxdepth 1 -name '*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\") $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\nexit 0\n", shellQuote(&dir));
-    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
-    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Claude })
 }
 
 /// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件。

@@ -194,7 +194,7 @@ fn switchTo(term: &Terminal, adapter: Adapter, manual: bool) {
 
 // ---- 会话记录定位 ----
 
-/// 终端当前适配器的会话记录；尚未定位时按需定位（带节流），没有会话记录的适配器返回 `None`。
+/// 终端当前适配器的会话记录；尚未定位时按需单飞定位（带节流），没有会话记录的适配器返回 `None`。
 pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
     let ctx = term.ctx();
     if let Some(found) = ctx.transcript() {
@@ -202,6 +202,11 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
     }
     let adapter = term.agentView().adapter;
     Format::of(adapter)?;
+    // 单飞合并：同时到达的 `conversationPage` 与 `transcriptTail` 共享同一次定位结果，避免后者撞节流误报 `404`
+    let _guard = ctx.locateLock.lock().await;
+    if let Some(found) = ctx.transcript() {
+        return Some(found);
+    }
     if !ctx.locateDue(locateGap) {
         return None;
     }
@@ -215,18 +220,22 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
     if adapter == Adapter::ClaudeCode
         && let Some(sid) = term.ctx().sessionId.as_deref()
     {
-        return transcript::locateClaudeBySession(hub, hostId, sid).await;
+        let view = term.view();
+        let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+        return transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await;
     }
     let snap = procTree::snapshot(hub, term).await.ok()?;
     let (found, proc) = snap.findAgent()?;
     if found != adapter {
         return None;
     }
-    let cwd = procTree::processCwd(hub, hostId, proc.pid).await;
     let startedAt = startOf(&snap, proc.elapsed);
     match adapter {
-        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, cwd.as_deref(), startedAt).await,
-        Adapter::Codex => transcript::locateCodex(hub, hostId, &cwd?, startedAt).await,
+        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, startedAt).await,
+        Adapter::Codex => {
+            let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
+            transcript::locateCodex(hub, hostId, &cwd, startedAt).await
+        }
         Adapter::Generic => None,
     }
 }

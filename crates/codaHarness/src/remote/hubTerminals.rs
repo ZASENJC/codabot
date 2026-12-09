@@ -51,7 +51,14 @@ fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteErro
     }
 }
 
-fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy, sessionId: Option<String>) -> TerminalSpec {
+fn terminalSpec(
+    terminalId: String,
+    tmux: Option<TmuxBinding>,
+    request: OpenTerminal,
+    openedBy: OpenedBy,
+    sessionId: Option<String>,
+    cwdHint: Option<String>,
+) -> TerminalSpec {
     TerminalSpec {
         terminalId,
         tmux,
@@ -61,7 +68,11 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         cols: request.cols,
         rows: request.rows,
         title: request.title,
-        cwd: if request.attachSession.is_some() { None } else { request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) },
+        cwd: if request.attachSession.is_some() {
+            cwdHint
+        } else {
+            request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty())
+        },
         openedBy,
         sessionId,
     }
@@ -115,7 +126,7 @@ impl RemoteHub {
         let link = LinkEnv { socket: self.linkSocketName().await?, terminal: terminalId.clone(), mcp: self.linkActiveOnHost(&request.hostId) };
         let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone(), flags, Some(link));
         let io = self.connections.openPty(&request.hostId, spec).await?;
-        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
+        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId, None), io);
         tracker::start(self, &term);
         Ok(term.view())
     }
@@ -133,7 +144,12 @@ impl RemoteHub {
             None => None,
         };
         let target = self.tmuxTarget(&request.hostId).await?;
-        let sessionId = newClaudeSession(&request)?;
+        let attachedCc = request.attachSession.as_deref().and_then(|name| self.ccSessionByTmux(&request.hostId, name));
+        let sessionId = match newClaudeSession(&request)? {
+            Some(id) => Some(id),
+            None => attachedCc.as_ref().map(|s| s.lastSessionId.clone().unwrap_or_else(|| s.sessionId.clone())),
+        };
+        let cwdHint = attachedCc.map(|s| s.cwd);
         let flags = launchFlags(&request)?;
         let resume = sessionId.is_some() && request.resumeSession.is_some();
         let (sessionName, command) = match request.attachSession.as_deref() {
@@ -150,7 +166,7 @@ impl RemoteHub {
         let terminalId = self.terminals.newTerminalId();
         let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, String::new(), None)).await?;
         let binding = TmuxBinding { sessionName, target };
-        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
+        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId, cwdHint), io);
         tracker::start(self, &term);
         Ok(term.view())
     }

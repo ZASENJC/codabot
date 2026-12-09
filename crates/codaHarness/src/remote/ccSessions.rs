@@ -100,6 +100,14 @@ impl RemoteHub {
         Ok(CcSessionList { sessions })
     }
 
+    /// 按受管 tmux 会话名反查索引里的 CC 会话（Coda 重启自动接回时直接透传已知 `sessionId` 与 `cwd`，省去 4 轮进程探测）。
+    pub(crate) fn ccSessionByTmux(&self, hostId: &str, tmuxSession: &str) -> Option<CcSession> {
+        self.ccIndex
+            .with(|list| list.iter().find(|s| s.hostId == hostId && s.tmuxSession.as_deref() == Some(tmuxSession)).cloned())
+            .ok()
+            .flatten()
+    }
+
     /// 索引里的一项（带上当前接入的终端）。
     pub(crate) fn ccSession(&self, sessionId: &str) -> Result<CcSession, RemoteError> {
         self.ccIndex
