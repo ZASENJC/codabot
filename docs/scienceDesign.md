@@ -277,7 +277,7 @@ flowchart LR
 
 ### 7.1 Coda Bot 宿主共用前置项（不在 Science 重复造轮子）
 
-以下四项属于全系列对话底座能力，在宿主（`crates/codaRuntime`、`apps/desktop/web` 与工具插件）统一补齐，Coda Bot 与 Science 直接共享（2026-12-07：第 2、3 项已随 S1b 就绪，第 4 项另立项为 [`browserUseDesign.md`](./browserUseDesign.md)，规划中）：
+以下四项属于全系列对话底座能力，在宿主（`crates/codaRuntime`、`apps/desktop/web` 与工具插件）统一补齐，Coda Bot 与 Science 直接共享（2026-12-09：第 2、3 项已随 S1b 就绪，第 4 项 [`browserUseDesign.md`](./browserUseDesign.md) B1+B2 与 B4 均已合入 `dev` 并默认开放）：
 
 1. **对话显式指定与切换工作区体验优化**：补齐单次对话或卡片绑定本地工作区目录时的状态展示与一键切换提示。
 2. **默认思考强度透明可控**：在输入框与圆桌席位上清晰展示当前模型实际生效的思考档位与预算，杜绝隐式回退不透明。

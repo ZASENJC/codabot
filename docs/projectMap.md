@@ -9,7 +9,7 @@
 | 分支 | `dev` |
 | 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、16 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
 | 版本 | `0.2.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
-| 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android `aarch64-linux-android` 链接、Gradle APK 组装与 ARM64 真机运行尚待具备 NDK 的环境验证。产品线进度见第 11 节 |
+| 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android 卡牌舞台 MVP（MA1/MA2）已在 Android 16 真机完成本机实测验收（线上主力机自动接力待联机验收，发布构建仍默认跳过）。产品线进度见第 11 节 |
 
 ## 1. 全景
 
@@ -143,11 +143,12 @@ flowchart BT
 | `coda-host`（`crates/codaHost`） | 14 文件，约 7.4k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.7k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
-| `coda-work`（`crates/codaWork`） | 15 文件，约 11.0k 行 | Coda for Work 专属后端：工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 协作工具 |
-| `coda-harness`（`crates/codaHarness`） | 103 文件，约 28.4k 行（另有 `agent/` 8 文件，约 1.1k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 6`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、`sync/` 工作树镜像同步引擎（单向镜像与实时双向、三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（首期适配官方 `agy acp`，合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流）。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
+| `coda-work`（`crates/codaWork`） | 15 文件，约 11.0k 行 | Coda for Work 专属后端：工作台规格（`expectedHostVersion: 7`）、离线协作空间 SQLite FTS5、CF 一键部署器与 35 个协作空间工具 |
+| `coda-harness`（`crates/codaHarness`） | 103 文件，约 28.4k 行（另有 `agent/` 8 文件，约 1.1k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 6`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、远程 Claude Code 会话视图、`sync/` 工作树镜像同步引擎（单向镜像与实时双向、三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（首期适配官方 `agy acp`，按工程目录隔离 `ConnPool`、合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流）。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
 | `coda-science`（`crates/codaScience`） | 23 文件，约 20.8k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
 | `coda-news`（`crates/codaNews`） | 8 文件，约 4.4k 行 | Coda News 本机引擎：`<data>/news/news.db` SQLite WAL、云端离线镜像、RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` 防 SSRF、正文清洗与三口吻 AI 伴读缓存 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 3.9k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
+| `coda-remote-desktop`（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI 采集、MF H.264 编解码、`str0m` WebRTC 推流，仅桌面 `product-bot` 可选链接） |
 | `coda-runtime`（`crates/codaRuntime`） | 354 文件，约 166k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、111 个路由文件（3.3、3.4） |
 | `coda-desktop`（`apps/desktop/shell`） | 21 文件，约 5.3k 行 | Tauri 2 外壳与组合根（3.5） |
 
@@ -185,7 +186,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 459 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 477 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
@@ -202,13 +203,14 @@ flowchart BT
 | `mobileLink/` | 6 | `/api/mobilelink/*` |
 | `ffmpeg/`、`audio.rs` | 6 + 2 | `/api/ffmpeg/*`、`/api/workspaces/audio/*`（仅桌面三平台编译） |
 | `connection/` | 5 | `/api/connection/*`（桌面连接另一台电脑） |
-| `harnessRemote/`（仅 `harness` feature） | 68 | `/api/harness/remote/*`（主机、连接、终端、事件流、历史、文件上传、探针、痕迹、端口转发、收回控制权、远端文件栏与拖出、工作树镜像同步、远端 Git 审阅、远端助手同意、远程工具包外部授权卡与对外 MCP 授权；全部经 `strictLocal`；另含 `helperFetch.rs` 助手包下载验签、`toolkit.rs` 授权卡作答与授权签发吊销） |
+| `harnessRemote/`（仅 `harness` feature） | 80 登记（91 实现） | `/api/harness/remote/*`（主机、连接、终端、事件流、历史、文件上传、探针、痕迹、端口转发、收回控制权、远端文件栏与拖出、工作树镜像同步、远端 Git 审阅、远端助手同意、远程工具包外部授权卡与对外 MCP 授权、远程联调及远程 Claude Code 会话视图；全部经 `strictLocal`；另含 `helperFetch.rs` 助手包下载验签、`toolkit.rs` 授权卡作答与授权签发吊销） |
 | `harnessAcp/`（仅 `harness` feature） | 13 | `/api/harness/acp/*`（状态探测、非机密设置、官方 ACP 认证委派、会话列表/创建/打开/关闭、模型与档位配置、Prompt/Steering、中止、权限与提问回执、单条多路复用事件流；全部经 `strictLocal`） |
 | `update.rs`、`workbench.rs` | 4 + 12 | `/api/desktop/update*`、`/api/{workbench,harness,science}/{state,install,remove,files}` |
-| `workspaceCollab/` | 52 | `/api/workspace/*`（协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研与归档） |
+| `workspaceCollab/` | 59 | `/api/workspace/*`（53 条业务 + 6 条工具包管理路由：协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研与归档、工具包授权） |
 | `science/` | 50 | `/api/science/*`（论文工作区、学术文献、Zotero、OCR 审校、多模型圆桌与科研绘图；另 4 条签名包管理在 `workbench.rs`） |
 | `news/`（仅 `news` feature） | 17 | `/api/news/*`（bootstrap、早晚报、快讯、刷新、正文抽取、已读收藏、流式三口吻锐评与双语译文、记忆沉淀、RSS/OPML 源管理与只读 `agentPulse`；`/pulse*`、`/sources*` 写操作与 `/items/:id/remember` 经 `strictLocalWith`） |
-| `agent/`、`browser.rs` | 3 + 2 | `/api/agent/{mentionsource,skills,converthistories}`、`/api/browser/*` |
+| `remoteDesktop.rs`（仅桌面 `remoteDesktop` feature） | 14 | `/api/remoteDesktop/*`（宿主机桌面远程控制状态、信任设备、会话信令与 20 s 心跳事件流） |
+| `agent/`、`browser.rs` | 3 + 5 | `/api/agent/{mentionsource,skills}`、`/api/desktop/convertHistories`、`/api/browser/*`（含 B4 `sessions`/`close` 与 B1 `handback`） |
 | `dispatch.rs` | 约 15 | `POST /api/bot`、`POST /api/agent`、`/api/singleAgent/*`、`/api/agent/{list,get,create,rename,message,answer,canvasResult}`、`/api/bot/workbenchResult` |
 | `mcpServer` | — | `/mcp` |
 
@@ -274,7 +276,7 @@ sequenceDiagram
 
 目录：
 
-- `src/components/`：`bot/`（Coda 聊天、授权卡、模式切换、`newsMark.vue`）、`agent/`（内置 Agent 对话）、`news/`（全局伴随抽屉容器 `newsDrawerHost.vue`）、`settings/panels/`（account、providers、modules、mcp、pluginMarket、deviceLink、developer 等）、`mobile/`（Android 导航与「创作」页）、`setupGuide/`、`feedback/`、`ui/`（基础组件）。
+- `src/components/`：`bot/`（Coda 聊天、授权卡、模式切换、`newsMark.vue`）、`agent/`（内置 Agent 对话）、`builtinTools/`（13 个按需懒加载内置工具 `.vue` 卡片、浮窗与面板）、`news/`（全局伴随抽屉容器 `newsDrawerHost.vue`）、`remoteDesktop/`（宿主机桌面远控查看器、统计浮层、本机确认窗与提示条）、`settings/panels/`（account、providers、modules、mcp、pluginMarket、deviceLink、developer 等）、`mobile/`（Android 卡牌舞台 MVP 6 组件，已无「创作」页）、`setupGuide/`、`feedback/`、`ui/`（基础组件与四产品共用沉浸式图片编辑器 `imageEditor/`）。
 - `src/lib/`：`host.ts`（`isWeb`、`hostCapabilities`）、`platform.ts`（URL 参数 `mobile`/`desktop`/`remote`/`relay`）、`moduleBundleState`/`moduleBundleInstalled`、`workbench.ts`（`createWorkbenchHost`、`loadWorkbench`）、`workbenchSource`/`workbenchInstalled`/`workbenchState`、`harness.ts`（`createHarnessHost`、`loadHarness`）、`harnessSource`/`harnessInstalled`/`harnessUnavailable`/`harnessState`、`science.ts`（`createScienceHost`、`loadScience`）、`scienceSource`/`scienceInstalled`/`scienceUnavailable`/`scienceState`、`news.ts`（`createNewsHost`、`loadNews`）、`newsSource`/`newsUnavailable`/`newsState`、`workspaceFiles.ts`（`useWorkspaceFiles`）、`webSession.ts`、`projectManifest.ts`、`cloudClient.ts`、`appMode.ts`、`modeRoute.ts`、`projectLease.ts`、`codaFiles.ts`。
 - `src/stores/`：Pinia store 只有 `workspace.ts`、`developer.ts`；`settings.ts`、`desktopUpdate.ts` 是模块级 ref。
 - `src/pages/` 只有 `hello/`（启动背景）。
@@ -282,7 +284,7 @@ sequenceDiagram
 ### 4.2 `packages/workbench`、`packages/harness`、`packages/science` 与 `packages/news`
 
 - `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 7`，含系统文件拖放 `onFileDrop`、工作区文件 `importLocal` 与工程「库」接口 `listLibrary` / `renameLibraryItem` / `recordLibraryImports` / `exportLibraryItems`、`isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard`；画布不再内嵌 Harness，已去掉 `embeddedHarness` 与 `harnessAvailable`）。
-- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥、`pendingPulseTarget`、`pendingNewsDraft` 与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，默认按本机 `agy` 探测结果开放）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
+- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`rows/`（`agy` 与 `CC` 共用的消息/工具行及输入浮岛 `composerStyle.scss` / `composerExpand.ts`）、`cc/`（中栏远程 Claude Code 内核对话视图）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥、`pendingPulseTarget`、`pendingNewsDraft` 与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，默认按本机 `agy` 探测结果开放）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
 - `@coda/news`：exports 只有 `.`（`installNews`、`loadNewsPage`、`loadNewsDrawer`、`newsPage`、`newsDrawer`）。构建为 IIFE（全局 `codaNews`），输出 `build/news/`；`src/` 包含 `page/newsPage.vue`（`/news` 三栏刊物台）、`drawer/newsDrawer.vue`（全局右侧伴随抽屉）、`components/`（`editionView.vue`、`feedCard.vue`、`articleReader.vue`、`commentaryBox.vue`、`agentPulseBar.vue`、`handoffMenu.vue`、`sourceManagerDialog.vue`）、`store.ts`、`api.ts`、`draft.ts` 与 `host.ts`（`NewsHost`，`newsHostVersion = 1`）。
 - 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 7`、`harnessHostVersion = 6`、`scienceHostVersion = 5`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
 
@@ -345,13 +347,13 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
 | `files`（原 `workspace`，R3a 原生迁移） | read、write、edit、ls、glob、grep、downloadImage | `codaRuntime::builtinTools::files`（含 `migrateLegacyWorkspaceToolToFiles` 启动迁移） |
-| `workspace`（Work 协作空间，12 工具） | workspaceList、workspaceSearch、workspaceDocRead、workspaceKbSearch、workspaceKbPropose、workspaceTodoList、workspaceTodoUpsert、workspaceSurveySummary、workspaceDocDraft、workspaceCfPreflight、workspaceCfDeploy、openInWorkspace | `codaRuntime::builtinTools::workspace`、`workspace/{cfDeployCard,openWorkspaceCard}.vue` |
+| `workspace`（Work 协作空间，35 工具） | 唯一目录在 `crates/codaWork/src/toolCatalog.rs`（覆盖空间、文档、知识库/审稿、TODO、调研与 CF 部署等 35 个小驼峰工具） | `codaRuntime::builtinTools::workspace`、`workspace/{cfDeployCard,openWorkspaceCard,workspaceApprovalStack}.vue` |
 | askUser | askUser | `askUser/questionCard.vue` |
 | canvas | 18 个画布操作（getCanvas … nodeTools） | `canvas/nodeFocusCard.vue`（共享契约 `@coda/contracts/canvas`） |
 | mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | — |
 | ffmpeg | ffmpeg、ffprobe、transcribeAudio | — |
 | webSearch / webFetch | web_search / web_fetch | `webSearch/configPanel.vue` |
-| browser | browser | `browser/browserPanel.vue`、`browser/browserClient.ts` |
+| browser | browser | `browser/browserPanel.vue`、`browser/browserStatusDock.vue`、`browser/browserClient.ts` |
 | skillOperator / pluginBuilder | 同名 | — |
 | biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
@@ -440,7 +442,7 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 
 | 源位置 | 进入 Rust 的方式 |
 | --- | --- |
-| `packages/bot`（6 个白名单源文件 + `policyAdapter.js`） | `buildPolicy.rs` + `coda-bundler` → `botPolicy.js`，`codaPluginHost/src/policy` 内嵌 |
+| `packages/bot`（7 个白名单源文件 + `policyAdapter.js`） | `buildPolicy.rs` + `coda-bundler` → `botPolicy.js`，`codaPluginHost/src/policy` 内嵌 |
 | `packages/bot/data/botCards.json` | `codaRuntime/build.rs` → `OUT_DIR/botCards.json` |
 | `crates/codaRuntime/data/canvasOperations.json` | `codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` |
 | `crates/codaRuntime/data/mediaSchemas.json` | `codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` |
@@ -456,9 +458,9 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 
 | 项 | 状态 |
 | --- | --- |
-| 客户端去 Bun（N0–N5） | 已合入：桌面只用 Tauri 与 codacli，全部回合与业务路由原生化，安装包不含 Bun；Android 切为进程内单 Rust 宿主（`Platform::Phone` 纯聊天、`AndroidKeyStore` 密封），NDK 链接、APK 组装与真机运行待验证；Windows / Linux 打包与真机验证待安排 |
-| 产品系列路线 | M1–M7 各阶段状态见 [`productFamily.md`](./productFamily.md) 第 7 节；独立 App 发布与首次 npm 发布须经用户同意后开始 |
-| Harness | 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4（首轮实机验收 7 项缺陷已修复待复验）与外部 ACP 内核 A1–A3 已合入并移除前端预览开关、在正式构建默认开放；部分双平台专项待实机复验 |
+| 客户端去 Bun（N0–N5） | 已合入：桌面只用 Tauri 与 codacli，全部回合与业务路由原生化，安装包不含 Bun；Android 卡牌舞台 MVP（MA1/MA2）已在 Android 16 真机完成本机实测验收（线上主力机自动接力待联机验收，发布构建仍默认跳过）；Windows / Linux 正式打包验收待安排 |
+| 产品系列路线 | M1–M7、W1、WT1–WT4、N1 与 RD1a/RD1b 各阶段状态见 [`productFamily.md`](./productFamily.md) 第 7 节；独立 App 发布与首次 npm 发布须经用户同意后开始 |
+| Harness | 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4、远程联调 L1–L4（含 `L-D13`）、远程终端会话视图 TV0–TV5（含 `TV-D14`～`TV-D17`）、会话指令（`869d4384`）与外部 ACP 内核 A1–A3（含按工程目录隔离 `ConnPool`）均已合入并默认开放；部分双平台专项待实机复验 |
 | 设计规范 v3.0「辉光」 | W1–W4 代码层已完成，待实机浅深双模式验收（[`designSystem.md`](./designSystem.md) §17–§18） |
-| 已立项、未在 `dev` 实施 | 分层记忆 M4 旁路提取、分叉子代理、会话目标、受控浏览器加固、宿主机桌面远控（设计已合入 `dev`，见 [`docMap.md`](./docMap.md)）；`crates/codaTask`（R4–R5）未创建 |
+| 后续分期 / 未创建 | `crates/codaTask`（R4–R5）未创建；各已合入立项的后续阶段待推进：宿主机桌面远控 RD1c（键鼠/无人值守）与 RD2（自建 TURN）、Coda News N2（签名包/工具组）、远程终端视图 TV6（Codex）、分叉子代理 F2–F3、会话目标 G3 |
 | 发版前待办 | 最新安装版手测结论与正式发版流程（维护者私有运维文档） |

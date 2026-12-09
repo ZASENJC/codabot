@@ -1,6 +1,6 @@
 # Coda News 立项与架构设计
 
-> 状态（2026-12-08）：N0 立项定稿（`N-D1`～`N-D12` 已拍板），N1 桌面内置模块 MVP（N1a–N1d）已完成编码与静态/本地构建校验（本分支 `plan/codaNews`；实机联调与双平台界面验收边界见第 6 节）。
+> 状态（2026-12-09）：N0 立项定稿（`N-D1`～`N-D12` 已拍板），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`（`575d6940`；线上 Worker 部署与多平台正式安装包验收边界见第 6 节）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 
 ---
