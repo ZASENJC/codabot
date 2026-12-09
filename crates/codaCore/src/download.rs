@@ -32,7 +32,7 @@ fn get(
     base: &Url,
     name: &str,
     limit: u64,
-) -> Result<ureq::BodyReader<'static>> {
+) -> Result<(ureq::BodyReader<'static>, Option<u64>)> {
     let mut url = base
         .join(name)
         .map_err(|_| Error::Configuration("更新來源網址無效"))?;
@@ -93,10 +93,11 @@ fn get(
         return Err(Error::InvalidDocument("更新來源未提供所需檔案"));
     }
     let body = response.into_body();
-    if body.content_length().is_some_and(|size| size > limit) {
+    let total = body.content_length().filter(|&size| size > 0);
+    if total.is_some_and(|size| size > limit) {
         return Err(Error::InvalidDocument("更新檔案超過大小限制"));
     }
-    Ok(body.into_with_config().limit(limit).reader())
+    Ok((body.into_with_config().limit(limit).reader(), total))
 }
 
 impl Feed {
@@ -145,6 +146,7 @@ impl Feed {
         let read = |suffix: &str, limit| -> Result<Vec<u8>> {
             let mut bytes = Vec::new();
             get(&agent, &base, &format!("{prefix}{suffix}"), limit)?
+                .0
                 .read_to_end(&mut bytes)
                 .map_err(|_| Error::InvalidDocument("更新文件過大或傳輸中斷"))?;
             Ok(bytes)
@@ -190,9 +192,12 @@ impl Feed {
         progress: &mut impl FnMut(&str, u64, Option<u64>),
     ) -> Result<NamedTempFile> {
         progress("downloading-full-bundle", 0, None);
-        let compressed = get(&self.agent, &self.base, self.target.archive(), archiveLimit)?;
+        let (compressed, total) = get(&self.agent, &self.base, self.target.archive(), archiveLimit)?;
+        if total.is_some() {
+            progress("download-progress", 0, total);
+        }
         let output = expand(
-            BufReader::new(Counted::new(compressed, progress)),
+            BufReader::new(Counted::new(compressed, total, progress)),
             None,
             directory,
         )?;
@@ -267,14 +272,17 @@ impl Feed {
             }
             let prefix = readPrefix(&baseline)?;
             progress("downloading-patch", 0, None);
-            let compressed = get(
+            let (compressed, total) = get(
                 &self.agent,
                 &self.base,
                 &format!("{}{current}.patch", self.prefix),
                 archiveLimit,
             )?;
+            if total.is_some() {
+                progress("download-progress", 0, total);
+            }
             let file = expand(
-                BufReader::new(Counted::new(compressed, progress)),
+                BufReader::new(Counted::new(compressed, total, progress)),
                 Some(&prefix),
                 cache,
             )?;
@@ -298,14 +306,16 @@ impl Feed {
 struct Counted<'a, R, F> {
     reader: R,
     received: u64,
+    total: Option<u64>,
     last: u64,
     report: &'a mut F,
 }
 impl<'a, R, F> Counted<'a, R, F> {
-    fn new(reader: R, report: &'a mut F) -> Self {
+    fn new(reader: R, total: Option<u64>, report: &'a mut F) -> Self {
         Self {
             reader,
             received: 0,
+            total,
             last: 0,
             report,
         }
@@ -315,9 +325,9 @@ impl<R: Read, F: FnMut(&str, u64, Option<u64>)> Read for Counted<'_, R, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.reader.read(buf)?;
         self.received += n as u64;
-        if self.received - self.last >= 1024 * 1024 || (n == 0 && self.last != self.received) {
+        if self.received - self.last >= 256 * 1024 || (n == 0 && self.last != self.received) {
             self.last = self.received;
-            (self.report)("download-progress", self.received, None);
+            (self.report)("download-progress", self.received, self.total);
         }
         Ok(n)
     }

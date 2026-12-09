@@ -1,5 +1,42 @@
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
-import type { ScienceModelOption } from "./host";
+import type { RoundtableOpeningMode, RoundtableWorkflowConfig } from "./api";
+import { tryUseScienceHost, useScienceHost, type ScienceModelOption } from "./host";
+
+export const maxRoundtableIterations = 5;
+export const maxWorkflowInstructionsChars = 2000;
+
+export const defaultRoundtableWorkflow: RoundtableWorkflowConfig = {
+  openingMode: "parallel",
+  enablePeerReview: true,
+  enableSynthesis: true,
+  maxIterations: 1,
+  stopOnConsensus: true,
+  workflowInstructions: "",
+};
+
+export function normalizeRoundtableWorkflow(
+  raw?: Partial<RoundtableWorkflowConfig> | null,
+): RoundtableWorkflowConfig {
+  const openingMode: RoundtableOpeningMode = raw?.openingMode === "sequential" ? "sequential" : "parallel";
+  const enablePeerReview = typeof raw?.enablePeerReview === "boolean" ? raw.enablePeerReview : true;
+  const enableSynthesis = typeof raw?.enableSynthesis === "boolean" ? raw.enableSynthesis : true;
+  const rawIter = typeof raw?.maxIterations === "number" && Number.isFinite(raw.maxIterations)
+    ? Math.trunc(raw.maxIterations)
+    : 1;
+  const maxIterations = Math.max(1, Math.min(maxRoundtableIterations, rawIter));
+  const stopOnConsensus = typeof raw?.stopOnConsensus === "boolean" ? raw.stopOnConsensus : true;
+  const trimmedInstructions = typeof raw?.workflowInstructions === "string"
+    ? Array.from(raw.workflowInstructions.trim()).slice(0, maxWorkflowInstructionsChars).join("")
+    : "";
+  return {
+    openingMode,
+    enablePeerReview,
+    enableSynthesis,
+    maxIterations,
+    stopOnConsensus,
+    workflowInstructions: trimmedInstructions,
+  };
+}
 
 export type LiteratureSource = "arxiv" | "biorxiv" | "medrxiv" | "pubmed" | "openalex";
 
@@ -182,7 +219,12 @@ export function pickDistinctModelsForPreset(
       modelId: moderatorModel?.id ?? seats[0]?.modelId ?? defaultModelId ?? "",
       thinkingLevel: resolveActiveThinkingLevel(moderatorModel, preset.moderator.thinkingLevel, defaultThinking),
     },
+    openingMode: defaultRoundtableWorkflow.openingMode,
     enablePeerReview: preset.enablePeerReview,
+    enableSynthesis: defaultRoundtableWorkflow.enableSynthesis,
+    maxIterations: defaultRoundtableWorkflow.maxIterations,
+    stopOnConsensus: defaultRoundtableWorkflow.stopOnConsensus,
+    workflowInstructions: "",
     hasDuplicateModels: new Set(seats.map(s => s.modelId).filter(Boolean)).size < seats.filter(s => s.modelId).length,
   };
 }
@@ -197,16 +239,21 @@ export type CustomRoundtablePreset = {
   id: string;
   label: string;
   enablePeerReview: boolean;
+  openingMode?: RoundtableOpeningMode;
+  enableSynthesis?: boolean;
+  maxIterations?: number;
+  stopOnConsensus?: boolean;
+  workflowInstructions?: string;
   seats: CustomRoundtableSeat[];
   moderator: { modelId: string; thinkingLevel: ThinkingLevel };
   updatedAt: number;
 };
 
 export const maxCustomRoundtablePresets = 20;
-const customRoundtablePresetsStorageKey = "codaScience.customRoundtablePresets.v1";
+const legacyCustomRoundtablePresetsStorageKey = "codaScience.customRoundtablePresets.v1";
 
 function isValidCustomSeat(raw: unknown): raw is CustomRoundtableSeat {
-  if (!raw || typeof raw !== "object") return false;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
   return (
     typeof obj.roleName === "string" &&
@@ -216,73 +263,409 @@ function isValidCustomSeat(raw: unknown): raw is CustomRoundtableSeat {
   );
 }
 
-export function loadCustomRoundtablePresets(): CustomRoundtablePreset[] {
-  if (typeof localStorage === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(customRoundtablePresetsStorageKey);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const out: CustomRoundtablePreset[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const obj = item as Record<string, unknown>;
-      const id = typeof obj.id === "string" ? obj.id.trim() : "";
-      const label = typeof obj.label === "string" ? obj.label.trim() : "";
-      const modRaw = obj.moderator;
-      if (
-        !id ||
-        !label ||
-        !Array.isArray(obj.seats) ||
-        obj.seats.length < 2 ||
-        obj.seats.length > 4 ||
-        !obj.seats.every(isValidCustomSeat) ||
-        !modRaw ||
-        typeof modRaw !== "object"
-      ) {
-        continue;
-      }
-      const modObj = modRaw as Record<string, unknown>;
-      if (
-        typeof modObj.modelId !== "string" ||
-        typeof modObj.thinkingLevel !== "string" ||
-        !thinkingLevels.includes(modObj.thinkingLevel as ThinkingLevel)
-      ) {
-        continue;
-      }
-      out.push({
-        id,
-        label,
-        enablePeerReview: typeof obj.enablePeerReview === "boolean" ? obj.enablePeerReview : true,
-        seats: obj.seats.map(s => ({
-          roleName: s.roleName.trim() || "席位",
-          modelId: s.modelId,
-          thinkingLevel: s.thinkingLevel,
-        })),
-        moderator: {
-          modelId: modObj.modelId,
-          thinkingLevel: modObj.thinkingLevel as ThinkingLevel,
-        },
-        updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : Date.now(),
-      });
-      if (out.length >= maxCustomRoundtablePresets) break;
+export function parseStoredCustomRoundtablePresets(raw: unknown): CustomRoundtablePreset[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomRoundtablePreset[] = [];
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    const labelKey = label.toLowerCase();
+    const modRaw = obj.moderator;
+    if (
+      !id ||
+      !label ||
+      seenIds.has(id) ||
+      seenLabels.has(labelKey) ||
+      !Array.isArray(obj.seats) ||
+      obj.seats.length < 2 ||
+      obj.seats.length > 4 ||
+      !obj.seats.every(isValidCustomSeat) ||
+      !modRaw ||
+      typeof modRaw !== "object" ||
+      Array.isArray(modRaw)
+    ) {
+      continue;
     }
-    return out;
+    const modObj = modRaw as Record<string, unknown>;
+    if (
+      typeof modObj.modelId !== "string" ||
+      typeof modObj.thinkingLevel !== "string" ||
+      !thinkingLevels.includes(modObj.thinkingLevel as ThinkingLevel)
+    ) {
+      continue;
+    }
+    seenIds.add(id);
+    seenLabels.add(labelKey);
+    const workflow = normalizeRoundtableWorkflow({
+      openingMode: obj.openingMode === "sequential" ? "sequential" : "parallel",
+      enablePeerReview: typeof obj.enablePeerReview === "boolean" ? obj.enablePeerReview : true,
+      enableSynthesis: typeof obj.enableSynthesis === "boolean" ? obj.enableSynthesis : true,
+      maxIterations: typeof obj.maxIterations === "number" ? obj.maxIterations : undefined,
+      stopOnConsensus: typeof obj.stopOnConsensus === "boolean" ? obj.stopOnConsensus : true,
+      workflowInstructions: typeof obj.workflowInstructions === "string" ? obj.workflowInstructions : "",
+    });
+    out.push({
+      id,
+      label,
+      enablePeerReview: workflow.enablePeerReview,
+      openingMode: workflow.openingMode,
+      enableSynthesis: workflow.enableSynthesis,
+      maxIterations: workflow.maxIterations,
+      stopOnConsensus: workflow.stopOnConsensus,
+      ...(workflow.workflowInstructions ? { workflowInstructions: workflow.workflowInstructions } : {}),
+      seats: obj.seats.map(s => ({
+        roleName: s.roleName.trim() || "席位",
+        modelId: s.modelId,
+        thinkingLevel: s.thinkingLevel,
+      })),
+      moderator: {
+        modelId: modObj.modelId,
+        thinkingLevel: modObj.thinkingLevel as ThinkingLevel,
+      },
+      updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
+    });
+    if (out.length >= maxCustomRoundtablePresets) break;
+  }
+  return out;
+}
+
+function readScienceSettings(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const section = raw?.science;
+  return section && typeof section === "object" && !Array.isArray(section)
+    ? section as Record<string, unknown>
+    : {};
+}
+
+const builtInRoundtablePresetIds = new Set(roundtablePresets.map(preset => preset.id));
+
+export function parseHiddenBuiltInRoundtablePresets(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || !builtInRoundtablePresetIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function loadHiddenBuiltInRoundtablePresets(): string[] {
+  const host = tryUseScienceHost();
+  return parseHiddenBuiltInRoundtablePresets(
+    readScienceSettings(host?.settings.value).hiddenBuiltInRoundtablePresets,
+  );
+}
+
+export function visibleBuiltInRoundtablePresets(hiddenIds?: readonly string[]): RoundtablePreset[] {
+  const hidden = new Set(
+    hiddenIds === undefined
+      ? loadHiddenBuiltInRoundtablePresets()
+      : parseHiddenBuiltInRoundtablePresets(hiddenIds),
+  );
+  return roundtablePresets.filter(preset => !hidden.has(preset.id));
+}
+
+export async function hideBuiltInRoundtablePreset(presetId: string): Promise<string[]> {
+  const host = useScienceHost();
+  const targetId = presetId.trim();
+  if (!targetId || !builtInRoundtablePresetIds.has(targetId)) {
+    return loadHiddenBuiltInRoundtablePresets();
+  }
+  let savedList: string[] = [];
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const stored = parseHiddenBuiltInRoundtablePresets(science.hiddenBuiltInRoundtablePresets);
+    const alreadyHidden = stored.includes(targetId);
+    savedList = alreadyHidden ? stored : parseHiddenBuiltInRoundtablePresets([...stored, targetId]);
+    if (
+      alreadyHidden &&
+      Array.isArray(science.hiddenBuiltInRoundtablePresets) &&
+      science.hiddenBuiltInRoundtablePresets.length === savedList.length
+    ) {
+      return undefined;
+    }
+    return {
+      science: {
+        ...science,
+        hiddenBuiltInRoundtablePresets: savedList,
+      },
+    };
+  });
+  return savedList;
+}
+
+export async function restoreBuiltInRoundtablePresets(): Promise<string[]> {
+  const host = useScienceHost();
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const raw = science.hiddenBuiltInRoundtablePresets;
+    if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) {
+      return undefined;
+    }
+    return {
+      science: {
+        ...science,
+        hiddenBuiltInRoundtablePresets: [],
+      },
+    };
+  });
+  return [];
+}
+
+export function loadLastRoundtablePresetId(): string {
+  const host = tryUseScienceHost();
+  const raw = readScienceSettings(host?.settings.value).lastRoundtablePresetId;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+export async function saveLastRoundtablePresetId(presetId: string): Promise<void> {
+  const host = tryUseScienceHost();
+  if (!host) return;
+  const targetId = presetId.trim();
+  try {
+    await host.saveSettings(current => {
+      const science = readScienceSettings(current);
+      const currentId = typeof science.lastRoundtablePresetId === "string" ? science.lastRoundtablePresetId.trim() : "";
+      if (currentId === targetId) return undefined;
+      return {
+        science: {
+          ...science,
+          lastRoundtablePresetId: targetId,
+        },
+      };
+    });
   } catch {
-    return [];
+    // 记住上次所选预设属于轻量偏好，保存失败不阻塞主流程。
   }
 }
 
-export function saveCustomRoundtablePresets(presets: readonly CustomRoundtablePreset[]): void {
+export function roundtableConfigSignature(
+  seatList: readonly { roleName: string; modelId: string; thinkingLevel: ThinkingLevel }[],
+  mod: { modelId: string; thinkingLevel: ThinkingLevel },
+  workflow: boolean | Partial<RoundtableWorkflowConfig>,
+): string {
+  const normalized = normalizeRoundtableWorkflow(
+    typeof workflow === "boolean" ? { enablePeerReview: workflow } : workflow,
+  );
+  return JSON.stringify({
+    seats: seatList.map(s => [s.roleName.trim(), s.modelId, s.thinkingLevel]),
+    moderator: normalized.enableSynthesis ? [mod.modelId, mod.thinkingLevel] : null,
+    openingMode: normalized.openingMode,
+    enablePeerReview: normalized.enablePeerReview,
+    enableSynthesis: normalized.enableSynthesis,
+    maxIterations: normalized.maxIterations,
+    stopOnConsensus: normalized.maxIterations > 1 && normalized.enablePeerReview ? normalized.stopOnConsensus : true,
+    workflowInstructions: normalized.workflowInstructions ?? "",
+  });
+}
+
+function readLegacyCustomRoundtablePresets(): { hasKey: boolean; presets: CustomRoundtablePreset[] } {
+  if (typeof localStorage === "undefined") return { hasKey: false, presets: [] };
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(legacyCustomRoundtablePresetsStorageKey);
+  } catch {
+    return { hasKey: false, presets: [] };
+  }
+  if (raw === null) return { hasKey: false, presets: [] };
+  try {
+    return { hasKey: true, presets: parseStoredCustomRoundtablePresets(JSON.parse(raw)) };
+  } catch {
+    return { hasKey: false, presets: [] };
+  }
+}
+
+function clearLegacyCustomRoundtablePresets() {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(
-      customRoundtablePresetsStorageKey,
-      JSON.stringify(presets.slice(0, maxCustomRoundtablePresets)),
-    );
+    localStorage.removeItem(legacyCustomRoundtablePresetsStorageKey);
   } catch {
-    // 忽略受限环境或配额异常
+    // 忽略受限存储环境的清理异常
   }
+}
+
+function mergeCustomRoundtablePresets(
+  primary: readonly CustomRoundtablePreset[],
+  legacy: readonly CustomRoundtablePreset[],
+): { merged: CustomRoundtablePreset[]; addedCount: number; unmergedLegacyCount: number } {
+  const merged = parseStoredCustomRoundtablePresets(primary);
+  const seenIds = new Set(merged.map(item => item.id));
+  const seenLabels = new Set(merged.map(item => item.label.toLowerCase()));
+  let addedCount = 0;
+  let unmergedLegacyCount = 0;
+  for (const item of parseStoredCustomRoundtablePresets(legacy)) {
+    const labelKey = item.label.toLowerCase();
+    if (seenIds.has(item.id) || seenLabels.has(labelKey)) continue;
+    if (merged.length >= maxCustomRoundtablePresets) {
+      unmergedLegacyCount += 1;
+      continue;
+    }
+    seenIds.add(item.id);
+    seenLabels.add(labelKey);
+    merged.push(item);
+    addedCount += 1;
+  }
+  return { merged, addedCount, unmergedLegacyCount };
+}
+
+let legacyMigrationTask: Promise<void> | undefined;
+
+function scheduleLegacyCustomRoundtablePresetsMigration() {
+  if (legacyMigrationTask) return;
+  const host = tryUseScienceHost();
+  if (!host) return;
+  const task = (async () => {
+    let shouldClearLegacy = false;
+    await host.saveSettings(current => {
+      const legacy = readLegacyCustomRoundtablePresets();
+      if (!legacy.hasKey) return undefined;
+      const science = readScienceSettings(current);
+      const stored = parseStoredCustomRoundtablePresets(science.roundtablePresets);
+      const { merged, addedCount, unmergedLegacyCount } = mergeCustomRoundtablePresets(stored, legacy.presets);
+      shouldClearLegacy = unmergedLegacyCount === 0;
+      if (addedCount === 0) return undefined;
+      return {
+        science: {
+          ...science,
+          roundtablePresets: merged,
+        },
+      };
+    });
+    if (shouldClearLegacy) {
+      clearLegacyCustomRoundtablePresets();
+    }
+  })()
+    .catch(() => {
+      // 迁移写入失败时保留旧 localStorage 键，避免丢数据。
+    })
+    .finally(() => {
+      if (legacyMigrationTask === task) {
+        legacyMigrationTask = undefined;
+      }
+    });
+  legacyMigrationTask = task;
+}
+
+export function loadCustomRoundtablePresets(): CustomRoundtablePreset[] {
+  const host = tryUseScienceHost();
+  const stored = parseStoredCustomRoundtablePresets(readScienceSettings(host?.settings.value).roundtablePresets);
+  const legacy = readLegacyCustomRoundtablePresets();
+  const { merged, addedCount, unmergedLegacyCount } = mergeCustomRoundtablePresets(stored, legacy.presets);
+  if (host && legacy.hasKey) {
+    if (addedCount > 0) {
+      scheduleLegacyCustomRoundtablePresetsMigration();
+    } else if (unmergedLegacyCount === 0 && !legacyMigrationTask) {
+      clearLegacyCustomRoundtablePresets();
+    }
+  }
+  return merged;
+}
+
+export async function saveCustomRoundtablePresets(
+  presets: readonly CustomRoundtablePreset[],
+): Promise<CustomRoundtablePreset[]> {
+  const host = useScienceHost();
+  const normalized = parseStoredCustomRoundtablePresets(presets);
+  await host.saveSettings(current => ({
+    science: {
+      ...readScienceSettings(current),
+      roundtablePresets: normalized,
+    },
+  }));
+  clearLegacyCustomRoundtablePresets();
+  return normalized;
+}
+
+export async function saveCustomRoundtablePreset(
+  preset: CustomRoundtablePreset,
+): Promise<CustomRoundtablePreset[]> {
+  const host = useScienceHost();
+  const normalized = parseStoredCustomRoundtablePresets([preset])[0];
+  if (!normalized) {
+    throw new Error("自定义圆桌预设配置无效");
+  }
+  let savedList: CustomRoundtablePreset[] = [];
+  let shouldClearLegacy = false;
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const stored = parseStoredCustomRoundtablePresets(science.roundtablePresets);
+    const legacy = readLegacyCustomRoundtablePresets();
+    const { merged, unmergedLegacyCount } = mergeCustomRoundtablePresets(stored, legacy.presets);
+    const labelKey = normalized.label.toLowerCase();
+    const existingIdx = merged.findIndex(
+      item => item.id === normalized.id || item.label.toLowerCase() === labelKey,
+    );
+    const nextList = [...merged];
+    if (existingIdx >= 0) {
+      const existing = nextList[existingIdx]!;
+      const updated: CustomRoundtablePreset = {
+        ...normalized,
+        id: existing.id,
+      };
+      nextList[existingIdx] = updated;
+      for (let i = nextList.length - 1; i >= 0; i--) {
+        if (i === existingIdx) continue;
+        const item = nextList[i]!;
+        if (item.id === updated.id || item.label.toLowerCase() === labelKey) {
+          nextList.splice(i, 1);
+        }
+      }
+    } else {
+      if (nextList.length >= maxCustomRoundtablePresets) {
+        throw new Error(`最多可保存 ${maxCustomRoundtablePresets} 个自定义预设，请先删除不常用的预设`);
+      }
+      nextList.push(normalized);
+    }
+    savedList = parseStoredCustomRoundtablePresets(nextList);
+    shouldClearLegacy = legacy.hasKey && unmergedLegacyCount === 0;
+    return {
+      science: {
+        ...science,
+        roundtablePresets: savedList,
+      },
+    };
+  });
+  if (shouldClearLegacy) {
+    clearLegacyCustomRoundtablePresets();
+  }
+  return savedList;
+}
+
+export async function deleteCustomRoundtablePreset(
+  presetId: string,
+): Promise<CustomRoundtablePreset[]> {
+  const host = useScienceHost();
+  const targetId = presetId.trim();
+  if (!targetId) {
+    return loadCustomRoundtablePresets();
+  }
+  let savedList: CustomRoundtablePreset[] = [];
+  let shouldClearLegacy = false;
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const stored = parseStoredCustomRoundtablePresets(science.roundtablePresets);
+    const legacy = readLegacyCustomRoundtablePresets();
+    const { merged, unmergedLegacyCount } = mergeCustomRoundtablePresets(stored, legacy.presets);
+    savedList = merged.filter(item => item.id !== targetId);
+    shouldClearLegacy = legacy.hasKey && unmergedLegacyCount === 0;
+    return {
+      science: {
+        ...science,
+        roundtablePresets: savedList,
+      },
+    };
+  });
+  if (shouldClearLegacy) {
+    clearLegacyCustomRoundtablePresets();
+  }
+  return savedList;
 }
 
 export function resolveCustomRoundtablePreset(
@@ -311,9 +694,12 @@ export function resolveCustomRoundtablePreset(
     };
   });
 
-  const exactMod = models.find(m => m.id === preset.moderator.modelId);
+  const workflow = normalizeRoundtableWorkflow(preset);
+  const exactMod = preset.moderator.modelId
+    ? models.find(m => m.id === preset.moderator.modelId)
+    : undefined;
   const modChosen = exactMod ?? models.find(m => m.id === defaultModelId) ?? models[0];
-  if (!exactMod && models.length) hasFallbackModels = true;
+  if (workflow.enableSynthesis && !exactMod && models.length) hasFallbackModels = true;
 
   return {
     seats,
@@ -321,7 +707,12 @@ export function resolveCustomRoundtablePreset(
       modelId: modChosen?.id ?? seats[0]?.modelId ?? defaultModelId ?? "",
       thinkingLevel: resolveActiveThinkingLevel(modChosen, preset.moderator.thinkingLevel, defaultThinking),
     },
-    enablePeerReview: preset.enablePeerReview,
+    openingMode: workflow.openingMode,
+    enablePeerReview: workflow.enablePeerReview,
+    enableSynthesis: workflow.enableSynthesis,
+    maxIterations: workflow.maxIterations,
+    stopOnConsensus: workflow.stopOnConsensus,
+    workflowInstructions: workflow.workflowInstructions ?? "",
     hasDuplicateModels: new Set(seats.map(s => s.modelId).filter(Boolean)).size < seats.filter(s => s.modelId).length,
     hasFallbackModels,
   };

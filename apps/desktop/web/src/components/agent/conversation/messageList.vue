@@ -73,7 +73,7 @@
               </span>
               <span class="goalRoundLine" aria-hidden="true" />
             </div>
-            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" :data-quote-message-id="item.id" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考" data-quote-skip="1">
                   <thinkingOrb />
@@ -207,7 +207,16 @@
                         :data-streaming-bubble="block.streaming ? '1' : undefined"
                         :style="block.enterDelayMs ? { '--bubbleIndex': Math.min(block.bubbleIndex, 8), '--bubbleDelay': `${block.enterDelayMs}ms` } : { '--bubbleIndex': Math.min(block.bubbleIndex, 8) }"
                         @animationend.self="onBubbleAnimationEnd(item.id, block.key, $event)" />
-                      <template v-else>
+                      <browserPanel
+                        v-else-if="block.kind === 'browserPreview' && browserMessages.tools.has(item.id)"
+                        class="browserPreview"
+                        data-quote-skip="1"
+                        :tools="browserMessages.tools.get(item.id)!"
+                        :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
+                        :directory="directory"
+                        :active="active"
+                        :live="item.id === browserMessages.liveMessageId" />
+                      <template v-else-if="block.kind === 'single'">
                         <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning thinkingBlock" :class="{ live: isThinkingLive(item, block.part.id) }">
                           <button
                             type="button"
@@ -233,36 +242,36 @@
                     </template>
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
-                  <browserPanel
-                    v-if="browserMessages.tools.has(item.id)"
-                    class="browserPreview"
-                    data-quote-skip="1"
-                    :tools="browserMessages.tools.get(item.id)!"
-                    :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
-                    :directory="directory"
-                    :active="active"
-                    :live="item.id === browserMessages.liveMessageId" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
                     <template v-if="userQuoteParts(item)">
-                      <div class="userQuoteList" aria-label="引用内容">
+                      <div class="userQuoteList" aria-label="引用回复">
                         <div
-                          v-for="(quoteText, qIndex) in userQuoteParts(item)!.quotes"
+                          v-for="(quoteItem, qIndex) in userQuoteParts(item)!.quotes"
                           :key="qIndex"
                           class="userQuoteCard">
-                          <p
-                            class="userQuoteText"
-                            :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
-                            {{ quoteText }}
-                          </p>
-                          <button
-                            v-if="isLongQuoteText(quoteText)"
-                            type="button"
-                            class="userQuoteToggle"
-                            data-quote-skip="1"
-                            :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
-                            @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
-                            {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
-                          </button>
+                          <div class="userQuoteSource">
+                            <span v-if="userQuoteParts(item)!.quotes.length > 1" class="userQuoteIndex tabularNums">#{{ qIndex + 1 }}</span>
+                            <div class="userQuoteBody">
+                              <p
+                                class="userQuoteText"
+                                :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
+                                {{ quoteItem.text }}
+                              </p>
+                              <button
+                                v-if="isLongQuoteText(quoteItem.text)"
+                                type="button"
+                                class="userQuoteToggle"
+                                data-quote-skip="1"
+                                :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
+                                @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
+                                {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
+                              </button>
+                            </div>
+                          </div>
+                          <div v-if="quoteItem.reply" class="userQuoteReply">
+                            <icon-corner-down-right :size="13" class="userQuoteReplyIcon" aria-hidden="true" />
+                            <span class="userQuoteReplyText">{{ quoteItem.reply }}</span>
+                          </div>
                         </div>
                       </div>
                       <mentionContent
@@ -323,10 +332,9 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconCornerDownRight, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
-import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
-import { ensureElementPlus } from "@/lib/elementPlus";
+import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -350,25 +358,16 @@ import { useMessageMotion } from "./messageMotion";
 import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
-const browserPanel = defineAsyncComponent(async () => {
-  await ensureElementPlus();
-  return import("@/components/builtinTools/browser/browserPanel.vue");
-});
+const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
-  try {
-    const firstLine = (tool.result ?? "").trimStart().split("\n", 1)[0];
-    if (firstLine?.startsWith("{")) {
-      const parsed: unknown = JSON.parse(firstLine);
-      if (parsed && typeof parsed === "object" && "browserSessionId" in parsed && typeof parsed.browserSessionId === "string" && parsed.browserSessionId.trim()) {
-        const status = "status" in parsed ? parsed.status : undefined;
-        return { id: parsed.browserSessionId.trim(), closed: status === "closed" };
-      }
-    }
-  } catch { /* 工具失败可能返回纯文本。 */ }
+  const parsed = parseBrowserToolSession(tool.result);
+  if (parsed?.browserSessionId) {
+    return { id: parsed.browserSessionId, closed: parsed.status === "closed" };
+  }
   const argId = tool.args?.browserSessionId;
   return typeof argId === "string" && argId.trim() ? { id: argId.trim() } : {};
 }
@@ -486,7 +485,8 @@ type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
   | { kind: "textBubble"; key: string; partId: string; content: string; streaming: boolean; bubbleIndex: number; enterDelayMs: number; livePop: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
-  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary };
+  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary }
+  | { kind: "browserPreview"; key: string };
 
 type BubblePopState = { delay: number; done: boolean };
 const bubblePopSchedule = new Map<string, { lastAt: number; entries: Map<string, BubblePopState> }>();
@@ -538,7 +538,7 @@ const expandedUserQuotes = reactive(new Set<string>());
 function userQuoteParts(message: AgentMessage) {
   if (scope.surface !== "harness" || message.role !== "user" || message.relay || message.link) return null;
   const parsed = splitLeadingQuotes(message.content, Boolean(message.attachments?.length));
-  if (!parsed || parsed.quotes.some(quote => quote.includes("{{mention:"))) return null;
+  if (!parsed || parsed.quotes.some(quote => quote.text.includes("{{mention:") || Boolean(quote.reply?.includes("{{mention:")))) return null;
   return parsed;
 }
 
@@ -692,6 +692,8 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   let seenTextSlots = 0;
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
+  const hasBrowserPreview = browserMessages.value.tools.has(message.id);
+  let browserEmitted = false;
 
   const flushNotices = () => {
     if (!noticeBuffer.length) return;
@@ -778,7 +780,15 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     if (part.type === "tool") {
       seenTools += 1;
       if (isHiddenGroupMessageTool(part.tool)) continue;
-      if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
+      if (isBrowserTool(part.tool)) {
+        if (hasBrowserPreview && !browserEmitted) {
+          flushNotices();
+          flushTimeline();
+          blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+          browserEmitted = true;
+        }
+        if (!part.tool.question?.permission) continue;
+      }
       if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
         if (part.id === todoState.anchorPartId) {
           flushNotices();
@@ -802,6 +812,9 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   }
   flushNotices();
   flushTimeline();
+  if (hasBrowserPreview && !browserEmitted) {
+    blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+  }
   if (cacheable) {
     visibleBlocksCache.set(message, { tools: customCardTools.value, blocks });
   }
@@ -1613,7 +1626,7 @@ const welcomeSuggestions = [
         margin-top: 4px;
       }
 
-      .browserPreview { align-self: flex-start; margin-top: 2px; }
+      .browserPreview { align-self: flex-start; margin: var(--uiSpace4) 0; }
 
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {
@@ -1859,7 +1872,7 @@ const welcomeSuggestions = [
         .userQuoteList {
           display: flex;
           flex-direction: column;
-          gap: var(--uiSpace4);
+          gap: var(--uiSpace6);
           margin-bottom: var(--uiSpace6);
 
           &:last-child {
@@ -1870,12 +1883,43 @@ const welcomeSuggestions = [
         .userQuoteCard {
           display: flex;
           flex-direction: column;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace6) var(--uiSpace8);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+        }
+
+        .userQuoteSource {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          min-width: 0;
+          padding-left: var(--uiSpace8);
+          border-left: 2px solid var(--uiBorderControl);
+        }
+
+        .userQuoteIndex {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          min-width: 20px;
+          height: 18px;
+          padding: 0 var(--uiSpace4);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
+          font-weight: 600;
+        }
+
+        .userQuoteBody {
+          display: flex;
+          flex: 1;
+          flex-direction: column;
           align-items: flex-start;
           gap: var(--uiSpace2);
-          padding: var(--uiSpace4) var(--uiSpace8);
-          border-left: 2px solid var(--uiBorderControl);
-          border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
-          background: var(--uiFillSubtle);
+          min-width: 0;
         }
 
         .userQuoteText {
@@ -1917,6 +1961,30 @@ const welcomeSuggestions = [
             background: var(--uiFocusPlate);
             color: var(--uiTextPrimary);
           }
+        }
+
+        .userQuoteReply {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          padding-top: var(--uiSpace4);
+          border-top: 1px solid var(--uiBorderSubtle);
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+        }
+
+        .userQuoteReplyIcon {
+          flex-shrink: 0;
+          margin-top: 3px;
+          color: var(--uiBrandText);
+        }
+
+        .userQuoteReplyText {
+          flex: 1;
+          min-width: 0;
+          white-space: pre-wrap;
+          word-break: break-word;
         }
       }
 

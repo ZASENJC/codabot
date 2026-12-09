@@ -11,7 +11,8 @@ import type {
   AcpToolCall,
 } from "@coda/contracts/harnessAcp";
 import { useHost, type HarnessAgentHistory } from "../host";
-import { focusFromTool, planEntriesFromTool } from "../rows/toolMeta";
+import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
+import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import * as api from "./acpApi";
 
 export const acpSessionPrefix = "acp:agy:";
@@ -118,6 +119,39 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
   const hasMoreByDirectory = reactive<Record<string, boolean>>({});
   const loadedLimitByDirectory = reactive<Record<string, number>>({});
+  const tpsMeters = new Map<string, LiveTpsMeter>();
+  const tpsSeenTools = new Map<string, Set<string>>();
+  const tpsBySession = reactive<Record<string, number | null>>({});
+
+  function meterFor(sessionId: string): LiveTpsMeter {
+    let meter = tpsMeters.get(sessionId);
+    if (!meter) {
+      meter = createLiveTpsMeter({
+        onChange: value => {
+          tpsBySession[sessionId] = value;
+        },
+      });
+      tpsMeters.set(sessionId, meter);
+    }
+    return meter;
+  }
+
+  function clearMeter(sessionId: string) {
+    tpsMeters.get(sessionId)?.reset();
+    tpsSeenTools.delete(sessionId);
+  }
+
+  function dropMeter(sessionId: string) {
+    tpsMeters.get(sessionId)?.reset();
+    tpsMeters.delete(sessionId);
+    tpsSeenTools.delete(sessionId);
+    delete tpsBySession[sessionId];
+  }
+
+  function liveTps(sessionId: string | undefined): number | null {
+    if (!sessionId) return null;
+    return tpsBySession[sessionId] ?? null;
+  }
   const loadingMoreByDirectory = reactive<Record<string, boolean>>({});
   const directoryLoadSeq = new Map<string, number>();
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
@@ -290,10 +324,19 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         if (event.background !== undefined) {
           markBackground(event.sessionId, event.background);
         }
+        if (
+          (event.running !== undefined || event.background !== undefined)
+          && !runningIds.value.has(event.sessionId)
+          && !backgroundIds.value.has(event.sessionId)
+        ) {
+          clearMeter(event.sessionId);
+        }
         return;
       }
       case "acp.turn.start": {
         markDraft(event.sessionId, false);
+        clearMeter(event.sessionId);
+        meterFor(event.sessionId).noteStepStart();
         const detail = openSessions[event.sessionId];
         if (detail) {
           detail.stopReason = undefined;
@@ -325,11 +368,13 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       case "acp.turn.text": {
         const detail = openSessions[event.sessionId];
         if (detail) appendAssistantPart(detail, "text", event.delta);
+        if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.thinking": {
         const detail = openSessions[event.sessionId];
         if (detail) appendAssistantPart(detail, "thinking", event.delta);
+        if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.part": {
@@ -346,6 +391,24 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           const focus = focusFromTool(event.tool);
           if (focus) detail.focus = focus;
         }
+        const meter = meterFor(event.sessionId);
+        const state = toolState(event.tool.status);
+        if (state === "pending" || state === "running") {
+          let seen = tpsSeenTools.get(event.sessionId);
+          if (!seen) {
+            seen = new Set<string>();
+            tpsSeenTools.set(event.sessionId, seen);
+          }
+          if (!seen.has(event.tool.toolCallId)) {
+            seen.add(event.tool.toolCallId);
+            const argTokens = estimateJsonTokens(event.tool.args)
+              + (event.tool.diffs?.reduce((sum, diff) => sum + estimateTokens(diff.newText), 0) ?? 0);
+            if (argTokens >= 8) meter.recordStepFallback(argTokens);
+          }
+          meter.pause();
+        } else {
+          meter.noteStepStart();
+        }
         return;
       }
       case "acp.turn.done": {
@@ -357,12 +420,14 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           endThinking(detail.messages.at(-1));
         }
         markRunning(event.sessionId, false);
+        if (!backgroundIds.value.has(event.sessionId)) clearMeter(event.sessionId);
         options.onTurnSettled?.(event.sessionId);
         afterTurn(event.sessionId);
         return;
       }
       case "acp.turn.error": {
         markRunning(event.sessionId, false);
+        clearMeter(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
           endThinking(detail.messages.at(-1));
@@ -382,6 +447,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.permission.requested": {
+        meterFor(event.permission.sessionId).pause();
         const detail = openSessions[event.permission.sessionId];
         if (detail && !detail.pendingPermissions.some(p => p.requestId === event.permission.requestId)) {
           detail.pendingPermissions.push(event.permission);
@@ -389,6 +455,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.permission.resolved": {
+        meterFor(event.sessionId).noteStepStart();
         const detail = openSessions[event.sessionId];
         if (detail) {
           detail.pendingPermissions = detail.pendingPermissions.filter(p => p.requestId !== event.requestId);
@@ -396,6 +463,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.elicit.requested": {
+        meterFor(event.elicit.sessionId).pause();
         const detail = openSessions[event.elicit.sessionId];
         if (detail && !detail.pendingElicitations.some(e => e.requestId === event.elicit.requestId)) {
           detail.pendingElicitations.push(event.elicit);
@@ -403,6 +471,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.elicit.resolved": {
+        meterFor(event.sessionId).noteStepStart();
         const detail = openSessions[event.sessionId];
         if (detail) {
           detail.pendingElicitations = detail.pendingElicitations.filter(e => e.requestId !== event.requestId);
@@ -743,6 +812,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     delete openSessions[sessionId];
     syncedEpoch.delete(sessionId);
     resyncAfterTurn.delete(sessionId);
+    dropMeter(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
     markBackground(sessionId, false, { notify: false });
@@ -880,6 +950,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (isDraft(current.sessionId) && !current.messages.length) {
       delete openSessions[current.sessionId];
       syncedEpoch.delete(current.sessionId);
+      dropMeter(current.sessionId);
       markDraft(current.sessionId, false);
       selectSession("");
       await createSession(current.directory || directory);
@@ -923,6 +994,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     cancelTurn,
     replyPermission,
     replyElicit,
+    liveTps,
     historyItemsForDirectory,
     isDraft,
     clearActiveDraft,

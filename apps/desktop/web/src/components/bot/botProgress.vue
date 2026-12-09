@@ -30,20 +30,22 @@ import {
 } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
+import { formatTps } from "@/components/agent/conversation/liveTps";
 import { formatElapsed, toolActionFromArgs, toolLabel } from "./botToolLabels";
 import pixelStatusIcon, { type PixelStatusKind } from "./pixelStatusIcon.vue";
 
 type ProgressStatus = { kind: PixelStatusKind; text: string };
 
-// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时。
+// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时，harness 模式下右侧同步显示实时 TPS 速度。
 // harness 模式下与 Harness 输入浮岛（440px ↔ 660px）同宽同缓动，空闲时平滑收起不占空隙。
-const { messages, running, compacting, retryAttempt, harness, expanded } = defineProps<{
+const { messages, running, compacting, retryAttempt, harness, expanded, tps } = defineProps<{
   retryAttempt?: number;
   messages: AgentMessage[];
   running: boolean;
   compacting: boolean;
   harness?: boolean;
   expanded?: boolean;
+  tps?: number | null;
 }>();
 const startedAt = ref(0);
 const now = ref(0);
@@ -285,6 +287,10 @@ const meta = computed(() => {
   if (isLongTask.value) {
     const time = formatElapsed(Math.max(1, elapsedSeconds.value));
     segments.push(toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time);
+  }
+  if (harness) {
+    const speed = formatTps(tps);
+    if (speed) segments.push(speed);
   }
   return segments.join(" · ");
 });

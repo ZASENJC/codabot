@@ -29,6 +29,7 @@ import {
   type HarnessProgressStatus,
   type PixelStatusKind,
 } from "./harnessProgress";
+import { formatTps } from "./liveTps";
 
 const props = defineProps<{
   status: HarnessProgressStatus | null;
@@ -36,7 +37,7 @@ const props = defineProps<{
   sessionKey?: string;
   toolCount?: number;
   turnStartedAt?: number;
-  detail?: string;
+  tps?: number | null;
   expanded?: boolean;
 }>();
 
@@ -105,15 +106,17 @@ const displayKind = computed<PixelStatusKind>(() => props.status?.kind ?? lastKi
 const elapsedSeconds = computed(() => (props.timing && startedAt.value ? Math.max(0, Math.floor((now.value - startedAt.value) / 1000)) : 0));
 const isLongTask = computed(() => (props.toolCount ?? 0) >= progressStepThreshold || elapsedSeconds.value >= progressTimeThresholdSec);
 
+const tpsText = computed(() => formatTps(props.tps));
+
 const meta = computed(() => {
-  const steps = props.toolCount ?? 0;
-  const external = props.detail?.trim();
-  if (external) {
-    return steps >= progressStepThreshold && !external.includes("步") ? `第 ${steps} 步 · ${external}` : external;
+  const segments: string[] = [];
+  if (props.timing && isLongTask.value) {
+    const steps = props.toolCount ?? 0;
+    const time = formatElapsed(Math.max(1, elapsedSeconds.value));
+    segments.push(steps > 0 ? `第 ${steps} 步 · ${time}` : time);
   }
-  if (!props.timing || !isLongTask.value) return "";
-  const time = formatElapsed(Math.max(1, elapsedSeconds.value));
-  return steps > 0 ? `第 ${steps} 步 · ${time}` : time;
+  if (tpsText.value) segments.push(tpsText.value);
+  return segments.join(" · ");
 });
 </script>
 

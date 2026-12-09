@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev` |
 | 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.2.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.2.3`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android 卡牌舞台 MVP（MA1/MA2）已在 Android 16 真机完成本机实测验收（线上主力机自动接力待联机验收，发布构建仍默认跳过）。产品线进度见第 11 节 |
 
 ## 1. 全景

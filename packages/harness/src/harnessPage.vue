@@ -828,7 +828,7 @@ import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
-import { formatQuoteBlock } from "./rows/quoteReply";
+import { formatQuotedPrompt } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 
@@ -1044,28 +1044,34 @@ const ccViewRef = ref<{
 }>();
 const quoteContextKey = computed(() => `${currentDirectory.value}\0${activeKernel.value}\0${displaySessionFile.value}`);
 
-async function onQuoteReply(quote: HarnessQuoteItem) {
-  if (activeKernel.value === "acp:agy") {
-    if (acpViewRef.value?.addQuote) acpViewRef.value.addQuote(quote);
-    else toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
-    return;
-  }
-  if (isRemoteTuiKernel(activeKernel.value)) {
-    if (ccViewRef.value?.addQuote) ccViewRef.value.addQuote(quote);
-    else toast.warning("当前远程会话正在启动中，请稍后再试");
-    return;
-  }
-  if (agentView.value?.addQuote) {
-    const added = await agentView.value.addQuote(quote);
-    if (!added && (agentState.loading || agentState.historyLoading || !agentState.initialized)) {
-      toast.warning("当前会话尚未就绪，请稍后再试");
+async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) => void) {
+  let accepted = false;
+  try {
+    if (activeKernel.value === "acp:agy") {
+      if (acpViewRef.value?.addQuote) accepted = acpViewRef.value.addQuote(quote);
+      else toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
+      return;
     }
-    return;
-  }
-  // 兼容旧版宿主：尚无 addQuote 时退回预填 Markdown 引用块。
-  const fallback = `${formatQuoteBlock(quote.text)}\n\n`;
-  if (!(await agentView.value?.fillPrompt?.(fallback, { append: true }))) {
-    toast.warning("当前会话暂不可引用回复，请稍后再试");
+    if (isRemoteTuiKernel(activeKernel.value)) {
+      if (ccViewRef.value?.addQuote) accepted = ccViewRef.value.addQuote(quote);
+      else toast.warning("当前远程会话正在启动中，请稍后再试");
+      return;
+    }
+    if (agentView.value?.addQuote) {
+      accepted = Boolean(await agentView.value.addQuote(quote));
+      if (!accepted && (agentState.loading || agentState.historyLoading || !agentState.initialized)) {
+        toast.warning("当前会话尚未就绪，请稍后再试");
+      }
+      return;
+    }
+    // 兼容旧版宿主：尚无 addQuote 时退回预填 Markdown 引用块。
+    const fallback = `${formatQuotedPrompt("", [quote])}\n\n`;
+    accepted = Boolean(await agentView.value?.fillPrompt?.(fallback, { append: true }));
+    if (!accepted) {
+      toast.warning("当前会话暂不可引用回复，请稍后再试");
+    }
+  } finally {
+    done?.(accepted);
   }
 }
 const kernelSwitchRef = ref<HTMLElement>();
