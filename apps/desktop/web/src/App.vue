@@ -437,17 +437,19 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-// 在模块页时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
+// 模块页面层保持常规流块级满幅容器（不建层叠上下文，避免 display: contents ↔ block 切换在 WebKit 中重建渲染树，导致 Harness / Science 内 content-visibility: auto 节点与内联 SVG 失绘）；
+// 切到后台时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
 // 左侧一级入口胶囊（modeSwitch）与左下角用户按钮直接悬浮在全幅页面之上，不另占整条左轨。
 // Vue Flow 给已初始化节点写内联 visibility: visible，会盖过继承的 hidden；macOS 玻璃窗口下 Coda 底色半透明，须再加 opacity: 0 才不透出画布。
 .harnessLayer {
-  display: contents;
+  display: block;
+  width: 100%;
+  height: 100%;
 
   &.background {
     position: fixed;
     inset: 0;
     z-index: -1;
-    display: block;
     overflow: hidden;
     opacity: 0;
     visibility: hidden;
