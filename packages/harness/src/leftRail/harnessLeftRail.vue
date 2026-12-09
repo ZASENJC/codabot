@@ -1,14 +1,16 @@
 <template>
   <aside class="leftRail" :class="{ isDraggingProject: Boolean(draggingDirectory) }" aria-label="工程与会话导航">
-    <header class="railHeader electrobun-webkit-app-region-drag">
+    <header
+      class="railHeader electrobun-webkit-app-region-drag"
+      :class="{ reserveLeft: reserveLeft && !showCollapseButton }">
       <button
-        v-if="!isStandaloneApp"
+        v-if="showCollapseButton"
         type="button"
         class="railIconBtn"
-        aria-label="退出 Coda Harness"
-        title="退出 Coda Harness"
-        @click="emit('exitPage')">
-        <icon-arrow-left :size="16" aria-hidden="true" />
+        aria-label="收起左栏"
+        :title="withShortcut('收起左栏', 'toggleSidebar')"
+        @click="emit('collapse')">
+        <icon-layout-sidebar :size="16" aria-hidden="true" />
       </button>
       <div ref="brandRef" class="railBrand" title="Coda Harness">
         <component :is="harnessMark" v-if="harnessMark" :size="18" />
@@ -43,14 +45,6 @@
           title="刷新会话列表"
           @click="emit('refreshSessions')">
           <icon-refresh :size="15" :class="{ spin: loadingSessions }" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="railIconBtn"
-          aria-label="收起左栏"
-          title="收起左栏"
-          @click="emit('collapse')">
-          <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -601,7 +595,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   IconArchive,
   IconArchiveOff,
-  IconArrowLeft,
   IconChevronDown,
   IconChevronRight,
   IconChevronUp,
@@ -611,7 +604,7 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconGitBranch,
-  IconLayoutSidebarLeftCollapse,
+  IconLayoutSidebar,
   IconMessagePlus,
   IconPencil,
   IconPinned,
@@ -633,7 +626,6 @@ import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
 
 const {
-  isStandaloneApp = false,
   confirmDialog,
   services,
   appShortcutHint,
@@ -668,10 +660,11 @@ const props = defineProps<{
   runningFiles: readonly string[];
   loadingSessions?: boolean;
   initialized?: boolean;
+  reserveLeft?: boolean;
+  showCollapseButton?: boolean;
 }>();
 
 const emit = defineEmits<{
-  exitPage: [];
   collapse: [];
   openSearch: [];
   openSettings: [];
@@ -1400,14 +1393,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   -webkit-user-select: none;
   user-select: none;
 
-  // 顶栏 44：与中栏顶栏同高同线（无上内边距）。
+  // 顶栏 44：顶内边距 4px 使 28px 按钮中线与中栏、右栏内嵌 36px 面板头齐平（y = 10px）。
   .railHeader {
     display: flex;
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
+    box-sizing: border-box;
     height: 44px;
-    padding: 0 var(--railPadX, var(--uiSpace8));
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) 0 var(--railPadX, var(--uiSpace8));
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) + 28px + var(--uiSpace6));
+    }
 
     .railBrand {
       position: relative;

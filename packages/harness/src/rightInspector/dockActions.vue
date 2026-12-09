@@ -41,16 +41,16 @@
       type="button"
       class="dockIconBtn"
       aria-label="收起右栏"
-      title="收起"
+      title="收起右栏"
       @click="emit('close')">
-      <icon-x :size="16" aria-hidden="true" />
+      <icon-layout-sidebar-right :size="16" aria-hidden="true" />
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconMessageCircle, IconX } from "@tabler/icons-vue";
+import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
 import { useHost } from "../host";
 
 const { appShortcutHint } = useHost();

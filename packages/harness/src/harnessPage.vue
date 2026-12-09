@@ -15,6 +15,26 @@
         chatDrawerOpen: !effectiveNarrow && inspectorMaximized && maximizedChatOpen,
         isResizing: resizingSide !== null,
       }">
+      <!-- 左右侧边栏缩放展开按钮：始终固定在工作区最左侧 / 最右侧，不随侧栏收放或中右互换位移 -->
+      <button
+        type="button"
+        class="workspaceSidebarToggle left electrobun-webkit-app-region-no-drag"
+        :aria-expanded="leftSidebarOpen"
+        :aria-label="leftSidebarOpen ? '收起左栏' : '展开左栏'"
+        :title="leftToggleTitle"
+        @click="toggleLeftSidebar">
+        <icon-layout-sidebar :size="16" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="workspaceSidebarToggle right electrobun-webkit-app-region-no-drag"
+        :aria-expanded="rightSidebarOpen"
+        :aria-label="rightSidebarOpen ? '收起右栏' : '展开右栏'"
+        :title="rightToggleTitle"
+        @click="toggleRightSidebar">
+        <icon-layout-sidebar-right :size="16" aria-hidden="true" />
+      </button>
+
       <!-- 桌面停靠左栏 / 窄屏左侧抽屉 -->
       <template v-if="!effectiveNarrow">
         <div
@@ -47,8 +67,7 @@
               :runningFiles="displayRunningFiles"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
-              @exitPage="exitPage"
-              @collapse="leftCollapsed = true"
+              reserveLeft
               @openSearch="openSearchModal"
               @openSettings="settingsVisible = true"
               @pickDirectory="pickProjectDirectory"
@@ -119,7 +138,7 @@
                 :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
-                @exitPage="exitPage"
+                showCollapseButton
                 @collapse="leftDrawerOpen = false"
                 @openSearch="() => { leftDrawerOpen = false; openSearchModal(); }"
                 @openSettings="() => { leftDrawerOpen = false; settingsVisible = true; }"
@@ -155,17 +174,10 @@
           :inert="centerDockHidden || undefined"
           :aria-hidden="centerDockHidden || undefined">
         <div class="centerDockInner">
-          <header class="stageTopBar electrobun-webkit-app-region-drag">
+          <header
+            class="stageTopBar electrobun-webkit-app-region-drag"
+            :class="{ reserveLeft: stageReserveLeft, reserveRight: stageReserveRight }">
             <div class="barLeft">
-              <button
-                v-if="showStageExpandLeft"
-                type="button"
-                class="barIconBtn"
-                aria-label="展开工程与会话栏"
-                title="展开左栏"
-                @click="expandLeft">
-                <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-              </button>
               <button
                 v-if="agentState.parentFile"
                 type="button"
@@ -176,7 +188,7 @@
                 <icon-arrow-left :size="16" aria-hidden="true" />
               </button>
               <span
-                v-if="effectiveLeftCollapsed && displayProjectName"
+                v-if="!leftSidebarOpen && displayProjectName"
                 class="stageProjectPill"
                 :title="displayDirectory">
                 <icon-folder :size="13" aria-hidden="true" />
@@ -391,32 +403,20 @@
                 @switched="onBranchSwitched"
                 @openDiff="openGitInspector" />
 
-              <!-- 右栏的两个面各有一个开关：远程（终端 / 远端文件）与检视（文件 / 变更 / 记忆，贴最右，对着右栏）；点亮着的那个收起右栏 -->
-              <div class="panelToggles" role="group" aria-label="右栏">
-                <button
-                  v-if="!isGuidePreview"
-                  type="button"
-                  class="barIconBtn remoteToggle"
-                  :class="{ active: remoteFaceOpen }"
-                  :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
-                  :aria-pressed="remoteFaceOpen"
-                  :title="remoteFaceOpen ? '收起远程面板' : '远程终端（VPS）'"
-                  @click="toggleRemoteInspector">
-                  <icon-server :size="16" aria-hidden="true" />
-                  <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
-                  <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="barIconBtn"
-                  :class="{ active: inspectorFaceOpen }"
-                  :aria-pressed="inspectorFaceOpen"
-                  aria-label="检视栏：文件、变更与记忆"
-                  :title="inspectorFaceOpen ? '收起检视栏' : '检视栏：文件、变更与记忆'"
-                  @click="toggleInspectorFace">
-                  <icon-layout-sidebar-right :size="16" aria-hidden="true" />
-                </button>
-              </div>
+              <!-- 远程面快捷切换：未在远程面时一键打开远程面，已在远程面时再点切回本地检视面；右栏收放统一交由最右侧固定按钮 -->
+              <button
+                v-if="!isGuidePreview"
+                type="button"
+                class="barIconBtn remoteToggle"
+                :class="{ active: remoteFaceOpen }"
+                :aria-label="remoteFaceOpen ? '切回本地检视（文件、变更与记忆）' : `远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
+                :aria-pressed="remoteFaceOpen"
+                :title="remoteFaceOpen ? '切回本地检视（文件、变更与记忆）' : '远程终端（VPS）'"
+                @click="toggleRemoteInspector">
+                <icon-server :size="16" aria-hidden="true" />
+                <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
+                <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
+              </button>
             </div>
           </header>
 
@@ -544,14 +544,14 @@
                 :maximized="!effectiveNarrow && inspectorMaximized"
                 :chatDrawerOpen="maximizedChatOpen"
                 :streaming="isAnySessionRunning"
-                :showExpandLeft="centerRightSwapped && leftCollapsed"
+                :reserveLeft="inspectorReserveLeft"
+                :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 windowDrag
                 @closeBrowserTab="closeBrowserTab"
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
-                @expandLeft="expandLeft"
                 @gitSummary="onGitSummary" />
             </div>
           </div>
@@ -752,8 +752,8 @@
       :activeSessionFile="displaySessionFile"
       :isGuidePreview="isGuidePreview && !currentDirectory"
       :actions="availableActions"
-      :leftCollapsed="effectiveLeftCollapsed"
-      :rightCollapsed="effectiveRightCollapsed"
+      :leftCollapsed="!leftSidebarOpen"
+      :rightCollapsed="!rightSidebarOpen"
       :inspectorMaximized="!effectiveNarrow && inspectorMaximized"
       :centerRightSwapped="centerRightSwapped"
       :effectiveNarrow="effectiveNarrow"
@@ -777,7 +777,7 @@ import {
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
-  IconLayoutSidebarLeftExpand,
+  IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconPlugConnected,
   IconServer,
@@ -846,6 +846,7 @@ const {
   narrowScreen,
   appMode,
   useMenuCommand,
+  appShortcutHint,
   agentScopeKey,
   toast,
   confirmDialog,
@@ -1455,19 +1456,36 @@ watch(inspectorTab, next => {
 });
 
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
-const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
-const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
 const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
 const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
-const showStageExpandLeft = computed(() =>
-  effectiveLeftCollapsed.value && !(centerRightSwapped.value && !effectiveNarrow.value && !rightCollapsed.value),
+const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
+const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
+const stageReserveLeft = computed(() =>
+  effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
 );
-// 中栏顶栏的两个面板开关：右栏展开着、且正停在对应的面上时亮起。
-const rightFaceShown = computed(() => !effectiveRightCollapsed.value);
-const remoteFaceOpen = computed(() => rightFaceShown.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
-const inspectorFaceOpen = computed(() => rightFaceShown.value && !remoteFaceOpen.value);
+const stageReserveRight = computed(() =>
+  effectiveNarrow.value || rightCollapsed.value || centerRightSwapped.value || inspectorMaximized.value,
+);
+const inspectorReserveLeft = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value || (centerRightSwapped.value && leftCollapsed.value)),
+);
+const inspectorReserveRight = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
+);
+const leftToggleTitle = computed(() => {
+  const label = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
+  const hint = appShortcutHint?.("toggleSidebar");
+  return hint ? `${label} (${hint})` : label;
+});
+const rightToggleTitle = computed(() => {
+  const label = rightSidebarOpen.value ? "收起右栏" : "展开右栏";
+  const hint = appShortcutHint?.("harness.toggleRight");
+  return hint ? `${label} (${hint})` : label;
+});
+// 中栏顶栏的远程面开关：右栏展开着、且正停在远程面时亮起。
+const remoteFaceOpen = computed(() => rightSidebarOpen.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
@@ -1689,13 +1707,23 @@ function toggleInspectorMaximize() {
   }
 }
 
-function expandLeft() {
+function toggleLeftSidebar() {
   if (effectiveNarrow.value) {
-    leftDrawerOpen.value = true;
-    rightDrawerOpen.value = false;
-  } else {
-    leftCollapsed.value = false;
+    if (leftDrawerOpen.value) {
+      leftDrawerOpen.value = false;
+    } else {
+      rightDrawerOpen.value = false;
+      leftDrawerOpen.value = true;
+    }
+    return;
   }
+  if (!leftDockHidden.value) {
+    leftCollapsed.value = true;
+    return;
+  }
+  inspectorMaximized.value = false;
+  maximizedChatOpen.value = false;
+  leftCollapsed.value = false;
 }
 
 function expandRight() {
@@ -1704,6 +1732,14 @@ function expandRight() {
     leftDrawerOpen.value = false;
   } else {
     rightCollapsed.value = false;
+  }
+}
+
+function toggleRightSidebar() {
+  if (rightSidebarOpen.value) {
+    collapseRight();
+  } else {
+    expandRight();
   }
 }
 
@@ -1808,12 +1844,10 @@ function onSearchCommand(command: HarnessCommandId) {
       }
       break;
     case "toggleLeft":
-      if (effectiveNarrow.value) leftDrawerOpen.value = !leftDrawerOpen.value;
-      else leftCollapsed.value = !leftCollapsed.value;
+      toggleLeftSidebar();
       break;
     case "toggleRight":
-      if (effectiveNarrow.value) rightDrawerOpen.value = !rightDrawerOpen.value;
-      else rightCollapsed.value = !rightCollapsed.value;
+      toggleRightSidebar();
       break;
     case "toggleSwap":
       if (!effectiveNarrow.value && !inspectorMaximized.value) toggleCenterRightSwap();
@@ -2016,19 +2050,10 @@ function collapseRight() {
   rightCollapsed.value = true;
 }
 
-function toggleInspectorFace() {
-  if (inspectorFaceOpen.value) {
-    collapseRight();
-    return;
-  }
-  if (isRemoteTab(inspectorTab.value)) inspectorTab.value = lastLocalTab.value;
-  expandRight();
-}
-
 function toggleRemoteInspector() {
   if (isGuidePreview.value) return;
   if (remoteFaceOpen.value) {
-    collapseRight();
+    inspectorTab.value = lastLocalTab.value;
     return;
   }
   inspectorTab.value = lastRemoteTab.value;
@@ -3496,7 +3521,7 @@ useHarnessShortcut("harness.prevSession", () => stepSession(-1));
 useHarnessShortcut("harness.toggleDiff", () => rightShowing("git") ? collapseRight() : openGitInspector());
 useHarnessShortcut("harness.toggleTerminal", () => rightShowing("remote") ? collapseRight() : onSearchCommand("tabRemote"));
 // 收起时连放大态一并还原（collapseRight），免得右栏收起后仍铺满。
-useHarnessShortcut("harness.toggleRight", () => (effectiveNarrow.value ? rightDrawerOpen.value : !rightCollapsed.value) ? collapseRight() : expandRight());
+useHarnessShortcut("harness.toggleRight", toggleRightSidebar);
 useHarnessShortcut("harness.toggleMaximize", () => onSearchCommand("toggleMaximize"));
 useHarnessShortcut("harness.tabFiles", () => onSearchCommand("tabFiles"));
 useHarnessShortcut("harness.tabMemory", () => onSearchCommand("tabMemory"));
@@ -3671,25 +3696,68 @@ onBeforeUnmount(() => {
     // 中栏与右栏共用一个底板（bgSurface），右栏内嵌圆角分割底板并带轻微明度区隔（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
     --harnessRightPlateBg: var(--uiBgSplitPlate);
     --harnessRightPlateInset: var(--uiSpace6);
+    --workspacePadTop: var(--harnessTopGutter);
+    --workspacePadRight: var(--uiSpace12);
+    --workspacePadBottom: max(var(--uiSpace12), env(safe-area-inset-bottom));
+    --workspacePadLeft: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+    --workspaceToggleInset: var(--uiSpace10);
 
+    position: relative;
     display: flex;
     box-sizing: border-box;
     width: 100%;
     height: 100%;
     padding:
-      var(--harnessTopGutter)
-      var(--uiSpace12)
-      max(var(--uiSpace12), env(safe-area-inset-bottom))
-      max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+      var(--workspacePadTop)
+      var(--workspacePadRight)
+      var(--workspacePadBottom)
+      var(--workspacePadLeft);
     overflow: hidden;
 
     &.standalone {
-      padding-left: var(--uiSpace12);
+      --workspacePadLeft: var(--uiSpace12);
     }
 
     &.narrow {
-      padding-right: var(--uiSpace8);
-      padding-bottom: max(var(--uiSpace8), env(safe-area-inset-bottom));
+      --workspacePadRight: var(--uiSpace8);
+      --workspacePadBottom: max(var(--uiSpace8), env(safe-area-inset-bottom));
+    }
+
+    .workspaceSidebarToggle {
+      position: absolute;
+      top: calc(var(--workspacePadTop) + var(--workspaceToggleInset));
+      z-index: 6;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+      -webkit-user-select: none;
+      user-select: none;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &.left {
+        left: calc(var(--workspacePadLeft) + var(--workspaceToggleInset));
+      }
+
+      &.right {
+        right: calc(var(--workspacePadRight) + var(--workspaceToggleInset));
+      }
+
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
     &.isResizing {
@@ -3718,7 +3786,10 @@ onBeforeUnmount(() => {
       .columnResizer,
       .dockInner,
       .centerDockInner,
+      .stageTopBar,
       .stageTopBar .kernelSwitcher .kernelSwitchThumb,
+      :deep(.inspectorTabs),
+      :deep(.panelHeader),
       :deep(.brandTitle),
       :deep(.sessionFold),
       :deep(.messageInput.harnessSurface),
@@ -3950,11 +4021,23 @@ onBeforeUnmount(() => {
         justify-content: space-between;
         gap: var(--uiSpace8);
         flex-shrink: 0;
+        box-sizing: border-box;
         height: 44px;
-        padding: 0 var(--uiSpace12);
+        padding: var(--uiSpace4) var(--uiSpace12) 0 var(--uiSpace12);
         -webkit-user-select: none;
         user-select: none;
         container-type: inline-size;
+        transition:
+          padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+          padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+        &.reserveLeft {
+          padding-left: calc(var(--workspaceToggleInset) + 28px + var(--uiSpace6));
+        }
+
+        &.reserveRight {
+          padding-right: calc(var(--workspaceToggleInset) + 28px + var(--uiSpace6));
+        }
 
         .barLeft,
         .barRight {
@@ -3973,14 +4056,6 @@ onBeforeUnmount(() => {
         }
 
         .barRight { flex-shrink: 0; }
-
-        // 右栏两个面的开关：与左侧的上下文控件（内核、分支）隔开一点，成组贴在顶栏最右。
-        .panelToggles {
-          display: inline-flex;
-          align-items: center;
-          gap: var(--uiSpace2);
-          margin-left: var(--uiSpace2);
-        }
 
         .stageProjectPill {
           display: inline-flex;
@@ -5024,7 +5099,10 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
   .centerDockWrap,
   .columnResizer,
   .dockInner,
-  .centerDockInner {
+  .centerDockInner,
+  .stageTopBar,
+  :deep(.inspectorTabs),
+  :deep(.panelHeader) {
     transition: none !important;
   }
 }
@@ -5038,6 +5116,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    .stageTopBar,
     .columnResizer::after,
     .stageTopBar .kernelSwitcher .kernelSwitchThumb {
       transition: none;

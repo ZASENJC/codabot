@@ -1,17 +1,11 @@
 <template>
   <aside ref="panelRef" class="rightInspector" :aria-label="remoteFace ? '远程终端与远端文件' : '代码文件、Git 变更、工程记忆与浏览器检视栏'">
     <!-- 右栏两个面：检视面（文件 / 变更 / 记忆）与远程面（终端 / 远端文件，顶栏在 remotePanel 里），各用各的顶栏、互不混排；
-         由中栏顶栏右端的两个面板开关切换。 -->
-    <header v-show="!remoteFace" class="inspectorTabs" :class="{ 'electrobun-webkit-app-region-drag': windowDrag }">
-      <button
-        v-if="showExpandLeft"
-        type="button"
-        class="inspectorIconBtn"
-        aria-label="展开工程与会话栏"
-        title="展开左栏"
-        @click="emit('expandLeft')">
-        <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-      </button>
+         收放由工作区最右侧固定按钮控制，两面切换由中栏远程开关触发。 -->
+    <header
+      v-show="!remoteFace"
+      class="inspectorTabs"
+      :class="{ 'electrobun-webkit-app-region-drag': windowDrag, reserveLeft, reserveRight }">
       <div class="tabButtons" role="tablist" aria-label="检视器切换">
         <button
           v-for="tab in inspectorTabs"
@@ -113,17 +107,12 @@
         v-if="!isGuidePreview"
         v-show="remoteFace"
         class="remoteInspectorPane">
-        <remotePanel :view="activeTab === 'remoteFiles' ? 'files' : 'terminal'" :dragRegion="windowDrag" @update:view="onRemoteView">
-          <template v-if="showExpandLeft" #lead>
-            <button
-              type="button"
-              class="inspectorIconBtn"
-              aria-label="展开工程与会话栏"
-              title="展开左栏"
-              @click="emit('expandLeft')">
-              <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-            </button>
-          </template>
+        <remotePanel
+          :view="activeTab === 'remoteFiles' ? 'files' : 'terminal'"
+          :dragRegion="windowDrag"
+          :reserveLeft="reserveLeft"
+          :reserveRight="reserveRight"
+          @update:view="onRemoteView">
           <template #actions>
             <dockActions v-bind="dockProps" v-on="dockEvents" />
           </template>
@@ -135,7 +124,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
-import { IconBrain, IconBrowser, IconFileCode, IconGitCompare, IconLayoutSidebarLeftExpand, IconX } from "@tabler/icons-vue";
+import { IconBrain, IconBrowser, IconFileCode, IconGitCompare, IconX } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
@@ -178,7 +167,8 @@ const props = defineProps<{
   maximized?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
-  showExpandLeft?: boolean;
+  reserveLeft?: boolean;
+  reserveRight?: boolean;
   isGuidePreview?: boolean;
   closable?: boolean;
   // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
@@ -193,7 +183,6 @@ const emit = defineEmits<{
   toggleSwap: [];
   toggleMaximize: [];
   toggleChatDrawer: [];
-  expandLeft: [];
   gitSummary: [summary: GitSummary];
 }>();
 
@@ -304,6 +293,17 @@ defineExpose({
     padding: 0 var(--uiSpace8);
     -webkit-user-select: none;
     user-select: none;
+    transition:
+      padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace6));
+    }
+
+    &.reserveRight {
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+    }
 
     .tabButtons {
       display: inline-flex;
@@ -450,29 +450,6 @@ defineExpose({
     }
   }
 
-  // 展开左栏按钮：检视面顶栏与远程面顶栏（remotePanel 的 lead 插槽）共用。
-  .inspectorIconBtn {
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    background: transparent;
-    color: var(--uiTextSecondary);
-    cursor: pointer;
-    transition:
-      background-color var(--uiDurationFast) var(--uiEaseStandard),
-      color var(--uiDurationFast) var(--uiEaseStandard),
-      transform var(--uiDurationInstant) var(--uiEaseStandard);
-
-    &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:active { transform: scale(0.94); }
-    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-  }
-
   .inspectorStage {
     flex: 1;
     min-height: 0;
@@ -513,6 +490,7 @@ defineExpose({
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .rightInspector .inspectorTabs,
   .rightInspector .inspectorTabs .tabButtons .inspectorTabBtn::after {
     transition: none;
   }

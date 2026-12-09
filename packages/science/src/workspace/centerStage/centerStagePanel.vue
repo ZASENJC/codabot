@@ -1,20 +1,8 @@
 <template>
   <section class="centerStage">
-    <!-- 顶栏：展开左右栏、会话切换、新建会话、固定参考计数 -->
-    <header class="stageTopBar">
+    <!-- 顶栏：会话切换、新建会话、归档入口、固定参考计数（左右侧栏按钮固定在工作区最两侧） -->
+    <header class="stageTopBar" :class="{ reserveLeft, reserveRight }">
       <div class="barLeft">
-        <transition name="sciCheckPop">
-          <button
-            v-if="leftCollapsed"
-            type="button"
-            class="barIconBtn"
-            aria-label="展开文献与知识栏"
-            title="展开左栏"
-            @click="emit('expandLeft')">
-            <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-          </button>
-        </transition>
-
         <selectBox
           v-if="selectorSessions.length"
           :modelValue="activeSessionId"
@@ -103,18 +91,6 @@
           <icon-terminal-2 :size="14" aria-hidden="true" />
           <span>在 Harness 中打开</span>
         </actionButton>
-
-        <transition name="sciCheckPop">
-          <button
-            v-if="rightCollapsed"
-            type="button"
-            class="barIconBtn"
-            :aria-label="swapped ? '展开功能区' : '展开上下文检视抽屉'"
-            :title="swapped ? '展开功能区' : '展开右栏'"
-            @click="emit('expandRight')">
-            <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
-          </button>
-        </transition>
       </div>
     </header>
 
@@ -502,8 +478,6 @@ import {
   IconChevronRight,
   IconCopy,
   IconCornerDownRight,
-  IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightExpand,
   IconLink,
   IconMessagePlus,
   IconMessages,
@@ -567,14 +541,11 @@ const {
 const props = defineProps<{
   directory: string;
   pinnedRefs: readonly PinnedReference[];
-  leftCollapsed: boolean;
-  rightCollapsed: boolean;
-  swapped?: boolean;
+  reserveLeft?: boolean;
+  reserveRight?: boolean;
 }>();
 
 const emit = defineEmits<{
-  expandLeft: [];
-  expandRight: [];
   treeRefresh: [];
   cardSaved: [item: ScienceMarkdownItem];
   openQuote: [quote: ScienceQuote];
@@ -1800,11 +1771,22 @@ defineExpose({
     width: 100%;
     min-height: 44px;
     margin: 0;
-    padding: var(--uiSpace6) var(--uiSpace12);
+    padding: var(--uiSpace8) var(--uiSpace12) var(--uiSpace4);
     box-sizing: border-box;
     background: transparent;
     -webkit-user-select: none;
     user-select: none;
+    transition:
+      padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) + 28px + var(--uiSpace6));
+    }
+
+    &.reserveRight {
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) + 28px + var(--uiSpace6));
+    }
 
     .barLeft,
     .barRight {
@@ -2733,6 +2715,7 @@ defineExpose({
     animation: none;
   }
 
+  .stageTopBar,
   .userBoundQuoteSource,
   .boundQuoteCard,
   .archivedEntryBtn,
