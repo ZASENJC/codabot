@@ -371,13 +371,18 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     streamOnline.value = false;
   }
 
+  function hasActiveSessions(): boolean {
+    return Object.keys(openSessions).length > 0 || runningIds.value.size > 0 || backgroundIds.value.size > 0;
+  }
+
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
     loadingStatus.value = true;
     lastError.value = "";
     try {
       const res = await api.fetchAcpStatus(connect);
       status.value = res;
-      if (res.available) start();
+      // 仅在显式连接、后端已连上或存在打开/运行中的 ACP 会话时才建立事件流，避免仅探测可用性就常驻占用 HTTP/1.1 槽位。
+      if (res.available && (connect || res.connected || hasActiveSessions())) start();
       return res;
     } catch (error) {
       lastError.value = error instanceof Error ? error.message : "检测 Antigravity 状态失败";
@@ -424,6 +429,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     try {
       const res = await api.listAcpSessions(directory);
       sessionsByDirectory[directory] = res.sessions;
+      if (res.sessions.some(item => item.running || item.background)) start();
     } catch {
       // agy 未安装或未登录时静默保持空列表，不打扰 codacli 正常体验
       if (!(directory in sessionsByDirectory)) sessionsByDirectory[directory] = [];
@@ -600,6 +606,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       }
     }
     if (activeSessionId.value === sessionId) selectSession("");
+    if (!hasActiveSessions()) stop();
     return true;
   }
 

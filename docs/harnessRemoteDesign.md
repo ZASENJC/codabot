@@ -471,11 +471,11 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 ### 6.5 同步引擎运行机制
 
 1. **首次镜像加速**：远端具备 `tar` 与 `zstd` / `gzip` 时经 `exec` 通道按规则集流式打包；本机**逐条目校验后**经 `WriteQueue` 落盘（拒绝绝对路径、`..`、越界符号链接、硬链接、设备文件与非法文件名），不整包解压。远端不具备时回退 SFTP 并发拉取；增量传输的选路与降档见 §6.12。
-2. **本机侧检测**：`notify` 事件经 250ms 合批，先比大小与时间、变化时再算 `sha256`；Windows 事件缓冲溢出或 macOS FSEvents 要求重扫时立即做一次目录对账，另每 10 分钟全量对账。
+2. **本机侧检测**：macOS 与 Windows 对同步根注册单条原生递归监听（FSEvents / ReadDirectoryChangesW）并在事件层过滤 `.git` 内部、`.codaSync-*` 临时文件与规则集，避免逐目录注册耗尽文件描述符；Linux 保持非递归目录树监听。`notify` 事件经 250ms 合批，先比大小与时间、变化时再算 `sha256`；Windows 事件缓冲溢出或 macOS FSEvents 要求重扫时立即做一次目录对账，另每 10 分钟全量对账。
 3. **远端侧检测**（无助手时按可用性依次选用，不向 VPS 安装常驻进程）：`inotifywait -m -r`（先检查 `fs.inotify.max_user_watches`）→ 仓库内 `git status --porcelain=v2 -z --untracked-files=all`（利用索引缓存）→ `find -newer <标记文件> -printf` 单次流式输出；**不用 SFTP 逐目录扫描**（每个目录一次网络往返）。空闲时退避，每次 `vpsTerminalWait` / `vpsExec` 结束及适配器 `working → idle` 时立即检查一次。
 4. **三方基准**：`state.db` 记录上次一致时的 `baseSha256`、大小与 mode；单边改动或删除直接同步，双边改动按 §6.6 处理。
 5. **不跨端传播 mtime**：落盘使用本机当前时间，`state.db` 各记各端看到的时间，避免 `cargo`、`make` 因源文件时间早于产物而漏编。
-6. **与本地 Agent 的竞态**：本机写入一律经 `coda_core::storage::WriteQueue`。本地 Harness 回合进行中，对该回合读过的文件的远端改动延迟到回合结束、30 分钟安全上限或写者切换屏障时落盘（`sync/deferral.rs`，回合结束后立即补查一次；只认 `read` 登记，见 §10.3）。
+6. **与本地 Agent 的竞态**：本机写入一律经 `coda_core::storage::WriteQueue`（仅在单文件落盘替换的临界区按目标文件持锁，不在网络传输期占用锁）。本地 Harness 回合进行中，对该回合读过的文件的远端改动延迟到回合结束、30 分钟安全上限或写者切换屏障时落盘（`sync/deferral.rs`，回合结束后立即补查一次；只认 `read` 登记，见 §10.3）。
 7. **占用**：绑定生效期间持有 §3.1 跨 App 绑定锁；目录同时被其他 Coda 进程以工程租约占用时遵循 `Leases` 冲突提示。
 
 ### 6.6 可恢复性与冲突处理（`H-D15`）

@@ -10,7 +10,7 @@
 - [`hostActiveBanner.vue`](hostActiveBanner.vue)：宿主机本机桌面顶部的活跃远程查看提示条，显示查看端名称、模式与媒体路径，并提供一键断开按钮。
 - [`viewerIdentity.ts`](viewerIdentity.ts)：查看端身份与指纹固定工具。在 `IndexedDB` 持久化 ECDSA P-256 `RTCCertificate`，在 `localStorage` 持久化已固定的宿主机指纹映射，并提供与宿主机 Rust 侧字节级一致的 SHA-256 指纹规范化、SDP 指纹提取与 6 位短码派生（`deriveShortCode`）。
 - [`remoteDesktopApi.ts`](remoteDesktopApi.ts)：查看端与宿主机管理端 HTTP / NDJSON 接口封装。区分永久错误（如 `400/401/403/404/410` 或连续重试超限）与可恢复瞬时网络波动，支持 45 秒无字节自动重开与指数退避重连，以及媒体路径、选路策略与指纹短格式展示函数。
-- [`remoteDesktopState.ts`](remoteDesktopState.ts)：模块级响应式状态与单流协调器。管理查看器开关与目标信息（`openRemoteDesktopViewer`、`closeRemoteDesktopViewer`、`resolveAuthoritativeHostKey`、`updateRemoteDesktopViewerHostKey`），并为 `hostConfirmModal.vue`、`hostActiveBanner.vue` 与设置页共享单一宿主机管理 NDJSON 事件流（引用计数启停）。
+- [`remoteDesktopState.ts`](remoteDesktopState.ts)：模块级响应式状态与单流协调器。管理查看器开关与目标信息（`openRemoteDesktopViewer`、`closeRemoteDesktopViewer`、`resolveAuthoritativeHostKey`、`updateRemoteDesktopViewerHostKey`），并为 `hostConfirmModal.vue`、`hostActiveBanner.vue` 与设置页共享宿主机管理状态（首次以 `GET /api/remoteDesktop/settings` 拉取快照，仅在启用远程控制或存在待确认/活跃会话时按需开启 `/api/remoteDesktop/settings/events` NDJSON 事件流，按引用计数启停）。
 
 ## 运行边界与安全机制
 

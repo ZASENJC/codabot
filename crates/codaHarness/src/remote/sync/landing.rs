@@ -10,9 +10,14 @@ use super::model::hex;
 use super::names::{collidesWith, localInvalid};
 use super::rules::tempPrefix;
 use super::trash::LocalTrash;
+use coda_core::storage::{LockKind, PathKey, WriteGuard, WriteQueue};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 单文件落盘/合并/删除在 `WriteQueue` 上等待独占写锁的上限。
+const lockWait: Duration = Duration::from_secs(15);
 
 /// 落盘环境。
 pub(crate) struct LandCtx {
@@ -87,6 +92,20 @@ fn siblingNames(abs: &Path) -> Vec<String> {
 }
 
 impl LandCtx {
+    /// 只对单个目标文件加 `WriteQueue(Write)` 独占写锁；仅在磁盘提交临界区持有（绝不跨网络读取持有）。
+    /// 先解析真实父目录再拼接末段文件名，既与 `ScopedFiles` / `fsPath` 的锁键完全一致，也不跟随目标自身符号链接。
+    fn lockTarget(&self, abs: &Path) -> Result<WriteGuard, Outcome> {
+        let key = if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name().and_then(|n| n.to_str())) {
+            PathKey::resolve(parent).map(|p| p.joinParts(&[name]))
+        } else {
+            PathKey::resolve(abs)
+        }
+        .map_err(|_| failed("无法解析本机文件路径"))?;
+        WriteQueue::global()
+            .acquireLocal(&[key], LockKind::Write, false, None, Some(lockWait))
+            .map_err(|_| failed("本机文件正在被写入，稍后重试"))
+    }
+
     /// 落盘前检查：名称合法、无碰撞、本机文件自上次同步后未被改动。
     fn precheck(&self, rel: &str, row: Option<&FileRow>, incomingSha: Option<&str>, force: bool) -> Result<Option<LocalState>, Outcome> {
         if localInvalid(rel, self.windows) {
@@ -136,11 +155,18 @@ impl LandCtx {
                 return failed(e);
             }
         };
+        let _guard = match self.lockTarget(&abs) {
+            Ok(guard) => guard,
+            Err(outcome) => {
+                let _ = std::fs::remove_file(&temp);
+                return outcome;
+            }
+        };
         let state = match self.precheck(rel, row, Some(&sha), force) {
             Ok(s) => s,
             Err(outcome) => {
                 if matches!(outcome, Outcome::Conflict(SyncConflictReason::BothModified)) {
-                    if let Some(merged) = self.mergeStaged(rel, row, &temp, mode) {
+                    if let Some(merged) = self.mergeStagedLocked(rel, row, &temp, mode) {
                         let _ = std::fs::remove_file(&temp);
                         return merged;
                     }
@@ -173,19 +199,23 @@ impl LandCtx {
         Outcome::Landed(landed(mtimeMs))
     }
 
-    /// 落盘过程中发现本机已被改动：以暂存的远端内容尝试三方自动合并；不满足条件或有重叠返回 `None`（按冲突处理）。
-    fn mergeStaged(&self, rel: &str, row: Option<&FileRow>, staged: &Path, mode: u32) -> Option<Outcome> {
+    /// 落盘过程中发现本机已被改动（调用方已持有目标文件 `WriteQueue` 写锁）：以暂存的远端内容尝试三方自动合并；不满足条件或有重叠返回 `None`（按冲突处理）。
+    fn mergeStagedLocked(&self, rel: &str, row: Option<&FileRow>, staged: &Path, mode: u32) -> Option<Outcome> {
         if std::fs::metadata(staged).ok()?.len() > mergeMax {
             return None;
         }
         let remote = std::fs::read(staged).ok()?;
         let local = readSmall(&self.root.join(rel))?;
-        self.mergeAndLand(rel, row?.baseSha.as_deref()?, &local, &remote, mode)
+        self.mergeAndLandInner(rel, row?.baseSha.as_deref()?, &local, &remote, mode, false)
     }
 
     /// 三方合并并落盘：基准内容、本机与远端内容都须适合合并，且合并无重叠；落盘前再核对本机文件仍是参与合并的那一份。
     /// 旧本机版本入回收目录，合并结果沿用本机文件的可执行位。成功后把被合入的远端版本留存为新基准。
     pub(crate) fn mergeAndLand(&self, rel: &str, baseSha: &str, local: &[u8], remote: &[u8], mode: u32) -> Option<Outcome> {
+        self.mergeAndLandInner(rel, baseSha, local, remote, mode, true)
+    }
+
+    fn mergeAndLandInner(&self, rel: &str, baseSha: &str, local: &[u8], remote: &[u8], mode: u32, needLock: bool) -> Option<Outcome> {
         if !mergeable(local) || !mergeable(remote) || localInvalid(rel, self.windows) {
             return None;
         }
@@ -200,6 +230,17 @@ impl LandCtx {
                 let _ = std::fs::remove_file(&temp);
                 return Some(failed(e));
             }
+        };
+        let _guard = if needLock {
+            match self.lockTarget(&abs) {
+                Ok(guard) => Some(guard),
+                Err(outcome) => {
+                    let _ = std::fs::remove_file(&temp);
+                    return Some(outcome);
+                }
+            }
+        } else {
+            None
         };
         let result = self.swapIn(rel, &abs, &temp, &localSha);
         let _ = std::fs::remove_file(&temp);
@@ -235,6 +276,10 @@ impl LandCtx {
             return outcome;
         }
         let abs = self.root.join(rel);
+        let _guard = match self.lockTarget(&abs) {
+            Ok(guard) => guard,
+            Err(outcome) => return outcome,
+        };
         let sha = hex(&Sha256::digest(format!("link:{target}").as_bytes()));
         let state = match self.precheck(rel, row, Some(&sha), force) {
             Ok(s) => s,
@@ -265,6 +310,10 @@ impl LandCtx {
     /// 远端已删除：本机文件入回收目录后删除（本机已改动则返回冲突）。
     pub(crate) fn deleteFile(&self, rel: &str, row: &FileRow) -> Outcome {
         let abs = self.root.join(rel);
+        let _guard = match self.lockTarget(&abs) {
+            Ok(guard) => guard,
+            Err(outcome) => return outcome,
+        };
         let Ok(meta) = std::fs::symlink_metadata(&abs) else {
             return Outcome::Same(Landed { sha: String::new(), size: 0, mtimeMs: 0 });
         };
@@ -360,4 +409,113 @@ fn writeTemp(temp: &Path, reader: &mut dyn Read, mode: u32) -> std::io::Result<(
     }
     file.flush()?;
     Ok((hex(&hasher.finalize()), total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::syncApi::SyncTrashReason;
+    use std::sync::mpsc;
+
+    fn testCtx(root: &Path, stateDir: &Path) -> LandCtx {
+        LandCtx {
+            root: root.to_path_buf(),
+            conflictsDir: stateDir.join("conflicts"),
+            trash: LocalTrash::new(stateDir, SyncTrashReason::Overwrite),
+            base: BaseStore::new(stateDir),
+            caseInsensitive: cfg!(any(target_os = "macos", target_os = "windows")),
+            windows: cfg!(windows),
+        }
+    }
+
+    struct GatedReader {
+        started: Option<mpsc::Sender<()>>,
+        release: mpsc::Receiver<Vec<u8>>,
+        done: bool,
+    }
+
+    impl Read for GatedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.done {
+                return Ok(0);
+            }
+            if let Some(tx) = self.started.take() {
+                let _ = tx.send(());
+            }
+            match self.release.recv() {
+                Ok(data) if !data.is_empty() => {
+                    let n = buf.len().min(data.len());
+                    buf[..n].copy_from_slice(&data[..n]);
+                    self.done = true;
+                    Ok(n)
+                }
+                _ => Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "aborted")),
+            }
+        }
+    }
+
+    #[test]
+    fn landFileDoesNotHoldWriteQueueWhileStreaming() {
+        let base = std::env::temp_dir().join(format!("codaLandingTest-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("ws");
+        let state = base.join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(root.join("other.txt"), b"hello").unwrap();
+
+        let ctx = testCtx(&root, &state);
+        let (startedTx, startedRx) = mpsc::channel();
+        let (releaseTx, releaseRx) = mpsc::channel();
+        let rootClone = root.clone();
+        let worker = std::thread::spawn(move || {
+            let mut reader = GatedReader { started: Some(startedTx), release: releaseRx, done: false };
+            ctx.landFile("target.txt", None, 0o644, true, &mut reader)
+        });
+
+        startedRx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // 流式写入临时文件期间，既不锁住工作区其他文件，也不提前锁住目标文件
+        let otherKey = PathKey::resolve(&rootClone.join("other.txt")).unwrap();
+        let otherGuard = WriteQueue::global().acquireLocal(&[otherKey], LockKind::Read, true, None, None);
+        assert!(otherGuard.is_ok(), "streaming landFile must not block reads on sibling files");
+        drop(otherGuard);
+
+        let targetKey = PathKey::resolve(&rootClone.join("target.txt")).unwrap();
+        let targetGuard = WriteQueue::global().acquireLocal(&[targetKey], LockKind::Read, true, None, None);
+        assert!(targetGuard.is_ok(), "streaming landFile must not hold target write lock before commit");
+        drop(targetGuard);
+
+        releaseTx.send(b"remote-payload".to_vec()).unwrap();
+        let outcome = worker.join().unwrap();
+        assert!(matches!(outcome, Outcome::Landed(_)));
+        assert_eq!(std::fs::read(root.join("target.txt")).unwrap(), b"remote-payload");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn landFileRemovesTempFileOnStreamFailure() {
+        let base = std::env::temp_dir().join(format!("codaLandingFail-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("ws");
+        let state = base.join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+
+        let ctx = testCtx(&root, &state);
+        let (startedTx, _startedRx) = mpsc::channel();
+        let (releaseTx, releaseRx) = mpsc::channel();
+        drop(releaseTx);
+        let mut reader = GatedReader { started: Some(startedTx), release: releaseRx, done: false };
+        let outcome = ctx.landFile("broken.txt", None, 0o644, true, &mut reader);
+        assert!(matches!(outcome, Outcome::Failed(_)));
+
+        let leftover: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(tempPrefix))
+            .collect();
+        assert!(leftover.is_empty(), "temp file must be removed on stream error");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

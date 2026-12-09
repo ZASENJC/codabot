@@ -105,8 +105,23 @@ export const hostRemoteDesktopState = readonly(hostStateRef);
 export const hostEventsRevision = readonly(hostEventsRevisionRef);
 
 let hostSubscriptionRefs = 0;
+let hostInitController: AbortController | null = null;
 let hostStreamController: AbortController | null = null;
 let hostStateRevision = 0;
+
+function shouldKeepHostStream(): boolean {
+  if (!isRemoteDesktopHostClient || hostSubscriptionRefs <= 0) return false;
+  const current = hostStateRef.value;
+  return current.enabled || current.pending !== null || current.activeSession !== null;
+}
+
+function reconcileHostStream() {
+  if (shouldKeepHostStream()) {
+    startHostStream();
+  } else {
+    stopHostStream();
+  }
+}
 
 function bumpHostRevision() {
   hostStateRevision += 1;
@@ -128,6 +143,7 @@ function handleHostSettingsEvent(event: HostSettingsEvent) {
       activeSession: event.activeSession ?? null,
     };
     bumpHostRevision();
+    reconcileHostStream();
     return;
   }
   if (event.type === "pending") {
@@ -145,6 +161,7 @@ function handleHostSettingsEvent(event: HostSettingsEvent) {
         pending: null,
       };
       bumpHostRevision();
+      reconcileHostStream();
     }
     return;
   }
@@ -165,6 +182,7 @@ function handleHostSettingsEvent(event: HostSettingsEvent) {
         activeSession: null,
       };
       bumpHostRevision();
+      reconcileHostStream();
     }
   }
 }
@@ -177,6 +195,7 @@ export function applyHostSettingsView(view: RemoteDesktopSettingsView) {
     pending: view.pending ?? null,
     activeSession: view.activeSession ?? null,
   };
+  reconcileHostStream();
 }
 
 export function clearLocalPending(sessionId?: string) {
@@ -185,6 +204,7 @@ export function clearLocalPending(sessionId?: string) {
   if (sessionId && current.pending.sessionId !== sessionId) return;
   hostStateRef.value = { ...current, pending: null };
   bumpHostRevision();
+  reconcileHostStream();
 }
 
 export function clearLocalActiveSession(sessionId?: string) {
@@ -193,6 +213,7 @@ export function clearLocalActiveSession(sessionId?: string) {
   if (sessionId && current.activeSession.sessionId !== sessionId) return;
   hostStateRef.value = { ...current, activeSession: null };
   bumpHostRevision();
+  reconcileHostStream();
 }
 
 async function syncInitialHostSettings(signal: AbortSignal) {
@@ -218,7 +239,6 @@ function startHostStream() {
   if (!isRemoteDesktopHostClient || hostStreamController) return;
   const controller = new AbortController();
   hostStreamController = controller;
-  void syncInitialHostSettings(controller.signal);
   void subscribeHostSettingsEvents(
     {
       onEvent: handleHostSettingsEvent,
@@ -233,15 +253,36 @@ function stopHostStream() {
   hostStreamController = null;
 }
 
+function startInitialHostSync() {
+  if (!isRemoteDesktopHostClient || hostInitController) return;
+  const controller = new AbortController();
+  hostInitController = controller;
+  void syncInitialHostSettings(controller.signal).finally(() => {
+    if (hostInitController === controller) hostInitController = null;
+  });
+}
+
+function stopInitialHostSync() {
+  if (!hostInitController) return;
+  hostInitController.abort();
+  hostInitController = null;
+}
+
 export function acquireHostEventSubscription(): () => void {
   if (!isRemoteDesktopHostClient) return () => {};
   hostSubscriptionRefs += 1;
-  if (hostSubscriptionRefs === 1) startHostStream();
+  if (hostSubscriptionRefs === 1) {
+    startInitialHostSync();
+    reconcileHostStream();
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
     hostSubscriptionRefs = Math.max(0, hostSubscriptionRefs - 1);
-    if (hostSubscriptionRefs === 0) stopHostStream();
+    if (hostSubscriptionRefs === 0) {
+      stopInitialHostSync();
+      stopHostStream();
+    }
   };
 }
