@@ -1,6 +1,6 @@
 # 新版本内核、插件与 Bot 架构关系图
 
-按 2026-12-07 的 `dev` 源码核对：桌面与 Android 客户端均为进程内单 Rust 宿主（`crates/codaRuntime`，旧 Bun 后端已退役）；17 个原生内置工具组在 `crates/codaRuntime/src/builtinTools/` 实现（工作区文件工具为 `files`，Work 协作空间 35 工具组 `workspace` 受 `work` 构建特性门控，远程 VPS 24 工具组 `harnessRemote` 受 `harness` 构建特性门控），11 个专属 `.vue` 视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（构建路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
+按 2026-12-09 的 `dev` 源码核对：桌面与 Android 客户端均为进程内单 Rust 宿主（`crates/codaRuntime`，旧 Bun 后端已退役）；16 个原生内置工具组在 `crates/codaRuntime/src/builtinTools/` 实现（工作区文件工具为 `files`，Work 协作空间 35 工具组 `workspace` 受 `work` 构建特性门控，远程 VPS 24 工具组 `harnessRemote` 受 `harness` 构建特性门控；原 `assetOperator` 已于 2026-12-08 移除），13 个专属 `.vue` 视图（含 `workspaceApprovalStack.vue` 与 B4 新增的 `browserStatusDock.vue`）在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（构建路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
 
 Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda Harness、Coda for Work、Coda for Science，以及共用内核 codacli）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系。“共享 Agent 内核”是自研内核 codacli（N0a 起取代 pi），桌面经 `crates/codaKernel` 进程内链接。
 
@@ -68,7 +68,7 @@ flowchart LR
   client --> remote["外部 MCP 服务"]
 ```
 
-对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `registry/mcpSource.rs` 的 `NativeMcpSource` 包装 `registry/tools.rs`（Android 手机本机工具目录为空，`/mcp*` 返回 403）。例外按 [`AGENTS.md`「工具化与 MCP」](../AGENTS.md#工具化与-mcpcoda-对话可调用详见-cratescodaruntimereadmemd)：全局 MCP 令牌看不到 `harnessRemote`，该组只经作用域授权开放（`mcpServer/access.rs` 认 `coda_hrt_` 令牌，授权在 `harnessToolkit/grants.rs`）；`todoPlan`、`subAgent` 等会话内编排原语不经对外 MCP 暴露。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
+对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `registry/mcpSource.rs` 的 `NativeMcpSource` 包装 `registry/tools.rs`（Android 手机本机工具目录为空，`/mcp*` 返回 403）。例外按 [`AGENTS.md`「工具化与 MCP」](../AGENTS.md#工具化与-mcpcoda-对话可调用详见-cratescodaruntimereadmemd)：全局 MCP 令牌看不到 `harnessRemote`，该组只经作用域授权开放（`mcpServer/access.rs` 认 `coda_hrt_` 令牌，授权在 `harnessToolkit/grants.rs`）；协作空间工具包同样支持作用域授权（`coda_wst_` 令牌，授权在 `workspaceToolkit/grants.rs`）与 ACP 注入；`todoPlan`、`subAgent` / `report`、`updateGoal`、`bashOutput` / `bashStop` 等会话内编排原语不经对外 MCP 暴露。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
 
 
 ## 插件怎样接入
@@ -143,7 +143,7 @@ flowchart LR
   home --> own["cd-uuid<br/>每个 Bot 的专属文件夹"]
   home --> shared["shared / assets / skill<br/>共享文件、媒体与技能"]
   work["Work"] --> project["用户工程目录<br/>工程文件与独立的 .agent 会话"]
-  bot --> memories["应用数据目录<br/>persona.md / memory.md / memories/memory.db"]
+  bot --> memories["应用数据目录<br/>persona.md / memory.md / memories/{memory,ephemeral}.db"]
   work -->|共享主人记忆| memories
 ```
 

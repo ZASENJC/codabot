@@ -1,12 +1,12 @@
 # Coda for Work 协作空间工具包设计（WT0–WT4）
 
-> 状态（2026-12-07）：**WT1–WT4 已在 `dev` 工作树完成编码与本机静态验证（§9），§11 实机验收全部待实机验证**。本文是「把 Coda for Work 协作空间（Workspace）的全部协作能力做成原生 Rust 工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一权威文档；协作空间本身的产品、数据模型与部署边界仍以 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 为准，接入操作以 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 为准，开放架构对齐 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)（`T-D2`～`T-D10`），本文只写工具包本身与对上述文档的修订。
+> 状态（2026-12-09）：**WT1–WT4 已合入 `dev` 并完成本机静态验证（§9），§11 实机验收待做**。本文是「把 Coda for Work 协作空间（Workspace）的全部协作能力做成原生 Rust 工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一权威文档；协作空间本身的产品、数据模型与部署边界仍以 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 为准，接入操作以 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 为准，开放架构对齐 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)（`T-D2`～`T-D10`），本文只写工具包本身与对上述文档的修订。
 
 ## 1. 目标与已定决策
 
 ### 1.1 目标
 
-- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 52 条业务路由（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
+- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 53 条业务路由（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
 - **开放**：同一份执行器（`crates/codaWork/src/tools.rs::executeWorkspaceTool`）经三个出口服务不同的 Agent：
   1. **内嵌 codacli**：Coda Bot、Work 浮窗 Agent 与 Harness 回合（折叠组 `workspace`）。
   2. **外部 ACP 内核**：agy 等 ACP 会话按需注入（`mcpServers`），随会话签发与吊销。
@@ -113,7 +113,7 @@
 | 调研原始 IP | `surveys/exportCsv` 的 `ipMode: raw` 只在 Work 界面给真人；工具执行器只接受 `hash` / `none`，`workspaceSurveyResponses` 与远端同名工具在查询层不读 IP 列 |
 | CF 凭据明文 | API Token 与 `ADMIN_SECRET` 只经 `cfDeployCard.vue` 安全交互卡直交 Rust 内存，任何工具参数都不接收凭据 |
 
-这 22 条路由不被任何工具调用，且全部 `isLocalClientOnly` 或另有主人角色校验；新增路由必须在 `Op::binding()` 中归类，否则编译失败。
+这 23 条路由不被任何工具调用，且全部 `isLocalClientOnly` 或另有主人角色校验；新增路由必须在 `Op::binding()` 中归类，否则编译失败。
 
 ## 3. 调用方抽象 `WorkspaceCaller`（`WT-D2`）
 
@@ -213,10 +213,10 @@
 
 | 分期 | 内容 | 状态 |
 | --- | --- | --- |
-| WT1 | 工具目录与执行器、`WorkspaceCallerBridge`、23 个新工具、执行器授权卡 | 已完成编码 |
-| WT2 | 外部授权收件箱、`coda_wst_` 授权与 `/mcp` 分派、ACP 组合注入、污点与团队排除 | 已完成编码 |
-| WT3 | 桌面授权卡、Work 设置授权签发面板、ACP 开关、`packages/bot` 登记与标签 | 已完成编码 |
-| WT4 | 远端 Worker 补齐 7 个工具与 `survey:read`、公开调研页字段说明渲染、文档与防漂移核对 | 已完成编码 |
+| WT1 | 工具目录与执行器、`WorkspaceCallerBridge`、23 个新工具、执行器授权卡 | 已合入 `dev` |
+| WT2 | 外部授权收件箱、`coda_wst_` 授权与 `/mcp` 分派、ACP 组合注入、污点与团队排除 | 已合入 `dev` |
+| WT3 | 桌面授权卡、Work 设置授权签发面板、ACP 开关、`packages/bot` 登记与标签 | 已合入 `dev` |
+| WT4 | 远端 Worker 补齐 7 个工具与 `survey:read`、公开调研页字段说明渲染、文档与防漂移核对 | 已合入 `dev` |
 
 本机静态验证结果见 §11 末尾「本机验证记录」；未在真机执行的项目一律标注待实机验证。
 
