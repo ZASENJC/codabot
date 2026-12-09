@@ -94,7 +94,10 @@ export function callBot(op, input) {
           : undefined,
       );
     case "buildQqGroupMemoryExtraction":
-      return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing);
+      return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing, {
+        rules: input.rules === true,
+        ephemeral: input.ephemeral === true,
+      });
     case "parseMemoryExtraction":
       return parseMemoryExtraction(input.text);
     case "namedByOwner":

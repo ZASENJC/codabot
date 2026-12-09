@@ -19,6 +19,19 @@ pub(super) struct Resources {
     pub memory: Option<MemoryContext>,
     pub fileGrant: FileGrant,
     pub pinned: Option<PinnedMemory>,
+    /// 白名单里的 QQ 会话（docs/imConnectorDesign.md §7）：本回合的独立记忆库。
+    pub qqChat: Option<QqChatResources>,
+    /// QQ 会话记忆段落（本会话记忆与跨会话查询），进系统提示词。
+    pub qqSection: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct QqChatResources {
+    pub store: std::sync::Arc<crate::memory::MemoryStore>,
+    /// `memory` 工具改读写本会话库（主人回合且开了「记忆工具」）。
+    pub tool: bool,
+    /// 压缩摘要提炼进本会话库（私聊且开了「自动提取」）；群聊改从公开聊天记录提炼。
+    pub extraction: Option<MemoryContext>,
 }
 static cards: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/botCards.json")))
@@ -468,6 +481,7 @@ impl DesktopHost {
         } else {
             None
         };
+        let (qqChat, qqSection) = self.qqChatResources(&conf, &profile, bg, request, &mut memory);
         let fileGrant = FileGrant {
             workspace: cwd.to_owned(),
             clientId: self.workspaceClient(cwd, ctx).into(),
@@ -483,7 +497,81 @@ impl DesktopHost {
             memory,
             fileGrant,
             pinned,
+            qqChat,
+            qqSection,
         })
+    }
+
+    /// QQ 会话记忆接入：白名单里的 QQ 会话换用本会话独立库；主人在 App 或 QQ 私聊里问到别的会话时按需只读带上。
+    #[cfg(feature = "bot")]
+    fn qqChatResources(
+        &self,
+        conf: &Value,
+        profile: &Profile,
+        bg: Option<&crate::delegation::background::BackgroundTurn>,
+        request: Option<&TurnRequest>,
+        memory: &mut Option<MemoryContext>,
+    ) -> (Option<QqChatResources>, Option<String>) {
+        use crate::profile::QqMemory;
+        let mode = profile.qqMemory();
+        if mode == QqMemory::None {
+            return (None, None);
+        }
+        let query = bg
+            .and_then(|b| b.queryText.as_deref())
+            .or_else(|| request.and_then(|r| r.input.prompt.as_deref()))
+            .unwrap_or_default();
+        let chat = bg.and_then(|b| b.connector.as_ref());
+        let mut sections = Vec::new();
+        let mut resources = None;
+        if let Some(chat) = chat {
+            let sender = profile.sender();
+            match crate::qqChatMemory::turnMemory(self, conf, chat, &sender.name, sender.owner) {
+                Ok(Some(turn)) => {
+                    let tool = turn.tool.is_some();
+                    if let Some(context) = turn.tool {
+                        *memory = Some(context);
+                    }
+                    sections.extend(turn.section);
+                    resources = Some(QqChatResources {
+                        store: turn.store,
+                        tool,
+                        extraction: turn.extraction,
+                    });
+                }
+                Ok(None) => {}
+                Err(err) => tracing::warn!("QQ 会话记忆不可用：{err:#}"),
+            }
+        }
+        let crossQuery = match mode {
+            QqMemory::MatchQuery => true,
+            QqMemory::CurrentChat(_) => profile.sender().owner,
+            _ => false,
+        };
+        if crossQuery
+            && let Some(section) = crate::qqChatMemory::crossQuerySection(
+                self,
+                conf,
+                query,
+                chat.map(|c| (c.chatType.as_str(), c.targetId.as_str())),
+            )
+        {
+            sections.push(section);
+        }
+        let section = (!sections.is_empty()).then(|| sections.join("\n\n"));
+        (resources, section)
+    }
+
+    #[cfg(not(feature = "bot"))]
+    fn qqChatResources(
+        &self,
+        _conf: &Value,
+        _profile: &Profile,
+        _bg: Option<&crate::delegation::background::BackgroundTurn>,
+        _request: Option<&TurnRequest>,
+        _memory: &mut Option<MemoryContext>,
+    ) -> (Option<QqChatResources>, Option<String>) {
+        (None, None)
     }
     pub(super) fn botName(&self, file: &str, ctx: &RequestContext) -> Result<String> {
         let dir = canonicalDirectory(&self.bots).map_err(|e| anyhow::anyhow!(e.message))?;
@@ -526,12 +614,14 @@ impl DesktopHost {
             .find(|s| !s.is_empty() && !s.chars().any(char::is_control))
             .map(|s| s.chars().take(64).collect())
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prompt(
         &self,
         cwd: &Path,
         profile: &Profile,
         identity: Option<BotIdentity>,
         pinned: Option<PinnedMemory>,
+        qqSection: Option<String>,
         policy: &BotPolicy,
         hasTools: bool,
     ) -> Result<(String, Vec<String>)> {
@@ -553,7 +643,7 @@ impl DesktopHost {
                         None
                     },
                     pinned,
-                    qqGroupMemorySection: None,
+                    qqGroupMemorySection: qqSection,
                     chatOnly: false,
                     workbench: None,
                     science: None,

@@ -26,6 +26,8 @@ pub mod policy;
 pub mod profile;
 #[cfg(feature = "bot")]
 pub mod permissionConnector;
+#[cfg(feature = "bot")]
+pub mod qqChatMemory;
 #[cfg(feature = "science")]
 pub mod science;
 pub mod shell;

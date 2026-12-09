@@ -186,6 +186,12 @@
           <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy || draft.stickerReplyRules.length >= 50" @click="addStickerRule">添加规则</actionButton>
         </div>
       </div>
+
+      <chatMemorySection
+        :modelValue="draft.chatMemory"
+        :disabled="disabled || busy"
+        :callAction="callAction"
+        @update:modelValue="setField('chatMemory', $event)" />
     </form>
   </section>
 </template>
@@ -205,7 +211,8 @@ import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { botRequest, type BotSummary } from "@/components/bot/botState";
-import type { QqOfficialConfig, QqOfficialConnectionStatus, StickerReplyRule } from "./officialTypes";
+import chatMemorySection from "./chatMemorySection.vue";
+import { normalizeChatMemory, type QqOfficialConfig, type QqOfficialConnectionStatus, type StickerReplyRule } from "./officialTypes";
 
 const authModeOptions: readonly SegmentedRadioOption<QqOfficialConfig["authMode"]>[] = [
   { value: "qr", label: "登录授权连接（扫码）" },
@@ -246,6 +253,7 @@ const defaults: QqOfficialConfig = {
   redactSecrets: true,
   readOnly: false,
   stickerReplyRules: [],
+  chatMemory: normalizeChatMemory(undefined),
 };
 
 const draft = computed(() => {
@@ -253,6 +261,7 @@ const draft = computed(() => {
   return {
     ...merged,
     stickerReplyRules: Array.isArray(merged.stickerReplyRules) ? merged.stickerReplyRules : [],
+    chatMemory: normalizeChatMemory(merged.chatMemory),
   };
 });
 const status = ref<QqOfficialConnectionStatus>();

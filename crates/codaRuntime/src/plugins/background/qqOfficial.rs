@@ -2192,6 +2192,7 @@ impl QqOfficialBackground {
 
     /// 桌面启动时一次性迁移旧凭据并自动连接已绑定的 QQ 官方机器人（单 owner：由 Rust 执行）。
     pub(crate) async fn autoStart(self: &Arc<Self>) {
+        self.migrateChatMemoryOnce();
         let accountScope = currentAccountScope(self.account.as_deref()).await;
         let meta = match self.migrateLegacyOnce(accountScope.clone()).await {
             Ok(meta) => meta,
@@ -2469,8 +2470,101 @@ impl QqOfficialBackground {
         self.buildStatusPayload(&cfg, meta.as_ref(), accountScope, None)
     }
 
-    pub(crate) fn botHome(&self) -> Option<PathBuf> {
-        self.desktopHost.ensureBotHome().ok()
+    pub(crate) fn desktopHost(&self) -> &Arc<DesktopHost> {
+        &self.desktopHost
+    }
+
+    /// 旧版 `.agent/qqMemories/` 群记忆迁入各群独立记忆库（每个进程只跑一次），迁入的群自动加入记忆白名单。
+    fn migrateChatMemoryOnce(self: &Arc<Self>) {
+        static started: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let host = this.desktopHost.clone();
+            let migrated = tokio::task::spawn_blocking(move || crate::qqChatMemory::migrateLegacy(&host))
+                .await
+                .unwrap_or_default();
+            if migrated.is_empty() {
+                return;
+            }
+            let result = this.updateConfigFields(|qq| {
+                let mut config: crate::qqChatMemory::Config = qq
+                    .get("chatMemory")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                for (groupId, note) in migrated {
+                    if config.entry("group", &groupId).is_none() {
+                        config.whitelist.push(crate::qqChatMemory::WhitelistEntry {
+                            chatType: crate::qqChatMemory::ChatType::Group,
+                            targetId: groupId,
+                            note,
+                        });
+                    }
+                }
+                config.whitelist.truncate(crate::qqChatMemory::maxWhitelist);
+                if let Ok(value) = serde_json::to_value(config) {
+                    qq.insert("chatMemory".into(), value);
+                }
+            });
+            if let Err(err) = result {
+                tracing::warn!("旧版 QQ 群记忆已迁入，但加入记忆白名单失败：{}", err.message);
+            }
+        });
+    }
+
+    /// 最近有消息的 QQ 会话（设置面板从这里挑白名单）：（类型、ID、昵称、最近时间），新的在前，最多 30 个。
+    async fn recentChats(
+        &self,
+        accountScope: Option<&str>,
+    ) -> Vec<(crate::qqChatMemory::ChatType, String, String, i64)> {
+        let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "qqOfficial",
+            "qqOfficial",
+            accountScope,
+        ) else {
+            return Vec::new();
+        };
+        let items = kv
+            .getValue("qqOfficial.messages")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|store| store["items"].as_array().cloned())
+            .unwrap_or_default();
+        let mut latest: HashMap<(crate::qqChatMemory::ChatType, String), (String, i64)> = HashMap::new();
+        for item in &items {
+            let Some(kind) = item["chatType"]
+                .as_str()
+                .and_then(crate::qqChatMemory::ChatType::parse)
+            else {
+                continue;
+            };
+            let Some(target) = item["targetId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let at = item["timestamp"].as_i64().unwrap_or_default();
+            let name = if kind == crate::qqChatMemory::ChatType::C2c {
+                item["senderName"].as_str().unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            };
+            let slot = latest.entry((kind, target.to_owned())).or_insert((name.clone(), at));
+            if at >= slot.1 {
+                *slot = (if name.is_empty() { slot.0.clone() } else { name }, at);
+            }
+        }
+        let mut out: Vec<_> = latest
+            .into_iter()
+            .map(|((kind, target), (name, at))| (kind, target, name, at))
+            .collect();
+        out.sort_by_key(|item| std::cmp::Reverse(item.3));
+        out.truncate(30);
+        out
     }
 
     pub(crate) fn updateConfigFields(
@@ -2511,6 +2605,16 @@ impl QqOfficialBackground {
     ) -> Result<Map<String, Value>, HostFailure> {
         let mut sanitized = rawConfig.clone();
         sanitized.insert("appSecret".into(), Value::String(String::new()));
+        // 扫码连接只改连接字段：没带 QQ 会话记忆设置时沿用现有的，免得被缺省值清空。
+        if !sanitized.contains_key("chatMemory")
+            && let Ok(root) = self.settings.read()
+            && let Some(existing) = root
+                .get("toolConfigs")
+                .and_then(|c| c.get("qqOfficial"))
+                .and_then(|c| c.get("chatMemory"))
+        {
+            sanitized.insert("chatMemory".into(), existing.clone());
+        }
         let validated = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get("qqOfficial") {
             let merged = crate::builtinTools::mergeRuleDefaults(
                 &plugin.configRules(),
@@ -3243,6 +3347,22 @@ impl QqOfficialBackground {
                     accountScope.as_deref(),
                     None,
                 ))
+            }
+            // QQ 会话记忆（docs/imConnectorDesign.md §7）：设置面板的会话列表与删除。
+            "chatMemoryList" => {
+                let recent = self.recentChats(accountScope.as_deref()).await;
+                let host = self.desktopHost.clone();
+                tokio::task::spawn_blocking(move || crate::qqChatMemory::listForPanel(&host, &recent))
+                    .await
+                    .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
+                    .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))
+            }
+            "chatMemoryDelete" => {
+                let dir = input.get("dir").and_then(Value::as_str).unwrap_or_default();
+                crate::qqChatMemory::deleteChat(&self.desktopHost, dir)
+                    .await
+                    .map_err(|err| fail(400, "INVALID_INPUT", format!("{err:#}")))?;
+                Ok(json!({ "deleted": true }))
             }
             _ => Err(fail(400, "INVALID_INPUT", "未知 QQ 管理动作")),
         }
@@ -4253,18 +4373,38 @@ impl QqOfficialBackground {
             .selfNickname
             .clone()
             .unwrap_or_else(|| "QQ官方机器人".to_owned());
-        let mut states = self.chatStates.lock().await;
-        let state = states.entry(chatKey).or_default();
-        state.recentItems.push_back(BufferedChatItem {
+        let item = BufferedChatItem {
             messageId: format!("self:{ts}"),
             senderName: nickname,
             isSelf: true,
             timeText: formatLocalTimeText(ts),
             text: clean.to_owned(),
-        });
-        while state.recentItems.len() > maxBufferedPerChat {
-            state.recentItems.pop_front();
+        };
+        let memoryLine = (chatType == "group").then(|| bufferedLine(&item)).flatten();
+        {
+            let mut states = self.chatStates.lock().await;
+            let state = states.entry(chatKey).or_default();
+            state.recentItems.push_back(item);
+            while state.recentItems.len() > maxBufferedPerChat {
+                state.recentItems.pop_front();
+            }
         }
+        if let Some(line) = memoryLine {
+            self.noteChatMemoryLine(targetId, line);
+        }
+    }
+
+    /// 白名单群里的公开发言（群友、主人与 Coda 发到群里的回复）交给 QQ 会话记忆攒批提炼（docs/imConnectorDesign.md §7.4）。
+    fn noteChatMemoryLine(&self, targetId: &str, line: String) {
+        let Ok(root) = self.settings.read() else {
+            return;
+        };
+        let settings = Value::Object(root);
+        let modelHint = settings["toolConfigs"]["qqOfficial"]["modelId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        crate::qqChatMemory::noteGroupLine(&self.desktopHost, &settings, targetId, line, &modelHint);
     }
 
     async fn handleDispatchEvent(
@@ -4437,7 +4577,7 @@ impl QqOfficialBackground {
                 }
             };
 
-            let (shouldRecordKv, chosenTrigger, recentLines) = {
+            let (shouldRecordKv, chosenTrigger, recentLines, memoryLine) = {
                 let mut states = self.chatStates.lock().await;
                 let state = states.entry(chatKey.clone()).or_default();
                 if let Some(existing) = state.dispatchRecords.get_mut(messageId) {
@@ -4470,7 +4610,7 @@ impl QqOfficialBackground {
                     } else {
                         Vec::new()
                     };
-                    (true, trigger, lines)
+                    (true, trigger, lines, None)
                 } else {
                     let roll = (nowMs() % 100) as u32;
                     let trigger = decideTrigger(classification, roll);
@@ -4493,19 +4633,24 @@ impl QqOfficialBackground {
                     } else {
                         Vec::new()
                     };
-                    state.recentItems.push_back(BufferedChatItem {
+                    let item = BufferedChatItem {
                         messageId: messageId.to_owned(),
                         senderName: senderName.clone(),
                         isSelf,
                         timeText,
                         text: text.clone(),
-                    });
+                    };
+                    let memoryLine = (chatType == "group").then(|| bufferedLine(&item)).flatten();
+                    state.recentItems.push_back(item);
                     while state.recentItems.len() > maxBufferedPerChat {
                         state.recentItems.pop_front();
                     }
-                    (true, trigger, lines)
+                    (true, trigger, lines, memoryLine)
                 }
             };
+            if let Some(line) = memoryLine {
+                self.noteChatMemoryLine(targetId, line);
+            }
 
             if shouldRecordKv {
                 self.recordInboundMessage(
@@ -5431,45 +5576,48 @@ impl QqOfficialBackground {
     }
 }
 
+/// 群聊记录的一行：`[时间] 群成员 "昵称": 正文`（Coda 自己的发言写作「我」）；空消息返回 None。
+fn bufferedLine(item: &BufferedChatItem) -> Option<String> {
+    let clean: String = item
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() || clean == "[空消息]" {
+        return None;
+    }
+    let clipped: String = clean.chars().take(500).collect();
+    let safeName: String = item
+        .senderName
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(64)
+        .collect();
+    let quotedName = serde_json::to_string(if safeName.is_empty() {
+        "QQ 用户"
+    } else {
+        safeName.as_str()
+    })
+    .unwrap_or_else(|_| "\"QQ 用户\"".into());
+    let speaker = if item.isSelf {
+        format!("我（{quotedName}）")
+    } else {
+        format!("群成员 {quotedName}")
+    };
+    Some(format!("[{}] {}: {}", item.timeText, speaker, clipped))
+}
+
 fn collectPassiveGroupContext(
     recentItems: &VecDeque<BufferedChatItem>,
     excludeMessageId: &str,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
-    for item in recentItems {
-        if item.messageId == excludeMessageId {
-            continue;
-        }
-        let clean: String = item
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if clean.is_empty() || clean == "[空消息]" {
-            continue;
-        }
-        let clipped: String = clean.chars().take(500).collect();
-        let safeName: String = item
-            .senderName
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(64)
-            .collect();
-        let quotedName = serde_json::to_string(if safeName.is_empty() {
-            "QQ 用户"
-        } else {
-            safeName.as_str()
-        })
-        .unwrap_or_else(|_| "\"QQ 用户\"".into());
-        let speaker = if item.isSelf {
-            format!("我（{quotedName}）")
-        } else {
-            format!("群成员 {quotedName}")
-        };
-        lines.push(format!("[{}] {}: {}", item.timeText, speaker, clipped));
-    }
+    let mut lines: Vec<String> = recentItems
+        .iter()
+        .filter(|item| item.messageId != excludeMessageId)
+        .filter_map(bufferedLine)
+        .collect();
     if lines.len() > passiveGroupContextLimit {
         lines.drain(0..lines.len() - passiveGroupContextLimit);
     }

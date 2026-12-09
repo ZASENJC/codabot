@@ -297,10 +297,15 @@ pub enum PolicyInput {
         #[serde(default)]
         slice: bool,
     },
+    /// QQ 群聊记录提炼（docs/imConnectorDesign.md §7.4）：写入本群记忆库的 `self` 作用域，只出 A、B 级。
     BuildQqGroupMemoryExtraction {
         summary: String,
         group: String,
         existing: Vec<MemoryCandidate>,
+        #[serde(default)]
+        rules: bool,
+        #[serde(default)]
+        ephemeral: bool,
     },
     ParseMemoryExtraction {
         text: String,

@@ -127,6 +127,8 @@ pub enum SkillAccess {
 pub enum QqMemory<'a> {
     None,
     CurrentGroup(&'a str),
+    /// QQ 私聊：带本私聊的记忆；主人私聊另可按问话带上别的会话（跨会话查询）。
+    CurrentChat(&'a str),
     MatchQuery,
 }
 
@@ -284,6 +286,9 @@ impl Profile {
                     && (!sender.owner || self.platform == Platform::Desktop) =>
             {
                 QqMemory::CurrentGroup(&chat.targetId)
+            }
+            Some(BotChannel::Connector { chat, .. }) if chat.chatType == "c2c" => {
+                QqMemory::CurrentChat(&chat.targetId)
             }
             Some(_) if self.platform == Platform::Desktop && self.sender().owner => {
                 QqMemory::MatchQuery
