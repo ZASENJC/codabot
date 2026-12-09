@@ -117,7 +117,7 @@ export type ScienceHost = {
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
   appMode?: Readonly<Ref<string>>;
-  useMenuCommand?: (command: "settings" | "new", handler: () => void) => void;
+  useMenuCommand?: (command: "settings" | "new" | "toggleSidebar", handler: () => void) => void;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
   clientId?: () => string;

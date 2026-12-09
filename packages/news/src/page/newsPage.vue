@@ -719,6 +719,13 @@ function onGlobalKeydown(event: KeyboardEvent) {
   }
 }
 
+// Ctrl/⌘+B：收放左栏（窄屏为频道抽屉）。
+host.useMenuCommand?.("toggleSidebar", () => {
+  if (host.appMode.value !== "news") return;
+  if (isNarrow.value) narrowNavOpen.value = !narrowNavOpen.value;
+  else leftCollapsed.value = !leftCollapsed.value;
+});
+
 onMounted(() => {
   window.addEventListener("resize", syncViewport);
   window.addEventListener("keydown", onGlobalKeydown);

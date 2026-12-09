@@ -240,7 +240,7 @@ export type HarnessHost = {
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings" | "new", handler: () => void): void;
+  useMenuCommand(command: "settings" | "new" | "toggleSidebar", handler: () => void): void;
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;

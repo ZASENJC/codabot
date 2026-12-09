@@ -964,6 +964,15 @@ function expandRight() {
   }
 }
 
+// Ctrl/⌘+B：收放左栏（窄屏为左侧抽屉）；页面留在后台或被遮挡时不响应。
+host.useMenuCommand?.("toggleSidebar", () => {
+  const el = workspaceRef.value;
+  if (!el || el.closest("[inert]") || !el.getClientRects().length || (host.appMode && host.appMode.value !== "science")) return;
+  if (!effectiveNarrow.value) leftCollapsed.value = !leftCollapsed.value;
+  else if (leftDrawerOpen.value) leftDrawerOpen.value = false;
+  else expandLeft();
+});
+
 async function ensureMarkdownFlushed(): Promise<boolean> {
   if (!rightInspectorRef.value?.isMarkdownDirty()) return true;
   await rightInspectorRef.value.flushMarkdownSave();

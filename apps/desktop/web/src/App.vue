@@ -94,7 +94,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isCloudRelay, isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
-import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
+import { darkTheme, resolveUiFontStack, saveSettings, settings, stepFontScale, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, newsAvailable, workRoute } from "@/lib/appMode";
@@ -107,7 +107,7 @@ import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, r
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
-import { toast } from "@/components/ui/toast";
+import { toast, type ToastHandle } from "@/components/ui/toast";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import {
@@ -303,21 +303,52 @@ function preventPageZoom(event: WheelEvent) {
 function preventGestureZoom(event: Event) {
   event.preventDefault();
 }
+function fontScaleDirection(key: string) {
+  if (key === "=" || key === "+") return "in";
+  if (key === "-") return "out";
+  if (key === "0") return "reset";
+  return undefined;
+}
+// 只按平台主修饰键（macOS ⌘，其他 Ctrl），不与另一个混按。
+function primaryModifierOnly(event: KeyboardEvent) {
+  return isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+}
+// 终端（tmux 前缀 Ctrl+B）与富文本、代码编辑区（加粗）里的 Ctrl/⌘+B 留给它们自己。
+function keepsOwnShortcut(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest(".xterm")));
+}
+let fontScaleToast: ToastHandle | undefined;
+function adjustFontScale(direction: "in" | "out" | "reset") {
+  const before = uiSettings.value.fontScale;
+  const next = stepFontScale(direction);
+  const edge = next === before && direction !== "reset" ? (direction === "in" ? "，已是最大" : "，已是最小") : "";
+  fontScaleToast?.close();
+  fontScaleToast = toast.info({ message: `字体大小 ${next}%${edge}`, duration: 1500 });
+}
 function preventPageZoomShortcut(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) {
+  const direction = (event.ctrlKey || event.metaKey) && !event.altKey ? fontScaleDirection(event.key) : undefined;
+  if (direction) {
+    // 画布缩放、终端字号等页面已处理的按键只取消浏览器缩放；其余在桌面端调整「设置 → 界面 → 字体大小」。
+    if (isDesktop && !event.defaultPrevented && !event.isComposing && primaryModifierOnly(event)) adjustFontScale(direction);
     event.preventDefault();
     return;
   }
+  if (!isDesktop || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !primaryModifierOnly(event)) return;
+  if (event.code === "KeyB") {
+    if (event.repeat || keepsOwnShortcut(event.target)) return;
+    event.preventDefault();
+    dispatchMenuCommand("toggleSidebar");
+    return;
+  }
   // 非 macOS 桌面端没有原生菜单拦截 CmdOrCtrl+N / CmdOrCtrl+,，统一经菜单命令总线交给当前前台页面处理。
-  if (isDesktop && !isMacWindow && !event.defaultPrevented && !event.isComposing && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    const key = event.key.toLowerCase();
-    if (key === "n") {
-      event.preventDefault();
-      dispatchMenuCommand("new");
-    } else if (key === ",") {
-      event.preventDefault();
-      dispatchMenuCommand("settings");
-    }
+  if (isMacWindow) return;
+  const key = event.key.toLowerCase();
+  if (key === "n") {
+    event.preventDefault();
+    dispatchMenuCommand("new");
+  } else if (key === ",") {
+    event.preventDefault();
+    dispatchMenuCommand("settings");
   }
 }
 // 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。

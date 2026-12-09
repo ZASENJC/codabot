@@ -851,6 +851,12 @@ function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && mobileNavOpen.value) mobileNavOpen.value = false;
 }
 
+useMenuCommand("toggleSidebar", () => {
+  if (appMode.value !== "work" || !isOnCollabRoute()) return;
+  if (effectiveNarrow.value) mobileNavOpen.value = !mobileNavOpen.value;
+  else sidebarCollapsed.value = !sidebarCollapsed.value;
+});
+
 useMenuCommand("new", () => {
   if (appMode.value !== "work" || !isOnCollabRoute()) return;
   if (!activeWorkspace.value || offlineReadOnly.value || activeWorkspace.value.role === "viewer") return;
