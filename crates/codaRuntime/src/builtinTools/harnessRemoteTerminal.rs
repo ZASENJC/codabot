@@ -235,18 +235,25 @@ async fn hostConnect(c: &RemoteCaller, args: Map<String, Value>) -> Result<Built
             let (text, details) = jsonText(&json!({ "hostId": request.hostId, "status": host.status }))?;
             output(domain(&alias, "已连接"), text, details)
         }
-        ConnectResult::HostKeyUntrusted { .. } => errorOutput(
-            "NEEDS_OWNER",
-            409,
-            &format!("远端 {alias} 的主机指纹还没有被信任（首次连接或指纹已变更）。核对指纹只能由主人在 Harness 侧边栏完成：请主人在侧边栏连接这台主机。"),
-            json!({ "hostId": request.hostId, "reason": "hostKeyUntrusted" }),
-        ),
-        ConnectResult::Prompt { .. } => errorOutput(
-            "NEEDS_OWNER",
-            409,
-            &format!("连接远端 {alias} 需要输入密码或回答登录提问，凭据只能由主人在 Harness 侧边栏输入：请主人在侧边栏连接这台主机。"),
-            json!({ "hostId": request.hostId, "reason": "credentialPrompt" }),
-        ),
+        // 等确认的可能是跳板链上的某一跳（主人在侧边栏连接这台主机时会逐跳确认）；跳板不一定在授权范围内，不点名。
+        ConnectResult::HostKeyUntrusted { hostId, .. } => {
+            let whose = if hostId == request.hostId { "的主机指纹" } else { "途经的跳板主机指纹" };
+            errorOutput(
+                "NEEDS_OWNER",
+                409,
+                &format!("远端 {alias} {whose}还没有被信任（首次连接或指纹已变更）。核对指纹只能由主人在 Harness 侧边栏完成：请主人在侧边栏连接这台主机。"),
+                json!({ "hostId": request.hostId, "reason": "hostKeyUntrusted" }),
+            )
+        }
+        ConnectResult::Prompt { hostId, .. } => {
+            let whose = if hostId == request.hostId { "" } else { "途经的跳板主机" };
+            errorOutput(
+                "NEEDS_OWNER",
+                409,
+                &format!("连接远端 {alias} {whose}需要输入密码或回答登录提问，凭据只能由主人在 Harness 侧边栏输入：请主人在侧边栏连接这台主机。"),
+                json!({ "hostId": request.hostId, "reason": "credentialPrompt" }),
+            )
+        }
     }
 }
 

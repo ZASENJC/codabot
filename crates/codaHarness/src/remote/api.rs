@@ -174,6 +174,9 @@ pub struct ImportPreview {
     /// 本次导入或更新未成功的条目及原因。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<String>,
+    /// 只出现在 `ProxyJump` 里（不是 `Host` 别名）的跳板，导入目标时随之建档；不回传前端。
+    #[serde(skip)]
+    pub(crate) hops: Vec<ImportEntry>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -221,14 +224,18 @@ pub enum ConnectResult {
     Connected {
         host: HostState,
     },
+    /// `hostId`：要确认指纹的主机，即所连主机或其跳板链上尚未确认的那一跳。
     #[serde(rename_all = "camelCase")]
     HostKeyUntrusted {
+        hostId: String,
         keyType: String,
         fingerprint: String,
         knownHosts: KnownHostsMatch,
     },
+    /// `hostId`：要作答的主机，即所连主机或其跳板链上需要交互验证的那一跳。
     #[serde(rename_all = "camelCase")]
     Prompt {
+        hostId: String,
         attemptId: String,
         name: String,
         instructions: String,
