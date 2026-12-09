@@ -26,16 +26,16 @@
         <template v-for="block in assistantBlocks(msg)" :key="block.key">
           <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
           <div v-if="block.kind === 'thinking'" class="convThinking">
-            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
+            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.live" class="rowPulse" aria-hidden="true" />
               <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
               <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
               <span class="rowMeta">
                 <span v-if="block.duration" class="rowDuration">{{ block.duration }}</span>
-                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
+                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
               </span>
             </button>
-            <div v-if="isBlockOpen(block.key, false)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
+            <div v-if="isBlockOpen(block.key)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
               <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
               <template v-else>{{ block.text }}</template>
             </div>
@@ -53,36 +53,36 @@
             v-else-if="block.kind === 'tool'"
             :tool="block.tool"
             :directory="directory"
-            :open="isBlockOpen(block.key, defaultToolOpen(block.tool))"
-            @toggle="toggleBlock(block.key, defaultToolOpen(block.tool))" />
+            :open="isBlockOpen(block.key)"
+            @toggle="toggleBlock(block.key)" />
 
           <!-- 连续的工具调用收成执行时间线（§11.11） -->
           <div v-else class="convTimeline">
-            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
+            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
               <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
               <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
               <span class="rowTitle" :class="{ shimmer: block.state === 'running' }">
                 {{ block.state === 'running' ? `正在执行 ${block.tools.length} 个步骤…` : `执行了 ${block.tools.length} 个步骤` }}
               </span>
-              <span v-if="!isBlockOpen(block.key, false) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
+              <span v-if="!isBlockOpen(block.key) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
               <span class="rowMeta">
                 <span v-if="block.diff" class="rowDiff">
                   <span v-if="block.diff.added" class="added">+{{ block.diff.added }}</span>
                   <span v-if="block.diff.removed" class="removed">-{{ block.diff.removed }}</span>
                 </span>
-                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
+                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
               </span>
             </button>
-            <div v-if="isBlockOpen(block.key, false)" class="convTimelineSteps">
+            <div v-if="isBlockOpen(block.key)" class="convTimelineSteps">
               <toolStep
                 v-for="tool in block.tools"
                 :key="tool.toolCallId"
                 :tool="tool"
                 :directory="directory"
                 inTimeline
-                :open="isBlockOpen(tool.toolCallId, false)"
-                @toggle="toggleBlock(tool.toolCallId, false)" />
+                :open="isBlockOpen(tool.toolCallId)"
+                @toggle="toggleBlock(tool.toolCallId)" />
             </div>
           </div>
         </template>
@@ -96,10 +96,9 @@
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
 import { reactive } from "vue";
 import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconPaperclip } from "@tabler/icons-vue";
-import type { AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, isBackgroundTool, isTerminalTool, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, type RowMessage } from "./toolMeta";
 
 const props = defineProps<{
   messages: RowMessage[];
@@ -109,7 +108,7 @@ const props = defineProps<{
 }>();
 
 const { components: { messageMarkdown } } = useHost();
-// 思考、工具与执行时间线的展开状态（按块的 key）；没点过的用各自的默认值。
+// 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
 
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
@@ -118,18 +117,12 @@ function assistantBlocks(msg: RowMessage) {
   return buildAcpBlocks(msg, live, props.directory);
 }
 
-function isBlockOpen(key: string, fallback: boolean): boolean {
-  return openBlocks[key] ?? fallback;
+function isBlockOpen(key: string): boolean {
+  return Boolean(openBlocks[key]);
 }
 
-function toggleBlock(key: string, fallback: boolean) {
-  openBlocks[key] = !isBlockOpen(key, fallback);
-}
-
-// 单独出现的改文件与普通命令默认展开（与内置内核的 Diff、终端块一致），后台任务与其余工具默认收起。
-function defaultToolOpen(tool: AcpToolCall): boolean {
-  if (isBackgroundTool(tool)) return false;
-  return Boolean(tool.diffs?.length) || isTerminalTool(tool);
+function toggleBlock(key: string) {
+  openBlocks[key] = !openBlocks[key];
 }
 </script>
 

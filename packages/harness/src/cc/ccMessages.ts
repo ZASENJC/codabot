@@ -7,7 +7,7 @@ import type { RowMessage } from "../rows/toolMeta";
 type Kind = HarnessConvEntry["kind"];
 type EntryOf<K extends Kind> = Extract<HarnessConvEntry, { kind: K }>;
 
-// 远程 TUI（Claude Code / Antigravity）工具名 → ACP 的 ToolKind（决定图标与默认展开）。
+// 远程 TUI（Claude Code / Antigravity）工具名 → ACP 的 ToolKind（决定图标与展示形式）。
 const toolKinds: Record<string, string> = {
   Bash: "execute",
   BashOutput: "execute",

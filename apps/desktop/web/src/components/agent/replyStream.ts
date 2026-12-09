@@ -60,7 +60,13 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
   }
 }
 
-export function createReplyStream(reply: AgentMessage) {
+export type ReplyStreamOptions = {
+  /** 思考开始流式输出时是否自动展开（Harness 保持默认折叠，避免刷屏）。 */
+  autoExpandThinking?: boolean;
+};
+
+export function createReplyStream(reply: AgentMessage, options?: ReplyStreamOptions) {
+  const autoExpandThinking = options?.autoExpandThinking ?? true;
   const parts = reply.parts!;
   let thinkingPart: Extract<AgentMessagePart, { type: "thinking" }> | undefined;
   let thinkingStartedAt = 0;
@@ -77,7 +83,7 @@ export function createReplyStream(reply: AgentMessage) {
     if (!thinkingPart) return;
     flushContent.flush();
     thinkingPart.duration = thinkingDuration + (performance.now() - thinkingStartedAt) / 1000;
-    thinkingPart.collapsed = true;
+    if (autoExpandThinking) thinkingPart.collapsed = true;
     thinkingPart = undefined;
   }
 
@@ -112,12 +118,15 @@ export function createReplyStream(reply: AgentMessage) {
     const existing = parts.find((part): part is Exclude<AgentMessagePart, { type: "tool" }> => part.type !== "tool" && part.id === event.blockId);
     const part = existing ?? reactive<Exclude<AgentMessagePart, { type: "tool" }>>({ id: event.blockId, type: event.type, content: "" });
     if (!existing) parts.push(part);
+    if (part.type === "thinking" && !autoExpandThinking && part.collapsed === undefined) {
+      part.collapsed = true;
+    }
     if (part.type === "thinking" && !event.done && thinkingPart !== part) {
       finishThinking();
       thinkingPart = part;
       thinkingStartedAt = performance.now();
       thinkingDuration = part.duration ?? 0;
-      part.collapsed = false;
+      if (autoExpandThinking) part.collapsed = false;
     }
     if (part.type === "text") finishThinking();
     pendingContent.set(part, event.content ?? (pendingContent.get(part) ?? part.content) + (event.delta ?? ""));
@@ -155,7 +164,7 @@ export function createReplyStream(reply: AgentMessage) {
 }
 
 // 父会话请求和转发的子会话事件共用消息归并，切换界面不改变正在接收的回复。
-export function createConversationStream(messages: Ref<AgentMessage[]>) {
+export function createConversationStream(messages: Ref<AgentMessage[]>, options?: ReplyStreamOptions) {
   let reply: AgentMessage | undefined;
   let stream: ReturnType<typeof createReplyStream> | undefined;
 
@@ -168,7 +177,7 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
   function begin(message: AgentMessage) {
     finish();
     reply = message;
-    stream = createReplyStream(message);
+    stream = createReplyStream(message, options);
   }
 
   function detach() {

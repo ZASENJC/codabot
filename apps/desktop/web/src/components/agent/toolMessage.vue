@@ -34,7 +34,7 @@
         </div>
         <div v-if="harnessDiff.truncated" class="diffTruncated">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
       </div>
-      <div v-if="tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
+      <div v-if="!diffCollapsed && tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
     </div>
     <div v-else-if="harnessTerminal" class="harnessTerminalCard" :data-status="tool.status">
       <div class="terminalHeader">
@@ -237,8 +237,23 @@ onErrorCaptured(error => {
   return false;
 });
 const collapsed = defineModel<boolean>("collapsed", { default: true });
-const diffCollapsed = ref(false);
-const terminalCollapsed = ref(false);
+const innerDiffCollapsed = ref(false);
+const innerTerminalCollapsed = ref(false);
+// 单独出现的 Diff / 终端卡复用 collapsed（默认折叠）；时间线步骤点开后直接展示内容，不再二次折叠。
+const diffCollapsed = computed({
+  get: () => (inTimeline ? innerDiffCollapsed.value : collapsed.value),
+  set: value => {
+    if (inTimeline) innerDiffCollapsed.value = value;
+    else collapsed.value = value;
+  },
+});
+const terminalCollapsed = computed({
+  get: () => (inTimeline ? innerTerminalCollapsed.value : collapsed.value),
+  set: value => {
+    if (inTimeline) innerTerminalCollapsed.value = value;
+    else collapsed.value = value;
+  },
+});
 const toolStatusLabels = { running: "调用中…", success: "已完成", error: "调用失败", interrupted: "已中断" };
 const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
 const isHarnessSurface = computed(() => scope.surface === "harness");

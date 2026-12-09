@@ -130,7 +130,7 @@ const pendingSends = pendingBotMessages(scope.kind === "bot" ? props.initialSess
 const recovered = pendingSends.recover(props.initialSession?.requestReceipts);
 const messages = ref<AgentMessage[]>([...(props.initialSession?.messages ?? []).map(normalizeSessionMessage), ...recovered]);
 if (recovered.length) emit("reconnect");
-const stream = createConversationStream(messages);
+const stream = createConversationStream(messages, { autoExpandThinking: scope.surface !== "harness" });
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);

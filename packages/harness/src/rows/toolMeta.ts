@@ -61,15 +61,6 @@ export function isTerminalTool(tool: AcpToolCall): boolean {
   return tool.kind === "execute" || name.includes("command") || name === "bash" || name === "shell";
 }
 
-const backgroundToolNames = new Set(["bashoutput", "taskoutput", "killshell", "taskstop", "monitor"]);
-
-/** 后台命令启动或后台任务读写工具：在对话流里保持折叠，详细输出收进输入框上方的固定任务条。 */
-export function isBackgroundTool(tool: AcpToolCall): boolean {
-  if (backgroundToolNames.has(tool.name.toLowerCase())) return true;
-  if (tool.args && typeof tool.args === "object" && (tool.args as Record<string, unknown>).run_in_background === true) return true;
-  return typeof tool.output === "string" && /^Command running in background with ID:/i.test(tool.output.trim());
-}
-
 const imageGenToolNames = new Set([
   "generateimage",
   "imagegeneration",
