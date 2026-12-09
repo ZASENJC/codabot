@@ -64,8 +64,15 @@
       <actionButton v-if="!parentFile" class="menuAction" iconOnly compactTouch aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" aria-hidden="true" /></actionButton>
       <popoverPanel v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="292" panelLabel="历史对话" @show="emit('history')">
         <template #reference>
-          <actionButton class="menuAction" iconOnly compactTouch :loading="loading" aria-label="历史对话" title="历史对话">
+          <actionButton
+            class="menuAction historyTrigger"
+            iconOnly
+            compactTouch
+            :loading="loading"
+            :aria-label="hasUnreadHistory ? '历史对话（有已完成未查看的对话）' : '历史对话'"
+            :title="hasUnreadHistory ? '历史对话（有已完成未查看的对话）' : '历史对话'">
             <icon-history :size="16" aria-hidden="true" />
+            <span v-if="hasUnreadHistory" class="historyUnreadDot" aria-hidden="true" />
           </actionButton>
         </template>
         <div class="historyList" role="group" aria-label="历史对话">
@@ -85,7 +92,19 @@
               @click="selectConversation(item.file)">
               <icon-message-circle :size="16" />
               <span class="historyName">{{ item.name }}</span>
-              <icon-check v-if="item.file === sessionFile" :size="15" />
+              <span
+                v-if="isHistoryRunning(item.file)"
+                class="historyStatusDot running"
+                role="img"
+                aria-label="进行中"
+                title="进行中" />
+              <span
+                v-else-if="isHistoryUnread(item.file)"
+                class="historyStatusDot unread"
+                role="img"
+                aria-label="已完成，尚未查看"
+                title="已完成，尚未查看" />
+              <icon-check v-else-if="item.file === sessionFile" :size="15" />
             </button>
             <actionButton class="historyAction" iconOnly compactTouch :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
               <icon-pencil :size="14" aria-hidden="true" />
@@ -188,6 +207,8 @@ const props = defineProps<{
   parentFile?: string;
   currentArchived?: boolean;
   currentBusy?: boolean;
+  runningFiles?: string[];
+  unreadFiles?: string[];
 }>();
 const emit = defineEmits<{ newChat: []; history: []; select: [file: string]; rename: [file: string, name: string]; archive: [file: string, archived: boolean]; remove: [file: string]; close: []; openSubAgent: [file: string]; back: [] }>();
 // bot 常驻整页、不直接生成媒体，不提供关闭与媒体生成控制。
@@ -197,6 +218,13 @@ const historyVisible = ref(false);
 const archivedExpanded = ref(false);
 const activeHistory = computed(() => (canArchive.value ? props.history.filter(item => !item.archived) : props.history));
 const archivedHistory = computed(() => (canArchive.value ? props.history.filter(item => item.archived) : []));
+const hasUnreadHistory = computed(() => Boolean(props.unreadFiles?.some(file => file !== props.sessionFile)));
+function isHistoryRunning(file: string): boolean {
+  return Boolean(props.runningFiles?.includes(file));
+}
+function isHistoryUnread(file: string): boolean {
+  return file !== props.sessionFile && !isHistoryRunning(file) && Boolean(props.unreadFiles?.includes(file));
+}
 const subAgentsVisible = ref(false);
 const editingName = ref(false);
 const nameDraft = ref("");
@@ -351,6 +379,21 @@ async function renameHistory(item: AgentHistory) {
     .menuAction {
       width: 28px;
       height: 28px;
+    }
+
+    .historyTrigger {
+      position: relative;
+
+      .historyUnreadDot {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 5px;
+        height: 5px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        pointer-events: none;
+      }
     }
   }
 }
@@ -537,6 +580,18 @@ async function renameHistory(item: AgentHistory) {
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+
+      .historyStatusDot {
+        flex-shrink: 0;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+
+        &.running {
+          animation: historyRunningPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+        }
+      }
     }
 
     svg {
@@ -606,6 +661,17 @@ async function renameHistory(item: AgentHistory) {
       flex-direction: column;
       gap: var(--uiSpace2);
     }
+  }
+}
+
+@keyframes historyRunningPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .historyList .historyItem .historySelect .historyStatusDot.running {
+    animation: none;
   }
 }
 </style>

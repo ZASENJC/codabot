@@ -134,11 +134,22 @@ export type AgentHandle = {
   backToParent?: () => void;
   focusInput?: () => void;
 };
+export type HarnessDialogFileTarget = {
+  directory: string;
+  path: string;
+  absolutePath: string;
+  line?: number;
+  endLine?: number;
+  fallbackDirectory?: string;
+  fallbackPath?: string;
+};
+
 export type HarnessAgentScope = {
   kind: "project";
   surface?: "harness" | "work";
   directory(): string | undefined;
   slashActions?(): readonly SlashActionItem[];
+  openFile?(file: HarnessDialogFileTarget): Promise<boolean | void> | boolean | void;
 };
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
@@ -235,6 +246,7 @@ export type HarnessHost = {
   leaseClientId?: () => string;
   hostCapabilities: {
     readonly agent: boolean;
+    readonly revealFile?: boolean;
   };
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;

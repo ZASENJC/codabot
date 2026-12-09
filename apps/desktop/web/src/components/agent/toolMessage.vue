@@ -13,7 +13,7 @@
           @click="diffCollapsed = !diffCollapsed">
           <component :is="diffCollapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
           <icon-file-diff class="headerIcon" :size="14" aria-hidden="true" />
-          <span class="diffPath" :title="harnessDiff.path">{{ harnessDiff.path }}</span>
+          <span class="diffPath" v-bind="fileDataset(harnessDiffFile)" :title="harnessDiff.path">{{ harnessDiff.path }}</span>
         </button>
         <div class="diffMeta">
           <span class="diffCounts" :aria-label="`新增 ${harnessDiff.added} 行，删除 ${harnessDiff.removed} 行`">
@@ -22,6 +22,15 @@
           </span>
           <span v-if="formattedDuration && !inTimeline" class="toolDuration">{{ formattedDuration }}</span>
           <span v-if="tool.status !== 'success'" class="cardStatus" :data-status="tool.status">{{ toolStatusLabels[tool.status] }}</span>
+          <actionButton
+            v-if="scope.openFile && harnessDiffFile"
+            iconOnly
+            compactTouch
+            aria-label="在右侧查看变更"
+            title="在右侧查看变更"
+            @click="openHarnessDiffFile">
+            <icon-layout-sidebar-right :size="14" aria-hidden="true" />
+          </actionButton>
           <actionButton iconOnly compactTouch aria-label="复制代码变更" title="复制代码变更" @click="emit('copy', harnessDiff.copyText)">
             <icon-copy :size="14" aria-hidden="true" />
           </actionButton>
@@ -126,10 +135,11 @@
 
 <script setup lang="ts">
 import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
-import { IconChevronDown, IconChevronRight, IconCopy, IconFileDiff, IconTerminal2, IconTool } from "@tabler/icons-vue";
+import { IconChevronDown, IconChevronRight, IconCopy, IconFileDiff, IconLayoutSidebarRight, IconTerminal2, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
 import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, workspaceTools, type TodoPlanPayload } from "@coda/bot";
+import { fileDataset, resolveDialogFile } from "@/lib/codaFiles";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -259,6 +269,15 @@ const toolStatusLabels = { running: "调用中…", success: "已完成", error:
 const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
 const isHarnessSurface = computed(() => scope.surface === "harness");
 const harnessDiff = computed(() => (isHarnessSurface.value && !renderer.value ? extractDiffData(tool) : undefined));
+const harnessDiffFile = computed(() => {
+  const path = harnessDiff.value?.path;
+  const dir = directory ?? scope.directory();
+  if (!path || !dir) return undefined;
+  return resolveDialogFile(path, { directory: dir });
+});
+function openHarnessDiffFile() {
+  if (harnessDiffFile.value) void scope.openFile?.(harnessDiffFile.value);
+}
 const harnessTerminal = computed(() => (isHarnessSurface.value && !renderer.value && !harnessDiff.value ? extractTerminalData(tool) : undefined));
 const formattedDuration = computed(() => formatDurationMs(durationMs));
 const stepTarget = computed(() => (isHarnessSurface.value && !renderer.value ? formatToolStepTarget(tool) : ""));

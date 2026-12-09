@@ -223,9 +223,27 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
-  openFile: (path: string) => {
+  openFile: (path: string, line?: number) => {
     emit("update:activeTab", "files");
-    return fileRef.value?.openFile(path);
+    return fileRef.value?.openFile(path, line);
+  },
+  openDiff: async (path: string, line?: number): Promise<boolean> => {
+    const matched = await gitRef.value?.openDiff(path, line);
+    if (matched) {
+      emit("update:activeTab", "git");
+      return true;
+    }
+    return false;
+  },
+  openDiffOrFile: async (path: string, line?: number): Promise<"diff" | "file"> => {
+    const matched = await gitRef.value?.openDiff(path, line);
+    if (matched) {
+      emit("update:activeTab", "git");
+      return "diff";
+    }
+    emit("update:activeTab", "files");
+    await fileRef.value?.openFile(path, line);
+    return "file";
   },
   refreshGit: () => gitRef.value?.refresh(),
   refreshAfterTurn,

@@ -179,7 +179,7 @@
           <div v-else-if="!displayItems.length" class="diffNotice">
             <span>当前筛选范围下该文件无文本差异。</span>
           </div>
-          <div v-else class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
+          <div v-else ref="diffScrollRef" class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
             <template v-for="item in displayItems" :key="item.key">
               <div v-if="item.kind === 'gap'" class="diffGapRow">
                 <div class="diffGapGroup">
@@ -221,7 +221,11 @@
                   </button>
                 </div>
               </div>
-              <div v-else class="diffCodeRow" :class="item.row.kind">
+              <div
+                v-else
+                class="diffCodeRow"
+                :class="[item.row.kind, { lineFocused: focusedDiffLine !== null && (item.row.kind === 'del' ? item.row.oldLine : item.row.newLine) === focusedDiffLine }]"
+                :data-diff-line="item.row.kind === 'del' ? (item.row.oldLine ?? undefined) : (item.row.newLine ?? undefined)">
                 <span class="lineNo tabularNums">{{ item.row.kind === "del" ? (item.row.oldLine ?? "") : (item.row.newLine ?? "") }}</span>
                 <span class="lineText"><span v-if="item.row.kind !== 'context'" class="srOnly">{{ item.row.kind === "add" ? "新增：" : "删除：" }}</span><template v-for="(seg, segIdx) in item.row.segments" :key="segIdx"><mark v-if="seg.strong" :class="item.row.kind === 'add' ? 'markAdd' : 'markDel'">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="!item.row.segments.length || (item.row.segments.length === 1 && item.row.segments[0]!.text === '')">&#8203;</template></span>
               </div>
@@ -278,7 +282,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChecks,
@@ -393,6 +397,7 @@ const emit = defineEmits<{
 
 const gitContentRef = ref<HTMLElement>();
 const changedDockRef = ref<HTMLElement>();
+const diffScrollRef = ref<HTMLElement>();
 const dirDock = useDirDock({ containerRef: gitContentRef, dockRef: changedDockRef, resizerWidth: 10 });
 
 const status = ref<GitStatusPayload | null>(null);
@@ -401,6 +406,9 @@ const statusError = ref("");
 const scope = ref<GitDiffScope>("all");
 const selectedPath = ref<string | null>(null);
 const filePickerOpen = ref(false);
+const focusedDiffLine = ref<number | null>(null);
+let focusLineTimer: ReturnType<typeof setTimeout> | undefined;
+let preferredTargetPath: string | null = null;
 
 const maxContextReadBytes = 512 * 1024;
 type GapExpansion = { fromTop: number; fromBottom: number };
@@ -635,6 +643,60 @@ async function loadDiffFor(path: string | null) {
   }
 }
 
+function normalizeGitRelPath(rawPath: string): string {
+  return rawPath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+}
+
+function findMatchingEntry(entries: readonly GitStatusPayload["entries"][number][], targetPath: string) {
+  const normalized = normalizeGitRelPath(targetPath);
+  if (!normalized) return undefined;
+  const lower = normalized.toLowerCase();
+  return entries.find(item => item.path === normalized)
+    ?? entries.find(item => item.path.toLowerCase() === lower)
+    ?? entries.find(item => item.oldPath && (item.oldPath === normalized || item.oldPath.toLowerCase() === lower));
+}
+
+function clearFocusedDiffLine() {
+  if (focusLineTimer) {
+    clearTimeout(focusLineTimer);
+    focusLineTimer = undefined;
+  }
+  focusedDiffLine.value = null;
+}
+
+async function scrollToDiffLine(line?: number) {
+  clearFocusedDiffLine();
+  if (!line || line < 1) return;
+  await nextTick();
+  const container = diffScrollRef.value;
+  if (!container) return;
+  let target = container.querySelector<HTMLElement>(`[data-diff-line="${line}"]`);
+  if (!target) {
+    // 目标行若落在未改动折叠区，定位到最接近的可见代码行。
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-diff-line]"));
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const row of rows) {
+      const value = Number.parseInt(row.dataset.diffLine ?? "", 10);
+      if (!Number.isFinite(value)) continue;
+      const dist = Math.abs(value - line);
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        target = row;
+      }
+    }
+  }
+  if (!target) return;
+  target.scrollIntoView({ block: "center" });
+  const matchedLine = Number.parseInt(target.dataset.diffLine ?? "", 10);
+  if (Number.isFinite(matchedLine)) {
+    focusedDiffLine.value = matchedLine;
+    focusLineTimer = setTimeout(() => {
+      focusedDiffLine.value = null;
+      focusLineTimer = undefined;
+    }, 2200);
+  }
+}
+
 async function loadStatus(reloadDiff = false) {
   const dir = props.directory;
   if (!dir) {
@@ -647,7 +709,8 @@ async function loadStatus(reloadDiff = false) {
   if (props.isGuidePreview) {
     status.value = previewStatus;
     emitSummary(previewStatus);
-    selectedPath.value = previewStatus.entries[0]?.path ?? null;
+    const preferred = preferredTargetPath ? findMatchingEntry(previewStatus.entries, preferredTargetPath) : undefined;
+    selectedPath.value = preferred?.path ?? previewStatus.entries[0]?.path ?? null;
     await loadDiffFor(selectedPath.value);
     return;
   }
@@ -662,6 +725,17 @@ async function loadStatus(reloadDiff = false) {
     if (seq !== statusSeq || dir !== props.directory) return;
     status.value = data;
     emitSummary(data);
+    if (preferredTargetPath) {
+      const matched = findMatchingEntry(data.entries, preferredTargetPath);
+      if (matched) {
+        if (!filteredEntries.value.some(item => item.path === matched.path)) {
+          scope.value = "all";
+        }
+        selectedPath.value = matched.path;
+        await loadDiffFor(matched.path);
+        return;
+      }
+    }
     const list = filteredEntries.value;
     if (!list.length) {
       selectedPath.value = null;
@@ -678,6 +752,30 @@ async function loadStatus(reloadDiff = false) {
     emitSummary(null);
   } finally {
     if (seq === statusSeq) loadingStatus.value = false;
+  }
+}
+
+async function openDiff(rawPath: string, line?: number): Promise<boolean> {
+  const normalized = normalizeGitRelPath(rawPath);
+  if (!props.directory || !normalized) return false;
+  preferredTargetPath = normalized;
+  try {
+    await loadStatus(true);
+    const entries = status.value?.isRepo ? status.value.entries : [];
+    const matched = findMatchingEntry(entries, normalized);
+    if (!matched) return false;
+    if (!filteredEntries.value.some(item => item.path === matched.path)) {
+      scope.value = "all";
+    }
+    if (selectedPath.value !== matched.path || diffPayload.value?.path !== matched.path) {
+      selectedPath.value = matched.path;
+      await loadDiffFor(matched.path);
+    }
+    filePickerOpen.value = false;
+    if (line) await scrollToDiffLine(line);
+    return true;
+  } finally {
+    if (preferredTargetPath === normalized) preferredTargetPath = null;
   }
 }
 
@@ -749,7 +847,8 @@ watch(
       filePickerOpen.value = false;
       return;
     }
-    if (props.directory) {
+    // `openDiff()` 正在刷新状态时跳过重复拉取，避免中断其定向定位请求。
+    if (props.directory && !preferredTargetPath) {
       void loadStatus(true);
     }
   },
@@ -762,10 +861,12 @@ watch(showSplitPane, wide => {
 onBeforeUnmount(() => {
   statusAbort?.abort();
   diffAbort?.abort();
+  clearFocusedDiffLine();
 });
 
 defineExpose({
   refresh: () => loadStatus(true),
+  openDiff,
 });
 </script>
 
@@ -1324,6 +1425,11 @@ defineExpose({
 
           &.context {
             color: var(--uiTextPrimary);
+          }
+
+          &.lineFocused {
+            background: var(--uiFocusPlate);
+            transition: background var(--uiDurationBase) var(--uiEaseStandard);
           }
 
           .lineNo {

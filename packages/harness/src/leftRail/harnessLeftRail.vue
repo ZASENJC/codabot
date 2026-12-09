@@ -136,8 +136,14 @@
                 <span class="projectName">{{ project.name }}</span>
               </button>
               <div class="projectTrailing" @click.stop>
-                <span v-if="isProjectPinned(project.directory)" class="projectPinWrap">
-                  <icon-pinned :size="12" class="projectPinMark" aria-label="已置顶" />
+                <span v-if="isProjectPinned(project.directory) || isProjectCollapsedUnread(project.directory)" class="projectMeta">
+                  <span
+                    v-if="isProjectCollapsedUnread(project.directory)"
+                    class="projectUnreadDot"
+                    role="img"
+                    aria-label="有已完成尚未查看的对话"
+                    title="有已完成尚未查看的对话" />
+                  <icon-pinned v-if="isProjectPinned(project.directory)" :size="12" class="projectPinMark" aria-label="已置顶" />
                 </span>
                 <div class="rowTrailingActions">
                   <button
@@ -192,6 +198,7 @@
                         class="sessionItem"
                         :class="{
                           active: isProjectSessionActive(project.directory, sess.file),
+                          unread: isProjectSessionUnread(project.directory, sess.file),
                           hasMenu: !isGuidePreview,
                           menuOpen: openMenuKey === sessionMenuKey(project.directory, sess.file),
                         }"
@@ -251,6 +258,12 @@
                               :size="11"
                               class="sessionPinMark"
                               aria-label="已置顶" />
+                            <span
+                              v-if="isProjectSessionUnread(project.directory, sess.file)"
+                              class="sessionUnreadDot"
+                              role="img"
+                              aria-label="已完成，尚未查看"
+                              title="已完成，尚未查看" />
                             <span
                               v-if="hasSessionServices(project.directory, sess.file)"
                               class="sessionLive"
@@ -497,6 +510,10 @@ const props = defineProps<{
   parentFile?: string;
   subAgents: readonly AgentSubAgent[];
   runningFiles: readonly string[];
+  /** 跨工程的运行中会话键（`${directory}::${file}`）；缺省时退回仅按当前工程匹配 runningFiles。 */
+  runningSessionKeys?: readonly string[];
+  /** 已结束但用户尚未切过去查看的会话键（`${directory}::${file}`）。 */
+  unreadSessionKeys?: readonly string[];
   loadingSessions?: boolean;
   initialized?: boolean;
 }>();
@@ -654,12 +671,17 @@ function visibleSessionsForProject(directory: string): readonly HarnessAgentHist
   const all = sessionsForProject(directory);
   if (isMoreExpanded(directory) || all.length <= defaultVisibleSessions) return all;
   const head = all.slice(0, defaultVisibleSessions);
+  const headFiles = new Set(head.map(item => item.file));
   const activeKey = directory === props.currentDirectory ? (props.parentFile || props.activeSessionFile) : undefined;
-  if (activeKey && !head.some(item => item.file === activeKey)) {
-    const active = all.find(item => item.file === activeKey);
-    if (active) return [...head, active];
-  }
-  return head;
+  const extras = all.filter(item =>
+    !headFiles.has(item.file)
+    && (
+      item.file === activeKey
+      || isProjectSessionRunning(directory, item.file)
+      || isProjectSessionUnread(directory, item.file)
+    ),
+  );
+  return extras.length ? [...head, ...extras] : head;
 }
 
 function hiddenSessionsCount(directory: string): number {
@@ -728,12 +750,32 @@ function isProjectLoading(directory: string): boolean {
   return directory === props.currentDirectory && Boolean(props.loadingSessions) && !rawSessionsForProject(directory).length;
 }
 
+const runningSessionKeySet = computed(() => new Set(props.runningSessionKeys ?? []));
+const unreadSessionKeySet = computed(() => new Set(props.unreadSessionKeys ?? []));
+
+function sessionKey(directory: string, file: string): string {
+  return `${directory}::${file}`;
+}
+
 function isSessionRunning(file: string): boolean {
   return props.runningFiles.includes(file);
 }
 
 function isProjectSessionRunning(directory: string, file: string): boolean {
+  if (props.runningSessionKeys) return runningSessionKeySet.value.has(sessionKey(directory, file));
   return directory === props.currentDirectory && isSessionRunning(file);
+}
+
+function isProjectSessionUnread(directory: string, file: string): boolean {
+  if (isProjectSessionActive(directory, file) || isProjectSessionRunning(directory, file)) return false;
+  return unreadSessionKeySet.value.has(sessionKey(directory, file));
+}
+
+function isProjectCollapsedUnread(directory: string): boolean {
+  if (isProjectExpanded(directory)) return false;
+  return sessionsForProject(directory).some(
+    sess => !isCollapsedSessionKept(directory, sess.file) && isProjectSessionUnread(directory, sess.file),
+  );
 }
 
 // 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
@@ -1419,7 +1461,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         &.menuOpen,
         &:has(:focus-visible) {
           .projectTrailing {
-            .projectPinWrap {
+            .projectMeta {
               opacity: 0;
             }
 
@@ -1498,18 +1540,27 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           flex-shrink: 0;
           padding-right: var(--uiSpace4);
 
-          > .projectPinWrap,
+          > .projectMeta,
           > .rowTrailingActions {
             grid-area: 1 / 1;
             transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
           }
 
-          .projectPinWrap {
+          .projectMeta {
             display: inline-flex;
             align-items: center;
+            gap: var(--uiSpace6);
             padding-right: var(--uiSpace2);
             color: var(--uiTextTertiary);
             pointer-events: none;
+
+            .projectUnreadDot {
+              flex-shrink: 0;
+              width: 6px;
+              height: 6px;
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiBrand);
+            }
 
             .projectPinMark {
               display: block;
@@ -1613,6 +1664,12 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       &.menuOpen .sessionMenuBtn {
         background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
+      }
+
+      &.unread {
+        .sessionTitle {
+          color: var(--uiTextPrimary);
+        }
       }
 
       &.active {
@@ -1741,6 +1798,14 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           .sessionPinMark {
             flex-shrink: 0;
             opacity: 0.85;
+          }
+
+          .sessionUnreadDot {
+            flex-shrink: 0;
+            width: 6px;
+            height: 6px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBrand);
           }
 
           .sessionTime {

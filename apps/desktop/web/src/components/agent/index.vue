@@ -10,6 +10,8 @@
       :subAgents="selectedConversation?.subAgents"
       :currentArchived="currentArchived"
       :currentBusy="currentBusy"
+      :runningFiles="runningFiles"
+      :unreadFiles="unreadFiles"
       :loading="loading || historyLoading"
       @open-sub-agent="selectConversation"
       @back="backToParent"
@@ -73,6 +75,9 @@ type OpenConversation = { key: number; name: string; file?: string; parentFile?:
 const conversations = ref<OpenConversation[]>([]);
 const conversationKey = ref(0);
 const busyKeys = ref<Set<number>>(new Set());
+const unreadFileSet = ref<Set<string>>(new Set());
+const unreadFiles = computed(() => [...unreadFileSet.value]);
+let resettingDirectory = false;
 const selectedConversation = computed(() => conversations.value.find(item => item.key === conversationKey.value));
 const runningFiles = computed(() => {
   const active: string[] = [];
@@ -127,12 +132,28 @@ function showConversation(session: AgentConversation | null, activate = true) {
   return conversations.value[conversations.value.length - 1]!;
 }
 
+function markUnread(file: string | undefined, unread: boolean) {
+  if (!file) return;
+  if (unreadFileSet.value.has(file) === unread) return;
+  const next = new Set(unreadFileSet.value);
+  if (unread) next.add(file);
+  else next.delete(file);
+  unreadFileSet.value = next;
+}
+
 function setConversationBusy(item: OpenConversation, active: boolean) {
   const has = busyKeys.value.has(item.key);
   if (has === active) return;
   const next = new Set(busyKeys.value);
-  if (active) next.add(item.key);
-  else next.delete(item.key);
+  if (active) {
+    next.add(item.key);
+    markUnread(item.file, false);
+  } else {
+    next.delete(item.key);
+    if (!resettingDirectory && item.file && !item.parentFile && (!visible.value || item.key !== conversationKey.value)) {
+      markUnread(item.file, true);
+    }
+  }
   busyKeys.value = next;
 }
 
@@ -452,6 +473,7 @@ async function removeConversation(file: string) {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
     if (currentRequest !== requestId) return true;
     history.value = history.value.filter(item => item.file !== file);
+    markUnread(file, false);
     if (file === sessionFile.value) {
       showConversation(null);
       initialized.value = true;
@@ -476,18 +498,27 @@ function stopAll() {
 
 watch(() => scope.directory(), directory => {
   // 切换工程前先中止旧工程仍在进行中的对话流，避免释放租约或卸载前产生孤儿写入。
-  stopAll();
-  requestId++;
-  history.value = [];
-  conversations.value = [];
-  busyKeys.value = new Set();
-  conversationRefs.clear();
-  pendingEvents.clear();
-  initialized.value = false;
-  loading.value = false;
-  historyLoading.value = false;
-  showConversation(null);
+  resettingDirectory = true;
+  try {
+    stopAll();
+    requestId++;
+    history.value = [];
+    conversations.value = [];
+    busyKeys.value = new Set();
+    unreadFileSet.value = new Set();
+    conversationRefs.clear();
+    pendingEvents.clear();
+    initialized.value = false;
+    loading.value = false;
+    historyLoading.value = false;
+    showConversation(null);
+  } finally {
+    resettingDirectory = false;
+  }
   if (visible.value && directory) void loadHistory(true);
+}, { immediate: true });
+watch([visible, sessionFile], ([shown, file]) => {
+  if (shown && file) markUnread(file, false);
 }, { immediate: true });
 watch(visible, active => {
   if (active && !initialized.value) void loadHistory(true);

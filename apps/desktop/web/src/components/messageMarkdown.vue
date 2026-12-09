@@ -169,6 +169,10 @@ function renderLinkChildren(link: LinkNodeRendererProps) {
 
 async function handleOpenLocalFile(target: ResolvedDialogFile) {
   try {
+    if (scope.openFile) {
+      const handled = await scope.openFile(target);
+      if (handled !== false) return;
+    }
     await openDialogFile(target);
   } catch (error) {
     const message = axios.isAxiosError<{ message?: string }>(error)
@@ -176,6 +180,13 @@ async function handleOpenLocalFile(target: ResolvedDialogFile) {
       : error instanceof Error && error.message ? error.message : "无法打开此文件";
     toast.error(message);
   }
+}
+
+function formatFileLinkTitle(file: ResolvedDialogFile) {
+  if (!file.line) return file.absolutePath;
+  return file.endLine && file.endLine > file.line
+    ? `${file.absolutePath}:${file.line}-${file.endLine}`
+    : `${file.absolutePath}:${file.line}`;
 }
 
 function renderLink(link: LinkNodeRendererProps) {
@@ -194,7 +205,7 @@ function renderLink(link: LinkNodeRendererProps) {
       directory: effectiveDirectory.value,
       workspace: effectiveWorkspace.value,
       storeId: effectiveStoreId.value,
-    });
+    }, { line: parsed.line, endLine: parsed.endLine });
     if (resolved && isMediaFile(parsed.path)) {
       return h(workspaceMedia, {
         path: resolved.path,
@@ -211,7 +222,7 @@ function renderLink(link: LinkNodeRendererProps) {
           role: "button",
           tabindex: 0,
           class: "markdownFileLink",
-          title: resolved.absolutePath,
+          title: formatFileLinkTitle(resolved),
           ...fileDataset(resolved),
           onClick: (event: MouseEvent) => {
             event.preventDefault();
