@@ -8,7 +8,9 @@ use super::agentApi::{ToolCallSummary, TranscriptEntry, TranscriptPage, Transcri
 use super::api::Adapter;
 use super::procTree::runSh;
 use super::remoteShell::shellQuote;
+use flate2::read::GzDecoder;
 use serde_json::Value;
+use std::io::Read as _;
 use std::time::Duration;
 
 /// 单条记录文字上限（字符数）。
@@ -270,12 +272,35 @@ pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<St
     }
 }
 
-/// 读取 `offset` 起的原始字节（至多 `chunk`），返回（文件大小，数据）。
+/// 达到此字节阈值才启用远端 `gzip -1` 压缩传输，小块省去 `gzip` 子进程开销。
+const compressMinBytes: usize = 4096;
+
+/// 读取 `offset` 起的原始字节（至多 `chunk`），返回（文件大小，数据）；大块自动走 `gzip -1` 压缩传输。
 pub(crate) async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u64, chunk: usize) -> Result<(u64, Vec<u8>), RemoteError> {
-    let script = format!("f={}\nprintf 'SIZE %s\\n' \"$(wc -c < \"$f\" 2>/dev/null || echo -1)\"\ntail -c +{} \"$f\" 2>/dev/null | head -c {chunk}\nexit 0\n", shellQuote(path), offset + 1);
-    let out = runSh(hub, hostId, &script, Duration::from_secs(20), chunk + 64).await?;
-    let (size, data) = splitSize(&out.stdout)?;
-    Ok((size, data.to_vec()))
+    let script = format!(
+        "f={}\ns=$(wc -c < \"$f\" 2>/dev/null || echo -1)\n[ \"$s\" -ge 0 ] 2>/dev/null || {{ printf 'SIZE -1\\n'; exit 0; }}\nif [ {chunk} -ge {compressMinBytes} ] && command -v gzip >/dev/null 2>&1; then\n  printf 'SIZE %s gz\\n' \"$s\"\n  tail -c +{} \"$f\" 2>/dev/null | head -c {chunk} | gzip -1\nelse\n  printf 'SIZE %s\\n' \"$s\"\n  tail -c +{} \"$f\" 2>/dev/null | head -c {chunk}\nfi\nexit 0\n",
+        shellQuote(path),
+        offset + 1,
+        offset + 1
+    );
+    let maxWire = chunk + (chunk / 100) + 1024;
+    let out = runSh(hub, hostId, &script, Duration::from_secs(20), maxWire).await?;
+    let (size, compressed, payload) = splitHeader(&out.stdout)?;
+    let data = decodePayload(payload, compressed, chunk)?;
+    Ok((size, data))
+}
+
+/// 一次往返直接读取文件末尾至多 `maxBytes`（合并 `wc -c` + `tail` + 可选 `gzip -1`），返回（文件总大小，起始偏移，数据）。
+pub(crate) async fn readTail(hub: &RemoteHub, hostId: &str, path: &str, maxBytes: usize) -> Result<(u64, u64, Vec<u8>), RemoteError> {
+    let script = format!(
+        "f={}\ns=$(wc -c < \"$f\" 2>/dev/null || echo -1)\n[ \"$s\" -ge 0 ] 2>/dev/null || {{ printf 'TAIL -1 0 raw\\n'; exit 0; }}\nfrom=$(( s > {maxBytes} ? s - {maxBytes} : 0 ))\nlen=$(( s - from ))\nif [ \"$len\" -ge {compressMinBytes} ] && command -v gzip >/dev/null 2>&1; then\n  printf 'TAIL %s %s gz\\n' \"$s\" \"$from\"\n  tail -c +$((from + 1)) \"$f\" 2>/dev/null | head -c \"$len\" | gzip -1\nelse\n  printf 'TAIL %s %s raw\\n' \"$s\" \"$from\"\n  tail -c +$((from + 1)) \"$f\" 2>/dev/null | head -c \"$len\"\nfi\nexit 0\n",
+        shellQuote(path),
+    );
+    let maxWire = maxBytes + (maxBytes / 100) + 1024;
+    let out = runSh(hub, hostId, &script, Duration::from_secs(20), maxWire).await?;
+    let (size, from, compressed, payload) = splitTailHeader(&out.stdout)?;
+    let data = decodePayload(payload, compressed, maxBytes)?;
+    Ok((size, from, data))
 }
 
 /// `offset` 之后出现的用户消息原文（各带其所在行末尾的偏移），以及读到的完整行末尾偏移。
@@ -298,14 +323,40 @@ pub(crate) async fn readPage(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, 
     Ok(Read { page: pageOf(tr.format, &data, offset, size, limit) })
 }
 
-fn splitSize(raw: &[u8]) -> Result<(u64, &[u8]), RemoteError> {
+fn splitHeader(raw: &[u8]) -> Result<(u64, bool, &[u8]), RemoteError> {
     let end = raw.iter().position(|b| *b == b'\n').ok_or_else(unavailable)?;
     let head = String::from_utf8_lossy(&raw[..end]);
-    let size: i64 = head.strip_prefix("SIZE ").and_then(|s| s.trim().parse().ok()).unwrap_or(-1);
+    let mut parts = head.strip_prefix("SIZE ").ok_or_else(unavailable)?.split_whitespace();
+    let size: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(-1);
     if size < 0 {
         return Err(unavailable());
     }
-    Ok((size as u64, &raw[end + 1..]))
+    let compressed = parts.next() == Some("gz");
+    Ok((size as u64, compressed, &raw[end + 1..]))
+}
+
+fn splitTailHeader(raw: &[u8]) -> Result<(u64, u64, bool, &[u8]), RemoteError> {
+    let end = raw.iter().position(|b| *b == b'\n').ok_or_else(unavailable)?;
+    let head = String::from_utf8_lossy(&raw[..end]);
+    let mut parts = head.strip_prefix("TAIL ").ok_or_else(unavailable)?.split_whitespace();
+    let size: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(-1);
+    if size < 0 {
+        return Err(unavailable());
+    }
+    let from: u64 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(unavailable)?;
+    let compressed = parts.next() == Some("gz");
+    Ok((size as u64, from, compressed, &raw[end + 1..]))
+}
+
+/// 解压远端 `gzip` 负载；限制解压字节上限防止畸形输入膨胀。
+fn decodePayload(payload: &[u8], compressed: bool, limit: usize) -> Result<Vec<u8>, RemoteError> {
+    if !compressed || payload.is_empty() {
+        return Ok(payload.to_vec());
+    }
+    let cap = limit.saturating_add(4096);
+    let mut out = Vec::with_capacity(payload.len().saturating_mul(4).min(cap));
+    GzDecoder::new(payload).take(cap as u64).read_to_end(&mut out).map_err(|_| unavailable())?;
+    Ok(out)
 }
 
 fn pageOf(format: Format, data: &[u8], offset: u64, size: u64, limit: usize) -> TranscriptPage {

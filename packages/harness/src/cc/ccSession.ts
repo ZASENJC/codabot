@@ -142,7 +142,9 @@ export function modelLabel(model: string | undefined): string {
   return `${family.charAt(0).toUpperCase()}${family.slice(1)}${version.length ? ` ${version.join(".")}` : ""}`;
 }
 
-const pageLimit = 200;
+/** 首屏快速拉取末尾条数（常规一次往返出图）；向上翻页一次拉更多。 */
+const initialPageLimit = 60;
+const olderPageLimit = 150;
 const startWaitMs = 90_000;
 
 function emptyConversation(terminalId: string): CcConversation {
@@ -280,8 +282,8 @@ export function createCcStore(remote: RemoteSession) {
   let attachedTerminal = "";
 
   /** 一页会话记录：终端开着读终端的，已结束的按索引读。 */
-  function fetchPage(sessionId: string, state: CcConversation, before?: number) {
-    return state.ended ? api.ccConversationPage(sessionId, before, pageLimit) : api.conversationPage(state.terminalId, before, pageLimit);
+  function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit) {
+    return state.ended ? api.ccConversationPage(sessionId, before, limit) : api.conversationPage(state.terminalId, before, limit);
   }
 
   async function loadPage(sessionId: string) {
@@ -317,7 +319,7 @@ export function createCcStore(remote: RemoteSession) {
     if (!state || !state.hasMore || state.loadingOlder) return;
     state.loadingOlder = true;
     try {
-      const page = await fetchPage(sessionId, state, state.startOffset);
+      const page = await fetchPage(sessionId, state, state.startOffset, olderPageLimit);
       if (page.path !== state.path) return;
       const known = new Set(state.entries.map(entry => entry.id));
       const older = tagged(page.entries, state.generation).filter(entry => !known.has(entry.id));

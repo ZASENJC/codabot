@@ -137,7 +137,7 @@ flowchart LR
 
 ### 4.4 分页与按需展开
 
-- 打开时只读末尾一页（按字节倒读完整行，默认最近 200 个条目，`GET /terminals/:terminalId/conversation`）；向上滚动加载更早的（`?before=<offset>`）。
+- 打开时只读末尾一页（首屏默认最近 60 个条目，向上翻页按 150 条，`GET /terminals/:terminalId/conversation`；首次拉末页一次往返合并 `wc -c` + 末尾 512 KiB 读取 + `gzip -1` 压缩传输，续读按块长加倍倒扫）；向上滚动加载更早的（`?before=<offset>`）。
 - 工具结果全文、图片、长正文按偏移按需取（`GET /terminals/:terminalId/conversation/item?offset=`），读出那一行再取对应部分。几十 MB 的会话记录也只读需要的部分。
 
 ## 5. 实时层：屏幕

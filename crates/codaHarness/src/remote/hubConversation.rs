@@ -9,11 +9,11 @@ use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
 
 /// 一页条目数的缺省与范围。
-const pageDefault: usize = 200;
+const pageDefault: usize = 60;
 const pageMin: usize = 20;
 const pageMax: usize = 1000;
-/// 倒读：首块大小、单块上限与一次请求读的总量上限。
-const backFirst: u64 = 256 * 1024;
+/// 倒读：首块大小（512 KiB 经 gzip 约 60–100 KiB，常规首屏 1 次往返即可读齐）、单块上限与一次请求读的总量上限。
+const backFirst: u64 = 512 * 1024;
 const backChunkMax: u64 = 8 * 1024 * 1024;
 const backTotalMax: u64 = 16 * 1024 * 1024;
 /// 单条全文的读取上限。
@@ -62,10 +62,10 @@ impl BackScan {
         }
     }
 
-    /// 块里从 `lineStart` 起的行已映射完，下一块从它往前读。
+    /// 块里从 `lineStart` 起的行已映射完，下一块从它往前读，并自适应加倍块长减少长会话串行往返次数。
     fn advance(&mut self, lineStart: u64) {
         self.end = lineStart;
-        self.chunk = backFirst.max(self.chunk);
+        self.chunk = self.chunk.saturating_mul(2).clamp(backFirst, backChunkMax);
     }
 }
 
@@ -134,15 +134,38 @@ impl RemoteHub {
     }
 
     async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
-        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(transcriptUnavailable)?;
         let limit = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
-        let mut scan = BackScan::new(before.map_or(size, |b| b.min(size)));
         let mut endOffset: Option<u64> = None;
         let (mut entries, mut meta) = (Vec::new(), ConvMeta::default());
+
+        // 首次拉末页（`before` 缺省）：合并 `wc -c` + `tail` + `gzip -1` 进一次往返，消灭单独的 `fileSize` RTT。
+        let mut scan = match before {
+            None => {
+                let (size, from, data) = transcript::readTail(self, hostId, &path, backFirst as usize).await?;
+                let mut scan = BackScan::new(size);
+                if let Some(skip) = scan.feed(from, &data) {
+                    let lineStart = from + skip as u64;
+                    let mut older = ConvMeta::default();
+                    let (got, consumed) = mapChunk(&data[skip..], lineStart, Limits::view, &mut older);
+                    endOffset = Some(lineStart + consumed as u64);
+                    meta.fillFrom(older);
+                    entries = got;
+                    scan.advance(lineStart);
+                }
+                scan
+            }
+            Some(bound) => BackScan::new(bound),
+        };
+
         while entries.len() < limit
             && let Some(from) = scan.next()
         {
-            let (_, data) = transcript::readRaw(self, hostId, &path, from, (scan.end - from) as usize).await?;
+            let (size, data) = transcript::readRaw(self, hostId, &path, from, (scan.end - from) as usize).await?;
+            // 往前翻页时文件被截断变短：重定游标到最新文件尾，不额外跑前置 `fileSize`
+            if scan.end > size {
+                scan = BackScan::new(size);
+                continue;
+            }
             let Some(skip) = scan.feed(from, &data) else { continue };
             let lineStart = from + skip as u64;
             let mut older = ConvMeta::default();
@@ -170,7 +193,7 @@ impl RemoteHub {
     }
 
     /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5），
-    /// 只读末尾 4 MiB、至多 400 条。
+    /// 只读末尾 4 MiB、至多 400 条（单次往返压缩读取）。
     pub async fn conversationSubagent(self: &Arc<Self>, terminalId: &str, agentId: &str) -> Result<ConvSubagent, RemoteError> {
         if !validAgentId(agentId) {
             return Err(RemoteError::bad("agentId 只能含字母、数字、`-` 与 `_`".to_owned()));
@@ -179,9 +202,9 @@ impl RemoteHub {
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
         let path = subagentPath(&tr.path, agentId).ok_or_else(transcriptUnavailable)?;
         let hostId = term.hostId();
-        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(|| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
-        let from = size.saturating_sub(subagentMax);
-        let (_, data) = transcript::readRaw(self, hostId, &path, from, (size - from) as usize).await?;
+        let (_, from, data) = transcript::readTail(self, hostId, &path, subagentMax as usize)
+            .await
+            .map_err(|_| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
         let skip = if from == 0 { 0 } else { data.iter().position(|b| *b == b'\n').map_or(data.len(), |nl| nl + 1) };
         let mut entries = Vec::new();
         let mut at = from + skip as u64;
