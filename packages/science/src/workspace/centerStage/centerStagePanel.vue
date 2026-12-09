@@ -22,7 +22,7 @@
           class="sessionSelect"
           placeholder="选择研讨会话"
           ariaLabel="选择当前论文研讨会话"
-          :disabled="streaming || archivingSession"
+          :disabled="streaming || sessionActionBusy"
           @change="selectSession(String($event))">
           <selectOption
             v-for="sess in selectorSessions"
@@ -35,7 +35,23 @@
           v-if="activeSession && !isGuidePreview"
           type="button"
           class="barIconBtn"
-          :disabled="streaming || archivingSession"
+          :disabled="streaming || sessionActionBusy"
+          aria-label="重命名研讨标题"
+          title="重命名研讨标题"
+          @click="renameSession(activeSession)">
+          <icon-pencil :size="15" aria-hidden="true" />
+        </button>
+
+        <actionButton variant="secondary" size="compact" compactTouch :disabled="streaming || sessionActionBusy" @click="createNewSession">
+          <icon-message-plus :size="14" aria-hidden="true" />
+          <span>新建研讨</span>
+        </actionButton>
+
+        <button
+          v-if="activeSession && !isGuidePreview"
+          type="button"
+          class="barIconBtn"
+          :disabled="streaming || sessionActionBusy"
           :aria-label="currentSessionArchived ? '取消归档研讨会话' : '归档研讨会话'"
           :title="currentSessionArchived ? '取消归档研讨会话' : '归档研讨会话'"
           @click="toggleSessionArchive(activeSession.sessionId, !currentSessionArchived)">
@@ -43,21 +59,27 @@
         </button>
 
         <button
+          v-if="activeSession && currentSessionArchived && !isGuidePreview"
+          type="button"
+          class="barIconBtn danger"
+          :disabled="streaming || sessionActionBusy"
+          aria-label="删除已归档研讨会话"
+          title="删除已归档研讨会话"
+          @click="deleteArchivedSession(activeSession)">
+          <icon-trash :size="15" aria-hidden="true" />
+        </button>
+
+        <button
           v-if="archivedSessions.length && !isGuidePreview"
           type="button"
           class="archivedEntryBtn"
-          :disabled="streaming || archivingSession"
+          :disabled="streaming || sessionActionBusy"
           :aria-label="`查看已归档研讨会话（${archivedSessions.length}）`"
           title="查看已归档研讨会话"
           @click="archivedModalOpen = true">
           <icon-archive :size="14" aria-hidden="true" />
           <span class="archivedEntryCount">{{ archivedSessions.length }}</span>
         </button>
-
-        <actionButton variant="secondary" size="compact" compactTouch :disabled="streaming || archivingSession" @click="createNewSession">
-          <icon-message-plus :size="14" aria-hidden="true" />
-          <span>新建研讨</span>
-        </actionButton>
       </div>
 
       <div class="barRight">
@@ -390,7 +412,7 @@
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="warning"><icon-archive aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">已归档研讨会话</span>
-        <span class="dialogSubtitle">共 {{ archivedSessions.length }} 条，点击可查阅或恢复至活跃列表</span>
+        <span class="dialogSubtitle">共 {{ archivedSessions.length }} 条，点击可查阅、恢复或删除</span>
       </template>
 
       <div v-if="archivedSessions.length" class="archivedSessionList">
@@ -410,15 +432,28 @@
               <span class="archivedRowSub">{{ sess.mode === "roundtable" ? "圆桌研讨" : "单模型研讨" }} · {{ sess.messageCount ?? 0 }} 条记录</span>
             </span>
           </button>
-          <actionButton
-            variant="secondary"
-            size="compact"
-            compactTouch
-            :disabled="streaming || archivingSession"
-            @click="toggleSessionArchive(sess.sessionId, false)">
-            <icon-archive-off :size="14" aria-hidden="true" />
-            <span>恢复</span>
-          </actionButton>
+          <div class="archivedRowActions">
+            <actionButton
+              variant="secondary"
+              size="compact"
+              compactTouch
+              :disabled="streaming || sessionActionBusy"
+              @click="toggleSessionArchive(sess.sessionId, false)">
+              <icon-archive-off :size="14" aria-hidden="true" />
+              <span>恢复</span>
+            </actionButton>
+            <actionButton
+              variant="danger"
+              size="compact"
+              iconOnly
+              compactTouch
+              :disabled="streaming || sessionActionBusy"
+              :aria-label="`删除已归档研讨会话 ${sess.title}`"
+              title="删除"
+              @click="deleteArchivedSession(sess)">
+              <icon-trash :size="14" aria-hidden="true" />
+            </actionButton>
+          </div>
         </div>
       </div>
       <p v-else class="archivedSessionEmpty">暂无已归档研讨会话。</p>
@@ -472,11 +507,13 @@ import {
   IconLink,
   IconMessagePlus,
   IconMessages,
+  IconPencil,
   IconPin,
   IconQuote,
   IconShieldCheck,
   IconTerminal2,
   IconTool,
+  IconTrash,
 } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -519,6 +556,7 @@ import scienceChatProgress, { type SingleStreamPhase } from "./scienceChatProgre
 
 const {
   availableModels,
+  confirmDialog,
   harnessAvailable,
   isStandaloneApp,
   openInHarness,
@@ -557,7 +595,9 @@ const selectorSessions = computed(() => (
     : activeSessions.value
 ));
 const archivedModalOpen = ref(false);
-const archivingSession = ref(false);
+const sessionActionBusy = ref(false);
+const archiveToasts = new Map<string, { close(): void }>();
+const maxSessionTitleLength = 80;
 const messages = ref<ScienceChatMessage[]>([]);
 const loadingHistory = ref(false);
 const streaming = ref(false);
@@ -722,6 +762,7 @@ watch(
   () => props.directory,
   dir => {
     stopActiveStream();
+    dismissArchiveToast();
     archivedModalOpen.value = false;
     sessions.value = [];
     activeSessionId.value = "";
@@ -732,6 +773,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  dismissArchiveToast();
   if (locatorScrollRaf !== null) {
     cancelAnimationFrame(locatorScrollRaf);
     locatorScrollRaf = null;
@@ -821,22 +863,108 @@ async function loadSessionHistory(sessionId: string) {
 }
 
 async function selectSession(sessionId: string) {
-  if (streaming.value || !sessionId || sessionId === activeSessionId.value) return;
+  if (streaming.value || sessionActionBusy.value || !sessionId || sessionId === activeSessionId.value) return;
   clearPendingApprovals();
   activeSessionId.value = sessionId;
   await loadSessionHistory(sessionId);
 }
 
-async function createNewSession() {
-  if (streaming.value || archivingSession.value) return;
-  clearPendingApprovals();
+function normalizeDraftTitle(raw: string): string {
+  const outer = raw.replace(/^[\uFEFF\s]+|[\uFEFF\s]+$/g, "");
+  return outer.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+}
+
+function hasDisallowedControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1F) || (code >= 0x7F && code <= 0x9F)) return true;
+  }
+  return false;
+}
+
+function dismissArchiveToast(sessionId?: string) {
+  if (sessionId) {
+    const handle = archiveToasts.get(sessionId);
+    if (handle) {
+      archiveToasts.delete(sessionId);
+      handle.close();
+    }
+    return;
+  }
+  for (const handle of archiveToasts.values()) {
+    handle.close();
+  }
+  archiveToasts.clear();
+}
+
+async function refreshSessionSummaries(capturedDirectory: string) {
+  if (isGuidePreview.value || !capturedDirectory || props.directory !== capturedDirectory) return;
   try {
-    const created = await scienceApi.createSession({ directory: props.directory });
+    const list = await scienceApi.listSessions(capturedDirectory);
+    if (props.directory !== capturedDirectory || streaming.value) return;
+    sessions.value = list;
+  } catch {
+    // 后台刷新会话元数据失败不影响当前对话展示。
+  }
+}
+
+async function createNewSession() {
+  if (isGuidePreview.value || streaming.value || sessionActionBusy.value) return;
+  const capturedDirectory = props.directory;
+  clearPendingApprovals();
+  sessionActionBusy.value = true;
+  try {
+    const created = await scienceApi.createSession({ directory: capturedDirectory });
+    if (props.directory !== capturedDirectory) return;
     sessions.value = [created, ...sessions.value];
     activeSessionId.value = created.sessionId;
     messages.value = [];
   } catch (error) {
     toast.error(scienceErrorMessage(error, "新建研讨会话失败"));
+  } finally {
+    sessionActionBusy.value = false;
+  }
+}
+
+async function renameSession(target: ScienceSessionSummary) {
+  if (isGuidePreview.value || streaming.value || sessionActionBusy.value || !target.sessionId) return;
+  const capturedDirectory = props.directory;
+  const result = await confirmDialog
+    .prompt("请输入新的研讨标题", "重命名研讨标题", {
+      inputValue: target.title,
+      inputPlaceholder: "例如：表 2 消融实验显著性复核",
+      confirmButtonText: "保存",
+      cancelButtonText: "取消",
+      inputValidator: value => {
+        const normalized = normalizeDraftTitle(value ?? "");
+        if (!normalized || normalized.length > maxSessionTitleLength) {
+          return `请输入 1–${maxSessionTitleLength} 个字符的研讨标题`;
+        }
+        if (hasDisallowedControlChars(normalized)) {
+          return "标题不能包含控制字符";
+        }
+        return true;
+      },
+    })
+    .catch(() => null);
+  if (!result || props.directory !== capturedDirectory || streaming.value || sessionActionBusy.value) return;
+  const nextTitle = normalizeDraftTitle(result.value);
+  if (!nextTitle || nextTitle === target.title) return;
+
+  sessionActionBusy.value = true;
+  try {
+    const updated = await scienceApi.renameSession({
+      directory: capturedDirectory,
+      sessionId: target.sessionId,
+      title: nextTitle,
+    });
+    if (props.directory !== capturedDirectory) return;
+    applyScienceSessionSummary(updated);
+    toast.success("已更新研讨标题");
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "重命名研讨标题失败"));
+  } finally {
+    sessionActionBusy.value = false;
   }
 }
 
@@ -850,15 +978,16 @@ function applyScienceSessionSummary(updated: ScienceSessionSummary) {
 }
 
 async function openArchivedSession(sessionId: string) {
+  if (streaming.value || sessionActionBusy.value) return;
   archivedModalOpen.value = false;
   await selectSession(sessionId);
 }
 
 async function toggleSessionArchive(sessionId: string, archived: boolean) {
-  if (isGuidePreview.value || streaming.value || archivingSession.value || !sessionId) return;
+  if (isGuidePreview.value || streaming.value || sessionActionBusy.value || !sessionId) return;
   const capturedDirectory = props.directory;
   const wasCurrent = sessionId === activeSessionId.value;
-  archivingSession.value = true;
+  sessionActionBusy.value = true;
   try {
     const updated = await scienceApi.archiveSession({ directory: capturedDirectory, sessionId, archived });
     if (props.directory !== capturedDirectory) return;
@@ -875,8 +1004,10 @@ async function toggleSessionArchive(sessionId: string, archived: boolean) {
           messages.value = [];
         }
       }
-      toast.archive({
+      dismissArchiveToast(sessionId);
+      const handle = toast.archive({
         onUndo: async () => {
+          archiveToasts.delete(sessionId);
           try {
             const restored = await scienceApi.archiveSession({
               directory: capturedDirectory,
@@ -895,15 +1026,63 @@ async function toggleSessionArchive(sessionId: string, archived: boolean) {
             throw error;
           }
         },
+        onComplete: () => {
+          archiveToasts.delete(sessionId);
+        },
       });
+      archiveToasts.set(sessionId, handle);
     } else {
+      dismissArchiveToast(sessionId);
       if (!archivedSessions.value.length) archivedModalOpen.value = false;
       toast.success("已恢复研讨会话");
     }
   } catch (error) {
     toast.error(scienceErrorMessage(error, archived ? "归档研讨会话失败" : "取消归档失败"));
   } finally {
-    archivingSession.value = false;
+    sessionActionBusy.value = false;
+  }
+}
+
+async function deleteArchivedSession(target: ScienceSessionSummary) {
+  if (isGuidePreview.value || streaming.value || sessionActionBusy.value || !target.sessionId || !target.archived) return;
+  const capturedDirectory = props.directory;
+  const confirmed = await confirmDialog
+    .confirm(
+      `确定永久删除已归档的研讨会话「${target.title}」吗？删除后会话记录将无法恢复，已沉淀的知识卡与图表文件不受影响。`,
+      "删除已归档研讨会话",
+      {
+        type: "error",
+        confirmButtonText: "删除",
+        cancelButtonText: "取消",
+      },
+    )
+    .then(() => true, () => false);
+  if (!confirmed || props.directory !== capturedDirectory || streaming.value || sessionActionBusy.value) return;
+
+  const wasCurrent = target.sessionId === activeSessionId.value;
+  sessionActionBusy.value = true;
+  try {
+    await scienceApi.deleteSession({ directory: capturedDirectory, sessionId: target.sessionId });
+    if (props.directory !== capturedDirectory) return;
+    dismissArchiveToast(target.sessionId);
+    sessions.value = sessions.value.filter(item => item.sessionId !== target.sessionId);
+    if (!archivedSessions.value.length) archivedModalOpen.value = false;
+    if (wasCurrent) {
+      clearPendingApprovals();
+      const nextActive = activeSessions.value[0];
+      if (nextActive) {
+        activeSessionId.value = nextActive.sessionId;
+        await loadSessionHistory(nextActive.sessionId);
+      } else {
+        activeSessionId.value = "";
+        messages.value = [];
+      }
+    }
+    toast.success("已删除归档研讨会话");
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "删除归档研讨会话失败"));
+  } finally {
+    sessionActionBusy.value = false;
   }
 }
 
@@ -923,7 +1102,8 @@ async function ensureActiveSession(mode: "single" | "roundtable"): Promise<strin
 }
 
 async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote[]; modelId: string; thinkingLevel: ThinkingLevel }) {
-  if (streaming.value) return;
+  if (streaming.value || sessionActionBusy.value) return;
+  const capturedDirectory = props.directory;
   let sessionId = "";
   try {
     sessionId = await ensureActiveSession("single");
@@ -1059,6 +1239,7 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
     activeStreamKind.value = null;
     singleStreamPhase.value = "thinking";
     emit("treeRefresh");
+    void refreshSessionSummaries(capturedDirectory);
   }
 }
 
@@ -1069,7 +1250,8 @@ async function handleSendRoundtable(payload: {
   moderator: RoundtableModeratorConfig;
   enablePeerReview: boolean;
 }) {
-  if (streaming.value) return;
+  if (streaming.value || sessionActionBusy.value) return;
+  const capturedDirectory = props.directory;
   let sessionId = "";
   try {
     sessionId = await ensureActiveSession("roundtable");
@@ -1239,6 +1421,7 @@ async function handleSendRoundtable(payload: {
     streaming.value = false;
     activeStreamKind.value = null;
     scrollToBottom();
+    void refreshSessionSummaries(capturedDirectory);
   }
 }
 
@@ -1614,12 +1797,14 @@ defineExpose({
     justify-content: space-between;
     gap: var(--uiSpace6) var(--uiSpace8);
     flex-shrink: 0;
-    width: min(100%, 784px);
+    width: 100%;
     min-height: 44px;
-    margin: 0 auto;
-    padding: var(--uiSpace4) var(--uiSpace12);
+    margin: 0;
+    padding: var(--uiSpace6) var(--uiSpace12);
     box-sizing: border-box;
     background: transparent;
+    -webkit-user-select: none;
+    user-select: none;
 
     .barLeft,
     .barRight {
@@ -1636,6 +1821,7 @@ defineExpose({
 
     .barRight {
       flex-shrink: 0;
+      margin-left: auto;
     }
 
     .sessionSelect {
@@ -1661,10 +1847,18 @@ defineExpose({
         color var(--uiDurationFast) var(--uiEaseStandard),
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:active { transform: scale(0.94); }
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
+
+      &.danger {
+        &:hover:not(:disabled),
+        &:focus-visible {
+          background: var(--uiDangerTint);
+          color: var(--uiDangerIcon);
+        }
+      }
     }
 
     .archivedEntryBtn {
@@ -2495,6 +2689,12 @@ defineExpose({
           font-variant-numeric: tabular-nums;
         }
       }
+    }
+    .archivedRowActions {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      flex-shrink: 0;
     }
   }
 }
