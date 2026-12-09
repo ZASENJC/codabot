@@ -2,7 +2,7 @@
 //! 支持将 `pinnedRefs` 文献/知识卡分块注入上下文，在模型支持工具调用时开放当前工作区工具
 //! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`runScienceFigure`、`scienceOcrWorkflow` 及本机 `zoteroLibrary`），
 //! 统一接入 `TurnApproval` / `reviewToolCall()` 授权审查，并对非桌面本机连接统一拦截 Zotero、本地脚本执行及本机磁盘 PDF 导入；
-//! 完整回合历史落盘至 `sci-<sessionId>.json`。
+//! 每轮最多请求模型 `maxChatRequests` 次，完整回合历史落盘至 `sci-<sessionId>.json`，续聊时为历史回复附带执行附注（工具调用摘要与中途停下的原因）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -48,19 +48,55 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const maxChatToolTurns: usize = 6;
+/// 单轮研讨最多请求模型的次数，与 Coda 单聊每回合的上限一致；用完仍要调工具时以 `REQUEST_LIMIT` 暂停。
+const maxChatRequests: usize = 64;
+/// 续聊历史里每条回复最多附带的工具调用摘要条数与单条参数长度。
+const historyToolDigestItems: usize = 30;
+const historyToolDigestArgChars: usize = 160;
 
-struct ScienceChatApprovalHost {
-    toolNames: HashSet<String>,
-    isOwner: bool,
-    dataRoot: PathBuf,
-    botsRoot: PathBuf,
-    bundleTools: Option<PathBuf>,
-    protectedRoots: Vec<PathBuf>,
-    settings: Arc<SettingsStore>,
-    workspace: PathBuf,
-    chatClient: AuthorityScienceChatClient,
-    bound: Arc<BoundModel>,
+/// Science 单聊与圆桌席位查阅共用的审查宿主：主人按设置里的权限模式，非主人强制严格模式。
+pub(super) struct ScienceChatApprovalHost {
+    pub(super) toolNames: HashSet<String>,
+    pub(super) isOwner: bool,
+    pub(super) dataRoot: PathBuf,
+    pub(super) botsRoot: PathBuf,
+    pub(super) bundleTools: Option<PathBuf>,
+    pub(super) protectedRoots: Vec<PathBuf>,
+    pub(super) settings: Arc<SettingsStore>,
+    pub(super) workspace: PathBuf,
+    pub(super) chatClient: AuthorityScienceChatClient,
+    pub(super) bound: Arc<BoundModel>,
+}
+
+/// 审查用的入口画像：主人（本机或账号接力）按 Coda 页面独聊，配对设备按受限工作入口。
+/// `question` 表示本轮能否向主人弹授权卡。
+pub(super) fn scienceProfileEntry(isOwner: bool, isLocal: bool, question: bool) -> ProfileEntry {
+    if isOwner {
+        ProfileEntry::Bot {
+            channel: BotChannel::Page {
+                device: if isLocal {
+                    Device::Local
+                } else {
+                    Device::AccountRelay
+                },
+                localClient: isLocal,
+                bridges: PageBridges {
+                    question,
+                    canvas: false,
+                    workbench: false,
+                    harness: false,
+                },
+            },
+            seat: BotSeat::Solo,
+        }
+    } else {
+        ProfileEntry::Work {
+            device: Device::Paired,
+            localClient: false,
+            child: false,
+            bridges: PageBridges::default(),
+        }
+    }
 }
 
 #[async_trait]
@@ -278,17 +314,82 @@ fn pushConversationMessage(out: &mut Vec<Message>, msg: Message) {
     }
 }
 
+pub(super) fn clipChars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
+/// 历史回复的执行附注：调用过的工具只留摘要（名称、截断后的参数与成败），中途停下时附原因，
+/// 续聊时模型知道那一轮做过什么、停在哪，不必重做；只调了工具、没写正文的回复也靠它留在历史里。
+fn assistantHistoryNote(item: &Value) -> String {
+    let clipSafe = |text: &str| {
+        let redacted = redactSecrets(&Value::String(text.to_owned()));
+        clipChars(redacted.as_str().unwrap_or_default(), historyToolDigestArgChars)
+    };
+    let tools = item.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let skipped = tools.len().saturating_sub(historyToolDigestItems);
+    let mut lines: Vec<String> = tools[skipped..]
+        .iter()
+        .filter_map(|tool| {
+            let name = tool.get("name").and_then(Value::as_str)?;
+            let args = tool
+                .get("args")
+                .map(|a| clipChars(&a.to_string(), historyToolDigestArgChars))
+                .unwrap_or_default();
+            let outcome = match tool.get("status").and_then(Value::as_str) {
+                Some("success") => "成功".to_owned(),
+                status => {
+                    let status = match status {
+                        Some("error") => "失败",
+                        Some("interrupted") => "已中断",
+                        _ => "未完成",
+                    };
+                    match tool.pointer("/result/error").and_then(Value::as_str) {
+                        Some(err) => format!("{status}：{}", clipSafe(err)),
+                        None => status.to_owned(),
+                    }
+                }
+            };
+            Some(format!("- {name} {args} → {outcome}"))
+        })
+        .collect();
+    if skipped > 0 {
+        lines.insert(0, format!("- （更早的 {skipped} 次调用从略）"));
+    }
+    if !lines.is_empty() {
+        lines.insert(0, "这条回复调用过的工具：".to_owned());
+    }
+    if let Some(err) = item.get("error").and_then(Value::as_str).filter(|e| !e.trim().is_empty()) {
+        lines.push(format!("这条回复中途停下：{}", clipSafe(err)));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<coda_turn_log>\n（系统按实际执行记录附注，不是回复正文；回复里不要输出这段）\n{}\n</coda_turn_log>",
+        lines.join("\n")
+    )
+}
+
 fn buildHistoryMessages(storedMessages: &[Value], currentPrompt: &str) -> Vec<Message> {
     let mut out = Vec::new();
     for item in storedMessages {
         let Some(role) = item.get("role").and_then(Value::as_str) else {
             continue;
         };
-        let text = item
+        let content = item
             .get("content")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
+        let note = if role == "assistant" {
+            assistantHistoryNote(item)
+        } else {
+            String::new()
+        };
+        let text = [content, note.as_str()].join("\n\n").trim().to_owned();
         if text.is_empty() {
             continue;
         }
@@ -296,9 +397,7 @@ fn buildHistoryMessages(storedMessages: &[Value], currentPrompt: &str) -> Vec<Me
             "user" => pushConversationMessage(
                 &mut out,
                 Message::User {
-                    content: vec![Content::Text {
-                        text: text.to_owned(),
-                    }],
+                    content: vec![Content::Text { text }],
                 },
             ),
             "assistant" => {
@@ -308,9 +407,7 @@ fn buildHistoryMessages(storedMessages: &[Value], currentPrompt: &str) -> Vec<Me
                 pushConversationMessage(
                     &mut out,
                     Message::Assistant {
-                        blocks: vec![Block::Text {
-                            text: text.to_owned(),
-                        }],
+                        blocks: vec![Block::Text { text }],
                     },
                 );
             }
@@ -483,7 +580,7 @@ pub(super) async fn stream(
             })
             .unwrap_or_default();
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。{}",
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。研究者交代的多步任务在本轮连续做完，不要每完成一步就停下来问是否继续；只有缺少必要信息或需要研究者拍板时才停下提问。{}",
             scienceSystemPromptText(),
             memSystemAddon
         );
@@ -532,32 +629,7 @@ pub(super) async fn stream(
             chatClient: chatClient.clone(),
             bound: bound.clone(),
         });
-        let profileEntry = if isOwner {
-            ProfileEntry::Bot {
-                channel: BotChannel::Page {
-                    device: if isLocal {
-                        Device::Local
-                    } else {
-                        Device::AccountRelay
-                    },
-                    localClient: isLocal,
-                    bridges: PageBridges {
-                        question: true,
-                        canvas: false,
-                        workbench: false,
-                        harness: false,
-                    },
-                },
-                seat: BotSeat::Solo,
-            }
-        } else {
-            ProfileEntry::Work {
-                device: Device::Paired,
-                localClient: false,
-                child: false,
-                bridges: PageBridges::default(),
-            }
-        };
+        let profileEntry = scienceProfileEntry(isOwner, isLocal, true);
         let approval = TurnApproval::new(ApprovalOptions {
             target: RunTarget {
                 sessionId: sessionId.clone(),
@@ -592,7 +664,7 @@ pub(super) async fn stream(
         let mut finalError: Option<(String, String)> = None;
         let mut completed = false;
 
-        'turns: for turnIdx in 0..maxChatToolTurns {
+        'turns: for turnIdx in 0..maxChatRequests {
             if taskCancel.is_cancelled() {
                 break;
             }
@@ -826,8 +898,11 @@ pub(super) async fn stream(
                 });
             }
 
-            if turnIdx + 1 == maxChatToolTurns {
-                completed = !taskCancel.is_cancelled();
+            if turnIdx + 1 == maxChatRequests && !taskCancel.is_cancelled() {
+                finalError = Some((
+                    format!("本轮已连续请求模型 {maxChatRequests} 次仍未做完，先停在这里；回复「继续」可接着做"),
+                    "REQUEST_LIMIT".to_owned(),
+                ));
             }
         }
         approval.close();
