@@ -1124,6 +1124,7 @@ const draftTarget = computed<AcpDraftTarget>(() => {
   const sessionId = props.store.activeSessionId.value;
   const current = session.value;
   return {
+    vendor: props.store.vendor,
     directory: current?.directory || props.directory,
     sessionId,
     fresh: !sessionId || (props.store.isDraft(sessionId) && !current?.messages.length),
@@ -1699,6 +1700,7 @@ async function onSubmit() {
     emit("sessionCreated", targetSessionId);
   }
   const sentTarget: AcpDraftTarget = {
+    vendor: props.store.vendor,
     directory: session.value?.directory || props.directory,
     sessionId: targetSessionId,
     fresh: props.store.isDraft(targetSessionId) && !session.value?.messages.length,

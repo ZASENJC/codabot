@@ -553,7 +553,7 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
+            v-if="!isAcpKernel(menuTarget.session.kernel) && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -570,7 +570,7 @@
             :icon="IconTrash"
             divided
             danger>
-            {{ menuTarget.session.kernel === "acp:agy" ? "移除会话" : "删除" }}
+            {{ isAcpKernel(menuTarget.session.kernel) ? "移除会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>
@@ -620,7 +620,7 @@ import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
-import { parseAcpFileKey } from "../acp/acpSession";
+import { isAcpFileKey, isAcpKernel } from "../acp/acpSession";
 import { parseTuiFileKey } from "../cc/ccSession";
 import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
@@ -956,7 +956,7 @@ function isProjectSessionRunning(directory: string, file: string): boolean {
   if (!isSessionRunning(file)) return false;
   // codacli 会话文件名相对当前工程存放且仅在当前工程运行；本机 ACP 与远程 TUI 带全局唯一键且切走工程后仍在后台推进。
   if (directory === props.currentDirectory) return true;
-  return Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
+  return Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
 }
 
 // 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
@@ -1362,7 +1362,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     emit("removeProjectSession", directory, item.file);
     return;
   }
-  const isAcp = item.kernel === "acp:agy";
+  const isAcp = isAcpKernel(item.kernel);
   const confirmed = await confirmDialog
     .confirm(
       isAcp ? "是否移除会话？" : `确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`,

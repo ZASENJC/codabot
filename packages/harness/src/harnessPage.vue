@@ -796,10 +796,10 @@ import {
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
-import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import acpConversation from "./acp/acpConversation.vue";
-import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
+import { createAcpSessionStore, isAcpFileKey, parseAcpFileKey, type AcpSessionStore } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
 import {
@@ -1114,6 +1114,7 @@ watch(kernelSwitchRef, (el, prev) => {
 });
 
 const acpStore = createAcpSessionStore({
+  vendor: "agy",
   onTurnSettled: sessionId => {
     const dir = acpStore.openSessions[sessionId]?.directory
       || Object.entries(acpStore.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
@@ -1125,6 +1126,16 @@ const acpStore = createAcpSessionStore({
   },
 });
 
+// 各供应商的会话存储（本页目前只建了 agy）：文件键里的供应商决定会话归哪个存储。
+const acpStores: Partial<Record<AcpVendor, AcpSessionStore>> = { agy: acpStore };
+
+// 文件键 → 所属存储、内核与会话 id；该供应商的存储还没建时返回 null。
+function parseAcpTarget(file: string | undefined) {
+  const key = parseAcpFileKey(file);
+  const store = key ? acpStores[key.vendor] : undefined;
+  return key && store ? { store, kernel: store.kernel, sessionId: key.sessionId } : null;
+}
+
 const acpKernelAvailable = computed(() => Boolean(acpStore.status.value?.available));
 const acpAuthRequired = computed(() =>
   acpKernelAvailable.value && acpStore.status.value?.authState === "authRequired",
@@ -1134,8 +1145,9 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli"> | null>(() =>
-  activeKernel.value === "codacli" ? null : activeKernel.value,
+// 账号额度只有 agy 与远程 TUI 内核有，dsh 没有。
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() =>
+  activeKernel.value === "codacli" || activeKernel.value === "acp:dsh" ? null : activeKernel.value,
 );
 const activeQuotaHostId = computed(() => {
   if (!isRemoteTuiKernel(activeKernel.value)) return "";
@@ -1274,7 +1286,7 @@ const displaySessionFile = computed(() => {
     const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
     if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
-    return acpFileKey(sessionId);
+    return acpStore.fileKey(sessionId);
   }
   if (isRemoteTuiKernel(activeKernel.value)) {
     const sessionId = ccStore.activeSessionId.value;
@@ -2491,10 +2503,10 @@ function onSelectSession(file: string) {
     void nextTick(() => ccViewRef.value?.scrollToBottom?.());
     return;
   }
-  const acpId = parseAcpFileKey(file);
-  if (acpId && currentDirectory.value) {
-    activeKernel.value = "acp:agy";
-    void acpStore.openSession(currentDirectory.value, acpId);
+  const acp = parseAcpTarget(file);
+  if (acp && currentDirectory.value) {
+    activeKernel.value = acp.kernel;
+    void acp.store.openSession(currentDirectory.value, acp.sessionId);
     void nextTick(() => acpViewRef.value?.scrollToBottom?.());
     return;
   }
@@ -2519,9 +2531,9 @@ async function selectProjectSession(directory: string, file: string) {
     return;
   }
   pendingProjectAction.value = { kind: "select", directory, file };
-  // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
-  const acpId = parseAcpFileKey(file);
-  if (acpId) acpStore.prefetchSession(directory, acpId);
+  // ACP 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
+  const acp = parseAcpTarget(file);
+  if (acp) acp.store.prefetchSession(directory, acp.sessionId);
   await activateDirectory(directory);
 }
 
@@ -2661,7 +2673,7 @@ async function patchCodacliArchive(directory: string, file: string, archived: bo
 
 async function onArchiveProjectSession(directory: string, file: string, archived: boolean) {
   if (!directory || !file || (isGuidePreview.value && !currentDirectory.value)) return;
-  const isExternal = Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
+  const isExternal = Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
   const running = displayRunningFiles.value.includes(file)
     && (directory === currentDirectory.value || isExternal);
   if (archived && running) {
@@ -2675,7 +2687,8 @@ async function onArchiveProjectSession(directory: string, file: string, archived
     dismissArchiveToast(directory, file);
     if (archived) {
       if (wasCurrent) {
-        if (parseAcpFileKey(file)) acpStore.clearActiveDraft();
+        const acp = parseAcpTarget(file);
+        if (acp) acp.store.clearActiveDraft();
         else ccStore.clearActive();
       }
       showArchiveUndoToast(directory, file, () => {
@@ -2784,10 +2797,10 @@ async function onRemoveSession(file: string) {
     }
     return;
   }
-  const acpId = parseAcpFileKey(file);
+  const acp = parseAcpTarget(file);
   let removed: boolean | void;
-  if (acpId) {
-    removed = await acpStore.closeSession(acpId);
+  if (acp) {
+    removed = await acp.store.closeSession(acp.sessionId);
   } else {
     const view = agentView.value;
     if (!view?.removeConversation) {
@@ -2817,9 +2830,9 @@ async function onRemoveProjectSession(directory: string, file: string) {
     }
     return;
   }
-  const acpId = parseAcpFileKey(file);
-  if (acpId) {
-    if (await acpStore.closeSession(acpId)) {
+  const acp = parseAcpTarget(file);
+  if (acp) {
+    if (await acp.store.closeSession(acp.sessionId)) {
       dismissArchiveToast(directory, file);
       prunePinnedSession(directory, file);
       pruneArchivedExternalSession(directory, file);
@@ -3196,7 +3209,7 @@ function applyPulseTarget(target: HarnessPulseTarget) {
   if (target.source === "acp" || target.requestId) {
     if (target.directory && !samePath(target.directory, currentDirectory.value)) {
       pendingProjectAction.value = target.sessionId
-        ? { kind: "select", directory: target.directory, file: acpFileKey(target.sessionId) }
+        ? { kind: "select", directory: target.directory, file: acpStore.fileKey(target.sessionId) }
         : null;
       if (target.sessionId) void acpStore.prefetchSession(target.directory, target.sessionId);
       void activateDirectory(target.directory);
@@ -3411,21 +3424,21 @@ watch(
     if (!action || !samePath(dir, action.directory)) return;
     // 外部内核会话与新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
     const externalAction = action.kind === "select"
-      ? Boolean(parseAcpFileKey(action.file) || parseTuiFileKey(action.file))
+      ? Boolean(isAcpFileKey(action.file) || parseTuiFileKey(action.file))
       : activeKernel.value === "acp:agy" || isRemoteTuiKernel(activeKernel.value);
     if (!externalAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
-      const acpId = parseAcpFileKey(action.file);
+      const acp = parseAcpTarget(action.file);
       const tui = parseTuiFileKey(action.file);
       if (tui) {
         activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
         ccStore.select(tui.sessionId);
         remoteSession.start();
         void nextTick(() => ccViewRef.value?.scrollToBottom?.());
-      } else if (acpId) {
-        activeKernel.value = "acp:agy";
-        void acpStore.openSession(dir, acpId);
+      } else if (acp) {
+        activeKernel.value = acp.kernel;
+        void acp.store.openSession(dir, acp.sessionId);
         void nextTick(() => acpViewRef.value?.scrollToBottom?.());
       } else {
         activeKernel.value = "codacli";

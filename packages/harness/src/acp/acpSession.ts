@@ -9,29 +9,60 @@ import type {
   AcpStatusResponse,
   AcpStreamEvent,
   AcpToolCall,
+  AcpVendor,
+  HarnessKernelId,
 } from "@coda/contracts/harnessAcp";
 import { useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
-import * as api from "./acpApi";
+import { createAcpApi } from "./acpApi";
 
-export const acpSessionPrefix = "acp:agy:";
 /** 左栏默认只读取最近 10 条可读 ACP 会话；点击展开后再按需读取其余会话。 */
 export const acpDefaultHistoryLimit = 10;
 export const acpExpandedHistoryLimit = 100;
 
-export function acpFileKey(sessionId: string): string {
-  return `${acpSessionPrefix}${sessionId}`;
+export const acpVendors: readonly AcpVendor[] = ["agy", "dsh"];
+/** 供应商在界面文案里的名字。 */
+export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness" };
+
+export type AcpKernelId = Extract<HarnessKernelId, `acp:${AcpVendor}`>;
+
+/** 供应商对应的中栏内核标识（`acp:<供应商>`）。 */
+export function acpKernelOf(vendor: AcpVendor): AcpKernelId {
+  return `acp:${vendor}`;
 }
 
-export function parseAcpFileKey(file: string | undefined): string | null {
-  if (!file || !file.startsWith(acpSessionPrefix)) return null;
-  const id = file.slice(acpSessionPrefix.length);
-  return id.length > 0 ? id : null;
+/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh`）。 */
+export function isAcpKernel(kernel: HarnessKernelId | undefined): kernel is AcpKernelId {
+  return acpVendors.some(vendor => kernel === acpKernelOf(vendor));
 }
 
-export function isAcpFileKey(file: string | undefined): boolean {
-  return parseAcpFileKey(file) !== null;
+// ACP 会话的文件键 `acp:<供应商>:<sessionId>`：左栏、历史、置顶与归档都以它为准，前缀同时区分供应商（两个供应商的 sessionId 互不相干）。
+function acpSessionPrefix(vendor: AcpVendor): string {
+  return `${acpKernelOf(vendor)}:`;
+}
+
+export function acpFileKey(vendor: AcpVendor, sessionId: string): string {
+  return `${acpSessionPrefix(vendor)}${sessionId}`;
+}
+
+export type AcpFileKey = { vendor: AcpVendor; sessionId: string };
+
+export function parseAcpFileKey(file: string | undefined): AcpFileKey | null {
+  if (!file) return null;
+  for (const vendor of acpVendors) {
+    const prefix = acpSessionPrefix(vendor);
+    if (!file.startsWith(prefix)) continue;
+    const sessionId = file.slice(prefix.length);
+    return sessionId.length > 0 ? { vendor, sessionId } : null;
+  }
+  return null;
+}
+
+/** 是否 ACP 会话的文件键；带 `vendor` 时只认该供应商的键。 */
+export function isAcpFileKey(file: string | undefined, vendor?: AcpVendor): boolean {
+  const key = parseAcpFileKey(file);
+  return key !== null && (vendor === undefined || key.vendor === vendor);
 }
 
 const reconnectMaxMs = 10_000;
@@ -106,8 +137,14 @@ function appendAssistantRichPart(session: AcpSessionDetail, part: AcpMessagePart
   msg.parts.push(part);
 }
 
-export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: string) => void } = {}) {
+// 每个供应商一个会话存储：自己的事件流、会话表与左栏历史；请求都带 `vendor`，文件键前缀与内核标识随供应商。
+export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettled?: (sessionId: string) => void }) {
+  const { vendor } = options;
   const { toast } = useHost();
+  const api = createAcpApi(vendor);
+  const label = acpVendorLabels[vendor];
+  const kernel = acpKernelOf(vendor);
+  const fileKey = (sessionId: string) => acpFileKey(vendor, sessionId);
   const status = ref<AcpStatusResponse | null>(null);
   const loadingStatus = ref(false);
   const authenticating = ref(false);
@@ -187,7 +224,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
 
   // 回合进行中或后台仍在运行：左栏照样标出运行中，离开与重启 agy 前照样提醒。
   const busyIds = computed<string[]>(() => Array.from(new Set([...runningIds.value, ...backgroundIds.value])));
-  const runningFileKeys = computed<string[]>(() => busyIds.value.map(id => acpFileKey(id)));
+  const runningFileKeys = computed<string[]>(() => busyIds.value.map(fileKey));
 
   function markDraft(sessionId: string, draft: boolean) {
     if (draftIds.value.has(sessionId) === draft) return;
@@ -308,6 +345,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           if (event.contextUsage !== undefined) detail.contextUsage = event.contextUsage;
           if (event.plan !== undefined) detail.plan = event.plan;
           if (event.focus !== undefined) detail.focus = event.focus || undefined;
+          if (event.router !== undefined) detail.router = event.router;
         }
         if (event.title !== undefined) {
           for (const list of Object.values(sessionsByDirectory)) {
@@ -352,7 +390,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
                 {
                   sessionId: detail.sessionId,
                   cwd: detail.directory,
-                  title: detail.title || event.userMessage.text.slice(0, 48) || "Antigravity 对话",
+                  title: detail.title || event.userMessage.text.slice(0, 48) || `${label} 对话`,
                   updatedAt: new Date().toISOString(),
                   running: true,
                   background: false,
@@ -523,7 +561,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (res.available && (connect || res.connected || hasActiveSessions())) start();
       return res;
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : "检测 Antigravity 状态失败";
+      lastError.value = error instanceof Error ? error.message : `检测 ${label} 状态失败`;
       return null;
     } finally {
       loadingStatus.value = false;
@@ -535,10 +573,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     try {
       const res = await api.updateAcpSettings(patch);
       status.value = res;
-      toast.success("已更新 Antigravity 设置");
+      toast.success(`已更新 ${label} 设置`);
       return res;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存 Antigravity 设置失败");
+      toast.error(error instanceof Error ? error.message : `保存 ${label} 设置失败`);
       return null;
     } finally {
       loadingStatus.value = false;
@@ -613,7 +651,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           : {
             sessionId: detail!.sessionId,
             cwd: detail!.directory,
-            title: detail!.title || "Antigravity 对话",
+            title: detail!.title || `${label} 对话`,
             updatedAt: new Date().toISOString(),
             running: runningIds.value.has(sid),
             background: backgroundIds.value.has(sid),
@@ -656,7 +694,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (err?.code === "ACP_AUTH_REQUIRED") {
         await refreshStatus(true);
       } else {
-        toast.error(err?.message || "创建 Antigravity 会话失败");
+        toast.error(err?.message || `创建 ${label} 会话失败`);
       }
       return null;
     } finally {
@@ -689,6 +727,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (detail.contextUsage) cached.contextUsage = detail.contextUsage;
       if (detail.plan?.length) cached.plan = detail.plan;
       if (detail.focus) cached.focus = detail.focus;
+      if (detail.router) cached.router = detail.router;
       if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
@@ -747,7 +786,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
         } else if (!opts.quiet) {
-          toast.error(err?.message || "打开 Antigravity 会话失败");
+          toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
       } finally {
@@ -899,7 +938,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
             {
               sessionId: detail.sessionId,
               cwd: detail.directory,
-              title: detail.title || "Antigravity 对话（分叉）",
+              title: detail.title || `${label} 对话（分叉）`,
               updatedAt: new Date().toISOString(),
               running: false,
               background: false,
@@ -912,7 +951,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       toast.success("已分叉出新会话");
       return detail;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "分叉 Antigravity 会话失败");
+      toast.error(error instanceof Error ? error.message : `分叉 ${label} 会话失败`);
       return null;
     } finally {
       if (mine === selection) loadingSession.value = false;
@@ -930,11 +969,11 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       return true;
     });
     return list.map(item => ({
-      file: acpFileKey(item.sessionId),
-      name: item.title || "Antigravity 对话",
+      file: fileKey(item.sessionId),
+      name: item.title || `${label} 对话`,
       modified: item.updatedAt || "",
       messageCount: 1,
-      kernel: "acp:agy",
+      kernel,
     }));
   }
 
@@ -960,6 +999,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   return {
+    vendor,
+    kernel,
+    fileKey,
     status,
     loadingStatus,
     authenticating,
