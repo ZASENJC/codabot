@@ -15,6 +15,7 @@ pub(super) struct OutputHost {
     bot: bool,
     tx: mpsc::Sender<Value>,
     started: Instant,
+    progress: Mutex<crate::policy::ProgressTrackerState>,
     pub(super) route: Option<Delegation>,
     pub(super) history: OnceLock<DriverHistory>,
     pub(super) original: Mutex<Option<Original>>,
@@ -39,6 +40,7 @@ impl OutputHost {
             bot,
             tx,
             started: Instant::now(),
+            progress: Default::default(),
             route: None,
             history: OnceLock::new(),
             original: Default::default(),
@@ -160,6 +162,7 @@ impl ProjectionHost for Project<'_> {
         hasTodoPlan: bool,
         _: i64,
     ) -> Result<Option<String>> {
+        let currentState = self.host.progress.lock().clone();
         match self.host.policy.callBot(
             PolicyInput::ProgressNote(ProgressInput {
                 steps: steps.try_into()?,
@@ -167,10 +170,14 @@ impl ProjectionHost for Project<'_> {
                 allowStatusReply: Some(self.host.started.elapsed() > Duration::from_secs(30)),
                 canPlan: false,
                 hasTodoPlan,
+                state: currentState,
             }),
             Cancellation::new(),
         )? {
-            PolicyOutput::ProgressNote(note) => Ok(note),
+            PolicyOutput::ProgressNote(evaluated) => {
+                *self.host.progress.lock() = evaluated.state;
+                Ok(evaluated.note)
+            }
             _ => bail!("无效的进度策略结果"),
         }
     }

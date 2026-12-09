@@ -83,6 +83,27 @@ pub fn buildSidecarSlice(
         None => (&[][..], branch),
     };
 
+    // 新版无主持群聊（codaGroupMsg / codaGroupUser）：经 RoomMessage 适配层切片并自动过滤 tainted 发言。
+    let ownedBranch: Vec<Value> = branch.iter().map(|v| (*v).clone()).collect();
+    if crate::history::roomMessage::hasRoomMessages(&ownedBranch) {
+        let lines = crate::history::roomMessage::extractRoomMemoryLines(&ownedBranch, cursorLeafId);
+        if lines.is_empty() {
+            return Some(SliceOutcome::NoOp {
+                endLeaf: currentLeaf,
+            });
+        }
+        let slice = lines
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(SliceOutcome::Ready {
+            anchor: String::new(),
+            slice,
+            endLeaf: currentLeaf,
+        });
+    }
+
     let meta = scanBranchMeta(branch);
     let (beforeTurns, skipAfterBefore) = extractTurns(before, &meta, false);
     let (afterTurns, _) = extractTurns(after, &meta, skipAfterBefore);

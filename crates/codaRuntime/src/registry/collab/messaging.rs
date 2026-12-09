@@ -1,5 +1,5 @@
-//! Coda 协作消息类工具：`listBots`、`readBotChat`、`messageBot`、`postToGroup`、`waitGroup`，
-//! 以及 `messageBot` 与 `desktop/direct.rs` 共用的原生后台回合启动器 `runNativeBotTurn`。
+//! Coda 协作消息类工具：`listBots`、`readBotChat`、`messageBot`，
+//! 以及原生后台回合启动器 `runNativeBotTurn`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -14,10 +14,8 @@ use crate::{
     driver::UpdateSink,
     history::HistoryDirectory,
     policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
-    registry::groupBus::{GroupMember, groupTurnLimitsMaxWaitSeconds, groupTurnLimitsWaitSeconds},
 };
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::{SecondsFormat, Utc};
 use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
 use http_body_util::BodyExt;
@@ -48,7 +46,6 @@ fn formatRelayPrompt(relay: &Relay) -> String {
     };
     let kind = match relay.kind {
         RelayKind::Bot => PolicyRelayKind::Bot,
-        RelayKind::Group => PolicyRelayKind::Group,
         RelayKind::Timer => PolicyRelayKind::Timer,
     };
     match policy.callBot(
@@ -66,21 +63,6 @@ fn formatRelayPrompt(relay: &Relay) -> String {
     ) {
         Ok(PolicyOutput::FormatRelayMessage(text)) if !text.trim().is_empty() => text,
         _ => fallback(),
-    }
-}
-
-pub(crate) fn stripThinkingViaPolicy(text: &str) -> String {
-    let Ok(policy) = BotPolicy::start() else {
-        return text.trim().to_owned();
-    };
-    match policy.callBot(
-        PolicyInput::StripThinkingChain {
-            text: text.to_owned(),
-        },
-        Cancellation::new(),
-    ) {
-        Ok(PolicyOutput::StripThinkingChain(cleaned)) => cleaned.trim().to_owned(),
-        _ => text.trim().to_owned(),
     }
 }
 
@@ -111,31 +93,8 @@ where
     if cancel.is_cancelled() {
         bail!("已中断");
     }
-    let thread = if opts.relay.kind == RelayKind::Group {
-        let groupFile = opts
-            .relay
-            .file
-            .as_deref()
-            .context("群聊成员回合缺少群标识")?
-            .to_owned();
-        let groupName = opts.relay.name.clone();
-        let hostForThread = opts.host.clone();
-        let homeForThread = opts.home.clone();
-        let targetForThread = opts.targetFile.clone();
-        tokio::task::spawn_blocking(move || {
-            hostForThread.ensureGroupThreadSync(
-                &homeForThread,
-                &groupFile,
-                &groupName,
-                &targetForThread,
-            )
-        })
-        .await
-        .context("初始化群成员线程失败")?
-        .map_err(|e| anyhow!("{}", e.message))?
-    } else {
-        opts.targetFile.clone()
-    };
+    let _ = (&opts.host, &opts.home);
+    let thread = opts.targetFile.clone();
     let relayForPrompt = opts.relay.clone();
     let prompt = tokio::task::spawn_blocking(move || formatRelayPrompt(&relayForPrompt))
         .await
@@ -417,6 +376,8 @@ fn extractChatItems(msg: &Value, out: &mut Vec<Value>) {
     let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
     if let Some(speakerName) = msg.pointer("/memberSpeaker/name").and_then(Value::as_str)
         && !content.is_empty()
+        && msg.get("error").is_none()
+        && msg.get("cancelled") != Some(&Value::Bool(true))
     {
         let mut item = json!({ "role": "member", "from": speakerName, "content": content });
         if let Some(at) = at {
@@ -673,41 +634,6 @@ async fn resolveMessageTarget(
     Ok((freshBot, Some(note)))
 }
 
-fn spawnGroupStatusPublish(
-    dispatchWeak: std::sync::Weak<NativeDispatch>,
-    groupFile: String,
-    sessionId: String,
-    runId: String,
-    member: GroupMember,
-    content: String,
-    at: String,
-) {
-    tokio::spawn(async move {
-        let Some(dispatch) = dispatchWeak.upgrade() else {
-            return;
-        };
-        let cleaned = tokio::task::spawn_blocking(move || stripThinkingViaPolicy(&content))
-            .await
-            .unwrap_or_default();
-        if cleaned.is_empty() {
-            return;
-        }
-        let _ = dispatch
-            .background(BackgroundRequest::GroupStatus {
-                thread: groupFile,
-                session: sessionId,
-                run: runId,
-                data: json!({
-                    "content": cleaned,
-                    "speaker": member.name,
-                    "speakerFile": member.file,
-                    "timestamp": at,
-                }),
-            })
-            .await;
-    });
-}
-
 pub(super) async fn execMessageBot(
     ctx: &CollabContext,
     toolCallId: &str,
@@ -729,7 +655,6 @@ pub(super) async fn execMessageBot(
         .cloned()
         .context("找不到当前 Coda 身份")?;
     let selfName = selfBot["name"].as_str().unwrap_or_default().to_owned();
-    let group = isGroupBot(&selfBot);
 
     let (target, note) =
         resolveMessageTarget(ctx, &selfBot, &all, toolCallId, &targetRef, &message, cancel)
@@ -742,47 +667,10 @@ pub(super) async fn execMessageBot(
         .context("对话调度器不可用，无法转达消息")?;
     let requestId = Uuid::new_v4();
 
-    let _groupGuard = if group {
-        let dispatchWeak = ctx.dispatch.clone();
-        let groupFile = ctx.selfFile.clone();
-        let sessionId = ctx.sessionId.clone();
-        let runId = ctx.runId.clone();
-        let publish: crate::registry::groupBus::PublishCallback =
-            Arc::new(move |speaker: &GroupMember, content: &str| {
-                let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-                spawnGroupStatusPublish(
-                    dispatchWeak.clone(),
-                    groupFile.clone(),
-                    sessionId.clone(),
-                    runId.clone(),
-                    speaker.clone(),
-                    content.to_owned(),
-                    at,
-                );
-            });
-        Some(
-            ctx.groupBus
-                .join(
-                    ctx.home.clone(),
-                    ctx.selfFile.clone(),
-                    GroupMember {
-                        file: targetFile.clone(),
-                        name: targetName.clone(),
-                    },
-                    publish,
-                    requestId,
-                    ctx.dispatch.clone(),
-                )
-                .map_err(|e| anyhow!("{e}"))?,
-        )
-    } else {
-        None
-    };
-
     let baseDetails = json!({
         "bot": targetName,
         "file": targetFile,
-        "group": group,
+        "group": false,
     });
     jsonUpdate(&update, baseDetails.clone());
 
@@ -792,11 +680,7 @@ pub(super) async fn execMessageBot(
     let mut thinkingBlocks: HashMap<String, String> = HashMap::new();
 
     let relay = Relay {
-        kind: if group {
-            RelayKind::Group
-        } else {
-            RelayKind::Bot
-        },
+        kind: RelayKind::Bot,
         name: selfName,
         content: message,
         file: Some(ctx.selfFile.clone()),
@@ -820,26 +704,6 @@ pub(super) async fn execMessageBot(
         },
         cancel,
         |ev| match ev["type"].as_str().unwrap_or_default() {
-            "statusReply" if group => {
-                if let Some(content) = ev["content"].as_str() {
-                    let at = ev["at"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
-                    spawnGroupStatusPublish(
-                        ctx.dispatch.clone(),
-                        ctx.selfFile.clone(),
-                        ctx.sessionId.clone(),
-                        ctx.runId.clone(),
-                        GroupMember {
-                            file: targetFile.clone(),
-                            name: targetName.clone(),
-                        },
-                        content.to_owned(),
-                        at,
-                    );
-                }
-            }
             "thinking" => {
                 let blockId = ev["blockId"].as_str().unwrap_or_default().to_owned();
                 let current = if let Some(c) = ev["content"].as_str() {
@@ -894,77 +758,12 @@ pub(super) async fn execMessageBot(
     let mut out = json!({
         "bot": targetName,
         "file": targetFile,
-        "group": group,
+        "group": false,
         "reply": replyText,
     });
     if let Some(note) = note {
         out["note"] = json!(note);
     }
     Ok(out)
-}
-
-pub(super) fn execPostToGroup(ctx: &CollabContext, args: &Value) -> Result<Value> {
-    ensureStrictKeys(args, &["content", "to"])?;
-    let groupRun = ctx
-        .groupRun
-        .as_ref()
-        .context("只有群聊主持交来的协作进行中才能在群里发言或等待")?;
-    let content = reqTrimmedString(args, "content", 1000)?;
-    let to: Option<Vec<GroupMember>> = match args.get("to") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let arr = v.as_array().context("to 必须是数组")?;
-            if arr.len() > 12 {
-                bail!("to 最多指定 12 位成员");
-            }
-            let mut seen = HashSet::new();
-            let mut list = Vec::new();
-            for item in arr {
-                let file = item.as_str().context("to 项必须是字符串")?;
-                if !crate::routes::bot::registry::isValidBotFile(file) {
-                    bail!("只能 @ 群里的其他成员，file 取自提示词里列出的群成员");
-                }
-                if !seen.insert(file.to_owned()) {
-                    continue;
-                }
-                if file == ctx.selfFile {
-                    bail!("只能 @ 群里的其他成员，file 取自提示词里列出的群成员");
-                }
-                let member = groupRun
-                    .members
-                    .iter()
-                    .find(|m| m.file == file)
-                    .context("只能 @ 群里的其他成员，file 取自提示词里列出的群成员")?;
-                list.push(member.clone());
-            }
-            Some(list)
-        }
-    };
-    ctx.groupBus
-        .postMessage(&groupRun.file, &ctx.selfFile, &content, to.as_deref())
-        .map_err(|e| anyhow!("{e}"))
-}
-
-pub(super) async fn execWaitGroup(
-    ctx: &CollabContext,
-    args: &Value,
-    cancel: &CancellationToken,
-) -> Result<Value> {
-    ensureStrictKeys(args, &["seconds"])?;
-    let groupRun = ctx
-        .groupRun
-        .as_ref()
-        .context("只有群聊主持交来的协作进行中才能在群里发言或等待")?;
-    let seconds = match args.get("seconds") {
-        None | Some(Value::Null) => groupTurnLimitsWaitSeconds,
-        Some(v) => v
-            .as_u64()
-            .filter(|&n| (10..=groupTurnLimitsMaxWaitSeconds).contains(&n))
-            .context("seconds 无效")?,
-    };
-    ctx.groupBus
-        .waitMessages(&groupRun.file, &ctx.selfFile, seconds, cancel)
-        .await
-        .map_err(|e| anyhow!("{e}"))
 }
 

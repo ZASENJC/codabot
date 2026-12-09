@@ -462,6 +462,39 @@ async fn fireTimer(
     }
     let (timer, lastRunAt) = claimed;
     tracing::info!(timer = id, "例行任务触发");
+    // D8：群聊例行任务直接投递进 GroupRoom（绕过防抖，按 @ 直达或全员自决，使用成员自身模型，无 askUser）。
+    if host.isGroupBotFile(file) {
+        let localClient = !timer.restricted.unwrap_or(false);
+        let restricted = timer.restricted.unwrap_or(false);
+        let deliverRes = host.groupRooms().getOrOpen(file).and_then(|room| {
+            room.deliverTimer(
+                id.to_owned(),
+                timer.title.clone(),
+                matches!(timer.schedule, super::registry::BotSchedule::Interval { .. }),
+                timer.prompt.clone(),
+                localClient,
+                restricted,
+            )
+        });
+        if let Err(err) = deliverRes {
+            let busy = err.status == axum::http::StatusCode::CONFLICT
+                || err.status == axum::http::StatusCode::TOO_MANY_REQUESTS;
+            tracing::warn!(timer = id, busy, "群聊例行任务投递失败：{}", err.message);
+            let storePatch = store.clone();
+            let filePatch = file.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                storePatch.patchTimerAfterRun(
+                    &filePatch,
+                    &lastRunAt,
+                    &timer,
+                    busy.then_some(busyRetryMs),
+                    &err.message,
+                )
+            })
+            .await;
+        }
+        return;
+    }
     if let Err(err) = runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt).await
     {
         tracing::warn!(timer = id, busy = err.busy, "例行任务未能执行：{}", err.message);

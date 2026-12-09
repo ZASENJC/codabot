@@ -421,15 +421,7 @@ pub(super) async fn execBotGroupMembers(ctx: &CollabContext, args: &Value) -> Re
             }
         }
     } else {
-        if !ctx.isGroupHost {
-            bail!("当前不是群聊会话，请通过 group 参数指定目标群聊的名称或 file");
-        }
-        groups
-            .iter()
-            .find(|g| g["file"].as_str() == Some(&ctx.selfFile))
-            .copied()
-            .cloned()
-            .context("找不到当前群聊")?
+        bail!("当前不是群聊会话，请通过 group 参数指定目标群聊的名称或 file");
     };
 
     let groupFile = targetGroup["file"].as_str().context("群聊缺少 file")?.to_owned();

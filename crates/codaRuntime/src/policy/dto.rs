@@ -216,6 +216,19 @@ pub struct StatusTiming {
     pub intervalMs: u64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressTrackerState {
+    #[serde(default)]
+    pub lastSteps: u32,
+    #[serde(default)]
+    pub lastTimeMs: u64,
+    #[serde(default)]
+    pub lastStatusPromptMs: u64,
+    #[serde(default)]
+    pub planSuggested: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressInput {
@@ -226,6 +239,15 @@ pub struct ProgressInput {
     pub canPlan: bool,
     #[serde(default)]
     pub hasTodoPlan: bool,
+    #[serde(default)]
+    pub state: ProgressTrackerState,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressNoteOutput {
+    pub note: Option<String>,
+    pub state: ProgressTrackerState,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -288,15 +310,6 @@ pub enum PolicyInput {
         source: RelaySource,
         content: String,
     },
-    FormatGroupPost {
-        name: String,
-        file: Option<String>,
-        #[serde(default)]
-        owner: bool,
-        #[serde(default)]
-        direct: bool,
-        content: String,
-    },
     SplitThinkingChain {
         text: String,
     },
@@ -344,14 +357,13 @@ pub enum PolicyOutput {
     ParseCharacterCard(ParsedCharacterCard),
     ReplaceCardMacros(String),
     FormatRelayMessage(String),
-    FormatGroupPost(String),
     SplitThinkingChain(ThinkingChain),
     StripThinkingChain(String),
     ExtractShortStatusReplies(Vec<String>),
     BuildFallbackStatusReply(String),
     SummarizeBotProgress(String),
     StatusTiming(StatusTiming),
-    ProgressNote(Option<String>),
+    ProgressNote(ProgressNoteOutput),
     Review(ReviewDecision),
     ParseBotIntro(ParsedBotIntro),
     PickBotAvatar(String),

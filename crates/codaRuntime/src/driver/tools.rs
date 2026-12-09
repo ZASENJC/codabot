@@ -194,6 +194,7 @@ impl e::ToolHost for Callbacks {
             }
             let guard = self.host.enterAction(&cancel).await?;
             self.host.beforeAction(&cancel).await?;
+            self.host.beforeToolStart(&call.name, &call.toolCallId).await;
             let approved = self.approval.take(&call)?;
             approved.checkActive()?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -235,6 +236,7 @@ impl e::ToolHost for Callbacks {
                 .iter()
                 .any(|p| matches!(p, KernelContent::Image { .. }))
             {
+                self.host.afterToolExecuted(&call.name).await;
                 return embedded(result);
             }
             let history = self
@@ -253,6 +255,7 @@ impl e::ToolHost for Callbacks {
             if let Some(raw) = raw {
                 self.singleImages.lock().insert(call.toolCallId, raw);
             }
+            self.host.afterToolExecuted(&call.name).await;
             embedded(saved)
         })
     }

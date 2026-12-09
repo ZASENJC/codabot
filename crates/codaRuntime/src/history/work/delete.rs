@@ -40,6 +40,18 @@ impl Entry<'_> {
         self.message("assistant")
             || self.custom("codaStatusReply")
             || self.custom("codaGroupDirect")
+            || self.custom("codaGroupMsg")
+    }
+    fn groupReplyToId(&self) -> Option<String> {
+        if !self.custom("codaGroupMsg") {
+            return None;
+        }
+        let dataVal: serde_json::Value = serde_json::from_str(self.data?.get()).ok()?;
+        let inner = dataVal.get("value").unwrap_or(&dataVal);
+        inner
+            .pointer("/replyTo/id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
     }
     fn link(&self, key: &str) -> Option<String> {
         let wrapper: HashMap<String, &RawValue> = serde_json::from_str(self.data?.get()).ok()?;
@@ -185,16 +197,26 @@ pub fn deleteMessages(
             targets
         }
         DeleteTarget::ReplyTo(id) => {
-            let i = branch
-                .iter()
-                .position(|r| r.id == id && r.user())
-                .ok_or(bad)?;
-            branch[i + 1..]
+            // 新版群聊消息按 `replyTo.id` 跨并发顺序匹配全部对应回复；兼容旧线性单聊按相邻区间删除。
+            let groupMatches: Vec<_> = branch
                 .iter()
                 .copied()
-                .take_while(|r| !r.user())
-                .filter(|r| r.reply())
-                .collect()
+                .filter(|r| r.groupReplyToId().as_deref() == Some(id))
+                .collect();
+            if !groupMatches.is_empty() {
+                groupMatches
+            } else {
+                let i = branch
+                    .iter()
+                    .position(|r| r.id == id && r.user())
+                    .ok_or(bad)?;
+                branch[i + 1..]
+                    .iter()
+                    .copied()
+                    .take_while(|r| !r.user())
+                    .filter(|r| r.reply())
+                    .collect()
+            }
         }
     };
     if targets.is_empty() {
@@ -225,7 +247,8 @@ pub fn deleteMessages(
             "custom" => match r.name.as_deref() {
                 Some(
                     "codaAttachments" | "codaUserMessage" | "codaRelay" | "codaDirectTalk"
-                    | "codaLinkMessage" | "codaRequestReceipt" | "codaGoalRound",
+                    | "codaLinkMessage" | "codaRequestReceipt" | "codaGoalRound"
+                    | "codaGroupUser",
                 ) => r
                     .link("messageId")
                     .is_some_and(|v| removed.contains(v.as_str())),

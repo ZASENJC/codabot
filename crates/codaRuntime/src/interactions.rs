@@ -24,8 +24,10 @@ use uuid::Uuid;
 /// 工作台调用的执行超时；音频转写按实际时长播放，不设超时。
 pub const pageCallTimeout: Duration = Duration::from_secs(120);
 const skippedAnswer: &str = "用户跳过了本次提问";
+const timedOutAnswer: &str = "用户未在限定时间内回答，已自动跳过";
 const questionGone: &str = "提问所属对话已结束";
 const questionCancelled: &str = "提问已取消";
+const questionTimedOutMarker: &str = "__QUESTION_TIMED_OUT__";
 
 /// 卡片归属。directory 是已授权的规范化工作区。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,11 +78,44 @@ impl PageKind {
 
 type Reply = oneshot::Sender<Result<Value, String>>;
 
+/// 提问/授权卡的统一结算原因（供单聊、群聊与未来 V2 后台任务事件流复用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettleReason {
+    Answered,
+    Skipped,
+    Cancelled,
+    TimedOut,
+    Interrupted { by: String },
+    Closed,
+}
+
+impl SettleReason {
+    fn asStr(&self) -> &'static str {
+        match self {
+            Self::Answered => "answered",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timedOut",
+            Self::Interrupted { .. } => "interrupted",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn interruptedBy(&self) -> Option<&str> {
+        match self {
+            Self::Interrupted { by } => Some(by.as_str()),
+            _ => None,
+        }
+    }
+}
+
 enum Slot {
     Question {
         channelId: Uuid,
         card: Value,
         cancelRun: CancellationToken,
+        cancelRunOnCardCancel: bool,
+        taskId: Option<String>,
         sink: Arc<dyn CardSink>,
     },
     Page(PageKind, Uuid),
@@ -110,6 +145,9 @@ impl Entry {
                 Some(questionCancelled)
             }
             Slot::Question { .. } if self.life.released.is_cancelled() => Some(questionGone),
+            Slot::Question { .. } if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
+                Some(questionTimedOutMarker)
+            }
             Slot::Page(_, _) if self.life.cancel.is_cancelled() => Some("工作台调用已取消"),
             Slot::Page(kind, _) if self.life.released.is_cancelled() => Some(kind.ended()),
             Slot::Page(kind, _) if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
@@ -129,7 +167,20 @@ impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         if let Some(entry) = self.hub.pending.lock().remove(&self.id) {
             let reason = entry.ended().unwrap_or(self.dropped);
-            let _ = settle(entry, Err(reason.into()));
+            if reason == questionTimedOutMarker && matches!(entry.slot, Slot::Question { .. }) {
+                let _ = settle(
+                    entry,
+                    Ok(json!({ "answer": timedOutAnswer, "timedOut": true, "skipped": true })),
+                    SettleReason::TimedOut,
+                );
+            } else {
+                let settleReason = if reason == questionGone {
+                    SettleReason::Closed
+                } else {
+                    SettleReason::Cancelled
+                };
+                let _ = settle(entry, Err(reason.into()), settleReason);
+            }
         }
     }
 }
@@ -199,29 +250,45 @@ fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
     Value::Object(card)
 }
 
-/// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧并交付结果。
-fn settle(entry: Entry, result: Result<Value, String>) -> Result<(), String> {
+/// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧、通用 questionSettled 事件并交付结果。
+fn settle(entry: Entry, result: Result<Value, String>, reason: SettleReason) -> Result<(), String> {
     let mut outcome = Ok(());
     let mut result = result;
-    if let Slot::Question { card, sink, .. } = &entry.slot
-        && isTrue(card.get("permission"))
+    if let Slot::Question {
+        card, sink, taskId, ..
+    } = &entry.slot
     {
-        let answer = match &result {
-            Ok(value) if !isTrue(value.get("skipped")) => {
-                value.get("answer").cloned().unwrap_or(Value::Null)
+        if isTrue(card.get("permission")) {
+            let answer = match &result {
+                Ok(value) if !isTrue(value.get("skipped")) => {
+                    value.get("answer").cloned().unwrap_or(Value::Null)
+                }
+                _ => Value::Null,
+            };
+            let mut settled = card.clone();
+            settled["answered"] = json!(true);
+            settled["permissionAnswer"] = answer;
+            if let Err(error) = sink.send(settled) {
+                // 与旧实现一致：结算帧发不出去时这次提问以错误结束，已领取的回答也报错。
+                if result.is_ok() {
+                    outcome = Err(error.clone());
+                }
+                result = Err(error);
             }
-            _ => Value::Null,
-        };
-        let mut settled = card.clone();
-        settled["answered"] = json!(true);
-        settled["permissionAnswer"] = answer;
-        if let Err(error) = sink.send(settled) {
-            // 与旧实现一致：结算帧发不出去时这次提问以错误结束，已领取的回答也报错。
-            if result.is_ok() {
-                outcome = Err(error.clone());
-            }
-            result = Err(error);
         }
+        let mut settledEvent = json!({
+            "type": "questionSettled",
+            "callId": card.get("callId").cloned().unwrap_or(Value::Null),
+            "toolCallId": card.get("toolCallId").cloned().unwrap_or(Value::Null),
+            "reason": reason.asStr(),
+        });
+        if let Some(by) = reason.interruptedBy() {
+            settledEvent["interruptedBy"] = json!(by);
+        }
+        if let Some(tid) = taskId {
+            settledEvent["taskId"] = json!(tid);
+        }
+        let _ = sink.send(settledEvent);
     }
     let _ = entry.reply.send(result);
     outcome
@@ -250,6 +317,35 @@ impl Interactions {
             .collect()
     }
 
+    /// 供群聊 `roomSync` 恢复某个成员会话的全部待答卡（含同源与异源只读卡，并附带真实截止时间戳 `deadlineMs`）。
+    pub fn cardsForSessionWithOrigin(
+        &self,
+        directory: &Path,
+        sessionId: &str,
+    ) -> Vec<(Value, Origin, Option<i64>)> {
+        let nowMono = Instant::now();
+        let nowMs = chrono::Utc::now().timestamp_millis();
+        self.pending
+            .lock()
+            .values()
+            .filter(|e| {
+                e.owner.directory == directory
+                    && e.owner.sessionId == sessionId
+                    && e.ended().is_none()
+            })
+            .filter_map(|e| match &e.slot {
+                Slot::Question { card, .. } => {
+                    let deadlineMs = e.life.deadline.map(|dl| {
+                        let rem = dl.saturating_duration_since(nowMono);
+                        nowMs.saturating_add(i64::try_from(rem.as_millis()).unwrap_or(0))
+                    });
+                    Some((card.clone(), e.origin.clone(), deadlineMs))
+                }
+                Slot::Page(..) => None,
+            })
+            .collect()
+    }
+
     /// 是否还有待主人回答的提问；回答后仍在执行的工具不算。
     pub fn questionPending(&self, sessionId: &str, runId: &str) -> bool {
         self.pending.lock().values().any(|e| {
@@ -258,6 +354,57 @@ impl Interactions {
                 && e.ended().is_none()
                 && matches!(e.slot, Slot::Question { .. })
         })
+    }
+
+    /// 指定会话/回合是否正等待主人确认安全授权卡（群聊中不可被同伴打断）。
+    pub fn hasPermissionPending(&self, sessionId: &str, runId: &str) -> bool {
+        self.pending.lock().values().any(|e| {
+            e.owner.sessionId == sessionId
+                && e.owner.runId == runId
+                && e.ended().is_none()
+                && matches!(&e.slot, Slot::Question { card, .. } if isTrue(card.get("permission")))
+        })
+    }
+
+    /// 指定会话/回合是否正等待非授权类提问卡（如 `askUser`）。
+    pub fn hasNonPermissionQuestionPending(&self, sessionId: &str, runId: &str) -> bool {
+        self.pending.lock().values().any(|e| {
+            e.owner.sessionId == sessionId
+                && e.owner.runId == runId
+                && e.ended().is_none()
+                && matches!(&e.slot, Slot::Question { card, .. } if !isTrue(card.get("permission")))
+        })
+    }
+
+    /// 同伴经 `interruptGroupMember` 打断目标成员时关闭其非授权类提问卡（安全授权卡不受影响）。
+    pub fn interruptNonPermissionQuestions(
+        &self,
+        sessionId: &str,
+        runId: &str,
+        by: &str,
+    ) -> usize {
+        let mut pending = self.pending.lock();
+        let ids: Vec<String> = pending
+            .iter()
+            .filter(|(_, e)| {
+                e.owner.sessionId == sessionId
+                    && e.owner.runId == runId
+                    && e.ended().is_none()
+                    && matches!(&e.slot, Slot::Question { card, .. } if !isTrue(card.get("permission")))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            if let Some(entry) = pending.remove(&id) {
+                let _ = settle(
+                    entry,
+                    Err(format!("提问已被 {by} 打断")),
+                    SettleReason::Interrupted { by: by.to_owned() },
+                );
+            }
+        }
+        count
     }
 
     #[cfg_attr(not(feature = "news"), allow(dead_code))]
@@ -354,13 +501,24 @@ impl Interactions {
         }
         let entry = pending.remove(callId).ok_or_else(missing)?;
         let Some(result) = result else {
-            if let Slot::Question { cancelRun, .. } = &entry.slot {
+            if let Slot::Question {
+                cancelRun,
+                cancelRunOnCardCancel,
+                ..
+            } = &entry.slot
+                && *cancelRunOnCardCancel
+            {
                 cancelRun.cancel();
             }
-            let _ = settle(entry, Err(questionCancelled.into()));
+            let _ = settle(entry, Err(questionCancelled.into()), SettleReason::Cancelled);
             return Ok(None);
         };
-        settle(entry, Ok(result.clone())).map_err(|_| {
+        let settleReason = if input.skipped {
+            SettleReason::Skipped
+        } else {
+            SettleReason::Answered
+        };
+        settle(entry, Ok(result.clone()), settleReason).map_err(|_| {
             TurnError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "服务暂时不可用，请稍后再试",
@@ -437,6 +595,12 @@ pub struct QuestionChannel {
     released: CancellationToken,
     /// 主人在卡上点「取消」时停止整轮（旧 onCancel）。
     cancelRun: CancellationToken,
+    /// 点卡片「取消」是否联动取消整轮（单聊默认 true；群聊单成员提问设 false 只结束本次提问）。
+    cancelRunOnCardCancel: bool,
+    /// 非授权提问卡超时时长（单聊 None；群聊 180s）。授权卡不受此超时影响。
+    timeout: Option<Duration>,
+    /// V2 后台任务预留标识，随 questionSettled 透传。
+    taskId: Option<String>,
     channelId: Uuid,
 }
 
@@ -480,8 +644,29 @@ impl QuestionChannel {
             sink,
             released,
             cancelRun,
+            cancelRunOnCardCancel: true,
+            timeout: None,
+            taskId: None,
             channelId: Uuid::new_v4(),
         }
+    }
+
+    /// 配置非授权提问卡（如 `askUser`）的通道超时；授权卡始终不应用此超时。
+    pub fn withTimeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// 配置点卡片「取消」时是否同时取消整轮回合（群聊设为 `false`，仅影响该成员本次提问）。
+    pub fn withCancelRunOnCardCancel(mut self, cancelRunOnCardCancel: bool) -> Self {
+        self.cancelRunOnCardCancel = cancelRunOnCardCancel;
+        self
+    }
+
+    /// 绑定可选任务标识（V2 后台任务预留，随 `questionSettled` 下发）。
+    pub fn withTaskId(mut self, taskId: Option<String>) -> Self {
+        self.taskId = taskId;
+        self
     }
 
     /// 仅宿主验证内置 askUser 的执行器身份后调用。插件和通用提问接口只取得回答正文。
@@ -517,7 +702,7 @@ impl QuestionChannel {
             .collect();
         for id in ids {
             if let Some(entry) = pending.remove(&id) {
-                let _ = settle(entry, Err(questionGone.into()));
+                let _ = settle(entry, Err(questionGone.into()), SettleReason::Closed);
             }
         }
     }
@@ -547,6 +732,12 @@ impl Asker for QuestionChannel {
         let callId = Uuid::new_v4().to_string();
         let card = cardEvent(&request, toolCallId, &callId);
         let (reply, receiver) = oneshot::channel();
+        let isPermission = isTrue(request.get("permission"));
+        let deadline = if isPermission {
+            None
+        } else {
+            self.timeout.map(|dur| Instant::now() + dur)
+        };
         let entry = Entry {
             owner: self.owner.clone(),
             origin: self.origin.clone(),
@@ -554,13 +745,15 @@ impl Asker for QuestionChannel {
                 card: card.clone(),
                 channelId: self.channelId,
                 cancelRun: self.cancelRun.clone(),
+                cancelRunOnCardCancel: self.cancelRunOnCardCancel,
+                taskId: self.taskId.clone(),
                 sink: self.sink.clone(),
             },
             reply,
             life: Life {
                 cancel: cancel.clone(),
                 released: self.released.clone(),
-                deadline: None,
+                deadline,
             },
         };
         self.hub
@@ -700,7 +893,7 @@ impl PageChannel {
             _ => Ok(response.get("result").cloned().unwrap_or(Value::Null)),
         };
         if let Some(entry) = pending.remove(callId) {
-            let _ = settle(entry, result);
+            let _ = settle(entry, result, SettleReason::Answered);
         }
         Ok(())
     }
@@ -751,5 +944,135 @@ pub struct PageInteractions {
 impl PageInteractions {
     pub(crate) fn hasCanvas(&self) -> bool {
         self.canvas.is_some() || self.canvasCaller.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    struct VecSink(mpsc::Sender<Value>);
+    impl CardSink for VecSink {
+        fn send(&self, event: Value) -> Result<(), String> {
+            self.0.try_send(event).map_err(|e| e.to_string())
+        }
+    }
+
+    fn testOwner(sessionId: &str, runId: &str) -> Owner {
+        Owner {
+            directory: PathBuf::from("/tmp/coda-test"),
+            sessionId: sessionId.to_owned(),
+            runId: runId.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn nonPermissionQuestionTimesOutAndEmitsSettled() {
+        let interactions = Interactions::new();
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let channel = QuestionChannel::new(
+            interactions,
+            testOwner("group:g:m:r1", "r1"),
+            Origin::Local,
+            Arc::new(VecSink(tx)),
+            cancel.clone(),
+            cancel.clone(),
+        )
+        .withTimeout(Some(Duration::from_millis(40)))
+        .withCancelRunOnCardCancel(false);
+
+        let result = channel
+            .ask("tc-1", json!({ "question": "要继续吗？" }), &cancel)
+            .await
+            .expect("timeout should resolve as skipped Ok");
+        assert_eq!(result["timedOut"], json!(true));
+        assert_eq!(result["skipped"], json!(true));
+
+        let mut sawQuestion = false;
+        let mut sawSettled = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev["type"].as_str() {
+                Some("question") => sawQuestion = true,
+                Some("questionSettled") => {
+                    assert_eq!(ev["reason"], json!("timedOut"));
+                    sawSettled = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(sawQuestion && sawSettled);
+    }
+
+    #[tokio::test]
+    async fn interruptNonPermissionLeavesPermissionCardIntact() {
+        let interactions = Interactions::new();
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let channel = Arc::new(QuestionChannel::new(
+            interactions.clone(),
+            testOwner("group:g:m:r2", "r2"),
+            Origin::Local,
+            Arc::new(VecSink(tx)),
+            cancel.clone(),
+            cancel.clone(),
+        ));
+
+        let askChan = channel.clone();
+        let askCancel = cancel.clone();
+        let askTask = tokio::spawn(async move {
+            askChan
+                .ask("tc-ask", json!({ "question": "选哪个？" }), &askCancel)
+                .await
+        });
+        let permChan = channel.clone();
+        let permCancel = cancel.clone();
+        let permTask = tokio::spawn(async move {
+            permChan
+                .ask(
+                    "tc-perm",
+                    json!({ "permission": true, "tool": "bash", "question": "允许执行？", "options": ["允许", "拒绝"] }),
+                    &permCancel,
+                )
+                .await
+        });
+
+        let mut permCallId = String::new();
+        let mut seen = 0;
+        while seen < 2 {
+            let ev = rx.recv().await.expect("question event");
+            if ev["type"] == "question" {
+                seen += 1;
+                if ev["permission"] == true {
+                    permCallId = ev["callId"].as_str().unwrap_or_default().to_owned();
+                }
+            }
+        }
+
+        assert!(interactions.hasPermissionPending("group:g:m:r2", "r2"));
+        assert!(interactions.hasNonPermissionQuestionPending("group:g:m:r2", "r2"));
+
+        let closed = interactions.interruptNonPermissionQuestions("group:g:m:r2", "r2", "前端");
+        assert_eq!(closed, 1);
+        assert!(interactions.hasPermissionPending("group:g:m:r2", "r2"));
+        assert!(!interactions.hasNonPermissionQuestionPending("group:g:m:r2", "r2"));
+
+        let askRes = askTask.await.expect("join ask");
+        assert!(askRes.is_err());
+
+        interactions
+            .answer(
+                Path::new("/tmp/coda-test"),
+                &permCallId,
+                &Origin::Local,
+                &AnswerInput {
+                    answer: Some("允许".into()),
+                    ..Default::default()
+                },
+            )
+            .expect("answer permission card");
+        let permRes = permTask.await.expect("join perm").expect("perm ok");
+        assert_eq!(permRes["answer"], json!("允许"));
     }
 }

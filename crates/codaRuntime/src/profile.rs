@@ -49,14 +49,11 @@ pub struct PageBridges {
 pub enum BotSeat {
     Default,
     Solo,
-    GroupHost,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MemberTurn {
     Private,
-    Direct,
-    Group,
 }
 
 #[derive(Clone)]
@@ -76,13 +73,19 @@ pub enum BotChannel {
         localClient: bool,
         restricted: Option<bool>,
     },
-    /// 转达、主持派发或 directTo。来源权限来自父回合，不能由被委派者指定。
+    /// Bot 之间转达。来源权限来自父回合，不能由被委派者指定。
     Relay {
         localClient: bool,
         restricted: bool,
         member: MemberTurn,
         sender: Sender,
         externalConnector: bool,
+    },
+    /// 无主持实时共享群聊成员回合（`botGroupChatDesign` §4.6）：天然隔离 `harnessRemote`/`mailbox`/`updateGoal`/`workbench`。
+    GroupRoom {
+        device: Device,
+        localClient: bool,
+        hasQuestion: bool,
     },
 }
 
@@ -186,7 +189,7 @@ impl Profile {
     fn device(&self) -> Option<Device> {
         match &self.entry {
             Entry::Bot {
-                channel: BotChannel::Page { device, .. },
+                channel: BotChannel::Page { device, .. } | BotChannel::GroupRoom { device, .. },
                 ..
             }
             | Entry::Work { device, .. } => Some(*device),
@@ -223,7 +226,8 @@ impl Profile {
                 channel:
                     BotChannel::Page { localClient, .. }
                     | BotChannel::Routine { localClient, .. }
-                    | BotChannel::Relay { localClient, .. },
+                    | BotChannel::Relay { localClient, .. }
+                    | BotChannel::GroupRoom { localClient, .. },
                 ..
             }
             | Entry::Work { localClient, .. } => *localClient,
@@ -297,6 +301,10 @@ impl Profile {
                 ..
             }
             | Entry::Work { bridges, .. } => bridges.question,
+            Entry::Bot {
+                channel: BotChannel::GroupRoom { hasQuestion, .. },
+                ..
+            } => *hasQuestion,
             Entry::SingleAgent { .. } => true,
             _ => false,
         }
@@ -348,14 +356,7 @@ impl Profile {
     }
 
     pub fn persistLocalStatus(&self) -> bool {
-        self.chatOnly()
-            || !matches!(
-                self.channel(),
-                Some(BotChannel::Relay {
-                    member: MemberTurn::Group | MemberTurn::Direct,
-                    ..
-                })
-            )
+        self.chatOnly() || !matches!(self.channel(), Some(BotChannel::GroupRoom { .. }))
     }
 
     /// F 将范围映射到真实账号、Coda 和群存储键。外部连接器（包括其后续转达）不能写主记忆库。
@@ -374,20 +375,11 @@ impl Profile {
         let relay = match channel {
             BotChannel::Page { .. } => None,
             BotChannel::Routine { .. } => Some(RelayKind::Timer),
-            BotChannel::Relay {
-                member: MemberTurn::Group | MemberTurn::Direct,
-                ..
-            } => Some(RelayKind::Group),
+            BotChannel::GroupRoom { .. } => Some(RelayKind::Group),
             _ => Some(RelayKind::Bot),
         };
         let input = MemoryAccessInput {
-            group: matches!(
-                self.entry,
-                Entry::Bot {
-                    seat: BotSeat::GroupHost,
-                    ..
-                }
-            ),
+            group: false,
             room: matches!(relay, Some(RelayKind::Group)),
             relay,
         };
@@ -429,12 +421,18 @@ impl Profile {
         if input.chatOnly {
             input.sender = appOwner();
         }
-        input.workbench = Some(match self.workbench {
-            Workbench::Enabled => WorkbenchMode::Work,
-            Workbench::Background => WorkbenchMode::Background,
-            Workbench::Missing => WorkbenchMode::Off,
+        let isGroupRoom = matches!(self.channel(), Some(BotChannel::GroupRoom { .. }));
+        input.workbench = Some(if isGroupRoom {
+            WorkbenchMode::Off
+        } else {
+            match self.workbench {
+                Workbench::Enabled => WorkbenchMode::Work,
+                Workbench::Background => WorkbenchMode::Background,
+                Workbench::Missing => WorkbenchMode::Off,
+            }
         });
         input.science = Some(match self.science {
+            ScienceState::Enabled if isGroupRoom => ScienceMode::Background,
             ScienceState::Enabled => ScienceMode::Science,
             ScienceState::Installed => ScienceMode::Background,
             ScienceState::Missing => ScienceMode::Off,

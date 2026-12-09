@@ -20,10 +20,131 @@ use review::ReviewRequest;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
-/// 每次回合开始创建，结束时随回合释放。一个 worker 只有一个进度闭包。
+const policyPoolMaxWorkers: usize = 4;
+const policyPoolPrewarmWorkers: usize = 3;
+
+struct PoolState {
+    idle: Vec<PolicyWorker>,
+    total: usize,
+    max: usize,
+}
+
+/// 无状态 `PolicyWorker` 预热池：供单聊、群聊（12 人并发）与后台审查共用，避免每回合冷启线程与串行争抢。
+struct PolicyPool {
+    state: Mutex<PoolState>,
+    available: Condvar,
+}
+
+impl PolicyPool {
+    fn new(prewarm: usize, max: usize) -> Result<Self> {
+        let max = max.max(1);
+        let prewarm = prewarm.clamp(1, max);
+        let mut idle = Vec::with_capacity(max);
+        for _ in 0..prewarm {
+            idle.push(PolicyWorker::start()?);
+        }
+        Ok(Self {
+            state: Mutex::new(PoolState {
+                total: idle.len(),
+                idle,
+                max,
+            }),
+            available: Condvar::new(),
+        })
+    }
+
+    fn acquire(&self, cancellation: &Cancellation) -> Result<PolicyWorker> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        loop {
+            if cancellation.isCancelled() {
+                return Err(PluginError::cancelled());
+            }
+            if let Some(worker) = state.idle.pop() {
+                return Ok(worker);
+            }
+            if state.total < state.max {
+                state.total += 1;
+                drop(state);
+                match PolicyWorker::start() {
+                    Ok(worker) => return Ok(worker),
+                    Err(err) => {
+                        let mut state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        state.total = state.total.saturating_sub(1);
+                        self.available.notify_one();
+                        return Err(err);
+                    }
+                }
+            }
+            let (guard, _) = self
+                .available
+                .wait_timeout(state, Duration::from_millis(10))
+                .unwrap_or_else(|poison| poison.into_inner());
+            state = guard;
+        }
+    }
+
+    fn release(&self, worker: PolicyWorker, healthy: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if healthy {
+            state.idle.push(worker);
+        } else {
+            state.total = state.total.saturating_sub(1);
+            drop(worker);
+        }
+        self.available.notify_one();
+    }
+
+    fn call(&self, op: PolicyOp, payload: Value, cancellation: Cancellation) -> Result<Value> {
+        let worker = self.acquire(&cancellation)?;
+        let result = worker.call(op, payload, cancellation);
+        let healthy = !result.as_ref().is_err_and(|e| {
+            matches!(
+                e.code.as_str(),
+                "CANCELLED" | "CPU_LIMIT" | "MEMORY_LIMIT" | "INTERNAL"
+            ) || e.message.contains("已关闭")
+        });
+        self.release(worker, healthy);
+        result
+    }
+}
+
+static sharedPolicyPool: OnceLock<Arc<PolicyPool>> = OnceLock::new();
+static sharedPolicyInitLock: Mutex<()> = Mutex::new(());
+
+fn globalPolicyPool() -> Result<Arc<PolicyPool>> {
+    if let Some(pool) = sharedPolicyPool.get() {
+        return Ok(pool.clone());
+    }
+    let _guard = sharedPolicyInitLock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(pool) = sharedPolicyPool.get() {
+        return Ok(pool.clone());
+    }
+    let pool = Arc::new(PolicyPool::new(
+        policyPoolPrewarmWorkers,
+        policyPoolMaxWorkers,
+    )?);
+    let _ = sharedPolicyPool.set(pool.clone());
+    Ok(pool)
+}
+
+/// 无状态内置 Bot 策略句柄：底层共享预热多 Worker 池（2–4 个 QuickJS 线程），并发安全。
+#[derive(Clone)]
 pub struct BotPolicy {
-    worker: PolicyWorker,
+    pool: Arc<PolicyPool>,
 }
 
 fn decode<T: DeserializeOwned>(result: Value, op: PolicyOp) -> Result<T> {
@@ -43,15 +164,28 @@ fn ensureActive(cancellation: &Cancellation) -> Result<()> {
 }
 
 impl BotPolicy {
+    /// 获取共享预热策略池的 `Arc<BotPolicy>`，供高并发群聊与全宿主复用。
+    pub fn shared() -> Result<Arc<Self>> {
+        Ok(Arc::new(Self::start()?))
+    }
+
     pub fn start() -> Result<Self> {
         Ok(Self {
-            worker: PolicyWorker::start()?,
+            pool: globalPolicyPool()?,
+        })
+    }
+
+    /// 创建独立隔离的单/多 worker 池（仅供需要隔离生命周期的测试使用）。
+    #[cfg(test)]
+    pub fn startIsolated(workers: usize) -> Result<Self> {
+        Ok(Self {
+            pool: Arc::new(PolicyPool::new(workers, workers)?),
         })
     }
 
     fn invoke(&self, op: PolicyOp, payload: Value, cancellation: &Cancellation) -> Result<Value> {
         ensureActive(cancellation)?;
-        let output = self.worker.call(op, payload, cancellation.clone())?;
+        let output = self.pool.call(op, payload, cancellation.clone())?;
         ensureActive(cancellation)?;
         let limit = if op == PolicyOp::ParseCharacterCard {
             maxCardWireBytes
@@ -178,7 +312,6 @@ impl BotPolicy {
             }
             PolicyInput::ReplaceCardMacros { .. } => call!(ReplaceCardMacros),
             PolicyInput::FormatRelayMessage { .. } => call!(FormatRelayMessage),
-            PolicyInput::FormatGroupPost { .. } => call!(FormatGroupPost),
             PolicyInput::SplitThinkingChain { .. } => call!(SplitThinkingChain),
             PolicyInput::StripThinkingChain { .. } => call!(StripThinkingChain),
             PolicyInput::ExtractShortStatusReplies { .. } => call!(ExtractShortStatusReplies),

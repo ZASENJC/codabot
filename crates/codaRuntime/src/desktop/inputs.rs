@@ -236,7 +236,7 @@ pub(super) fn content(files: &ScopedFiles, input: &TurnInput, saved: &[Value]) -
         media,
     })
 }
-pub(super) fn snapshotImage(
+pub(crate) fn snapshotImage(
     files: &ScopedFiles,
     id: &str,
     path: &str,

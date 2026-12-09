@@ -125,6 +125,9 @@ pub trait ManagementHost: Send + Sync + 'static {
         name: &str,
     ) -> Result<Option<String>, TurnError>;
     fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String>;
+    fn beforeMutateGroupFile(&self, _target: &HistoryTarget, _file: &str) {}
+    fn onSessionRenamed(&self, _target: &HistoryTarget, _file: &str) {}
+    fn onMessagesDeleted(&self, _target: &HistoryTarget, _file: &str, _deletedIds: &[String]) {}
 }
 
 pub fn historyError(err: KernelError) -> TurnError {
@@ -338,10 +341,13 @@ fn execute(
                 .as_deref()
                 .ok_or_else(|| TurnError::bad("会话名称无效"))?;
             if let Some(name) = host.renameActive(target, file, name)? {
+                host.onSessionRenamed(target, file);
                 return Ok(json!({"name":name}));
             }
+            host.beforeMutateGroupFile(target, file);
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.rename(name).map_err(historyError)?;
+            host.onSessionRenamed(target, file);
             Ok(json!({"name":history.work().map_err(historyError)?.summary(file)["name"]}))
         }
         WorkAction::Archive => {
@@ -372,10 +378,26 @@ fn execute(
                 (None, Some(reply)) => DeleteTarget::ReplyTo(reply),
                 _ => return Err(TurnError::bad("请选择要删除的消息")),
             };
+            host.beforeMutateGroupFile(target, file);
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            let beforeIds: std::collections::HashSet<String> = history
+                .work()
+                .map_err(historyError)?
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             history.deleteMessages(delete).map_err(historyError)?;
+            let workAfter = history.work().map_err(historyError)?;
+            let afterIds: std::collections::HashSet<String> = workAfter
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let actualDeletedIds: Vec<String> = beforeIds.difference(&afterIds).cloned().collect();
+            host.onMessagesDeleted(target, file, &actualDeletedIds);
             detail(
-                &history.work().map_err(historyError)?,
+                &workAfter,
                 file,
                 history.leaf(),
                 false,

@@ -92,20 +92,21 @@ impl Steering {
         )
         .await
     }
-    pub(crate) async fn groupPost(&self, text: String, details: Value) -> Result<(), TurnError> {
-        let owner = details.get("owner") == Some(&Value::Bool(true));
-        let words = details["content"]
-            .as_str()
-            .filter(|_| owner)
-            .map(str::to_owned);
+    /// 群聊成员在工具执行边界注入最新增量群消息（`botGroupChatDesign` §4.3）。
+    pub(crate) async fn groupLiveUpdate(
+        &self,
+        text: String,
+        details: Value,
+        ownerWords: Option<&str>,
+    ) -> Result<(), TurnError> {
         self.enqueue(
             SteeringMessage::Custom(coda_kernel::embedded::CustomMessage {
-                custom_type: "codaGroupPost".into(),
+                custom_type: "codaGroupLiveUpdate".into(),
                 content: vec![Content::Text { text }],
                 display: false,
                 details: Some(details),
             }),
-            words.as_deref(),
+            ownerWords,
         )
         .await
     }
