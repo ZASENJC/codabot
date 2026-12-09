@@ -63,7 +63,7 @@ export interface HarnessRemoteHostState {
   status: HarnessRemoteConnectionStatus;
   /** 失败或重连原因（不含凭据）。 */
   error?: string;
-  /** 当前占用的会话通道数与上限（默认按 OpenSSH `MaxSessions 10`，遇拒绝自动收紧）。 */
+  /** 当前占用的终端数与观测到的服务端会话上限（`0` 表示未受限/尚未观测到上限；客户端不对终端数设硬上限，遇服务端拒绝时记录作后台退让参考）。 */
   sessionsUsed: number;
   sessionsLimit: number;
   /** 最近一次 keepalive 往返延迟。 */

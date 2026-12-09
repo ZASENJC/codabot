@@ -17,7 +17,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `knownHosts.rs`：本机 `~/.ssh/known_hosts` 指纹只读参考，绝不写入。
   - `transport.rs`：TCP 与握手，强制校验服务器公钥，显式拒绝一切服务端发起的通道（转发、agent、X11）。
   - `auth.rs`：认证（ssh-agent、密钥文件、导入私钥、密码、keyboard-interactive），错误信息不含凭据。
-  - `connection.rs`：每主机一条连接的连接池，`nodelay`、keepalive、断线指数退避重连与会话通道配额；提供 PTY 通道、短命令 `exec()`（每主机最多 4 条并发，通道紧张时退避重试）、辅助通道 `openAux()`（如 SFTP，最多 2 条）、`openDirectTcpip()`、`events()` 与 `epoch()`。
+  - `connection.rs`：每主机一条连接的连接池，`nodelay`、keepalive、断线指数退避重连与会话通道配额（客户端不对终端数设硬上限，以服务器 `MaxSessions` 为准；服务端拒绝开通道时仅记录观测上限供后台并发退让，重连或后续突破后自动清除，不拦截后续新建终端）；提供 PTY 通道 `openPty()`（通道临时紧张时退避重试）、短命令 `exec()`（每主机最多 4 条并发，通道紧张时退避重试）、辅助通道 `openAux()`（如 SFTP，最多 2 条）、`openDirectTcpip()`、`events()` 与 `epoch()`。
   - `pty.rs`：连接层与终端层之间唯一的 PTY 接口（`PtySpec`、`PtyEvent`、`PtyControl`、`PtyIo`）。
   - `ptyChannel.rs`：在已认证连接上打开 PTY 会话通道并包装为 `PtyIo`，读循环始终及时读空通道；终端启动脚本统一带 `FORCE_HYPERLINK=0`，让远端 CLI 把网址原样写到屏幕上（受管 tmux 与屏幕快照都不保留 OSC 8 超链接）；并把 `BROWSER` 指向每次原子重写的 `coda-harness/bin/browser`，远端程序要打开的 `http(s)` 网址经私有 OSC 7766 写回本终端（tmux 内包成 DCS 直通，受管 tmux 3.3 起开 `allow-passthrough`），由前端决定直接打开或请用户确认；`sweep.rs` 在会结束受管会话的「清理远端痕迹」里一并删除 `bin/`。
   - `screen.rs`：`vt100` 屏幕模型、查询应答器与「自清屏以来绘制文字」扫描器；识别受管 tmux 的回滚模式（首行贴右端的 `[当前行/历史行数]`）。

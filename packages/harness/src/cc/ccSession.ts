@@ -17,7 +17,7 @@ import {
   type HarnessConvMeta,
   type HarnessRemoteTerminal,
 } from "@coda/contracts/harnessRemote";
-import type { HarnessAgentHistory, HarnessQuoteItem } from "../host";
+import { useHost, type HarnessAgentHistory, type HarnessQuoteItem } from "../host";
 import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
 import { buildCcMessages } from "./ccMessages";
@@ -366,6 +366,7 @@ function mergeMeta(base: HarnessConvMeta, patch: HarnessConvMeta | undefined): H
 }
 
 export function createCcStore(remote: RemoteSession) {
+  const { toast } = useHost();
   const sessions = ref<HarnessCcSession[]>([]);
   const loaded = ref(false);
   const activeSessionId = ref("");
@@ -374,9 +375,6 @@ export function createCcStore(remote: RemoteSession) {
   // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
   const startPhases = reactive<Record<string, CcStartPhase>>({});
   const startPhase = computed<CcStartPhase>(() => startPhases[activeSessionId.value] ?? "");
-  // 启动或接入失败的原因同样按会话记，只在出错的会话里显示
-  const startErrors = reactive<Record<string, string>>({});
-  const startError = computed(() => startErrors[activeSessionId.value] ?? "");
   // 正在发出（上传附件、等启动）的会话：只挡住这些会话的重复发送，别的会话照常可发
   const sendingKeys = reactive(new Set<string>());
   // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
@@ -1223,14 +1221,10 @@ export function createCcStore(remote: RemoteSession) {
     else delete startPhases[key];
   }
 
-  function setStartError(key: string, message: string) {
-    if (message) startErrors[key] = message;
-    else delete startErrors[key];
-  }
-
-  /** 清掉当前会话上次启动或接入失败的提示（再次发送前）。 */
-  function clearStartError() {
-    setStartError(activeSessionId.value, "");
+  function warnStartFailure(message: string, code?: string) {
+    if (!message) return;
+    if (code === "SESSION_LIMIT") toast.warning({ message, duration: 6000, showClose: true });
+    else toast.warning(message);
   }
 
   /**
@@ -1384,15 +1378,13 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
-    const key = activeSessionId.value;
-    setStartError(key, "");
     try {
       const session = await api.attachCcSession({ terminalId, project });
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
       activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
-      setStartError(key, api.errorMessage(error, "接入这个终端失败"));
+      warnStartFailure(api.errorMessage(error, "接入这个终端失败"), api.errorCode(error));
       return undefined;
     }
   }
@@ -1431,7 +1423,7 @@ export function createCcStore(remote: RemoteSession) {
 
   /**
    * 在所选主机与远端目录新开受管 tmux 终端运行 CC 或 agy，等它空闲后经 compose 发出第一条消息（§6.2）。
-   * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时 `startError` 给出原因。
+   * 主机须已连接（连接流程与指纹确认由调用方处理）。返回新会话 id；失败时经顶部提醒提示原因。
    */
   async function create(input: {
     hostId: string;
@@ -1453,7 +1445,6 @@ export function createCcStore(remote: RemoteSession) {
     const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
     const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
     const openingKey = activeSessionId.value;
-    setStartError(openingKey, "");
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
@@ -1468,7 +1459,7 @@ export function createCcStore(remote: RemoteSession) {
       });
     } catch (error) {
       setStartPhase(openingKey, "");
-      setStartError(openingKey, api.errorMessage(error, `在远端启动 ${cliName} 失败`));
+      warnStartFailure(api.errorMessage(error, `在远端启动 ${cliName} 失败`), api.errorCode(error));
       return undefined;
     }
     setStartPhase(openingKey, "");
@@ -1499,7 +1490,7 @@ export function createCcStore(remote: RemoteSession) {
     if (started !== "idle" || !terminalId) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      setStartError(key, started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
+      warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
       input.onUnsent?.(key);
       return key;
     }
@@ -1510,7 +1501,7 @@ export function createCcStore(remote: RemoteSession) {
     } catch (error) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      setStartError(key, api.errorMessage(error, "上传附件失败"));
+      warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
       input.onUnsent?.(key);
       return key;
     }
@@ -1518,7 +1509,7 @@ export function createCcStore(remote: RemoteSession) {
     setStartPhase(key, "");
     pendingFirst.value = null;
     if (!result.ok) {
-      setStartError(key, result.message);
+      warnStartFailure(result.message, result.code);
       input.onUnsent?.(key);
     }
     return key;
@@ -1549,7 +1540,6 @@ export function createCcStore(remote: RemoteSession) {
 
   function clearActive() {
     activeSessionId.value = "";
-    setStartError("", "");
   }
 
   async function remove(sessionId: string, kill: boolean) {
@@ -1567,14 +1557,13 @@ export function createCcStore(remote: RemoteSession) {
     }
     removeDiscovered(sessionId);
     delete conversations[sessionId];
-    setStartError(sessionId, "");
     drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
   }
 
   return {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
+    startPhase, sendingKeys, drafts, replacements, pendingFirst,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,

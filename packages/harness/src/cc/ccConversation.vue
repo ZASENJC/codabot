@@ -72,7 +72,6 @@
             </button>
           </section>
         </div>
-        <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
       </div>
 
       <div v-else ref="messageListRef" class="ccMessageList" data-harness-quote-root="1">
@@ -167,8 +166,6 @@
             {{ connector.busy.value ? "连接中…" : "连接" }}
           </button>
         </div>
-
-        <p v-if="store.startError.value" class="ccError" data-quote-skip="1" role="alert">{{ store.startError.value }}</p>
       </div>
     </div>
 
@@ -1293,7 +1290,6 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
   }
   const sendingKey = props.store.activeSessionId.value;
   props.store.sendingKeys.add(sendingKey);
-  props.store.clearStartError();
   try {
     if (!session.value) {
       await createAndSend(message, rawText, quotes, files);
@@ -1412,6 +1408,8 @@ function handleResult(sessionKey: string, result: CcSendResult, original: CcOutg
         ? `${brandName.value} 正在等待确认（${dialogLabel.value}），请先处理后再发送`
         : `${brandName.value} 正在等待在终端作答（${dialogLabel.value}），请先去终端处理`,
     );
+  } else if (result.code === "SESSION_LIMIT") {
+    toast.warning({ message: result.message, duration: 6000, showClose: true });
   } else {
     toast.error(result.message);
   }
@@ -2178,12 +2176,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   font-size: var(--uiFontLabel);
 
   &.error { color: var(--uiDangerText); }
-}
-
-.ccError {
-  margin: 0;
-  color: var(--uiDangerText);
-  font-size: var(--uiFontBodySm);
 }
 
 .ccEnded {

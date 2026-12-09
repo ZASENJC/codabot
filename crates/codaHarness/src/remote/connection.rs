@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 
-/// OpenSSH 服务端默认的每连接会话数（`MaxSessions`）。
-const sessionsDefault: u32 = 10;
-/// 为后续 SFTP、改动监听与短命令预留的会话数；终端最多占用 `limit - reserved`（设计 §4.1）。
-const sessionsReserved: u32 = 4;
+/// 远端 `MaxSessions` 临时紧张时，等待通道释放的重试次数与退避间隔。
+const channelRetryMax: usize = 5;
+const channelRetryDelay: Duration = Duration::from_millis(120);
+/// 没有瞬时后台通道在途时，`openPty` 遇拒绝仍重试一次以避开刚关闭通道的远端回收竞态。
+const ptyIdleRetryMax: usize = 1;
 /// 半认证（等待用户作答）会话的保留时间。
 const promptTtl: Duration = Duration::from_secs(120);
 const reconnectFirst: Duration = Duration::from_secs(1);
@@ -36,9 +37,6 @@ const rttInterval: Duration = Duration::from_secs(30);
 const verifyTimeout: Duration = Duration::from_secs(3);
 /// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用，并发上限 4，通道紧张时退让重试）。
 const shortCommandsMax: usize = 4;
-/// 远端 `MaxSessions` 临时紧张且同时有其他短命令在途时，等待通道释放的重试次数与退避间隔。
-const execChannelRetryMax: usize = 5;
-const execChannelRetryDelay: Duration = Duration::from_millis(120);
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
 const auxMax: u32 = 2;
 /// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
@@ -111,11 +109,10 @@ struct ConnData {
     status: ConnectionStatus,
     error: Option<String>,
     used: u32,
-    /// 已占用的长驻辅助通道数（不计入终端配额）。
+    /// 已占用的长驻辅助通道数（不计入终端数）。
     aux: u32,
-    limit: u32,
-    /// 服务器曾拒绝开通道：`limit` 已是实测上限，不再扣预留。
-    limitLearned: bool,
+    /// 服务端拒绝开通道时观测到的单连接会话上限（仅用于后台并发退让与状态汇报，不拦截新终端）。
+    observedLimit: Option<u32>,
     rttMs: Option<u32>,
     handle: Option<Arc<SshHandle>>,
     /// 连接代次：用户操作或新连接建立都会递增，使旧监控、旧通道与旧重连任务自动失效。
@@ -133,8 +130,7 @@ impl ConnData {
             error: None,
             used: 0,
             aux: 0,
-            limit: sessionsDefault,
-            limitLearned: false,
+            observedLimit: None,
             rttMs: None,
             handle: None,
             epoch: 0,
@@ -142,10 +138,6 @@ impl ConnData {
             store: None,
             reconnect: None,
         }
-    }
-
-    fn terminalCap(&self) -> u32 {
-        if self.limitLearned { self.limit } else { self.limit.saturating_sub(sessionsReserved) }
     }
 }
 
@@ -184,7 +176,25 @@ fn promptExpired() -> RemoteError {
 }
 
 fn sessionLimit(terminals: u32) -> RemoteError {
-    RemoteError::conflict("SESSION_LIMIT", format!("已达远端会话上限（最多 {terminals} 个终端），请关闭不用的终端，或在服务器调大 MaxSessions"))
+    let message = if terminals > 0 {
+        format!("服务器 SSH 会话通道已满（当前已开 {terminals} 个终端，文件与后台任务共用配额），可关闭闲置终端，或在服务器 sshd_config 调大 MaxSessions 后重连")
+    } else {
+        "服务器 SSH 会话通道已满（文件与后台任务已占满配额），请稍后重试，或在服务器 sshd_config 调大 MaxSessions 后重连".to_owned()
+    };
+    RemoteError::conflict("SESSION_LIMIT", message)
+}
+
+fn channelExhausted() -> RemoteError {
+    RemoteError::conflict("SESSION_LIMIT", "服务器 SSH 会话通道已满，请关闭闲置终端后重试，或在服务器 sshd_config 调大 MaxSessions 后重连")
+}
+
+fn activeNonPtyCount(conn: &HostConn, d: &ConnData) -> u32 {
+    let shortInFlight = shortCommandsMax.saturating_sub(conn.shortCommands.available_permits());
+    let watchInFlight = watchStreamsMax.saturating_sub(conn.watchSlots.available_permits());
+    let bulkInFlight = bulkStreamsMax.saturating_sub(conn.bulkSlots.available_permits());
+    let tailInFlight = tailStreamsMax.saturating_sub(conn.tailSlots.available_permits());
+    let streams = (shortInFlight + watchInFlight + bulkInFlight + tailInFlight).min(u32::MAX as usize) as u32;
+    d.aux.saturating_add(streams)
 }
 
 impl ConnectionPool {
@@ -210,11 +220,13 @@ impl ConnectionPool {
     }
 
     fn snapshot(conn: &HostConn) -> HostState {
-        Self::stateOf(&conn.hostId, &conn.data.lock())
+        let d = conn.data.lock();
+        Self::stateOf(&conn.hostId, &d, activeNonPtyCount(conn, &d))
     }
 
-    fn stateOf(hostId: &str, d: &ConnData) -> HostState {
-        HostState { hostId: hostId.to_owned(), status: d.status, error: d.error.clone(), sessionsUsed: d.used, sessionsLimit: d.limit, rttMs: d.rttMs }
+    fn stateOf(hostId: &str, d: &ConnData, nonPty: u32) -> HostState {
+        let sessionsLimit = d.observedLimit.map_or(0, |limit| limit.saturating_sub(nonPty).max(d.used));
+        HostState { hostId: hostId.to_owned(), status: d.status, error: d.error.clone(), sessionsUsed: d.used, sessionsLimit, rttMs: d.rttMs }
     }
 
     fn publish(&self, conn: &HostConn) {
@@ -227,7 +239,7 @@ impl ConnectionPool {
             .iter()
             .map(|id| match self.existing(id) {
                 Some(conn) => Self::snapshot(&conn),
-                None => Self::stateOf(id, &ConnData::new()),
+                None => Self::stateOf(id, &ConnData::new(), 0),
             })
             .collect()
     }
@@ -297,7 +309,7 @@ impl ConnectionPool {
         let epoch = {
             let mut d = conn.data.lock();
             if d.status == ConnectionStatus::Connected && d.handle.as_ref().is_some_and(|h| !h.is_closed()) {
-                return Ok(Begin::AlreadyConnected(Self::stateOf(&conn.hostId, &d)));
+                return Ok(Begin::AlreadyConnected(Self::stateOf(&conn.hostId, &d, activeNonPtyCount(conn, &d))));
             }
             if d.status == ConnectionStatus::Connecting && !pending {
                 return Err(RemoteError::new(409, None, "该主机正在连接中"));
@@ -310,8 +322,7 @@ impl ConnectionPool {
             d.status = ConnectionStatus::Connecting;
             d.error = None;
             d.used = 0;
-            d.limit = sessionsDefault;
-            d.limitLearned = false;
+            d.observedLimit = None;
             d.rttMs = None;
             d.store = Some(store.clone());
             d.epoch
@@ -448,7 +459,7 @@ impl ConnectionPool {
             d.status = ConnectionStatus::Connected;
             d.error = None;
             d.interactive = interactive;
-            (Self::stateOf(&conn.hostId, &d), d.epoch)
+            (Self::stateOf(&conn.hostId, &d, activeNonPtyCount(conn, &d)), d.epoch)
         };
         self.inner.streams.broadcast(Event::HostState { state: state.clone() });
         tokio::spawn(self.clone().monitor(conn.clone(), handle, closed, newEpoch));
@@ -491,6 +502,7 @@ impl ConnectionPool {
             d.handle = None;
             d.used = 0;
             d.aux = 0;
+            d.observedLimit = None;
             d.rttMs = None;
             d.status = ConnectionStatus::Reconnecting;
             d.error = Some("连接已失效，正在重新连接".to_owned());
@@ -605,6 +617,7 @@ impl ConnectionPool {
             d.handle = None;
             d.used = 0;
             d.aux = 0;
+            d.observedLimit = None;
             d.rttMs = None;
             let store = d.store.clone().filter(|_| !d.interactive);
             match &store {
@@ -695,8 +708,7 @@ impl ConnectionPool {
             d.error = None;
             d.used = 0;
             d.aux = 0;
-            d.limit = sessionsDefault;
-            d.limitLearned = false;
+            d.observedLimit = None;
             d.rttMs = None;
             d.handle.take()
         };
@@ -721,29 +733,52 @@ impl ConnectionPool {
 
     // ---- PTY ----
 
-    /// 在已连接的主机上打开 PTY 会话通道；未连接返回 `NOT_CONNECTED`，配额用尽返回 `SESSION_LIMIT`。
+    /// 在已连接的主机上打开 PTY 会话通道（客户端不设硬上限，以服务器 `MaxSessions` 为准）；
+    /// 未连接返回 `NOT_CONNECTED`，服务端通道已满（经短暂退避重试仍被拒）返回 `SESSION_LIMIT`。
     pub(crate) async fn openPty(&self, hostId: &str, spec: PtySpec) -> Result<PtyIo, RemoteError> {
         let conn = self.existing(hostId).ok_or_else(notConnected)?;
-        let (handle, epoch) = self.reserveSlot(&conn)?;
+        let (mut handle, epoch) = self.reserveSlot(&conn)?;
         self.publish(&conn);
         let release = {
             let (pool, conn) = (self.clone(), conn.clone());
             Arc::new(move || pool.releaseSlot(&conn, epoch))
         };
-        let onClose = {
-            let release = release.clone();
-            Box::new(move || release()) as Box<dyn FnOnce() + Send>
-        };
-        match ptyChannel::open(&handle, &spec, onClose).await {
-            Ok(io) => Ok(io),
-            Err(OpenFail::Refused) => {
-                let error = self.shrinkLimit(&conn, epoch);
-                release();
-                Err(error)
-            }
-            Err(OpenFail::Other(e)) => {
-                release();
-                Err(e)
+        let mut retries = 0usize;
+        loop {
+            let onClose = {
+                let release = release.clone();
+                Box::new(move || release()) as Box<dyn FnOnce() + Send>
+            };
+            match ptyChannel::open(&handle, &spec, onClose).await {
+                Ok(io) => {
+                    self.noteChannelOpened(&conn, epoch);
+                    return Ok(io);
+                }
+                Err(OpenFail::Refused) => {
+                    let busyTransient = conn.shortCommands.available_permits() < shortCommandsMax || conn.bulkSlots.available_permits() < bulkStreamsMax;
+                    let maxRetries = if busyTransient { channelRetryMax } else { ptyIdleRetryMax };
+                    if retries < maxRetries {
+                        retries += 1;
+                        tokio::time::sleep(channelRetryDelay).await;
+                        match Self::liveHandle(&conn) {
+                            Ok((nextHandle, nextEpoch)) if nextEpoch == epoch => {
+                                handle = nextHandle;
+                                continue;
+                            }
+                            _ => {
+                                release();
+                                return Err(notConnected());
+                            }
+                        }
+                    }
+                    let error = self.onPtyRefused(&conn, epoch);
+                    release();
+                    return Err(error);
+                }
+                Err(OpenFail::Other(e)) => {
+                    release();
+                    return Err(e);
+                }
             }
         }
     }
@@ -754,9 +789,6 @@ impl ConnectionPool {
             (Some(h), ConnectionStatus::Connected) if !h.is_closed() => h.clone(),
             _ => return Err(notConnected()),
         };
-        if d.used >= d.terminalCap() {
-            return Err(sessionLimit(d.terminalCap()));
-        }
         d.used += 1;
         Ok((handle, d.epoch))
     }
@@ -772,16 +804,59 @@ impl ConnectionPool {
         self.publish(conn);
     }
 
-    /// 服务器拒绝开通道：把上限收紧到实际在用的数量（本次预留不计）。
-    fn shrinkLimit(&self, conn: &HostConn, epoch: u64) -> RemoteError {
-        let mut d = conn.data.lock();
-        let inUse = d.used.saturating_sub(1);
-        if d.epoch != epoch || inUse == 0 {
-            return connectFailed("服务器拒绝打开会话通道");
+    /// 打开通道成功后若实际活跃会话数已超过此前观测到的上限，清除旧观测值（说明先前只是瞬时拥挤）。
+    fn noteChannelOpened(&self, conn: &HostConn, epoch: u64) {
+        let changed = {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return;
+            }
+            let active = d.used.saturating_add(activeNonPtyCount(conn, &d));
+            if d.observedLimit.is_some_and(|limit| active > limit) {
+                d.observedLimit = None;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish(conn);
         }
-        d.limit = inUse;
-        d.limitLearned = true;
+    }
+
+    /// 服务端拒绝打开 PTY 通道：记录观测到的通道上限（仅作后台并发退让参考，不阻止后续新建终端）。
+    fn onPtyRefused(&self, conn: &HostConn, epoch: u64) -> RemoteError {
+        let mut d = conn.data.lock();
+        if d.epoch != epoch {
+            return notConnected();
+        }
+        let inUse = d.used.saturating_sub(1);
+        let totalActive = inUse.saturating_add(activeNonPtyCount(conn, &d));
+        if totalActive == 0 {
+            return connectFailed("服务器拒绝打开终端会话通道");
+        }
+        d.observedLimit = Some(totalActive);
         sessionLimit(inUse)
+    }
+
+    /// 后台通道遇服务端拒绝时更新观测上限（不拦截后续终端，仅用于后台并发退让）。
+    fn noteChannelRefused(&self, conn: &HostConn, epoch: u64, activeOffset: u32) {
+        let changed = {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return;
+            }
+            let active = d.used.saturating_add(activeNonPtyCount(conn, &d)).saturating_sub(activeOffset);
+            if active > 0 && d.observedLimit != Some(active) {
+                d.observedLimit = Some(active);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish(conn);
+        }
     }
 }
 
@@ -800,7 +875,7 @@ impl ConnectionPool {
         (d.status == ConnectionStatus::Connected).then_some(d.epoch)
     }
 
-    /// 根据主机当前 RTT、剩余会话通道与短命令并发槽位，动态给出远端历史批量验证的 `(并发度, 单批工作区数)`，
+    /// 根据主机当前 RTT、观测到的剩余会话通道与短命令并发槽位，动态给出远端历史批量验证的 `(并发度, 单批工作区数)`，
     /// 始终为交互终端与前台命令保留至少 1 个短命令通道。
     pub(crate) fn adaptiveHistoryBudget(&self, hostId: &str) -> (usize, usize) {
         let Some(conn) = self.existing(hostId) else {
@@ -811,12 +886,14 @@ impl ConnectionPool {
             if d.status != ConnectionStatus::Connected {
                 return (1, 4);
             }
-            (d.rttMs, d.limit.saturating_sub(d.used.saturating_add(d.aux)))
+            let active = d.used.saturating_add(activeNonPtyCount(&conn, &d));
+            let headroom = d.observedLimit.map(|limit| limit.saturating_sub(active));
+            (d.rttMs, headroom)
         };
         let freeExec = conn.shortCommands.available_permits();
-        if headroom <= 2 || freeExec <= 1 || rttMs.is_some_and(|ms| ms >= 350) {
+        if headroom.is_some_and(|h| h <= 2) || freeExec <= 1 || rttMs.is_some_and(|ms| ms >= 350) {
             (1, 4)
-        } else if headroom <= 4 || freeExec <= 2 || rttMs.is_some_and(|ms| ms >= 120) {
+        } else if headroom.is_some_and(|h| h <= 4) || freeExec <= 2 || rttMs.is_some_and(|ms| ms >= 120) {
             (2, 6)
         } else {
             (3, 8)
@@ -840,19 +917,23 @@ impl ConnectionPool {
         let _permit = permit.map_err(|_| notConnected())?;
         let mut retries = 0usize;
         let channel = loop {
-            let (handle, _) = Self::liveHandle(&conn)?;
+            let (handle, epoch) = Self::liveHandle(&conn)?;
             match handle.channel_open_session().await {
-                Ok(ch) => break ch,
+                Ok(ch) => {
+                    self.noteChannelOpened(&conn, epoch);
+                    break ch;
+                }
                 Err(russh::Error::ChannelOpenFailure(_))
-                    if retries < execChannelRetryMax
+                    if retries < channelRetryMax
                         && conn.shortCommands.available_permits() + 1 < shortCommandsMax
-                        && started.elapsed() + execChannelRetryDelay < options.timeout =>
+                        && started.elapsed() + channelRetryDelay < options.timeout =>
                 {
                     retries += 1;
-                    tokio::time::sleep(execChannelRetryDelay).await;
+                    tokio::time::sleep(channelRetryDelay).await;
                 }
                 Err(russh::Error::ChannelOpenFailure(_)) => {
-                    return Err(RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"));
+                    self.noteChannelRefused(&conn, epoch, 1);
+                    return Err(channelExhausted());
                 }
                 Err(_) => return Err(connectFailed("打开远端会话通道失败")),
             }
@@ -875,9 +956,13 @@ impl ConnectionPool {
         };
         let guard = AuxGuard { conn: conn.clone(), epoch };
         let channel = handle.channel_open_session().await.map_err(|e| match e {
-            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            russh::Error::ChannelOpenFailure(_) => {
+                self.noteChannelRefused(&conn, epoch, 1);
+                channelExhausted()
+            }
             _ => connectFailed("打开远端会话通道失败"),
         })?;
+        self.noteChannelOpened(&conn, epoch);
         Ok(AuxChannel { channel, epoch, _guard: guard })
     }
 
@@ -894,11 +979,15 @@ impl ConnectionPool {
             Ok(Ok(permit)) => permit,
             _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),
         };
-        let (handle, _) = Self::liveHandle(&conn)?;
+        let (handle, epoch) = Self::liveHandle(&conn)?;
         let channel = handle.channel_open_session().await.map_err(|e| match e {
-            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            russh::Error::ChannelOpenFailure(_) => {
+                self.noteChannelRefused(&conn, epoch, 1);
+                channelExhausted()
+            }
             _ => connectFailed("打开远端会话通道失败"),
         })?;
+        self.noteChannelOpened(&conn, epoch);
         Ok(ExecStream::start(channel, permit, format!("/bin/sh -c {}", super::remoteShell::shellQuote(script))))
     }
 
@@ -944,4 +1033,95 @@ fn keyChanged(record: &HostRecord, p: &Presented) -> RemoteError {
         "HOST_KEY_CHANGED",
         format!("服务器 {}:{} 的公钥与已确认的指纹不一致（现为 {}）。若确认是服务器重装，请先在主机设置中移除旧指纹再重新确认", record.host, record.port, p.fingerprint),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeroize::Zeroizing;
+
+    struct DummySecrets;
+
+    impl SecretStore for DummySecrets {
+        fn store(&self, _secret: &str) -> Result<String, RemoteError> {
+            Ok("dummy".to_owned())
+        }
+        fn load(&self, _handle: &str) -> Result<Zeroizing<String>, RemoteError> {
+            Ok(Zeroizing::new(String::new()))
+        }
+        fn remove(&self, _handle: &str) -> Result<(), RemoteError> {
+            Ok(())
+        }
+    }
+
+    fn testPool() -> ConnectionPool {
+        ConnectionPool::new(Arc::new(DummySecrets), Arc::new(StreamRegistry::new()))
+    }
+
+    #[test]
+    fn sessionLimitCopyReflectsServerQuota() {
+        let withTerms = sessionLimit(6);
+        assert_eq!(withTerms.status, 409);
+        assert_eq!(withTerms.code, Some("SESSION_LIMIT"));
+        assert!(withTerms.message.contains("当前已开 6 个终端"));
+        assert!(withTerms.message.contains("MaxSessions"));
+
+        let noTerms = sessionLimit(0);
+        assert_eq!(noTerms.code, Some("SESSION_LIMIT"));
+        assert!(noTerms.message.contains("文件与后台任务已占满配额"));
+    }
+
+    #[test]
+    fn ptyRefusalRecordsAdvisoryLimitWithoutBlockingLaterOpens() {
+        let pool = testPool();
+        let conn = pool.conn("host1");
+        {
+            let mut d = conn.data.lock();
+            d.status = ConnectionStatus::Connected;
+            d.epoch = 3;
+            // 模拟已开 8 个终端（超过原 6 个硬顶），第 9 个刚预留后被服务端拒绝，且还有 2 个辅助通道。
+            d.used = 9;
+            d.aux = 2;
+        }
+        let err = pool.onPtyRefused(&conn, 3);
+        assert_eq!(err.code, Some("SESSION_LIMIT"));
+        assert!(err.message.contains("当前已开 8 个终端"));
+        {
+            let mut d = conn.data.lock();
+            assert_eq!(d.observedLimit, Some(10));
+            d.used = 8;
+        }
+        let state = ConnectionPool::snapshot(&conn);
+        assert_eq!(state.sessionsUsed, 8);
+        assert_eq!(state.sessionsLimit, 8);
+        assert_eq!(pool.adaptiveHistoryBudget("host1"), (1, 4));
+
+        // 后续成功打开更多通道时，旧观测上限自动清除，不再误报受限。
+        {
+            let mut d = conn.data.lock();
+            d.used = 10;
+        }
+        pool.noteChannelOpened(&conn, 3);
+        assert_eq!(conn.data.lock().observedLimit, None);
+        let cleared = ConnectionPool::snapshot(&conn);
+        assert_eq!(cleared.sessionsUsed, 10);
+        assert_eq!(cleared.sessionsLimit, 0);
+        assert_eq!(pool.adaptiveHistoryBudget("host1"), (3, 8));
+    }
+
+    #[test]
+    fn ptyRefusalWithZeroActiveReportsConnectFailed() {
+        let pool = testPool();
+        let conn = pool.conn("host2");
+        {
+            let mut d = conn.data.lock();
+            d.status = ConnectionStatus::Connected;
+            d.epoch = 1;
+            d.used = 1;
+        }
+        let err = pool.onPtyRefused(&conn, 1);
+        assert_eq!(err.status, 502);
+        assert_eq!(err.code, Some("CONNECT_FAILED"));
+        assert_eq!(conn.data.lock().observedLimit, None);
+    }
 }

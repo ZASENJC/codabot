@@ -76,13 +76,14 @@ export function createRemoteHistoryScheduler(options: {
     const state = options.getHostState(hostId);
     const health = healthOf(hostId);
     const rtt = state?.rttMs ?? 0;
-    const headroom = state ? Math.max(0, state.sessionsLimit - state.sessionsUsed) : 6;
+    // sessionsLimit 为 0 表示未观测到服务端上限（客户端不设终端硬顶），不据此人为降级。
+    const headroom = state && state.sessionsLimit > 0 ? Math.max(0, state.sessionsLimit - state.sessionsUsed) : undefined;
     const ewma = health.ewmaMs ?? 0;
 
-    if (health.consecutiveErrors > 0 || headroom <= 2 || rtt >= 350 || ewma >= 3_000) {
+    if (health.consecutiveErrors > 0 || (headroom !== undefined && headroom <= 2) || rtt >= 350 || ewma >= 3_000) {
       return { concurrency: 1, chunkSize: 2, degraded: true };
     }
-    if (headroom <= 4 || rtt >= 120 || ewma >= 1_200) {
+    if ((headroom !== undefined && headroom <= 4) || rtt >= 120 || ewma >= 1_200) {
       return { concurrency: 1, chunkSize: 4, degraded: false };
     }
     return { concurrency: 2, chunkSize: 6, degraded: false };
