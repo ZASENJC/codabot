@@ -157,7 +157,7 @@ export type HarnessRemoteConnectResult =
   | { state: "prompt"; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
 
 /** 终端启动内容：登录 shell，或在登录 shell 中直接运行远端 CLI（程序退出即终端结束）。 */
-export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex";
+export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex" | "agy";
 
 /** `plain`：普通 PTY，断线即结束；`tmux`：受管 `tmux -L coda-harness -f /dev/null` 会话，断线后自动接回。 */
 export type HarnessRemotePersistence = "plain" | "tmux";
@@ -195,7 +195,7 @@ export interface HarnessRemoteTerminal {
 }
 
 /** 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。 */
-export type HarnessRemoteAdapter = "claudeCode" | "codex" | "generic";
+export type HarnessRemoteAdapter = "claudeCode" | "codex" | "agy" | "generic";
 
 /** 远端 CLI 等待真人的对话框种类；`trust`、`signIn`、`permission` 上的确认类按键一律须主人授权卡。 */
 export type HarnessRemoteDialogKind = "trust" | "signIn" | "onboarding" | "resume" | "permission" | "unknownDialog";

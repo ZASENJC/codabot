@@ -8,6 +8,7 @@ mod agentCtx;
 pub mod agentApi;
 pub mod api;
 mod agentRead;
+mod agyTui;
 mod auth;
 mod ccSessions;
 mod claudeTui;

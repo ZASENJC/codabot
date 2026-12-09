@@ -1,6 +1,6 @@
 //! 会话记录（transcript）：定位远端 CLI 写下的会话文件，经 `exec` 通道按字节偏移增量读取，
-//! 并把 Claude Code 与 Codex 的 JSONL 记录规范化为 [`TranscriptEntry`]（设计 §5.1、§5.3）。
-//! 解析一律宽容：未知记录类型与坏行直接跳过。格式依据公开文档与开源实现，并在一次性 HOME 内核对过 CLI 实际写出的文件。
+//! 并把 Claude Code、Codex 与 Antigravity（`agy`）的 JSONL 记录规范化为 [`TranscriptEntry`]（设计 §5.1、§5.3）。
+//! 解析一律宽容：未知记录类型与坏行直接跳过。格式依据公开文档与开源实现，并在本机实测核对过 CLI 实际写出的文件。
 
 use super::RemoteError;
 use super::RemoteHub;
@@ -35,6 +35,7 @@ const workDirTails: [usize; 2] = [64 * 1024, 512 * 1024];
 pub(crate) enum Format {
     Claude,
     Codex,
+    Agy,
 }
 
 impl Format {
@@ -42,6 +43,7 @@ impl Format {
         match adapter {
             Adapter::ClaudeCode => Some(Self::Claude),
             Adapter::Codex => Some(Self::Codex),
+            Adapter::Agy => Some(Self::Agy),
             Adapter::Generic => None,
         }
     }
@@ -228,12 +230,105 @@ fn codexOutput(payload: &Value) -> Vec<TranscriptEntry> {
     vec![entry(TranscriptRole::Tool, clip(&text, toolResultMax))]
 }
 
+// ---- Antigravity (agy) ----
+
+/// 提取 `<USER_REQUEST>…</USER_REQUEST>` 中的用户原文（去掉 `agy` 追加的时间/设置元数据块）。
+fn agyUserRequest(content: &str) -> &str {
+    if let Some(after) = content.split_once("<USER_REQUEST>").map(|(_, rest)| rest)
+        && let Some((inner, _)) = after.split_once("</USER_REQUEST>")
+    {
+        return inner.trim();
+    }
+    content.trim()
+}
+
+/// `agy` 的 `tool_calls[].args` 值常为 JSON 编码的字符串（如 `"\"ls -la\""`），先尝试解一层引号再取摘要。
+fn agyToolSummary(args: &Value) -> String {
+    const keys: &[&str] = &["CommandLine", "Path", "toolSummary", "command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "Prompt", "ToolName", "cmd"];
+    if let Some(val) = keys.iter().find_map(|k| args.get(*k)) {
+        if let Some(raw) = val.as_str() {
+            let unquoted = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
+            return compact(&unquoted, toolSummaryMax);
+        }
+        return toolSummary(val);
+    }
+    toolSummary(args)
+}
+
+/// 去掉 `GENERIC` 工具结果开头的 `Created At:` / `Completed At:` 时间头，给摘要留出正文预算。
+fn stripAgyTimestamps(text: &str) -> &str {
+    let mut rest = text;
+    for prefix in ["Created At:", "Completed At:"] {
+        if rest.starts_with(prefix) {
+            rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+        }
+    }
+    rest.trim()
+}
+
+fn agyHasMedia(rec: &Value) -> bool {
+    rec.get("media").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+}
+
+fn agyEntries(rec: &Value) -> Vec<TranscriptEntry> {
+    match rec.get("type").and_then(Value::as_str) {
+        Some("USER_INPUT") => {
+            if rec.get("source").and_then(Value::as_str) == Some("SYSTEM") {
+                return Vec::new();
+            }
+            let text = rec.get("content").and_then(Value::as_str).map(agyUserRequest).unwrap_or("");
+            let combined = match (text.is_empty(), agyHasMedia(rec)) {
+                (true, true) => "[图片]".to_owned(),
+                (true, false) => return Vec::new(),
+                (false, true) => format!("{text}\n[图片]"),
+                (false, false) => text.to_owned(),
+            };
+            vec![entry(TranscriptRole::User, clip(&combined, entryTextMax))]
+        }
+        Some("PLANNER_RESPONSE") => {
+            let text = rec.get("content").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let tools: Vec<ToolCallSummary> = rec
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|call| {
+                    let name = call.get("name").and_then(Value::as_str).unwrap_or("tool").to_owned();
+                    let summary = agyToolSummary(call.get("args").unwrap_or(&Value::Null));
+                    ToolCallSummary { name, summary }
+                })
+                .collect();
+            let text = clip(text, entryTextMax);
+            if text.is_empty() && tools.is_empty() {
+                return Vec::new();
+            }
+            vec![TranscriptEntry { role: TranscriptRole::Assistant, text, tools }]
+        }
+        Some("GENERIC") => {
+            let body = rec
+                .get("content")
+                .and_then(Value::as_str)
+                .map(stripAgyTimestamps)
+                .filter(|t| !t.is_empty())
+                .or_else(|| rec.get("error").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()));
+            let text = match body {
+                Some(t) => t,
+                None if agyHasMedia(rec) => "[图片]",
+                None => return Vec::new(),
+            };
+            vec![entry(TranscriptRole::Tool, clip(text, toolResultMax))]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// 解析一行记录：非 JSON、未知类型返回空。
 pub(crate) fn parseLine(format: Format, line: &str) -> Vec<TranscriptEntry> {
     let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
     match format {
         Format::Claude => claudeEntries(&rec),
         Format::Codex => codexEntries(&rec),
+        Format::Agy => agyEntries(&rec),
     }
 }
 
@@ -268,6 +363,12 @@ pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<St
                 && payload.and_then(|p| p.get("role")).and_then(Value::as_str) == Some("user");
             let text = payload.map(|p| contentText(p.get("content").unwrap_or(&Value::Null))).unwrap_or_default();
             if isUser && !isInjected(&text) { vec![text] } else { Vec::new() }
+        }
+        Format::Agy => {
+            let isUser = rec.get("type").and_then(Value::as_str) == Some("USER_INPUT")
+                && rec.get("source").and_then(Value::as_str) != Some("SYSTEM");
+            let text = rec.get("content").and_then(Value::as_str).map(agyUserRequest).unwrap_or("");
+            if isUser && !text.is_empty() { vec![text.to_owned()] } else { Vec::new() }
         }
     }
 }
@@ -392,8 +493,12 @@ pub(crate) struct WorkDir {
 }
 
 /// 读会话记录末尾，取最后一条带工作目录的记录：Claude Code 每条记录带 `cwd` 与 `gitBranch`；
-/// Codex 的 `turn_context` / `session_meta` 在 `payload.cwd`，分支只在 `session_meta` 的 `payload.git.branch`。
+/// Codex 的 `turn_context` / `session_meta` 在 `payload.cwd`，分支只在 `session_meta` 的 `payload.git.branch`；
+/// `agy` 会话记录不记 `cwd`，直接跳过读取。
 pub(crate) async fn readWorkDir(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef) -> Option<WorkDir> {
+    if tr.format == Format::Agy {
+        return None;
+    }
     for tail in workDirTails {
         let script = format!("tail -c {tail} {} 2>/dev/null\nexit 0\n", shellQuote(&tr.path));
         let out = runSh(hub, hostId, &script, Duration::from_secs(15), tail + 64).await.ok()?;
@@ -420,6 +525,7 @@ fn workDirOf(format: Format, line: &str) -> Option<WorkDir> {
             let payload = value.get("payload")?;
             (payload, payload.get("git").and_then(|git| git.get("branch")))
         }
+        Format::Agy => return None,
     };
     let path = holder.get("cwd")?.as_str()?;
     let clean = |text: &str| !text.is_empty() && text.len() < 1024 && !text.chars().any(char::is_control);
@@ -513,4 +619,41 @@ pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, starte
     let script = format!("H=\"${{CODEX_HOME:-$HOME/.codex}}\"\nfind \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | sort -r | head -n 40 | while read -r f; do\n  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\ndone\nexit 0\n");
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
+}
+
+/// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
+/// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
+/// 精确对应，不串到同机其他 `agy` 进程；找不到日志时回退到按启动时间之后修改的最新 `transcript.jsonl`。
+/// 绝不读取任何认证或凭据文件。
+pub(crate) async fn locateAgy(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
+    let script = format!(
+        "A=\"$HOME/.gemini/antigravity-cli\"\n\
+lf=\n\
+for fd in /proc/{pid}/fd/*; do\n\
+  t=$(readlink \"$fd\" 2>/dev/null) || continue\n\
+  case \"$t\" in */antigravity-cli/log/cli-*.log) lf=\"$t\"; break ;; esac\n\
+done\n\
+if [ -z \"$lf\" ] && [ -d \"$A/log\" ]; then\n\
+  lf=$(ls -t \"$A/log\"/cli-*.log 2>/dev/null | head -n 30 | while IFS= read -r f; do\n\
+    if head -n 5 \"$f\" 2>/dev/null | grep -q -E 'with pid {pid}([^0-9]|$)'; then printf '%s\\n' \"$f\"; break; fi\n\
+  done)\n\
+fi\n\
+if [ -n \"$lf\" ] && [ -f \"$lf\" ]; then\n\
+  cid=$(tail -c 262144 \"$lf\" 2>/dev/null | grep -oE '(Created|Streaming|Sending user message to) conversation [0-9a-f-]+' | tail -n 1)\n\
+  if [ -z \"$cid\" ]; then\n\
+    cid=$(grep -oE '(Created|Streaming|Sending user message to) conversation [0-9a-f-]+' \"$lf\" 2>/dev/null | tail -n 1)\n\
+  fi\n\
+  cid=${{cid##* }}\n\
+  case \"$cid\" in \"\"|*[!0-9a-f-]*) cid= ;; esac\n\
+  if [ -n \"$cid\" ] && [ -f \"$A/brain/$cid/.system_generated/logs/transcript.jsonl\" ]; then\n\
+    echo \"$A/brain/$cid/.system_generated/logs/transcript.jsonl\"\n\
+  fi\n\
+  exit 0\n\
+fi\n\
+find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while IFS= read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let path = validPath(&out.stdoutText())?;
+    path.ends_with("/.system_generated/logs/transcript.jsonl").then_some(TranscriptRef { path, format: Format::Agy })
 }

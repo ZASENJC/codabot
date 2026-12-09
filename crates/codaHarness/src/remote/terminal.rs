@@ -138,6 +138,7 @@ fn adapterLabel(adapter: Adapter) -> &'static str {
         Adapter::Generic => "终端",
         Adapter::ClaudeCode => "Claude Code",
         Adapter::Codex => "Codex",
+        Adapter::Agy => "Antigravity",
     }
 }
 

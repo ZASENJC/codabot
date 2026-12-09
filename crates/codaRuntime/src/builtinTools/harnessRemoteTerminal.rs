@@ -50,7 +50,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
                 "Open a remote terminal (asks owner). Harness holds control until turn/session ends; never kills sessions.",
                 json!({
                     "hostId": hostIdSchema(),
-                    "adapter": { "type": "string", "enum": ["claudeCode", "codex", "generic"], "description": "CLI TUI or plain shell." },
+                    "adapter": { "type": "string", "enum": ["claudeCode", "codex", "agy", "generic"], "description": "CLI TUI or plain shell." },
                     "cwd": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Remote cwd (default home)." },
                     "persistence": { "type": "string", "enum": ["tmux", "plain"], "description": "Session persistence." },
                     "title": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Tab title." }

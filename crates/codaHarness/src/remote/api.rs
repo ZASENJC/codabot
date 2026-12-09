@@ -242,6 +242,7 @@ pub enum Launch {
     Shell,
     ClaudeCode,
     Codex,
+    Agy,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +300,7 @@ pub struct TerminalView {
 pub enum Adapter {
     ClaudeCode,
     Codex,
+    Agy,
     Generic,
 }
 
@@ -309,6 +311,7 @@ impl Adapter {
             Launch::Shell => Self::Generic,
             Launch::ClaudeCode => Self::ClaudeCode,
             Launch::Codex => Self::Codex,
+            Launch::Agy => Self::Agy,
         }
     }
 }

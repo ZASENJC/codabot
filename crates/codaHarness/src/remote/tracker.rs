@@ -1,5 +1,5 @@
 //! 适配器状态跟踪（设计 §5.3）：每个终端一个轻量任务，画面变化经短去抖后由当前屏判定 `AgentView`，
-//! 并识别用户在 shell 里手动启动的 `claude` / `codex`；同时负责定位会话记录文件。
+//! 并识别用户在 shell 里手动启动的 `claude` / `codex` / `agy`；同时负责定位会话记录文件。
 
 use super::RemoteHub;
 use super::adapter::{Observation, observe};
@@ -115,11 +115,11 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
         // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
         hub.noteTerminalWorking(term, now == AgentState::Working);
     }
-    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
-        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录
+    let adapter = term.agentView().adapter;
+    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) && adapter != Adapter::Agy {
+        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录（`agy` 会话记录不带 `cwd`）
         refreshWorkDir(hub, term);
     }
-    let adapter = term.agentView().adapter;
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
         return None;
     }
@@ -237,6 +237,7 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
             let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
             transcript::locateCodex(hub, hostId, &cwd, startedAt).await
         }
+        Adapter::Agy => transcript::locateAgy(hub, hostId, proc.pid, startedAt).await,
         Adapter::Generic => None,
     }
 }

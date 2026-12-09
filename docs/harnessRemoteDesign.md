@@ -85,7 +85,7 @@ flowchart TB
   subgraph harnessCrate["crates/codaHarness（纯 Rust 远端引擎）"]
     sshPool["SshSessionPool（russh + ring，应用级常驻）"]
     ptyHub["PtyHub（唯一终端应答者 + vt100 网格 + 快照/增量）"]
-    adapters["TuiAdapters（claudeCode / codex / generic）<br/>就绪·对话框·粘贴回显·会话记录"]
+    adapters["TuiAdapters（claudeCode / codex / agy / generic）<br/>就绪·对话框·粘贴回显·会话记录"]
     syncEngine["SyncEngine（工作树镜像 + state.db + 回收目录）"]
     hostStore["HostStore / KnownHosts / SyncBindingStore"]
   end
@@ -97,7 +97,7 @@ flowchart TB
   end
 
   subgraph vps["远端 VPS（隔离执行域，无法反向访问本机）"]
-    tmux["tmux -L coda-harness -f /dev/null<br/>claude / codex / shell 原生 TUI"]
+    tmux["tmux -L coda-harness -f /dev/null<br/>claude / codex / agy / shell 原生 TUI"]
     remoteDir["远端项目工作树（.git 独立）"]
     cache["~/.cache/coda-harness/<br/>uploads · trash · 可选助手"]
   end
@@ -370,10 +370,11 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | --- | --- | --- | --- |
 | `claudeCode` | 侧边栏「新建 Claude Code 终端」以 `claude --session-id <uuid>` 启动，其余沿用用户默认（不加 `--dangerously-skip-permissions`） | 空闲：输入框（屏幕最后两条 `─` 分隔线之间）可见且底栏无「esc to interrupt」；忙碌：输入框上方 4 行或下方出现「esc to interrupt」（窄终端里底栏被截成 `esc to inter…` 时按 ≥5 字的前缀认），或输入框上方 12 行内有 spinner 行（行首 `·✢✳✶✻✽*` 之一 + 空格 + 不含括号与 `·` 的动词 + `…`，如 `✶ Spelunking… (3s · thinking)`；完成后的 `✻ Crunched for 12s` 没有 `…` 不算）；对话框按底部选项行匹配 | `~/.claude/projects/*/<sid>.jsonl`，经 `exec` 通道从偏移量增量读取 |
 | `codex` | 侧边栏「新建 Codex 终端」启动 `codex` | 同类屏幕特征，模式串单独维护 | `~/.codex/sessions/**/rollout-*.jsonl`，取启动时间之后创建、开头记录的 `cwd` 与终端工作目录一致的最新文件 |
+| `agy` | 侧边栏「新建 Antigravity 终端」启动 `agy` | 输入框提示符 `>`（含各模式占位符及窄终端 `...` 截断）；忙碌：页脚出现「esc to cancel」；对话框按底部选项行匹配（信任工作区、登录方式、命令权限菜单、`/resume` 会话列表） | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（优先按该进程 `log/cli-*.log` 定位最新会话 UUID，绝不读取认证凭据文件；不带 `cwd`，工作树回退 tmux 窗格/起始目录） |
 | `generic` | 任意 shell 或程序 | 仅 `change` / `text` | 无 |
 
-- **手动启动识别**：用户在 shell 里自己启动 `claude` / `codex` 时，按前台进程（`tmux display -p '#{pane_current_command}'` 或 `ps`）识别适配器，会话记录按工作目录与启动时间匹配最新文件（Claude Code 先读进程自己登记的 `sessions/<pid>.json`），匹配不到降级为纯读屏。
-- **终端标题**：未指定标题的终端用「<适配器名> <终端 id 前 4 位>」（`终端` / `Claude Code` / `Codex`），并随识别出的适配器变化（tmux 会话重新接入时先以 shell 打开，认出 Claude Code 后标题跟着变，退出后变回「终端」）；用户或工具指定的标题不变。
+- **手动启动识别**：用户在 shell 里自己启动 `claude` / `codex` / 交互式 `agy`（排除 `acp`、`mcp`、`-p`/`--print` 等非交互子命令与参数）时，按前台进程（`tmux display -p '#{pane_current_command}'` 或 `ps`）识别适配器，会话记录按工作目录与启动时间匹配最新文件（Claude Code 先读进程自己登记的 `sessions/<pid>.json`，`agy` 先读进程对应的 `cli-*.log` 会话 UUID），匹配不到降级为纯读屏。
+- **终端标题**：未指定标题的终端用「<适配器名> <终端 id 前 4 位>」（`终端` / `Claude Code` / `Codex` / `Antigravity`），并随识别出的适配器变化（tmux 会话重新接入时先以 shell 打开，认出 Claude Code 后标题跟着变，退出后变回「终端」）；用户或工具指定的标题不变。
 - **版本维护**：模式串集中维护在各适配器内，并注明最后实测的 CLI 版本；匹配失败返回 `unknown` 并附屏幕尾部，交由本地 Harness 或真人判断。
 
 ### 5.4 消息发送流水线（`vpsTerminalSend` 的 `message` 动作）
@@ -397,7 +398,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | **Harness 接管中** | 本地 Harness（真人可随时收回） | 连续发送消息与按键，不再逐次弹卡；远端 `trust` / `signIn` / `permission` 对话框上的确认类按键仍须主人授权卡（§5.6） |
 
 - **交给 Harness**：在对话中讨论后，Harness 调用 `vpsTerminalTakeover` 申请接管，弹授权卡（展示主机、终端与本次接管目标）；主人允许后进入「Harness 接管中」，侧边栏该 Tab 加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」。
-- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
+- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `agy` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
 - **立即收回**：接管期间真人在该终端按下任意键（纯修饰键与复制快捷键除外）或点「收回」，控制权立即回到「我控制」：
   - 触发收回的那一下按键**只用于收回，不发往远端**，之后的按键照常送达；远端正在运行的任务（如 Claude Code 正在执行的回合）继续运行，不发送 `Esc`、`Ctrl+C` 等任何中断；
   - Harness 尚未执行的动作全部取消；正在进行的粘贴立即停止，已进入输入框的文字保留且不再按回车，由真人决定；
@@ -422,7 +423,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **入口**：把文件拖到终端区域，或在终端内粘贴图片；本地 Harness 经 `vpsTerminalSend` 的 `files`（本地工作区相对路径）发送。拖放经宿主转发的系统拖放事件取得本机路径（§7.2）。
 - **上传**：经 SFTP 直传——拖入的文件从本机路径流式读取，粘贴的图片从内存上传，本机不生成临时副本。默认放到远端 `~/.cache/coda-harness/uploads/<terminalId>/<sha256 前 8 位>-<原文件名>`（文件名清洗后使用；目录 `0700`、文件 `0600`），单个文件上限 200 MiB、单终端配额 1 GiB（可调，超出按最久未用淘汰）；大文件上传按 §6.12 调优并发并受前台优先约束。上传目录在项目目录之外，不会被同步或提交。
 - **放进当前目录**：按住 Option / Alt 拖入时改为上传到终端当前所在目录（tmux 取 `#{pane_current_path}`），作为正式文件长期保留、不参与自动清理，重名时弹窗确认。
-- **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，未确认则保留文字路径并提示。
+- **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，在 `agy` 适配器下等待输入框上方出现更大的 `N media attached` 确认，未确认则保留文字路径并提示。
 - **自动清理**（仅上传目录，无需用户操作）：
   1. **已读入会话即删**：适配器能确认 CLI 已把内容读入会话时立即删除。`claudeCode` 的图片以「含该图片的消息出现在会话记录」为准（Magpie 以此为前提删除，实施时按 CLI 版本实测确认）；非图片文件由 CLI 按路径按需读取，无法确认，转入第 2 级。
   2. **会话结束即删**：终端「彻底结束」、普通终端退出或 tmux 会话结束时删除整个 `uploads/<terminalId>/`。tmux 模式由受管 server 的 `session-closed` 钩子在远端执行清扫，不依赖本机在线或 Coda 进程存活；普通终端以包装 shell 的 `EXIT` / `HUP` trap 删除，本机在通道关闭时再补发一次删除。

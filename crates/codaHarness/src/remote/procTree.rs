@@ -1,4 +1,4 @@
-//! 远端进程树探测：识别终端里手动启动的 `claude` / `codex`（设计 §5.3「手动启动识别」），
+//! 远端进程树探测：识别终端里手动启动的 `claude` / `codex` / `agy`（设计 §5.3「手动启动识别」），
 //! 并在 `vpsTerminalWait` 超时时列出前台进程的子进程与运行时长（设计 §5.2「在等什么」）。
 //! 根进程：tmux 终端取窗格进程（`tmux display -p '#{pane_pid}'`），普通终端取包装 shell 记录在缓存目录里的 pid。
 
@@ -91,7 +91,12 @@ fn baseName(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex`，或由 `node` / `bun` 运行其脚本。
+/// `agy` 的非交互子命令：在 shell 里运行这些命令时不把终端切到 `agy` TUI 适配器。
+const agySubcommands: &[&str] = &[
+    "acp", "agent", "agents", "changelog", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update",
+];
+
+/// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex` / `agy`，或由 `node` / `bun` 运行其脚本。
 fn agentOf(args: &str) -> Option<Adapter> {
     let mut words = args.split_whitespace();
     let program = baseName(words.next()?);
@@ -100,7 +105,18 @@ fn agentOf(args: &str) -> Option<Adapter> {
     if byName("claude") || (matches!(program, "node" | "bun") && script.contains("claude-code/")) {
         return Some(Adapter::ClaudeCode);
     }
-    byName("codex").then_some(Adapter::Codex)
+    if byName("codex") {
+        return Some(Adapter::Codex);
+    }
+    if program == "agy" && !agySubcommands.contains(&script) {
+        let nonInteractive = std::iter::once(script)
+            .chain(words)
+            .any(|w| matches!(w, "-p" | "--print" | "--prompt" | "-h" | "--help" | "--version") || w.starts_with("--print=") || w.starts_with("--prompt="));
+        if !nonInteractive {
+            return Some(Adapter::Agy);
+        }
+    }
+    None
 }
 
 impl ProcSnapshot {

@@ -500,8 +500,8 @@ impl Flow<'_> {
         let base = self.promptBase();
         self.paste(&words.join(" ")).await?;
         let imageSent = uploaded.files.iter().any(|f| imageExts.iter().any(|e| f.remotePath.to_lowercase().ends_with(e)));
-        if imageSent && self.adapter() == Adapter::ClaudeCode {
-            // 图片路径被识别为附件后输入框出现编号更大的 `[Image #n]`；未确认时保留文字路径
+        if imageSent && matches!(self.adapter(), Adapter::ClaudeCode | Adapter::Agy) {
+            // 图片路径被识别为附件后出现编号更大的 `[Image #n]`（CC）或输入框上方 `N media attached`（agy）；未确认时保留文字路径
             let before = base.map_or(0, |b| b.imageMax);
             let term = self.term;
             let _ = self.waitFor(imageWait, || freshObs(term).prompt.filter(|p| p.imageMax > before)).await?;

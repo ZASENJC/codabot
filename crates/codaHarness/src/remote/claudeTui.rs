@@ -43,4 +43,5 @@ pub(crate) const patterns: Patterns = Patterns {
     pasted: "[pasted text #",
     pastedNumbered: true,
     image: "[image #",
+    mediaAttached: false,
 };

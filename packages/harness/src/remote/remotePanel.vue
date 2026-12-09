@@ -377,6 +377,7 @@ const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
   { launch: "claudeCode", label: "Claude Code" },
   { launch: "codex", label: "Codex" },
+  { launch: "agy", label: "Antigravity" },
 ];
 // 当前主机的跳板路径，显示在连接状态的提示里。
 const selectedJumpPath = computed(() => jumpPathText(session.hosts.value, session.selectedHostId.value));

@@ -1,10 +1,10 @@
 //! CLI 适配器的公共部分（设计 §5.3）：从当前屏文字判定 `AgentView`、对话框与输入框内容。
-//! 各 CLI 的模式串集中放在 `claudeTui.rs` / `codexTui.rs`，这里只放与具体 CLI 无关的版面算法。
+//! 各 CLI 的模式串集中放在 `claudeTui.rs` / `codexTui.rs` / `agyTui.rs`，这里只放与具体 CLI 无关的版面算法。
 //! 不识别的屏幕一律返回 `unknown`，不猜测。
 
 use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, AgentView, DialogKind};
-use super::{claudeTui, codexTui};
+use super::{agyTui, claudeTui, codexTui};
 use sha2::{Digest, Sha256};
 
 /// 对话框选项行下方（页脚提示、主题预览等）允许的非空行数；对话框会替换输入框，有输入框的屏幕不判为对话框。
@@ -47,6 +47,8 @@ pub(crate) struct Patterns {
     pub pastedNumbered: bool,
     /// 图片占位前缀（`[Image #n]`）。
     pub image: &'static str,
+    /// 图片路径粘进输入框后在输入框上方显示 `N media attached` 摘要（`agy`）。
+    pub mediaAttached: bool,
 }
 
 /// 输入框内容。
@@ -79,6 +81,7 @@ fn patternsOf(adapter: Adapter) -> Option<&'static Patterns> {
     match adapter {
         Adapter::ClaudeCode => Some(&claudeTui::patterns),
         Adapter::Codex => Some(&codexTui::patterns),
+        Adapter::Agy => Some(&agyTui::patterns),
         Adapter::Generic => None,
     }
 }
@@ -184,6 +187,35 @@ fn isSpinnerLine(row: &str, p: &Patterns) -> bool {
     verb.chars().next().is_some_and(char::is_alphabetic) && verb.chars().count() <= spinnerVerbMax && !verb.contains(['(', ')', '·'])
 }
 
+fn isPlaceholder(lower: &str, p: &Patterns) -> bool {
+    if p.placeholders.contains(&lower) {
+        return true;
+    }
+    if p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre) && lower.ends_with('"')) {
+        return true;
+    }
+    // 窄终端里 TUI 会把占位文字末尾截成 `...` 或 `…`（如 agy 的 `accept-edits mode: file edits auto-app...`）
+    if let Some(head) = lower.strip_suffix("...").or_else(|| lower.strip_suffix('…'))
+        && head.chars().count() >= 10
+        && p.placeholders.iter().any(|ph| ph.starts_with(head))
+    {
+        return true;
+    }
+    false
+}
+
+/// 输入框上方的媒体附件数量（如 agy 的 `▸ 📎 1 media attached (...)`）。
+fn countMediaAttached(rows: &[&str], top: usize) -> u32 {
+    let mut best = 0u32;
+    for row in &rows[top.saturating_sub(3)..top] {
+        let lower = row.to_lowercase();
+        let Some((before, _)) = lower.split_once(" media attached") else { continue };
+        let Some(num) = before.split_whitespace().last().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        best = best.max(num);
+    }
+    best
+}
+
 fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {
     let mut lines: Vec<String> = Vec::new();
     for (i, row) in rows[span.top + 1..span.bottom].iter().enumerate() {
@@ -195,9 +227,13 @@ fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {
     }
     let text = lines.join("\n");
     let lower = text.trim().to_lowercase();
-    let placeholder = p.placeholders.iter().any(|ph| lower == *ph) || p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre) && lower.ends_with('"'));
+    let placeholder = isPlaceholder(&lower, p);
     let folded = text.to_lowercase();
-    let (pastedMax, imageMax) = (countPlaceholders(&folded, p.pasted, p.pastedNumbered), countPlaceholders(&folded, p.image, true));
+    let pastedMax = countPlaceholders(&folded, p.pasted, p.pastedNumbered);
+    let mut imageMax = countPlaceholders(&folded, p.image, true);
+    if p.mediaAttached {
+        imageMax = imageMax.max(countMediaAttached(rows, span.top));
+    }
     PromptBox { empty: text.trim().is_empty() || placeholder, text, pastedMax, imageMax }
 }
 

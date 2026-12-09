@@ -63,7 +63,8 @@ const browserScript: [&str; 6] = [
 pub struct LinkEnv {
     pub socket: String,
     pub terminal: String,
-    /// 启动 `claudeCode` / `codex` 时经 `coda-launch` 挂上 `coda-local mcp`（开终端时该主机已开启联调）。
+    /// 启动 `claudeCode` / `codex` / `agy` 时经 `coda-launch` 接入远程联调（开终端时该主机已开启联调）；
+    /// `claudeCode` / `codex` 同时自动挂上 `coda-local mcp`，`agy` 1.5 无会话级 MCP 参数，经补齐的 `PATH` 使用 `coda-local` 命令行。
     pub mcp: bool,
 }
 
@@ -149,7 +150,7 @@ pub(crate) fn claudeFlags(model: Option<&str>, effort: Option<&str>) -> Result<S
     Ok(out)
 }
 
-/// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
+/// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` / `agy` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
 /// 前导设置的 `codaLaunch`（联调启动包装的调用前缀，可能为空）由外层 sh 展开，用户 shell 再展开其中的 `$CODA_LINK_BIN`。
 /// `claude` 只用于 `claudeCode`。
@@ -180,6 +181,7 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, cla
             None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude{flags}\""),
         },
         Launch::Codex => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}codex\""),
+        Launch::Agy => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}agy\""),
     })
 }
 

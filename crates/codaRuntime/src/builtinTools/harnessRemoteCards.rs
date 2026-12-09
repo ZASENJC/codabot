@@ -223,6 +223,7 @@ pub(super) async fn openCard(caller: &RemoteCaller, alias: &str, request: &Harne
     let adapter = match request.adapter {
         Adapter::ClaudeCode => "Claude Code",
         Adapter::Codex => "Codex",
+        Adapter::Agy => "Antigravity",
         Adapter::Generic => "普通 shell",
     };
     let persistence = match request.persistence {
