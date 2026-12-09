@@ -3,6 +3,7 @@
 use super::AcpError;
 use super::api::AcpSettings;
 use super::process::runQuickCommand;
+use crate::quota::{AccountQuota, classifyAgyUsageError, parseAgyUsageJson};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use std::time::Duration;
 pub const clientName: &str = "Coda Harness";
 
 const probeTimeout: Duration = Duration::from_secs(6);
+const usageTimeout: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct AgyProbe {
@@ -182,5 +184,32 @@ pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
     Ok(AgyProbe {
         binary: binary.to_path_buf(),
         version,
+    })
+}
+
+/// 运行公开子命令 `agy usage --json` 读取当前官方账号的配额余量（`C-1` 公开参数白名单、`C-3` 凭据零接触）。
+pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota, AcpError> {
+    let out = runQuickCommand(binary, &["usage", "--json"], usageTimeout).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            AcpError::timeout("读取 Antigravity 账号额度超时，请稍后重试")
+        } else {
+            AcpError::unavailable("ACP_USAGE_FAILED", format!("无法执行 agy usage：{err}"))
+        }
+    })?;
+    if !out.success {
+        let (code, message) = classifyAgyUsageError(&out.stderr, &out.stdout);
+        return Err(match code {
+            "ACP_AUTH_REQUIRED" => AcpError::authRequired(message),
+            "AGY_USAGE_UNSUPPORTED" => AcpError::unavailable(code, message),
+            _ => AcpError::badGateway(code, message),
+        });
+    }
+    parseAgyUsageJson(&out.stdout, "acp:agy", tier).map_err(|msg| {
+        let (code, fallback) = classifyAgyUsageError(&out.stderr, &out.stdout);
+        if code == "ACP_AUTH_REQUIRED" {
+            AcpError::authRequired(fallback)
+        } else {
+            AcpError::badGateway("ACP_USAGE_FAILED", msg)
+        }
     })
 }

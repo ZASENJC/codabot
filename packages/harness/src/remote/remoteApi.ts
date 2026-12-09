@@ -1,4 +1,5 @@
 import type {
+  HarnessAccountQuota,
   HarnessCcAdapter,
   HarnessCcAttach,
   HarnessCcCreate,
@@ -56,6 +57,21 @@ export const importHosts = (body: HarnessRemoteImportRequest) => bridge().reques
 export const connectHost = (hostId: string, body: HarnessRemoteConnectRequest) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, body);
 export const verifyHost = (hostId: string) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, { verify: true } satisfies HarnessRemoteConnectRequest);
 export const probeHost = (hostId: string) => bridge().request<HarnessRemoteProbe>("GET", `/hosts/${hostId}/probe`);
+export const fetchHostUsage = (
+  hostId: string,
+  adapter: HarnessCcAdapter,
+  options?: { terminalId?: string; force?: boolean },
+  signal?: AbortSignal,
+) => {
+  const query = [
+    `adapter=${encodeURIComponent(adapter)}`,
+    options?.terminalId ? `terminalId=${encodeURIComponent(options.terminalId)}` : "",
+    options?.force ? "force=1" : "",
+  ]
+    .filter(Boolean)
+    .join("&");
+  return bridge().request<HarnessAccountQuota>("GET", `/hosts/${hostId}/usage?${query}`, undefined, signal);
+};
 export const killSession = (hostId: string, name: string) => bridge().request<unknown>("DELETE", `/hosts/${hostId}/sessions/${name}`);
 export const getFootprint = (hostId: string) => bridge().request<HarnessRemoteFootprint>("GET", `/hosts/${hostId}/footprint`);
 export const getHelper = (hostId: string) => bridge().request<HarnessRemoteHelperStatus>("GET", `/hosts/${hostId}/helper`);

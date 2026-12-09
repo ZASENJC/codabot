@@ -295,7 +295,7 @@ pub struct TerminalView {
 }
 
 /// 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Adapter {
     ClaudeCode,

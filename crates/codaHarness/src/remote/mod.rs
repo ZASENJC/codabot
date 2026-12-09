@@ -66,6 +66,7 @@ mod transcriptTail;
 mod transcriptView;
 mod transport;
 mod uploads;
+mod usage;
 
 pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
 pub use link::{LinkCommandReview, LinkFuture, LinkHost, LinkJudgement, LinkReviewRequest, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
@@ -143,6 +144,10 @@ pub struct RemoteHub {
     pub(crate) attachLock: tokio::sync::Mutex<()>,
     /// `(hostId, sessionId) -> (epoch, 远端会话文件路径)` 内存路径缓存（按连接代次失效，不落盘）。
     pub(crate) transcriptPaths: parking_lot::Mutex<std::collections::HashMap<(String, String), (u64, String)>>,
+    /// `(hostId, adapter) -> 账号额度` 内存缓存（仅驻留内存，不落盘）。
+    pub(crate) usageCache: parking_lot::Mutex<std::collections::HashMap<(String, api::Adapter), crate::quota::AccountQuota>>,
+    /// 串行化远程额度查询，避免并发重复执行远端命令或争抢同一终端。
+    pub(crate) usageLock: tokio::sync::Mutex<()>,
 }
 
 impl RemoteHub {
@@ -173,6 +178,8 @@ impl RemoteHub {
             ccIndex,
             attachLock: tokio::sync::Mutex::new(()),
             transcriptPaths: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            usageCache: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            usageLock: tokio::sync::Mutex::new(()),
         });
         hub.startSync();
         housekeeping::start(&hub);

@@ -13,6 +13,7 @@ use super::tracker::transcriptFor;
 use super::transcript::{TranscriptRef, fileSize, readUsers};
 use super::uploads::pasteWord;
 use super::{RemoteError, RemoteHub};
+use crate::quota::{ClaudeUsageScreenState, inspectClaudeUsageScreen};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -178,6 +179,10 @@ const pickWait: Duration = Duration::from_millis(1000);
 const pickCloseWait: Duration = Duration::from_secs(3);
 /// 直接切换模型：发 `/model` 后等选择器出现的上限。
 const pickerOpenWait: Duration = Duration::from_secs(6);
+/// 查询 Claude Code 额度：发 `/usage` 后等面板打开、加载与关闭的上限。
+const usageOpenWait: Duration = Duration::from_secs(6);
+const usageLoadWait: Duration = Duration::from_secs(12);
+const usageCloseWait: Duration = Duration::from_secs(3);
 /// 调思考强度时 `←` / `→` 至多按几次。
 const effortPressMax: usize = 8;
 
@@ -352,6 +357,97 @@ impl RemoteHub {
         let agent = freshObs(&term).view;
         let (model, effort, models, effortLevels) = switched.map_or((None, None, Vec::new(), None), |s| (Some(s.model), s.effort, s.models, s.effortLevels));
         Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models, effortLevels })
+    }
+
+    /// 在空闲的远端 Claude Code 终端里按需执行 `/usage`、等待面板加载并抓取屏幕文字，随后发送 `Esc` 关闭面板。
+    /// 绝不抢占 Harness 接管中的终端，也不清空真人在输入框里的草稿。
+    pub(super) async fn queryClaudeUsage(self: &Arc<Self>, terminalId: &str) -> Result<String, RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        if term.status() == super::api::TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        if term.agentView().adapter != Adapter::ClaudeCode {
+            return Err(RemoteError::conflict("USAGE_UNSUPPORTED", "该终端不是 Claude Code 会话"));
+        }
+        if !matches!(term.controlView(), ControlView::Human) {
+            return Err(RemoteError::conflict("AGENT_BUSY", "该终端正由 Harness 接管中，暂不能读取 /usage"));
+        }
+        let (lease, _) = term.humanLease();
+        let grant = SendGrant { borrowed: false, dialogApproved: None };
+        let flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: true };
+        term.leaveScrollbackAsHarness(&lease).await?;
+
+        let known = || Some(freshObs(&term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
+        match flow.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(&term).view.state) {
+            AgentState::Idle => {}
+            AgentState::AwaitingHuman => {
+                return Err(RemoteError::conflict("AWAITING_HUMAN", "远端终端正等待对话框确认，处理后再刷新额度"));
+            }
+            _ => {
+                return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在执行中，待回合空闲后再刷新额度"));
+            }
+        }
+        flow.requireEmptyPrompt()?;
+
+        let humanBefore = term.lastHumanInput();
+        flow.command("/usage").await?;
+
+        let openState = flow
+            .waitFor(usageOpenWait, || {
+                let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                (st != ClaudeUsageScreenState::Closed).then_some(st)
+            })
+            .await?;
+
+        let result = match openState {
+            None => Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看")),
+            Some(ClaudeUsageScreenState::Ready) => {
+                let _ = flow.pause(Duration::from_millis(180)).await;
+                Ok(term.screenNow().contents)
+            }
+            Some(ClaudeUsageScreenState::Loading) => {
+                let ready = flow
+                    .waitFor(usageLoadWait, || {
+                        let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                        (st == ClaudeUsageScreenState::Ready).then_some(())
+                    })
+                    .await?;
+                if ready.is_some() {
+                    let _ = flow.pause(Duration::from_millis(180)).await;
+                }
+                Ok(term.screenNow().contents)
+            }
+            Some(ClaudeUsageScreenState::Closed) => {
+                Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看"))
+            }
+        };
+
+        // 只要真人在期间没有自己操作该终端，就发送 Esc 关掉 /usage 浮窗，保持终端干净。
+        if term.lastHumanInput() == humanBefore
+            && lease.valid()
+            && term.status() != super::api::TerminalStatus::Ended
+            && inspectClaudeUsageScreen(&term.screenNow().contents) != ClaudeUsageScreenState::Closed
+        {
+            let _ = flow.write(b"\x1b").await;
+            let closed = flow
+                .waitFor(usageCloseWait, || {
+                    (inspectClaudeUsageScreen(&term.screenNow().contents) == ClaudeUsageScreenState::Closed).then_some(())
+                })
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if !closed && term.lastHumanInput() == humanBefore {
+                let _ = flow.write(b"\x1b").await;
+                let _ = flow
+                    .waitFor(Duration::from_secs(1), || {
+                        (inspectClaudeUsageScreen(&term.screenNow().contents) == ClaudeUsageScreenState::Closed).then_some(())
+                    })
+                    .await;
+            }
+        }
+
+        result
     }
 }
 

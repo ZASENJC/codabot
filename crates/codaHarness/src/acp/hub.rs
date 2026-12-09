@@ -3,7 +3,8 @@
 
 use super::AcpError;
 use super::inject::{InjectOptions, McpInjector};
-use super::agy::{AgyProbe, buildPublicArgs, clientName, probeAgy, resolveAgyBinary};
+use super::agy::{AgyProbe, buildPublicArgs, clientName, fetchAgyUsage, probeAgy, resolveAgyBinary};
+use crate::quota::AccountQuota;
 use super::api::{
     AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
     AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest, AcpElicitRequest,
@@ -496,6 +497,7 @@ const maxHistoryProbes: usize = 512;
 const maxHiddenSessions: usize = 512;
 const probeLoadTimeout: Duration = Duration::from_secs(10);
 const probeCloseTimeout: Duration = Duration::from_secs(5);
+const usageCacheTtlMs: i64 = 30_000;
 
 struct ProbeEntry {
     sawHistory: bool,
@@ -536,6 +538,10 @@ pub struct AcpHub {
     streams: Mutex<HashMap<String, mpsc::Sender<Bytes>>>,
     /// 远程工具包注入实现（由宿主装配；未装配时照常传空 `mcpServers`）。
     injector: Mutex<Option<Arc<dyn McpInjector>>>,
+    /// 官方 `agy usage --json` 内存额度缓存（仅驻留内存，不落盘）。
+    usageCache: Mutex<Option<AccountQuota>>,
+    /// 串行化额度刷新请求，避免连点同时拉起多个 `agy usage` 子进程。
+    usageLock: tokio::sync::Mutex<()>,
 }
 
 impl AcpHub {
@@ -563,6 +569,8 @@ impl AcpHub {
             pendingElicitations: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             injector: Mutex::new(None),
+            usageCache: Mutex::new(None),
+            usageLock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -770,6 +778,7 @@ impl AcpHub {
         if restart {
             self.disconnectAll().await;
             self.historyProbes.lock().clear();
+            *self.usageCache.lock() = None;
             self.meta.lock().probe = None;
             self.meta.lock().lastError = None;
             self.meta.lock().authState = AcpAuthState::Unknown;
@@ -1364,6 +1373,7 @@ impl AcpHub {
         .map_err(|err| mapRpcError("ACP_AUTH_FAILED", err))?;
 
         self.refreshAuthState(&conn).await;
+        *self.usageCache.lock() = None;
         let connected = !conn.isClosed() || self.conns.lock().hasAlive();
         let status = self.buildStatus(connected);
         self.broadcast(AcpStreamEvent::Status {
@@ -1373,6 +1383,53 @@ impl AcpHub {
             ok: status.authState == AcpAuthState::Authenticated,
             status,
         })
+    }
+
+    /// 读取本机官方 `agy` 账号的配额余量（调用公开 `agy usage --json`，不接触凭据；30 秒内默认复用内存缓存）。
+    pub async fn usage(&self, force: bool) -> Result<AccountQuota, AcpError> {
+        if !force
+            && let Some(mut snap) = self.usageCache.lock().clone()
+            && !snap.groups.is_empty()
+            && crate::quota::nowMs().saturating_sub(snap.fetchedAt) < usageCacheTtlMs
+        {
+            snap.cached = true;
+            return Ok(snap);
+        }
+        let _guard = self.usageLock.lock().await;
+        if !force
+            && let Some(mut snap) = self.usageCache.lock().clone()
+            && !snap.groups.is_empty()
+            && crate::quota::nowMs().saturating_sub(snap.fetchedAt) < usageCacheTtlMs
+        {
+            snap.cached = true;
+            return Ok(snap);
+        }
+        let configuredPath = self.settings.lock().agyPath.clone();
+        let knownBinary = self.meta.lock().probe.as_ref().map(|p| p.binary.clone());
+        let tier = self.meta.lock().tier.as_ref().map(|t| t.name.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            let binary = match knownBinary {
+                Some(path) if path.is_file() => path,
+                _ => resolveAgyBinary(&configuredPath)?,
+            };
+            fetchAgyUsage(&binary, tier)
+        })
+        .await
+        .map_err(|_| AcpError::unavailable("ACP_USAGE_FAILED", "读取 Antigravity 额度任务被中断"))?;
+        match result {
+            Ok(quota) => {
+                if !quota.groups.is_empty() {
+                    *self.usageCache.lock() = Some(quota.clone());
+                }
+                Ok(quota)
+            }
+            Err(err) => {
+                if err.code == Some("ACP_AUTH_REQUIRED") {
+                    *self.usageCache.lock() = None;
+                }
+                Err(err)
+            }
+        }
     }
 
     pub async fn listSessions(

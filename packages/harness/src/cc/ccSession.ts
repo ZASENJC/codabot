@@ -1276,6 +1276,23 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 正在直接切换模型或思考强度：期间选择器不在中栏弹卡片。 */
   const switchingModel = ref(false);
+  /** 正在按需读取某主机 Claude Code `/usage` 面板：期间暂不把瞬时 `/usage` 浮窗当中栏对话框提示。 */
+  const checkingUsageHosts = reactive<Record<string, number>>({});
+
+  function markCheckingUsage(hostId: string, active: boolean) {
+    if (!hostId) return;
+    if (active) {
+      checkingUsageHosts[hostId] = (checkingUsageHosts[hostId] ?? 0) + 1;
+    } else {
+      const next = (checkingUsageHosts[hostId] ?? 0) - 1;
+      if (next <= 0) delete checkingUsageHosts[hostId];
+      else checkingUsageHosts[hostId] = next;
+    }
+  }
+
+  function isCheckingUsage(hostId: string | undefined): boolean {
+    return Boolean(hostId && (checkingUsageHosts[hostId] ?? 0) > 0);
+  }
 
   /**
    * 直接切换模型与（或）思考强度（§6.6）：后端打开 `/model`、移到目标、`←` / `→` 调强度、按 `s`（只改本会话）。
@@ -1565,7 +1582,7 @@ export function createCcStore(remote: RemoteSession) {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, sendingKeys, drafts, replacements, pendingFirst,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
-    select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
+    select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
     terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };

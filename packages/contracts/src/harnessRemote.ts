@@ -1660,6 +1660,8 @@ export interface HarnessCcHistoryBatchGroup {
   hasMore?: boolean;
 }
 
+export type { HarnessAccountQuota, HarnessQuotaBucket, HarnessQuotaGroup } from "./harnessAcp";
+
 export interface HarnessCcHistoryBatch {
   groups: HarnessCcHistoryBatchGroup[];
   /** 本次远端扫描耗时（毫秒），供前端自适应并发调度参考。 */

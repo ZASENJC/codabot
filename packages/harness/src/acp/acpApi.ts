@@ -7,6 +7,7 @@ import type {
   AcpSetConfigResponse,
   AcpSettingsUpdateRequest,
   AcpStatusResponse,
+  HarnessAccountQuota,
 } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 
@@ -16,6 +17,9 @@ const req = <T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?
 
 export const fetchAcpStatus = (connect = true, signal?: AbortSignal) =>
   req<AcpStatusResponse>("GET", `/status?connect=${connect ? "1" : "0"}`, undefined, signal);
+
+export const fetchAcpUsage = (force = false, signal?: AbortSignal) =>
+  req<HarnessAccountQuota>("GET", `/usage${force ? "?force=1" : ""}`, undefined, signal);
 
 export const updateAcpSettings = (patch: AcpSettingsUpdateRequest) =>
   req<AcpStatusResponse>("PATCH", "/settings", patch);

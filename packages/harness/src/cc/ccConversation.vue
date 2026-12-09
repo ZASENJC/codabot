@@ -149,7 +149,7 @@
             <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
           </div>
         </div>
-        <div v-else-if="awaiting && !store.switchingModel.value" class="ccAwait" data-quote-skip="1" role="alert">
+        <div v-else-if="awaiting && !store.switchingModel.value && !checkingUsage" class="ccAwait" data-quote-skip="1" role="alert">
           <icon-alert-triangle :size="15" aria-hidden="true" />
           <span>需要在终端作答：{{ dialogLabel }}</span>
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
@@ -520,6 +520,8 @@ const emit = defineEmits<{
   /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
   switchToLocalAgy: [];
   sessionCreated: [sessionId: string];
+  /** 草稿态选中的远程主机变化，供顶栏账号额度控件同步。 */
+  draftHostChange: [hostId: string];
 }>();
 
 const {
@@ -578,6 +580,7 @@ const conv = computed(() => props.store.activeConversation.value);
 const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
 const meta = computed(() => conv.value?.meta ?? {});
 const working = computed(() => terminal.value?.agent.state === "working");
+const checkingUsage = computed(() => props.store.isCheckingUsage(session.value?.hostId));
 const awaiting = computed(() => terminal.value?.agent.state === "awaitingHuman" && props.store.startPhase.value !== "blocked");
 const idle = computed(() => terminal.value?.agent.state === "idle" && !ended.value);
 const ended = computed(() => Boolean(session.value) && (!terminal.value || terminal.value.status === "ended"));
@@ -709,7 +712,7 @@ const terminalOnlyDialogs = new Set(["trust", "signIn", "onboarding"]);
 const answering = ref(false);
 
 const dialogCard = computed(() => {
-  if (!awaiting.value) return null;
+  if (!awaiting.value || checkingUsage.value) return null;
   const dialog = conv.value?.live?.dialog;
   // 自己在直接切换模型时，选择器是后端开的、马上会关，不弹卡片
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
@@ -1137,9 +1140,14 @@ function restoreLocation() {
 }
 
 watch(() => [props.directory, remote.hosts.value.length] as const, restoreLocation, { immediate: true });
-watch(draftHostId, (hostId, previous) => {
-  if (previous && hostId !== previous) draftCwd.value = defaultCwd(hostId);
-});
+watch(
+  draftHostId,
+  (hostId, previous) => {
+    if (previous && hostId !== previous) draftCwd.value = defaultCwd(hostId);
+    emit("draftHostChange", hostId);
+  },
+  { immediate: true },
+);
 
 const draftReady = computed(() => hostConnected(draftHostId.value) && draftCwd.value.startsWith("/"));
 const draftHint = computed(() => {

@@ -41,6 +41,7 @@ impl RemoteHub {
         self.connections.disconnect(hostId).await;
         self.hosts.delete(hostId).await?;
         self.connections.forget(hostId);
+        self.clearHostUsageCache(hostId);
         Ok(())
     }
 

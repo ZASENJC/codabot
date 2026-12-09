@@ -326,6 +326,20 @@
                 </button>
               </div>
 
+              <!-- 外部内核账号额度胶囊（本机 ACP、远程 Antigravity、远程 Claude Code） -->
+              <accountQuotaPopover
+                v-if="!isGuidePreview && currentDirectory && !agentState.parentFile && activeQuotaKernel"
+                :kernel="activeQuotaKernel"
+                :acpAvailable="acpKernelAvailable"
+                :acpAuthRequired="acpAuthRequired"
+                :acpTier="activeAcpTier"
+                :hostId="activeQuotaHostId"
+                :hostAlias="activeQuotaHostAlias"
+                :hostConnected="activeQuotaHostConnected"
+                :terminalId="activeQuotaTerminalId"
+                :activeModel="activeQuotaModel"
+                :ccStore="ccStore" />
+
               <gitBranchPicker
                 v-if="gitSummary.isRepo"
                 :directory="displayDirectory"
@@ -395,7 +409,8 @@
                 :localAgyAvailable="acpKernelAvailable"
                 @openTerminal="openCcTerminal"
                 @openRemote="openRemoteForCc"
-                @switchToLocalAgy="selectKernel('acp:agy', true)" />
+                @switchToLocalAgy="selectKernel('acp:agy', true)"
+                @draftHostChange="ccDraftHostId = $event" />
               <selectionQuoteMenu
                 :root="piStageRef"
                 :active="appMode === 'harness' && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
@@ -757,6 +772,7 @@ import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
+import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
 import { formatQuoteBlock } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
@@ -1044,6 +1060,44 @@ const acpAuthRequired = computed(() =>
 );
 const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
   preferredAgyKernel.value ?? (acpKernelAvailable.value ? "acp:agy" : "tui:agy"),
+);
+
+const ccDraftHostId = ref("");
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli"> | null>(() =>
+  activeKernel.value === "codacli" ? null : activeKernel.value,
+);
+const activeQuotaHostId = computed(() => {
+  if (!isRemoteTuiKernel(activeKernel.value)) return "";
+  if (ccStore.activeSession.value?.hostId) return ccStore.activeSession.value.hostId;
+  if (ccDraftHostId.value) return ccDraftHostId.value;
+  return currentMirror.value?.binding.hostId || remoteSession.selectedHostId.value || remoteSession.hosts.value[0]?.hostId || "";
+});
+const activeQuotaHostAlias = computed(() => {
+  const id = activeQuotaHostId.value;
+  return id ? remoteSession.hosts.value.find(item => item.hostId === id)?.alias ?? "" : "";
+});
+const activeQuotaHostConnected = computed(() => {
+  const id = activeQuotaHostId.value;
+  return Boolean(id && remoteSession.hostStates.value[id]?.status === "connected");
+});
+const activeQuotaTerminalId = computed(() => {
+  if (activeKernel.value !== "tui:claudeCode") return undefined;
+  const term = ccStore.activeTerminal.value;
+  return term && term.status !== "ended" ? term.terminalId : undefined;
+});
+const activeQuotaModel = computed(() => {
+  if (activeKernel.value === "acp:agy") {
+    const opt = acpStore.activeSession.value?.configOptions.find(item => item.category === "model" || item.id === "model");
+    return opt?.currentValue ?? "";
+  }
+  if (isRemoteTuiKernel(activeKernel.value)) {
+    const conv = ccStore.activeConversation.value;
+    return conv?.live?.model || conv?.meta.model || ccStore.activeSession.value?.model || "";
+  }
+  return "";
+});
+const activeAcpTier = computed(() =>
+  acpStore.activeSession.value?.tier?.name || acpStore.status.value?.tier?.name || "",
 );
 
 watch(

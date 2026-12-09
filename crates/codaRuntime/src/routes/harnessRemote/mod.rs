@@ -67,6 +67,7 @@ pub(super) enum Op {
     TerminalInput,
     TerminalResize,
     HostProbe,
+    HostUsage,
     SessionKill,
     Footprint,
     FootprintClear,
@@ -199,6 +200,7 @@ impl Op {
             }
             ("GET", ["cc", "sessions", id, "conversation"]) if validId(id) => Self::CcConversation,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
+            ("GET", ["hosts", id, "usage"]) if validId(id) => Self::HostUsage,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("GET", ["hosts", id, "selfcheck"]) if validId(id) => Self::SelfCheck,
@@ -638,6 +640,24 @@ pub(super) async fn handle(
             data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::HostUsage => {
+            let adapter = match queryParam(parts, "adapter") {
+                Some("agy") => Adapter::Agy,
+                Some("claudeCode") => Adapter::ClaudeCode,
+                _ => return Err(invalidBody()),
+            };
+            let terminalId = match queryParam(parts, "terminalId").filter(|v| !v.is_empty()) {
+                Some(raw) if validId(&raw.to_ascii_lowercase()) => Some(raw.to_ascii_lowercase()),
+                Some(_) => return Err(invalidBody()),
+                None => None,
+            };
+            let force = queryParam(parts, "force") == Some("1");
+            data(
+                &hub.hostUsage(&idAt(parts, 1)?, adapter, terminalId.as_deref(), force)
+                    .await
+                    .map_err(remoteFail)?,
+            )
+        }
         Op::SelfCheck => data(&hub.selfHostCheck(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::SessionKill => {
             hub.killSession(&idAt(parts, 1)?, &idAt(parts, 3)?).await.map_err(remoteFail)?;

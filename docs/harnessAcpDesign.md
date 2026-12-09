@@ -46,7 +46,7 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 
 | 编号 | 合规红线 | 官方边界依据 | 本仓库硬性工程落实 |
 | --- | --- | --- | --- |
-| `C-1` | **仅调用未修改官方 `agy` 与公开参数白名单** | 仅允许调用未修改的官方运行程序与公开接口 | 只启动用户本机自行安装的 `agy`（不打包、不分发、不 patch 二进制）；参数严格白名单：`acp`、`--add-dir`、`--agent`、`--sandbox`、`--process-per-session`、`--log-file`、`--disable-telemetry`、`--login`，以及只在主人明确开启「完全访问」并确认后才附加的 `--dangerously-skip-permissions`（`A-D12`）。源码硬性禁止传入内部/调试旗标（如 `--cloud_code_endpoint`、`--use_stubby_auth`、`--is_google3_workspace`、`--override_user_agent_name`、`--worker`） |
+| `C-1` | **仅调用未修改官方 `agy` 与公开参数白名单** | 仅允许调用未修改的官方运行程序与公开接口 | 只启动用户本机自行安装的 `agy`（不打包、不分发、不 patch 二进制）；参数严格白名单：`acp`、`usage`、`--json`、`--add-dir`、`--agent`、`--sandbox`、`--process-per-session`、`--log-file`、`--disable-telemetry`、`--login`，以及只在主人明确开启「完全访问」并确认后才附加的 `--dangerously-skip-permissions`（`A-D12`）。源码硬性禁止传入内部/调试旗标（如 `--cloud_code_endpoint`、`--use_stubby_auth`、`--is_google3_workspace`、`--override_user_agent_name`、`--worker`） |
 | `C-2` | **如实申报 `clientInfo`，绝不伪装白名单 IDE** | ACP `initialize` 握手的 `clientInfo` 为标准协议自报字段，**无需向 Google 申请或注册审核**；官方仅对白名单 IDE（Zed、JetBrains、Android Studio、Xcode）开放第三方模型，所有合法 ACP 客户端均可用账号下的 Gemini 模型 | `initialize` 固定如实发送 `{"name": "Coda Harness", "version": "<codaVersion>"}`；**严禁**冒充白名单 IDE 名称或改写 User-Agent 试图解锁第三方模型；前端模型选择器如实展示 `agy acp` 返回的模型清单并简明提示来源 |
 | `C-3` | **凭据零接触、零提取、零代管** | 严禁读取、抓取或复制 Antigravity OAuth Token 供外部程序使用 | Coda Rust 宿主**绝不读取** `~/.gemini/` 或 `~/.gemini/antigravity-cli/` 下的任何认证文件或令牌，也不将其写入 `coda_core::credentials::Vault`；认证全程委派 `agy`，仅在收到 `-32000` 时调用官方 ACP 认证方法（`oauth-personal`、`oauth-business`、`terminal-login`）由用户在浏览器或终端完成登录；不在 `settings.json` 存储 `GEMINI_API_KEY` |
 | `C-4` | **绝不把 `agy` 用作底层模型代理** | 严禁绕过官方 Agent 回路将运行时改造成 raw model proxy | `agy` 在 Coda 中始终作为**完整官方 Agent** 运行（保留其自身提示词、工具循环与会话）；**严禁接入** `coda_core::offlineProviders` / `modelProxy`；不向 `codacli`、Coda Bot 定时/后台任务、群聊连接器、Science 圆桌或对外 `/mcp` 暴露 |
@@ -195,6 +195,7 @@ sequenceDiagram
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/harness/acp/status` | 探测 `agy` 安装路径与版本、返回当前连接态、认证态、可用认证方式与生效参数摘要 |
+| `GET /api/harness/acp/usage` | 按需调用公开子命令 `agy usage --json` 返回当前官方账号各模型分组与时间窗剩余额度（不接触凭据，30 秒内存缓存，支持 `?force=1` 强制刷新） |
 | `PATCH /api/harness/acp/settings` | 更新非机密设置（`agyPath`、`sandbox`、`remoteToolkit`、`workspaceToolkit`、`fullAccess`）；进程参数变化时重启 `agy` |
 | `POST /api/harness/acp/auth` | 触发官方 ACP 认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） |
 | `POST /api/harness/acp/sessions/list` | 列出指定已校验 `directory` 下的 `agy` 历史会话 |
@@ -229,7 +230,7 @@ sequenceDiagram
 ### 6.1 会话面板内切换交互（`A-D4`、`A-D5`）
 
 1. **中栏顶栏 `stageTopBar` 右侧（`packages/harness/src/harnessPage.vue`）**：
-   - 当本机轻量探测确认已安装官方 `agy`（`status.available === true`）时，在 Git 分支选择器旁常驻同等尺度（`26px` 高、无边框 `--uiFillSubtle` 胶囊）的内核切换控件（TV3 起除 `Coda` 用文字外，外部内核改为图标标志 `[ Coda | Antigravity 标志 | Claude Code 标志 ]`，不使用弹层）；本机未安装 `agy` 时不显示 Antigravity 图标、不拉起常驻子进程。
+   - 当本机轻量探测确认已安装官方 `agy`（`status.available === true`）时，在 Git 分支选择器旁常驻同等尺度（`26px` 高、无边框 `--uiFillSubtle` 胶囊）的内核切换控件（TV3 起除 `Coda` 用文字外，外部内核改为图标标志 `[ Coda | Antigravity 标志 | Claude Code 标志 ]`，不使用弹层）；本机未安装 `agy` 时不显示 Antigravity 图标、不拉起常驻子进程。处于 `acp:agy`（或远程 `tui:agy` / `tui:claudeCode`）时，内核切换条旁并列展示同高紧凑「账号额度」胶囊，点击展开弹层按需查询各模型分组与时间窗剩余比例及重置倒计时（不后台轮询、不落盘）。
    - **已安装但未登录提示**：检测到 `authState === "authRequired"` 时，滑块右侧 `Antigravity` 旁亮起琥珀提示点，中栏展示居中的官方账号登录引导卡（含本机版本与未登录状态徽章、一键触发官方 OAuth / 企业登录、终端 `agy --login` 后刷新状态与切回 Coda 入口）。
    - **新对话草稿态（尚未发送首条消息）**：点击滑块即时无损切换当前草稿使用的内核与底部模型选择器。左栏不为草稿加占位条目（由所在工程行显示为选中），再点新建对话回到同一份草稿；两种内核的输入框草稿都按「工程 + 会话」记在本次运行内，切换会话、工程、内核或离开 Harness 页面再回来都会填回。
    - **已有历史的会话**：滑块高亮当前会话所属内核；点击另一侧直接以目标内核开启新对话（原历史会话完整留在左栏），绝不将两套独立历史混写进同一会话。

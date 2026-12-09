@@ -181,6 +181,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - 切换条为 `[ Coda | Antigravity 标志 | Claude Code 标志 ]`。Coda 保持文字；`agy` 改为 `acp/antigravityLogo.svg`；CC 用 `claudecode` 标志（取自已有依赖 `@lobehub/icons-static-svg`，经宿主 `modelIcon` 或像 Antigravity 那样随包放一份）。标志 16px、与胶囊同高，`title` 与 `aria-label` 给全名（「Antigravity」「Claude Code」）；`agy` 未登录的提示点保留在标志角上。
 - 显示规则：`agy` 段沿用「探测到本机 `agy` 才显示」；CC 段常驻（MVP 中即远程，没有主机时草稿态引导添加主机）；只剩 Coda 一段时整条隐藏。滑块、子代理与引导预览下的隐藏规则不变。
 - 内核标识新增 `tui:claudeCode`（`HarnessKernelId` 与 `HarnessAgentHistory.kernel`）；与 `agy` 一样单会话固定单内核，草稿态可切，已有会话不可切。
+- 顶栏账号额度胶囊：处于 `acp:agy`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
 
 ### 6.2 新建与左栏（`TV-D11`）
 
@@ -234,7 +235,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - **只读定位到的文件**：跟读与按需读取只接受 `tracker.rs` 定位到、且在 CC 会话目录下的路径（§4.3）。
 - **不落本机**：会话内容只在内存里按会话有界缓存（默认最多 2000 个条目，超出丢最旧的），关掉中栏即释放；不写本机磁盘，不进日志；本机只存 §6.2 的元数据索引。
 - **渲染安全**：经宿主 `messageMarkdown`（`remote-images=false`），HTML 不执行；网址走现有 `openRemoteUrl` 确认；图片只在点开时经路由取并限制大小。
-- **路由守卫**：新增 11 条路由与既有 80 条一样登记 `relayLocalOnly` / `pairedLocalOnly` 并过严格本机守卫（`/api/harness/remote/*` 现共 91 条已实现，其中该 11 条待补登 `frontendApi.json`），远程中继与配对设备不可用。
+- **路由守卫**：新增远程会话视图与账号额度路由均与既有远程路由一样登记 `relayLocalOnly` / `pairedLocalOnly` 并过严格本机守卫，远程中继与配对设备不可用。
 - **污点不变**：中栏内容不进本机模型上下文；Harness 读远端会话仍只经 `vpsAgentTranscript` 并按原规则带污点。
 - **控制权**：中栏发送与真人按键同权，不能绕过 Harness 接管的收回语义，也不会替 Harness 免授权卡。
 
