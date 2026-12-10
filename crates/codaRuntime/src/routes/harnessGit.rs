@@ -112,6 +112,7 @@ async fn runGitWithOptions(
     killOnStdoutCap: bool,
 ) -> Result<GitOutput, GitRunError> {
     let safetyArgs = [
+        "--literal-pathspecs",
         "-c",
         "core.quotepath=false",
         "-c",
@@ -581,8 +582,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         let Some(relPath) = stripPrefixPath(&rawPath, &prefix) else {
             continue;
         };
-        let oldRelPath = rawOldPath
-            .and_then(|old| stripPrefixPath(&old, &prefix).or(Some(old.replace('\\', "/"))));
+        let oldRelPath = rawOldPath.and_then(|old| stripPrefixPath(&old, &prefix));
 
         if entries.len() >= maxStatusEntries {
             truncated = true;
@@ -753,6 +753,7 @@ fn buildUntrackedDiff(root: &Path, relPath: &str) -> Result<Value, Fail> {
 async fn runGitDiff(
     root: &Path,
     relPath: &str,
+    oldPath: Option<&str>,
     extraArgs: &[&str],
 ) -> Result<GitOutput, GitRunError> {
     let mut args = vec![
@@ -764,16 +765,27 @@ async fn runGitDiff(
         "--unified=3",
     ];
     args.extend_from_slice(extraArgs);
+    let hasOld = oldPath.is_some_and(|old| !old.is_empty() && old != relPath);
+    if hasOld {
+        args.push("-M");
+    }
     args.push("--");
+    if let Some(old) = oldPath.filter(|old| !old.is_empty() && *old != relPath) {
+        args.push(old);
+    }
     args.push(relPath);
     runGit(root, &args, maxDiffBytes).await
 }
 
 async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
     let query = queryMap(parts);
-    strictObject(&query, &["directory", "path", "scope"])?;
+    strictObject(&query, &["directory", "path", "oldPath", "scope"])?;
     let directory = text(&query, "directory", 1, 4096)?;
     let rawPath = text(&query, "path", 1, 2048)?;
+    let rawOldPath = match query.get("oldPath") {
+        None => None,
+        Some(_) => Some(text(&query, "oldPath", 1, 2048)?),
+    };
     let scope = match query.get("scope") {
         None => "all",
         Some(Value::String(s)) if matches!(s.as_str(), "all" | "staged" | "unstaged") => s.as_str(),
@@ -786,9 +798,24 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
         return Err(invalidField("path"));
     }
     let relPath = segments.join("/");
+    let oldRelPath = match rawOldPath {
+        None => None,
+        Some(rawOld) => {
+            let oldSegments = fsPath::normalize(rawOld)?;
+            if oldSegments.is_empty() {
+                return Err(invalidField("oldPath"));
+            }
+            Some(oldSegments.join("/"))
+        }
+    };
+    let diffOldPath = if scope == "unstaged" {
+        None
+    } else {
+        oldRelPath.as_deref()
+    };
 
-    // 检查是否未跟踪文件（staged 视图下不展示未跟踪文件）。
-    if scope != "staged" {
+    // 检查是否未跟踪文件（staged 视图或携带重命名旧路径时不走未跟踪判定）。
+    if scope != "staged" && oldRelPath.is_none() {
         let untrackedCheck = runGit(
             &root,
             &["ls-files", "--others", "--exclude-standard", "--", &relPath],
@@ -810,18 +837,18 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
     }
 
     let diffOut = match scope {
-        "staged" => runGitDiff(&root, &relPath, &["--cached"]).await,
-        "unstaged" => runGitDiff(&root, &relPath, &[]).await,
+        "staged" => runGitDiff(&root, &relPath, diffOldPath, &["--cached"]).await,
+        "unstaged" => runGitDiff(&root, &relPath, None, &[]).await,
         _ => {
             let hasHead = runGit(&root, &["rev-parse", "--verify", "--quiet", "HEAD"], 1024)
                 .await
                 .is_ok_and(|out| out.code == Some(0));
             if hasHead {
-                runGitDiff(&root, &relPath, &["HEAD"]).await
+                runGitDiff(&root, &relPath, diffOldPath, &["HEAD"]).await
             } else {
-                match runGitDiff(&root, &relPath, &["--cached"]).await {
+                match runGitDiff(&root, &relPath, diffOldPath, &["--cached"]).await {
                     Ok(staged) if !staged.stdout.is_empty() => Ok(staged),
-                    Ok(_) => runGitDiff(&root, &relPath, &[]).await,
+                    Ok(_) => runGitDiff(&root, &relPath, None, &[]).await,
                     Err(err) => Err(err),
                 }
             }
