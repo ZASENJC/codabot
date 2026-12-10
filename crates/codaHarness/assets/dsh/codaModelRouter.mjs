@@ -130,6 +130,17 @@ function cleanModel(raw) {
   }
 }
 
+/** 从没见过的模型：只为续接兜底，名字用模型 ID，思考档位全开（实际能否生成由模型桥决定）。 */
+function unknownModel(provider, id) {
+  return {
+    provider,
+    id,
+    name: id,
+    inputModalities: ['text'],
+    reasoning: { efforts: Object.entries(levelNames).map(([level, name]) => ({ id: level, name })) },
+  }
+}
+
 /** dsh 的 `resolveModel` 结果。 */
 function resolvedModel(provider, model) {
   return {
@@ -406,11 +417,11 @@ export function apply(ctx, config) {
         inputModalities: [...model.inputModalities],
       }))
     },
-    // 目录里没有的模型：见过的按记住的元数据回答（tombstone），从没见过的宽松返回。
-    // 这样所选模型从目录消失后，设过思考强度的会话仍能续接，请求由模型桥以 403 拒绝。
+    // 目录里没有的模型：见过的按记住的元数据回答（tombstone）；从没见过的（例如续接一个模型已下架的旧会话）宽松返回，
+    // 并声明全部思考档位，免得 dsh 因会话里记着的强度拒绝续接。请求照样由模型桥以 403 拒绝，主人重选即可。
     async resolveModel(provider, model) {
       const found = (catalog[provider] ?? []).find((item) => item.id === model) ?? remembered.get(`${provider}\0${model}`)
-      return found ? resolvedModel(provider, found) : { provider, id: model, name: model }
+      return found ? resolvedModel(provider, found) : unknownModel(provider, model)
     },
     async prepareCall(provider, model, _signal) {
       return { model: await adapter.resolveModel(provider, model), stream: (options) => generate(options) }
