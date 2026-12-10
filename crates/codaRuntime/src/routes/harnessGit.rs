@@ -4,9 +4,8 @@
 //! 与 `workspace::resolveWorkspace`，不经 shell 拼接命令、禁用外部 diff/fsmonitor 钩子、
 //! 读操作禁用可选锁文件（`GIT_OPTIONAL_LOCKS=0`）、分支切换校验本机主人与租约并兼容 Windows WSL UNC 目录。
 use super::{
-    Caller, Control, Fail, Out,
-    files::fsPath,
-    input, invalidField, queryMap, strictObject, text, trimmed,
+    Caller, Control, Fail, Out, files::fsPath, input, invalidField, queryMap, strictObject, text,
+    trimmed,
 };
 use crate::turn::TurnError;
 use axum::{
@@ -18,13 +17,14 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
 const gitTimeout: Duration = Duration::from_secs(10);
+const gitSwitchTimeout: Duration = Duration::from_secs(300);
 const maxStatusEntries: usize = 1000;
 const maxStatusBytes: usize = 2 * 1024 * 1024;
 const maxBranchEntries: usize = 500;
@@ -76,6 +76,7 @@ enum GitRunError {
 async fn readCapped<R: AsyncReadExt + Unpin>(
     mut reader: R,
     limit: usize,
+    drainUntilEof: bool,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -85,13 +86,19 @@ async fn readCapped<R: AsyncReadExt + Unpin>(
         if n == 0 {
             break;
         }
+        if truncated {
+            continue;
+        }
         let remaining = limit.saturating_sub(out.len());
         if n > remaining {
             out.extend_from_slice(&buf[..remaining]);
             truncated = true;
-            break;
+            if !drainUntilEof {
+                break;
+            }
+        } else {
+            out.extend_from_slice(&buf[..n]);
         }
-        out.extend_from_slice(&buf[..n]);
     }
     Ok((out, truncated))
 }
@@ -101,6 +108,8 @@ async fn runGitWithOptions(
     args: &[&str],
     maxStdout: usize,
     disableOptionalLocks: bool,
+    timeout: Duration,
+    killOnStdoutCap: bool,
 ) -> Result<GitOutput, GitRunError> {
     let safetyArgs = [
         "-c",
@@ -175,16 +184,36 @@ async fn runGitWithOptions(
     let jobRef = job.as_ref();
 
     let ioTask = async {
-        let ((stdout, truncated), (stderr, _stderrTrunc)) = tokio::try_join!(
-            readCapped(stdoutPipe, maxStdout),
-            readCapped(stderrPipe, maxStderrBytes),
-        )?;
-        if truncated {
-            #[cfg(windows)]
-            if let Some(job) = jobRef {
-                let _ = job.terminate();
+        // 始终排空 stderr 至 EOF 避免提前关管道触发 SIGPIPE/EPIPE；`killOnStdoutCap` 为假时 stdout 同样排空至 EOF 且不强杀误报成功。
+        let mut stdoutRes = None;
+        let mut stderrRes = None;
+        let mut stdoutDone = false;
+        let mut stderrDone = false;
+        let mut stdoutFut = std::pin::pin!(readCapped(stdoutPipe, maxStdout, !killOnStdoutCap));
+        let mut stderrFut = std::pin::pin!(readCapped(stderrPipe, maxStderrBytes, true));
+        while !stdoutDone || !stderrDone {
+            tokio::select! {
+                res = &mut stdoutFut, if !stdoutDone => {
+                    stdoutDone = true;
+                    let (out, truncated) = res?;
+                    if truncated && killOnStdoutCap {
+                        #[cfg(windows)]
+                        if let Some(job) = jobRef {
+                            let _ = job.terminate();
+                        }
+                        let _ = child.kill().await;
+                    }
+                    stdoutRes = Some((out, truncated));
+                }
+                res = &mut stderrFut, if !stderrDone => {
+                    stderrDone = true;
+                    stderrRes = Some(res?);
+                }
             }
-            let _ = child.kill().await;
+        }
+        let (stdout, truncated) = stdoutRes.unwrap_or_default();
+        let (stderr, _stderrTrunc) = stderrRes.unwrap_or_default();
+        if truncated && killOnStdoutCap {
             let _ = child.wait().await;
             return Ok::<_, io::Error>(GitOutput {
                 code: Some(0),
@@ -198,11 +227,11 @@ async fn runGitWithOptions(
             code: status.code(),
             stdout,
             stderr,
-            truncated: false,
+            truncated,
         })
     };
 
-    match tokio::time::timeout(gitTimeout, ioTask).await {
+    match tokio::time::timeout(timeout, ioTask).await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(_)) => {
             #[cfg(windows)]
@@ -226,7 +255,7 @@ async fn runGitWithOptions(
 }
 
 async fn runGit(dir: &Path, args: &[&str], maxStdout: usize) -> Result<GitOutput, GitRunError> {
-    runGitWithOptions(dir, args, maxStdout, true).await
+    runGitWithOptions(dir, args, maxStdout, true, gitTimeout, true).await
 }
 
 #[derive(Default)]
@@ -256,7 +285,9 @@ fn parseBranchHeader(raw: &str) -> BranchInfo {
         return info;
     }
     let (headPart, trackPart) = match header.rfind(" [") {
-        Some(idx) if header.ends_with(']') => (&header[..idx], Some(&header[idx + 2..header.len() - 1])),
+        Some(idx) if header.ends_with(']') => {
+            (&header[..idx], Some(&header[idx + 2..header.len() - 1]))
+        }
         _ => (header, None),
     };
     if let Some((local, remote)) = headPart.split_once("...") {
@@ -302,7 +333,9 @@ fn parseNumstatZ(bytes: &[u8]) -> HashMap<String, DiffStat> {
         let mut parts = line.splitn(3, '\t');
         let Some(addStr) = parts.next() else { continue };
         let Some(delStr) = parts.next() else { continue };
-        let Some(pathPart) = parts.next() else { continue };
+        let Some(pathPart) = parts.next() else {
+            continue;
+        };
         let stat = if addStr == "-" || delStr == "-" {
             DiffStat {
                 added: 0,
@@ -420,12 +453,22 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
 
     let statusOut = runGit(
         &root,
-        &["status", "--porcelain=v1", "-b", "-z", "--untracked-files=all", "--", "."],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-b",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ],
         maxStatusBytes,
     )
     .await
     .map_err(|err| match err {
-        GitRunError::Timeout => TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 状态超时").into(),
+        GitRunError::Timeout => {
+            TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 状态超时").into()
+        }
         _ => super::unavailable(),
     })?;
     if statusOut.code != Some(0) {
@@ -447,7 +490,17 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         let mut merged = HashMap::new();
         if let Ok(staged) = runGit(
             &root,
-            &["diff", "--numstat", "-z", "--relative", "--cached", "--no-ext-diff", "--no-textconv", "--", "."],
+            &[
+                "diff",
+                "--numstat",
+                "-z",
+                "--relative",
+                "--cached",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
             maxStatusBytes,
         )
         .await
@@ -457,7 +510,16 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         }
         if let Ok(unstaged) = runGit(
             &root,
-            &["diff", "--numstat", "-z", "--relative", "--no-ext-diff", "--no-textconv", "--", "."],
+            &[
+                "diff",
+                "--numstat",
+                "-z",
+                "--relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
             maxStatusBytes,
         )
         .await
@@ -474,7 +536,17 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
     } else {
         match runGit(
             &root,
-            &["diff", "--numstat", "-z", "--relative", "--no-ext-diff", "--no-textconv", "HEAD", "--", "."],
+            &[
+                "diff",
+                "--numstat",
+                "-z",
+                "--relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+                ".",
+            ],
             maxStatusBytes,
         )
         .await
@@ -509,7 +581,8 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         let Some(relPath) = stripPrefixPath(&rawPath, &prefix) else {
             continue;
         };
-        let oldRelPath = rawOldPath.and_then(|old| stripPrefixPath(&old, &prefix).or(Some(old.replace('\\', "/"))));
+        let oldRelPath = rawOldPath
+            .and_then(|old| stripPrefixPath(&old, &prefix).or(Some(old.replace('\\', "/"))));
 
         if entries.len() >= maxStatusEntries {
             truncated = true;
@@ -728,9 +801,10 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
         {
             let rootClone = root.clone();
             let relClone = relPath.clone();
-            let payload = tokio::task::spawn_blocking(move || buildUntrackedDiff(&rootClone, &relClone))
-                .await
-                .map_err(|_| super::unavailable())??;
+            let payload =
+                tokio::task::spawn_blocking(move || buildUntrackedDiff(&rootClone, &relClone))
+                    .await
+                    .map_err(|_| super::unavailable())??;
             return Ok(Out::Data(payload));
         }
     }
@@ -755,7 +829,9 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
     }
     .map_err(|err| match err {
         GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
-        GitRunError::Timeout => TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git Diff 超时").into(),
+        GitRunError::Timeout => {
+            TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git Diff 超时").into()
+        }
         GitRunError::Failed => super::unavailable(),
     })?;
 
@@ -765,9 +841,7 @@ async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result
 
     let mut diffText = String::from_utf8_lossy(&diffOut.stdout).into_owned();
     let mut truncated = diffOut.truncated;
-    if truncated
-        && let Some(lastNewline) = diffText.rfind('\n')
-    {
+    if truncated && let Some(lastNewline) = diffText.rfind('\n') {
         diffText.truncate(lastNewline + 1);
     }
     let lineCount = diffText.lines().count();
@@ -817,10 +891,7 @@ fn isValidBranchName(name: &str) -> bool {
         return false;
     }
     for segment in name.split('/') {
-        if segment.is_empty()
-            || segment.starts_with('.')
-            || segment.ends_with(".lock")
-        {
+        if segment.is_empty() || segment.starts_with('.') || segment.ends_with(".lock") {
             return false;
         }
     }
@@ -847,6 +918,12 @@ fn translateCheckoutError(stderrBytes: &[u8]) -> TurnError {
     }
     if lower.contains("already exists") {
         return TurnError::new(StatusCode::CONFLICT, "同名分支已存在");
+    }
+    if lower.contains("index.lock") {
+        return TurnError::new(
+            StatusCode::CONFLICT,
+            "检测到 Git 索引锁冲突（index.lock），可能有其他 Git 进程正在运行或上次操作异常中断；请确认无其他 Git 进程后清理锁文件并重试",
+        );
     }
     if lower.contains("invalid reference") || lower.contains("not a valid branch name") {
         return TurnError::bad("分支名称无效");
@@ -985,6 +1062,69 @@ async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Re
     })))
 }
 
+fn wslUncFromPath(root: &Path, distro: &str, linuxRoot: &str, target: &str) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let server = match root.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::UNC(s, _) | Prefix::VerbatimUNC(s, _) => {
+                s.to_str().unwrap_or("wsl.localhost").to_owned()
+            }
+            _ => "wsl.localhost".to_owned(),
+        },
+        _ => "wsl.localhost".to_owned(),
+    };
+    let joined = if target.starts_with('/') {
+        target.to_owned()
+    } else if linuxRoot == "/" {
+        format!("/{target}")
+    } else {
+        format!("{}/{target}", linuxRoot.trim_end_matches('/'))
+    };
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut unc = format!(r"\\{server}\{distro}");
+    if segs.is_empty() {
+        unc.push('\\');
+    } else {
+        for seg in segs {
+            unc.push('\\');
+            unc.push_str(seg);
+        }
+    }
+    PathBuf::from(unc)
+}
+
+async fn hasIndexLock(root: &Path) -> bool {
+    if let Ok(out) = runGit(root, &["rev-parse", "--git-path", "index.lock"], 4096).await
+        && out.code == Some(0)
+    {
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !raw.is_empty() {
+            let lockPath = if let Some((distro, linuxRoot)) = coda_core::path::parseWslUncPath(root)
+            {
+                wslUncFromPath(root, &distro, &linuxRoot, &raw)
+            } else {
+                let p = Path::new(&raw);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    root.join(p)
+                }
+            };
+            return std::fs::symlink_metadata(&lockPath).is_ok();
+        }
+    }
+    std::fs::symlink_metadata(root.join(".git").join("index.lock")).is_ok()
+}
+
 async fn handleCheckout(
     control: &Control,
     caller: &Caller,
@@ -1029,15 +1169,31 @@ async fn handleCheckout(
         return Err(invalidField("branch"));
     }
 
-    let switchOut = if create {
-        runGitWithOptions(&root, &["switch", "-c", branch], 16 * 1024, false).await
+    let switchResult = if create {
+        runGitWithOptions(
+            &root,
+            &["switch", "-c", branch],
+            16 * 1024,
+            false,
+            gitSwitchTimeout,
+            false,
+        )
+        .await
     } else {
         let localRef = format!("refs/heads/{branch}");
         let hasLocal = runGit(&root, &["show-ref", "--verify", "--quiet", &localRef], 256)
             .await
             .is_ok_and(|out| out.code == Some(0));
         if hasLocal {
-            runGitWithOptions(&root, &["switch", "--", branch], 16 * 1024, false).await
+            runGitWithOptions(
+                &root,
+                &["switch", "--", branch],
+                16 * 1024,
+                false,
+                gitSwitchTimeout,
+                false,
+            )
+            .await
         } else {
             let remoteRef = format!("refs/remotes/{branch}");
             let hasRemote = runGit(&root, &["show-ref", "--verify", "--quiet", &remoteRef], 256)
@@ -1046,18 +1202,42 @@ async fn handleCheckout(
             if !hasRemote {
                 return Err(TurnError::new(StatusCode::NOT_FOUND, "目标分支不存在").into());
             }
-            runGitWithOptions(&root, &["switch", "--track", "--", branch], 16 * 1024, false).await
+            runGitWithOptions(
+                &root,
+                &["switch", "--track", "--", branch],
+                16 * 1024,
+                false,
+                gitSwitchTimeout,
+                false,
+            )
+            .await
         }
-    }
-    .map_err(|err| match err {
-        GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
-        GitRunError::Timeout => {
-            TurnError::new(StatusCode::GATEWAY_TIMEOUT, "切换分支超时").into()
+    };
+
+    let switchOut = match switchResult {
+        Ok(out) => out,
+        Err(GitRunError::NotFound) => return Err(TurnError::bad("未检测到 git 命令").into()),
+        Err(GitRunError::Timeout) => {
+            if hasIndexLock(&root).await {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "检测到 Git 锁文件（.git/index.lock），可能有其他 Git 进程正在运行或上次操作异常中断；请确认无其他 Git 进程后手动删除该锁文件并重试",
+                )
+                .into());
+            }
+            return Err(TurnError::new(StatusCode::GATEWAY_TIMEOUT, "切换分支超时").into());
         }
-        GitRunError::Failed => super::unavailable(),
-    })?;
+        Err(GitRunError::Failed) => return Err(super::unavailable()),
+    };
 
     if switchOut.code != Some(0) {
+        if hasIndexLock(&root).await {
+            return Err(TurnError::new(
+                StatusCode::CONFLICT,
+                "检测到 Git 锁文件（.git/index.lock），可能有其他 Git 进程正在运行或上次操作异常中断；请确认无其他 Git 进程后手动删除该锁文件并重试",
+            )
+            .into());
+        }
         return Err(translateCheckoutError(&switchOut.stderr).into());
     }
 
