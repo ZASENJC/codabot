@@ -1,5 +1,8 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
-use super::{DesktopModelTransport, Emit, blockText, nextFrameWithIdle, plain};
+use super::{
+    DesktopModelTransport, Emit, StreamTransientError, blockText, isTransientStreamCode,
+    nextFrameWithIdle, plain,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
     Block, Content, Message, ModelDelta, ModelReply, ModelRequest, ToolCall, Usage,
@@ -163,7 +166,28 @@ impl DesktopModelTransport {
                 }
                 "response.completed" => return stream.finish(self, &e["response"], emit),
                 "response.incomplete" => bail!("模型回复未完成"),
-                "error" | "response.failed" | "response.cancelled" => bail!("模型生成失败或已取消"),
+                "error" | "response.failed" => {
+                    let errCode = e["code"]
+                        .as_str()
+                        .or_else(|| e["error"]["code"].as_str())
+                        .or_else(|| e["error"]["type"].as_str())
+                        .or_else(|| e["response"]["error"]["code"].as_str())
+                        .or_else(|| e["response"]["error"]["type"].as_str());
+                    let errMsg = e["message"]
+                        .as_str()
+                        .or_else(|| e["error"]["message"].as_str())
+                        .or_else(|| e["response"]["error"]["message"].as_str());
+                    if errCode.is_some_and(isTransientStreamCode) {
+                        return Err(StreamTransientError {
+                            code: errCode.unwrap_or_default().to_owned(),
+                            message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                            retryAfterSecs: None,
+                        }
+                        .into());
+                    }
+                    bail!("模型生成失败或已取消");
+                }
+                "response.cancelled" => bail!("模型生成失败或已取消"),
                 // 工具只取完整终态中的参数；增量、心跳和生命周期通知不触发工具。
                 _ => (),
             }

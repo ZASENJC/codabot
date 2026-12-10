@@ -1,10 +1,30 @@
 //! 将两种协议的 SSE 转成完整内核消息。
-use super::{DesktopModelTransport, Emit, nextCompletionWithIdle, nextFrameWithIdle};
+use super::{
+    DesktopModelTransport, Emit, StreamTransientError, isTransientStreamCode, nextFrameWithIdle,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{Block, ModelDelta, ModelReply, ToolCall, Usage};
 use coda_core::model::{Finish, ProxyModelFrames};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+struct CompletionChoice {
+    index: u16,
+    delta: Option<coda_core::model::Delta>,
+    message: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "finish_reason")]
+    finish: Option<Finish>,
+}
+
+#[derive(Deserialize)]
+struct CompletionEnvelope {
+    #[serde(default)]
+    choices: Vec<CompletionChoice>,
+    usage: Option<coda_core::model::Usage>,
+    error: Option<Value>,
+}
 
 #[derive(Default)]
 struct CallParts {
@@ -86,8 +106,46 @@ pub(super) async fn completionsReply(
     let mut calls: BTreeMap<u16, CallParts> = BTreeMap::new();
     let mut finish = None;
     let mut usage = None;
-    while let Some(chunk) = nextCompletionWithIdle(&mut frames).await? {
-        if let Some(u) = chunk.usage {
+    let mut finished = false;
+    loop {
+        let data = nextFrameWithIdle(&mut frames).await?;
+        if data == b"[DONE]" {
+            ensure!(finished, "模型流结束状态无效");
+            break;
+        }
+        let envelope: CompletionEnvelope =
+            serde_json::from_slice(&data).map_err(|_| anyhow!("模型流 JSON 无效"))?;
+        if let Some(errVal) = envelope.error {
+            let errObj = errVal.as_object();
+            let errCode = errObj
+                .and_then(|o| o.get("code").or_else(|| o.get("type")))
+                .or_else(|| errVal.get("code").or_else(|| errVal.get("type")))
+                .and_then(Value::as_str);
+            let errMsg = errObj
+                .and_then(|o| o.get("message"))
+                .or_else(|| errVal.get("message"))
+                .and_then(Value::as_str);
+            if errCode.is_some_and(isTransientStreamCode) {
+                return Err(StreamTransientError {
+                    code: errCode.unwrap_or_default().to_owned(),
+                    message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                    retryAfterSecs: None,
+                }
+                .into());
+            }
+            bail!("上游模型流返回错误");
+        }
+        ensure!(
+            envelope.choices.len() <= 1
+                && (!envelope.choices.is_empty() || envelope.usage.is_some())
+                && envelope.usage.as_ref().is_none_or(|u| {
+                    [u.input, u.output, u.cacheRead(), u.cacheWrite()]
+                        .into_iter()
+                        .all(|n| n <= i32::MAX as u64)
+                }),
+            "模型流响应格式无效"
+        );
+        if let Some(u) = envelope.usage {
             let (read, write) = (u.cacheRead(), u.cacheWrite());
             usage = Some(Usage {
                 input: u.input.saturating_sub(read).saturating_sub(write),
@@ -96,11 +154,20 @@ pub(super) async fn completionsReply(
                 cache_write: write,
             });
         }
-        for choice in chunk.choices {
+        for choice in envelope.choices {
+            ensure!(
+                choice.index == 0 && !finished && choice.message.is_none(),
+                "模型流响应格式无效"
+            );
             if choice.finish.is_some() {
+                finished = true;
                 finish = choice.finish;
             }
             if let Some(delta) = choice.delta {
+                ensure!(
+                    delta.calls.len() <= 128 && delta.calls.iter().all(|t| t.index < 128),
+                    "工具调用片段过多"
+                );
                 for (thinking, s) in [(true, delta.reasoning), (false, delta.content)] {
                     if let Some(s) = s.filter(|v| !v.is_empty()) {
                         appendText(&mut blocks, thinking, s, false, emit)?;
@@ -300,7 +367,26 @@ impl DesktopModelTransport {
                     nativeUsage(&e["usage"], &mut usage)?;
                 }
                 "message_stop" if finish.is_some() && active.is_none() => break,
-                "error" => bail!("上游模型流返回错误"),
+                "error" => {
+                    let errObj = e.get("error").and_then(Value::as_object);
+                    let errCode = errObj
+                        .and_then(|o| o.get("type").or_else(|| o.get("code")))
+                        .or_else(|| e.get("code"))
+                        .and_then(Value::as_str);
+                    let errMsg = errObj
+                        .and_then(|o| o.get("message"))
+                        .or_else(|| e.get("message"))
+                        .and_then(Value::as_str);
+                    if errCode.is_some_and(isTransientStreamCode) {
+                        return Err(StreamTransientError {
+                            code: errCode.unwrap_or_default().to_owned(),
+                            message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                            retryAfterSecs: None,
+                        }
+                        .into());
+                    }
+                    bail!("上游模型流返回错误");
+                }
                 _ => bail!("模型流顺序或类型无效"),
             }
         }
