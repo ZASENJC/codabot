@@ -152,7 +152,7 @@
 | 工作流 | 执行 | 审查 | 合入 `dev` |
 | --- | --- | --- | --- |
 | A1 | 已于 `plan/harnessFixes` 完成 A1-1～A1-4 修复（`8d2b66aa`、`5dcd8a25`、`42edc59b`、`50f7f4aa`） | 已通过独立审查（0 P0 / 0 P1，含 2 条 P2 建议） | 否（待维护者合入） |
-| A1b | 待执行 | — | — |
+| A1b | 已于 `plan/harnessFixes` 完成 A1b-1～A1b-9 及 A1 审查 2 条 `sync/handoff.rs` 可选 P2 修复（`0a6ace47`～`ac44268b` 共 13 个粒度提交，含 `docs/harnessRemoteDesign.md` §4.6/§6.6、`crates/codaHarness/readme.md`、`packages/contracts/src/harnessRemote.ts`、`packages/contracts/frontendApi.json` 同步） | 已通过 3 轮独立只读审查收敛（0 P0 / 0 P1，完整性审计通过；覆盖 `cargo check --locked -p coda-harness -p coda-runtime -p coda-kernel`、`cargo clippy --no-deps --locked -p coda-harness` 0 警告、`cargo test --locked -p coda-harness` 45 passed / 0 failed / 2 ignored、`packages/contracts` `typecheck` 与 `validate:inventory` 509 条路由同步）。非阻断 P2：`HostStore::delete` 写盘删凭据后 `knownRemoveLocked` 失败不一致与 `HostStore::update` 未判多档案；`openRegularNoFollow` 零新依赖中间目录窗口及 Windows 硬链/次级 Unix 回退 `0`；`remote/sync/` 非推回本地读取与 `qualifiesPull` 未全量接入 `openRegularNoFollow`；`pushOne` 中途失败同会话同文件重试触发 `shaMismatch` 回退；`tryPulls` 对 `Outcome::Failed` 计入 `doneBytes`；`packSegment` 非零退出对链接保守失败与空父目录不回滚；多绑定信任门超 8 项截断及逐绑定确认；`openPty`/`openDirectTcpip` 未设 `channelOpenTimeout`。未实机环境限制：Windows MSVC 下未在 Linux/macOS/MIPS 实机编译运行 `#[cfg(unix)]` 分支（`libc` 常量已静态核对）；无测试 `sshd`/远端 `coda-harness-agent`，`termViewE2e` 保持 ignored | 否（待维护者合入） |
 | A2 | 待执行 | — | — |
 | A3 | 待执行 | — | — |
 | B1 | B1-1、B1-2 已实现于 `fix/harnessLaneB`（未审查）；B1-3 有半成品补丁；B1-4 至 B1-9 待执行 | 待审查 | 否 |
