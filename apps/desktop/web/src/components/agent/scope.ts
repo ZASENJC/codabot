@@ -4,16 +4,6 @@ import { useWorkspaceStore } from "@/stores/workspace";
 
 export type GroupMentionMember = { file: string; name: string; storeId: string };
 
-export type DialogFileLinkTarget = {
-  directory: string;
-  path: string;
-  absolutePath: string;
-  line?: number;
-  endLine?: number;
-  fallbackDirectory?: string;
-  fallbackPath?: string;
-};
-
 // 对话组件的作用域：project 为当前工程的内置 Agent；bot 的会话在 Coda 工作区，发送走 /api/bot，不借用 Work 的工作台。
 export type AgentScope = {
   kind: "project" | "bot";
@@ -28,8 +18,6 @@ export type AgentScope = {
   command?(prompt: string): boolean;
   // Coda 页对话定位条的挂载点（满宽的对话页根节点），让定位条贴近窗口右缘。
   locatorHost?(): HTMLElement | undefined;
-  // 接管对话里点击文件链接的打开动作（如 Harness 在右侧查看 diff 或文件）；返回 false 时回退系统默认打开。
-  openFile?(file: DialogFileLinkTarget): Promise<boolean | void> | boolean | void;
 };
 
 export const agentScopeKey: InjectionKey<AgentScope> = Symbol("agentScope");

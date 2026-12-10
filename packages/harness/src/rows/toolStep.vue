@@ -34,22 +34,7 @@
         <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
           <div class="diffHead" data-quote-skip="1">
             <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
-            <button
-              v-if="agentScope?.openFile"
-              type="button"
-              class="diffPath diffPathBtn"
-              v-bind="buildToolFileDataset(view.path, directory)"
-              :title="`${view.path}（点击在右侧查看变更）`"
-              @click="openDiffPath(view.path)">
-              {{ shortPath(view.path, directory) }}
-            </button>
-            <span
-              v-else
-              class="diffPath"
-              v-bind="buildToolFileDataset(view.path, directory)"
-              :title="view.path">
-              {{ shortPath(view.path, directory) }}
-            </span>
+            <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
             <span class="rowDiff">
               <span v-if="view.added || !view.removed" class="added">+{{ view.added }}</span>
               <span v-if="view.removed" class="removed">-{{ view.removed }}</span>
@@ -119,7 +104,6 @@ import {
   toolTarget,
 } from "./toolMeta";
 import { subagentSlotKey } from "./subagentSlot";
-import { buildToolFileDataset } from "./fileLinkTarget";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
 // 单独出现时展开内容挂在竖轨上；在执行时间线里时间线本身已有竖轨，不再重复。
@@ -130,18 +114,7 @@ const props = defineProps<{
   inTimeline?: boolean;
 }>();
 const emit = defineEmits<{ toggle: [] }>();
-const { agentScopeKey, components: { imageGenCard } } = useHost();
-const agentScope = inject(agentScopeKey, undefined);
-
-function openDiffPath(rawPath: string) {
-  const dataset = buildToolFileDataset(rawPath, props.directory);
-  const directory = dataset["data-file-dir"];
-  const path = dataset["data-file-path"];
-  const absolutePath = dataset["data-file-abs"];
-  if (directory && path && absolutePath) {
-    void agentScope?.openFile?.({ directory, path, absolutePath });
-  }
-}
+const { components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
 const activeImageGen = computed(() => isActiveImageGenTool(props.tool));
@@ -261,28 +234,6 @@ const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
       font-size: var(--uiFontLabel);
       text-overflow: ellipsis;
       white-space: nowrap;
-
-      &.diffPathBtn {
-        padding: 0;
-        border: none;
-        background: transparent;
-        text-align: left;
-        cursor: pointer;
-        text-decoration: underline;
-        text-decoration-color: transparent;
-        text-underline-offset: 3px;
-        transition: text-decoration-color var(--uiDurationFast) var(--uiEaseStandard);
-
-        &:hover {
-          text-decoration-color: currentColor;
-        }
-
-        &:focus-visible {
-          outline: none;
-          background: var(--uiFocusPlate);
-          border-radius: var(--uiRadiusSm);
-        }
-      }
     }
 
     .rowDiff {

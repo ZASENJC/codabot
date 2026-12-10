@@ -17,19 +17,15 @@ export type ResolvedDialogFile = {
   directory: string;
   path: string;
   absolutePath: string;
-  line?: number;
-  endLine?: number;
   fallbackDirectory?: string;
   fallbackPath?: string;
 };
 
 export type ParsedMarkdownLink =
   | { kind: "external"; href: string }
-  | { kind: "local"; path: string; line?: number; endLine?: number }
+  | { kind: "local"; path: string }
   | { kind: "hash"; href: string }
   | { kind: "unsafe" };
-
-type LineRange = { line?: number; endLine?: number };
 
 const windowsDrivePattern = /^[A-Za-z]:[\\/]/;
 const uncNativePattern = /^\\\\([^\\/?*<>:"|]+)\\([^\\/?*<>:"|]+)(?:[\\/](.*))?$/;
@@ -189,103 +185,36 @@ function decodeUrlComponentSafe(value: string): string {
   }
 }
 
-function parsePositiveLine(value?: string): number | undefined {
-  if (!value) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function parseLineHash(rawHash?: string): LineRange {
-  if (!rawHash) return {};
-  const trimmed = rawHash.replace(/^#+/, "").trim();
-  const matched = /^L?(\d+)(?:-L?(\d+))?$/i.exec(trimmed);
-  if (!matched) return {};
-  const line = parsePositiveLine(matched[1]);
-  if (!line) return {};
-  const endLine = parsePositiveLine(matched[2]);
-  return endLine && endLine >= line ? { line, endLine } : { line };
-}
-
-function splitPathHashAndQuery(raw: string): { path: string; range: LineRange } {
-  const hashIndex = raw.indexOf("#");
-  const beforeHash = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
-  const hashPart = hashIndex >= 0 ? raw.slice(hashIndex + 1) : "";
-  const queryIndex = beforeHash.indexOf("?");
-  const pathPart = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
-  return { path: pathPart, range: parseLineHash(hashPart) };
-}
-
-function splitTrailingLineSuffix(rawPath: string): { path: string; range: LineRange } {
-  // 跳过 Windows 盘符（如 D:\foo），只解析路径末尾的 `:行`、`:行:列` 或 `:行-行`。
-  const prefixLength = windowsDrivePattern.test(rawPath) ? 2 : 0;
-  const body = rawPath.slice(prefixLength);
-  const matched = /^(.*[^:\\/]):(\d+)(?:(?::\d+)|(?:-(\d+)))?$/.exec(body);
-  if (!matched?.[1]) return { path: rawPath, range: {} };
-  const line = parsePositiveLine(matched[2]);
-  if (!line) return { path: rawPath, range: {} };
-  const endLine = parsePositiveLine(matched[3]);
-  return {
-    path: `${rawPath.slice(0, prefixLength)}${matched[1]}`,
-    range: endLine && endLine >= line ? { line, endLine } : { line },
-  };
-}
-
-function mergeLineRange(primary?: LineRange, secondary?: LineRange): LineRange {
-  const line = primary?.line ?? secondary?.line;
-  const endLine = primary?.endLine ?? (primary?.line ? undefined : secondary?.endLine);
-  return line ? (endLine && endLine >= line ? { line, endLine } : { line }) : {};
-}
-
-function withLineRange<T extends { path: string }>(target: T, range: LineRange): T & LineRange {
-  return {
-    ...target,
-    ...(range.line ? { line: range.line } : {}),
-    ...(range.endLine ? { endLine: range.endLine } : {}),
-  };
-}
-
 export function parseMarkdownLink(rawUrl: string): ParsedMarkdownLink {
   let trimmed = rawUrl.trim();
   if (!trimmed || unsafeSchemePattern.test(trimmed)) return { kind: "unsafe" };
   if (trimmed.startsWith("#")) return { kind: "hash", href: trimmed };
   trimmed = stripWindowsPathWrappers(trimmed);
   if (uncNativePattern.test(trimmed)) {
-    const splitHash = splitPathHashAndQuery(trimmed);
-    const splitSuffix = splitHash.range.line ? { path: splitHash.path, range: {} } : splitTrailingLineSuffix(splitHash.path);
-    return withLineRange({ kind: "local" as const, path: splitSuffix.path }, mergeLineRange(splitHash.range, splitSuffix.range));
+    return { kind: "local", path: trimmed };
   }
   if (trimmed.startsWith("//")) return { kind: "external", href: `https:${trimmed}` };
   if (externalSchemePattern.test(trimmed)) return { kind: "external", href: trimmed };
   if (trimmed.toLowerCase().startsWith("file:")) {
     const afterScheme = trimmed.slice(5);
     if (afterScheme && !afterScheme.startsWith("/") && !afterScheme.startsWith("\\") && !windowsDrivePattern.test(afterScheme)) {
-      const splitHash = splitPathHashAndQuery(afterScheme);
-      const decoded = decodeUrlComponentSafe(splitHash.path).trim();
-      const splitSuffix = splitHash.range.line ? { path: decoded, range: {} } : splitTrailingLineSuffix(decoded);
-      return splitSuffix.path
-        ? withLineRange({ kind: "local" as const, path: splitSuffix.path }, mergeLineRange(splitHash.range, splitSuffix.range))
-        : { kind: "unsafe" };
+      const relative = decodeUrlComponentSafe(afterScheme.split(/[?#]/, 1)[0] ?? "").trim();
+      return relative ? { kind: "local", path: relative } : { kind: "unsafe" };
     }
     try {
       const parsed = new URL(trimmed);
-      const hashRange = parseLineHash(parsed.hash);
       let decoded = decodeUrlComponentSafe(parsed.pathname);
       if (parsed.host && parsed.host.toLowerCase() !== "localhost") {
         if (/^[A-Za-z]:$/.test(parsed.host)) {
           decoded = `${parsed.host}${decoded.startsWith("/") ? "" : "/"}${decoded}`;
         } else {
           const sharePath = decoded.replace(/^\/+/, "").replaceAll("/", "\\");
-          if (!sharePath) return { kind: "unsafe" };
-          const splitSuffix = hashRange.line ? { path: `\\\\${parsed.host}\\${sharePath}`, range: {} } : splitTrailingLineSuffix(`\\\\${parsed.host}\\${sharePath}`);
-          return withLineRange({ kind: "local" as const, path: splitSuffix.path }, mergeLineRange(hashRange, splitSuffix.range));
+          return sharePath ? { kind: "local", path: `\\\\${parsed.host}\\${sharePath}` } : { kind: "unsafe" };
         }
       } else if (/^\/+[A-Za-z]:(?:\/|$)/.test(decoded)) {
         decoded = decoded.replace(/^\/+/, "");
       }
-      const splitSuffix = hashRange.line ? { path: decoded, range: {} } : splitTrailingLineSuffix(decoded);
-      return splitSuffix.path
-        ? withLineRange({ kind: "local" as const, path: splitSuffix.path }, mergeLineRange(hashRange, splitSuffix.range))
-        : { kind: "unsafe" };
+      return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
     } catch {
       return { kind: "unsafe" };
     }
@@ -293,31 +222,19 @@ export function parseMarkdownLink(rawUrl: string): ParsedMarkdownLink {
   if (!windowsDrivePattern.test(trimmed) && anySchemePattern.test(trimmed)) {
     return { kind: "unsafe" };
   }
-  const splitHash = splitPathHashAndQuery(trimmed);
-  const decoded = stripWindowsPathWrappers(decodeUrlComponentSafe(splitHash.path).trim());
-  const splitSuffix = splitHash.range.line ? { path: decoded, range: {} } : splitTrailingLineSuffix(decoded);
-  return splitSuffix.path
-    ? withLineRange({ kind: "local" as const, path: splitSuffix.path }, mergeLineRange(splitHash.range, splitSuffix.range))
-    : { kind: "unsafe" };
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
+  const decoded = stripWindowsPathWrappers(decodeUrlComponentSafe(withoutQuery).trim());
+  return decoded ? { kind: "local", path: decoded } : { kind: "unsafe" };
 }
 
-export function resolveDialogFile(rawPath: string, context: DialogFileContext, explicitRange?: LineRange): ResolvedDialogFile | undefined {
+export function resolveDialogFile(rawPath: string, context: DialogFileContext): ResolvedDialogFile | undefined {
   let target = rawPath.trim();
   if (!target) return undefined;
-  let parsedRange: LineRange = {};
   if (target.toLowerCase().startsWith("file:")) {
     const parsed = parseMarkdownLink(target);
     if (parsed.kind !== "local") return undefined;
     target = parsed.path;
-    parsedRange = { line: parsed.line, endLine: parsed.endLine };
-  } else {
-    const splitHash = splitPathHashAndQuery(target);
-    const splitSuffix = splitHash.range.line ? { path: splitHash.path, range: {} } : splitTrailingLineSuffix(splitHash.path);
-    target = splitSuffix.path;
-    parsedRange = mergeLineRange(splitHash.range, splitSuffix.range);
   }
-  const lineRange = mergeLineRange(explicitRange, parsedRange);
-  const finish = (resolved: ResolvedDialogFile): ResolvedDialogFile => withLineRange(resolved, lineRange);
   target = stripWindowsPathWrappers(target);
   // Windows 桌面版将 CODA_BOT_HOME 设在安装盘 data\coda，统一把 ~/.coda/... 映射到当前 Coda 顶层目录。
   const codaTildeMatch = /^~[\\/]\.coda(?:[\\/](.*))?$/i.exec(target);
@@ -342,11 +259,11 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
       const rel = relativeInsideBase(context.workspace, forwardAbs);
       if (rel === "") return undefined;
       if (rel) {
-        return finish({
+        return {
           directory: context.workspace,
           path: rel,
           absolutePath: formatNativePath(forwardAbs, context.workspace),
-        });
+        };
       }
     }
     if (context.directory) {
@@ -354,11 +271,11 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
       if (rel === "") return undefined;
       if (rel) {
         const canonicalRel = context.storeId ? canonicalizeHomePath(rel) : rel;
-        return finish({
+        return {
           directory: context.directory,
           path: canonicalRel,
           absolutePath: joinNativePath(context.directory, canonicalRel),
-        });
+        };
       }
     }
     const uncMatch = uncForwardPattern.exec(forwardAbs);
@@ -368,22 +285,22 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
       const parentForward = forwardAbs.slice(0, slashPos);
       const fileName = forwardAbs.slice(slashPos + 1);
       if (!fileName) return undefined;
-      return finish({
+      return {
         directory: parentForward.replaceAll("/", "\\"),
         path: fileName,
         absolutePath: forwardAbs.replaceAll("/", "\\"),
-      });
+      };
     }
     const slashIndex = forwardAbs.lastIndexOf("/");
     if (slashIndex <= 0 && !/^[A-Za-z]:\//.test(forwardAbs)) return undefined;
     const parentForward = slashIndex === 0 ? "/" : /^[A-Za-z]:$/.test(forwardAbs.slice(0, slashIndex)) ? `${forwardAbs.slice(0, slashIndex)}/` : forwardAbs.slice(0, slashIndex);
     const fileName = forwardAbs.slice(slashIndex + 1);
     if (!fileName) return undefined;
-    return finish({
+    return {
       directory: formatNativePath(parentForward, target),
       path: fileName,
       absolutePath: formatNativePath(forwardAbs, target),
-    });
+    };
   }
 
   const normalizedInput = toForwardSlashes(target).replace(/^(?:\.\/)+/, "");
@@ -392,11 +309,11 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
     const sub = normalizeRelativeSegments([siblingMatch[1], siblingMatch[2]].filter(Boolean).join("/"));
     if (!sub) return undefined;
     const canonicalSub = context.storeId ? canonicalizeHomePath(sub) : sub;
-    return finish({
+    return {
       directory: context.directory,
       path: canonicalSub,
       absolutePath: joinNativePath(context.directory, canonicalSub),
-    });
+    };
   }
 
   const clean = normalizeRelativeSegments(normalizedInput);
@@ -405,11 +322,11 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
   if (!context.storeId) {
     const base = context.workspace ?? context.directory;
     if (!base) return undefined;
-    return finish({
+    return {
       directory: base,
       path: clean,
       absolutePath: joinNativePath(base, clean),
-    });
+    };
   }
 
   const canonicalClean = canonicalizeHomePath(clean);
@@ -419,38 +336,38 @@ export function resolveDialogFile(rawPath: string, context: DialogFileContext, e
 
   if (!context.workspace) {
     if (!context.directory) return undefined;
-    return finish({
+    return {
       directory: context.directory,
       path: homeRel,
       absolutePath: joinNativePath(context.directory, homeRel),
-    });
+    };
   }
 
   if (first === ".agent" || isBotStoreId(first)) {
     if (!context.directory) return undefined;
-    return finish({
+    return {
       directory: context.directory,
       path: homeRel,
       absolutePath: joinNativePath(context.directory, homeRel),
-    });
+    };
   }
 
   if (context.directory && /^assets\/(?:generated|chat|chatImages)(?:\/|$)/i.test(canonicalClean)) {
-    return finish({
+    return {
       directory: context.directory,
       path: homeRel,
       absolutePath: joinNativePath(context.directory, homeRel),
       fallbackDirectory: context.workspace,
       fallbackPath: clean,
-    });
+    };
   }
 
-  return finish({
+  return {
     directory: context.workspace,
     path: clean,
     absolutePath: joinNativePath(context.workspace, clean),
     ...(context.directory ? { fallbackDirectory: context.directory, fallbackPath: homeRel } : {}),
-  });
+  };
 }
 
 export function fileDataset(file?: ResolvedDialogFile): Record<string, string | undefined> {
@@ -459,8 +376,6 @@ export function fileDataset(file?: ResolvedDialogFile): Record<string, string | 
     "data-file-dir": file.directory,
     "data-file-path": file.path,
     "data-file-abs": file.absolutePath,
-    "data-file-line": file.line ? String(file.line) : undefined,
-    "data-file-end-line": file.endLine ? String(file.endLine) : undefined,
     "data-file-fallback-dir": file.fallbackDirectory,
     "data-file-fallback-path": file.fallbackPath,
   };
@@ -473,14 +388,10 @@ export function readFileDataset(element: Element | null): ResolvedDialogFile | u
   const path = host.dataset.filePath;
   const absolutePath = host.dataset.fileAbs;
   if (!directory || !path || !absolutePath) return undefined;
-  const line = parsePositiveLine(host.dataset.fileLine);
-  const endLine = parsePositiveLine(host.dataset.fileEndLine);
   return {
     directory,
     path,
     absolutePath,
-    ...(line ? { line } : {}),
-    ...(endLine && line && endLine >= line ? { endLine } : {}),
     fallbackDirectory: host.dataset.fileFallbackDir || undefined,
     fallbackPath: host.dataset.fileFallbackPath || undefined,
   };
@@ -516,16 +427,6 @@ async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ direct
       return file;
     }
   }
-}
-
-export function dialogFileName(file: Pick<ResolvedDialogFile, "path" | "absolutePath">): string {
-  const source = file.path || file.absolutePath;
-  return source.split(/[\\/]/).filter(Boolean).at(-1) || source;
-}
-
-export async function copyDialogFileName(file: ResolvedDialogFile): Promise<void> {
-  await writeClipboardText(dialogFileName(file));
-  toast.success("已复制文件名");
 }
 
 export async function copyDialogFilePath(file: ResolvedDialogFile): Promise<void> {

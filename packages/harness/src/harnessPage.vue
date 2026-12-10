@@ -45,8 +45,6 @@
               :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
               :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
               :runningFiles="displayRunningFiles"
-              :runningSessionKeys="displayRunningSessionKeys"
-              :unreadSessionKeys="unreadSessionKeys"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
               @exitPage="exitPage"
@@ -118,8 +116,6 @@
                 :parentFile="agentState.parentFile"
                 :subAgents="agentState.subAgents"
                 :runningFiles="displayRunningFiles"
-                :runningSessionKeys="displayRunningSessionKeys"
-                :unreadSessionKeys="unreadSessionKeys"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 @exitPage="exitPage"
@@ -163,11 +159,10 @@
                 v-if="showStageExpandLeft"
                 type="button"
                 class="barIconBtn"
-                :aria-label="unreadSessionKeys.length ? '展开工程与会话栏（有已完成未查看的对话）' : '展开工程与会话栏'"
-                :title="unreadSessionKeys.length ? '展开左栏（有已完成未查看的对话）' : '展开左栏'"
+                aria-label="展开工程与会话栏"
+                title="展开左栏"
                 @click="expandLeft">
                 <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-                <span v-if="unreadSessionKeys.length" class="barUnreadDot" aria-hidden="true" />
               </button>
               <button
                 v-if="agentState.parentFile"
@@ -388,7 +383,7 @@
           </header>
 
           <div class="stageMain">
-            <div v-if="currentDirectory" ref="piStageRef" class="piStage" @contextmenu="onStageContextMenu">
+            <div v-if="currentDirectory" ref="piStageRef" class="piStage">
               <agent
                 ref="agentView"
                 v-show="activeKernel === 'codacli'"
@@ -714,25 +709,6 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <dropdownMenu
-      ref="fileLinkMenuRef"
-      trigger="contextmenu"
-      virtualTriggering
-      :virtualRef="fileLinkAnchor"
-      placement="bottom-start"
-      menuLabel="文件操作"
-      @command="runFileLinkCommand">
-      <template #dropdown>
-        <template v-if="menuFileTarget">
-          <dropdownItem v-if="menuFileTarget.relativePath" command="openDiff" :icon="IconGitCompare">在右侧查看 Diff</dropdownItem>
-          <dropdownItem v-if="menuFileTarget.relativePath" command="openFile" :icon="IconFileCode">在右侧打开文件</dropdownItem>
-          <dropdownItem command="copyName" :icon="IconCopy">复制文件名</dropdownItem>
-          <dropdownItem v-if="menuFileTarget.relativePath" command="copyRelPath" :icon="IconCopy">复制相对路径</dropdownItem>
-          <dropdownItem command="copyAbsPath" :icon="IconCopy">复制绝对路径</dropdownItem>
-          <dropdownItem v-if="canRevealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
-        </template>
-      </template>
-    </dropdownMenu>
     <settings v-if="appMode === 'harness'" v-model="settingsVisible" />
   </main>
 </template>
@@ -745,12 +721,9 @@ import {
   IconArrowLeft,
   IconCheck,
   IconCloud,
-  IconCopy,
-  IconFileCode,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
-  IconGitCompare,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRight,
   IconPlugConnected,
@@ -764,7 +737,6 @@ import {
   type AgentHandle,
   type HarnessAgentHistory,
   type HarnessAgentState,
-  type HarnessDialogFileTarget,
   type HarnessProject,
   type HarnessPulseTarget,
   type HarnessQuoteItem,
@@ -803,22 +775,15 @@ import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspecto
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
 import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
 import { formatQuoteBlock } from "./rows/quoteReply";
-import {
-  readHarnessFileMenuTarget,
-  resolveProjectRelativePath,
-  type HarnessFileMenuTarget,
-} from "./rows/fileLinkTarget";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 
 const {
-  remote,
   workspace: workspaceStore,
   pendingDirectory,
   pendingPulseTarget,
   pendingNewsDraft,
   useWorkspaceFiles,
-  hostCapabilities,
   leaseClientId,
   hasInsetTitlebar,
   isStandaloneApp = false,
@@ -831,7 +796,7 @@ const {
   exitHarness,
   staysInBackground,
   registerLeaveGuard,
-  components: { agent, settings, actionButton, dropdownMenu, dropdownItem, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
+  components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
 // ACT: 复用宿主的内置 Agent 组件；同一会话被其他页面同时打开时，由服务端会话锁保证不并发写入。
@@ -1146,10 +1111,7 @@ watch(
 function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
   const activeRunning = directory === currentDirectory.value ? agentState.runningFiles : [];
   const filteredCodacli = codacliList.filter(
-    item =>
-      (item.messageCount ?? 0) > 0
-      || activeRunning.includes(item.file)
-      || unreadSessionKeySet.value.has(harnessSessionKey(directory, item.file)),
+    item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
   );
   const acpList = acpStore.historyItemsForDirectory(directory);
   const ccList = ccStore.historyItemsForProject(directory);
@@ -1261,41 +1223,12 @@ const displaySessionName = computed(() => {
   }
   return agentState.name;
 });
-function harnessSessionKey(directory: string, file: string): string {
-  return `${directory}::${file}`;
-}
-
-const unreadSessionKeySet = ref<Set<string>>(new Set());
-const unreadSessionKeys = computed<readonly string[]>(() => [...unreadSessionKeySet.value]);
-
-const displayRunningEntries = computed<ReadonlyMap<string, { directory: string; file: string }>>(() => {
-  const map = new Map<string, { directory: string; file: string }>();
-  if (currentDirectory.value) {
-    for (const file of agentState.runningFiles) {
-      if (!file || file === "__draft__") continue;
-      map.set(harnessSessionKey(currentDirectory.value, file), { directory: currentDirectory.value, file });
-    }
-  }
-  for (const sessionId of acpStore.busyIds.value) {
-    const dir = acpStore.directoryOf(sessionId) || currentDirectory.value;
-    if (!dir) continue;
-    const file = acpFileKey(sessionId);
-    map.set(harnessSessionKey(dir, file), { directory: dir, file });
-  }
-  for (const item of ccStore.sessions.value) {
-    if (!item.project || ccStore.terminalOf(item)?.agent.state !== "working") continue;
-    const file = tuiFileKey(sessionAdapter(item), item.sessionId);
-    map.set(harnessSessionKey(item.project, file), { directory: item.project, file });
-  }
-  return map;
-});
-const displayRunningSessionKeys = computed<readonly string[]>(() => [...displayRunningEntries.value.keys()]);
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...acpStore.runningFileKeys.value,
   ...ccStore.sessions.value
     .filter(item => ccStore.terminalOf(item)?.agent.state === "working")
-    .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
+    .map(item => tuiFileKey(item.adapter, item.sessionId)),
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
@@ -1443,82 +1376,6 @@ const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
 const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
-
-const viewedSessionKey = computed<string | undefined>(() => {
-  if (appMode.value !== "harness" || centerDockHidden.value) return undefined;
-  if (!currentDirectory.value || !displaySessionFile.value) return undefined;
-  if (activeKernel.value === "codacli" && agentState.parentFile) return undefined;
-  return harnessSessionKey(currentDirectory.value, displaySessionFile.value);
-});
-
-function clearUnreadSession(directory: string, file: string) {
-  const key = harnessSessionKey(directory, file);
-  if (!unreadSessionKeySet.value.has(key)) return;
-  const next = new Set(unreadSessionKeySet.value);
-  next.delete(key);
-  unreadSessionKeySet.value = next;
-}
-
-function clearUnreadDirectory(directory: string) {
-  const prefix = `${directory}::`;
-  let changed = false;
-  const next = new Set<string>();
-  for (const key of unreadSessionKeySet.value) {
-    if (key.startsWith(prefix)) changed = true;
-    else next.add(key);
-  }
-  if (changed) unreadSessionKeySet.value = next;
-}
-
-let prevRunningEntries: ReadonlyMap<string, { directory: string; file: string }> = new Map();
-watch(
-  displayRunningEntries,
-  next => {
-    let unreadChanged = false;
-    const nextUnread = new Set(unreadSessionKeySet.value);
-    for (const key of next.keys()) {
-      if (nextUnread.delete(key)) unreadChanged = true;
-    }
-    for (const [key, entry] of prevRunningEntries) {
-      if (next.has(key)) continue;
-      if (key === viewedSessionKey.value) continue;
-      const acpId = parseAcpFileKey(entry.file);
-      const tui = parseTuiFileKey(entry.file);
-      if (acpId) {
-        const list = acpStore.sessionsByDirectory[entry.directory];
-        if (!list?.some(item => item.sessionId === acpId)) continue;
-      } else if (tui) {
-        const session = ccStore.sessionById(tui.sessionId);
-        const terminal = session ? ccStore.terminalOf(session) : undefined;
-        if (!terminal || terminal.status !== "running") continue;
-        if (terminal.agent.state !== "idle" && terminal.agent.state !== "awaitingHuman") continue;
-      } else {
-        // 切换工程会中止原工程的 codacli 流，不误标为已完成未读。
-        if (entry.directory !== currentDirectory.value) continue;
-        const list = sessionsByDirectory[entry.directory];
-        if (!list?.some(item => item.file === entry.file)) continue;
-      }
-      if (!nextUnread.has(key)) {
-        nextUnread.add(key);
-        unreadChanged = true;
-      }
-    }
-    if (unreadChanged) unreadSessionKeySet.value = nextUnread;
-    prevRunningEntries = new Map(next);
-  },
-  { immediate: true },
-);
-
-watch(
-  viewedSessionKey,
-  key => {
-    if (!key || !unreadSessionKeySet.value.has(key)) return;
-    const next = new Set(unreadSessionKeySet.value);
-    next.delete(key);
-    unreadSessionKeySet.value = next;
-  },
-  { immediate: true },
-);
 const showStageExpandLeft = computed(() =>
   effectiveLeftCollapsed.value && !(centerRightSwapped.value && !effectiveNarrow.value && !rightCollapsed.value),
 );
@@ -1759,98 +1616,6 @@ function onOpenFileFromSearch(path: string) {
   });
 }
 
-type FileMenuHandle = { handleOpen: () => void; handleClose: () => void };
-const fileLinkMenuRef = ref<FileMenuHandle>();
-const fileLinkAnchor = ref<{ getBoundingClientRect: () => DOMRect }>({ getBoundingClientRect: () => new DOMRect() });
-const menuFileTarget = ref<HarnessFileMenuTarget>();
-const canRevealFile = computed(() => hostCapabilities.revealFile !== false);
-
-async function copyFileLinkText(text: string, label: string) {
-  if (remote.writeClipboard) {
-    await remote.writeClipboard(text);
-  } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-  } else {
-    throw new Error("当前环境不支持复制");
-  }
-  toast.success(label);
-}
-
-async function openInspectorDiffOrFile(relPath: string, line?: number) {
-  expandRight();
-  await nextTick();
-  const inspector = rightInspectorRef.value;
-  if (!inspector) return;
-  await inspector.openDiffOrFile(relPath, line);
-}
-
-async function openInspectorDiff(relPath: string, line?: number) {
-  expandRight();
-  await nextTick();
-  const inspector = rightInspectorRef.value;
-  if (!inspector) return;
-  const matched = await inspector.openDiff(relPath, line);
-  if (!matched) {
-    toast.info("该文件暂无未提交变更，已在「文件」中打开");
-    await inspector.openFile(relPath, line);
-  }
-}
-
-async function openInspectorFile(relPath: string, line?: number) {
-  inspectorTab.value = "files";
-  expandRight();
-  await nextTick();
-  await rightInspectorRef.value?.openFile(relPath, line);
-}
-
-async function onOpenDialogFile(file: HarnessDialogFileTarget): Promise<boolean> {
-  const relPath = resolveProjectRelativePath(file, currentDirectory.value, currentMirror.value?.binding.remotePath);
-  if (!relPath) return false;
-  await openInspectorDiffOrFile(relPath, file.line);
-  return true;
-}
-
-async function onStageContextMenu(event: MouseEvent) {
-  if (!(event.target instanceof Element)) return;
-  const target = readHarnessFileMenuTarget(event.target, currentDirectory.value, currentMirror.value?.binding.remotePath);
-  if (!target) return;
-  event.preventDefault();
-  fileLinkMenuRef.value?.handleClose();
-  menuFileTarget.value = target;
-  const anchor = event.clientX || event.clientY
-    ? new DOMRect(event.clientX, event.clientY, 0, 0)
-    : event.target.getBoundingClientRect();
-  fileLinkAnchor.value = { getBoundingClientRect: () => anchor };
-  await nextTick();
-  fileLinkMenuRef.value?.handleOpen();
-}
-
-async function runFileLinkCommand(command: unknown) {
-  const target = menuFileTarget.value;
-  if (!target) return;
-  try {
-    if (command === "openDiff" && target.relativePath) {
-      await openInspectorDiff(target.relativePath, target.line);
-    } else if (command === "openFile" && target.relativePath) {
-      await openInspectorFile(target.relativePath, target.line);
-    } else if (command === "copyName") {
-      await copyFileLinkText(target.fileName, "已复制文件名");
-    } else if (command === "copyRelPath" && target.relativePath) {
-      await copyFileLinkText(target.relativePath, "已复制相对路径");
-    } else if (command === "copyAbsPath") {
-      await copyFileLinkText(target.absolutePath, "已复制绝对路径");
-    } else if (command === "revealFile") {
-      if (target.relativePath && currentDirectory.value) {
-        await useWorkspaceFiles(currentDirectory.value).reveal(target.relativePath);
-      } else {
-        await useWorkspaceFiles(target.directory).reveal(target.path);
-      }
-    }
-  } catch (error) {
-    toast.error(error instanceof Error && error.message ? error.message : "文件操作失败");
-  }
-}
-
 function onSearchCommand(command: HarnessCommandId) {
   switch (command) {
     case "newChat":
@@ -1951,7 +1716,6 @@ provide(agentScopeKey, {
   surface: "harness",
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
-  openFile: onOpenDialogFile,
 });
 
 // ---- 镜像工程与远程 VPS 侧边栏状态联动 ----
@@ -2646,10 +2410,7 @@ async function onRemoveSession(file: string) {
   const directory = currentDirectory.value;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId) && directory) {
-      prunePinnedSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
+    if (await closeCcSession(tui.sessionId) && directory) prunePinnedSession(directory, file);
     return;
   }
   const acpId = parseAcpFileKey(file);
@@ -2667,28 +2428,19 @@ async function onRemoveSession(file: string) {
     const list = directory ? sessionsByDirectory[directory] : undefined;
     if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
   }
-  if (removed !== false && directory) {
-    prunePinnedSession(directory, file);
-    clearUnreadSession(directory, file);
-  }
+  if (removed !== false && directory) prunePinnedSession(directory, file);
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId)) {
-      prunePinnedSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
+    if (await closeCcSession(tui.sessionId)) prunePinnedSession(directory, file);
     return;
   }
   const acpId = parseAcpFileKey(file);
   if (acpId) {
-    if (await acpStore.closeSession(acpId)) {
-      prunePinnedSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
+    if (await acpStore.closeSession(acpId)) prunePinnedSession(directory, file);
     return;
   }
   if (directory === currentDirectory.value) {
@@ -2704,7 +2456,6 @@ async function onRemoveProjectSession(directory: string, file: string) {
     const list = sessionsByDirectory[directory];
     if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
     prunePinnedSession(directory, file);
-    clearUnreadSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "移除历史对话失败"
@@ -2827,7 +2578,6 @@ function onRemoveProject(directory: string) {
   delete sessionsByDirectory[directory];
   delete loadingDirectories[directory];
   sessionLoadSeq.delete(directory);
-  clearUnreadDirectory(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);
     saveStringArray(pinnedProjectsStorageKey, pinnedProjects.value);
@@ -3881,7 +3631,6 @@ onBeforeUnmount(() => {
         }
 
         .barIconBtn {
-          position: relative;
           display: grid;
           place-items: center;
           flex-shrink: 0;
@@ -3903,17 +3652,6 @@ onBeforeUnmount(() => {
           &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-
-          .barUnreadDot {
-            position: absolute;
-            top: 4px;
-            right: 4px;
-            width: 5px;
-            height: 5px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrand);
-            pointer-events: none;
-          }
         }
 
         .barPillBtn {

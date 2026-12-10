@@ -446,10 +446,6 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       sessionsByDirectory[directory] = res.sessions;
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
-      for (const item of res.sessions) {
-        if (item.running) markRunning(item.sessionId, true);
-        if (item.background) markBackground(item.sessionId, true);
-      }
       if (res.sessions.some(item => item.running || item.background)) start();
     } catch {
       // agy 未安装或未登录时静默保持空列表，不打扰 codacli 正常体验
@@ -744,15 +740,6 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     await openSession(current.directory || directory, current.sessionId);
   }
 
-  function directoryOf(sessionId: string): string | undefined {
-    const openDir = openSessions[sessionId]?.directory;
-    if (openDir) return openDir;
-    for (const [dir, list] of Object.entries(sessionsByDirectory)) {
-      if (list.some(item => item.sessionId === sessionId)) return dir;
-    }
-    return undefined;
-  }
-
   return {
     status,
     loadingStatus,
@@ -769,7 +756,6 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     runningIds,
     busyIds,
     runningFileKeys,
-    directoryOf,
     start,
     stop,
     refreshStatus,

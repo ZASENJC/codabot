@@ -36,7 +36,6 @@
     </form>
     <span v-else-if="kind !== 'add'" class="cardName">{{ name }}</span>
     <span v-if="cardRunning" class="runningDot" aria-hidden="true" />
-    <span v-else-if="cardUnread" class="unreadDot" aria-hidden="true" />
     <icon-clock v-else-if="bot && hasPendingTimer(bot)" class="timerMark" :size="12" aria-hidden="true" />
     <span v-if="selected" class="selectedMark" aria-hidden="true"><icon-check :size="12" stroke="3" /></span>
   </component>
@@ -48,7 +47,7 @@ import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
-import { botMood, botTint, errorMessage, folderWashStops, hasPendingTimer, isBotRunning, isBotUnread, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
+import { botMood, botTint, errorMessage, folderWashStops, hasPendingTimer, isBotRunning, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
 
 // 底部卡牌栏里的一张牌：bot 或群聊、一叠分组，或者新建。卡面背景放在 surface 上，分组的牌背叠在它后面。
 // 改名时整张牌换成非按钮容器（按钮里不能放输入框），名称处就地输入：回车或失焦保存，Esc 放弃。
@@ -100,18 +99,16 @@ async function commitRename() {
   }
 }
 const cardRunning = computed(() => bot ? isBotRunning(bot) : (kind === "folder" && !open && members.some(isBotRunning)));
-const cardUnread = computed(() => !cardRunning.value && (bot ? isBotUnread(bot) : (kind === "folder" && !open && members.some(isBotUnread))));
 const activityLabel = computed(() => bot ? liveBotActivityLabel(bot.file) : undefined);
 const cardTitle = computed(() => {
   if (editing.value || !bot) return undefined;
   if (activityLabel.value) return `${name.value} · ${activityLabel.value}`;
-  if (cardRunning.value) return `${name.value} · 正在回复`;
-  return cardUnread.value ? `${name.value} · 有新回复` : undefined;
+  return cardRunning.value ? `${name.value} · 正在回复` : undefined;
 });
 const label = computed(() => {
   if (kind === "add") return "新建 Coda 或群聊";
-  if (kind === "folder") return `分组 ${name.value}，${members.length} 个${cardRunning.value ? "，有成员正在运行" : cardUnread.value ? "，有未读回复" : ""}，${open ? "收起" : "展开"}`;
-  const runningText = activityLabel.value ? `，${activityLabel.value}` : cardRunning.value ? "，正在回复" : cardUnread.value ? "，有未读回复" : "";
+  if (kind === "folder") return `分组 ${name.value}，${members.length} 个${cardRunning.value ? "，有成员正在运行" : ""}，${open ? "收起" : "展开"}`;
+  const runningText = activityLabel.value ? `，${activityLabel.value}` : cardRunning.value ? "，正在回复" : "";
   return `${name.value}${bot?.members ? "（群聊）" : ""}${runningText}${selected ? "，已选中" : ""}${active ? "，再点一次打开操作" : ""}`;
 });
 </script>
@@ -198,20 +195,17 @@ const label = computed(() => {
     transition: color var(--uiDurationBase) var(--uiEaseStandard);
   }
 
-  .runningDot, .unreadDot, .timerMark {
+  .runningDot, .timerMark {
     position: absolute;
     top: 7px;
     right: 7px;
   }
 
-  .runningDot, .unreadDot {
+  .runningDot {
     width: 7px;
     height: 7px;
     border-radius: var(--uiRadiusFull);
     background: var(--uiBrand);
-  }
-
-  .runningDot {
     animation: runningPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
   }
 

@@ -195,7 +195,7 @@
 
         <div v-else class="codeEditorWrap">
           <div ref="gutterRef" class="lineGutter tabularNums" aria-hidden="true">
-            <div v-for="n in lineCount" :key="n" class="gutterLine" :class="{ focused: focusedLine === n }">{{ n }}</div>
+            <div v-for="n in lineCount" :key="n" class="gutterLine">{{ n }}</div>
           </div>
           <textarea
             ref="textareaRef"
@@ -296,7 +296,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChevronDown,
@@ -603,49 +603,7 @@ async function loadTabContent(tab: OpenFileTab, dir: string) {
   }
 }
 
-const focusedLine = ref<number | null>(null);
-let focusLineTimer: ReturnType<typeof setTimeout> | undefined;
-
-function clearFocusedLine() {
-  if (focusLineTimer) {
-    clearTimeout(focusLineTimer);
-    focusLineTimer = undefined;
-  }
-  focusedLine.value = null;
-}
-
-async function scrollToLine(line?: number) {
-  clearFocusedLine();
-  const tab = activeTab.value;
-  if (!line || line < 1 || !tab || tab.kind !== "text") return;
-  const lines = tab.content.split("\n");
-  const clamped = Math.min(line, lines.length);
-  await nextTick();
-  const textarea = textareaRef.value;
-  if (!textarea) return;
-  const style = getComputedStyle(textarea);
-  const lineHeight = Number.parseFloat(style.lineHeight) || 20;
-  const paddingTop = Number.parseFloat(style.paddingTop) || 10;
-  const targetTop = Math.max(0, paddingTop + (clamped - 1) * lineHeight - textarea.clientHeight * 0.35);
-  textarea.scrollTop = targetTop;
-  if (gutterRef.value) gutterRef.value.scrollTop = targetTop;
-  let offset = 0;
-  for (let i = 0; i < clamped - 1; i++) offset += (lines[i]?.length ?? 0) + 1;
-  const lineLength = lines[clamped - 1]?.length ?? 0;
-  try {
-    textarea.focus({ preventScroll: true });
-    textarea.setSelectionRange(offset, offset + lineLength);
-  } catch {
-    // 忽略不可聚焦场景（如窄屏抽屉尚未完成过渡）
-  }
-  focusedLine.value = clamped;
-  focusLineTimer = setTimeout(() => {
-    focusedLine.value = null;
-    focusLineTimer = undefined;
-  }, 2200);
-}
-
-async function openFile(rawPath: string, line?: number) {
+async function openFile(rawPath: string) {
   const dir = props.directory;
   const relPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!dir || !relPath) return;
@@ -656,7 +614,6 @@ async function openFile(rawPath: string, line?: number) {
     if (!isTabDirty(existing) && !existing.loading && existing.error) {
       await loadTabContent(existing, dir);
     }
-    if (line) await scrollToLine(line);
     return;
   }
 
@@ -685,7 +642,6 @@ async function openFile(rawPath: string, line?: number) {
   dirPopoverOpen.value = false;
   const reactiveTab = openTabs.value.find(item => item.path === relPath);
   if (reactiveTab) await loadTabContent(reactiveTab, dir);
-  if (line && activeTabPath.value === relPath) await scrollToLine(line);
 }
 
 async function reloadTab(tab: OpenFileTab) {
@@ -879,7 +835,6 @@ watch(
 onBeforeUnmount(() => {
   dirAbort?.abort();
   clearAllTabs();
-  clearFocusedLine();
 });
 
 defineExpose({
@@ -1241,11 +1196,6 @@ defineExpose({
 
         .gutterLine {
           height: var(--uiLineMono);
-
-          &.focused {
-            color: var(--uiBrandText);
-            font-weight: 600;
-          }
         }
       }
 

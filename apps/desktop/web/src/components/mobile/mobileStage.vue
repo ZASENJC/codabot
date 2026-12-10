@@ -132,7 +132,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import {
   botDirectory, botLastModel, botRequest, bots, createFolder, effectiveDockKeys, errorMessage, findBot, folderOf, folders, isBotRunning, loadBots, moveToFolder, nextFolderName,
-  rememberBotModel, removeFolder, renameBot, renameFolder, setActiveBot, type BotSummary,
+  rememberBotModel, removeFolder, renameBot, renameFolder, type BotSummary,
 } from "@/components/bot/botState";
 import cardRail, { type RailTarget } from "./cardRail.vue";
 import mobileSettings from "./mobileSettings.vue";
@@ -158,12 +158,6 @@ provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command:
 // ---- 当前会话与保活 ----
 const current = ref<string>();
 const currentBot = computed(() => bots.value.find(bot => bot.file === current.value));
-watch(
-  () => (screen.value === "stage" ? current.value : undefined),
-  file => setActiveBot(file),
-  { immediate: true },
-);
-onBeforeUnmount(() => setActiveBot(undefined));
 const maxIdleOpenedBots = 4;
 const opened = ref<string[]>([]);
 const chatRefs = new Map<string, InstanceType<typeof botChat>>();
