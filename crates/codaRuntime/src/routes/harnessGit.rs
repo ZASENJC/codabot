@@ -114,7 +114,9 @@ async fn runGitWithOptions(
     ];
     let mut cmd = if let Some((distro, linuxPath)) = coda_core::path::parseWslUncPath(dir) {
         let mut wsl = Command::new("wsl.exe");
-        wsl.arg("-d")
+        // Linux 侧工作目录由 `--cd` 指定，隔离 Win32 CWD 避免占住安装目录。
+        wsl.current_dir(coda_core::path::windowsNeutralWorkingDir())
+            .arg("-d")
             .arg(distro)
             .arg("--cd")
             .arg(linuxPath)
@@ -162,8 +164,15 @@ async fn runGitWithOptions(
             GitRunError::Failed
         }
     })?;
+    // 尽力放进 Job，宿主退出时连同 wsl.exe 拉起的后代一起结束；Job 不可用时照常执行。
+    #[cfg(windows)]
+    let job = child
+        .raw_handle()
+        .and_then(coda_core::supervisor::processGroup::Group::tryAdopt);
     let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
     let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
+    #[cfg(windows)]
+    let jobRef = job.as_ref();
 
     let ioTask = async {
         let ((stdout, truncated), (stderr, _stderrTrunc)) = tokio::try_join!(
@@ -171,6 +180,10 @@ async fn runGitWithOptions(
             readCapped(stderrPipe, maxStderrBytes),
         )?;
         if truncated {
+            #[cfg(windows)]
+            if let Some(job) = jobRef {
+                let _ = job.terminate();
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Ok::<_, io::Error>(GitOutput {
@@ -191,9 +204,22 @@ async fn runGitWithOptions(
 
     match tokio::time::timeout(gitTimeout, ioTask).await {
         Ok(Ok(output)) => Ok(output),
-        Ok(Err(_)) => Err(GitRunError::Failed),
-        Err(_) => {
+        Ok(Err(_)) => {
+            #[cfg(windows)]
+            if let Some(job) = &job {
+                let _ = job.terminate();
+            }
             let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(GitRunError::Failed)
+        }
+        Err(_) => {
+            #[cfg(windows)]
+            if let Some(job) = &job {
+                let _ = job.terminate();
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
             Err(GitRunError::Timeout)
         }
     }

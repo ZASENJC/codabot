@@ -9,12 +9,19 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+/// 普通退出的原生宿主排空总时限，超时后释放工程租约并保底退出；新版确认就绪前的退出（含回滚）
+/// 与更新换包仍严格确认排空。
+const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(12);
+/// 排空未完成时，`app.exit` 触发后等待事件循环自然结束的宽限时间，超时则直接终止进程。
+const FORCE_EXIT_GRACE: Duration = Duration::from_secs(3);
 
 type HandoffFailedCallback = Arc<dyn Fn() + Send + Sync>;
 type ProgressCallback = Arc<dyn Fn(UpdateProgressEvent) + Send + Sync>;
@@ -196,8 +203,8 @@ impl Updater {
         self.transaction.lock().unwrap().is_some()
     }
     pub fn guard_new_exit(&self, app: &AppHandle, code: i32) -> bool {
-        // app.exit 會再次觸發 ExitRequested；只放行停服工作者確認後的那一次。
-        if self.exit_ready.swap(false, Ordering::SeqCst) {
+        // app.exit 會再次觸發 ExitRequested；一旦停服確認完成便不再攔截後續退出請求。
+        if self.exit_ready.load(Ordering::SeqCst) {
             return false;
         }
         if !self.reserved.swap(true, Ordering::SeqCst) {
@@ -225,28 +232,39 @@ impl Updater {
     fn stop_before_exit(&self, app: &AppHandle, code: i32) {
         app.state::<crate::window::splash::Splash>().cancel_now(app);
         self.reserved.store(true, Ordering::SeqCst);
-        loop {
-            match app.state::<Backend>().stop() {
-                Ok(_) => {
-                    self.unconfirmed.store(false, Ordering::SeqCst);
-                    self.exit_ready.store(true, Ordering::SeqCst);
-                    self.reserved.store(false, Ordering::SeqCst);
-                    app.exit(code);
-                    return;
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => {
-                    tracing::warn!("保留目前安裝：{error}");
-                    app.dialog()
-                        .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
-                        .title(crate::native::currentAppName())
-                        .kind(MessageDialogKind::Error)
-                        .blocking_show();
-                    self.reserved.store(false, Ordering::SeqCst);
-                    return;
-                }
+        let drained = if self.unconfirmed.load(Ordering::SeqCst) {
+            // 新版尚未確認就緒（含助手要求回滾）：本進程一退出，助手就換回並啟動舊版。
+            // 必須確認原生服務完整排空才退出，出錯時保留進程，不套普通退出的時限與保底。
+            if let Err(error) = app.state::<Backend>().stop() {
+                tracing::warn!("保留目前安裝：{error}");
+                app.dialog()
+                    .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
+                    .title(crate::native::currentAppName())
+                    .kind(MessageDialogKind::Error)
+                    .blocking_show();
+                self.reserved.store(false, Ordering::SeqCst);
+                return;
             }
+            true
+        } else {
+            drain_within_limit(app, code)
+        };
+        self.unconfirmed.store(false, Ordering::SeqCst);
+        self.exit_ready.store(true, Ordering::SeqCst);
+        self.reserved.store(false, Ordering::SeqCst);
+        if !drained {
+            // 先啟動保底計時，避免 `Leases::releaseAll()` 在失聯共享 / WSL 路徑上阻塞而延後退出。
+            thread::spawn(move || {
+                thread::sleep(FORCE_EXIT_GRACE);
+                tracing::warn!(code, "事件循环未在宽限期内结束，直接终止进程");
+                // 不刪運行標記：下次啟動照常提示上次沒有正常退出。
+                coda_core::diagnostics::flushWithin(Duration::from_millis(500));
+                std::process::exit(code);
+            });
+            let released = coda_core::lease::Leases::releaseAll();
+            tracing::info!(releasedLeases = released, "超时退出已释放本进程持有的工程租约");
         }
+        app.exit(code);
     }
     pub fn recovered(&self, app: &AppHandle, ok: bool) {
         if !self.recovering.swap(false, Ordering::SeqCst) {
@@ -269,7 +287,10 @@ impl Updater {
         thread::spawn(move || {
             let mut line = String::new();
             if io::stdin().lock().take(10).read_line(&mut line).is_ok() && line == "rollback\n" {
-                app.state::<Self>().stop_before_exit(&app, 0);
+                let updater = app.state::<Self>();
+                // 助手要求回滾：即使頁面恰好剛確認，也按未確認嚴格排空，本進程退出後助手才換回舊版。
+                updater.unconfirmed.store(true, Ordering::SeqCst);
+                updater.stop_before_exit(&app, 0);
             }
         });
     }
@@ -602,6 +623,50 @@ impl Updater {
             if let Some(cb) = failed {
                 cb();
             }
+        }
+    }
+}
+
+/// 普通退出的排空：限時 [`EXIT_DRAIN_TIMEOUT`]，返回排空是否已結束（出錯也算結束）。
+/// 超時或工作線程異常結束時記下卡住的步驟並返回 `false`，由呼叫方保底退出。
+fn drain_within_limit(app: &AppHandle, code: i32) -> bool {
+    let started = Instant::now();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker_app = app.clone();
+    thread::spawn(move || {
+        let _ = tx.send(worker_app.state::<Backend>().stop());
+    });
+    let elapsed_ms = || started.elapsed().as_millis() as u64;
+    match rx.recv_timeout(EXIT_DRAIN_TIMEOUT) {
+        Ok(Ok(_)) => {
+            tracing::info!(elapsedMs = elapsed_ms(), code, "桌面退出排空完成");
+            true
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                elapsedMs = elapsed_ms(),
+                code,
+                "桌面退出排空返回错误，继续退出：{error}"
+            );
+            true
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            tracing::warn!(
+                step = app.state::<Backend>().currentStopStep(),
+                timeoutSecs = EXIT_DRAIN_TIMEOUT.as_secs(),
+                code,
+                "桌面退出排空超时，尝试释放工程租约后强制退出"
+            );
+            false
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            tracing::warn!(
+                step = app.state::<Backend>().currentStopStep(),
+                elapsedMs = elapsed_ms(),
+                code,
+                "桌面退出排空工作线程异常结束，尝试释放工程租约后强制退出"
+            );
+            false
         }
     }
 }

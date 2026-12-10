@@ -29,9 +29,16 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
     {
         use std::os::windows::process::CommandExt;
         const createNoWindow: u32 = 0x0800_0000;
-        cmd.creation_flags(createNoWindow);
+        // 工作目录切离安装目录，免得占住目录挡住更新换包。
+        cmd.current_dir(coda_core::path::windowsNeutralWorkingDir())
+            .creation_flags(createNoWindow);
     }
     let mut child = cmd.spawn().ok()?;
+    // Job 不可用时照常读取，不能因此退回随机设备标识。
+    #[cfg(windows)]
+    let job = coda_core::supervisor::processGroup::Group::tryAdopt(
+        std::os::windows::io::AsRawHandle::as_raw_handle(&child),
+    );
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -45,6 +52,10 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    #[cfg(windows)]
+                    if let Some(job) = &job {
+                        let _ = job.terminate();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -52,12 +63,20 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(_) => {
+                #[cfg(windows)]
+                if let Some(job) = &job {
+                    let _ = job.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
         }
     };
+    #[cfg(windows)]
+    if let Some(job) = job {
+        let _ = job.terminate();
+    }
     let output = reader.join().ok()?;
     let st = status?;
     if !st.success() || output.len() > cmdMaxOutputBytes {
