@@ -532,6 +532,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
 };
 type ReceiverWithJitterBuffer = RTCRtpReceiver & {
   jitterBufferTarget?: number | null;
+  playoutDelayHint?: number;
 };
 type SyncSourceWithCaptureTime = RTCRtpSynchronizationSource & {
   captureTimestamp?: number;
@@ -586,6 +587,18 @@ const remoteCursor = createRemoteCursor(
   {
     onRenderStateChange: rendered => {
       virtualCursorRendered.value = rendered;
+    },
+    getLocalPositionHoldMs: () => {
+      const canControl =
+        phase.value === "connected" &&
+        hasVideoTrack.value &&
+        inputChannelOpen.value &&
+        sessionMode.value === "control" &&
+        !hostPausedControl.value &&
+        !textPopoverOpen.value;
+      if (!canControl) return 0;
+      const rtt = stats.rttMs ?? lastPongRttMs ?? 120;
+      return Math.min(1600, Math.max(220, Math.round(rtt * 1.6 + 120)));
     },
   },
 );
@@ -957,6 +970,7 @@ watch(
     remoteInput.setEnabled(activeControl);
     if (!activeControl) {
       quickMenuOpen.value = false;
+      remoteCursor.clearLocalPositionHold();
     }
   },
 );
@@ -1963,8 +1977,15 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     pc.ontrack = event => {
       if (generation !== runGeneration) return;
       videoReceiver = event.receiver;
-      // Chromium / WebView2 压低抖动缓冲至最小
+      // Chromium / WebView2 压低播放延迟提示与抖动缓冲至最小
       const receiver = event.receiver as ReceiverWithJitterBuffer;
+      if ("playoutDelayHint" in receiver) {
+        try {
+          receiver.playoutDelayHint = 0;
+        } catch {
+          // 忽略不支持写入 0 的环境
+        }
+      }
       if ("jitterBufferTarget" in receiver) {
         try {
           receiver.jitterBufferTarget = 0;

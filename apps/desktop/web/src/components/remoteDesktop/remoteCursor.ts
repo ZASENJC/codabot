@@ -11,6 +11,7 @@ export interface RemoteCursor {
   handleMessage(raw: string): void;
   setActive(active: boolean): void;
   setLocalPositionNormalized(normX: number, normY: number): void;
+  clearLocalPositionHold(): void;
   hasVisibleShape(): boolean;
   scheduleRender(): void;
   reset(): void;
@@ -18,6 +19,7 @@ export interface RemoteCursor {
 
 export interface RemoteCursorOptions {
   onRenderStateChange?: (rendered: boolean) => void;
+  getLocalPositionHoldMs?: () => number;
 }
 
 interface CachedShape {
@@ -114,6 +116,36 @@ export function createRemoteCursor(
   let latestState: CursorState | null = null;
   let rafId: number | null = null;
   let currentImageSrc = "";
+  let localOverrideX: number | null = null;
+  let localOverrideY: number | null = null;
+  let localOverrideUntil = 0;
+  let lastHostX: number | null = null;
+  let lastHostY: number | null = null;
+  let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearReconcileTimer() {
+    if (reconcileTimer !== null) {
+      clearTimeout(reconcileTimer);
+      reconcileTimer = null;
+    }
+  }
+
+  function resetHoldFields() {
+    clearReconcileTimer();
+    localOverrideX = null;
+    localOverrideY = null;
+    localOverrideUntil = 0;
+  }
+
+  function clearLocalPositionHold() {
+    const hadHold = localOverrideX !== null || localOverrideY !== null;
+    resetHoldFields();
+    if (hadHold && active && latestState && lastHostX !== null && lastHostY !== null) {
+      latestState.x = lastHostX;
+      latestState.y = lastHostY;
+      scheduleRender();
+    }
+  }
 
   function setRenderedVisible(nextVisible: boolean) {
     if (renderedVisible === nextVisible) return;
@@ -243,12 +275,23 @@ export function createRemoteCursor(
       return;
     }
 
+    lastHostX = message.x;
+    lastHostY = message.y;
+    const holdActive =
+      (options?.getLocalPositionHoldMs?.() ?? 0) > 0 &&
+      localOverrideX !== null &&
+      localOverrideY !== null &&
+      performance.now() < localOverrideUntil;
+
     latestState = {
       visible: message.visible,
-      x: message.x,
-      y: message.y,
+      x: holdActive && localOverrideX !== null ? localOverrideX : message.x,
+      y: holdActive && localOverrideY !== null ? localOverrideY : message.y,
       shapeId: message.shapeId,
     };
+    if (!holdActive) {
+      resetHoldFields();
+    }
     scheduleRender();
   }
 
@@ -256,6 +299,7 @@ export function createRemoteCursor(
     if (active === nextActive) return;
     active = nextActive;
     if (!active) {
+      resetHoldFields();
       cancelScheduledRender();
       hideClip();
     } else {
@@ -271,8 +315,33 @@ export function createRemoteCursor(
     if (!Number.isFinite(normX) || !Number.isFinite(normY)) return;
     const cx = Math.min(1, Math.max(0, normX));
     const cy = Math.min(1, Math.max(0, normY));
-    latestState.x = cx * Math.max(1, video.videoWidth - 1);
-    latestState.y = cy * Math.max(1, video.videoHeight - 1);
+    const nextX = cx * Math.max(1, video.videoWidth - 1);
+    const nextY = cy * Math.max(1, video.videoHeight - 1);
+    latestState.x = nextX;
+    latestState.y = nextY;
+
+    const holdMs = Math.max(0, options?.getLocalPositionHoldMs?.() ?? 0);
+    if (holdMs > 0) {
+      localOverrideX = nextX;
+      localOverrideY = nextY;
+      localOverrideUntil = performance.now() + holdMs;
+      clearReconcileTimer();
+      reconcileTimer = setTimeout(() => {
+        reconcileTimer = null;
+        if (!active || performance.now() < localOverrideUntil) return;
+        localOverrideX = null;
+        localOverrideY = null;
+        localOverrideUntil = 0;
+        if (latestState && lastHostX !== null && lastHostY !== null) {
+          latestState.x = lastHostX;
+          latestState.y = lastHostY;
+          scheduleRender();
+        }
+      }, holdMs + 16);
+    } else {
+      resetHoldFields();
+    }
+
     scheduleRender();
   }
 
@@ -281,6 +350,9 @@ export function createRemoteCursor(
   }
 
   function reset() {
+    resetHoldFields();
+    lastHostX = null;
+    lastHostY = null;
     cancelScheduledRender();
     active = false;
     latestState = null;
@@ -300,6 +372,7 @@ export function createRemoteCursor(
     handleMessage,
     setActive,
     setLocalPositionNormalized,
+    clearLocalPositionHold,
     hasVisibleShape,
     scheduleRender,
     reset,

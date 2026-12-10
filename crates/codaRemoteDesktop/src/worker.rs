@@ -21,7 +21,7 @@ use crate::webrtc::{
 use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -29,7 +29,7 @@ use str0m::IceConnectionState;
 use zeroize::Zeroizing;
 
 const maxStdinLineBytes: usize = 1024 * 1024;
-const maxLoopWaitDuration: Duration = Duration::from_millis(4);
+const maxLoopWaitDuration: Duration = Duration::from_millis(2);
 const handshakeLoopWaitDuration: Duration = Duration::from_millis(2);
 const statsReportInterval: Duration = Duration::from_secs(1);
 const capturePollTimeout: Duration = Duration::from_millis(50);
@@ -193,6 +193,7 @@ struct CapturePipelineConfig {
 struct CapturePipeline {
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
+    pendingFrames: Arc<AtomicUsize>,
     frameRx: Option<Receiver<OutgoingVideoFrame>>,
     cursorRx: Receiver<CursorUpdate>,
     eventRx: Receiver<CaptureEvent>,
@@ -203,23 +204,34 @@ impl CapturePipeline {
     fn start(config: CapturePipelineConfig) -> Result<Self, String> {
         let stopFlag = Arc::new(AtomicBool::new(false));
         let forceKeyframe = Arc::new(AtomicBool::new(true));
+        let pendingFrames = Arc::new(AtomicUsize::new(0));
         let (frameTx, frameRx) = mpsc::sync_channel::<OutgoingVideoFrame>(2);
         let (cursorTx, cursorRx) = mpsc::channel::<CursorUpdate>();
         let (eventTx, eventRx) = mpsc::channel::<CaptureEvent>();
 
         let stopThread = Arc::clone(&stopFlag);
         let keyframeThread = Arc::clone(&forceKeyframe);
+        let pendingThread = Arc::clone(&pendingFrames);
 
         let handle = thread::Builder::new()
             .name("coda-rd-capture-encode".to_owned())
             .spawn(move || {
-                runCaptureEncodeLoop(config, stopThread, keyframeThread, frameTx, cursorTx, eventTx);
+                runCaptureEncodeLoop(
+                    config,
+                    stopThread,
+                    keyframeThread,
+                    pendingThread,
+                    frameTx,
+                    cursorTx,
+                    eventTx,
+                );
             })
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
         Ok(Self {
             stopFlag,
             forceKeyframe,
+            pendingFrames,
             frameRx: Some(frameRx),
             cursorRx,
             eventRx,
@@ -229,6 +241,18 @@ impl CapturePipeline {
 
     fn requestKeyframe(&self) {
         self.forceKeyframe.store(true, Ordering::Release);
+    }
+
+    fn tryRecvFrame(&self) -> Option<OutgoingVideoFrame> {
+        let frame = self.frameRx.as_ref()?.try_recv().ok()?;
+        self.pendingFrames.fetch_sub(1, Ordering::AcqRel);
+        Some(frame)
+    }
+
+    fn recvFrameTimeout(&self, wait: Duration) -> Option<OutgoingVideoFrame> {
+        let frame = self.frameRx.as_ref()?.recv_timeout(wait).ok()?;
+        self.pendingFrames.fetch_sub(1, Ordering::AcqRel);
+        Some(frame)
     }
 
     fn shutdown(&mut self) {
@@ -301,17 +325,23 @@ fn reopenCaptureAndEncoder(
 
 fn sendFrameLowLatency(
     frameTx: &SyncSender<OutgoingVideoFrame>,
+    pendingFrames: &AtomicUsize,
     item: OutgoingVideoFrame,
     stopFlag: &AtomicBool,
     forceKeyframe: &AtomicBool,
     encoder: &mut dyn VideoEncoder,
 ) -> bool {
     let isKeyframe = item.encoded.isKeyframe;
+    pendingFrames.fetch_add(1, Ordering::AcqRel);
     match frameTx.try_send(item) {
         Ok(()) => true,
-        Err(TrySendError::Disconnected(_)) => false,
+        Err(TrySendError::Disconnected(_)) => {
+            pendingFrames.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
         Err(TrySendError::Full(mut pending)) => {
             if !isKeyframe {
+                pendingFrames.fetch_sub(1, Ordering::AcqRel);
                 // 队列满时丢弃当前非关键帧以保低延迟，并请求下一帧编成关键帧防止参考链断裂。
                 encoder.requestKeyframe();
                 forceKeyframe.store(true, Ordering::Release);
@@ -319,15 +349,20 @@ fn sendFrameLowLatency(
             }
             for _ in 0..25 {
                 if stopFlag.load(Ordering::Acquire) {
+                    pendingFrames.fetch_sub(1, Ordering::AcqRel);
                     return false;
                 }
                 thread::sleep(Duration::from_millis(2));
                 match frameTx.try_send(pending) {
                     Ok(()) => return true,
-                    Err(TrySendError::Disconnected(_)) => return false,
+                    Err(TrySendError::Disconnected(_)) => {
+                        pendingFrames.fetch_sub(1, Ordering::AcqRel);
+                        return false;
+                    }
                     Err(TrySendError::Full(returned)) => pending = returned,
                 }
             }
+            pendingFrames.fetch_sub(1, Ordering::AcqRel);
             // 关键帧仍未入队时标记重发，不无限阻塞采集线程。
             encoder.requestKeyframe();
             forceKeyframe.store(true, Ordering::Release);
@@ -340,6 +375,7 @@ fn runCaptureEncodeLoop(
     config: CapturePipelineConfig,
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
+    pendingFrames: Arc<AtomicUsize>,
     frameTx: SyncSender<OutgoingVideoFrame>,
     cursorTx: mpsc::Sender<CursorUpdate>,
     eventTx: mpsc::Sender<CaptureEvent>,
@@ -384,11 +420,24 @@ fn runCaptureEncodeLoop(
     let mut consecutiveCaptureErrors: usize = 0;
     let mut consecutiveEncodeErrors: usize = 0;
     let mut lastFrame: Option<CachedFrame> = None;
+    let mut hasPendingRawFrame = false;
+    let mut pendingCapturedAt = sessionStart;
     let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
-        let poll = capturer.nextFrame(capturePollTimeout);
+        let pollTimeout = if !hasPendingRawFrame {
+            capturePollTimeout
+        } else if pendingFrames.load(Ordering::Acquire) >= 1 {
+            Duration::from_millis(2)
+        } else if let Some(prevAt) = lastEncodeAt
+            && prevAt.elapsed() < minFrameInterval
+        {
+            (minFrameInterval - prevAt.elapsed()).min(Duration::from_millis(4))
+        } else {
+            Duration::ZERO
+        };
+        let poll = capturer.nextFrame(pollTimeout);
         if let Some(snapshot) = capturer.takeCursorUpdate() {
             let shape = snapshot.shape.as_ref().and_then(|s| shapeEncoder.encode(s));
             let visible = snapshot.visible && shape.is_some();
@@ -407,58 +456,9 @@ fn runCaptureEncodeLoop(
         match poll {
             Ok(CapturePoll::Unchanged) => {
                 consecutiveCaptureErrors = 0;
-                // 静止桌面严格保证 0 fps：仅当收到显式关键帧请求且已有缓存帧时补发一帧 IDR。
-                if !forceKeyframe.swap(false, Ordering::AcqRel) {
-                    continue;
-                }
-                let Some(cached) = lastFrame.as_ref() else {
-                    forceKeyframe.store(true, Ordering::Release);
-                    continue;
-                };
-                if cached.width < encoder.width() || cached.height < encoder.height() {
-                    continue;
-                }
-                let now = Instant::now();
-                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
-                match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, true) {
-                    Ok(Some(encoded)) => {
-                        consecutiveEncodeErrors = 0;
-                        sentFirstFrame = true;
-                        lastEncodeAt = Some(now);
-                        let item = OutgoingVideoFrame {
-                            encoded,
-                            capturedAt: now,
-                            capturedSystemTime: SystemTime::now(),
-                            width: encoder.width(),
-                            height: encoder.height(),
-                        };
-                        if !sendFrameLowLatency(
-                            &frameTx,
-                            item,
-                            &stopFlag,
-                            &forceKeyframe,
-                            encoder.as_mut(),
-                        ) {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        forceKeyframe.store(true, Ordering::Release);
-                    }
-                    Err(err) => {
-                        consecutiveEncodeErrors += 1;
-                        forceKeyframe.store(true, Ordering::Release);
-                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: "encode_failed".to_owned(),
-                                message: err,
-                            });
-                            break;
-                        }
-                    }
-                }
             }
             Ok(CapturePoll::ModeChanged { .. }) => {
+                hasPendingRawFrame = false;
                 lastFrame = None;
                 drop(encoder);
                 drop(capturer);
@@ -484,6 +484,7 @@ fn runCaptureEncodeLoop(
                             desktopWidth,
                             desktopHeight,
                         });
+                        continue;
                     }
                     Err((code, message)) => {
                         if !stopFlag.load(Ordering::Acquire) {
@@ -499,6 +500,7 @@ fn runCaptureEncodeLoop(
             Ok(CapturePoll::Frame(frame)) => {
                 consecutiveCaptureErrors = 0;
                 if frame.width < encoder.width() || frame.height < encoder.height() {
+                    hasPendingRawFrame = false;
                     lastFrame = None;
                     drop(encoder);
                     drop(capturer);
@@ -538,84 +540,15 @@ fn runCaptureEncodeLoop(
                     }
                 }
 
-                // 遵守 maxFps 上限，避免高刷显示器超速推送，同时不丢弃动作末帧。
-                if let Some(prevAt) = lastEncodeAt {
-                    let elapsed = prevAt.elapsed();
-                    if elapsed < minFrameInterval && !stopFlag.load(Ordering::Acquire) {
-                        let remain = minFrameInterval - elapsed;
-                        thread::sleep(remain.min(Duration::from_millis(16)));
-                    }
-                }
-                if stopFlag.load(Ordering::Acquire) {
-                    break;
-                }
-
-                let wantKeyframe = forceKeyframe.swap(false, Ordering::AcqRel) || !sentFirstFrame;
-                let capturedAt = frame.capturedAt;
-                let capturedSystemTime = SystemTime::now()
-                    .checked_sub(capturedAt.elapsed())
-                    .unwrap_or_else(SystemTime::now);
-                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
-
-                // 更新缓存帧供静止态 PLI / 手动关键帧请求使用。
-                match lastFrame.as_mut() {
-                    Some(cached) => {
-                        cached.width = frame.width;
-                        cached.height = frame.height;
-                        cached.stride = frame.stride;
-                        cached.bgra.clear();
-                        cached.bgra.extend_from_slice(&frame.bgra);
-                    }
-                    None => {
-                        lastFrame = Some(CachedFrame {
-                            width: frame.width,
-                            height: frame.height,
-                            stride: frame.stride,
-                            bgra: frame.bgra.clone(),
-                        });
-                    }
-                }
-
-                match encoder.encodeBgra(&frame.bgra, frame.stride, timestampUs, wantKeyframe) {
-                    Ok(Some(encoded)) => {
-                        consecutiveEncodeErrors = 0;
-                        sentFirstFrame = true;
-                        lastEncodeAt = Some(Instant::now());
-                        let item = OutgoingVideoFrame {
-                            encoded,
-                            capturedAt,
-                            capturedSystemTime,
-                            width: encoder.width(),
-                            height: encoder.height(),
-                        };
-                        if !sendFrameLowLatency(
-                            &frameTx,
-                            item,
-                            &stopFlag,
-                            &forceKeyframe,
-                            encoder.as_mut(),
-                        ) {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        if wantKeyframe {
-                            forceKeyframe.store(true, Ordering::Release);
-                        }
-                    }
-                    Err(err) => {
-                        consecutiveEncodeErrors += 1;
-                        encoder.requestKeyframe();
-                        forceKeyframe.store(true, Ordering::Release);
-                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: "encode_failed".to_owned(),
-                                message: err,
-                            });
-                            break;
-                        }
-                    }
-                }
+                // 直接接管原始帧缓冲作为缓存（同时服务即将进行的编码与后续静止态 PLI 补发），避免整帧二次拷贝。
+                pendingCapturedAt = frame.capturedAt;
+                lastFrame = Some(CachedFrame {
+                    width: frame.width,
+                    height: frame.height,
+                    stride: frame.stride,
+                    bgra: frame.bgra,
+                });
+                hasPendingRawFrame = true;
             }
             Err(err) => {
                 consecutiveCaptureErrors += 1;
@@ -633,6 +566,7 @@ fn runCaptureEncodeLoop(
                 if stopFlag.load(Ordering::Acquire) {
                     break;
                 }
+                hasPendingRawFrame = false;
                 lastFrame = None;
                 drop(encoder);
                 drop(capturer);
@@ -658,6 +592,7 @@ fn runCaptureEncodeLoop(
                             desktopWidth,
                             desktopHeight,
                         });
+                        continue;
                     }
                     Err(_) => {
                         if !stopFlag.load(Ordering::Acquire) {
@@ -668,6 +603,94 @@ fn runCaptureEncodeLoop(
                         }
                         break;
                     }
+                }
+            }
+        }
+
+        if stopFlag.load(Ordering::Acquire) {
+            break;
+        }
+
+        let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (!sentFirstFrame && hasPendingRawFrame);
+        if !hasPendingRawFrame && !wantKeyframe {
+            continue;
+        }
+        if !wantKeyframe {
+            // 发送队列仍有待发出帧或未到 minFrameInterval 时先跳过编码，等待下轮取最新的 raw 帧直接编轻量 P 帧，
+            // 避免盲睡阻塞光标采集，也避免在队列满后丢 P 帧引发关键帧风暴。
+            if pendingFrames.load(Ordering::Acquire) >= 1 {
+                continue;
+            }
+            if let Some(prevAt) = lastEncodeAt
+                && prevAt.elapsed() < minFrameInterval
+            {
+                continue;
+            }
+        }
+
+        let Some(cached) = lastFrame.as_ref() else {
+            continue;
+        };
+        if cached.width < encoder.width() || cached.height < encoder.height() {
+            continue;
+        }
+
+        let wasForceKeyframe = forceKeyframe.swap(false, Ordering::AcqRel);
+        let encodeKeyframe = wasForceKeyframe || !sentFirstFrame;
+        let capturedAt = if hasPendingRawFrame {
+            pendingCapturedAt
+        } else {
+            Instant::now()
+        };
+        let capturedSystemTime = SystemTime::now()
+            .checked_sub(capturedAt.elapsed())
+            .unwrap_or_else(SystemTime::now);
+        let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
+        let consumingPendingRaw = hasPendingRawFrame;
+        hasPendingRawFrame = false;
+
+        match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, encodeKeyframe) {
+            Ok(Some(encoded)) => {
+                consecutiveEncodeErrors = 0;
+                sentFirstFrame = true;
+                lastEncodeAt = Some(Instant::now());
+                let item = OutgoingVideoFrame {
+                    encoded,
+                    capturedAt,
+                    capturedSystemTime,
+                    width: encoder.width(),
+                    height: encoder.height(),
+                };
+                if !sendFrameLowLatency(
+                    &frameTx,
+                    &pendingFrames,
+                    item,
+                    &stopFlag,
+                    &forceKeyframe,
+                    encoder.as_mut(),
+                ) {
+                    break;
+                }
+            }
+            Ok(None) => {
+                lastEncodeAt = Some(Instant::now());
+                if encodeKeyframe {
+                    forceKeyframe.store(true, Ordering::Release);
+                }
+            }
+            Err(err) => {
+                consecutiveEncodeErrors += 1;
+                encoder.requestKeyframe();
+                forceKeyframe.store(true, Ordering::Release);
+                if consumingPendingRaw {
+                    hasPendingRawFrame = true;
+                }
+                if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
+                    let _ = eventTx.send(CaptureEvent::FatalError {
+                        code: "encode_failed".to_owned(),
+                        message: err,
+                    });
+                    break;
                 }
             }
         }
@@ -1543,8 +1566,7 @@ impl WorkerState {
         let second = self
             .pipeline
             .as_ref()
-            .and_then(|p| p.frameRx.as_ref())
-            .and_then(|rx| rx.try_recv().ok());
+            .and_then(CapturePipeline::tryRecvFrame);
 
         match second {
             Some(newer) if newer.encoded.isKeyframe && !first.encoded.isKeyframe => {
@@ -1927,8 +1949,7 @@ pub fn runSessionWorker() -> i32 {
         let readyFrame = state
             .pipeline
             .as_ref()
-            .and_then(|p| p.frameRx.as_ref())
-            .and_then(|rx| rx.try_recv().ok());
+            .and_then(CapturePipeline::tryRecvFrame);
         if let Some(frame) = readyFrame {
             didWork = true;
             state.sendFrameBatch(frame);
@@ -2016,8 +2037,8 @@ pub fn runSessionWorker() -> i32 {
                 .min(cap);
 
             if !wait.is_zero() {
-                if let Some(rx) = state.pipeline.as_ref().and_then(|p| p.frameRx.as_ref()) {
-                    if let Ok(frame) = rx.recv_timeout(wait) {
+                if let Some(pipe) = state.pipeline.as_ref() {
+                    if let Some(frame) = pipe.recvFrameTimeout(wait) {
                         state.sendFrameBatch(frame);
                     }
                 } else {

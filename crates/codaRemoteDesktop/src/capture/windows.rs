@@ -1372,7 +1372,6 @@ struct GdiCapturer {
     lastBgra: Vec<u8>,
     hasSentFirstFrame: bool,
     lastGrabAt: Option<Instant>,
-    lastReturnWasCursor: bool,
     seq: u64,
     cursorSeparated: bool,
     lastReportedCursor: Option<CursorSnapshot>,
@@ -1485,7 +1484,6 @@ impl GdiCapturer {
                 lastBgra: Vec::new(),
                 hasSentFirstFrame: false,
                 lastGrabAt: None,
-                lastReturnWasCursor: false,
                 seq: 0,
                 cursorSeparated: false,
                 lastReportedCursor: None,
@@ -1603,14 +1601,9 @@ impl ScreenCapturer for GdiCapturer {
         let cursorPollSlice = Duration::from_millis(4);
         let bitsPtr = self.bitsPtr;
         let byteLen = self.byteLen;
-        // 上次调用因光标变化提前返回时，下次整屏截取仍按上次截取结束后 pollSlice 的节奏进行，
-        // 其间只查光标，避免鼠标持续移动时连续 BitBlt；返回视频帧或到期之后照旧立即截取。
-        let mut nextGrabAt = if self.lastReturnWasCursor {
-            self.lastGrabAt.map(|prev| prev + pollSlice)
-        } else {
-            None
-        };
-        self.lastReturnWasCursor = false;
+        // 无论上次因桌面帧还是光标变化返回，整屏 BitBlt 始终严格遵守 pollSlice 节奏，
+        // 避免背压或短超时期间反复全屏拷贝与比对。
+        let mut nextGrabAt = self.lastGrabAt.map(|prev| prev + pollSlice);
 
         loop {
             let grabDue =
@@ -1653,7 +1646,6 @@ impl ScreenCapturer for GdiCapturer {
                     .as_ref()
                     .is_none_or(|prev| !prev.sameAs(&snap))
                 {
-                    self.lastReturnWasCursor = true;
                     return Ok(CapturePoll::Unchanged);
                 }
             }
