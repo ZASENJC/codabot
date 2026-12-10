@@ -569,6 +569,12 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
+            v-if="isTuiMenuSession && !props.isGuidePreview"
+            command="openTerminal"
+            :icon="IconTerminal2">
+            打开终端
+          </dropdownItem>
+          <dropdownItem
             v-if="!isAcpKernel(menuTarget.session.kernel) && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
@@ -629,6 +635,7 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconTerminal2,
   IconTrash,
 } from "@tabler/icons-vue";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
@@ -701,6 +708,8 @@ const emit = defineEmits<{
   renameProjectSession: [directory: string, file: string, name: string];
   archiveProjectSession: [directory: string, file: string, archived: boolean];
   removeProjectSession: [directory: string, file: string];
+  /** 远程 TUI 会话（Claude Code / Antigravity）在右栏打开终端：终端已结束时先在原目录续接（`TV-D19`）。 */
+  openSessionTerminal: [directory: string, file: string];
 }>();
 
 type DropdownMenuHandle = {
@@ -1109,6 +1118,10 @@ const menuLabel = computed(() => {
 
 // Harness 删到没有会话时回到空白新对话，任何会话都可删除（agy 为关闭）；不按合并后的条数判断，避免与删除方的条件对不上而点了没反应。
 const canRemoveMenuSession = computed(() => menuTarget.value?.kind === "session" && !props.isGuidePreview);
+const isTuiMenuSession = computed(() => {
+  const target = menuTarget.value;
+  return target?.kind === "session" && (target.session.kernel === "tui:claudeCode" || target.session.kernel === "tui:agy");
+});
 
 function createPointAnchor(x: number, y: number): MenuAnchor {
   return {
@@ -1230,6 +1243,8 @@ function onItemMenuCommand(command: unknown) {
     emit("archiveProjectSession", target.directory, target.session.file, false);
   } else if (command === "remove") {
     void confirmRemoveSession(target.session, target.directory);
+  } else if (command === "openTerminal") {
+    emit("openSessionTerminal", target.directory, target.session.file);
   }
 }
 

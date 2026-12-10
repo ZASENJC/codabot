@@ -85,7 +85,8 @@
               @expandProjectMore="onExpandProjectMore"
               @renameProjectSession="onRenameProjectSession"
               @archiveProjectSession="onArchiveProjectSession"
-              @removeProjectSession="onRemoveProjectSession" />
+              @removeProjectSession="onRemoveProjectSession"
+              @openSessionTerminal="onOpenSessionTerminal" />
           </div>
         </div>
         <div
@@ -157,7 +158,8 @@
                 @expandProjectMore="onExpandProjectMore"
                 @renameProjectSession="onRenameProjectSession"
                 @archiveProjectSession="onArchiveProjectSession"
-                @removeProjectSession="onRemoveProjectSession" />
+                @removeProjectSession="onRemoveProjectSession"
+                @openSessionTerminal="onOpenSessionTerminalFromDrawer" />
             </div>
           </div>
         </transition>
@@ -2059,6 +2061,27 @@ function openCcTerminal(hostId: string, terminalId: string) {
   remoteSession.start();
   remoteSession.selectHost(hostId);
   remoteSession.activeTerminalId.value = terminalId;
+}
+
+// 左栏「打开终端」（`TV-D19`）：先在中栏选中这个会话；终端开着就切过去，已结束或远端历史会话在原目录续接后打开新终端。
+async function onOpenSessionTerminal(directory: string, file: string) {
+  const tui = parseTuiFileKey(file);
+  if (!tui) return;
+  const session = ccStore.sessionById(tui.sessionId);
+  if (!session) return;
+  if (!ccStore.isOpen(session) && remoteSession.hostStates.value[session.hostId]?.status !== "connected") {
+    const alias = remoteSession.hosts.value.find(item => item.hostId === session.hostId)?.alias;
+    toast.warning(`${alias || "主机"} 未连接，连上后才能打开终端`);
+    return;
+  }
+  await selectProjectSession(directory, file);
+  const target = await ccStore.openInTerminal(tui.sessionId);
+  if (target) openCcTerminal(target.hostId, target.terminalId);
+}
+
+function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
+  leftDrawerOpen.value = false;
+  void onOpenSessionTerminal(directory, file);
 }
 
 // CC 草稿态还没有主机：打开右栏远程面添加主机。

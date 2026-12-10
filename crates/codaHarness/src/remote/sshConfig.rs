@@ -150,6 +150,7 @@ fn itemOf(e: &ImportEntry) -> ImportItem {
         defaultRemoteDir: None,
         jumpHostId: None,
         persistencePreference: None,
+        idleCloseMinutes: None,
     };
     ImportItem { input, proxyJump: e.proxyJump.clone(), hopAliases: hopAliases(e.proxyJump.as_deref()) }
 }
