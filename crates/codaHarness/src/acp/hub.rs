@@ -14,9 +14,11 @@ use super::api::{
     AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
     AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings, AcpSettingsUpdateRequest,
     AcpSessionSummary, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
-    AcpToolCall, AcpUsage, AcpVersionCheck,
+    AcpRouterState, AcpRouterStatus, AcpToolCall, AcpUsage, AcpVersionCheck,
 };
+use super::dshHost::DshPluginEvent;
 use super::dshLog;
+use super::dshRouter::{Change, RouterEntry, RouterView, fullAccessPreset, presetModeOption, workspacePreset};
 use super::mapper::{
     extractContentText, extractFocusFromTool, extractRichContentPart, extractStepsFromTool,
     isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions, parseContextUsage,
@@ -33,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use uuid::Uuid;
 
 const initTimeout: Duration = Duration::from_secs(20);
@@ -107,6 +109,8 @@ struct SessionState {
     configOptions: Vec<AcpConfigOption>,
     /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
     legacyModes: bool,
+    /// 会话模式项是由模型路由插件上报的权限预设合成的（`dsh`）：切换走插件，`dsh` 自己更新配置项时保留它。
+    presetMode: bool,
     commands: Vec<AcpSlashCommand>,
     tier: Option<AcpTierInfo>,
     messages: Vec<AcpMessage>,
@@ -141,6 +145,7 @@ impl SessionState {
             conn: None,
             configOptions: Vec::new(),
             legacyModes: false,
+            presetMode: false,
             commands: Vec::new(),
             tier: None,
             messages: Vec::new(),
@@ -191,15 +196,40 @@ impl SessionState {
         }
     }
 
-    /// 换上 agy 给的新配置项。模式来自旧版 `modes` 时 agy 的配置项里没有它，保留合成的那一项。
+    /// 换上内核给的新配置项。模式来自旧版 `modes` 或权限预设时内核的配置项里没有它，保留合成的那一项。
     fn replaceConfigOptions(&mut self, mut options: Vec<AcpConfigOption>) {
-        if self.legacyModes
+        if (self.legacyModes || self.presetMode)
             && !options.iter().any(isModeOption)
             && let Some(mode) = self.configOptions.iter().find(|o| isModeOption(o)).cloned()
         {
             options.push(mode);
         }
         self.configOptions = options;
+    }
+
+    /// 按插件上报的预设表与本会话当前预设合成（或更新）「权限」模式项；表或当前预设还不知道时不动。返回配置项是否有变化。
+    fn syncPresetMode(&mut self, table: Option<&[String]>, current: Option<&str>) -> bool {
+        let (Some(table), Some(current)) = (table, current) else {
+            return false;
+        };
+        if table.is_empty() {
+            return false;
+        }
+        let option = presetModeOption(table, current);
+        self.presetMode = true;
+        match self.configOptions.iter_mut().find(|o| isModeOption(o)) {
+            Some(existing) => {
+                let same = existing.currentValue == option.currentValue
+                    && existing.options.len() == option.options.len()
+                    && existing.options.iter().zip(&option.options).all(|(a, b)| a.value == b.value);
+                if same {
+                    return false;
+                }
+                *existing = option;
+            }
+            None => self.configOptions.push(option),
+        }
+        true
     }
 
     fn ensureAssistantMessage(&mut self) -> &mut AcpMessage {
@@ -545,6 +575,8 @@ const maxHiddenSessions: usize = 512;
 const probeLoadTimeout: Duration = Duration::from_secs(10);
 const probeCloseTimeout: Duration = Duration::from_secs(5);
 const usageCacheTtlMs: i64 = 30_000;
+/// 新建 / 续接 `dsh` 会话后最多等多久，让模型路由插件连上并报出权限预设（超时就照常返回，预设随事件补上）。
+const routerWait: Duration = Duration::from_secs(3);
 
 struct ProbeEntry {
     sawHistory: bool,
@@ -592,6 +624,11 @@ pub struct AcpHub {
     usageCache: Mutex<Option<AccountQuota>>,
     /// 串行化额度刷新请求，避免连点同时拉起多个 `agy usage` 子进程。
     usageLock: tokio::sync::Mutex<()>,
+    /// `dsh` 模型路由插件的进程级状态：模型桥登记号 -> 该进程（工程目录连接）。只在锁内读写、不跨锁持有，
+    /// 且持有它时不再去拿 `sessions`（先拷出快照再动会话表）。
+    routers: Mutex<HashMap<String, RouterEntry>>,
+    /// 登记表有变化时唤醒等待插件就绪的新建 / 续接流程。
+    routerWake: Notify,
 }
 
 impl AcpHub {
@@ -610,7 +647,7 @@ impl AcpHub {
             launchArgs,
             ..Default::default()
         };
-        Arc::new(Self {
+        let hub = Arc::new(Self {
             features: vendor.features(),
             vendor,
             harnessDir,
@@ -629,7 +666,18 @@ impl AcpHub {
             injector: Mutex::new(None),
             usageCache: Mutex::new(None),
             usageLock: tokio::sync::Mutex::new(()),
-        })
+            routers: Mutex::new(HashMap::new()),
+            routerWake: Notify::new(),
+        });
+        // 上次运行遗留的覆盖层（含一次性引导令牌）先清掉，再把插件事件的接收器交给供应商。
+        hub.vendor.sweepStale();
+        let weak = Arc::downgrade(&hub);
+        hub.vendor.setPluginSink(Arc::new(move |ticket, event| {
+            if let Some(hub) = weak.upgrade() {
+                hub.onPluginEvent(ticket, event);
+            }
+        }));
+        hub
     }
 
     /// 装配远程工具包注入（宿主在创建中枢后调用一次）。
@@ -1004,6 +1052,10 @@ impl AcpHub {
 
         let label = self.vendor.id().processLabel();
         let spec = self.vendor.launch(&probe, &settings, cwd).await?;
+        // 带模型路由插件的进程先登记状态（插件事件可能在 `initialize` 前就到）；连接建好后补上。
+        if let Some(ticket) = &spec.ticket {
+            self.routers.lock().insert(ticket.clone(), RouterEntry::new());
+        }
         let (conn, inboundRx) = match AcpConnection::spawn(&spec, cwd.map(Path::new), label) {
             Ok(pair) => pair,
             Err(err) => {
@@ -1015,6 +1067,11 @@ impl AcpHub {
             }
         };
 
+        if let Some(ticket) = &spec.ticket
+            && let Some(entry) = self.routers.lock().get_mut(ticket)
+        {
+            entry.conn = Some(conn.clone());
+        }
         self.spawnInboundLoop(conn.clone(), inboundRx, spec.clone());
 
         // 只声明表单提问（ACP v1 elicitation 的 form 模式）：`agy` 据此把 ask_question 发成
@@ -1101,6 +1158,10 @@ impl AcpHub {
     fn releaseSpec(&self, spec: &LaunchSpec) {
         removeCleanupFiles(spec);
         self.vendor.released(spec);
+        if let Some(ticket) = &spec.ticket {
+            self.routers.lock().remove(ticket);
+            self.routerWake.notify_waiters();
+        }
     }
 
     /// 获取或启动指定工程目录的专属 `agy acp` 连接（启动 `cwd` 绑定为该工程目录）。
@@ -1969,6 +2030,7 @@ impl AcpHub {
         self.revokeGrant(replaced);
 
         self.applyRememberedMode(&conn, &sessionId).await;
+        self.alignPreset(&conn, &sessionId).await;
         let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(state);
         Ok(self.buildSessionDetail(&snapshot))
     }
@@ -2156,6 +2218,8 @@ impl AcpHub {
             if !configOptions.is_empty() {
                 entry.configOptions = configOptions;
                 entry.legacyModes = legacyModes;
+                // 换了进程，旧进程合成的权限项作废，下面 `alignPreset` 按新进程的上报重新合成。
+                entry.presetMode = false;
             }
             if tier.is_some() {
                 entry.tier = tier;
@@ -2164,6 +2228,7 @@ impl AcpHub {
         };
         self.revokeGrant(replaced);
         self.applyRememberedMode(conn, sessionId).await;
+        self.alignPreset(conn, sessionId).await;
         let snapshot = self.sessions.lock().get(sessionId).cloned().unwrap_or(snapshot);
         Ok(self.buildSessionDetail(&snapshot))
     }
@@ -2246,16 +2311,27 @@ impl AcpHub {
         request: AcpSetConfigRequest,
     ) -> Result<AcpSetConfigResponse, AcpError> {
         let conn = self.ensureSessionReady(sessionId).await?;
-        let isMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
-            state
-                .configOptions
-                .iter()
-                .any(|o| o.id == request.configId && isModeOption(o))
-        });
+        let (isMode, presetMode) = {
+            let guard = self.sessions.lock();
+            match guard.get(sessionId) {
+                Some(state) => (
+                    state
+                        .configOptions
+                        .iter()
+                        .any(|o| o.id == request.configId && isModeOption(o)),
+                    state.presetMode,
+                ),
+                None => (false, false),
+            }
+        };
+        // `dsh` 的权限预设不在 ACP 里：经模型桥交给插件切换，记不记住由前端写设置（`settings.preset` / `fullAccess`）。
+        if isMode && presetMode {
+            return self.setPresetOption(&conn, sessionId, &request.value).await;
+        }
         let configOptions = self
             .applyConfig(&conn, sessionId, &request.configId, &request.value)
             .await?;
-        if isMode {
+        if isMode && self.vendor.id() == AcpVendorId::Agy {
             self.rememberMode(&request.value);
         }
         Ok(AcpSetConfigResponse { configOptions })
@@ -2442,6 +2518,10 @@ impl AcpHub {
     /// 把记下的模式补到刚新建或载入的会话上：agy 的新会话从它自己的默认开始，较早的版本载入时也会退回默认，
     /// 不补的话切页回来就像被重置了。会话没提供这个模式（如账号不支持 `auto`）就保持原样，切换失败也不影响会话本身。
     async fn applyRememberedMode(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
+        // `dsh` 的权限预设走插件，由 `alignPreset` 对齐；这里只处理 agy 的会话模式。
+        if self.vendor.id() != AcpVendorId::Agy {
+            return;
+        }
         let wanted = self.settings.lock().mode.clone();
         if wanted.is_empty() {
             return;
@@ -2460,6 +2540,238 @@ impl AcpHub {
             option.id.clone()
         };
         let _ = self.applyConfig(conn, sessionId, &configId, &wanted).await;
+    }
+
+    // ---------- `dsh` 模型路由插件与权限预设 ----------
+
+    /// 插件经模型桥上报的事件（回调可能在任意线程，这里只做内存更新与广播）。
+    fn onPluginEvent(&self, ticket: &str, event: DshPluginEvent) {
+        let (change, view) = {
+            let mut routers = self.routers.lock();
+            let Some(entry) = routers.get_mut(ticket) else {
+                return;
+            };
+            (entry.apply(event), entry.view())
+        };
+        self.routerWake.notify_waiters();
+        match change {
+            Change::Nothing => {}
+            Change::Status => self.pushRouterUpdates(&view, None, true),
+            Change::Presets => self.pushRouterUpdates(&view, None, false),
+            Change::Session(sessionId) => self.pushRouterUpdates(&view, Some(&sessionId), false),
+        }
+    }
+
+    /// 把一个进程的状态变化推给绑在它上面的会话：`withRouter` 时带上插件状态，模式项有变化时带上新的配置项。
+    fn pushRouterUpdates(&self, view: &RouterView, only: Option<&str>, withRouter: bool) {
+        let Some(conn) = &view.conn else {
+            return;
+        };
+        let mut events = Vec::new();
+        {
+            let mut sessions = self.sessions.lock();
+            for (id, state) in sessions.iter_mut() {
+                if only.is_some_and(|wanted| wanted != id)
+                    || !state.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn))
+                {
+                    continue;
+                }
+                let changed =
+                    state.syncPresetMode(view.presets.as_deref(), view.sessionPresets.get(id).map(String::as_str));
+                if changed || withRouter {
+                    events.push(AcpStreamEvent::SessionUpdated {
+                        sessionId: id.clone(),
+                        title: None,
+                        configOptions: changed.then(|| state.configOptions.clone()),
+                        commands: None,
+                        running: None,
+                        usage: None,
+                        contextUsage: None,
+                        plan: None,
+                        focus: None,
+                        background: None,
+                        router: withRouter.then(|| view.status.clone()),
+                    });
+                }
+            }
+        }
+        for event in events {
+            self.broadcast(event);
+        }
+    }
+
+    /// 会话所在进程的插件状态；只有 `dsh` 会话才有。连接上没有登记（宿主没有模型桥、登记失败）算 `disabled`。
+    fn routerOf(&self, state: &SessionState) -> Option<AcpRouterStatus> {
+        if self.vendor.id() != AcpVendorId::Dsh {
+            return None;
+        }
+        let conn = state.conn.as_ref()?;
+        let routers = self.routers.lock();
+        Some(
+            routers
+                .values()
+                .find(|entry| entry.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)))
+                .map(RouterEntry::status)
+                .unwrap_or(AcpRouterStatus {
+                    state: AcpRouterState::Disabled,
+                    routes: Vec::new(),
+                }),
+        )
+    }
+
+    /// 连接对应的模型桥登记号（没有插件的进程为 `None`）。
+    fn ticketForConn(&self, conn: &Arc<AcpConnection>) -> Option<String> {
+        self.routers
+            .lock()
+            .iter()
+            .find(|(_, entry)| entry.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)))
+            .map(|(ticket, _)| ticket.clone())
+    }
+
+    /// 记下某会话刚切到的预设并推给页面（插件的 `SessionPreset` 上报与这里的结果通常先后到达，重复的不再广播）。
+    fn recordSessionPreset(&self, ticket: &str, sessionId: &str, preset: &str) {
+        let view = {
+            let mut routers = self.routers.lock();
+            let Some(entry) = routers.get_mut(ticket) else {
+                return;
+            };
+            entry.sessionPresets.insert(sessionId.to_owned(), preset.to_owned());
+            entry.view()
+        };
+        self.pushRouterUpdates(&view, Some(sessionId), false);
+    }
+
+    /// 等插件连上并报出预设表与本会话的当前预设。插件没加载 / 没有登记时立刻返回 `None`；超时则返回已有的快照。
+    async fn waitRouterReady(&self, ticket: &str, sessionId: &str) -> Option<RouterView> {
+        let deadline = Instant::now() + routerWait;
+        loop {
+            let notified = self.routerWake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let view = self.routers.lock().get(ticket).map(RouterEntry::view)?;
+            match view.status.state {
+                AcpRouterState::NotLoaded | AcpRouterState::Disabled => return None,
+                AcpRouterState::Connected if view.presets.is_some() && view.sessionPresets.contains_key(sessionId) => {
+                    return Some(view);
+                }
+                _ => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return (view.status.state == AcpRouterState::Connected).then_some(view);
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+    }
+
+    /// 新建或续接 `dsh` 会话后，等插件上报预设，把「权限」项合成进会话，并按设置对齐一次（§4.6）：
+    /// 开着完全访问则切到 `danger-full-access`；否则有记住的预设就切到它；没有记住的预设时只把误留在完全访问上的会话
+    /// 切回 `workspace-write`。会话里没有可插入系统提示的机制，对齐的结果只经配置项（盾牌）广播给页面。
+    async fn alignPreset(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
+        if self.vendor.id() != AcpVendorId::Dsh {
+            return;
+        }
+        let Some(ticket) = self.ticketForConn(conn) else {
+            return;
+        };
+        let Some(view) = self.waitRouterReady(&ticket, sessionId).await else {
+            return;
+        };
+        // 预设可能在会话绑定到进程之前就报过了：这里主动合成，页面立刻能看到。
+        self.pushRouterUpdates(&view, Some(sessionId), false);
+        let (Some(table), Some(actual)) = (&view.presets, view.sessionPresets.get(sessionId)) else {
+            return;
+        };
+        let (fullAccess, remembered) = {
+            let settings = self.settings.lock();
+            (settings.fullAccess, settings.preset.clone())
+        };
+        let wanted = if fullAccess {
+            fullAccessPreset.to_owned()
+        } else if !remembered.is_empty() {
+            remembered
+        } else if actual == fullAccessPreset {
+            // 回落到基础默认预设；预设表里没有它（用户改过表）就用插件报的默认预设。
+            if table.iter().any(|preset| preset == workspacePreset) {
+                workspacePreset.to_owned()
+            } else {
+                match &view.defaultPreset {
+                    Some(preset) if preset != fullAccessPreset => preset.clone(),
+                    _ => return,
+                }
+            }
+        } else {
+            return;
+        };
+        if &wanted == actual || !table.contains(&wanted) {
+            return;
+        }
+        let Some(host) = self.vendor.modelHost() else {
+            return;
+        };
+        match host.setPreset(&ticket, sessionId, &wanted).await {
+            Ok(()) => self.recordSessionPreset(&ticket, sessionId, &wanted),
+            Err(reason) => tracing::warn!(reason = %reason, "dsh 会话权限预设对齐失败"),
+        }
+    }
+
+    /// `dsh` 会话切换权限预设：经模型桥下发给插件并等回执，成功后同步配置项；失败原样带回插件给的原因（502）。
+    async fn setPresetOption(
+        self: &Arc<Self>,
+        conn: &Arc<AcpConnection>,
+        sessionId: &str,
+        value: &str,
+    ) -> Result<AcpSetConfigResponse, AcpError> {
+        let unavailable = || {
+            AcpError::unavailable(
+                "ACP_CONFIG_FAILED",
+                "模型路由插件未加载，不能切换权限预设",
+            )
+        };
+        let (Some(ticket), Some(host)) = (self.ticketForConn(conn), self.vendor.modelHost()) else {
+            return Err(unavailable());
+        };
+        host.setPreset(&ticket, sessionId, value)
+            .await
+            .map_err(|reason| AcpError::badGateway("ACP_CONFIG_FAILED", reason))?;
+        self.recordSessionPreset(&ticket, sessionId, value);
+        let configOptions = self
+            .sessions
+            .lock()
+            .get(sessionId)
+            .map(|state| state.configOptions.clone())
+            .unwrap_or_default();
+        Ok(AcpSetConfigResponse { configOptions })
+    }
+
+    /// 要求模型桥重算该会话所在进程的 Coda 模型目录（打开模型弹层、页面聚焦时调用）；有变化才会推送。
+    pub fn refreshModels(&self, sessionId: &str) -> Result<(), AcpError> {
+        if self.vendor.id() != AcpVendorId::Dsh {
+            return Err(self.unsupported("模型目录刷新"));
+        }
+        let conn = match self.sessions.lock().get(sessionId) {
+            Some(state) => state.conn.clone(),
+            None => {
+                return Err(AcpError::notFound(
+                    "ACP_SESSION_NOT_FOUND",
+                    format!(
+                        "未找到已打开的 {} 会话，请先新建或打开会话",
+                        self.vendor.id().displayName()
+                    ),
+                ));
+            }
+        };
+        if let Some(conn) = conn {
+            self.refreshCatalogFor(&conn);
+        }
+        Ok(())
+    }
+
+    /// 通知模型桥重算连接所在进程的目录（没有插件的进程什么也不做）。
+    fn refreshCatalogFor(&self, conn: &Arc<AcpConnection>) {
+        if let (Some(ticket), Some(host)) = (self.ticketForConn(conn), self.vendor.modelHost()) {
+            host.refreshCatalog(&ticket);
+        }
     }
 
     pub async fn promptSession(
@@ -2503,6 +2815,13 @@ impl AcpHub {
                 return Err(AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话不存在"));
             };
             let wasRunning = state.activePrompts > 0 || state.running;
+            // 不支持回合中追加输入的内核（`dsh`）：前端把这类输入排队等回合结束，这里是兜底。
+            if wasRunning && !self.features.steering {
+                return Err(AcpError::conflict(
+                    "ACP_TURN_RUNNING",
+                    "上一回合仍在进行，请等它结束后再发送",
+                ));
+            }
             state.activePrompts += 1;
             state.running = true;
             state.stopReason = None;
@@ -2517,6 +2836,8 @@ impl AcpHub {
             state.messages.push(userMessage.clone());
             wasRunning
         };
+        // 发提示词前让模型桥重算一次目录（不等结果，有变化才推送）。
+        self.refreshCatalogFor(&conn);
         // 仅在用户真实发出请求后才登记到工作区会话索引，切换模式空草稿不落左栏。
         self.unhideSession(sessionId);
         self.historyProbes.lock().remove(sessionId);
@@ -3030,7 +3351,7 @@ impl AcpHub {
             plan: state.plan.clone(),
             focus: state.focus.clone(),
             stopReason: state.stopReason.clone(),
-            router: None,
+            router: self.routerOf(state),
         }
     }
 

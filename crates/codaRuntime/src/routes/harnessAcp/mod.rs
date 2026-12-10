@@ -49,6 +49,7 @@ pub(super) enum Op {
     SessionPermission,
     SessionElicit,
     SessionFork,
+    SessionModelsRefresh,
     Events,
 }
 
@@ -95,6 +96,9 @@ impl Op {
             }
             ("POST", ["sessions", id, "elicit"]) if validSessionId(id) => Self::SessionElicit,
             ("POST", ["sessions", id, "fork"]) if validSessionId(id) => Self::SessionFork,
+            ("POST", ["sessions", id, "models", "refresh"]) if validSessionId(id) => {
+                Self::SessionModelsRefresh
+            }
             ("GET", ["events"]) => Self::Events,
             _ => return None,
         })
@@ -293,6 +297,11 @@ pub(super) async fn handle(
         Op::SessionFork => {
             let sid = sessionIdFromParts(parts)?;
             data(&hub.forkSession(&sid).await.map_err(acpFail)?)
+        }
+        Op::SessionModelsRefresh => {
+            let sid = sessionIdFromParts(parts)?;
+            hub.refreshModels(&sid).map_err(acpFail)?;
+            ok()
         }
         Op::Events => {
             let stream = hub.openStream();

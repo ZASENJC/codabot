@@ -56,7 +56,7 @@ export type ModelSection = {
 
 const pluginReasons: Record<Exclude<AcpRouterStatus["state"], "connected">, string> = {
   pending: "模型路由插件正在连接，稍后会出现 Coda 模型",
-  notLoaded: "模型路由插件没有加载，Coda 模型暂不可用",
+  notLoaded: "模型路由插件没有连上 Coda，Coda 模型暂不可用",
   disabled: "当前环境没有 Coda 模型桥，Coda 模型暂不可用",
 };
 

@@ -14,6 +14,7 @@ pub mod api;
 pub mod dsh;
 pub mod dshHost;
 pub mod dshLog;
+mod dshRouter;
 pub mod hub;
 pub mod inject;
 pub mod mapper;

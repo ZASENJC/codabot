@@ -468,7 +468,10 @@ impl Control {
             AcpVendorId::Dsh => self
                 .harnessDsh
                 .get_or_init(|| {
-                    self.newAcpHub(Arc::new(coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"))))
+                    let vendor = coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"));
+                    // 模型桥作为宿主：启动 `dsh` 前登记、装「Coda 模型路由」插件，权限预设与目录刷新也走它。
+                    vendor.setModelHost(self.modelBridge());
+                    self.newAcpHub(Arc::new(vendor))
                 })
                 .clone(),
         }
@@ -503,9 +506,8 @@ impl Control {
         hub
     }
 
-    /// 本机模型桥：实现 `DshModelHost`，供 `AcpHub` 启动 `dsh` 前登记（由后续接入包调用）。
+    /// 本机模型桥：实现 `DshModelHost`，供 `AcpHub` 启动 `dsh` 前登记。
     #[cfg(feature = "harness")]
-    #[allow(dead_code)]
     pub(crate) fn modelBridge(&self) -> Arc<crate::modelBridge::ModelBridge> {
         self.modelBridge
             .get_or_init(|| crate::modelBridge::ModelBridge::new(self.model.clone()))

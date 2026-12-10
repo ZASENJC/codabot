@@ -4,14 +4,19 @@
 
 use super::AcpError;
 use super::api::AcpSettings;
+use super::dshHost::{DshModelHost, DshPluginEvent};
 use crate::quota::AccountQuota;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// 供应商接口里的异步返回值（同 `remote::link::host::LinkFuture` 的写法，保持 trait 对象安全）。
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 供应商上报进程级事件的接收器：（模型桥登记号，事件）。回调可能在任意线程被调用，接收方只做轻量工作。
+pub type PluginSink = Arc<dyn Fn(&str, DshPluginEvent) + Send + Sync>;
 
 /// ACP `initialize.clientInfo.name`：固定如实申报，严禁伪装白名单 IDE（`C-2`）。所有供应商共用。
 pub const clientName: &str = "Coda Harness";
@@ -143,6 +148,17 @@ pub trait AcpVendor: Send + Sync {
 
     /// 进程退出后的清理（吊销登记号等），缺省空实现。
     fn released(&self, _spec: &LaunchSpec) {}
+
+    /// 中枢构造后交来的插件事件接收器（只有带插件的供应商 `dsh` 用），缺省忽略。
+    fn setPluginSink(&self, _sink: PluginSink) {}
+
+    /// 中枢构造时清扫上一次运行遗留的临时文件（`dsh` 的覆盖层），缺省空实现。
+    fn sweepStale(&self) {}
+
+    /// 供应商接入的模型桥宿主（权限预设切换与模型目录刷新走它）；没有时为 `None`。
+    fn modelHost(&self) -> Option<Arc<dyn DshModelHost>> {
+        None
+    }
 
     /// 设置里手填的可执行文件路径（状态的 `configuredPath`）。
     fn configuredPath<'a>(&self, settings: &'a AcpSettings) -> &'a str;
