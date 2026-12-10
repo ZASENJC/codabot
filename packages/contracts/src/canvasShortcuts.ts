@@ -1,4 +1,4 @@
-const isMac = (globalThis as { navigator?: { platform?: string } }).navigator?.platform?.includes("Mac") ?? false;
+const isMac = /mac/i.test((globalThis as { navigator?: { platform?: string } }).navigator?.platform ?? "");
 const primaryModifier = isMac ? "Meta" : "Ctrl";
 const modifiers = ["Ctrl", "Alt", "Shift", "Meta"];
 

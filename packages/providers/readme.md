@@ -10,7 +10,7 @@
 | `@coda/providers/types` | `types.d.ts` | `ImageRequest`、`VideoRequest`、`AudioRequest`、`MusicRequest`、`MediaInput`、`MediaAsset`、`MusicAsset`、`MusicResult` 等基础类型 |
 | `@coda/providers/compat` | `src/compat/index.ts` | 独立媒体兼容层，汇总导出 `src/compat/{types,catalog,endpoints,imageAdapters,videoAdapters,audioAdapters}.ts` 与 `src/compat/videoChannels/index.ts` |
 | `@coda/providers/media/newApi` | `src/media/newApi.ts` | `createNewApiMediaProvider`、`validateNewApiMediaRequest`、`validateMusicModelPair`，封装超时、幂等键、网关与伙伴音乐路径映射、错误脱敏与 HTTP 状态转换 |
-| `@coda/providers/chat` | `src/chat.ts` | `completeChat`：支持 `/v1/chat/completions` 与 `/v1/responses` 自适应探测及无计费端点不兼容单次回退的非流式文本对话协议，限制 2 MiB 响应体并禁止重定向与自动重试 |
+| `@coda/providers/chat` | `src/chat.ts` | `completeChat`：非流式文本对话，按模型声明的 `preferredProtocol` / `supportedProtocols` 在 `/v1/chat/completions`、`/v1/responses`、`/v1/messages`（`anthropic-messages`）与 `/v1beta/models/<模型>:generateContent`（`google-generative-ai`）间选路，协议探测结果按模型缓存；经网关时只在明确的端点不支持（免扣费）或 404 `not_found` 时换下一个候选协议；解析网关错误码、`Retry-After` 与 `X-Coda-No-Charge` / `X-Partner-No-Charge`（头值 `1` 或 `true`）免扣费标记，限制 2 MiB 响应体并禁止重定向与自动重试 |
 
 ## `@coda/providers/compat` 兼容层组成
 

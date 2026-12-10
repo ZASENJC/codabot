@@ -673,6 +673,32 @@ if not has_more and len(cands) > scan_max and out_count >= limit:
 if has_more:
     print("__MORE__\t1")
 "#;
+/// 续接占位：同一会话正在续接时（如连点两次「打开终端」）后到的直接 409，占位随 `ccCreate` 结束释放。
+struct ResumeSlot<'a> {
+    hub: &'a RemoteHub,
+    key: String,
+}
+
+impl<'a> ResumeSlot<'a> {
+    fn take(hub: &'a RemoteHub, hostId: &str, resume: &str) -> Result<Self, RemoteError> {
+        // 按索引条目的会话号占位：同一条会话一处用 `sessionId`、一处用 `lastSessionId` 续接时也算同一个
+        let indexed = hub
+            .ccIndex
+            .with(|list| list.iter().find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume))).map(|s| s.sessionId.clone()))?;
+        let key = format!("{hostId}/{}", indexed.as_deref().unwrap_or(resume));
+        if !hub.ccResuming.lock().insert(key.clone()) {
+            return Err(RemoteError::new(409, Some("CC_SESSION_OPEN"), "这个会话正在续接，请稍候"));
+        }
+        Ok(Self { hub, key })
+    }
+}
+
+impl Drop for ResumeSlot<'_> {
+    fn drop(&mut self) {
+        self.hub.ccResuming.lock().remove(&self.key);
+    }
+}
+
 /// 新建终端的缺省尺寸（之后由右栏终端视图按实际大小调整）。
 const defaultCols: u16 = 120;
 const defaultRows: u16 = 36;
@@ -802,9 +828,14 @@ impl RemoteHub {
             return Err(RemoteError::bad("要续接的会话标识无效"));
         }
         self.hosts.get(&request.hostId).await?;
-        if let Some(resume) = request.resume.as_deref() {
-            self.ccCheckResumable(&request.hostId, resume).await?;
-        }
+        let _resuming = match request.resume.as_deref() {
+            Some(resume) => {
+                let slot = ResumeSlot::take(self, &request.hostId, resume)?;
+                self.ccCheckResumable(&request.hostId, resume).await?;
+                Some(slot)
+            }
+            None => None,
+        };
         let open = OpenTerminal {
             hostId: request.hostId.clone(),
             launch,
@@ -942,6 +973,8 @@ impl RemoteHub {
             return Err(error);
         }
         self.ccIndex.with(|list| list.retain(|s| s.sessionId != sessionId))?;
+        let latest = session.lastSessionId.as_deref().unwrap_or(sessionId);
+        self.convCache.remove(&session.hostId, &[sessionId, latest]);
         Ok(())
     }
 

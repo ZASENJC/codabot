@@ -1,7 +1,7 @@
 //! 持久化媒体与音乐任务引擎（`.coda/tasks.json`、`.coda/music/<requestId>.json`），
 //! 同时供 `/api/ai/media/*` HTTP 路由与插件 `media` 服务 15 个动作共用。
 //!
-//! 对照 `apps/desktop/server/src/utils/desktop/media.ts` 与 `utils/backgroundActivity.ts`：
+//! 规则：
 //! - 在线调用只经 `DesktopAccountAuthority::gatewayMediaRequest`；
 //! - 离线/自定义供应商按显式 `customProviderId` 经 `OfflineProviderStore::mediaRequest` 路由；
 //! - 任务恢复严格绑定原 `customProviderId`，在线异常绝不静默切换；
@@ -943,61 +943,19 @@ impl MediaTaskEngine {
 
     async fn mediaCatalog(
         &self,
-        project: Option<&DesktopProjectInfo>,
-        siteId: Option<Tenant>,
+        _project: Option<&DesktopProjectInfo>,
+        _siteId: Option<Tenant>,
         allowCustom: bool,
-        fresh: bool,
+        _fresh: bool,
     ) -> (Vec<Value>, Option<MediaFailure>) {
+        // ACT: Rust 网关 MVP 仅开放文本模型，图片、视频、语音与音乐接口待第二期补齐；
+        // 暂不列出线上账号网关媒体模型，避免页面展示后点击触发 404/503，本机离线自定义供应商照常可用。
         let custom = if allowCustom {
             self.listCustomMediaModels().await
         } else {
             Vec::new()
         };
-        if let Some(proj) = project
-            && proj.origin == "cloud"
-            && (proj.boundSiteId.is_none() || proj.userId.is_none())
-        {
-            return (
-                custom,
-                Some(MediaFailure::conflict("工程尚未完成站点绑定，不能进行联网生产")),
-            );
-        }
-        let targetSite = project
-            .filter(|p| p.origin == "cloud")
-            .map(|p| p.siteId)
-            .or(siteId);
-        let Some(authority) = &self.account else {
-            return (
-                custom,
-                Some(MediaFailure::unavailable("服务暂时不可用，请稍后再试")),
-            );
-        };
-        match authority.listGatewayModels(targetSite, fresh).await {
-            Ok(result) => {
-                if result.snapshot.issuer != authority.issuer()
-                    || result.user.id != result.snapshot.userId
-                    || result.user.tenant != result.snapshot.tenant
-                {
-                    return (custom, Some(MediaFailure::forbidden("登录身份不匹配")));
-                }
-                match projectGatewayMediaModels(result) {
-                    Ok(mut models) => {
-                        models.extend(custom);
-                        (models, None)
-                    }
-                    Err(err) => (custom, Some(err)),
-                }
-            }
-            Err(err) => {
-                let status = err.status();
-                let msg = if status >= 500 {
-                    "服务暂时不可用，请稍后再试"
-                } else {
-                    err.message()
-                };
-                (custom, Some(MediaFailure::new(status, msg)))
-            }
-        }
+        (custom, None)
     }
 
     /// 供 `/api/ai/media/models` 与插件 `media.listModels` 共用。
@@ -1089,7 +1047,7 @@ impl MediaTaskEngine {
 
     async fn selectMediaModel(
         &self,
-        project: &DesktopProjectInfo,
+        _project: &DesktopProjectInfo,
         modelId: &str,
         mediaType: &str,
         allowCustom: bool,
@@ -1109,29 +1067,11 @@ impl MediaTaskEngine {
             };
             return Ok((upstreamCustomModel(model, &upstream), Some(providerId), None));
         }
-        let (models, gatewayErr) = self
-            .mediaCatalog(Some(project), None, allowCustom, false)
-            .await;
-        let model = models
-            .into_iter()
-            .find(|m| m["modelId"].as_str() == Some(modelId) && m["type"].as_str() == Some(mediaType));
-        let Some(model) = model else {
-            if let Some(err) = gatewayErr {
-                if err.status == 401 {
-                    return Err(MediaFailure::new(
-                        401,
-                        "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型",
-                    ));
-                }
-                return Err(err);
-            }
-            return Err(MediaFailure::bad("所选媒体模型未开放"));
-        };
-        let session = self
-            .projectSession(project)
-            .await?
-            .ok_or_else(|| MediaFailure::new(401, "尚未登录账号"))?;
-        Ok((model, None, Some(session)))
+        // ACT: Rust 网关 MVP 仅开放文本模型，线上账号的媒体生成待第二期开放。
+        Err(MediaFailure::new(
+            501,
+            "当前线上账号暂未开放图片、视频、语音与音乐生成，可前往「设置 → 模型供应商」添加离线自定义供应商使用",
+        ))
     }
 
     fn reserveActive(

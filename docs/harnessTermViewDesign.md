@@ -1,6 +1,6 @@
 # Coda Harness 远程终端会话视图立项设计（TV0–TV6）
 
-> 状态（2026-12-08）：**TV0–TV5 已合入 `dev`，待实机验收（TV0.4）**；同日增补直接切换模型与思考强度、提示不进会话、会话历史保留与续接、输入浮岛与 `agy` 统一（`TV-D14`～`TV-D17`），待实机验收；TV6（Codex）未开始；实施记录见 §14。立项分支 `plan/harnessTermView` 已随 `336e2a4b` 合入 `dev` 并删除。TV0.1 的 5 项待决已由维护者拍板并写入 §1.4（`TV-D10`～`TV-D13`），拍板记录见 §10。MVP 为 TV0–TV4：只做 Claude Code、只做由中栏新建的远程会话。本文只写「在中栏以对话形式查看并操作远程终端里的 Claude Code」这一项增量：远程侧边栏、原生 TUI 操控与人机同控以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准；中栏内核切换与行样式以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准；视觉以 [`designSystem.md`](./designSystem.md) §11.11 为准。
+> 状态（2026-12-10）：TV0–TV5、远程 `agy` 中栏适配与增补 `TV-D14`～`TV-D20`（`TV-D20` 取代 `TV-D7` 的「内容不落本机」）均已合入 `dev`，界面与端到端行为待 Mac / Windows 实机验收；TV6（Codex）未开始；落点见 §14。本文只写「在中栏以对话形式查看并操作远程终端里的 Claude Code（及远程 `agy`）」这一项增量：远程侧边栏、原生 TUI 操控与人机同控以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准；中栏内核切换与行样式以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准；视觉以 [`designSystem.md`](./designSystem.md) §11.11 为准。
 
 ## 1. 目标与决策
 
@@ -37,10 +37,10 @@ Coda Harness 的特色是**远程终端**：主力 CLI Agent 跑在 VPS 的受�
 | `TV-D4` | 流式目标与边界 | 会话记录按内容块即时推送（`tail -F` 流为主、轮询兜底），实时层按约 60 ms 节流推送；逐字正文只在 CLI 自己画到屏幕上时提供 | §4.3、§5 |
 | `TV-D5` | 中栏输入是真人输入 | 中栏输入框等同真人在终端里打字：走发送流水线（清洗、分段粘贴、回显与会话记录核对），不弹借用卡；Harness 接管中时从中栏发送即收回控制权（与真人按键收回一致） | §6.4 |
 | `TV-D6` | 对话框 | MVP 中对话框出现时，中栏显示「需要在终端作答」并一键打开右栏到该终端；权限菜单的中栏卡片作答放 TV5 | §6.5 |
-| `TV-D7` | 内容不落本机 | 会话记录内容只在内存里有界缓存，不写本机磁盘；本机只存会话索引（主机、终端、目录等元数据）；渲染走宿主 `messageMarkdown`，远端图片不自动加载，网址走现有打开确认 | §6.2、§8 |
+| `TV-D7` | 内容不落本机（已由 `TV-D20` 取代） | 原定会话记录内容只在内存里有界缓存、不写本机磁盘，本机只存会话索引；2026-12-10 起中栏会话的记录按 `TV-D20` 缓存到本机。渲染走宿主 `messageMarkdown`，远端图片不自动加载，网址走现有打开确认（不变） | §6.2、§8 |
 | `TV-D8` | 终端观感 | 字号可调并记住、四周留白、行高、中文等宽回退、底板与停靠卡融为一体，只改前端，可单独先合入 | §7 |
 | `TV-D9` | 落地方式 | 立项分支 `plan/harnessTermView`，按阶段合入 `dev`，不设预览开关，合入即默认开放 | §11 |
-| `TV-D10` | 顶栏内核切换条（Q1） | 切换条为 `[ Coda \| Antigravity 标志 \| Claude Code 标志 ]`：除 Coda 用文字外，其他内核一律只显示图标标志（悬停与读屏给全名）；CC 是独立内核 `tui:claudeCode`，MVP 中新建的就是远程会话 | §6.1 |
+| `TV-D10` | 顶栏内核切换条（Q1） | 除 Coda 用文字外，其他内核一律只显示图标标志（悬停与读屏给全名）；CC 是独立内核 `tui:claudeCode`，MVP 中新建的就是远程会话（现行各段见 §6.1） | §6.1 |
 | `TV-D11` | MVP 会话范围（Q2） | MVP 只做由中栏 CC 内核新建的远程会话；左栏只列本工程里这样新建、终端仍开着的会话；接入已有终端与远端历史放 TV5（「只列开着的」已由 `TV-D16` 改为终端结束后保留） | §6.2 |
 | `TV-D12` | 右栏跟随（Q3） | 中栏切到某个 CC 会话时，右栏远程面正开着终端视图就自动切到该会话的终端；右栏收起或在看文件 / 检视时不动它 | §6.3 |
 | `TV-D13` | 实时块正文（Q4）与范围（Q5） | TV0 实测 CC 会画未完成正文，实时块显示它，会话记录到达后替换；MVP 只实现 CC，Codex 在 TV6 | §5.4、§11、§13 |
@@ -48,8 +48,11 @@ Coda Harness 的特色是**远程终端**：主力 CLI Agent 跑在 VPS 的受�
 | `TV-D15` | 提示不进会话 | 切换模型、思考强度等只改设置的命令与它们的输出、转圈行下的 `Tip:` 提示、会话记录里的 `informational` 系统提示（用法提示、插件公告等），都不进中栏会话；模型与强度的变化折进状态，立即显示在输入浮岛上 | §4.2、§5.2、§6.6 |
 | `TV-D16` | 会话历史保留与续接 | 终端结束（右栏关掉、CC 退出、远端 tmux 会话已不在）不从左栏移除：会话记录按索引只读，发消息或「继续会话」即在原主机与目录 `--resume` 续接，左栏仍是同一个会话；只有左栏菜单「删除」才移出索引（终端开着时一并结束），远端会话记录文件始终保留 | §6.2 |
 | `TV-D17` | 输入浮岛统一 | CC 的输入浮岛与 `agy` 同一结构、同一套样式与展开 / 收起（与 Coda Harness `messageInput.harnessSurface` 一致）：`+` 菜单、模型弹层、思考强度滑块、上下文用量、权限模式图标菜单、发送 / 停止按钮簇；样式与展开逻辑抽成两个内核共用的一份 | §6.4、§6.6 |
+| `TV-D18` | 空闲终端自动结束 | 按主机设置（缺省 2 小时，可关）：本机接着的远程终端屏幕内容不变、也没有输入、改尺寸与接回超过时长，且确认没在干活才结束——Harness 没在接管；CLI 空闲、输入框里没有没发出的草稿、页脚没有后台任务；远端进程树确认没有别的作业（普通 shell 停在提示符），取不到或看不懂按忙；等人作答的对话框不结束。受管 tmux 终端连同远端会话一起结束，普通终端关闭；中栏会话结束前先同步本机缓存，左栏照常保留、可续接 | §6.2 |
+| `TV-D19` | 从历史会话打开终端 | 左栏远程 TUI 会话的菜单与已结束会话的横幅、`+` 菜单都有「打开终端」：终端还开着就在右栏切到它；已结束就在原主机与目录续接（CC `--resume`、`agy --conversation`）后在右栏打开新终端，中栏仍是同一个会话 | §6.2 |
+| `TV-D20` | 中栏会话缓存到本机 | 由中栏打开、入了本机索引的远程会话，会话记录增量缓存到本机（展示级条目，与远端分页同形）；主机没连上或远端读不到时按缓存只读分页，中栏标明在看本机缓存与同步时间。远端终端结束、tmux 会话没了、主机离线都还能看；左栏删除会话、删除主机时一并删；未入索引的远端历史不缓存 | §6.2、§8 |
 
-## 2. 现状与可复用件
+## 2. 复用的现有件
 
 | 能力 | 现有实现 | 本立项怎么用 |
 | --- | --- | --- |
@@ -61,8 +64,8 @@ Coda Harness 的特色是**远程终端**：主力 CLI Agent 跑在 VPS 的受�
 | 控制权 | `terminal.rs` 的我控制 / Harness 接管、`ControlLease` 与真人收回 | 中栏发送按真人输入处理 |
 | 上传 | `uploads.rs`（截图与文件上传、`[Image #n]` 核对与三级清理） | 中栏附件 |
 | 流式通道 | `execStream.rs`（长时流式 `exec`，现有 `Watch` / `Bulk` 两类配额） | 新增一类给会话记录跟读（§4.3） |
-| 中栏内核切换与行样式 | `harnessPage.vue` 的 `kernelSwitcher`（现为文字 `Coda` / `Antigravity`）；`acp/acpConversation.vue`、`acpToolStep.vue`、`acpToolMeta.ts`、`acpRow.scss`（思考、工具、时间线同一种行，`live` 块带流式 Markdown） | 切换条图标化并加 CC 段；行抽成公共组件，`agy` 与 CC 共用（§6） |
-| 标志 | `acp/antigravityLogo.svg`；已有依赖 `@lobehub/icons-static-svg` 含 `claudecode` 图标 | 切换条与左栏标记 |
+| 中栏内核切换与行样式 | `harnessPage.vue` 的 `kernelSwitcher`；`acp/acpConversation.vue` 原有的行（思考、工具、时间线同一种行，`live` 块带流式 Markdown） | 切换条图标化并加 CC 段；行已抽到公共目录 `src/rows/`，`agy` 与 CC 共用（§6.4） |
+| 标志 | `acp/antigravityLogo.svg`、随包的 `cc/claudeCodeLogo.svg` | 切换条与左栏标记 |
 | 前端终端 | `remote/terminalView.vue`（xterm 6、WebGL、Unicode 11）、`terminalTheme.ts` | 观感改进（§7） |
 
 ## 3. 总体结构
@@ -130,7 +133,7 @@ flowchart LR
 
 ### 4.3 增量推送
 
-- **跟读通道与内存热缓存**：每个被订阅的会话记录开一条长时 `exec` 流 `tail -c +<偏移> -F <路径>`（GNU、BusyBox 与 BSD `tail` 均支持；GNU 用 inotify，延迟在毫秒级），无人订阅后保留 20 秒宽限期（与实时层共用，宽限期内切回立即复用不重建通道）。`connection.rs` 新增流类别 `Tail`，每主机最多 4 条，不挤占终端、同步与短命令。超出配额或远端 `tail` 不可用时，退回经现有 `exec` 按偏移轮询：工作中 500 ms、空闲 2 s。后端同时为活跃跟读终端维护有界纯内存热缓存（至多 16 个终端、每终端最近 300 条，绝不落本机磁盘，遵循 `TV-D7`），仅当活跃 `tail -F` 无缺口紧跟时允许首屏或 `?after=` 零 SSH 命中。
+- **跟读通道与内存热缓存**：每个被订阅的会话记录开一条长时 `exec` 流 `tail -c +<偏移> -F <路径>`（GNU、BusyBox 与 BSD `tail` 均支持；GNU 用 inotify，延迟在毫秒级），无人订阅后保留 20 秒宽限期（与实时层共用，宽限期内切回立即复用不重建通道）。`connection.rs` 新增流类别 `Tail`，每主机最多 4 条，不挤占终端、同步与短命令。超出配额或远端 `tail` 不可用时，退回经现有 `exec` 按偏移轮询：工作中 500 ms、空闲 2 s。后端同时为活跃跟读终端维护有界纯内存热缓存（至多 16 个终端、每终端最近 300 条，热缓存本身只在内存；中栏会话的本机磁盘缓存是另一层，见 `TV-D20`），仅当活跃 `tail -F` 无缺口紧跟时允许首屏或 `?after=` 零 SSH 命中。
 - **路径只认定位结果**：只跟读 `tracker.rs` 定位到的会话记录，且路径必须落在 `~/.claude/projects/` 下，不能借此读远端任意文件。
 - **换文件**：`/clear`、`/resume` 或重启 CLI 后定位到新文件时，停旧流开新流，事件带 `reset` 与新路径，中栏插入分界线。
 - **事件**：`term.transcript { terminalId, path, entries, fromOffset, nextOffset, reset? }`，只发给订阅了该终端会话的流；与现有 `term.snapshot` 一样带序号，缺口时重新拉取当前页。
@@ -178,8 +181,8 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 ### 6.1 顶栏内核切换条（`TV-D10`）
 
-- 切换条为 `[ Coda | Antigravity 标志 | Claude Code 标志 ]`。Coda 保持文字；`agy` 改为 `acp/antigravityLogo.svg`；CC 用 `claudecode` 标志（取自已有依赖 `@lobehub/icons-static-svg`，经宿主 `modelIcon` 或像 Antigravity 那样随包放一份）。标志 16px、与胶囊同高，`title` 与 `aria-label` 给全名（「Antigravity」「Claude Code」）；`agy` 未登录的提示点保留在标志角上。
-- 显示规则：`agy` 段沿用「探测到本机 `agy` 才显示」；CC 段常驻（MVP 中即远程，没有主机时草稿态引导添加主机）；只剩 Coda 一段时整条隐藏。滑块、子代理与引导预览下的隐藏规则不变。
+- 切换条为 `[ Coda | Antigravity 标志 | Claude Code 标志 | DeepSeek 标志 ]`。Coda 保持文字；`agy` 用 `acp/antigravityLogo.svg`；CC 用随包的 `cc/claudeCodeLogo.svg`。标志 16px、与胶囊同高，`title` 与 `aria-label` 给全名；`agy` 未登录的提示点保留在标志角上。
+- 显示规则：Antigravity 段常驻，草稿态在「本机（ACP，`acp:agy`）/ 远程主机（TUI，`tui:agy`）」之间切换；CC 段常驻（即远程，没有主机时草稿态引导添加主机）；DeepSeek 段（`acp:dsh`）只在本机探测到 `dsh` 时出现（见 [`harnessAcpDesign.md`](./harnessAcpDesign.md)）。未打开工程、子会话与引导预览下整条隐藏。
 - 内核标识新增 `tui:claudeCode`（`HarnessKernelId` 与 `HarnessAgentHistory.kernel`）；与 `agy` 一样单会话固定单内核，草稿态可切，已有会话不可切。
 - 顶栏账号额度胶囊：处于 `acp:agy`、`tui:agy` 或 `tui:claudeCode` 时，内核切换条旁展示同高 `26px` 紧凑额度胶囊，点击弹层按需查询账号剩余额度（不后台轮询、不落盘，严格零凭据读取）：`tui:agy` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=agy` 通过 SSH `exec` 通道运行 `agy usage --json`（不干扰终端）；`tui:claudeCode` 经 `GET /api/harness/remote/hosts/:hostId/usage?adapter=claudeCode` 先以 `claude auth status --json` 读取非隐私订阅档位，再在空闲且输入框为空、由我控制的远端 CC 终端里按需执行 `/usage` 读屏解析并按 `Esc` 关闭（期间抑制中栏瞬时对话框提示；忙碌、未开终端或遇限流时回退该主机内存缓存并给出提示）。
 
@@ -189,7 +192,10 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - **发出第一条**：主机未连接时走现有连接流程（含指纹确认）；在所选目录开新终端（`launch: claudeCode`，持久化按主机偏好，以新的 `--session-id` 启动）；等适配器空闲后经 compose 发出第一条消息并绑定。启动时遇到信任目录、登录、引导等对话框按 §6.5 提示去终端完成，完成后自动发出。
 - **会话索引**：本机 `<data>/harness/ccSessions.json` 只记元数据：会话号、适配器（`claudeCode` / `agy`）、主机、终端号、受管 tmux 会话名、远端目录、所属工程目录、创建时间、最近一次启动选的模型与思考强度、`/clear` 后的最新会话号（`lastSessionId`）及是否确认存在可读历史（`hasHistory`），不记任何会话内容。重启 Coda 后受管 tmux 终端接回时，凭索引认回会话；只接回索引里没认领到终端的会话，后端对同一个 tmux 会话的并发接回只开一个终端，远端会话已不在时记为已结束（清掉 tmux 会话名，不再尝试）。
 - **左栏**：列本工程下含可读历史的远程 TUI 主会话（`tui:claudeCode` 与 `tui:agy`），带内核标志与运行状态标记（沿用左栏现有的进行中转圈与等人标记），自动过滤无可读历史信息的空对话与远端主会话拉起的子会话。连上远程主机后，前端经 `remoteHistoryScheduler.ts` 按主机与已绑定工作区归组，调用 `POST /hosts/:hostId/cc/history/batch`（缺省 `limit: 10`，返回 `groups`、`hasMore` 与 `durationMs`）默认只读取各已绑定工作区的前 10 条主会话；后端在单次 SSH 内合并扫描一批工作区与多内核（字节预过滤减少 JSON 解析、一次打开只读 `conversation_summaries.db` 按时间倒序流式早停，Claude Code 跳过 `agent-*.jsonl` 与 `isSidechain` / `agentId` 子代理文件并筛掉空文件与仅含元数据/隐藏设置命令的记录，`agy` 按 `parent_conversation_id` / `nesting_depth` / `agent_name` / `conversation_parents` 排除子代理并在 `transcript.jsonl` 与无 Python 回退层双重拦截 `SYSTEM_MESSAGE` 起步且要求存在真实 `USER_INPUT`），并与前端一起根据实时 RTT、SSH 通道余量与请求耗时 EWMA 自适应调节单机/跨主机并发度与分批大小（当前激活工程与用户点击展开优先调度）。左栏每个项目默认仅展示最近 10 条会话，其余折叠，用户点击「展开更多」后再按需读取该工程的其余本机 ACP 与远端主会话。标题优先取远端权威会话标题（Claude Code 严格按 `custom-title` > `ai-title` 并辅以输入框顶分隔线会话名即时同步，`agy` 只读 `conversation_summaries.db` 的 `title`，首屏、终端跟踪与跟读流异步生成时均实时同步至中栏顶栏、左栏与右栏终端标签，不落盘对话正文），缺省回退 `preview` 或首条可读用户消息，还没有时用远端目录名与时间；右栏远端后台受管 tmux 会话亦优先展示索引标题或 CLI 窗格标题。
-- **终端结束与未入索引远端历史**（`TV-D16`）：已结束的索引会话与左栏自动发现的远端历史会话均可直接点击只读查看。主机连着时经 `GET /cc/sessions/:sessionId/conversation[?before=&limit=&hostId=&adapter=&cwd=]` 在远端定位会话记录（索引会话用 `lastSessionId`，未入索引的远端历史按查询参数里的 `hostId` / `adapter` / `cwd` 定位）只读分页，不推送也不先开终端；没连上时提示连接。发消息或「继续会话」即在原主机与目录以 `--resume` / `--conversation` 新开受管 tmux 终端（可带新选的模型与思考强度），后端换掉原条目或新登记索引并沿用标题、创建时间与所属工程；有消息就等就绪后发出。原会话其实还在跑（终端还开着，或 Coda 重启后尚未接回而远端受管 tmux 会话仍在）时不另开，返回 `409`（`CC_SESSION_OPEN` / `CC_SESSION_ALIVE`），免得两个 CLI 写同一份会话记录。左栏菜单「删除」移出索引并在本机记下隐藏名单（`coda.harness.cc.hiddenHistory`），终端开着时一并结束（远端结束失败时条目保留并报错，主机已删除时照常移出），远端会话记录文件保留，仍可在草稿态「历史会话」里续接并自动取消隐藏。
+- **终端结束与未入索引远端历史**（`TV-D16`）：已结束的索引会话与左栏自动发现的远端历史会话均可直接点击只读查看。主机连着时经 `GET /cc/sessions/:sessionId/conversation[?before=&limit=&hostId=&adapter=&cwd=]` 在远端定位会话记录（索引会话用 `lastSessionId`，未入索引的远端历史按查询参数里的 `hostId` / `adapter` / `cwd` 定位）只读分页，不推送也不先开终端；没连上时，入了索引且有本机缓存的会话按缓存离线只读（`TV-D20`），否则提示连接。发消息或「继续会话」即在原主机与目录以 `--resume` / `--conversation` 新开受管 tmux 终端（可带新选的模型与思考强度），后端换掉原条目或新登记索引并沿用标题、创建时间与所属工程；有消息就等就绪后发出。原会话其实还在跑（终端还开着，或 Coda 重启后尚未接回而远端受管 tmux 会话仍在）时不另开，返回 `409`（`CC_SESSION_OPEN` / `CC_SESSION_ALIVE`），免得两个 CLI 写同一份会话记录。左栏菜单「删除」移出索引并在本机记下隐藏名单（`coda.harness.cc.hiddenHistory`），终端开着时一并结束（远端结束失败时条目保留并报错，主机已删除时照常移出），远端会话记录文件保留，仍可在草稿态「历史会话」里续接并自动取消隐藏。
+- **空闲自动结束**（`TV-D18`）：主机设置里的「空闲终端自动结束」（`idleCloseMinutes`：缺省 120 分钟，`0` 为不自动结束，接口接受 10 分钟～7 天；界面给 30 分钟、1、2、4、8 小时与 1 天）。后端每分钟巡检本机接着的远程终端，空闲时长取屏幕内容（巡检时比对内容哈希，TUI 原样重画不算变化）与最近一次输入、改尺寸、接回、控制权换手里较近的那个；到点后只在确认安全时结束：终端在运行且没在关闭、Harness 没在接管；CLI 终端还须适配器为空闲、输入框为空（幽灵补全不算）、页脚没有后台任务（等人作答、工作中都不结束）；再经远端进程树核对（`procTree::quietForIdleClose`，只用 POSIX `ps -o pid=,ppid=,args=`，命令失败、输出被截断或缺结束标记、找不到根进程、看不到 PID 1（`hidepid` 之类看不全）一律按忙）：受管 tmux 会话只能有一个窗格；普通 shell（tmux 为窗格进程，普通终端为包装 `sh` 唯一的子进程）须是交互 shell（程序名认得、后面只有选项且没有 `-c`），除 powerlevel10k 的 `gitstatusd` 外没有子进程（前台作业、`&` 后台作业、被 `exec` 换成别的程序或脚本都不算空闲）；CLI 终端里除了通往 CLI 的祖先链与 CLI 自己的后代，不能有别的进程，Claude Code 的后代里还有 Bash 工具命令（`shell-snapshots/snapshot-`）也按忙。Codex 在 TV6 认得后台终端之前不自动结束。普通 shell 敲了没回车的命令行看不出来，会随终端结束；zsh 的 pure 等主题常驻异步子进程时 shell 永远不算空闲（安全方向，不会误杀）。还在干活的过 15 分钟再核对，期间有新动静则重新计时。中栏会话结束前先把记录同步进本机缓存（最多等 60 秒），同步期间屏幕变了或有了输入就不结束。受管 tmux 终端连同远端会话一起结束，普通终端关闭通道；随后广播 `term.idleClosed`（终端、主机、标题、时长，中栏会话带会话号），前端提示「空闲超过 N，已自动结束」。只在 Coda 运行且主机连着时生效；没在本机接着的远端后台受管会话不处理；Coda 重启或接回后重新计时。
+- **打开终端**（`TV-D19`）：左栏远程 TUI 会话（CC 与 `agy`）菜单「打开终端」，已结束会话横幅与 `+` 菜单里的「打开终端」，前端 `ccSession.openInTerminal`：终端开着直接用；主机没连上时提示先连接；否则按「继续会话」同一路径续接（遵守 `CC_SESSION_OPEN` / `CC_SESSION_ALIVE`），拿到新终端后在右栏远程面切到它（展开右栏、选中主机与终端）。同一会话同时只续接一次：前端按会话合并正在进行的打开，后端 `ccCreate` 对正在续接的同一会话返回 `409 CC_SESSION_OPEN`。
+- **本机缓存**（`TV-D20`）：只缓存入了索引的会话，按远端会话记录文件分开存（`/clear`、`/new` 换文件后只保留最新那份，即 `lastSessionId` 对应的文件）。同步时机：中栏读末页成功后、终端开着且有动静时至多每 2 分钟一次、终端结束后补一次、空闲自动结束前一次；每次从上次缓存到的偏移起经现有 `readRaw` 与展示级映射追平（一次至多读 64 MiB，余下下一轮接着），远端文件变短或换了文件就从头重建，超过 16 MiB 的单行与远端分页一样跳过。读取：主机没连上、或远端定位 / 读取失败时，`GET /cc/sessions/:sessionId/conversation` 与 `?after=` 增量改按缓存切页，响应带 `cachedAt`（上次同步时间，毫秒）；往前翻到缓存还没同步到的位置（末页是从远端读的、缓存还差一段）时报 `409 CACHE_BEHIND`，不跳过中间那段。中栏横幅写明「正在离线查看本机缓存的记录（同步于 …）」，连上后照常读远端并恢复推送（读缓存途中连上的，读完自动向远端追平）。缓存文件只追加完整的行：追加接在记下的有效长度之后，先截掉上次写到一半的残行，写失败也截回；文件被删后不另建缺头的文件，下次从头重建。同一文件同时只有一个同步在写，同步期间又有人要同步时跑完再跑一遍（终端结束后的补同步不会被正在跑的那次吞掉）；同步期间会话或主机被删，写入与删除互斥，删后不会再写回。跳过超长行读的字节不计入单次预算。离线时不能发消息、续接或打开终端。只缓存展示级条目与元数据（单条全文、子代理记录、图片不缓存，离线时点开会报未连接）。
 
 ### 6.3 右栏跟随（`TV-D12`）
 
@@ -198,7 +204,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 ### 6.4 行渲染与输入框（`TV-D5`）
 
-- 把 `acpConversation.vue` 里的行（用户气泡、正文、思考、工具、工具组、时间线）与 `acpToolStep.vue`、`acpRow.scss` 抽到公共目录 `src/rows/`，`agy` 与 CC 共用，保证几种内核长相一致。
+- 行（用户气泡、正文、思考、工具、工具组、时间线）在公共目录 `src/rows/`（`messageRows.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`），`agy`、`dsh` 与远程 TUI 共用，保证几种内核长相一致：连续的思考与工具步骤合成默认折叠的过程块，标题栏滚动显示当前动作，完成后收敛为步骤汇总；各内核的消息时间与气泡操作栏统一（时间在操作按钮之前），远程 TUI 与子代理的操作栏只有复制。
 - 正文里的远端路径复用终端的路径识别（`terminalPaths.ts`），Ctrl / ⌘ 点击在远程文件查看器里打开。
 - 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。发给 Claude Code 的常规多行消息（不超过 80 行且不超过 8000 UTF-16 单元）按行拆成不超 600 单元的短 bracketed paste 并以 `Ctrl+J`（`0x0a`）换行，避免触发 CC 折叠粘贴与 `<pasted_content>` 外部粘贴包裹；同时适配器识别滚动输入框（`─── ↑ N more ───`）与输入框内的多行编号清单，防止回显确认误判。
 - 工作中发送按 CC 的排队行为（回车即排队并写 `queue-operation`）显示「排队中」，进会话后消失；停止按钮发 `Escape`；斜杠命令原样作为 `command` 发送；附件走现有上传（图片核对 `[Image #n]`）。
@@ -221,8 +227,6 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 ## 7. 终端观感（`TV-D8`）
 
-现状：`terminalView.vue` 字号固定 13，字体取 `--uiFontMono`，没有留白与行高设置。改进项：
-
 - **字号**：终端聚焦时 Ctrl / ⌘ + `=` / `-` / `0` 调整，「⋯」菜单里也有；全局记住（`localStorage` 的 `coda.harness.terminalFontSize`，11–24）；改字号后重新适配尺寸、同步 PTY 大小。
 - **留白**：屏幕四周按 D70 排版留 12px，适配尺寸时扣掉。
 - **行高与字形**：行高约 1.15，保留 `customGlyphs` 让框线连贯，开 `rescaleOverlappingGlyphs` 防止宽字形溢出（xterm 6.0.0 均已支持）。
@@ -233,7 +237,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 ## 8. 安全与隐私
 
 - **只读定位到的文件**：跟读与按需读取只接受 `tracker.rs` 定位到、且在 CC 会话目录下的路径（§4.3）。
-- **不落本机**：会话内容只在内存里按会话有界缓存（默认最多 2000 个条目，超出丢最旧的），关掉中栏即释放；不写本机磁盘，不进日志；本机只存 §6.2 的元数据索引。
+- **本机缓存**（`TV-D20`，取代原「不落本机」）：前端会话内容仍只在内存里按会话有界缓存（默认最多 2000 个条目，超出丢最旧的），关掉中栏即释放。入了索引的中栏会话另把展示级条目缓存到本机数据目录 `harness/ccCache/<主机号>/<会话号>.ndjson`：目录与文件只给本机账户读写（Unix 上 `0700` / `0600`），主机号只接受字母数字、会话号只接受十六进制与连字符，路径无法穿越；不进日志；总量上限 512 MiB，每小时清理一次（不在索引里的删除，超限按最近修改时间淘汰最旧的）；左栏删除会话、删除主机时一并删除。
 - **渲染安全**：经宿主 `messageMarkdown`（`remote-images=false`），HTML 不执行；网址走现有 `openRemoteUrl` 确认；图片只在点开时经路由取并限制大小。
 - **路由守卫**：新增远程会话视图与账号额度路由均与既有远程路由一样登记 `relayLocalOnly` / `pairedLocalOnly` 并过严格本机守卫，远程中继与配对设备不可用。
 - **污点不变**：中栏内容不进本机模型上下文；Harness 读远端会话仍只经 `vpsAgentTranscript` 并按原规则带污点。
@@ -245,21 +249,10 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - **后端**：`remote/transcriptView.rs`（展示级映射）、`transcriptTail.rs`（跟读与订阅）、`liveRegion.rs`（实时区提取）、`ccSessions.rs`（会话索引与接回认领）、`hubConversation.rs`（分页、按需取、compose），`connection.rs` 新增 `Tail` 流类别；`crates/codaRuntime/src/routes/harnessRemote/` 新增路由（会话列表、分页、按需取、compose；新建复用现有开终端路由并加 CC 会话标记）并登记守卫。
 - **前端**：`src/cc/`（会话存储与合成、中栏视图、草稿态位置选择、状态条）、`src/rows/`（从 `acp/` 抽出的公共行），`harnessPage.vue` 切换条图标化与 CC 段、右栏跟随，`leftRail/harnessLeftRail.vue` 列出 CC 会话，`remote/terminalView.vue` 与 `terminalTheme.ts` 观感。
 - **宿主契约**：未升 `harnessHostVersion`（仍为 `6`，复用现有 `remote` 桥与可选 `modelIcon`）。
-- **文档**：实施时同步 `crates/codaHarness/readme.md`、`packages/harness/readme.md`、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §5 与 [`harnessAcpDesign.md`](./harnessAcpDesign.md)（切换条）的指引，以及 `docs/docMap.md` 状态。
 
-## 10. 拍板记录（2026-12-08）
+## 10. 拍板记录
 
-| 编号 | 问题 | 维护者决定 | 写入 |
-| --- | --- | --- | --- |
-| Q1 | 新建入口 | 用顶栏内核切换条；除 Coda 外其他内核都改为图标标志显示 | `TV-D10` |
-| Q2 | 左栏怎么列 | 首期只列开着的会话；MVP 只做新创建的远程会话 | `TV-D11` |
-| Q3 | 右栏 | 右栏正开着终端页面时自动切过去 | `TV-D12` |
-| Q4 | 实时块是否显示屏幕上的未完成正文 | 按 TV0 实测：CC 画了就显示 | `TV-D13` |
-| Q5 | Codex | MVP 只实现 CC | `TV-D13` |
-| — | 原则 | 不是「只做远程终端」，而是不用 `claude -p`、只用 TUI；本机也要像 `agy` 那样支持 CC 内核并用 Coda 里的代理模型对话，但 MVP 不做，MVP 只做远程 | `TV-D1`、§12 |
-| — | 模型与提示（增补） | 会话内直接切换模型、切换思考强度；新建时可选模型与思考强度发起；切换模型、tips 这类提示不出现在会话里 | `TV-D14`、`TV-D15` |
-| — | 历史会话（增补） | 右栏关掉终端后左栏会话不能消失，要保留并支持之后直接呼出 | `TV-D16` |
-| — | 输入框（增补） | 对话框前端设计统一对齐 Coda 内核模式的设计排版 | `TV-D17` |
+Q1–Q5（入口、左栏、右栏跟随、实时正文、Codex）与各次增补（模型与提示、历史会话、输入框统一、空闲 / 打开终端 / 本机缓存）由维护者于 2026-12-08～10 拍板，结论已写入 §1.4（`TV-D10`～`TV-D20`）。总原则：不是「只做远程终端」，而是不用 `claude -p`、只用 TUI；本机 CC 内核是 MVP 之后的方向（`TV-D1`、§12）。
 
 ## 11. 分期与验证
 
@@ -274,8 +267,6 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 | **TV4 实时层** | `liveRegion.rs`、`term.live`、实时块与替换 | 工作中实时显示转圈、耗时、token 数与运行中命令输出（以及 TV0 确认存在时的未完成正文），会话记录到达后无残留、无重复 |
 | **TV5 增强** | 权限卡片与指纹核对、状态条切换、提问菜单表单、子代理展开、接入已有终端与手动启动的 CC、远端历史与续接（`claude --resume`） | 权限菜单在中栏作答与终端作答等效且画面变化时拒绝 |
 | **TV6 Codex** | Codex 的展示级映射、实时层与中栏内核段 | 达到 TV2–TV4 同等标准 |
-
-每段合入前同步最新 `dev`，按 `CONTRIBUTING.md` 写明验证方式与边界，以 merge commit 合入。
 
 ## 12. MVP 之后：本机 CC 内核
 
@@ -304,16 +295,20 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 | 新目录首次启动先出「Quick safety check … trust this folder」 | 现有 `trust` 对话框；中栏只提示去终端 |
 | 每条 `assistant` 记录一个内容块，`message.usage` 与 `message.model` 每条都有；`ai-title` 在第一轮早期写入并随后重复 | 状态条取最后一条的模型与用量；标题取最新的 `ai-title` |
 
-## 14. 实施记录
+## 14. 实施落点
 
-| 阶段 | 内容 | 验证 |
-| --- | --- | --- |
-| TV0 | 实测与夹具（§13），`TV-D13` 定为显示未完成正文 | 夹具入库，脱敏检查无账号、组织、邮箱、用量与本机路径 |
-| TV1 | `remote/terminalFont.ts`（字号全局一份、11–24、Ctrl / ⌘ + `=` / `-` / `0`、「⋯」菜单三项、中文等宽回退字体栈），`terminalView.vue` 行高 1.15、`customGlyphs`、`rescaleOverlappingGlyphs`、四周 12px 留白放在挂载点外层、细滚动条去内阴影；底板颜色沿用 `--uiTerminalBg` 不改 | `vue-tsc` 通过；实机浅深双模式待验收 |
-| TV2 | `convApi.rs`、`transcriptView.rs`（按 TV0 实测映射，宽容解析）、`transcriptTail.rs`（`tail -c +N -F`，轮询兜底，按进程登记跟上换文件）、`hubConversation.rs` 与两条路由，事件 `term.transcript` / `term.live`，订阅加 `conversation` | 映射与分页单元测试通过；契约 `vue-tsc` 通过 |
-| TV3 后端 | `compose`（真人输入：收回 Harness 控制权、空闲直接发、工作中原生排队并按 `queue-operation enqueue` 核对、`AWAITING_HUMAN`、`PROMPT_NOT_EMPTY` 后 `Ctrl+U` 加退格清空，不用 `Esc`）；`ccSessions.rs` 本机索引与 7 条路由（新建 / 列出 / 改名 / 关闭 / 认领 / 远端历史，`--resume` 续接贯通到受管 tmux 启动脚本）；跟读在订阅后才出现、不超过 1 MiB 的记录文件从开头读（新会话首条消息才建文件） | `tests/termViewE2e.rs` 经测试 sshd 跑通：新建、发送与推送偏移首尾相接、工作中排队、半句拒绝后清空发送、`/clear` 换文件带 `reset`、索引认领与删除；模拟 TUI 见 `tests/fixtures/fakeClaude.sh`，未动用真实 CC 额度 |
-| TV3 前端 | 公共行组件 `src/rows/`（`messageRows.vue` 自 `acpConversation.vue` 抽出，`toolStep.vue` / `toolMeta.ts` / `rowStyle.scss` 自 `acp/` 移入，`agy` 改用）；`src/cc/`（`ccSession.ts` 索引、末页 + 增量推送 + 缺口重拉、发送与新建；`ccMessages.ts` 条目合成消息；`ccConversation.vue` 草稿态选位置、排队、去终端作答、清空半句、附图、只读状态条）；切换条 `Coda` 文字 + `agy` / CC 标志，CC 段常驻；左栏 CC 标志与「关闭会话」（结束远端终端）；右栏跟随；`remoteSession.attachConversation` | `vue-tsc`（harness 与桌面前端）、harness 构建通过；条目合成用临时脚本核对；本机无法运行桌面壳（缺 GTK），界面待实机验收 |
-| TV4 | `liveRegion.rs`（转圈行、正在生成的正文、运行中工具输出尾部、排队消息；60 ms 节流、内容变了才发 `term.live`，空闲发 `null`，序号全局递增），与结构层跟读同一任务并行；前端把运行中工具的输出填进会话记录里还没结果的那个调用、正在生成的正文接在末尾，按规范化文本与当前回合已写入的正文比对后去掉，排队优先用会话记录、没有时用屏幕；转圈行显示动词、耗时与 token 数。另：主机连上后按索引自动接回受管 tmux 会话（每会话每次运行一次，手动断开的不弹回） | 屏幕夹具单元测试 7 项；端到端（测试 sshd + 模拟 TUI）核对转圈行、正文、排队、空闲清空与序号递增，以及「重启」后按 tmux 会话名接回、认领并读到换文件后的会话记录 |
-| TV5 | 后端：实时层在等待主人时带对话框（标题、选项、选中项、适配器指纹，`/model` 选择器标成 `picker: model`）并始终带终端页脚上的权限模式；`compose` 加 `mode`（按 `Shift+Tab` 循环到目标并核对页脚，转一圈没有则转回原模式并返回 `MODE_UNAVAILABLE`，有对话框时不按）与 `modelPick`（核对指纹后用方向键把高亮移到所选项再按 `s`，只改本会话，绝不回车）；中栏带指纹按数字或 `Esc` 作答时，任何种类的对话框都先核对画面未变；发消息前等认得出的状态（重画半帧）；子代理记录路由 `GET /terminals/:id/conversation/subagent?agentId=`（主会话记录旁 `<sessionId>/subagents/agent-<id>.jsonl`，只读末尾 4 MiB、至多 400 条）。前端：对话框卡片（权限确认、提问、模型选择；需要打字的选项与第 10 项之后去终端；信任、登录、引导类仍只去终端；画面变了提示重选）、状态条的权限模式菜单与模型切换、工具行展开子代理记录（`rows/subagentSlot.ts` 注入，`cc/ccSubagent.vue`）、草稿态列出可接入的 CC 终端与此目录的远端历史会话（续接即 `--resume`，已开着的直接打开） | 模型选择器夹具取自本机 CC 2.1.339 原版 TUI（只打开后 `Esc`，未选、未发消息）；单元测试 20 项；端到端补权限卡作答与拒绝、指纹不符与作答中发消息被拒、模式切换与不可用模式转回、选择器只按 `s`（模拟 TUI 记录回车，核对从未按过）与换模型后的会话元数据、子代理记录、接入已有终端、远端历史与续接，并补上 TV3 的「Harness 接管中从中栏发送即收回」；`vue-tsc` 与构建通过，界面待实机验收 |
-| TV5 增补 | 后端：`OpenTerminal` / `CcCreate` 加 `model`、`effort`，校验后拼成 `--model '<名>' --effort <强度>` 进启动脚本（只对新建与续接，接回不加），索引记下；`compose` 加 `switchModel`（§6.6），`ComposeOutcome` 带回 `model`、`effort`、`models`；元数据折进 `/model`、`/effort` 输出里的新模型与强度；实时层跳过转圈行之下的附注，`informational` 系统提示不映射；选择器强度行不入对话框指纹（修掉了移到不支持调强度的模型时 `modelPick` 误报 `DIALOG_CHANGED`）；新路由 `GET /cc/sessions/:sessionId/conversation`（按索引定位、只读分页），`PATCH /cc/sessions/:id` 加 `lastSessionId` 与 `ended`，续接换掉原条目并沿用标题、创建时间与工程；受管 tmux 会话的接回加锁，同一个会话已接着就返回现有终端（修掉右栏出现两个一模一样的终端：新建后前端的自动接回监听在终端列表刷新前误把刚建的会话当成要接回）。前端：输入浮岛改为与 `agy` 同一结构（`composerStyle.scss` 以类名前缀参数化，`agy` 改用后编译出的样式逐字节不变；`composerExpand.ts` 两者共用），草稿与续接的模型、思考强度选择，会话中直接切换，左栏列出已结束的会话并可只读查看、续接，CC 的左栏菜单改为「删除」，自动接回只接未认领的会话、远端已不在时回写 `ended`；设置类命令与输出不进会话 | 单元测试 24 项（新增 4 项：切换输出折进元数据、强度行解析与指纹不变、转圈行下提示不取、模型名匹配；`informational` 不映射补进原有用例）；端到端（测试 sshd + 模拟 TUI，模拟 TUI 加了启动参数记录、选择器强度行与 `←` / `→`、转圈行下的提示）全程通过，新增：直接切换模型与强度、只调强度、找不到模型与不支持调强度时关掉选择器原样保留、非法强度 400、从未按过回车，实时层无提示行，并发接回同一 tmux 会话只开一个终端，终端结束后会话仍在索引并可按索引读记录、再续接沿用原条目，启动参数传到 CLI、非法模型名与强度被拒；`vue-tsc`（harness、contracts）与构建通过，界面待实机验收 |
-| 远程 `agy` 中栏适配 | 复用中栏远程 TUI 管道（无新 HTTP 路由，全部仍过严格本机守卫），支持远端原版 Antigravity CLI（`agy`）原生 TUI 会话（不用 `agy -p`，凭据零接触，只读 `log/cli-*.log` 进程映射、非凭据 `conversation_summaries.db` 与 `brain/<uuid>/.system_generated/logs/transcript.jsonl`）。后端：`CcSession` / `CcCreate` / `CcHistoryRequest` 增加可选 `adapter`（缺省 `claudeCode` 兼容旧索引）；`ptyChannel.rs` / `hubTerminals.rs` 支持 `agy` 启动参数 `--model` / `--effort` 与续接 `--conversation <uuid>`（新建不传虚拟 UUID，首条消息生成真实 UUID 后回写 `lastSessionId`）；`transcriptView.rs` 按 `Format` 映射 `agy` 的 `USER_INPUT` / `PLANNER_RESPONSE` / `GENERIC` / `SYSTEM_MESSAGE` / `ERROR_MESSAGE`（按 `step_index` 无状态配对工具调用与结果、提取 `invoke_subagent` 与后台任务元数据、解析 `SYSTEM_MESSAGE` 子代理回复/报错/后台任务结果与服务重启通知、解包 JSON 编码入参、折入模型/强度/上下文用量与首条提问标题）；`transcript.rs` / `transcriptTail.rs` / `hubConversation.rs` / `tracker.rs` / `terminal.rs` 允许 `agy` 路径、支持按 `cli-*.log` 跟随 `/resume` 与 `/new` 换文件及已结束会话只读分页、单条全文自动补读同级 `transcript_full.jsonl`、子代理记录直读 `brain/<agentId>/.system_generated/logs/transcript.jsonl` 并汇总元数据，且并行读取 `conversation_summaries.db`（及 Claude Code 全文 `custom-title` / `ai-title`）与实时跟读刷新将远端会话标题同步到中栏顶栏、左栏与右栏终端标签；`adapter.rs` / `liveRegion.rs` / `sendPipeline.rs` 识别 `agy` 盲文转圈行、输入框下方三线子代理/后台任务状态槽（`LiveView.tasks`）、页脚模式/模型/强度/后台计数（`LiveView.model` / `effort` / `background`）、带左侧竖线与 `ctrl+k approve · alt+j manage` 快捷键条的内联权限横幅（`LiveDialog.actions` 与 `Ctrl+K` / `Alt+J` 语义按键，状态变化与首次订阅时即时推送）、`Switch Model` 无编号选择器与圆点思考强度滑块（提取当前高亮模型支持的全部档位 `effortLevels`，排除动态控件行防止导航/调强度改指纹，经 `Enter` 确认切换，`Shift+Tab` 循环模式）；`ccSessions.rs` 支持 `agy` 认领与仅列主会话的远端历史续接（`agy` 按 `conversation_summaries.db` 父会话/深度/代理名、`conversation_parents` 与 `transcript.jsonl` 首个非 `SYSTEM_MESSAGE` + 真实 `USER_INPUT` 双重排除子代理；CC 排除 `agent-*.jsonl` 与 `isSidechain` / `agentId` 子代理）。前端：`HarnessKernelId` 增 `tui:agy`；顶栏 Antigravity 标志常驻，在 `acpConversation.vue` 与 `ccConversation.vue` 草稿态提供「本机 (ACP) / 远程主机 (TUI)」切换；`ccSession.ts` / `ccMessages.ts` / `ccTaskBar.vue` / `ccSubagent.vue` / `ccConversation.vue` / `remotePanel.vue` / `harnessLeftRail.vue` 按适配器切换图标、文案、工具映射、按模型缓存与过滤思考强度档位、就地渲染运行中子代理状态槽与自动刷新的子代理详情、续接只列主会话并沿用远端标题与工作区目录 | 本机 `agy 1.5.27` 受管 tmux 实测核对 `/model` 选项与各模型思考档位、`Shift+Tab` 模式循环、`--model` + `--effort` 启动及本地 `transcript.jsonl` / `conversation_summaries.db` 实测校验（385 条记录零子代理漏出、远端标题准确读取）；Rust clippy / unit test / `coda-runtime` check、`@coda/contracts` 类型检查与接口清单校验、`@coda/harness` 类型检查与构建、`apps/desktop/web` 类型检查通过；远端 VPS 实机端到端与界面交互待验收 |
+各阶段均已合入 `dev`；端到端用例在 `crates/codaHarness/tests/termViewE2e.rs`（测试 sshd + 模拟 TUI `tests/fixtures/fakeClaude.sh`，不动用真实 CC 额度）。界面全部待 Mac / Windows 实机验收。
+
+| 阶段 | 落点与要点 |
+| --- | --- |
+| TV0 | 实测与脱敏夹具（§13），`TV-D13` 定为显示未完成正文 |
+| TV1 | `remote/terminalFont.ts`（字号全局一份、11–24、快捷键与「⋯」菜单三项、中文等宽回退字体栈）；`terminalView.vue` 行高 1.15、`customGlyphs`、`rescaleOverlappingGlyphs`、四周 12px 留白、细滚动条；底板沿用 `--uiTerminalBg` |
+| TV2 | `convApi.rs`、`transcriptView.rs`（按 TV0 实测宽容映射）、`transcriptTail.rs`（`tail -c +N -F`，轮询兜底，按进程登记跟上换文件）、`hubConversation.rs` 与路由，事件 `term.transcript` / `term.live`，订阅加 `conversation` |
+| TV3 | 后端 `compose`（真人输入：收回 Harness 控制权、空闲直接发、工作中原生排队并按 `queue-operation enqueue` 核对、`AWAITING_HUMAN`、`PROMPT_NOT_EMPTY`）；`ccSessions.rs` 本机索引与新建 / 列出 / 改名 / 关闭 / 认领 / 远端历史路由，`--resume` 续接贯通受管 tmux 启动脚本；跟读在订阅后才开始，不超过 1 MiB 的记录文件从开头读（新会话首条消息才建文件）。前端 `src/rows/` 公共行、`src/cc/`（`ccSession.ts`、`ccMessages.ts`、`ccConversation.vue`）、切换条 CC 段、左栏 CC 会话、右栏跟随 |
+| TV4 | `liveRegion.rs`（§5.2，60 ms 节流、内容变了才发、空闲发 `null`、序号全局递增），与结构层跟读同一任务并行；前端把运行中工具输出填进还没结果的调用、正在生成的正文接在末尾，按规范化文本去重。主机连上后按索引自动接回受管 tmux 会话（每会话每次运行一次，手动断开的不弹回） |
+| TV5 | 实时层在等待主人时带对话框（标题、选项、选中项、指纹，`/model` 选择器标为 `picker: model`）与页脚权限模式；`compose` 加 `mode`（`Shift+Tab` 循环到目标并核对页脚，没有则转回原模式并返回 `MODE_UNAVAILABLE`）与 `modelPick`（核对指纹后方向键移到所选项再按 `s`，绝不回车）；中栏作答前一律核对画面未变（`DIALOG_CHANGED`）；子代理记录路由 `GET /terminals/:id/conversation/subagent?agentId=`（主会话记录旁 `<sessionId>/subagents/agent-<id>.jsonl`，只读末尾 4 MiB、至多 400 条）；前端对话框卡片（需要打字的选项与第 10 项之后去终端）、权限模式菜单、子代理展开（`rows/subagentSlot.ts`、`cc/ccSubagent.vue`）、草稿态接入已有 CC 终端与远端历史续接 |
+| TV5 增补（`TV-D14`～`TV-D17`） | `OpenTerminal` / `CcCreate` 加 `model`、`effort`（校验后拼进启动脚本，只对新建与续接，接回不加）；`compose` 的 `switchModel`（§6.6）；元数据折进 `/model`、`/effort` 输出；实时层跳过转圈行下附注、`informational` 不映射；`GET /cc/sessions/:sessionId/conversation` 与 `PATCH` 的 `lastSessionId` / `ended`；受管 tmux 会话接回加锁，同一会话只开一个终端；输入浮岛与 `agy` 共用 `composerStyle.scss` / `composerExpand.ts` |
+| 远程 `agy` 中栏适配 | 复用中栏远程 TUI 管道（无新路由），只读 `log/cli-*.log` 进程映射、`conversation_summaries.db` 与 `brain/<uuid>/.system_generated/logs/transcript.jsonl`，不碰凭据、不用 `agy -p`。`CcSession` / `CcCreate` / `CcHistoryRequest` 加可选 `adapter`（缺省 `claudeCode`）；启动参数 `--model` / `--effort`，续接 `--conversation <uuid>`（新建首条消息生成真实 UUID 后回写 `lastSessionId`）；`transcriptView.rs` 按 `Format` 映射 `USER_INPUT` / `PLANNER_RESPONSE` / `GENERIC` / `SYSTEM_MESSAGE` / `ERROR_MESSAGE`（按 `step_index` 配对工具调用与结果）；跟随 `/resume` 与 `/new` 换文件，单条全文补读 `transcript_full.jsonl`，子代理记录直读 `brain/<agentId>/…`；适配器识别盲文转圈行、输入框下方子代理 / 后台任务状态槽（`LiveView.tasks`）、页脚模式 / 模型 / 强度 / 后台计数、内联权限横幅（`Ctrl+K` / `Alt+J`）、`Switch Model` 选择器与思考强度滑块（`effortLevels`，`Enter` 确认）；左栏与续接只列主会话（按父会话 / 深度 / 代理名与首条真实 `USER_INPUT` 排除子代理）。前端 `HarnessKernelId` 加 `tui:agy`，草稿态「本机 (ACP) / 远程主机 (TUI)」切换 |
+| 增补（`TV-D18`～`TV-D20`） | `idleClose.rs` 空闲巡检（主机档案 `idleCloseMinutes`；`Terminal.lastActivity` 不再随输出刷新；`procTree::quietForIdleClose`；事件 `term.idleClosed`）；`ccCreate` 续接占位（同一会话并发续接 `409 CC_SESSION_OPEN`）；`convCache.rs` 本机缓存与 `hubConversation.rs` 离线回退（`ConvPage.cachedAt`、`CACHE_BEHIND`），删除会话与主机时清缓存、每小时清理。前端主机设置「空闲终端自动结束」、自动结束提示、`ccSession.openInTerminal` 与左栏 / 横幅 / `+` 菜单「打开终端」、离线横幅 |
+
+**已知问题**：`termViewE2e` 首条 `compose` 现报 `MESSAGE_NOT_SHOWN`（模拟 TUI 收到消息却没有提交），在 `TV-D18`～`TV-D20` 之前的提交上即已存在，尚未修复。

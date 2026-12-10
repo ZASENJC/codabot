@@ -1,4 +1,4 @@
-//! 网易云歌词搜索与准备，对照 `apps/desktop/server/src/utils/music/netease.ts` 与 `packages/musicServer/src/netease.ts`。
+//! 网易云歌词搜索与准备，规则对照 `packages/musicServer/src/netease.ts`。
 //! 出站禁止重定向、公网地址校验并固定解析后的 IP、响应体限 1 MiB、带每用户隔离的曲名缓存。
 use super::{
     super::{

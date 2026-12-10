@@ -1,6 +1,6 @@
-# Coda Harness 本机 DeepSeek Harness 内核接入立项设计（DS0–DS4）
+# Coda Harness 本机 DeepSeek Harness 内核接入设计（DS0–DS4）
 
-> 状态（2026-12-10）：**DS1–DS3 已在立项分支 `plan/harnessDsh` 实现并合入 `dev`**；macOS / Windows 实测与三端实机验收（DS4）待做。实现与下文的差异和补充见 §12。本文只写三项增量：
+> 状态：DS1–DS3 已合入 `dev`（含逐字实时预览与 Coda 模型默认思考强度，§12.6），入口默认开放；只在 Linux 上验证过，macOS / Windows 实测与三端实机验收（DS4）待做。实现与下文的差异和补充见 §12。本文只写三项增量：
 >
 > - 把 Harness 现有的 ACP 内核接入从单一 `agy` 扩成多供应商。
 > - 接入本机 DeepSeek Harness（`dsh --profile acp`）。
@@ -12,7 +12,7 @@
 > - 模型路由与凭据边界：[`developerWhitepaper.md`](./developerWhitepaper.md) 与 [`crates/codaCore/readme.md`](../crates/codaCore/readme.md)。
 > - 视觉：[`designSystem.md`](./designSystem.md)。
 >
-> 文中 `dsh` 的行为依据 `@deepseek-ai/dsh` `0.2.2-rc.5`（2026-11-18 发布）的随包文档与源码；标「DS0 核对」的项须实测后才算数。§9 的 Q1–Q7 已于 2026-12-09 拍板，写入 §1.4。Q8 于同日拍板：模型接入改用插件，名为「Coda 模型路由」（§5）。DS0 的 Linux 部分已于 2026-12-10 完成（rc.5、rc.4），结论写回各节，汇总见 §10.1；macOS 与 Windows 待实测。
+> 文中 `dsh` 的行为依据 `@deepseek-ai/dsh` `0.2.2-rc.5`（2026-11-18 发布）的随包文档与源码；标「DS0 实测」的项是 Linux 上 rc.5 / rc.4 的实测结论（§10.1），macOS 与 Windows 待实测。用户已定事项见 §1.4。
 
 ## 1. 目标与决策
 
@@ -29,7 +29,7 @@
   - 开发文档公开了插件扩展方式：适配器注册、服务注入，以及用 `--patch` 按绝对路径插入本地插件。
   - 以 MIT 许可开源。
 - **Harness 已有 ACP 内核**：`agy` 接入时就按「通用 ACP v1 客户端核心 + 供应商适配」两层设计（`A-D2`）。`dsh` 是第二个供应商，不恢复旧兼容层的任何部分。
-- **模型代理已有先例**：本机 CC 立项（`plan/localClaudeCode`，设计 `docs/harnessLocalCcDesign.md`，尚未合入 `dev`）规划了 Rust 宿主内的「模型桥」。本立项与它共用模型桥的公共核心（§5.10）。
+- **模型桥可共用**：本机 CC 立项（只在未合入 `dev` 的 `plan/localClaudeCode` 分支上，设计文档也只在该分支）规划了 Rust 宿主内的「模型桥」。本立项先落地了模型桥的公共核心，CC 立项落地时复用（§5.10）。
 
 ### 1.2 目标
 
@@ -84,7 +84,7 @@
 | `DS-U10` | 版本（Q7） | 只放行实测通过的版本，其他版本拦下。首批支持 npm `latest` 标签最近的两个版本，更早的不支持；之后的新版本复测通过后加入，已支持的版本一直保留兼容。alpha 等预览通道不测、不支持。落地第一步先把实测基线更新到当时最新的 `dsh` 版本，再做 DS0 |
 | `DS-U11` | 模型接入（Q8） | 用 `dsh` 插件接入 Coda 模型，插件名为「Coda 模型路由」：注册路由、接收目录推送、读写权限预设；协议在 Rust 处理（§5） |
 
-### 1.5 方案要点（本文提议，随文档确认）
+### 1.5 方案要点
 
 | 编号 | 议题 | 提议 | 章节 |
 | --- | --- | --- | --- |
@@ -99,8 +99,8 @@
 | `DS-D9` | 历史展示 | ACP 的 `session/resume` 不回放历史。打开旧会话时，Coda 只读 `dsh` 自己的会话日志生成展示，不另存内容 | §4.5 |
 | `DS-D10` | 工具 | `dsh` 用自己的原生工具。Coda 只经 ACP `mcpServers` 注入远程、协作空间与受控浏览器工具包，规则同 `A-D11`、`A-D13`、`A-D14` | §4.7 |
 | `DS-D11` | 权限 | 用 `dsh` 自己的权限预设：插件上报预设表与会话当前预设，按 Coda 指令按会话切换。后端把预设合成为会话模式类配置项，盾牌菜单与 `agy` 共用。完全访问即 `dsh` 的 `danger-full-access` 预设，须主人确认 | §4.6、§5.7 |
-| `DS-D12` | 与本机 CC 共用模型桥 | 同一个回环监听与令牌表。公共核心由两个立项中先开工的一方实现；`dsh` 只加控制通道、目录同步与 `/dsh/v1/generate` 入口 | §5.10 |
-| `DS-D13` | 落地方式 | 立项分支 `plan/harnessDsh`，按阶段以 merge commit 合入 `dev`。不设预览开关，入口在 DS3 合入时开放 | §10 |
+| `DS-D12` | 与本机 CC 共用模型桥 | 同一个回环监听与令牌表。公共核心已由本立项实现（`crates/codaRuntime/src/modelBridge/`），本机 CC 立项落地时复用并只加自己的入口 | §5.10 |
+| `DS-D13` | 开放方式 | 不设预览开关，入口随 DS3 开放 | §10 |
 
 ## 2. 现状与可复用件
 
@@ -108,14 +108,14 @@
 | --- | --- | --- |
 | ACP 客户端核心 | `crates/codaHarness/src/acp/`：<br>`protocol.rs`：ACP v1 JSON-RPC。<br>`process.rs`：`supervisor::processGroup` 托管。<br>`hub.rs`：按工程目录的 `ConnPool`、会话表、权限回执、单条事件流。<br>`mapper.rs`：`session/update` 映射。 | 原样复用，抽出供应商接口；`agy.rs` 变成供应商实现之一 |
 | 工具包注入 | `acp/inject.rs` 的 `McpInjector` / `CombinedInjector`（`coda-remote`、`coda-workspace`、`coda-browser`） | 原样复用；`dsh` 支持 stdio MCP，`session/resume` 会重连 MCP |
-| 宿主路由 | `crates/codaRuntime/src/routes/harnessAcp/`，16 条 `/api/harness/acp/*`，`strictLocal` + `relayLocalOnly` + `pairedLocalOnly` | 不新增路由族，请求体与查询加 `vendor`；权限预设走现有 `sessions/:id/config` |
+| 宿主路由 | `crates/codaRuntime/src/routes/harnessAcp/`，`/api/harness/acp/*`，`strictLocal` + `relayLocalOnly` + `pairedLocalOnly` | 不新增路由族，以查询参数 `vendor` 区分供应商；权限预设走现有 `sessions/:id/config`；只为 `dsh` 加了一条 `models/refresh`（现共 17 条，§7） |
 | 前端 ACP 视图 | `packages/harness/src/acp/`（`acpConversation.vue`、`acpSession.ts`、`acpApi.ts`、授权卡、计划停靠卡、提问卡），公共行组件 `src/rows/` | 复用；按供应商能力隐藏 `dsh` 没有的部件（§4.4） |
 | 顶栏切换与左栏合流 | `harnessPage.vue` 的内核切换条、`leftRail/harnessLeftRail.vue` | 加 DeepSeek 段与 `acp:dsh` 会话徽章 |
 | 模型权威 | `codaRuntime::model`：`ModelAuthority::open` → `BoundModel`（调用前后复核授权、记用量、`rebind`） | 每个（令牌，路由，模型）打开一个 `BoundModel`，每次生成前复核 |
 | 模型传输 | `codaKernel::transport` 的 `DesktopModelTransport`：`codacli` 内核所用。供应商无关的 `ModelRequest` / `ModelDelta` / `ModelReply`，按目录项的协议经 `modelProxy` 发往在线网关或自定义供应商 | 模型桥的 `generate` 入口直接复用，协议与思考强度线格式不另写（§5.6） |
 | 模型代理 | `coda_core::modelProxy` 的 `onlineRouter`（`/m/online/v1/*`）与 `customRouter`（`/m/custom/<id>/<family>/*`），凭据只在 Rust | 经上面的模型传输间接使用，不另开凭据通道 |
 | 模型目录 | 宿主 `GET /api/ai/models`（`ResolvedAiModel`：`modelId`、`customProviderId`、`protocol`、`reasoningLevels`、上下文与输出上限等）；在线模型表有 30 秒缓存、遇 `401` 重试一次、失败时沿用旧表 | 生成推给插件的目录：只取支持流式与工具调用的文本模型 |
-| 历史会话登记 | `<data>/harness/acpSessions.json`、`acpHiddenSessions.json` | 条目加 `vendor` |
+| 历史会话登记 | `<data>/harness/acpSessions.json`、`acpHiddenSessions.json` | `dsh` 另用 `dshSessions.json`、`dshHiddenSessions.json`（§12.1） |
 
 ## 3. 总体结构
 
@@ -145,14 +145,15 @@ flowchart LR
   Own -->|"dsh 自己的凭据\nCoda 不经手"| DS
 ```
 
-- **`crates/codaHarness`**：`acp/` 新增以下文件，`hub.rs` 的连接池与会话表加供应商维度：
+- **`crates/codaHarness`**：`AcpHub` 按供应商实例化（§12.1），`acp/` 新增以下文件：
   - `vendor.rs`：供应商接口。
   - `dsh.rs`：探测、版本表、启动、覆盖层生成。
+  - `dshHost.rs`：模型桥的宿主接口 `DshModelHost`（写法同联调的 `LinkHost`）：启动 `dsh` 前登记并取得引导令牌，进程结束时吊销；转发权限预设指令与目录重算也经这个接口。codaHarness 仍不依赖 `coda-runtime`。
+  - `dshRouter.rs`：每个 `dsh` 进程的插件状态、路由注册结果与权限预设（纯数据转换）。
   - `dshLog.rs`：会话日志只读投影。
+  - `live.rs`：实时预览对账（§12.6）。
   - `assets/dsh/codaModelRouter.mjs`：模型路由插件源码，以 `include_str!` 内嵌。
-
-  模型桥在 codaHarness 一侧是宿主接口，与本机 CC 的 `LocalModelHost` 合为一个，写法同联调的 `LinkHost`。启动 `dsh` 前申请引导令牌，进程结束时吊销；转发权限预设指令也经这个接口。codaHarness 仍不依赖 `coda-runtime`。
-- **`crates/codaRuntime`**：模型桥模块，实现上述宿主接口，包括：
+- **`crates/codaRuntime`**：模型桥模块（`src/modelBridge/`），实现上述宿主接口，包括：
   - 监听、令牌表、控制通道。
   - 目录计算与推送。
   - `generate` 入口：`dsh` 请求 ↔ `ModelRequest` 的映射，以及用量与错误映射。
@@ -171,13 +172,12 @@ flowchart LR
   - 认证处理：`agy` 走官方认证方法，`dsh` 的 `authenticate` 直接成功。
   - 可选额度查询：只有 `agy usage --json`。
   - 设置项。
-- **连接池**：键由「规范化工程目录」改为「供应商 + 规范化工程目录」。每个池仍是一个子进程，`cwd` 绑定工程目录，进程组与停服清理不变（`A-D3`）。
-- **会话表**：会话键为「供应商 + `sessionId`」。会话级路由（`/sessions/:id/*`）按会话表查供应商，前端不必再传。
-- **设置**：`acpSettings.json` 加 `dsh` 分节，只存非机密项：
+- **中枢与连接池**：每个供应商一个 `AcpHub`，连接池、会话表、授权回执与事件流互不相通（§12.1）；中枢内连接池仍按规范化工程目录各起一个子进程，`cwd` 绑定工程目录，进程组与停服清理不变（`A-D3`）。
+- **设置**：`dsh` 的非机密设置存在 `dshSettings.json`：
   - `path`：缺省空，自动探测。
   - `preset`：记住的非完全访问权限预设，缺省空，即沿用 `dsh` 的默认。
-  - `fullAccess`：缺省关。
   - `remoteToolkit` / `workspaceToolkit` / `browserToolkit`：缺省开。
+  - 完全访问不写进设置（§4.6、§12.1）。
 - **重构要求**：`agy` 的行为、合规红线 `C-1`～`C-6` 与现有接口不变，DS1 须做 `agy` 回归（§10）。
 
 ### 4.2 探测与版本（Q7）
@@ -188,7 +188,7 @@ flowchart LR
   - 解析出 `@deepseek-ai/dsh/lib/bin.js`，以及旁边或 PATH 上的 `node.exe`。
   - 以参数数组直接启动，不经 `cmd.exe` 拼命令行。
 
-  旧兼容层用过同一做法，DS0 在 Windows 实机上复核。
+  旧兼容层用过同一做法；目前只做过交叉编译检查，待 Windows 实机复核（§10.1）。
 - **前提**：`dsh` 要求 Node.js ≥ 24.9。`dsh` 启动失败时如实显示它的报错与版本要求；Coda 不检查也不安装 Node。
 - **npm 安装脚本**：npm 11 起默认不执行依赖的安装脚本，`npm i -g @deepseek-ai/dsh` 会跳过 `koffi`、`node-pty`、`protobufjs`、`dsh-subprocess-local` 的脚本。Linux 不受影响（`koffi` 只在 Windows 用，`node-pty` 自带预编译）。macOS（`dsh-subprocess-local` 要给 `node-pty` 的 `spawn-helper` 补执行权限）与 Windows（`koffi`）待实测；受影响时，引导卡里的安装命令带上放行这几个脚本的参数。
 - **版本号**：`initialize` 的 `agentInfo.version` 写死为 `0.0.1`，版本只能靠 `dsh --version`。
@@ -197,7 +197,6 @@ flowchart LR
   - 首批：npm `latest` 标签最近的两个版本 `0.2.2-rc.5`、`0.2.2-rc.4`，更早的版本不支持。两版在 Linux 上通过 DS0 全部场景；两版 `src` 只有 web 搜索相关的 5 个子包不同，ACP、LLM 注册、启动、权限预设、会话持久化、压缩等子包完全相同（§10.1）。macOS、Windows 待实测。
   - 拦截：`dsh --version` 不在表内时不启动 `dsh`，草稿态显示引导卡（§6.1）。
   - 加入新版本：`latest` 出了新版本后，须用 DS0 同一套实测清单（含模型路由插件）复测通过，再随 Coda 版本发布。已在表里的旧版本一直保留，不因新版本加入而移出。
-- **落地第一步**：DS0 开始前，先把实测基线更新到当时 npm `latest` 标签的 `dsh` 版本（立项时为 `0.2.2-rc.5`）。之后所有阶段都以这个版本开发与验收。DS4 收口前若 `dsh` 又发了新版本，同样复测后再加入支持表。
 
 ### 4.3 启动命令与环境
 
@@ -205,8 +204,9 @@ flowchart LR
   - `--from-default-profile`：会重置用户的 profile。
   - `--dump-*` 与 `plugin` 子命令。
 - **`DSH_HOME`**：沿用用户环境（未设置时 `dsh` 自己用 `~/.dsh`）。`acp` profile 首次使用时由 `dsh` 自己从模板初始化，Coda 不写入。
-- **覆盖层文件**：写在 `<data>/harness/dsh/<进程号>.patch.yml`（`0o600`），只有插入模型路由插件的一行（§5.2）。`dsh` 报告就绪后即删除，Coda 启动时清扫残留。
-- **模型路由插件文件**：启动前把内嵌的插件写到 `<data>/harness/dsh/codaModelRouter-<内容哈希>.mjs`（只读权限），同一内容复用同一文件。
+- **覆盖层文件**：写在 `<data>/harness/dsh/<uuid>.patch.yml`（`0600`），内容见 §5.2。`initialize` 完成即删除；中枢启动时清扫 10 分钟前的残留覆盖层与旧版本插件文件。
+- **模型路由插件文件**：启动前把内嵌的插件写到 `<data>/harness/dsh/codaModelRouter-<内容哈希前 16 位>.mjs`（只读，按内容核对，被改过就重写），同一内容复用同一文件。
+- **降级**：登记或写文件失败、管理连接、宿主没有模型桥时，`dsh` 照常启动、不加载插件，原因只进日志。
 - **注入的环境变量**（只给这一个子进程）：
   - `DSH_TELEMETRY_DISABLED=1`（Q5）：启动器读取该变量，任意非空值都在本次启动的配置里停用遥测行（`--dump-config` 不反映这一层）。只作用于这个进程，不改用户的 `dsh` 设置。DS0 实测：设置后会话遥测服务缺席；真实网络下从启动、两轮对话（含命令工具）到关闭，`dsh` 进程树没有任何非回环连接与 DNS 查询（rc.5、rc.4 一致）。
 - **不注入**：
@@ -223,7 +223,7 @@ flowchart LR
 
 | 能力 | `agy` | `dsh`（DS0 实测） | 中栏处理 |
 | --- | --- | --- | --- |
-| 消息、思考、工具调用生命周期、上下文用量 | 有，逐字流式 | 有，但**不逐字流式**：每个助手步骤提交后，思考（`agent_thought_chunk`）与正文（`agent_message_chunk`）整段一次到达；上下文用量是 `dsh` 自己的估算 | 同一套行组件；进度行在整段到达前显示「正在思考 / 正在回复」 |
+| 消息、思考、工具调用生命周期、上下文用量 | 有，逐字流式 | 有，但 ACP **不逐字流式**：每个助手步骤提交后，思考（`agent_thought_chunk`）与正文（`agent_message_chunk`）整段一次到达；上下文用量是 `dsh` 自己的估算 | 同一套行组件；模型路由插件另把进程内的实时分片转述给 Coda，中栏逐字显示，定稿仍以 ACP 为准（§12.6） |
 | 工具调用内容 | 标准块 | `kind` 恒为 `other`，`rawInput` 为原始参数，结果只有文本块；没有 Diff 块与终端块 | 按工具名与参数显示；改文件的 Diff 只在历史日志里有（`tool/result.meta.diffs`，§4.5） |
 | 模型与思考强度（`set_config_option`） | 有 | 有（`model`、`reasoning_effort`，模型目录变化时推送 `config_option_update`） | 同一套模型弹层与思考滑块，模型按来源分组（§6.2） |
 | 权限请求 | 有 | 有（一次性允许 / 拒绝） | 同一授权卡；没有「总是允许」类选项 |
@@ -236,7 +236,7 @@ flowchart LR
 | 账号额度 | `agy usage --json` | 无 | 不显示额度胶囊 |
 
 - **`dsh` 自带的工具**：共 23 个（`bash`、`edit`、`read`、`write`、`glob`、`grep`、`web_fetch`、`subagent*`、`workflow`、`job_*`、`todo_write` 等），在 ACP 里都是普通工具调用，按通用工具行显示。`todo_write` 的清单展示在 DS3 按参数实现，与 `agy` 任务清单共用组件。
-- **`web_fetch`**：只在模型调用时外连；是否在 Coda 里默认禁用属产品决策，DS3 前定。
+- **`web_fetch`**：只在模型调用时外连；Coda 目前不禁用它，是否默认禁用仍是待定的产品决策。
 
 ### 4.5 历史会话（Q3）
 
@@ -331,7 +331,7 @@ flowchart LR
       config:
         bridge: http://127.0.0.1:<端口>
         bootstrap: <一次性引导令牌>
-        catalog: { revision: <修订号>, routes: { ... } }   # 初始目录，不含任何凭据
+        catalog: { rev: <修订号>, routes: { ... } }   # 初始目录，不含任何凭据
 ```
 
 - **`acp` 行的默认模型**：`promptCapabilities.image` 只看启动时 `acp` 行的默认模型。Coda 目录里有支持图片的模型时，覆盖层在本次启动中把 `acp` 行的 `provider` / `model` 指向它（同 `id` 行整行替换，按支持版本内 `acp` 行的结构带上其余字段，DS2 实现）；只影响 Coda 启动的这个进程，不写用户配置。没有图片模型时不改，`dsh` 会话不支持图片输入。
@@ -357,12 +357,12 @@ flowchart LR
   - `coda-custom`：显示名「Coda 自定义模型」。
 
   路由键与账号、协议无关，跨启动不变。
-- **模型 ID**：直接用 Coda 的模型选择 ID：账号模型为模型 ID，自定义模型为 `custom:<供应商>:<模型>`。ACP 选项值是 `["路由","模型"]`。`dsh` 把（路由，模型，强度）记进会话日志，恢复时按记录还原；模型桥不需要另做映射。`dsh` 的系统提示词会写出模型 ID（「…powered by the <模型 ID> model」），自定义模型会露出 `custom:` 前缀，是否改用更友好的 ID 在 DS2 定。
+- **模型 ID**：直接用 Coda 的模型选择 ID：账号模型为模型 ID，自定义模型为 `custom:<供应商>:<模型>`。ACP 选项值是 `["路由","模型"]`。`dsh` 把（路由，模型，强度）记进会话日志，恢复时按记录还原；模型桥不需要另做映射。`dsh` 的系统提示词会写出模型 ID（「…powered by the <模型 ID> model」），自定义模型会露出 `custom:` 前缀（目前沿用，未改成更友好的 ID）。
 - **模型元数据**：插件的 `resolveModel()` 返回以下信息，`dsh` 据此压缩上下文、校验强度：
   - 上下文窗口与输出上限（`maxTokens` 即请求里的输出上限）。
-  - 思考强度列表：Coda 的 `reasoningLevels`（`off`～`xhigh`），作为不透明 ID 原样给出，显示名用 Coda 的档位名。不声明 `defaultEffort` 时首项是「Provider default」（值为空）；切换模型会清空所选强度。
+  - 思考强度列表：Coda 的 `reasoningLevels`（`off`～`xhigh`），作为不透明 ID 原样给出，显示名用 Coda 的档位名。不声明 `defaultEffort` 时首项是「Provider default」（值为空），请求里不带思考参数；所以目录给每个有档位的模型声明默认强度（§12.6）。切换模型会清空所选强度。
   - **见过的模型都要记住**（tombstone）：所选模型从目录消失后，`resolveModel()` 仍按记住的元数据回答。否则设过强度的会话再发请求会在 `dsh` 内部被拒（报不支持该强度），续接这类会话也会以 `-32603 Internal error` 失败（无详情）。记住后续接成功，发请求时由模型桥以 `403` 拒绝并提示重选。插件启动时，Coda 把本进程要续接的会话所用的 Coda 模型一并放进初始目录。
-- **压缩预算**：会话中途切换模型时，`dsh` 要求新模型「上下文窗口 − 输出上限」大于 65536（压缩余量），否则这一轮报「无法切换」。Coda 目录里不满足的模型照常列出，但只能用于新会话的第一轮起；中栏在弹层里标注「上下文较小，不能中途切入」。是否在覆盖层里调小余量（`compaction-basic.headroomTokens`），DS2 评估。
+- **压缩预算**：会话中途切换模型时，`dsh` 要求新模型「上下文窗口 − 输出上限」大于 65536（压缩余量），否则这一轮报「无法切换」。Coda 目录里不满足的模型照常列出，但只能用于新会话的第一轮起；中栏在弹层里标注「上下文较小，不能中途切入」。覆盖层目前不调小这个余量（`compaction-basic.headroomTokens`）。
 - **只列能用的模型**：只放支持流式与工具调用的文本模型。没登录 Coda 账号时 `coda` 路由不挂模型；没有自定义供应商时 `coda-custom` 同样不挂。
 - **逐条注册与撞名**（DS0 实测）：
   - 覆盖层插入的行排在用户配置之后挂载，用户自己的 `pi-ai` 路由先注册；同名时用户赢。
@@ -376,7 +376,7 @@ flowchart LR
 
 ### 5.4 目录刷新
 
-- **Coda 侧重算目录**：模型桥为每个 `dsh` 进程维护当前目录，来源同 `GET /api/ai/models`。以下时机重算：
+- **Coda 侧重算目录**：模型桥为每个 `dsh` 进程维护当前目录，来源同 `GET /api/ai/models`。原定以下时机重算（账号与供应商没有变更通知，实际时机改为轮询加按需，见 §12.2）：
   - Coda 账号登录、退出、换租户。
   - 增删改自定义供应商。
   - 中栏打开模型弹层、页面重新获得焦点、发送提示词之前。
@@ -396,10 +396,11 @@ flowchart LR
 
 ### 5.5 控制通道与授权
 
-- **三个端点**（都在 `/dsh/v1/` 下）：
+- **端点**（都在 `/dsh/v1/` 下）：
   - `GET events`：SSE，Coda → 插件，推送目录修订与权限预设指令。
   - `POST report`：插件 → Coda，上报路由注册结果、预设表与会话当前预设。
   - `POST generate`：流式生成（§5.6）。
+  - `POST live`：插件 → Coda，批量转述实时生成分片（§12.6，实现时新增）。
 - **令牌**：
   1. 每个 `dsh` 进程签一枚 256 位随机令牌，常量时间比较。
   2. 覆盖层里只有一次性引导令牌。插件首个请求用它换取运行令牌，存在模块内存里；换取后引导令牌立即作废。
@@ -413,7 +414,7 @@ flowchart LR
   - `Host` 必须是 `127.0.0.1:<端口>`。
   - 带 `Origin` 的请求一律拒绝，不提供 CORS。
   - 请求体上限同 `modelProxy`。
-  - 每个令牌最多 4 个并发生成，超出返回 `429`。
+  - 每个令牌最多 4 个并发生成，超出时排队（§12.2），排不上才返回 `429`。
 - **插件未连上**：启动后 30 秒内插件没来换令牌，视为插件未加载（加载失败或 `dsh` 接口变化）。此时 Coda 模型与权限预设菜单不可用，`dsh` 自带模型照常；中栏如实提示。
 - **日志**：只记状态码、路由、模型、耗时与用量，不记请求体与令牌。
 
@@ -430,7 +431,7 @@ flowchart LR
   - 用量记账。
 
   上游凭据只在 `modelProxy`。
-- **回放状态**：需要跨轮保留的原生元数据（推理签名、响应 ID 等）由模型桥编码成不透明 JSON。插件把它作为 `finish.replayState` 交给 `dsh` 存进会话日志，下一轮在助手消息的 `source.replayState` 原样带回，跨进程续接后也带。思考签名也可以直接放在 reasoning 块里，`dsh` 原样存储并回放。模型桥只信 `source.provider` 是 Coda 路由且模型一致的回放状态；同一会话里用过别的路由时，历史里会有不带回放状态的助手消息与别家的 `toolCallId`，按无状态处理。
+- **回放状态**（未实现，现行做法见 §12.2）：需要跨轮保留的原生元数据（推理签名、响应 ID 等）由模型桥编码成不透明 JSON。插件把它作为 `finish.replayState` 交给 `dsh` 存进会话日志，下一轮在助手消息的 `source.replayState` 原样带回，跨进程续接后也带。思考签名也可以直接放在 reasoning 块里，`dsh` 原样存储并回放。模型桥只信 `source.provider` 是 Coda 路由且模型一致的回放状态；同一会话里用过别的路由时，历史里会有不带回放状态的助手消息与别家的 `toolCallId`，按无状态处理。
 - **`dsh` 自己插入的请求**（DS0 实测），模型桥都要能处理：
   - 切换模型时，`dsh` 在新用户消息后追加一条 `[model changed: …]` 用户消息，请求末尾会有连续两条 user 消息。
   - 历史超过新模型阈值时，`dsh` 先用**旧模型**发一次摘要压缩：`maxTokens` 为 65536（可能超过模型上限，模型桥按模型上限截断），末条是压缩指令。
@@ -476,20 +477,20 @@ flowchart LR
 - **重试**（DS0 实测）：`dsh` 按失败码决定重试，默认 1 次 + 5 次重试、退避 0.5–10 秒：
   - `401` → `AUTH`、`402` → `ACCOUNT_QUOTA`、`403` → `MODEL_UNSUPPORTED`：不重试。
   - `429` → `RATE_LIMIT`、`502` / `503` → `SERVER`：重试，最长约 16 秒；带 `Retry-After` 时按它等待，过长则不重试。
-  - 插件用 `providerRetryPolicy()` 给 Coda 路由设自己的策略：模型桥已经在 Rust 侧重试过的错误，不让 `dsh` 再叠一层，具体次数 DS2 定。
+  - 插件用 `providerRetryPolicy()` 给 Coda 路由设 `maxRetries: 0`：重试只在模型桥 Rust 侧做（§12.2），不让 `dsh` 再叠一层。
 - **文字**：错误说明用中文，不含上游原文与凭据。
 
 ### 5.10 与本机 CC 模型桥的关系
 
+本机 CC 立项只在未合入 `dev` 的 `plan/localClaudeCode` 分支上。模型桥的公共核心已由本立项实现在 `crates/codaRuntime/src/modelBridge/`，CC 立项落地时复用，只加自己的入口：
+
 | 部分 | 归属 |
 | --- | --- |
-| 回环监听、令牌表、`Host` / `Origin` 校验、并发与体积上限、日志口径、用量记账、错误映射框架 | **公共核心**，由两个立项中先开工的一方实现，另一方直接复用 |
-| 引导令牌换取、控制通道（`events` / `report`）、目录计算与推送、`generate` 入口（`dsh` 请求 ↔ `ModelRequest` 映射）、模型路由插件 | `dsh` 入口（本立项） |
-| 单模型绑定与改绑、`/v1/messages` 入口、`BoundModel` 原样转发与 Anthropic → 其他协议的转换分支、`count_tokens` | CC 入口（`plan/localClaudeCode`） |
+| 回环监听、令牌表、`Host` / `Origin` 校验、并发与体积上限、日志口径、用量记账、错误映射框架 | **公共核心**（已实现） |
+| 引导令牌换取、控制通道（`events` / `report` / `live`）、目录计算与推送、`generate` 入口（`dsh` 请求 ↔ `ModelRequest` 映射）、模型路由插件 | `dsh` 入口（已实现） |
+| 单模型绑定与改绑、`/v1/messages` 入口、`BoundModel` 原样转发与 Anthropic → 其他协议的转换分支、`count_tokens` | CC 入口（未合入） |
 
-两种令牌在同一张表里，各自只能访问自己入口的路径：`dsh` 令牌只认 `/dsh/v1/*`，CC 令牌只认 `/v1/messages*`。
-
-宿主接口合为一个：开子进程前申请令牌（`dsh` 申请引导令牌，CC 附单模型绑定），子进程结束时吊销。
+约定：两种令牌放在同一张表里，各自只能访问自己入口的路径（`dsh` 令牌只认 `/dsh/v1/*`，CC 令牌只认 `/v1/messages*`）；CC 复用同一种宿主接口，开子进程前申请令牌（CC 附单模型绑定），子进程结束时吊销。
 
 ## 6. 中栏与前端（DS3）
 
@@ -536,33 +537,21 @@ flowchart LR
 
 - **契约（`@coda/contracts`）**：
   - `HarnessKernelId` 增加 `"acp:dsh"`；新增 `AcpVendor = "agy" | "dsh"`。
-  - 不带会话 id 的请求（`status`、`settings`、`sessions/list`、`sessions/create`、`sessions/open`）加可选 `vendor`，缺省 `"agy"` 以兼容现有前端；状态与事件帧带 `vendor`。
+  - 所有请求与事件流以查询参数 `?vendor=agy|dsh` 区分供应商（缺省 `agy`，非法值 `400 ACP_VENDOR_INVALID`）；状态与事件帧带 `vendor`。
   - `AcpStatusResponse` 加三项：
     - 供应商能力：是否支持回放、Steering、模式、计划、提问、分叉、额度。
     - 版本校验结果：当前版本、是否在支持表内、已验证版本列表。
     - 模型路由插件状态：已连接、未加载、路由撞名。
   - `AcpSettingsUpdateRequest` 加 `dsh` 分节（`path`、`preset`、`fullAccess`、三个工具包开关）。
 - **路由**：
-  - 不新增路由族，`/api/harness/acp/*` 守卫不变。
+  - 不新增路由族，`/api/harness/acp/*` 守卫不变；只新增一条 `POST /api/harness/acp/sessions/:id/models/refresh`（打开模型弹层时重算目录，只对 `dsh` 有效，`agy` 返回 `404 ACP_UNSUPPORTED`），现共 17 条。
   - 权限预设走现有 `sessions/:id/config`。
   - `usage`、`auth`、`logout`、`fork`、`elicit` 对 `dsh` 返回 `404 ACP_UNSUPPORTED`。
   - 模型桥不是 WebView 入口，不挂任何其他路由。
 - **宿主契约**：`HarnessHost` 的 `acp` 桥接本就是通用的，`modelIcon` 已存在，本立项不升 `harnessHostVersion`。
 - **不登记的东西**：不新增工具，不进对外 `/mcp`，不改 `reviewToolCall()`。
 - **依赖**：不新增 crate。模型路由插件是内嵌资源，不是 npm 包，不进任何 `package.json`。
-- **同一改动内须同步的文档**：
-  - `AGENTS.md`：
-    - 「产品系列 → 组成」：把 Coda Harness 的「不再兼容 DeepSeek Harness」改为「经 ACP 内核接入本机 DeepSeek Harness，旧 DSH 兼容层不恢复」。
-    - 「codacli 内核」处的「唯一的外部内核例外」：登记 `dsh acp`，以及 Coda 模型经模型路由插件与模型桥供 `dsh` 使用的边界。
-    - 「Harness 外部 ACP 内核接入」：改为多供应商表述。`agy` 的合规红线与「不接入模型代理」保持不变，另列 `dsh` 的约束（§8）。
-    - 「客户端后端一律 Rust」处：登记模型路由插件这一例外。它运行在用户自己的 `dsh` 进程里，只做传输，不含业务逻辑、协议代码与凭据，不读写磁盘；不做成 Rust 原生扩展的理由见 §5.2。
-    - 「在线网关与离线供应商隔离」：说明模型桥只服务 Coda 启动的本机内核子进程。
-  - `docs/productFamily.md`：第 1 节表格、4.4 节、D11 补记、第 7 节路线与立项摘要。
-  - `docs/moduleBoundaries.md`「独立 Harness 模块」：区分已退役的旧兼容层与本立项。
-  - `docs/harnessAcpDesign.md`：供应商接口与 `dsh` 适配的指向。
-  - `docs/developerWhitepaper.md`：在回环入口说明里写明模型桥不是 WebView 入口，与本机 CC 立项合并写一次。
-  - `crates/codaHarness/readme.md`、`crates/codaRuntime/readme.md`、`packages/harness/readme.md`、`packages/contracts/frontendApi.json`（字段变化）。
-  - `docs/docMap.md`、`docs/readme.md`。
+- **相关文档**：`AGENTS.md`（产品组成、外部内核例外、Harness 外部 ACP 内核接入、「客户端后端一律 Rust」的模型路由插件例外、在线网关与离线供应商隔离）、`docs/productFamily.md`、`docs/moduleBoundaries.md`、`docs/harnessAcpDesign.md`、`docs/developerWhitepaper.md`（模型桥不是 WebView 入口）与 `crates/codaHarness`、`crates/codaRuntime`、`packages/harness` 的 `readme.md` 已按本立项同步；改动本立项行为时一并更新。
 
 ## 8. 安全、合规与隐私
 
@@ -585,55 +574,28 @@ flowchart LR
 
 ## 9. 待拍板
 
-Q1–Q8 已于 2026-12-09 拍板，见 §1.4（`DS-U3`、`DS-U5`～`DS-U11`）。当前没有待拍板项。
+当前没有待拍板项（Q1–Q8 的决定见 §1.4）。未决的产品选择只有 §4.4 的 `web_fetch` 是否默认禁用。
 
 ## 10. 分期与验证
 
-| 阶段 | 内容 | 验收 |
+| 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| **DS0 实测与契约**（Linux 已完成，见 §10.1） | 先把实测基线更新到当时 npm `latest` 的 `dsh` 版本（§4.2）。再用一次性 `DSH_HOME`（不碰用户的配置与登录）和只回固定内容的本机桩端点，让 `dsh` 走一遍 ACP、模型路由插件与生成链路，记录下列各项；三端各测一遍 | 本文标「DS0 核对」的项都有结论并写回本文。完整清单在最新版本上测；同一套自动化场景再在 `latest` 的上一个版本上复测，两个版本都通过后写入支持版本表（首批）。全程不调用真实模型、不消耗额度；临时脚本放仓库外 |
-| **DS1 多供应商与 `dsh` 后端** | 供应商接口与连接池改造、`dsh` 探测与版本表、启动（不带插件）。会话列表 / 新建 / 恢复 / 关闭 / 提示词 / 取消 / 权限 / 配置、工具包注入、会话日志只读投影。此阶段 `dsh` 只用它自带的供应商，没有入口 | `agy` 回归（新建、载入回放、权限、工具包注入、停服零残留）不变。`dsh` 经 HTTP 路由，用一次性 `DSH_HOME` 里指向桩端点的自建供应商完成多轮带工具调用的对话。`cargo clippy --locked`（含 Windows 目标）通过 |
-| **DS2 模型路由插件与模型桥** | 公共核心（若本机 CC 尚未实现）、模型路由插件、引导令牌与控制通道、目录计算与推送、`generate` 映射与回放状态、权限预设读写、用量、错误映射 | 真实 `dsh` 经插件，分别用本机模拟的 OpenAI 兼容与 Anthropic 兼容供应商（作为 Coda 自定义模型）完成多轮工具调用。增删自定义供应商后，模型弹层不重启即更新，回合中途推送不影响进行中的回合。思考强度线格式与 `codacli` 逐模型一致。账号模型经维护者授权后用真实账号小额验证，含换号后目录刷新。引导令牌重放、令牌错误、`Host` 不符、带 `Origin`、模型不在目录、并发超限都被拒绝 |
-| **DS3 中栏与前端** | 顶栏段、引导卡（含版本拦截）、能力裁剪、模型分组、排队、盾牌菜单（预设与完全访问）、左栏合流与历史展示、契约字段 | `vue-tsc`、`@coda/harness` 与桌面前端构建通过；界面实机走查 |
-| **DS4 三端验收与收口** | macOS、Windows、Linux 实机端到端。§7 文档全部同步；`docs/docMap.md` 状态更新；支持版本表核对到当时最新版本 | 维护者实机验收 |
+| **DS0 实测与契约** | 用一次性 `DSH_HOME` 与只回固定内容的本机桩端点，让 `dsh` 走一遍 ACP、模型路由插件与生成链路，结论写回本文（标「DS0 实测」） | Linux 完成（§10.1）；macOS、Windows 待测 |
+| **DS1 多供应商与 `dsh` 后端** | 供应商接口与连接池改造、`dsh` 探测与版本表、启动、会话全流程、工具包注入、会话日志只读投影；`agy` 回归不变 | 已合入 `dev` |
+| **DS2 模型路由插件与模型桥** | 模型桥公共核心、模型路由插件、引导令牌与控制通道、目录计算与推送、`generate` 映射、权限预设读写、用量、错误映射 | 已合入 `dev`；账号模型的真实账号小额验证待维护者授权（§12.5） |
+| **DS3 中栏与前端** | 顶栏段、引导卡（含版本拦截）、能力裁剪、模型分组、排队、盾牌菜单、左栏合流与历史展示、契约字段 | 已合入 `dev`，入口开放；只用模拟后端走查过 |
+| **DS4 三端验收与收口** | macOS、Windows、Linux 实机端到端；支持版本表核对到当时最新版本 | 待做，维护者实机验收 |
 
-### 10.1 DS0 结论（Linux，2026-12-10）
+### 10.1 DS0 结论（Linux）
 
-- **环境**：本机 Linux x64、Node v26.14，npm 全局安装的 `dsh` `0.2.2-rc.5`（`latest`）与另装在测试目录里的 `0.2.2-rc.4`。一次性 `DSH_HOME`、`DSH_TELEMETRY_DISABLED=1`；除一次外网观测外，全部场景在只有回环接口的网络命名空间里运行，不调用真实模型、不登录。
-- **方法**：测试件（ACP 客户端、模型路由原型插件、模拟模型桥的本机桩、OpenAI 兼容桩）与场景脚本放在仓库外的测试目录；结论已写回本文各节，标「DS0 实测」处即实测结果。
-- **两个版本**：rc.5 全部场景通过；rc.4 重跑同一套场景，帧序列、字段、重试与取消耗时一致；两版 `src` 只有 web 搜索相关的 5 个子包不同。权限预设、会话日志与 MCP 的场景只在 rc.5 实跑，rc.4 依据对应子包源码完全相同推定一致。
-- **与原设计不符、已改的地方**：
-
-| 项 | 实测 | 改在 |
-| --- | --- | --- |
-| 插件失败的影响 | 只有同步失败能被隔离；异步失败会让 `dsh` 退出 | §5.2 |
-| 可选依赖 | cordis 没有可选依赖语法 | §5.2 |
-| 初始目录 | SSE 首份目录晚于 `initialize`，与首个 `session/new` 竞态 | §5.2 |
-| 图片输入 | 只看启动时 `acp` 行的默认模型 | §4.4、§5.2 |
-| 撞名 | 用户配置先挂载，用户赢；一次注册全有或全无 | §5.3 |
-| 所选模型消失 | 无「不可用」标记；续接可能 `-32603` 失败 | §5.3、§5.4 |
-| 切模型的压缩预算 | 「上下文 − 输出上限」需大于 65536 | §5.3、§11 |
-| 推送 | 只有 `replace` 有效；更新帧可能先于 `session/new` 结果 | §5.4 |
-| 流式 | ACP 不逐字流式，每步整段到达 | §4.4 |
-| 工具调用 | `kind` 恒为 `other`，无 Diff 与终端块 | §4.4、§4.5 |
-| 会话列表 | 只有 `{sessionId, cwd}`，含空会话与失败残留 | §4.5 |
-| 归属标记 | `DSH_USER_AGENT_SUFFIX` 被固定改写 | §4.3、§8 |
-| MCP | 只声明 http，但 stdio 可用；工具绕过 `dsh` 沙箱 | §4.6、§4.7、§8 |
-| 重试 | `429` / `5xx` 默认重试约 16 秒 | §5.9 |
-| 用户自建供应商 | Web 界面配的供应商 ACP 读不到 | §5.3、§6.1 |
-
+- **环境与方法**：Linux x64、Node v26.14，`dsh` `0.2.2-rc.5`（`latest`）与 `0.2.2-rc.4`；一次性 `DSH_HOME`、`DSH_TELEMETRY_DISABLED=1`，除一次外网观测外全部场景在只有回环接口的网络命名空间里运行，不调用真实模型、不登录。测试件与场景脚本放在仓库外，结论已写回本文各节。
+- **两个版本**：rc.5 全部场景通过；rc.4 重跑同一套场景，帧序列、字段、重试与取消耗时一致；两版 `src` 只有 web 搜索相关的 5 个子包不同。权限预设、会话日志与 MCP 的场景只在 rc.5 实跑，rc.4 依据对应子包源码相同推定一致。
 - **待在 macOS 与 Windows 上实测**：
   - 插件路径写法（Windows 盘符路径）与加载。
   - npm 11 跳过安装脚本的影响（macOS `spawn-helper` 执行权限、Windows `koffi`）。
   - Windows 的 npm 垫片解析与直接以 `node.exe` 启动；Node 版本不满足时的报错。
   - 沙箱后端（macOS Seatbelt、Windows ACL）下权限预设与授权请求的表现。
   - 外网观测在两端各跑一次。
-
-**合入顺序**：
-
-- DS1、DS2 只有后端、没有入口，可先后合入 `dev`；DS3 合入时开放入口；DS4 收口。
-- 每段合入前同步最新 `dev`。
-- DS2 开工时先看本机 CC 立项的进度：它的 LC2 已合入就直接复用公共核心，否则由本立项实现，并在其设计文档里登记。
 
 ## 11. 风险
 
@@ -645,31 +607,29 @@ Q1–Q8 已于 2026-12-09 拍板，见 §1.4（`DS-U3`、`DS-U5`～`DS-U11`）�
 - **兼容负担随版本累积**：旧版本一直保留，模型路由插件与日志投影可能要为接口或格式有差异的版本各留一条分支。插件按启动时探测到的版本选择对应写法，日志按持久化类型指纹区分；每次加入新版本都要把表内全部版本的自动化场景重跑一遍。
 - **映射损失**：`dsh` 的请求结构与 Coda `ModelRequest` 不完全对等时，个别能力（如某些附件类型）可能先不支持。DS2 逐项处理或在中栏如实标注。
 - **小上下文模型**：「上下文 − 输出上限」不超过 65536 的 Coda 模型不能在会话中途切入（§5.3）。
-- **不逐字流式**：`dsh` 的 ACP 每步整段到达，长回复时中栏要等这一步结束才出字，体验不如 `agy` 与 CC。这是 `dsh` 的行为，Coda 不补。
+- **不逐字流式**：`dsh` 的 ACP 每步整段到达。§12.6 用插件转述进程内的实时分片补上，但依赖 `dsh` 的进程内事件 `agent/assistant-stream`（不是公开协议）；它变了或插件没加载时，退回整段到达，定稿照常显示。
 - **插件未加载**：此时 Coda 模型与权限预设菜单不可用，`dsh` 自带模型照常，中栏写明原因。
 
-## 12. 实现记录（DS1–DS3，2026-12-10）
+## 12. 实现差异与补充（DS1–DS3）
 
-立项分支上的实现与上文的差异和补充；未列出的按上文实现。
+实现与上文的差异和补充；未列出的按上文实现。上文已据此修正的地方不再重复。
 
 ### 12.1 ACP 多供应商与 `dsh` 后端
 
 - **一个供应商一个中枢**：`AcpHub` 按供应商实例化，连接池、会话表、授权回执与事件流互不相通。持久化文件按前缀分开：`agy` 沿用 `acpSettings.json`、`acpSessions.json`、`acpHiddenSessions.json`，`dsh` 用 `dshSettings.json`、`dshSessions.json`、`dshHiddenSessions.json`。
-- **路由区分供应商**：§7 写的请求体 `vendor` 字段改为查询参数 `?vendor=agy|dsh`。缺省 `agy`，非法值返回 `400 ACP_VENDOR_INVALID`；事件流也按供应商各开一条。
+- **路由区分供应商**：查询参数 `?vendor=`（§7），事件流也按供应商各开一条。
 - **供应商接口**：§4.1 之外多了 `configuredPath`、`previewArgs`、`restartsOn` 与 `fetchUsage`。启动描述 `LaunchSpec` 带程序、参数、环境、工作目录、就绪后删除的临时文件（覆盖层）与模型桥登记号；进程退出时交还供应商吊销登记。
 - **管理连接**：列会话与探测用的 `dsh` 进程在 Coda 数据目录下的空目录 `harness/dsh/control` 里运行。
 - **授权卡回填**：`dsh` 的 `session/request_permission` 只带 `toolCallId`，标题与参数为空。中枢用该会话先到的 `tool_call` 回填工具名、标题、参数与 Diff。
 - **关闭会话**：沿用 `agy` 语义，`session/close` 后写入隐藏名单，重开前左栏不显示。
-- **新增一条路由**：`POST /api/harness/acp/sessions/:id/models/refresh`，打开模型弹层时触发目录重算。只对 `dsh` 有效，`agy` 返回 `404 ACP_UNSUPPORTED`；ACP 路由共 17 条。§7「不新增路由」据此修正，守卫按前缀覆盖，不变。
 - **权限预设的接口形态**：预设合成为会话的模式配置项（`id: "mode"`，名「权限」，取值 `read-only`、`workspace-write`、`danger-full-access`）。盾牌菜单经现有 `sessions/:id/config` 切换，中枢转给模型桥、由插件调用权限预设服务，不走 ACP；插件未连上时不合成。
 - **回合中再发提示词**：`dsh` 不支持 Steering，前端排队；后端对进行中的回合再收到提示词返回 `409 ACP_TURN_RUNNING` 兜底。
-- **覆盖层与插件文件**：§4.3 的覆盖层名改为 `<uuid>.patch.yml`（`0600`），放在 Coda 数据目录 `harness/dsh/` 下，`initialize` 完成即删；插件写成同目录的 `codaModelRouter-<内容哈希前 16 位>.mjs`（只读，按内容核对，被改过就重写）。中枢启动时清扫 10 分钟前的残留覆盖层与旧版本插件文件。登记或写文件失败、管理连接、宿主没有模型桥时，`dsh` 照常启动、不加载插件，原因只进日志。
 - **插件状态**：每个工程进程一份，`pending`（登记后未换令牌）、`connected`、`notLoaded`（30 秒没换令牌，或事件流断开超过 30 秒；重新连上恢复 `connected`）、`disabled`（宿主没有模型桥或管理连接）。状态与路由摘要随 `acp.session.updated` 的 `router` 推给该进程的所有会话。
 - **预设对齐与完全访问**：新建与续接后至多等 3 秒插件就绪，再按 §4.6 对齐一次：有记住的预设就切到它；没有而会话处在完全访问时切回 `workspace-write`。完全访问只由主人在当前会话亲手开启，不写进设置（`dsh` 不使用 `fullAccess` 设置项），重新打开会话后回到记住的预设，从不自动开启（DS-C6）。§4.6「在会话里提示一行」没有做：会话消息只有用户与助手两种角色，现在只体现在盾牌变化上。
 
 ### 12.2 插件与模型桥
 
-- **目录字段**：覆盖层初始目录与 SSE 推送统一用 `rev`（§5.2 示例的 `revision` 不用）。
+- **目录字段**：覆盖层初始目录与 SSE 推送统一用 `rev`。
 - **重试**：插件给 Coda 路由的重试策略是 `maxRetries: 0`，`dsh` 不再重试。模型桥在还没写出任何分片时，对上游 `429` / `502` / `503` 重试 2 次（间隔 1 秒、2 秒）。
 - **并发**：每个令牌 4 路生成；超出时排队至多 30 秒（队列 8 个），仍拿不到名额才返回 `429`。§5.5 写的是直接 `429`，改为排队是因为 `dsh` 子代理并发时直接失败体验差。
 - **响应头与保活**：生成请求最多等 30 秒首个分片再发响应头，让快速失败仍带 HTTP 状态码；之后每 15 秒写一个空行保活。插件所用 undici 的头部与空闲超时是 300 秒，插件改不了。
@@ -693,19 +653,9 @@ Q1–Q8 已于 2026-12-09 拍板，见 §1.4（`DS-U3`、`DS-U5`～`DS-U11`）�
   - 未登录 DeepSeek 时，官方组只剩 `dsh` 兜底塞入的当前项。这一项硬编码了路由 id `deepseek-official`。
 - **记住模型**：按工程目录记住模型与思考强度，`localStorage` 键 `coda.harness.dsh.model:<目录>`。新会话建好后先切模型再切强度，然后发首条提示词。
 
-### 12.4 验证（Linux，2026-12-10）
+### 12.4 验证（Linux）
 
-全部在仓库外的临时测试件里进行：只有回环网络的命名空间、一次性 `DSH_HOME`、本地桩充当上游，不调用真实模型、不登录、不碰用户的 `~/.dsh`。
-
-| 范围 | 做法 | 结果 |
-| --- | --- | --- |
-| 模型路由插件 | 真实 `dsh` 加模拟模型桥：注册、目录推送、多轮工具调用、各类错误码、流内错误、续接、预设切换、图片、撞名、SSE 重连、取消与并发、路径含空格与中文 | `0.2.2-rc.5` 239 项全部通过；`0.2.2-rc.4` 238 项全部通过（续接修复后续接场景另行复测通过） |
-| `dsh` 供应商与历史 | 真实 `dsh` 经中枢：状态与版本校验、新建、自建供应商多轮工具调用、越界写授权、取消、空会话过滤、重开投影、工具包重载、表外版本 `409` | rc.5 与 rc.4 全部通过 |
-| 模型桥（OpenAI 兼容） | 真实 `dsh`、正式插件、真实模型桥、本地 OpenAI 兼容桩：工具回合、思考强度、取消、目录推送、预设往返、令牌重放与错误、`Host` / `Origin`、并发排队、重试、截断、吊销 | 63 项全部通过 |
-| 模型桥（Anthropic 兼容） | 同上，换本地 Anthropic Messages 桩：多轮工具调用中带签名的 thinking 块原样回到上游、思考预算线格式、停止原因、`529` / `429` 重试与中文文案、用量口径 | 51 项全部通过 |
-| 中枢接线 | 真实 `dsh` 加真实模型桥经中枢：覆盖层生成、权限与删除、残留清扫、插件状态与路由摘要、权限预设合成与切换、`models/refresh`、回合中 `409`、续接与预设对齐（完全访问不自动开启）、三种降级 | 67 项全部通过 |
-| 中栏前端 | 模拟后端加无头 Chromium，浅色与深色各场景截图；对照 `agy` 与 Coda 界面 | 走查发现的问题已修复并复测；对照界面除光云呼吸区域外逐像素一致 |
-| 静态检查 | `cargo check`、`cargo clippy`（Linux 与 `x86_64-pc-windows-gnu` 交叉）、三个前端包 `typecheck`、`validate:inventory` | 本立项改动的文件无告警；clippy 仍有的错误与告警都在本立项未改动的文件里 |
+全部在仓库外的临时测试件里进行：只有回环网络的命名空间、一次性 `DSH_HOME`、本地桩充当上游，不调用真实模型、不登录、不碰用户的 `~/.dsh`。覆盖模型路由插件（真实 `dsh` 加模拟模型桥，rc.5 与 rc.4）、`dsh` 供应商与历史投影、模型桥（本地 OpenAI 兼容与 Anthropic 兼容桩，含签名思考回传、重试与错误文案）、中枢接线（覆盖层、插件状态、权限预设、`models/refresh`、回合中 `409`、续接与预设对齐、三种降级），以及模拟后端加无头 Chromium 的中栏浅深色走查；均通过。静态检查含 Linux 与 `x86_64-pc-windows-gnu` 交叉 `cargo clippy`、前端包 `typecheck` 与 `validate:inventory`。
 
 ### 12.5 尚未覆盖
 
@@ -714,3 +664,44 @@ Q1–Q8 已于 2026-12-09 拍板，见 §1.4（`DS-U3`、`DS-U5`～`DS-U11`）�
 - **供应商与模型**：没测带 API Key 的自定义供应商（本机钥匙串）和真正支持图片的模型。
 - **流内过载**：Anthropic 流内的 `overloaded_error` 只能映射成通用的「模型调用失败」，内核没把错误类型传出来；HTTP `529` 的文案是明确的。
 - **界面**：只用模拟后端走查过，未在真实桌面上实机走查；`skill`、`read_image`、`workflow` 等少用的 `dsh` 工具行仍显示「工具调用」。
+
+### 12.6 实时预览与默认思考强度
+
+要解决的问题：`dsh` 内核「不流式」「看不到思考与执行过程」。原因有两个：
+
+- **整段到达**：ACP 只在一步定稿后整段发出思考与正文，长回复要等这一步结束才出字。
+- **默认不思考**：Coda 目录没给模型声明 `defaultEffort`，强度停在空值「默认」，模型桥收到的请求不带思考参数，Claude 等模型根本不思考。
+
+做法：
+
+- **插件转述**：模型路由插件订阅 `dsh` 进程内的 `agent/assistant-stream`（`0.2.2-rc.4` 与 `rc.5` 都有），跳过子代理会话，把 `text-delta`、`reasoning-delta`、`tool-call-delta` 映射为正文、思考与工具块，同一块相邻的增量合并，约每 50 毫秒一批 `POST /dsh/v1/live`（生成结束帧立即发）。
+  - 尝试号加本实例随机前缀：`dsh` 重启后从头计数，也不会和旧分片混淆。
+  - 结束帧带 ACP 定稿消息的 ID：插件从 `session/event` 的 `assistant/message` 记下「序号 → 消息 ID」。
+  - 某批没送到，这次生成的后续增量不再发，保证 Coda 收到的总是前缀；积压超过 4M 字符时同样停发。
+  - 监听器只排队，绝不抛错，也不写 stdout。
+- **模型桥**：`/dsh/v1/live` 只做形状与长度校验（ID 1–200 字符，一批至多 512 条，请求体上限 1 MiB），坏条目跳过，整批作为 `DshPluginEvent::Live` 交给中枢，回 `204`。内容不记日志。
+- **中枢对账**（`crates/codaHarness/src/acp/live.rs`）：每个会话一条「还没定稿的尾巴」。
+  - 只接受来自该会话所在进程登记号的分片；回放与载入中的会话忽略。
+  - 发给页面的尝试标识是中枢自己生成的随机值，不外发插件的尝试号。
+  - ACP 定稿到达时按消息 ID 认领尾巴（插件还没报 ID 时看首块是否吻合）：
+    - 与实时块一致：原地转正（`acp.live.commit`），不再下发 `acp.turn.thinking` / `acp.turn.text`。
+    - 实时只到了一部分（这批还在路上）：转正后只补差的后缀。
+    - 对不上：撤回（`acp.live.drop`），定稿照常下发。
+  - 撤回剩余实时块的时机：
+    - 这条消息之后来了工具调用、用量或计划更新。
+    - 定稿工具调用的 ID 与实时工具块相同，或定稿工具调用先到、实时工具分片后到。只含工具调用的一步没有可对账的正文，靠这一条认出已定稿。
+    - 生成作废（重试或失败）、新一次生成开始、回合结束、进程退出。
+  - 会话快照（`AcpSessionDetail.live`）带还没定稿的实时块：生成途中打开会话也能接上。
+- **前端**（`packages/harness/src/acp/acpLive.ts`）：实时块是带 `live` 标记的消息部件，总排在最后一条助手消息末尾；正式内容插在实时块之前。
+  - 实时思考行显示「正在思考」。
+  - 实时工具行按「运行中」显示，参数还不完整时只取已写完的短字段（路径、命令等）。
+  - 实时增量计入 TPS；工具参数已逐段计入时，不再按定稿参数估算一次。
+- **默认思考强度**：模型桥目录给有档位的模型声明 `defaultReasoning`（有 `medium` 取 `medium`，否则取不含 `off` 的中间一档），插件据此设 `defaultEffort`。没选过强度的会话从「默认」变成这一档，请求里带上思考参数；主人选过的强度照旧按工程记住。
+
+限制：
+
+- **Coda 路由的工具参数整段到达**：模型桥用的内核传输层只透出思考与正文增量，工具调用要等完整结果才写出，所以 Coda 模型生成长参数（写大文件）时没有逐段预览，只在进度行显示阶段。`dsh` 自带供应商的工具参数是逐段的，插件照常转述。
+- **依赖非公开事件**：`agent/assistant-stream` 是 `dsh` 进程内事件，不在 ACP 里。它变了或插件没加载时，退回整段到达，其余功能不受影响。每次把新的 `dsh` 版本加入支持表时都要复测。
+- **只是预览**：定稿始终以 ACP 为准，日志投影与重新打开的会话里只有定稿内容。
+
+验证：Linux 上用真实 `dsh` `0.2.2-rc.5`、正式插件与真实模型桥经中枢跑端到端（逐字预览、原地转正与补后缀、生成途中打开会话、只含工具调用的步、中途断开撤回、默认强度带 `reasoning_effort=medium`），插件与中枢原有场景回归，模拟后端加无头 Chromium 走查实时行的转正与撤回，均通过；macOS / Windows 与真实桌面待 DS4。

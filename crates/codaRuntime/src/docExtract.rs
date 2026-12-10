@@ -1,6 +1,6 @@
 //! 二进制文档与纯文本参考的文字抽取模块。
 //!
-//! 对齐 `packages/contracts/src/documentFormats.ts` 与旧 Bun 版 `apps/desktop/server/src/utils/documents.ts`：
+//! 对齐 `packages/contracts/src/documentFormats.ts`：
 //! - 支持 21 个文档扩展名（DOC/DOCX/DOCM、XLS/XLSX/XLSM/XLSB、PPT/PPS/POT/PPTX/PPTM/PPSX/PPSM、
 //!   ODT/ODS/ODP、RTF、EPUB、CSV、PDF）与全部受支持纯文本/代码格式；
 //! - **进程隔离与内存硬上限**：桌面端所有二进制文档解析均在独立子进程（`--coda-doc-extract-worker`）

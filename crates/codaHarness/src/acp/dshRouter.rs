@@ -140,6 +140,8 @@ impl RouterEntry {
                 self.sessionPresets.insert(sessionId.clone(), preset);
                 Change::Session(sessionId)
             }
+            // 实时分片由中枢直接处理，不经这里。
+            DshPluginEvent::Live { .. } => Change::Nothing,
             DshPluginEvent::Lost => {
                 // 从没连上（加载失败）或中途断开超过 30 秒：都按不可用显示，插件重新连上时模型桥会再报 `Connected`。
                 if self.everConnected {

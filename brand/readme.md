@@ -1,6 +1,6 @@
 # 品牌与平台图标资源（`brand`）
 
-本目录集中存放 Coda Bot 各平台应用图标、字标与设计源文件（`brand/logo/`），供桌面外壳（`apps/desktop/shell`）、移动端构建脚本（`apps/desktop/mobile`）及官网（`apps/site`）生成或同步平台图标资源。
+本目录集中存放 Coda Bot 各平台应用图标、字标与设计源文件（`brand/logo/`），供桌面外壳（`apps/desktop/shell`）与移动端构建脚本（`apps/desktop/mobile`）生成平台图标；官网（`apps/site`）与协作空间 Worker 的公开页（`apps/workspace/src/brandMark.ts`）手工复制其中的标志，换图时一并替换。
 
 | 子目录 | 内容 |
 | --- | --- |

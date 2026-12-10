@@ -377,6 +377,7 @@ async fn assemble(
                     config: builtinPlugin.config.clone(),
                     runtime: runtime.clone(),
                     host: hostArc.clone(),
+                    model: Some(input.model.clone()),
                     context: context.clone(),
                     pages: input.pages.clone(),
                     workspaceAccess: builtinWorkspaceAccess.clone(),

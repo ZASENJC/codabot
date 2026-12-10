@@ -2,7 +2,7 @@
 
 `packages/toolScaffold` 提供 v2 工具插件（`ToolPluginV2`）的类型声明、过渡期构建入口与自定义插件浏览器组件回退加载器（`@coda/tools-scaffold/client`）。
 
-> **职责边界（R1–R3 已完成）**：客户端 16 个**内置工具**组均在 `crates/codaRuntime/src/builtinTools/` 原生 Rust 实现、13 个专属 `.vue` 卡片、浮窗与配置面板放在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，原 `packages/tools/*` 与 `build/toolsV2` 随包构建已退役移除（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**）。本包专用于用户自定义/第三方 v2 工具插件类型声明、独立 `.tool.js` 构建与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+> **职责边界**：客户端**内置工具**组全部在 `crates/codaRuntime/src/builtinTools/` 原生 Rust 实现，专属 `.vue` 卡片、浮窗与配置面板放在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（**严禁在 `packages/tools/*` 新建 TS 内置工具包**）。本包专用于用户自定义/第三方 v2 工具插件类型声明、独立 `.tool.js` 构建与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 每个自定义工具插件包包含：
 
@@ -174,11 +174,11 @@ await createToolConfig({
 
 工具包的静态提示词在 `buildV2.ts` 的 `createToolConfig({ ..., prompt: "工具操作规则", configRules: [...] }, import.meta.url)` 中声明。`prompt` 为可选字符串，最多 20000 个字符，支持多行文本；未声明时默认为空字符串 `""`。宿主把包级 `prompt` 与工具描述合并后在回合中注入。
 
-现有 16 个原生内置工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，工具名清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
+现有 17 个原生内置工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，工具名清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
 
 - `askUser`：提问器，通过 `services: ["question"]` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
 - `biliEyes`：B 站冲浪，支持扫码登录管理、个性化推荐流、全站热门、分区排行榜、WBI 搜索、视频详情、弹幕热力分析、CC/AI 字幕文稿提取、评论读取、UP 主投稿查询与关键帧截取。
-- `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互。
+- `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互；高层动作 `action: "task"` 把多步网页操作交给配置项 `controlModel`（默认 `"auto"`，优先轻量模型）驱动的独立子循环，见 [`docs/browserUseDesign.md`](../../docs/browserUseDesign.md) `B-D13`。
 - `canvas`：工作台操作，通过 `services: ["canvas"]` 提供 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`、`getNodeTools`、`addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 与 `nodeTools`。
 - `ffmpeg`：FFmpeg 媒体处理，提供 `ffprobe`、`ffmpeg` 与 `transcribeAudio`。
 - `files`：工作区文件，提供 `read`、`write`、`edit`、`ls`、`glob`、`grep` 与 `downloadImage`，可开启只读模式。
@@ -186,11 +186,12 @@ await createToolConfig({
 - `harnessRemote`：远程 VPS（仅 `harness` 构建特性），24 个 `vps*` 工具操作 Coda Harness 已连接的远程主机终端、文件、端口、Git 审阅与镜像同步；对外开放范围见 [`AGENTS.md`「工具化与 MCP」](../../AGENTS.md#工具化与-mcpcoda-对话可调用详见-cratescodaruntimereadmemd)。
 - `mailbox`：邮箱收件提醒，支持 Microsoft Outlook / Google Gmail OAuth 授权连接并绑定默认 Coda 私聊投递提醒。
 - `mediaGeneration`：媒体生成，查询已配置媒体模型并生成图片、视频、音频或操作音乐任务保存到当前工作区。
+- `permissionConnector`：权限连接器，管理 IM 平台与例行任务上的长期授权（`list` / `propose` / `revoke`，`propose` 每次弹卡由主人确认），只在 App 页面主人的单聊回合可见，见 [`docs/imConnectorDesign.md`](../../docs/imConnectorDesign.md)。
 - `pluginBuilder`：插件构建器，支持 `action: inspect/build/install` 在对话内按 Coda 插件规范构建、静态与干跑校验、打包并可选安装工具插件（`.tool.js`）或流程化技能包（`SKILL.md` + `.skill.zip`），同时在工作区 `plugins/<name>/` 保留完整源码与产物包。
 - `qqOfficial`：QQ 官方机器人，连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权或填写 `AppID` + `AppSecret`），通过官方 WebSocket 网关与 API v2 收发群聊、单聊与频道消息。
 - `skillOperator`：通过 `action: list/read/create/update` 聚合技能目录与读写，支持按 `name`、`scope`、技能相对 `path` 操作正文及资料。默认同名工作区技能优先；新建默认工作区，`SKILL.md` 校验名称和描述，新建不覆盖、修改只针对已有文件。启用后由此工具按需查询目录，保留 `/skill:名称` 调用。
 - `webFetch`：读取网页，提取公开网页、文本与 JSON 静态正文（仅限公网 HTTPS 且禁重定向）。
 - `webSearch`：联网搜索，默认使用免密钥的 DuckDuckGo，可配置切换 DeepSeek 或 Tavily。
-- `workspace`：Coda for Work 协作空间（仅 `work` 构建特性），提供 `workspaceList`、`workspaceSearch`、知识库、待办、问卷汇总、文档草稿、Cloudflare 部署预检与部署及 `openInWorkspace`。
+- `workspace`：Coda for Work 协作空间（仅 `work` 构建特性），提供 `workspaceList`、`workspaceSearch`、知识库、待办、问卷汇总、文档草稿、Cloudflare 部署预检与部署及 `openInWorkspace`，完整清单见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md)。
 
 安全边界说明：v2 工具在 `crates/codaPluginHost` 的受限 QuickJS 运行时内执行，所有副作用受 `crates/codaHost` 的 C1 能力交集与主人授权约束（仍不属于操作系统内核级隔离沙箱）。只安装可信来源或经审查确认能力范围的插件。

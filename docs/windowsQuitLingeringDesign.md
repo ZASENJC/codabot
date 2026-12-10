@@ -1,6 +1,6 @@
 # Windows 退出后残留进程排查与修复立项设计（#76，WQ0–WQ3）
 
-> 状态（2026-12-10）：**WQ1–WQ3 已合入 `dev`（PR #84，含审查修复），待 Windows 实机复验**。已完成 Windows x64 隔离实机排查（WQ0），并按维护者拍板结论（Q1–Q3）分期落地 WQ1–WQ3 修复；原一次性排查假设表与命令行排查清单已按 `AGENTS.md`「规则唯一、清理过期」清理删除，实机结论、实现要点、验证结果与未覆盖边界沉淀于下文。
+> 状态：WQ0 实机排查完成，WQ1–WQ3 已合入 `dev`（PR #84），待 Windows 实机复验（见 §5.3）。
 
 ## 1. 背景与目标
 
@@ -84,13 +84,10 @@ Issue #76（应用内反馈，0.2.0，Windows）：用户反馈退出 Coda 后�
 
 ## 5. 验证结果与未覆盖边界
 
-### 5.1 静态检查与编译（Windows x64）
+### 5.1 静态检查与编译
 
-- `cargo check --workspace --exclude coda-harness-agent --locked`：通过（退出码 `0`；WQ1–WQ3 修改涉及的所有文件均 0 警告；`coda-harness-agent` 为 Linux 专用故按仓库规则排除）。
-- `cargo clippy --locked -p coda-core -p coda-desktop --no-deps -- -D warnings`：通过（零警告）。
-- `cargo clippy --locked -p coda-runtime --no-deps`：确认 WQ2/WQ3 修改的 `stdio.rs`、`audio.rs`、`identity.rs`、`harnessGit.rs`、`openFile.rs` 均 0 clippy 警告/错误（注：`coda-runtime` 全包 `-D warnings` 受 `dev` 基线无关文件的既有 lint 限制）。
-- 合入前审查修复（PR #84，本机 Linux）：`cargo clippy -p coda-core -p coda-runtime --all-targets`、`coda-linux-build` 一次性容器内 `cargo clippy -p coda-desktop --all-targets`、一次性容器内 Windows 交叉（`x86_64-pc-windows-gnu`）`cargo clippy -p coda-core -p coda-runtime -p coda-desktop` 均通过，改动文件无新增告警（全仓 clippy 需 `-A clippy::never_loop`，为 `dev` 既有问题）；审查 1 轮，修复部分复审 1 次全部闭合。
-- `csc.exe`（.NET Framework 4.0 x64）编译 `checkRunning.cs` 通过；`makensis.exe` 使用最小占位参数编译 `installer.nsi` 通过（退出码 `0`）。
+- 原始实现在 Windows x64 上通过 `cargo check` / `clippy`，`checkRunning.cs`（`csc.exe`，.NET Framework 4.0）与 `installer.nsi`（`makensis.exe`）编译通过。
+- PR #84 合入前的审查修复只经 Linux 与 Windows 交叉（`x86_64-pc-windows-gnu`）`clippy` 检查。
 
 ### 5.2 隔离实机复测（Windows x64，调试构建）
 

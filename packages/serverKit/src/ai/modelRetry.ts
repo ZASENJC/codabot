@@ -34,7 +34,9 @@ export function createModelRetry(update: ModelRetryUpdate) {
           const response = await dispatch(renewKey);
           renewKey = false;
           const headers = response.headers;
-          const safe = headers.get("x-coda-retry-safe") === "true" || headers.get("x-coda-no-charge") === "true" || headers.get("x-partner-no-charge") === "true";
+          const safe = ["1", "true"].includes(headers.get("x-coda-retry-safe")?.trim().toLowerCase() ?? "")
+            || ["1", "true"].includes(headers.get("x-coda-no-charge")?.trim().toLowerCase() ?? "")
+            || ["1", "true"].includes(headers.get("x-partner-no-charge")?.trim().toLowerCase() ?? "");
           if (attempt >= 3 || !safe || ![429, 502, 503, 504].includes(response.status) || headers.get("x-should-retry") === "false") return response;
           wait = retryDelay(headers.get("retry-after"), attempt);
           if (wait > 60000) return response;

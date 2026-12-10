@@ -272,8 +272,14 @@ pub(crate) async fn verifyIdToken(
     if uuid::Uuid::parse_str(&claims.sub).is_err()
         || claims.sid.is_empty()
         || claims.sid.len() > 256
-        || claims.preferred_username.is_empty()
-        || claims.name.is_empty()
+        || claims
+            .preferred_username
+            .as_deref()
+            .is_some_and(|v| v.is_empty() || v.len() > 256)
+        || claims
+            .name
+            .as_deref()
+            .is_some_and(|v| v.is_empty() || v.len() > 256)
     {
         return Err(DesktopAccountError::unauthorized("ID 令牌声明无效"));
     }
@@ -460,6 +466,7 @@ fn isPermanentOAuthErrorCode(code: &str) -> bool {
             | "unsupported_grant_type"
             | "invalid_scope"
             | "invalid_token"
+            | "invalid_target"
             | "login_required"
             | "interaction_required"
             | "consent_required"
@@ -653,25 +660,19 @@ pub(crate) async fn revokeTokenQuietly(origin: &str, token: &str) -> bool {
 }
 
 #[derive(Deserialize)]
-struct SsoAuthMeData {
-    id: String,
+struct SsoAuthMeResponse {
+    userId: String,
     tenant: Tenant,
 }
 
-#[derive(Deserialize)]
-struct SsoAuthMeEnvelope {
-    code: u16,
-    data: SsoAuthMeData,
-}
-
-/// Live-check a `codaWorkbench` Bearer token against SSO `GET /api/sso/auth/me`
+/// Live-check a `codaWorkbench` Bearer token against SSO `GET /api/auth/me`
 /// (public desktop clients do not hold a client_secret for `/oidc/introspect`;
-/// `/api/sso/auth/me` performs real-time session/sid/user verification on SSO).
+/// `/api/auth/me` performs real-time session/sid/user/authVersion verification on SSO).
 pub(crate) async fn liveCheckWorkbenchToken(
     origin: &str,
     bearerToken: &str,
 ) -> Result<(String, Tenant), DesktopAccountError> {
-    let url = Url::parse(&format!("{origin}/api/sso/auth/me")).map_err(|_| {
+    let url = Url::parse(&format!("{origin}/api/auth/me")).map_err(|_| {
         DesktopAccountError::unavailable("INVALID_AUTH_ME_URL", "服务暂时不可用，请稍后再试")
     })?;
     let dest = connectOrigin(&url).await?;
@@ -707,16 +708,16 @@ pub(crate) async fn liveCheckWorkbenchToken(
         ));
     }
     let body = readResponseBytesLimited(response, 128 * 1024).await?;
-    let parsed: SsoAuthMeEnvelope = serde_json::from_slice(&body).map_err(|_| {
+    let parsed: SsoAuthMeResponse = serde_json::from_slice(&body).map_err(|_| {
         DesktopAccountError::unavailable("AUTH_ME_INVALID", "服务暂时不可用，请稍后再试")
     })?;
-    if parsed.code != 200 || uuid::Uuid::parse_str(&parsed.data.id).is_err() {
+    if uuid::Uuid::parse_str(&parsed.userId).is_err() {
         return Err(DesktopAccountError::unavailable(
             "AUTH_ME_INVALID",
             "服务暂时不可用，请稍后再试",
         ));
     }
-    Ok((parsed.data.id, parsed.data.tenant))
+    Ok((parsed.userId, parsed.tenant))
 }
 
 #[derive(Debug)]
@@ -770,6 +771,7 @@ fn parseStrictCallbackQuery(rawUri: &str) -> Option<HashMap<String, String>> {
 /// Bind a single-use `127.0.0.1:0` HTTP/1.1 listener for `/oidc/callback`.
 pub(crate) async fn startLoopbackCallback(
     expectedState: String,
+    expectedIssuer: String,
     ttl: Duration,
 ) -> Result<LoopbackCallbackHandle, DesktopAccountError> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -811,6 +813,7 @@ pub(crate) async fn startLoopbackCallback(
             }
             let expectedHost = expectedHost.clone();
             let expectedState = expectedState.clone();
+            let expectedIssuer = expectedIssuer.clone();
             let consumedConn = consumed.clone();
             let txSlotConn = txSlot.clone();
             let shutdownConn = shutdownTask.clone();
@@ -820,6 +823,7 @@ pub(crate) async fn startLoopbackCallback(
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let expectedHost = expectedHost.clone();
                     let expectedState = expectedState.clone();
+                    let expectedIssuer = expectedIssuer.clone();
                     let consumed = consumedConn.clone();
                     let txSlot = txSlotConn.clone();
                     let shutdown = shutdownConn.clone();
@@ -828,6 +832,7 @@ pub(crate) async fn startLoopbackCallback(
                             req,
                             &expectedHost,
                             &expectedState,
+                            &expectedIssuer,
                             &consumed,
                             &txSlot,
                             &shutdown,
@@ -885,6 +890,7 @@ fn handleCallbackRequest(
     req: Request<Incoming>,
     expectedHost: &str,
     expectedState: &str,
+    expectedIssuer: &str,
     consumed: &AtomicBool,
     txSlot: &std::sync::Mutex<Option<oneshot::Sender<CallbackResult>>>,
     shutdown: &Notify,
@@ -936,6 +942,20 @@ fn handleCallbackRequest(
             StatusCode::BAD_REQUEST,
             "状态校验失败",
             "登录 state 不匹配，请返回客户端重试。",
+        );
+    }
+    let Some(receivedIss) = params.get("iss") else {
+        return htmlResponse(
+            StatusCode::BAD_REQUEST,
+            "签发方校验失败",
+            "回调缺少 iss 参数，请返回客户端重试。",
+        );
+    };
+    if receivedIss != expectedIssuer {
+        return htmlResponse(
+            StatusCode::BAD_REQUEST,
+            "签发方校验失败",
+            "回调 iss 与配置不一致，请返回客户端重试。",
         );
     }
     let errorCode = params.get("error").cloned();

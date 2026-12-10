@@ -313,6 +313,7 @@ import {
 } from "@tabler/icons-vue";
 import { mediaKindForPath, splitFilePath } from "../format";
 import { useHost, type HarnessTextSnapshot, type HarnessWorkspaceEntry } from "../host";
+import { insertTextareaText } from "../rows/composerExpand";
 import fileDirList from "./fileDirList.vue";
 import { useDirDock } from "./useDirDock";
 
@@ -720,23 +721,17 @@ function syncGutterScroll() {
 }
 
 function onEditorKeydown(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s") {
     event.preventDefault();
     void saveActiveTab();
     return;
   }
-  if (event.key === "Tab" && !props.isGuidePreview) {
+  if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !props.isGuidePreview) {
     event.preventDefault();
     const el = event.target as HTMLTextAreaElement;
     const tab = activeTab.value;
     if (!tab || tab.kind !== "text") return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    tab.content = `${tab.content.slice(0, start)}  ${tab.content.slice(end)}`;
-    requestAnimationFrame(() => {
-      el.selectionStart = start + 2;
-      el.selectionEnd = start + 2;
-    });
+    insertTextareaText(el, "  ");
   }
 }
 

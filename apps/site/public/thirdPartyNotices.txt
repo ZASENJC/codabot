@@ -1,9 +1,5 @@
 本网站使用了以下第三方作品。
 
-Glyph Tide（字符潮汐背景）— https://github.com/starx/Glyph-Tide
-MIT License
-Copyright (c) 2026 Nabin Nepal
-
 Tabler Icons（图标）— https://github.com/tabler/tabler-icons
 MIT License
 Copyright (c) 2020-2026 Paweł Kuna

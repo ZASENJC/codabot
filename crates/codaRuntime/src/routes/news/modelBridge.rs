@@ -138,10 +138,49 @@ fn mapModelError(err: anyhow::Error) -> NewsError {
         };
         return NewsError::new(status, code, &te.message);
     }
-    if let Some(ke) = err.downcast_ref::<KernelError>()
-        && ke.0 == "CANCELLED"
-    {
-        return NewsError::cancelled();
+    if let Some(ke) = err.downcast_ref::<KernelError>() {
+        return match ke.0 {
+            "CANCELLED" => NewsError::cancelled(),
+            "MODEL_OFFLINE" => NewsError::new(404, "MODEL_OFFLINE", "模型已下线，请重选"),
+            "ENDPOINT_NOT_SUPPORTED" => {
+                NewsError::new(400, "ENDPOINT_NOT_SUPPORTED", "该模型不支持当前协议")
+            }
+            _ => NewsError::badGateway("MODEL_GATEWAY_UNAVAILABLE", ke.to_string()),
+        };
+    }
+    if let Some(detail) = coda_kernel::transport::proxyFailureDetail(&err) {
+        let status = detail.status.as_u16();
+        let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+            status,
+            detail.code,
+            detail.message,
+            detail.retryAfterSecs,
+        )
+        .unwrap_or_else(|| {
+            if detail.status.is_server_error() {
+                "服务暂时不可用，请稍后再试".to_owned()
+            } else {
+                detail
+                    .message
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "模型调用失败".to_owned())
+            }
+        });
+        let text = if detail.noCharge && !mapped.contains("未扣费") {
+            format!("{mapped}（本次未扣费，可重试）")
+        } else {
+            mapped
+        };
+        let code = match status {
+            401 => "UNAUTHORIZED",
+            402 => "PAYMENT_REQUIRED",
+            403 => "FORBIDDEN",
+            404 => "NOT_FOUND",
+            409 => "CONFLICT",
+            429 => "RATE_LIMITED",
+            _ => "MODEL_GATEWAY_UNAVAILABLE",
+        };
+        return NewsError::new(status, code, text);
     }
     if let Some(me) = err.downcast_ref::<ModelError>() {
         return NewsError::new(me.status(), "MODEL_GATEWAY_UNAVAILABLE", me.to_string());

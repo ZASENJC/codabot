@@ -24,7 +24,6 @@ pub enum RelayKind {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MemoryAccessInput {
-    pub group: bool,
     pub room: bool,
     pub relay: Option<RelayKind>,
 }

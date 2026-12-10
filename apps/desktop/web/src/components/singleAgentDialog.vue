@@ -91,7 +91,7 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import toolMessage from "./agent/toolMessage.vue";
 import { createReplyStream, readAgentEvents } from "./agent/replyStream";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { modelChoices } from "@/stores/settings";
+import { modelChoices, resolveModelChoice } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { prepareCloudProject } from "@/lib/cloudClient";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -217,7 +217,7 @@ async function executeClientTool(event: Extract<SingleAgentEvent, { type: "clien
 async function send(content = draft.value) {
   const prompt = content.trim();
   if (busy.value || !visible.value || !prompt) return;
-  const model = modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value));
+  const model = resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value);
   if (!model) { reportError(new Error("请选择当前站点开放的文本模型")); return; }
   busy.value = true;
   formError.value = "";

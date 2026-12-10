@@ -18,6 +18,7 @@ pub struct ParsedInitialize {
     pub authMethods: Vec<AcpAuthMethod>,
     pub promptCapabilities: AcpPromptCapabilities,
     pub capabilities: AcpAgentCapabilities,
+    pub supportsSystemPromptAppend: bool,
 }
 
 pub fn isAuthRequiredError(err: &JsonRpcError) -> bool {
@@ -88,6 +89,9 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
     let sessionCaps = agentCaps
         .and_then(|c| c.get("sessionCapabilities").or_else(|| c.get("session_capabilities")))
         .and_then(Value::as_object);
+    let antigravityMeta = agentCaps
+        .and_then(|c| c.get("_meta"))
+        .and_then(|m| m.get("antigravity"));
     let capabilities = AcpAgentCapabilities {
         fork: sessionCaps.and_then(|s| s.get("fork")).is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
         additionalDirectories: sessionCaps
@@ -97,13 +101,16 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
             .and_then(|c| c.get("auth"))
             .and_then(|a| a.get("logout"))
             .is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
-        autoReview: agentCaps
-            .and_then(|c| c.get("_meta"))
-            .and_then(|m| m.get("antigravity"))
+        autoReview: antigravityMeta
             .and_then(|a| a.get("autoReview"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
+    let supportsSystemPromptAppend = antigravityMeta
+        .and_then(|a| a.get("systemPrompt"))
+        .and_then(|sp| sp.get("append"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     ParsedInitialize {
         agentName,
@@ -111,6 +118,7 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
         authMethods,
         promptCapabilities,
         capabilities,
+        supportsSystemPromptAppend,
     }
 }
 

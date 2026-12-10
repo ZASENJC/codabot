@@ -9,6 +9,13 @@ use std::collections::{HashMap, HashSet};
 
 const maxSafeInteger: u64 = 9_007_199_254_740_991;
 
+/// 对话分支的定位目标：按回复条目 ID，或按所属用户消息 ID（包含该轮全部工具步骤）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkTarget<'a> {
+    EntryId(&'a str),
+    ReplyTo(&'a str),
+}
+
 /// 父分支中供分叉子会话复制的切片范围。
 #[derive(Debug, Clone)]
 pub struct ForkRange<'a> {
@@ -354,11 +361,87 @@ pub fn locateForkRange<'a>(branch: &[&'a Value], toolCallId: &str) -> Result<For
     })
 }
 
+fn isUserBoundary(row: &Value) -> bool {
+    (row["type"] == "message" && row["message"]["role"] == "user")
+        || (row["type"] == "custom" && row["customType"] == "codaDeletedUser")
+}
+
+fn isConversationReply(row: &Value) -> bool {
+    (row["type"] == "message" && row["message"]["role"] == "assistant")
+        || (row["type"] == "custom" && row["customType"] == "codaStatusReply")
+}
+
+/// 在当前分支中定位某条模型回复（含同轮全部工具调用步骤），切出从分支开头到该轮结束的完整区间，
+/// 供顶层对话创建独立分支使用。
+pub fn locateConversationForkRange<'a>(
+    branch: &[&'a Value],
+    target: ForkTarget<'_>,
+) -> Result<ForkRange<'a>> {
+    let bad = KernelError("INVALID_FORK_TARGET");
+    let endIdx = match target {
+        ForkTarget::ReplyTo(replyTo) => {
+            if replyTo.is_empty() {
+                return Err(bad);
+            }
+            let userIdx = branch
+                .iter()
+                .position(|row| row["id"].as_str() == Some(replyTo) && isUserBoundary(row))
+                .ok_or(bad)?;
+            let nextUser = branch[userIdx + 1..]
+                .iter()
+                .position(|row| isUserBoundary(row))
+                .map_or(branch.len(), |offset| userIdx + 1 + offset);
+            if !branch[userIdx + 1..nextUser]
+                .iter()
+                .any(|row| isConversationReply(row))
+            {
+                return Err(bad);
+            }
+            nextUser
+        }
+        ForkTarget::EntryId(entryId) => {
+            if entryId.is_empty() {
+                return Err(bad);
+            }
+            let targetIdx = branch
+                .iter()
+                .position(|row| row["id"].as_str() == Some(entryId) && isConversationReply(row))
+                .ok_or(bad)?;
+            if branch[targetIdx]["type"] == "custom"
+                && branch[targetIdx]["customType"] == "codaStatusReply"
+            {
+                targetIdx + 1
+            } else {
+                branch[targetIdx + 1..]
+                    .iter()
+                    .position(|row| isUserBoundary(row))
+                    .map_or(branch.len(), |offset| targetIdx + 1 + offset)
+            }
+        }
+    };
+
+    let slice = &branch[..endIdx];
+    let leafId = slice
+        .last()
+        .and_then(|r| r["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let lastCompaction = slice.iter().rposition(|r| r["type"] == "compaction");
+
+    Ok(ForkRange {
+        leafId,
+        entries: slice.to_vec(),
+        lastCompaction,
+        trailingCustom: Vec::new(),
+    })
+}
+
 #[derive(Default)]
 struct SnapshotState {
     idMap: HashMap<String, String>,
     editableOldIds: HashMap<String, EditableKind>,
     retainedToolCallIds: HashSet<String>,
+    writtenAt: Vec<(usize, String)>,
     firstWrittenId: Option<String>,
     writtenCount: usize,
 }
@@ -368,6 +451,7 @@ impl SnapshotState {
         &self,
         idx: usize,
         row: &Value,
+        entries: &[&Value],
         lastCompaction: Option<usize>,
         trailing: bool,
     ) -> Option<PreparedRow> {
@@ -399,9 +483,30 @@ impl SnapshotState {
                 {
                     obj.remove("systemMessage");
                 }
-                let firstKept = match self.firstWrittenId.as_deref() {
-                    Some(first) => json!(first),
-                    None => Value::Null,
+                let oldSelf = row["id"].as_str();
+                let oldKept = row.get("firstKeptEntryId").and_then(Value::as_str);
+                let firstKept = if oldKept.is_some() && oldKept == oldSelf {
+                    Value::Null
+                } else if let Some(mapped) = oldKept.and_then(|old| self.idMap.get(old)) {
+                    json!(mapped)
+                } else if let Some(keptIdx) = oldKept.and_then(|old| {
+                    entries[..idx]
+                        .iter()
+                        .position(|entry| entry["id"].as_str() == Some(old))
+                }) {
+                    match self
+                        .writtenAt
+                        .iter()
+                        .find(|(writtenIdx, _)| *writtenIdx >= keptIdx)
+                    {
+                        Some((_, mapped)) => json!(mapped),
+                        None => Value::Null,
+                    }
+                } else {
+                    match self.firstWrittenId.as_deref() {
+                        Some(first) => json!(first),
+                        None => Value::Null,
+                    }
                 };
                 obj.insert("firstKeptEntryId".into(), firstKept);
                 Some(PreparedRow {
@@ -671,6 +776,7 @@ impl SnapshotState {
 
     fn writePrepared(
         &mut self,
+        entryIdx: Option<usize>,
         oldId: &str,
         prepared: PreparedRow,
         writeRow: &mut impl FnMut(Value) -> Result<String>,
@@ -678,6 +784,9 @@ impl SnapshotState {
         let newId = writeRow(prepared.body)?;
         if self.firstWrittenId.is_none() {
             self.firstWrittenId = Some(newId.clone());
+        }
+        if let Some(idx) = entryIdx {
+            self.writtenAt.push((idx, newId.clone()));
         }
         self.idMap.insert(oldId.to_owned(), newId);
         if let Some(editableKind) = prepared.editable {
@@ -701,10 +810,10 @@ pub fn buildForkSnapshotFromRange(
         let Some(oldId) = row["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(prepared) = state.prepareRow(idx, row, range.lastCompaction, false) else {
+        let Some(prepared) = state.prepareRow(idx, row, &range.entries, range.lastCompaction, false) else {
             continue;
         };
-        state.writePrepared(oldId, prepared, &mut writeRow)?;
+        state.writePrepared(Some(idx), oldId, prepared, &mut writeRow)?;
     }
 
     for row in &range.trailingCustom {
@@ -714,10 +823,10 @@ pub fn buildForkSnapshotFromRange(
         let Some(oldId) = row["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(prepared) = state.prepareRow(0, row, None, true) else {
+        let Some(prepared) = state.prepareRow(0, row, &range.entries, None, true) else {
             continue;
         };
-        state.writePrepared(oldId, prepared, &mut writeRow)?;
+        state.writePrepared(None, oldId, prepared, &mut writeRow)?;
     }
 
     Ok(ForkSnapshot {
@@ -736,4 +845,157 @@ pub fn buildForkSnapshot(
 ) -> Result<ForkSnapshot> {
     let range = locateForkRange(branch, toolCallId)?;
     buildForkSnapshotFromRange(&range, writeRow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn userRow(id: &str, parentId: Option<&str>, text: &str) -> Value {
+        json!({
+            "id": id,
+            "parentId": parentId,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "type": "message",
+            "message": {
+                "role": "user",
+                "content": text,
+                "timestamp": 1700000000000i64
+            }
+        })
+    }
+
+    fn assistantTextRow(id: &str, parentId: Option<&str>, text: &str) -> Value {
+        json!({
+            "id": id,
+            "parentId": parentId,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "provider": "newApi",
+                "model": "demo-model",
+                "api": "openai-completions",
+                "stopReason": "stop",
+                "usage": zeroUsage(),
+                "content": [{ "type": "text", "text": text }],
+                "timestamp": 1700000001000i64
+            }
+        })
+    }
+
+    fn assistantToolRow(id: &str, parentId: Option<&str>, callId: &str) -> Value {
+        json!({
+            "id": id,
+            "parentId": parentId,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "provider": "newApi",
+                "model": "demo-model",
+                "api": "openai-completions",
+                "stopReason": "toolUse",
+                "usage": zeroUsage(),
+                "content": [{
+                    "type": "toolCall",
+                    "id": callId,
+                    "name": "read",
+                    "arguments": { "path": "README.md" }
+                }],
+                "timestamp": 1700000001000i64
+            }
+        })
+    }
+
+    fn toolResultRow(id: &str, parentId: Option<&str>, callId: &str) -> Value {
+        json!({
+            "id": id,
+            "parentId": parentId,
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": callId,
+                "toolName": "read",
+                "isError": false,
+                "content": [{ "type": "text", "text": "ok" }],
+                "timestamp": 1700000002000i64
+            }
+        })
+    }
+
+    #[test]
+    fn conversationForkIncludesFullMultiStepTurnAndExcludesLaterTurns() {
+        let rows = [
+            userRow("u1", None, "first"),
+            assistantToolRow("a1", Some("u1"), "tc1"),
+            toolResultRow("t1", Some("a1"), "tc1"),
+            assistantTextRow("a2", Some("t1"), "done 1"),
+            userRow("u2", Some("a2"), "second"),
+            assistantTextRow("a3", Some("u2"), "done 2"),
+        ];
+        let branch: Vec<&Value> = rows.iter().collect();
+
+        let byReply = locateConversationForkRange(&branch, ForkTarget::ReplyTo("u1"))
+            .expect("fork by replyTo");
+        assert_eq!(byReply.entries.len(), 4);
+        assert_eq!(byReply.leafId.as_deref(), Some("a2"));
+
+        let byEntry = locateConversationForkRange(&branch, ForkTarget::EntryId("a1"))
+            .expect("fork by first assistant entryId");
+        assert_eq!(byEntry.entries.len(), 4);
+        assert_eq!(byEntry.leafId.as_deref(), Some("a2"));
+
+        assert_eq!(
+            locateConversationForkRange(&branch, ForkTarget::EntryId("u1")).unwrap_err(),
+            KernelError("INVALID_FORK_TARGET")
+        );
+        assert_eq!(
+            locateConversationForkRange(&branch, ForkTarget::ReplyTo("missing")).unwrap_err(),
+            KernelError("INVALID_FORK_TARGET")
+        );
+    }
+
+    #[test]
+    fn conversationForkPreservesCompactionFirstKeptMapping() {
+        let rows = [
+            userRow("u1", None, "old"),
+            assistantTextRow("a1", Some("u1"), "old reply"),
+            userRow("u2", Some("a1"), "kept"),
+            assistantTextRow("a2", Some("u2"), "kept reply"),
+            json!({
+                "id": "c1",
+                "parentId": "a2",
+                "timestamp": "2026-01-01T00:00:05.000Z",
+                "type": "compaction",
+                "summary": "summary text",
+                "firstKeptEntryId": "u2",
+                "tokensBefore": 1200
+            }),
+            userRow("u3", Some("c1"), "latest"),
+            assistantTextRow("a3", Some("u3"), "latest reply"),
+        ];
+        let branch: Vec<&Value> = rows.iter().collect();
+        let range =
+            locateConversationForkRange(&branch, ForkTarget::ReplyTo("u3")).expect("fork range");
+        assert_eq!(range.lastCompaction, Some(4));
+
+        let mut written = Vec::new();
+        let mut seq = 0usize;
+        let snap = buildForkSnapshotFromRange(&range, |body| {
+            seq += 1;
+            let id = format!("new-{seq}");
+            written.push((id.clone(), body));
+            Ok(id)
+        })
+        .expect("build snapshot");
+
+        let mappedU2 = snap.idMap.get("u2").expect("u2 mapped");
+        let compactionRow = written
+            .iter()
+            .find(|(_, body)| body["type"] == "compaction")
+            .expect("compaction retained");
+        assert_eq!(compactionRow.1["firstKeptEntryId"].as_str(), Some(mappedU2.as_str()));
+    }
 }

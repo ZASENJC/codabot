@@ -23,7 +23,7 @@ import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
-import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
+import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, resolveModelChoice, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
@@ -94,6 +94,8 @@ function createScienceHost(): ScienceHost {
         groupRatio: model.pricing?.groupRatio,
         originalGroupRatio: model.pricing?.originalGroupRatio,
         customProviderId: model.customProviderId,
+        isPrimary: model.isPrimary,
+        upstreamModelId: model.upstreamModelId,
         supportsVision: extended.supportsVision ?? extended.vision ?? !model.customProviderId,
         thinkingLevels: model.reasoningLevels,
       };
@@ -101,8 +103,10 @@ function createScienceHost(): ScienceHost {
   );
   const defaultModelId = computed(() => {
     const last = botLastModel.value?.modelId;
-    if (last && (!modelChoices.value.length || modelChoices.value.some(item => item.modelId === last))) {
-      return last;
+    if (last) {
+      if (!modelChoices.value.length) return last;
+      const resolved = resolveModelChoice(last, modelChoices.value);
+      if (resolved) return resolved.modelId;
     }
     return modelChoices.value[0]?.modelId ?? "";
   });

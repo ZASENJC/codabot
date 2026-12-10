@@ -16,7 +16,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/contracts`（及 `@lobehub/icons-static-svg`；`vue` 为 `peerDependencies`）。
-- **使用方**：`apps/desktop/web`（模型选择弹层、Harness 界面，并经 `moduleBundleInstalled.ts` 注入给模块包）、`@coda/node-shared`（`src/components/modelSelect.vue`）、`@coda/workbench` 与 `@coda/science`（构建时外部化为宿主注入的 `codaWorkbenchHost.modelIcons` / `codaScienceHost.modelIcons`）。
+- **使用方**：`apps/desktop/web`（模型选择弹层等，并经 `moduleBundleInstalled.ts` 注入给模块包）、`@coda/node-shared`（`src/components/modelSelect.vue`）；模块包与节点包构建时把它外部化为宿主注入的全局：`@coda/workbench` 与 `@coda/harness` 用 `codaWorkbenchHost.modelIcons`，`@coda/science` 用 `codaScienceHost.modelIcons`，`@coda/news` 用 `codaNewsHost.modelIcons`，画布节点用 `codaNodeHost.modelIcons`（`packages/nodeScaffold/index.ts`）。
 - **明确不做**：
   - 仅用于前端界面展示品牌图标，不校验模型权限或可用性，也不根据模型名称推断协议类型或模型能力（模型能力由目录契约显式声明）。
 

@@ -1075,7 +1075,7 @@ impl BotRegistryStore {
             };
             if saved.tools.iter().any(|t| t == "mailbox") {
                 return Err(TurnError::forbidden(
-                    "请在「设置 → 扩展 → 插件 → 邮箱」中管理绑定",
+                    "请在「设置 → 插件与 MCP → 插件市场 → 邮箱」中管理绑定",
                 ));
             }
             let meta = registry.bots.entry(file.to_owned()).or_default();

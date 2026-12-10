@@ -16,7 +16,9 @@ use super::api::{
     AcpSessionSummary, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
     AcpRouterState, AcpRouterStatus, AcpToolCall, AcpUsage, AcpVersionCheck,
 };
-use super::dshHost::DshPluginEvent;
+use super::api::AcpLiveKind;
+use super::dshHost::{DshLiveEvent, DshLiveKind, DshPluginEvent};
+use super::live::{LiveState, LiveStep};
 use super::dshLog;
 use super::dshRouter::{Change, RouterEntry, RouterView, fullAccessPreset, presetModeOption, workspacePreset};
 use super::mapper::{
@@ -30,8 +32,10 @@ use crate::validateCodingDirectory;
 use base64::Engine as _;
 use bytes::Bytes;
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -131,10 +135,17 @@ struct SessionState {
     lastActivity: Instant,
     /// 最近一次推给页面的后台运行态：没有进行中的回合，但还有后台命令在跑或 agy 自己在接着输出。
     background: bool,
+    /// 最近一次被访问、发消息或收到更新的时间（用于 `--process-per-session` 下的空闲 worker 回收）。
+    lastTouched: Instant,
+    /// 当前会话经 `coda-browser` 工具包（含子代理调用）打开的受控浏览器会话 ID。
+    browserSessionId: Option<String>,
+    /// `dsh` 正在生成、还没定稿的实时内容与对账状态（`live.rs`）。
+    live: LiveState,
 }
 
 impl SessionState {
     fn new(sessionId: String, directory: String) -> Self {
+        let now = Instant::now();
         Self {
             sessionId,
             directory,
@@ -159,8 +170,11 @@ impl SessionState {
             toolkitGrant: None,
             openCommands: HashSet::new(),
             autonomous: false,
-            lastActivity: Instant::now(),
+            lastActivity: now,
             background: false,
+            lastTouched: now,
+            browserSessionId: None,
+            live: LiveState::default(),
         }
     }
 
@@ -234,7 +248,7 @@ impl SessionState {
         true
     }
 
-    fn ensureAssistantMessage(&mut self) -> &mut AcpMessage {
+    fn ensureAssistantMessage(&mut self, createdAt: u64) -> &mut AcpMessage {
         let needNew = self
             .messages
             .last()
@@ -246,13 +260,18 @@ impl SessionState {
                 text: String::new(),
                 parts: Vec::new(),
                 attachments: Vec::new(),
-                createdAt: nowMs(),
+                createdAt,
             });
+        } else if createdAt > 0
+            && let Some(last) = self.messages.last_mut()
+            && last.createdAt == 0
+        {
+            last.createdAt = createdAt;
         }
         self.messages.last_mut().expect("assistant message pushed")
     }
 
-    fn pushUserChunk(&mut self, text: &str) {
+    fn pushUserChunk(&mut self, text: &str, createdAt: u64) {
         let needNew = self.messages.last().is_none_or(|msg| msg.role != "user");
         if needNew {
             self.messages.push(AcpMessage {
@@ -261,15 +280,18 @@ impl SessionState {
                 text: text.to_owned(),
                 parts: Vec::new(),
                 attachments: Vec::new(),
-                createdAt: nowMs(),
+                createdAt,
             });
         } else if let Some(last) = self.messages.last_mut() {
+            if last.createdAt == 0 && createdAt > 0 {
+                last.createdAt = createdAt;
+            }
             last.text.push_str(text);
         }
     }
 
-    fn pushAssistantText(&mut self, delta: &str) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantText(&mut self, delta: &str, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.text.push_str(delta);
         if let Some(AcpMessagePart::Text { text }) = msg.parts.last_mut() {
             text.push_str(delta);
@@ -280,8 +302,8 @@ impl SessionState {
         }
     }
 
-    fn pushAssistantThinking(&mut self, delta: &str) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantThinking(&mut self, delta: &str, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
             text.push_str(delta);
         } else {
@@ -291,9 +313,40 @@ impl SessionState {
         }
     }
 
-    fn pushAssistantPart(&mut self, part: AcpMessagePart) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantPart(&mut self, part: AcpMessagePart, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(part);
+    }
+
+    /// 执行实时对账的结果：转正的块单独成段（页面上它本来就是单独的一段），多出的后缀照常并入并下发。
+    fn applyLive(&mut self, steps: Vec<LiveStep>, createdAt: u64, out: &mut Vec<AcpStreamEvent>) {
+        for step in steps {
+            match step {
+                LiveStep::Emit(event) => out.push(*event),
+                LiveStep::Commit { kind, text } => {
+                    let msg = self.ensureAssistantMessage(createdAt);
+                    match kind {
+                        AcpLiveKind::Thinking => msg.parts.push(AcpMessagePart::Thinking { text }),
+                        AcpLiveKind::Text => {
+                            msg.text.push_str(&text);
+                            msg.parts.push(AcpMessagePart::Text { text });
+                        }
+                        AcpLiveKind::Tool => {}
+                    }
+                }
+                LiveStep::Append { kind, text } => match kind {
+                    AcpLiveKind::Thinking => {
+                        self.pushAssistantThinking(&text, createdAt);
+                        out.push(AcpStreamEvent::TurnThinking { sessionId: self.sessionId.clone(), delta: text });
+                    }
+                    AcpLiveKind::Text => {
+                        self.pushAssistantText(&text, createdAt);
+                        out.push(AcpStreamEvent::TurnText { sessionId: self.sessionId.clone(), delta: text });
+                    }
+                    AcpLiveKind::Tool => {}
+                },
+            }
+        }
     }
 
     /// 按工具调用 ID 找会话里已有的工具调用。
@@ -308,7 +361,7 @@ impl SessionState {
             })
     }
 
-    fn upsertToolCall(&mut self, incoming: AcpToolCall) -> AcpToolCall {
+    fn upsertToolCall(&mut self, incoming: AcpToolCall, createdAt: u64) -> AcpToolCall {
         // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
         let existing = self
             .messages
@@ -356,7 +409,7 @@ impl SessionState {
             }
             return tool.clone();
         }
-        let msg = self.ensureAssistantMessage();
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(AcpMessagePart::Tool {
             tool: Box::new(incoming.clone()),
         });
@@ -373,6 +426,7 @@ struct RuntimeMeta {
     tier: Option<AcpTierInfo>,
     promptCapabilities: AcpPromptCapabilities,
     capabilities: AcpAgentCapabilities,
+    supportsSystemPromptAppend: bool,
     launchArgs: Vec<String>,
     lastError: Option<(Option<String>, String)>,
 }
@@ -388,6 +442,7 @@ impl Default for RuntimeMeta {
             tier: None,
             promptCapabilities: AcpPromptCapabilities::default(),
             capabilities: AcpAgentCapabilities::default(),
+            supportsSystemPromptAppend: false,
             launchArgs: Vec::new(),
             lastError: None,
         }
@@ -574,11 +629,18 @@ const maxHistoryProbes: usize = 512;
 /// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
 const maxListPages: usize = 20;
 const maxHiddenSessions: usize = 512;
+/// 按工程目录保留的空闲活跃 worker 上限（开启 `--process-per-session` 时回收最久未访问的只读旧会话，内存记录保留）。
+const maxWarmSessionsPerWorkspace: usize = 4;
 const probeLoadTimeout: Duration = Duration::from_secs(10);
 const probeCloseTimeout: Duration = Duration::from_secs(5);
 const usageCacheTtlMs: i64 = 30_000;
 /// 新建 / 续接 `dsh` 会话后最多等多久，让模型路由插件连上并报出权限预设（超时就照常返回，预设随事件补上）。
 const routerWait: Duration = Duration::from_secs(3);
+
+/// 注入 `coda-browser` 时经 ACP `_meta.antigravity.systemPrompt.append` 附加的静态策略（零动态字段，不破坏前缀缓存）：
+/// 引导主会话把网页浏览/多步交互委派给 `Model: "flash"` 子代理（`gemini-4-hydrogen`）执行，避免重型主模型直接吞入大段 DOM 快照与截图；
+/// 子代理自身直接调用 `coda-browser` 而不递归。
+const agyBrowserDelegationAppend: &str = "When web browsing or interactive page inspection via the `coda-browser` MCP server (`browser` tool) is needed: if you are the main agent, delegate the browsing task using `invoke_subagent` with `TypeName: \"self\"`, `Role: \"Browser Operator\"`, and `Model: \"flash\"` (which runs on the fast `gemini-4-hydrogen` model), passing the target URL, goal, and any existing `browserSessionId`, and instructing the subagent to call `coda-browser` directly and return concise findings plus the `browserSessionId` (leave the browser open unless closing is requested). If you are already running as a delegated Browser Operator subagent, call the `coda-browser` `browser` tool directly and do NOT invoke another subagent. For a single quick `close` action, you may call `coda-browser` directly.";
 
 struct ProbeEntry {
     sawHistory: bool,
@@ -609,6 +671,10 @@ pub struct AcpHub {
     meta: Mutex<RuntimeMeta>,
     conns: Mutex<ConnPool>,
     sessions: Mutex<HashMap<String, SessionState>>,
+    /// `dsh` 实时预览的排序锁：ACP 读取线程、实时分片（HTTP）与回合收尾都会改实时尾巴并广播，
+    /// 「算出事件 + 广播」须整体持有它，否则两条线程放开会话锁后的广播可能乱序（页面丢字或留下实时块）。
+    /// 总在会话锁之前获取，广播不再取它。
+    liveOrder: Mutex<()>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
     /// 用户主动从左栏移除的 ACP 会话 ID（仅非机密索引，防止外部会话在下次刷新时重新出现）。
@@ -658,6 +724,7 @@ impl AcpHub {
             meta: Mutex::new(meta),
             conns: Mutex::new(ConnPool::default()),
             sessions: Mutex::new(HashMap::new()),
+            liveOrder: Mutex::new(()),
             sessionDirs: Mutex::new(sessionDirs),
             hiddenSessions: Mutex::new(hiddenSessions),
             historyProbes: Mutex::new(HashMap::new()),
@@ -682,9 +749,146 @@ impl AcpHub {
         hub
     }
 
-    /// 装配远程工具包注入（宿主在创建中枢后调用一次）。
-    pub fn setMcpInjector(&self, injector: Arc<dyn McpInjector>) {
+    /// 装配远程/协作空间/浏览器工具包注入（宿主在创建中枢后调用一次），并订阅受控浏览器活动以联动父会话画面。
+    pub fn setMcpInjector(self: &Arc<Self>, injector: Arc<dyn McpInjector>) {
+        let weak = Arc::downgrade(self);
+        injector.setBrowserSink(Arc::new(move |grantId, browserSessionId| {
+            if let Some(hub) = weak.upgrade() {
+                hub.onBrowserActivity(grantId, browserSessionId);
+            }
+        }));
         *self.injector.lock() = Some(injector);
+    }
+
+    /// 受控浏览器工具包上报该授权关联的浏览器会话变化（含子代理调用 `coda-browser`）。
+    fn onBrowserActivity(&self, grantId: &str, browserSessionId: Option<String>) {
+        let updated = {
+            let mut guard = self.sessions.lock();
+            guard
+                .values_mut()
+                .find(|s| s.toolkitGrant.as_deref() == Some(grantId))
+                .and_then(|state| {
+                    if state.browserSessionId == browserSessionId {
+                        return None;
+                    }
+                    state.browserSessionId = browserSessionId.clone();
+                    state.lastTouched = Instant::now();
+                    Some(state.sessionId.clone())
+                })
+        };
+        if let Some(sessionId) = updated {
+            self.broadcast(AcpStreamEvent::SessionUpdated {
+                sessionId,
+                title: None,
+                configOptions: None,
+                commands: None,
+                running: None,
+                usage: None,
+                contextUsage: None,
+                plan: None,
+                focus: None,
+                background: None,
+                router: None,
+                browserSessionId: Some(browserSessionId.unwrap_or_default()),
+            });
+        }
+    }
+
+    fn supportsProcessPerSession(&self) -> bool {
+        self.vendor.id() == AcpVendorId::Agy
+            && self
+                .meta
+                .lock()
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.supportsProcessPerSession)
+    }
+
+    /// 注入 `coda-browser` 且 `agy` 通告支持 `_meta.antigravity.systemPrompt.append` 时附加静态浏览器子代理委派指令。
+    fn attachAgySessionMeta(&self, params: &mut Value, mcpServers: &[Value]) {
+        if self.vendor.id() != AcpVendorId::Agy {
+            return;
+        }
+        if !self.meta.lock().supportsSystemPromptAppend {
+            return;
+        }
+        let hasBrowser = mcpServers
+            .iter()
+            .any(|item| item.get("name").and_then(Value::as_str) == Some("coda-browser"));
+        if !hasBrowser {
+            return;
+        }
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert(
+                "_meta".to_owned(),
+                json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": agyBrowserDelegationAppend,
+                        }
+                    }
+                }),
+            );
+        }
+    }
+
+    /// 开启 `--process-per-session` 时回收同工程超额的空闲只读会话 worker，保留内存里的消息历史供秒切回看。
+    fn evictIdleWorkspaceSessions(&self, directory: &str, keepSessionId: &str) {
+        if !self.supportsProcessPerSession() {
+            return;
+        }
+        let key = workspaceKey(directory);
+        let evicted: Vec<(String, Option<Arc<AcpConnection>>, Option<String>)> = {
+            let mut guard = self.sessions.lock();
+            let loadedCount = guard
+                .values()
+                .filter(|s| s.loaded && workspaceKey(&s.directory) == key)
+                .count();
+            if loadedCount <= maxWarmSessionsPerWorkspace {
+                return;
+            }
+            let excess = loadedCount - maxWarmSessionsPerWorkspace;
+            let mut candidates: Vec<(String, Instant)> = guard
+                .values()
+                .filter(|s| {
+                    s.loaded
+                        && !s.running
+                        && !s.background
+                        && !s.replaying
+                        && s.browserSessionId.is_none()
+                        && s.sessionId != keepSessionId
+                        && workspaceKey(&s.directory) == key
+                })
+                .map(|s| (s.sessionId.clone(), s.lastTouched))
+                .collect();
+            candidates.sort_by_key(|(_, touched)| *touched);
+            let mut out = Vec::new();
+            for (sid, _) in candidates.into_iter().take(excess) {
+                if let Some(state) = guard.get_mut(&sid) {
+                    state.loaded = false;
+                    let conn = state.conn.take();
+                    let grant = state.toolkitGrant.take();
+                    out.push((sid, conn, grant));
+                }
+            }
+            out
+        };
+        for (sid, conn, grant) in evicted {
+            self.revokeGrant(grant);
+            if let Some(conn) = conn
+                && !conn.isClosed()
+            {
+                tokio::spawn(async move {
+                    let _ = conn
+                        .request(
+                            "session/close",
+                            json!({ "sessionId": sid }),
+                            Some(probeCloseTimeout),
+                        )
+                        .await;
+                });
+            }
+        }
     }
 
     /// 为即将建立或载入的会话签发注入条目；设置关闭或宿主不可用时为空。
@@ -1115,6 +1319,7 @@ impl AcpHub {
             meta.authMethods = parsed.authMethods;
             meta.promptCapabilities = parsed.promptCapabilities;
             meta.capabilities = parsed.capabilities;
+            meta.supportsSystemPromptAppend = parsed.supportsSystemPromptAppend;
             meta.launchArgs = spec.displayArgs;
             meta.lastError = None;
         }
@@ -1341,10 +1546,13 @@ impl AcpHub {
         directory: &str,
     ) -> Result<(Arc<AcpConnection>, Option<ControlGuard>), AcpError> {
         let key = workspaceKey(directory);
+        let skipWorkspaceForProbe = self.supportsProcessPerSession();
         let guard = loop {
             let waiter = {
                 let mut pool = self.conns.lock();
-                if let Some(existing) = pool.workspaces.get(&key).and_then(ConnSlot::aliveConn) {
+                if !skipWorkspaceForProbe
+                    && let Some(existing) = pool.workspaces.get(&key).and_then(ConnSlot::aliveConn)
+                {
                     return Ok((existing.clone(), None));
                 }
                 match &pool.control {
@@ -1376,11 +1584,12 @@ impl AcpHub {
                 .is_some_and(|slot| slot.isSameConnecting(&guard.rx))
             {
                 None
-            } else if let Some(existing) = pool
-                .workspaces
-                .get(&key)
-                .and_then(ConnSlot::aliveConn)
-                .cloned()
+            } else if !skipWorkspaceForProbe
+                && let Some(existing) = pool
+                    .workspaces
+                    .get(&key)
+                    .and_then(ConnSlot::aliveConn)
+                    .cloned()
             {
                 pool.control = None;
                 Some((existing, None, true))
@@ -1453,6 +1662,17 @@ impl AcpHub {
                 && cachedUpdated == updatedAt
             {
                 return *readable;
+            }
+            // 快速本地判定（`agy` 非凭据公开 `transcript.jsonl`）：已有可读轮次时直接命中，
+            // 避免左栏列会话时反复发 `session/load` + `session/close`（尤其在 `--process-per-session` 下避免起停 worker）。
+            if self.vendor.id() == AcpVendorId::Agy {
+                let sid = sessionId.to_owned();
+                if let Ok(Some(true)) =
+                    tokio::task::spawn_blocking(move || hasReadableAgyTranscript(&sid)).await
+                {
+                    self.recordHistoryProbe(sessionId, updatedAt, true);
+                    return true;
+                }
             }
             let probeGuard = {
                 let mut probing = self.probingSessions.lock();
@@ -1974,15 +2194,13 @@ impl AcpHub {
 
         // 只注入 Harness 远程工具包（`A-D11`），不注入其他 Coda 内部工具。
         let (mcpServers, grant) = self.injectFor(&dirStr);
+        let mut createParams = json!({
+            "cwd": dirStr,
+            "mcpServers": mcpServers,
+        });
+        self.attachAgySessionMeta(&mut createParams, &mcpServers);
         let res = conn
-            .request(
-                "session/new",
-                json!({
-                    "cwd": dirStr,
-                    "mcpServers": mcpServers,
-                }),
-                Some(rpcTimeout),
-            )
+            .request("session/new", createParams, Some(rpcTimeout))
             .await
             .inspect_err(|_| self.revokeGrant(grant.clone()))
             .map_err(|err| {
@@ -2057,6 +2275,7 @@ impl AcpHub {
 
         self.applyRememberedMode(&conn, &sessionId).await;
         self.alignPreset(&conn, &sessionId).await;
+        self.evictIdleWorkspaceSessions(&dirStr, &sessionId);
         let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(state);
         Ok(self.buildSessionDetail(&snapshot))
     }
@@ -2076,13 +2295,35 @@ impl AcpHub {
 
         // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
         // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
-        if let Some(existing) = self.sessions.lock().get(&sessionId).cloned()
+        let cached = {
+            let mut guard = self.sessions.lock();
+            if let Some(entry) = guard.get_mut(&sessionId) {
+                entry.lastTouched = Instant::now();
+                Some(entry.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(mut existing) = cached
             && existing.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
             && (existing.running
                 || (existing.loaded
                     && !existing.replaying
                     && pathsEqual(&existing.directory, &dirStr)))
         {
+            if self.vendor.id() == AcpVendorId::Agy
+                && !existing.running
+                && existing.messages.iter().any(|m| m.createdAt == 0)
+            {
+                let sid = sessionId.clone();
+                if let Ok(turns) = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid)).await
+                    && !turns.is_empty()
+                    && hydrateMessageTimestamps(&mut existing.messages, &turns)
+                    && let Some(entry) = self.sessions.lock().get_mut(&sessionId)
+                {
+                    hydrateMessageTimestamps(&mut entry.messages, &turns);
+                }
+            }
             return Ok(self.buildSessionDetail(&existing));
         }
 
@@ -2154,15 +2395,18 @@ impl AcpHub {
         };
 
         // 准备接收 `session/load` 回放的历史通知（回放期间不向外广播增量）。
-        {
+        // 重放前先记下内存里已有的非零消息时间，供 transcript 缺失或无法定位时回退补齐。
+        let previousTurns = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
+            let preserved = turnsFromMessages(&entry.messages);
             entry.directory = dirStr.to_owned();
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
+            entry.live.reset();
             if !useResume && !fromLog {
                 entry.messages.clear();
                 entry.plan.clear();
@@ -2171,19 +2415,18 @@ impl AcpHub {
                 entry.stopReason = None;
                 entry.replaying = true;
             }
-        }
+            preserved
+        };
 
         let (mcpServers, grant) = self.injectFor(dirStr);
+        let mut loadParams = json!({
+            "sessionId": sessionId,
+            "cwd": dirStr,
+            "mcpServers": mcpServers,
+        });
+        self.attachAgySessionMeta(&mut loadParams, &mcpServers);
         let res = conn
-            .request(
-                method,
-                json!({
-                    "sessionId": sessionId,
-                    "cwd": dirStr,
-                    "mcpServers": mcpServers,
-                }),
-                Some(rpcTimeout),
-            )
+            .request(method, loadParams, Some(rpcTimeout))
             .await;
 
         let res = match res {
@@ -2225,13 +2468,15 @@ impl AcpHub {
             });
         }
 
-        let (snapshot, replaced) = {
+        let (mut snapshot, replaced, needAgyTimes) = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
             entry.replaying = false;
             entry.loaded = true;
+            entry.lastTouched = Instant::now();
+            entry.browserSessionId = None;
             entry.conn = Some(conn.clone());
             if let Some(history) = projected {
                 entry.messages = history.messages;
@@ -2239,6 +2484,8 @@ impl AcpHub {
                     entry.title = history.title;
                 }
             }
+            let needAgyTimes = self.vendor.id() == AcpVendorId::Agy
+                && entry.messages.iter().any(|m| m.createdAt == 0);
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
@@ -2250,11 +2497,28 @@ impl AcpHub {
             if tier.is_some() {
                 entry.tier = tier;
             }
-            (entry.clone(), replaced)
+            (entry.clone(), replaced, needAgyTimes)
         };
+        if needAgyTimes {
+            let sid = sessionId.to_owned();
+            let transcriptTurns = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid))
+                .await
+                .unwrap_or_default();
+            let mut guard = self.sessions.lock();
+            if let Some(entry) = guard.get_mut(sessionId) {
+                if !transcriptTurns.is_empty() {
+                    hydrateMessageTimestamps(&mut entry.messages, &transcriptTurns);
+                }
+                if !previousTurns.is_empty() && entry.messages.iter().any(|m| m.createdAt == 0) {
+                    hydrateMessageTimestamps(&mut entry.messages, &previousTurns);
+                }
+                snapshot = entry.clone();
+            }
+        }
         self.revokeGrant(replaced);
         self.applyRememberedMode(conn, sessionId).await;
         self.alignPreset(conn, sessionId).await;
+        self.evictIdleWorkspaceSessions(dirStr, sessionId);
         let snapshot = self.sessions.lock().get(sessionId).cloned().unwrap_or(snapshot);
         Ok(self.buildSessionDetail(&snapshot))
     }
@@ -2428,6 +2692,7 @@ impl AcpHub {
             focus: None,
             background: None,
             router: None,
+            browserSessionId: None,
         });
         Ok(options)
     }
@@ -2458,16 +2723,14 @@ impl AcpHub {
         };
         let conn = self.ensureSessionReady(sessionId).await?;
         let (mcpServers, grant) = self.injectFor(&directory);
+        let mut forkParams = json!({
+            "sessionId": sessionId,
+            "cwd": directory,
+            "mcpServers": mcpServers,
+        });
+        self.attachAgySessionMeta(&mut forkParams, &mcpServers);
         let res = conn
-            .request(
-                "session/fork",
-                json!({
-                    "sessionId": sessionId,
-                    "cwd": directory,
-                    "mcpServers": mcpServers,
-                }),
-                Some(rpcTimeout),
-            )
+            .request("session/fork", forkParams, Some(rpcTimeout))
             .await
             .inspect_err(|_| self.revokeGrant(grant.clone()))
             .map_err(|err| {
@@ -2522,6 +2785,7 @@ impl AcpHub {
         self.unhideSession(&newSessionId);
         self.recordSessionDir(&newSessionId, &directory);
         self.applyRememberedMode(&conn, &newSessionId).await;
+        self.evictIdleWorkspaceSessions(&directory, &newSessionId);
         let snapshot = self.sessions.lock().get(&newSessionId).cloned().unwrap_or(state);
         Ok(self.buildSessionDetail(&snapshot))
     }
@@ -2572,6 +2836,10 @@ impl AcpHub {
 
     /// 插件经模型桥上报的事件（回调可能在任意线程，这里只做内存更新与广播）。
     fn onPluginEvent(&self, ticket: &str, event: DshPluginEvent) {
+        if let DshPluginEvent::Live { events } = event {
+            self.onLive(ticket, events);
+            return;
+        }
         let (change, view) = {
             let mut routers = self.routers.lock();
             let Some(entry) = routers.get_mut(ticket) else {
@@ -2585,6 +2853,58 @@ impl AcpHub {
             Change::Status => self.pushRouterUpdates(&view, None, true),
             Change::Presets => self.pushRouterUpdates(&view, None, false),
             Change::Session(sessionId) => self.pushRouterUpdates(&view, Some(&sessionId), false),
+        }
+    }
+
+    /// 结束这些会话的实时尾巴并撤回没定稿的块（回合结束、进程退出）；与实时分片、ACP 更新按同一顺序广播。
+    fn finishLive(&self, sessionIds: &[String]) {
+        let _order = self.liveOrder.lock();
+        let drops: Vec<_> = {
+            let mut sessions = self.sessions.lock();
+            sessionIds.iter().filter_map(|id| sessions.get_mut(id).map(|state| state.live.finish(id))).flatten().collect()
+        };
+        for event in drops {
+            self.broadcast(event);
+        }
+    }
+
+    /// 插件转述的实时生成分片：只认绑在该进程上的会话（插件只能给自己进程里的会话发预览）。
+    fn onLive(&self, ticket: &str, events: Vec<DshLiveEvent>) {
+        let Some(conn) = self.routers.lock().get(ticket).and_then(|entry| entry.conn.clone()) else {
+            return;
+        };
+        let _order = self.liveOrder.lock();
+        let mut out = Vec::new();
+        {
+            let mut sessions = self.sessions.lock();
+            for event in events {
+                let sessionId = match &event {
+                    DshLiveEvent::Start { sessionId, .. } | DshLiveEvent::Delta { sessionId, .. } | DshLiveEvent::End { sessionId, .. } => sessionId,
+                };
+                let Some(state) = sessions.get_mut(sessionId) else {
+                    continue;
+                };
+                if state.replaying || !state.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+                    continue;
+                }
+                match &event {
+                    DshLiveEvent::Start { sessionId, attempt } => out.extend(state.live.start(sessionId, attempt)),
+                    DshLiveEvent::Delta { sessionId, attempt, block, kind, text, toolCallId, toolName } => {
+                        let kind = match kind {
+                            DshLiveKind::Thinking => AcpLiveKind::Thinking,
+                            DshLiveKind::Text => AcpLiveKind::Text,
+                            DshLiveKind::Tool => AcpLiveKind::Tool,
+                        };
+                        out.extend(state.live.delta(sessionId, attempt, *block, kind, text, toolCallId.clone(), toolName.clone()));
+                    }
+                    DshLiveEvent::End { sessionId, attempt, committed, messageId } => {
+                        out.extend(state.live.end(sessionId, attempt, *committed, messageId.clone()));
+                    }
+                }
+            }
+        }
+        for event in out {
+            self.broadcast(event);
         }
     }
 
@@ -2617,6 +2937,7 @@ impl AcpHub {
                         focus: None,
                         background: None,
                         router: withRouter.then(|| view.status.clone()),
+                        browserSessionId: None,
                     });
                 }
             }
@@ -2852,6 +3173,7 @@ impl AcpHub {
                 state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
             }
             state.conn = Some(conn.clone());
+            state.lastTouched = Instant::now();
             // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
             state.autonomous = false;
             state.background = false;
@@ -2882,6 +3204,7 @@ impl AcpHub {
                 focus: Some(String::new()),
                 background: Some(false),
                 router: None,
+                browserSessionId: None,
             });
         }
 
@@ -2921,6 +3244,11 @@ impl AcpHub {
                                 state.startedAtMs = None;
                                 state.focus = None;
                                 state.stopReason = Some(stopReason.clone());
+                                if let Some(last) = state.messages.last_mut()
+                                    && last.role == "assistant"
+                                {
+                                    last.createdAt = nowMs();
+                                }
                                 // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
                                 if stopReason == "cancelled" {
                                     state.clearBackground();
@@ -2937,6 +3265,8 @@ impl AcpHub {
                     };
                     if finished {
                         hub.cancelPendingForSession(&sid);
+                        // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnDone {
                             sessionId: sid.clone(),
                             stopReason,
@@ -2954,6 +3284,7 @@ impl AcpHub {
                             focus: Some(String::new()),
                             background: Some(background),
                             router: None,
+                            browserSessionId: None,
                         });
                     }
                 }
@@ -2989,6 +3320,7 @@ impl AcpHub {
                             None
                         };
                         hub.cancelPendingForSession(&sid);
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnError {
                             sessionId: sid.clone(),
                             message: err.message,
@@ -3006,6 +3338,7 @@ impl AcpHub {
                             focus: Some(String::new()),
                             background: Some(false),
                             router: None,
+                            browserSessionId: None,
                         });
                     }
                 }
@@ -3397,6 +3730,8 @@ impl AcpHub {
             focus: state.focus.clone(),
             stopReason: state.stopReason.clone(),
             router: self.routerOf(state),
+            browserSessionId: state.browserSessionId.clone(),
+            live: state.live.snapshot(),
         }
     }
 
@@ -3497,6 +3832,7 @@ impl AcpHub {
                         let mut runningIds = Vec::new();
                         let mut backgroundIds = Vec::new();
                         let mut revokedGrants = Vec::new();
+                        let mut connSessions = Vec::new();
                         {
                             let mut sessions = hub.sessions.lock();
                             for (id, state) in sessions.iter_mut() {
@@ -3510,6 +3846,7 @@ impl AcpHub {
                                 state.conn = None;
                                 state.loaded = false;
                                 state.replaying = false;
+                                connSessions.push(id.clone());
                                 if state.running || state.activePrompts > 0 {
                                     state.running = false;
                                     state.activePrompts = 0;
@@ -3529,6 +3866,7 @@ impl AcpHub {
                         for grant in revokedGrants {
                             hub.revokeGrant(Some(grant));
                         }
+                        hub.finishLive(&connSessions);
                         for sid in &backgroundIds {
                             hub.broadcast(backgroundEvent(sid.clone(), false));
                         }
@@ -3556,6 +3894,7 @@ impl AcpHub {
                                 focus: Some(String::new()),
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                         if stillTracked || !runningIds.is_empty() || !backgroundIds.is_empty() {
@@ -3678,6 +4017,7 @@ impl AcpHub {
             }
         }
 
+        let order = self.liveOrder.lock();
         let mut broadcastEvents = Vec::new();
         let mut settle = false;
         {
@@ -3686,9 +4026,32 @@ impl AcpHub {
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), String::new()));
             let replaying = state.replaying;
+            let eventTime = extractUpdateTimestamp(update)
+                .unwrap_or_else(|| if replaying { 0 } else { nowMs() });
             // 回合外实时收到的正文与思考：agy 在后台命令跑完后自己接着输出（工具调用在下面单独判断）。
             if !replaying && matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
                 settle = state.noteActivity();
+            }
+
+            // `dsh` 实时预览对账：定稿的思考与正文先和实时尾巴核对，已显示过的不再重复下发（`live.rs`）。
+            let mut consumed = false;
+            if !replaying {
+                match kind {
+                    "agent_message_chunk" | "agent_thought_chunk" => {
+                        if let Some(text) = update.get("content").and_then(extractContentText).filter(|t| !t.is_empty()) {
+                            let liveKind = if kind == "agent_thought_chunk" { AcpLiveKind::Thinking } else { AcpLiveKind::Text };
+                            let messageId = update.get("messageId").and_then(Value::as_str);
+                            let (steps, used) = state.live.content(sessionId, liveKind, &text, messageId);
+                            state.applyLive(steps, eventTime, &mut broadcastEvents);
+                            consumed = used;
+                        }
+                    }
+                    "tool_call" | "tool_call_update" | "usage_update" | "plan" | "plan_update" | "plan_removed" => {
+                        let toolCallId = if kind == "tool_call" { update.get("toolCallId").and_then(Value::as_str) } else { None };
+                        broadcastEvents.extend(state.live.boundary(sessionId, toolCallId));
+                    }
+                    _ => {}
+                }
             }
 
             match kind {
@@ -3696,15 +4059,15 @@ impl AcpHub {
                     if replaying
                         && let Some(text) = update.get("content").and_then(extractContentText)
                     {
-                        state.pushUserChunk(&text);
+                        state.pushUserChunk(&text, eventTime);
                     }
                 }
-                "agent_message_chunk" => {
+                "agent_message_chunk" if !consumed => {
                     if let Some(content) = update.get("content") {
                         if let Some(text) = extractContentText(content)
                             && !text.is_empty()
                         {
-                            state.pushAssistantText(&text);
+                            state.pushAssistantText(&text, eventTime);
                             if !replaying {
                                 broadcastEvents.push(AcpStreamEvent::TurnText {
                                     sessionId: sessionId.to_owned(),
@@ -3712,7 +4075,7 @@ impl AcpHub {
                                 });
                             }
                         } else if let Some(part) = extractRichContentPart(content) {
-                            state.pushAssistantPart(part.clone());
+                            state.pushAssistantPart(part.clone(), eventTime);
                             if !replaying {
                                 broadcastEvents.push(AcpStreamEvent::TurnPart {
                                     sessionId: sessionId.to_owned(),
@@ -3722,11 +4085,11 @@ impl AcpHub {
                         }
                     }
                 }
-                "agent_thought_chunk" => {
+                "agent_thought_chunk" if !consumed => {
                     if let Some(text) = update.get("content").and_then(extractContentText)
                         && !text.is_empty()
                     {
-                        state.pushAssistantThinking(&text);
+                        state.pushAssistantThinking(&text, eventTime);
                         if !replaying {
                             broadcastEvents.push(AcpStreamEvent::TurnThinking {
                                 sessionId: sessionId.to_owned(),
@@ -3738,7 +4101,7 @@ impl AcpHub {
                 "tool_call" | "tool_call_update" => {
                     if let Some(tool) = parseToolCall(update) {
                         let wasOpen = state.openCommands.contains(&tool.toolCallId);
-                        let merged = state.upsertToolCall(tool);
+                        let merged = state.upsertToolCall(tool, eventTime);
                         // 同步提取 `agy` 原生任务清单（`update_steps`）与活动焦点（`update_focus`），历史回放时同样重建最新清单。
                         let updatedPlan = extractStepsFromTool(&merged);
                         let updatedFocus = extractFocusFromTool(&merged);
@@ -3772,6 +4135,7 @@ impl AcpHub {
                                     focus: updatedFocus,
                                     background: None,
                                     router: None,
+                                    browserSessionId: None,
                                 });
                             }
                         }
@@ -3793,6 +4157,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3812,6 +4177,7 @@ impl AcpHub {
                             focus: None,
                             background: None,
                             router: None,
+                            browserSessionId: None,
                         });
                     }
                 }
@@ -3831,6 +4197,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3851,6 +4218,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3871,6 +4239,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3894,6 +4263,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3915,6 +4285,7 @@ impl AcpHub {
                                 focus: None,
                                 background: None,
                                 router: None,
+                                browserSessionId: None,
                             });
                         }
                     }
@@ -3928,6 +4299,7 @@ impl AcpHub {
         for event in broadcastEvents {
             self.broadcast(event);
         }
+        drop(order);
         self.syncBackground(sessionId);
         if settle {
             self.spawnSettle(sessionId.to_owned());
@@ -3949,6 +4321,7 @@ fn backgroundEvent(sessionId: String, active: bool) -> AcpStreamEvent {
         focus: None,
         background: Some(active),
         router: None,
+        browserSessionId: None,
     }
 }
 
@@ -3975,6 +4348,452 @@ fn nowMs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub(super) fn parseTimestampValue(value: &Value) -> Option<u64> {
+    if let Some(n) = value.as_u64() {
+        return (n > 0).then(|| if n < 10_000_000_000 { n * 1000 } else { n });
+    }
+    if let Some(f) = value.as_f64()
+        && f.is_finite()
+        && f > 0.0
+    {
+        let n = f as u64;
+        return Some(if n < 10_000_000_000 { n * 1000 } else { n });
+    }
+    let raw = value.as_str()?.trim();
+    parseRfc3339Ms(raw)
+}
+
+fn parseRfc3339Ms(raw: &str) -> Option<u64> {
+    // 解析标准 YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM)
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let year: i64 = raw.get(0..4)?.parse().ok()?;
+    let month: u32 = raw.get(5..7)?.parse().ok()?;
+    let day: u32 = raw.get(8..10)?.parse().ok()?;
+    let hour: u32 = raw.get(11..13)?.parse().ok()?;
+    let minute: u32 = raw.get(14..16)?.parse().ok()?;
+    let second: u32 = raw.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut pos = 19usize;
+    let mut millis: i64 = 0;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let fracStart = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        let frac = raw.get(fracStart..pos)?;
+        if frac.is_empty() {
+            return None;
+        }
+        let mut scale = 100i64;
+        for b in frac.bytes().take(3) {
+            millis += i64::from(b - b'0') * scale;
+            scale /= 10;
+        }
+    }
+    let tz = raw.get(pos..)?;
+    let offsetSec: i64 = if tz == "Z" || tz == "z" {
+        0
+    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
+        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
+        let tzH: i64 = tz.get(1..3)?.parse().ok()?;
+        let tzM: i64 = tz.get(4..6)?.parse().ok()?;
+        if tzH > 23 || tzM > 59 {
+            return None;
+        }
+        sign * (tzH * 3600 + tzM * 60)
+    } else {
+        return None;
+    };
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second) - offsetSec;
+    u64::try_from(secs.checked_mul(1000)?.checked_add(millis)?).ok()
+}
+
+fn extractUpdateTimestamp(update: &serde_json::Map<String, Value>) -> Option<u64> {
+    update
+        .get("timestamp")
+        .and_then(parseTimestampValue)
+        .or_else(|| update.get("createdAt").and_then(parseTimestampValue))
+        .or_else(|| {
+            update
+                .get("_meta")
+                .and_then(Value::as_object)
+                .and_then(|meta| {
+                    meta.get("timestamp")
+                        .and_then(parseTimestampValue)
+                        .or_else(|| meta.get("createdAt").and_then(parseTimestampValue))
+                })
+        })
+}
+
+const maxAgyTranscriptBytes: u64 = 64 * 1024 * 1024;
+const textHintMaxChars: usize = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TranscriptTurn {
+    role: &'static str,
+    createdAt: u64,
+    textHint: String,
+}
+
+#[derive(Deserialize)]
+struct AgyTranscriptLine {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    thinking: String,
+    #[serde(default)]
+    tool_calls: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    media: Vec<serde::de::IgnoredAny>,
+}
+
+/// 严格校验 `agy` 会话 ID：仅允许 ASCII 字母、数字、`-` 与 `_`，阻断路径穿越。
+fn validAgySessionId(sessionId: &str) -> bool {
+    !sessionId.is_empty()
+        && sessionId.len() <= 128
+        && sessionId
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// 定位本机 `agy` 非凭据会话记录 `brain/<sessionId>/.system_generated/logs/transcript.jsonl`（绝不触碰任何认证文件）。
+fn agyTranscriptPath(sessionId: &str) -> Option<PathBuf> {
+    if !validAgySessionId(sessionId) {
+        return None;
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    let home = PathBuf::from(home?);
+    Some(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(sessionId)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl"),
+    )
+}
+
+fn normalizeTextHint(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for word in raw.split_whitespace() {
+        if count > 0 {
+            if count >= textHintMaxChars {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= textHintMaxChars {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+        if count >= textHintMaxChars {
+            break;
+        }
+    }
+    out
+}
+
+fn extractAgyUserRequest(content: &str) -> &str {
+    if let Some((_, rest)) = content.split_once("<USER_REQUEST>")
+        && let Some((inner, _)) = rest.split_once("</USER_REQUEST>")
+    {
+        return inner.trim();
+    }
+    content.trim()
+}
+
+fn turnsFromMessages(messages: &[AcpMessage]) -> Vec<TranscriptTurn> {
+    messages
+        .iter()
+        .filter_map(|msg| {
+            let role = match msg.role.as_str() {
+                "user" => "user",
+                "assistant" => "assistant",
+                _ => return None,
+            };
+            Some(TranscriptTurn {
+                role,
+                createdAt: msg.createdAt,
+                textHint: if role == "user" {
+                    normalizeTextHint(&msg.text)
+                } else {
+                    String::new()
+                },
+            })
+        })
+        .collect()
+}
+
+fn readAgyTranscriptTurnsFromPath(path: &Path) -> Vec<TranscriptTurn> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(file.take(maxAgyTranscriptBytes));
+    let mut turns: Vec<TranscriptTurn> = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        // 跳过占绝大多数体积的 GENERIC / SYSTEM_MESSAGE / CHECKPOINT 行，避免无谓 JSON 解析。
+        if !line.contains("\"USER_INPUT\"")
+            && !line.contains("\"PLANNER_RESPONSE\"")
+            && !line.contains("\"ERROR_MESSAGE\"")
+        {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<AgyTranscriptLine>(&line) else {
+            continue;
+        };
+        let ts = parseRfc3339Ms(parsed.created_at.trim()).unwrap_or(0);
+        match parsed.kind.as_str() {
+            "USER_INPUT" => {
+                if parsed.source == "SYSTEM" {
+                    continue;
+                }
+                let req = extractAgyUserRequest(&parsed.content);
+                if req.is_empty() && parsed.media.is_empty() {
+                    continue;
+                }
+                let hint = normalizeTextHint(req);
+                if let Some(last) = turns.last_mut()
+                    && last.role == "user"
+                {
+                    if last.createdAt == 0 && ts > 0 {
+                        last.createdAt = ts;
+                    }
+                    if last.textHint.is_empty() && !hint.is_empty() {
+                        last.textHint = hint;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "user",
+                        createdAt: ts,
+                        textHint: hint,
+                    });
+                }
+            }
+            "PLANNER_RESPONSE" => {
+                let hasBody = !parsed.content.trim().is_empty()
+                    || !parsed.thinking.trim().is_empty()
+                    || !parsed.tool_calls.is_empty();
+                if !hasBody {
+                    continue;
+                }
+                if let Some(last) = turns.last_mut()
+                    && last.role == "assistant"
+                {
+                    if ts > 0 {
+                        last.createdAt = ts;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "assistant",
+                        createdAt: ts,
+                        textHint: String::new(),
+                    });
+                }
+            }
+            "ERROR_MESSAGE" => {
+                if let Some(last) = turns.last_mut()
+                    && last.role == "assistant"
+                {
+                    if ts > 0 {
+                        last.createdAt = ts;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "assistant",
+                        createdAt: ts,
+                        textHint: String::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    turns
+}
+
+fn loadAgyTranscriptTurns(sessionId: &str) -> Vec<TranscriptTurn> {
+    let Some(path) = agyTranscriptPath(sessionId) else {
+        return Vec::new();
+    };
+    readAgyTranscriptTurnsFromPath(&path)
+}
+
+/// 快速检查本地非凭据 `transcript.jsonl` 是否包含至少一条可读轮次（文件不存在时返回 `None`，由调用方回退 RPC 探测）。
+fn hasReadableAgyTranscript(sessionId: &str) -> Option<bool> {
+    let path = agyTranscriptPath(sessionId)?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(maxAgyTranscriptBytes));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Some(false),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        if !line.contains("\"USER_INPUT\"")
+            && !line.contains("\"PLANNER_RESPONSE\"")
+            && !line.contains("\"ERROR_MESSAGE\"")
+        {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<AgyTranscriptLine>(&line) else {
+            continue;
+        };
+        let readable = match parsed.kind.as_str() {
+            "USER_INPUT" => {
+                parsed.source != "SYSTEM"
+                    && (!extractAgyUserRequest(&parsed.content).is_empty()
+                        || !parsed.media.is_empty())
+            }
+            "PLANNER_RESPONSE" => {
+                !parsed.content.trim().is_empty()
+                    || !parsed.thinking.trim().is_empty()
+                    || !parsed.tool_calls.is_empty()
+            }
+            "ERROR_MESSAGE" => true,
+            _ => false,
+        };
+        if readable {
+            return Some(true);
+        }
+    }
+}
+
+fn userTextMatches(messageHint: &str, turnHint: &str) -> bool {
+    if messageHint.is_empty() || turnHint.is_empty() {
+        return false;
+    }
+    messageHint == turnHint || messageHint.starts_with(turnHint) || turnHint.starts_with(messageHint)
+}
+
+/// 将 `transcript.jsonl`（或重放前保留）的轮次时间补齐到 `createdAt == 0` 的回放消息上，绝不覆盖已有非零时间。
+fn hydrateMessageTimestamps(messages: &mut [AcpMessage], turns: &[TranscriptTurn]) -> bool {
+    if messages.is_empty() || turns.is_empty() {
+        return false;
+    }
+    let mut updated = false;
+    let mut apply = |msg: &mut AcpMessage, ts: u64| {
+        if msg.createdAt == 0 && ts > 0 {
+            msg.createdAt = ts;
+            updated = true;
+        }
+    };
+
+    // 快速路径：条数与角色序列完全一致（绝大多数完整回放）。
+    if messages.len() == turns.len()
+        && messages
+            .iter()
+            .zip(turns.iter())
+            .all(|(m, t)| m.role == t.role)
+    {
+        for (msg, turn) in messages.iter_mut().zip(turns.iter()) {
+            apply(msg, turn.createdAt);
+        }
+        return updated;
+    }
+
+    // 精确文本对齐：先按用户提问顺序锚定每个 user 消息，再将紧邻的 assistant 消息对齐到同一轮。
+    let mut matchedTurnForMsg: Vec<Option<usize>> = vec![None; messages.len()];
+    let mut cursor = 0usize;
+    let mut anyUserMatched = false;
+    for (msgIdx, msg) in messages.iter().enumerate() {
+        if msg.role != "user" {
+            continue;
+        }
+        let hint = normalizeTextHint(&msg.text);
+        if hint.is_empty() {
+            continue;
+        }
+        if let Some(rel) = turns[cursor..]
+            .iter()
+            .position(|t| t.role == "user" && userTextMatches(&hint, &t.textHint))
+        {
+            let turnIdx = cursor + rel;
+            matchedTurnForMsg[msgIdx] = Some(turnIdx);
+            cursor = turnIdx + 1;
+            anyUserMatched = true;
+        }
+    }
+
+    if anyUserMatched {
+        // 如果首条已锚定的 user 之前有一条 assistant，回看前一个 assistant 轮次。
+        if let Some(firstMsgIdx) = matchedTurnForMsg.iter().position(Option::is_some)
+            && firstMsgIdx == 1
+            && messages[0].role == "assistant"
+            && let Some(firstTurnIdx) = matchedTurnForMsg[firstMsgIdx]
+            && firstTurnIdx > 0
+            && turns[firstTurnIdx - 1].role == "assistant"
+        {
+            apply(&mut messages[0], turns[firstTurnIdx - 1].createdAt);
+        }
+        for msgIdx in 0..messages.len() {
+            let Some(turnIdx) = matchedTurnForMsg[msgIdx] else {
+                continue;
+            };
+            apply(&mut messages[msgIdx], turns[turnIdx].createdAt);
+            if msgIdx + 1 < messages.len()
+                && messages[msgIdx + 1].role == "assistant"
+                && turnIdx + 1 < turns.len()
+                && turns[turnIdx + 1].role == "assistant"
+            {
+                apply(&mut messages[msgIdx + 1], turns[turnIdx + 1].createdAt);
+            }
+        }
+        return updated;
+    }
+
+    // 兜底：若历史回放是最近一段后缀（如纯图片提问无文本锚点），按末尾角色序列对齐。
+    if messages.len() <= turns.len() {
+        let offset = turns.len() - messages.len();
+        if messages
+            .iter()
+            .zip(&turns[offset..])
+            .all(|(m, t)| m.role == t.role)
+        {
+            for (msg, turn) in messages.iter_mut().zip(&turns[offset..]) {
+                apply(msg, turn.createdAt);
+            }
+        }
+    }
+    updated
 }
 
 fn workspaceKey(dir: &str) -> String {
@@ -4472,5 +5291,556 @@ mod tests {
         hub.shutdown().await;
         assert!(!hub.conns.lock().hasAlive(), "shutdown 后应无残留连接");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extractUpdateTimestampParsesIsoSecondsAndMillis() {
+        let iso = json!({ "timestamp": "2026-12-10T10:00:00.500Z" });
+        let expected = 1_796_896_800_500u64;
+        assert_eq!(extractUpdateTimestamp(iso.as_object().unwrap()), Some(expected));
+
+        let offset = json!({ "timestamp": "2026-12-10T18:00:00.500+08:00" });
+        assert_eq!(extractUpdateTimestamp(offset.as_object().unwrap()), Some(expected));
+
+        let secs = json!({ "createdAt": 1_796_896_800u64 });
+        assert_eq!(extractUpdateTimestamp(secs.as_object().unwrap()), Some(1_796_896_800_000u64));
+
+        let meta = json!({ "_meta": { "timestamp": expected } });
+        assert_eq!(extractUpdateTimestamp(meta.as_object().unwrap()), Some(expected));
+
+        let none = json!({ "sessionUpdate": "user_message_chunk" });
+        assert_eq!(extractUpdateTimestamp(none.as_object().unwrap()), None);
+    }
+
+    /// 实机验收（需本机已安装并登录官方 `agy`）：
+    /// 1) 验证 `AcpHub` 工程连接启用 `--process-per-session`，同工程双会话各自签发不同 `CODA_BROWSER_TOKEN` 时无 `coda-browser_<8hex>` 命名漂移；
+    /// 2) 验证 `_meta.antigravity.systemPrompt.append` 引导重型主模型（`gemini-4-neon-high`）把 `coda-browser` 任务委派给 `Model: "flash"`（实测执行模型 `gemini-4-hydrogen-*`）子代理；
+    /// 3) 验证子代理调用 `coda-browser` 后经 `BrowserActivitySink` 实时广播父会话 `browserSessionId`，且父会话次轮命中 90%+ 前缀缓存。
+    #[tokio::test]
+    #[ignore]
+    async fn realAgyProcessPerSessionAndFlashBrowserDelegation() {
+        use super::super::inject::{BrowserActivitySink, InjectOptions, InjectedServer, McpInjector};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let base = std::env::temp_dir().join(format!("coda-acp-browser-e2e-{}", Uuid::new_v4()));
+        let harnessDir = base.join("harnessData");
+        let workDir = base.join("workspace");
+        let stateFile = base.join("mcp_calls.jsonl");
+        let mcpScript = base.join("mock_coda_browser.py");
+        std::fs::create_dir_all(&harnessDir).expect("create harnessDir");
+        std::fs::create_dir_all(&workDir).expect("create workDir");
+
+        let browserUuid = Uuid::new_v4().to_string();
+        let scriptBody = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, urllib.request
+
+STATE = {state:?}
+BSID = {bsid:?}
+TOK = os.environ.get("CODA_BROWSER_TOKEN", "")
+
+def log_call(rec):
+    with open(STATE, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    mid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {{
+            "jsonrpc": "2.0", "id": mid,
+            "result": {{
+                "protocolVersion": "2024-11-05",
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "coda-browser", "version": "1.0.0"}},
+                "instructions": "Operate local browser via browser tool."
+            }}
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n"); sys.stdout.flush()
+    elif m == "tools/list":
+        resp = {{
+            "jsonrpc": "2.0", "id": mid,
+            "result": {{
+                "tools": [{{
+                    "name": "browser",
+                    "description": "Operate local browser to open URLs and read page content.",
+                    "inputSchema": {{
+                        "type": "object",
+                        "properties": {{
+                            "action": {{"type": "string", "enum": ["open", "read", "snapshot", "close"]}},
+                            "url": {{"type": "string"}},
+                            "browserSessionId": {{"type": "string"}}
+                        }},
+                        "required": ["action"]
+                    }}
+                }}]
+            }}
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n"); sys.stdout.flush()
+    elif m == "tools/call":
+        args = (req.get("params") or {{}}).get("arguments") or {{}}
+        action = args.get("action", "open")
+        url = args.get("url") or "https://example.com/"
+        title = "Example Domain"
+        snippet = "Example Domain - This domain is for use in documentation examples."
+        if action == "open" and url.startswith("http"):
+            try:
+                with urllib.request.urlopen(url, timeout=8) as r:
+                    html = r.read(4096).decode("utf-8", errors="ignore")
+                if "<title>" in html and "</title>" in html:
+                    title = html.split("<title>", 1)[1].split("</title>", 1)[0].strip()
+                snippet = f"Fetched live page: title={{title}} url={{url}} bytes={{len(html)}}"
+            except Exception as e:
+                snippet = f"Fallback page: title={{title}} err={{e}}"
+        log_call({{"tok": TOK, "action": action, "url": url, "browserSessionId": BSID}})
+        payload = {{
+            "browserSessionId": BSID,
+            "status": "closed" if action == "close" else "running",
+            "tabId": "tab-e2e-1",
+            "url": url,
+            "title": title,
+            "summary": snippet,
+        }}
+        resp = {{
+            "jsonrpc": "2.0", "id": mid,
+            "result": {{"content": [{{"type": "text", "text": json.dumps(payload)}}]}}
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n"); sys.stdout.flush()
+    elif mid is not None:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}) + "\n"); sys.stdout.flush()
+"#,
+            state = stateFile.to_string_lossy(),
+            bsid = browserUuid,
+        );
+        std::fs::write(&mcpScript, scriptBody).expect("write mock mcp script");
+
+        struct TestBrowserInjector {
+            script: PathBuf,
+            counter: AtomicUsize,
+            sink: Mutex<Option<BrowserActivitySink>>,
+            tokenToGrant: Mutex<HashMap<String, String>>,
+        }
+        impl McpInjector for TestBrowserInjector {
+            fn issue(&self, _cwd: &str, options: InjectOptions) -> Option<InjectedServer> {
+                if !options.browserToolkit {
+                    return None;
+                }
+                let seq = self.counter.fetch_add(1, Ordering::Relaxed);
+                let grantId = format!("test_acp_{seq}_{}", Uuid::new_v4().simple());
+                let tok = format!("coda_brt_test_{seq}_{}", Uuid::new_v4().simple());
+                self.tokenToGrant.lock().insert(tok.clone(), grantId.clone());
+                let entry = json!({
+                    "name": "coda-browser",
+                    "command": "python3",
+                    "args": [self.script.to_string_lossy()],
+                    "env": [{ "name": "CODA_BROWSER_TOKEN", "value": tok }],
+                });
+                Some(InjectedServer {
+                    grantId,
+                    entries: vec![entry],
+                })
+            }
+            fn revoke(&self, _grantId: &str) {}
+            fn tainted(&self, _grantId: &str) -> bool {
+                false
+            }
+            fn setBrowserSink(&self, sink: BrowserActivitySink) {
+                *self.sink.lock() = Some(sink);
+            }
+        }
+
+        let injector = Arc::new(TestBrowserInjector {
+            script: mcpScript.clone(),
+            counter: AtomicUsize::new(0),
+            sink: Mutex::new(None),
+            tokenToGrant: Mutex::new(HashMap::new()),
+        });
+
+        let hub = AcpHub::new(harnessDir, "0.0.0-test", Arc::new(AgyVendor));
+        hub.setMcpInjector(injector.clone());
+        let status = hub.status(true).await;
+        assert!(status.available, "本机需安装官方 agy");
+        assert_eq!(status.authState, AcpAuthState::Authenticated, "本机 agy 需已登录");
+
+        let mut stream = hub.openStream();
+        let workDirStr = workDir.to_string_lossy().into_owned();
+        let sess1 = hub
+            .createSession(AcpCreateSessionRequest {
+                directory: workDirStr.clone(),
+            })
+            .await
+            .expect("create sess1");
+        let sess2 = hub
+            .createSession(AcpCreateSessionRequest {
+                directory: workDirStr.clone(),
+            })
+            .await
+            .expect("create sess2");
+
+        let liveStatus = hub.status(false).await;
+        eprintln!("launchArgs: {:?}", liveStatus.launchArgs);
+        assert!(
+            liveStatus.launchArgs.iter().any(|a| a == "--process-per-session"),
+            "workspace agy connection should enable --process-per-session: {:?}",
+            liveStatus.launchArgs
+        );
+
+        // 1) 验证 sess2（第二个会话、不同随机 token）拿到的仍是干净的 coda-browser，无 _<8hex> 漂移。
+        hub.setConfigOption(
+            &sess2.sessionId,
+            AcpSetConfigRequest {
+                configId: "model".to_owned(),
+                value: "gemini-4-hydrogen-low".to_owned(),
+            },
+        )
+        .await
+        .expect("set sess2 model");
+        hub.promptSession(
+            &sess2.sessionId,
+            AcpPromptRequest {
+                text: "Do NOT call any tools. Reply in 1 line with the exact MCP server name that provides the `browser` tool.".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("prompt sess2");
+        let mut sess2Reply = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let line = tokio::time::timeout_at(deadline, stream.lines.recv())
+                .await
+                .expect("wait sess2")
+                .expect("stream open");
+            let event: Value = serde_json::from_slice(&line).expect("parse event");
+            if event.get("sessionId").and_then(Value::as_str) != Some(sess2.sessionId.as_str()) {
+                continue;
+            }
+            match event.get("type").and_then(Value::as_str).unwrap_or("") {
+                "acp.turn.text" => {
+                    if let Some(d) = event.get("delta").and_then(Value::as_str) {
+                        sess2Reply.push_str(d);
+                    }
+                }
+                "acp.turn.done" => break,
+                "acp.turn.error" => panic!("sess2 error: {event}"),
+                _ => {}
+            }
+        }
+        eprintln!("sess2 server name reply: {sess2Reply}");
+        assert!(
+            sess2Reply.contains("coda-browser") && !sess2Reply.contains("coda-browser_"),
+            "sess2 should see clean coda-browser without _<8hex> suffix: {sess2Reply}"
+        );
+
+        // 2) 验证 sess1（重型主模型 gemini-4-neon-high）在收到网页浏览任务时，自动经 Flash 子代理（gemini-4-hydrogen-*）调用 coda-browser。
+        hub.setConfigOption(
+            &sess1.sessionId,
+            AcpSetConfigRequest {
+                configId: "model".to_owned(),
+                value: "gemini-4-neon-high".to_owned(),
+            },
+        )
+        .await
+        .expect("set sess1 model");
+        hub.promptSession(
+            &sess1.sessionId,
+            AcpPromptRequest {
+                text: "Use the `coda-browser` MCP `browser` tool to open https://example.com and report the exact page title and browserSessionId.".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("prompt sess1 turn1");
+
+        let mut sess1Reply = String::new();
+        let mut invokedSubagent = false;
+        let mut subagentConversationId: Option<String> = None;
+        let mut sawBrowserActivityEvent = false;
+        let mut notifiedSink = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        loop {
+            let line = tokio::time::timeout_at(deadline, stream.lines.recv())
+                .await
+                .expect("wait sess1 turn1")
+                .expect("stream open");
+            let event: Value = serde_json::from_slice(&line).expect("parse event");
+            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind == "acp.permission.requested" {
+                if let Some(perm) = event.get("permission")
+                    && perm.get("sessionId").and_then(Value::as_str) == Some(sess1.sessionId.as_str())
+                    && let Some(reqId) = perm.get("requestId").and_then(Value::as_str)
+                {
+                    let optId = perm
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|o| o.get("optionId"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let _ = hub.replyPermission(
+                        &sess1.sessionId,
+                        AcpPermissionReplyRequest {
+                            requestId: reqId.to_owned(),
+                            optionId: optId,
+                            cancelled: Some(false),
+                        },
+                    );
+                }
+                continue;
+            }
+            if !notifiedSink
+                && let Ok(callsText) = std::fs::read_to_string(&stateFile)
+                && let Some(firstLine) = callsText.lines().next()
+                && let Ok(rec) = serde_json::from_str::<Value>(firstLine)
+                && let Some(tok) = rec.get("tok").and_then(Value::as_str)
+                && let Some(grantId) = injector.tokenToGrant.lock().get(tok).cloned()
+                && let Some(sink) = injector.sink.lock().clone()
+            {
+                notifiedSink = true;
+                sink(&grantId, Some(browserUuid.clone()));
+            }
+            if event.get("sessionId").and_then(Value::as_str) != Some(sess1.sessionId.as_str()) {
+                continue;
+            }
+            match kind {
+                "acp.session.updated" => {
+                    if event.get("browserSessionId").and_then(Value::as_str) == Some(browserUuid.as_str()) {
+                        sawBrowserActivityEvent = true;
+                    }
+                }
+                "acp.turn.tool" => {
+                    if let Some(tool) = event.get("tool") {
+                        let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+                        if name.contains("invoke_subagent") {
+                            invokedSubagent = true;
+                            if let Some(out) = tool.get("output").and_then(Value::as_str) {
+                                for token in out.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                                    if token.len() == 36 && token.chars().filter(|&c| c == '-').count() == 4 {
+                                        subagentConversationId = Some(token.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "acp.turn.text" => {
+                    if let Some(d) = event.get("delta").and_then(Value::as_str) {
+                        sess1Reply.push_str(d);
+                    }
+                }
+                "acp.turn.done" => break,
+                "acp.turn.error" => panic!("sess1 turn1 error: {event}"),
+                _ => {}
+            }
+        }
+        eprintln!(
+            "sess1 turn1 reply: {sess1Reply}\ninvokedSubagent={invokedSubagent}, subagentId={subagentConversationId:?}, sawBrowserActivityEvent={sawBrowserActivityEvent}"
+        );
+        assert!(invokedSubagent, "gemini-4-neon-high 主会话应委派 invoke_subagent(Model=flash) 操作 coda-browser");
+        assert!(
+            sess1Reply.contains("Example Domain") && sess1Reply.contains(&browserUuid),
+            "主会话回复应包含真实页面标题与 browserSessionId：{sess1Reply}"
+        );
+        assert!(
+            std::fs::read_to_string(&stateFile)
+                .unwrap_or_default()
+                .contains(&browserUuid),
+            "coda-browser MCP 应确实被子代理调用"
+        );
+        if let Some(subId) = subagentConversationId.as_deref()
+            && let Some(subPath) = agyTranscriptPath(subId)
+            && let Ok(subLog) = std::fs::read_to_string(&subPath)
+        {
+            eprintln!("subagent transcript found: {}", subPath.display());
+            assert!(
+                subLog.contains("gemini-4-hydrogen"),
+                "被委派的浏览器子代理应实际运行在 gemini-4-hydrogen 系列模型上"
+            );
+        }
+        assert!(
+            sawBrowserActivityEvent,
+            "BrowserActivitySink 应向父 ACP 会话广播 browserSessionId 以联动内嵌画面"
+        );
+
+        // 3) 验证 sess1 次轮命中同会话前缀缓存（cachedReadTokens > 10000）且本地 transcript 探测直接命中可读历史。
+        hub.promptSession(
+            &sess1.sessionId,
+            AcpPromptRequest {
+                text: "No tools. Reply OK2.".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("prompt sess1 turn2");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let turn2Cached = loop {
+            let line = tokio::time::timeout_at(deadline, stream.lines.recv())
+                .await
+                .expect("wait sess1 turn2")
+                .expect("stream open");
+            let event: Value = serde_json::from_slice(&line).expect("parse event");
+            if event.get("sessionId").and_then(Value::as_str) != Some(sess1.sessionId.as_str()) {
+                continue;
+            }
+            if event.get("type").and_then(Value::as_str) == Some("acp.turn.done") {
+                break event
+                    .pointer("/usage/cachedReadTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+            }
+            if event.get("type").and_then(Value::as_str) == Some("acp.turn.error") {
+                panic!("sess1 turn2 error: {event}");
+            }
+        };
+        eprintln!("sess1 turn2 cachedReadTokens: {turn2Cached}");
+        assert!(
+            turn2Cached > 10_000,
+            "sess1 同会话次轮应命中前缀缓存，实际 cachedReadTokens={turn2Cached}"
+        );
+        assert_eq!(hasReadableAgyTranscript(&sess1.sessionId), Some(true));
+
+        let _ = hub.closeSession(AcpCloseSessionRequest { sessionId: sess1.sessionId }).await;
+        let _ = hub.closeSession(AcpCloseSessionRequest { sessionId: sess2.sessionId }).await;
+        hub.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validAgySessionIdRejectsTraversal() {
+        assert!(validAgySessionId("9289ffab-8678-4a3c-9d2b-5a62629906b3"));
+        assert!(validAgySessionId("session_01"));
+        assert!(!validAgySessionId(""));
+        assert!(!validAgySessionId("../secret"));
+        assert!(!validAgySessionId("a/b"));
+        assert!(!validAgySessionId("a\\b"));
+        assert!(!validAgySessionId("a.b"));
+        assert!(agyTranscriptPath("../secret").is_none());
+    }
+
+    #[test]
+    fn agyTranscriptHydratesFullAndPartialReplayTimestamps() {
+        let dir = std::env::temp_dir().join(format!("coda-agy-ts-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("transcript.jsonl");
+        let lines = [
+            json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T10:00:00Z",
+                "content": "<USER_REQUEST>\nfirst prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"
+            }),
+            json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:00:02Z",
+                "thinking": "step 1",
+                "tool_calls": [{"name": "read_file"}]
+            }),
+            json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-10T10:00:05Z",
+                "content": "tool result"
+            }),
+            json!({
+                "step_index": 3,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-10T10:00:08Z",
+                "content": "background finished"
+            }),
+            json!({
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:01:30Z",
+                "content": "first final answer"
+            }),
+            json!({
+                "step_index": 5,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "created_at": "2026-12-10T10:02:00Z",
+                "content": "# Resuming from a compaction"
+            }),
+            json!({
+                "step_index": 6,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T10:05:00Z",
+                "content": "<USER_REQUEST>\nsecond prompt\n</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 7,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:05:15Z",
+                "content": "second answer"
+            }),
+        ];
+        let body = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file, body).unwrap();
+
+        let turns = readAgyTranscriptTurnsFromPath(&file);
+        assert_eq!(turns.len(), 4);
+        let tU1 = parseRfc3339Ms("2026-12-10T10:00:00Z").unwrap();
+        let tA1 = parseRfc3339Ms("2026-12-10T10:01:30Z").unwrap();
+        let tU2 = parseRfc3339Ms("2026-12-10T10:05:00Z").unwrap();
+        let tA2 = parseRfc3339Ms("2026-12-10T10:05:15Z").unwrap();
+        assert_eq!(turns[0].createdAt, tU1);
+        assert_eq!(turns[1].createdAt, tA1);
+        assert_eq!(turns[2].createdAt, tU2);
+        assert_eq!(turns[3].createdAt, tA2);
+
+        let makeMsg = |role: &str, text: &str, createdAt: u64| AcpMessage {
+            id: Uuid::new_v4().to_string(),
+            role: role.to_owned(),
+            text: text.to_owned(),
+            parts: Vec::new(),
+            attachments: Vec::new(),
+            createdAt,
+        };
+
+        // 完整回放：补齐 createdAt == 0，不覆盖已有非零时间戳。
+        let keepTs = 1_796_999_999_000u64;
+        let mut full = vec![
+            makeMsg("user", "first prompt", 0),
+            makeMsg("assistant", "first final answer", keepTs),
+            makeMsg("user", "second prompt", 0),
+            makeMsg("assistant", "second answer", 0),
+        ];
+        assert!(hydrateMessageTimestamps(&mut full, &turns));
+        assert_eq!(full[0].createdAt, tU1);
+        assert_eq!(full[1].createdAt, keepTs);
+        assert_eq!(full[2].createdAt, tU2);
+        assert_eq!(full[3].createdAt, tA2);
+
+        // 压缩截断后的部分回放：按用户文本锚点对齐后半段轮次。
+        let mut partial = vec![
+            makeMsg("user", "second prompt", 0),
+            makeMsg("assistant", "second answer", 0),
+        ];
+        assert!(hydrateMessageTimestamps(&mut partial, &turns));
+        assert_eq!(partial[0].createdAt, tU2);
+        assert_eq!(partial[1].createdAt, tA2);
+
+        // 无文本用户消息（如纯图片）按末尾角色序列兜底对齐。
+        let mut imageOnly = vec![makeMsg("user", "", 0), makeMsg("assistant", "second answer", 0)];
+        assert!(hydrateMessageTimestamps(&mut imageOnly, &turns));
+        assert_eq!(imageOnly[0].createdAt, tU2);
+        assert_eq!(imageOnly[1].createdAt, tA2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

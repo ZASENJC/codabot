@@ -5,7 +5,7 @@ import type { PrimaryEntryId } from "./productModules";
 // ⌘ = / - / 0 缩放，Harness 沿用其 Code 页的 ⌘⇧] / ⌘⇧[ 与 Ctrl+Tab 切换会话、⌘⇧D 变更面板、Ctrl+` 终端面板、⌘\ 收放右栏。
 // 按键代号沿用画布快捷键写法（Meta+KeyK、Ctrl+Shift+BracketRight，多个用 " / " 隔开），默认值按平台在载入时确定。
 // 宿主统一监听并按当前一级入口分发（apps/desktop/web/src/lib/appShortcuts.ts），模块只经宿主 useMenuCommand 接收命令，不自行监听这些按键。
-const isMac = (globalThis as { navigator?: { platform?: string } }).navigator?.platform?.includes("Mac") ?? false;
+const isMac = /mac/i.test((globalThis as { navigator?: { platform?: string } }).navigator?.platform ?? "");
 const mod = isMac ? "Meta" : "Ctrl";
 const shiftMod = isMac ? "Shift+Meta" : "Ctrl+Shift";
 

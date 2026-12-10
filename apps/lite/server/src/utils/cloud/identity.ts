@@ -11,7 +11,9 @@ import {
 } from "@coda/identity/oidc";
 import type { OidcPublicJwk, TenantId } from "@coda/identity/oidc";
 import { identityTokenHash } from "@coda/identity/service";
-import type { IdentitySession, SiteEntitlement } from "@coda/identity/types";
+import { tenantLabels, type IdentitySession, type SiteEntitlement, type SiteModelMetadata, type SiteModelPricing, type TextWireProtocol } from "@coda/identity/types";
+import { dedupAndSortGatewayModels } from "@coda/music-server/modelCatalog";
+import { modelCatalogEntrySchema } from "@coda/providers/compat";
 import type { CloudDatabase } from "@/utils/cloud/database";
 import type { ProjectChannel } from "@/utils/cloud/types";
 
@@ -24,19 +26,226 @@ const maxSsoEntitlementBytes = 8 * 1024 * 1024;
 
 export type CallbackErrorCode = "invalid_callback" | "expired" | "access_denied" | "upstream_error";
 
-const entitlementEnvelopeSchema = z.object({
-  code: z.number().int(),
-  data: z.object({
-    status: z.enum(["active", "expired", "disabled"]),
-    plan: z.object({ code: z.string(), name: z.string() }),
-    modelIds: z.array(z.string()),
-    modelMetadata: z.record(z.string(), z.unknown()).optional(),
-    quota: z.object({ unit: z.string(), remaining: z.string(), resetAt: z.number().nullable() }).nullable(),
-    manageUrl: z.string(),
-    rechargeUrl: z.string(),
-  }).nullable(),
-  message: z.string().optional(),
+const rawGatewayModelsSchema = z.object({
+  data: z.array(z.object({
+    id: z.string().min(1).max(256),
+    coda: z.object({
+      id: z.string().optional(),
+      upstreamModelId: z.string().optional(),
+      group: z.string().optional(),
+      isPrimary: z.boolean().optional(),
+      mediaType: z.string().optional(),
+      supportedEndpoints: z.array(z.string()).optional(),
+      endpointConstrained: z.boolean().optional(),
+      preferredEndpoint: z.string().optional(),
+      groupRatio: z.number().optional(),
+      pricing: z.record(z.string(), z.unknown()).nullable().optional(),
+      vendor: z.string().nullable().optional(),
+      subscriptionOnly: z.boolean().optional(),
+      spec: z.record(z.string(), z.unknown()).nullable().optional(),
+    }).optional(),
+    label: z.string().optional(),
+    modelSpec: z.unknown().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  })),
 });
+
+function extractGatewayErrorDetail(rawText: string): { code?: string; message?: string; noCharge?: boolean } {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      code?: unknown;
+      message?: unknown;
+      no_charge?: unknown;
+      error?: {
+        code?: unknown;
+        message?: unknown;
+        no_charge?: unknown;
+        details?: Array<{ reason?: unknown; metadata?: Record<string, unknown> }>;
+      };
+    };
+    let code: string | undefined;
+    if (typeof parsed?.error?.code === "string" && parsed.error.code.trim()) code = parsed.error.code.trim();
+    else if (typeof parsed?.code === "string" && parsed.code.trim()) code = parsed.code.trim();
+    else {
+      const reason = parsed?.error?.details?.find(item => typeof item?.reason === "string" && item.reason.trim())?.reason;
+      if (typeof reason === "string") code = reason.trim();
+    }
+    const rawMsg = typeof parsed?.error?.message === "string"
+      ? parsed.error.message
+      : (typeof parsed?.message === "string" ? parsed.message : undefined);
+    const message = rawMsg?.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, 200) || undefined;
+    let noCharge = parsed?.error?.no_charge === true || parsed?.no_charge === true;
+    if (!noCharge && Array.isArray(parsed?.error?.details)) {
+      noCharge = parsed.error.details.some(item => {
+        const flag = item?.metadata?.no_charge;
+        return flag === true || flag === "true" || flag === "1";
+      });
+    }
+    return { ...(code ? { code } : {}), ...(message ? { message } : {}), ...(noCharge ? { noCharge: true } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+function parseRetryAfterSeconds(headers: Headers): number | undefined {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw || !/^\d{1,6}$/.test(raw)) return undefined;
+  const seconds = Number(raw);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+export function mapGatewayErrorMessage(
+  status: number,
+  code?: string,
+  upstreamMessage?: string,
+  retryAfterSeconds?: number,
+): string | undefined {
+  const msg = upstreamMessage?.trim() || undefined;
+  switch (code) {
+    case "site_insufficient_quota":
+      return msg ? `合作站点余额不足，请到该站点充值（${msg}）` : "合作站点余额不足，请到该站点充值";
+    case "insufficient_points":
+      return "积分不足，请充值后再试";
+    case "session_revoked":
+      return "登录会话已失效，请重新登录";
+    case "site_session_expired":
+      return "合作站点登录状态已失效，请重新用该站点登录";
+    case "missing_api_key":
+    case "invalid_api_key":
+      return "登录凭证已失效，请重新登录";
+    case "user_disabled":
+      return "账号已停用";
+    case "model_not_found":
+      return "模型已下线，请重选";
+    case "endpoint_not_supported":
+      return "该模型不支持当前协议";
+    case "too_many_concurrent_requests":
+      return "并发请求数已达上限，请稍后再试";
+    case "rate_limited":
+      return "请求过于频繁，请稍后再试";
+    case "upstream_rate_limited":
+      return retryAfterSeconds ? `模型上游请求限流，请在 ${retryAfterSeconds} 秒后重试` : "模型上游请求限流，请稍后再试";
+    case "upstream_invalid_request":
+      return msg || "请求内容被模型上游拒绝，请调整后重试";
+    case "upstream_error":
+      return status === 502 ? "服务暂时不可用，请稍后再试" : (msg || "模型上游暂时异常，请稍后再试");
+    case "site_unavailable":
+      return "合作站点暂不可用，请稍后再试";
+    case "upstream_unavailable":
+      return "模型上游暂不可用，请稍后再试";
+    case "duplicate_request":
+    case "request_conflict":
+      return "重复请求正在处理或已提交，请勿重复发送";
+    default:
+      return status === 402 ? "积分不足，请充值后再试" : undefined;
+  }
+}
+
+function mapTextEndpoint(endpoint: string): TextWireProtocol | undefined {
+  const normalized = endpoint.trim().toLowerCase();
+  if (normalized === "openai" || normalized === "openai-completions") return "openai-completions";
+  if (normalized === "openai-response" || normalized === "openai-responses") return "openai-responses";
+  if (normalized === "anthropic" || normalized === "anthropic-messages") return "anthropic-messages";
+  if (normalized === "gemini" || normalized === "google-generative-ai") return "google-generative-ai";
+  return undefined;
+}
+
+function isEmbeddingModelId(id: string): boolean {
+  const lower = id.trim().toLowerCase();
+  return !lower.includes("rerank") && (
+    lower.includes("embed")
+    || lower.startsWith("voyage-")
+    || ["bge-", "gte-", "e5-"].some(prefix =>
+      lower.startsWith(prefix) || ["/", "_", "-"].some(sep => lower.includes(`${sep}${prefix}`)),
+    )
+  );
+}
+
+function projectCodaPricing(rawPricing: Record<string, unknown> | null | undefined, groupRatio?: number): SiteModelPricing | undefined {
+  const ratio = typeof groupRatio === "number" && Number.isFinite(groupRatio) && groupRatio > 0
+    ? groupRatio
+    : (typeof rawPricing?.ratio === "number" && Number.isFinite(rawPricing.ratio) && rawPricing.ratio > 0 ? rawPricing.ratio : undefined);
+  if (!rawPricing) return undefined;
+  if (typeof rawPricing.perCall === "number" && Number.isFinite(rawPricing.perCall) && rawPricing.perCall >= 0) {
+    return { callPrice: rawPricing.perCall, quotaType: 1, ...(ratio !== undefined ? { groupRatio: ratio } : {}) };
+  }
+  if (
+    typeof rawPricing.input === "number" && Number.isFinite(rawPricing.input) && rawPricing.input >= 0 &&
+    typeof rawPricing.output === "number" && Number.isFinite(rawPricing.output) && rawPricing.output >= 0
+  ) {
+    return {
+      tokenPrices: {
+        input: rawPricing.input,
+        output: rawPricing.output,
+        ...(typeof rawPricing.cacheRead === "number" && Number.isFinite(rawPricing.cacheRead) && rawPricing.cacheRead >= 0 ? { cacheRead: rawPricing.cacheRead } : {}),
+        ...(typeof rawPricing.cacheWrite === "number" && Number.isFinite(rawPricing.cacheWrite) && rawPricing.cacheWrite >= 0 ? { cacheWrite: rawPricing.cacheWrite } : {}),
+      },
+      quotaType: 0,
+      ...(ratio !== undefined ? { groupRatio: ratio } : {}),
+    };
+  }
+  if (typeof rawPricing.unsupported === "string" && rawPricing.unsupported.trim()) {
+    return { unsupportedReason: rawPricing.unsupported.trim(), quotaType: 0, ...(ratio !== undefined ? { groupRatio: ratio } : {}) };
+  }
+  return undefined;
+}
+
+function synthesizeCatalogSpec(entryId: string, mediaType: string, rawSpec?: Record<string, unknown> | null) {
+  const label = typeof rawSpec?.label === "string" && rawSpec.label.trim() ? rawSpec.label.trim() : entryId;
+  const pick = (keys: readonly string[]) => {
+    const out: Record<string, unknown> = {};
+    if (!rawSpec) return out;
+    for (const key of keys) {
+      if (rawSpec[key] !== undefined && rawSpec[key] !== null) out[key] = rawSpec[key];
+    }
+    return out;
+  };
+  let candidate: Record<string, unknown> | undefined;
+  if (mediaType === "text") {
+    candidate = {
+      id: entryId,
+      label,
+      type: "text",
+      protocol: "openaiChatCompletions",
+      streaming: typeof rawSpec?.streaming === "boolean" ? rawSpec.streaming : true,
+      toolCalls: typeof rawSpec?.toolCalls === "boolean" ? rawSpec.toolCalls : true,
+      ...pick(["contextWindow", "maxOutputTokens", "reasoningLevels"]),
+    };
+  } else if (mediaType === "image") {
+    candidate = {
+      id: entryId,
+      label,
+      type: "image",
+      protocol: "openaiImages",
+      ...pick(["vendor", "endpointStyle", "modes", "imageSizes", "imageRatios", "qualities", "outputFormats", "maxReferences", "supportsMask"]),
+    };
+  } else if (mediaType === "video") {
+    candidate = {
+      id: entryId,
+      label,
+      type: "video",
+      protocol: "newApiVideoAsync",
+      ...pick(["vendor", "endpointStyle", "modes", "durationResolutionMap", "audio"]),
+    };
+  } else if (mediaType === "audio") {
+    const protocol = rawSpec?.protocol === "newApiMusicAsync" ? "newApiMusicAsync" : "openaiSpeech";
+    candidate = {
+      id: entryId,
+      label,
+      type: "audio",
+      protocol,
+      ...pick(["vendor", "endpointStyle", "voices", "formats", "sampleRates", "maxReferences", "music"]),
+    };
+  } else {
+    return undefined;
+  }
+  const parsed = modelCatalogEntrySchema.safeParse(candidate);
+  if (parsed.success) return parsed.data;
+  if (mediaType === "text") {
+    return modelCatalogEntrySchema.parse({ id: entryId, label, type: "text", protocol: "openaiChatCompletions", streaming: true, toolCalls: true });
+  }
+  return undefined;
+}
 
 function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -95,6 +304,7 @@ export function createCloudIdentity(
   }
 
   const fetchRequest = createSafeOutboundFetch([ssoOrigin], maxSsoResponseBytes, { timeoutMs: 15000 });
+  const gatewayFetchRequest = createSafeOutboundFetch([gatewayOrigin], maxSsoEntitlementBytes, { timeoutMs: 20000 });
   const oidcIssuer = `${ssoOrigin}/oidc`;
   const redirectUri = `${cloudOrigin}/api/cloud/auth/callback`;
   const oidcClient = createOidcClient({
@@ -195,10 +405,14 @@ export function createCloudIdentity(
   async function completeCallback(query: {
     code?: string;
     state?: string;
+    iss?: string;
     error?: string;
     error_description?: string;
   }): Promise<{ commitTicket: string }> {
     if (!query.state || !nonceFormatRegex.test(query.state)) {
+      throw callbackFailure("invalid_callback", 400);
+    }
+    if (!query.iss || query.iss !== oidcIssuer) {
       throw callbackFailure("invalid_callback", 400);
     }
     const hasCode = Boolean(query.code);
@@ -266,13 +480,15 @@ export function createCloudIdentity(
       }
 
       const sessionExpiresAt = Date.now() + 7 * 24 * 3600 * 1000;
+      const username = idClaims.preferred_username?.trim() || idClaims.email?.trim() || idClaims.sub;
+      const displayName = idClaims.name?.trim() || username;
       const stagedSession: Omit<IdentitySession, "id"> = {
         userId: idClaims.sub,
         profile: {
           issuer: oidcIssuer,
           subject: idClaims.sub,
-          username: idClaims.preferred_username,
-          displayName: idClaims.name,
+          username,
+          displayName,
           tenant: idClaims.tenant,
         },
         credentials: {
@@ -360,7 +576,7 @@ export function createCloudIdentity(
       throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
     }
     const expectedTenant = sessionTenant(session);
-    if (session.credentials.expiresAt <= Date.now() + 30000) {
+    if (session.credentials.expiresAt <= Date.now() + 60000) {
       if (!session.credentials.refreshToken) {
         await store.deleteSession(id);
         throw Object.assign(new Error("登录已过期，请重新登录"), { status: 401 });
@@ -372,7 +588,14 @@ export function createCloudIdentity(
           audience: "codaWorkbench",
         });
       } catch (error) {
-        if ((error as { status?: number })?.status === 401) await store.deleteSession(id);
+        const oauthError = (error as { oauthError?: unknown })?.oauthError;
+        if ((error as { status?: number })?.status === 401 || oauthError === "invalid_target") {
+          gatewayTokens.delete(id);
+          await store.deleteSession(id);
+        }
+        if (oauthError === "invalid_target") {
+          throw Object.assign(new Error("登录权限已更新，请重新登录"), { status: 401, code: "invalid_target" });
+        }
         throw error;
       }
       const nextRefreshToken = refreshed.refresh_token ?? session.credentials.refreshToken;
@@ -475,16 +698,32 @@ export function createCloudIdentity(
       const session = await refreshStoredSessionUnlocked(sessionId);
       await verifyIntrospectedSession(sessionId, session);
       const cached = gatewayTokens.get(sessionId);
-      if (cached && cached.expiresAt > Date.now() + 30000) {
+      if (cached && cached.expiresAt > Date.now() + 60000) {
         return cached.token;
       }
       if (!session.credentials.refreshToken) {
         throw Object.assign(new Error("工作台会话缺少刷新令牌，请重新登录"), { status: 401 });
       }
-      const refreshed = await oidcClient.refreshToken({
-        refreshToken: session.credentials.refreshToken,
-        audience: "codaGateway",
-      });
+      let refreshed;
+      try {
+        refreshed = await oidcClient.refreshToken({
+          refreshToken: session.credentials.refreshToken,
+          audience: "codaGateway",
+        });
+      } catch (error) {
+        const oauthError = (error as { oauthError?: string })?.oauthError;
+        const status = (error as { status?: number })?.status;
+        if (oauthError === "invalid_target") {
+          gatewayTokens.delete(sessionId);
+          await store.deleteSession(sessionId);
+          throw Object.assign(new Error("登录权限已更新，请重新登录"), { status: 401, code: "invalid_target" });
+        }
+        if (status === 401) {
+          gatewayTokens.delete(sessionId);
+          await store.deleteSession(sessionId);
+        }
+        throw error;
+      }
       session.credentials = {
         ...session.credentials,
         refreshToken: refreshed.refresh_token ?? session.credentials.refreshToken,
@@ -587,29 +826,133 @@ export function createCloudIdentity(
     const current = session.credentials.refreshToken
       ? await authenticateStoredSession(session.id)
       : session;
-    sessionTenant(current);
-    const response = await fetchRequest(`${ssoOrigin}/api/sso/account/entitlement`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${current.credentials.accessToken}`,
-        Accept: "application/json",
-      },
-      redirect: "error",
-    }).catch(() => {
-      throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
-    });
-    const text = await readResponseTextLimited(response, maxSsoEntitlementBytes);
-    let parsed: z.infer<typeof entitlementEnvelopeSchema>;
+    const tenant = sessionTenant(current);
+    let response: Response | undefined;
+    let text = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const gatewayToken = await gatewayAccessToken(current.id);
+      response = await gatewayFetchRequest(`${gatewayOrigin}/v1/models`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${gatewayToken}`,
+          Accept: "application/json",
+        },
+        redirect: "error",
+      }).catch(() => {
+        throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
+      });
+      text = await readResponseTextLimited(response, maxSsoEntitlementBytes);
+      if (response.status !== 401) break;
+      const { code: errCode } = extractGatewayErrorDetail(text);
+      if (errCode === "session_revoked") {
+        gatewayTokens.delete(current.id);
+        await store.deleteSession(current.id);
+        throw Object.assign(new Error("登录会话已失效，请重新登录"), { status: 401, code: "session_revoked" });
+      }
+      if (errCode === "site_session_expired") {
+        throw Object.assign(new Error("合作站点登录状态已失效，请重新用该站点登录"), { status: 401, code: "site_session_expired" });
+      }
+      if (errCode === "missing_api_key" || errCode === "invalid_api_key") {
+        gatewayTokens.delete(current.id);
+        if (attempt === 0) continue;
+        throw Object.assign(new Error("登录凭证已过期，请重新登录"), { status: 401, code: errCode });
+      }
+      throw Object.assign(new Error("登录凭证校验失败，请重新登录"), { status: 401, ...(errCode ? { code: errCode } : {}) });
+    }
+    if (!response || !response.ok) {
+      const status = response?.status ?? 503;
+      const { code: errCode, message: errMessage } = extractGatewayErrorDetail(text);
+      const retryAfterSeconds = response ? parseRetryAfterSeconds(response.headers) : undefined;
+      const mappedMessage = mapGatewayErrorMessage(status, errCode, errMessage, retryAfterSeconds);
+      if (errCode === "site_insufficient_quota") {
+        throw Object.assign(new Error(mappedMessage!), { status: 402, code: "site_insufficient_quota" });
+      }
+      if (status === 402 || errCode === "insufficient_points") {
+        throw Object.assign(new Error(mappedMessage ?? "积分不足，请充值后再试"), { status: 402, code: "insufficient_points" });
+      }
+      if (status === 403 && errCode === "user_disabled") {
+        throw Object.assign(new Error(mappedMessage ?? "账号已停用"), { status: 403, code: "user_disabled" });
+      }
+      if (errCode === "upstream_invalid_request") {
+        throw Object.assign(new Error(mappedMessage ?? "请求内容被模型上游拒绝，请稍后再试"), { status: status >= 400 && status < 500 ? status : 400, code: errCode });
+      }
+      if (status === 429) {
+        throw Object.assign(new Error(mappedMessage ?? "请求过于频繁，请稍后再试"), {
+          status: 429,
+          ...(errCode ? { code: errCode } : {}),
+          ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+        });
+      }
+      if (status === 502 && errCode === "upstream_error") {
+        throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "upstream_error" });
+      }
+      if (status >= 500) {
+        throw Object.assign(new Error(mappedMessage ?? "服务暂时不可用，请稍后再试"), { status: 503, ...(errCode ? { code: errCode } : {}) });
+      }
+      throw Object.assign(new Error(mappedMessage ?? errMessage ?? "获取模型列表失败"), { status: status === 401 ? 401 : 502, ...(errCode ? { code: errCode } : {}) });
+    }
+    let parsed: z.infer<typeof rawGatewayModelsSchema>;
     try {
-      parsed = entitlementEnvelopeSchema.parse(JSON.parse(text));
+      parsed = rawGatewayModelsSchema.parse(JSON.parse(text));
     } catch {
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 });
     }
-    if (!response.ok || parsed.code !== 200 || !parsed.data) {
-      if (response.status >= 500) throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503 });
-      throw Object.assign(new Error(parsed.message || "获取权益信息失败"), { status: response.status === 401 ? 401 : 502 });
+    const rawModelIds: string[] = [];
+    const rawModelMetadata: Record<string, SiteModelMetadata> = {};
+    for (const item of parsed.data) {
+      const id = item.id.trim();
+      if (!id || rawModelMetadata[id]) continue;
+      if (item.coda) {
+        const mediaType = item.coda.mediaType?.trim() || "text";
+        // ACT: Rust 网关 MVP 仅开放文本模型，过滤暂不可用的媒体与向量条目。
+        if (mediaType !== "text" || isEmbeddingModelId(id)) continue;
+        const modelSpec = synthesizeCatalogSpec(id, mediaType, item.coda.spec);
+        if (!modelSpec) continue;
+        const supportedProtocols = [...new Set(
+          (item.coda.supportedEndpoints ?? [])
+            .map(mapTextEndpoint)
+            .filter((value): value is TextWireProtocol => value !== undefined),
+        )];
+        const preferredProtocol = item.coda.preferredEndpoint ? mapTextEndpoint(item.coda.preferredEndpoint) : undefined;
+        const pricing = projectCodaPricing(item.coda.pricing, item.coda.groupRatio);
+        const group = item.coda.group?.trim() || undefined;
+        const upstreamModelId = item.coda.upstreamModelId?.trim() || undefined;
+        const vendor = item.coda.vendor?.trim() || undefined;
+        rawModelIds.push(id);
+        rawModelMetadata[id] = {
+          ...(group ? { group, groups: [group] } : {}),
+          ...(vendor ? { vendor } : {}),
+          ...(upstreamModelId ? { upstreamModelId } : {}),
+          ...(item.coda.isPrimary !== undefined ? { isPrimary: item.coda.isPrimary } : {}),
+          ...(item.coda.endpointConstrained !== undefined ? { endpointConstrained: item.coda.endpointConstrained } : {}),
+          ...(pricing ? { pricing } : {}),
+          ...(supportedProtocols.length ? { supportedProtocols } : {}),
+          ...(preferredProtocol ? { preferredProtocol } : {}),
+          modelSpec,
+        };
+      } else {
+        if (isEmbeddingModelId(id)) continue;
+        const rawSpec = item.modelSpec ?? item.metadata?.modelSpec;
+        const validated = modelCatalogEntrySchema.safeParse(rawSpec);
+        if (!validated.success || validated.data.id !== id || validated.data.type !== "text") continue;
+        rawModelIds.push(id);
+        rawModelMetadata[id] = { ...(item.metadata as SiteModelMetadata | undefined), modelSpec: validated.data };
+      }
     }
-    return parsed.data as SiteEntitlement;
+    const modelIds = dedupAndSortGatewayModels(rawModelIds, rawModelMetadata);
+    const modelMetadata: Record<string, SiteModelMetadata> = {};
+    for (const id of modelIds) {
+      if (rawModelMetadata[id]) modelMetadata[id] = rawModelMetadata[id]!;
+    }
+    return {
+      status: "active",
+      plan: { code: tenant, name: tenantLabels[tenant] },
+      modelIds,
+      modelMetadata,
+      quota: null,
+      manageUrl: tenant === "coda" ? ssoOrigin : "",
+      rechargeUrl: "",
+    };
   }
 
   const sessionQueues = new Map<string, Promise<unknown>>();

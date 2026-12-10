@@ -13,7 +13,8 @@ pub mod work;
 use chrono::{DateTime, SecondsFormat, Utc};
 use coda_kernel::{KernelError, SessionFile};
 pub use fork::{
-    ForkRange, ForkSnapshot, buildForkSnapshot, buildForkSnapshotFromRange, locateForkRange,
+    ForkRange, ForkSnapshot, ForkTarget, buildForkSnapshot, buildForkSnapshotFromRange,
+    locateConversationForkRange, locateForkRange,
 };
 pub use native::{HistoryReader, NativeTurn};
 use ring::digest::{SHA256, digest};
@@ -323,6 +324,34 @@ impl History {
         Ok(())
     }
 
+    /// 将当前分支回退到指定用户消息之前：在目标父节点下追加 `codaRewind` 锚点，
+    /// 使后续默认按最后一行恢复时跳过该消息及之后全部轮次，原树分支仍无损保留在文件中。
+    pub fn rewindToBefore(&mut self, entryId: &str) -> Result<()> {
+        self.writable()?;
+        if self.resend.is_some() {
+            return Err(KernelError("SESSION_BUSY"));
+        }
+        let view = self.work()?;
+        let (parent, _) = view
+            .resendAnchor(self.leaf(), entryId)
+            .map_err(|err| {
+                if err.0 == "INVALID_RESEND_TARGET" {
+                    KernelError("INVALID_REWIND_TARGET")
+                } else {
+                    err
+                }
+            })?;
+        let row = self.hostEntry(
+            json!({
+                "type": "custom",
+                "customType": "codaRewind",
+                "data": { "targetId": entryId }
+            }),
+            parent,
+        )?;
+        self.appendLine(&row.to_string(), self.reserved()).map(|_| ())
+    }
+
     /// 返回原消息保存的提及。交给下一次 prompt 前，调用方照常追加本轮模型与工具选择。
     pub fn startResend(&mut self, entryId: &str) -> Result<Vec<Value>> {
         self.writable()?;
@@ -378,5 +407,161 @@ impl History {
         }
         self.resend = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coda_core::lease::Leases;
+    use tempfile::tempdir;
+
+    fn userBody(text: &str) -> Value {
+        json!({
+            "type": "message",
+            "message": {
+                "role": "user",
+                "content": text,
+                "timestamp": 1700000000000i64
+            }
+        })
+    }
+
+    fn assistantBody(text: &str) -> Value {
+        json!({
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "provider": "newApi",
+                "model": "demo-model",
+                "api": "openai-completions",
+                "stopReason": "stop",
+                "usage": {
+                    "input": 10,
+                    "output": 5,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 15,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+                },
+                "content": [{ "type": "text", "text": text }],
+                "timestamp": 1700000001000i64
+            }
+        })
+    }
+
+    #[test]
+    fn rewindToBeforeTruncatesActiveBranchAndSupportsSubsequentTurns() {
+        let mut history = History::newMemory("/tmp/ws", None).expect("new memory history");
+        history
+            .appendHost(json!({ "type": "model_change", "provider": "newApi", "modelId": "m1" }))
+            .expect("model");
+        let u1 = history.appendHost(userBody("first")).expect("u1");
+        history.appendHost(assistantBody("reply 1")).expect("a1");
+        let u2 = history.appendHost(userBody("second")).expect("u2");
+        history.appendHost(assistantBody("reply 2")).expect("a2");
+
+        history.rewindToBefore(&u2).expect("rewind before u2");
+        let reopened =
+            History::resumeMemory("/tmp/ws", history.bytes().expect("bytes"), Selection::Last)
+                .expect("reopen");
+        let detail = reopened
+            .work()
+            .expect("work")
+            .detail("chat.jsonl", reopened.leaf())
+            .expect("detail");
+        let msgs = detail["messages"].as_array().expect("messages");
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["content"], "first");
+        assert_eq!(msgs[1]["content"], "reply 1");
+
+        // Rewind to before the very first user message leaves an empty conversation while preserving model selection.
+        history.rewindToBefore(&u1).expect("rewind before u1");
+        let afterFirst = history
+            .work()
+            .expect("work")
+            .detail("chat.jsonl", history.leaf())
+            .expect("detail");
+        assert_eq!(afterFirst["messages"].as_array().expect("messages").len(), 0);
+        assert_eq!(afterFirst["modelId"], "m1");
+
+        // Rewinding to a non-existent or already-rewound entry fails cleanly.
+        assert_eq!(
+            history.rewindToBefore(&u1).unwrap_err(),
+            KernelError("INVALID_REWIND_TARGET")
+        );
+
+        // Sending a fresh turn after rewind succeeds and passes full audit.
+        history.appendHost(userBody("fresh start")).expect("u3");
+        history.appendHost(assistantBody("fresh reply")).expect("a3");
+        let freshDetail = history
+            .work()
+            .expect("work")
+            .detail("chat.jsonl", history.leaf())
+            .expect("detail");
+        let freshMsgs = freshDetail["messages"].as_array().expect("messages");
+        assert_eq!(freshMsgs.len(), 2);
+        assert_eq!(freshMsgs[0]["content"], "fresh start");
+        assert_eq!(freshMsgs[1]["content"], "fresh reply");
+    }
+
+    #[test]
+    fn createForkedWorkCreatesIndependentTopLevelSessionOnDisk() {
+        let dir = tempdir().expect("tempdir");
+        let workspace = dir.path();
+        std::fs::create_dir_all(workspace.join(".agent/sessions")).expect("sessions dir");
+        Leases::open(workspace, "test-client")
+            .expect("open lease")
+            .claim()
+            .expect("claim lease");
+
+        let wsStr = workspace.to_str().expect("ws path");
+        let sessions =
+            HistoryDirectory::open(wsStr, ".agent/sessions", "test-client").expect("open dir");
+        let mut source = sessions
+            .createWork(None, Some("demo-model"), Some("medium"))
+            .expect("create source");
+        let u1 = source.appendHost(userBody("hello")).expect("u1");
+        source.appendHost(assistantBody("hi there")).expect("a1");
+        source.appendHost(userBody("follow up")).expect("u2");
+        source.appendHost(assistantBody("later reply")).expect("a2");
+        let sourceFile = source.file().expect("source file").to_owned();
+        drop(source);
+
+        let stored = sessions.read(&sourceFile).expect("read source");
+        let branch = stored.work.branch(stored.work.lastLeaf()).expect("branch");
+        let range =
+            locateConversationForkRange(&branch, ForkTarget::ReplyTo(&u1)).expect("fork range");
+        let initialRows = [
+            json!({ "type": "custom", "customType": "codaReasoning", "data": { "thinkingLevel": "medium" } }),
+            json!({ "type": "session_info", "name": "hello（分支）" }),
+            json!({ "type": "model_change", "provider": "newApi", "modelId": "demo-model" }),
+            json!({ "type": "thinking_level_change", "thinkingLevel": "medium" }),
+        ];
+        let forked = sessions
+            .createForkedWork(&initialRows, |history| {
+                buildForkSnapshotFromRange(&range, |body| history.appendHostDeferred(body))?;
+                Ok(())
+            })
+            .expect("create forked work");
+        let forkedFile = forked.file().expect("forked file").to_owned();
+        let forkedDetail = forked
+            .work()
+            .expect("forked work")
+            .detail(&forkedFile, forked.leaf())
+            .expect("forked detail");
+        assert_eq!(forkedDetail["name"], "hello（分支）");
+        assert_eq!(forkedDetail["modelId"], "demo-model");
+        assert_eq!(forkedDetail["thinkingLevel"], "medium");
+        assert!(forkedDetail.get("parentFile").is_none());
+        let msgs = forkedDetail["messages"].as_array().expect("messages");
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["content"], "hello");
+        assert_eq!(msgs[1]["content"], "hi there");
+        drop(forked);
+
+        let listed = sessions.list(|_| None).expect("list sessions");
+        assert!(listed.iter().any(|item| item["file"] == sourceFile));
+        assert!(listed.iter().any(|item| item["file"] == forkedFile));
     }
 }

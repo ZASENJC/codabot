@@ -237,7 +237,6 @@ export type WorkbenchHost = {
     mentionThumbnail: Component;
     workspacePicker: Component;
     workMark: Component;
-    bg: Component;
     actionButton: Component;
     dropdownMenu: Component;
     dropdownItem: Component;

@@ -12,9 +12,9 @@
 
 ## 使用边界
 
-- 模块包（`@coda/workbench`、`@coda/harness`、`@coda/science`）直接消费宿主注入的 `--ui*` CSS 变量，**不在模块 CSS 中重复导入 `tokens.css`**，避免覆写宿主 `html.macGlass` 材质层叠顺序。
+- 模块包（`@coda/workbench`、`@coda/harness`、`@coda/science`、`@coda/news`）直接消费宿主注入的 `--ui*` CSS 变量，**不在模块 CSS 中重复导入 `tokens.css`**，避免覆写宿主 `html.macGlass` 材质层叠顺序。
 - 业务组件只引用 `--ui*` 语义变量，原始色值只存在于本包。
-- v2.0 兼容别名已在 v3.0 W4 删除（[`docs/designSystem.md`](../../docs/designSystem.md) §7.1、§17），不得再引用：阴影用 `--uiShadowFloat` / `--uiShadowModal`，品牌底板用 `--uiBrandContainer`，悬停叠状态层（§12）。
+- v2.0 兼容别名已删除（[`docs/designSystem.md`](../../docs/designSystem.md) §2.3、§7.1），不得再引用：阴影用 `--uiShadowFloat` / `--uiShadowModal`，品牌底板用 `--uiBrandContainer`，悬停叠状态层（§12）。
 
 ## 常用命令
 

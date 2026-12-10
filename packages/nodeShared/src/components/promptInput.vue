@@ -21,7 +21,7 @@ import { ElButton, ElDialog, ElImageViewer, useZIndex } from "element-plus";
 import { IconMaximize } from "@tabler/icons-vue";
 import xSender, { type AnyTagProps, type MentionItem } from "x-sender";
 import "x-sender/lib/XSender.css";
-import { guardXSenderComposition } from "../xSenderComposition";
+import { createXSender, guardXSenderComposition } from "../xSenderComposition";
 
 const props = defineProps<{ references: (MentionItem & { value: string })[]; expandable?: boolean; placeholder?: string }>();
 const model = defineModel<AnyTagProps[][]>({ required: true });
@@ -129,7 +129,7 @@ function syncModel(external?: AnyTagProps[][]) {
       };
     }) : [];
     releaseNodeFocus(instance);
-    const task = instance.reset({ chatNode: next, clearHistory: false });
+    const task = instance.reset({ chatNode: next, clearHistory: Boolean(external) });
     resetTask = task;
     void task.finally(() => { if (resetTask === task) resetTask = undefined; });
     // ACT: reset 同步重建 DOM，但下一帧会强制移到末尾；在此恢复选区，并在 reset 完成前抑制该次聚焦。
@@ -211,7 +211,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   popup.style.zIndex = String(nextZIndex());
   document.body.appendChild(popup);
   const initialModel: AnyTagProps[][] = model.value.length ? model.value : text.value.split("\n").map(text => [{ type: "Write", text }]);
-  const instance = new xSender(element, {
+  const instance = createXSender(element, {
     autoFocus: false,
     placeholder: props.placeholder ?? "描述一下生成风格提示词，输入 @ 引用参考",
     chatStyle: { minHeight: "70px", maxHeight: "180px", fontSize: "14px", lineHeight: "1.6" },

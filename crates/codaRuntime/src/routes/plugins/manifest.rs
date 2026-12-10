@@ -1,6 +1,5 @@
 //! 节点、文件扩展与 v1/v2 工具的清单解析、内置身份判定及配置规则校验。
-//! 对齐 `packages/contracts/src/pluginManifest.ts`、`packages/serverKit/src/plugins.ts`
-//! 及 `apps/desktop/server/src/utils/plugins/{nodes,ext,tools,builtins}.ts`。
+//! 对齐 `packages/contracts/src/pluginManifest.ts` 与 `packages/serverKit/src/plugins.ts`。
 use super::badRequest;
 use crate::{
     plugins::installer::{maxArtifactBytes, parseStrictSemver},

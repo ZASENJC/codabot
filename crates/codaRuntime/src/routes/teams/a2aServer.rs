@@ -1,6 +1,6 @@
 //! 原生入站 `/a2a/:name` 服务端（A2A 1.0 Agent Card + JSON-RPC 2.0）。
 //!
-//! 取代旧 Bun `apps/desktop/server/src/agent/a2a/index.ts` 与 `packages/teamScaffold/src/a2a.ts` 服务端：
+//! 取代旧 Bun 宿主与 `packages/teamScaffold/src/a2a.ts` 的服务端：
 //! - `GET /a2a/:name/.well-known/agent-card.json`：校验 A2A 与团队启用状态，返回 A2A 1.0 ProtoJSON AgentCard；
 //! - `POST /a2a/:name`：限制 2 MiB 请求体、经 OS 钥匙串 `verifyIncomingA2aBearer` 鉴权（明文凭据不出 Rust 内存），
 //!   支持 JSON-RPC 2.0 `SendMessage`/`message/send`、`SendStreamingMessage`/`message/stream`、`GetTask`/`tasks/get`、`CancelTask`/`tasks/cancel`；

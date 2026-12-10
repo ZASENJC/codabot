@@ -1,5 +1,5 @@
 <template>
-  <div class="permissionCard" role="group" :aria-label="tool.question?.title" @keydown.stop @keyup.stop>
+  <div class="permissionCard" role="group" :aria-label="tool.question?.title" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="permissionHeader">
       <icon-shield-check class="permissionIcon" :size="16" aria-hidden="true" />
       <span class="permissionText">{{ tool.question?.question }}</span>
@@ -31,6 +31,7 @@ import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import { botRequest, errorMessage } from "./botState";
 
 // 自动审查拦下的重要操作：主人在对话里允许或拒绝，回答经提问通道交回服务端，由服务端决定是否执行。

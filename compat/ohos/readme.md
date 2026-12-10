@@ -1,6 +1,6 @@
 # Coda Bot OHOS
 
-> **当前状态（2026-12-07）**：无法打包。本目录的构建脚本仍引用已随客户端去 Bun 删除的 `apps/desktop/mobile/src/server.ts`、`apps/desktop/server`、`packages/mcp` 与 `@earendil-works/pi-*`，需改为对接原生 Rust 宿主（`crates/codaMobile` / `crates/codaRuntime`）后才能恢复；旧脚本的归档或移除按 [`docs/nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R5 处理。重新接入前不要按旧流程构建或发布。
+> **当前状态**：无法打包。本目录的构建脚本仍引用已随客户端去 Bun 删除的 `apps/desktop/mobile/src/server.ts`、`apps/desktop/server`、`packages/mcp` 与 `@earendil-works/pi-*`，需改为对接原生 Rust 宿主（`crates/codaMobile` / `crates/codaRuntime`）后才能恢复；旧脚本的归档或移除按 [`docs/nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R5 处理。重新接入前不要按旧流程构建或发布。
 
 独立的 OpenHarmony / HarmonyOS NEXT（ARM64 HAP）实验兼容构建，不向主线业务包注入平台分支。原设计由 ArkTS UIAbility / ArkWeb 加载应用内服务在随机 localhost 端口提供的页面，服务经 C++ 桥嵌入 Node 共享库运行（该运行时路线随 `server.ts` 退役一并失效）。
 

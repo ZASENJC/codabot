@@ -85,7 +85,8 @@
               @expandProjectMore="onExpandProjectMore"
               @renameProjectSession="onRenameProjectSession"
               @archiveProjectSession="onArchiveProjectSession"
-              @removeProjectSession="onRemoveProjectSession" />
+              @removeProjectSession="onRemoveProjectSession"
+              @openSessionTerminal="onOpenSessionTerminal" />
           </div>
         </div>
         <div
@@ -157,7 +158,8 @@
                 @expandProjectMore="onExpandProjectMore"
                 @renameProjectSession="onRenameProjectSession"
                 @archiveProjectSession="onArchiveProjectSession"
-                @removeProjectSession="onRemoveProjectSession" />
+                @removeProjectSession="onRemoveProjectSession"
+                @openSessionTerminal="onOpenSessionTerminalFromDrawer" />
             </div>
           </div>
         </transition>
@@ -2061,6 +2063,27 @@ function openCcTerminal(hostId: string, terminalId: string) {
   remoteSession.activeTerminalId.value = terminalId;
 }
 
+// 左栏「打开终端」（`TV-D19`）：先在中栏选中这个会话；终端开着就切过去，已结束或远端历史会话在原目录续接后打开新终端。
+async function onOpenSessionTerminal(directory: string, file: string) {
+  const tui = parseTuiFileKey(file);
+  if (!tui) return;
+  const session = ccStore.sessionById(tui.sessionId);
+  if (!session) return;
+  if (!ccStore.isOpen(session) && remoteSession.hostStates.value[session.hostId]?.status !== "connected") {
+    const alias = remoteSession.hosts.value.find(item => item.hostId === session.hostId)?.alias;
+    toast.warning(`${alias || "主机"} 未连接，连上后才能打开终端`);
+    return;
+  }
+  await selectProjectSession(directory, file);
+  const target = await ccStore.openInTerminal(tui.sessionId);
+  if (target) openCcTerminal(target.hostId, target.terminalId);
+}
+
+function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
+  leftDrawerOpen.value = false;
+  void onOpenSessionTerminal(directory, file);
+}
+
 // CC 草稿态还没有主机：打开右栏远程面添加主机。
 function openRemoteForCc() {
   inspectorTab.value = "remote";
@@ -2440,10 +2463,12 @@ function forkSourceTitle(item: AgentSubAgent): string {
     : `来源文件 ${item.forkedFrom.file}`;
 }
 
+const pendingAcpDrafts = new WeakMap<AcpSessionStore, { directory: string; promise: Promise<void> }>();
+
 async function prepareAcpDraft(directory: string, store: AcpSessionStore | null = activeAcpStore.value) {
   if (!directory || !store) return;
   const reusable = Object.values(store.openSessions).find(
-    item => item.directory === directory
+    item => samePath(item.directory, directory)
       && store.isDraft(item.sessionId)
       && item.messages.length === 0
       && !item.running,
@@ -2452,14 +2477,29 @@ async function prepareAcpDraft(directory: string, store: AcpSessionStore | null 
     store.selectSession(reusable.sessionId);
     return;
   }
-  store.clearActiveDraft();
-  // 版本不在支持表内的 dsh 不启动，中栏停在版本引导卡。
-  if (store.versionBlocked.value) return;
-  const status = (!store.status.value || !store.status.value.connected)
-    ? await store.refreshStatus(true)
-    : store.status.value;
-  if (status?.available && status.authState === "authenticated" && !store.versionBlocked.value) {
-    await store.createSession(directory);
+  const inflight = pendingAcpDrafts.get(store);
+  if (inflight && samePath(inflight.directory, directory)) {
+    await inflight.promise;
+    return;
+  }
+  const task = (async () => {
+    store.clearActiveDraft();
+    // 版本不在支持表内的 dsh 不启动，中栏停在版本引导卡。
+    if (store.versionBlocked.value) return;
+    const status = (!store.status.value || !store.status.value.connected)
+      ? await store.refreshStatus(true)
+      : store.status.value;
+    if (!samePath(currentDirectory.value, directory) || activeKernel.value !== store.kernel) return;
+    if (status?.available && status.authState === "authenticated" && !store.versionBlocked.value) {
+      await store.createSession(directory);
+    }
+  })();
+  const entry = { directory, promise: task };
+  pendingAcpDrafts.set(store, entry);
+  try {
+    await task;
+  } finally {
+    if (pendingAcpDrafts.get(store) === entry) pendingAcpDrafts.delete(store);
   }
 }
 
@@ -2506,28 +2546,46 @@ function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
   }
 }
 
-function onNewChat() {
-  if (isAcpKernel(activeKernel.value)) {
-    if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
-    return;
+function focusActiveInput() {
+  if (isAcpKernel(activeKernel.value)) acpViewRef.value?.focusInput?.();
+  else if (isRemoteTuiKernel(activeKernel.value)) ccViewRef.value?.focusInput?.();
+  else agentView.value?.focusInput?.();
+}
+
+async function onNewChat() {
+  if (!currentDirectory.value) return;
+  searchModalVisible.value = false;
+  leftDrawerOpen.value = false;
+  rightDrawerOpen.value = false;
+  subAgentsVisible.value = false;
+  editingTitle.value = false;
+  if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
+    maximizedChatOpen.value = true;
   }
-  if (isRemoteTuiKernel(activeKernel.value)) {
+  const directory = currentDirectory.value;
+  const kernel = activeKernel.value;
+  if (isAcpKernel(kernel)) {
+    await prepareAcpDraft(directory);
+  } else if (isRemoteTuiKernel(kernel)) {
     ccStore.clearActive();
-    return;
+  } else {
+    await agentView.value?.newConversation?.();
   }
-  void agentView.value?.newConversation?.();
+  await nextTick();
+  if (!isPageActive() || !samePath(currentDirectory.value, directory) || activeKernel.value !== kernel) return;
+  focusActiveInput();
 }
 
 function onNewChatFromDrawer() {
   leftDrawerOpen.value = false;
-  onNewChat();
+  void onNewChat();
 }
 
 function onNewChatInProject(directory: string) {
   if (!directory) return;
   if (directory === currentDirectory.value) {
     pendingProjectAction.value = null;
-    onNewChat();
+    void onNewChat();
     return;
   }
   pendingProjectAction.value = { kind: "newChat", directory };
@@ -3171,11 +3229,6 @@ function onWindowKeydown(event: KeyboardEvent) {
     && !shouldIgnoreSpaceActivation(event)
   ) {
     event.preventDefault();
-    const focusActiveInput = () => {
-      if (isAcpKernel(activeKernel.value)) acpViewRef.value?.focusInput?.();
-      else if (isRemoteTuiKernel(activeKernel.value)) ccViewRef.value?.focusInput?.();
-      else agentView.value?.focusInput?.();
-    };
     if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;
       void nextTick(focusActiveInput);
@@ -3503,12 +3556,8 @@ watch(
           void agentView.value?.selectConversation?.(action.file);
         }
       }
-    } else if (isAcpKernel(activeKernel.value)) {
-      void prepareAcpDraft(dir);
-    } else if (isRemoteTuiKernel(activeKernel.value)) {
-      ccStore.clearActive();
-    } else if (agentState.sessionFile || agentState.history.length > 0) {
-      void agentView.value?.newConversation?.();
+    } else {
+      void onNewChat();
     }
   },
 );
@@ -3552,9 +3601,9 @@ useMenuCommand("settings", () => {
 });
 
 useMenuCommand("new", () => {
-  if (!isPageActive()) return;
+  if (!isPageActive() || settingsVisible.value) return;
   if (currentDirectory.value) {
-    onNewChat();
+    void onNewChat();
   } else {
     void pickProjectDirectory();
   }

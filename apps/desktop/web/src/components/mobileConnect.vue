@@ -171,7 +171,7 @@
           </div>
           <div v-else class="emptyDevices">
             <icon-device-desktop :size="36" aria-hidden="true" />
-            <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号（支持 Coda、AITREEZ、XPeach），或使用内 / 公网扫码与配对码连接。</p>
+            <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号，或使用内 / 公网扫码与配对码连接。</p>
             <actionButton variant="secondary" size="medium" compactTouch :loading="loadingDevices" :disabled="submitting" @click="loadAccountDevices">刷新设备列表</actionButton>
           </div>
           <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" compactTouch :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>

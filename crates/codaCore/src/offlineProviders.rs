@@ -442,7 +442,6 @@ pub fn deriveVaultProfile(dataDir: &Path, isolated: bool) -> Result<String, Offl
     Ok(format!("desktop-dir:{}", &hash[..16]))
 }
 
-/// Matches `apps/desktop/server/src/utils/desktop/providers.ts#normalizeProviderBaseUrl`.
 pub fn normalizeProviderBaseUrl(raw: &str) -> Result<String, OfflineProviderError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > maxBaseUrlChars {

@@ -56,24 +56,127 @@
         <span v-if="msg.images" class="convUserMeta" data-quote-skip="1">{{ msg.images }} 张图片</span>
         <span v-if="msg.queued" class="convUserMeta" data-quote-skip="1">工作中发送，已排队送达</span>
       </div>
+      <div v-if="hasUserActions(msg)" class="convMsgActions" data-quote-skip="1">
+        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
+        <actionButton
+          v-if="capabilities?.userCopy && copyText(msg)"
+          iconOnly
+          aria-label="复制消息"
+          title="复制"
+          @click="copyMessage(msg)">
+          <icon-copy :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.userRewrite"
+          iconOnly
+          :disabled="actionsDisabled"
+          aria-label="改写消息"
+          title="改写"
+          @click="emit('rewrite', msg)">
+          <icon-pencil :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.userRewind"
+          iconOnly
+          :loading="rewindingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="回退到此消息前"
+          title="回退"
+          @click="emit('rewind', msg)">
+          <icon-arrow-back-up :size="14" aria-hidden="true" />
+        </actionButton>
+      </div>
     </template>
     <template v-else>
       <div class="convAssistantBody">
         <template v-for="block in assistantBlocks(msg)" :key="block.key">
-          <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
-          <div v-if="block.kind === 'thinking'" class="convThinking">
+          <!-- 思考与执行过程：默认全部折叠，标题纵向滚动显示当前思考/执行状态，点击展开完整步骤 -->
+          <div v-if="block.kind === 'process'" class="convProcess">
             <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
-              <span v-if="block.live" class="rowPulse" aria-hidden="true" />
-              <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
-              <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
+              <span v-if="block.summary.status === 'running'" class="rowPulse" aria-hidden="true" />
+              <icon-alert-circle v-else-if="block.summary.status === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
+              <icon-atom v-else-if="block.summary.toolCount === 0" class="rowIcon" :size="14" aria-hidden="true" />
+              <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
+              <span class="processTickerViewport">
+                <transition name="processStatusRoll">
+                  <span :key="block.summary.tickerKey" class="processTickerLine">
+                    <span class="rowTitle" :class="{ shimmer: block.summary.status === 'running' }">
+                      {{ block.summary.headline }}
+                    </span>
+                    <span
+                      v-if="!isBlockOpen(block.key) && block.summary.detail"
+                      class="rowTarget"
+                      :class="{ proseSnippet: !block.summary.detailMono }"
+                      :title="block.summary.detail">
+                      {{ block.summary.detail }}
+                    </span>
+                  </span>
+                </transition>
+              </span>
               <span class="rowMeta">
-                <span v-if="block.duration" class="rowDuration">{{ block.duration }}</span>
+                <span v-if="block.summary.stepCountLabel" class="rowDuration">{{ block.summary.stepCountLabel }}</span>
+                <span v-if="block.summary.diff" class="rowDiff">
+                  <span v-if="block.summary.diff.added" class="added">+{{ block.summary.diff.added }}</span>
+                  <span v-if="block.summary.diff.removed" class="removed">-{{ block.summary.diff.removed }}</span>
+                </span>
+                <span v-if="block.summary.duration" class="rowDuration">{{ block.summary.duration }}</span>
                 <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
               </span>
             </button>
-            <div v-if="isBlockOpen(block.key)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
-              <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
-              <template v-else>{{ block.text }}</template>
+            <div v-if="isBlockOpen(block.key)" class="convProcessSteps">
+              <template v-if="block.items.length === 1">
+                <div
+                  v-if="block.items[0]!.kind === 'thinking'"
+                  class="convProcessSingleThinking"
+                  :class="{ plain: !messageMarkdown }">
+                  <component
+                    :is="messageMarkdown"
+                    v-if="messageMarkdown"
+                    :content="block.items[0]!.text"
+                    :streaming="block.items[0]!.live"
+                    :directory="directory"
+                    :remote-images="false" />
+                  <template v-else>{{ block.items[0]!.text }}</template>
+                </div>
+                <toolStep
+                  v-else
+                  :tool="block.items[0]!.tool"
+                  :directory="directory"
+                  inTimeline
+                  :open="!isSingleToolClosed(block.items[0]!.key)"
+                  @toggle="toggleSingleTool(block.items[0]!.key)"
+                  @openFile="emit('openFile', $event)"
+                  @openImage="openImagePreview($event.src, $event.title)" />
+              </template>
+              <template v-else>
+                <template v-for="step in block.items" :key="step.key">
+                  <div v-if="step.kind === 'thinking'" class="convThinking">
+                    <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(step.key)" @click="toggleBlock(step.key)">
+                      <span v-if="step.live" class="rowPulse" aria-hidden="true" />
+                      <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
+                      <span class="rowTitle" :class="{ shimmer: step.live }">{{ step.live ? "正在思考" : "思考" }}</span>
+                      <span v-if="!isBlockOpen(step.key) && step.snippet" class="rowTarget proseSnippet" :title="step.snippet">{{ step.snippet }}</span>
+                      <span class="rowMeta">
+                        <span v-if="step.duration" class="rowDuration">{{ step.duration }}</span>
+                        <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(step.key) }" :size="14" aria-hidden="true" />
+                      </span>
+                    </button>
+                    <div v-if="isBlockOpen(step.key)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
+                      <component :is="messageMarkdown" v-if="messageMarkdown" :content="step.text" :streaming="step.live" :directory="directory" :remote-images="false" />
+                      <template v-else>{{ step.text }}</template>
+                    </div>
+                  </div>
+                  <toolStep
+                    v-else
+                    :tool="step.tool"
+                    :directory="directory"
+                    inTimeline
+                    :open="isBlockOpen(step.key)"
+                    @toggle="toggleBlock(step.key)"
+                    @openFile="emit('openFile', $event)"
+                    @openImage="openImagePreview($event.src, $event.title)" />
+                </template>
+              </template>
             </div>
           </div>
 
@@ -120,7 +223,7 @@
             :active="browserPreviewActive"
             :live="msg.id === liveBrowserMessageId" />
 
-          <!-- 单个工具调用 -->
+          <!-- 独立可见的工具卡（如生图占位动效） -->
           <toolStep
             v-else-if="block.kind === 'tool'"
             :tool="block.tool"
@@ -129,39 +232,38 @@
             @toggle="toggleBlock(block.key)"
             @openFile="emit('openFile', $event)"
             @openImage="openImagePreview($event.src, $event.title)" />
-
-          <!-- 连续的工具调用收成执行时间线（§11.11） -->
-          <div v-else-if="block.kind === 'timeline'" class="convTimeline">
-            <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
-              <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
-              <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
-              <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
-              <span class="rowTitle" :class="{ shimmer: block.state === 'running' }">
-                {{ block.state === 'running' ? `正在执行 ${block.tools.length} 个步骤…` : `执行了 ${block.tools.length} 个步骤` }}
-              </span>
-              <span v-if="!isBlockOpen(block.key) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
-              <span class="rowMeta">
-                <span v-if="block.diff" class="rowDiff">
-                  <span v-if="block.diff.added" class="added">+{{ block.diff.added }}</span>
-                  <span v-if="block.diff.removed" class="removed">-{{ block.diff.removed }}</span>
-                </span>
-                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
-              </span>
-            </button>
-            <div v-if="isBlockOpen(block.key)" class="convTimelineSteps">
-              <toolStep
-                v-for="tool in block.tools"
-                :key="tool.toolCallId"
-                :tool="tool"
-                :directory="directory"
-                inTimeline
-                :open="isBlockOpen(tool.toolCallId)"
-                @toggle="toggleBlock(tool.toolCallId)"
-                @openFile="emit('openFile', $event)"
-                @openImage="openImagePreview($event.src, $event.title)" />
-            </div>
-          </div>
         </template>
+      </div>
+      <div v-if="hasAssistantActions(msg)" class="convMsgActions" data-quote-skip="1">
+        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
+        <actionButton
+          v-if="capabilities?.assistantCopy && copyText(msg)"
+          iconOnly
+          aria-label="复制消息"
+          title="复制"
+          @click="copyMessage(msg)">
+          <icon-copy :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="canForkAssistant(msg)"
+          iconOnly
+          :loading="forkingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="从此回复创建对话分支"
+          title="对话分支"
+          @click="emit('fork', msg)">
+          <icon-git-fork :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.assistantDelete"
+          iconOnly
+          :loading="deletingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="删除回复"
+          title="删除"
+          @click="emit('delete', msg)">
+          <icon-trash :size="14" aria-hidden="true" />
+        </actionButton>
       </div>
     </template>
   </article>
@@ -179,13 +281,23 @@
 <script setup lang="ts">
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
-import { computed, reactive, ref } from "vue";
-import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconCornerDownRight, IconExternalLink, IconPaperclip } from "@tabler/icons-vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircleCheck, IconCopy, IconCornerDownRight, IconExternalLink, IconGitFork, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-vue";
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
+import { classifyToolStatus } from "./harnessProgress";
+import { buildAcpBlocks, formatHarnessMessageTime, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type AcpBlock, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
+
+export type MessageRowCapabilities = {
+  userCopy?: boolean;
+  userRewrite?: boolean;
+  userRewind?: boolean;
+  assistantCopy?: boolean;
+  assistantFork?: false | "latest" | "any";
+  assistantDelete?: boolean;
+};
 
 const props = defineProps<{
   messages: RowMessage[];
@@ -194,14 +306,30 @@ const props = defineProps<{
   directory?: string;
   /** 仅本机桌面 ACP 会话启用 Coda 受控浏览器内嵌画面卡。 */
   showBrowserPreview?: boolean;
+  /** 后端上报的当前活跃受控浏览器会话 ID（覆盖子代理委派执行 `coda-browser` 时父消息流的内嵌画面联动）。 */
+  activeBrowserSessionId?: string;
+  /** 按所属内核真实支持的操作控制气泡下方的按钮显隐。 */
+  capabilities?: MessageRowCapabilities;
+  /** 回合进行中、加载中或操作进行中时禁用写操作按钮（复制始终可用）。 */
+  actionsDisabled?: boolean;
+  rewindingId?: string;
+  forkingId?: string;
+  deletingId?: string;
 }>();
 
-const emit = defineEmits<{ openFile: [path: string] }>();
+const emit = defineEmits<{
+  openFile: [path: string];
+  rewrite: [msg: RowMessage];
+  rewind: [msg: RowMessage];
+  fork: [msg: RowMessage];
+  delete: [msg: RowMessage];
+}>();
 
-const { appMode, remote, components: { messageMarkdown, imageEditor, browserPreview } } = useHost();
+const { appMode, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
 const browserPreviewActive = computed(() => appMode.value === "harness");
-// 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
+// 思考、工具与过程块的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
+const closedSingleTools = reactive<Record<string, boolean>>({});
 const expandedQuotes = reactive(new Set<string>());
 const previewImage = ref<{ open: boolean; src: string; title: string } | null>(null);
 
@@ -295,10 +423,17 @@ const browserPreviews = computed(() => {
   const toolsByMsg = new Map<string, BrowserPreviewTool[]>();
   const toolIdsByMsg = new Map<string, Set<string>>();
   const fallbackByMsg = new Map<string, string>();
+  const syntheticBrowserMsgIds = new Set<string>();
   let lastSessionId: string | undefined;
   let latestMsgId: string | undefined;
+  let lastAssistantMsgId: string | undefined;
+  let lastSubagentAssistantMsgId: string | undefined;
   for (const msg of props.messages) {
     if (msg.role !== "assistant" || msg.note) continue;
+    lastAssistantMsgId = msg.id;
+    if (msg.parts?.some(part => part.type === "tool" && /(?:^|__)(?:invoke_subagent|subAgent|Agent|Task)$/i.test(part.tool.name))) {
+      lastSubagentAssistantMsgId = msg.id;
+    }
     const tools = toBrowserPreviewTools(msg);
     if (!tools.length) continue;
     if (lastSessionId) fallbackByMsg.set(msg.id, lastSessionId);
@@ -311,7 +446,22 @@ const browserPreviews = computed(() => {
     toolIdsByMsg.set(msg.id, new Set(tools.map(t => t.id)));
     latestMsgId = msg.id;
   }
-  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, latestMsgId };
+  const delegatedId = props.showBrowserPreview ? props.activeBrowserSessionId?.trim() : "";
+  if (delegatedId && lastSessionId !== delegatedId) {
+    const targetMsgId = lastSubagentAssistantMsgId || lastAssistantMsgId;
+    if (targetMsgId && !toolsByMsg.has(targetMsgId)) {
+      const synthTool: BrowserPreviewTool = {
+        id: `delegated-browser:${delegatedId}`,
+        name: "browser",
+        status: props.busy ? "running" : "done",
+        result: JSON.stringify({ browserSessionId: delegatedId, status: "running" }),
+      };
+      toolsByMsg.set(targetMsgId, [synthTool]);
+      syntheticBrowserMsgIds.add(targetMsgId);
+      latestMsgId = targetMsgId;
+    }
+  }
+  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, syntheticBrowserMsgIds, latestMsgId };
 });
 
 const liveBrowserMessageId = computed(() => browserPreviews.value.latestMsgId);
@@ -334,11 +484,161 @@ function toggleQuote(key: string) {
   else expandedQuotes.add(key);
 }
 
-// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
-function assistantBlocks(msg: RowMessage) {
-  const live = props.busy && props.messages.at(-1)?.id === msg.id;
+function isStreamingMsg(msg: RowMessage): boolean {
+  return props.busy && props.messages.at(-1)?.id === msg.id;
+}
+
+const latestNonNoteId = computed(() => {
+  for (let i = props.messages.length - 1; i >= 0; i -= 1) {
+    if (!props.messages[i]!.note) return props.messages[i]!.id;
+  }
+  return undefined;
+});
+
+function copyText(msg: RowMessage): string {
+  if (msg.role === "user") return msg.text ?? "";
+  if (msg.parts?.length) {
+    const texts = msg.parts
+      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text" && Boolean(part.text))
+      .map(part => part.text);
+    if (texts.length) return texts.join("\n\n");
+  }
+  return msg.text ?? "";
+}
+
+async function copyMessage(msg: RowMessage) {
+  const text = copyText(msg);
+  if (!text) return;
+  try {
+    if (remote.writeClipboard) await remote.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
+    toast.success("已复制");
+  } catch {
+    toast.error("复制失败，请重试");
+  }
+}
+
+function canForkAssistant(msg: RowMessage): boolean {
+  const mode = props.capabilities?.assistantFork;
+  if (!mode) return false;
+  if (mode === "any") return true;
+  return msg.id === latestNonNoteId.value;
+}
+
+const nowTick = ref(Date.now());
+let timeTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  timeTimer = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 30_000);
+});
+onBeforeUnmount(() => {
+  if (timeTimer !== undefined) {
+    clearInterval(timeTimer);
+    timeTimer = undefined;
+  }
+});
+
+function msgTime(msg: RowMessage) {
+  return formatHarnessMessageTime(msg.createdAt, nowTick.value);
+}
+
+function hasUserActions(msg: RowMessage): boolean {
+  const caps = props.capabilities;
+  return Boolean(msgTime(msg) || (caps && ((caps.userCopy && copyText(msg)) || caps.userRewrite || caps.userRewind)));
+}
+
+function hasAssistantActions(msg: RowMessage): boolean {
+  if (isStreamingMsg(msg)) return false;
+  const caps = props.capabilities;
+  return Boolean(msgTime(msg) || (caps && ((caps.assistantCopy && copyText(msg)) || canForkAssistant(msg) || caps.assistantDelete)));
+}
+
+function formatRunningTool(tool: Parameters<typeof classifyToolStatus>[0]): string {
+  return classifyToolStatus(tool).text;
+}
+
+type CachedAssistantBlocks = {
+  fingerprint: string;
+  live: boolean;
+  directory?: string;
+  browserKey: string;
+  blocks: AcpBlock[];
+};
+
+const assistantBlockCache = new WeakMap<RowMessage, CachedAssistantBlocks>();
+
+function toolArgsFingerprint(args: unknown): string {
+  if (!args) return "";
+  if (typeof args === "string") return `s:${args.length}:${args.slice(0, 24)}`;
+  if (typeof args !== "object" || Array.isArray(args)) return "";
+  let out = "";
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string") {
+      out += `${key}:${value.length}:${value.slice(0, 24)},`;
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      out += `${key}:${String(value)},`;
+    } else if (Array.isArray(value)) {
+      out += `${key}:[${value.length}],`;
+    } else if (value && typeof value === "object") {
+      out += `${key}:{${Object.keys(value).length}},`;
+    }
+  }
+  return out;
+}
+
+function messageContentFingerprint(msg: RowMessage): string {
+  const parts = msg.parts;
+  if (!parts?.length) return `t:${msg.text?.length ?? 0}`;
+  let out = `p:${parts.length}:`;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.type === "text") {
+      out += `x${part.text.length}:${part.live ?? ""};`;
+    } else if (part.type === "thinking") {
+      out += `k${part.text.length}:${part.startedAt ?? 0}:${part.endedAt ?? 0}:${part.live ?? ""};`;
+    } else if (part.type === "tool") {
+      const t = part.tool;
+      out += `u${t.toolCallId}:${t.name}:${t.title}:${t.status}:${toolArgsFingerprint(t.args)}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.locationDetails?.length ?? 0}:${t.media?.length ?? 0}:${t.resourceLinks?.length ?? 0}:${part.live ?? ""};`;
+    } else if (part.type === "media") {
+      out += `m${part.media.kind}:${part.media.data.length};`;
+    } else {
+      out += `r${part.link.uri};`;
+    }
+  }
+  return out;
+}
+
+// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的过程块保持实时滚动状态。
+// 按消息内容指纹缓存解析结果，避免流式增量或 30s 时间刷新触发全部历史消息重算。
+function assistantBlocks(msg: RowMessage): AcpBlock[] {
+  const live = isStreamingMsg(msg);
   const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
-  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools);
+  const syntheticBrowser = Boolean(browserPreview && browserPreviews.value.syntheticBrowserMsgIds.has(msg.id));
+  const browserKey = `${hiddenBrowserTools ? hiddenBrowserTools.size : 0}:${syntheticBrowser ? 1 : 0}`;
+  const fingerprint = messageContentFingerprint(msg);
+  const cached = assistantBlockCache.get(msg);
+  if (
+    cached
+    && cached.fingerprint === fingerprint
+    && cached.live === live
+    && cached.directory === props.directory
+    && cached.browserKey === browserKey
+  ) {
+    return cached.blocks;
+  }
+  const blocks = buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools, formatRunningTool);
+  if (syntheticBrowser && !blocks.some(block => block.kind === "browser")) {
+    blocks.push({ kind: "browser", key: `${msg.id}:browser` });
+  }
+  assistantBlockCache.set(msg, {
+    fingerprint,
+    live,
+    directory: props.directory,
+    browserKey,
+    blocks,
+  });
+  return blocks;
 }
 
 function isBlockOpen(key: string): boolean {
@@ -347,6 +647,14 @@ function isBlockOpen(key: string): boolean {
 
 function toggleBlock(key: string) {
   openBlocks[key] = !openBlocks[key];
+}
+
+function isSingleToolClosed(key: string): boolean {
+  return Boolean(closedSingleTools[key]);
+}
+
+function toggleSingleTool(key: string) {
+  closedSingleTools[key] = !closedSingleTools[key];
 }
 </script>
 
@@ -360,7 +668,30 @@ function toggleBlock(key: string) {
 
 .convMsg.user {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-bottom: var(--uiSpace4);
+}
+
+.convMsgActions {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  margin-top: var(--uiSpace6);
+}
+
+.convMsg.user .convMsgActions {
   justify-content: flex-end;
+}
+
+.convMsgTime {
+  padding-inline: var(--uiSpace4);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
 }
 
 // 主人消息与内置内核同形：右对齐、fillDefault 底板、无描边。
@@ -529,11 +860,52 @@ function toggleBlock(key: string) {
 }
 
 .convThinking,
-.convTimeline {
+.convProcess {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
   min-width: 0;
+}
+
+.processTickerViewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: var(--uiLineBodySm);
+  overflow: hidden;
+}
+
+.processTickerLine {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-width: 0;
+}
+
+.processStatusRoll-enter-active,
+.processStatusRoll-leave-active {
+  transition:
+    transform var(--uiDurationBase) var(--uiEaseOutExpo),
+    opacity var(--uiDurationFast) var(--uiEaseStandard);
+}
+
+.processStatusRoll-enter-from {
+  opacity: 0;
+  transform: translateY(100%);
+}
+
+.processStatusRoll-leave-to {
+  opacity: 0;
+  transform: translateY(-100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .processStatusRoll-enter-active,
+  .processStatusRoll-leave-active {
+    transition: none;
+  }
 }
 
 .convThinkingText {
@@ -548,12 +920,23 @@ function toggleBlock(key: string) {
   &.plain { white-space: pre-wrap; }
 }
 
-.convTimelineSteps {
+.convProcessSteps {
   @include rail;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
   padding-left: var(--uiSpace6);
+}
+
+.convProcessSingleThinking {
+  min-width: 0;
+  padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace6);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  overflow-wrap: anywhere;
+
+  &.plain { white-space: pre-wrap; }
 }
 
 // 字号与行高同内置内核 Harness 视图的正文（messageList 的 .messageMarkdown）。

@@ -10,6 +10,7 @@ use super::remoteExec::{ExecOptions, ExecOutput};
 use super::remoteShell::{cacheRootExpr, shellQuote, tmuxBase, validUploadKey};
 use super::terminal::Terminal;
 use bytes::Bytes;
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// 远端 `sh` 的启动命令：先读完 stdin 再 `eval`。
@@ -85,6 +86,110 @@ pub(crate) async fn snapshot(hub: &RemoteHub, term: &Terminal) -> Result<ProcSna
     let script = snapshotScript(term).ok_or_else(|| RemoteError::bad("终端标识无效"))?;
     let out = runSh(hub, term.hostId(), &script, Duration::from_secs(8), 512 * 1024).await?;
     Ok(parseSnapshot(&out.stdoutText()))
+}
+
+/// 认作「停在提示符的 shell」的程序名（登录 shell 的前导 `-` 去掉后比对）。
+const shellNames: &[&str] = &["sh", "ash", "bash", "dash", "zsh", "fish", "ksh", "mksh", "oksh", "pdksh", "yash", "tcsh", "csh", "nu", "elvish", "xonsh"];
+
+/// 交互 shell：程序名认得，且后面只有选项、没有 `-c`（`bash job.sh`、`sh -c '…'` 是在跑脚本，不算停在提示符）。
+fn isShell(args: &str) -> bool {
+    let mut words = args.split_whitespace();
+    let program = words.next().unwrap_or("");
+    shellNames.contains(&baseName(program).trim_start_matches('-'))
+        && words.all(|w| w.starts_with("--") || (w.starts_with('-') && !w.contains('c')))
+}
+
+/// shell 下允许常驻、不算作业的辅助进程：powerlevel10k 的 `gitstatusd`。
+fn isShellHelper(args: &str) -> bool {
+    baseName(args.split_whitespace().next().unwrap_or("")).starts_with("gitstatusd")
+}
+
+/// Claude Code 的 Bash 工具起的命令（`… shell-snapshots/snapshot-… …`）：CC 空闲时还在，就是后台命令在跑。
+fn isClaudeToolShell(args: &str) -> bool {
+    args.contains("shell-snapshots/snapshot-")
+}
+
+fn parsePidArgs(line: &str) -> Option<ProcInfo> {
+    let mut it = line.split_whitespace();
+    let (pid, ppid) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    Some(ProcInfo { pid, ppid, elapsed: 0, args: it.collect::<Vec<_>>().join(" ") })
+}
+
+/// 空闲自动结束前核对远端进程树（设计 harnessTermViewDesign `TV-D18`）：只在能确认没在干活时返回 `true`，
+/// 取不到、输出不全或看不懂一律按忙。只用 POSIX 的 `ps -o pid=,ppid=,args=`（不依赖 `etimes`，BusyBox、macOS 也有）。
+/// - tmux 终端须只有一个窗格（用户另开的窗口、分屏里可能有作业）；
+/// - 列表里须看得到 PID 1（`hidepid` 之类看不全时按忙）；
+/// - 普通 shell：shell（tmux 为窗格进程，普通终端为包装 `sh` 唯一的子进程）须是交互 shell 且除 `gitstatusd` 外没有子进程
+///   （前台、`&` 后台作业都算；`exec vim`、`exec bash job.sh` 之类换掉 shell 的也不算空闲）；
+/// - CLI Agent：根进程下除了到 Agent 的那条祖先链与 Agent 自己的后代，不能有别的进程（如启动它的 shell 里放到后台的作业）；
+///   Claude Code 的后代里还在跑 Bash 工具命令（页脚没画出来的后台命令）也按忙。
+pub(crate) async fn quietForIdleClose(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> bool {
+    let Some(root) = rootScript(term) else { return false };
+    let panes = match term.tmux() {
+        Some(binding) => format!("N=$({tmuxBase} list-panes -s -t {} -F x 2>/dev/null | wc -l)", shellQuote(&format!("={}", binding.sessionName))),
+        None => "N=1".to_owned(),
+    };
+    let script = format!(
+        "{root}\n{panes}\necho \"ROOT ${{R:-0}}\"\necho \"PANES $N\"\nps -e -o pid=,ppid=,args= 2>/dev/null || ps -o pid=,ppid=,args= 2>/dev/null || echo PSFAIL\necho END\nexit 0\n"
+    );
+    match runSh(hub, term.hostId(), &script, Duration::from_secs(8), 2 * 1024 * 1024).await {
+        Ok(out) if !out.truncated => quietTree(&out.stdoutText(), term.tmux().is_some(), adapter),
+        _ => false,
+    }
+}
+
+fn quietTree(text: &str, tmux: bool, adapter: Adapter) -> bool {
+    let (mut root, mut panes, mut ended, mut procs) = (None, None, false, Vec::new());
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("ROOT ") {
+            root = v.trim().parse::<u32>().ok().filter(|p| *p > 0);
+        } else if let Some(v) = line.strip_prefix("PANES ") {
+            panes = v.trim().parse::<u32>().ok();
+        } else if line == "PSFAIL" {
+            return false;
+        } else if line == "END" {
+            ended = true;
+        } else if let Some(p) = parsePidArgs(line) {
+            procs.push(p);
+        }
+    }
+    let Some(root) = root.filter(|_| ended && panes == Some(1)) else { return false };
+    // 看不到 PID 1 说明 `ps` 看不全（如 `/proc` 挂了 `hidepid`，`sudo` 起的进程看不见）：按忙
+    if !procs.iter().any(|p| p.pid == 1) {
+        return false;
+    }
+    let snap = ProcSnapshot { now: 0, root: Some(root), procs };
+    let tree = snap.subtreeWithDepth(root);
+    if tree.is_empty() || tree.len() >= 4096 {
+        return false;
+    }
+    if adapter == Adapter::Generic {
+        let shell = if tmux {
+            Some(tree[0].1)
+        } else {
+            let children: Vec<&ProcInfo> = tree.iter().filter(|(depth, _)| *depth == 1).map(|(_, p)| *p).collect();
+            (children.len() == 1).then(|| children[0])
+        };
+        let Some(shell) = shell.filter(|shell| isShell(&shell.args)) else { return false };
+        let below: Vec<&ProcInfo> = snap.subtree(shell.pid).into_iter().filter(|p| p.pid != shell.pid).collect();
+        return below.iter().all(|p| p.ppid == shell.pid && isShellHelper(&p.args));
+    }
+    let Some((_, agent)) = snap.findAgent() else { return false };
+    let agentTree = snap.subtree(agent.pid);
+    if adapter == Adapter::ClaudeCode && agentTree.iter().any(|p| isClaudeToolShell(&p.args)) {
+        return false;
+    }
+    let mut allowed: HashSet<u32> = agentTree.iter().map(|p| p.pid).collect();
+    let mut at = agent.pid;
+    for _ in 0..64 {
+        allowed.insert(at);
+        if at == root {
+            break;
+        }
+        let Some(proc) = snap.procs.iter().find(|p| p.pid == at) else { return false };
+        at = proc.ppid;
+    }
+    allowed.contains(&root) && tree.iter().all(|(_, p)| allowed.contains(&p.pid))
 }
 
 fn baseName(path: &str) -> &str {

@@ -585,7 +585,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
         Some("TOOL_REVIEW") => 409,
-        Some("ENOENT") => 404,
+        Some("ENOENT" | "MODEL_OFFLINE") => 404,
         Some(
             "EEXIST"
             | "ESTALE"
@@ -598,7 +598,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "MODEL_GRANT_CHANGED",
         ) => 409,
         Some("EACCES" | "EPERM") => 403,
-        Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE") => 400,
+        Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE" | "ENDPOINT_NOT_SUPPORTED") => 400,
         Some("EFBIG") => 413,
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => 502,
         _ => error
@@ -622,19 +622,32 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             .or_else(|| proxy.map(|(s, _)| s.as_u16()))
             .unwrap_or(503),
     };
-    let message = match code {
+    let proxyDetail = coda_kernel::transport::proxyFailureDetail(&error);
+    let resolvedCode = code.or_else(|| proxyDetail.and_then(|d| d.code));
+    let message = match resolvedCode {
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
             "模型返回了无效的工具调用，请重试或切换模型".into()
         }
-        _ if status >= 500 => "服务暂时不可用，请稍后再试".into(),
-        _ => error.to_string(),
+        Some("MODEL_OFFLINE") => "模型已下线，请重选".into(),
+        Some("ENDPOINT_NOT_SUPPORTED") => "该模型不支持当前协议".into(),
+        _ => coda_core::desktopAccount::mapGatewayErrorMessage(
+            status,
+            resolvedCode,
+            proxyDetail.and_then(|d| d.message),
+            proxyDetail.and_then(|d| d.retryAfterSecs),
+        )
+        .unwrap_or_else(|| {
+            if status >= 500 {
+                "服务暂时不可用，请稍后再试".into()
+            } else {
+                error.to_string()
+            }
+        }),
     };
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
         message,
-        code: code
-            .or_else(|| proxy.and_then(|(_, c)| c))
-            .map(str::to_owned),
+        code: resolvedCode.map(str::to_owned),
     }
 }
 fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8>>> {

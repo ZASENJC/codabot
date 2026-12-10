@@ -18,12 +18,22 @@ const usageTimeout: Duration = Duration::from_secs(15);
 pub struct AgyProbe {
     pub binary: PathBuf,
     pub version: String,
+    pub supportsProcessPerSession: bool,
 }
 
 /// 构造公开白名单参数（`C-1`、`C-6`）：只允许官方 ACP 文档公开参数。默认不附 `--dangerously-skip-permissions`，
 /// 只有主人在权限菜单里明确开启「完全放行」并确认后（`A-D12`，设置项 `fullAccess`）才附上。
 pub fn buildPublicArgs(settings: &AcpSettings) -> Vec<String> {
+    buildWorkspaceArgs(settings, false)
+}
+
+/// 构造工程连接的公开白名单参数（`C-1`、`C-6`）：当本机 `agy acp` 支持 `--process-per-session` 时启用按会话独立 worker，
+/// 彻底消除多会话共享进程时的 `coda-*_<8hex>` MCP 命名漂移、重复 stdio 子进程堆积与 Eager 工具预算挤占。
+pub fn buildWorkspaceArgs(settings: &AcpSettings, processPerSession: bool) -> Vec<String> {
     let mut args = vec!["acp".to_owned()];
+    if processPerSession {
+        args.push("--process-per-session".to_owned());
+    }
     if settings.sandbox {
         args.push("--sandbox".to_owned());
     }
@@ -164,9 +174,13 @@ pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
         ));
     }
 
+    let supportsProcessPerSession = helpOut.stdout.contains("--process-per-session")
+        || helpOut.stderr.contains("--process-per-session");
+
     Ok(AgyProbe {
         binary: binary.to_path_buf(),
         version,
+        supportsProcessPerSession,
     })
 }
 
@@ -229,6 +243,7 @@ impl AcpVendor for AgyVendor {
             version: probed.version,
             supported: true,
             verified: Vec::new(),
+            supportsProcessPerSession: probed.supportsProcessPerSession,
         })
     }
 
@@ -236,10 +251,12 @@ impl AcpVendor for AgyVendor {
         &'a self,
         probe: &'a VendorProbe,
         settings: &'a AcpSettings,
-        _cwd: Option<&'a str>,
+        cwd: Option<&'a str>,
     ) -> BoxFuture<'a, Result<LaunchSpec, AcpError>> {
         Box::pin(async move {
-            let args = buildPublicArgs(settings);
+            // 工程连接启用官方公开参数 `--process-per-session`（按会话独立 worker，消除跨会话 MCP 命名冲突）；
+            // 无目录控制连接（status / authenticate / listSessions / 历史回退探测）保持轻量单进程。
+            let args = buildWorkspaceArgs(settings, cwd.is_some() && probe.supportsProcessPerSession);
             Ok(LaunchSpec {
                 program: probe.binary.clone(),
                 displayArgs: args.clone(),

@@ -1,5 +1,6 @@
 //! [`RemoteHub`] 的中栏会话方法（设计 harnessTermViewDesign §4.4）：按字节倒读会话记录末尾一页、按偏移取单条全文。
-//! 增量推送见 [`super::transcriptTail`]。会话内容只在内存里经过，不写本机磁盘（§8）。
+//! 增量推送见 [`super::transcriptTail`]。本机索引里的中栏会话另由 [`super::convCache`] 缓存展示级条目，
+//! 主机未连接或远端记录读不到时据此只读翻页（`TV-D20`）；其余会话内容只在内存里经过。
 
 use super::api::Adapter;
 use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent, HistoryLookup};
@@ -73,6 +74,10 @@ impl BackScan {
         self.end = lineStart;
         self.chunk = self.chunk.saturating_mul(2).clamp(backFirst, backChunkMax);
     }
+}
+
+fn notConnected() -> RemoteError {
+    RemoteError::conflict("NOT_CONNECTED", "主机尚未连接")
 }
 
 fn validAgentId(agentId: &str) -> bool {
@@ -164,6 +169,9 @@ impl RemoteHub {
         let page = self.pageAt(term.hostId(), tr.format, tr.path, before, Some(clamped)).await?;
         if before.is_none() {
             self.convTails.seedPage(terminalId, &page);
+            if let Some(session) = self.ccSessionOfTerminal(terminalId) {
+                self.spawnConvCacheSync(&session.sessionId);
+            }
         }
         Ok(page)
     }
@@ -187,7 +195,7 @@ impl RemoteHub {
         Ok(page)
     }
 
-    async fn locateIndexedTranscript(&self, adapter: Adapter, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
+    pub(super) async fn locateIndexedTranscript(&self, adapter: Adapter, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
         match adapter {
             Adapter::ClaudeCode => transcript::locateClaudeBySessionHint(self, hostId, id, cwd).await.filter(|tr| safePath(&tr.path)),
             Adapter::Agy => transcript::locateAgyBySessionId(self, hostId, id).await.filter(|tr| safePath(&tr.path)),
@@ -237,23 +245,38 @@ impl RemoteHub {
         lookup: Option<HistoryLookup>,
     ) -> Result<ConvPage, RemoteError> {
         let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        if self.connections.epoch(&hostId).is_none() {
+            return self.cachedConversation(&hostId, &id, before, None, limit, notConnected()).await;
+        }
         let cwdRef = cwd.as_deref();
-        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
-        let tr = self
-            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
-            .await
-            .ok_or_else(transcriptUnavailable)?;
-        match self.pageAt(&hostId, tr.format, tr.path, before, limit).await {
-            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
-                // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
-                self.forgetTranscriptPath(&hostId, &id);
-                let fresh = self
-                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
-                    .await
-                    .ok_or_else(transcriptUnavailable)?;
-                self.pageAt(&hostId, fresh.format, fresh.path, before, limit).await
+        let remote = async {
+            let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
+            let tr = self
+                .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                .await
+                .ok_or_else(transcriptUnavailable)?;
+            match self.pageAt(&hostId, tr.format, tr.path, before, limit).await {
+                Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                    // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
+                    self.forgetTranscriptPath(&hostId, &id);
+                    let fresh = self
+                        .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                        .await
+                        .ok_or_else(transcriptUnavailable)?;
+                    self.pageAt(&hostId, fresh.format, fresh.path, before, limit).await
+                }
+                other => other,
             }
-            other => other,
+        };
+        match remote.await {
+            Ok(page) => {
+                if before.is_none() {
+                    self.spawnConvCacheSync(sessionId);
+                }
+                Ok(page)
+            }
+            // 远端记录读不到（被删、主机重装等）：有本机缓存就只读显示缓存
+            Err(err) => self.cachedConversation(&hostId, &id, before, None, limit, err).await,
         }
     }
 
@@ -271,22 +294,34 @@ impl RemoteHub {
         lookup: Option<HistoryLookup>,
     ) -> Result<ConvPage, RemoteError> {
         let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        if self.connections.epoch(&hostId).is_none() {
+            return self.cachedConversation(&hostId, &id, None, Some(after), limit, notConnected()).await;
+        }
         let cwdRef = cwd.as_deref();
-        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
-        let tr = self
-            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
-            .await
-            .ok_or_else(transcriptUnavailable)?;
-        match self.deltaAt(&hostId, tr.format, tr.path, after, limit).await {
-            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
-                self.forgetTranscriptPath(&hostId, &id);
-                let fresh = self
-                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
-                    .await
-                    .ok_or_else(transcriptUnavailable)?;
-                self.deltaAt(&hostId, fresh.format, fresh.path, after, limit).await
+        let remote = async {
+            let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
+            let tr = self
+                .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                .await
+                .ok_or_else(transcriptUnavailable)?;
+            match self.deltaAt(&hostId, tr.format, tr.path, after, limit).await {
+                Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                    self.forgetTranscriptPath(&hostId, &id);
+                    let fresh = self
+                        .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
+                        .await
+                        .ok_or_else(transcriptUnavailable)?;
+                    self.deltaAt(&hostId, fresh.format, fresh.path, after, limit).await
+                }
+                other => other,
             }
-            other => other,
+        };
+        match remote.await {
+            Ok(page) => {
+                self.spawnConvCacheSync(sessionId);
+                Ok(page)
+            }
+            Err(err) => self.cachedConversation(&hostId, &id, None, Some(after), limit, err).await,
         }
     }
 
@@ -305,6 +340,7 @@ impl RemoteHub {
                 hasMore: after > 0,
                 entries: Vec::new(),
                 meta: ConvMeta::default(),
+                cachedAt: None,
             });
         }
         let mut meta = ConvMeta::default();
@@ -317,6 +353,7 @@ impl RemoteHub {
             hasMore: after > 0,
             entries,
             meta,
+            cachedAt: None,
         })
     }
 
@@ -405,6 +442,7 @@ impl RemoteHub {
             hasMore: startOffset > 0,
             entries,
             meta,
+            cachedAt: None,
         })
     }
 

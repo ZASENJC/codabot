@@ -1,4 +1,4 @@
-import type { AcpConfigChoice, AcpConfigOption, AcpRouterRoute, AcpRouterStatus } from "@coda/contracts/harnessAcp";
+import type { AcpConfigChoice, AcpConfigOption, AcpRouterRoute, AcpRouterStatus, AcpVendor } from "@coda/contracts/harnessAcp";
 
 // DeepSeek Harness（dsh）模型弹层用的纯逻辑：把后端展平的模型选项按来源分区、判断 Coda 分区能不能用、
 // 取真实模型 ID 给图标，以及按工程目录记住所选模型与强度。
@@ -142,13 +142,13 @@ export function noModelHints(router: AcpRouterStatus | undefined) {
 }
 
 export type RememberedChoice = { model?: string; effort?: string };
-const memoryKey = (directory: string) => `coda.harness.dsh.model:${directory}`;
+const memoryKey = (directory: string, vendor: AcpVendor = "dsh") => `coda.harness.${vendor}.model:${directory}`;
 
-/** 按工程目录记住的模型（值原样保存）与强度；读不到或存储不可用返回空。 */
-export function readRememberedChoice(directory: string): RememberedChoice | null {
+/** 按供应商与工程目录记住的模型（值原样保存）与强度；读不到或存储不可用返回空。 */
+export function readRememberedChoice(directory: string, vendor: AcpVendor = "dsh"): RememberedChoice | null {
   if (!directory) return null;
   try {
-    const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(memoryKey(directory)) ?? "null");
+    const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(memoryKey(directory, vendor)) ?? "null");
     if (!parsed || typeof parsed !== "object") return null;
     const { model, effort } = parsed as RememberedChoice;
     return {
@@ -160,10 +160,10 @@ export function readRememberedChoice(directory: string): RememberedChoice | null
   }
 }
 
-export function writeRememberedChoice(directory: string, choice: RememberedChoice) {
+export function writeRememberedChoice(directory: string, choice: RememberedChoice, vendor: AcpVendor = "dsh") {
   if (!directory) return;
   try {
-    globalThis.localStorage?.setItem(memoryKey(directory), JSON.stringify({ model: choice.model, effort: choice.effort }));
+    globalThis.localStorage?.setItem(memoryKey(directory, vendor), JSON.stringify({ model: choice.model, effort: choice.effort }));
   } catch {
     // 存储不可用时只在本次生效。
   }

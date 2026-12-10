@@ -8,7 +8,6 @@ import settingsPanel from "@/components/settings/index.vue";
 import agent from "@/components/agent/index.vue";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
-import bg from "@/pages/hello/bg.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import imageEditor from "@/components/ui/imageEditor/index.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -72,7 +71,7 @@ function createWorkbenchHost(): WorkbenchHost {
     startCfDeployGuide,
     registerCollabLeaveGuard,
     components: {
-      qrCode, userMenu, settings: settingsPanel, agent, mentionThumbnail, workspacePicker, workMark, bg,
+      qrCode, userMenu, settings: settingsPanel, agent, mentionThumbnail, workspacePicker, workMark,
       actionButton, dropdownMenu, dropdownItem, imageEditor, spinnerIcon,
     },
   };

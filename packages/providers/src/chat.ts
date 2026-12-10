@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
-export type ChatWireProtocol = "openai-completions" | "openai-responses";
+export type ChatWireProtocol = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
 
 const probeTtlMs = 30 * 60 * 1000;
 const maxProbeEntries = 1024;
@@ -84,19 +84,65 @@ async function readBoundedBytes(response: Response, limitBytes: number): Promise
   return bytes;
 }
 
-function isFallbackEligibleFailure(status: number, rawBody: string, responseHeaders: Headers, viaGateway: boolean): boolean {
+function isTruthyHeader(value: string | null | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
+function parseGatewayError(rawBody: string, responseHeaders: Headers): {
+  code: string;
+  message: string;
+  noCharge: boolean;
+  retryAfterSeconds?: number;
+} {
   let code = "";
   let message = "";
-  let noCharge = responseHeaders.get("x-coda-no-charge") === "true" || responseHeaders.get("x-partner-no-charge") === "true";
+  let noCharge = isTruthyHeader(responseHeaders.get("x-coda-no-charge"))
+    || isTruthyHeader(responseHeaders.get("x-partner-no-charge"));
+  const rawRetryAfter = responseHeaders.get("retry-after")?.trim();
+  const parsedRetryAfter = rawRetryAfter && /^\d{1,6}$/.test(rawRetryAfter) ? Number(rawRetryAfter) : undefined;
+  const retryAfterSeconds = parsedRetryAfter !== undefined && Number.isSafeInteger(parsedRetryAfter) && parsedRetryAfter > 0
+    ? parsedRetryAfter
+    : undefined;
   try {
-    const parsed = JSON.parse(rawBody) as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown; no_charge?: unknown } };
+    const parsed = JSON.parse(rawBody) as {
+      code?: unknown;
+      message?: unknown;
+      no_charge?: unknown;
+      error?: {
+        code?: unknown;
+        message?: unknown;
+        no_charge?: unknown;
+        details?: Array<{ reason?: unknown; metadata?: Record<string, unknown> }>;
+      };
+    };
     const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
     if (typeof err?.code === "string") code = err.code.trim().toLowerCase();
     else if (typeof parsed?.code === "string") code = parsed.code.trim().toLowerCase();
+    else if (Array.isArray(err?.details)) {
+      const reason = err.details.find(item => typeof item?.reason === "string" && item.reason.trim())?.reason;
+      if (typeof reason === "string") code = reason.trim().toLowerCase();
+    }
     if (typeof err?.message === "string") message = err.message;
     else if (typeof parsed?.message === "string") message = parsed.message;
-    if (err?.no_charge === true) noCharge = true;
+    if (err?.no_charge === true || parsed?.no_charge === true) noCharge = true;
+    else if (Array.isArray(err?.details)) {
+      if (err.details.some(item => item?.metadata?.no_charge === true || item?.metadata?.no_charge === "true" || item?.metadata?.no_charge === "1")) {
+        noCharge = true;
+      }
+    }
   } catch {}
+  const safeMessage = message
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
+    .replace(/\bsk-[A-Za-z0-9_-]+\b/g, "[已隐藏]")
+    .replace(/Bearer\s+\S+/gi, "[已隐藏]")
+    .trim()
+    .slice(0, 200);
+  return { code, message: safeMessage, noCharge, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) };
+}
+
+function isFallbackEligibleFailure(status: number, rawBody: string, responseHeaders: Headers, viaGateway: boolean): boolean {
+  const { code, message, noCharge } = parseGatewayError(rawBody, responseHeaders);
 
   if (viaGateway) {
     if (code === "endpoint_not_supported" && noCharge) return true;
@@ -129,6 +175,36 @@ function parseResponsesReply(rawJson: unknown): string {
     .map(part => part.text!)
     .join("");
   return parts;
+}
+
+function parseAnthropicReply(rawJson: unknown): string {
+  const parsed = z.object({
+    content: z.array(z.looseObject({
+      type: z.string().optional(),
+      text: z.string().max(500000).optional(),
+    })),
+  }).parse(rawJson);
+  return parsed.content
+    .filter(part => part.type === "text" && typeof part.text === "string")
+    .map(part => part.text!)
+    .join("");
+}
+
+function parseGeminiReply(rawJson: unknown): string {
+  const parsed = z.object({
+    candidates: z.array(z.looseObject({
+      content: z.looseObject({
+        parts: z.array(z.looseObject({
+          text: z.string().max(500000).optional(),
+          thought: z.boolean().optional(),
+        })).optional(),
+      }).optional(),
+    })).min(1),
+  }).parse(rawJson);
+  return (parsed.candidates[0]?.content?.parts ?? [])
+    .filter(part => !part.thought && typeof part.text === "string")
+    .map(part => part.text!)
+    .join("");
 }
 
 // ACT: 轻量端先提供纯文本非流式协议；不启用 SDK 自动重试，未知结果由宿主持久记录。
@@ -165,10 +241,16 @@ export async function completeChat({
     const current = candidates[index]!;
     const isFallback = index > 0;
     const attemptRequestId = requestId
-      ? (isFallback ? `${requestId}:${current === "openai-responses" ? "responses" : "chat"}` : requestId)
+      ? (isFallback ? `${requestId}:${current}` : requestId)
       : undefined;
     onBeforeAttempt?.({ protocol: current, requestId: attemptRequestId, fallback: isFallback });
-    const path = current === "openai-responses" ? "/v1/responses" : "/v1/chat/completions";
+    const path = current === "openai-responses"
+      ? "/v1/responses"
+      : current === "anthropic-messages"
+        ? "/v1/messages"
+        : current === "google-generative-ai"
+          ? `/v1beta/models/${encodeURIComponent(modelId)}:generateContent`
+          : "/v1/chat/completions";
     const body = current === "openai-responses"
       ? {
           model: modelId,
@@ -180,14 +262,37 @@ export async function completeChat({
           store: false,
           max_output_tokens: 4096,
         }
-      : { model: modelId, messages, stream: false, max_tokens: 4096 };
+      : current === "anthropic-messages"
+        ? {
+            model: modelId,
+            messages: messages.map(item => ({ role: item.role, content: item.content })),
+            stream: false,
+            max_tokens: 4096,
+          }
+        : current === "google-generative-ai"
+          ? {
+              contents: messages.map(item => ({
+                role: item.role === "assistant" ? "model" : "user",
+                parts: [{ text: item.content }],
+              })),
+              generationConfig: { maxOutputTokens: 4096 },
+            }
+          : { model: modelId, messages, stream: false, max_tokens: 4096 };
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(attemptRequestId ? { "Idempotency-Key": attemptRequestId } : {}),
+    };
+    if (current === "anthropic-messages") {
+      headers["anthropic-version"] = "2023-06-01";
+      headers["x-api-key"] = apiKey;
+    } else if (current === "google-generative-ai") {
+      headers["x-goog-api-key"] = apiKey;
+    } else {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
     const response = await fetch(new URL(path, apiUrl), {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        ...(attemptRequestId ? { "Idempotency-Key": attemptRequestId } : {}),
-      },
+      headers,
       body: JSON.stringify(body),
       signal,
       redirect: "error",
@@ -204,17 +309,25 @@ export async function completeChat({
         writeProbeState(cacheKey, { unsupported: current });
         continue;
       }
+      const detail = parseGatewayError(rawErr, response.headers);
       throw Object.assign(new Error("对话请求未完成，请查询原记录；请勿重复发送"), {
         status: response.status,
-        noCharge: response.headers.get("x-coda-no-charge") === "true",
+        ...(detail.code ? { code: detail.code } : {}),
+        ...(detail.message ? { upstreamMessage: detail.message } : {}),
+        noCharge: detail.noCharge,
+        ...(detail.retryAfterSeconds ? { retryAfterSeconds: detail.retryAfterSeconds } : {}),
       });
     }
     const bytes = await readBoundedBytes(response, 2 * 1024 * 1024);
     const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     const reply = current === "openai-responses"
       ? parseResponsesReply(decoded)
-      : z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().max(500000) }) })).min(1) })
-          .parse(decoded).choices[0]!.message.content;
+      : current === "anthropic-messages"
+        ? parseAnthropicReply(decoded)
+        : current === "google-generative-ai"
+          ? parseGeminiReply(decoded)
+          : z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().max(500000) }) })).min(1) })
+              .parse(decoded).choices[0]!.message.content;
     if (!reply.trim()) throw new Error("对话响应没有文本内容");
     writeProbeState(cacheKey, { verified: current });
     return reply;

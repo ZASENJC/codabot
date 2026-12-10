@@ -1,5 +1,5 @@
 <template>
-  <div class="botChoiceCard" role="group" :aria-label="tool.question?.title || '选择目标 Coda'" @keydown.stop @keyup.stop>
+  <div class="botChoiceCard" role="group" :aria-label="tool.question?.title || '选择目标 Coda'" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="choiceHeader">
       <icon-users class="choiceIcon" :size="16" aria-hidden="true" />
       <span class="choiceText">{{ tool.question?.question }}</span>
@@ -54,6 +54,7 @@ import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import botAvatar from "./botAvatar.vue";
 import { botRequest, errorMessage } from "./botState";
 

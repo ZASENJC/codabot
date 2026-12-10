@@ -1,5 +1,5 @@
 <template>
-  <el-card class="questionCard" shadow="never" @keydown.stop @keyup.stop>
+  <el-card class="questionCard" shadow="never" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="questionHeader">
       <icon-message-question :size="18" />
       <span class="questionTitle">{{ title }}</span>
@@ -64,6 +64,7 @@ for (const component of [
 </script>
 
 <script setup lang="ts">
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 // settleOnNotFound：只有群聊传入。卡片已被超时或同伴打断结算时，作答返回 404 就按已跳过收起；其他页面照常报错。
 const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string; settleOnNotFound?: boolean }>();
 const customChoice = "__codaCustomAnswer__";

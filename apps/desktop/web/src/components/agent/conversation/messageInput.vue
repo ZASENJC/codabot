@@ -248,7 +248,7 @@ import { readableFileAccept } from "@coda/contracts/documentFormats";
 import type { SlashActionItem, AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { modelChoices } from "@/stores/settings";
+import { modelChoices, resolveModelChoice } from "@/stores/settings";
 import { supportsThinkingAdjustment } from "@/lib/thinkingLevel";
 import modelPopover from "@/components/modelPopover.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
@@ -276,10 +276,11 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
-import { isMacWindow, isMobile } from "@/lib/platform";
+import { isMobile } from "@/lib/platform";
+import { matchAppShortcut } from "@/lib/appShortcuts";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
-import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
+import { createXSender, guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
 const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
 const emit = defineEmits<{ submit: []; stop: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
@@ -299,7 +300,7 @@ const compact = scope.kind === "bot";
 const harnessSurface = scope.surface === "harness";
 const mobileChat = isMobile && compact;
 const selectedModelChoice = computed(() =>
-  modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)),
+  resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value),
 );
 const thinkingLevelsForModel = computed(() => selectedModelChoice.value?.reasoningLevels);
 const showThinkingSlider = computed(() =>
@@ -788,29 +789,6 @@ function updateMentionQuery() {
 }
 
 function handleSenderKeydown(event: KeyboardEvent) {
-  // x-sender 的 text-jump 拦截所有 Tab（含 Ctrl+Tab / Ctrl+Shift+Tab），且其 contenteditable 会让宿主把 ⌘/Ctrl+B 误判为富文本加粗；
-  // 捕获阶段直接转发给 window 快捷键总线，避免拦截或误触发富文本加粗，与 agy / CC 原生 textarea 保持一致。
-  if (!event.isComposing && event.keyCode !== 229) {
-    const isModTab = (event.ctrlKey || event.metaKey || event.altKey) && (event.key === "Tab" || event.code === "Tab");
-    const primaryMod = isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-    const isPrimaryB = primaryMod && !event.altKey && !event.shiftKey && event.code === "KeyB";
-    if (isModTab || isPrimaryB) {
-      event.stopPropagation();
-      const forwarded = new KeyboardEvent("keydown", {
-        key: event.key,
-        code: event.code,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        repeat: event.repeat,
-        bubbles: true,
-        cancelable: true,
-      });
-      if (!window.dispatchEvent(forwarded) || isPrimaryB) event.preventDefault();
-      return;
-    }
-  }
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
   if (id && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
@@ -1287,7 +1265,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   if (!element) return;
   // 对话异步打开时，用户可能已在别处输入（如在卡牌上改名），此时不抢焦点。
   const typing = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement || (document.activeElement as HTMLElement | null)?.isContentEditable;
-  const instance = new xSender(element, {
+  const instance = createXSender(element, {
     autoFocus: !harnessSurface && props.active && !typing && !touchInput.value,
     placeholder: inputPlaceholder(),
     chatStyle: harnessSurface
@@ -1297,7 +1275,9 @@ watch(senderElement, (element, _previous, onCleanup) => {
     keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
-  const stopCompositionGuard = guardXSenderComposition(instance);
+  const stopCompositionGuard = guardXSenderComposition(instance, {
+    isAppShortcut: event => Boolean(matchAppShortcut(event)),
+  });
   if (!props.active || locked.value) instance.disable();
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => trySubmit());
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
@@ -1530,6 +1510,7 @@ defineExpose({
   focus: () => {
     if (harnessSurface) harnessEngaged.value = true;
     if (!locked.value && sender) {
+      setEditorEnabled(sender, props.active && !locked.value);
       sender.chatElement.richText.focus({ preventScroll: true });
       sender.focus("last");
     }

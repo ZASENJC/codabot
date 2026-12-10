@@ -346,3 +346,60 @@ export function formatToolStepTarget(tool: AgentToolCall): string {
   const pattern = readString(args, ["pattern", "query", "url"]);
   return pattern.length > 72 ? `${pattern.slice(0, 72)}…` : pattern;
 }
+
+export function extractThinkingSnippet(raw: string): { lineIndex: number; text: string } | null {
+  if (!raw) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map(line =>
+      line
+        .trim()
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*+]\s+/, "")
+        .replace(/^\d+[.)]\s+/, "")
+        .replace(/[*_`~]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  if (!lines.length) return null;
+  let pickedIndex = lines.length - 1;
+  if (lines[pickedIndex]!.length < 4 && lines.length >= 2) {
+    pickedIndex = lines.length - 2;
+  }
+  const picked = lines[pickedIndex]!;
+  const text = picked.length > 72 ? `${picked.slice(0, 72)}…` : picked;
+  return { lineIndex: pickedIndex, text };
+}
+
+export function formatHarnessMessageTime(value?: string | number, nowMs = Date.now()): { short: string; full: string; iso: string } | null {
+  if (value === undefined || value === null || value === "") return null;
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const full = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // 与 Harness 左侧栏 formatShortTime 一致的紧凑相对时间（now / 5m / 2h / 3d / 2w / 3mo / 1y）。
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  let short: string;
+  if (diffSec < 60) {
+    short = "now";
+  } else {
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+      short = `${diffMin}m`;
+    } else {
+      const diffHour = Math.floor(diffMin / 60);
+      if (diffHour < 24) {
+        short = `${diffHour}h`;
+      } else {
+        const diffDay = Math.floor(diffHour / 24);
+        if (diffDay < 7) short = `${diffDay}d`;
+        else if (diffDay < 30) short = `${Math.floor(diffDay / 7)}w`;
+        else if (diffDay < 365) short = `${Math.floor(diffDay / 30)}mo`;
+        else short = `${Math.floor(diffDay / 365)}y`;
+      }
+    }
+  }
+  return { short, full, iso: date.toISOString() };
+}

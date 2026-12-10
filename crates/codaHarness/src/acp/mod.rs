@@ -17,13 +17,14 @@ pub mod dshLog;
 mod dshRouter;
 pub mod hub;
 pub mod inject;
+mod live;
 pub mod mapper;
 pub mod process;
 pub mod protocol;
 pub mod vendor;
 
 pub use hub::AcpHub;
-pub use inject::{InjectOptions, InjectedServer, McpInjector};
+pub use inject::{BrowserActivitySink, InjectOptions, InjectedServer, McpInjector};
 pub use vendor::{
     AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, clientName,
 };

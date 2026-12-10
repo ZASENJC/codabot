@@ -58,7 +58,7 @@ export async function initialize(app: Application, { dataDirectory }: {
     const objects = createCloudObjects();
     await retireCloudWorkspace(database, objects);
     await retireCloudSync(database, objects);
-    const relay = createCloudRelay(identity, process.env.CODA_RELAY_TICKET_SECRET ?? "");
+    const relay = createCloudRelay(identity, process.env.CODA_RELAY_TICKET_SECRET ?? "", origin);
     let tasks: ReturnType<typeof createCloudTasks> | undefined;
     const assets = await createCloudAssets(database, projects, objects, quotaBytes, projectId => tasks?.isBusy(projectId) ?? false);
     stopAssets = assets.stop;

@@ -1,6 +1,6 @@
 //! `POST /api/ai/generate`：文本模型流式生成（SSE），经 N1 `ModelAuthority` 逐次授权与代理转发。
 //!
-//! 对照 `apps/desktop/server/src/routes/ai/generate.ts` 与 `utils/desktop/ai.ts`：
+//! 规则：
 //! - 校验 `projectId`、`requestId`、`modelId`、`context`（≤8 MiB）、`directory`、`references`（≤32）；
 //!   `projectId` 与 `directory` 成对省略时为不在工程内的纯文本生成（仅主人页面、不带参考文件），
 //!   按未绑定账号的新建桌面工程授权；
@@ -801,6 +801,15 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
     if let Some(te) = err.downcast_ref::<TurnError>() {
         return te.clone().into();
     }
+    if let Some(ke) = err.downcast_ref::<coda_kernel::KernelError>() {
+        match ke.0 {
+            "MODEL_OFFLINE" => return TurnError::new(StatusCode::NOT_FOUND, "模型已下线，请重选").into(),
+            "ENDPOINT_NOT_SUPPORTED" => {
+                return TurnError::bad("该模型不支持当前协议").into();
+            }
+            _ => {}
+        }
+    }
     if let Some(me) = err.downcast_ref::<ModelError>() {
         let status = StatusCode::from_u16(me.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let msg = match me {
@@ -813,14 +822,41 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
     }
     if let Some(ae) = err.downcast_ref::<coda_core::desktopAccount::DesktopAccountError>() {
         let status = StatusCode::from_u16(ae.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        let msg = if status == StatusCode::UNAUTHORIZED {
-            "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型"
-        } else if status.is_server_error() {
-            "服务暂时不可用，请稍后再试"
-        } else {
-            ae.message()
-        };
+        let msg = coda_core::desktopAccount::mapGatewayErrorMessage(
+            ae.status(),
+            Some(ae.code()),
+            None,
+            None,
+        )
+        .unwrap_or_else(|| {
+            if status == StatusCode::UNAUTHORIZED {
+                "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型".to_owned()
+            } else if status.is_server_error() {
+                "服务暂时不可用，请稍后再试".to_owned()
+            } else {
+                ae.message().to_owned()
+            }
+        });
         return TurnError::new(status, msg).into();
+    }
+    if let Some(detail) = coda_kernel::transport::proxyFailureDetail(&err) {
+        let msg = coda_core::desktopAccount::mapGatewayErrorMessage(
+            detail.status.as_u16(),
+            detail.code,
+            detail.message,
+            detail.retryAfterSecs,
+        )
+        .unwrap_or_else(|| {
+            if detail.status.is_server_error() {
+                "服务暂时不可用，请稍后再试".to_owned()
+            } else {
+                detail
+                    .message
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "所选文本模型暂不可用".to_owned())
+            }
+        });
+        return TurnError::new(detail.status, msg).into();
     }
     let (status, _) = coda_kernel::transport::preflightFailure(&err);
     let msg = if status.is_server_error() {
@@ -1105,13 +1141,33 @@ pub(super) async fn handle(
             }
             Err(err) => {
                 if !streamCancel.is_cancelled() {
-                    let msg = err.to_string();
-                    let safe = if msg.is_empty() {
-                        "云端文本数据流中断，结果待确认；请勿重放原请求".to_owned()
-                    } else {
-                        msg
-                    };
-                    let _ = sendFrame(sseLine(&json!({ "type": "error", "message": safe }))).await;
+                    let detail = coda_kernel::transport::proxyFailureDetail(&err);
+                    let mapped = detail.and_then(|d| {
+                        coda_core::desktopAccount::mapGatewayErrorMessage(
+                            d.status.as_u16(),
+                            d.code,
+                            d.message,
+                            d.retryAfterSecs,
+                        )
+                    });
+                    let safe = mapped.unwrap_or_else(|| {
+                        let msg = err.to_string();
+                        if msg.is_empty() {
+                            "云端文本数据流中断，结果待确认；请勿重放原请求".to_owned()
+                        } else {
+                            msg
+                        }
+                    });
+                    let mut frame = json!({ "type": "error", "message": safe });
+                    if let Some(d) = detail {
+                        if let Some(code) = d.code {
+                            frame["code"] = json!(code);
+                        }
+                        if d.noCharge {
+                            frame["noCharge"] = json!(true);
+                        }
+                    }
+                    let _ = sendFrame(sseLine(&frame)).await;
                 }
             }
         }

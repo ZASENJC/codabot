@@ -1,6 +1,4 @@
-// 生成媒体前的模型选择卡，逐字移植自：
-// - apps/desktop/server/src/utils/bot/mediaChoice.ts（参数选项与改写）
-// - apps/desktop/server/src/utils/bot/review.ts 的 modelOptions、chooseModel 与 reviewTools 模型选择分支
+// 生成媒体前的模型选择卡（参数选项与改写、modelOptions、chooseModel 与审查中的模型选择分支），对齐：
 // - packages/bot/src/index.ts 的 modelChoiceTools、requestedModelId、withModelId
 // - packages/providers/src/compat/endpoints.ts 的 resolveModelVendor（只判断是否为 seedAudio）
 // 目录字段按 MediaModel 类型读取：数组字段不是数组时按未声明处理（TS 会抛 TypeError）。

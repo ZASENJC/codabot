@@ -784,11 +784,9 @@ export const botToolGroups = [
 export type MemoryScope = "owner" | "self" | "room";
 export type MemoryAccess = { read: MemoryScope[]; write: MemoryScope[] };
 
-export function memoryAccess(context: { group?: boolean; room?: boolean; relay?: BotRelaySource["kind"] }): MemoryAccess {
+export function memoryAccess(context: { room?: boolean; relay?: BotRelaySource["kind"] }): MemoryAccess {
   // 成员在群里发言的回合：记群里的决议和自己的事，不替主人记。
   if (context.room) return { read: ["owner", "self", "room"], write: ["self", "room"] };
-  // 群聊主持：主人在场时主人的话也能记；例行任务触发时只记本群。
-  if (context.group) return { read: ["owner", "room"], write: context.relay ? ["room"] : ["owner", "room"] };
   // 其他 Coda 转达、例行任务：主人不在场，只能记自己的。
   if (context.relay) return { read: ["owner", "self", "room"], write: ["self"] };
   return { read: ["owner", "self", "room"], write: ["owner", "self"] };

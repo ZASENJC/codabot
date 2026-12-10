@@ -608,6 +608,44 @@ pub struct AcpSessionDetail {
     /// 模型路由插件状态（`dsh` 会话才有）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router: Option<AcpRouterStatus>,
+    /// 本会话经注入的 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browserSessionId: Option<String>,
+    /// 正在生成、还没定稿的实时内容（`dsh`，经模型路由插件转述）；接在最后一条助手消息之后显示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<AcpLiveTail>,
+}
+
+/// 实时块的种类。
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpLiveKind {
+    Thinking,
+    Text,
+    /// 正在生成参数的工具调用；`text` 是参数 JSON 的已到部分。
+    Tool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLiveBlock {
+    /// 块在这次生成里的序号（与 `acp.live.*` 事件的 `block` 一致）。
+    pub block: usize,
+    pub kind: AcpLiveKind,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toolCallId: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toolName: Option<String>,
+}
+
+/// 一次生成里还没定稿的块。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLiveTail {
+    /// 这次生成的标识（中枢生成，与 `acp.live.*` 事件的 `attempt` 一致）。
+    pub attempt: String,
+    pub blocks: Vec<AcpLiveBlock>,
 }
 
 /// 单条多路复用 NDJSON 事件流帧（`GET /api/harness/acp/events`）。
@@ -641,6 +679,9 @@ pub enum AcpStreamEvent {
         background: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         router: Option<AcpRouterStatus>,
+        /// 受控浏览器会话 ID 变化（`Some("")` 表示已关闭清空）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browserSessionId: Option<String>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {
@@ -662,6 +703,29 @@ pub enum AcpStreamEvent {
         sessionId: String,
         tool: AcpToolCall,
     },
+    /// 实时块增量：同一 `attempt` + `block` 的增量依次拼接；块还没有时新建（工具块带 `toolCallId` / `toolName`）。
+    #[serde(rename = "acp.live.delta", rename_all = "camelCase")]
+    LiveDelta {
+        sessionId: String,
+        attempt: String,
+        block: usize,
+        kind: AcpLiveKind,
+        delta: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolCallId: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolName: Option<String>,
+    },
+    /// 实时块已与定稿内容一致：原地转为正式内容（之后同类增量照常接在它后面）。
+    #[serde(rename = "acp.live.commit", rename_all = "camelCase")]
+    LiveCommit {
+        sessionId: String,
+        attempt: String,
+        block: usize,
+    },
+    /// 这次生成剩下的实时块作废（定稿不同、生成失败或被重试），整体移除。
+    #[serde(rename = "acp.live.drop", rename_all = "camelCase")]
+    LiveDrop { sessionId: String, attempt: String },
     #[serde(rename = "acp.turn.done", rename_all = "camelCase")]
     TurnDone {
         sessionId: String,

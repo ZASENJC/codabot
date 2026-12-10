@@ -160,6 +160,7 @@ impl ConvTails {
             hasMore: startOffset > 0,
             entries,
             meta: entry.meta.clone(),
+            cachedAt: None,
         })
     }
 
@@ -183,6 +184,7 @@ impl ConvTails {
                 hasMore: after > 0,
                 entries,
                 meta: entry.meta.clone(),
+                cachedAt: None,
             });
         }
         if after < entry.startOffset && (entry.entries.len() >= limit || !entry.hasMore) {
@@ -197,6 +199,7 @@ impl ConvTails {
                 hasMore: startOffset > 0,
                 entries,
                 meta: entry.meta.clone(),
+                cachedAt: None,
             });
         }
         None

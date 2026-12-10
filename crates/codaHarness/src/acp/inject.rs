@@ -6,6 +6,11 @@
 //! `mcpServers` 是 ACP v1 公开字段：不改 `agy` 启动参数、不读其凭据，`C-1`～`C-6` 不受影响。
 
 use serde_json::Value;
+use std::sync::Arc;
+
+/// 浏览器工具包会话活动通知：`grantId`（对应会话的 `toolkitGrant`）+ 当前活跃的受控浏览器会话 ID（关闭时为 `None`）。
+/// 即便 `agy` 把 `coda-browser` 委派给 Flash 子代理执行，父 ACP 会话也能借此立即联动内嵌画面与右侧边栏浏览器标签页。
+pub type BrowserActivitySink = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
 
 /// 一次已签发的注入：`grantId` 用于之后吊销与查询污点（一个会话一个），`entries` 原样放进 `mcpServers`
 /// （含令牌，只经 agy 子进程环境变量传递，不落盘、不广播）。
@@ -30,4 +35,6 @@ pub trait McpInjector: Send + Sync {
     fn revoke(&self, grantId: &str);
     /// 该授权下是否调用过读取远端不可信内容的工具（之后该会话的 agy 授权卡标出提示并去掉「总是允许」）。
     fn tainted(&self, grantId: &str) -> bool;
+    /// 注册受控浏览器会话活动回调（由 `AcpHub::setMcpInjector` 调用），缺省忽略。
+    fn setBrowserSink(&self, _sink: BrowserActivitySink) {}
 }

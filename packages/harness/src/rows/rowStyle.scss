@@ -67,6 +67,10 @@
     font-size: var(--uiFontLabel);
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    &.proseSnippet {
+      font-family: var(--uiFontSans);
+    }
   }
 
   .rowMeta {

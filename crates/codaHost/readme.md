@@ -15,7 +15,7 @@ C1（wire 1）插件宿主侧能力门禁与请求分发核心。v2 工具插件
 
 ## 跨语言镜像同步约束
 
-- 服务名枚举随 [`packages/contracts/src/hostApi.ts`](../../packages/contracts/src/hostApi.ts) 生成；各服务的动作白名单只在 `src/service.rs`（`isAllowedServiceAction`）维护，原 TS 镜像已随 Bun sidecar 删除。
+- 服务名枚举随 [`packages/contracts/src/hostApi.ts`](../../packages/contracts/src/hostApi.ts) 生成；各服务的动作白名单只在 `src/service.rs`（`isAllowedServiceAction`）维护，没有 TS 镜像。
 - `src/ffmpeg.rs` 的参数与滤镜白名单与 [`packages/ffmpeg`](../../packages/ffmpeg/readme.md) 的 `src/browserTypes.ts`、`src/arguments.ts`、`src/filters.ts` **手工镜像对应**。
 - 修改任一侧时必须同步修改另一侧，并更新相应文档。
 

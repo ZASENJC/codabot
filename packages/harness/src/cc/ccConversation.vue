@@ -87,7 +87,11 @@
           {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
-        <messageRows :messages="rows" :busy="working" :directory="session.cwd" />
+        <messageRows
+          :messages="rows"
+          :busy="working"
+          :directory="session.cwd"
+          :capabilities="{ userCopy: true, assistantCopy: true }" />
 
         <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
         <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued" data-quote-skip="1">
@@ -153,10 +157,12 @@
         <!-- 终端已结束或远端发现的历史会话：记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
         <div v-if="ended && !store.startPhase.value" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
-          <span v-if="hostConnected(session.hostId)">{{ store.isIndexed(session.sessionId) ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。" }}</span>
-          <span v-else>{{ store.isIndexed(session.sessionId) ? "终端已结束" : "远端历史会话" }}，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
+          <span>{{ endedHint }}</span>
           <span class="ccSpacer" />
-          <button v-if="hostConnected(session.hostId)" type="button" class="ccLinkBtn" :disabled="sending" @click="resumeNow()">继续会话</button>
+          <template v-if="hostConnected(session.hostId)">
+            <button type="button" class="ccLinkBtn" :disabled="sending || openingTerminal" @click="resumeInTerminal()">打开终端</button>
+            <button type="button" class="ccLinkBtn" :disabled="sending || openingTerminal" @click="resumeNow()">继续会话</button>
+          </template>
           <button v-else type="button" class="ccLinkBtn" :disabled="connector.busy.value" @click="connector.connect(session.hostId)">
             {{ connector.busy.value ? "连接中…" : "连接" }}
           </button>
@@ -281,7 +287,10 @@
                       <dropdownItem v-if="session && !ended" command="terminal" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">去终端</span>
                       </dropdownItem>
-                      <dropdownItem v-if="session && ended" command="resume" :icon="IconPlayerPlay">
+                      <dropdownItem v-if="session && ended" command="resumeTerminal" :icon="IconTerminal2" :disabled="!hostConnected(session.hostId)">
+                        <span class="harnessPlusItemLabel">打开终端</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="session && ended" command="resume" :icon="IconPlayerPlay" :disabled="!hostConnected(session.hostId)">
                         <span class="harnessPlusItemLabel">继续会话</span>
                       </dropdownItem>
                     </template>
@@ -487,7 +496,7 @@ import { uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
-import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
+import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifySpinnerStatus, classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
@@ -1484,8 +1493,8 @@ async function onStop() {
 function acceptSuggestion() {
   const full = ghostDisplay.value?.full;
   if (!full) return;
-  text.value = full;
   expandComposer(true);
+  if (!replaceTextareaText(textareaRef.value, full)) text.value = full;
   void nextTick(() => {
     autoGrow();
     const el = textareaRef.value;
@@ -1498,6 +1507,11 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
     event.preventDefault();
     acceptSuggestion();
+    return;
+  }
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    insertTextareaText(textareaRef.value, "\n");
     return;
   }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
@@ -1572,6 +1586,7 @@ function onPlusCommand(command: string | number) {
   expandComposer(false);
   if (command === "image") imageInputRef.value?.click();
   else if (command === "terminal") openTerminal();
+  else if (command === "resumeTerminal") void resumeInTerminal();
   else if (command === "resume") void resumeNow();
 }
 
@@ -1619,6 +1634,46 @@ function openTerminal() {
   const current = session.value;
   if (current?.terminalId) emit("openTerminal", current.hostId, current.terminalId);
 }
+
+const openingTerminal = ref(false);
+
+/** 已结束或远端历史会话「打开终端」（`TV-D19`）：在原目录续接（不带消息，沿用所选模型与思考强度），并在右栏打开新终端。 */
+async function resumeInTerminal() {
+  const current = session.value;
+  if (!current || openingTerminal.value || !hostConnected(current.hostId)) return;
+  openingTerminal.value = true;
+  stickToBottom.value = true;
+  try {
+    const target = await props.store.openInTerminal(current.sessionId, { ...launch });
+    if (!target) return;
+    if (target.sessionId !== current.sessionId) emit("sessionCreated", target.sessionId);
+    emit("openTerminal", target.hostId, target.terminalId);
+  } finally {
+    openingTerminal.value = false;
+  }
+}
+
+// —— 已结束会话的提示条（`TV-D16` / `TV-D20`） ——
+
+function formatSyncTime(ms: number) {
+  return new Date(ms).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+const endedHint = computed(() => {
+  const current = session.value;
+  if (!current) return "";
+  const indexed = props.store.isIndexed(current.sessionId);
+  const cachedAt = conv.value?.cachedAt ?? 0;
+  const cached = cachedAt ? `本机缓存的记录（同步于 ${formatSyncTime(cachedAt)}）` : "";
+  if (hostConnected(current.hostId)) {
+    if (cached) return `远端读不到这个会话的记录，显示的是${cached}。`;
+    return indexed ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。";
+  }
+  const host = hostLabel(current.hostId) || "主机";
+  if (cached && conv.value?.cacheBehind) return `${host} 未连接，正在离线查看${cached}；更早的记录本机还没同步到，连上后可往前翻、可续接。`;
+  if (cached) return `${host} 未连接，正在离线查看${cached}；连上后可续接。`;
+  return `${indexed ? "终端已结束" : "远端历史会话"}，${host} 未连接；连上后可查看记录并续接。`;
+});
 
 // —— 状态条文字 ——
 
@@ -1804,7 +1859,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 .ccMessageList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace14);
+  gap: var(--uiSpace20);
   max-width: 880px;
   width: 100%;
   margin: 0 auto;

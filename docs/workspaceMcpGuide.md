@@ -13,7 +13,7 @@ Coda for Work 协作空间采用“**同一套工具协议、两套按场景分�
 | 对比维度 | 通道 A：本机 Coda 宿主 MCP（`/mcp` & `--coda-mcp-stdio`） | 通道 B：自建 Worker 远端 MCP（`POST <workerOrigin>/mcp`） |
 | --- | --- | --- |
 | **适用场景** | 运行了 Coda Bot 桌面端，希望本机 Claude Code / Cursor / Codex / Coda Harness 直接读写离线空间或已挂载在线空间 | 无桌面客户端的 Linux 服务器、跳板机、GitHub Actions、CI/CD 或异地团队成员直连在线协作空间 |
-| **接入地址** | 本机回环服务 `http://127.0.0.1:<端口>/mcp` 或独立 MCP 端口（stdio 模式通过 `--coda-mcp-stdio` 启动） | 自建 Cloudflare Worker 公网地址 `https://<workerName>.<subdomain>.workers.dev/mcp`（或绑定的自定义域名） |
+| **接入地址** | 本机回环 `http://127.0.0.1:<端口>/mcp`（端口见桌面「设置 → 插件与 MCP → 对外提供 MCP」），或经 `--coda-mcp-stdio` 桥走 stdio | 自建 Cloudflare Worker 公网地址 `https://<workerName>.<subdomain>.workers.dev/mcp`（或绑定的自定义域名） |
 | **鉴权凭据** | ① 桌面「设置 → 插件与 MCP → 对外提供 MCP」的本机全局 Bearer Token；② 协作空间「空间设置 → MCP、Agent 授权与 Token」签发的 **`coda_wst_...`** 作用域授权（限定工具子集、空间范围与本机目录，推荐给外部 Agent） | 协作空间「空间设置 → MCP、Agent 授权与 Token」签发的 **`coda_ws_agent_...`** 最小权限 Agent Token |
 | **开放工具数** | 全局令牌 **32 个**（35 个中除 3 个仅 Coda 对话可用的工具）；`coda_wst_` 授权按勾选子集过滤 | **15 个**受限工具（按 Token `scopes` 动态过滤） |
 | **主人授权卡** | 删除、历史覆盖恢复、开启公开分享、开放调研、CSV 导入、本机文件上传由执行器强制弹卡，**只在 Coda 桌面右下角弹出**，外部客户端无法自批；桌面未打开时返回 `OWNER_UNAVAILABLE` | 远端不提供任何需要授权卡的工具 |
@@ -243,7 +243,7 @@ curl -sS -X POST "https://<your-worker>.<your-subdomain>.workers.dev/mcp" \
 | `workspaceSurveyResponses` | `surveyId` (必填), `limit?` (1..500), `offset?`, `includeInvalid?` | 额外支持 `workspaceId?` | `{ total, responses }`（**不含 IP、IP 哈希与 UA**） |
 | `workspaceDocRead` | `docId` (string, 必填) | 额外支持 `workspaceId?` | `{ id, spaceId, docType, title, contentMd, revision, metaJson, updatedAt, ... }` |
 | `workspaceKbSearch` | `query?`（兼容旧名 `q`）, `serviceName?`, `environment?`, `tag?`, `limit?` (1..50) | 额外支持 `workspaceId?`, `service?` | `{ runbooks: ... }` |
-| `workspaceKbPropose` | `spaceId?` (默认 `sp-ops`), `targetDocId?`, `baseRevision?`, `proposedTitle` (必填), `proposedMd` (必填), `metaJson?` | `spaceId` 必填（如 `sp-ops-kb`），支持 `workspaceId?`, `meta?`, `sourceKind?`, `sourceDetail?` | `{ proposalId, status: "pending", targetDocId, baseRevision, secretScanFlags }` |
+| `workspaceKbPropose` | `spaceId?` (默认 `sp-ops`), `targetDocId?`, `baseRevision?`, `proposedTitle` (必填), `proposedMd` (必填), `metaJson?` | `spaceId` 必填（运维知识库分区：本地空间为 `sp-ops-kb`，在线空间为 `sp-ops`），支持 `workspaceId?`, `meta?`, `sourceKind?`, `sourceDetail?` | `{ proposalId, status: "pending", targetDocId, baseRevision, secretScanFlags }` |
 | `workspaceTodoList` | `spaceId?`, `status?` (`todo\|doing\|done\|archived`), `assigneeId?`, `tag?`, `limit?` | 额外支持 `workspaceId?`（不含 `limit`） | `{ todos: TodoItem[] }` |
 | `workspaceTodoUpsert` | `id?`, `spaceId?` (默认 `sp-general`), `title` (必填), `bodyMd?`, `status?`, `priority?`, `tags?`, `dueAt?` (Unix ms), `linkedDocId?`, `expectedRevision?` | 使用 **`todoId?`** 替代 `id`，额外支持 `workspaceId?`, `assigneeId?`, `sortOrder?`（`dueAt` 可传 ISO8601 或毫秒整数） | `{ id, revision, status, priority, ... }`（版本冲突返回 HTTP `409` / 冲突详情） |
 | `workspaceSurveySummary` | `surveyId` (string, 必填) | 额外支持 `workspaceId?` | `{ survey, totalResponses, validResponses, fieldStats, sampleAnswers }`（**已剥离原始 IP**） |
@@ -290,7 +290,7 @@ curl -sS -X POST "https://<your-worker>.<your-subdomain>.workers.dev/mcp" \
 
 | 现象 / 错误 | 常见原因 | 排查与解决步骤 |
 | --- | --- | --- |
-| HTTP `401` / JSON-RPC `-32001` | 未携带 `Authorization: Bearer coda_ws_agent_...`、令牌前缀错误、或令牌已被管理员吊销 | 在桌面端「空间设置 → MCP 与 Agent Token」确认令牌状态未吊销；检查客户端配置中环境变量是否生效。 |
+| HTTP `401` / JSON-RPC `-32001` | 未携带 `Authorization: Bearer coda_ws_agent_...`、令牌前缀错误、或令牌已被管理员吊销 | 在桌面端「空间设置 → MCP、Agent 授权与 Token」确认令牌状态未吊销；检查客户端配置中环境变量是否生效。 |
 | JSON-RPC `-32003`（缺少权限） | 所选 Agent Token 的 `scopes` 未勾选对应工具所需权限 | 按第 2 节对照表签发含所需 scope（如 `kb:propose`、`todo:write`、`survey:summary`）的新令牌并吊销旧令牌。 |
 | `CF_SUBDOMAIN_NOT_REGISTERED` | 首次使用 Cloudflare Workers 的账号尚未开通免费 `*.workers.dev` 子域 | 登录 Cloudflare 控制台 → Workers & Pages 注册子域后，在 `cfDeployCard.vue` 直接点击「重试预检」。 |
 | 离线缓存只读提示 | 目标在线空间断网或 Worker 不可达，宿主回退至 `<dataRoot>/workspaceCache/<workspaceId>/cache.db` 只读副本 | 恢复网络连接并在桌面端进入空间或调用同步接口后，即可恢复写操作与修订提交。 |
