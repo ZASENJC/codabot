@@ -1,17 +1,14 @@
-//! N3-D：Coda 协作 13 项工具的原生注册与执行器。
+//! N3-D：Coda 协作原生注册与执行器。
 //!
-//! 迁移自 `apps/desktop/server/src/utils/bot/{collab,teamControl}.ts`：
-//! - 复用 `DesktopHost`、`BotRegistryStore`、`routes/bot/{avatar,crud,registry}` 与 `GroupBus`；
-//! - `messageBot` 与 `desktop/direct.rs` 共用原生 `runNativeBotTurn`（经 `NativeDispatch::background` 执行）。
+//! 实现要点：
+//! - 复用 `DesktopHost`、`BotRegistryStore`、`routes/bot/{avatar,crud,registry}`；
+//! - `messageBot` 通过原生 `runNativeBotTurn`（经 `NativeDispatch::background`）执行。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod descriptors;
 mod manage;
 pub(crate) mod messaging;
 
-pub(crate) use messaging::{NativeBotTurnOptions, runNativeBotTurn};
-
-use super::groupBus::{GroupBus, GroupMember};
 use crate::{
     approval::ApprovedCall,
     desktop::DesktopHost,
@@ -34,12 +31,6 @@ use std::{
 pub(crate) const maxCollabDepth: u32 = 3;
 
 #[derive(Clone)]
-pub(crate) struct GroupRunContext {
-    pub file: String,
-    pub members: Vec<GroupMember>,
-}
-
-#[derive(Clone)]
 pub(crate) struct CollabCloudRelay {
     pub tenant: String,
     pub userId: String,
@@ -52,16 +43,11 @@ pub(crate) struct CollabContext {
     pub home: PathBuf,
     pub selfFile: String,
     pub selfStoreId: String,
-    pub isGroupHost: bool,
     pub modelId: String,
     pub localClient: bool,
     pub restricted: bool,
     pub depth: u32,
-    pub sessionId: String,
-    pub runId: String,
-    pub groupRun: Option<GroupRunContext>,
     pub cloudRelay: Option<CollabCloudRelay>,
-    pub groupBus: Arc<GroupBus>,
     pub dispatch: Weak<NativeDispatch>,
     pub question: Option<Arc<QuestionChannel>>,
     pub resolveDirectory: ResolveDirectory,
@@ -77,24 +63,16 @@ pub(crate) fn buildCollabDescriptors(ctx: &CollabContext) -> Vec<Value> {
     let mut list = vec![
         descriptors::listBotsDescriptor(),
         descriptors::readBotChatDescriptor(),
-        descriptors::messageBotDescriptor(ctx.isGroupHost),
+        descriptors::messageBotDescriptor(),
+        descriptors::copyBotFileDescriptor(),
+        descriptors::routineDescriptor(),
+        descriptors::botGroupMembersDescriptor(),
+        descriptors::botPluginsDescriptor(),
+        descriptors::botPersonaDescriptor(),
+        descriptors::botAvatarDescriptor(),
+        descriptors::botWorkspaceDescriptor(),
     ];
-    if ctx.groupRun.is_some() {
-        list.push(descriptors::postToGroupDescriptor());
-        list.push(descriptors::waitGroupDescriptor());
-    }
-    list.push(descriptors::copyBotFileDescriptor());
-    list.push(descriptors::routineDescriptor());
-    if ctx.groupRun.is_none() {
-        list.push(descriptors::botGroupMembersDescriptor());
-    }
-    if !ctx.isGroupHost {
-        list.push(descriptors::botPluginsDescriptor());
-        list.push(descriptors::botPersonaDescriptor());
-        list.push(descriptors::botAvatarDescriptor());
-        list.push(descriptors::botWorkspaceDescriptor());
-    }
-    if ctx.enableTodoPlan && ctx.groupRun.is_none() {
+    if ctx.enableTodoPlan {
         list.push(descriptors::todoPlanDescriptor());
     }
     list
@@ -115,8 +93,6 @@ impl CollabExecutor {
                 messaging::execMessageBot(&self.ctx, call.toolCallId(), params, cancel, update)
                     .await?
             }
-            "postToGroup" => messaging::execPostToGroup(&self.ctx, params)?,
-            "waitGroup" => messaging::execWaitGroup(&self.ctx, params, cancel).await?,
             "copyBotFile" => manage::execCopyBotFile(&self.ctx, params).await?,
             "routine" => manage::execRoutine(&self.ctx, params).await?,
             "botGroupMembers" => manage::execBotGroupMembers(&self.ctx, params).await?,

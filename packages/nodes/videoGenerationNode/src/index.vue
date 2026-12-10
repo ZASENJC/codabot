@@ -61,7 +61,7 @@
             :disabled="generating || deleting"
             placeholder="选择模型"
             ariaLabel="生成模型"
-            noDataText="请先在设置中添加视频模型"
+            noDataText="线上账号暂未开放视频生成，可在「设置 → 模型供应商」添加离线模型"
             placement="top-start"
             @visibleChange="(visible) => visible && loadModels().catch((error) => showNodeError(error, '模型读取失败'))">
             <template #prefix><icon-sparkles :size="17" /></template>

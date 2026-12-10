@@ -472,6 +472,11 @@
       "gemini-3.1-pro-preview-customtools",
       "gemini-3.7-flash",
       "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+      "gemini-4-hydrogen-low",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-high",
+      "gemini-4-neon",
       "gemini-pro-latest"
     ]
   ],

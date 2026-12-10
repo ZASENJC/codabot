@@ -1,4 +1,4 @@
-//! N3-D：`otherAgentMemory` 原生注册与只读执行器（迁移自 `apps/desktop/server/src/utils/bot/otherMemory.ts`）。
+//! N3-D：`otherAgentMemory` 原生注册与只读执行器。
 //!
 //! 只读收集本机 12 处固定路径的 `.md` 文件，严格拒绝符号链接，上限 300 文件与单次 20,000 字符。
 #![allow(non_snake_case, non_upper_case_globals)]

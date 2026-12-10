@@ -36,10 +36,15 @@
         <numberInput v-model="draft.minutes" :min="5" :max="10080" :step="5" aria-label="检查间隔（分钟）" :disabled="saving" />
         <span>分钟检查一次，有新变化才汇报</span>
       </div>
-      <span class="fieldLabel">执行模型</span>
-      <selectBox v-model="draft.modelId" filterable defaultFirstOption :filterMethod="onTimerModelFilter" :noDataText="timerModelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :disabled="saving" aria-label="例行任务执行模型" @keydown.esc.capture="timerModelQuery = ''" @visibleChange="onTimerModelVisibleChange">
-        <selectOption v-for="model in filteredTimerModels" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
-      </selectBox>
+      <template v-if="!bot.members">
+        <span class="fieldLabel">执行模型</span>
+        <selectBox v-model="draft.modelId" filterable defaultFirstOption :filterMethod="onTimerModelFilter" :noDataText="timerModelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :disabled="saving" aria-label="例行任务执行模型" @keydown.esc.capture="timerModelQuery = ''" @visibleChange="onTimerModelVisibleChange">
+          <selectOption v-if="draftOfflineModelLabel" :value="draft.modelId" :label="draftOfflineModelLabel" disabled />
+          <selectOption v-for="model in filteredTimerModels" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
+        </selectBox>
+        <p v-if="draftOfflineModelLabel" class="fieldHint">原配置模型已下线，请重新选择可用模型后再保存。</p>
+      </template>
+      <p v-else class="fieldHint">群聊例行任务到点后直接投递进群，由各成员使用自身模型分别响应。</p>
     </form>
     <ul v-else-if="bot.timers.length" class="timerList">
       <li v-for="timer in bot.timers" :key="timer.id" class="timerItem">
@@ -82,9 +87,9 @@ import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import type { AgentConversation } from "@/components/agent/types";
-import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { displayModelId, parseCustomModelKey } from "@coda/contracts/customModel";
 import { filterAndRankModels } from "@/lib/modelSearch";
-import { aiModelGroups, magpieDefaultModel, modelChoices } from "@/stores/settings";
+import { aiModelGroups, magpieDefaultModel, modelChoices, resolveModelChoice } from "@/stores/settings";
 import { botLastModel, botRequest, describeTimer, errorMessage, loadBots, type BotSchedule, type BotSummary, type BotTimer } from "./botState";
 
 const { bot } = defineProps<{ bot: BotSummary }>();
@@ -95,12 +100,12 @@ const activeSessionModelId = computed(() => {
   const id = sessionModel.value;
   if (!id) return undefined;
   if (modelChoices.value.length > 0) {
-    return modelChoices.value.some(item => item.modelId === id) ? id : undefined;
+    return resolveModelChoice(id, modelChoices.value)?.modelId;
   }
   return parseCustomModelKey(id)?.providerId === "magpie" && !magpieDefaultModel.value ? undefined : id;
 });
 const modelId = computed(() => activeSessionModelId.value
-  || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
+  || (botLastModel.value?.modelId ? resolveModelChoice(botLastModel.value.modelId, modelChoices.value)?.modelId : undefined)
   || modelChoices.value[0]?.modelId);
 type Draft = { id?: string; title: string; prompt: string; modelId: string; enabled: boolean; kind: BotSchedule["kind"]; time: string; at: Date; minutes: number };
 const scheduleKindOptions: readonly SegmentedRadioOption<BotSchedule["kind"]>[] = [
@@ -116,9 +121,14 @@ const filteredTimerModels = computed(() => {
 });
 function onTimerModelFilter(query: string) { timerModelQuery.value = query; }
 function onTimerModelVisibleChange(visible: boolean) { if (!visible) timerModelQuery.value = ""; }
+const draftOfflineModelLabel = computed(() => {
+  const id = draft.value?.modelId?.trim();
+  if (!id || !modelChoices.value.length) return "";
+  return resolveModelChoice(id, modelChoices.value) ? "" : `${displayModelId(id)} · 模型已下线，请重选`;
+});
 const saving = ref(false);
 const busyId = ref<string>();
-const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim() && draft.value.modelId) && !saving.value);
+const canSave = computed(() => Boolean(draft.value?.title.trim() && draft.value.prompt.trim() && (Boolean(bot.members) || (draft.value.modelId && !draftOfflineModelLabel.value))) && !saving.value);
 
 watch(() => bot.file, () => {
   draft.value = undefined;
@@ -200,8 +210,12 @@ function onDateTimeBlur(event: Event) {
 
 function edit(timer?: BotTimer) {
   const schedule = timer?.schedule;
+  const rawModel = timer?.modelId ?? modelId.value ?? "";
+  const resolvedModel = rawModel && modelChoices.value.length
+    ? (resolveModelChoice(rawModel, modelChoices.value)?.modelId ?? rawModel)
+    : rawModel;
   draft.value = {
-    id: timer?.id, title: timer?.title ?? "", prompt: timer?.prompt ?? "", modelId: timer?.modelId ?? modelId.value ?? "", enabled: timer?.enabled ?? true,
+    id: timer?.id, title: timer?.title ?? "", prompt: timer?.prompt ?? "", modelId: resolvedModel, enabled: timer?.enabled ?? true,
     kind: schedule?.kind ?? "daily",
     time: schedule?.kind === "daily" ? schedule.time : "09:00",
     at: schedule?.kind === "once" ? new Date(schedule.at) : new Date(Date.now() + 3600000),
@@ -216,7 +230,7 @@ function scheduleOf(value: Draft): BotSchedule {
 }
 
 async function submit(timer: Omit<BotTimer, "id" | "modelId"> & { id?: string; modelId?: string }) {
-  const model = timer.modelId ?? modelId.value;
+  const model = bot.members ? (timer.modelId || modelId.value || "group-member-own") : (timer.modelId ?? modelId.value);
   if (!model) throw new Error("请先在输入框选择模型");
   await botRequest("post", "/api/bot/timer/save", {
     file: bot.file, id: timer.id, title: timer.title, prompt: timer.prompt, schedule: timer.schedule, enabled: timer.enabled, modelId: model,
@@ -325,6 +339,13 @@ async function remove(timer: BotTimer) {
     gap: var(--uiSpace8);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
+  }
+
+  .fieldHint {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 }
 

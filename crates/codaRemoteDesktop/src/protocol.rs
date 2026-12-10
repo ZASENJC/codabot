@@ -1,4 +1,4 @@
-//! 媒体工作进程与宿主机控制面（stdio NDJSON）及查看端（`control` DataChannel）的线缆协议定义。
+//! 媒体工作进程与宿主机控制面（stdio NDJSON）及查看端（`control` / `cursor` DataChannel）的线缆协议定义。
 //!
 //! 全部消息字段采用 camelCase，与 `codaRuntime::remoteDesktop::workerClient` 及前端查看器保持字节级一致；
 //! 含宿主机 DTLS 私钥的 `HostToWorker::Init` 手动实现 `Debug` 脱敏，绝不输出私钥内容。
@@ -229,5 +229,25 @@ pub enum ControlOutbound {
     },
     Disconnect {
         reason: String,
+    },
+}
+
+/// 宿主机经 `cursor` DataChannel 发往查看端的 JSON 消息（RD1c-1，见设计 §10.2.2）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CursorOutbound {
+    Shape {
+        id: String,
+        width: u32,
+        height: u32,
+        hotX: u32,
+        hotY: u32,
+        png: String,
+    },
+    State {
+        visible: bool,
+        x: i32,
+        y: i32,
+        shapeId: Option<String>,
     },
 }

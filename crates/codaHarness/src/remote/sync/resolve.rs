@@ -2,13 +2,13 @@
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
-use super::cycle::{Held, kindFrom};
+use super::cycle::{CycleOptions, Held, kindFrom, runCycle};
 use super::db::FileRow;
 use super::landing::{LandCtx, Outcome};
 use super::localScan::{hashEntry, statLocal};
 use super::model::nowMs;
 use super::push::{listRemoteTrash, restoreRemoteBatch};
-use super::runtime::Runtime;
+use super::runtime::{Incoming, Runtime};
 use super::trash::{LocalTrash, findBatch, latestVersion, listLocal};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -22,38 +22,50 @@ fn notFound(what: &str) -> RemoteError {
 
 // ---- 暂停 ----
 
-pub(crate) async fn resolvePause(hub: &RemoteHub, rt: &Arc<Runtime>, request: SyncResolvePauseRequest) -> Result<(), RemoteError> {
+/// 处理熔断与分支切换的停顿。同步只由主人发起：「继续同步」「排除后继续」「以远端 / 本机为准」都在这里立即同步一次，
+/// 「跳过这批」只记下不拉取的路径、恢复检测。
+pub(crate) async fn resolvePause(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncResolvePauseRequest) -> Result<(), RemoteError> {
     let _op = rt.op.lock().await;
-    let kind = rt.st.lock().pause.as_ref().map(|p| p.kind);
-    match request.action {
-        SyncPauseAction::StayPaused => {}
-        SyncPauseAction::Continue => {
-            rt.st.lock().bypassBurst = kind == Some(SyncPauseKind::Burst);
-            rt.clearPause();
-            rt.requestFull();
+    // 只答复等主人确认的停顿；主人停止与目录占用要在状态条「恢复同步」，不能借这里绕过去同步
+    let kind = match rt.st.lock().pause.as_ref().map(|p| p.kind) {
+        Some(kind @ (SyncPauseKind::Burst | SyncPauseKind::Head | SyncPauseKind::Attention)) => kind,
+        Some(SyncPauseKind::User | SyncPauseKind::Lock) => return Err(RemoteError::conflict("NOT_PAUSED", "同步已停止或目录不可用，请先恢复同步")),
+        None => return Err(RemoteError::conflict("NOT_PAUSED", "这条同步当前没有等待确认的停顿")),
+    };
+    if request.action == SyncPauseAction::StayPaused {
+        return Ok(());
+    }
+    if request.action == SyncPauseAction::Undo {
+        if kind != SyncPauseKind::Burst {
+            return Err(RemoteError::bad("当前没有等待确认的批次"));
         }
+        undoHeld(rt)?;
+        rt.clearPause();
+        if hub.connections.epoch(&rt.binding().hostId).is_none() {
+            rt.setState(SyncState::Offline);
+        }
+        rt.requestFull();
+        return Ok(());
+    }
+    // 其余动作都要立即同步一次：先确认连着主机，再改规则与停顿，免得离线时卡片被清掉却什么也没同步
+    if hub.connections.epoch(&rt.binding().hostId).is_none() {
+        return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
+    }
+    let ignoreBurst = match request.action {
         SyncPauseAction::Exclude => {
             addExcludes(hub, rt, &request.rules)?;
-            rt.clearPause();
-            rt.requestFull();
-        }
-        SyncPauseAction::Undo => {
-            if kind != Some(SyncPauseKind::Burst) {
-                return Err(RemoteError::bad("当前不是熔断暂停，没有可撤销的批次"));
-            }
-            if super::live::isLocalBurst(rt) {
-                return Err(RemoteError::bad("本机侧熔断无法撤销：请在本机处理这批改动后继续，或把它们加入排除"));
-            }
-            // 熔断卡换成普通暂停：卡片消失、状态条仍是「已暂停」，由主人点继续
-            let message = undoHeld(rt)?;
-            rt.setPause(SyncPause { kind: SyncPauseKind::User, message, burst: None, head: None });
+            false
         }
         SyncPauseAction::PreferRemote | SyncPauseAction::PreferLocal => {
             rt.st.lock().prefer = Some(if request.action == SyncPauseAction::PreferRemote { SyncSide::Remote } else { SyncSide::Local });
-            rt.clearPause();
-            rt.requestFull();
+            // 分支切换卡就是这一批的确认，不再二次熔断
+            true
         }
-    }
+        _ => kind == SyncPauseKind::Burst,
+    };
+    rt.clearPause();
+    rt.requestFull();
+    runCycle(hub, rt, CycleOptions::landing(ignoreBurst)).await?;
     Ok(())
 }
 
@@ -77,19 +89,13 @@ fn addExcludes(hub: &RemoteHub, rt: &Arc<Runtime>, rules: &[String]) -> Result<(
     Ok(())
 }
 
-/// 「撤销本批」：被搁置的批次整批丢弃。远端新增的版本记为已拒绝（远端再变化前不再拉取），
-/// 远端删除的文件在本机保留并进入「待推回」（可经交接推回远端恢复）。返回给暂停状态的说明。
-fn undoHeld(rt: &Arc<Runtime>) -> Result<String, RemoteError> {
+/// 「跳过这批」：被搁置的批次整批不同步。远端新增的版本记为已拒绝（远端再变化前不再提示），
+/// 远端删除的文件在本机保留并进入「待推回」（可经推回在远端恢复）。
+fn undoHeld(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
     let held: Vec<Held> = std::mem::take(&mut rt.st.lock().heldBatch);
     if held.is_empty() {
-        return Err(RemoteError::bad("这批改动已不在待处理队列中（可能已撤销过），请点「继续同步」重新检查"));
+        return Err(RemoteError::bad("这批改动已不在待确认队列中（可能已跳过），请重新同步"));
     }
-    let deletes = held.iter().filter(|h| h.kind == SyncBurstKind::Delete).count();
-    let message = if deletes > 0 {
-        format!("已撤销本批：远端删除的 {deletes} 个文件在本机保留并记入待推回，点击继续同步")
-    } else {
-        format!("已撤销本批：远端新增或变更的 {} 个文件不再拉取（远端再改动时照常同步），点击继续同步", held.len())
-    };
     let mut rows = Vec::new();
     for h in held {
         let mut row = rt.db.get(&h.rel)?.unwrap_or_else(|| FileRow::new(&h.rel, "file"));
@@ -105,8 +111,7 @@ fn undoHeld(rt: &Arc<Runtime>) -> Result<String, RemoteError> {
         }
         rows.push(row);
     }
-    rt.db.putMany(&rows)?;
-    Ok(message)
+    rt.db.putMany(&rows)
 }
 
 // ---- 冲突 ----
@@ -303,13 +308,23 @@ fn restoredRow(rt: &Runtime, rel: &str) -> FileRow {
 const pendingMax: usize = 500;
 
 pub(crate) fn pending(rt: &Runtime) -> SyncPending {
-    let pushes = rt.db.pushes().unwrap_or_default();
-    let truncated = pushes.len() > pendingMax;
-    let pushes = pushes
+    let rows = rt.db.pushes().unwrap_or_default();
+    let listed: HashSet<String> = rows.iter().map(|r| r.relPath.clone()).collect();
+    let mut pushes: Vec<SyncChange> = rows
         .into_iter()
         .take(pendingMax)
         .map(|r| SyncChange { size: (r.pushState != "deleted").then_some(r.localSize.unwrap_or(0).max(0) as u64), kind: kindFrom(Some(&r.pushState)), at: r.pushAt.unwrap_or(0), relPath: r.relPath })
         .collect();
+    let mut truncated = listed.len() > pendingMax;
+    // 两端都改了的文件不入库，等同步时合并；合并结果随推回发往远端，所以本机这一侧同样列为待推回（推回授权卡据此列出）
+    let boths: Vec<String> = rt.st.lock().incoming.iter().filter(|(rel, kind)| matches!(kind, Incoming::Both { .. }) && !listed.contains(*rel)).map(|(rel, _)| rel.clone()).collect();
+    truncated |= pushes.len() + boths.len() > pendingMax;
+    let root = rt.root();
+    for rel in boths.into_iter().take(pendingMax.saturating_sub(pushes.len())) {
+        let local = statLocal(&root, &rel).ok().flatten();
+        let kind = if local.is_some() { SyncChangeKind::Modified } else { SyncChangeKind::Deleted };
+        pushes.push(SyncChange { size: local.as_ref().map(|e| e.size), kind, at: local.map_or(0, |e| e.mtimeMs), relPath: rel });
+    }
     SyncPending { pushes, reviews: rt.reviews.lock().clone(), truncated, remoteHead: None }
 }
 

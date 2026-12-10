@@ -1,6 +1,5 @@
 //! N4-E2：工作区音频转写能力探测与转写路由（2 条）。
-//! 对照 `apps/desktop/server/src/routes/workspaces/audio/{capabilities,transcribe}.ts`
-//! 与 `apps/desktop/server/src/utils/audioTranscription/index.ts`，执行复用 N2-C `NativeAsrBridge`。
+//! 执行复用 N2-C `NativeAsrBridge`。
 use super::{
     Caller, Control, Fail, Reply,
     ffmpeg::{
@@ -323,7 +322,7 @@ impl AudioManager {
             || !Path::new(&modelPath).is_absolute()
         {
             let reason =
-                "请在设置 → 扩展 → 音频转写配置 whisper-cli 程序和多语言模型".to_owned();
+                "请在设置 → 设备与工具 → 音频转写配置 whisper-cli 程序和多语言模型".to_owned();
             base["reason"] = json!(reason);
             return Ok(DescribedStatus {
                 status: base,
@@ -345,7 +344,7 @@ impl AudioManager {
 
         let tools = self.ffmpeg.probeTools().await;
         let Some(programs) = tools.programs() else {
-            let reason = "Whisper 需要 FFmpeg，请先在设置 → 扩展 → FFmpeg 配置可用程序".to_owned();
+            let reason = "Whisper 需要 FFmpeg，请先在设置 → 设备与工具 → FFmpeg 配置可用程序".to_owned();
             base["reason"] = json!(reason);
             return Ok(DescribedStatus {
                 status: base,

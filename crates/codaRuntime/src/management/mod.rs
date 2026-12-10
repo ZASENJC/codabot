@@ -7,7 +7,10 @@ pub mod single;
 use crate::interactions::{Interactions, PageChannel, PageKind};
 use crate::{
     dispatch::RequestContext,
-    history::{DeleteTarget, HistoryDirectory, Selection, WorkHistory},
+    history::{
+        DeleteTarget, ForkTarget, HistoryDirectory, Selection, WorkHistory,
+        buildForkSnapshotFromRange, locateConversationForkRange,
+    },
     turn::TurnError,
 };
 use async_trait::async_trait;
@@ -26,6 +29,8 @@ pub enum WorkAction {
     Rename,
     Archive,
     Message,
+    Rewind,
+    Fork,
     Answer,
     CanvasResult,
     WorkbenchResult,
@@ -77,6 +82,8 @@ impl WorkAction {
             (Method::PATCH, "rename", Self::Rename),
             (Method::PATCH, "archive", Self::Archive),
             (Method::DELETE, "message", Self::Message),
+            (Method::POST, "rewind", Self::Rewind),
+            (Method::POST, "fork", Self::Fork),
         ]
         .into_iter()
         .find(|(m, p, _)| m == method && p.eq_ignore_ascii_case(action))
@@ -125,13 +132,20 @@ pub trait ManagementHost: Send + Sync + 'static {
         name: &str,
     ) -> Result<Option<String>, TurnError>;
     fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String>;
+    /// 改写群聊会话文件前（改名、删消息、归档）的检查与写锁释放；群聊正在回复时返回 409。
+    fn beforeMutateGroupFile(&self, _target: &HistoryTarget, _file: &str) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn onSessionRenamed(&self, _target: &HistoryTarget, _file: &str) {}
+    fn onMessagesDeleted(&self, _target: &HistoryTarget, _file: &str, _deletedIds: &[String]) {}
 }
 
 pub fn historyError(err: KernelError) -> TurnError {
     let (status, message) = match err.0 {
         "ENOENT" => (404, "会话不存在"),
         "UNKNOWN_LEAF" => (404, "所选会话分支不存在"),
-        "INVALID_DELETE_TARGET" => (400, "消息不在当前对话中，请重新打开对话"),
+        "INVALID_DELETE_TARGET" | "INVALID_REWIND_TARGET" | "INVALID_FORK_TARGET"
+        | "INVALID_RESEND_TARGET" => (400, "消息不在当前对话中，请重新打开对话"),
         "EINVAL" | "INVALID_SESSION_DIRECTORY" | "INVALID_SESSION_FILE" | "ENOTDIR" => {
             (400, "会话文件无效")
         }
@@ -338,10 +352,13 @@ fn execute(
                 .as_deref()
                 .ok_or_else(|| TurnError::bad("会话名称无效"))?;
             if let Some(name) = host.renameActive(target, file, name)? {
+                host.onSessionRenamed(target, file);
                 return Ok(json!({"name":name}));
             }
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.rename(name).map_err(historyError)?;
+            host.onSessionRenamed(target, file);
             Ok(json!({"name":history.work().map_err(historyError)?.summary(file)["name"]}))
         }
         WorkAction::Archive => {
@@ -354,6 +371,7 @@ fn execute(
                     "对话正在进行中，请等待结束后再归档",
                 ));
             }
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.setArchived(archived).map_err(historyError)?;
             // 归档的会话不再出现在列表里，挂在它上面的后台服务一并停掉，不留看不见的进程。
@@ -372,12 +390,93 @@ fn execute(
                 (None, Some(reply)) => DeleteTarget::ReplyTo(reply),
                 _ => return Err(TurnError::bad("请选择要删除的消息")),
             };
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            let beforeIds: std::collections::HashSet<String> = history
+                .work()
+                .map_err(historyError)?
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             history.deleteMessages(delete).map_err(historyError)?;
+            let workAfter = history.work().map_err(historyError)?;
+            let afterIds: std::collections::HashSet<String> = workAfter
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let actualDeletedIds: Vec<String> = beforeIds.difference(&afterIds).cloned().collect();
+            host.onMessagesDeleted(target, file, &actualDeletedIds);
+            detail(
+                &workAfter,
+                file,
+                history.leaf(),
+                false,
+                false,
+                &children,
+            )
+        }
+        WorkAction::Rewind => {
+            let entryId = request
+                .entryId
+                .as_deref()
+                .ok_or_else(|| TurnError::bad("请选择要回退的消息"))?;
+            if host.activeHistory(target, file)?.is_some() {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "对话正在进行中，请先停止当前回复后再回退",
+                ));
+            }
+            let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            if history.work().map_err(historyError)?.parentSession().is_some() {
+                return Err(TurnError::forbidden("子会话不支持回退"));
+            }
+            history.rewindToBefore(entryId).map_err(historyError)?;
             detail(
                 &history.work().map_err(historyError)?,
                 file,
                 history.leaf(),
+                false,
+                false,
+                &children,
+            )
+        }
+        WorkAction::Fork => {
+            let forkTarget = match (request.entryId.as_deref(), request.reply.as_deref()) {
+                (Some(entryId), None) => ForkTarget::EntryId(entryId),
+                (None, Some(replyTo)) => ForkTarget::ReplyTo(replyTo),
+                _ => return Err(TurnError::bad("请选择要创建分支的回复")),
+            };
+            if host.activeHistory(target, file)?.is_some() {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "对话正在进行中，请等待结束后再创建分支",
+                ));
+            }
+            let stored = dir.read(file).map_err(historyError)?;
+            if stored.work.parentSession().is_some() {
+                return Err(TurnError::forbidden("子会话不支持创建对话分支"));
+            }
+            let leaf = stored.work.lastLeaf();
+            let branch = stored.work.branch(leaf).map_err(historyError)?;
+            let range = locateConversationForkRange(&branch, forkTarget).map_err(historyError)?;
+            let sourceDetail = stored.work.detail(file, leaf).map_err(historyError)?;
+            let forkName = forkSessionName(sourceDetail["name"].as_str().unwrap_or_default());
+            let initialRows = forkInitialRows(&branch, &range.entries, &forkName);
+            let forked = dir
+                .createForkedWork(&initialRows, |history| {
+                    buildForkSnapshotFromRange(&range, |body| history.appendHostDeferred(body))?;
+                    Ok(())
+                })
+                .map_err(historyError)?;
+            let forkedFile = forked
+                .file()
+                .ok_or_else(|| historyError(KernelError("EIO")))?;
+            detail(
+                &forked.work().map_err(historyError)?,
+                forkedFile,
+                forked.leaf(),
                 false,
                 false,
                 &children,
@@ -404,6 +503,123 @@ fn execute(
         }
         _ => unreachable!(),
     }
+}
+
+fn forkSessionName(base: &str) -> String {
+    let suffix = "（分支）";
+    let trimmed = base.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    let mut normalized = String::new();
+    let mut inBreak = false;
+    for ch in trimmed.chars() {
+        if matches!(ch, '\r' | '\n') {
+            if !inBreak {
+                normalized.push(' ');
+            }
+            inBreak = true;
+        } else {
+            normalized.push(ch);
+            inBreak = false;
+        }
+    }
+    let source = if normalized.is_empty() {
+        "新对话"
+    } else {
+        normalized.as_str()
+    };
+    let maxBase = 80usize.saturating_sub(suffix.encode_utf16().count());
+    let mut prefix = String::new();
+    let mut units = 0usize;
+    for ch in source.chars() {
+        let len = ch.len_utf16();
+        if units + len > maxBase {
+            break;
+        }
+        prefix.push(ch);
+        units += len;
+    }
+    format!("{prefix}{suffix}")
+}
+
+fn forkInitialRows(branch: &[&Value], slice: &[&Value], name: &str) -> Vec<Value> {
+    let validId = |s: &&str| !s.is_empty() && s.encode_utf16().count() <= 1024;
+    let pickReasoning = |rows: &[&Value]| {
+        rows.iter()
+            .rev()
+            .find(|r| r["type"] == "custom" && r["customType"] == "codaReasoning")
+            .and_then(|r| r.get("data"))
+            .filter(|v| v.is_object())
+            .cloned()
+    };
+    let pickThinkingLevel = |rows: &[&Value]| {
+        rows.iter()
+            .rev()
+            .find(|r| {
+                (r["type"] == "custom" && r["customType"] == "codaReasoning")
+                    || r["type"] == "thinking_level_change"
+            })
+            .and_then(|r| {
+                if r["type"] == "custom" {
+                    r["data"]["thinkingLevel"].as_str()
+                } else {
+                    r["thinkingLevel"].as_str()
+                }
+            })
+            .map(str::trim)
+            .filter(validId)
+            .map(str::to_owned)
+    };
+    let pickModel = |rows: &[&Value]| -> Option<(String, String)> {
+        if let Some(row) = rows.iter().rev().find(|r| r["type"] == "model_change")
+            && let (Some(provider), Some(modelId)) = (
+                row["provider"].as_str().filter(validId),
+                row["modelId"].as_str().filter(validId),
+            )
+        {
+            return Some((provider.to_owned(), modelId.to_owned()));
+        }
+        rows.iter()
+            .rev()
+            .find(|r| r["type"] == "message" && r["message"]["role"] == "assistant")
+            .and_then(|r| {
+                let provider = r["message"]["provider"].as_str().filter(validId)?;
+                let modelId = r["message"]["model"].as_str().filter(validId)?;
+                Some((provider.to_owned(), modelId.to_owned()))
+            })
+    };
+
+    let reasoningData = pickReasoning(slice).or_else(|| pickReasoning(branch));
+    let thinkingLevel = pickThinkingLevel(slice).or_else(|| pickThinkingLevel(branch));
+    let model = pickModel(slice).or_else(|| pickModel(branch));
+
+    let mut rows = Vec::new();
+    if let Some(data) = reasoningData {
+        rows.push(json!({
+            "type": "custom",
+            "customType": "codaReasoning",
+            "data": data,
+        }));
+    } else {
+        rows.push(json!({
+            "type": "custom",
+            "customType": "codaReasoning",
+            "data": { "thinkingLevel": thinkingLevel },
+        }));
+    }
+    rows.push(json!({ "type": "session_info", "name": name }));
+    if let Some((provider, modelId)) = model {
+        rows.push(json!({
+            "type": "model_change",
+            "provider": provider,
+            "modelId": modelId,
+        }));
+    }
+    if let Some(level) = thinkingLevel {
+        rows.push(json!({
+            "type": "thinking_level_change",
+            "thinkingLevel": level,
+        }));
+    }
+    rows
 }
 
 fn serviceOwner(target: &HistoryTarget, file: &str) -> crate::shell::services::Owner {

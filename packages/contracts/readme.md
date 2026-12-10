@@ -12,16 +12,16 @@
 | `@coda/contracts/sessionFile` | [src/sessionFile.ts](./src/sessionFile.ts) | C3 v2 JSONL 会话头与条目 Schema |
 | `@coda/contracts/apiInventory` | [src/apiInventory.ts](./src/apiInventory.ts) | C4 前后端路由清单 `frontendApi.json` 校验 Schema |
 | `@coda/contracts/agent/types` | [src/agent/types.ts](./src/agent/types.ts) | Agent 事件、引用、上下文、子 Agent 与宿主会话输入动作类型 |
-| `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布节点输出引用的数据类型、查询和构造（全局素材引用已于 2026-12-08 随素材库移除），以及按文件名判断媒体类型的 `mentionAssetType` |
+| `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布节点输出引用的数据类型、查询和构造（不再有全局素材引用），以及按文件名判断媒体类型的 `mentionAssetType` |
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science / News 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`、`News`）、固定一级入口顺序与包/设置键元数据 |
-| `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`）前后端共用契约 |
+| `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，按供应商 `agy` / `dsh`，请求带查询参数 `vendor`）前后端共用契约 |
 | `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，含远程工具包外部授权卡（`toolkit.approval` / `toolkit.approvalResolved` 事件、`/toolkit/approvals`）与对外 MCP 授权（`/toolkit/grants`） |
 | `@coda/contracts/news` | [src/news.ts](./src/news.ts) | Coda News（`/api/news/*`）前后端共用契约：频道/早晚报/快讯条目/正文清洗/三口吻流式锐评/OPML 与 4 源 Agent 脉搏快照 |
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
-| `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |
+| `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级、类型与中文档位名 `thinkingLevelLabels` |
 | `@coda/contracts/modelData` | [src/modelData.ts](./src/modelData.ts) | 内置聊天模型元数据表 `modelGroups`（真相源位于 [data/models.json](./data/models.json)，TS 与 `crates/codaRuntime/build.rs` 双端共读） |
 | `@coda/contracts/customModel` | [src/customModel.ts](./src/customModel.ts) | 自定义供应商模型标识的生成、解析与展示 |
 | `@coda/contracts/documentFormats` | [src/documentFormats.ts](./src/documentFormats.ts) | 文档和文本格式、MIME 类型识别与文本解码 |
@@ -49,7 +49,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（共 492 条前端登记路由）。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json`，并交叉核对协作空间工具目录 `crates/codaWork/src/toolCatalog.rs` 与路由归类等登记点，防止漂移。 |
 
 ## 相关规范
 

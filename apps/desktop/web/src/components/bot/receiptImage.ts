@@ -1,7 +1,7 @@
 import { glyphRamp, loadGlyphFigure, sampleGlyphFigure } from "@/lib/glyphFigure";
 import type { ReceiptPair, ReceiptView } from "./receiptView";
 
-// 分享用的小票长图：背景是主页同款的 Coda 字符线稿，顶部是推特头图同款的圆形线稿 LOGO 加 Coda Bot 字样，中间是白色小票。
+// 分享用的小票长图：背景是 Coda 线稿字符画，顶部是推特头图同款的圆形线稿 LOGO 加 Coda Bot 字样，中间是白色小票。
 // 照 usageReceipt 的版式用 2D 画布重画，不截 DOM（WebKit 里 SVG foreignObject 截图会污染画布、导不出图片）；颜色与字体读小票元素上的 token（固定白纸，不随主题变）。
 const pixelRatio = 2;
 const imageWidth = 640;
@@ -200,7 +200,7 @@ function layoutPaper(view: ReceiptView, measure: CanvasRenderingContext2D, palet
   return layout;
 }
 
-// 背景：线稿按格采样成字符铺满画面（线条越深字符越密），线稿外零星撒一些字符，和主页的字符潮汐一个味道。
+// 背景：线稿按格采样成字符铺满画面（线条越深字符越密），线稿外零星撒一些字符。
 function drawBackdrop(context: CanvasRenderingContext2D, figure: HTMLImageElement, palette: Palette, width: number, height: number) {
   context.fillStyle = palette.canvas;
   context.fillRect(0, 0, width, height);

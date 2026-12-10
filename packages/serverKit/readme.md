@@ -30,7 +30,7 @@
 `ai` 入口目前只有 `apps/lite/server` 使用（客户端已收敛为单 Rust 宿主）。
 
 - **Windows Bun `>= 1.4.0`**：原生 `fetch` 在部分模型服务返回 200 后读取 SSE 会报 `ECONNRESET`，因此改用按需加载的 npm Undici `request`（经 `undici/index.js` 引入，避免被 Bun 映射回原生实现）并以 `Readable.toWeb` 转为标准 `Response`；代理禁用 HTTP/2（`allowH2: false`），响应头超时 10 分钟、块间空闲超时 5 分钟，代理沿用 HTTP(S) 代理环境变量、`ALL_PROXY` 与 `NO_PROXY`。其他运行环境继续用原生 `fetch`。
-- **所有平台**：请求统一经 `trackedFetch` 保留鉴权、幂等键与错误摘要（最多 8 KiB）；流式请求声明 `Accept-Encoding: identity`；模型接口不跟随重定向，不自动重试生成请求，也不关闭 TLS 校验。
+- **所有平台**：请求统一经 `trackedFetch` 保留鉴权、幂等键与错误摘要（最多 8 KiB）；流式请求声明 `Accept-Encoding: identity`；模型接口不跟随重定向，也不关闭 TLS 校验。生成请求默认不重试；宿主传入 `createModelRetry()` 时，流式请求只在网关以 `X-Coda-Retry-Safe`、`X-Coda-No-Charge` 或 `X-Partner-No-Charge`（头值 `1` 或 `true`，大小写不敏感）声明未计费且状态为 429 / 502 / 503 / 504 时，按 `Retry-After` 换新请求号重试，或在建连失败（请求未送达）时沿用原请求号重试，每个模型步骤共计最多 3 次（等待超过 60 秒即放弃）；同一组头值也用于识别错误的 `noCharge` 标记。
 
 ## 常用命令
 

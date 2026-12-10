@@ -1,4 +1,4 @@
-//! 基于 `str0m 0.26.0` sans-IO 的宿主机 WebRTC 媒体与 `control` 数据通道封装。
+//! 基于 `str0m 0.26.0` sans-IO 的宿主机 WebRTC 媒体与 `control` / `cursor` 数据通道封装。
 //!
 //! 核心安全与实时约束：
 //! - 注入宿主机持久 DTLS 证书，私钥使用后立即释放/清零，绝不写入日志或错误信息；
@@ -9,7 +9,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::encode::EncodedFrame;
-use crate::protocol::{ControlInbound, ControlOutbound, IceCandidateWire};
+use crate::protocol::{ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io;
@@ -53,6 +53,8 @@ pub enum WebRtcEvent {
     ControlOpen,
     ControlClosed,
     ControlMessage(ControlInbound),
+    CursorOpen,
+    CursorClosed,
     KeyframeRequested,
     IceStateChanged(IceConnectionState),
     Closed,
@@ -76,6 +78,7 @@ pub struct WebRtcSession {
     videoSending: bool,
     absCaptureTimeNegotiated: bool,
     controlChannelId: Option<ChannelId>,
+    cursorChannelId: Option<ChannelId>,
     selectedRemoteAddr: Option<SocketAddr>,
     lastTransmitAddr: Option<SocketAddr>,
     lastPliAt: Option<Instant>,
@@ -179,6 +182,7 @@ impl WebRtcSession {
             videoSending: false,
             absCaptureTimeNegotiated: false,
             controlChannelId: None,
+            cursorChannelId: None,
             selectedRemoteAddr: None,
             lastTransmitAddr: None,
             lastPliAt: None,
@@ -202,6 +206,10 @@ impl WebRtcSession {
 
     pub fn isControlOpen(&self) -> bool {
         self.controlChannelId.is_some()
+    }
+
+    pub fn isCursorOpen(&self) -> bool {
+        self.cursorChannelId.is_some()
     }
 
     pub fn absCaptureTimeNegotiated(&self) -> bool {
@@ -463,20 +471,41 @@ impl WebRtcSession {
 
     /// 经 `control` DataChannel 向查看端发送 UTF-8 JSON 文本消息。
     pub fn sendControl(&mut self, msg: &ControlOutbound) -> Result<(bool, Vec<WebRtcEvent>), String> {
-        let mut events = Vec::new();
         if !self.connected || !self.rtc.is_alive() {
-            return Ok((false, events));
+            return Ok((false, Vec::new()));
         }
         let Some(cid) = self.controlChannelId else {
-            return Ok((false, events));
+            return Ok((false, Vec::new()));
         };
 
         let payload = serde_json::to_vec(msg).map_err(|e| format!("序列化控制通道消息失败：{e}"))?;
+        self.writeChannel(cid, &payload)
+    }
+
+    /// 经 `cursor` DataChannel 向查看端发送 UTF-8 JSON 文本消息。
+    pub fn sendCursor(&mut self, msg: &CursorOutbound) -> Result<(bool, Vec<WebRtcEvent>), String> {
+        if !self.connected || !self.rtc.is_alive() {
+            return Ok((false, Vec::new()));
+        }
+        let Some(cid) = self.cursorChannelId else {
+            return Ok((false, Vec::new()));
+        };
+
+        let payload = serde_json::to_vec(msg).map_err(|e| format!("序列化光标通道消息失败：{e}"))?;
+        self.writeChannel(cid, &payload)
+    }
+
+    fn writeChannel(
+        &mut self,
+        cid: ChannelId,
+        payload: &[u8],
+    ) -> Result<(bool, Vec<WebRtcEvent>), String> {
+        let mut events = Vec::new();
         let Some(mut channel) = self.rtc.channel(cid) else {
             return Ok((false, events));
         };
 
-        let accepted = match channel.write(false, &payload) {
+        let accepted = match channel.write(false, payload) {
             Ok(ok) => ok,
             Err(err) => {
                 self.handleRtcError(err, &mut events)?;
@@ -671,12 +700,18 @@ impl WebRtcSession {
                 if label == "control" && self.connected {
                     self.controlChannelId = Some(cid);
                     events.push(WebRtcEvent::ControlOpen);
+                } else if label == "cursor" && self.connected {
+                    self.cursorChannelId = Some(cid);
+                    events.push(WebRtcEvent::CursorOpen);
                 }
             }
             Event::ChannelClose(cid) => {
                 if self.controlChannelId == Some(cid) {
                     self.controlChannelId = None;
                     events.push(WebRtcEvent::ControlClosed);
+                } else if self.cursorChannelId == Some(cid) {
+                    self.cursorChannelId = None;
+                    events.push(WebRtcEvent::CursorClosed);
                 }
             }
             Event::ChannelData(data) => {

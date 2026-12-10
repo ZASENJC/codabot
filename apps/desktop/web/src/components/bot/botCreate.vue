@@ -38,7 +38,7 @@
       </span>
       <form class="nameForm" @submit.prevent="submit" @keydown.esc.prevent="cancel">
         <div class="nameField">
-          <div class="modelSlot" @keydown.esc.stop>
+          <div v-if="!isGroup" class="modelSlot" @keydown.esc.stop>
             <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="appMode === 'bot'" :disabled="saving" :fallback="botLastModel" @picked="rememberBotModel" />
           </div>
           <input
@@ -102,6 +102,7 @@
         </div>
         <div v-if="canGroup" ref="picker" class="memberPicker" :class="{ dropReady, dropOver }" role="group" aria-labelledby="memberPickerLabel">
           <span id="memberPickerLabel" class="pickerLabel">{{ pickedMembers.length === 1 ? "再选一位就是群聊" : "选择或拖动卡片到此处，创建群聊" }}</span>
+          <span v-if="pickedMembers.length > 6" class="pickerHint">成员超过 6 位时，未 @ 广播会并发唤醒较多模型，建议善用 @ 指定成员</span>
           <transition-group tag="div" name="chip" class="chips">
             <button
               v-for="(bot, index) in memberChoices"
@@ -374,8 +375,7 @@ async function submit() {
       ...(!isGroup.value && avatarDraft.value?.avatar ? { avatar: avatarDraft.value.avatar } : {}),
       ...(!isGroup.value && avatarDraft.value?.dataUrl ? { avatarDataBase64: avatarDraft.value.dataUrl } : {}),
       ...(!isGroup.value && selectedWorkspace.value ? { workspace: selectedWorkspace.value } : {}),
-      modelId: selectedModel.value || undefined,
-      thinkingLevel: reasoningEffort.value || undefined,
+      ...(!isGroup.value ? { modelId: selectedModel.value || undefined, thinkingLevel: reasoningEffort.value || undefined } : {}),
       ...(isGroup.value ? { members: pickedMembers.value } : {}),
     });
     emit("created", bot);
@@ -576,6 +576,14 @@ async function submit() {
       color: var(--uiTextTertiary);
       font-size: var(--uiFontLabel);
       transition: color var(--uiDurationBase) var(--uiEaseStandard);
+    }
+
+    .pickerHint {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      text-align: center;
     }
 
     // 只显示第一行：行距大于上下留白，第二行整行落在裁切区外。上下留白容纳选中后抬起的 2px。

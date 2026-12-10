@@ -9,6 +9,13 @@ use std::collections::{HashMap, HashSet};
 
 const maxSafeInteger: u64 = 9_007_199_254_740_991;
 
+/// 对话分支的定位目标：按回复条目 ID，或按所属用户消息 ID（包含该轮全部工具步骤）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkTarget<'a> {
+    EntryId(&'a str),
+    ReplyTo(&'a str),
+}
+
 /// 父分支中供分叉子会话复制的切片范围。
 #[derive(Debug, Clone)]
 pub struct ForkRange<'a> {
@@ -354,11 +361,87 @@ pub fn locateForkRange<'a>(branch: &[&'a Value], toolCallId: &str) -> Result<For
     })
 }
 
+fn isUserBoundary(row: &Value) -> bool {
+    (row["type"] == "message" && row["message"]["role"] == "user")
+        || (row["type"] == "custom" && row["customType"] == "codaDeletedUser")
+}
+
+fn isConversationReply(row: &Value) -> bool {
+    (row["type"] == "message" && row["message"]["role"] == "assistant")
+        || (row["type"] == "custom" && row["customType"] == "codaStatusReply")
+}
+
+/// 在当前分支中定位某条模型回复（含同轮全部工具调用步骤），切出从分支开头到该轮结束的完整区间，
+/// 供顶层对话创建独立分支使用。
+pub fn locateConversationForkRange<'a>(
+    branch: &[&'a Value],
+    target: ForkTarget<'_>,
+) -> Result<ForkRange<'a>> {
+    let bad = KernelError("INVALID_FORK_TARGET");
+    let endIdx = match target {
+        ForkTarget::ReplyTo(replyTo) => {
+            if replyTo.is_empty() {
+                return Err(bad);
+            }
+            let userIdx = branch
+                .iter()
+                .position(|row| row["id"].as_str() == Some(replyTo) && isUserBoundary(row))
+                .ok_or(bad)?;
+            let nextUser = branch[userIdx + 1..]
+                .iter()
+                .position(|row| isUserBoundary(row))
+                .map_or(branch.len(), |offset| userIdx + 1 + offset);
+            if !branch[userIdx + 1..nextUser]
+                .iter()
+                .any(|row| isConversationReply(row))
+            {
+                return Err(bad);
+            }
+            nextUser
+        }
+        ForkTarget::EntryId(entryId) => {
+            if entryId.is_empty() {
+                return Err(bad);
+            }
+            let targetIdx = branch
+                .iter()
+                .position(|row| row["id"].as_str() == Some(entryId) && isConversationReply(row))
+                .ok_or(bad)?;
+            if branch[targetIdx]["type"] == "custom"
+                && branch[targetIdx]["customType"] == "codaStatusReply"
+            {
+                targetIdx + 1
+            } else {
+                branch[targetIdx + 1..]
+                    .iter()
+                    .position(|row| isUserBoundary(row))
+                    .map_or(branch.len(), |offset| targetIdx + 1 + offset)
+            }
+        }
+    };
+
+    let slice = &branch[..endIdx];
+    let leafId = slice
+        .last()
+        .and_then(|r| r["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let lastCompaction = slice.iter().rposition(|r| r["type"] == "compaction");
+
+    Ok(ForkRange {
+        leafId,
+        entries: slice.to_vec(),
+        lastCompaction,
+        trailingCustom: Vec::new(),
+    })
+}
+
 #[derive(Default)]
 struct SnapshotState {
     idMap: HashMap<String, String>,
     editableOldIds: HashMap<String, EditableKind>,
     retainedToolCallIds: HashSet<String>,
+    writtenAt: Vec<(usize, String)>,
     firstWrittenId: Option<String>,
     writtenCount: usize,
 }
@@ -368,6 +451,7 @@ impl SnapshotState {
         &self,
         idx: usize,
         row: &Value,
+        entries: &[&Value],
         lastCompaction: Option<usize>,
         trailing: bool,
     ) -> Option<PreparedRow> {
@@ -399,9 +483,30 @@ impl SnapshotState {
                 {
                     obj.remove("systemMessage");
                 }
-                let firstKept = match self.firstWrittenId.as_deref() {
-                    Some(first) => json!(first),
-                    None => Value::Null,
+                let oldSelf = row["id"].as_str();
+                let oldKept = row.get("firstKeptEntryId").and_then(Value::as_str);
+                let firstKept = if oldKept.is_some() && oldKept == oldSelf {
+                    Value::Null
+                } else if let Some(mapped) = oldKept.and_then(|old| self.idMap.get(old)) {
+                    json!(mapped)
+                } else if let Some(keptIdx) = oldKept.and_then(|old| {
+                    entries[..idx]
+                        .iter()
+                        .position(|entry| entry["id"].as_str() == Some(old))
+                }) {
+                    match self
+                        .writtenAt
+                        .iter()
+                        .find(|(writtenIdx, _)| *writtenIdx >= keptIdx)
+                    {
+                        Some((_, mapped)) => json!(mapped),
+                        None => Value::Null,
+                    }
+                } else {
+                    match self.firstWrittenId.as_deref() {
+                        Some(first) => json!(first),
+                        None => Value::Null,
+                    }
                 };
                 obj.insert("firstKeptEntryId".into(), firstKept);
                 Some(PreparedRow {
@@ -671,6 +776,7 @@ impl SnapshotState {
 
     fn writePrepared(
         &mut self,
+        entryIdx: Option<usize>,
         oldId: &str,
         prepared: PreparedRow,
         writeRow: &mut impl FnMut(Value) -> Result<String>,
@@ -678,6 +784,9 @@ impl SnapshotState {
         let newId = writeRow(prepared.body)?;
         if self.firstWrittenId.is_none() {
             self.firstWrittenId = Some(newId.clone());
+        }
+        if let Some(idx) = entryIdx {
+            self.writtenAt.push((idx, newId.clone()));
         }
         self.idMap.insert(oldId.to_owned(), newId);
         if let Some(editableKind) = prepared.editable {
@@ -701,10 +810,10 @@ pub fn buildForkSnapshotFromRange(
         let Some(oldId) = row["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(prepared) = state.prepareRow(idx, row, range.lastCompaction, false) else {
+        let Some(prepared) = state.prepareRow(idx, row, &range.entries, range.lastCompaction, false) else {
             continue;
         };
-        state.writePrepared(oldId, prepared, &mut writeRow)?;
+        state.writePrepared(Some(idx), oldId, prepared, &mut writeRow)?;
     }
 
     for row in &range.trailingCustom {
@@ -714,10 +823,10 @@ pub fn buildForkSnapshotFromRange(
         let Some(oldId) = row["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(prepared) = state.prepareRow(0, row, None, true) else {
+        let Some(prepared) = state.prepareRow(0, row, &range.entries, None, true) else {
             continue;
         };
-        state.writePrepared(oldId, prepared, &mut writeRow)?;
+        state.writePrepared(None, oldId, prepared, &mut writeRow)?;
     }
 
     Ok(ForkSnapshot {

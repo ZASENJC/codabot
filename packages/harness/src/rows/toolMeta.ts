@@ -125,6 +125,34 @@ const exactToolLabels: Record<string, string> = {
   read_resource: "读取资源",
   call_mcp_tool: "MCP 工具",
   browser: "浏览器",
+  // DeepSeek Harness（dsh）的原生工具：名称就是标题、类型是 other，只能按名称识别。
+  bash: "运行命令",
+  read: "读取文件",
+  write: "写入文件",
+  edit: "编辑文件",
+  glob: "查找文件",
+  grep: "搜索代码",
+  web_fetch: "获取网页",
+  subagent: "子代理",
+  subagent_fork: "子代理",
+  job_list: "后台任务",
+  job_output: "后台输出",
+  job_kill: "停止后台任务",
+};
+
+// dsh 工具按名称给图标（类型是 other，按类型取不到）；`bash` 走终端判断，不在此列。
+const leafIcons: Record<string, Component> = {
+  read: IconFileText,
+  write: IconFileDiff,
+  edit: IconFileDiff,
+  glob: IconSearch,
+  grep: IconSearch,
+  web_fetch: IconWorld,
+  subagent: IconUsersGroup,
+  subagent_fork: IconUsersGroup,
+  job_list: IconTerminal2,
+  job_output: IconTerminal2,
+  job_kill: IconTerminal2,
 };
 
 function canonicalToolLeaf(raw: string): string {
@@ -188,11 +216,16 @@ export function unwrapBrowserToolArgs(tool: AcpToolCall): Record<string, unknown
   return parseToolArgsObject(tool.args) ?? undefined;
 }
 
+const codaBrowserServerPattern = /^coda[-_]browser(?:_[0-9a-f]{8})?$/i;
+
+function isCodaBrowserServerName(name: string): boolean {
+  return codaBrowserServerPattern.test(name.trim());
+}
+
 export function isBrowserToolCall(tool: AcpToolCall): boolean {
   const mcp = unwrapMcpToolCall(tool);
   if (mcp) {
-    const server = mcp.serverName.trim().toLowerCase();
-    if (server === "coda-browser" || server === "coda_browser") return true;
+    if (isCodaBrowserServerName(mcp.serverName)) return true;
     const strippedTool = mcp.toolName.trim();
     if (strippedTool) {
       const leaf = canonicalToolLeaf(strippedTool).toLowerCase();
@@ -214,9 +247,9 @@ export function isBrowserToolCall(tool: AcpToolCall): boolean {
 export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
   const mcp = unwrapMcpToolCall(tool);
   if (mcp) {
-    const server = mcp.serverName.trim().toLowerCase();
+    const server = mcp.serverName.trim();
     const toolLeafName = canonicalToolLeaf(mcp.toolName).toLowerCase();
-    if (server === "coda-browser" || server === "coda_browser") {
+    if (isCodaBrowserServerName(server)) {
       return !toolLeafName || toolLeafName === "browser";
     }
     if (server) return false;
@@ -315,7 +348,7 @@ export function toolIcon(tool: AcpToolCall): Component {
   if (leaf === "search_marketplace") return IconSearch;
   if (isTerminalTool(tool)) return IconTerminal2;
   if (tool.diffs?.length) return IconFileDiff;
-  return kindIcons[tool.kind] ?? IconTool;
+  return kindIcons[tool.kind] ?? leafIcons[leaf] ?? IconTool;
 }
 
 /** 行首名称：识别 `agy` 原生工具为简洁中文名，其余有独立工具名就用它，否则用工具类型的中文名。 */
@@ -404,6 +437,19 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
       const range = typeof start === "number" ? (typeof end === "number" ? `:${start}-${end}` : `:${start}`) : "";
       return `${shortPath(filePath, directory)}${range}`;
     }
+  }
+  // dsh：搜索类先看检索模式（目录是次要信息），子代理看任务描述，后台任务看任务编号。
+  if (leaf === "grep" || leaf === "glob") {
+    const pattern = readString(tool.args, ["pattern"]) || readString(tool.args, ["path"]);
+    if (pattern) return oneLine(pattern);
+  }
+  if (leaf === "subagent" || leaf === "subagent_fork") {
+    const brief = readString(tool.args, ["description", "name"]);
+    if (brief) return oneLine(brief);
+  }
+  if (leaf === "job_output" || leaf === "job_kill") {
+    const jobId = readString(tool.args, ["job_id"]);
+    if (jobId) return jobId;
   }
   if (leaf === "schedule") {
     const cron = readString(tool.args, ["CronExpression"]);
@@ -526,81 +572,281 @@ export function formatSeconds(ms: number): string {
   return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
 }
 
+export function extractThinkingSnippet(raw: string): { lineIndex: number; text: string } | null {
+  if (!raw) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map(line =>
+      line
+        .trim()
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*+]\s+/, "")
+        .replace(/^\d+[.)]\s+/, "")
+        .replace(/[*_`~]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  if (!lines.length) return null;
+  let pickedIndex = lines.length - 1;
+  if (lines[pickedIndex]!.length < 4 && lines.length >= 2) {
+    pickedIndex = lines.length - 2;
+  }
+  const picked = lines[pickedIndex]!;
+  const text = picked.length > 72 ? `${picked.slice(0, 72)}…` : picked;
+  return { lineIndex: pickedIndex, text };
+}
+
+export function formatHarnessMessageTime(value?: string | number, nowMs = Date.now()): { short: string; full: string; iso: string } | null {
+  if (value === undefined || value === null || value === "") return null;
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const full = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // 与左侧栏 formatShortTime 一致的紧凑相对时间（now / 5m / 2h / 3d / 2w / 3mo / 1y）。
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  let short: string;
+  if (diffSec < 60) {
+    short = "now";
+  } else {
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+      short = `${diffMin}m`;
+    } else {
+      const diffHour = Math.floor(diffMin / 60);
+      if (diffHour < 24) {
+        short = `${diffHour}h`;
+      } else {
+        const diffDay = Math.floor(diffHour / 24);
+        if (diffDay < 7) short = `${diffDay}d`;
+        else if (diffDay < 30) short = `${Math.floor(diffDay / 7)}w`;
+        else if (diffDay < 365) short = `${Math.floor(diffDay / 30)}mo`;
+        else short = `${Math.floor(diffDay / 365)}y`;
+      }
+    }
+  }
+  return { short, full, iso: date.toISOString() };
+}
+
+export type AcpProcessItem =
+  | {
+    kind: "thinking";
+    key: string;
+    text: string;
+    live: boolean;
+    duration: string;
+    durationMs: number;
+    snippet: string;
+    lineIndex: number;
+  }
+  | {
+    kind: "tool";
+    key: string;
+    tool: AcpToolCall;
+    target: string;
+  };
+
+export type AcpProcessSummary = {
+  status: "running" | "failed" | "done";
+  tickerKey: string;
+  headline: string;
+  detail: string;
+  detailMono: boolean;
+  stepCountLabel: string;
+  toolCount: number;
+  duration: string;
+  diff?: { added: number; removed: number };
+};
+
 export type AcpBlock =
-  | { kind: "thinking"; key: string; text: string; live: boolean; duration: string }
   | { kind: "text"; key: string; text: string; live: boolean }
   | { kind: "media"; key: string; media: AcpMediaBlock }
   | { kind: "resourceLink"; key: string; link: AcpResourceLink }
   | { kind: "browser"; key: string }
   | { kind: "tool"; key: string; tool: AcpToolCall }
-  | {
-    kind: "timeline";
-    key: string;
-    tools: AcpToolCall[];
-    state: "running" | "failed" | "done";
-    latest: string;
-    diff?: { added: number; removed: number };
+  | { kind: "process"; key: string; items: AcpProcessItem[]; summary: AcpProcessSummary };
+
+function buildAcpProcessSummary(
+  items: readonly AcpProcessItem[],
+  trailingLive: boolean,
+  formatRunningTool?: (tool: AcpToolCall) => string,
+): AcpProcessSummary {
+  let thinkingCount = 0;
+  let toolCount = 0;
+  let totalThinkingMs = 0;
+  let hasFailed = false;
+  const tools: AcpToolCall[] = [];
+  let activeTool: Extract<AcpProcessItem, { kind: "tool" }> | undefined;
+
+  for (const item of items) {
+    if (item.kind === "thinking") {
+      thinkingCount += 1;
+      if (item.durationMs > 0) totalThinkingMs += item.durationMs;
+      continue;
+    }
+    toolCount += 1;
+    tools.push(item.tool);
+    const st = toolState(item.tool.status);
+    if (st === "running" || st === "pending") activeTool = item;
+    else if (st === "failed") hasFailed = true;
+  }
+
+  const diff = tools.length ? diffTotals(tools) : undefined;
+  const duration = totalThinkingMs > 0 ? formatSeconds(totalThinkingMs) : "";
+
+  if (activeTool) {
+    const rawHeadline = formatRunningTool ? formatRunningTool(activeTool.tool) : `正在${toolLabel(activeTool.tool)}`;
+    return {
+      status: "running",
+      tickerKey: `tool:${activeTool.tool.toolCallId}`,
+      headline: rawHeadline.replace(/…+$/, ""),
+      detail: activeTool.target,
+      detailMono: true,
+      stepCountLabel: toolCount > 0 ? `${toolCount} 步` : "",
+      toolCount,
+      duration,
+      diff,
+    };
+  }
+
+  if (trailingLive) {
+    const last = items.at(-1);
+    if (last?.kind === "thinking") {
+      return {
+        status: "running",
+        tickerKey: `thinking:${last.key}:${last.lineIndex}`,
+        headline: "正在思考",
+        detail: last.snippet,
+        detailMono: false,
+        stepCountLabel: toolCount > 0 ? `${toolCount} 步` : "",
+        toolCount,
+        duration,
+        diff,
+      };
+    }
+    const lastTool = last?.kind === "tool" ? last : undefined;
+    return {
+      status: "running",
+      tickerKey: `thinking:after:${items.length}`,
+      headline: "正在思考",
+      detail: lastTool ? [toolLabel(lastTool.tool), lastTool.target].filter(Boolean).join(" · ") : "",
+      detailMono: true,
+      stepCountLabel: toolCount > 0 ? `${toolCount} 步` : "",
+      toolCount,
+      duration,
+      diff,
+    };
+  }
+
+  const status: "failed" | "done" = hasFailed ? "failed" : "done";
+  let headline: string;
+  let detail = "";
+  let detailMono = false;
+
+  if (thinkingCount > 0 && toolCount > 0) {
+    headline = `思考并执行了 ${toolCount} 个步骤`;
+  } else if (toolCount > 0) {
+    headline = `执行了 ${toolCount} 个步骤`;
+    if (toolCount === 1) {
+      const onlyTool = items.find((item): item is Extract<AcpProcessItem, { kind: "tool" }> => item.kind === "tool");
+      if (onlyTool) {
+        detail = [toolLabel(onlyTool.tool), onlyTool.target].filter(Boolean).join(" · ");
+        detailMono = true;
+      }
+    }
+  } else {
+    headline = "已思考";
+  }
+
+  return {
+    status,
+    tickerKey: `${status}:${thinkingCount}:${toolCount}`,
+    headline,
+    detail,
+    detailMono,
+    stepCountLabel: "",
+    toolCount,
+    duration,
+    diff,
   };
+}
 
 /**
- * 把一条助手消息拆成显示块。`live`：这条消息仍在生成（会话运行中的最后一条），它的最后一段思考算作「正在思考」，
- * 最后一段正文按流式渲染（未闭合的 Markdown 语法先不展开）。
+ * 把一条助手消息拆成显示块：连续的思考与工具调用合并成一个默认折叠的过程块（`process`），
+ * 仅在正文、媒体、资源链接、浏览器预览与生图占位卡处切开。
  */
 export function buildAcpBlocks(
   message: AcpMessage,
   live: boolean,
   directory?: string,
   browserToolIds?: ReadonlySet<string>,
+  formatRunningTool?: (tool: AcpToolCall) => string,
 ): AcpBlock[] {
   const parts = message.parts?.length ? message.parts : message.text ? [{ type: "text" as const, text: message.text }] : [];
   const blocks: AcpBlock[] = [];
-  let tools: AcpToolCall[] = [];
+  let processItems: AcpProcessItem[] = [];
+  let processKeySeed = "";
   let browserEmitted = false;
 
-  const flush = () => {
-    if (!tools.length) return;
-    if (tools.length === 1) {
-      blocks.push({ kind: "tool", key: tools[0]!.toolCallId, tool: tools[0]! });
-    } else {
-      const states = tools.map(tool => toolState(tool.status));
-      const last = tools[tools.length - 1]!;
-      blocks.push({
-        kind: "timeline",
-        key: `${message.id}:timeline:${tools[0]!.toolCallId}`,
-        tools,
-        state: states.some(state => state === "running" || state === "pending") ? "running" : states.includes("failed") ? "failed" : "done",
-        latest: [toolLabel(last), toolTarget(last, directory)].filter(Boolean).join(" · "),
-        diff: diffTotals(tools),
-      });
-    }
-    tools = [];
+  const flushProcess = (trailing: boolean) => {
+    if (!processItems.length) return;
+    const trailingLive = trailing && live;
+    blocks.push({
+      kind: "process",
+      key: `${message.id}:process:${processKeySeed}`,
+      items: processItems,
+      summary: buildAcpProcessSummary(processItems, trailingLive, formatRunningTool),
+    });
+    processItems = [];
+    processKeySeed = "";
   };
 
   parts.forEach((part, index) => {
     if (part.type === "tool") {
       if (browserToolIds?.has(part.tool.toolCallId)) {
         if (!browserEmitted) {
-          flush();
+          flushProcess(false);
           blocks.push({ kind: "browser", key: `${message.id}:browser` });
           browserEmitted = true;
         }
         return;
       }
       if (isActiveImageGenTool(part.tool)) {
-        flush();
+        flushProcess(false);
         blocks.push({ kind: "tool", key: part.tool.toolCallId, tool: part.tool });
         return;
       }
-      tools.push(part.tool);
+      if (!processKeySeed) processKeySeed = part.tool.toolCallId;
+      processItems.push({
+        kind: "tool",
+        key: part.tool.toolCallId,
+        tool: part.tool,
+        target: toolTarget(part.tool, directory),
+      });
       return;
     }
-    flush();
     if (part.type === "thinking") {
       if (!part.text.trim()) return;
+      const key = `${message.id}:t${index}`;
+      if (!processKeySeed) processKeySeed = `t${index}`;
       const isLive = live && index === parts.length - 1 && !part.endedAt;
-      const duration = part.startedAt && part.endedAt ? formatSeconds(part.endedAt - part.startedAt) : "";
-      blocks.push({ kind: "thinking", key: `${message.id}:${index}`, text: part.text, live: isLive, duration });
-    } else if (part.type === "media") {
+      const durationMs = part.startedAt && part.endedAt ? Math.max(0, part.endedAt - part.startedAt) : 0;
+      const snippet = extractThinkingSnippet(part.text);
+      processItems.push({
+        kind: "thinking",
+        key,
+        text: part.text,
+        live: isLive,
+        duration: durationMs > 0 ? formatSeconds(durationMs) : "",
+        durationMs,
+        snippet: snippet?.text ?? "",
+        lineIndex: snippet?.lineIndex ?? 0,
+      });
+      return;
+    }
+    flushProcess(false);
+    if (part.type === "media") {
       blocks.push({ kind: "media", key: `${message.id}:media:${index}`, media: part.media });
     } else if (part.type === "resourceLink") {
       blocks.push({ kind: "resourceLink", key: `${message.id}:link:${index}`, link: part.link });
@@ -608,6 +854,6 @@ export function buildAcpBlocks(
       blocks.push({ kind: "text", key: `${message.id}:${index}`, text: part.text, live: live && index === parts.length - 1 });
     }
   });
-  flush();
+  flushProcess(true);
   return blocks;
 }

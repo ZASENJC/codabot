@@ -2,7 +2,7 @@ import { computed, ref, type Ref } from "vue";
 import { toast } from "@/components/ui/toast";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import type { AgentContext } from "@coda/contracts/agent/types";
-import { modelChoices } from "@/stores/settings";
+import { modelChoices, resolveModelChoice } from "@/stores/settings";
 import { mobileConnection } from "@/lib/mobile";
 import { botRequest, errorMessage, rememberBotModel, type BotModelPick } from "@/components/bot/botState";
 import { useAgentScope } from "../scope";
@@ -19,7 +19,7 @@ export default function useConversationModel(
   const reasoningEffort = ref(props.initialSession?.thinkingLevel ?? "");
   const contextLimit = ref(props.initialSession?.contextWindow);
   const outputLimit = ref(props.initialSession?.maxOutputTokens);
-  const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
+  const selectedModelChoice = computed(() => resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value));
   const contextWindow = computed(() => contextLimit.value ?? selectedModelChoice.value?.contextWindow ?? contextUsage.value?.contextWindow ?? 262144);
   const modelSaving = ref(false);
   let saved: BotModelPick = {

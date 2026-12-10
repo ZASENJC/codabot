@@ -232,7 +232,7 @@ onScopeDispose(() => {
   for (const eventName of sideButtonEvents) window.removeEventListener(eventName, preventSideButtonNavigation, true);
 });
 
-// 单端占用：刷新页面后重新确认本页仍持有项目；被其他客户端接管时提示并关闭工作台，已保存的内容保留。
+// 单端占用：刷新页面后重新确认本页仍持有项目；失去占用（被其他客户端接管或占用失效）时提示并关闭工作台，已保存的内容保留。
 // 在 Coda 时工作台在后台，只关闭它，主人留在 Coda。
 let leaseLost = false;
 function onLeaseLost(event: Event) {
@@ -242,8 +242,8 @@ function onLeaseLost(event: Event) {
   documentPanelRef.value?.cancelSave();
   canvasPanelRef.value?.cancelSave();
   void leaveWorkspace();
-  const message = (event as CustomEvent<{ message?: string }>).detail?.message || "项目已在其他客户端打开";
-  void ElMessageBox.alert(`${message}。本端已停止编辑，接管前已保存的内容保留在项目中。`, "项目已被其他客户端接管", { type: "warning" })
+  const message = (event as CustomEvent<{ message?: string }>).detail?.message || "项目占用已失效";
+  void ElMessageBox.alert(`${message}。此前已保存的内容保留在本地工作区中。`, "已停止编辑此项目", { type: "warning" })
     .catch(() => {});
 }
 onMounted(() => {

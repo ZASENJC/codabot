@@ -1,6 +1,6 @@
 # Coda Bot 群聊架构设计（无主持 / 实时共享房间）
 
-> 状态：设计已确认（规划中，阶段 0 尚未开工）  
+> 状态：V1 阶段 0–3（含旧主持架构退役）已合入 `dev`（PR #82），多模型实时群聊与桌面 / 接力实机验收待做。  
 > 目标：彻底移除「群聊主持（Host LLM）/ Router」调度层，将 Coda Bot 群聊重构为**去中心化、实时共享上下文、成员自治、流式并发、带消息引用、独立队列、两段式防抖合并与抢占重定向**的原生群聊架构；同时把涉及底层的 5 项能力抽象为全仓通用基础设施，避免群聊私有补丁。
 
 ---
@@ -168,17 +168,9 @@
 
 ---
 
-## 7. 分阶段实施路线（V1）
+## 7. V1 落地现状
 
-- **阶段 0（通用底座起步与独立小 Bug）**：
-  - 修复 `botProgress.vue` 重发计时错位与空格排版；落地无状态 `BotPolicy` 多 Worker 池与共享 `LocalFingerprints`。
-- **阶段 1（5 项通用底座 + `GroupRoom` 核心 + 路由/链路）**：
-  - 落地 `Interactions` 通用超时与 `questionSettled`、`ActivityRegistry`、`ThinkingStreamFilter`、`SnapshotStream`、`RoomMessage` 适配层；
-  - 实现 `BotChannel::GroupRoom` 与 `crates/codaRuntime/src/groupRoom/`（`RoomLogWriter`、两段式 `2s/15s` 防抖、`MemberQueue`、`replyInGroup`、`interruptGroupMember` 与 `preempted` 标记、原子级联护栏 4 层/48 条、`Shutdown`/浏览器回收）；
-  - 完成 6 处工具登记、3 条 `/api/bot/group/*` 路由、守卫、`frontendApi.json`、群例行任务投递与 5 条既有消费链路接入。
-- **阶段 2（提示词与前端群聊体验）**：
-  - 落地 `packages/bot` 群成员提示词（去自报家门、强措辞职责自决、时效感知、任务前必先应答、`replyInGroup` 与 `interruptGroupMember`）；
-  - 前端接入群事件流 + `roomSync`：多成员并发流式气泡、`segmentId` 原地转正、强制引用条与点击定位、`memberAck`/`memberMidReply`/`memberInterrupt`、短超时 `askUser` 与并发授权卡、成员队列与单/全群停止、级联中断具体原因提示、隐藏群模型选择器、成员 >6 人提示、移动端接力适配。
-- **阶段 3（全链路实测与退役清理）**：
-  - 端到端验证 7 条核心原则 + 两段式防抖 + 职责自决 + 时效感知 + C1 中途回话 + `interruptGroupMember` + 180s `askUser` + 级联中断 + 断线重连 + 权限污点；
-  - 清理退役的 `BotSeat::GroupHost`、`GroupBus`、`postToGroup`、`waitGroup`、`directTo` 与私有群线程死代码，实时同步 `docs/botMode.md` 与各 `readme.md`。
+- **已落地**：§3 五项通用底座、`crates/codaRuntime/src/groupRoom/`（`RoomLogWriter`、两段式防抖、`MemberQueue`、`replyInGroup`、`interruptGroupMember`、级联护栏、停服与浏览器回收）、6 处工具登记、3 条 `/api/bot/group/*` 路由与守卫、群例行任务投递、5 条既有消费链路接入、`packages/bot` 群成员提示词与前端 `groupRoomChat.vue` / `groupRoomStream.ts`。
+- **已退役**：`desktop/direct.rs`、`registry/groupBus.rs`、`BotSeat::GroupHost`、`MemberTurn::{Direct, Group}`、`BackgroundRequest::{GroupStatus, GroupPost}`、`postToGroup`、`waitGroup`、`directTo`、`formatGroupPost`、`Steering::groupPost` 与私有 `groups/` 线程创建；旧记录只保留只读展示与删除兼容。
+- **已知限制**：群成员回合不接权限连接器长期授权（群里需要授权的操作一律拒绝）；前端每次连接按 `sinceSeq=0` 整量同步，长群重连帧较大，尚无分页与 `Last-Event-ID` 续传；应用重启后被删尾部的 seq 仍可能重用。
+- **待实机验收**：多模型并发流式群聊、两段式 `2s/15s` 防抖手感、未 `@` 强门控职责自决、时效感知、C1 `replyInGroup` 中途回话、`interruptGroupMember` 打断重定向、180s `askUser` 超时与并发授权卡、级联上限中断、断线重连及跨端接力。

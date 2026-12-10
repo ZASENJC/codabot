@@ -11,6 +11,8 @@ pub(crate) mod avatar;
 #[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub(crate) mod crud;
 #[cfg(feature = "bot")]
+mod group;
+#[cfg(feature = "bot")]
 mod intro;
 #[cfg(feature = "bot")]
 mod memory;
@@ -37,6 +39,9 @@ pub(super) enum Op {
     FolderMove,
     FolderRemove,
     FolderSave,
+    GroupEvents,
+    GroupSend,
+    GroupStop,
     Intro,
     MembersSave,
     MemoryGet,
@@ -66,6 +71,9 @@ impl Op {
             "/api/bot/folder/move" if post => Self::FolderMove,
             "/api/bot/folder/remove" if delete => Self::FolderRemove,
             "/api/bot/folder/save" if post => Self::FolderSave,
+            "/api/bot/group/events" if get => Self::GroupEvents,
+            "/api/bot/group/send" if post => Self::GroupSend,
+            "/api/bot/group/stop" if post => Self::GroupStop,
             "/api/bot/intro" if post => Self::Intro,
             "/api/bot/members/save" if post => Self::MembersSave,
             "/api/bot/memory" if get => Self::MemoryGet,
@@ -98,6 +106,15 @@ pub(super) async fn handle(
     if op == Op::Intro {
         return intro::handle(control, caller, input).await;
     }
+    if op == Op::GroupSend {
+        return group::send(control, caller, input).await;
+    }
+    if op == Op::GroupEvents {
+        return group::events(control, caller, input).await;
+    }
+    if op == Op::GroupStop {
+        return group::stop(control, caller, input).await;
+    }
     let data = match op {
         Op::AvatarSave => crud::avatarSave(control, input).await?,
         Op::Create => crud::create(control, caller, input).await?,
@@ -116,7 +133,7 @@ pub(super) async fn handle(
         Op::TimerRemove => crud::timerRemove(control, input).await?,
         Op::TimerSave => crud::timerSave(control, caller, input).await?,
         Op::WorkspaceSave => crud::workspaceSave(control, caller, input).await?,
-        Op::Intro => unreachable!(),
+        Op::Intro | Op::GroupSend | Op::GroupEvents | Op::GroupStop => unreachable!(),
     };
     Ok(Out::Data(data))
 }

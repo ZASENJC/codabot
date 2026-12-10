@@ -1375,6 +1375,7 @@ name = "coda-remote-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "png",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1501,7 +1502,6 @@ dependencies = [
  "coda-contracts",
  "coda-core",
  "crc32fast",
- "dunce",
  "flate2",
  "icu_normalizer",
  "jsonschema",

@@ -51,7 +51,7 @@ pub const clientId: &str = "codaDesktop";
 pub const serviceUnavailableMessage: &str = "服务暂时不可用，请稍后再试";
 pub(crate) const vaultStateVersion: u32 = 1;
 const pendingTtlMs: u64 = 5 * 60 * 1000;
-const accessRefreshWindowMs: u64 = 30 * 1000;
+const accessRefreshWindowMs: u64 = 60 * 1000;
 const refreshTransientCooldownMs: u64 = 5_000;
 const refreshRateLimitDefaultCooldownMs: u64 = 10_000;
 const refreshRateLimitMaxCooldownMs: u64 = 30_000;
@@ -60,7 +60,7 @@ const ssoSitesFailureCooldownMs: u64 = 15_000;
 const gatewayModelsTtlMs: u64 = 30_000;
 const gatewayModelsMaxItems: usize = 8192;
 const gatewayModelsMaxBytes: usize = 8 * 1024 * 1024;
-const relayOriginTtlMs: u64 = 10 * 60_000;
+const relayOriginTtlMs: u64 = 60_000;
 const sameAccountCacheTtlMs: u64 = 15_000;
 const clientPublishThrottleMs: u64 = 25_000;
 
@@ -257,8 +257,10 @@ pub struct IdTokenClaims {
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_verified: Option<bool>,
-    pub preferred_username: String,
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl IdTokenClaims {
@@ -689,12 +691,26 @@ pub(crate) fn validateStoredAccountMetaConsistency(
 }
 
 fn userFromAccount(account: &StoredAccountMetadata) -> DesktopAccountUser {
+    let email = account.idClaims.email.clone().filter(|e| !e.is_empty());
+    let username = account
+        .idClaims
+        .preferred_username
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| email.clone())
+        .unwrap_or_else(|| account.userId.clone());
+    let displayName = account
+        .idClaims
+        .name
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| username.clone());
     DesktopAccountUser {
         id: account.userId.clone(),
-        username: account.idClaims.preferred_username.clone(),
-        displayName: account.idClaims.name.clone(),
+        username,
+        displayName,
         tenant: account.tenant,
-        email: account.idClaims.email.clone().filter(|e| !e.is_empty()),
+        email,
     }
 }
 
@@ -713,26 +729,12 @@ fn snapshotFromAccount(
 }
 
 fn defaultSsoSites() -> Vec<DesktopSiteEntry> {
-    vec![
-        DesktopSiteEntry {
-            id: Tenant::Coda,
-            label: "Coda Bot 账号".to_owned(),
-            available: true,
-            options: None,
-        },
-        DesktopSiteEntry {
-            id: Tenant::SiteA,
-            label: "AITREEZ".to_owned(),
-            available: true,
-            options: None,
-        },
-        DesktopSiteEntry {
-            id: Tenant::SiteB,
-            label: "🍑Code".to_owned(),
-            available: true,
-            options: None,
-        },
-    ]
+    vec![DesktopSiteEntry {
+        id: Tenant::Coda,
+        label: "Coda Bot 账号".to_owned(),
+        available: true,
+        options: None,
+    }]
 }
 
 struct PendingLoginSession {
@@ -1249,7 +1251,7 @@ impl DesktopAccountAuthority {
         })
     }
 
-    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the 3 fixed tenants.
+    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the `coda` tenant only.
     pub async fn resolveSsoSites(&self) -> Vec<DesktopSiteEntry> {
         let now = nowMillis();
         {
@@ -1290,14 +1292,9 @@ impl DesktopAccountAuthority {
         }
     }
 
-    async fn fetchSsoSitesOnce(&self) -> Result<Vec<DesktopSiteEntry>, DesktopAccountError> {
-        #[derive(Deserialize)]
-        struct SitesEnvelope {
-            code: u16,
-            data: Vec<DesktopSiteEntry>,
-        }
-        let url = Url::parse(&format!("{}/api/sso/sites/list", self.ssoOrigin)).map_err(|_| {
-            DesktopAccountError::unavailable("INVALID_SITES_URL", serviceUnavailableMessage)
+    async fn fetchSsoMeta(&self) -> Result<RawSsoMeta, DesktopAccountError> {
+        let url = Url::parse(&format!("{}/api/meta", self.ssoOrigin)).map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_META_URL", serviceUnavailableMessage)
         })?;
         let dest = connectOrigin(&url).await?;
         let response = timeout(
@@ -1309,33 +1306,62 @@ impl DesktopAccountAuthority {
                 .send(),
         )
         .await
-        .map_err(|_| DesktopAccountError::unavailable("SITES_TIMEOUT", serviceUnavailableMessage))?
-        .map_err(|_| DesktopAccountError::unavailable("SITES_FAILED", serviceUnavailableMessage))?;
+        .map_err(|_| DesktopAccountError::unavailable("META_TIMEOUT", serviceUnavailableMessage))?
+        .map_err(|_| DesktopAccountError::unavailable("META_FAILED", serviceUnavailableMessage))?;
 
         if !response.status().is_success() {
             return Err(DesktopAccountError::unavailable(
-                "SITES_UPSTREAM_ERROR",
+                "META_UPSTREAM_ERROR",
                 serviceUnavailableMessage,
             ));
         }
-        let bytes = readResponseBytesLimited(response, defaultBodyLimit).await?;
-        let parsed: SitesEnvelope = serde_json::from_slice(&bytes).map_err(|_| {
-            DesktopAccountError::unavailable("SITES_INVALID", serviceUnavailableMessage)
+        let bytes = readResponseBytesLimited(response, 128 * 1024).await?;
+        let parsed: RawSsoMeta = serde_json::from_slice(&bytes).map_err(|_| {
+            DesktopAccountError::unavailable("META_INVALID", serviceUnavailableMessage)
         })?;
-        if parsed.code != 200 || parsed.data.len() != 3 {
+        if let Some(iss) = parsed.issuer.as_deref()
+            && iss != self.issuer
+        {
             return Err(DesktopAccountError::unavailable(
-                "SITES_INVALID",
+                "META_ISSUER_MISMATCH",
                 serviceUnavailableMessage,
             ));
         }
-        let ids: HashSet<Tenant> = parsed.data.iter().map(|s| s.id).collect();
-        if ids.len() != 3 {
-            return Err(DesktopAccountError::unavailable(
-                "SITES_INVALID",
-                serviceUnavailableMessage,
-            ));
+        Ok(parsed)
+    }
+
+    async fn fetchSsoSitesOnce(&self) -> Result<Vec<DesktopSiteEntry>, DesktopAccountError> {
+        let meta = self.fetchSsoMeta().await?;
+        let mut out = vec![DesktopSiteEntry {
+            id: Tenant::Coda,
+            label: "Coda Bot 账号".to_owned(),
+            available: true,
+            options: None,
+        }];
+        let mut seen = HashSet::from([Tenant::Coda]);
+        for site in meta.sites {
+            if !seen.insert(site.tenant) {
+                continue;
+            }
+            let defaultLabel = match site.tenant {
+                Tenant::Coda => "Coda Bot 账号",
+                Tenant::SiteA => "AITREEZ",
+                Tenant::SiteB => "🍑Code",
+            };
+            let trimmed = site.label.trim();
+            let label = if trimmed.is_empty() {
+                defaultLabel
+            } else {
+                trimmed
+            };
+            out.push(DesktopSiteEntry {
+                id: site.tenant,
+                label: label.to_owned(),
+                available: true,
+                options: None,
+            });
         }
-        Ok(parsed.data)
+        Ok(out)
     }
 
     pub async fn status(&self) -> Result<DesktopAccountStatus, DesktopAccountError> {
@@ -1448,6 +1474,19 @@ impl DesktopAccountAuthority {
         }
         self.waitInflightExchanges().await;
 
+        if let Some(hint) = tenantHint
+            && hint != Tenant::Coda
+        {
+            let sites = self.resolveSsoSites().await;
+            if !sites.iter().any(|s| s.id == hint && s.available) {
+                return Err(DesktopAccountError::withStatus(
+                    400,
+                    "SITE_UNAVAILABLE",
+                    "该合作站点暂未开放登录",
+                ));
+            }
+        }
+
         let mut inner = self.stateLock.lock().await;
         self.ensureLoadedLocked(&mut inner).await?;
         if self.signingOutCount.load(Ordering::SeqCst) > 0
@@ -1484,9 +1523,12 @@ impl DesktopAccountAuthority {
         })?;
         let challenge = jwt::pkceChallenge(&verifier);
 
-        let callback: LoopbackCallbackHandle =
-            startLoopbackCallback(stateParam.to_string(), Duration::from_millis(pendingTtlMs))
-                .await?;
+        let callback: LoopbackCallbackHandle = startLoopbackCallback(
+            stateParam.to_string(),
+            self.issuer.clone(),
+            Duration::from_millis(pendingTtlMs),
+        )
+        .await?;
         let verificationUri = buildAuthorizeUrl(
             &self.ssoOrigin,
             &callback.redirectUri,
@@ -2064,6 +2106,23 @@ impl DesktopAccountAuthority {
         Ok(())
     }
 
+    pub async fn invalidateGatewayModelsCache(&self) {
+        let mut inner = self.stateLock.lock().await;
+        inner.gatewayModelsCache = None;
+    }
+
+    pub(crate) async fn handleSessionRevoked(&self, expectedEpoch: u64) {
+        let mut inner = self.stateLock.lock().await;
+        if self.ensureLoadedLocked(&mut inner).await.is_err() {
+            return;
+        }
+        if self.authEpoch.load(Ordering::SeqCst) != expectedEpoch {
+            return;
+        }
+        inner.refreshBlockedIssuers.insert(self.issuer.clone());
+        let _ = self.clearActiveAccountLocked(&mut inner, None).await;
+    }
+
     /// Internal single-flight access token acquisition for crate-internal trusted callers
     /// (Step 2 credentialed proxy & `relayAgent`). Never exposed as `pub`.
     pub(crate) async fn internalAccessToken(
@@ -2399,9 +2458,12 @@ impl DesktopAccountAuthority {
                 let _ = self
                     .clearActiveAccountLocked(inner, Some(&refreshToken))
                     .await;
-                let msg = err
-                    .description
-                    .unwrap_or_else(|| "登录已失效，请重新登录".to_owned());
+                let msg = if err.oauthError.as_deref() == Some("invalid_target") {
+                    "登录权限已更新，请重新登录".to_owned()
+                } else {
+                    err.description
+                        .unwrap_or_else(|| "登录已失效，请重新登录".to_owned())
+                };
                 return Err((DesktopAccountError::unauthorized(msg), None));
             }
         };
@@ -2642,7 +2704,7 @@ impl DesktopAccountAuthority {
     /// Verify a bearer token belongs to the currently signed-in desktop account.
     /// - Local ES256 JWKS verification (30s TTL + 5s unknown-kid cooldown).
     /// - When `requireLiveCheck` is true (write requests), performs live verification against SSO
-    ///   `GET /api/sso/auth/me` (real-time session/sid/user check for public desktop clients).
+    ///   `GET /api/auth/me` (real-time session/sid/user check for public desktop clients).
     /// - Returns 401 on invalid/expired, 403 on cross-account/cross-tenant, 503 on upstream failure.
     pub async fn verifySameAccountToken(
         &self,
@@ -2901,37 +2963,84 @@ impl DesktopAccountAuthority {
             if responseStatus != 401 {
                 break;
             }
-            let hash = sha256Hex(token.as_bytes());
-            let _ = self
-                .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
-                .await;
-            if attempt > 0 {
+            let errCode = extractGatewayErrorCode(&responseBytes);
+            if matches!(errCode.as_deref(), Some("session_revoked")) {
+                self.handleSessionRevoked(capturedEpoch).await;
+                return Err(DesktopAccountError::withStatus(
+                    401,
+                    "session_revoked",
+                    "登录会话已失效，请重新登录",
+                ));
+            }
+            if matches!(errCode.as_deref(), Some("site_session_expired")) {
+                return Err(DesktopAccountError::withStatus(
+                    401,
+                    "site_session_expired",
+                    "合作站点登录状态已失效，请重新用该站点登录",
+                ));
+            }
+            if matches!(errCode.as_deref(), Some("missing_api_key" | "invalid_api_key")) {
+                let hash = sha256Hex(token.as_bytes());
+                let _ = self
+                    .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                    .await;
+                if attempt == 0 {
+                    continue;
+                }
                 return Err(DesktopAccountError::unauthorized("登录凭证已过期，请重试"));
             }
+            return Err(DesktopAccountError::unauthorized("登录凭证校验失败，请重新登录"));
         }
 
         if !(200..300).contains(&responseStatus) {
+            let errCode = extractGatewayErrorCode(&responseBytes);
             if responseStatus == 429 || responseStatus >= 500 {
                 if let Some(stale) = self.resolveStaleGatewayModels(capturedEpoch, tenant).await {
                     return Ok(stale);
                 }
-                if responseStatus >= 500 {
-                    return Err(DesktopAccountError::unavailable(
-                        "GATEWAY_MODELS_UPSTREAM",
-                        serviceUnavailableMessage,
-                    ));
+                if responseStatus == 429 {
+                    let message = mapGatewayErrorMessage(429, errCode.as_deref(), None, None)
+                        .unwrap_or_else(|| "请求过于频繁，请稍后再试".to_owned());
+                    return Err(DesktopAccountError::tooManyRequests(message));
                 }
+                if let Some(code) = match errCode.as_deref() {
+                    Some("site_unavailable") => Some("site_unavailable"),
+                    Some("upstream_error") => Some("upstream_error"),
+                    Some("upstream_unavailable") => Some("upstream_unavailable"),
+                    _ => None,
+                } {
+                    let message = mapGatewayErrorMessage(responseStatus, Some(code), None, None)
+                        .unwrap_or_else(|| serviceUnavailableMessage.to_owned());
+                    return Err(DesktopAccountError::unavailable(code, message));
+                }
+                return Err(DesktopAccountError::unavailable(
+                    "GATEWAY_MODELS_UPSTREAM",
+                    serviceUnavailableMessage,
+                ));
             }
+            let mapped = mapGatewayErrorMessage(responseStatus, errCode.as_deref(), None, None);
+            let code: &'static str = match (responseStatus, errCode.as_deref()) {
+                (_, Some("site_insufficient_quota")) => "site_insufficient_quota",
+                (402, _) | (_, Some("insufficient_points")) => "insufficient_points",
+                (403, Some("user_disabled")) => "user_disabled",
+                (_, Some("upstream_invalid_request")) => "upstream_invalid_request",
+                (_, Some("model_not_found")) => "model_not_found",
+                (_, Some("endpoint_not_supported")) => "endpoint_not_supported",
+                _ => "GATEWAY_MODELS_ERROR",
+            };
+            let message = mapped.unwrap_or_else(|| "获取模型列表失败".to_owned());
             return Err(DesktopAccountError::withStatus(
                 responseStatus,
-                "GATEWAY_MODELS_ERROR",
-                "获取模型列表失败",
+                code,
+                message,
             ));
         }
 
         #[derive(Deserialize)]
         struct RawGatewayModelItem {
             id: String,
+            #[serde(default)]
+            coda: Option<RawCodaModelExtension>,
             #[serde(default)]
             label: Option<String>,
             #[serde(default)]
@@ -2968,27 +3077,32 @@ impl DesktopAccountAuthority {
                 continue;
             }
             modelIds.push(item.id.clone());
-            let mut meta = item.metadata.unwrap_or_default();
-            let resolvedSpec = item
-                .modelSpec
-                .or_else(|| meta.get("modelSpec").cloned())
-                .unwrap_or_else(|| {
-                    let label = item
-                        .label
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&item.id);
-                    serde_json::json!({
-                        "id": item.id,
-                        "label": label,
-                        "type": "text",
-                        "protocol": "openaiChatCompletions",
-                        "streaming": true,
-                        "toolCalls": true,
-                    })
-                });
-            meta.insert("modelSpec".to_owned(), resolvedSpec);
+            let meta = if let Some(coda) = item.coda {
+                projectCodaGatewayMetadata(&item.id, coda)
+            } else {
+                let mut meta = item.metadata.unwrap_or_default();
+                let resolvedSpec = item
+                    .modelSpec
+                    .or_else(|| meta.get("modelSpec").cloned())
+                    .unwrap_or_else(|| {
+                        let label = item
+                            .label
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&item.id);
+                        serde_json::json!({
+                            "id": item.id,
+                            "label": label,
+                            "type": "text",
+                            "protocol": "openaiChatCompletions",
+                            "streaming": true,
+                            "toolCalls": true,
+                        })
+                    });
+                meta.insert("modelSpec".to_owned(), resolvedSpec);
+                meta
+            };
             modelMetadata.insert(item.id, serde_json::Value::Object(meta));
         }
 
@@ -3252,127 +3366,55 @@ impl DesktopAccountAuthority {
         &self,
         tenant: Option<Tenant>,
     ) -> Result<SiteEntitlementResult, DesktopAccountError> {
-        let (_, snapshot, user) = self
-            .internalAccessToken(DesktopAudience::CodaGateway, tenant)
-            .await?;
-
-        let wbRes = self
-            .internalAccessToken(DesktopAudience::CodaWorkbench, Some(snapshot.tenant))
-            .await;
-        let wbToken = match wbRes {
-            Ok((tok, _, _)) => Some(tok),
-            Err(err) => {
-                if snapshot.tenant == Tenant::Coda {
-                    return Err(err);
-                }
-                None
-            }
-        };
-
-        let Some(workbenchToken) = wbToken else {
-            return self.fallbackGatewayEntitlement(snapshot.tenant).await;
-        };
-
-        let url = Url::parse(&format!("{}/api/sso/account/entitlement", self.ssoOrigin)).map_err(
-            |_| DesktopAccountError::unavailable("INVALID_SSO_URL", serviceUnavailableMessage),
-        )?;
-        let dest = match connectOrigin(&url).await {
-            Ok(d) => d,
-            Err(err) => {
-                if snapshot.tenant != Tenant::Coda {
-                    return self.fallbackGatewayEntitlement(snapshot.tenant).await;
-                }
-                return Err(err);
-            }
-        };
-        let authHeader = Zeroizing::new(format!("Bearer {}", workbenchToken.as_str()));
-        let response = match timeout(
-            Duration::from_secs(15),
-            dest.client
-                .get(url)
-                .header(AUTHORIZATION, authHeader.as_str())
-                .header(ACCEPT, "application/json")
-                .header(ORIGIN, &self.ssoOrigin)
-                .send(),
-        )
-        .await
-        {
-            Ok(Ok(r)) => r,
-            _ => {
-                if snapshot.tenant != Tenant::Coda {
-                    return self.fallbackGatewayEntitlement(snapshot.tenant).await;
-                }
-                return Err(DesktopAccountError::unavailable(
-                    "ENTITLEMENT_FAILED",
-                    serviceUnavailableMessage,
-                ));
-            }
-        };
-
-        let status = response.status().as_u16();
-        let bytes = readResponseBytesLimited(response, gatewayModelsMaxBytes).await?;
-
-        if status == 401 {
-            let hash = sha256Hex(workbenchToken.as_bytes());
-            let _ = self
-                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
-                .await;
-            if snapshot.tenant != Tenant::Coda {
-                return self.fallbackGatewayEntitlement(snapshot.tenant).await;
-            }
-            return Err(DesktopAccountError::unauthorized("登录已失效，请重新登录"));
-        }
-        if !(200..300).contains(&status) {
-            if snapshot.tenant != Tenant::Coda {
-                return self.fallbackGatewayEntitlement(snapshot.tenant).await;
-            }
-            if status >= 500 {
-                return Err(DesktopAccountError::unavailable(
-                    "ENTITLEMENT_UPSTREAM",
-                    serviceUnavailableMessage,
-                ));
-            }
-            return Err(DesktopAccountError::withStatus(
-                status,
-                "ENTITLEMENT_ERROR",
-                "获取账号权益失败",
-            ));
-        }
-
-        let rawJson: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-            DesktopAccountError::unavailable("ENTITLEMENT_INVALID", serviceUnavailableMessage)
-        })?;
-        let payload = if rawJson.get("code").and_then(|v| v.as_u64()) == Some(200)
-            && let Some(data) = rawJson.get("data")
-        {
-            data.clone()
-        } else {
-            rawJson
-        };
-        let entitlement: SiteEntitlement = serde_json::from_value(payload).map_err(|_| {
-            DesktopAccountError::unavailable("ENTITLEMENT_INVALID", serviceUnavailableMessage)
-        })?;
-        Ok(SiteEntitlementResult {
-            snapshot,
-            user,
-            entitlement,
-        })
-    }
-
-    async fn fallbackGatewayEntitlement(
-        &self,
-        tenant: Tenant,
-    ) -> Result<SiteEntitlementResult, DesktopAccountError> {
-        let models = self.listGatewayModels(Some(tenant), false).await?;
-        let planName = if models.snapshot.tenant == Tenant::SiteA {
-            "AITREEZ"
-        } else {
-            "🍑Code"
-        };
-        let metadata = if models.modelMetadata.is_empty() {
+        let models = self.listGatewayModels(tenant, false).await?;
+        let sites = self.resolveSsoSites().await;
+        let planName = sites
+            .iter()
+            .find(|site| site.id == models.snapshot.tenant)
+            .map(|site| site.label.clone())
+            .unwrap_or_else(|| match models.snapshot.tenant {
+                Tenant::Coda => "Coda Bot 账号".to_owned(),
+                Tenant::SiteA => "AITREEZ".to_owned(),
+                Tenant::SiteB => "🍑Code".to_owned(),
+            });
+        // 展示用权益只计去重后的 MVP 可用文本模型，避免裸 ID 与 @主分组重复计数，也不计未开放的媒体/向量条目。
+        let displayIds: Vec<String> = dedupAndSortGatewayModels(&models.modelIds, &models.modelMetadata)
+            .into_iter()
+            .filter(|id| {
+                let meta = models.modelMetadata.get(id);
+                let isText = meta
+                    .and_then(|m| {
+                        m.get("mediaType")
+                            .and_then(serde_json::Value::as_str)
+                            .or_else(|| {
+                                m.get("modelSpec")
+                                    .and_then(|s| s.get("type"))
+                                    .and_then(serde_json::Value::as_str)
+                            })
+                    })
+                    .unwrap_or("text")
+                    == "text";
+                isText && !isEmbeddingModelId(id)
+            })
+            .collect();
+        let displayMetadata: HashMap<String, serde_json::Value> = displayIds
+            .iter()
+            .filter_map(|id| {
+                models
+                    .modelMetadata
+                    .get(id)
+                    .map(|val| (id.clone(), val.clone()))
+            })
+            .collect();
+        let metadata = if displayMetadata.is_empty() {
             None
         } else {
-            Some(models.modelMetadata)
+            Some(displayMetadata)
+        };
+        let manageUrl = if models.snapshot.tenant == Tenant::Coda {
+            self.ssoOrigin.clone()
+        } else {
+            String::new()
         };
         Ok(SiteEntitlementResult {
             snapshot: models.snapshot.clone(),
@@ -3381,18 +3423,19 @@ impl DesktopAccountAuthority {
                 status: "active".to_owned(),
                 plan: SiteEntitlementPlan {
                     code: models.snapshot.tenant.asStr().to_owned(),
-                    name: planName.to_owned(),
+                    name: planName,
                 },
-                modelIds: models.modelIds,
+                modelIds: displayIds,
                 modelMetadata: metadata,
                 quota: None,
-                manageUrl: String::new(),
+                manageUrl,
                 rechargeUrl: String::new(),
             },
         })
     }
 
-    /// Resolve the relay worker origin from SSO `/api/sso/account/relay` (10m cache; falls back to last known origin).
+    /// Resolve the relay origin from public SSO `GET /api/meta` (`relay.mode` / `relay.workerOrigin`),
+    /// with 60s cache and fallback to last known origin on transient network failure.
     pub async fn relayOrigin(&self) -> Result<String, DesktopAccountError> {
         let cached = {
             let inner = self.stateLock.lock().await;
@@ -3408,59 +3451,28 @@ impl DesktopAccountAuthority {
             return Ok(origin.clone());
         }
 
-        let (token, _, _) = self
-            .internalAccessToken(DesktopAudience::CodaWorkbench, None)
-            .await?;
-
         let fetchRes: Result<String, DesktopAccountError> = async {
-            #[derive(Deserialize)]
-            struct RelayData {
-                workerOrigin: String,
-            }
-            #[derive(Deserialize)]
-            struct RelayEnvelope {
-                code: u16,
-                data: RelayData,
-            }
-            let url =
-                Url::parse(&format!("{}/api/sso/account/relay", self.ssoOrigin)).map_err(|_| {
-                    DesktopAccountError::unavailable("INVALID_SSO_URL", serviceUnavailableMessage)
-                })?;
-            let dest = connectOrigin(&url).await?;
-            let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
-            let resp = timeout(
-                Duration::from_secs(10),
-                dest.client
-                    .get(url)
-                    .header(AUTHORIZATION, authHeader.as_str())
-                    .header(ACCEPT, "application/json")
-                    .send(),
-            )
-            .await
-            .map_err(|_| {
-                DesktopAccountError::unavailable("RELAY_ORIGIN_TIMEOUT", serviceUnavailableMessage)
-            })?
-            .map_err(|_| {
-                DesktopAccountError::unavailable("RELAY_ORIGIN_FAILED", serviceUnavailableMessage)
-            })?;
-
-            if !resp.status().is_success() {
-                return Err(DesktopAccountError::unavailable(
-                    "RELAY_ORIGIN_UPSTREAM",
-                    serviceUnavailableMessage,
-                ));
-            }
-            let bytes = readResponseBytesLimited(resp, 64 * 1024).await?;
-            let parsed: RelayEnvelope = serde_json::from_slice(&bytes).map_err(|_| {
+            let meta = self.fetchSsoMeta().await?;
+            let relay = meta.relay.ok_or_else(|| {
                 DesktopAccountError::unavailable("RELAY_ORIGIN_INVALID", serviceUnavailableMessage)
             })?;
-            if parsed.code != 200 || parsed.data.workerOrigin.is_empty() {
-                return Err(DesktopAccountError::unavailable(
+            match relay.mode.as_str() {
+                "worker" => {
+                    let trimmed = relay.workerOrigin.trim();
+                    if trimmed.is_empty() {
+                        return Err(DesktopAccountError::unavailable(
+                            "RELAY_ORIGIN_INVALID",
+                            serviceUnavailableMessage,
+                        ));
+                    }
+                    validateRootOrigin(trimmed)
+                }
+                "server" => validateRootOrigin(&self.workbenchOrigin),
+                _ => Err(DesktopAccountError::unavailable(
                     "RELAY_ORIGIN_INVALID",
                     serviceUnavailableMessage,
-                ));
+                )),
             }
-            validateRootOrigin(&parsed.data.workerOrigin)
         }
         .await;
 
@@ -4068,15 +4080,6 @@ impl DesktopAccountAuthority {
                     serviceUnavailableMessage,
                 ));
             }
-            if status == 401 {
-                let hash = sha256Hex(token.as_bytes());
-                let _ = self
-                    .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
-                    .await;
-                if attempt == 0 && (queryOnly || idempotencyKey.is_some()) {
-                    continue;
-                }
-            }
             let respContentType = resp
                 .headers()
                 .get(CONTENT_TYPE)
@@ -4088,11 +4091,14 @@ impl DesktopAccountAuthority {
                 .get("x-coda-request-id")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            let xPartnerNoCharge = resp
-                .headers()
-                .get("x-partner-no-charge")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            let xPartnerNoCharge = ["x-coda-no-charge", "x-partner-no-charge"]
+                .iter()
+                .any(|name| {
+                    resp.headers()
+                        .get(*name)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+                });
             let readLimit = if (200..300).contains(&status) {
                 limit
             } else {
@@ -4114,6 +4120,28 @@ impl DesktopAccountAuthority {
                         err
                     }
                 })?;
+            if status == 401 {
+                let errCode = extractGatewayErrorCode(&body);
+                if matches!(errCode.as_deref(), Some("session_revoked")) {
+                    self.handleSessionRevoked(expected.epoch).await;
+                } else if matches!(errCode.as_deref(), Some("missing_api_key" | "invalid_api_key")) {
+                    let hash = sha256Hex(token.as_bytes());
+                    let _ = self
+                        .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                        .await;
+                    if attempt == 0 && (queryOnly || idempotencyKey.is_some() || xPartnerNoCharge) {
+                        continue;
+                    }
+                }
+            }
+            if status == 404
+                && matches!(
+                    extractGatewayErrorCode(&body).as_deref(),
+                    Some("model_not_found")
+                )
+            {
+                self.invalidateGatewayModelsCache().await;
+            }
             return Ok(GatewayMediaResponse {
                 status,
                 contentType: respContentType,
@@ -4289,4 +4317,619 @@ fn normalizeRawRelayDevice(raw: RawRelayDevice) -> Option<RelayDeviceItem> {
         connectedAt: raw.connectedAt.unwrap_or(raw.lastSeenAt),
         lastSeenAt: raw.lastSeenAt,
     })
+}
+
+#[derive(Deserialize)]
+struct RawSsoMetaSite {
+    tenant: Tenant,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Deserialize)]
+struct RawSsoMetaRelay {
+    mode: String,
+    #[serde(default)]
+    workerOrigin: String,
+}
+
+#[derive(Deserialize)]
+struct RawSsoMeta {
+    #[serde(default)]
+    issuer: Option<String>,
+    #[serde(default)]
+    sites: Vec<RawSsoMetaSite>,
+    #[serde(default)]
+    relay: Option<RawSsoMetaRelay>,
+}
+
+#[derive(Deserialize)]
+struct RawCodaModelExtension {
+    #[serde(default)]
+    upstreamModelId: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    isPrimary: Option<bool>,
+    #[serde(default)]
+    mediaType: Option<String>,
+    #[serde(default)]
+    supportedEndpoints: Vec<String>,
+    #[serde(default)]
+    endpointConstrained: Option<bool>,
+    #[serde(default)]
+    preferredEndpoint: Option<String>,
+    #[serde(default)]
+    groupRatio: Option<f64>,
+    #[serde(default)]
+    pricing: Option<serde_json::Value>,
+    #[serde(default)]
+    vendor: Option<String>,
+    #[serde(default)]
+    subscriptionOnly: Option<bool>,
+    #[serde(default)]
+    spec: Option<serde_json::Value>,
+}
+
+fn extractGatewayErrorCode(bytes: &[u8]) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let errObj = parsed.get("error").and_then(serde_json::Value::as_object);
+    if let Some(code) = errObj
+        .and_then(|o| o.get("code"))
+        .or_else(|| parsed.get("code"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(code.to_owned());
+    }
+    errObj
+        .and_then(|o| o.get("details"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|details| {
+            details.iter().find_map(|item| {
+                item.get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+}
+
+fn mapEndpointToWireProtocol(endpoint: &str) -> Option<&'static str> {
+    match endpoint.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai-completions" => Some("openai-completions"),
+        "openai-response" | "openai-responses" => Some("openai-responses"),
+        "anthropic" | "anthropic-messages" => Some("anthropic-messages"),
+        "gemini" | "google-generative-ai" => Some("google-generative-ai"),
+        _ => None,
+    }
+}
+
+fn projectCodaPricing(
+    rawPricing: Option<&serde_json::Value>,
+    groupRatio: Option<f64>,
+) -> Option<serde_json::Value> {
+    let ratio = groupRatio
+        .or_else(|| {
+            rawPricing
+                .and_then(serde_json::Value::as_object)
+                .and_then(|o| o.get("ratio"))
+                .and_then(serde_json::Value::as_f64)
+        })
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let obj = rawPricing.and_then(serde_json::Value::as_object)?;
+    if let Some(perCall) = obj
+        .get("perCall")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        let mut out = serde_json::Map::new();
+        out.insert("callPrice".to_owned(), serde_json::json!(perCall));
+        out.insert("quotaType".to_owned(), serde_json::json!(1));
+        if let Some(r) = ratio {
+            out.insert("groupRatio".to_owned(), serde_json::json!(r));
+        }
+        return Some(serde_json::Value::Object(out));
+    }
+    if let (Some(input), Some(output)) = (
+        obj.get("input")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0),
+        obj.get("output")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0),
+    ) {
+        let mut tokenPrices = serde_json::Map::new();
+        tokenPrices.insert("input".to_owned(), serde_json::json!(input));
+        tokenPrices.insert("output".to_owned(), serde_json::json!(output));
+        if let Some(cacheRead) = obj
+            .get("cacheRead")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            tokenPrices.insert("cacheRead".to_owned(), serde_json::json!(cacheRead));
+        }
+        if let Some(cacheWrite) = obj
+            .get("cacheWrite")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            tokenPrices.insert("cacheWrite".to_owned(), serde_json::json!(cacheWrite));
+        }
+        let mut out = serde_json::Map::new();
+        out.insert(
+            "tokenPrices".to_owned(),
+            serde_json::Value::Object(tokenPrices),
+        );
+        out.insert("quotaType".to_owned(), serde_json::json!(0));
+        if let Some(r) = ratio {
+            out.insert("groupRatio".to_owned(), serde_json::json!(r));
+        }
+        return Some(serde_json::Value::Object(out));
+    }
+    if let Some(unsupported) = obj
+        .get("unsupported")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut out = serde_json::Map::new();
+        out.insert(
+            "unsupportedReason".to_owned(),
+            serde_json::Value::String(unsupported.to_owned()),
+        );
+        out.insert("quotaType".to_owned(), serde_json::json!(0));
+        if let Some(r) = ratio {
+            out.insert("groupRatio".to_owned(), serde_json::json!(r));
+        }
+        return Some(serde_json::Value::Object(out));
+    }
+    None
+}
+
+fn synthesizeCodaModelSpec(
+    entryId: &str,
+    mediaType: &str,
+    rawSpec: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let specObj = rawSpec.and_then(serde_json::Value::as_object);
+    let label = specObj
+        .and_then(|o| o.get("label"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(entryId);
+    let mut spec = serde_json::Map::new();
+    spec.insert("id".to_owned(), serde_json::Value::String(entryId.to_owned()));
+    spec.insert("label".to_owned(), serde_json::Value::String(label.to_owned()));
+    spec.insert(
+        "type".to_owned(),
+        serde_json::Value::String(mediaType.to_owned()),
+    );
+    match mediaType {
+        "text" => {
+            spec.insert(
+                "protocol".to_owned(),
+                serde_json::Value::String("openaiChatCompletions".to_owned()),
+            );
+            spec.insert(
+                "streaming".to_owned(),
+                serde_json::Value::Bool(
+                    specObj
+                        .and_then(|o| o.get("streaming"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true),
+                ),
+            );
+            spec.insert(
+                "toolCalls".to_owned(),
+                serde_json::Value::Bool(
+                    specObj
+                        .and_then(|o| o.get("toolCalls"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true),
+                ),
+            );
+            for key in ["contextWindow", "maxOutputTokens", "reasoningLevels"] {
+                if let Some(val) = specObj.and_then(|o| o.get(key))
+                    && !val.is_null()
+                {
+                    spec.insert(key.to_owned(), val.clone());
+                }
+            }
+        }
+        "image" => {
+            spec.insert(
+                "protocol".to_owned(),
+                serde_json::Value::String("openaiImages".to_owned()),
+            );
+            for key in [
+                "vendor",
+                "endpointStyle",
+                "modes",
+                "imageSizes",
+                "imageRatios",
+                "qualities",
+                "outputFormats",
+                "maxReferences",
+                "supportsMask",
+            ] {
+                if let Some(val) = specObj.and_then(|o| o.get(key))
+                    && !val.is_null()
+                {
+                    spec.insert(key.to_owned(), val.clone());
+                }
+            }
+        }
+        "video" => {
+            spec.insert(
+                "protocol".to_owned(),
+                serde_json::Value::String("newApiVideoAsync".to_owned()),
+            );
+            for key in [
+                "vendor",
+                "endpointStyle",
+                "modes",
+                "durationResolutionMap",
+                "audio",
+            ] {
+                if let Some(val) = specObj.and_then(|o| o.get(key))
+                    && !val.is_null()
+                {
+                    spec.insert(key.to_owned(), val.clone());
+                }
+            }
+        }
+        "audio" => {
+            let protocol = specObj
+                .and_then(|o| o.get("protocol"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|p| matches!(*p, "openaiSpeech" | "newApiMusicAsync"))
+                .unwrap_or("openaiSpeech");
+            spec.insert(
+                "protocol".to_owned(),
+                serde_json::Value::String(protocol.to_owned()),
+            );
+            for key in [
+                "vendor",
+                "endpointStyle",
+                "voices",
+                "formats",
+                "sampleRates",
+                "maxReferences",
+                "music",
+            ] {
+                if let Some(val) = specObj.and_then(|o| o.get(key))
+                    && !val.is_null()
+                {
+                    spec.insert(key.to_owned(), val.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+    serde_json::Value::Object(spec)
+}
+
+fn projectCodaGatewayMetadata(
+    entryId: &str,
+    coda: RawCodaModelExtension,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut meta = serde_json::Map::new();
+    let mediaType = coda
+        .mediaType
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("text");
+    meta.insert(
+        "mediaType".to_owned(),
+        serde_json::Value::String(mediaType.to_owned()),
+    );
+    if let Some(upstream) = coda
+        .upstreamModelId
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta.insert(
+            "upstreamModelId".to_owned(),
+            serde_json::Value::String(upstream.to_owned()),
+        );
+    }
+    if let Some(group) = coda
+        .group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta.insert("group".to_owned(), serde_json::Value::String(group.to_owned()));
+        meta.insert("groups".to_owned(), serde_json::json!([group]));
+    }
+    if let Some(isPrimary) = coda.isPrimary {
+        meta.insert("isPrimary".to_owned(), serde_json::Value::Bool(isPrimary));
+    }
+    if let Some(vendor) = coda
+        .vendor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta.insert(
+            "vendor".to_owned(),
+            serde_json::Value::String(vendor.to_owned()),
+        );
+    }
+    if let Some(subOnly) = coda.subscriptionOnly {
+        meta.insert(
+            "subscriptionOnly".to_owned(),
+            serde_json::Value::Bool(subOnly),
+        );
+    }
+    if let Some(constrained) = coda.endpointConstrained {
+        meta.insert(
+            "endpointConstrained".to_owned(),
+            serde_json::Value::Bool(constrained),
+        );
+    }
+    if !coda.supportedEndpoints.is_empty() {
+        meta.insert(
+            "supportedEndpoints".to_owned(),
+            serde_json::json!(coda.supportedEndpoints),
+        );
+        let mut protocols: Vec<&'static str> = Vec::new();
+        for ep in &coda.supportedEndpoints {
+            if let Some(proto) = mapEndpointToWireProtocol(ep)
+                && !protocols.contains(&proto)
+            {
+                protocols.push(proto);
+            }
+        }
+        if !protocols.is_empty() {
+            meta.insert("supportedProtocols".to_owned(), serde_json::json!(protocols));
+        }
+    }
+    if let Some(prefEp) = coda
+        .preferredEndpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta.insert(
+            "preferredEndpoint".to_owned(),
+            serde_json::Value::String(prefEp.to_owned()),
+        );
+        if let Some(prefProto) = mapEndpointToWireProtocol(prefEp) {
+            meta.insert(
+                "preferredProtocol".to_owned(),
+                serde_json::Value::String(prefProto.to_owned()),
+            );
+        }
+    }
+    if let Some(pricing) = projectCodaPricing(coda.pricing.as_ref(), coda.groupRatio) {
+        meta.insert("pricing".to_owned(), pricing);
+    }
+    meta.insert(
+        "modelSpec".to_owned(),
+        synthesizeCodaModelSpec(entryId, mediaType, coda.spec.as_ref()),
+    );
+    meta
+}
+
+fn isEmbeddingModelId(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    !lower.contains("rerank")
+        && (lower.contains("embed")
+            || lower.starts_with("voyage-")
+            || ["bge-", "gte-", "e5-"].iter().any(|p| {
+                lower.starts_with(p)
+                    || ['/', '_', '-']
+                        .iter()
+                        .any(|prefix| lower.contains(&format!("{prefix}{p}")))
+            }))
+}
+
+/// 识别旧版 coda 计费分组条目 `<模型 ID>@<UUID>`，返回 `@` 前的裸模型 ID；非该形态返回 `None`。
+pub fn parseLegacyUuidModelId(entryId: &str) -> Option<&str> {
+    if entryId.starts_with("custom:") {
+        return None;
+    }
+    let idx = entryId.rfind('@')?;
+    if idx == 0 || idx + 1 >= entryId.len() {
+        return None;
+    }
+    let base = &entryId[..idx];
+    let suffix = &entryId[idx + 1..];
+    if suffix.len() != 36 {
+        return None;
+    }
+    let b = suffix.as_bytes();
+    if b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
+        return None;
+    }
+    if uuid::Uuid::parse_str(suffix).is_err() {
+        return None;
+    }
+    Some(base)
+}
+
+pub fn isLegacyUuidModelId(entryId: &str) -> bool {
+    parseLegacyUuidModelId(entryId).is_some()
+}
+
+/// 按通用规则在网关模型列表中解析在线条目 ID（仅内存解析，不改写用户文件）：
+/// 1. 精确命中原条目 ID；
+/// 2. 若原 ID 为旧 `<模型>@<UUID>` 形态，按裸模型 ID 匹配新列表里的主条目（`isPrimary` 优先，其次裸模型 ID 条目）。
+pub fn resolveOnlineModelEntryId<'a>(
+    requested: &str,
+    modelIds: &'a [String],
+    modelMetadata: &HashMap<String, serde_json::Value>,
+) -> Option<&'a str> {
+    if let Some(exact) = modelIds.iter().find(|id| id.as_str() == requested) {
+        return Some(exact.as_str());
+    }
+    let base = parseLegacyUuidModelId(requested)?;
+    if let Some(primary) = modelIds.iter().find(|id| {
+        let Some(meta) = modelMetadata.get(id.as_str()) else {
+            return false;
+        };
+        if meta.get("isPrimary").and_then(serde_json::Value::as_bool) != Some(true) {
+            return false;
+        }
+        id.as_str() == base
+            || meta
+                .get("upstreamModelId")
+                .and_then(serde_json::Value::as_str)
+                == Some(base)
+    }) {
+        return Some(primary.as_str());
+    }
+    modelIds
+        .iter()
+        .find(|id| id.as_str() == base && !id.contains('@'))
+        .map(String::as_str)
+}
+
+/// 展示用模型列表去重与排序：
+/// - 同一 `(upstreamModelId, group)` 已有 `isPrimary` 主条目时，去掉冗余的 `@分组` 副本，避免重复显示；
+/// - 保持各模型首次出现顺序，同一模型下 `isPrimary` / 裸模型 ID 排在最前，其他 `@分组` 条目紧随其后。
+pub fn dedupAndSortGatewayModels(
+    modelIds: &[String],
+    modelMetadata: &HashMap<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut primaryGroupKeys: HashSet<(String, String)> = HashSet::new();
+    let mut seenIds: HashSet<&str> = HashSet::new();
+    let mut uniqueIds: Vec<&String> = Vec::with_capacity(modelIds.len());
+
+    for id in modelIds {
+        if !seenIds.insert(id.as_str()) {
+            continue;
+        }
+        uniqueIds.push(id);
+        let meta = modelMetadata.get(id.as_str());
+        let isPrimary = meta
+            .and_then(|m| m.get("isPrimary"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let isBare = !id.contains('@');
+        if isPrimary || isBare {
+            let base = meta
+                .and_then(|m| m.get("upstreamModelId"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.rsplit_once('@').map_or(id.as_str(), |(head, _)| head));
+            if let Some(group) = meta
+                .and_then(|m| m.get("group"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                primaryGroupKeys.insert((base.to_owned(), group.to_owned()));
+            }
+        }
+    }
+
+    let mut baseOrder: HashMap<String, usize> = HashMap::new();
+    let mut items: Vec<(usize, u8, usize, String)> = Vec::with_capacity(uniqueIds.len());
+    for (idx, id) in uniqueIds.into_iter().enumerate() {
+        let meta = modelMetadata.get(id.as_str());
+        let isPrimary = meta
+            .and_then(|m| m.get("isPrimary"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let isBare = !id.contains('@');
+        let base = meta
+            .and_then(|m| m.get("upstreamModelId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.rsplit_once('@').map_or(id.as_str(), |(head, _)| head))
+            .to_owned();
+        let group = meta
+            .and_then(|m| m.get("group"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if !isBare
+            && !isPrimary
+            && let Some(g) = group
+            && primaryGroupKeys.contains(&(base.clone(), g.to_owned()))
+        {
+            continue;
+        }
+        let nextOrder = baseOrder.len();
+        let groupOrder = *baseOrder.entry(base).or_insert(nextOrder);
+        let rank = if isPrimary {
+            0
+        } else if isBare {
+            1
+        } else {
+            2
+        };
+        items.push((groupOrder, rank, idx, id.clone()));
+    }
+    items.sort_by_key(|(groupOrder, rank, idx, _)| (*groupOrder, *rank, *idx));
+    items.into_iter().map(|(_, _, _, id)| id).collect()
+}
+
+/// 统一收敛网关错误码到用户可读中文提示，供桌面账号、对话回合、生成路由与模型桥共用。
+pub fn mapGatewayErrorMessage(
+    status: u16,
+    code: Option<&str>,
+    upstreamMessage: Option<&str>,
+    retryAfterSecs: Option<u64>,
+) -> Option<String> {
+    let trimmed = upstreamMessage.map(str::trim).filter(|s| !s.is_empty());
+    match code {
+        Some("site_insufficient_quota") => Some(match trimmed {
+            Some(msg) => format!("合作站点余额不足，请到该站点充值（{msg}）"),
+            None => "合作站点余额不足，请到该站点充值".to_owned(),
+        }),
+        Some("insufficient_points") => Some("积分不足，请充值后再试".to_owned()),
+        Some("session_revoked") => Some("登录会话已失效，请重新登录".to_owned()),
+        Some("site_session_expired") => {
+            Some("合作站点登录状态已失效，请重新用该站点登录".to_owned())
+        }
+        Some("missing_api_key" | "invalid_api_key") => {
+            Some("登录凭证已失效，请重新登录".to_owned())
+        }
+        Some("user_disabled") => Some("账号已停用".to_owned()),
+        Some("model_not_found") => Some("模型已下线，请重选".to_owned()),
+        Some("endpoint_not_supported") => Some("该模型不支持当前协议".to_owned()),
+        Some("too_many_concurrent_requests") => {
+            Some("并发请求数已达上限，请稍后再试".to_owned())
+        }
+        Some("rate_limited") => Some("请求过于频繁，请稍后再试".to_owned()),
+        Some("upstream_rate_limited") => Some(match retryAfterSecs {
+            Some(secs) => format!("模型上游请求限流，请在 {secs} 秒后重试"),
+            None => "模型上游请求限流，请稍后再试".to_owned(),
+        }),
+        Some("upstream_invalid_request") => Some(
+            trimmed
+                .map(str::to_owned)
+                .unwrap_or_else(|| "请求内容被模型上游拒绝，请调整后重试".to_owned()),
+        ),
+        Some("upstream_error") => {
+            if status == 502 {
+                Some("服务暂时不可用，请稍后再试".to_owned())
+            } else {
+                Some(
+                    trimmed
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "模型上游暂时异常，请稍后再试".to_owned()),
+                )
+            }
+        }
+        Some("site_unavailable") => Some("合作站点暂不可用，请稍后再试".to_owned()),
+        Some("upstream_unavailable") => Some("模型上游暂不可用，请稍后再试".to_owned()),
+        Some("duplicate_request" | "request_conflict") => {
+            Some("重复请求正在处理或已提交，请勿重复发送".to_owned())
+        }
+        None if status == 402 => Some("积分不足，请充值后再试".to_owned()),
+        _ => None,
+    }
 }

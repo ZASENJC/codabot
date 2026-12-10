@@ -1,4 +1,4 @@
-//! 原生页面控制（迁移自 `apps/desktop/server/src/utils/mcp/control.ts` 与 `routes/mcp/control/*`）。
+//! 原生页面控制。
 //!
 //! 维护已连接页面的 SSE 控制通道、状态快照与修订号、打开文档列表与调用时重核：
 //! 页面断开、切换工作区或切换工作台时，旧命令与旧结果立即失效。

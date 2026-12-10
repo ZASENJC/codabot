@@ -47,6 +47,20 @@ impl RequestContext {
             locale,
         }
     }
+    pub(crate) fn withSource(
+        source: RequestSource,
+        localOwner: bool,
+        lease: Option<String>,
+        locale: Arc<dyn LocaleService>,
+    ) -> Self {
+        Self {
+            source,
+            localOwner,
+            lease,
+            language: None,
+            locale,
+        }
+    }
     pub fn translate(&self, text: &str) -> String {
         self.locale
             .translate(self.language.as_deref().unwrap_or_default(), text)
@@ -113,6 +127,9 @@ impl NativeDispatch {
     }
 
     pub async fn shutdown(&self) -> Result<(), TurnError> {
+        if let Some(host) = &self.reads {
+            host.groupRooms().shutdown().await;
+        }
         self.turns.shutdown.drain().await;
         let (history, single) =
             tokio::join!(self.turns.settleRepairs(), self.single.shutdownSessions());

@@ -1,4 +1,5 @@
-//! 一轮同步（设计 §6.4～§6.6）：扫描两端、三方对账、熔断检查、拉取落盘、冲突与待审登记。
+//! 一轮对账（设计 §6.2、§6.4～§6.6）：扫描两端、三方对账。后台检测只登记本机改动（待推回）与待同步的远端改动；
+//! 主人、工具或同步屏障发起的同步（[`CycleOptions::land`]）才做熔断检查、拉取落盘、自动合并、冲突与待审登记。
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
@@ -12,7 +13,7 @@ use super::model::{Entry, EntryKind, nowMs};
 use super::names::findCollisions;
 use super::pack::{Progress, PullEnv, PullItem, pullItems};
 use super::remoteScan::{hashPaths, scanRemote, statPaths};
-use super::runtime::{Runtime, TransferInfo, changeKind, kindText};
+use super::runtime::{Incoming, Runtime, TransferInfo, changeKind, kindText};
 use super::trash::LocalTrash;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,10 +33,30 @@ pub(crate) struct Held {
     pub remote: Option<Entry>,
 }
 
+/// 缺省为后台检测：不落盘，远端改动只记入待同步列表。
 #[derive(Default, Clone, Copy)]
 pub(crate) struct CycleOptions {
     pub forceHeads: bool,
     pub ignoreBurst: bool,
+    /// 落地远端改动（拉取、删除、合并与冲突登记，先过熔断检查）；只在主人、工具或屏障发起同步时为真。
+    pub land: bool,
+}
+
+/// 「以哪端为准」只对主人确认的这一次同步有效：一轮落地结束（含出错、提前返回与被取消）就清掉，
+/// 免得留到几小时后的另一次同步里强制覆盖。
+struct PreferOnce<'a>(&'a Runtime);
+
+impl Drop for PreferOnce<'_> {
+    fn drop(&mut self) {
+        self.0.st.lock().prefer = None;
+    }
+}
+
+impl CycleOptions {
+    /// 一次手动发起的同步：落地远端改动，`ignoreBurst` 为真时不做熔断检查（主人已确认过这批改动）。
+    pub(crate) fn landing(ignoreBurst: bool) -> Self {
+        Self { forceHeads: true, ignoreBurst, land: true }
+    }
 }
 
 #[derive(Default)]
@@ -48,14 +69,6 @@ pub(crate) struct CycleReport {
     pub retry: u32,
     /// 本轮落盘（含内容已一致）的路径，供屏障后核对两端摘要。
     pub touched: Vec<String>,
-    /// 实时双向模式下本轮自动推回的路径数，以及其中摘要核对未通过的情况。
-    pub pushed: u32,
-    pub pushUnverified: bool,
-}
-
-/// 本机回合读过的文件的远端改动延迟落盘（设计 §6.5 第 6 项）：运行时登记回合读过的路径，回合结束、超时或写者屏障时放行。
-pub(crate) fn landingDeferred(rt: &Runtime, rel: &str) -> bool {
-    rt.deferral.holds(rel)
 }
 
 fn disconnected() -> RemoteError {
@@ -71,8 +84,6 @@ struct Plan {
     conflicts: Vec<ConflictItem>,
     touches: Vec<FileRow>,
     forgets: Vec<String>,
-    /// 本轮自动合并落盘的路径（远端对其有写入，供越权写记录）。
-    merged: Vec<String>,
 }
 
 fn aggregate(decisions: Vec<Decision>) -> Plan {
@@ -172,11 +183,11 @@ pub(crate) async fn toolsFor(hub: &RemoteHub, hostId: &str) -> Result<super::rem
     Ok(tools)
 }
 
-pub(crate) fn summarize(side: SyncSide, kind: SyncBurstKind, rels: &[String], bytes: u64) -> SyncBurst {
+pub(crate) fn summarize(kind: SyncBurstKind, rels: &[String], bytes: u64) -> SyncBurst {
     let dirOf = |r: &String| r.split('/').next().filter(|_| r.contains('/')).map(str::to_owned);
     let first = rels.first().and_then(dirOf);
     let common = first.filter(|d| rels.iter().all(|r| dirOf(r).as_deref() == Some(d.as_str())));
-    SyncBurst { side, kind, files: rels.len() as u32, bytes, samples: rels.iter().take(20).cloned().collect(), dir: common }
+    SyncBurst { kind, files: rels.len() as u32, bytes, samples: rels.iter().take(20).cloned().collect(), dir: common }
 }
 
 fn burstOf(rt: &Runtime, plan: &Plan, tracked: f64) -> Option<SyncBurst> {
@@ -187,13 +198,13 @@ fn burstOf(rt: &Runtime, plan: &Plan, tracked: f64) -> Option<SyncBurst> {
     let bytes: u64 = plan.pulls.iter().map(|p| p.entry.size).sum();
     if plan.pulls.len() as u32 > limits.addFiles || bytes > limits.addBytes {
         let rels: Vec<String> = plan.pulls.iter().map(|p| p.rel.clone()).collect();
-        return Some(summarize(SyncSide::Remote, SyncBurstKind::Add, &rels, bytes));
+        return Some(summarize(SyncBurstKind::Add, &rels, bytes));
     }
     let n = plan.deletes.len() as f64;
     if plan.deletes.len() as u32 > limits.deleteFiles || (n >= 20.0 && n > limits.deleteRatio * tracked) {
         let rels: Vec<String> = plan.deletes.iter().map(|r| r.relPath.clone()).collect();
         let bytes = plan.deletes.iter().map(|r| r.size.max(0) as u64).sum();
-        return Some(summarize(SyncSide::Remote, SyncBurstKind::Delete, &rels, bytes));
+        return Some(summarize(SyncBurstKind::Delete, &rels, bytes));
     }
     None
 }
@@ -205,8 +216,8 @@ fn pauseForBurst(rt: &Arc<Runtime>, burst: SyncBurst, plan: &Plan) {
         plan.deletes.iter().map(|r| Held { rel: r.relPath.clone(), kind: SyncBurstKind::Delete, remote: None }).collect()
     };
     let message = match burst.kind {
-        SyncBurstKind::Add => format!("检测到新增或变更 {} 个文件（{} MiB），已暂停同步", burst.files, burst.bytes >> 20),
-        SyncBurstKind::Delete => format!("检测到远端删除 {} 个文件，已暂停同步", burst.files),
+        SyncBurstKind::Add => format!("这次同步要拉取新增或变更的 {} 个文件（{} MiB），先停下等你确认", burst.files, burst.bytes >> 20),
+        SyncBurstKind::Delete => format!("这次同步会删除本机 {} 个文件（远端已删除），先停下等你确认", burst.files),
     };
     rt.st.lock().heldBatch = held;
     rt.setPause(SyncPause { kind: SyncPauseKind::Burst, message, burst: Some(burst), head: None });
@@ -328,7 +339,6 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
             Some(merged) => {
                 rt.recordMerge(&rel, merged.added, merged.removed);
                 plan.touches.push(mergedRow(rt, &rel, row, &remote, &merged));
-                plan.merged.push(rel);
             }
             None => {
                 copies.push(rel.clone());
@@ -423,19 +433,15 @@ struct Applied {
     pulled: u32,
     deleted: u32,
     touched: Vec<String>,
-    /// 实际改变了本机内容的远端改动（供越权写记录）。
-    changed: Vec<(String, SyncChangeKind)>,
 }
 
 fn collect(rt: &Runtime, items: &[PullItem], mut results: HashMap<String, Outcome>) -> Applied {
-    let mut a = Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new(), changed: Vec::new() };
+    let mut a = Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new() };
     for item in items {
         match results.remove(&item.rel) {
             Some(Outcome::Landed(l)) => {
                 a.pulled += 1;
                 a.touched.push(item.rel.clone());
-                let existed = item.row.as_ref().is_some_and(|b| b.baseSha.is_some());
-                a.changed.push((item.rel.clone(), if existed { SyncChangeKind::Modified } else { SyncChangeKind::Added }));
                 a.rows.push(landedRow(item, &l, rt));
             }
             Some(Outcome::Same(l)) => {
@@ -444,7 +450,6 @@ fn collect(rt: &Runtime, items: &[PullItem], mut results: HashMap<String, Outcom
             }
             Some(Outcome::Merged(m)) => {
                 rt.recordMerge(&item.rel, m.added, m.removed);
-                a.changed.push((item.rel.clone(), SyncChangeKind::Modified));
                 a.rows.push(mergedRow(rt, &item.rel, item.row.clone(), &item.entry, &m));
             }
             Some(Outcome::Conflict(reason)) => a.conflicts.push((item.rel.clone(), reason, item.row.clone(), None, Some(item.entry.clone()))),
@@ -501,7 +506,6 @@ async fn applyDeletes(rt: &Arc<Runtime>, ctx: &Arc<LandCtx>, deletes: &[FileRow]
         match outcome {
             Outcome::Landed(_) | Outcome::Same(_) => {
                 applied.deleted += 1;
-                applied.changed.push((rel.clone(), SyncChangeKind::Deleted));
                 match rt.trust.classify(&rel) {
                     Some(category) => {
                         let mut t = FileRow::new(&rel, &row.kind);
@@ -539,6 +543,7 @@ fn pushRow(rel: &str, kind: SyncChangeKind, local: &Option<Entry>, row: Option<F
 
 /// 一轮同步。调用方须已持有 `rt.op`。
 pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: CycleOptions) -> Result<CycleReport, RemoteError> {
+    let _prefer = opts.land.then(|| PreferOnce(rt));
     let (hostId, root) = hostRoot(rt).await;
     if hub.connections.epoch(&hostId).is_none() {
         return Err(disconnected());
@@ -549,11 +554,11 @@ pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: Cycl
     if dirty.local.is_empty() && dirty.remote.is_empty() && !dirty.fullLocal && !dirty.fullRemote && !wantHeads {
         return Ok(CycleReport::default());
     }
-    rt.setState(if rt.st.lock().lastSyncAt.is_none() { SyncState::Initializing } else { SyncState::Syncing });
-    // 有远端改动要落地时一律先核对 HEAD，避免分支切换带来的文件抢在暂停之前落地
-    // 实时双向模式下本机改动同样要先核对 HEAD，免得本机切分支的文件被当成改动推到远端
-    let liveLocal = super::live::isLive(rt) && (!dirty.local.is_empty() || dirty.fullLocal);
-    let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote || liveLocal;
+    if opts.land {
+        rt.setState(if rt.st.lock().lastSyncAt.is_none() { SyncState::Initializing } else { SyncState::Syncing });
+    }
+    // 远端有改动时一律先核对 HEAD：分支切换带来的大批改动先停下让主人选以哪一端为准
+    let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote;
     if checkHeads(hub, rt, &hostId, forceCheck).await? {
         rt.requestFull();
         return Ok(CycleReport { paused: true, ..Default::default() });
@@ -570,6 +575,8 @@ pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: Cycl
 #[allow(clippy::too_many_arguments)]
 async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &str, tools: super::remoteWatch::Tools, rview: View, lview: View, opts: CycleOptions) -> Result<CycleReport, RemoteError> {
     let fullQuery = rview.isFull() || lview.isFull();
+    // 待同步列表按远端视图的覆盖范围刷新：本机视图再全也判断不了远端没扫到的路径
+    let remoteCoverage = rview.coverage.clone();
     let coverage: Vec<String> = if fullQuery {
         Vec::new()
     } else {
@@ -600,7 +607,7 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     let remotePath = rt.binding().remotePath;
     let (prefer, nested) = {
         let st = rt.st.lock();
-        (st.prefer, super::worktree::nestedDirs(&st, &remotePath))
+        (if opts.land { st.prefer } else { None }, super::worktree::nestedDirs(&st, &remotePath))
     };
     let localRoot = rt.root();
     let decisions = tokio::task::spawn_blocking(move || {
@@ -624,15 +631,11 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     let (decisions, forgets) = decisions;
     let mut plan = aggregate(decisions);
     plan.forgets = forgets;
-    // 本机回合读过的文件：两端都改动时的自动合并或冲突登记同样等回合结束、超时或写者屏障（设计 §6.5 第 6 项）
-    let mut heldBoths = 0u32;
-    plan.boths.retain(|(rel, ..)| {
-        let defer = landingDeferred(rt, rel);
-        heldBoths += u32::from(defer);
-        !defer
-    });
+    if !opts.land {
+        return detectOnly(rt, plan, &remoteCoverage).await;
+    }
     resolveBoths(hub, rt, hostId, root, &mut plan, prefer).await?;
-    let bypass = std::mem::take(&mut rt.st.lock().bypassBurst) || opts.ignoreBurst;
+    let bypass = opts.ignoreBurst;
     let tracked = if !bypass && !plan.deletes.is_empty() {
         let dbRt = rt.clone();
         tokio::task::spawn_blocking(move || dbRt.db.count("WHERE remoteMtime IS NOT NULL") as f64)
@@ -646,28 +649,16 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
         rt.requestFull();
         return Ok(CycleReport { paused: true, ..Default::default() });
     }
-    let mut report = CycleReport { retry: heldBoths, ..Default::default() };
-    plan.pulls.retain(|p| {
-        // 搁置的路径由延迟登记在回合结束时重新标脏，这里不自行重试，避免回合期间空转。
-        let defer = landingDeferred(rt, &p.rel);
-        report.retry += u32::from(defer);
-        !defer
-    });
-    plan.deletes.retain(|row| {
-        let defer = landingDeferred(rt, &row.relPath);
-        report.retry += u32::from(defer);
-        !defer
-    });
+    let mut report = CycleReport::default();
     let mut rowsOut: Vec<FileRow> = plan.touches.clone();
     for (rel, kind, local, row) in std::mem::take(&mut plan.pushes) {
         rowsOut.push(pushRow(&rel, kind, &local, row));
     }
     let mut applied = if plan.pulls.is_empty() && plan.deletes.is_empty() {
-        Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new(), changed: Vec::new() }
+        Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new() }
     } else {
         applyPulls(hub, rt, hostId, root, &mut plan, tools).await?
     };
-    applied.changed.extend(plan.merged.drain(..).map(|rel| (rel, SyncChangeKind::Modified)));
     let mut conflicts = std::mem::take(&mut plan.conflicts);
     conflicts.append(&mut applied.conflicts);
     recordConflicts(rt, &mut rowsOut, &conflicts, &mut report);
@@ -685,9 +676,45 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     })
     .await
     .map_err(|_| RemoteError::new(500, None, "状态库写入异常"))??;
+    // 已落地（或转为冲突）的远端改动移出待同步列表；失败待重试的路径已重新标脏，由下一轮检测再列出来
+    rt.noteIncoming(&remoteCoverage, Vec::new());
     finish(rt, &applied, &mut report);
-    super::live::afterApply(hub, rt, &applied.changed, bypass, &mut report).await?;
     Ok(report)
+}
+
+/// 后台检测：两端一致的状态、本机改动（待推回）与已不在规则内的记录照常入库；远端改动只记入待同步列表，
+/// 不落盘、不合并、不登记冲突，等主人或工具发起同步（设计 §6.2）。
+/// 两端都改了的文件不入库（入库的待推回标记在本机改回原样后清不掉，会变成假冲突），由待推回清单从待同步列表并入（`resolve::pending`）。
+async fn detectOnly(rt: &Arc<Runtime>, plan: Plan, remoteCoverage: &[String]) -> Result<CycleReport, RemoteError> {
+    let mut found: Vec<(String, Incoming)> = plan
+        .pulls
+        .iter()
+        .map(|p| (p.rel.clone(), if p.row.as_ref().is_some_and(|r| r.baseSha.is_some()) { Incoming::Modified(p.entry.size) } else { Incoming::Added(p.entry.size) }))
+        .collect();
+    found.extend(plan.deletes.iter().map(|r| (r.relPath.clone(), Incoming::Deleted)));
+    let listed = |row: &Option<FileRow>| row.as_ref().is_some_and(|r| r.pushState != "none");
+    found.extend(plan.boths.iter().map(|(rel, _, _, row)| (rel.clone(), Incoming::Both { listed: listed(row) })));
+    found.extend(plan.conflicts.iter().map(|(rel, _, row, ..)| (rel.clone(), Incoming::Both { listed: listed(row) })));
+    let mut rows = plan.touches;
+    rows.extend(plan.pushes.into_iter().map(|(rel, kind, local, row)| pushRow(&rel, kind, &local, row)));
+    let removes = plan.forgets;
+    let dbRt = rt.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), RemoteError> {
+        dbRt.db.putMany(&rows)?;
+        dbRt.db.removeMany(&removes)
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "状态库写入异常"))??;
+    rt.noteIncoming(remoteCoverage, found);
+    {
+        let mut st = rt.st.lock();
+        if st.pause.is_none() {
+            st.state = SyncState::Idle;
+            st.error = None;
+        }
+    }
+    rt.emit();
+    Ok(CycleReport::default())
 }
 
 fn recordConflicts(rt: &Arc<Runtime>, rows: &mut Vec<FileRow>, conflicts: &[ConflictItem], report: &mut CycleReport) {

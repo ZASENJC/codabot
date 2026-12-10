@@ -3,13 +3,13 @@
 use super::AcpError;
 use super::api::AcpSettings;
 use super::process::runQuickCommand;
+use super::vendor::{
+    AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, isExecutableFile,
+};
 use crate::quota::{AccountQuota, classifyAgyUsageError, parseAgyUsageJson};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// ACP `initialize.clientInfo.name`：固定如实申报，严禁伪装白名单 IDE（`C-2`）。
-pub const clientName: &str = "Coda Harness";
 
 const probeTimeout: Duration = Duration::from_secs(6);
 const usageTimeout: Duration = Duration::from_secs(15);
@@ -18,12 +18,22 @@ const usageTimeout: Duration = Duration::from_secs(15);
 pub struct AgyProbe {
     pub binary: PathBuf,
     pub version: String,
+    pub supportsProcessPerSession: bool,
 }
 
 /// 构造公开白名单参数（`C-1`、`C-6`）：只允许官方 ACP 文档公开参数。默认不附 `--dangerously-skip-permissions`，
 /// 只有主人在权限菜单里明确开启「完全放行」并确认后（`A-D12`，设置项 `fullAccess`）才附上。
 pub fn buildPublicArgs(settings: &AcpSettings) -> Vec<String> {
+    buildWorkspaceArgs(settings, false)
+}
+
+/// 构造工程连接的公开白名单参数（`C-1`、`C-6`）：当本机 `agy acp` 支持 `--process-per-session` 时启用按会话独立 worker，
+/// 彻底消除多会话共享进程时的 `coda-*_<8hex>` MCP 命名漂移、重复 stdio 子进程堆积与 Eager 工具预算挤占。
+pub fn buildWorkspaceArgs(settings: &AcpSettings, processPerSession: bool) -> Vec<String> {
     let mut args = vec!["acp".to_owned()];
+    if processPerSession {
+        args.push("--process-per-session".to_owned());
+    }
     if settings.sandbox {
         args.push("--sandbox".to_owned());
     }
@@ -91,23 +101,6 @@ fn binaryFileNames() -> &'static [&'static str] {
     }
 }
 
-fn isExecutableFile(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
 /// 定位用户本机安装的官方 `agy` 可执行文件（不打包、不分发）。
 pub fn resolveAgyBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {
@@ -181,9 +174,13 @@ pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
         ));
     }
 
+    let supportsProcessPerSession = helpOut.stdout.contains("--process-per-session")
+        || helpOut.stderr.contains("--process-per-session");
+
     Ok(AgyProbe {
         binary: binary.to_path_buf(),
         version,
+        supportsProcessPerSession,
     })
 }
 
@@ -214,4 +211,88 @@ pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota
             AcpError::badGateway("ACP_USAGE_FAILED", msg)
         }
     })
+}
+
+/// 官方 Antigravity CLI 供应商：探测、白名单参数与额度查询沿用本文件的函数，ACP 协议与会话管理由中枢统一处理。
+pub struct AgyVendor;
+
+impl AcpVendor for AgyVendor {
+    fn id(&self) -> AcpVendorId {
+        AcpVendorId::Agy
+    }
+
+    fn features(&self) -> VendorFeatures {
+        VendorFeatures {
+            replay: true,
+            steering: true,
+            modes: true,
+            plan: true,
+            elicit: true,
+            fork: true,
+            usage: true,
+            auth: true,
+            historyLog: false,
+        }
+    }
+
+    fn probe(&self, settings: &AcpSettings) -> Result<VendorProbe, AcpError> {
+        let binary = resolveAgyBinary(&settings.agyPath)?;
+        let probed = probeAgy(&binary)?;
+        Ok(VendorProbe {
+            binary: probed.binary,
+            version: probed.version,
+            supported: true,
+            verified: Vec::new(),
+            supportsProcessPerSession: probed.supportsProcessPerSession,
+        })
+    }
+
+    fn launch<'a>(
+        &'a self,
+        probe: &'a VendorProbe,
+        settings: &'a AcpSettings,
+        cwd: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<LaunchSpec, AcpError>> {
+        Box::pin(async move {
+            // 工程连接启用官方公开参数 `--process-per-session`（按会话独立 worker，消除跨会话 MCP 命名冲突）；
+            // 无目录控制连接（status / authenticate / listSessions / 历史回退探测）保持轻量单进程。
+            let args = buildWorkspaceArgs(settings, cwd.is_some() && probe.supportsProcessPerSession);
+            Ok(LaunchSpec {
+                program: probe.binary.clone(),
+                displayArgs: args.clone(),
+                args,
+                env: Vec::new(),
+                cleanup: Vec::new(),
+                ticket: None,
+                workDir: None,
+            })
+        })
+    }
+
+    fn configuredPath<'a>(&self, settings: &'a AcpSettings) -> &'a str {
+        &settings.agyPath
+    }
+
+    fn previewArgs(&self, settings: &AcpSettings) -> Vec<String> {
+        buildPublicArgs(settings)
+    }
+
+    fn restartsOn(&self, before: &AcpSettings, after: &AcpSettings) -> bool {
+        after.agyPath != before.agyPath
+            || after.sandbox != before.sandbox
+            || after.fullAccess != before.fullAccess
+    }
+
+    fn fetchUsage(
+        &self,
+        settings: &AcpSettings,
+        knownBinary: Option<PathBuf>,
+        tier: Option<String>,
+    ) -> Result<AccountQuota, AcpError> {
+        let binary = match knownBinary {
+            Some(path) if path.is_file() => path,
+            _ => resolveAgyBinary(&settings.agyPath)?,
+        };
+        fetchAgyUsage(&binary, tier)
+    }
 }

@@ -126,6 +126,16 @@ export function createRemoteSession() {
     toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { activeTerminalId.value = after.terminalId; } });
   }
 
+  // 空闲超时被后端自动结束的终端：提示一次；中栏会话留在左栏，可读记录、可续接。
+  function notifyIdleClosed(event: Extract<HarnessRemoteEvent, { type: "term.idleClosed" }>) {
+    const minutes = event.idleMinutes;
+    const span = minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+    const host = hosts.value.find(item => item.hostId === event.hostId)?.alias;
+    const where = host ? `（${host}）` : "";
+    const tail = event.sessionId ? "，会话记录仍在左栏，可随时续接" : "";
+    toast.info({ message: `「${event.title}」${where}空闲超过 ${span}，已自动结束${tail}`, duration: 8000, showClose: true });
+  }
+
   async function reclaimTerminal(terminalId: string) {
     const terminal = await api.reclaimTerminal(terminalId);
     upsertTerminal(terminal);
@@ -219,6 +229,8 @@ export function createRemoteSession() {
       terminals.value = terminals.value.filter(item => item.terminalId !== event.terminalId);
       forgetTerminal(event.terminalId);
       ensureActiveTerminal();
+    } else if (event.type === "term.idleClosed") {
+      notifyIdleClosed(event);
     } else if (event.type === "host.state") {
       setHostState(event.state);
     } else if (event.type === "upload.progress") {

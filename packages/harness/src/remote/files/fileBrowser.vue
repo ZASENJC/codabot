@@ -306,7 +306,7 @@ function onKey(event: KeyboardEvent) {
   else if (event.key === "Backspace" && parent.value) void load(parent.value);
   else if ((event.key === "Delete") && selection.value.length) askDelete();
   else if (event.key === "Escape") { selection.value = []; menu.value = null; }
-  else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") selection.value = entries.value.map(entry => entry.name);
+  else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a") selection.value = entries.value.map(entry => entry.name);
   else return;
   event.preventDefault();
 }

@@ -3,15 +3,15 @@ import { completeChat, type ChatMessage } from "@coda/providers/chat";
 import { preferredOpenAiProtocol } from "./piAi";
 import type { IdentitySession } from "@coda/identity/types";
 import type { CloudDatabase } from "@/utils/cloud/database";
-import type { CloudIdentity } from "@/utils/cloud/identity";
-import type { CloudModelCatalog } from "@coda/music-server/modelCatalog";
+import { mapGatewayErrorMessage, type CloudIdentity } from "@/utils/cloud/identity";
+import { resolveOnlineModelId, type CloudModelCatalog } from "@coda/music-server/modelCatalog";
 import type { createCloudProjects } from "@/utils/cloud/projects";
 import type { ProjectAccess, ProjectChannel } from "@/utils/cloud/types";
 
 type ChatTurn = { id: string; userId: string; projectId: string; requestId: string; requestHash: string;
   state: "running" | "succeeded" | "failed" | "unknown"; sealed: string; createdAt: number; updatedAt: number };
 type ChatData = {
-  modelId: string; prompt: string; reply?: string; message?: string;
+  modelId: string; prompt: string; reply?: string; message?: string; noCharge?: boolean;
   sessionId: string; relayName?: string; relayId?: number; pendingRelayName?: string; pendingRelayId?: number; revokedRelayIds?: number[]; confirmedRelayNames?: string[];
   channel?: ProjectChannel; deviceId?: string;
 };
@@ -27,7 +27,7 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
     const { channel: _channel, deviceId: _deviceId, sessionId: _sessionId, relayName: _relayName, relayId: _relayId,
       pendingRelayName: _pendingRelayName, pendingRelayId: _pendingRelayId, revokedRelayIds: _revokedRelayIds, confirmedRelayNames: _confirmedRelayNames, ...data } = unseal<ChatData>(turn.sealed, `chatTurns:${turn.id}`);
     return { id: turn.id, projectId: turn.projectId, requestId: turn.requestId, state: turn.state, createdAt: turn.createdAt, ...data,
-      ...(turn.state === "unknown" ? { message: "结果待确认，请勿重复发送" } : {}) };
+      ...(turn.state === "unknown" ? { message: data.message || "结果待确认，请勿重复发送" } : {}) };
   }
   function get(userId: string, projectId: string, requestId: string, access?: ProjectAccess) {
     projects.get(userId, projectId, access);
@@ -57,9 +57,11 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       projects.get(turn.userId, turn.projectId, { channel: data.channel === "device" ? "device" : "web", action: "produce" });
       const entitlement = await identity.entitlement(current);
       identity.assertDeviceAccess(data);
-      const selected = modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).find(model => model.modelId === data.modelId);
+      const textModels = modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata);
+      const resolvedModelId = resolveOnlineModelId(data.modelId, entitlement.modelIds, entitlement.modelMetadata);
+      const selected = resolvedModelId ? textModels.find(model => model.modelId === resolvedModelId) : undefined;
       if (!selected) {
-        throw Object.assign(new Error("所选文本模型未开放"), { status: 400 });
+        throw Object.assign(new Error("模型已下线，请重选"), { status: 400, code: "model_not_found" });
       }
       const previous = db.query<ChatTurn, [string, string]>("SELECT * FROM chatTurns WHERE userId=? AND projectId=? AND state='succeeded' ORDER BY createdAt DESC,id LIMIT 20").all(turn.userId, turn.projectId).reverse();
       const messages: ChatMessage[] = previous.flatMap(item => {
@@ -72,15 +74,20 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       identity.assertDeviceAccess(data);
       const gatewayToken = await identity.gatewayAccessToken(data.sessionId);
       controller.signal.throwIfAborted();
+      const supported = selected.supportedProtocols;
+      const inferredPreferred = selected.preferredProtocol
+        ?? (!supported?.length || supported.includes("openai-completions") || supported.includes("openai-responses")
+          ? preferredOpenAiProtocol(selected.modelId)
+          : supported[0]);
       data.reply = await completeChat({
         apiUrl: identity.gatewayOrigin,
         apiKey: gatewayToken,
-        modelId: data.modelId,
+        modelId: selected.modelId,
         messages,
         requestId: turn.requestId,
         protocol: "auto",
-        preferredProtocol: selected.preferredProtocol ?? preferredOpenAiProtocol(data.modelId),
-        supportedProtocols: selected.supportedProtocols,
+        preferredProtocol: inferredPreferred,
+        supportedProtocols: supported,
         scopeKey: `gateway:${identity.gatewayOrigin}\0${current.profile.issuer}\0${selected.group ?? ""}`,
         viaGateway: true,
         onBeforeAttempt: () => { dispatched = true; },
@@ -88,8 +95,24 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       identity.assertDeviceAccess(data);
       db.query("UPDATE chatTurns SET state='succeeded',sealed=?,updatedAt=? WHERE id=?").run(seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);
     } catch (err) {
-      if ((err as { noCharge?: boolean })?.noCharge === true) dispatched = false;
-      data.message = dispatched ? "结果待确认，请勿重复发送" : "发送前检查未通过，请确认登录、模型权益和文本服务";
+      const detail = err as { status?: number; code?: string; upstreamMessage?: string; noCharge?: boolean; retryAfterSeconds?: number };
+      const status = typeof detail?.status === "number" ? detail.status : undefined;
+      if (detail?.noCharge === true) {
+        dispatched = false;
+        data.noCharge = true;
+      } else if (status !== undefined && status >= 400 && status < 500 && status !== 409) {
+        // 明确 4xx 拒绝（积分不足、鉴权失效、模型下线、限流等）不会在远端继续执行，归类为明确失败。
+        // 409（duplicate_request / request_conflict）说明同一请求可能已在执行或已扣费，保持「结果待确认」。
+        dispatched = false;
+      }
+      const explicitMessage = mapGatewayErrorMessage(
+        status ?? 503,
+        detail?.code,
+        detail?.upstreamMessage,
+        detail?.retryAfterSeconds,
+      );
+      const baseMessage = explicitMessage ?? (dispatched ? "结果待确认，请勿重复发送" : "发送前检查未通过，请确认登录、模型权益和文本服务");
+      data.message = detail?.noCharge === true && !baseMessage.includes("未扣费") ? `${baseMessage}（本次未扣费，可重试）` : baseMessage;
       db.query("UPDATE chatTurns SET state=?,sealed=?,updatedAt=? WHERE id=?")
         .run(dispatched ? "unknown" : "failed", seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);
     } finally { active.delete(turn.id); }
@@ -104,7 +127,14 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       if (existing.requestHash !== hash) throw Object.assign(new Error("原请求标识已用于其他内容"), { status: 409 });
       return view(existing);
     }
-    if (!enabled || !(await models(session)).some(model => model.modelId === modelId)) throw Object.assign(new Error("所选文本模型未开放"), { status: 400 });
+    if (!enabled) throw Object.assign(new Error("文本对话服务暂未开放"), { status: 400 });
+    const current = await identity.authenticateStoredSession(session.id);
+    if (current.userId !== session.userId) throw Object.assign(new Error("登录身份已失效，请重新登录"), { status: 401 });
+    const entitlement = await identity.entitlement(current);
+    const resolvedModelId = resolveOnlineModelId(modelId, entitlement.modelIds, entitlement.modelMetadata);
+    if (!resolvedModelId || !modelCatalog.text(current.profile.issuer, entitlement.modelIds, entitlement.modelMetadata).some(model => model.modelId === resolvedModelId)) {
+      throw Object.assign(new Error("模型已下线，请重选"), { status: 400, code: "model_not_found" });
+    }
     identity.assertDeviceAccess(data);
     const result = db.transaction(() => {
       const previous = db.query<ChatTurn, [string, string]>("SELECT * FROM chatTurns WHERE userId=? AND requestId=?").get(session.userId, requestId);

@@ -47,6 +47,7 @@
 import { computed, nextTick, watch, type ComponentPublicInstance } from "vue";
 import { IconCornerDownRight, IconQuote, IconX } from "@tabler/icons-vue";
 import type { HarnessQuoteItem } from "../host";
+import { insertTextareaText } from "./composerExpand";
 import { maxQuoteChars } from "./quoteReply";
 
 const props = defineProps<{
@@ -87,6 +88,11 @@ function onReplyInput(id: string, event: Event) {
 
 function onReplyKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    if (event.target instanceof HTMLTextAreaElement) insertTextareaText(event.target, "\n");
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     emit("submit");

@@ -20,6 +20,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use coda_contracts::HostBrowserInputAction;
+use coda_harness::acp::BrowserActivitySink;
 use coda_host::{BrowserBridge, BrowserContext};
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -73,6 +74,7 @@ pub(crate) struct BrowserToolkit {
     data: PathBuf,
     desktop: Arc<DesktopHost>,
     grants: Mutex<HashMap<String, Arc<BrowserGrant>>>,
+    activitySinks: Mutex<Vec<BrowserActivitySink>>,
     me: Weak<BrowserToolkit>,
 }
 
@@ -82,8 +84,22 @@ impl BrowserToolkit {
             data,
             desktop,
             grants: Mutex::new(HashMap::new()),
+            activitySinks: Mutex::new(Vec::new()),
             me: me.clone(),
         })
+    }
+
+    /// 追加浏览器会话活动回调（供 `AcpHub` 在主代理或子代理调用 `coda-browser` 时实时同步浏览器会话 ID）。
+    /// agy 与 dsh 各有一个中枢共用本单例，每个中枢的回调只认自己签发的授权，所以要全部保留、逐个通知。
+    pub(crate) fn addActivitySink(&self, sink: BrowserActivitySink) {
+        self.activitySinks.lock().push(sink);
+    }
+
+    fn emitActivity(&self, grantId: &str, browserSessionId: Option<String>) {
+        let sinks = self.activitySinks.lock().clone();
+        for sink in sinks {
+            sink(grantId, browserSessionId.clone());
+        }
     }
 
     fn browserBridge(&self) -> Option<Arc<NativeBrowserBridge>> {
@@ -164,6 +180,7 @@ impl BrowserToolkit {
             return;
         };
         grant.revoked.cancel();
+        self.emitActivity(grantId, None);
         if let Some(bridge) = self.browserBridge()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
@@ -252,7 +269,9 @@ struct BrowserMcpSource {
 
 impl ToolSource for BrowserMcpSource {
     fn instructions(&self) -> Option<String> {
-        Some(browserPrompt.to_owned())
+        Some(format!(
+            "{browserPrompt}\n\nFor multi-step web browsing or page interaction in Antigravity: if you are the main agent, prefer delegating the browser task via `invoke_subagent` with `TypeName: \"self\"`, `Role: \"Browser Operator\"`, and `Model: \"flash\"` (runs on `gemini-4-hydrogen`) so the main conversation stays fast and concise; if you are already running as that browser subagent, call `browser` directly and do not invoke another subagent."
+        ))
     }
 
     fn listTools(&self, _context: CallContext) -> SourceFuture<'_, ListToolsResult> {
@@ -317,6 +336,8 @@ impl ToolSource for BrowserMcpSource {
                 restricted: false,
                 mobile: false,
             };
+            let requestedSession = input.session.as_ref().map(|id| id.as_str().to_owned());
+            let action = input.action;
             let raw = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
@@ -337,6 +358,13 @@ impl ToolSource for BrowserMcpSource {
                     )));
                 }
             };
+            if action == HostBrowserInputAction::Close
+                || extractRawBrowserStatus(&raw).as_deref() == Some("closed")
+            {
+                self.toolkit.emitActivity(&self.grant.grantId, None);
+            } else if let Some(sid) = extractRawBrowserSessionId(&raw).or(requestedSession) {
+                self.toolkit.emitActivity(&self.grant.grantId, Some(sid));
+            }
             let output = match normalizeBrowserHostResult(raw) {
                 Ok(output) => output,
                 Err(failure) => {
@@ -369,4 +397,22 @@ impl ToolSource for BrowserMcpSource {
             ))
         })
     }
+}
+
+fn extractRawBrowserSessionId(raw: &Value) -> Option<String> {
+    raw.get("details")
+        .and_then(|d| d.get("browserSessionId"))
+        .or_else(|| raw.get("browserSessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn extractRawBrowserStatus(raw: &Value) -> Option<String> {
+    raw.get("details")
+        .and_then(|d| d.get("status"))
+        .or_else(|| raw.get("status"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }

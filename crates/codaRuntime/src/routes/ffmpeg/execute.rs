@@ -1,5 +1,5 @@
 //! `POST /api/ffmpeg/execute`：工作区 FFmpeg 流式执行与显式取消。
-//! 对照 `apps/desktop/server/src/routes/ffmpeg/execute.ts` 与 `packages/ffmpeg/src/remote.ts`。
+//! 前端调用方见 `packages/ffmpeg/src/remote.ts`。
 use super::download::{ActiveExecute, FfmpegManager};
 use crate::{
     desktop::Language,

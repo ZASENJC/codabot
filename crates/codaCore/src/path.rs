@@ -2,11 +2,11 @@
 
 use std::{
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 #[cfg(windows)]
-use std::path::Prefix;
+use std::path::{Component, Prefix};
 
 fn stripMatchingQuotes(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -76,6 +76,13 @@ pub fn isWindowsPosixPath(raw: &str) -> bool {
     }
     let cleaned = stripMatchingQuotes(raw);
     cleaned.starts_with('/') && !cleaned.starts_with("//")
+}
+
+/// Windows 外部子进程的中性工作目录 `%SystemRoot%\System32`：总是存在，不占住安装目录或工程目录，
+/// 也不像 TEMP 那样可能已失效或可被用户写入（当前目录在 DLL 搜索路径里）。只在 Windows 分支调用。
+pub fn windowsNeutralWorkingDir() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32")
 }
 
 /// 判断路径是否为 Windows UNC 路径（含 `\\server\share` 与 `\\?\UNC\server\share`）。

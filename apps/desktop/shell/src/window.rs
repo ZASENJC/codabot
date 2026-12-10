@@ -364,7 +364,13 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
         })
         .on_new_window(move |url, _| {
             if NavigationPolicy::is_external_openable(&url) {
-                let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+                let opener = opener.clone();
+                let target = url.as_str().to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(err) = opener.opener().open_url(&target, None::<&str>) {
+                        tracing::warn!("打開外部連結失敗：{err}");
+                    }
+                });
             }
             NewWindowResponse::Deny
         });

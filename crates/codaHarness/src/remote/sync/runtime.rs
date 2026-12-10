@@ -1,4 +1,4 @@
-//! 单个绑定的运行时：状态机、脏路径集合、状态快照与 `sync.status` 节流事件（每绑定 ≤ 4 次/秒）。
+//! 单个绑定的运行时：状态机、脏路径集合、待同步的远端改动、状态快照与 `sync.status` 节流事件（每绑定 ≤ 4 次/秒）。
 
 use super::super::api::Event;
 use super::super::stream::StreamRegistry;
@@ -9,7 +9,7 @@ use super::remoteWatch::WatchMode;
 use super::rules::{RuleSet, TrustGate};
 use coda_core::lease::SyncBindingLock;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -29,6 +29,20 @@ pub(crate) struct Dirty {
     pub headCheck: bool,
 }
 
+/// 检测到、还没同步到本机的一项远端改动（大小为远端文件大小）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Incoming {
+    Added(u64),
+    Modified(u64),
+    Deleted,
+    /// 本机也改过：同步时先三方合并，合并不了进冲突。`listed` 为真表示本机这一侧早已在库里登记为待推回；
+    /// 否则它不入库，由待推回计数与清单从这里并入（合并结果随推回发往远端）。
+    Both { listed: bool },
+}
+
+/// 状态里列出的样本路径数。
+const incomingSamples: usize = 20;
+
 pub(crate) struct TransferInfo {
     pub direction: SyncDirection,
     pub files: u32,
@@ -46,27 +60,22 @@ pub(crate) struct RtState {
     pub localHead: Option<GitHead>,
     pub remoteHead: Option<GitHead>,
     pub newRemoteCommits: u32,
-    /// 「继续同步」：下一轮跳过熔断检查。
-    pub bypassBurst: bool,
     /// 分支切换后的一次性偏好（`PreferRemote` / `PreferLocal`）。
     pub prefer: Option<SyncSide>,
     pub mode: Option<WatchMode>,
     pub lastHeadCheck: Option<Instant>,
-    /// 主人手动暂停（未持锁）。
+    /// 主人手动停止（未持锁；持久化在状态库，重启与重连后保持）。
     pub userPaused: bool,
     pub handoffBusy: bool,
     /// 熔断暂停时被搁置的批次（用于「撤销本批」）。
     pub heldBatch: Vec<super::cycle::Held>,
     pub lastEmit: Option<Instant>,
     pub emitScheduled: bool,
-    /// 越权写计数与样本（自上次交接写者起）。
-    pub overreachCount: u32,
-    pub overreachSamples: Vec<SyncOverreachSample>,
     /// 自动合并计数与最近记录。
     pub mergeCount: u32,
     pub recentMerges: Vec<SyncMergeEntry>,
-    /// 与本绑定匹配、正在工作的远端终端（用于「交回远端」提示）。
-    pub remoteWorking: HashSet<String>,
+    /// 检测到、还没同步到本机的远端改动（按路径；每轮检测按覆盖范围刷新）。
+    pub incoming: BTreeMap<String, Incoming>,
     /// 远端仓库的工作树（随 `HEAD` 检查刷新）与当前工作树的真实路径（`pwd -P`）。
     pub worktrees: Vec<super::worktree::RemoteWorktree>,
     pub remoteReal: Option<String>,
@@ -101,8 +110,6 @@ pub(crate) struct Runtime {
     pub trust: TrustGate,
     pub streams: Arc<StreamRegistry>,
     pub caseInsensitive: bool,
-    /// 本机回合读过的文件的远端改动延迟（设计 §6.5 第 6 项）。
-    pub deferral: super::deferral::Deferral,
 }
 
 impl Runtime {
@@ -123,7 +130,6 @@ impl Runtime {
                 localHead: None,
                 remoteHead: None,
                 newRemoteCommits: 0,
-                bypassBurst: false,
                 prefer: None,
                 mode: None,
                 lastHeadCheck: None,
@@ -132,11 +138,9 @@ impl Runtime {
                 heldBatch: Vec::new(),
                 lastEmit: None,
                 emitScheduled: false,
-                overreachCount: 0,
-                overreachSamples: Vec::new(),
                 mergeCount: 0,
                 recentMerges: Vec::new(),
-                remoteWorking: HashSet::new(),
+                incoming: BTreeMap::new(),
                 worktrees: Vec::new(),
                 remoteReal: None,
                 knownWorktrees: None,
@@ -152,7 +156,6 @@ impl Runtime {
             rules: Mutex::new(Rules { local: None, remote: None }),
             trust: TrustGate::new(),
             streams,
-            deferral: super::deferral::Deferral::default(),
         });
         rt.reloadReviews();
         rt
@@ -232,6 +235,17 @@ impl Runtime {
         }
     }
 
+    /// 用一轮检测的结果刷新待同步的远端改动：先清掉 `coverage` 范围内的旧记录（空串表示整树），再记下本轮发现的。
+    pub(crate) fn noteIncoming(&self, coverage: &[String], found: Vec<(String, Incoming)>) {
+        let mut st = self.st.lock();
+        if coverage.iter().any(String::is_empty) {
+            st.incoming.clear();
+        } else if !coverage.is_empty() {
+            st.incoming.retain(|rel, _| !super::classify::covered(coverage, rel));
+        }
+        st.incoming.extend(found);
+    }
+
     /// 记录一次自动合并（保留最近 20 条）。
     pub(crate) fn recordMerge(&self, relPath: &str, added: u32, removed: u32) {
         let mut st = self.st.lock();
@@ -258,13 +272,16 @@ impl Runtime {
 
     pub(crate) fn snapshot(&self) -> SyncStatus {
         let binding = self.binding();
-        let counts = SyncCounts {
+        let mut counts = SyncCounts {
             tracked: self.db.count("WHERE remoteMtime IS NOT NULL"),
             pendingPush: self.db.count("WHERE pushState<>'none'"),
             pendingReview: self.db.count("WHERE reviewState='pending'"),
             conflicts: self.db.count("WHERE conflictState<>'none'"),
+            incoming: 0,
         };
         let st = self.st.lock();
+        counts.incoming = st.incoming.len() as u32;
+        counts.pendingPush += st.incoming.values().filter(|kind| matches!(kind, Incoming::Both { listed: false })).count() as u32;
         let transfer = st.transfer.as_ref().map(|t| {
             let done = t.progress.doneBytes.load(Ordering::Relaxed).min(t.bytes.max(1));
             let secs = t.started.elapsed().as_secs_f64().max(0.001);
@@ -272,7 +289,6 @@ impl Runtime {
             let etaMs = (rate > 0 && t.bytes > done).then(|| ((t.bytes - done) as f64 / rate as f64 * 1000.0) as u64);
             SyncTransfer { direction: t.direction, files: t.files, bytes: t.bytes, doneBytes: done, rateBps: rate, etaMs }
         });
-        let handBackHint = binding.delivery == SyncDelivery::Live && binding.writer == SyncSide::Local && !st.remoteWorking.is_empty();
         let worktrees = super::worktree::views(&st, &binding.remotePath);
         SyncStatus {
             binding,
@@ -286,9 +302,8 @@ impl Runtime {
             remoteHead: st.remoteHead.clone(),
             newRemoteCommits: st.newRemoteCommits,
             error: st.error.clone(),
-            overreach: SyncOverreach { count: st.overreachCount, samples: st.overreachSamples.clone() },
+            incoming: incomingSummary(&st.incoming),
             merges: SyncMerges { count: st.mergeCount, recent: st.recentMerges.clone() },
-            handBackHint,
             worktrees,
         }
     }
@@ -334,6 +349,22 @@ impl Runtime {
             }
         }
     }
+}
+
+fn incomingSummary(items: &BTreeMap<String, Incoming>) -> SyncIncoming {
+    let mut out = SyncIncoming::default();
+    for (rel, item) in items {
+        match *item {
+            Incoming::Added(bytes) => (out.added, out.bytes) = (out.added + 1, out.bytes + bytes),
+            Incoming::Modified(bytes) => (out.modified, out.bytes) = (out.modified + 1, out.bytes + bytes),
+            Incoming::Deleted => out.deleted += 1,
+            Incoming::Both { .. } => out.both += 1,
+        }
+        if out.samples.len() < incomingSamples {
+            out.samples.push(rel.clone());
+        }
+    }
+    out
 }
 
 pub(crate) fn changeKind(text: Option<&str>) -> SyncChangeKind {

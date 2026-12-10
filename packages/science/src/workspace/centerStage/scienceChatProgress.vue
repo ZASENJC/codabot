@@ -385,8 +385,15 @@ function resolveToolActivity(tool: ScienceToolCall): { kind: ScienceActivityKind
     }
 
     case "web_fetch":
-    case "browser":
       return { kind: "globeSpin", label: awaiting ? "等待授权访问外部网页信源…" : "正在读取外部网页信源…" };
+
+    case "browser": {
+      const url = readStringArg(tool.args, "url");
+      if (awaiting) return { kind: "globeSpin", label: withHint("等待授权操作浏览器", url) };
+      if (url) return { kind: "globeSpin", label: withHint("正在用浏览器打开网页", url) };
+      if (action === "close") return { kind: "globeSpin", label: "正在关闭浏览器…" };
+      return { kind: "globeSpin", label: "正在操作浏览器页面…" };
+    }
 
     default: {
       if (tool.name.startsWith("mcp_")) {

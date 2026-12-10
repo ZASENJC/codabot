@@ -216,11 +216,24 @@ function parseUpstreamErrorDetail(text: string, apiKey?: string): { reason: stri
   try {
     const parsed = JSON.parse(text);
     const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
-    const rawCode = err?.code ?? parsed?.code;
+    const rawCode = typeof err?.code === "string"
+      ? err.code
+      : (typeof parsed?.code === "string"
+          ? parsed.code
+          : (Array.isArray(err?.details)
+              ? err.details.find((item: { reason?: unknown }) => typeof item?.reason === "string" && item.reason.trim())?.reason
+              : undefined));
     if (typeof rawCode === "string" && /^[a-zA-Z0-9_.-]{2,64}$/.test(rawCode.trim())) {
       code = rawCode.trim().toLowerCase();
     }
-    if (err?.no_charge === true || parsed?.no_charge === true) {
+    if (
+      err?.no_charge === true ||
+      parsed?.no_charge === true ||
+      (Array.isArray(err?.details) && err.details.some((item: { metadata?: { no_charge?: unknown } }) => {
+        const flag = item?.metadata?.no_charge;
+        return flag === true || flag === "true" || flag === "1";
+      }))
+    ) {
       noCharge = true;
     }
     text = typeof parsed?.error?.message === "string" ? parsed.error.message : typeof parsed?.message === "string" ? parsed.message : "";
@@ -386,7 +399,8 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
       : await dispatch(false);
     let reason = "";
     let code: string | undefined;
-    let noCharge = response.headers.get("x-coda-no-charge") === "true" || response.headers.get("x-partner-no-charge") === "true";
+    let noCharge = ["1", "true"].includes(response.headers.get("x-coda-no-charge")?.trim().toLowerCase() ?? "")
+      || ["1", "true"].includes(response.headers.get("x-partner-no-charge")?.trim().toLowerCase() ?? "");
     if (!response.ok) {
       try {
         const reader = response.clone().body?.getReader();

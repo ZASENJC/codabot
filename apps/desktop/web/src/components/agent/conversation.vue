@@ -12,6 +12,9 @@
       :compacting="compacting"
       :editingId="editingId"
       :deletingId="deletingId"
+      :rewindingId="rewindingId"
+      :forkingId="forkingId"
+      :isSubAgent="Boolean(initialSession?.parentFile)"
       :voiceActive="voiceActive"
       :intro="intro"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
@@ -21,6 +24,8 @@
       @copy="copyMessage"
       @resend="sendMessage($event)"
       @edit="input?.editMessage($event)"
+      @rewind="rewindMessage"
+      @fork="forkMessage"
       @delete="deleteMessage"
       @cancelEdit="input?.cancelEdit()" />
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
@@ -65,20 +70,18 @@
         :busy="busy"
         :remoteRunning="remoteRunning"
         :appendable="appendable"
-        :deletingId="deletingId"
+        :deletingId="deletingId ?? rewindingId ?? forkingId"
         :directory="directory"
         :contextUsage="contextUsage"
         :stats="stats"
         :contextWindow="contextWindow"
         :placeholder="placeholder"
-        :directName="directTarget?.name"
         :inputHistory="inputHistory"
         :showGoalToggle="showGoalToggle"
-        :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined || Boolean(directTarget)"
+        :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined"
         @modelPicked="saveModel"
         @submit="submitMessage"
         @stop="stopMessage('user')"
-        @clearDirect="directTarget = undefined"
         @openKeyboard="!editingId && list?.scrollToBottom()" />
     </div>
     <goalStartDialog
@@ -98,6 +101,7 @@ import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { prepareCloudProject } from "@/lib/cloudClient";
@@ -127,7 +131,7 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -182,6 +186,8 @@ function reconcileSend(id: string, optimistic: AgentMessage) {
   emit("reconnect");
 }
 const deletingId = ref<string>();
+const rewindingId = ref<string>();
+const forkingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
@@ -224,7 +230,7 @@ watch(dock, (element, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
 const voiceActive = ref(false);
-const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appendingCount = ref(0);
@@ -373,7 +379,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
-  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || cancellingGoal.value) return false;
+  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || cancellingGoal.value) return false;
   const unresolved = pendingSends.recover(session.requestReceipts);
   const used = new Set<AgentMessage>();
   const next = session.messages.map(item => {
@@ -415,15 +421,6 @@ function refresh(session: AgentConversation) {
   return true;
 }
 
-// 群聊右键 @ 成员：下一条消息只交给这一位，发送后恢复为交给主持。编辑进行中不切换；
-// 群聊回复进行中也能选，这位成员正在协作时消息直接插进它的回合，不在协作中时服务端拒绝。
-const directTarget = ref<NonNullable<AgentMessage["directTo"]>>();
-function talkTo(member: NonNullable<AgentMessage["directTo"]>) {
-  if (editingId.value !== undefined) return toast.warning("请等编辑结束后再单独传话");
-  directTarget.value = member;
-  input.value?.focus();
-}
-
 const {
   sessionGoal,
   cancellingGoal,
@@ -452,7 +449,6 @@ const {
   remoteRunning,
   locked,
   editingId,
-  hasDirectTarget: computed(() => Boolean(directTarget.value)),
   hasSelectedModel: computed(() => Boolean(selectedModelChoice.value)),
   readDraftPrompt: () => input.value?.getDraft().prompt,
   onStartOrResume: goalRequest => {
@@ -464,7 +460,6 @@ const {
 defineExpose({
   receiveEvent,
   refresh,
-  talkTo,
   sendPrompt,
   fillPrompt: async (prompt: string, options?: { append?: boolean }): Promise<boolean> => {
     if (!input.value) return false;
@@ -487,8 +482,9 @@ defineExpose({
     || appendingCount.value > 0
     || editingId.value !== undefined
     || deletingId.value !== undefined
+    || rewindingId.value !== undefined
+    || forkingId.value !== undefined
     || cancellingGoal.value
-    || Boolean(directTarget.value)
     || voiceActive.value
     || messages.value.some(item => !item.entryId && (
       (item.role === "user" && Boolean(item.error))
@@ -522,7 +518,7 @@ async function sendPrompt(prompt: string) {
 function submitMessage() {
   if (modelSaving.value) return;
   if (runLocalCommand()) return;
-  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage(directTarget.value);
+  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
   if (editingId.value) return sendMessage(messages.value.find(item => item.id === editingId.value));
   if (sessionGoalEligible.value && goalMode.value) {
     openGoalStartConfirm();
@@ -531,11 +527,11 @@ function submitMessage() {
   return sendMessage();
 }
 
-// 作用域提供的本地口令在页面里直接处理，不发给模型（回复进行中也不追加）；编辑消息、单独传话、带附件或提及时照常发送。
+// 作用域提供的本地口令在页面里直接处理，不发给模型（回复进行中也不追加）；编辑消息、带附件或提及时照常发送。
 // 在发送手势内同步调用，口令处理里可以直接启动音频等需要用户手势的能力。
 function runLocalCommand() {
   const instance = input.value;
-  if (!scope.command || !instance || editingId.value !== undefined || directTarget.value) return false;
+  if (!scope.command || !instance || editingId.value !== undefined) return false;
   const draft = instance.getDraft();
   if (draft.attachments.length || draft.mentionedIds.length || draft.quotes.length || !scope.command(draft.prompt.trim())) return false;
   void instance.clearDraft();
@@ -577,6 +573,70 @@ async function deleteMessage(item: AgentMessage) {
     toast.error(message || (error instanceof Error ? error.message : "删除消息失败"));
   } finally {
     deletingId.value = undefined;
+  }
+}
+
+async function rewindMessage(item: AgentMessage) {
+  if (locked.value || remoteRunning.value || item.streaming || item.role !== "user" || !item.entryId || props.initialSession?.parentFile) return;
+  const sessionFile = activeSessionFile();
+  if (!directory || !sessionFile) {
+    toast.error("请重新打开对话后再回退");
+    return;
+  }
+  const confirmed = await confirmDialog
+    .confirm(
+      "回退将移除这条消息以及之后的全部对话记录，不会撤销工作区里已经修改的文件。确定要回退吗？",
+      "回退对话",
+      { type: "warning", confirmButtonText: "回退", cancelButtonText: "取消" },
+    )
+    .catch(() => null);
+  if (!confirmed) return;
+  rewindingId.value = item.id;
+  try {
+    const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/rewind", {
+      directory,
+      sessionFile,
+      entryId: item.entryId,
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
+    if (data.code !== 200) throw new Error(data.message || "回退对话失败");
+    if (editingId.value !== undefined) await input.value?.cancelEdit();
+    messages.value = data.data.messages.map(normalizeSessionMessage);
+    stats.value = data.data.stats;
+    contextUsage.value = data.data.contextUsage;
+    applyRefreshGoal(data.data.goal ?? null);
+    emit("settled");
+    toast.success("已回退对话");
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    toast.error(message || (error instanceof Error ? error.message : "回退对话失败"));
+  } finally {
+    rewindingId.value = undefined;
+  }
+}
+
+async function forkMessage(item: AgentMessage) {
+  if (locked.value || remoteRunning.value || item.streaming || item.role !== "assistant" || item.report || props.initialSession?.parentFile) return;
+  if (!item.replyTo && !item.entryId) return;
+  const sessionFile = activeSessionFile();
+  if (!directory || !sessionFile) {
+    toast.error("请重新打开对话后再创建分支");
+    return;
+  }
+  forkingId.value = item.id;
+  try {
+    const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/fork", {
+      directory,
+      sessionFile,
+      ...(item.replyTo ? { replyTo: item.replyTo } : { entryId: item.entryId! }),
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
+    if (data.code !== 200) throw new Error(data.message || "创建对话分支失败");
+    emit("forked", data.data);
+    toast.success("已创建对话分支");
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    toast.error(message || (error instanceof Error ? error.message : "创建对话分支失败"));
+  } finally {
+    forkingId.value = undefined;
   }
 }
 
@@ -759,9 +819,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   const model = selectedModelChoice.value;
   if (!directory) return toast.warning("请先打开项目");
   if (!model) return toast.warning("请先选择模型");
-  const directTo = goalRequest ? undefined : resend ? resend.message.directTo : source ? source.directTo : directTarget.value;
-  if (directTo && (attachments.length || mentions.length)) return toast.warning("单独传话只能发文字");
-  if (directTo && !prompt) return;
 
   const savedDraft = !source && !resend && hasUserBubble ? instance.snapshotDraft() : undefined;
   const requestController = new AbortController();
@@ -777,8 +834,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   compacting.value = false;
   const now = new Date().toISOString();
   const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true, at: now });
-  const userMessage = resend?.message ?? (hasUserBubble ? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, directTo, at: now }) : undefined);
-  if (!resend && !source && !goalRequest) directTarget.value = undefined;
+  const userMessage = resend?.message ?? (hasUserBubble ? reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, at: now }) : undefined);
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
   if (!source) {
@@ -816,7 +872,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
           ? {
-            directTo: directTo?.file,
             clientRequestId,
             ...(goalRequest ? { goal: goalRequest } : {}),
           }
@@ -971,12 +1026,10 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
           if (savedDraft && userMessage) {
             const restorable = input.value === instance
               && editingId.value === undefined
-              && !instance.hasUserDraft()
-              && (!directTarget.value || directTarget.value.file === directTo?.file);
+              && !instance.hasUserDraft();
             if (restorable) {
               messages.value = messages.value.filter(item => item !== userMessage);
               await instance.restoreDraft(savedDraft);
-              if (directTo) directTarget.value = directTo;
             } else {
               userMessage.error = "已取消发送";
             }
@@ -1057,13 +1110,12 @@ async function resendAsNew(message: AgentMessage, signal: AbortSignal) {
   if (busy.value && !signal.aborted) await whenIdle(signal);
   if (busy.value || signal.aborted) return resend;
   const sending = sendMessage(undefined, resend);
-  await (message.directTo ? sending : Promise.race([started.promise, sending]));
+  await Promise.race([started.promise, sending]);
   return resend;
 }
 
 // 回复进行中追加文字：服务端排进当前回复，这一步结束后送达模型，送达时随当前回复流换上服务端的消息。
-// directTo：群聊协作中单独传话，服务端直接送到正在协作的这位成员。
-async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
+async function appendMessage() {
   const instance = input.value;
   const draft = instance?.getDraft();
   const prompt = draft?.prompt.trim() ?? "";
@@ -1071,9 +1123,8 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
   if (draft.attachments.length || draft.mentionedIds.length) return toast.warning("回复进行中只能追加文字，附件请等当前回复结束后发送");
   const model = selectedModelChoice.value;
   if (!model) return toast.warning("请先选择模型");
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, directTo, at: new Date().toISOString() });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, at: new Date().toISOString() });
   messages.value.push(userMessage);
-  if (directTo) directTarget.value = undefined;
   const requestController = new AbortController();
   appendControllers.add(requestController);
   appendingCount.value++;
@@ -1087,7 +1138,7 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
       const response = await fetch("/api/bot", {
         method: "POST",
         headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
-        body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true, ...(directTo ? { directTo: directTo.file } : {}) }),
+        body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),
         signal: requestController.signal,
       });
       // 追加只排进当前回复，服务端不为追加另起一轮：回复已结束时页面改为发新消息，正等答卡等其他拒绝时文字退回输入框。
@@ -1113,16 +1164,13 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
         if (resend.failure) message = resend.failure;
       }
       if (!requestController.signal.aborted) toast.error(message);
-      // 文字与发送对象成对退回输入框；输入框已有内容或已改选别的成员时不退回，消息留在列表里标出失败，避免送错对象或丢字。
-      const restorable = input.value === instance && !instance.getDraft().prompt.trim()
-        && (!directTarget.value || directTarget.value.file === directTo?.file);
+      const restorable = input.value === instance && !instance.getDraft().prompt.trim();
       if (!restorable) {
         userMessage.error = message;
         return;
       }
       messages.value = messages.value.filter(item => item !== userMessage);
       await instance.fillPrompt(prompt);
-      if (directTo) directTarget.value = directTo;
     } finally {
       appendControllers.delete(requestController);
       appendingCount.value--;

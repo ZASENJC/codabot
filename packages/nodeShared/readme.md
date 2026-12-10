@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `@coda/node-shared/qrCode` | `src/components/qrCode.vue` | 二维码渲染组件，宿主 `apps/desktop/web` 的二维码与扫码登录面板复用 |
 | `@coda/node-shared/promptInput` | `src/components/promptInput.vue` | 基于 `x-sender` 的提示词输入框，支持 `{{ref N}}` 引用标签、放大弹窗编辑、参考图预览及自定义标签净化 |
-| `@coda/node-shared/xSenderComposition` | `src/xSenderComposition.ts` | `guardXSenderComposition(instance)`：桌面端组字前清掉选区并规整空节点占位符光标，同时复位移动端软键盘 `keyCode === 229` 与 `reset()` 遗留的组字状态以同步空状态占位提示；`x-sender` 编辑器统一接入（含宿主 Coda 对话输入框） |
+| `@coda/node-shared/xSenderComposition` | `src/xSenderComposition.ts` | `createXSender(element, options)` 与 `guardXSenderComposition(instance, options)`：创建实例时屏蔽 `x-sender` 阻断全应用撤销/重做的 `window` 全局监听并放行带修饰键的导航、删除、选区与全局快捷键；挂载桌面端组字选区修正、移动端 `isComposition` 与占位提示复位、可靠撤销/重做栈（⌘Z / ⇧⌘Z、Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 与 `beforeinput` `historyUndo`/`historyRedo`）、全选、按词/按行删除（⌥⌫ / ⌘⌫ / Ctrl+Backspace / Ctrl+Delete / macOS Ctrl+K）及富文本格式拦截；`x-sender` 编辑器统一接入（含宿主 Coda 对话输入框） |
 | `@coda/node-shared/referenceItem` | `src/components/referenceItem.vue` | 节点输入参考列表（内部组合 `src/components/referenceCard.vue`），支持拖拽与 `Alt+方向键` 排序、预览、视频时长回传与移除连线 |
 | `@coda/node-shared/mediaHistory` | `src/components/mediaHistory.vue` | 图片与视频节点的历史生成结果分页浏览、预览与切换当前输出弹窗 |
 | `@coda/node-shared/mediaPrice` | `src/components/mediaPrice.vue` | 防抖调用 `useNodeAi().getMediaPrice` 查询并展示当前模型与参数组合的预估价格提示 |

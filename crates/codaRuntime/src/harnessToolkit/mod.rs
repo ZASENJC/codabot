@@ -20,7 +20,7 @@ use crate::{
     },
 };
 use coda_harness::{
-    acp::{InjectOptions, InjectedServer, McpInjector},
+    acp::{BrowserActivitySink, InjectOptions, InjectedServer, McpInjector},
     remote::RemoteHub,
 };
 use rmcp::{
@@ -290,6 +290,8 @@ pub(crate) struct CombinedInjector {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<crate::browserToolkit::BrowserToolkit>,
     issued: parking_lot::Mutex<std::collections::HashMap<String, IssuedGrants>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browserGrantToCombined: Arc<parking_lot::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl CombinedInjector {
@@ -305,6 +307,8 @@ impl CombinedInjector {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser,
             issued: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            browserGrantToCombined: Default::default(),
         })
     }
 }
@@ -342,6 +346,12 @@ impl McpInjector for CombinedInjector {
             return None;
         }
         let grantId = format!("acp_{}", uuid::Uuid::new_v4().simple());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(ref browserGrantId) = browser {
+            self.browserGrantToCombined
+                .lock()
+                .insert(browserGrantId.clone(), grantId.clone());
+        }
         self.issued.lock().insert(
             grantId.clone(),
             IssuedGrants {
@@ -369,6 +379,7 @@ impl McpInjector for CombinedInjector {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(id) = grants.browser {
             self.browser.revokeGrant(&id);
+            self.browserGrantToCombined.lock().remove(&id);
         }
     }
 
@@ -388,5 +399,21 @@ impl McpInjector for CombinedInjector {
             result = result || grants.browser.is_some_and(|id| self.browser.grantTainted(&id));
         }
         result
+    }
+
+    fn setBrowserSink(&self, sink: BrowserActivitySink) {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            let map = self.browserGrantToCombined.clone();
+            self.browser.addActivitySink(Arc::new(move |browserGrantId, browserSessionId| {
+                if let Some(combinedGrantId) = map.lock().get(browserGrantId).cloned() {
+                    sink(&combinedGrantId, browserSessionId);
+                }
+            }));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = sink;
+        }
     }
 }

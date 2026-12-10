@@ -283,6 +283,16 @@ impl HistoryDirectory {
         self.createWith(&file, childText("parentFile"), &rows, populate)
     }
 
+    /// 原子创建从既有对话分叉出的顶层 Work 会话，首轮即落盘初始配置与快照；任一步失败均不留残留文件。
+    pub fn createForkedWork(
+        &self,
+        initialHostRows: &[Value],
+        populate: impl FnOnce(&mut History) -> Result<()>,
+    ) -> Result<History> {
+        let file = format!("{}_{}.jsonl", now().replace([':', '.'], "-"), uid());
+        self.createWith(&file, None, initialHostRows, populate)
+    }
+
     /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。
     pub fn read(&self, file: &str) -> Result<HistoryView> {
         if !validFile(file) {

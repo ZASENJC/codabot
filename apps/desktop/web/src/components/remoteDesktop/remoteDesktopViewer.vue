@@ -117,7 +117,12 @@
         </div>
 
         <!-- 视频舞台 -->
-        <main ref="stageRef" class="videoStage" :class="{ pixelExact: scaleMode === 'original' }">
+        <main
+          ref="stageRef"
+          class="videoStage"
+          :class="{ pixelExact: scaleMode === 'original' }"
+          @scroll.passive="remoteCursor.scheduleRender()"
+        >
           <video
             v-show="hasVideoTrack && (phase === 'connected' || phase === 'reconnecting')"
             ref="videoRef"
@@ -127,7 +132,11 @@
             autoplay
             playsinline
             muted
+            @resize="remoteCursor.scheduleRender()"
           />
+          <div ref="cursorClipRef" class="cursorClip" hidden aria-hidden="true">
+            <img ref="cursorImageRef" class="remoteCursor" alt="" draggable="false" />
+          </div>
 
           <!-- 连接中 / 核对短码 / 错误 / 宿主机身份变化等状态覆层 -->
           <div v-if="phase !== 'connected' || !hasVideoTrack" class="stateBackdrop" :class="{ translucent: phase === 'reconnecting' && hasVideoTrack }">
@@ -308,6 +317,7 @@ import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { toast } from "@/components/ui/toast";
 import { acquireOverlayZIndex } from "@/lib/floating";
 import { isLinuxDesktop } from "@/lib/platform";
+import { createRemoteCursor } from "./remoteCursor";
 import remoteDesktopStats, { type RemoteDesktopStatsData } from "./remoteDesktopStats.vue";
 import {
   createRemoteDesktopSession,
@@ -376,6 +386,15 @@ const target = remoteDesktopViewerTarget;
 const viewerRootRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
+const cursorClipRef = ref<HTMLElement | null>(null);
+const cursorImageRef = ref<HTMLImageElement | null>(null);
+
+const remoteCursor = createRemoteCursor({
+  stage: () => stageRef.value,
+  video: () => videoRef.value,
+  clip: () => cursorClipRef.value,
+  image: () => cursorImageRef.value,
+});
 
 const overlayZIndex = ref(2050);
 let releaseOverlayZIndex: (() => void) | undefined;
@@ -425,6 +444,7 @@ let runGeneration = 0;
 let activeSessionId: string | null = null;
 let peerConnection: RTCPeerConnection | null = null;
 let controlChannel: RTCDataChannel | null = null;
+let cursorChannel: RTCDataChannel | null = null;
 let videoReceiver: RTCRtpReceiver | null = null;
 let remoteMediaStream: MediaStream | null = null;
 let setupAbortController: AbortController | null = null;
@@ -646,6 +666,18 @@ watch(videoRef, () => {
   if (remoteMediaStream) attachStreamToVideo();
 });
 
+watch([phase, hasVideoTrack], ([nextPhase, hasTrack]) => {
+  remoteCursor.setActive(nextPhase === "connected" && hasTrack);
+});
+
+watch(
+  scaleMode,
+  () => {
+    remoteCursor.scheduleRender();
+  },
+  { flush: "post" },
+);
+
 function stopRuntimeTimers() {
   stopCountdownTimer();
   stopVideoFrameMetrics();
@@ -702,6 +734,20 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
     }
     controlChannel = null;
   }
+
+  if (cursorChannel) {
+    cursorChannel.onopen = null;
+    cursorChannel.onmessage = null;
+    cursorChannel.onclose = null;
+    cursorChannel.onerror = null;
+    try {
+      cursorChannel.close();
+    } catch {
+      // 忽略关闭异常
+    }
+    cursorChannel = null;
+  }
+  remoteCursor.reset();
 
   if (peerConnection) {
     peerConnection.ontrack = null;
@@ -783,6 +829,7 @@ function startViewportObservation() {
   const stage = stageRef.value;
   if (!stage || typeof ResizeObserver === "undefined") return;
   stageResizeObserver = new ResizeObserver(() => {
+    remoteCursor.scheduleRender();
     if (viewportResizeTimer !== undefined) clearTimeout(viewportResizeTimer);
     viewportResizeTimer = setTimeout(() => {
       viewportResizeTimer = undefined;
@@ -951,6 +998,7 @@ function handleControlMessage(raw: string, generation: number) {
   if (message.type === "displayChanged") {
     if (message.width > 0) stats.width = message.width;
     if (message.height > 0) stats.height = message.height;
+    remoteCursor.scheduleRender();
     return;
   }
 
@@ -1288,6 +1336,19 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
 
     const dc = pc.createDataChannel("control", { ordered: true });
     controlChannel = dc;
+
+    const cursorDc = pc.createDataChannel("cursor", { ordered: true });
+    cursorChannel = cursorDc;
+    cursorDc.onmessage = event => {
+      if (generation === runGeneration && typeof event.data === "string") {
+        remoteCursor.handleMessage(event.data);
+      }
+    };
+    cursorDc.onclose = () => {
+      if (generation === runGeneration) {
+        remoteCursor.setActive(false);
+      }
+    };
 
     pc.ontrack = event => {
       if (generation !== runGeneration) return;
@@ -1755,6 +1816,27 @@ onBeforeUnmount(() => {
         max-height: none;
         object-fit: fill;
         margin: auto;
+      }
+    }
+
+    .cursorClip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 1;
+      overflow: hidden;
+      pointer-events: none;
+
+      .remoteCursor {
+        position: absolute;
+        top: 0;
+        left: 0;
+        display: block;
+        max-width: none;
+        transform-origin: 0 0;
+        will-change: transform;
+        user-select: none;
+        pointer-events: none;
       }
     }
   }

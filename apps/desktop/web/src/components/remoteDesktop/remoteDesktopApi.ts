@@ -190,6 +190,10 @@ export type ControlIncomingMessage =
   | { type: "error"; code: string; message: string }
   | { type: "disconnect"; reason: string };
 
+export type CursorIncomingMessage =
+  | { type: "shape"; id: string; width: number; height: number; hotX: number; hotY: number; png: string }
+  | { type: "state"; visible: boolean; x: number; y: number; shapeId: string | null };
+
 type ApiEnvelope<T> = {
   code: number;
   data?: T;

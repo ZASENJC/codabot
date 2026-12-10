@@ -617,9 +617,20 @@ impl Leases {
     }
 
     /// Atomically claims or takes over the workspace lease and returns holder label on conflict.
-    pub fn claimDetailed(&self, confirmed: bool) -> LeaseOutcome {
+    /// Storage failures stay `Err`; they are not reported as a lost lease.
+    pub fn claimDetailed(&self, confirmed: bool) -> Result<LeaseOutcome, StorageError> {
         self.claimSync(confirmed)
-            .unwrap_or(LeaseOutcome::Lost { holderLabel: None })
+    }
+
+    fn diskOwner(&self, label: &str, expiresAtMs: u64) -> DiskLeaseOwner {
+        DiskLeaseOwner {
+            instance: processInstanceId().to_owned(),
+            pid: std::process::id(),
+            appName: appName(),
+            client: self.client.to_string(),
+            label: label.to_owned(),
+            expiresAtMs,
+        }
     }
 
     fn claimSync(&self, confirmed: bool) -> Result<LeaseOutcome, StorageError> {
@@ -672,14 +683,7 @@ impl Leases {
                 });
                 entry.revoked.remove(&self.client);
                 let nextExpiresMs = expiresAtMsFrom(nowMs);
-                disk.owner = Some(DiskLeaseOwner {
-                    instance: processInstanceId().to_owned(),
-                    pid: std::process::id(),
-                    appName: appName(),
-                    client: self.client.to_string(),
-                    label: self.label.to_string(),
-                    expiresAtMs: nextExpiresMs,
-                });
+                disk.owner = Some(self.diskOwner(&self.label, nextExpiresMs));
                 writeDiskLease(&codaDir, &disk)?;
                 entry.owner = Some(LeaseHolder {
                     client: self.client.clone(),
@@ -734,9 +738,9 @@ impl Leases {
     }
 
     /// Atomically renews the lease and returns current holder label if lost.
-    pub fn renewDetailed(&self) -> LeaseOutcome {
+    /// Storage failures stay `Err` so callers can treat them as transient instead of a lost lease.
+    pub fn renewDetailed(&self) -> Result<LeaseOutcome, StorageError> {
         self.renewSync()
-            .unwrap_or(LeaseOutcome::Lost { holderLabel: None })
     }
 
     fn renewSync(&self) -> Result<LeaseOutcome, StorageError> {
@@ -761,17 +765,39 @@ impl Leases {
                 let now = Instant::now();
                 let nowMs = currentTimeMs();
                 pruneRevoked(&mut disk.revoked, nowMs);
-                let Some(holder) = disk.owner.as_mut() else {
-                    if let Some(entry) = table.get_mut(&self.id)
-                        && entry
-                            .owner
-                            .as_ref()
-                            .is_some_and(|h| h.client == self.client)
-                    {
-                        entry.owner = None;
+                let holder = match disk.owner.take() {
+                    Some(holder) => holder,
+                    None => {
+                        // 领取时目录还没有 `.coda.json`（如 Science 打开空文件夹后才初始化成工程），占用只登记在进程内表。
+                        // 磁盘尚无主人、本端未被吊销且进程内表仍记本端持有时，在已持有的 `lease.lock` 下把占用迁到磁盘，
+                        // 不把工程初始化误判为失去占用。
+                        // ACT: 只凭进程内表认定本端一直持有，分不清 `lease.json` 从未写入与被网盘同步或外部程序删除，两者都写回本端；
+                        // 迁移前（至多一个心跳间隔）若他进程按无主领取，下一拍以对方为准失去占用。要更严需在工程初始化处显式补领取。
+                        let memoryLabel = table
+                            .get(&self.id)
+                            .and_then(|entry| entry.owner.as_ref())
+                            // 进程内占用已过期（期间他进程可能领取、编辑后又释放）就不再迁移，按失去占用处理。
+                            .filter(|h| h.client == self.client && h.expires > now)
+                            .map(|h| h.label.to_string());
+                        match memoryLabel {
+                            Some(label) if !isClientRevoked(&disk.revoked, &self.client, nowMs) => {
+                                self.diskOwner(&label, expiresAtMsFrom(nowMs))
+                            }
+                            _ => {
+                                if let Some(entry) = table.get_mut(&self.id)
+                                    && entry
+                                        .owner
+                                        .as_ref()
+                                        .is_some_and(|h| h.client == self.client)
+                                {
+                                    entry.owner = None;
+                                }
+                                return Ok(LeaseOutcome::Lost { holderLabel: None });
+                            }
+                        }
                     }
-                    return Ok(LeaseOutcome::Lost { holderLabel: None });
                 };
+                let holder = disk.owner.insert(holder);
                 if !sameHolder(holder, &self.client) {
                     let holderLabel = ownerActive(holder, nowMs)
                         .then(|| conflictLabel(holder))

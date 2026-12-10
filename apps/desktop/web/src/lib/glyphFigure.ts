@@ -1,4 +1,4 @@
-// Coda 线稿字符画的采样（与官网 glyphTide 的 figure 规则一致）：把 logoMark 线稿按格重采样（每格 4×4 取平均），
+// Coda 线稿字符画的采样：把 logoMark 线稿按格重采样（每格 4×4 取平均），
 // 只留深色线条的覆盖率 cover（0–1），剪影的白底与线稿外不出格。手机「关于」页与用量小票分享图共用。
 export const glyphRamp = [...".:-=+*#%@"];
 export type GlyphCell = { col: number; row: number; cover: number };

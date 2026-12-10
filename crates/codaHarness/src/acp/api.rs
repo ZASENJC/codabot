@@ -1,9 +1,11 @@
 //! `/api/harness/acp/*` 路由与 NDJSON 事件流的序列化契约（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。
 
+use super::vendor::{AcpVendorId, VendorFeatures};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 磁盘持久化设置（仅非机密项，存于 `<data>/harness/acpSettings.json`，严禁保存任何凭据）。
+/// 磁盘持久化设置（仅非机密项，存于 `<data>/harness/` 下按供应商分开的文件：`agy` 为 `acpSettings.json`、`dsh` 为
+/// `dshSettings.json`，严禁保存任何凭据）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSettings {
@@ -27,6 +29,12 @@ pub struct AcpSettings {
     /// 空串表示沿用 agy 自己的默认（`A-D12`）。
     #[serde(default)]
     pub mode: String,
+    /// 通用可执行文件路径（`dsh` 用；`agy` 继续读写 `agyPath`）。空串表示自动探测。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// `dsh` 记住的非完全访问权限预设；空串表示沿用 `dsh` 自己的默认。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
 }
 
 fn enabledByDefault() -> bool {
@@ -43,6 +51,8 @@ impl Default for AcpSettings {
             browserToolkit: true,
             fullAccess: false,
             mode: String::new(),
+            path: String::new(),
+            preset: String::new(),
         }
     }
 }
@@ -72,6 +82,12 @@ pub struct AcpConfigChoice {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// ACP 分组选项（`{ group, name, options }`）展平后所属分组的标识（`dsh` 模型按路由分组）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 分组的显示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupName: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,10 +192,83 @@ pub struct AcpResourceLink {
     pub description: Option<String>,
 }
 
+/// 版本校验结果：当前版本是否在 Coda 逐个实测通过的支持版本表内（`dsh` 才有）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpVersionCheck {
+    pub current: String,
+    pub supported: bool,
+    /// 支持版本表，新在前。
+    pub verified: Vec<String>,
+}
+
+/// 模型路由插件注册的路由标识。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AcpRouterRouteId {
+    #[serde(rename = "coda")]
+    Coda,
+    #[serde(rename = "coda-custom")]
+    CodaCustom,
+}
+
+/// 路由里没有模型的原因。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpRouterReason {
+    NotLoggedIn,
+    NoProviders,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRouterRoute {
+    pub id: AcpRouterRouteId,
+    /// 插件注册这条路由是否成功。
+    pub registered: bool,
+    /// 用户配置里是否已有同名路由。
+    pub collision: bool,
+    /// 当前目录里这条路由的模型数。
+    pub models: u32,
+    /// 模型数为 0 时的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AcpRouterReason>,
+}
+
+/// 模型路由插件连接状态；`disabled` 表示宿主没有模型桥。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpRouterState {
+    Connected,
+    Pending,
+    NotLoaded,
+    Disabled,
+}
+
+/// 模型路由插件状态（`dsh` 会话才有）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRouterStatus {
+    pub state: AcpRouterState,
+    pub routes: Vec<AcpRouterRoute>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpStatusResponse {
+    /// 本中枢对应的供应商。
+    pub vendor: AcpVendorId,
+    /// 供应商能力声明，前端据此裁剪界面。
+    pub vendorFeatures: VendorFeatures,
     pub available: bool,
+    /// 两种供应商都填的可执行路径与版本（`agy` 同时保留 `agyPath` / `agyVersion`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binaryPath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binaryVersion: Option<String>,
+    /// 版本校验结果（有支持版本表的供应商才有，即 `dsh`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versionCheck: Option<AcpVersionCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agyPath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,6 +297,9 @@ pub struct AcpStatusResponse {
     /// 是否已开启完全放行（`--dangerously-skip-permissions`）。
     pub fullAccess: bool,
     pub configuredPath: String,
+    /// 记住的非完全访问权限预设（仅 `dsh`，没有记忆时缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub promptCapabilities: AcpPromptCapabilities,
     #[serde(default)]
     pub capabilities: AcpAgentCapabilities,
@@ -218,6 +310,12 @@ pub struct AcpStatusResponse {
 pub struct AcpSettingsUpdateRequest {
     #[serde(default)]
     pub agyPath: Option<String>,
+    /// 通用可执行路径（`dsh` 用）。
+    #[serde(default)]
+    pub path: Option<String>,
+    /// `dsh` 记住的非完全访问权限预设。
+    #[serde(default)]
+    pub preset: Option<String>,
     #[serde(default)]
     pub sandbox: Option<bool>,
     #[serde(default)]
@@ -507,6 +605,47 @@ pub struct AcpSessionDetail {
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopReason: Option<String>,
+    /// 模型路由插件状态（`dsh` 会话才有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router: Option<AcpRouterStatus>,
+    /// 本会话经注入的 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browserSessionId: Option<String>,
+    /// 正在生成、还没定稿的实时内容（`dsh`，经模型路由插件转述）；接在最后一条助手消息之后显示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<AcpLiveTail>,
+}
+
+/// 实时块的种类。
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpLiveKind {
+    Thinking,
+    Text,
+    /// 正在生成参数的工具调用；`text` 是参数 JSON 的已到部分。
+    Tool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLiveBlock {
+    /// 块在这次生成里的序号（与 `acp.live.*` 事件的 `block` 一致）。
+    pub block: usize,
+    pub kind: AcpLiveKind,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toolCallId: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toolName: Option<String>,
+}
+
+/// 一次生成里还没定稿的块。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLiveTail {
+    /// 这次生成的标识（中枢生成，与 `acp.live.*` 事件的 `attempt` 一致）。
+    pub attempt: String,
+    pub blocks: Vec<AcpLiveBlock>,
 }
 
 /// 单条多路复用 NDJSON 事件流帧（`GET /api/harness/acp/events`）。
@@ -538,6 +677,11 @@ pub enum AcpStreamEvent {
         focus: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         background: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        router: Option<AcpRouterStatus>,
+        /// 受控浏览器会话 ID 变化（`Some("")` 表示已关闭清空）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browserSessionId: Option<String>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {
@@ -559,6 +703,29 @@ pub enum AcpStreamEvent {
         sessionId: String,
         tool: AcpToolCall,
     },
+    /// 实时块增量：同一 `attempt` + `block` 的增量依次拼接；块还没有时新建（工具块带 `toolCallId` / `toolName`）。
+    #[serde(rename = "acp.live.delta", rename_all = "camelCase")]
+    LiveDelta {
+        sessionId: String,
+        attempt: String,
+        block: usize,
+        kind: AcpLiveKind,
+        delta: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolCallId: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolName: Option<String>,
+    },
+    /// 实时块已与定稿内容一致：原地转为正式内容（之后同类增量照常接在它后面）。
+    #[serde(rename = "acp.live.commit", rename_all = "camelCase")]
+    LiveCommit {
+        sessionId: String,
+        attempt: String,
+        block: usize,
+    },
+    /// 这次生成剩下的实时块作废（定稿不同、生成失败或被重试），整体移除。
+    #[serde(rename = "acp.live.drop", rename_all = "camelCase")]
+    LiveDrop { sessionId: String, attempt: String },
     #[serde(rename = "acp.turn.done", rename_all = "camelCase")]
     TurnDone {
         sessionId: String,

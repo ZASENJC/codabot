@@ -340,6 +340,7 @@ impl PluginRuntime {
                 services: &self.services,
                 runtime: self,
                 host: None,
+                model: None,
                 pages: None,
                 workspaceAccess: None,
                 callKind: kind,

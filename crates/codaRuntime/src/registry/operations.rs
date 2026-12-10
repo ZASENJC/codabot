@@ -1,6 +1,6 @@
 //! N3-D：`listAppOperations` 与 `appOperation`（34 项应用操作）原生注册与执行器。
 //!
-//! - 34 项元数据、描述、只读标记与 JSON Schema 编自 `apps/desktop/server/src/utils/mcp/operations.ts`；
+//! - 34 项元数据、描述、只读标记与 JSON Schema 在本文件登记；
 //! - 全部路由进程内零 HTTP 直调 `ControlRoutes::handleVerified`；
 //! - 保留受限设备、本机客户端、接力禁自定义模型、脱敏与 `PageControl::refreshResources` 广播。
 #![allow(non_snake_case, non_upper_case_globals)]

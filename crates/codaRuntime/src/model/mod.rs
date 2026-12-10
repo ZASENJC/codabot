@@ -233,6 +233,12 @@ impl BoundModel {
     pub(crate) fn isCustom(&self) -> bool {
         self.selection.customProviderId.is_some()
     }
+    pub(crate) fn authority(&self) -> &ModelAuthority {
+        &self.authority
+    }
+    pub(crate) fn relayTenant(&self) -> Option<Tenant> {
+        self.inputs.relayIdentity().map(|(tenant, _)| tenant)
+    }
     /// 保留原会话的工程绑定、设备访问级别、原账号快照、接力身份与目录表，只替换 modelId 重新授权绑定。
     pub(crate) async fn rebind(&self, modelId: &str, cancel: &CancellationToken) -> Result<Self> {
         let changed = KernelError("MODEL_GRANT_CHANGED");

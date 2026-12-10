@@ -63,7 +63,6 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
     }
     if let Some(hub) = hub.upgrade() {
         hub.convTails.forget(term.terminalId());
-        hub.noteTerminalGone(&term);
     }
 }
 
@@ -156,14 +155,10 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
     let before = term.agentView().state;
     let (recognized, frameSeq, mut nextWait, hasBox, screenTitle) = observeNow(term);
     if before == AgentState::Working && term.agentView().state == AgentState::Idle {
-        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次同步（设计 §6.5 第 3 步）
+        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次远端改动（设计 §6.5 第 3 步）
         hub.nudgeSync(term.hostId());
     }
     let now = term.agentView().state;
-    if before != now && (before == AgentState::Working || now == AgentState::Working) {
-        // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
-        hub.noteTerminalWorking(term, now == AgentState::Working);
-    }
     let adapter = term.agentView().adapter;
     applyScreenTitle(hub, term, hasBox, screenTitle.as_deref());
     if before != now && adapter != Adapter::Generic {
@@ -317,14 +312,32 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
     Some(found)
 }
 
+fn peerTranscriptHints(hub: &RemoteHub, term: &Terminal) -> (Vec<String>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut sids = Vec::new();
+    for other in hub.terminals.ofHost(term.hostId()) {
+        if other.terminalId() == term.terminalId() {
+            continue;
+        }
+        if let Some(tr) = other.ctx().transcript() {
+            paths.push(tr.path);
+        }
+        if let Some(sid) = other.ctx().sessionId.as_deref().filter(|s| transcript::validSessionId(s)) {
+            sids.push(sid.to_owned());
+        }
+    }
+    (paths, sids)
+}
+
 async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<TranscriptRef> {
     let hostId = term.hostId();
+    let hasKnownSession = term.ctx().sessionId.is_some();
     if adapter == Adapter::ClaudeCode
         && let Some(sid) = term.ctx().sessionId.as_deref()
     {
         let view = term.view();
         let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
-        // 找不到初始 `--session-id` 文件（如已执行 `/clear` 或 `/resume`）时继续按进程定位，不直接放弃
+        // 找不到初始 `--session-id` 文件（如已执行 `/clear` 或 `/resume`）时继续按进程登记精确重定位，不回退目录盲扫
         if let Some(found) = transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await {
             return Some(found);
         }
@@ -341,13 +354,22 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
         return None;
     }
     let startedAt = startOf(&snap, proc.elapsed);
+    let (excludePaths, excludeSids) = peerTranscriptHints(hub, term);
+    let hint = transcript::ProcessLocate {
+        pid: proc.pid,
+        startedAt,
+        elapsed: proc.elapsed,
+        allowDirFallback: !hasKnownSession,
+        excludePaths: &excludePaths,
+        excludeSids: &excludeSids,
+    };
     match adapter {
-        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, startedAt).await,
+        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, &hint).await,
         Adapter::Codex => {
             let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
-            transcript::locateCodex(hub, hostId, &cwd, startedAt).await
+            transcript::locateCodex(hub, hostId, &cwd, startedAt, &excludePaths).await
         }
-        Adapter::Agy => transcript::locateAgy(hub, hostId, proc.pid, startedAt).await,
+        Adapter::Agy => transcript::locateAgy(hub, hostId, &hint).await,
         Adapter::Generic => None,
     }
 }

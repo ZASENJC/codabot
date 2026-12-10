@@ -126,6 +126,15 @@ pub struct RelayResponse {
     pub body: Box<dyn RelayBodyStream>,
 }
 
+/// Non-sensitive login channel metadata discovered from SSO `GET /api/meta`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelaySiteView {
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+}
+
 /// Non-sensitive account snapshot returned by trusted auth state (never contains tokens).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +151,8 @@ pub struct RelayAccountView {
     pub email: Option<String>,
     #[serde(default)]
     pub keychainUnavailable: bool,
+    #[serde(default)]
+    pub sites: Vec<RelaySiteView>,
 }
 
 /// Non-sensitive OIDC authorization start response handed to the UI / native SFSafariViewController.
@@ -750,6 +761,7 @@ async fn handleAccountApi(
                         "displayName": account.displayName,
                         "email": account.email,
                         "keychainUnavailable": account.keychainUnavailable,
+                        "sites": account.sites,
                     }),
                 ),
                 Err(error) => errorToResponse(&error),
@@ -1719,6 +1731,7 @@ fn isAllowedResponseHeader(lowerName: &str) -> bool {
             | "last-modified"
             | "x-coda-identity"
             | "x-coda-gateway-models"
+            | "x-coda-no-charge"
             | "x-accel-buffering"
             | "retry-after"
     )

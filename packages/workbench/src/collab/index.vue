@@ -4,9 +4,6 @@
     :class="{ standalone: isStandaloneWorkApp, narrow: effectiveNarrow, isResizing }"
     :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
     <div v-if="!activeWorkspace && !loading" class="collabOnboarding">
-      <div class="collabBackdrop" aria-hidden="true">
-        <bg class="collabTide" />
-      </div>
       <section class="onboardingCard">
         <div class="onboardBadge" aria-hidden="true">
           <icon-users-group :size="36" stroke="1.25" />
@@ -409,7 +406,7 @@ const {
   staysInBackground,
   confirmDialog,
   toast,
-  components: { actionButton, bg, dropdownItem, dropdownMenu, userMenu },
+  components: { actionButton, dropdownItem, dropdownMenu, userMenu },
 } = useHost();
 
 const route = useRoute();
@@ -1082,13 +1079,6 @@ function reloadCurrentWorkspace() {
   height: 100%;
   padding: var(--uiSpace24);
   box-sizing: border-box;
-
-  .collabBackdrop {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-  }
 
   .onboardingCard {
     position: relative;

@@ -3,13 +3,8 @@ import { success } from "@/lib/responseFormat";
 import u from "@/utils";
 
 export default Router().get("/", async (req, res) => {
-  const runtime = u.cloud.runtime(req);
-  const session = u.cloud.session(req);
-  try { res.json(success(await runtime.musicRuntime.models(session))); }
-  catch (cause) {
-    const status = (cause as { status?: number })?.status;
-    if (status !== 502 && status !== 503) throw cause;
-    res.set("x-coda-music-status", "unavailable");
-    res.json(success(await runtime.musicRuntime.ordinaryModels(session), "音乐目录暂时不可用"));
-  }
+  u.cloud.runtime(req);
+  u.cloud.session(req);
+  // ACT: Rust 网关 MVP 仅开放文本模型，图片、视频、语音与音乐接口待第二期补齐；返回空列表以便 Web 前端隐藏不可用模式。
+  res.json(success([]));
 });

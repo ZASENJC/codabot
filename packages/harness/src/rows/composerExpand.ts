@@ -8,6 +8,40 @@ export const composerOverlaySelector =
   ".popoverSurface, .dropdownMenuSurface, .thinkingSliderPopper, .selectPopper, .modalDialogOverlay, .modalDialogPanel, [data-coda-floating-surface]";
 
 /**
+ * 在 textarea 当前选区插入文本并保留原生 ⌘Z / Ctrl+Z 撤销栈；不支持 execCommand 时退回 setRangeText。
+ */
+export function insertTextareaText(el: HTMLTextAreaElement | undefined, text: string): boolean {
+  if (!el || el.disabled || el.readOnly) return false;
+  if (document.activeElement !== el) el.focus({ preventScroll: true });
+  const before = el.value;
+  const start = el.selectionStart ?? before.length;
+  const end = el.selectionEnd ?? before.length;
+  if (typeof document.execCommand === "function" && document.execCommand("insertText", false, text)) {
+    const unchangedExpected = before.slice(start, end) === text
+      && el.selectionStart === start + text.length
+      && el.selectionEnd === start + text.length;
+    if (el.value !== before || unchangedExpected) return true;
+  }
+  el.setRangeText(text, start, end, "end");
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
+/**
+ * 整段替换 textarea 文本并保留原生 ⌘Z / Ctrl+Z 撤销栈，供斜杠命令补全与幽灵建议填入使用。
+ */
+export function replaceTextareaText(el: HTMLTextAreaElement | undefined, text: string): boolean {
+  if (!el || el.disabled || el.readOnly) return false;
+  if (document.activeElement !== el) el.focus({ preventScroll: true });
+  if (el.value === text) {
+    el.setSelectionRange(text.length, text.length);
+    return true;
+  }
+  el.setSelectionRange(0, el.value.length);
+  return insertTextareaText(el, text);
+}
+
+/**
  * 同步多行 textarea 高度，并在测量期间锁定父容器最小高度：
  * 避免重设高度触发同步回流时短暂拉高上方消息区、导致浏览器压低 scrollTop 并破坏贴底跟随。
  */

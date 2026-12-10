@@ -84,6 +84,9 @@ struct TermState {
     titleSource: TitleSource,
     lastApplied: Option<u64>,
     lastHumanInput: Option<Instant>,
+    /// 最近一次输入（真人或 Harness）、改尺寸或接回的时间：空闲自动结束据此计时（见 `idleClose`）。
+    /// 输出不在这里计：有的 TUI 空闲时也原样重画，`idleClose` 改按屏幕内容有没有变化判断。
+    lastActivity: Instant,
     holder: Holder,
     agent: AgentView,
     /// CLI Agent 最近记录的工作目录与分支（见 [`TerminalView::workDir`]）；适配器变化时清空。
@@ -455,6 +458,8 @@ impl Terminal {
             let mut st = self.state.lock();
             let Some(next) = change(&st.holder) else { return (false, *self.controlEpoch.borrow()) };
             st.holder = next;
+            // 接管与收回都算动静：真人按键收回时那一下不发往远端，屏幕也不变
+            st.lastActivity = Instant::now();
             self.controlEpoch.send_modify(|epoch| *epoch += 1);
             self.viewOf(&st)
         };
@@ -541,7 +546,9 @@ impl Terminal {
         if self.status() == TerminalStatus::Ended {
             return Err(endedError());
         }
-        self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes.to_vec()))).await.map(drop)
+        self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes.to_vec()))).await?;
+        self.state.lock().lastActivity = Instant::now();
+        Ok(())
     }
 
     /// 窗格正停在 tmux 回滚模式（屏幕上是历史，不是程序当前的画面）。
@@ -650,6 +657,11 @@ impl Terminal {
         self.state.lock().lastHumanInput
     }
 
+    /// 距最近一次输入、改尺寸或接回已过去多久。
+    pub(crate) fn idleFor(&self) -> Duration {
+        self.state.lock().lastActivity.elapsed()
+    }
+
     fn publishFrame(&self, st: &TermState) {
         self.frame.send_replace(st.screen.frameSeq);
     }
@@ -700,7 +712,9 @@ impl Terminal {
             bytes.extend_from_slice(b"\x1b[201~");
         }
         let _gate = self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes))).await?;
-        self.state.lock().lastHumanInput = Some(Instant::now());
+        let mut st = self.state.lock();
+        st.lastHumanInput = Some(Instant::now());
+        st.lastActivity = Instant::now();
         Ok(())
     }
 
@@ -767,6 +781,7 @@ impl Terminal {
         let view = {
             let mut st = self.state.lock();
             st.status = TerminalStatus::Running;
+            st.lastActivity = Instant::now();
             st.screen.bump();
             self.publishFrame(&st);
             self.viewOf(&st)
@@ -828,6 +843,7 @@ impl Terminal {
         let _gate = if bytes.is_empty() { gate } else { self.writeWhole(gate, Bytes::from(bytes)).await? };
         let mut st = self.state.lock();
         st.lastApplied = Some(input.inputSeq);
+        st.lastActivity = Instant::now();
         if human {
             st.lastHumanInput = Some(Instant::now());
         }
@@ -844,6 +860,7 @@ impl Terminal {
         let view = {
             let mut st = self.state.lock();
             st.screen.resize(cols, rows);
+            st.lastActivity = Instant::now();
             self.publishFrame(&st);
             self.viewOf(&st)
         };
@@ -964,6 +981,7 @@ impl TerminalRegistry {
             titleSource: if autoTitle { TitleSource::Default } else { TitleSource::Authoritative },
             lastApplied: None,
             lastHumanInput: None,
+            lastActivity: Instant::now(),
             holder: Holder::Human,
             agent: AgentView::initial(adapter),
             work: None,

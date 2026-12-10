@@ -8,7 +8,6 @@ use super::super::{RemoteError, RemoteHub};
 use super::cycle::{CycleOptions, runCycle};
 use super::db::FileRow;
 use super::gitLocal;
-use super::handoff::pushPending;
 use super::heads::checkHeads;
 use super::model::EntryKind;
 use super::remoteScan::{hashPaths, remoteHead, runSh, scanRemote};
@@ -251,7 +250,7 @@ pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Syn
     {
         let st = rt.st.lock();
         if st.userPaused {
-            return Err(RemoteError::conflict("SYNC_PAUSED", "同步已暂停，请先继续同步再切换工作树"));
+            return Err(RemoteError::conflict("SYNC_PAUSED", "同步已停止，请先恢复同步再切换工作树"));
         }
         // 分支切换暂停可以直接切换工作树（切换本身就以远端为准重新对齐）；熔断、占用等须先处理
         if let Some(pause) = st.pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
@@ -285,10 +284,6 @@ pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Syn
     }
     if let Some(pause) = rt.st.lock().pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
         return Err(RemoteError::conflict("SYNC_PAUSED", format!("同步暂停中（{}），请先处理再切换工作树", pause.message)));
-    }
-    // 实时双向模式下本机改动本来就自动推送：先推到旧工作树，免得被新工作树的内容覆盖
-    if alive && super::live::isLive(rt) && rt.db.count("WHERE pushState<>'none' AND conflictState='none'") > 0 {
-        pushPending(hub, rt, SyncTrashReason::Overwrite).await?;
     }
     if alive && let Some(message) = blocked(&rt.snapshot().counts) {
         return Err(RemoteError::conflict("WORKTREE_BLOCKED", message));
@@ -346,7 +341,7 @@ pub(crate) async fn switch(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Syn
 async fn land(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &str) -> Result<(super::cycle::CycleReport, u32), RemoteError> {
     let unchanged = rebaseline(hub, rt, hostId, root).await?;
     rt.requestFull();
-    let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: true }).await?;
+    let report = runCycle(hub, rt, CycleOptions::landing(true)).await?;
     Ok((report, unchanged))
 }
 

@@ -86,6 +86,23 @@ function onReplyInput(id: string, event: Event) {
 
 function onReplyKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    const el = event.target;
+    if (el instanceof HTMLTextAreaElement && !el.disabled && !el.readOnly) {
+      const before = el.value;
+      const start = el.selectionStart ?? before.length;
+      const end = el.selectionEnd ?? before.length;
+      const inserted = typeof document.execCommand === "function"
+        && document.execCommand("insertText", false, "\n")
+        && (el.value !== before || (before.slice(start, end) === "\n" && el.selectionStart === start + 1 && el.selectionEnd === start + 1));
+      if (!inserted) {
+        el.setRangeText("\n", start, end, "end");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     emit("submit");

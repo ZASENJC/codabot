@@ -375,36 +375,9 @@ pub(super) async fn embeddingModels(control: &Control, caller: &Caller) -> Reply
         }
     }
 
-    let mut models: Vec<Value> = Vec::new();
-    let mut gatewayError: Option<String> = None;
-    if let Some(account) = &control.account {
-        match account.listGatewayModels(None, false).await {
-            Ok(result) => {
-                for id in result.modelIds {
-                    if crate::model::isEmbedding(&id) {
-                        models.push(json!({
-                            "modelId": id,
-                            "label": id,
-                            "providerLabel": "账号模型",
-                        }));
-                    }
-                }
-                if result.stale == Some(true) {
-                    gatewayError = Some("服务暂时不可用，请稍后再试".into());
-                }
-            }
-            Err(error) => {
-                if error.status() != 401 {
-                    gatewayError = Some(if error.status() >= 500 {
-                        "服务暂时不可用，请稍后再试".into()
-                    } else {
-                        error.message().to_owned()
-                    });
-                }
-            }
-        }
-    }
-    models.extend(custom);
+    // ACT: Rust 网关 MVP 仅开放文本模型，线上账号向量模型待第二期补齐；此处只列出离线自定义供应商向量模型。
+    let models: Vec<Value> = custom;
+    let gatewayError: Option<String> = None;
 
     let store = control.settings.clone();
     let selected = tokio::task::spawn_blocking(move || store.read())

@@ -192,8 +192,8 @@ import { msg, translate } from "@coda/i18n/vue";
 import axios from "axios";
 import { computed, onActivated, reactive, ref, watch } from "vue";
 import { IconDeviceFloppy, IconRefresh, IconSparkles } from "@tabler/icons-vue";
-import { displayModelId } from "@coda/contracts/customModel";
-import { saveSettings, settings } from "@/stores/settings";
+import { displayModelId, parseCustomModelKey } from "@coda/contracts/customModel";
+import { resolveModelChoice, saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import selectBox from "@/components/ui/selectBox.vue";
@@ -203,7 +203,7 @@ import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { clientId } from "@/lib/projectLease";
 
-type ModelItem = { modelId: string; label: string; providerLabel: string };
+type ModelItem = { modelId: string; label: string; providerLabel: string; isPrimary?: boolean; upstreamModelId?: string };
 type MemoryStatusPayload = {
   config: {
     enabled: boolean;
@@ -309,11 +309,13 @@ const memoryEnabled = computed(() => {
 });
 const extractorSelection = computed(() => {
   const id = memoryRecord.value.extractorModelId;
-  return typeof id === "string" ? id : "";
+  if (typeof id !== "string" || !id) return "";
+  return resolveModelChoice(id, statusData.consolidationModels)?.modelId ?? id;
 });
 const consolidationSelection = computed(() => {
   const id = memoryRecord.value.consolidationModelId;
-  return typeof id === "string" ? id : "";
+  if (typeof id !== "string" || !id) return "";
+  return resolveModelChoice(id, statusData.consolidationModels)?.modelId ?? id;
 });
 const embeddingSelection = computed(() => {
   const id = memoryRecord.value.embeddingModelId ?? legacyRecord.value.embeddingModelId;
@@ -333,21 +335,21 @@ const extractorOptions = computed(() => {
   const selected = extractorSelection.value;
   return !selected || list.some(m => m.modelId === selected)
     ? list
-    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "模型已下线，请重选" }];
 });
 const consolidationOptions = computed(() => {
   const list = statusData.consolidationModels;
   const selected = consolidationSelection.value;
   return !selected || list.some(m => m.modelId === selected)
     ? list
-    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "模型已下线，请重选" }];
 });
 const embeddingOptions = computed(() => {
   const list = statusData.embeddingModels;
   const selected = embeddingSelection.value;
-  return !selected || list.some(m => m.modelId === selected)
-    ? list
-    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+  if (!selected || list.some(m => m.modelId === selected)) return list;
+  const providerLabel = parseCustomModelKey(selected) ? "模型已下线，请重选" : "线上暂未开放，已回退关键词检索";
+  return [...list, { modelId: selected, label: displayModelId(selected), providerLabel }];
 });
 
 const extractorHint = computed(() => {
@@ -362,7 +364,12 @@ const extractorHint = computed(() => {
 
 const embeddingHint = computed(() => {
   if (!embeddingSelection.value) {
-    return "未选择向量模型时默认使用内置双字分词关键词检索；启用后支持跨说法与语义检索。";
+    return statusData.embeddingModels.length
+      ? "未选择向量模型时默认使用内置双字分词关键词检索；启用离线自定义向量模型后支持语义检索（线上账号向量模型暂未开放）。"
+      : "线上账号向量模型暂未开放，当前使用内置双字分词关键词检索；如需语义检索，可在「设置 → 模型供应商」添加离线自定义向量模型。";
+  }
+  if (!parseCustomModelKey(embeddingSelection.value)) {
+    return "线上账号向量模型暂未开放，当前已自动回退关键词检索；请改选「不使用」或添加离线自定义向量模型。";
   }
   const stats = statusData.embeddingStats;
   const parts = ["记忆条目与会话档案摘要会生成归一化向量。"];

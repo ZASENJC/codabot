@@ -8,9 +8,11 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::capture::{self, CapturePoll, ScreenCapturer};
+use crate::cursor::{EncodedCursorShape, SentShapeIds, ShapeEncoder};
 use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
 use crate::protocol::{
-    ControlInbound, ControlOutbound, DisplayWire, HostToWorker, ProbeResult, WorkerToHost,
+    ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, ProbeResult,
+    WorkerToHost,
 };
 use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
@@ -30,6 +32,7 @@ const maxLoopWaitDuration: Duration = Duration::from_millis(4);
 const handshakeLoopWaitDuration: Duration = Duration::from_millis(2);
 const statsReportInterval: Duration = Duration::from_secs(1);
 const capturePollTimeout: Duration = Duration::from_millis(50);
+const cursorStateThrottleInterval: Duration = Duration::from_millis(8);
 const captureReinitMaxAttempts: usize = 5;
 const captureReinitRetryDelay: Duration = Duration::from_millis(150);
 const maxConsecutiveCaptureErrors: usize = 3;
@@ -163,16 +166,25 @@ struct CachedFrame {
     bgra: Vec<u8>,
 }
 
+struct CursorUpdate {
+    visible: bool,
+    x: i32,
+    y: i32,
+    shape: Option<Arc<EncodedCursorShape>>,
+}
+
 struct CapturePipelineConfig {
     displayId: Option<String>,
     maxFps: u32,
     bitrateBps: u32,
+    cursorSeparated: Arc<AtomicBool>,
 }
 
 struct CapturePipeline {
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
     frameRx: Option<Receiver<OutgoingVideoFrame>>,
+    cursorRx: Receiver<CursorUpdate>,
     eventRx: Receiver<CaptureEvent>,
     joinHandle: Option<JoinHandle<()>>,
 }
@@ -182,6 +194,7 @@ impl CapturePipeline {
         let stopFlag = Arc::new(AtomicBool::new(false));
         let forceKeyframe = Arc::new(AtomicBool::new(true));
         let (frameTx, frameRx) = mpsc::sync_channel::<OutgoingVideoFrame>(2);
+        let (cursorTx, cursorRx) = mpsc::channel::<CursorUpdate>();
         let (eventTx, eventRx) = mpsc::channel::<CaptureEvent>();
 
         let stopThread = Arc::clone(&stopFlag);
@@ -190,7 +203,7 @@ impl CapturePipeline {
         let handle = thread::Builder::new()
             .name("coda-rd-capture-encode".to_owned())
             .spawn(move || {
-                runCaptureEncodeLoop(config, stopThread, keyframeThread, frameTx, eventTx);
+                runCaptureEncodeLoop(config, stopThread, keyframeThread, frameTx, cursorTx, eventTx);
             })
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
@@ -198,6 +211,7 @@ impl CapturePipeline {
             stopFlag,
             forceKeyframe,
             frameRx: Some(frameRx),
+            cursorRx,
             eventRx,
             joinHandle: Some(handle),
         })
@@ -317,6 +331,7 @@ fn runCaptureEncodeLoop(
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
     frameTx: SyncSender<OutgoingVideoFrame>,
+    cursorTx: mpsc::Sender<CursorUpdate>,
     eventTx: mpsc::Sender<CaptureEvent>,
 ) {
     let fps = config.maxFps.clamp(1, 120);
@@ -354,9 +369,27 @@ fn runCaptureEncodeLoop(
     let mut consecutiveCaptureErrors: usize = 0;
     let mut consecutiveEncodeErrors: usize = 0;
     let mut lastFrame: Option<CachedFrame> = None;
+    let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
-        match capturer.nextFrame(capturePollTimeout) {
+        capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
+        let poll = capturer.nextFrame(capturePollTimeout);
+        if let Some(snapshot) = capturer.takeCursorUpdate() {
+            let shape = snapshot.shape.as_ref().and_then(|s| shapeEncoder.encode(s));
+            let visible = snapshot.visible && shape.is_some();
+            if cursorTx
+                .send(CursorUpdate {
+                    visible,
+                    x: snapshot.x,
+                    y: snapshot.y,
+                    shape,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        match poll {
             Ok(CapturePoll::Unchanged) => {
                 consecutiveCaptureErrors = 0;
                 // 静止桌面严格保证 0 fps：仅当收到显式关键帧请求且已有缓存帧时补发一帧 IDR。
@@ -709,6 +742,10 @@ struct WorkerState {
     stats: StatsAccumulator,
     exitReason: Option<String>,
     notifyPeerDisconnect: bool,
+    cursorSeparated: Arc<AtomicBool>,
+    cursorShapesSent: SentShapeIds,
+    pendingCursor: Option<CursorUpdate>,
+    lastCursorStateAt: Option<Instant>,
 }
 
 impl WorkerState {
@@ -784,6 +821,7 @@ impl WorkerState {
                             displayId: self.displayId.clone(),
                             maxFps: self.maxFps,
                             bitrateBps: self.bitrateBps,
+                            cursorSeparated: Arc::clone(&self.cursorSeparated),
                         }) {
                             Ok(pipe) => {
                                 self.pipeline = Some(pipe);
@@ -824,6 +862,18 @@ impl WorkerState {
                 }
                 WebRtcEvent::ControlMessage(msg) => {
                     self.handleControlInbound(msg);
+                }
+                WebRtcEvent::CursorOpen => {
+                    self.cursorSeparated.store(true, Ordering::Release);
+                    self.cursorShapesSent.clear();
+                    self.pendingCursor = None;
+                    self.lastCursorStateAt = None;
+                }
+                WebRtcEvent::CursorClosed => {
+                    self.cursorSeparated.store(false, Ordering::Release);
+                    self.cursorShapesSent.clear();
+                    self.pendingCursor = None;
+                    self.lastCursorStateAt = None;
                 }
                 WebRtcEvent::KeyframeRequested => {
                     if let Some(pipe) = self.pipeline.as_ref() {
@@ -1044,6 +1094,86 @@ impl WorkerState {
             }
         }
         true
+    }
+
+    fn pumpCursor(&mut self, now: Instant) -> bool {
+        let separated = self.cursorSeparated.load(Ordering::Acquire);
+        if let Some(pipe) = self.pipeline.as_ref() {
+            while let Ok(update) = pipe.cursorRx.try_recv() {
+                if separated {
+                    self.pendingCursor = Some(update);
+                }
+            }
+        }
+        if !separated || !self.session.isCursorOpen() || self.pendingCursor.is_none() {
+            return false;
+        }
+        if self
+            .lastCursorStateAt
+            .is_some_and(|prev| now.duration_since(prev) < cursorStateThrottleInterval)
+        {
+            return false;
+        }
+
+        let Some(pending) = self.pendingCursor.take() else {
+            return false;
+        };
+
+        let mut didWork = false;
+        if let Some(shape) = pending.shape.as_ref()
+            && !self.cursorShapesSent.contains(&shape.id)
+        {
+            let msg = CursorOutbound::Shape {
+                id: shape.id.clone(),
+                width: shape.width,
+                height: shape.height,
+                hotX: shape.hotX,
+                hotY: shape.hotY,
+                png: shape.pngBase64.clone(),
+            };
+            match self.session.sendCursor(&msg) {
+                Ok((true, events)) => {
+                    didWork = true;
+                    self.cursorShapesSent.insert(shape.id.clone());
+                    self.handleWebRtcEvents(events);
+                }
+                Ok((false, events)) => {
+                    self.pendingCursor = Some(pending);
+                    self.handleWebRtcEvents(events);
+                    return didWork;
+                }
+                Err(_) => {
+                    self.pendingCursor = Some(pending);
+                    return didWork;
+                }
+            }
+            if self.exitReason.is_some() || !self.session.isCursorOpen() {
+                return didWork;
+            }
+        }
+
+        let shapeId = pending.shape.as_ref().map(|s| s.id.clone());
+        let stateMsg = CursorOutbound::State {
+            visible: pending.visible,
+            x: pending.x,
+            y: pending.y,
+            shapeId,
+        };
+        match self.session.sendCursor(&stateMsg) {
+            Ok((true, events)) => {
+                didWork = true;
+                self.lastCursorStateAt = Some(now);
+                self.handleWebRtcEvents(events);
+            }
+            Ok((false, events)) => {
+                self.pendingCursor = Some(pending);
+                self.handleWebRtcEvents(events);
+            }
+            Err(_) => {
+                self.pendingCursor = Some(pending);
+            }
+        }
+        didWork
     }
 
     fn sendFrameBatch(&mut self, first: OutgoingVideoFrame) {
@@ -1318,6 +1448,10 @@ pub fn runSessionWorker() -> i32 {
         stats: StatsAccumulator::new(startedAt),
         exitReason: None,
         notifyPeerDisconnect: false,
+        cursorSeparated: Arc::new(AtomicBool::new(false)),
+        cursorShapesSent: SentShapeIds::new(),
+        pendingCursor: None,
+        lastCursorStateAt: None,
     };
 
     state.handleWebRtcEvents(initialEvents);
@@ -1346,8 +1480,14 @@ pub fn runSessionWorker() -> i32 {
             break;
         }
 
-        // 2. 消费采集线程生命周期事件（Ready / DisplayChanged / FatalError）。
+        // 2. 消费采集线程生命周期事件（Ready / DisplayChanged / FatalError）与光标增量更新。
         if state.drainCaptureEvents() {
+            didWork = true;
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+        if state.pumpCursor(Instant::now()) {
             didWork = true;
         }
         if state.exitReason.is_some() {

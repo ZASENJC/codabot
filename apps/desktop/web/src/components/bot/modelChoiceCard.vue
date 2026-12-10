@@ -1,5 +1,5 @@
 <template>
-  <div class="modelChoiceCard" role="group" :aria-label="tool.question?.title" @keydown.stop @keyup.stop>
+  <div class="modelChoiceCard" role="group" :aria-label="tool.question?.title" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="choiceHeader">
       <icon-sparkles class="choiceIcon" :size="16" aria-hidden="true" />
       <span class="choiceText">{{ tool.question?.question }}</span>
@@ -56,6 +56,7 @@ import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
 import { isMobile } from "@/lib/platform";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import { touchInput } from "@/lib/viewport";
 import { botRequest, errorMessage } from "./botState";
 

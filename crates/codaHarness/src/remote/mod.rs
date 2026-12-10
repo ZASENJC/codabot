@@ -15,6 +15,7 @@ mod claudeTui;
 mod codexTui;
 mod connection;
 pub mod convApi;
+mod convCache;
 mod execStream;
 mod forwards;
 mod hosts;
@@ -30,6 +31,7 @@ mod hubForwards;
 mod hubHosts;
 mod hubTerminals;
 mod housekeeping;
+mod idleClose;
 mod keys;
 mod knownHosts;
 mod link;
@@ -145,8 +147,12 @@ pub struct RemoteHub {
     pub(crate) convTails: transcriptTail::ConvTails,
     /// 中栏 CC 会话索引（`<data>/harness/ccSessions.json`）。
     pub(crate) ccIndex: ccSessions::CcIndex,
+    /// 中栏会话记录的本机缓存（`<data>/harness/ccCache/`，`TV-D20`）。
+    pub(crate) convCache: convCache::ConvCache,
     /// 接入已有受管 tmux 会话时串行：先查本机是否已有终端接着它，避免并发接入出两个相同的标签。
     pub(crate) attachLock: tokio::sync::Mutex<()>,
+    /// 正在续接的会话（`<hostId>/<会话 id>`）：同一会话同时只续接一次，免得两个 CLI 写同一份会话记录。
+    pub(crate) ccResuming: parking_lot::Mutex<std::collections::HashSet<String>>,
     /// `(hostId, sessionId) -> (epoch, 远端会话文件路径)` 内存路径缓存（按连接代次失效，不落盘）。
     pub(crate) transcriptPaths: parking_lot::Mutex<std::collections::HashMap<(String, String), (u64, String)>>,
     /// `(hostId, adapter) -> 账号额度` 内存缓存（仅驻留内存，不落盘）。
@@ -167,6 +173,7 @@ impl RemoteHub {
         let syncHub = sync::SyncHub::new(&harnessDir);
         let approvals = toolkit::ToolkitApprovals::new(streams.clone());
         let ccIndex = ccSessions::CcIndex::new(harnessDir.clone());
+        let convCache = convCache::ConvCache::new(&harnessDir);
         let hub = Arc::new(Self {
             hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
             connections: connection::ConnectionPool::new(secrets, streams.clone()),
@@ -181,7 +188,9 @@ impl RemoteHub {
             link: link::LinkHub::default(),
             convTails: transcriptTail::ConvTails::default(),
             ccIndex,
+            convCache,
             attachLock: tokio::sync::Mutex::new(()),
+            ccResuming: parking_lot::Mutex::new(std::collections::HashSet::new()),
             transcriptPaths: parking_lot::Mutex::new(std::collections::HashMap::new()),
             usageCache: parking_lot::Mutex::new(std::collections::HashMap::new()),
             usageLock: tokio::sync::Mutex::new(()),

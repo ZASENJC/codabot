@@ -840,22 +840,88 @@ pub(crate) async fn locateClaudeBySessionHint(hub: &RemoteHub, hostId: &str, sid
     Some(TranscriptRef { path, format: Format::Claude })
 }
 
-/// 手动启动或切换会话后的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、优先匹配 `cwd` 精确路径再通配定位 `.jsonl`，未命中再按 `/proc/<pid>/cwd` 回退查找。
-pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
-    let script = format!(
+/// 进程刚启动后等待其写出 `sessions/<pid>.json` / `log/cli-*.log` 的宽限秒数；窗口内不走目录级 `find` 盲猜。
+const sessionRegisterGraceSecs: u64 = 5;
+
+/// 按远端进程定位会话记录时的上下文与排除提示：防止新会话尚未建文件前串到同目录其他活跃会话。
+pub(crate) struct ProcessLocate<'a> {
+    pub pid: u32,
+    pub startedAt: u64,
+    pub elapsed: u64,
+    /// 是否允许在缺少进程会话登记文件时回退到目录/全局 `find -newermt`（预设了 `--session-id` / `--resume` / 索引会话时为 `false`）。
+    pub allowDirFallback: bool,
+    pub excludePaths: &'a [String],
+    pub excludeSids: &'a [String],
+}
+
+fn cleanSkipList(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn claudeLocateByProcessScript(hint: &ProcessLocate<'_>, cwdCmd: &str) -> String {
+    let mut script = format!(
         "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
-cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
+cwd=$({cwdCmd})\n\
 dir=\n\
 [ -n \"$cwd\" ] && dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
-sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
-if [ -n \"$sid\" ]; then\n\
-  if [ -n \"$dir\" ] && [ -f \"$H/projects/$dir/$sid.jsonl\" ]; then echo \"$H/projects/$dir/$sid.jsonl\"; exit 0; fi\n\
-  for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
-fi\n\
-[ -n \"$dir\" ] || exit 0\n\
-find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
-exit 0\n"
+sf=\"$H/sessions/{pid}.json\"\n\
+if [ -f \"$sf\" ]; then\n\
+  sid=$(head -c 2000 \"$sf\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
+  if [ -n \"$sid\" ]; then\n\
+    if [ -n \"$dir\" ] && [ -f \"$H/projects/$dir/$sid.jsonl\" ]; then echo \"$H/projects/$dir/$sid.jsonl\"; exit 0; fi\n\
+    for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
+  fi\n\
+  exit 0\n\
+fi\n",
+        pid = hint.pid,
     );
+    if !hint.allowDirFallback {
+        script.push_str("exit 0\n");
+        return script;
+    }
+    if hint.elapsed < sessionRegisterGraceSecs {
+        script.push_str("[ -d \"$H/sessions\" ] && exit 0\n");
+    }
+    let skipPaths = shellQuote(&cleanSkipList(hint.excludePaths));
+    let skipSids = shellQuote(&cleanSkipList(hint.excludeSids));
+    script.push_str(&format!(
+        "[ -n \"$dir\" ] && [ -d \"$H/projects/$dir\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+skip_sids={skipSids}\n\
+busy_sids=$(for f in \"$H\"/sessions/*.json; do\n\
+  [ -f \"$f\" ] || continue\n\
+  head -c 2000 \"$f\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//'\n\
+done)\n\
+(find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || ls -t \"$H/projects/$dir\"/*.jsonl 2>/dev/null) | head -n 50 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  b=${{f##*/}}\n\
+  case \"$b\" in agent-*.jsonl) continue ;; esac\n\
+  b=${{b%.jsonl}}\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$skip_sids\" ]; then case \"$nl$skip_sids$nl\" in *\"$nl$b$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$busy_sids\" ]; then case \"$nl$busy_sids$nl\" in *\"$nl$b$nl\"*) continue ;; esac; fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  echo \"$m $f\"\n\
+done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n",
+        startedAt = hint.startedAt,
+    ));
+    script
+}
+
+/// 手动启动或切换会话后的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、优先匹配 `cwd` 精确路径再通配定位 `.jsonl`。
+/// 一旦 `sessions/<pid>.json` 已存在或调用方已预设 `sessionId`，对应 `.jsonl` 尚未落盘时直接返回 `None`，绝不回退目录扫描串到其他会话；
+/// 仅对手动启动且缺少进程登记文件的旧版 CLI 回退 `/proc/<pid>/cwd` 扫描，并排除其他 `sessions/*.json` 与同机已认领终端的会话文件。
+pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, hint: &ProcessLocate<'_>) -> Option<TranscriptRef> {
+    let cwdCmd = format!("readlink /proc/{}/cwd 2>/dev/null", hint.pid);
+    let script = claudeLocateByProcessScript(hint, &cwdCmd);
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     let path = validPath(&out.stdoutText())?;
     if let Some(sid) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).filter(|s| validSessionId(s)) {
@@ -877,13 +943,31 @@ fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件。
-pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64) -> Option<TranscriptRef> {
+fn codexLocateScript(cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<String> {
     if cwd.contains(['"', '\\', '\n']) {
         return None;
     }
     let needle = shellQuote(&format!("\"cwd\":\"{cwd}\""));
-    let script = format!("H=\"${{CODEX_HOME:-$HOME/.codex}}\"\nfind \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | sort -r | head -n 40 | while read -r f; do\n  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\ndone\nexit 0\n");
+    let skipPaths = shellQuote(&cleanSkipList(excludePaths));
+    Some(format!(
+        "H=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
+[ -d \"$H/sessions\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+(find \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || find \"$H/sessions\" -name 'rollout-*.jsonl' -type f 2>/dev/null) | sort -r | head -n 40 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\n\
+done\n\
+exit 0\n"
+    ))
+}
+
+/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件（排除同机其他终端已认领文件）。
+pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<TranscriptRef> {
+    let script = codexLocateScript(cwd, startedAt, excludePaths)?;
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
 }
@@ -945,12 +1029,8 @@ exit 0\n"
     validSessionId(&sid).then_some(sid)
 }
 
-/// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
-/// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
-/// 精确对应，不串到同机其他 `agy` 进程；找不到日志时回退到按启动时间之后修改的最新 `transcript.jsonl`。
-/// 绝不读取任何认证或凭据文件。
-pub(crate) async fn locateAgy(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
-    let script = format!(
+fn agyLocateScript(hint: &ProcessLocate<'_>) -> String {
+    let mut script = format!(
         "A=\"$HOME/.gemini/antigravity-cli\"\n\
 lf=\n\
 for fd in /proc/{pid}/fd/*; do\n\
@@ -973,10 +1053,48 @@ if [ -n \"$lf\" ] && [ -f \"$lf\" ]; then\n\
     echo \"$A/brain/$cid/.system_generated/logs/transcript.jsonl\"\n\
   fi\n\
   exit 0\n\
-fi\n\
-find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while IFS= read -r f; do head -n 1 \"$f\" 2>/dev/null | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue; echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
-exit 0\n"
+fi\n",
+        pid = hint.pid,
     );
+    if !hint.allowDirFallback {
+        script.push_str("exit 0\n");
+        return script;
+    }
+    if hint.elapsed < sessionRegisterGraceSecs {
+        script.push_str("[ -d \"$A/log\" ] && exit 0\n");
+    }
+    let skipPaths = shellQuote(&cleanSkipList(hint.excludePaths));
+    let skipSids = shellQuote(&cleanSkipList(hint.excludeSids));
+    script.push_str(&format!(
+        "[ -d \"$A/brain\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+skip_sids={skipSids}\n\
+(find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f 2>/dev/null) | head -n 50 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$skip_sids\" ]; then\n\
+    c=${{f%/.system_generated/logs/transcript.jsonl}}\n\
+    c=${{c##*/}}\n\
+    case \"$nl$skip_sids$nl\" in *\"$nl$c$nl\"*) continue ;; esac\n\
+  fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  head -n 1 \"$f\" 2>/dev/null | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue\n\
+  echo \"$m $f\"\n\
+done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n",
+        startedAt = hint.startedAt,
+    ));
+    script
+}
+
+/// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
+/// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
+/// 精确对应，不串到同机其他 `agy` 进程；预设了已知 `sessionId` 或刚启动等待日志建档窗口内不回退全局扫描，
+/// 回退扫描时跳过子代理与同机其他终端已认领会话。绝不读取任何认证或凭据文件。
+pub(crate) async fn locateAgy(hub: &RemoteHub, hostId: &str, hint: &ProcessLocate<'_>) -> Option<TranscriptRef> {
+    let script = agyLocateScript(hint);
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     let path = validPath(&out.stdoutText())?;
     if !path.ends_with("/.system_generated/logs/transcript.jsonl") {

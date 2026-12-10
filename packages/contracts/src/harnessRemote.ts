@@ -29,7 +29,14 @@ export interface HarnessRemoteHost {
   /** `ProxyJump`：经另一台已保存主机连接（指向直接前驱，沿链上溯最多 4 跳）。 */
   jumpHostId?: string;
   persistencePreference: HarnessRemotePersistencePreference;
+  /** 终端空闲多少分钟后自动结束（`0` 为不自动结束；未设置时为缺省 120）。 */
+  idleCloseMinutes: number;
 }
+
+/** 空闲自动结束的缺省分钟数与可设置范围（`0` 为不自动结束）。 */
+export const harnessRemoteIdleCloseDefault = 120;
+export const harnessRemoteIdleCloseMin = 10;
+export const harnessRemoteIdleCloseMax = 7 * 24 * 60;
 
 /** 新增主机，或 PATCH 时的可选字段。 */
 export interface HarnessRemoteHostInput {
@@ -44,6 +51,8 @@ export interface HarnessRemoteHostInput {
   defaultRemoteDir?: string;
   jumpHostId?: string;
   persistencePreference?: HarnessRemotePersistencePreference;
+  /** `0` 或 `harnessRemoteIdleCloseMin`～`harnessRemoteIdleCloseMax`。 */
+  idleCloseMinutes?: number;
 }
 
 export interface HarnessRemoteHostPatch extends Partial<HarnessRemoteHostInput> {
@@ -455,7 +464,7 @@ export interface HarnessRemoteSubscribe {
  * - `hello`：首个事件，给出 `streamId`；
  * - `term.snapshot`：订阅或背压重同步时先发；`data` 为 base64，写入已 `reset()` 且尺寸为 `cols×rows` 的终端即可还原画面、光标与输入模式；
  * - `term.output`：base64 原始字节，约 16ms 合批；`seq` 为该终端输出字节累计偏移（本事件结束处），用于发现缺口；
- * - `term.state`：终端新建、状态或尺寸变化；`term.removed`：终端已移除；
+ * - `term.state`：终端新建、状态或尺寸变化；`term.removed`：终端已移除；`term.idleClosed`：终端因空闲超时被自动结束；
  * - `term.portHint`：终端输出出现 `localhost:<port>` / `127.0.0.1:<port>` / `0.0.0.0:<port>`（每终端每端口只提示一次），侧边栏提议转发；
  * - `upload.progress`：上传进度；`forward.state` / `forward.removed`：端口转发变化；
  * - `host.state`：主机连接状态变化。
@@ -682,8 +691,6 @@ export interface HarnessSyncBuildPreset {
   command: string;
 }
 
-export type HarnessSyncDelivery = "mirror" | "live";
-
 export interface HarnessSyncBinding {
   bindingId: string;
   hostId: string;
@@ -692,12 +699,7 @@ export interface HarnessSyncBinding {
   landing: HarnessSyncLanding;
   filter: HarnessSyncFilter;
   limits: HarnessSyncLimits;
-  /** `mirror`：远端 → 本机单向镜像，本机改动进入待推回；`live`：实时双向同步（由单写者令牌标明预期写入方）。 */
-  delivery: HarnessSyncDelivery;
-  /** 单写者令牌：实时双向模式下预期的写入方；非写者一侧的写入照常同步但记为越权写。镜像模式下恒为 `remote`。 */
-  writer: HarnessSyncSide;
   buildPresets: HarnessSyncBuildPreset[];
-  autoResume: boolean;
   /** Unix 毫秒。 */
   createdAt: number;
   /** 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树）。 */
@@ -733,24 +735,24 @@ export interface HarnessSyncBindingInput {
   /** 预检 `needsChoice` 时必填。 */
   initial?: HarnessSyncInitial;
   buildPresets?: HarnessSyncBuildPreset[];
-  autoResume?: boolean;
 }
 
 export interface HarnessSyncBindingPatch {
   filter?: HarnessSyncFilter;
   limits?: HarnessSyncLimits;
   buildPresets?: HarnessSyncBuildPreset[];
-  autoResume?: boolean;
-  /** 切换同步方式；镜像 → 实时双向会先跑一次同步屏障（推完待推回改动，有冲突则不切换）。 */
-  delivery?: HarnessSyncDelivery;
 }
 
+/**
+ * 同步不会自动进行：`idle` 表示正在检测两端改动（远端改动列在 `incoming`，本机改动列入待推回），
+ * `syncing` 只在主人点同步、推回或工具交接时出现。
+ */
 export type HarnessSyncState = "initializing" | "syncing" | "idle" | "paused" | "offline" | "error";
+/** `user`：主人手动停止（重启 Coda、重新连接主机后保持停止）；`burst` / `head`：一次同步改动过多或分支切换，等主人确认。 */
 export type HarnessSyncPauseKind = "burst" | "head" | "user" | "lock" | "attention";
 
+/** 一次同步要拉取的新增 / 变更或删除超出阈值，先停下等主人确认。 */
 export interface HarnessSyncBurst {
-  /** 触发熔断的一侧：`remote` 为远端改动（拉取），`local` 为本机改动（实时双向模式下的推送）。 */
-  side: HarnessSyncSide;
   kind: "add" | "delete";
   files: number;
   bytes: number;
@@ -770,20 +772,17 @@ export interface HarnessSyncPause {
   head?: { side: HarnessSyncSide; from?: HarnessGitHead; to?: HarnessGitHead };
 }
 
-/** 非写者一侧的一次写入（越权写）。 */
-export interface HarnessSyncOverreachSample {
-  relPath: string;
-  kind: HarnessSyncChangeKind;
-  /** 发生写入的一侧（非当前写者）。 */
-  side: HarnessSyncSide;
-  at: number;
-}
-
-/** 自上次交接写者以来的越权写统计。 */
-export interface HarnessSyncOverreach {
-  count: number;
-  /** 最近的样本（最多 20 条，新的在后）。 */
-  samples: HarnessSyncOverreachSample[];
+/** 检测到、还没同步到本机的远端改动（同步只由主人或工具手动发起）。 */
+export interface HarnessSyncIncoming {
+  added: number;
+  modified: number;
+  deleted: number;
+  /** 本机也改过：同步时先三方合并，合并不了进冲突。 */
+  both: number;
+  /** 新增与变更文件的远端大小合计。 */
+  bytes: number;
+  /** 样本路径（最多 20 条；远端文件名，不可信）。 */
+  samples: string[];
 }
 
 /** 一次自动合并记录（两端改动不重叠，已三方合并）。 */
@@ -807,7 +806,8 @@ export interface HarnessSyncStatus {
   hostAlias: string;
   state: HarnessSyncState;
   pause?: HarnessSyncPause;
-  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number };
+  /** `incoming`：还没同步到本机的远端改动数；`pendingPush` 含两端都改了的文件（同步时先合并，合并结果随推回发往远端）。 */
+  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number; incoming: number };
   transfer?: { direction: HarnessSyncDirection; files: number; bytes: number; doneBytes: number; rateBps: number; etaMs?: number };
   lastSyncAt?: number;
   localHead?: HarnessGitHead;
@@ -815,12 +815,10 @@ export interface HarnessSyncStatus {
   /** 远端有而本机没有的提交数（可经 `historyPull` 回流）。 */
   newRemoteCommits: number;
   error?: string;
-  /** 实时双向模式下的越权写统计（镜像模式恒为空）。 */
-  overreach: HarnessSyncOverreach;
+  /** 检测到、还没同步到本机的远端改动。 */
+  incoming: HarnessSyncIncoming;
   /** 两端同时改动且不重叠时的自动合并记录。 */
   merges: HarnessSyncMerges;
-  /** 写者在本机而远端终端正在工作：提示「把写者交回远端？」（不会自动交回）。 */
-  handBackHint: boolean;
   /** 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录时为空）。 */
   worktrees: HarnessSyncWorktree[];
 }
@@ -1027,7 +1025,7 @@ export interface HarnessSyncPending {
   remoteHead?: HarnessGitHead;
 }
 
-/** 镜像模式：`to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。实时双向模式：把 `to` 设为写者，两端排空并核对一致后才交接。 */
+/** 手动同步：`to: "local"` 把远端改动同步到本机并核对一致；`to: "remote"`（默认）同样先同步远端改动、检查冲突，再推回本机待推回的改动。 */
 export interface HarnessSyncHandoffRequest {
   to?: HarnessSyncSide;
   timeoutMs?: number;
@@ -1049,8 +1047,6 @@ export interface HarnessSyncHandoffResult {
   verified: boolean;
   conflicts: HarnessSyncConflict[];
   durationMs: number;
-  /** 交接后的写者（实时双向模式下仅在核对一致且无冲突时才会变更）。 */
-  writer: HarnessSyncSide;
 }
 
 export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "preferRemote" | "preferLocal" | "stayPaused";
@@ -1149,6 +1145,8 @@ export type HarnessRemoteEvent =
   | { type: "term.output"; terminalId: string; seq: number; data: string }
   | { type: "term.state"; terminal: HarnessRemoteTerminal }
   | { type: "term.removed"; terminalId: string }
+  /** 终端空闲超过主机设置的时长，已自动结束（紧跟在 `term.removed` 之后；中栏会话带 `sessionId`）。 */
+  | { type: "term.idleClosed"; terminalId: string; hostId: string; title: string; idleMinutes: number; sessionId?: string }
   /** 会话记录增量（只发给订阅了该终端中栏会话的流）：条目来自 `[fromOffset, nextOffset)` 的完整行；`reset` 表示换了会话文件，从新文件开头读起；`meta` 只带这一批里出现过的字段。 */
   | { type: "term.transcript"; terminalId: string; path: string; fromOffset: number; nextOffset: number; entries: HarnessConvEntry[]; meta?: HarnessConvMeta; reset?: boolean }
   /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
@@ -1456,6 +1454,8 @@ export interface HarnessConvPage {
   hasMore: boolean;
   entries: HarnessConvEntry[];
   meta: HarnessConvMeta;
+  /** 这一页取自本机缓存（主机未连接或远端记录读不到）时为缓存最近一次同步的时间（Unix 毫秒）；读自远端时缺省。 */
+  cachedAt?: number;
 }
 
 /** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息；等待主人时的对话框；终端页脚上的权限模式。 */

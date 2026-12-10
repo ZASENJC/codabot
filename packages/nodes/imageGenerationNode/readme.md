@@ -40,6 +40,7 @@
 
 - `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
 - 生成结果保存至当前工作区 `assets/generated/<assetId>.<ext>`；局部重绘、宫格切分、打光、多角度与全景组件复用 `@coda/node-image` 的公开子路径导出。
+- 线上账号的模型网关当前只开放文本模型，模型列表为空时节点提示在「设置 → 模型供应商」添加离线自定义供应商（见 [媒体兼容层规范](../../../docs/mediaCompatibilityLayer.md)）。
 
 ## 构建与开发
 

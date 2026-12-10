@@ -739,7 +739,7 @@ fn fileMode() -> Option<&'static FileMode> {
 }
 
 /// 等写盘线程把已排队的日志写完；超时直接返回（panic 发生在写盘线程时不会互等）。
-fn flushWithin(timeout: Duration) {
+pub fn flushWithin(timeout: Duration) {
     let Some(file) = fileMode() else {
         return;
     };

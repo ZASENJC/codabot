@@ -47,7 +47,8 @@
 
 - 线上 Web 业务只保留 Coda Cloud、用户设置与浏览器接力入口，作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 在线身份与模型网关接入边界](../../../AGENTS.md#在线身份与模型网关接入边界)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
 - 素材字节只经 `src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写，预览与下载经 `/api/cloud/assets/read`（预览返回 600 秒签名地址），缺少 `CODA_S3_*` 配置时直接启动失败（见 [`AGENTS.md` 云端对象存储](../../../AGENTS.md#云端对象存储详见-docscloudruntimemd)）。
-- 浏览器接力入口在 `src/utils/cloud/relay.ts`（`/api/cloud/relay/devices`、`toggle`、`open`、`renew`）：设备列表与开关转调中继服务，进入与续签签发浏览器票据；本服务不保存接力状态，也不转发接力请求（见 [`AGENTS.md` 工程清单与工程位置](../../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
+- Rust 网关 MVP 阶段只开放文本：`/api/cloud/media/models` 返回空列表、`/api/cloud/tasks/generate` 返回 501、音乐伙伴连接返回 503；文本对话按模型声明协议选路（OpenAI 系列、`anthropic-messages`、`google-generative-ai`），旧 `<模型 ID>@<UUID>` 只在内存回退到主条目，网关错误统一经 `identity.ts` 的 `mapGatewayErrorMessage` 映射（详见 [多用户后端](../../../docs/cloudRuntime.md#文本会话与轻量网页)）。
+- 浏览器接力入口在 `src/utils/cloud/relay.ts`（`/api/cloud/relay/devices`、`toggle`、`open`、`renew`，按 SSO `GET /api/meta` 的 `relay.mode` 支持 `worker` 与 `server`）：设备列表与开关转调中继服务，进入与续签签发浏览器票据；本服务不保存接力状态，也不转发接力请求（见 [`AGENTS.md` 工程清单与工程位置](../../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 
 ## 相关文档
 

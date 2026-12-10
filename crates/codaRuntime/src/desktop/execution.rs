@@ -225,12 +225,6 @@ impl Execution {
         }
         Ok(None)
     }
-    pub(super) fn sameSource(&self, source: &RequestSource) -> bool {
-        self.pages
-            .lock()
-            .as_ref()
-            .is_some_and(|p| &p.source == source)
-    }
     pub(super) fn setRelay(&self, value: bool) {
         self.relay.store(value, Ordering::Release);
     }
@@ -821,12 +815,6 @@ impl Execution {
             let background = opts.request.and_then(|r| r.background.as_ref());
             let mut value =
                 json!({"file":botFile,"depth":background.and_then(|b|b.depth).unwrap_or(0)});
-            if let Some(bg) = background
-                .filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
-            {
-                value["room"] =
-                    json!({"file":bg.relay.file,"name":bg.relay.name,"direct":bg.relay.direct});
-            }
             if let RequestSource::Relay(scope) = &ctx.source
                 && let Some((tenant, userId)) = scope.split_once(':')
             {
@@ -920,6 +908,7 @@ impl Execution {
                         file: self.file.clone(),
                     }
                 }),
+                extraHostTools: Vec::new(),
             },
             &signals.cancelled,
         )
@@ -1032,8 +1021,9 @@ impl Execution {
             runId: target.runId.clone(),
             autoCompact: child.as_ref().is_none_or(|_| isChild),
         };
-        let mut modelOption = json!({"modelId":modelId});
-        if let Some((p, id)) = modelId
+        let resolvedModelId = model.description().modelId.as_str();
+        let mut modelOption = json!({"modelId":resolvedModelId});
+        if let Some((p, id)) = resolvedModelId
             .strip_prefix("custom:")
             .and_then(|s| s.split_once(':'))
         {
@@ -1136,9 +1126,6 @@ impl TurnExecution for Execution {
             .steering()
             .ok_or_else(|| TurnError::new(StatusCode::CONFLICT, "内核正在准备本轮会话，请稍后再发"))?;
         steering.accept(text, text.to_owned()).await?;
-        if self.host.pageControl.is_some() && self.host.groupBus().hasRoom(&self.file) {
-            self.host.groupBus().deliverOwnerMessage(&self.file, text, None);
-        }
         Ok(())
     }
     fn steering(&self) -> Option<Arc<crate::steering::Steering>> {
@@ -1147,48 +1134,8 @@ impl TurnExecution for Execution {
     fn relayedMessage(&self) -> bool {
         self.relay.load(Ordering::Acquire)
     }
-    async fn appendToMember(
-        &self,
-        member: &str,
-        text: &str,
-        context: &RequestContext,
-    ) -> Result<(), TurnError> {
-        self.directAppend(member, text, context).await
-    }
     fn appendableChild(&self) -> bool {
         self.childFile.load(Ordering::Acquire)
-    }
-    fn groupStatus(&self, session: &str, run: &str, data: &Value) -> Result<(), TurnError> {
-        if !self
-            .pages
-            .lock()
-            .as_ref()
-            .is_some_and(|p| p.target.sessionId == session && p.target.runId == run)
-        {
-            return Err(TurnError::ended());
-        }
-        let text = data["content"]
-            .as_str()
-            .filter(|v| !v.trim().is_empty() && v.len() <= 131072)
-            .ok_or_else(|| TurnError::bad("群发言无效"))?;
-        let member = data["speakerFile"]
-            .as_str()
-            .ok_or_else(|| TurnError::bad("缺少群成员"))?;
-        let registry = readJson(&self.workspace, "bots.json").map_err(turnError)?;
-        if !registry["bots"][&self.file]["members"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|f| f == member))
-        {
-            return Err(TurnError::forbidden("群成员已变更"));
-        }
-        let speaker = data["speaker"]
-            .as_str()
-            .ok_or_else(|| TurnError::bad("缺少成员名称"))?;
-        let at = data["timestamp"]
-            .as_str()
-            .ok_or_else(|| TurnError::bad("缺少成员发言时间"))?;
-        let id=self.writer().ok_or_else(TurnError::ended)?.append(json!({"type":"custom","customType":"codaStatusReply","data":{"speaker":speaker,"speakerFile":member,"content":text,"timestamp":at}})).map_err(turnError)?;
-        self.send(json!({"type":"statusReply","id":id,"speaker":speaker,"speakerFile":member,"content":text,"at":at})).map_err(turnError)
     }
     fn pendingQuestion(&self) -> bool {
         self.pages.lock().as_ref().is_some_and(|p| {
@@ -1227,9 +1174,58 @@ impl TurnExecution for Execution {
         signals: &TurnSignals,
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
-        if request.input.directTo.is_some() {
-            return self.direct(request, signals, output).await;
-        }
+        // D7：单聊 Bot 回合与群聊成员共享同一 ActivityRegistry 互斥表。
+        // 后台触发（messageBot / 定时任务 / 外部连接器）用 tryAcquire 立即返回 409 EBUSY；
+        // 主人 1v1 页面回合用 acquireOrWait 可取消等待成员手头步骤收尾。
+        let _activityLease = if request.entry == Entry::Bot && !self.file.starts_with("devices/") {
+            let kind = match &request.background {
+                Some(bg) if bg.connector.is_some() => crate::activity::ActivityKind::Connector,
+                Some(bg)
+                    if bg.relay.kind == crate::delegation::background::RelayKind::Timer =>
+                {
+                    crate::activity::ActivityKind::Timer
+                }
+                Some(_) => crate::activity::ActivityKind::RelayBot,
+                None => crate::activity::ActivityKind::SingleChat,
+            };
+            let holder = crate::activity::ActivityHolder {
+                kind,
+                ownerId: self.file.clone(),
+                label: None,
+            };
+            if request.background.is_some() {
+                let lease = self
+                    .host
+                    .activity()
+                    .tryAcquire(&self.file, holder)
+                    .map_err(|busy| TurnError {
+                        status: StatusCode::CONFLICT,
+                        message: busy.to_string(),
+                        code: Some("EBUSY".into()),
+                    })?;
+                Some(lease)
+            } else {
+                match self
+                    .host
+                    .activity()
+                    .acquireOrWait(&self.file, holder, &signals.cancelled)
+                    .await
+                {
+                    Ok(lease) => Some(lease),
+                    // 等同一个 Coda 在群聊里收尾时主人点了停止：这条消息还没落盘，报错让页面保留并可重发，不静默丢弃。
+                    Err(crate::activity::ActivityWaitError::Cancelled) => {
+                        return Err(TurnError {
+                            status: StatusCode::CONFLICT,
+                            message: "这个 Coda 正在群聊里执行任务，这条消息没有发出，请稍后重发"
+                                .into(),
+                            code: Some("EBUSY".into()),
+                        });
+                    }
+                }
+            }
+        } else {
+            None
+        };
         if let Some(goalInput) = &request.input.goal {
             return self.runGoal(request, goalInput, signals, output).await;
         }

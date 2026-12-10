@@ -4,7 +4,7 @@
 mod entries;
 mod groups;
 use crate::policy::{BotPolicy, SenderTool};
-use crate::profile::{BotChannel, BotSeat, Entry, MemberTurn, Profile, ScienceState, Workbench};
+use crate::profile::{BotChannel, BotSeat, Entry, Profile, ScienceState, Workbench};
 use coda_contracts::ToolDescriptor;
 use coda_plugin_host::{Cancellation, PluginError, Result};
 pub use entries::{McpTools, SingleReference, TeamMember, mcpTools, singleAgentTools, teamTools};
@@ -168,8 +168,8 @@ fn hostReserved(name: &str) -> bool {
                 | "listBots"
                 | "readBotChat"
                 | "messageBot"
-                | "postToGroup"
-                | "waitGroup"
+                | "replyInGroup"
+                | "interruptGroupMember"
                 | "copyBotFile"
                 | "routine"
                 | "botPlugins"
@@ -230,13 +230,7 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
             !matches!(profile.entry(), Entry::Mcp)
                 && !profile.restricted()
                 && profile.isLocalHost()
-                && !matches!(
-                    profile.entry(),
-                    Entry::Bot {
-                        seat: BotSeat::GroupHost,
-                        ..
-                    } | Entry::Work { child: true, .. }
-                )
+                && !matches!(profile.entry(), Entry::Work { child: true, .. })
                 // 只开放给本机页面回合：连接器、例行任务、转达与今后新增的渠道一律不展开
                 && matches!(profile.channel(), None | Some(BotChannel::Page { .. }))
         }
@@ -247,6 +241,7 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
             match name {
                 "workspaceCfPreflight" | "workspaceCfDeploy" => {
                     !matches!(profile.entry(), Entry::Mcp)
+                        && !matches!(profile.channel(), Some(BotChannel::GroupRoom { .. }))
                         && !profile.restricted()
                         && profile.isLocalHost()
                 }
@@ -269,13 +264,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
     let bot = profile.channel().is_some();
     let mcp = matches!(profile.entry(), Entry::Mcp);
     let work = matches!(profile.entry(), Entry::Work { .. });
-    let groupRun = matches!(
-        profile.channel(),
-        Some(BotChannel::Relay {
-            member: MemberTurn::Group,
-            ..
-        })
-    );
+    let groupRoom = matches!(profile.channel(), Some(BotChannel::GroupRoom { .. }));
     match name {
         "runtimeInfo" | "workspaceFiles" | "runTeam" => true,
         "listAppOperations" | "appOperation" => !mcp,
@@ -283,7 +272,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         "subAgent" => work,
         "report" => matches!(profile.entry(), Entry::Work { child: true, .. }),
         "listProjects" => bot && profile.workbench() != Workbench::Missing,
-        "openInHarness" => bot && profile.workbench() == Workbench::Enabled,
+        "openInHarness" => bot && !groupRoom && profile.workbench() == Workbench::Enabled,
         "workbench" => profile.hasWorkbenchBridge(),
         "literatureSearch"
         | "literatureFeed"
@@ -294,21 +283,14 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         | "scienceOcrWorkflow" => bot && profile.science() != ScienceState::Missing,
         "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
         "openInScience" => bot && profile.hasSciencePageBridge(),
-        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" => bot,
+        "listBots" | "readBotChat" | "copyBotFile" | "routine" => bot,
+        "messageBot" => bot && !groupRoom,
         "bash" => bot || profile.hasHarnessShell(),
         "bashOutput" | "bashStop" => profile.hasHarnessShell(),
         "otherAgentMemory" => (bot || work) && !profile.restricted(),
-        "postToGroup" | "waitGroup" => groupRun,
-        "botGroupMembers" => bot && !groupRun,
-        "botPlugins" | "botPersona" | "botAvatar" | "botWorkspace" => {
-            bot && !matches!(
-                profile.entry(),
-                Entry::Bot {
-                    seat: BotSeat::GroupHost,
-                    ..
-                }
-            )
-        }
+        "replyInGroup" | "interruptGroupMember" => groupRoom,
+        "botGroupMembers" => bot && !groupRoom,
+        "botPlugins" | "botPersona" | "botAvatar" | "botWorkspace" => bot,
         "todoPlan" => matches!(profile.channel(), Some(BotChannel::Page { .. })),
         "updateGoal" => {
             matches!(

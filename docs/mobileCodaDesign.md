@@ -1,6 +1,6 @@
 # Coda Bot Android 重构立项设计（卡牌舞台 MVP）
 
-> 状态（2026-12-09）：**MA1 卡牌舞台 MVP 与 MA2 本机真机修复已合入 `dev`**（Android 16 真机已完成冷启动、返回退后台重开、卡牌带切换与分组、软键盘贴底、长按语音三态与端侧识别回退、扫码相机权限、自定义供应商流式回复 / 停止 / 追加 / 换牌前台保活及浅深双模式实测验收；线上账号登录与主力机自动接力待联机验收，MA3 待定）。本文定义 Android App 按当前单 Rust 宿主架构的全面重构：MVP 只做 Coda Bot 对话本体，界面抛弃旧的「列表 → 聊天 → 详情」页面栈，改为一屏「卡牌舞台」。
+> 状态：MA1 卡牌舞台 MVP 与 MA2 本机真机修复已合入 `dev`（Android 16 真机已完成本机宿主下舞台、设置、语音与流式交互实测）；线上账号登录与主力机自动接力待联机验收，MA3 待定。本文定义 Android App 按当前单 Rust 宿主架构的全面重构：MVP 只做 Coda Bot 对话本体，界面抛弃旧的「列表 → 聊天 → 详情」页面栈，改为一屏「卡牌舞台」。
 > 权威边界：全仓红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)（本文新增的光云用法同步登记在 §9.4、§13.2）。Android 宿主与打包的现行说明见 [`apps/desktop/mobile/readme.md`](../apps/desktop/mobile/readme.md)。
 
 ---

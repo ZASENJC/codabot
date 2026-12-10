@@ -1,8 +1,14 @@
 <template>
   <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`">
     <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
+      <groupRoomChat
+        v-if="bot.members"
+        ref="groupView"
+        :bot="bot"
+        :active="active"
+        :initialSession="session ?? null" />
       <conversation
-        v-if="session"
+        v-else-if="session"
         ref="view"
         :active="active"
         :initialSession="session"
@@ -44,6 +50,7 @@
     <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
         <template v-if="menuFile">
+          <dropdownItem command="copyName" :icon="IconCopy">复制文件名</dropdownItem>
           <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
           <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
         </template>
@@ -98,16 +105,17 @@ import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
-import { magpieDefaultModel, modelChoices } from "@/stores/settings";
+import { magpieDefaultModel, modelChoices, resolveModelChoice } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { isSpeechSupported } from "@/lib/speechInput";
 import { mobileConnection } from "@/lib/mobile";
-import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { copyDialogFileName, copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import groupRoomChat from "./groupRoomChat.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";
@@ -151,6 +159,7 @@ const knownFiles = computed(() =>
 );
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
+const groupView = ref<InstanceType<typeof groupRoomChat>>();
 const introState = ref<AgentIntro>({});
 const introDirty = ref(false);
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的；后台改名待重生成时不回退旧开场。
@@ -165,12 +174,12 @@ const activeSessionModelId = computed(() => {
   const id = session.value?.modelId;
   if (!id) return undefined;
   if (modelChoices.value.length > 0) {
-    return modelChoices.value.some(item => item.modelId === id) ? id : undefined;
+    return resolveModelChoice(id, modelChoices.value)?.modelId;
   }
   return parseCustomModelKey(id)?.providerId === "magpie" && !magpieDefaultModel.value ? undefined : id;
 });
 const modelId = computed(() => activeSessionModelId.value
-  || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
+  || (botLastModel.value?.modelId ? resolveModelChoice(botLastModel.value.modelId, modelChoices.value)?.modelId : undefined)
   || modelChoices.value[0]?.modelId);
 let seenModified = bot.modified;
 let refreshing = false;
@@ -202,7 +211,8 @@ function cancelIntro() {
 
 // 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
-  if (!active) return;
+  // 群聊界面不展示开场推荐，不为它调用模型。
+  if (!active || bot.members) return;
   // 本地配对连接不能生成开场白；同账号接力（含线上 Web 接力）等同电脑本机。连接类型未读到时按配对连接处理。
   if (isRemoteConnection && mobileConnection.value.kind !== "relay") return;
   const model = modelId.value;
@@ -308,13 +318,15 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
     void load();
     return;
   }
+  // 群聊的新内容走群事件流；会话只在打开时读一次，用来合并旧群历史，不随列表轮询整份重读。
+  if (bot.members) return;
   if (modified !== seenModified || running) void sync();
 });
 
 // 回复在后台运行（本页连接断开后续上，或由其他页面发起）时，打开的对话每 2 秒读取一次会话，进度接近实时；页面在后台时跳过。
 const recoveryReads = ref(0);
 let runningPoll: ReturnType<typeof setInterval> | undefined;
-watch(() => active && (session.value?.running === true || recoveryReads.value > 0), polling => {
+watch(() => active && !bot.members && (session.value?.running === true || recoveryReads.value > 0), polling => {
   clearInterval(runningPoll);
   runningPoll = polling ? setInterval(() => {
     if (document.hidden || refreshing || view.value?.isBusy()) return;
@@ -405,7 +417,7 @@ async function onChatContextMenu(event: MouseEvent) {
 function runMemberCommand(command: unknown) {
   const member = menuMember.value;
   if (!member) return;
-  if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
+  if (command === "mention") groupView.value?.insertMention(member);
   else if (command === "detail") emit("detail", member.file);
 }
 
@@ -413,7 +425,8 @@ async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {
-    if (command === "copyPath") await copyDialogFilePath(target);
+    if (command === "copyName") await copyDialogFileName(target);
+    else if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {
     toast.error(errorMessage(err, "文件操作失败"));
@@ -460,6 +473,7 @@ watch(() => active, isActive => {
 
 // 仅无后台运行、无待回答卡片、无待重生成开场且输入框无未发送草稿/附件/编辑态/失败气泡时才允许由外层按最近使用回收实例。
 function canEvict(): boolean {
+  if (bot.members) return !active && (groupView.value?.canEvict() ?? true);
   if (active || introDirty.value || isBotRunning(bot) || view.value?.hasPendingState() || session.value?.running) return false;
   if (session.value?.messages.some(msg => msg.parts?.some(part =>
     part.type === "tool" && part.tool.status === "running" && Boolean(part.tool.question && !part.tool.question.answered)

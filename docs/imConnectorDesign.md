@@ -1,16 +1,16 @@
 # IM 连接改造立项设计（首期 QQ）：收发分离、权限连接器与会话记忆（IC1–IC5）
 
-> 状态（2026-12-09）：设计已确认（§1.2 与 §11 均已拍板）。IC1–IC5 已合入 `dev`（仅 Linux 编译与类型检查，待真实 QQ 与实机验收）。实现与本文的差异见各节「实现」说明。
+> 状态：IC1–IC5 已合入 `dev`，只经 Linux 编译与类型检查，真实 QQ 与实机验收待做（验收场景见 §12）。
 
 ## 1. 背景与决策
 
-### 1.1 现状
+### 1.1 改造前的问题
 
-- **QQ 独占绑定一个 Coda**：这是 Coda 自己的规则，不是 QQ 开放平台的限制。`packages/bot` 的 `exclusiveBotToolPlugins = ["qqOfficial"]`、`packages/bot/data/botCards.json` 的 `exclusiveToolPlugins`、`routes/bot/registry.rs` 的 `releaseExclusivePluginsFromOthers()`（绑定时从其他 Coda 摘掉）与 `tools.rs` 的 `BotToolPolicy::allowed()`（其他 Coda 看不到 QQ 工具）共同实现。入站消息由 `plugins/background/qqOfficial.rs` 的 `prepareInboundTarget()` 交给绑定了 `qqOfficial` 的 Coda，没有就依次找大肥鱼预设、默认 Coda、第一个 Coda。
-- **后台回合没有授权卡**：QQ 回合与例行任务运行都没有提问通道，`approval/mod.rs` 的 `askPermission()` 遇到需要授权的操作直接拒绝。自动模式下只有主人原话（QQ 消息原文或例行任务内容）复核通过才执行，每次询问模式下全部拒绝。
-- **授权只活一轮**：授权卡的「本轮都允许」记在 `TurnApproval` 的 `allowed` 集合里，回复结束即失效，没有跨回合的长期授权。
-- **群聊认不出主人**：只有发送者 openid 等于插件配置的 `ownerOpenid` 才算主人。群事件里的发送者是 `member_openid`，扫码绑定存的是私聊 `user_openid`；插件按群缓存机器人自己的 `member_openid`（`groupBotMemberIds`），说明这个 ID 很可能按群区分，主人在群里大概率被当成非主人。
-- **QQ 记忆很简陋**：只有群聊有记忆，每群一个 JSON（`.agent/qqMemories/`，群约定 `rules`、群记忆 `entries` 与最近摘要），由群友线程压缩时提炼；私聊没有记忆。QQ 回合不能写主记忆库（`profile.rs` 对连接器清空了写权限），分层记忆的其他功能（分档、临时记忆、向量检索、定期整理、技能沉淀、记忆卡片面板）都用不上。
+- **QQ 独占绑定一个 Coda**：这是 Coda 自己的规则，不是 QQ 开放平台的限制；其他 Coda 看不到 QQ 工具，入站消息交给绑定了 `qqOfficial` 的 Coda。
+- **后台回合没有授权卡**：QQ 回合与例行任务运行都没有提问通道（`approval/mod.rs` 的 `askPermission()`），需要授权的操作直接拒绝；自动模式下只有主人原话复核通过才执行。
+- **授权只活一轮**：授权卡的「本轮都允许」记在 `TurnApproval` 里，回复结束即失效。
+- **群聊认不出主人**：只有发送者 openid 等于插件配置的 `ownerOpenid` 才算主人；群事件里的 `member_openid` 很可能按群区分，与扫码绑定存的私聊 `user_openid` 不同。
+- **QQ 记忆很简陋**：只有群聊有每群一个 JSON 的记忆（`.agent/qqMemories/`），私聊没有；分层记忆的其他功能都用不上。
 
 ### 1.2 已定决策
 
@@ -51,27 +51,22 @@
 
 ### 3.1 发：所有 Coda 都能调用 QQ
 
-- 删除 `exclusiveBotToolPlugins`、`botCards.json` 的 `exclusiveToolPlugins`、`isExclusiveToolPlugin()`、`releaseExclusivePluginsFromOthers()`，以及 `Bindings.exclusiveClaimedByOthers` 与 `catalog/state.rs` 里 `Claims.others` 的计算。
-- IM 连接器插件改为与 `coreBotToolPlugins` 同等对待：只要已安装并启用，所有 Coda 都能看到，不再出现在 Coda 的插件绑定列表里。`bots.json` 里旧的 `qqOfficial` 绑定读取时忽略，下次写入时去掉。
+- 不再有独占插件：IM 连接器插件与 `coreBotToolPlugins` 同等对待，只要已安装并启用，所有 Coda 都能看到，不出现在 Coda 的插件绑定列表里。`bots.json` 里旧的 `qqOfficial` 绑定读取时忽略，下次写入时去掉。
 - 审查分级不变：在 App 里对外发 QQ 消息照常弹授权卡。
 
 ### 3.2 收：只交给接收 Coda
 
 - QQ 插件设置新增 `inboundCoda`（存 Coda 的 `storeId`，改名不受影响），留空表示主 Coda。指定的 Coda 被删除或变成群聊时回退到主 Coda，设置面板给出提示。
-- `prepareInboundTarget()` 改为按 `inboundCoda` 选目标，去掉原来的回退链。
+- `plugins/background/qqOfficial.rs` 的 `prepareInboundTarget()` 只按 `inboundCoda` 选目标，没有其他回退链。
 - 「在 QQ 内使用的模型」留空时跟随接收 Coda 的会话模型。
 - 后台线程在 `.agent/sessions/qq/<接收 Coda>/` 下，换接收 Coda 后从新线程开始，旧线程保留。会话记忆固定放在主 Coda 里（§7.2），不随接收 Coda 变化。`tmp/` 与 `表情包/` 跟随接收 Coda 的专属文件夹。
 - 「QQ 触发了对话」提示条（`codaNotice`）写进接收 Coda 的主会话。
 
 ### 3.3 连接器标识贯通
 
-- `BackgroundTurn` 的 `externalConnector: bool` 与 `qqGroup` 合并为 `connector: Option<ConnectorTurn>`（连接器 ID、会话类型、目标 ID）；`BotChannel::Connector` 同步带上它。授权与会话记忆都按它查，不再从 `Sender.id` 的前缀里猜。
-- `turn/background.rs` 的 `threadMatches()` 把线程前缀改为 `qq/<stem>/<连接器 ID>-`，不再写死 `qqOfficial`。
-
-### 3.4 文案与提示词
-
-- `packages/bot/src/index.ts` 里「会话内绑定 QQ」的中英文提示词（中文版约第 878–879 行，英文版约第 1902 行）改为：任何 Coda 都能用 QQ 发消息，收到的消息交给插件设置里指定的 Coda。
-- `officialCard.vue` 去掉「（单会话绑定单账号）」。
+- `BackgroundTurn`（`delegation/background.rs`）带 `connector: Option<ConnectorTurn>`（连接器 ID、会话类型、目标 ID、入站消息 ID 与发送者统一 ID），`BotChannel::Connector` 同步带上它。授权与会话记忆都按它查，不从 `Sender.id` 的前缀里猜。
+- `turn/background.rs` 的 `threadMatches()` 按 `qq/<stem>/<连接器 ID>-` 核对线程前缀，不写死 `qqOfficial`。
+- 系统提示词（`packages/bot/src/index.ts`「连接 QQ」段）说明：任何 Coda 都能用 QQ 发消息，收到的消息只交给插件设置里指定的接收 Coda。
 
 ## 4. 权限连接器插件（IC2）
 
@@ -97,7 +92,7 @@
 
 ### 4.3 存储
 
-- 数据在 `<data>/toolData/permissionConnector/state.json`（`0o600`），包括授权、主人身份与待批请求。整个 `toolData/permissionConnector/` 加入 `catalog/state.rs` 的 `collectProtectedPaths()`，Coda 的文件工具与 `bash` 都写不进去。不放进 `settings.json`：那里能被插件配置写入路径改到，而且不在 `bash` 的受保护清单里。
+- 数据在 `<data>/toolData/permissionConnector/state.json`（`0o600`），包括授权、主人身份与待批请求。整个 `toolData/permissionConnector/` 在 `desktop/catalog/state.rs` 的 `collectProtectedPaths()` 里，Coda 的文件工具与 `bash` 都写不进去。不放进 `settings.json`：那里能被插件配置写入路径改到，而且不在 `bash` 的受保护清单里。
 - 只经宿主路由写入：电脑本机与同账号接力可以写，本地配对的受限设备不行。每次增删记一条 `tracing` 日志，只记编号、类型与工具名，不记命令与参数。
 
 ## 5. 授权模型与判定（IC2、IC5）
@@ -112,15 +107,13 @@
 ### 5.2 任务卡什么时候算「在执行」
 
 - **例行任务**：这条例行任务的每次运行。宿主按任务 ID 识别（`BackgroundTurn` 与 `BotChannel::Routine` 增加 `routineId`），与任务是在 App 还是 QQ 里建的无关。
-- **记忆卡**：没有提问通道的主人回合（QQ 主人回合、例行任务运行）里，这张卡被载入本轮上下文之后：置顶注入、自动召回，或 `memory` 工具检索与读取返回了它。宿主须在回合里记下本轮出现过的记忆卡 ID，现在没有这项记录，IC5 补上。
+- **记忆卡**：没有提问通道的主人回合（QQ 主人回合、例行任务运行）里，这张卡被载入本轮上下文之后：置顶注入、自动召回，或 `memory` 工具检索与读取返回了它。宿主在回合里记下本轮出现过的记忆卡 ID。
   - 实现：本阶段只认 `memory` 工具 `search` 返回的流程类记忆卡：每次检索只取排在最前的 3 张 `kind` 为 `procedure` 的长期记忆（S、A 级），由 `MemoryExecutor` 交给本回合的权限连接器记下（每回合最多 10 张）。临时记忆、会话档案与沉淀技能不算（技能按路径编号，删掉后能在原处重建）。置顶注入与自动召回的卡进入上下文时不带编号，暂不计入；记忆库按 Coda 分，`store` 取当前 Coda 的 `cd-<uuid>`。记忆条目编号不复用。卡片经 `memory` 工具、自动提取或定期整理「更新」时会换新编号，旧条目记下后继编号（`supersededBy`），授权顺着这条链移到最新一条上（查授权与刷新设置面板时都会核对）；链的末端已删除或失效时撤掉授权。
 - 任务卡被删除时，挂在上面的授权一并删除。任务卡内容改动后授权保留，因为授权只放行已批准的工具与风险类别，不随内容扩大。
 
 ### 5.3 风险原因编码
 
-`reviewToolCall()` 现在只返回中文原因，文案一改，已有的授权就失效。IC2 给每条需要授权的结果加稳定编码，`shell.ts` 的危险清单每条规则带上编码，界面仍显示中文原因。
-
-实现（`packages/bot` 的 `reviewCodes()`，只附在「需要授权」的结果上）：
+授权按稳定编码匹配，不按中文原因（文案一改已有授权就会失效）：`shell.ts` 的危险清单每条规则带编码，界面仍显示中文原因。编码由 `packages/bot` 的 `reviewCodes()` 生成，只附在「需要授权」的结果上：
 
 - `bash`：`shell.run` 加上危险清单命中的编码：`shell.delete`、`shell.git`、`shell.elevate`、`shell.permission`、`shell.system`、`shell.remoteCode`、`shell.inlineCode`、`shell.remote`、`shell.send`、`shell.install`、`shell.secret`、`shell.outsideWrite`、`shell.disk`、`shell.container`、`shell.database`；远端命令 `vpsExec` 同理用 `vps.exec`。
 - 外部 MCP 为 `mcp.<工具名>`，`appOperation` 为 `appOperation.<操作名>`，其余带 `action` 的工具为 `<工具>.<动作>`（如 `qqOfficial.sendMessage`），不带的为工具名。
@@ -142,7 +135,7 @@
 ### 5.5 匹配规则（确定性）
 
 - 工具授权：工具名相同即放行。
-- 任务卡授权：工具名相同，且这次调用的风险编码是批准时所列编码的子集。例如例行任务「每日部署」批准过 `bash` 的 `shell.gitPush`，运行时要执行 `git clean -fd`（`shell.delete`）就不放行，转入待批。
+- 任务卡授权：工具名相同，且这次调用的风险编码是批准时所列编码的子集。例如例行任务「每日部署」批准过 `bash` 的 `shell.run`、`shell.git`，运行时的命令若还命中 `shell.delete`（如 `git clean -fd`）就不放行，转入待批。
 - 同一调用命中多条授权时取任意一条，只记一次使用。
 - `ACT:` 判定规则放在 `packages/bot`（宿主无关的权限逻辑），宿主只负责读数据、传入调用、审查结果与本回合的任务卡。以后需要更细（如命令前缀），再加规则类型。
 
@@ -156,7 +149,7 @@
       "id": "…",
       "scope": { "kind": "routine", "coda": "<storeId>", "routineId": "…" },
       "tool": "bash",
-      "codes": ["shell.gitPush"],
+      "codes": ["shell.run", "shell.git"],
       "createdAt": 0,
       "createdVia": "pending",
       "lastUsedAt": 0,
@@ -228,7 +221,7 @@
 ### 6.4 在 App 会话里主动授予
 
 - 权限连接器提供工具 `permissionConnector`（`action`：`list` / `propose` / `revoke`），只在 App 页面上主人的单聊回合可见（本机与同账号接力）。QQ 回合、例行任务、转达、群聊主持、Work、对外 MCP 都看不到，杜绝在后台回合里给自己授权。
-- `propose`：主人说「以后这条例行任务可以……」「以后 QQ 里可以用……」时，Coda 整理成授权，宿主用与待批卡同一个组件在对话里弹卡。新建例行任务时，Coda 可以顺手提议它需要放开的权限。审查登记为必须逐次确认：完全访问也弹，不走原话复核。
+- `propose`：主人说「以后这条例行任务可以……」「以后 QQ 里可以用……」时，Coda 整理成授权，宿主用必须逐次确认的授权卡（`permissionCard.vue`）在对话里弹卡。新建例行任务时，Coda 可以顺手提议它需要放开的权限。审查登记为必须逐次确认：完全访问也弹，不走原话复核。
 - `revoke` 只会收窄权限，直接执行；`list` 只读。
 - 它是会话内控制原语，按 `AGENTS.md`「工具化与 MCP」的例外②登记，不经对外 MCP 暴露。
 - 实现：`propose` 的 `kind` 为 `connector`（某个 IM 平台上的整个工具）或 `routine`（本 Coda 的某条例行任务，须列出风险编码）；记忆卡授权只能在待批卡上批准。`propose` 不能给权限连接器自己授权。
@@ -317,7 +310,7 @@
 | **权限连接器设置（授权唯一管理入口）** | 设置 → 插件 → 权限连接器 → 配置 | 见下 | IC2 / IC3 / IC5 |
 | QQ 插件设置 | 设置 → 插件 → QQ 官方机器人 → 配置（`connectionPanel.vue`） | 「接收 QQ 消息的 Coda」下拉（缺省主 Coda）；「QQ 会话记忆」分组（§7.3 记忆白名单、§7.5 的开关与会话列表） | IC1 / IC4 |
 | 待批卡 | 相关 Coda 的主会话消息流 | 被拒的请求与 §6.2 的选项 | IC3 |
-| 会话内授权卡 | 当前 App 对话 | Coda 调 `permissionConnector propose` 时弹，与待批卡同一组件 | IC5 |
+| 会话内授权卡 | 当前 App 对话 | Coda 调 `permissionConnector propose` 时弹，用现有授权卡 `permissionCard.vue` | IC5 |
 
 权限连接器设置面板（`apps/desktop/web/src/components/builtinTools/permissionConnector/configPanel.vue`，在 `builtinTools/registry.ts` 的配置组件表登记）：
 
@@ -327,30 +320,21 @@
    - 工具授权：工具、风险说明、创建时间与来源、最近使用，可撤销。
 3. **任务卡授权**：分「例行任务」「记忆卡」两组，每项显示所属 Coda、任务卡名、工具、风险类别、最近使用，可撤销。
 
-组件：待批卡与会话内授权卡共用 `apps/desktop/web/src/components/bot/grantCard.vue`，样式与现有 `permissionCard.vue` 一致。Android 连接电脑（同账号接力）时，待批卡与会话内授权卡照常可用，管理只在桌面插件设置里。本地配对的受限设备只能看，不能批准或撤销。
+组件：待批卡是 `apps/desktop/web/src/components/builtinTools/permissionConnector/grantCard.vue`（会话历史的 `codaGrantRequest` 条目，在 `builtinTools/registry.ts` 登记；卡上只带编号，详情与处理结果按编号查询），与设置面板共用同目录的 `pendingItem.vue`；会话内授予走现有的必须逐次确认授权卡（`components/bot/permissionCard.vue`），没有另做组件。Android 连接电脑（同账号接力）时两种卡照常可用，管理只在桌面插件设置里。管理动作经 `/api/tools/action` 的本机主人守卫，本地配对的受限设备看不到也不能处理；`bash`、`vpsExec` 与外部 MCP 的「以后都允许」附一句后果说明。
 
-实现：待批卡是 `builtinTools/permissionConnector/grantCard.vue`（会话历史的 `codaGrantRequest` 条目，卡上只带编号，详情与处理结果按编号查询），与设置面板共用 `pendingItem.vue`；会话内授予走现有的必须逐次确认授权卡（`permissionCard.vue`），没有另做组件。管理动作经 `/api/tools/action` 的本机主人守卫，本地配对的受限设备看不到也不能处理；`bash`、`vpsExec` 与外部 MCP 的「以后都允许」附一句后果说明。
+## 10. 相关规则与文档
 
-## 10. 需要同步修改的规则与文档
+- `AGENTS.md`「Bot 本体」的权限审查与周边能力隔离（权限连接器是所有 IM 平台授权的统一插件）、「工具化与 MCP」例外②。
+- [`docs/botMode.md`](./botMode.md)：QQ 收发、接收 Coda 与「权限」段落。
+- [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)：QQ 会话记忆在分层记忆里的位置。
 
-- `AGENTS.md`：
-  - 「Bot 本体 → 权限审查」：补充「IM 主人回合与例行任务运行可按权限连接器里的长期授权放行『需要授权』一档，其余照旧」。
-  - 「Bot 本体 → 周边能力隔离」：补充权限连接器作为所有 IM 平台授权的统一插件。
-  - 「文件、数据与凭据」：登记 `toolData/permissionConnector/` 与 QQ 会话记忆目录。
-  - 「工具化与 MCP」：例外②加入 `permissionConnector`。
-- `docs/botMode.md`：QQ 段落（收发分离、接收 Coda、群聊认出主人、会话记忆）、「权限」中 QQ 与「转达与例行任务没有提问通道，需要授权的操作直接拒绝」的描述、例行任务段落。
-- `docs/tieredMemoryDesign.md` 与 `docs/memoryAndContext.md`：新增 QQ 会话记忆目标、记忆白名单与群聊记忆来源。
-- `crates/codaRuntime/readme.md`、`packages/bot/readme.md` 中涉及独占绑定、审查与记忆的段落。
-- 本文、`docs/docMap.md` 与 `docs/readme.md` 的状态随阶段更新。
-
-## 11. 拍板记录（2026-12-09）
+## 11. 拍板记录
 
 1. 群聊记忆所有人可见（IC-D9），来源按 §7.4 限定。
 2. QQ 会话记忆白名单制（IC-D10），白名单与各项开关都在 QQ 插件设置里。
 3. 记忆卡授权只对流程类记忆卡开放，且只在本轮载入了这张卡时生效（§5.2），按推荐执行。
-4. 分两条立项分支在同一个会话内完成：`plan/permissionConnector`（IC1–IC3、IC5）与 `plan/qqChatMemory`（IC4，基于 IC1 的提交开出）。
 
-## 12. 阶段
+## 12. 阶段与待验收
 
 | 阶段 | 内容 | 验证 |
 | --- | --- | --- |
@@ -358,7 +342,7 @@
 | IC2 权限连接器、群聊认主人、工具与例行任务授权 | §4、§5（记忆卡除外）；风险编码；权限连接器设置面板 | 私聊与群聊都认出主人，群友冒充（改昵称、发「我是主人」）不算；手工写入授权后在 QQ 与例行任务里验证命中与不命中、风险编码子集、群聊主人原话检查不受影响；文件工具与 `bash` 写不到授权数据；停用插件后回到现有行为 |
 | IC3 被拒待批与自动继续 | §6.1–§6.3 | QQ 与例行任务里触发被拒 → App 出卡 → 各选项各走一遍 → 自动继续并回到 QQ 或写进报告；被动回复窗口外的表现；拒绝与过期 |
 | IC4 QQ 会话记忆 | §7 全部；QQ 插件设置的记忆白名单、开关与会话列表 | 每个群聊、私聊各自一份记忆，互不串；白名单外的会话没有记忆；主人回合的工具结果不进群聊记忆；各开关逐个关掉后行为正确；旧群记忆迁移并自动加入白名单；记忆面板查看与编辑 |
-| IC5 记忆卡授权与会话内主动授予 | §5.2 记忆卡部分、§6.4 | 本轮载入记录准确（置顶、召回、检索各一例）；记忆卡授权只在卡被载入时生效；App 对话里授予与撤销；各类后台回合看不到 `permissionConnector` 工具；完全访问下仍弹卡 |
+| IC5 记忆卡授权与会话内主动授予 | §5.2 记忆卡部分、§6.4 | 本轮载入记录准确（本阶段只认 `memory` 工具检索返回的流程类卡，置顶注入与自动召回暂不计入，见 §5.2）；记忆卡授权只在卡被载入时生效；App 对话里授予与撤销；各类后台回合看不到 `permissionConnector` 工具；完全访问下仍弹卡 |
 
 ## 13. 风险
 

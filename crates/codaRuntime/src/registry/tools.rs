@@ -1,10 +1,6 @@
 //! 一份原生宿主工具注册与执行器，同时供 Coda/Work 原生回合与对外 `/mcp` 复用。
-//!
-//! 迁移自：
-//! - `apps/desktop/server/src/agent/tools/index.ts`（`runtimeInfo`、`workspaceFiles`、文档四件套、应用操作声明）
-//! - `apps/desktop/server/src/utils/bot/harness.ts`（`listProjects`、`openInHarness`）
-//! - `apps/desktop/server/src/utils/bot/workbench.ts`（`workbench`）
-//! - `apps/desktop/server/src/utils/mcp/tools.ts`（`getAppState`、`openProject`、`getSettings`、`updateSettings`、`runAgent` 声明）
+//! 含 `runtimeInfo`、`workspaceFiles`、文档四件套、应用操作、`listProjects`、`openInHarness`、`workbench`、
+//! `getAppState`、`openProject`、`getSettings`、`updateSettings` 与 `runAgent`。
 use super::control::PageControl;
 use crate::{
     approval::ApprovedCall,

@@ -35,6 +35,7 @@
       @event="receiveAgentEvent"
       @sent="updateConversationName(item, $event)"
       @busy="setConversationBusy(item, $event)"
+      @forked="openForkedConversation"
       @settled="emit('turnSettled')" />
   </section>
 </template>
@@ -103,6 +104,7 @@ const loading = ref(false);
 const historyLoading = ref(false);
 const initialized = ref(false);
 let requestId = 0;
+let selectingRequest = false;
 let nextConversationKey = 0;
 const conversationRefs = new Map<number, InstanceType<typeof conversation>>();
 const conversationRefSeq = ref(0);
@@ -224,16 +226,37 @@ function setSessionFile(item: OpenConversation, file: string) {
   }
 }
 
+function openForkedConversation(session: AgentConversation) {
+  if (!history.value.some(entry => entry.file === session.file)) {
+    history.value.unshift({
+      file: session.file,
+      name: session.name,
+      modified: new Date().toISOString(),
+      messageCount: session.messages.length,
+      archived: session.archived,
+    });
+  }
+  showConversation(session);
+  initialized.value = true;
+}
+
 async function newConversation() {
-  if (loading.value || historyLoading.value) return;
   const directory = scope.directory();
   if (!directory) return toast.warning("请先打开项目");
   // Harness：新对话先只在本页开一个空白草稿，发出第一条消息时才由后端建档并出现在左栏；还没发过的草稿再点新建时直接回到它。
+  // 本地切换草稿不发网络请求，不应因后台历史列表刷新或切换旧会话中的读取而被静默拦下。
   if (scope.surface === "harness") {
+    if (loading.value && !historyLoading.value) {
+      if (!selectingRequest) return;
+      requestId++;
+      loading.value = false;
+      selectingRequest = false;
+    }
     showConversation(null);
     initialized.value = true;
     return;
   }
+  if (loading.value || historyLoading.value) return;
   const currentRequest = ++requestId;
   loading.value = true;
   try {
@@ -319,6 +342,7 @@ async function selectConversation(file: string) {
   }
   const currentRequest = ++requestId;
   loading.value = true;
+  selectingRequest = true;
   try {
     const session = await readConversation(directory, file);
     if (currentRequest !== requestId) return;
@@ -327,7 +351,10 @@ async function selectConversation(file: string) {
   } catch (error) {
     if (currentRequest === requestId) toast.error(error instanceof Error ? error.message : "读取对话失败");
   } finally {
-    if (currentRequest === requestId) loading.value = false;
+    if (currentRequest === requestId) {
+      loading.value = false;
+      selectingRequest = false;
+    }
   }
 }
 
@@ -518,6 +545,7 @@ watch(() => scope.directory(), directory => {
   stopAll();
   dismissArchiveToast();
   requestId++;
+  selectingRequest = false;
   history.value = [];
   conversations.value = [];
   busyKeys.value = new Set();

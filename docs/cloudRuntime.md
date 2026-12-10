@@ -18,7 +18,7 @@
 | `CODA_RELAY_TICKET_SECRET` | 浏览器接力入口必填。64 位十六进制密钥，与中继服务 `apps/relay` 的 `RELAY_TICKET_SECRET` 相同，用于 AES-256-GCM 密封进入与浏览器票据；未配置时 `/relay/open` 返回 503，其余接口不受影响 |
 | `CODA_CLOUD_SECRET` | 必填，与对象存储无关。固定的 64 位十六进制随机密钥（32 字节），用于加密私有记录；可用 `openssl rand -hex 32` 生成一次并安全保管，不要复用 R2 密钥或写入仓库、镜像、日志 |
 | `CODA_CLOUD_QUOTA_BYTES` | 每用户素材配额，默认 1 GiB；预留中及待清理文件仍占用配额 |
-| `CODA_CLOUD_GENERATION_ENABLED=1` | 显式启用媒体生成，默认关闭；启用时必须配置下载来源，不再读取旧供应商列表或用户手工凭据 |
+| `CODA_CLOUD_GENERATION_ENABLED=1` | 显式启用媒体生成，默认关闭；启用时必须配置下载来源，不再读取旧供应商列表或用户手工凭据。Rust 网关 MVP 阶段 `/tasks/generate` 一律返回 501，该开关暂不生效 |
 | `CODA_CLOUD_DOWNLOAD_ORIGINS` | 生成素材可下载的精确 HTTPS 来源，以逗号分隔；启用生成时必填，不跟随重定向 |
 | `CODA_CLOUD_TEXT_ENABLED=1` | 启用文本对话与 Agent 推理（默认 `1` 启用，设为 `0` 可关闭）；模型目录由 SSO 返回 |
 | `CODA_S3_ENDPOINT` | 必填。S3 兼容服务根地址；必须是 HTTPS 根路径，本机允许 loopback HTTP；不得包含凭据、查询参数或子路径。Cloudflare R2 使用 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`，辖区域 Bucket 使用 `https://<ACCOUNT_ID>.<jurisdiction>.r2.cloudflarestorage.com`（`eu`、`fedramp`、`us`） |
@@ -33,7 +33,7 @@
 
 ### 音乐辅助接口
 
-本服务仅以当前已认证的会话调用远端身份接口及提供 B 站公开视频音频提取辅助，不在本地配置上游站点密钥。音乐功能开关（`CODA_SIFENG_ENABLED`、`CODA_BILIBILI_ENABLED`、`CODA_NETEASE_API_BASE` 等）由 `@coda/music-server` 读取，见 [`packages/musicServer/readme.md`](../packages/musicServer/readme.md)。历史伙伴音乐任务只查不重发；新任务的伙伴专用来源上传和作品引用暂不开放。
+本服务仅以当前已认证的会话调用远端身份接口及提供 B 站公开视频音频提取辅助，不在本地配置上游站点密钥。音乐功能开关（`CODA_SIFENG_ENABLED`、`CODA_BILIBILI_ENABLED`、`CODA_NETEASE_API_BASE` 等）由 `@coda/music-server` 读取，见 [`packages/musicServer/readme.md`](../packages/musicServer/readme.md)。Rust 新后端不迁移旧 `/api/sso/music/*` 伙伴接口：音乐伙伴始终报告未配置，`/music/connection/start` 返回 503「音乐伙伴连接暂未开放」；历史伙伴音乐任务不重发，伙伴接口关闭期间经伙伴的查询同样返回 503。
 
 ### Cloudflare R2（主要目标）
 
@@ -160,17 +160,17 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | --- | --- |
 | 公共状态 | `GET /status` |
 | 登录（OIDC BFF） | `GET /auth/login`、`GET /auth/callback`、`POST /auth/commit`、`GET /auth/me`、`POST /auth/logout` |
-| 权益 | `GET /account/entitlement`，返回 SSO 给出的当前租户权益 |
-| 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`POST /relay/toggle`；断开接力的 `/api/cloud/relay/exit` 由中继服务 `apps/relay` 处理（详见[跨端接力](./crossDeviceHandoff.md)） |
+| 权益 | `GET /account/entitlement`，经同一会话锁以刷新令牌换取 `aud=codaGateway` 访问令牌（遇旧会话 `400 invalid_target` 转重新登录）并调用网关 `GET /v1/models` 返回当前租户可用模型及 `coda` 扩展元数据投影 |
+| 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`POST /relay/toggle`（按 SSO `/api/meta` 的 `relay.mode` 支持 `worker` 与 `server` 两种模式）；断开接力的 `/api/cloud/relay/exit` 由中继服务 `apps/relay` 处理（详见[跨端接力](./crossDeviceHandoff.md)） |
 | 用户设置 | `GET /api/settings/get`、`PUT /api/settings/save`（由 `apps/lite/server` 复用同源身份中间件提供） |
 | 素材读取 | `GET /assets/read`（Coda Cloud 生成产物预览签名或转发下载） |
-| 媒体目录 | `GET /media/models` |
-| 任务 | `POST /tasks/generate`、`POST /tasks/status`、`POST /tasks/cancel`、`POST /tasks/recover`、`GET /tasks/list`、`GET /tasks/get` |
+| 媒体目录 | `GET /media/models`（Rust 网关 MVP 阶段返回空列表，待二期开放线上媒体接口后恢复） |
+| 任务 | `POST /tasks/generate`（MVP 阶段返回 501 明确提示暂未开放）、`POST /tasks/status`、`POST /tasks/cancel`、`POST /tasks/recover`、`GET /tasks/list`、`GET /tasks/get` |
 | Coda Cloud 会话 | `POST /lite/session`（按用户派生固定 UUID 幂等返回唯一的 `Coda 轻量版` 线上工程 `projectId`，仅限 Web 渠道） |
 | 文本对话 | `GET /chat/models`、`POST /chat/send`、`GET /chat/list`、`GET /chat/status` |
-| 音乐来源（桌面调用） | `POST /music/connection/{start,disconnect}`、`POST /music/bilibili/{resolve,extract}` |
+| 音乐来源（桌面调用） | `POST /music/connection/{start,disconnect}`（伙伴连接暂未开放，`start` 返回 503）、`POST /music/bilibili/{resolve,extract}` |
 
-本服务不提供浏览器或桌面直传对象存储的接口；R2 仅保存 Coda Cloud 异步生成产物（`kind:"generated"`，24 小时后由定时清理删除）与内部音乐提取写入（`bilibiliSources.ts`）。
+本服务不提供浏览器或桌面直传对象存储的接口；R2 仅保存 Coda Cloud 异步生成产物（`kind:"generated"`，24 小时后由定时清理删除）与内部音乐提取写入（`src/utils/music/bilibiliSources.ts`）。
 
 ### 工程来源与能力矩阵
 
@@ -230,7 +230,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## 持久任务与恢复
 
-队列状态、原请求摘要、请求标识和结果存入 SQLite。相同用户的相同 requestId 与相同内容返回原记录；内容不同返回 409，不建立第二次调用。已结束的请求也不自动重提。
+MVP 阶段新任务提交返回 501，以下规则用于历史任务的查询、取消与恢复，二期开放线上媒体接口后同样适用于新提交。队列状态、原请求摘要、请求标识和结果存入 SQLite。相同用户的相同 requestId 与相同内容返回原记录；内容不同返回 409，不建立第二次调用。已结束的请求也不自动重提。
 
 - `queued` 尚未越过付费调用边界，重启后可继续处理；在调用模型前以事务持久化 `running`。提交阶段尚未记录 `upstreamTaskId` 时，上游真实 HTTP 4xx（429 除外）标记为明确拒绝 `upstreamRejected`，任务记为 `failed`，并将脱敏后的拒绝原因摘要（前 200 字，剔除疑似令牌与 URL）写入密封任务 `result`，供客户端与桌面节点直接展示。
 - 网络异常、超时、429、5xx、进程重启后残留的 `running` 和轮询阶段的临时失败保持 `unknown`，向客户端返回“生成结果待确认，请勿重复提交”，不假设未扣费、自动重发付费 POST 或伪造成功。启动恢复保留原请求和已报告的上游任务 ID；只有带 `upstreamTaskId` 的异步视频任务会自动按原任务只查恢复，无上游 ID、旧供应商任务或用户取消而 `recoveryBlocked` 的任务不自动重发或恢复。
@@ -241,15 +241,15 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## 文本会话与轻量网页
 
-文本对话不再读取 `accountText` 或单独配置的文本 Origin/模型列表。每次调用都按当前登录会话刷新权益，取部署声明和 `modelIds` 的交集，并以登录会话 Access Token 请求在线模型网关 `/v1`（`CODA_GATEWAY_ORIGIN`）。凭据不进入页面、响应、日志、localStorage 或普通设置；旧手工 `credentials` 表已由 `user_version=6` 删除。退出登录会先中止该会话的在途请求。
+文本对话不再读取 `accountText` 或单独配置的文本 Origin/模型列表。每次调用都按当前登录会话刷新权益（网关 `/v1/models` 条目经 `dedupAndSortGatewayModels` 按 `isPrimary` 去重排序，并校验每个条目的 `modelSpec`），并以登录会话 Access Token 请求在线模型网关 `/v1`（`CODA_GATEWAY_ORIGIN`）。已保存的旧 `<模型 ID>@<UUID>` 只在内存经 `resolveOnlineModelId` 回退到主条目，找不到时返回 400 `model_not_found`「模型已下线，请重选」。凭据不进入页面、响应、日志、localStorage 或普通设置；旧手工 `credentials` 表已由 `user_version=6` 删除。退出登录会先中止该会话的在途请求。
 
-`POST /chat/send` 接收 `{ projectId, requestId, modelId, prompt }`，返回已持久化记录；`GET /chat/status` 按 projectId、requestId 查询。原请求、回复与 `sessionId` 使用服务端密钥加密，按用户和项目隔离。相同用户、requestId 和 requestHash 返回原记录，内容冲突返回 409；后台先验证提交者、工程归属和模型权益，再发送一次纯文本、非流式请求。跨过模型调用边界后的网络异常或进程中断保持 unknown，不自动重发，当前不会自动查询或找回未知文本结果。
+`POST /chat/send` 接收 `{ projectId, requestId, modelId, prompt }`，返回已持久化记录；`GET /chat/status` 按 projectId、requestId 查询。原请求、回复与 `sessionId` 使用服务端密钥加密，按用户和项目隔离。相同用户、requestId 和 requestHash 返回原记录，内容冲突返回 409；后台先验证提交者、工程归属和模型权益，再按条目声明的协议（OpenAI 系列、`anthropic-messages` 或 `google-generative-ai`）发送一次纯文本、非流式请求。网关明确 4xx 拒绝或带 `X-Coda-No-Charge` 时记为 `failed`，保存经 `mapGatewayErrorMessage` 映射的错误文案（免扣费时附「本次未扣费，可重试」）；其余跨过模型调用边界后的网络异常或进程中断保持 unknown，不自动重发，当前不会自动查询或找回未知文本结果。
 
 `aiRequests` 表为历史保留；桌面文本生成直接经在线 `/v1` 网关。
 
 ACT：非流式对话每用户最多同时执行 1 条、保留 10000 条记录；上下文取当前项目最近 20 条成功记录，历史最多 64000 字符，输入最多 32000 字符，输出请求上限 4096 token。非流式 `chat/send` 仍不提供多模态、工具调用或流式分支，Agent SSE 能力以各文本模型的部署声明为准，未声明 `streaming`/`toolCalls` 时不从模型名反推，也不自动换模型。
 
-线上 Web 的 Coda Cloud 页面（`apps/desktop/web/src/components/bot/liteCoda.vue`）只有一个会话：文本对话走 `/chat/*`，图片、视频与音乐只传提示词走 `/tasks/generate`，打开时经 `/chat/list` 与 `/tasks/list` 取最近 100 条记录并轮询未完成项；不提供参考素材、首尾帧或完整客户端的多模态参数，也不在浏览器本地保存待确认请求。账号切换由上方跨标签页会话规则整页重载。
+线上 Web 的 Coda Cloud 页面（`apps/desktop/web/src/components/bot/liteCoda.vue`）只有一个会话：文本对话走 `/chat/*`；图片、视频与音乐只传提示词走 `/tasks/generate`，且只在 `/media/models` 返回可用模型时才显示对应模式（MVP 阶段为空，因此只有文本）；打开时经 `/chat/list` 与 `/tasks/list` 取最近 100 条记录并轮询未完成项；不提供参考素材、首尾帧或完整客户端的多模态参数，也不在浏览器本地保存待确认请求。账号切换由上方跨标签页会话规则整页重载。
 
 ## 当前容量与运维边界
 

@@ -1,5 +1,4 @@
 //! 设备保密与受限设置保护、Magpie 临时选择清理、节点菜单清理。
-//! 行为对齐 `apps/desktop/server/src/lib/restrictedSettings.ts`、`utils/desktop/magpieBridge.ts` 与 `utils/conf/index.ts`。
 use super::store::StoreError;
 use crate::{
     approval::{redactSecrets, secretKey, truthy},

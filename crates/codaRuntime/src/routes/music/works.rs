@@ -1,4 +1,4 @@
-//! 本地已完成音乐作品清单，对照 `apps/desktop/server/src/utils/desktop/media.ts` 的 `listDesktopLocalMusicWorks`。
+//! 本地已完成音乐作品清单。
 //! 只读取工作区 `.coda/tasks.json` 中已持久化的已完成音频任务，按 14 天有效窗口筛选并按创建时间倒序返回。
 use super::{
     super::{

@@ -58,13 +58,18 @@ const altGraphTypes = !/mac/i.test(navigator.platform);
 
 /** 按键对应当前生效的哪条命令；输入法组字、AltGr 打字符与终端、编辑区自己的组合键不算。终端据此把应用快捷键放行给宿主。 */
 export function matchAppShortcut(event: KeyboardEvent): AppShortcutSpec | undefined {
-  if (event.isComposing || event.keyCode === 229 || (altGraphTypes && event.getModifierState?.("AltGraph"))) return;
+  if (event.isComposing || (event.keyCode === 229 && !event.metaKey && !event.ctrlKey) || (altGraphTypes && event.getModifierState?.("AltGraph"))) return;
   if (event.key === "Control" || event.key === "Shift" || event.key === "Alt" || event.key === "Meta") return;
   const bindings = appShortcutBindings.value;
   for (const binding of appShortcutCandidates(event)) {
     const spec = specs.find(item => isAppShortcutAvailable(item) && getShortcutBindings(bindings[item.id as AppShortcutId]).includes(binding));
     if (spec) return leftToFocus(binding, event.target) ? undefined : spec;
   }
+}
+
+/** 交互卡片等局部容器阻断单键画布快捷键，但放行已命中的全局与模块应用快捷键（如 ⌘N、⌘K、⌘B、⌘,）。 */
+export function stopPropagationUnlessAppShortcut(event: KeyboardEvent) {
+  if (!matchAppShortcut(event)) event.stopPropagation();
 }
 
 function onKeydown(event: KeyboardEvent) {

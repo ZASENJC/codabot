@@ -92,6 +92,10 @@ export interface CcConversation {
   generation: number;
   /** 终端已结束：会话记录按索引只读（不推送）。 */
   ended: boolean;
+  /** 当前内容取自本机缓存（主机未连接或远端记录读不到）时为缓存最近一次同步的时间（毫秒），读自远端时为 0（`TV-D20`）。 */
+  cachedAt: number;
+  /** 离线往前翻到了本机缓存还没同步到的地方（`CACHE_BEHIND`）：暂停往前翻，连上主机后恢复。 */
+  cacheBehind: boolean;
 }
 
 /** 一个子代理的会话记录（TV5）。 */
@@ -358,7 +362,7 @@ function saveHiddenHistory(list: readonly string[]) {
 function emptyConversation(terminalId: string): CcConversation {
   return {
     terminalId, path: "", entries: [], startOffset: 0, endOffset: 0, hasMore: false, meta: {}, live: null, liveSeq: 0,
-    loading: false, loadingOlder: false, error: "", generation: 0, ended: false,
+    loading: false, loadingOlder: false, error: "", generation: 0, ended: false, cachedAt: 0, cacheBehind: false,
   };
 }
 
@@ -1172,6 +1176,7 @@ export function createCcStore(remote: RemoteSession) {
       try {
         const page = await fetchPage(sessionId, state, undefined, initialPageLimit, after);
         if (conversations[sessionId] !== state || state.terminalId !== terminalId || state.ended !== ended) return;
+        state.cachedAt = page.cachedAt ?? 0;
         if (page.path !== prevPath || page.endOffset < after) {
           // 离开期间换了文件（`/clear`、`/resume`）或文件被截断重写：替换成最新末页并递增值代次
           const generation = state.generation + 1;
@@ -1224,6 +1229,11 @@ export function createCcStore(remote: RemoteSession) {
     const key = `${sessionId}|${terminalId}|${state.ended ? "ended" : "live"}`;
     const inflight = loadingPages.get(key);
     if (inflight) return inflight;
+    const hostOnline = () => {
+      const hostId = sessionById(sessionId)?.hostId;
+      return Boolean(hostId && remote.hostStates.value[hostId]?.status === "connected");
+    };
+    const onlineAtStart = hostOnline();
     state.loading = true;
     let job!: Promise<void>;
     job = (async () => {
@@ -1240,16 +1250,23 @@ export function createCcStore(remote: RemoteSession) {
           meta: mergeMeta(state.meta, page.meta),
           error: "",
           generation,
+          cachedAt: page.cachedAt ?? 0,
         });
         inspectConversationEntries(sessionId, state, true);
       } catch (error) {
-        // 新会话在首条消息之前没有会话记录：保持空列表，等推送；已结束会话确认无记录时标记为空并从左栏剔除
-        const unavailable = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE";
+        // 新会话在首条消息之前没有会话记录：保持空列表，等推送；已结束会话确认无记录时标记为空并从左栏剔除。
+        // 主机未连接又没有本机缓存：交给「未连接」提示条，不另报错
+        const code = api.errorCode(error);
+        const unavailable = code === "TRANSCRIPT_UNAVAILABLE";
         if (unavailable && state.ended && !state.entries.length) markEmptyHistory(sessionId);
-        if (!state.entries.length) state.error = unavailable ? "" : api.errorMessage(error, "读取会话记录失败");
+        if (!state.entries.length) state.error = unavailable || code === "NOT_CONNECTED" ? "" : api.errorMessage(error, "读取会话记录失败");
       } finally {
         state.loading = false;
         if (loadingPages.get(key) === job) loadingPages.delete(key);
+        // 离线读取期间主机连上了：那时 watch 因还在加载而跳过，这里补一次（有内容就向远端追平，没有就重读末页）
+        if (!onlineAtStart && state.ended && conversations[sessionId] === state && hostOnline()) {
+          void (state.path && state.entries.length ? syncDelta(sessionId) : loadPage(sessionId));
+        }
       }
     })();
     loadingPages.set(key, job);
@@ -1260,9 +1277,11 @@ export function createCcStore(remote: RemoteSession) {
     const sessionId = activeSessionId.value;
     const state = conversations[sessionId];
     if (!state || !state.hasMore || state.loadingOlder) return;
+    if (state.cacheBehind && !activeHostConnected.value) return;
     state.loadingOlder = true;
     try {
       const page = await fetchPage(sessionId, state, state.startOffset, olderPageLimit);
+      state.cacheBehind = false;
       if (page.path !== state.path) return;
       const known = new Set(state.entries.map(entry => entry.id));
       const older = tagged(page.entries, state.generation).filter(entry => !known.has(entry.id));
@@ -1270,8 +1289,9 @@ export function createCcStore(remote: RemoteSession) {
       state.startOffset = page.startOffset;
       state.hasMore = page.hasMore;
       state.meta = mergeMeta(page.meta, state.meta);
-    } catch {
-      // 往前翻失败不影响当前内容，下次滚动再试
+    } catch (error) {
+      // 往前翻失败不影响当前内容，下次滚动再试；本机缓存还没同步到这里时等连上主机再翻
+      if (api.errorCode(error) === "CACHE_BEHIND") state.cacheBehind = true;
     } finally {
       state.loadingOlder = false;
     }
@@ -1369,11 +1389,13 @@ export function createCcStore(remote: RemoteSession) {
     attachedTerminal = "";
   }
 
-  /** 终端已结束的会话：主机连着就按索引读末页（不推送）；已有缓存时保留列表仅补齐末尾增量。 */
+  /** 终端已结束的会话：主机连着就按索引读末页（不推送），没连上时读本机缓存（`TV-D20`）；已有内容时保留列表仅补齐末尾增量。 */
   function openEnded(sessionId: string) {
     resetTps(sessionId);
     const existing = conversations[sessionId];
-    if (existing?.ended && (existing.loading || existing.path)) return;
+    // 先前读的是本机缓存、现在主机连上了：从缓存末尾接着向远端追平
+    const refresh = Boolean(existing?.cachedAt && activeHostConnected.value);
+    if (existing?.ended && (existing.loading || (existing.path && !refresh))) return;
     if (existing && existing.path && existing.entries.length) {
       existing.ended = true;
       existing.terminalId = "";
@@ -1406,7 +1428,8 @@ export function createCcStore(remote: RemoteSession) {
         return;
       }
       release();
-      if (sessionId && connected && startPhase.value !== "opening") openEnded(sessionId);
+      // 中栏会话（本机索引里的）离线时也读：后端按本机缓存只读回答
+      if (sessionId && (connected || isIndexed(sessionId)) && startPhase.value !== "opening") openEnded(sessionId);
     },
     { immediate: true },
   );
@@ -1787,7 +1810,11 @@ export function createCcStore(remote: RemoteSession) {
     return key;
   }
 
+  /** 正在「打开终端」的会话（同一会话同时只续接一次）。 */
+  const openingTerminals = new Map<string, Promise<{ sessionId: string; hostId: string; terminalId: string } | undefined>>();
+
   /** 续接已结束的会话（含从远端历史发现的只读会话）：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
+
   function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
     const session = sessionById(sessionId);
     if (!session) return Promise.resolve(undefined);
@@ -1804,6 +1831,32 @@ export function createCcStore(remote: RemoteSession) {
       upload: input.upload,
       onUnsent: input.onUnsent,
     });
+  }
+
+  /**
+   * 「打开终端」（`TV-D19`）：终端开着就直接给出它；已结束的会话与远端历史会话先在原主机与目录续接（不带消息），再给出新开的终端。
+   * 主机未连接时返回 `undefined`（由调用方提示连接）。
+   */
+  function openInTerminal(sessionId: string, launch?: CcLaunchChoice): Promise<{ sessionId: string; hostId: string; terminalId: string } | undefined> {
+    // 连点或左栏与横幅同时点：同一会话只续接一次
+    const pending = openingTerminals.get(sessionId);
+    if (pending) return pending;
+    const job = openTerminalOnce(sessionId, launch).finally(() => openingTerminals.delete(sessionId));
+    openingTerminals.set(sessionId, job);
+    return job;
+  }
+
+  async function openTerminalOnce(sessionId: string, launch?: CcLaunchChoice): Promise<{ sessionId: string; hostId: string; terminalId: string } | undefined> {
+    const session = sessionById(sessionId);
+    if (!session) return undefined;
+    const terminal = terminalOf(session);
+    if (terminal && isOpen(session)) return { sessionId, hostId: session.hostId, terminalId: terminal.terminalId };
+    if (remote.hostStates.value[session.hostId]?.status !== "connected") return undefined;
+    // 没带选择（左栏菜单）时沿用这个会话上次启动选的模型与思考强度
+    const effort = harnessCcEfforts.find(item => item === session.effort);
+    const resumed = await resume(sessionId, { launch: launch ?? { model: session.model, effort } });
+    const terminalId = resumed ? sessionById(resumed)?.terminalId : undefined;
+    return resumed && terminalId ? { sessionId: resumed, hostId: session.hostId, terminalId } : undefined;
   }
 
   function select(sessionId: string) {
@@ -1839,7 +1892,7 @@ export function createCcStore(remote: RemoteSession) {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
-    select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
+    select, clearActive, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };

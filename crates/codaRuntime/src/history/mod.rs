@@ -6,13 +6,15 @@ mod legacy;
 mod native;
 mod pending;
 mod resend;
+pub mod roomMessage;
 mod storage;
 pub mod work;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use coda_kernel::{KernelError, SessionFile};
 pub use fork::{
-    ForkRange, ForkSnapshot, buildForkSnapshot, buildForkSnapshotFromRange, locateForkRange,
+    ForkRange, ForkSnapshot, ForkTarget, buildForkSnapshot, buildForkSnapshotFromRange,
+    locateConversationForkRange, locateForkRange,
 };
 pub use native::{HistoryReader, NativeTurn};
 use ring::digest::{SHA256, digest};
@@ -271,6 +273,13 @@ impl History {
         self.appendLine(&row.to_string(), self.reserved())
     }
 
+    /// 活跃 `RoomLog` 单行快速追加：保留单行转换、128 MiB 上限、`SessionFile::push` 实时校验与原子落盘，
+    /// 仅跳过 O(N) 全树 `legacy::audit` 复查（见 `botGroupChatDesign` §4.1）。
+    pub(crate) fn appendHostFast(&mut self, body: Value) -> Result<String> {
+        let row = self.hostEntry(body, self.leaf())?;
+        self.appendLineInner(&row.to_string(), self.reserved(), false)
+    }
+
     /// 供内存批量建档（如分叉快照）使用的 O(N) 追加：保留单行转换、128 MiB 上限与
     /// `SessionFile::push` 实时引用/祖先校验，仅延迟全树 `legacy::audit` 至建档完成统一执行。
     /// 已绑定磁盘时退回 `appendHost`。
@@ -313,6 +322,34 @@ impl History {
             )?;
         }
         Ok(())
+    }
+
+    /// 将当前分支回退到指定用户消息之前：在目标父节点下追加 `codaRewind` 锚点，
+    /// 使后续默认按最后一行恢复时跳过该消息及之后全部轮次，原树分支仍无损保留在文件中。
+    pub fn rewindToBefore(&mut self, entryId: &str) -> Result<()> {
+        self.writable()?;
+        if self.resend.is_some() {
+            return Err(KernelError("SESSION_BUSY"));
+        }
+        let view = self.work()?;
+        let (parent, _) = view
+            .resendAnchor(self.leaf(), entryId)
+            .map_err(|err| {
+                if err.0 == "INVALID_RESEND_TARGET" {
+                    KernelError("INVALID_REWIND_TARGET")
+                } else {
+                    err
+                }
+            })?;
+        let row = self.hostEntry(
+            json!({
+                "type": "custom",
+                "customType": "codaRewind",
+                "data": { "targetId": entryId }
+            }),
+            parent,
+        )?;
+        self.appendLine(&row.to_string(), self.reserved()).map(|_| ())
     }
 
     /// 返回原消息保存的提及。交给下一次 prompt 前，调用方照常追加本轮模型与工具选择。

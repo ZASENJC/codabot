@@ -374,7 +374,7 @@ fn duckFailure(message: &str, timedOut: bool) -> HostFailure {
     byStatus(
         if limited { 429 } else { 503 },
         format!(
-            "DuckDuckGo 搜索{kind}。{hint}也可前往「设置 → 扩展 → 插件 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。\n原因：{message}"
+            "DuckDuckGo 搜索{kind}。{hint}也可前往「设置 → 插件与 MCP → 插件市场 → 联网搜索 → 配置」，手动选择已配置密钥的 DeepSeek 或 Tavily。\n原因：{message}"
         ),
     )
 }

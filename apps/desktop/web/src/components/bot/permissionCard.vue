@@ -1,5 +1,5 @@
 <template>
-  <div class="permissionCard" role="group" :aria-label="tool.question?.title" @keydown.stop @keyup.stop>
+  <div class="permissionCard" role="group" :aria-label="tool.question?.title" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="permissionHeader">
       <icon-shield-check class="permissionIcon" :size="16" aria-hidden="true" />
       <span class="permissionText">{{ tool.question?.question }}</span>
@@ -31,10 +31,12 @@ import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import { botRequest, errorMessage } from "./botState";
 
 // 自动审查拦下的重要操作：主人在对话里允许或拒绝，回答经提问通道交回服务端，由服务端决定是否执行。
-const { tool } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
+// settleOnNotFound：只有群聊传入。卡片已被超时、取消或同伴打断结算时，作答返回 404 就直接收起；其他页面照常报错。
+const { tool, settleOnNotFound = false } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string; settleOnNotFound?: boolean }>();
 defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
 const submitting = ref<string>();
@@ -63,7 +65,13 @@ async function answer(choice: string) {
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {
-    toast.error(errorMessage(error, "提交授权失败，请重试"));
+    // 群聊竞态提交（卡片已超时、被取消或已被同伴打断）返回 404 时静默吸收并关闭卡片（botGroupChatDesign §3.1）。
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (settleOnNotFound && status === 404) {
+      if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: null });
+    } else {
+      toast.error(errorMessage(error, "提交授权失败，请重试"));
+    }
   } finally {
     submitting.value = undefined;
   }

@@ -80,7 +80,7 @@
             </label>
             <p v-if="overwriteWarning" class="notice danger" role="alert">{{ overwriteWarning }}</p>
           </fieldset>
-          <p class="modeLine">开启后为单向镜像：远端改动自动同步到本机，本机改动先进「待推回」，确认后再推回。两端都要直接改文件时，可在同步设置里改为实时双向。</p>
+          <p class="modeLine">开启时先按上面的方式对齐一次。之后两端改动只检测、不会自动同步：远端有改动时弹出提示，点「同步到本机」才拉取；本机改动列入「待推回」，点「推回远端」才推送。</p>
         </template>
       </section>
 

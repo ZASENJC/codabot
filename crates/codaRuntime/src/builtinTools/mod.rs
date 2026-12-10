@@ -8,11 +8,16 @@
 mod askUser;
 mod biliEyes;
 mod browser;
+mod browserAgent;
 #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) use browser::{
-    browserParameters, browserPrompt, browserToolDescription, normalizeHostResult as normalizeBrowserHostResult,
-    parseBrowserArgs,
-};
+pub(crate) use browser::{normalizeHostResult as normalizeBrowserHostResult, parseBrowserArgs};
+#[cfg(any(
+    feature = "science",
+    all(feature = "harness", any(target_os = "linux", target_os = "macos", windows))
+))]
+pub(crate) use browser::{browserParameters, browserPrompt, browserToolDescription};
+#[cfg(feature = "science")]
+pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
 mod exfilCard;
 pub mod ffmpeg;
@@ -123,6 +128,7 @@ pub struct BuiltinCallContext<'a> {
     pub services: &'a PluginServices,
     pub runtime: &'a Arc<PluginRuntime>,
     pub host: Option<&'a Arc<crate::desktop::DesktopHost>>,
+    pub model: Option<&'a Arc<crate::model::BoundModel>>,
     pub pages: Option<&'a Arc<PageInteractions>>,
     pub workspaceAccess: Option<&'a WorkspaceAccess>,
     pub callKind: CallKind,
@@ -603,7 +609,7 @@ pub(crate) fn textDetailsOutput(
     }))
 }
 
-fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {
+pub(crate) fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {
     toolResult(json!({
         "content": [{"type": "text", "text": format!("{} ({})", error.message, error.code.as_str())}],
         "details": {"status": error.status, "code": error.code.as_str()},
@@ -616,6 +622,7 @@ pub(crate) struct BuiltinToolExecutor {
     pub config: Arc<Map<String, Value>>,
     pub runtime: Arc<PluginRuntime>,
     pub host: Option<Arc<crate::desktop::DesktopHost>>,
+    pub model: Option<Arc<crate::model::BoundModel>>,
     pub context: Arc<TrustedContext>,
     pub pages: Arc<PageInteractions>,
     pub workspaceAccess: Option<WorkspaceAccess>,
@@ -672,6 +679,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             services: self.runtime.services(),
             runtime: &self.runtime,
             host: self.host.as_ref(),
+            model: self.model.as_ref(),
             pages: Some(&self.pages),
             workspaceAccess: self.workspaceAccess.as_ref(),
             callKind: CallKind::Tool,

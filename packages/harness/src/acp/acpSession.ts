@@ -9,30 +9,102 @@ import type {
   AcpStatusResponse,
   AcpStreamEvent,
   AcpToolCall,
+  AcpVendor,
+  AcpVendorFeatures,
+  HarnessKernelId,
 } from "@coda/contracts/harnessAcp";
 import { useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
-import * as api from "./acpApi";
+import { createAcpApi } from "./acpApi";
+import type { AcpDraft } from "./acpDrafts";
+import { applyLiveDelta, assistantTail, attachLiveTail, commitLive, dropLive, endThinkingBefore, forgetLive, liveRunStart } from "./acpLive";
+import { findEffortOption, findModelOption, isEffortOption, isModelOption, readRememberedChoice, writeRememberedChoice } from "./acpModelChoices";
 
-export const acpSessionPrefix = "acp:agy:";
 /** 左栏默认只读取最近 10 条可读 ACP 会话；点击展开后再按需读取其余会话。 */
 export const acpDefaultHistoryLimit = 10;
 export const acpExpandedHistoryLimit = 100;
 
-export function acpFileKey(sessionId: string): string {
-  return `${acpSessionPrefix}${sessionId}`;
+export const acpVendors: readonly AcpVendor[] = ["agy", "dsh"];
+/** 供应商在界面文案里的名字。 */
+export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness" };
+
+export type AcpKernelId = Extract<HarnessKernelId, `acp:${AcpVendor}`>;
+
+/** 供应商对应的中栏内核标识（`acp:<供应商>`）。 */
+export function acpKernelOf(vendor: AcpVendor): AcpKernelId {
+  return `acp:${vendor}`;
 }
 
-export function parseAcpFileKey(file: string | undefined): string | null {
-  if (!file || !file.startsWith(acpSessionPrefix)) return null;
-  const id = file.slice(acpSessionPrefix.length);
-  return id.length > 0 ? id : null;
+/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh`）。 */
+export function isAcpKernel(kernel: HarnessKernelId | undefined): kernel is AcpKernelId {
+  return acpVendors.some(vendor => kernel === acpKernelOf(vendor));
 }
 
-export function isAcpFileKey(file: string | undefined): boolean {
-  return parseAcpFileKey(file) !== null;
+// ACP 会话的文件键 `acp:<供应商>:<sessionId>`：左栏、历史、置顶与归档都以它为准，前缀同时区分供应商（两个供应商的 sessionId 互不相干）。
+function acpSessionPrefix(vendor: AcpVendor): string {
+  return `${acpKernelOf(vendor)}:`;
 }
+
+export function acpFileKey(vendor: AcpVendor, sessionId: string): string {
+  return `${acpSessionPrefix(vendor)}${sessionId}`;
+}
+
+export type AcpFileKey = { vendor: AcpVendor; sessionId: string };
+
+export function parseAcpFileKey(file: string | undefined): AcpFileKey | null {
+  if (!file) return null;
+  for (const vendor of acpVendors) {
+    const prefix = acpSessionPrefix(vendor);
+    if (!file.startsWith(prefix)) continue;
+    const sessionId = file.slice(prefix.length);
+    return sessionId.length > 0 ? { vendor, sessionId } : null;
+  }
+  return null;
+}
+
+/** 内核标识对应的供应商；不是本机外部 ACP 内核时为 null。 */
+export function acpVendorOfKernel(kernel: HarnessKernelId | undefined): AcpVendor | null {
+  return acpVendors.find(vendor => kernel === acpKernelOf(vendor)) ?? null;
+}
+
+/** 是否 ACP 会话的文件键；带 `vendor` 时只认该供应商的键。 */
+export function isAcpFileKey(file: string | undefined, vendor?: AcpVendor): boolean {
+  const key = parseAcpFileKey(file);
+  return key !== null && (vendor === undefined || key.vendor === vendor);
+}
+
+/** 状态里没有 `vendorFeatures`（旧后端、尚未取到状态）时按 `agy` 全有处理。 */
+export const defaultVendorFeatures: AcpVendorFeatures = {
+  replay: true,
+  steering: true,
+  modes: true,
+  plan: true,
+  elicit: true,
+  fork: true,
+  usage: true,
+  auth: true,
+  historyLog: false,
+};
+
+export function resolveVendorFeatures(status: AcpStatusResponse | null | undefined): AcpVendorFeatures {
+  return { ...defaultVendorFeatures, ...status?.vendorFeatures };
+}
+
+/** 回合进行中发的消息（供应商不支持回合内追加输入时）：排在输入浮岛上方，回合结束后按顺序自动发出。 */
+export type AcpQueuedPrompt = {
+  id: string;
+  /** 发给后端的正文（引用已拼进去）。 */
+  text: string;
+  attachments: AcpPromptAttachment[];
+  /** 撤回时填回输入框的原稿。 */
+  draft: AcpDraft;
+  /** 自动发送失败过：留在队首等主人撤回、删除或再发。 */
+  failed?: boolean;
+};
+
+/** 排队暂停的原因：主人点了停止、排队消息触发的回合出错、自动发送失败。 */
+export type AcpQueuePause = "stopped" | "error" | "failed";
 
 const reconnectMaxMs = 10_000;
 
@@ -46,6 +118,28 @@ function sleep(ms: number, signal: AbortSignal) {
     }
     signal.addEventListener("abort", done);
   });
+}
+
+// 后端快照里若仍有消息缺时间戳（如尚未落盘或远端协议未带时间），优先从本页已有缓存里保留非零时间。
+function preserveSnapshotTimestamps(incoming: AcpMessage[], cached: readonly AcpMessage[]) {
+  if (!incoming.some(m => !m.createdAt)) return;
+  const byId = new Map<string, number>();
+  for (const msg of cached) {
+    if (msg.createdAt > 0) byId.set(msg.id, msg.createdAt);
+  }
+  for (const msg of incoming) {
+    if (msg.createdAt > 0) continue;
+    const hit = byId.get(msg.id);
+    if (hit) msg.createdAt = hit;
+  }
+  if (!incoming.some(m => !m.createdAt)) return;
+  if (incoming.length === cached.length && incoming.every((m, idx) => m.role === cached[idx]!.role)) {
+    for (let i = 0; i < incoming.length; i += 1) {
+      if (!incoming[i]!.createdAt && cached[i]!.createdAt > 0) {
+        incoming[i]!.createdAt = cached[i]!.createdAt;
+      }
+    }
+  }
 }
 
 // 一段思考后面接上了别的内容（或回合结束）：记下结束时间，界面据此显示思考用时。
@@ -66,48 +160,42 @@ function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
       }
     }
   }
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
-  endThinking(msg);
-  msg.parts.push({ type: "tool", tool: incoming });
+  insertCommitted(session, { type: "tool", tool: incoming });
+}
+
+// 正式内容插在末尾实时块之前（`dsh` 实时预览，见 acpLive.ts；没有实时块时就是末尾）。
+function insertCommitted(session: AcpSessionDetail, part: AcpMessagePart) {
+  const msg = assistantTail(session);
+  const at = liveRunStart(msg.parts);
+  endThinkingBefore(msg.parts, at);
+  msg.parts.splice(at, 0, part);
 }
 
 function appendAssistantPart(session: AcpSessionDetail, kind: "text" | "thinking", delta: string) {
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
+  const msg = assistantTail(session);
   if (kind === "text") msg.text += delta;
-  const last = msg.parts[msg.parts.length - 1];
+  const last = msg.parts[liveRunStart(msg.parts) - 1];
   if (last && last.type === kind) {
     last.text += delta;
   } else if (kind === "thinking") {
-    msg.parts.push({ type: "thinking", text: delta, startedAt: Date.now() });
+    insertCommitted(session, { type: "thinking", text: delta, startedAt: Date.now() });
   } else {
-    endThinking(msg);
-    msg.parts.push({ type: "text", text: delta });
+    insertCommitted(session, { type: "text", text: delta });
   }
 }
 
 function appendAssistantRichPart(session: AcpSessionDetail, part: AcpMessagePart) {
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
-  endThinking(msg);
-  msg.parts.push(part);
+  insertCommitted(session, part);
 }
 
-export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: string) => void } = {}) {
+// 每个供应商一个会话存储：自己的事件流、会话表与左栏历史；请求都带 `vendor`，文件键前缀与内核标识随供应商。
+export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettled?: (sessionId: string) => void }) {
+  const { vendor } = options;
   const { toast } = useHost();
+  const api = createAcpApi(vendor);
+  const label = acpVendorLabels[vendor];
+  const kernel = acpKernelOf(vendor);
+  const fileKey = (sessionId: string) => acpFileKey(vendor, sessionId);
   const status = ref<AcpStatusResponse | null>(null);
   const loadingStatus = ref(false);
   const authenticating = ref(false);
@@ -181,13 +269,40 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   // 每次切换选中的会话加一：只有最后一次选择决定显示哪个会话、是否显示载入中。
   let selection = 0;
 
+  // 供应商能力（`steering` 为 false 时回合中发送进入排队）；按状态里的 `vendorFeatures`，缺省当 `agy` 全有。
+  const features = computed(() => resolveVendorFeatures(status.value));
+  // 排队：每个会话一条队列，存在本 store 里，回合结束后即使主人已切到别的会话也照常发出。
+  const queues = reactive<Record<string, AcpQueuedPrompt[]>>({});
+  const queuePauses = reactive<Record<string, AcpQueuePause | undefined>>({});
+  const draining = new Set<string>();
+  // 上一条是排队自动发出的会话：它出错就暂停排队，避免同一个错误把整个队列逐条打出去。
+  const autoSent = new Set<string>();
+  // 排队消息的发送请求还没返回时回合就结束了：请求返回后要再出一次队，免得队列卡住。
+  const settledWhileDraining = new Set<string>();
+  // 打开模型弹层时触发的目录重算在途；记住的模型已经套用过的会话（不重复覆盖主人之后的手动选择）。
+  const refreshingCatalog = ref(false);
+  const memoryApplied = new Set<string>();
+  const memoryApplying = new Set<string>();
+
+  // 探测到本机有这个供应商（可用，或已找到可执行文件，或主人手填了路径）：顶栏据此决定是否显示它的内核段。
+  const detected = computed(() => Boolean(
+    status.value && (status.value.available || status.value.binaryPath || status.value.configuredPath),
+  ));
+  // 探测到的版本不在支持表内（`dsh`）：后端拒绝启动，界面落到版本引导卡。状态里的版本校验为准；
+  // 状态里没有时，以后端 409 `DSH_VERSION_UNSUPPORTED` 拒绝过为准。
+  const versionRejected = ref(false);
+  const versionBlocked = computed(() => {
+    const check = status.value?.versionCheck;
+    return check ? !check.supported : versionRejected.value;
+  });
+
   const activeSession = computed<AcpSessionDetail | null>(() =>
     activeSessionId.value ? (openSessions[activeSessionId.value] ?? null) : null,
   );
 
   // 回合进行中或后台仍在运行：左栏照样标出运行中，离开与重启 agy 前照样提醒。
   const busyIds = computed<string[]>(() => Array.from(new Set([...runningIds.value, ...backgroundIds.value])));
-  const runningFileKeys = computed<string[]>(() => busyIds.value.map(id => acpFileKey(id)));
+  const runningFileKeys = computed<string[]>(() => busyIds.value.map(fileKey));
 
   function markDraft(sessionId: string, draft: boolean) {
     if (draftIds.value.has(sessionId) === draft) return;
@@ -254,7 +369,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (!watch) return;
     if (event.type === "acp.turn.start") watch.started = true;
     else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.settled = true;
-    else if (event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part") watch.content = true;
+    else if (
+      event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part"
+      || event.type === "acp.live.delta" || event.type === "acp.live.commit" || event.type === "acp.live.drop"
+    ) watch.content = true;
   }
 
   function afterTurn(sessionId: string) {
@@ -284,6 +402,78 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  // 高频流式增量按帧合并写入响应式会话（避免每 token 触发整条消息列表重算）；
+  // 任何非增量事件（工具、回合结束、快照对齐、关闭）前同步 flush，保证严格先后顺序与零丢字。
+  const pendingDeltas = new Map<string, { kind: "text" | "thinking"; text: string }[]>();
+  let deltaFlushHandle: number | ReturnType<typeof setTimeout> | undefined;
+  let deltaFlushUsesRaf = false;
+
+  function cancelDeltaFlush() {
+    if (deltaFlushHandle === undefined) return;
+    if (deltaFlushUsesRaf && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(deltaFlushHandle as number);
+    } else {
+      clearTimeout(deltaFlushHandle as ReturnType<typeof setTimeout>);
+    }
+    deltaFlushHandle = undefined;
+    deltaFlushUsesRaf = false;
+  }
+
+  function flushPendingDeltas(sessionId?: string) {
+    if (sessionId) {
+      const queue = pendingDeltas.get(sessionId);
+      if (!queue?.length) return;
+      pendingDeltas.delete(sessionId);
+      const detail = openSessions[sessionId];
+      if (!detail) return;
+      for (const item of queue) {
+        appendAssistantPart(detail, item.kind, item.text);
+      }
+      return;
+    }
+    cancelDeltaFlush();
+    if (!pendingDeltas.size) return;
+    const snapshot = Array.from(pendingDeltas.entries());
+    pendingDeltas.clear();
+    for (const [sid, queue] of snapshot) {
+      const detail = openSessions[sid];
+      if (!detail) continue;
+      for (const item of queue) {
+        appendAssistantPart(detail, item.kind, item.text);
+      }
+    }
+  }
+
+  function enqueueDelta(sessionId: string, kind: "text" | "thinking", delta: string) {
+    if (!delta) return;
+    let queue = pendingDeltas.get(sessionId);
+    if (!queue) {
+      queue = [];
+      pendingDeltas.set(sessionId, queue);
+    }
+    const last = queue[queue.length - 1];
+    if (last && last.kind === kind) {
+      last.text += delta;
+    } else {
+      queue.push({ kind, text: delta });
+    }
+    if (deltaFlushHandle !== undefined) return;
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      deltaFlushUsesRaf = true;
+      deltaFlushHandle = globalThis.requestAnimationFrame(() => {
+        deltaFlushHandle = undefined;
+        deltaFlushUsesRaf = false;
+        flushPendingDeltas();
+      });
+    } else {
+      deltaFlushUsesRaf = false;
+      deltaFlushHandle = setTimeout(() => {
+        deltaFlushHandle = undefined;
+        flushPendingDeltas();
+      }, 16);
+    }
+  }
+
   function applyEvent(raw: unknown) {
     if (!raw || typeof raw !== "object") return;
     const event = raw as AcpStreamEvent;
@@ -299,6 +489,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         status.value = event.status;
         return;
       case "acp.session.updated": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
           if (event.title !== undefined) detail.title = event.title;
@@ -308,6 +499,12 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           if (event.contextUsage !== undefined) detail.contextUsage = event.contextUsage;
           if (event.plan !== undefined) detail.plan = event.plan;
           if (event.focus !== undefined) detail.focus = event.focus || undefined;
+          if (event.router !== undefined) detail.router = event.router;
+          if (event.browserSessionId !== undefined) detail.browserSessionId = event.browserSessionId || undefined;
+          // 草稿会话建好时配置选项可能异步到达：推过来后再补套本工程记住的模型与强度（dsh / agy 均支持）。
+          if (event.configOptions !== undefined && isDraft(event.sessionId) && !detail.messages.length) {
+            void applyRememberedChoice(event.sessionId);
+          }
         }
         if (event.title !== undefined) {
           for (const list of Object.values(sessionsByDirectory)) {
@@ -334,6 +531,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.turn.start": {
+        flushPendingDeltas(event.sessionId);
         markDraft(event.sessionId, false);
         clearMeter(event.sessionId);
         meterFor(event.sessionId).noteStepStart();
@@ -344,7 +542,12 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         }
         if (detail && event.userMessage) {
           const exists = detail.messages.some(m => m.id === event.userMessage!.id);
-          if (!exists) detail.messages.push(event.userMessage);
+          if (!exists) {
+            detail.messages.push({
+              ...event.userMessage,
+              createdAt: event.userMessage.createdAt || Date.now(),
+            });
+          }
           if (detail.directory) {
             const list = sessionsByDirectory[detail.directory] ?? [];
             if (!list.some(item => item.sessionId === detail.sessionId)) {
@@ -352,7 +555,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
                 {
                   sessionId: detail.sessionId,
                   cwd: detail.directory,
-                  title: detail.title || event.userMessage.text.slice(0, 48) || "Antigravity 对话",
+                  title: detail.title || event.userMessage.text.slice(0, 48) || `${label} 对话`,
                   updatedAt: new Date().toISOString(),
                   running: true,
                   background: false,
@@ -366,23 +569,51 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.turn.text": {
-        const detail = openSessions[event.sessionId];
-        if (detail) appendAssistantPart(detail, "text", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "text", event.delta);
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.thinking": {
-        const detail = openSessions[event.sessionId];
-        if (detail) appendAssistantPart(detail, "thinking", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "thinking", event.delta);
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.part": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) appendAssistantRichPart(detail, event.part);
         return;
       }
+      case "acp.live.delta": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) applyLiveDelta(detail, event);
+        if (event.delta) meterFor(event.sessionId).pushText(event.delta);
+        // 参数已逐段计入速率：工具调用到达时不再按参数估算一次。
+        if (event.kind === "tool" && event.toolCallId) {
+          let seen = tpsSeenTools.get(event.sessionId);
+          if (!seen) {
+            seen = new Set<string>();
+            tpsSeenTools.set(event.sessionId, seen);
+          }
+          seen.add(event.toolCallId);
+        }
+        return;
+      }
+      case "acp.live.commit": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) commitLive(detail, event.attempt, event.block);
+        return;
+      }
+      case "acp.live.drop": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) dropLive(detail, event.attempt);
+        return;
+      }
       case "acp.turn.tool": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
           upsertMessageTool(detail, event.tool);
@@ -412,20 +643,28 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.turn.done": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail && event.usage) detail.usage = event.usage;
         if (detail) {
           detail.stopReason = event.stopReason;
           detail.focus = undefined;
-          endThinking(detail.messages.at(-1));
+          const lastMsg = detail.messages.at(-1);
+          endThinking(lastMsg);
+          if (lastMsg?.role === "assistant") lastMsg.createdAt = Date.now();
         }
         markRunning(event.sessionId, false);
         if (!backgroundIds.value.has(event.sessionId)) clearMeter(event.sessionId);
         options.onTurnSettled?.(event.sessionId);
         afterTurn(event.sessionId);
+        autoSent.delete(event.sessionId);
+        if (event.stopReason === "cancelled" && queues[event.sessionId]?.length) queuePauses[event.sessionId] ??= "stopped";
+        if (draining.has(event.sessionId)) settledWhileDraining.add(event.sessionId);
+        void drainQueue(event.sessionId);
         return;
       }
       case "acp.turn.error": {
+        flushPendingDeltas(event.sessionId);
         markRunning(event.sessionId, false);
         clearMeter(event.sessionId);
         const detail = openSessions[event.sessionId];
@@ -444,6 +683,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         }
         toast.error(event.message);
         afterTurn(event.sessionId);
+        if (autoSent.delete(event.sessionId) && queues[event.sessionId]?.length) queuePauses[event.sessionId] ??= "error";
+        if (draining.has(event.sessionId)) settledWhileDraining.add(event.sessionId);
+        void drainQueue(event.sessionId);
         return;
       }
       case "acp.permission.requested": {
@@ -503,6 +745,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function stop() {
+    flushPendingDeltas();
     controller?.abort();
     controller = undefined;
     started = false;
@@ -511,6 +754,14 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
 
   function hasActiveSessions(): boolean {
     return Object.keys(openSessions).length > 0 || runningIds.value.size > 0 || backgroundIds.value.size > 0;
+  }
+
+  // 后端以 409 `DSH_VERSION_UNSUPPORTED` 拒绝启动：记下并重取状态，返回是否属于这种错误（调用方不再另行提示）。
+  async function handleVersionRejected(error: unknown): Promise<boolean> {
+    if ((error as { code?: string } | null)?.code !== "DSH_VERSION_UNSUPPORTED") return false;
+    versionRejected.value = true;
+    await refreshStatus(false);
+    return true;
   }
 
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
@@ -523,25 +774,26 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (res.available && (connect || res.connected || hasActiveSessions())) start();
       return res;
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : "检测 Antigravity 状态失败";
+      lastError.value = error instanceof Error ? error.message : `检测 ${label} 状态失败`;
       return null;
     } finally {
       loadingStatus.value = false;
     }
   }
 
-  async function saveSettings(patch: AcpSettingsUpdateRequest) {
-    loadingStatus.value = true;
+  // quiet：只是顺手记住偏好（如盾牌里选的权限预设），不提示成功、也不让设置入口进入忙碌态。
+  async function saveSettings(patch: AcpSettingsUpdateRequest, opts: { quiet?: boolean } = {}) {
+    if (!opts.quiet) loadingStatus.value = true;
     try {
       const res = await api.updateAcpSettings(patch);
       status.value = res;
-      toast.success("已更新 Antigravity 设置");
+      if (!opts.quiet) toast.success(`已更新 ${label} 设置`);
       return res;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存 Antigravity 设置失败");
+      toast.error(error instanceof Error ? error.message : `保存 ${label} 设置失败`);
       return null;
     } finally {
-      loadingStatus.value = false;
+      if (!opts.quiet) loadingStatus.value = false;
     }
   }
 
@@ -578,7 +830,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
 
   async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
     if (!directory) return;
-    if (!status.value?.available || status.value.authState !== "authenticated") return;
+    if (!status.value?.available || status.value.authState !== "authenticated" || versionBlocked.value) return;
     const limit = options.expand
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
@@ -613,7 +865,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           : {
             sessionId: detail!.sessionId,
             cwd: detail!.directory,
-            title: detail!.title || "Antigravity 对话",
+            title: detail!.title || `${label} 对话`,
             updatedAt: new Date().toISOString(),
             running: runningIds.value.has(sid),
             background: backgroundIds.value.has(sid),
@@ -623,8 +875,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
       if (res.sessions.some(item => item.running || item.background)) start();
-    } catch {
-      // agy 未安装或未登录时静默保持空列表，不打扰 codacli 正常体验
+    } catch (error) {
+      // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
+      void handleVersionRejected(error);
       if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
         sessionsByDirectory[directory] = [];
       }
@@ -650,13 +903,15 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       markDraft(detail.sessionId, true);
       if (mine === selection) activeSessionId.value = detail.sessionId;
       if (!status.value?.connected) void refreshStatus(false);
+      // 新会话建好后先切到本工程上次选的模型与强度，再让主人发首条提示词。
+      await applyRememberedChoice(detail.sessionId);
       return detail;
     } catch (error) {
       const err = error as { code?: string; message?: string };
       if (err?.code === "ACP_AUTH_REQUIRED") {
         await refreshStatus(true);
-      } else {
-        toast.error(err?.message || "创建 Antigravity 会话失败");
+      } else if (!(await handleVersionRejected(error))) {
+        toast.error(err?.message || `创建 ${label} 会话失败`);
       }
       return null;
     } finally {
@@ -675,6 +930,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     watch: { started: boolean; settled: boolean; content: boolean },
   ): { detail: AcpSessionDetail; resync: boolean } {
     const sessionId = detail.sessionId;
+    flushPendingDeltas(sessionId);
     if (!detail.title) {
       const summary = sessionsByDirectory[detail.directory]?.find(item => item.sessionId === sessionId);
       if (summary?.title) detail.title = summary.title;
@@ -689,10 +945,17 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (detail.contextUsage) cached.contextUsage = detail.contextUsage;
       if (detail.plan?.length) cached.plan = detail.plan;
       if (detail.focus) cached.focus = detail.focus;
+      if (detail.router) cached.router = detail.router;
+      if (detail.browserSessionId !== undefined) cached.browserSessionId = detail.browserSessionId || undefined;
       if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
     }
+    if (cached && detail.messages.length && cached.messages.length) {
+      preserveSnapshotTimestamps(detail.messages, cached.messages);
+    }
+    forgetLive(sessionId);
+    attachLiveTail(detail);
     openSessions[sessionId] = detail;
     if (intact) syncedEpoch.set(sessionId, streamEpoch);
     else syncedEpoch.delete(sessionId);
@@ -746,8 +1009,8 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         const err = error as { code?: string; message?: string };
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
-        } else if (!opts.quiet) {
-          toast.error(err?.message || "打开 Antigravity 会话失败");
+        } else if (!(await handleVersionRejected(error)) && !opts.quiet) {
+          toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
       } finally {
@@ -809,13 +1072,20 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       toast.error(error instanceof Error && error.message ? error.message : "移除会话失败");
       return false;
     }
+    pendingDeltas.delete(sessionId);
     delete openSessions[sessionId];
+    forgetLive(sessionId);
     syncedEpoch.delete(sessionId);
     resyncAfterTurn.delete(sessionId);
     dropMeter(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
     markBackground(sessionId, false, { notify: false });
+    delete queues[sessionId];
+    delete queuePauses[sessionId];
+    autoSent.delete(sessionId);
+    memoryApplied.delete(sessionId);
+    memoryApplying.delete(sessionId);
     // 左栏条目来自会话列表，没在本页打开过的会话也要移掉。
     for (const [directory, list] of Object.entries(sessionsByDirectory)) {
       if (list.some(item => item.sessionId === sessionId)) {
@@ -827,22 +1097,82 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     return true;
   }
 
-  async function setConfig(sessionId: string, configId: string, value: string) {
+  // 返回是否切换成功。`dsh` 的模型与强度按工程目录记住（remember 默认开；套用记住的值时关掉）。
+  async function setConfig(
+    sessionId: string,
+    configId: string,
+    value: string,
+    opts: { remember?: boolean; quiet?: boolean } = {},
+  ): Promise<boolean> {
     const detail = openSessions[sessionId];
     const opt = detail?.configOptions.find(item => item.id === configId);
     const prevValue = opt?.currentValue;
     if (opt) opt.currentValue = value;
+    const remember = opts.remember !== false;
+    // 主人亲手选过，首条提示词前不再用记住的值覆盖。
+    if (remember && opt && (isModelOption(opt) || isEffortOption(opt))) memoryApplied.add(sessionId);
     try {
       const res = await api.setAcpConfigOption(sessionId, configId, value);
       const current = openSessions[sessionId];
       if (current) current.configOptions = res.configOptions;
+      if (remember && opt && current && (isModelOption(opt) || isEffortOption(opt))) rememberChoice(sessionId);
+      return true;
     } catch (error) {
       if (opt && prevValue !== undefined) opt.currentValue = prevValue;
-      toast.error(error instanceof Error ? error.message : "切换配置项失败");
+      if (!opts.quiet) toast.error(error instanceof Error ? error.message : "切换配置项失败");
+      return false;
     }
   }
 
-  async function sendPrompt(sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) {
+  function rememberChoice(sessionId: string) {
+    const detail = openSessions[sessionId];
+    const model = detail && findModelOption(detail.configOptions);
+    if (!detail || !model) return;
+    writeRememberedChoice(detail.directory, {
+      model: model.currentValue,
+      effort: findEffortOption(detail.configOptions)?.currentValue || undefined,
+    }, vendor);
+  }
+
+  /** 把本工程记住的模型与强度套到新会话上（先模型、再强度，模型换了强度会被清空）；记住的值不在选项里就不动。 */
+  async function applyRememberedChoice(sessionId: string) {
+    if (memoryApplied.has(sessionId) || memoryApplying.has(sessionId)) return;
+    const detail = openSessions[sessionId];
+    const saved = detail ? readRememberedChoice(detail.directory, vendor) : null;
+    if (!detail || !saved) return;
+    memoryApplying.add(sessionId);
+    try {
+      const model = findModelOption(detail.configOptions);
+      if (saved.model && model && model.currentValue !== saved.model && model.options.some(item => item.value === saved.model)) {
+        if (!(await setConfig(sessionId, model.id, saved.model, { remember: false, quiet: true }))) return;
+      }
+      // 套用途中主人自己选过（手选会标记已套用）：不再拿记住的强度覆盖。
+      if (memoryApplied.has(sessionId)) return;
+      const effort = findEffortOption(openSessions[sessionId]?.configOptions ?? []);
+      if (saved.effort && effort && effort.currentValue !== saved.effort && effort.options.some(item => item.value === saved.effort)) {
+        await setConfig(sessionId, effort.id, saved.effort, { remember: false, quiet: true });
+      }
+      const applied = findModelOption(openSessions[sessionId]?.configOptions ?? []);
+      if (!saved.model || applied?.currentValue === saved.model) memoryApplied.add(sessionId);
+    } finally {
+      memoryApplying.delete(sessionId);
+    }
+  }
+
+  /** 打开模型弹层时让后端重算目录（`dsh` 的 Coda 模型随登录与供应商变化）；新目录经会话更新事件推回，失败不打扰。 */
+  async function refreshCatalog(sessionId: string) {
+    if (vendor !== "dsh" || refreshingCatalog.value) return;
+    refreshingCatalog.value = true;
+    try {
+      await api.refreshAcpModels(sessionId);
+    } catch {
+      // 弹层照用现有目录。
+    } finally {
+      refreshingCatalog.value = false;
+    }
+  }
+
+  async function dispatchPrompt(sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) {
     try {
       return await api.sendAcpPrompt(sessionId, text, attachments);
     } catch (error) {
@@ -851,11 +1181,68 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  // 主人亲自发送：之后排队恢复自动发出（停止、出错造成的暂停到此解除）。
+  async function sendPrompt(sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) {
+    delete queuePauses[sessionId];
+    autoSent.delete(sessionId);
+    return dispatchPrompt(sessionId, text, attachments);
+  }
+
   async function cancelTurn(sessionId: string) {
+    // 主人点了停止：排队里的消息先不自动发出，由主人决定撤回、删除或继续发送。
+    if (queues[sessionId]?.length) queuePauses[sessionId] = "stopped";
     try {
       await api.cancelAcpTurn(sessionId);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "中止对话失败");
+    }
+  }
+
+  function queuedPrompts(sessionId: string): AcpQueuedPrompt[] {
+    return queues[sessionId] ?? [];
+  }
+
+  function queuePrompt(sessionId: string, item: Omit<AcpQueuedPrompt, "id" | "failed">) {
+    (queues[sessionId] ??= []).push({ ...item, id: crypto.randomUUID() });
+  }
+
+  /** 从队列里取走一条（撤回或删除），返回它。 */
+  function takeQueued(sessionId: string, id: string): AcpQueuedPrompt | undefined {
+    const list = queues[sessionId];
+    const index = list?.findIndex(item => item.id === id) ?? -1;
+    if (!list || index < 0) return undefined;
+    const [item] = list.splice(index, 1);
+    if (!list.length) {
+      delete queues[sessionId];
+      delete queuePauses[sessionId];
+    }
+    return item;
+  }
+
+  /** 解除暂停并立即发出队首（会话不在回合中才会发）。 */
+  function resumeQueue(sessionId: string) {
+    delete queuePauses[sessionId];
+    void drainQueue(sessionId);
+  }
+
+  async function drainQueue(sessionId: string) {
+    const next = queues[sessionId]?.[0];
+    if (!next || queuePauses[sessionId] || runningIds.value.has(sessionId) || draining.has(sessionId)) return;
+    draining.add(sessionId);
+    // 先记下「这是排队自动发出的回合」：回合可能在请求返回前就报错，那时队列也要据此暂停。
+    autoSent.add(sessionId);
+    try {
+      const accepted = await dispatchPrompt(sessionId, next.text, next.attachments);
+      if (accepted) {
+        takeQueued(sessionId, next.id);
+      } else {
+        autoSent.delete(sessionId);
+        next.failed = true;
+        queuePauses[sessionId] = "failed";
+      }
+    } finally {
+      draining.delete(sessionId);
+      if (settledWhileDraining.delete(sessionId)) void drainQueue(sessionId);
     }
   }
 
@@ -899,7 +1286,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
             {
               sessionId: detail.sessionId,
               cwd: detail.directory,
-              title: detail.title || "Antigravity 对话（分叉）",
+              title: detail.title || `${label} 对话（分叉）`,
               updatedAt: new Date().toISOString(),
               running: false,
               background: false,
@@ -912,7 +1299,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       toast.success("已分叉出新会话");
       return detail;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "分叉 Antigravity 会话失败");
+      toast.error(error instanceof Error ? error.message : `分叉 ${label} 会话失败`);
       return null;
     } finally {
       if (mine === selection) loadingSession.value = false;
@@ -930,11 +1317,11 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       return true;
     });
     return list.map(item => ({
-      file: acpFileKey(item.sessionId),
-      name: item.title || "Antigravity 对话",
+      file: fileKey(item.sessionId),
+      name: item.title || `${label} 对话`,
       modified: item.updatedAt || "",
       messageCount: 1,
-      kernel: "acp:agy",
+      kernel,
     }));
   }
 
@@ -960,7 +1347,16 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   return {
+    vendor,
+    kernel,
+    fileKey,
     status,
+    detected,
+    versionBlocked,
+    features,
+    queues,
+    queuePauses,
+    refreshingCatalog,
     loadingStatus,
     authenticating,
     loadingSession,
@@ -990,7 +1386,13 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     selectSession,
     closeSession,
     setConfig,
+    applyRememberedChoice,
+    refreshCatalog,
     sendPrompt,
+    queuedPrompts,
+    queuePrompt,
+    takeQueued,
+    resumeQueue,
     cancelTurn,
     replyPermission,
     replyElicit,

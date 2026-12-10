@@ -1,4 +1,4 @@
-//! `GET /api/ai/models`：文本模型目录与 Magpie 桥接探测，对照 `apps/desktop/server/src/routes/ai/models.ts`。
+//! `GET /api/ai/models`：文本模型目录与 Magpie 桥接探测。
 use super::super::{Caller, Control, Fail, Out, guard, invalidField, strictObject};
 use crate::{
     desktop::Language,

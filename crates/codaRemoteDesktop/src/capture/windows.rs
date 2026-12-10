@@ -1,8 +1,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{CapturePoll, CapturedFrame, DisplayDescriptor, ScreenCapturer};
+use crate::cursor::{self, CursorShape, CursorSnapshot};
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HMODULE, LPARAM, LUID, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{
@@ -34,7 +36,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
-    GetSystemMetrics, HICON, ICONINFO, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
+    GetSystemMetrics, HCURSOR, HICON, ICONINFO, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
 };
 use windows::core::{BOOL, Interface};
 
@@ -299,6 +301,161 @@ pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, 
 }
 
 // ============================================================================
+// Win32 光标缓存（DXGI 回退与 GDI 路径共用）
+// ============================================================================
+
+struct Win32CursorCache {
+    handle: usize,
+    shape: Option<Arc<CursorShape>>,
+}
+
+impl Win32CursorCache {
+    fn new() -> Self {
+        Self {
+            handle: 0,
+            shape: None,
+        }
+    }
+
+    /// 读取当前系统光标；只有句柄变化时才重新读取位图。
+    fn snapshot(&mut self, originX: i32, originY: i32, width: u32, height: u32) -> CursorSnapshot {
+        unsafe {
+            let mut cursorInfo = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetCursorInfo(&mut cursorInfo).is_err()
+                || cursorInfo.flags != CURSOR_SHOWING
+                || cursorInfo.hCursor.is_invalid()
+            {
+                return CursorSnapshot::hidden();
+            }
+
+            let hKey = cursorInfo.hCursor.0 as usize;
+            if self.handle != hKey {
+                self.handle = hKey;
+                self.shape = win32CursorShape(cursorInfo.hCursor).map(Arc::new);
+            }
+
+            let x = cursorInfo.ptScreenPos.x - originX;
+            let y = cursorInfo.ptScreenPos.y - originY;
+            let visible = i64::from(x) >= 0
+                && i64::from(x) < i64::from(width)
+                && i64::from(y) >= 0
+                && i64::from(y) < i64::from(height)
+                && self.shape.is_some();
+
+            CursorSnapshot {
+                visible,
+                x,
+                y,
+                shape: if visible { self.shape.clone() } else { None },
+            }
+        }
+    }
+}
+
+fn win32CursorShape(hcursor: HCURSOR) -> Option<CursorShape> {
+    unsafe {
+        let mut iconInfo = ICONINFO::default();
+        if GetIconInfo(HICON(hcursor.0), &mut iconInfo).is_err() {
+            return None;
+        }
+        let _iconGuard = IconInfoGuard { info: iconInfo };
+
+        let memDc = CreateCompatibleDC(None);
+        if memDc.is_invalid() {
+            return None;
+        }
+        let _dcGuard = TempDcGuard { hdc: memDc };
+
+        if !iconInfo.hbmColor.is_invalid() {
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(iconInfo.hbmColor.0),
+                size_of::<BITMAP>() as i32,
+                Some((&mut bm as *mut BITMAP).cast::<c_void>()),
+            );
+            if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+                return None;
+            }
+            let cw = bm.bmWidth as u32;
+            let ch = bm.bmHeight as u32;
+            if cw > cursor::maxCursorSide || ch > cursor::maxCursorSide {
+                return None;
+            }
+            let mut colorPixels = readBitmapBgra32(memDc, iconInfo.hbmColor, bm.bmWidth, bm.bmHeight)?;
+            let hasAlpha = colorPixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+            if hasAlpha {
+                return cursor::fromStraightBgra(
+                    cw,
+                    ch,
+                    cw * 4,
+                    &colorPixels,
+                    iconInfo.xHotspot,
+                    iconInfo.yHotspot,
+                );
+            }
+            if !iconInfo.hbmMask.is_invalid()
+                && let Some(maskPixels) =
+                    readBitmapBgra32(memDc, iconInfo.hbmMask, bm.bmWidth, bm.bmHeight)
+            {
+                for (cpx, mpx) in colorPixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(maskPixels.as_chunks::<4>().0.iter())
+                {
+                    let maskIsWhite = mpx[0] != 0 || mpx[1] != 0 || mpx[2] != 0;
+                    cpx[3] = if maskIsWhite { 0xFF } else { 0x00 };
+                }
+            } else {
+                for cpx in colorPixels.as_chunks_mut::<4>().0 {
+                    cpx[3] = 0x00;
+                }
+            }
+            cursor::fromMaskedBgra(
+                cw,
+                ch,
+                cw * 4,
+                &colorPixels,
+                iconInfo.xHotspot,
+                iconInfo.yHotspot,
+            )
+        } else if !iconInfo.hbmMask.is_invalid() {
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(iconInfo.hbmMask.0),
+                size_of::<BITMAP>() as i32,
+                Some((&mut bm as *mut BITMAP).cast::<c_void>()),
+            );
+            if got == 0 || bm.bmWidth <= 0 || bm.bmHeight < 2 {
+                return None;
+            }
+            let cw = bm.bmWidth as u32;
+            let fullH = bm.bmHeight;
+            let actualH = (fullH / 2) as u32;
+            if cw > cursor::maxCursorSide || actualH > cursor::maxCursorSide {
+                return None;
+            }
+            let maskPixels = readBitmapBgra32(memDc, iconInfo.hbmMask, bm.bmWidth, fullH)?;
+            cursor::fromAndXor(cw, actualH, iconInfo.xHotspot, iconInfo.yHotspot, |x, y| {
+                if x >= cw || y >= actualH {
+                    return (true, false);
+                }
+                let andOff = ((y as usize) * (cw as usize) + (x as usize)) * 4;
+                let xorOff = (((y + actualH) as usize) * (cw as usize) + (x as usize)) * 4;
+                let andBit = maskPixels.get(andOff).is_some_and(|&v| v != 0);
+                let xorBit = maskPixels.get(xorOff).is_some_and(|&v| v != 0);
+                (andBit, xorBit)
+            })
+        } else {
+            None
+        }
+    }
+}
+
+// ============================================================================
 // DXGI Desktop Duplication 主路径
 // ============================================================================
 
@@ -307,6 +464,8 @@ struct CachedPointerShape {
     width: u32,
     height: u32,
     pitch: u32,
+    hotX: u32,
+    hotY: u32,
     data: Vec<u8>,
 }
 
@@ -371,6 +530,13 @@ struct DxgiCapturer {
     pointerPos: POINT,
     lastDesktopBgra: Vec<u8>,
     pointerScratch: Vec<u8>,
+    cursorSeparated: bool,
+    recomposePending: bool,
+    pointerKnown: bool,
+    shapeDirty: bool,
+    pointerShapeArc: Option<Arc<CursorShape>>,
+    lastReportedCursor: Option<CursorSnapshot>,
+    win32Cursor: Win32CursorCache,
 }
 
 impl DxgiCapturer {
@@ -450,6 +616,13 @@ impl DxgiCapturer {
                 pointerPos: POINT::default(),
                 lastDesktopBgra: Vec::new(),
                 pointerScratch: Vec::new(),
+                cursorSeparated: false,
+                recomposePending: false,
+                pointerKnown: false,
+                shapeDirty: false,
+                pointerShapeArc: None,
+                lastReportedCursor: None,
+                win32Cursor: Win32CursorCache::new(),
             })
         }
     }
@@ -488,6 +661,7 @@ impl DxgiCapturer {
 
     fn updatePointerState(&mut self, frameInfo: &DXGI_OUTDUPL_FRAME_INFO) {
         if frameInfo.LastMouseUpdateTime != 0 {
+            self.pointerKnown = true;
             self.pointerVisible = frameInfo.PointerPosition.Visible.as_bool();
             self.pointerPos = frameInfo.PointerPosition.Position;
         }
@@ -525,8 +699,11 @@ impl DxgiCapturer {
                         width: shapeInfo.Width,
                         height: shapeInfo.Height,
                         pitch: shapeInfo.Pitch,
+                        hotX: shapeInfo.HotSpot.x.max(0) as u32,
+                        hotY: shapeInfo.HotSpot.y.max(0) as u32,
                         data: self.pointerScratch[..validLen].to_vec(),
                     });
+                    self.shapeDirty = true;
                 }
             }
         }
@@ -623,6 +800,78 @@ impl DxgiCapturer {
             self.desktopTop,
         );
     }
+
+    fn emitFromLastDesktop(&mut self) -> CapturedFrame {
+        self.forceFirstFrame = false;
+        self.recomposePending = false;
+        let mut outputBgra = self.lastDesktopBgra.clone();
+        if !self.cursorSeparated {
+            self.compositeCursor(&mut outputBgra);
+        }
+
+        self.seq += 1;
+        CapturedFrame {
+            width: self.width,
+            height: self.height,
+            stride: self.width * 4,
+            bgra: outputBgra,
+            capturedAt: Instant::now(),
+            seq: self.seq,
+            isDxgi: true,
+        }
+    }
+}
+
+fn convertDxgiPointerShape(shape: &CachedPointerShape) -> Option<CursorShape> {
+    if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32 {
+        cursor::fromStraightBgra(
+            shape.width,
+            shape.height,
+            shape.pitch,
+            &shape.data,
+            shape.hotX,
+            shape.hotY,
+        )
+    } else if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32 {
+        cursor::fromMaskedBgra(
+            shape.width,
+            shape.height,
+            shape.pitch,
+            &shape.data,
+            shape.hotX,
+            shape.hotY,
+        )
+    } else if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
+        let actualHeight = shape.height / 2;
+        if actualHeight == 0 {
+            return None;
+        }
+        let pitch = shape.pitch as usize;
+        let minRowBytes = (shape.width as usize).div_ceil(8);
+        if pitch < minRowBytes {
+            return None;
+        }
+        cursor::fromAndXor(shape.width, actualHeight, shape.hotX, shape.hotY, |x, y| {
+            if x >= shape.width || y >= actualHeight {
+                return (true, false);
+            }
+            let andRowOff = (y as usize).saturating_mul(pitch);
+            let xorRowOff = ((y + actualHeight) as usize).saturating_mul(pitch);
+            let byteIdx = (x as usize) >> 3;
+            let bitShift = 7 - ((x as usize) & 7);
+            match (
+                shape.data.get(andRowOff + byteIdx),
+                shape.data.get(xorRowOff + byteIdx),
+            ) {
+                (Some(&andByte), Some(&xorByte)) => {
+                    (((andByte >> bitShift) & 1) != 0, ((xorByte >> bitShift) & 1) != 0)
+                }
+                _ => (true, false),
+            }
+        })
+    } else {
+        None
+    }
 }
 
 impl ScreenCapturer for DxgiCapturer {
@@ -638,6 +887,61 @@ impl ScreenCapturer for DxgiCapturer {
         "dxgi"
     }
 
+    fn setCursorSeparated(&mut self, separated: bool) {
+        if self.cursorSeparated == separated {
+            return;
+        }
+        self.cursorSeparated = separated;
+        self.recomposePending = true;
+        self.lastReportedCursor = None;
+    }
+
+    fn takeCursorUpdate(&mut self) -> Option<CursorSnapshot> {
+        if !self.cursorSeparated {
+            return None;
+        }
+        let snapshot = if self.pointerKnown && self.cachedPointer.is_some() {
+            if self.shapeDirty {
+                self.shapeDirty = false;
+                self.pointerShapeArc = self
+                    .cachedPointer
+                    .as_ref()
+                    .and_then(convertDxgiPointerShape)
+                    .map(Arc::new);
+            }
+            let (hotX, hotY) = self
+                .pointerShapeArc
+                .as_ref()
+                .map(|s| (s.hotX, s.hotY))
+                .or_else(|| self.cachedPointer.as_ref().map(|c| (c.hotX, c.hotY)))
+                .unwrap_or((0, 0));
+            let visible = self.pointerVisible && self.pointerShapeArc.is_some();
+            CursorSnapshot {
+                visible,
+                x: self.pointerPos.x + hotX as i32,
+                y: self.pointerPos.y + hotY as i32,
+                shape: if visible {
+                    self.pointerShapeArc.clone()
+                } else {
+                    None
+                },
+            }
+        } else {
+            self.win32Cursor
+                .snapshot(self.desktopLeft, self.desktopTop, self.width, self.height)
+        };
+
+        if self
+            .lastReportedCursor
+            .as_ref()
+            .is_some_and(|prev| prev.sameAs(&snapshot))
+        {
+            return None;
+        }
+        self.lastReportedCursor = Some(snapshot.clone());
+        Some(snapshot)
+    }
+
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
         let timeoutMs = timeout.as_millis().min(u32::MAX as u128) as u32;
         let mut frameInfo = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -650,6 +954,9 @@ impl ScreenCapturer for DxgiCapturer {
             {
                 let code = e.code();
                 if code == DXGI_ERROR_WAIT_TIMEOUT {
+                    if self.recomposePending && !self.lastDesktopBgra.is_empty() {
+                        return Ok(CapturePoll::Frame(self.emitFromLastDesktop()));
+                    }
                     return Ok(CapturePoll::Unchanged);
                 }
                 if code == DXGI_ERROR_ACCESS_LOST {
@@ -674,7 +981,15 @@ impl ScreenCapturer for DxgiCapturer {
         let desktopUpdated = frameInfo.LastPresentTime != 0;
         let pointerUpdated = frameInfo.LastMouseUpdateTime != 0;
 
-        if !desktopUpdated && !pointerUpdated && !self.forceFirstFrame {
+        if !desktopUpdated && !pointerUpdated && !self.forceFirstFrame && !self.recomposePending {
+            return Ok(CapturePoll::Unchanged);
+        }
+        if self.cursorSeparated
+            && !desktopUpdated
+            && !self.forceFirstFrame
+            && !self.recomposePending
+            && !self.lastDesktopBgra.is_empty()
+        {
             return Ok(CapturePoll::Unchanged);
         }
 
@@ -698,20 +1013,7 @@ impl ScreenCapturer for DxgiCapturer {
         drop(acquiredResource);
         drop(releaseGuard);
 
-        self.forceFirstFrame = false;
-        let mut outputBgra = self.lastDesktopBgra.clone();
-        self.compositeCursor(&mut outputBgra);
-
-        self.seq += 1;
-        Ok(CapturePoll::Frame(CapturedFrame {
-            width: self.width,
-            height: self.height,
-            stride: self.width * 4,
-            bgra: outputBgra,
-            capturedAt: Instant::now(),
-            seq: self.seq,
-            isDxgi: true,
-        }))
+        Ok(CapturePoll::Frame(self.emitFromLastDesktop()))
     }
 }
 
@@ -1065,7 +1367,12 @@ struct GdiCapturer {
     monitor: HMONITOR,
     lastBgra: Vec<u8>,
     hasSentFirstFrame: bool,
+    lastGrabAt: Option<Instant>,
+    lastReturnWasCursor: bool,
     seq: u64,
+    cursorSeparated: bool,
+    lastReportedCursor: Option<CursorSnapshot>,
+    win32Cursor: Win32CursorCache,
 }
 
 // GdiCapturer 独占内部 GDI 句柄与 DIB 缓冲，仅由持有者在采集线程顺序访问
@@ -1173,7 +1480,12 @@ impl GdiCapturer {
                 monitor,
                 lastBgra: Vec::new(),
                 hasSentFirstFrame: false,
+                lastGrabAt: None,
+                lastReturnWasCursor: false,
                 seq: 0,
+                cursorSeparated: false,
+                lastReportedCursor: None,
+                win32Cursor: Win32CursorCache::new(),
             })
         }
     }
@@ -1193,30 +1505,32 @@ impl GdiCapturer {
             )
             .map_err(|_| "无法采集宿主机桌面（可能处于锁屏或 UAC 安全桌面）".to_owned())?;
 
-            let mut cursorInfo = CURSORINFO {
-                cbSize: size_of::<CURSORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetCursorInfo(&mut cursorInfo).is_ok()
-                && cursorInfo.flags == CURSOR_SHOWING
-                && !cursorInfo.hCursor.is_invalid()
-            {
-                let mut iconInfo = ICONINFO::default();
-                if GetIconInfo(HICON(cursorInfo.hCursor.0), &mut iconInfo).is_ok() {
-                    let _iconGuard = IconInfoGuard { info: iconInfo };
-                    let drawX = cursorInfo.ptScreenPos.x - self.originX - iconInfo.xHotspot as i32;
-                    let drawY = cursorInfo.ptScreenPos.y - self.originY - iconInfo.yHotspot as i32;
-                    let _ = DrawIconEx(
-                        self.memDc,
-                        drawX,
-                        drawY,
-                        HICON(cursorInfo.hCursor.0),
-                        0,
-                        0,
-                        0,
-                        None,
-                        DI_NORMAL,
-                    );
+            if !self.cursorSeparated {
+                let mut cursorInfo = CURSORINFO {
+                    cbSize: size_of::<CURSORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetCursorInfo(&mut cursorInfo).is_ok()
+                    && cursorInfo.flags == CURSOR_SHOWING
+                    && !cursorInfo.hCursor.is_invalid()
+                {
+                    let mut iconInfo = ICONINFO::default();
+                    if GetIconInfo(HICON(cursorInfo.hCursor.0), &mut iconInfo).is_ok() {
+                        let _iconGuard = IconInfoGuard { info: iconInfo };
+                        let drawX = cursorInfo.ptScreenPos.x - self.originX - iconInfo.xHotspot as i32;
+                        let drawY = cursorInfo.ptScreenPos.y - self.originY - iconInfo.yHotspot as i32;
+                        let _ = DrawIconEx(
+                            self.memDc,
+                            drawX,
+                            drawY,
+                            HICON(cursorInfo.hCursor.0),
+                            0,
+                            0,
+                            0,
+                            None,
+                            DI_NORMAL,
+                        );
+                    }
                 }
             }
 
@@ -1238,6 +1552,33 @@ impl ScreenCapturer for GdiCapturer {
         "gdi-fallback"
     }
 
+    fn setCursorSeparated(&mut self, separated: bool) {
+        if self.cursorSeparated == separated {
+            return;
+        }
+        self.cursorSeparated = separated;
+        self.hasSentFirstFrame = false;
+        self.lastReportedCursor = None;
+    }
+
+    fn takeCursorUpdate(&mut self) -> Option<CursorSnapshot> {
+        if !self.cursorSeparated {
+            return None;
+        }
+        let snapshot = self
+            .win32Cursor
+            .snapshot(self.originX, self.originY, self.width, self.height);
+        if self
+            .lastReportedCursor
+            .as_ref()
+            .is_some_and(|prev| prev.sameAs(&snapshot))
+        {
+            return None;
+        }
+        self.lastReportedCursor = Some(snapshot.clone());
+        Some(snapshot)
+    }
+
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
         if let Some((rc, _, _)) = queryMonitorInfo(self.monitor) {
             let (newW, newH) = rectSize(rc);
@@ -1251,39 +1592,75 @@ impl ScreenCapturer for GdiCapturer {
 
         let deadline = Instant::now() + timeout;
         let pollSlice = Duration::from_millis(16);
+        let cursorPollSlice = Duration::from_millis(4);
         let bitsPtr = self.bitsPtr;
         let byteLen = self.byteLen;
+        // 上次调用因光标变化提前返回时，下次整屏截取仍按上次截取结束后 pollSlice 的节奏进行，
+        // 其间只查光标，避免鼠标持续移动时连续 BitBlt；返回视频帧或到期之后照旧立即截取。
+        let mut nextGrabAt = if self.lastReturnWasCursor {
+            self.lastGrabAt.map(|prev| prev + pollSlice)
+        } else {
+            None
+        };
+        self.lastReturnWasCursor = false;
 
         loop {
-            self.grabIntoDib()?;
-            let grabbed = unsafe { std::slice::from_raw_parts(bitsPtr, byteLen) };
-            let changed = !self.hasSentFirstFrame || self.lastBgra.as_slice() != grabbed;
+            let grabDue =
+                !self.hasSentFirstFrame || nextGrabAt.is_none_or(|at| Instant::now() >= at);
+            if grabDue {
+                self.grabIntoDib()?;
+                let grabbedAt = Instant::now();
+                self.lastGrabAt = Some(grabbedAt);
+                nextGrabAt = Some(grabbedAt + pollSlice);
+                let grabbed = unsafe { std::slice::from_raw_parts(bitsPtr, byteLen) };
+                let changed = !self.hasSentFirstFrame || self.lastBgra.as_slice() != grabbed;
 
-            if changed {
-                if self.lastBgra.len() != grabbed.len() {
-                    self.lastBgra = grabbed.to_vec();
-                } else {
-                    self.lastBgra.copy_from_slice(grabbed);
+                if changed {
+                    if self.lastBgra.len() != grabbed.len() {
+                        self.lastBgra = grabbed.to_vec();
+                    } else {
+                        self.lastBgra.copy_from_slice(grabbed);
+                    }
+                    self.hasSentFirstFrame = true;
+                    self.seq += 1;
+
+                    return Ok(CapturePoll::Frame(CapturedFrame {
+                        width: self.width,
+                        height: self.height,
+                        stride: self.width * 4,
+                        bgra: self.lastBgra.clone(),
+                        capturedAt: Instant::now(),
+                        seq: self.seq,
+                        isDxgi: false,
+                    }));
                 }
-                self.hasSentFirstFrame = true;
-                self.seq += 1;
+            }
 
-                return Ok(CapturePoll::Frame(CapturedFrame {
-                    width: self.width,
-                    height: self.height,
-                    stride: self.width * 4,
-                    bgra: self.lastBgra.clone(),
-                    capturedAt: Instant::now(),
-                    seq: self.seq,
-                    isDxgi: false,
-                }));
+            if self.cursorSeparated {
+                let snap = self
+                    .win32Cursor
+                    .snapshot(self.originX, self.originY, self.width, self.height);
+                if self
+                    .lastReportedCursor
+                    .as_ref()
+                    .is_none_or(|prev| !prev.sameAs(&snap))
+                {
+                    self.lastReturnWasCursor = true;
+                    return Ok(CapturePoll::Unchanged);
+                }
             }
 
             let now = Instant::now();
             if now >= deadline {
                 return Ok(CapturePoll::Unchanged);
             }
-            std::thread::sleep((deadline - now).min(pollSlice));
+            let mut wakeAt = nextGrabAt.unwrap_or(now).min(deadline);
+            if self.cursorSeparated {
+                wakeAt = wakeAt.min(now + cursorPollSlice);
+            }
+            if wakeAt > now {
+                std::thread::sleep(wakeAt - now);
+            }
         }
     }
 }

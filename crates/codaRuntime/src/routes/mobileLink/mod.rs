@@ -49,7 +49,7 @@ impl Op {
     }
 }
 
-/// 对照 `apps/desktop/server/src/utils/mobileLink/index.ts` 的 `assertMobileLinkControl`：
+/// 移动互联控制面的调用方校验：
 /// 只允许本机 Coda Bot 页面携带 `x-coda-mobile-link: 1` 或 `x-coda-workspace: 1` 管理设备互联。
 fn assertMobileLinkControl(
     link: &NativeLink,
