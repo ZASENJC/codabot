@@ -46,6 +46,7 @@ import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import { writeClipboardText } from "@/lib/clipboard";
+import { openExternalUrl } from "@/lib/externalLinks";
 import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
@@ -125,8 +126,7 @@ async function remoteStream(path: string, onEvent: (event: unknown) => void, sig
 
 async function openExternal(url: string) {
   if (!/^https?:\/\//i.test(url)) throw new Error("只允许打开 http / https 链接");
-  const opened = window.open(url, "_blank");
-  if (opened) opened.opener = null;
+  if (!openExternalUrl(url)) throw new Error("链接地址无效");
 }
 
 const remote: HarnessRemoteBridge = {

@@ -12,6 +12,7 @@ import "@/assets/main.scss";
 
 import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
+import { registerExternalLinks } from "@/lib/externalLinks";
 import { registerDownloads } from "@/lib/saveFile";
 import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
 import "@/lib/mobile";
@@ -66,6 +67,7 @@ const app = createApp(App);
 registerElementPlusApp(app);
 app.onUnmount(registerFeedback(app));
 app.onUnmount(registerLanguage());
+app.onUnmount(registerExternalLinks());
 const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)
   && [Map.groupBy, URL.canParse, Promise.withResolvers].some(method => typeof method !== "function");
 const requiresMobileWebViewUpdate = isMobile && getMissingBrowserFeatures().length > 0;
