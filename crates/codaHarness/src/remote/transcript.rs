@@ -840,22 +840,88 @@ pub(crate) async fn locateClaudeBySessionHint(hub: &RemoteHub, hostId: &str, sid
     Some(TranscriptRef { path, format: Format::Claude })
 }
 
-/// 手动启动或切换会话后的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、优先匹配 `cwd` 精确路径再通配定位 `.jsonl`，未命中再按 `/proc/<pid>/cwd` 回退查找。
-pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
-    let script = format!(
+/// 进程刚启动后等待其写出 `sessions/<pid>.json` / `log/cli-*.log` 的宽限秒数；窗口内不走目录级 `find` 盲猜。
+const sessionRegisterGraceSecs: u64 = 5;
+
+/// 按远端进程定位会话记录时的上下文与排除提示：防止新会话尚未建文件前串到同目录其他活跃会话。
+pub(crate) struct ProcessLocate<'a> {
+    pub pid: u32,
+    pub startedAt: u64,
+    pub elapsed: u64,
+    /// 是否允许在缺少进程会话登记文件时回退到目录/全局 `find -newermt`（预设了 `--session-id` / `--resume` / 索引会话时为 `false`）。
+    pub allowDirFallback: bool,
+    pub excludePaths: &'a [String],
+    pub excludeSids: &'a [String],
+}
+
+fn cleanSkipList(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn claudeLocateByProcessScript(hint: &ProcessLocate<'_>, cwdCmd: &str) -> String {
+    let mut script = format!(
         "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
-cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
+cwd=$({cwdCmd})\n\
 dir=\n\
 [ -n \"$cwd\" ] && dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
-sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
-if [ -n \"$sid\" ]; then\n\
-  if [ -n \"$dir\" ] && [ -f \"$H/projects/$dir/$sid.jsonl\" ]; then echo \"$H/projects/$dir/$sid.jsonl\"; exit 0; fi\n\
-  for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
-fi\n\
-[ -n \"$dir\" ] || exit 0\n\
-find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
-exit 0\n"
+sf=\"$H/sessions/{pid}.json\"\n\
+if [ -f \"$sf\" ]; then\n\
+  sid=$(head -c 2000 \"$sf\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
+  if [ -n \"$sid\" ]; then\n\
+    if [ -n \"$dir\" ] && [ -f \"$H/projects/$dir/$sid.jsonl\" ]; then echo \"$H/projects/$dir/$sid.jsonl\"; exit 0; fi\n\
+    for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; exit 0; }}; done\n\
+  fi\n\
+  exit 0\n\
+fi\n",
+        pid = hint.pid,
     );
+    if !hint.allowDirFallback {
+        script.push_str("exit 0\n");
+        return script;
+    }
+    if hint.elapsed < sessionRegisterGraceSecs {
+        script.push_str("[ -d \"$H/sessions\" ] && exit 0\n");
+    }
+    let skipPaths = shellQuote(&cleanSkipList(hint.excludePaths));
+    let skipSids = shellQuote(&cleanSkipList(hint.excludeSids));
+    script.push_str(&format!(
+        "[ -n \"$dir\" ] && [ -d \"$H/projects/$dir\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+skip_sids={skipSids}\n\
+busy_sids=$(for f in \"$H\"/sessions/*.json; do\n\
+  [ -f \"$f\" ] || continue\n\
+  head -c 2000 \"$f\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//'\n\
+done)\n\
+(find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || ls -t \"$H/projects/$dir\"/*.jsonl 2>/dev/null) | head -n 50 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  b=${{f##*/}}\n\
+  case \"$b\" in agent-*.jsonl) continue ;; esac\n\
+  b=${{b%.jsonl}}\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$skip_sids\" ]; then case \"$nl$skip_sids$nl\" in *\"$nl$b$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$busy_sids\" ]; then case \"$nl$busy_sids$nl\" in *\"$nl$b$nl\"*) continue ;; esac; fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  echo \"$m $f\"\n\
+done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n",
+        startedAt = hint.startedAt,
+    ));
+    script
+}
+
+/// 手动启动或切换会话后的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、优先匹配 `cwd` 精确路径再通配定位 `.jsonl`。
+/// 一旦 `sessions/<pid>.json` 已存在或调用方已预设 `sessionId`，对应 `.jsonl` 尚未落盘时直接返回 `None`，绝不回退目录扫描串到其他会话；
+/// 仅对手动启动且缺少进程登记文件的旧版 CLI 回退 `/proc/<pid>/cwd` 扫描，并排除其他 `sessions/*.json` 与同机已认领终端的会话文件。
+pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, hint: &ProcessLocate<'_>) -> Option<TranscriptRef> {
+    let cwdCmd = format!("readlink /proc/{}/cwd 2>/dev/null", hint.pid);
+    let script = claudeLocateByProcessScript(hint, &cwdCmd);
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     let path = validPath(&out.stdoutText())?;
     if let Some(sid) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).filter(|s| validSessionId(s)) {
@@ -877,13 +943,31 @@ fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件。
-pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64) -> Option<TranscriptRef> {
+fn codexLocateScript(cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<String> {
     if cwd.contains(['"', '\\', '\n']) {
         return None;
     }
     let needle = shellQuote(&format!("\"cwd\":\"{cwd}\""));
-    let script = format!("H=\"${{CODEX_HOME:-$HOME/.codex}}\"\nfind \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | sort -r | head -n 40 | while read -r f; do\n  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\ndone\nexit 0\n");
+    let skipPaths = shellQuote(&cleanSkipList(excludePaths));
+    Some(format!(
+        "H=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
+[ -d \"$H/sessions\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+(find \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || find \"$H/sessions\" -name 'rollout-*.jsonl' -type f 2>/dev/null) | sort -r | head -n 40 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\n\
+done\n\
+exit 0\n"
+    ))
+}
+
+/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件（排除同机其他终端已认领文件）。
+pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<TranscriptRef> {
+    let script = codexLocateScript(cwd, startedAt, excludePaths)?;
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
 }
@@ -945,12 +1029,8 @@ exit 0\n"
     validSessionId(&sid).then_some(sid)
 }
 
-/// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
-/// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
-/// 精确对应，不串到同机其他 `agy` 进程；找不到日志时回退到按启动时间之后修改的最新 `transcript.jsonl`。
-/// 绝不读取任何认证或凭据文件。
-pub(crate) async fn locateAgy(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
-    let script = format!(
+fn agyLocateScript(hint: &ProcessLocate<'_>) -> String {
+    let mut script = format!(
         "A=\"$HOME/.gemini/antigravity-cli\"\n\
 lf=\n\
 for fd in /proc/{pid}/fd/*; do\n\
@@ -973,10 +1053,48 @@ if [ -n \"$lf\" ] && [ -f \"$lf\" ]; then\n\
     echo \"$A/brain/$cid/.system_generated/logs/transcript.jsonl\"\n\
   fi\n\
   exit 0\n\
-fi\n\
-find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while IFS= read -r f; do head -n 1 \"$f\" 2>/dev/null | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue; echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
-exit 0\n"
+fi\n",
+        pid = hint.pid,
     );
+    if !hint.allowDirFallback {
+        script.push_str("exit 0\n");
+        return script;
+    }
+    if hint.elapsed < sessionRegisterGraceSecs {
+        script.push_str("[ -d \"$A/log\" ] && exit 0\n");
+    }
+    let skipPaths = shellQuote(&cleanSkipList(hint.excludePaths));
+    let skipSids = shellQuote(&cleanSkipList(hint.excludeSids));
+    script.push_str(&format!(
+        "[ -d \"$A/brain\" ] || exit 0\n\
+nl='\n'\n\
+skip_paths={skipPaths}\n\
+skip_sids={skipSids}\n\
+(find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f 2>/dev/null) | head -n 50 | while IFS= read -r f; do\n\
+  [ -f \"$f\" ] || continue\n\
+  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
+  if [ -n \"$skip_sids\" ]; then\n\
+    c=${{f%/.system_generated/logs/transcript.jsonl}}\n\
+    c=${{c##*/}}\n\
+    case \"$nl$skip_sids$nl\" in *\"$nl$c$nl\"*) continue ;; esac\n\
+  fi\n\
+  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
+  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
+  head -n 1 \"$f\" 2>/dev/null | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue\n\
+  echo \"$m $f\"\n\
+done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+exit 0\n",
+        startedAt = hint.startedAt,
+    ));
+    script
+}
+
+/// Antigravity（`agy`）会话文件：`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`。
+/// 优先经该进程的 `log/cli-*.log`（先查 `/proc/<pid>/fd`，再扫最近日志前 5 行的 `with pid <pid>`）取出最新会话 UUID
+/// 精确对应，不串到同机其他 `agy` 进程；预设了已知 `sessionId` 或刚启动等待日志建档窗口内不回退全局扫描，
+/// 回退扫描时跳过子代理与同机其他终端已认领会话。绝不读取任何认证或凭据文件。
+pub(crate) async fn locateAgy(hub: &RemoteHub, hostId: &str, hint: &ProcessLocate<'_>) -> Option<TranscriptRef> {
+    let script = agyLocateScript(hint);
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
     let path = validPath(&out.stdoutText())?;
     if !path.ends_with("/.system_generated/logs/transcript.jsonl") {
@@ -986,4 +1104,265 @@ exit 0\n"
         hub.rememberTranscriptPath(hostId, sid, &path);
     }
     Some(TranscriptRef { path, format: Format::Agy })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("codaTranscriptTest_{label}_{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn runScript(script: &str, envs: &[(&str, &str)]) -> String {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run sh");
+        assert!(out.status.success(), "sh failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn nowSecs() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    #[test]
+    fn claudeProcessLocateDoesNotStealPeerWhenRegisteredFileMissing() {
+        let tmp = TempDir::new("ccReg");
+        let claudeDir = tmp.path().join("claude");
+        let projDir = claudeDir.join("projects").join(claudeProjectDir("/opt/workspace/codabot"));
+        let sessionsDir = claudeDir.join("sessions");
+        std::fs::create_dir_all(&projDir).unwrap();
+        std::fs::create_dir_all(&sessionsDir).unwrap();
+
+        let peerSid = "11111111-1111-4111-8111-111111111111";
+        let newSid = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(projDir.join(format!("{peerSid}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        std::fs::write(sessionsDir.join("4242.json"), format!("{{\"pid\":4242,\"sessionId\":\"{newSid}\"}}\n")).unwrap();
+
+        let startedAt = nowSecs().saturating_sub(5);
+        let cwdCmd = "printf '%s' '/opt/workspace/codabot'";
+        let env = [("CLAUDE_CONFIG_DIR", claudeDir.to_str().unwrap())];
+
+        for allowDirFallback in [false, true] {
+            let hint = ProcessLocate {
+                pid: 4242,
+                startedAt,
+                elapsed: 10,
+                allowDirFallback,
+                excludePaths: &[],
+                excludeSids: &[],
+            };
+            let script = claudeLocateByProcessScript(&hint, cwdCmd);
+            assert_eq!(runScript(&script, &env), "", "allowDirFallback={allowDirFallback} 不得串到同目录已有会话");
+        }
+
+        // 首条消息落盘后应精确命中新会话文件
+        let newFile = projDir.join(format!("{newSid}.jsonl"));
+        std::fs::write(&newFile, "{\"type\":\"user\"}\n").unwrap();
+        let hint = ProcessLocate {
+            pid: 4242,
+            startedAt,
+            elapsed: 10,
+            allowDirFallback: false,
+            excludePaths: &[],
+            excludeSids: &[],
+        };
+        let script = claudeLocateByProcessScript(&hint, cwdCmd);
+        assert_eq!(runScript(&script, &env), newFile.to_str().unwrap());
+    }
+
+    #[test]
+    fn claudeProcessLocateBlocksDirFallbackWhenSessionKnown() {
+        let tmp = TempDir::new("ccKnown");
+        let claudeDir = tmp.path().join("claude");
+        let projDir = claudeDir.join("projects").join(claudeProjectDir("/opt/workspace/codabot"));
+        let sessionsDir = claudeDir.join("sessions");
+        std::fs::create_dir_all(&projDir).unwrap();
+        std::fs::create_dir_all(&sessionsDir).unwrap();
+
+        let peerSid = "33333333-3333-4333-8333-333333333333";
+        let resumedSid = "44444444-4444-4444-8444-444444444444";
+        std::fs::write(projDir.join(format!("{peerSid}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        let resumedFile = projDir.join(format!("{resumedSid}.jsonl"));
+        std::fs::write(&resumedFile, "{\"type\":\"user\"}\n").unwrap();
+
+        let startedAt = nowSecs().saturating_sub(5);
+        let cwdCmd = "printf '%s' '/opt/workspace/codabot'";
+        let env = [("CLAUDE_CONFIG_DIR", claudeDir.to_str().unwrap())];
+
+        // 预设了 `--session-id`、进程刚拉起尚未写出 `sessions/<pid>.json`：不得回退目录扫描
+        let hint = ProcessLocate {
+            pid: 4242,
+            startedAt,
+            elapsed: 0,
+            allowDirFallback: false,
+            excludePaths: &[],
+            excludeSids: &[],
+        };
+        let script = claudeLocateByProcessScript(&hint, cwdCmd);
+        assert_eq!(runScript(&script, &env), "");
+
+        // 若进程经 `/resume` 或 `/clear` 写入了 `sessions/<pid>.json`，即使禁用目录扫描也能精确找到目标文件
+        std::fs::write(sessionsDir.join("4242.json"), format!("{{\"pid\":4242,\"sessionId\":\"{resumedSid}\"}}\n")).unwrap();
+        assert_eq!(runScript(&script, &env), resumedFile.to_str().unwrap());
+    }
+
+    #[test]
+    fn claudeProcessLocateManualGraceAndPeerExclusion() {
+        let tmp = TempDir::new("ccManual");
+        let claudeDir = tmp.path().join("claude");
+        let projDir = claudeDir.join("projects").join(claudeProjectDir("/opt/workspace/codabot"));
+        let sessionsDir = claudeDir.join("sessions");
+        std::fs::create_dir_all(&projDir).unwrap();
+        std::fs::create_dir_all(&sessionsDir).unwrap();
+
+        let otherPidSid = "55555555-5555-4555-8555-555555555555";
+        let claimedPathSid = "66666666-6666-4666-8666-666666666666";
+        let claimedSid = "77777777-7777-4777-8777-777777777777";
+        let targetSid = "88888888-8888-4888-8888-888888888888";
+
+        std::fs::write(sessionsDir.join("9999.json"), format!("{{\"pid\":9999,\"sessionId\":\"{otherPidSid}\"}}\n")).unwrap();
+        std::fs::write(projDir.join(format!("{otherPidSid}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        let claimedPath = projDir.join(format!("{claimedPathSid}.jsonl"));
+        std::fs::write(&claimedPath, "{\"type\":\"user\"}\n").unwrap();
+        std::fs::write(projDir.join(format!("{claimedSid}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        let targetFile = projDir.join(format!("{targetSid}.jsonl"));
+        std::fs::write(&targetFile, "{\"type\":\"user\"}\n").unwrap();
+
+        let startedAt = nowSecs().saturating_sub(10);
+        let cwdCmd = "printf '%s' '/opt/workspace/codabot'";
+        let env = [("CLAUDE_CONFIG_DIR", claudeDir.to_str().unwrap())];
+        let excludePaths = [claimedPath.to_str().unwrap().to_owned()];
+        let excludeSids = [claimedSid.to_owned()];
+
+        // 刚启动处于宽限期内且存在 `sessions/` 目录：等待登记文件落盘，不盲扫目录
+        let early = ProcessLocate {
+            pid: 4242,
+            startedAt,
+            elapsed: 1,
+            allowDirFallback: true,
+            excludePaths: &excludePaths,
+            excludeSids: &excludeSids,
+        };
+        assert_eq!(runScript(&claudeLocateByProcessScript(&early, cwdCmd), &env), "");
+
+        // 超过宽限期仍无 `sessions/<pid>.json`（旧版无登记机制）：排除其他 PID 与已认领终端后只命中未认领文件
+        let fallback = ProcessLocate { elapsed: sessionRegisterGraceSecs, ..early };
+        assert_eq!(runScript(&claudeLocateByProcessScript(&fallback, cwdCmd), &env), targetFile.to_str().unwrap());
+
+        // 若未认领文件也不存在，返回空而不串到其他会话
+        std::fs::remove_file(&targetFile).unwrap();
+        assert_eq!(runScript(&claudeLocateByProcessScript(&fallback, cwdCmd), &env), "");
+    }
+
+    #[test]
+    fn agyLocateRespectsLogGraceAndPeerExclusions() {
+        let tmp = TempDir::new("agyLoc");
+        let home = tmp.path();
+        let agyRoot = home.join(".gemini/antigravity-cli");
+        let logDir = agyRoot.join("log");
+        let peerSid = "aaaa1111-1111-4111-8111-111111111111";
+        let subSid = "bbbb2222-2222-4222-8222-222222222222";
+        let ownSid = "cccc3333-3333-4333-8333-333333333333";
+
+        let peerFile = agyRoot.join(format!("brain/{peerSid}/.system_generated/logs/transcript.jsonl"));
+        let subFile = agyRoot.join(format!("brain/{subSid}/.system_generated/logs/transcript.jsonl"));
+        let ownFile = agyRoot.join(format!("brain/{ownSid}/.system_generated/logs/transcript.jsonl"));
+        std::fs::create_dir_all(&logDir).unwrap();
+        std::fs::create_dir_all(peerFile.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(subFile.parent().unwrap()).unwrap();
+        std::fs::write(&peerFile, "{\"type\":\"USER_INPUT\",\"content\":\"hi\"}\n").unwrap();
+        std::fs::write(&subFile, "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"sub\"}\n").unwrap();
+
+        let startedAt = nowSecs().saturating_sub(10);
+        let env = [("HOME", home.to_str().unwrap())];
+
+        // 预设会话 id 时禁用全局扫描
+        let known = ProcessLocate {
+            pid: 5151,
+            startedAt,
+            elapsed: 10,
+            allowDirFallback: false,
+            excludePaths: &[],
+            excludeSids: &[],
+        };
+        assert_eq!(runScript(&agyLocateScript(&known), &env), "");
+
+        // 刚启动宽限期内存在 `log/` 目录：等待 `cli-*.log` 建立，不全局扫描
+        let early = ProcessLocate {
+            pid: 5151,
+            startedAt,
+            elapsed: 1,
+            allowDirFallback: true,
+            excludePaths: &[],
+            excludeSids: &[],
+        };
+        assert_eq!(runScript(&agyLocateScript(&early), &env), "");
+
+        // 超过宽限期走回退时排除同机其他终端与子代理
+        let excludePaths = [peerFile.to_str().unwrap().to_owned()];
+        let fallback = ProcessLocate {
+            pid: 5151,
+            startedAt,
+            elapsed: sessionRegisterGraceSecs,
+            allowDirFallback: true,
+            excludePaths: &excludePaths,
+            excludeSids: &[],
+        };
+        assert_eq!(runScript(&agyLocateScript(&fallback), &env), "");
+
+        // 命中本进程 `cli-*.log` 但尚未创建会话或尚未落盘：直接返回空，不回退扫描
+        let logFile = logDir.join("cli-1.log");
+        std::fs::write(&logFile, "Starting antigravity cli with pid 5151\n").unwrap();
+        assert_eq!(runScript(&agyLocateScript(&fallback), &env), "");
+
+        std::fs::write(&logFile, format!("Starting antigravity cli with pid 5151\nCreated conversation {ownSid}\n")).unwrap();
+        assert_eq!(runScript(&agyLocateScript(&fallback), &env), "");
+
+        std::fs::create_dir_all(ownFile.parent().unwrap()).unwrap();
+        std::fs::write(&ownFile, "{\"type\":\"USER_INPUT\",\"content\":\"own\"}\n").unwrap();
+        assert_eq!(runScript(&agyLocateScript(&known), &env), ownFile.to_str().unwrap());
+    }
+
+    #[test]
+    fn codexLocateExcludesPeerPaths() {
+        let tmp = TempDir::new("codexLoc");
+        let codexHome = tmp.path().join("codex");
+        let sessionsDir = codexHome.join("sessions/2026/12/10");
+        std::fs::create_dir_all(&sessionsDir).unwrap();
+
+        let peerFile = sessionsDir.join("rollout-2026-12-10-b.jsonl");
+        let ownFile = sessionsDir.join("rollout-2026-12-10-a.jsonl");
+        std::fs::write(&peerFile, "{\"cwd\":\"/opt/workspace/codabot\"}\n").unwrap();
+        std::fs::write(&ownFile, "{\"cwd\":\"/opt/workspace/codabot\"}\n").unwrap();
+
+        let startedAt = nowSecs().saturating_sub(10);
+        let env = [("CODEX_HOME", codexHome.to_str().unwrap())];
+        let excludePaths = [peerFile.to_str().unwrap().to_owned()];
+        let script = codexLocateScript("/opt/workspace/codabot", startedAt, &excludePaths).unwrap();
+        assert_eq!(runScript(&script, &env), ownFile.to_str().unwrap());
+    }
 }
