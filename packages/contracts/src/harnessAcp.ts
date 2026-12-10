@@ -326,13 +326,17 @@ export type AcpMessageAttachment = {
   mimeType?: string;
 };
 
+/**
+ * `live` 只在前端出现：`dsh` 还没定稿的实时块（`<attempt>:<block>`，见 `acp.live.*`），总排在消息末尾；
+ * 定稿一致时去掉标记原地转正，作废时整体移除。
+ */
 export type AcpMessagePart =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; live?: string }
   /** `startedAt` / `endedAt` 只在前端实时收流时记下（毫秒），用来显示思考用时；回放的历史没有。 */
-  | { type: "thinking"; text: string; startedAt?: number; endedAt?: number }
-  | { type: "tool"; tool: AcpToolCall }
-  | { type: "media"; media: AcpMediaBlock }
-  | { type: "resourceLink"; link: AcpResourceLink };
+  | { type: "thinking"; text: string; startedAt?: number; endedAt?: number; live?: string }
+  | { type: "tool"; tool: AcpToolCall; live?: string }
+  | { type: "media"; media: AcpMediaBlock; live?: never }
+  | { type: "resourceLink"; link: AcpResourceLink; live?: never };
 
 export type AcpMessage = {
   id: string;
@@ -363,6 +367,25 @@ export type AcpSessionDetail = {
   stopReason?: string;
   /** 模型路由插件状态（`dsh` 会话才有）。 */
   router?: AcpRouterStatus;
+  /** 正在生成、还没定稿的实时内容（`dsh`）；接在最后一条助手消息之后显示。 */
+  live?: AcpLiveTail;
+};
+
+/** 实时块：思考、正文，或正在生成参数的工具调用（`text` 是参数 JSON 的已到部分）。 */
+export type AcpLiveKind = "thinking" | "text" | "tool";
+
+export type AcpLiveBlock = {
+  block: number;
+  kind: AcpLiveKind;
+  text: string;
+  toolCallId?: string;
+  toolName?: string;
+};
+
+/** 一次生成里还没定稿的块。 */
+export type AcpLiveTail = {
+  attempt: string;
+  blocks: AcpLiveBlock[];
 };
 
 export type AcpPromptAttachment =
@@ -401,6 +424,21 @@ export type AcpStreamEvent =
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
   | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }
   | { type: "acp.turn.tool"; sessionId: string; tool: AcpToolCall }
+  /** 实时块增量：同一 `attempt` + `block` 依次拼接，块还没有时新建。 */
+  | {
+      type: "acp.live.delta";
+      sessionId: string;
+      attempt: string;
+      block: number;
+      kind: AcpLiveKind;
+      delta: string;
+      toolCallId?: string;
+      toolName?: string;
+    }
+  /** 实时块与定稿一致：原地转正。 */
+  | { type: "acp.live.commit"; sessionId: string; attempt: string; block: number }
+  /** 这次生成剩下的实时块作废：整体移除。 */
+  | { type: "acp.live.drop"; sessionId: string; attempt: string }
   | { type: "acp.turn.done"; sessionId: string; stopReason: string; usage?: AcpUsage }
   | { type: "acp.turn.error"; sessionId: string; message: string; code?: string }
   | { type: "acp.permission.requested"; permission: AcpPermissionRequest }

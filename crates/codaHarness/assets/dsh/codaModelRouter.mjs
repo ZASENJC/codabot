@@ -9,7 +9,9 @@
 // 插件只做 dsh 一侧的接口适配，逻辑与凭据都留在 Coda：
 //   1. 注册 `coda`（账号模型）与 `coda-custom`（自定义模型）两条路由，模型表取自 Coda 推送的目录；
 //   2. 把 dsh 的生成请求按 JSON 转给模型桥，把桥回的 NDJSON 分片原样交还 dsh；
-//   3. 按 Coda 指令读写会话权限预设，并上报预设表与各会话当前预设。
+//   3. 按 Coda 指令读写会话权限预设，并上报预设表与各会话当前预设；
+//   4. 把 dsh 进程内的实时生成分片（`agent/assistant-stream`）批量转述给模型桥：dsh 的 ACP 只在一步定稿后
+//      整段发出思考与正文，Coda 靠这份转述逐字显示（只是预览，定稿仍以 ACP 为准）。
 //
 // 边界：
 //   - 零依赖，只用 Node 内置能力与 dsh 注入的 ctx；不读写磁盘，运行令牌只存在模块内存里。
@@ -33,6 +35,15 @@ const reconnectBaseMs = 200
 const reconnectMaxMs = 5000
 const reportTimeoutMs = 10000
 const maxQueuedReports = 200
+
+// 实时分片：约每 50 毫秒发一批；同一块相邻的增量合并，单条合并到 64K 字符就另起一条，一批至多 96K 字符
+// （远低于模型桥 1 MiB 的上限）。积压超过 4M 字符说明 Coda 收不过来，在途的生成停止预览（定稿照常显示）。
+const liveFlushMs = 50
+const maxLiveItemChars = 64 * 1024
+const maxLiveBatchChars = 96 * 1024
+const maxLiveBatchItems = 256
+const maxLiveBacklogChars = 4 * 1024 * 1024
+const maxRememberedCommits = 256
 
 // dsh 要的是「已解析」的重试策略（resolveRetryPolicy 的产物，字段必须齐全）。
 // 模型桥已在 Rust 侧处理过重试，这里把 maxRetries 设为 0，让 dsh 不再叠一层；
@@ -263,6 +274,147 @@ export function apply(ctx, config) {
       // 日志失败不影响功能
     }
     report('log', { level: 'warn', message })
+  }
+
+  // ---------- 实时分片 ----------
+  // 尝试号在 dsh 进程内递增、进程重启后从头来过；加上本实例的随机前缀，让 Coda 不会把新进程的生成当成旧的迟到分片。
+  const instance = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+  const liveQueue = []
+  let liveChars = 0
+  let liveTimer
+  let liveSending = false
+  // 某批没送到的生成：之后的增量不再发，保证 Coda 收到的永远是这次生成的前缀，对账才可靠。
+  const brokenAttempts = new Set()
+  // 会话 + 事件序号 -> 定稿的助手消息 ID：生成结束帧只带序号，Coda 按消息 ID 与 ACP 的定稿对上。
+  const commitIds = new Map()
+
+  function rememberCommit(sessionId, seq, messageId) {
+    if (typeof messageId !== 'string' || messageId === '') return
+    commitIds.set(`${sessionId}\0${seq}`, messageId)
+    if (commitIds.size > maxRememberedCommits) commitIds.delete(commitIds.keys().next().value)
+  }
+
+  function flushLiveSoon(ms) {
+    if (liveTimer !== undefined) {
+      if (ms > 0) return
+      clearTimeout(liveTimer)
+    }
+    liveTimer = setTimeout(() => {
+      liveTimer = undefined
+      sendLive().catch(() => {})
+    }, ms)
+    liveTimer.unref?.()
+  }
+
+  async function sendLive() {
+    if (liveSending) return
+    liveSending = true
+    try {
+      while (liveQueue.length > 0 && !closed()) {
+        if (!token) {
+          // 还没有运行令牌：预览直接丢掉。
+          liveQueue.length = 0
+          liveChars = 0
+          break
+        }
+        const batch = []
+        let size = 0
+        while (liveQueue.length > 0 && batch.length < maxLiveBatchItems && (batch.length === 0 || size < maxLiveBatchChars)) {
+          const item = liveQueue.shift()
+          size += item.text?.length ?? 0
+          batch.push(item)
+        }
+        liveChars = Math.max(0, liveChars - size)
+        const events = batch.map(({ seq, ...item }) => {
+          if (item.type !== 'end' || !item.committed) return item
+          const messageId = commitIds.get(`${item.sessionId}\0${seq}`)
+          return messageId ? { ...item, messageId } : item
+        })
+        let ok = false
+        try {
+          const res = await fetch(`${bridge}/dsh/v1/live`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body: JSON.stringify({ events }),
+            signal: AbortSignal.any([life.signal, AbortSignal.timeout(reportTimeoutMs)]),
+          })
+          ok = res.ok
+          await res.body?.cancel()
+        } catch {
+          // 预览送不到不影响生成
+        }
+        if (!ok) for (const item of batch) if (item.type !== 'end') brokenAttempts.add(item.attempt)
+      }
+    } finally {
+      liveSending = false
+    }
+    if (liveQueue.length > 0 && !closed()) flushLiveSoon(liveFlushMs)
+  }
+
+  // 积压过多：在途生成的增量丢掉并停止预览（开始与结束帧保留，Coda 据此撤回或对账）。
+  function shedLive() {
+    for (let i = liveQueue.length - 1; i >= 0; i -= 1) {
+      const item = liveQueue[i]
+      if (item.type !== 'delta') continue
+      brokenAttempts.add(item.attempt)
+      liveChars -= item.text.length
+      liveQueue.splice(i, 1)
+    }
+    liveChars = Math.max(0, liveChars)
+  }
+
+  function onStreamFrame(agent, frame) {
+    const session = agent?.session
+    if (!session || session.header?.origin === 'subagent' || !frame) return
+    const sessionId = String(session.id ?? session.header?.id ?? '')
+    if (sessionId === '') return
+    const attempt = `${instance}:${String(frame.attemptId)}`
+    if (frame.type === 'start') {
+      brokenAttempts.delete(attempt)
+      liveQueue.push({ type: 'start', sessionId, attempt })
+      flushLiveSoon(liveFlushMs)
+      return
+    }
+    if (frame.type === 'end') {
+      const outcome = frame.outcome
+      const committed = outcome?.kind === 'committed' && outcome.eventType === 'assistant/message'
+      liveQueue.push({ type: 'end', sessionId, attempt, committed, seq: committed ? outcome.seq : undefined })
+      brokenAttempts.delete(attempt)
+      flushLiveSoon(0)
+      return
+    }
+    if (frame.type !== 'chunk' || brokenAttempts.has(attempt)) return
+    const chunk = frame.chunk
+    let kind
+    let text
+    if (chunk?.type === 'text-delta') [kind, text] = ['text', chunk.text]
+    else if (chunk?.type === 'reasoning-delta') [kind, text] = ['thinking', chunk.text]
+    else if (chunk?.type === 'tool-call-delta') [kind, text] = ['tool', chunk.argumentsDelta ?? '']
+    else return
+    if (typeof text !== 'string') return
+    const toolName = kind === 'tool' && typeof chunk.name === 'string' && chunk.name !== '' ? chunk.name : undefined
+    if (text === '' && !toolName) return
+    const last = liveQueue.at(-1)
+    if (
+      last?.type === 'delta' && last.attempt === attempt && last.block === chunk.index && last.kind === kind
+      && last.text.length < maxLiveItemChars
+    ) {
+      last.text += text
+      if (toolName && !last.toolName) last.toolName = toolName
+    } else {
+      liveQueue.push({
+        type: 'delta',
+        sessionId,
+        attempt,
+        block: chunk.index,
+        kind,
+        text,
+        ...(kind === 'tool' ? { toolCallId: String(chunk.id ?? ''), ...(toolName ? { toolName } : {}) } : {}),
+      })
+    }
+    liveChars += text.length
+    if (liveChars > maxLiveBacklogChars) shedLive()
+    flushLiveSoon(liveFlushMs)
   }
 
   // ---------- 目录 ----------
@@ -645,10 +797,19 @@ export function apply(ctx, config) {
     ctx.on('session/event', (session, event) => {
       try {
         if (session.header.origin === 'subagent') return
+        if (event.type === 'assistant/message') rememberCommit(String(session.header.id), event.seq, event.data?.message?.id)
         if (presetEvents.has(event.type) || !known.has(String(session.header.id))) markDirty(session)
         if (!presetsSent) reportPresets()
       } catch {
         // 监听失败不影响会话
+      }
+    })
+    // 实时生成分片：dsh 在生成循环里同步调用，这里只排队，绝不抛错、不做耗时工作。
+    ctx.on('agent/assistant-stream', (payload) => {
+      try {
+        onStreamFrame(payload?.agent, payload?.frame)
+      } catch {
+        // 预览失败不影响生成
       }
     })
     ctx.on('session/disposed', (session) => {
@@ -677,6 +838,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() => () => {
     clearInterval(pollTimer)
+    if (liveTimer !== undefined) clearTimeout(liveTimer)
     life.abort()
   })
 
