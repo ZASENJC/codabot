@@ -405,7 +405,7 @@ impl McpInjector for CombinedInjector {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let map = self.browserGrantToCombined.clone();
-            self.browser.setActivitySink(Arc::new(move |browserGrantId, browserSessionId| {
+            self.browser.addActivitySink(Arc::new(move |browserGrantId, browserSessionId| {
                 if let Some(combinedGrantId) = map.lock().get(browserGrantId).cloned() {
                     sink(&combinedGrantId, browserSessionId);
                 }

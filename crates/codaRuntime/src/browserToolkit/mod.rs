@@ -74,7 +74,7 @@ pub(crate) struct BrowserToolkit {
     data: PathBuf,
     desktop: Arc<DesktopHost>,
     grants: Mutex<HashMap<String, Arc<BrowserGrant>>>,
-    activitySink: Mutex<Option<BrowserActivitySink>>,
+    activitySinks: Mutex<Vec<BrowserActivitySink>>,
     me: Weak<BrowserToolkit>,
 }
 
@@ -84,19 +84,21 @@ impl BrowserToolkit {
             data,
             desktop,
             grants: Mutex::new(HashMap::new()),
-            activitySink: Mutex::new(None),
+            activitySinks: Mutex::new(Vec::new()),
             me: me.clone(),
         })
     }
 
-    /// 注册浏览器会话活动回调（供 `AcpHub` 在主代理或子代理调用 `coda-browser` 时实时同步浏览器会话 ID）。
-    pub(crate) fn setActivitySink(&self, sink: BrowserActivitySink) {
-        *self.activitySink.lock() = Some(sink);
+    /// 追加浏览器会话活动回调（供 `AcpHub` 在主代理或子代理调用 `coda-browser` 时实时同步浏览器会话 ID）。
+    /// agy 与 dsh 各有一个中枢共用本单例，每个中枢的回调只认自己签发的授权，所以要全部保留、逐个通知。
+    pub(crate) fn addActivitySink(&self, sink: BrowserActivitySink) {
+        self.activitySinks.lock().push(sink);
     }
 
     fn emitActivity(&self, grantId: &str, browserSessionId: Option<String>) {
-        if let Some(sink) = self.activitySink.lock().clone() {
-            sink(grantId, browserSessionId);
+        let sinks = self.activitySinks.lock().clone();
+        for sink in sinks {
+            sink(grantId, browserSessionId.clone());
         }
     }
 
