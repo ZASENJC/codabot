@@ -707,7 +707,7 @@ defineExpose({
       border-radius: var(--uiRadiusMd);
 
       &.highlighted {
-        background: var(--uiAccentSoft);
+        background: var(--uiBrandTint);
       }
 
       &.isOwner {
@@ -726,9 +726,9 @@ defineExpose({
           }
 
           .ownerBubble {
-            padding: var(--uiSpace10) var(--uiSpace14);
-            border-radius: var(--uiRadiusLg);
-            background: var(--uiFillHover);
+            padding: var(--uiSpace8) var(--uiSpace12);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiChatBubbleUser, var(--uiFillDefault));
             color: var(--uiTextPrimary);
             font-size: var(--uiFontBody);
             line-height: var(--uiLineBody);
@@ -765,7 +765,7 @@ defineExpose({
           border: 0;
           background: transparent;
           cursor: pointer;
-          border-radius: 50%;
+          border-radius: var(--uiRadiusFull);
         }
 
         .memberBody {
@@ -788,26 +788,29 @@ defineExpose({
             }
 
             .kindBadge {
-              font-size: 11px;
+              font-size: var(--uiFontCaption);
+              line-height: var(--uiLineCaption);
               padding: 1px 6px;
-              border-radius: 999px;
+              border-radius: var(--uiRadiusFull);
               background: var(--uiFillSubtle);
               color: var(--uiTextSecondary);
 
               &.mid {
-                background: var(--uiAccentSoft);
-                color: var(--uiAccentText);
+                background: var(--uiBrandTint);
+                color: var(--uiBrandText);
               }
 
               &.warn {
-                color: var(--uiWarning);
+                background: var(--uiWarningTint);
+                color: var(--uiWarningText);
               }
             }
 
             .fallbackBadge {
-              font-size: 11px;
+              font-size: var(--uiFontCaption);
+              line-height: var(--uiLineCaption);
               padding: 1px 6px;
-              border-radius: 999px;
+              border-radius: var(--uiRadiusFull);
               background: var(--uiFillSubtle);
               color: var(--uiTextTertiary);
               cursor: help;
@@ -821,8 +824,7 @@ defineExpose({
             max-width: 100%;
             padding: 3px 8px;
             border: 0;
-            border-left: 2px solid var(--uiBorderStrong);
-            border-radius: 4px;
+            border-radius: var(--uiRadiusSm);
             background: var(--uiFillSubtle);
             color: var(--uiTextSecondary);
             font-size: var(--uiFontLabel);
@@ -830,7 +832,7 @@ defineExpose({
             text-align: left;
 
             &:hover:not(:disabled) {
-              background: var(--uiFillHover);
+              background: var(--uiFillDefault);
             }
 
             &.deleted {
@@ -858,17 +860,16 @@ defineExpose({
           }
 
           .memberBubble {
-            padding: var(--uiSpace10) var(--uiSpace14);
-            border-radius: var(--uiRadiusLg);
-            background: var(--uiBgSurface);
-            border: 1px solid var(--uiBorderSubtle);
+            padding: var(--uiSpace8) var(--uiSpace12);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
             color: var(--uiTextPrimary);
             font-size: var(--uiFontBody);
             line-height: var(--uiLineBody);
 
             &.isError {
-              border-color: var(--uiDanger);
-              color: var(--uiDanger);
+              background: var(--uiDangerTint);
+              color: var(--uiDangerText);
             }
 
             &.isAborted {
@@ -902,7 +903,7 @@ defineExpose({
         gap: 6px;
         margin: 0 auto;
         padding: 4px 12px;
-        border-radius: 999px;
+        border-radius: var(--uiRadiusFull);
         background: var(--uiFillSubtle);
         color: var(--uiTextSecondary);
         font-size: var(--uiFontLabel);
@@ -920,10 +921,10 @@ defineExpose({
           color: var(--uiTextTertiary);
           cursor: pointer;
           padding: 2px 4px;
-          border-radius: 4px;
+          border-radius: var(--uiRadiusFull);
 
           &:hover {
-            color: var(--uiDanger);
+            color: var(--uiDangerText);
             background: var(--uiFillSubtle);
           }
         }
@@ -945,8 +946,7 @@ defineExpose({
         gap: 8px;
         padding: var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
-        border: 1px solid var(--uiBorderDefault);
-        background: var(--uiBgSurface);
+        background: var(--uiFillSubtle);
 
         .cardMetaHeader {
           display: flex;
@@ -968,7 +968,7 @@ defineExpose({
 
           .cardSettledTag {
             margin-left: auto;
-            color: var(--uiWarning);
+            color: var(--uiWarningText);
             font-size: var(--uiFontLabel);
           }
         }
@@ -990,14 +990,13 @@ defineExpose({
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      border: 1px solid var(--uiBorderDefault);
       font-size: var(--uiFontBodySm);
 
       .cascadeTitle {
         display: flex;
         align-items: center;
         gap: 6px;
-        color: var(--uiWarning);
+        color: var(--uiWarningText);
         font-weight: 500;
       }
 
@@ -1009,16 +1008,16 @@ defineExpose({
         color: var(--uiTextSecondary);
 
         .continueChip {
-          border: 1px solid var(--uiBorderDefault);
-          background: var(--uiBgSurface);
+          border: 0;
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
-          border-radius: 999px;
+          border-radius: var(--uiRadiusFull);
           padding: 2px 10px;
           font-size: var(--uiFontLabel);
           cursor: pointer;
 
           &:hover {
-            background: var(--uiFillHover);
+            background: var(--uiFillStrong);
           }
         }
       }
@@ -1066,9 +1065,8 @@ defineExpose({
         align-items: center;
         gap: 5px;
         padding: 2px 8px;
-        border-radius: 999px;
+        border-radius: var(--uiRadiusFull);
         background: var(--uiBgSurface);
-        border: 1px solid var(--uiBorderSubtle);
         font-size: var(--uiFontLabel);
 
         .chipName {
@@ -1082,9 +1080,9 @@ defineExpose({
 
         .chipQueue {
           padding: 0 5px;
-          border-radius: 999px;
-          background: var(--uiAccentSoft);
-          color: var(--uiAccentText);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
         }
 
         .chipStopBtn {
@@ -1096,7 +1094,7 @@ defineExpose({
           display: inline-flex;
 
           &:hover {
-            color: var(--uiDanger);
+            color: var(--uiDangerText);
           }
         }
       }
@@ -1104,17 +1102,17 @@ defineExpose({
 
     .stopAllBtn {
       flex-shrink: 0;
-      border: 1px solid var(--uiBorderDefault);
+      border: 0;
       background: var(--uiBgSurface);
       color: var(--uiTextPrimary);
-      border-radius: var(--uiRadiusSm);
+      border-radius: var(--uiRadiusFull);
       padding: 3px 10px;
       font-size: var(--uiFontLabel);
       cursor: pointer;
 
       &:hover {
-        color: var(--uiDanger);
-        border-color: var(--uiDanger);
+        background: var(--uiDangerTint);
+        color: var(--uiDangerText);
       }
     }
   }
@@ -1126,7 +1124,6 @@ defineExpose({
     margin: 0 auto var(--uiSpace12);
 
     &.dragOver .composerBox {
-      border-color: var(--uiBrand);
       background: var(--uiBrandTint);
     }
 
@@ -1162,7 +1159,7 @@ defineExpose({
           display: inline-flex;
 
           &:hover {
-            color: var(--uiDanger);
+            color: var(--uiDangerText);
           }
         }
       }
@@ -1173,9 +1170,8 @@ defineExpose({
       align-items: flex-end;
       gap: var(--uiSpace8);
       padding: var(--uiSpace8) var(--uiSpace10);
-      border-radius: var(--uiRadiusLg);
-      border: 1px solid var(--uiBorderDefault);
-      background: var(--uiBgSurface);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
 
       .hiddenFileInput {
         display: none;
@@ -1186,7 +1182,7 @@ defineExpose({
         width: 32px;
         height: 32px;
         border: 0;
-        border-radius: 50%;
+        border-radius: var(--uiRadiusFull);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -1224,12 +1220,12 @@ defineExpose({
         width: 32px;
         height: 32px;
         border: 0;
-        border-radius: 50%;
+        border-radius: var(--uiRadiusFull);
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--uiInkBg, var(--uiTextPrimary));
-        color: var(--uiInkText, var(--uiBgCanvas));
+        background: var(--uiInkFill);
+        color: var(--uiTextOnInk);
         cursor: pointer;
 
         &:disabled {
