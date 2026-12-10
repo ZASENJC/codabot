@@ -12,7 +12,9 @@ use super::agy::augmentedPathEnv;
 use super::api::AcpSettings;
 use super::dshHost::{DshModelHost, DshPluginEvent, DshTicket};
 use super::process::runQuickCommandEnv;
-use super::vendor::{AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, PluginSink, VendorFeatures, VendorProbe};
+use super::vendor::{
+    AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, PluginSink, VendorFeatures, VendorProbe, isExecutableFile,
+};
 use parking_lot::Mutex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -105,23 +107,6 @@ fn binaryFileNames() -> &'static [&'static str] {
     }
 }
 
-fn isExecutableFile(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
 /// 定位本机的 `dsh`：设置里的绝对路径优先，否则在 `PATH` 与 npm 全局目录里找。
 pub fn resolveDshBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {

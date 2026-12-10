@@ -179,3 +179,19 @@ pub trait AcpVendor: Send + Sync {
         Err(AcpError::unsupported("该内核不提供账号额度"))
     }
 }
+
+/// 是不是可执行的普通文件（Unix 看执行位；其他平台只看是不是文件）。供应商探测本机可执行文件时共用。
+pub(super) fn isExecutableFile(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}

@@ -3,7 +3,9 @@
 use super::AcpError;
 use super::api::AcpSettings;
 use super::process::runQuickCommand;
-use super::vendor::{AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe};
+use super::vendor::{
+    AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, isExecutableFile,
+};
 use crate::quota::{AccountQuota, classifyAgyUsageError, parseAgyUsageJson};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -89,23 +91,6 @@ fn binaryFileNames() -> &'static [&'static str] {
     }
 }
 
-fn isExecutableFile(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
 /// 定位用户本机安装的官方 `agy` 可执行文件（不打包、不分发）。
 pub fn resolveAgyBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {
