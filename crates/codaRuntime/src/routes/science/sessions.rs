@@ -3,7 +3,7 @@
 
 use super::{
     mapScienceError, requireAuthorizedWriteLease, requireDirectoryField, resolveAuthorizedDir,
-    roundtable::parseModeratorSections,
+    roundtable::roundRecordToMessage,
 };
 use crate::{
     routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use coda_core::storage::WriteMode;
 use coda_science::{
     error::ScienceResult,
-    roundtable::{RoundtableSession, VoteStance, loadRoundtableSession},
+    roundtable::{RoundtableSession, loadRoundtableSession},
     workspace::{
         ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, removeWorkspaceFile,
         validateSlug, writeWorkspaceText,
@@ -178,116 +178,7 @@ fn convertLegacyRoundtableSession(rt: RoundtableSession) -> StoredScienceSession
             "content": r.prompt,
             "createdAt": r.createdAt,
         }));
-        let seats: Vec<Value> = r
-            .seats
-            .iter()
-            .map(|s| {
-                let blind = r.blindOutputs.iter().find(|b| b.seatId == s.seatId);
-                let critique = r.critiqueOutputs.iter().find(|c| c.seatId == s.seatId);
-                let primaryVote = critique.and_then(|c| {
-                    c.votes
-                        .iter()
-                        .max_by_key(|v| match v.stance {
-                            VoteStance::Oppose => 3,
-                            VoteStance::Reserve => 2,
-                            VoteStance::Approve => 1,
-                        })
-                });
-                let voteStr = primaryVote.map(|v| match v.stance {
-                    VoteStance::Approve => "approve",
-                    VoteStance::Reserve => "reserve",
-                    VoteStance::Oppose => "reject",
-                });
-                let reason = critique.and_then(|c| {
-                    let parts: Vec<String> = c
-                        .votes
-                        .iter()
-                        .filter(|v| !v.reason.is_empty())
-                        .map(|v| format!("{}：{}", v.targetAlias, v.reason))
-                        .collect();
-                    (!parts.is_empty()).then(|| parts.join("；"))
-                });
-                let targets = critique.and_then(|c| {
-                    let aliases: Vec<&str> = c.votes.iter().map(|v| v.targetAlias.as_str()).collect();
-                    (!aliases.is_empty()).then(|| aliases.join("、"))
-                });
-                json!({
-                    "seatId": s.seatId,
-                    "roleName": s.label,
-                    "modelId": s.modelId,
-                    "thinkingLevel": s.thinkingLevel,
-                    "status": "done",
-                    "thinking": blind.and_then(|b| b.thinking.clone()).unwrap_or_default(),
-                    "thinkingCollapsed": true,
-                    "content": blind.map(|b| b.content.clone()).unwrap_or_default(),
-                    "reviewTargetLabel": targets,
-                    "reviewThinking": critique.and_then(|c| c.thinking.clone()),
-                    "reviewContent": critique.map(|c| c.content.clone()),
-                    "vote": voteStr,
-                    "voteReason": reason,
-                })
-            })
-            .collect();
-        let steers: Vec<Value> = r
-            .steerings
-            .iter()
-            .map(|st| {
-                json!({
-                    "id": st.id,
-                    "content": st.content,
-                    "targetSeatId": st.targetSeatId,
-                    "createdAt": st.createdAt,
-                })
-            })
-            .collect();
-        let followUps: Vec<Value> = r
-            .followUps
-            .iter()
-            .map(|fu| {
-                json!({
-                    "id": fu.entryId,
-                    "prompt": fu.userPrompt,
-                    "targetSeatId": fu.seatId,
-                    "targetSeatName": fu.label,
-                    "modelId": fu.modelId,
-                    "thinkingLevel": fu.thinkingLevel,
-                    "status": if fu.error.is_some() { "error" } else { "done" },
-                    "error": fu.error,
-                    "thinking": fu.thinking.clone().unwrap_or_default(),
-                    "thinkingCollapsed": true,
-                    "content": fu.content,
-                    "createdAt": fu.createdAt,
-                })
-            })
-            .collect();
-        let sec = parseModeratorSections(&r.synthesis);
-        messages.push(json!({
-            "id": format!("rt-{}", r.roundId),
-            "entryId": r.synthesisEntryId,
-            "role": "roundtable",
-            "content": r.synthesis,
-            "roundtable": {
-                "roundId": r.roundId,
-                "entryId": r.synthesisEntryId,
-                "status": "done",
-                "enablePeerReview": r.enablePeerReview,
-                "seats": seats,
-                "moderator": {
-                    "modelId": r.moderator.modelId,
-                    "thinkingLevel": r.moderator.thinkingLevel,
-                    "status": "done",
-                    "thinking": r.synthesisThinking.unwrap_or_default(),
-                    "thinkingCollapsed": true,
-                    "content": r.synthesis,
-                    "consensus": sec.consensus,
-                    "divergences": sec.divergences,
-                    "openQuestions": sec.openQuestions,
-                },
-                "steers": steers,
-                "followUps": followUps,
-            },
-            "createdAt": r.completedAt,
-        }));
+        messages.push(roundRecordToMessage(&r, &r.seats, &[]));
     }
     let title = messages
         .first()

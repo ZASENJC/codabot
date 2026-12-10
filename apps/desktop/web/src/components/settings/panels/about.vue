@@ -16,7 +16,7 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <selectBox :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="value => saveUpdateSource(String(value))">
+        <selectBox :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || !!snapshot?.updating || sourceSaving" @change="value => saveUpdateSource(String(value))">
           <template #prefix>
             <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
             <icon-world v-else :size="14" aria-hidden="true" />
@@ -28,7 +28,7 @@
         </selectBox>
         <dotBadge :hidden="!hasDesktopUpdate">
           <actionButton variant="ink" size="medium" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
-            {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
+            {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updating || action === "download" || action === "apply" ? "查看更新进度" : hasDesktopUpdate ? "有新版本" : "检查更新" }}
           </actionButton>
         </dotBadge>
       </div>
@@ -138,7 +138,7 @@ onMounted(async () => {
       clientBuild.value = data.data;
       return;
     }
-    await runDesktopUpdate("read");
+    await runDesktopUpdate("read", false, true);
   } catch {
     // ACT: 本机版本读取失败不阻塞关于页；远程页面的构建版本不冒充客户端版本。
   }
@@ -152,7 +152,7 @@ function openUpdate() {
 
 async function saveUpdateSource(source: string) {
   if (isRemoteConnection) return;
-  if (source === updateSource.value || sourceSaving.value || working.value) return;
+  if (source === updateSource.value || sourceSaving.value || working.value || snapshot.value?.updating) return;
   if (source !== "auto" && source !== "official" && source !== "github" && (source !== "custom" || !customUpdateUrl.value)) return;
   sourceSaving.value = true;
   try {

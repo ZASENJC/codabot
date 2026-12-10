@@ -216,6 +216,19 @@ pub struct StatusTiming {
     pub intervalMs: u64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressTrackerState {
+    #[serde(default)]
+    pub lastSteps: u32,
+    #[serde(default)]
+    pub lastTimeMs: u64,
+    #[serde(default)]
+    pub lastStatusPromptMs: u64,
+    #[serde(default)]
+    pub planSuggested: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressInput {
@@ -226,6 +239,15 @@ pub struct ProgressInput {
     pub canPlan: bool,
     #[serde(default)]
     pub hasTodoPlan: bool,
+    #[serde(default)]
+    pub state: ProgressTrackerState,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressNoteOutput {
+    pub note: Option<String>,
+    pub state: ProgressTrackerState,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -280,7 +302,7 @@ pub struct StandingGrantCall {
     deny_unknown_fields
 )]
 pub enum PolicyInput {
-    Prompt(PromptInput),
+    Prompt(Box<PromptInput>),
     WorkPrompt(WorkPromptInput),
     SenderTools {
         sender: Sender,
@@ -327,15 +349,6 @@ pub enum PolicyInput {
     },
     FormatRelayMessage {
         source: RelaySource,
-        content: String,
-    },
-    FormatGroupPost {
-        name: String,
-        file: Option<String>,
-        #[serde(default)]
-        owner: bool,
-        #[serde(default)]
-        direct: bool,
         content: String,
     },
     SplitThinkingChain {
@@ -390,14 +403,13 @@ pub enum PolicyOutput {
     ParseCharacterCard(ParsedCharacterCard),
     ReplaceCardMacros(String),
     FormatRelayMessage(String),
-    FormatGroupPost(String),
     SplitThinkingChain(ThinkingChain),
     StripThinkingChain(String),
     ExtractShortStatusReplies(Vec<String>),
     BuildFallbackStatusReply(String),
     SummarizeBotProgress(String),
     StatusTiming(StatusTiming),
-    ProgressNote(Option<String>),
+    ProgressNote(ProgressNoteOutput),
     Review(ReviewDecision),
     MatchStandingGrant(Option<String>),
     ParseBotIntro(ParsedBotIntro),

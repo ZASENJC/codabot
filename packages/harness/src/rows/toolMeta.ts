@@ -125,6 +125,34 @@ const exactToolLabels: Record<string, string> = {
   read_resource: "读取资源",
   call_mcp_tool: "MCP 工具",
   browser: "浏览器",
+  // DeepSeek Harness（dsh）的原生工具：名称就是标题、类型是 other，只能按名称识别。
+  bash: "运行命令",
+  read: "读取文件",
+  write: "写入文件",
+  edit: "编辑文件",
+  glob: "查找文件",
+  grep: "搜索代码",
+  web_fetch: "获取网页",
+  subagent: "子代理",
+  subagent_fork: "子代理",
+  job_list: "后台任务",
+  job_output: "后台输出",
+  job_kill: "停止后台任务",
+};
+
+// dsh 工具按名称给图标（类型是 other，按类型取不到）；`bash` 走终端判断，不在此列。
+const leafIcons: Record<string, Component> = {
+  read: IconFileText,
+  write: IconFileDiff,
+  edit: IconFileDiff,
+  glob: IconSearch,
+  grep: IconSearch,
+  web_fetch: IconWorld,
+  subagent: IconUsersGroup,
+  subagent_fork: IconUsersGroup,
+  job_list: IconTerminal2,
+  job_output: IconTerminal2,
+  job_kill: IconTerminal2,
 };
 
 function canonicalToolLeaf(raw: string): string {
@@ -165,11 +193,45 @@ export function isPlanTool(tool: AcpToolCall): boolean {
   return false;
 }
 
+const codaBrowserActions = new Set([
+  "open", "navigate", "snapshot", "read", "click", "hover", "type", "pressKey",
+  "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close",
+]);
+
+function unwrapMcpToolCall(tool: AcpToolCall): { serverName: string; toolName: string; args?: Record<string, unknown> } | null {
+  const isMcpWrapper = [tool.name, tool.title].some(raw => raw && canonicalToolLeaf(raw).toLowerCase() === "call_mcp_tool");
+  if (!isMcpWrapper) return null;
+  const rec = parseToolArgsObject(tool.args);
+  if (!rec) return { serverName: "", toolName: "" };
+  const serverName = readString(rec, ["ServerName", "serverName", "server_name", "server"]);
+  const toolName = readString(rec, ["ToolName", "toolName", "tool_name", "tool"]);
+  const rawInner = rec.Arguments ?? rec.arguments ?? rec.args;
+  const args = parseToolArgsObject(rawInner) ?? undefined;
+  return { serverName, toolName, args };
+}
+
+export function unwrapBrowserToolArgs(tool: AcpToolCall): Record<string, unknown> | undefined {
+  const mcp = unwrapMcpToolCall(tool);
+  if (mcp) return mcp.args;
+  return parseToolArgsObject(tool.args) ?? undefined;
+}
+
 export function isBrowserToolCall(tool: AcpToolCall): boolean {
+  const mcp = unwrapMcpToolCall(tool);
+  if (mcp) {
+    const server = mcp.serverName.trim().toLowerCase();
+    if (server === "coda-browser" || server === "coda_browser") return true;
+    const strippedTool = mcp.toolName.trim();
+    if (strippedTool) {
+      const leaf = canonicalToolLeaf(strippedTool).toLowerCase();
+      if (leaf === "browser" || /(?:^|[_:/.-])browser$/i.test(strippedTool)) return true;
+    }
+    return false;
+  }
   for (const raw of [tool.name, tool.title]) {
     if (!raw) continue;
     const stripped = raw.trim().replace(/^run\s+/i, "").trim();
-    const leaf = canonicalToolLeaf(stripped);
+    const leaf = canonicalToolLeaf(stripped).toLowerCase();
     if (leaf === "browser" || /(?:^|[_:/.-])browser$/i.test(stripped)) {
       return true;
     }
@@ -178,6 +240,20 @@ export function isBrowserToolCall(tool: AcpToolCall): boolean {
 }
 
 export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
+  const mcp = unwrapMcpToolCall(tool);
+  if (mcp) {
+    const server = mcp.serverName.trim().toLowerCase();
+    const toolLeafName = canonicalToolLeaf(mcp.toolName).toLowerCase();
+    if (server === "coda-browser" || server === "coda_browser") {
+      return !toolLeafName || toolLeafName === "browser";
+    }
+    if (server) return false;
+    if (toolLeafName !== "browser") return false;
+    if (tool.output && tool.output.includes("browserSessionId")) return true;
+    if (typeof mcp.args?.browserSessionId === "string" && mcp.args.browserSessionId.trim()) return true;
+    const action = typeof mcp.args?.action === "string" ? mcp.args.action : "";
+    return codaBrowserActions.has(action);
+  }
   if (!isBrowserToolCall(tool)) return false;
   const names = `${tool.name} ${tool.title}`.toLowerCase();
   if (names.includes("coda-browser") || names.includes("coda_browser")) return true;
@@ -185,10 +261,7 @@ export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
   const args = parseToolArgsObject(tool.args);
   if (typeof args?.browserSessionId === "string" && args.browserSessionId.trim()) return true;
   const action = typeof args?.action === "string" ? args.action : "";
-  return [
-    "open", "navigate", "snapshot", "read", "click", "hover", "type", "pressKey",
-    "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close",
-  ].includes(action);
+  return codaBrowserActions.has(action);
 }
 
 function normalizeStepStatus(raw: unknown): AcpPlanEntry["status"] {
@@ -270,7 +343,7 @@ export function toolIcon(tool: AcpToolCall): Component {
   if (leaf === "search_marketplace") return IconSearch;
   if (isTerminalTool(tool)) return IconTerminal2;
   if (tool.diffs?.length) return IconFileDiff;
-  return kindIcons[tool.kind] ?? IconTool;
+  return kindIcons[tool.kind] ?? leafIcons[leaf] ?? IconTool;
 }
 
 /** 行首名称：识别 `agy` 原生工具为简洁中文名，其余有独立工具名就用它，否则用工具类型的中文名。 */
@@ -360,6 +433,19 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
       return `${shortPath(filePath, directory)}${range}`;
     }
   }
+  // dsh：搜索类先看检索模式（目录是次要信息），子代理看任务描述，后台任务看任务编号。
+  if (leaf === "grep" || leaf === "glob") {
+    const pattern = readString(tool.args, ["pattern"]) || readString(tool.args, ["path"]);
+    if (pattern) return oneLine(pattern);
+  }
+  if (leaf === "subagent" || leaf === "subagent_fork") {
+    const brief = readString(tool.args, ["description", "name"]);
+    if (brief) return oneLine(brief);
+  }
+  if (leaf === "job_output" || leaf === "job_kill") {
+    const jobId = readString(tool.args, ["job_id"]);
+    if (jobId) return jobId;
+  }
   if (leaf === "schedule") {
     const cron = readString(tool.args, ["CronExpression"]);
     if (cron) return cron;
@@ -370,8 +456,13 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
     const desc = readString(tool.args, ["Description"]);
     if (desc) return oneLine(desc);
   }
+  if (isBrowserToolCall(tool)) {
+    const inner = unwrapBrowserToolArgs(tool);
+    const target = oneLine(readString(inner, ["url", "Url", "action", "Action"]));
+    if (target) return target;
+  }
   if (leaf === "call_mcp_tool") {
-    const toolName = readString(tool.args, ["ToolName"]);
+    const toolName = readString(tool.args, ["ToolName", "toolName", "tool_name"]);
     if (toolName) return toolName;
   }
   if (leaf === "search_marketplace" && tool.args && typeof tool.args === "object") {
@@ -481,6 +572,7 @@ export type AcpBlock =
   | { kind: "text"; key: string; text: string; live: boolean }
   | { kind: "media"; key: string; media: AcpMediaBlock }
   | { kind: "resourceLink"; key: string; link: AcpResourceLink }
+  | { kind: "browser"; key: string }
   | { kind: "tool"; key: string; tool: AcpToolCall }
   | {
     kind: "timeline";
@@ -499,11 +591,12 @@ export function buildAcpBlocks(
   message: AcpMessage,
   live: boolean,
   directory?: string,
-  hiddenToolIds?: ReadonlySet<string>,
+  browserToolIds?: ReadonlySet<string>,
 ): AcpBlock[] {
   const parts = message.parts?.length ? message.parts : message.text ? [{ type: "text" as const, text: message.text }] : [];
   const blocks: AcpBlock[] = [];
   let tools: AcpToolCall[] = [];
+  let browserEmitted = false;
 
   const flush = () => {
     if (!tools.length) return;
@@ -526,7 +619,14 @@ export function buildAcpBlocks(
 
   parts.forEach((part, index) => {
     if (part.type === "tool") {
-      if (hiddenToolIds?.has(part.tool.toolCallId)) return;
+      if (browserToolIds?.has(part.tool.toolCallId)) {
+        if (!browserEmitted) {
+          flush();
+          blocks.push({ kind: "browser", key: `${message.id}:browser` });
+          browserEmitted = true;
+        }
+        return;
+      }
       if (isActiveImageGenTool(part.tool)) {
         flush();
         blocks.push({ kind: "tool", key: part.tool.toolCallId, tool: part.tool });

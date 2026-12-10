@@ -1,5 +1,5 @@
 //! ACP 子进程跨平台托管：复用 `coda_core::supervisor::processGroup`（Unix 守护进程组 / Windows Job Object），
-//! 确保桌面退出或异常崩溃时不遗留僵尸 `agy` 进程（`A-D3`）。
+//! 确保桌面退出或异常崩溃时不遗留僵尸 ACP 内核进程（`A-D3`）。
 
 use super::agy::augmentedPathEnv;
 use parking_lot::Mutex;
@@ -71,14 +71,25 @@ pub struct QuickOutput {
 }
 
 /// 执行短时只读探测命令（如 `agy --version` / `agy acp --help`），带硬超时与进程组回收。
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn runQuickCommand(binary: &Path, args: &[&str], timeout: Duration) -> io::Result<QuickOutput> {
+    runQuickCommandEnv(binary, args, &[], timeout)
+}
+
+/// 同 [`runQuickCommand`]，并给子进程追加环境变量（后者覆盖默认补齐的 `PATH`，如 `dsh` 需要 `node` 在 `PATH` 上）。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub fn runQuickCommandEnv(
+    binary: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    timeout: Duration,
+) -> io::Result<QuickOutput> {
     let (outRead, outWrite) = io::pipe()?;
     let (errRead, errWrite) = io::pipe()?;
     let mut owned = {
         let mut cmd = Command::new(binary);
         cmd.args(args)
             .env("PATH", augmentedPathEnv())
+            .envs(env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(outWrite)
             .stderr(errWrite);
@@ -136,14 +147,19 @@ pub fn runQuickCommand(binary: &Path, args: &[&str], timeout: Duration) -> io::R
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-pub fn runQuickCommand(_binary: &Path, _args: &[&str], _timeout: Duration) -> io::Result<QuickOutput> {
+pub fn runQuickCommandEnv(
+    _binary: &Path,
+    _args: &[&str],
+    _env: &[(String, String)],
+    _timeout: Duration,
+) -> io::Result<QuickOutput> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "当前平台不支持 ACP 子进程",
     ))
 }
 
-/// 常驻 `agy acp` 托管进程：行级 JSON-RPC `stdin`/`stdout` 与有界 `stderr` 环形缓冲。
+/// 常驻 ACP 内核托管进程：行级 JSON-RPC `stdin`/`stdout` 与有界 `stderr` 环形缓冲。
 pub struct ManagedAcpProcess {
     stdinTx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     stderrTail: Arc<Mutex<Vec<u8>>>,
@@ -157,6 +173,7 @@ impl ManagedAcpProcess {
     pub fn spawn(
         binary: &Path,
         args: &[String],
+        env: &[(String, String)],
         cwd: Option<&Path>,
     ) -> io::Result<(Self, mpsc::UnboundedReceiver<String>)> {
         let (childIn, mut hostIn) = io::pipe()?;
@@ -167,6 +184,7 @@ impl ManagedAcpProcess {
             let mut cmd = Command::new(binary);
             cmd.args(args)
                 .env("PATH", augmentedPathEnv())
+                .envs(env.iter().map(|(key, value)| (key, value)))
                 .stdin(childIn)
                 .stdout(childOut)
                 .stderr(childErr);
@@ -244,6 +262,7 @@ impl ManagedAcpProcess {
     pub fn spawn(
         _binary: &Path,
         _args: &[String],
+        _env: &[(String, String)],
         _cwd: Option<&Path>,
     ) -> io::Result<(Self, mpsc::UnboundedReceiver<String>)> {
         Err(io::Error::new(

@@ -659,6 +659,7 @@ pub(super) async fn remove(
                     "它正在回复，请等回复结束后再删除",
                 ));
             }
+            host.groupRooms().evictIfIdle(&file)?;
 
             let keys = [
                 PathKey::resolve(&sessionPath).map_err(|e| {
@@ -1117,6 +1118,7 @@ pub(super) async fn personaSave(
             }
             return Err(err);
         }
+        host.groupRooms().notifyRosterOrConfigChanged(&file);
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })
@@ -1161,6 +1163,7 @@ pub(super) async fn workspaceSave(
             resolveWorkspace(&dataDir, &botsRoot, &callerClone, target)
         })?;
         store.saveWorkspace(&file, normalized)?;
+        host.groupRooms().notifyRosterOrConfigChanged(&file);
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })
@@ -1192,6 +1195,7 @@ pub(super) async fn membersSave(
             .filter_map(|item| item["file"].as_str().map(str::to_owned))
             .collect();
         store.addGroupMembers(&file, &members, &validSingleFiles)?;
+        host.groupRooms().notifyRosterOrConfigChanged(&file);
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })
@@ -1492,17 +1496,18 @@ pub(super) async fn timerSave(
 
     let host = control.desktopHost.clone();
     let fileCheck = file.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), TurnError> {
+    let isGroupBot = tokio::task::spawn_blocking(move || -> Result<bool, TurnError> {
         let home = host.ensureBotHome()?;
-        let _ = findBotSync(&host, &home, &fileCheck)?;
-        Ok(())
+        let summary = findBotSync(&host, &home, &fileCheck)?;
+        Ok(summary.0["members"].is_array())
     })
     .await
     .map_err(|_| super::super::unavailable())??;
 
     let cloudRelay = relayIdentityFromSource(&caller.source);
     let localOwner = matches!(caller.source, RequestSource::Local) && caller.localOwner;
-    if timer.enabled {
+    // D8：群聊例行任务不绑定群级固定模型，触发时由各成员各自沿用自身模型，跳过群级模型校验。
+    if timer.enabled && !isGroupBot {
         verifyStreamingModel(control, &timer.modelId, localOwner).await?;
     }
 

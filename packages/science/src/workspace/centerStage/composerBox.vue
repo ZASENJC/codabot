@@ -6,8 +6,15 @@
         v-if="mode === 'roundtable' && roundtableConfigOpen && !streaming"
         v-model:seats="roundtableSeats"
         v-model:moderator="roundtableModerator"
+        v-model:openingMode="openingMode"
         v-model:enablePeerReview="enablePeerReview"
+        v-model:enableSynthesis="enableSynthesis"
+        v-model:maxIterations="maxIterations"
+        v-model:stopOnConsensus="stopOnConsensus"
+        v-model:workflowInstructions="workflowInstructions"
         v-model:presetLabel="roundtablePresetLabel"
+        v-model:appliedPresetId="roundtablePresetId"
+        v-model:appliedSignature="roundtablePresetSignature"
         :disabled="streaming"
         @collapse="roundtableConfigOpen = false" />
     </transition>
@@ -50,7 +57,7 @@
         <div v-if="attachedQuotes.length" class="quotesTray" aria-label="已附带引用列表">
           <div v-if="attachedQuotes.length > 1" class="quotesTrayHeader">
             <span class="trayCount tabularNums">
-              已附带 {{ attachedQuotes.length }} 条引用 · {{ commentedQuoteCount }}/{{ attachedQuotes.length }} 已填评论
+              已引用 {{ attachedQuotes.length }} 条 · {{ commentedQuoteCount }}/{{ attachedQuotes.length }} 已填回复
             </span>
             <button type="button" class="trayClearBtn" @click="attachedQuotes = []">清空</button>
           </div>
@@ -80,8 +87,8 @@
                   :value="q.comment ?? ''"
                   rows="1"
                   class="quoteCommentInput"
-                  :placeholder="attachedQuotes.length > 1 ? `针对引用 #${idx + 1} 的评论或问题…` : '针对此引用的评论或问题…（Enter 发送，Shift+Enter 换行）'"
-                  :aria-label="`引用 #${idx + 1} 的对应评论`"
+                  :placeholder="attachedQuotes.length > 1 ? `针对引用 #${idx + 1} 的回复…` : '针对此引用的回复…（Enter 发送，Shift+Enter 换行）'"
+                  :aria-label="`引用 #${idx + 1} 的对应回复`"
                   @input="onQuoteCommentInput(idx, $event)"
                   @keydown="onQuoteCommentKeydown($event)" />
               </div>
@@ -159,7 +166,7 @@
                 :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
             </span>
             <span class="triggerLabel">{{ roundtablePresetLabel }}</span>
-            <span class="triggerCount tabularNums">{{ roundtableSeats.length }}席</span>
+            <span class="triggerCount tabularNums">{{ roundtableTriggerSummary }}</span>
             <icon-alert-triangle v-if="hasDuplicateRoundtableModels" :size="12" class="triggerWarnIcon" aria-hidden="true" />
             <icon-chevron-down :size="13" class="triggerChevron" :class="{ open: roundtableConfigOpen }" aria-hidden="true" />
           </button>
@@ -227,7 +234,7 @@ import {
   IconX,
 } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
+import type { RoundtableModeratorConfig, RoundtableOpeningMode, RoundtableSeatConfig } from "../../api";
 import {
   buildQuotedPrompt,
   maxAttachedQuotes,
@@ -237,13 +244,18 @@ import {
   type ScienceQuote,
 } from "../../quote";
 import { createModelLabeler } from "../../format";
-import { useScienceHost } from "../../host";
+import { useScienceHost, type ScienceModelOption } from "../../host";
 import {
+  loadCustomRoundtablePresets,
+  loadLastRoundtablePresetId,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
+  resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
+  roundtableConfigSignature,
   roundtablePresets,
   roundtableSeatColorIndex,
+  visibleBuiltInRoundtablePresets,
 } from "../../presets";
 import seatConfigBar from "./seatConfigBar.vue";
 
@@ -271,7 +283,12 @@ const emit = defineEmits<{
     quotes?: ScienceQuote[];
     seats: RoundtableSeatConfig[];
     moderator: RoundtableModeratorConfig;
+    openingMode: RoundtableOpeningMode;
     enablePeerReview: boolean;
+    enableSynthesis: boolean;
+    maxIterations: number;
+    stopOnConsensus: boolean;
+    workflowInstructions?: string;
   }];
   steer: [payload: { content: string; quotes?: ScienceQuote[]; targetSeatId?: string; targetSeatName?: string }];
   followUp: [payload: { prompt: string; quotes?: ScienceQuote[]; targetSeatId: string; targetSeatName: string }];
@@ -293,20 +310,125 @@ const textareaRef = ref<HTMLTextAreaElement>();
 const singleModelId = ref("");
 const singleThinkingLevel = ref<ThinkingLevel>("medium");
 
-const initialPreset = pickDistinctModelsForPreset(
-  roundtablePresets[0]!,
+const customRoundtableLabel = "自定义圆桌";
+
+function resolveDefaultRoundtablePreset(
+  models: readonly ScienceModelOption[],
+  defId?: string,
+  defThinking?: string,
+  preferredId?: string,
+) {
+  const visibleBuiltIns = visibleBuiltInRoundtablePresets();
+  const customList = loadCustomRoundtablePresets();
+  const targetId = (preferredId ?? loadLastRoundtablePresetId()).trim();
+
+  const wrapResolved = (
+    id: string,
+    label: string,
+    resolved: {
+      seats: RoundtableSeatConfig[];
+      moderator: RoundtableModeratorConfig;
+      openingMode: RoundtableOpeningMode;
+      enablePeerReview: boolean;
+      enableSynthesis: boolean;
+      maxIterations: number;
+      stopOnConsensus: boolean;
+      workflowInstructions: string;
+    },
+    withSignature = true,
+  ) => ({
+    id,
+    label,
+    seats: resolved.seats,
+    moderator: resolved.moderator,
+    openingMode: resolved.openingMode,
+    enablePeerReview: resolved.enablePeerReview,
+    enableSynthesis: resolved.enableSynthesis,
+    maxIterations: resolved.maxIterations,
+    stopOnConsensus: resolved.stopOnConsensus,
+    workflowInstructions: resolved.workflowInstructions,
+    signature: withSignature
+      ? roundtableConfigSignature(resolved.seats, resolved.moderator, {
+        openingMode: resolved.openingMode,
+        enablePeerReview: resolved.enablePeerReview,
+        enableSynthesis: resolved.enableSynthesis,
+        maxIterations: resolved.maxIterations,
+        stopOnConsensus: resolved.stopOnConsensus,
+        workflowInstructions: resolved.workflowInstructions,
+      })
+      : "",
+  });
+
+  if (targetId) {
+    const matchedBuiltIn = visibleBuiltIns.find(item => item.id === targetId);
+    if (matchedBuiltIn) {
+      return wrapResolved(
+        matchedBuiltIn.id,
+        matchedBuiltIn.label,
+        pickDistinctModelsForPreset(matchedBuiltIn, models, defId, defThinking),
+      );
+    }
+    const matchedCustom = customList.find(item => item.id === targetId);
+    if (matchedCustom) {
+      return wrapResolved(
+        matchedCustom.id,
+        matchedCustom.label,
+        resolveCustomRoundtablePreset(matchedCustom, models, defId, defThinking),
+      );
+    }
+  }
+
+  const firstBuiltIn = visibleBuiltIns[0];
+  if (firstBuiltIn) {
+    return wrapResolved(
+      firstBuiltIn.id,
+      firstBuiltIn.label,
+      pickDistinctModelsForPreset(firstBuiltIn, models, defId, defThinking),
+    );
+  }
+  const firstCustom = customList[0];
+  if (firstCustom) {
+    return wrapResolved(
+      firstCustom.id,
+      firstCustom.label,
+      resolveCustomRoundtablePreset(firstCustom, models, defId, defThinking),
+    );
+  }
+  return wrapResolved(
+    "",
+    customRoundtableLabel,
+    pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking),
+    false,
+  );
+}
+
+const initialPreset = resolveDefaultRoundtablePreset(
   availableModels.value,
   defaultModelId.value,
   defaultThinkingLevel.value,
 );
 const roundtableSeats = ref<RoundtableSeatConfig[]>(initialPreset.seats);
 const roundtableModerator = ref<RoundtableModeratorConfig>(initialPreset.moderator);
+const openingMode = ref<RoundtableOpeningMode>(initialPreset.openingMode);
 const enablePeerReview = ref<boolean>(initialPreset.enablePeerReview);
+const enableSynthesis = ref<boolean>(initialPreset.enableSynthesis);
+const maxIterations = ref<number>(initialPreset.maxIterations);
+const stopOnConsensus = ref<boolean>(initialPreset.stopOnConsensus);
+const workflowInstructions = ref<string>(initialPreset.workflowInstructions);
 const roundtableConfigOpen = ref(true);
-const roundtablePresetLabel = ref(roundtablePresets[0]!.label);
+const roundtablePresetId = ref(initialPreset.id);
+const roundtablePresetLabel = ref(initialPreset.label);
+const roundtablePresetSignature = ref(initialPreset.signature);
 const hasDuplicateRoundtableModels = computed(() => {
   const chosen = roundtableSeats.value.map(s => s.modelId).filter(Boolean);
   return chosen.length > 1 && new Set(chosen).size < chosen.length;
+});
+const roundtableTriggerSummary = computed(() => {
+  const parts: string[] = [`${roundtableSeats.value.length}席`];
+  if (maxIterations.value > 1) parts.push(`最多${maxIterations.value}轮`);
+  if (openingMode.value === "sequential") parts.push("接力");
+  if (!enableSynthesis.value) parts.push("无综合");
+  return parts.join(" · ");
 });
 
 const mentionMenuOpen = ref(false);
@@ -351,9 +473,23 @@ watch(
     singleThinkingLevel.value = resolveActiveThinkingLevel(selectedSingleModel.value, singleThinkingLevel.value, defThinking);
 
     if (models.length && roundtableSeats.value.every(s => !s.modelId || !models.some(m => m.id === s.modelId))) {
-      const nextPreset = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
+      const nextPreset = resolveDefaultRoundtablePreset(
+        models,
+        defId,
+        defThinking,
+        roundtablePresetId.value || loadLastRoundtablePresetId(),
+      );
       roundtableSeats.value = nextPreset.seats;
       roundtableModerator.value = nextPreset.moderator;
+      openingMode.value = nextPreset.openingMode;
+      enablePeerReview.value = nextPreset.enablePeerReview;
+      enableSynthesis.value = nextPreset.enableSynthesis;
+      maxIterations.value = nextPreset.maxIterations;
+      stopOnConsensus.value = nextPreset.stopOnConsensus;
+      workflowInstructions.value = nextPreset.workflowInstructions;
+      roundtablePresetId.value = nextPreset.id;
+      roundtablePresetLabel.value = nextPreset.label;
+      roundtablePresetSignature.value = nextPreset.signature;
     }
   },
   { immediate: true },
@@ -435,8 +571,8 @@ const detectedTargetSeat = computed(() => {
 const inputPlaceholder = computed(() => {
   if (attachedQuotes.value.length) {
     return props.streaming || mode.value === "roundtable" || props.canFollowUpLastRound
-      ? "可选：补充对以上引用的整体说明或 @席位名…（各条引用均可在上方独立填写评论）"
-      : "可选：补充对以上引用的整体提问…（各条引用均可在上方独立填写评论）";
+      ? "可选：补充对以上引用的整体说明或 @席位名…（各条引用均可在上方继续编辑）"
+      : "可选：补充对以上引用的整体说明…（各条引用均可在上方继续编辑）";
   }
   if (props.streaming) {
     return mode.value === "roundtable"
@@ -449,13 +585,19 @@ const inputPlaceholder = computed(() => {
   return "输入学术问题、文献研读或绘图分析需求… (Enter 发送，Shift+Enter 换行)";
 });
 
+const roundtableReady = computed(() =>
+  roundtableSeats.value.length >= 2
+  && roundtableSeats.value.every(s => Boolean(s.modelId))
+  && (!enableSynthesis.value || Boolean(roundtableModerator.value.modelId)),
+);
+
 const canSend = computed(() => {
   const hasContent = Boolean(draft.value.trim()) || hasQuoteComment.value;
   if (!hasContent) return false;
   if (props.streaming) return true;
   if (detectedTargetSeat.value) return true;
   if (mode.value === "single") return Boolean(singleModelId.value);
-  return roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
+  return roundtableReady.value;
 });
 
 const submitVariant = computed<"ink" | "brand">(() =>
@@ -549,6 +691,7 @@ function setQuoteCommentInputRef(quoteId: string | undefined, el: Element | Comp
   if (!quoteId) return;
   if (el instanceof HTMLTextAreaElement) {
     quoteCommentInputs.set(quoteId, el);
+    resizeQuoteCommentInput(el);
   } else {
     quoteCommentInputs.delete(quoteId);
   }
@@ -569,12 +712,21 @@ function onQuoteCommentInput(idx: number, event: Event) {
 }
 
 function onQuoteCommentKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return;
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     submit();
   }
 }
+
+watch(
+  () => attachedQuotes.value.map(item => `${item.id ?? ""}\0${item.comment ?? ""}`),
+  () => {
+    void nextTick(() => {
+      for (const el of quoteCommentInputs.values()) resizeQuoteCommentInput(el);
+    });
+  },
+);
 
 function focusQuoteComment(quoteId?: string) {
   void nextTick(() => {
@@ -671,33 +823,49 @@ function submit() {
     quotes: boundQuotes,
     seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
     moderator: { ...roundtableModerator.value },
+    openingMode: openingMode.value,
     enablePeerReview: enablePeerReview.value,
+    enableSynthesis: enableSynthesis.value,
+    maxIterations: maxIterations.value,
+    stopOnConsensus: stopOnConsensus.value,
+    workflowInstructions: workflowInstructions.value.trim() || undefined,
   });
 }
 
-function attachQuote(quote: ScienceQuote, prefill?: string) {
+function attachQuote(quote: ScienceQuote, prefill?: string, options?: { focus?: boolean }): "added" | "updated" | "duplicate" | "limit" {
   const key = quoteDedupKey(quote);
-  const existing = attachedQuotes.value.find(item => quoteDedupKey(item) === key);
-  if (!existing) {
-    if (attachedQuotes.value.length >= maxAttachedQuotes) {
-      toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
-      return;
-    }
-    const id = quote.id ?? `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const normalized: ScienceQuote = {
-      ...quote,
-      id,
-      comment: quote.comment?.trim() || prefill || undefined,
-    };
-    attachedQuotes.value = [...attachedQuotes.value, normalized];
-    focusQuoteComment(id);
-    return;
+  const incomingComment = quote.comment?.trim() || prefill?.trim() || "";
+  const shouldFocus = options?.focus !== false;
+  const exactExisting = attachedQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.comment?.trim() || "") === incomingComment,
+  );
+  if (exactExisting) {
+    toast.info("该片段已在引用列表中");
+    if (shouldFocus) focusQuoteComment(exactExisting.id);
+    return "duplicate";
   }
-  if (prefill && !existing.comment?.trim()) {
-    existing.comment = prefill;
+  const emptyExisting = incomingComment
+    ? attachedQuotes.value.find(item => quoteDedupKey(item) === key && !item.comment?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.comment = incomingComment;
+    toast.info("已更新该引用的回复");
+    if (shouldFocus) focusQuoteComment(emptyExisting.id);
+    return "updated";
   }
-  toast.info("该片段已在引用列表中");
-  focusQuoteComment(existing.id);
+  if (attachedQuotes.value.length >= maxAttachedQuotes) {
+    toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
+    return "limit";
+  }
+  const id = quote.id ?? `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const normalized: ScienceQuote = {
+    ...quote,
+    id,
+    comment: incomingComment || undefined,
+  };
+  attachedQuotes.value = [...attachedQuotes.value, normalized];
+  if (shouldFocus) focusQuoteComment(id);
+  return "added";
 }
 
 // 解释、翻译固定走单模型立即发送；生成中或尚未选模型时退回挂到输入框，返回是否已发送。
@@ -736,8 +904,7 @@ function sendQuickSingle(prompt: string): boolean {
 }
 
 function sendQuickRoundtable(prompt: string): boolean {
-  const ready = roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
-  if (props.streaming || !ready) {
+  if (props.streaming || !roundtableReady.value) {
     mode.value = "roundtable";
     draft.value = prompt;
     void nextTick(() => textareaRef.value?.focus());
@@ -747,7 +914,12 @@ function sendQuickRoundtable(prompt: string): boolean {
     prompt,
     seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
     moderator: { ...roundtableModerator.value },
+    openingMode: openingMode.value,
     enablePeerReview: enablePeerReview.value,
+    enableSynthesis: enableSynthesis.value,
+    maxIterations: maxIterations.value,
+    stopOnConsensus: stopOnConsensus.value,
+    workflowInstructions: workflowInstructions.value.trim() || undefined,
   });
   return true;
 }
@@ -1187,7 +1359,7 @@ defineExpose({
           gap: var(--uiSpace6);
           min-width: 0;
           height: 28px;
-          max-width: 240px;
+          max-width: 300px;
           padding: 0 var(--uiSpace10);
           border: 0;
           border-radius: var(--uiRadiusFull);

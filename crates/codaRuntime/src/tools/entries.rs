@@ -135,6 +135,8 @@ fn excludedFromTeam(name: &str) -> bool {
             | "listBots"
             | "readBotChat"
             | "messageBot"
+            | "replyInGroup"
+            | "interruptGroupMember"
             | "copyBotFile"
             | "routine"
             | "listAppOperations"

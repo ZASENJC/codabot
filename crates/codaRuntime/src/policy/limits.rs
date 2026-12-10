@@ -98,7 +98,11 @@ pub(super) fn inputLimit(input: &PolicyInput) -> Result<usize> {
             checkArgs(&intent.call.args)?;
         }
         PolicyInput::Review(call) => checkArgs(&call.params)?,
-        PolicyInput::ProgressNote(progress) if progress.elapsedMs > maxJsInteger => {
+        PolicyInput::ProgressNote(progress)
+            if progress.elapsedMs > maxJsInteger
+                || progress.state.lastTimeMs > maxJsInteger
+                || progress.state.lastStatusPromptMs > maxJsInteger =>
+        {
             return Err(PluginError::invalid("回合耗时超出 JS 安全整数范围"));
         }
         PolicyInput::BuildMemoryExtraction { scopes, .. } => {

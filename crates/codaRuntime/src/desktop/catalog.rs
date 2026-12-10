@@ -94,6 +94,8 @@ pub(crate) struct CatalogInput {
     pub goal: Option<Arc<crate::goal::ActiveGoalRound>>,
     /// Harness 对话的后台服务归属（规范化工作区与会话文件），仅本机终端开放时传入。
     pub services: Option<crate::shell::services::Owner>,
+    /// 宿主按通道额外注入的原生工具（如群聊 `replyInGroup` / `interruptGroupMember`）。
+    pub extraHostTools: Vec<(ToolDescriptor, Arc<dyn ApprovedExecutor>)>,
 }
 
 /// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
@@ -670,21 +672,16 @@ async fn assemble(
         {
             let botsHome =
                 coda_core::path::canonicalizePath(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
-            let roomFileOpt = collab
-                .get("room")
-                .filter(|r| r.is_object() && r["direct"] != true)
-                .and_then(|r| r["file"].as_str())
-                .map(str::to_owned);
             let hostForReg = host.clone();
             let homeForReg = botsHome.clone();
             let selfFileForReg = selfFile.clone();
             let selfStoreIdForReg = selfStoreId.clone();
-            let (isGroupHost, groupRun) = tokio::task::spawn_blocking(move || -> Result<(bool, Option<crate::registry::collab::GroupRunContext>)> {
+            tokio::task::spawn_blocking(move || -> Result<()> {
                 let reg = hostForReg
                     .botRegistry()
                     .read()
                     .map_err(|e| anyhow::anyhow!(e.message))?;
-                let selfMeta = reg
+                let _selfMeta = reg
                     .bots
                     .get(&selfFileForReg)
                     .context("Coda 身份不匹配")?;
@@ -696,40 +693,7 @@ async fn assemble(
                     selfSummary["storeId"].as_str() == Some(selfStoreIdForReg.as_str()),
                     "Coda 身份不匹配"
                 );
-                let isGroupHost = selfMeta.members.is_some();
-                let groupRun = if let Some(roomFile) = roomFileOpt {
-                    reg.bots
-                        .get(&roomFile)
-                        .and_then(|m| m.members.as_ref())
-                        .filter(|members| members.iter().any(|m| m == &selfFileForReg))
-                        .map(|roomMembers| {
-                            let members = roomMembers
-                                .iter()
-                                .filter(|f| f.as_str() != selfFileForReg.as_str())
-                                .map(|f| {
-                                    let name = hostForReg
-                                        .readBotSummarySync(&homeForReg, f, Some(&reg))
-                                        .ok()
-                                        .flatten()
-                                        .and_then(|summary| {
-                                            summary["name"].as_str().map(str::to_owned)
-                                        })
-                                        .unwrap_or_else(|| f.clone());
-                                    crate::registry::groupBus::GroupMember {
-                                        file: f.clone(),
-                                        name,
-                                    }
-                                })
-                                .collect();
-                            crate::registry::collab::GroupRunContext {
-                                file: roomFile,
-                                members,
-                            }
-                        })
-                } else {
-                    None
-                };
-                Ok((isGroupHost, groupRun))
+                Ok(())
             })
             .await
             .context("读取 Coda 协作配置失败")??;
@@ -740,21 +704,16 @@ async fn assemble(
                 })
             });
             let collabCtx = crate::registry::collab::CollabContext {
-                groupBus: host.groupBus().clone(),
                 dispatch: host.weakDispatch(),
                 host,
                 data: roots.data.clone(),
                 home: botsHome,
                 selfFile,
                 selfStoreId,
-                isGroupHost,
                 modelId: input.model.description().modelId.clone(),
                 localClient: input.profile.localClient(),
                 restricted: input.profile.restricted(),
                 depth: collab["depth"].as_u64().unwrap_or(0) as u32,
-                sessionId: input.target.sessionId.clone(),
-                runId: input.target.runId.clone(),
-                groupRun,
                 cloudRelay,
                 question: input.pages.question.clone(),
                 resolveDirectory: resolveDir,
@@ -771,6 +730,17 @@ async fn assemble(
                 &mut metadata,
             )?;
         }
+    }
+    for (desc, executor) in input.extraHostTools {
+        let val = serde_json::to_value(desc)?;
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![val],
+            executor,
+            &mut executors,
+            &mut metadata,
+        )?;
     }
     if !input.profile.restricted() && !input.profile.chatOnly() && input.file.is_some() {
         native(
@@ -813,6 +783,11 @@ async fn assemble(
             .or_else(|| conf.pointer("/settings/personalization/memoryEnabled"))
             != Some(&Value::Bool(false))
     {
+        // 记忆卡授权只按主记忆库记与核对：QQ 会话库的卡不交给权限连接器，否则核对时在主库查不到会被当作已删除撤掉。
+        let standing = input
+            .standing
+            .clone()
+            .filter(|_| input.host.as_ref().is_none_or(|host| Arc::ptr_eq(host.memory(), &store)));
         native(
             &mut discovered.catalog,
             Source::Host,
@@ -821,7 +796,7 @@ async fn assemble(
                 embedder: input.model.embedding(&store).await?,
                 store,
                 context,
-                standing: input.standing.clone(),
+                standing,
             }),
             &mut executors,
             &mut metadata,

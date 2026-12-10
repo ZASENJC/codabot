@@ -15,7 +15,7 @@
 
       <section v-else-if="tab === 'push'" class="pane">
         <div class="paneHead">
-          <p class="paneHint">本机对镜像目录的改动不会自动同步到远端，确认后点击「推回远端」。</p>
+          <p class="paneHint">本机改动不会自动推到远端。点「推回远端」时先把远端改动同步到本机、检查冲突，再推回。</p>
           <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.pushes.length" @click="pushBack">推回远端</button>
         </div>
         <ul v-if="pending?.pushes.length" class="rows">

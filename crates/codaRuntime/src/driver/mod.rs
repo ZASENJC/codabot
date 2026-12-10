@@ -66,6 +66,8 @@ pub trait DriverHost: Send + Sync {
         ensure!(!cancel.is_cancelled(), KernelError("ABORTED"));
         Ok(())
     }
+    async fn beforeToolStart(&self, _toolName: &str, _toolCallId: &str) {}
+    async fn afterToolExecuted(&self, _toolName: &str) {}
     fn stopping(&self) -> bool {
         false
     }

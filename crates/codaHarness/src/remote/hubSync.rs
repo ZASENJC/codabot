@@ -1,4 +1,4 @@
-//! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、暂停与恢复、同步屏障、
+//! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、停止与恢复、手动同步、
 //! 熔断与冲突处理、待审、回收目录与历史回流。引擎在 `sync/` 下，此处只做参数校验与转发。
 
 use super::sync::{conflictOrigin, handoff, history, preflight, resolve, worktree, worktreeProject};
@@ -58,14 +58,9 @@ impl RemoteHub {
         handoff::handoff(&self.arcSelf()?, &rt, request).await
     }
 
-    /// 写者请求（运行时在本机 Harness 回合首次写入镜像目录时调用）：目录位于实时双向绑定内且写者在远端时，跑同步屏障并把写者交给本机。
-    pub async fn requestLocalWriter(&self, directory: &str) -> Result<SyncStatus, RemoteError> {
-        super::sync::writer::requestLocalWriter(&self.arcSelf()?, directory).await
-    }
-
     pub async fn resolvePause(&self, bindingId: &str, request: SyncResolvePauseRequest) -> Result<SyncStatus, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
-        resolve::resolvePause(self, &rt, request).await?;
+        resolve::resolvePause(&self.arcSelf()?, &rt, request).await?;
         Ok(rt.snapshot())
     }
 

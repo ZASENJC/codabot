@@ -71,6 +71,7 @@ declare module 'vue' {
     GoalStartDialog: typeof import('./../components/bot/goalStartDialog.vue')['default']
     GoalStatusBar: typeof import('./../components/bot/goalStatusBar.vue')['default']
     GroupMentionMenu: typeof import('./../components/bot/groupMentionMenu.vue')['default']
+    GroupRoomChat: typeof import('./../components/bot/groupRoomChat.vue')['default']
     GuideArt: typeof import('./../components/setupGuide/guideArt.vue')['default']
     GuideModules: typeof import('./../components/setupGuide/guideModules.vue')['default']
     GuidePermission: typeof import('./../components/setupGuide/guidePermission.vue')['default']

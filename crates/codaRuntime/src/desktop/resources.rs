@@ -3,7 +3,7 @@ use crate::{
     files::FileGrant,
     history::History,
     memory::{ArchiveTarget, BotMemoryBinding, MemoryContext, MemoryScope, workspaceMemoryIdentity},
-    policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, RoomMember, Sender, WorkPromptInput},
+    policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, Sender, WorkPromptInput},
     profile::{
         BotChannel, BotSeat, Device, Entry as ProfileEntry, MemberTurn, PageBridges, Platform,
         Profile, Workbench,
@@ -45,6 +45,10 @@ fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
         .map_err(Into::into)
 }
 impl DesktopHost {
+    pub(crate) fn defaultCodaPersona(&self) -> Option<String> {
+        cards["persona"].as_str().map(str::to_owned)
+    }
+
     pub(crate) fn science(&self) -> Result<crate::profile::ScienceState> {
         use crate::profile::ScienceState;
         #[cfg(not(feature = "science"))]
@@ -149,7 +153,7 @@ impl DesktopHost {
         self.bindModelWithAccess(context, path, modelId, temporary, false, cancel)
             .await
     }
-    pub(super) async fn bindModelWithAccess(
+    pub(crate) async fn bindModelWithAccess(
         &self,
         context: &RequestContext,
         path: &Path,
@@ -185,7 +189,7 @@ impl DesktopHost {
                 .await?,
         ))
     }
-    pub(super) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
+    pub(crate) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
         let pageControl = self.pageControl.clone();
         Arc::new(move || {
             let docs: HashSet<PathBuf> = pageControl
@@ -228,9 +232,7 @@ impl DesktopHost {
             harness: bot.is_none() && request.is_some_and(|r| r.input.harness),
         };
         let entry = if bot.is_some() {
-            let seat = if meta["members"].is_array() {
-                BotSeat::GroupHost
-            } else if meta["isDefault"] == true {
+            let seat = if meta["isDefault"] == true {
                 BotSeat::Default
             } else {
                 BotSeat::Solo
@@ -264,13 +266,7 @@ impl DesktopHost {
                     BotChannel::Relay {
                         localClient: bg.localClient,
                         restricted: bg.restricted,
-                        member: if bg.relay.direct {
-                            MemberTurn::Direct
-                        } else if bg.relay.kind == crate::delegation::background::RelayKind::Group {
-                            MemberTurn::Group
-                        } else {
-                            MemberTurn::Private
-                        },
+                        member: MemberTurn::Private,
                         sender,
                         externalConnector: false,
                     }
@@ -354,13 +350,7 @@ impl DesktopHost {
                 root.mkdir(&format!("{id}/tmp"), true)?;
             }
             let mut rooms = Vec::new();
-            if let Some(bg) =
-                bg.filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
-            {
-                if let Some(f) = bg.relay.file.as_deref() {
-                    rooms.push((f, bg.relay.name.as_str()));
-                }
-            } else if memberFiles.is_some() {
+            if memberFiles.is_some() {
                 rooms.push((file, name.as_str()));
             } else if let Some(bots) = registry["bots"].as_object() {
                 for (room, meta) in bots {
@@ -417,36 +407,6 @@ impl DesktopHost {
                         .concat(),
                 });
             }
-            let (room, roomMembers) = if let Some(bg) =
-                bg.filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
-            {
-                let roomName = Some(bg.relay.name.clone());
-                let otherMembers = if !bg.relay.direct
-                    && let Some(roomFile) = bg.relay.file.as_deref()
-                    && let Some(list) = registry["bots"][roomFile]["members"].as_array()
-                    && list.iter().any(|m| m.as_str() == Some(file))
-                {
-                    let mut out = Vec::new();
-                    for memberFile in list.iter().filter_map(Value::as_str) {
-                        if memberFile == file {
-                            continue;
-                        }
-                        let memberName = self
-                            .botName(memberFile, ctx)
-                            .unwrap_or_else(|_| memberFile.to_owned());
-                        out.push(RoomMember {
-                            name: memberName,
-                            file: memberFile.to_owned(),
-                        });
-                    }
-                    Some(out)
-                } else {
-                    None
-                };
-                (roomName, otherMembers)
-            } else {
-                (None, None)
-            };
             Some(BotIdentity {
                 name,
                 storeId: storeId.clone(),
@@ -457,8 +417,12 @@ impl DesktopHost {
                 workspaceMissing: Some(meta["workspace"].is_string() && boundWorkspace.is_none()),
                 members,
                 isDefault: meta["isDefault"].as_bool(),
-                room,
-                roomMembers,
+                room: None,
+                roomMembers: None,
+                groupRoomMode: None,
+                groupAddressed: None,
+                groupPeers: None,
+                groupPreemptedNotice: None,
                 preset: meta
                     .get("preset")
                     .cloned()
@@ -573,7 +537,7 @@ impl DesktopHost {
     ) -> (Option<QqChatResources>, Option<String>) {
         (None, None)
     }
-    pub(super) fn botName(&self, file: &str, ctx: &RequestContext) -> Result<String> {
+    pub(crate) fn botName(&self, file: &str, ctx: &RequestContext) -> Result<String> {
         let dir = canonicalDirectory(&self.bots).map_err(|e| anyhow::anyhow!(e.message))?;
         let active = self
             .active(&dir, file)
@@ -615,7 +579,7 @@ impl DesktopHost {
             .map(|s| s.chars().take(64).collect())
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn prompt(
+    pub(crate) async fn prompt(
         &self,
         cwd: &Path,
         profile: &Profile,

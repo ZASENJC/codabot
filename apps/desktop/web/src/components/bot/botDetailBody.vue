@@ -33,6 +33,7 @@
     </div>
     <div class="detailScroll">
       <template v-if="tab === 'members' && bot.members">
+      <p v-if="groupMembers.length + pickedToAdd.length > 6" class="memberConcurrencyHint">当前群成员超过 6 位，未 @ 广播会并发唤醒较多模型，建议善用 @ 指定成员。</p>
       <ul v-if="groupMembers.length" class="detailList">
         <li v-for="member in groupMembers" :key="member.file" class="detailItem memberItem">
           <botAvatar :file="member.file" :mood="botMood(member)" :animate="isBotRunning(member)" :size="24" />
@@ -130,6 +131,7 @@
     <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
         <template v-if="menuFile">
+          <dropdownItem command="copyName" :icon="IconCopy">复制文件名</dropdownItem>
           <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
           <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
         </template>
@@ -153,7 +155,7 @@ import workspacePicker from "@/components/workspacePicker.vue";
 import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
-import { copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { copyDialogFileName, copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import botAvatar from "./botAvatar.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
@@ -402,7 +404,8 @@ async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {
-    if (command === "copyPath") await copyDialogFilePath(target);
+    if (command === "copyName") await copyDialogFileName(target);
+    else if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {
     toast.error(errorMessage(err, "文件操作失败"));
@@ -625,6 +628,13 @@ async function runFileCommand(command: unknown) {
       border-radius: var(--uiRadiusFull);
       background: var(--uiBrand);
     }
+  }
+
+  .memberConcurrencyHint {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .memberAddSection {

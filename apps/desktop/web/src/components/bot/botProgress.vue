@@ -30,20 +30,22 @@ import {
 } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
+import { formatTps } from "@/components/agent/conversation/liveTps";
 import { formatElapsed, toolActionFromArgs, toolLabel } from "./botToolLabels";
 import pixelStatusIcon, { type PixelStatusKind } from "./pixelStatusIcon.vue";
 
 type ProgressStatus = { kind: PixelStatusKind; text: string };
 
-// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时。
+// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时，harness 模式下右侧同步显示实时 TPS 速度。
 // harness 模式下与 Harness 输入浮岛（440px ↔ 660px）同宽同缓动，空闲时平滑收起不占空隙。
-const { messages, running, compacting, retryAttempt, harness, expanded } = defineProps<{
+const { messages, running, compacting, retryAttempt, harness, expanded, tps } = defineProps<{
   retryAttempt?: number;
   messages: AgentMessage[];
   running: boolean;
   compacting: boolean;
   harness?: boolean;
   expanded?: boolean;
+  tps?: number | null;
 }>();
 const startedAt = ref(0);
 const now = ref(0);
@@ -56,6 +58,29 @@ function stopTimer() {
   timer = undefined;
 }
 
+function parseValidStart(iso: string | undefined, current: number) {
+  const parsed = iso ? Date.parse(iso) : NaN;
+  return !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : undefined;
+}
+
+function resolveStartTime(current: number) {
+  const activeReply = messages.findLast(item => item.role === "assistant" && item.streaming);
+  if (activeReply?.replyTo) {
+    const targetUser = messages.find(item => item.entryId === activeReply.replyTo);
+    const fromTarget = parseValidStart(targetUser?.at, current);
+    if (fromTarget !== undefined) return fromTarget;
+  }
+  const fromReply = parseValidStart(activeReply?.at, current);
+  if (fromReply !== undefined) return fromReply;
+  // 仅在刚恢复远端运行且消息尾就是尚未回复的用户消息时回溯；编辑/重发旧消息时尾部仍是旧回复，直接按当前时间起算。
+  const tail = messages.at(-1);
+  if (!activeReply && tail?.role === "user") {
+    const fromTail = parseValidStart(tail.at, current);
+    if (fromTail !== undefined) return fromTail;
+  }
+  return current;
+}
+
 watch(() => running, active => {
   stopTimer();
   if (!active) {
@@ -64,11 +89,7 @@ watch(() => running, active => {
     return;
   }
   const current = Date.now();
-  const activeReply = messages.findLast(item => item.role === "assistant" && item.streaming);
-  const lastUser = (activeReply?.replyTo ? messages.find(item => item.entryId === activeReply.replyTo) : undefined)
-    ?? messages.findLast(item => item.role === "user");
-  const parsed = lastUser?.at ? Date.parse(lastUser.at) : NaN;
-  startedAt.value = !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : current;
+  startedAt.value = resolveStartTime(current);
   now.value = current;
   timer = setInterval(() => { now.value = Date.now(); }, 1000);
 }, { immediate: true });
@@ -160,7 +181,7 @@ const writingTools = new Set<string>([
   "removeMusicUpload",
   botTools.copy,
   botTools.plan,
-  botTools.post,
+  botTools.replyInGroup,
   botTools.routine,
   scienceTools.createScienceProject,
   workspaceTools.docDraft,
@@ -234,11 +255,14 @@ function toolStatus(tool: AgentToolCall): ProgressStatus {
   if (tool.name === botTools.message) {
     try {
       const { bot, status: childTool } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { bot?: unknown; status?: unknown };
-      const target = typeof bot === "string" && bot ? ` ${bot}` : "";
+      const target = typeof bot === "string" && bot ? bot : "";
       if (typeof childTool === "string" && childTool) {
-        return { kind: classifyToolKind(childTool), text: `正在等${target}：${toolLabel(childTool, "running")}…` };
+        return {
+          kind: classifyToolKind(childTool),
+          text: target ? `正在等 ${target}：${toolLabel(childTool, "running")}…` : `正在等成员：${toolLabel(childTool, "running")}…`,
+        };
       }
-      return { kind: "thinking", text: `正在等${target}回复…` };
+      return { kind: "thinking", text: target ? `正在等 ${target} 回复…` : "正在等成员回复…" };
     } catch {
       return { kind: "thinking", text: "正在等成员回复…" };
     }
@@ -285,6 +309,10 @@ const meta = computed(() => {
   if (isLongTask.value) {
     const time = formatElapsed(Math.max(1, elapsedSeconds.value));
     segments.push(toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time);
+  }
+  if (harness) {
+    const speed = formatTps(tps);
+    if (speed) segments.push(speed);
   }
   return segments.join(" · ");
 });

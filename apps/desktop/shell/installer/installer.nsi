@@ -60,6 +60,8 @@ checkRunning:
   ${If} $0 != 0
     ${If} $0 == 1
       StrCpy $2 "${appName} 仍在运行，请先关闭此安装目录的应用，再点击“重试”。$\r$\n$INSTDIR$\r$\n$1"
+    ${ElseIf} $0 == 3
+      StrCpy $2 "检测到外部 MCP 客户端仍连接着 ${appName} 的 stdio 桥接进程。请先关闭对应的外部客户端（或结束下列进程），再点击“重试”。$\r$\n$INSTDIR$\r$\n$1"
     ${Else}
       StrCpy $2 "无法确认 ${appName} 是否已关闭，已停止${operation}。请关闭应用后重试。$\r$\n检测返回码：$0$\r$\n$1"
     ${EndIf}

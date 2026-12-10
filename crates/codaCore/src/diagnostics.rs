@@ -739,7 +739,7 @@ fn fileMode() -> Option<&'static FileMode> {
 }
 
 /// 等写盘线程把已排队的日志写完；超时直接返回（panic 发生在写盘线程时不会互等）。
-fn flushWithin(timeout: Duration) {
+pub fn flushWithin(timeout: Duration) {
     let Some(file) = fileMode() else {
         return;
     };
@@ -942,9 +942,14 @@ pub fn forwardStderr<R: Read + Send + 'static>(name: &'static str, reader: R) {
             };
             loop {
                 buffer.clear();
-                match reader.read_until(b'\n', &mut buffer) {
+                // 读入时就限长：不换行的超长输出只留开头，余下部分丢到行尾，不整段进内存。
+                let limit = (workerLineBytes * 2) as u64;
+                match (&mut reader).take(limit).read_until(b'\n', &mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
+                }
+                if buffer.last() != Some(&b'\n') && buffer.len() as u64 >= limit && reader.skip_until(b'\n').is_err() {
+                    break;
                 }
                 if window.elapsed() >= Duration::from_secs(60) {
                     reportSkipped(skipped);

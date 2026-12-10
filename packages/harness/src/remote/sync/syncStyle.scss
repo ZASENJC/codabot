@@ -77,6 +77,7 @@
   background: var(--uiTextDisabled);
 
   &[data-tone="synced"] { background: var(--uiSuccessIcon); }
+  &[data-tone="pending"],
   &[data-tone="transferring"] { background: var(--uiInfoIcon); }
   &[data-tone="attention"] { background: var(--uiWarningIcon); }
   &[data-tone="paused"] { background: var(--uiTextSecondary); }

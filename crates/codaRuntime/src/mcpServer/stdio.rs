@@ -31,7 +31,10 @@ use std::{
     fs::OpenOptions,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -65,6 +68,46 @@ struct Target {
     url: url::Url,
     token: String,
     local: bool,
+    owner: Option<OwnerWatch>,
+}
+
+struct OwnerWatch {
+    pid: u32,
+    runtimePath: PathBuf,
+    #[cfg(windows)]
+    handle: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl OwnerWatch {
+    fn open(pid: u32, runtimePath: PathBuf) -> Self {
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            };
+            // SAFETY: 请求最小只读查询与等待权限；仅在返回值非零时转交 `OwnedHandle` 管理生命周期。
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
+            if raw != 0 {
+                // SAFETY: `raw` 为上方 `OpenProcess` 返回的有效非零进程句柄，所有权唯一移交 `OwnedHandle`。
+                Some(unsafe { OwnedHandle::from_raw_handle(raw as _) })
+            } else {
+                None
+            }
+        };
+        Self {
+            pid,
+            runtimePath,
+            #[cfg(windows)]
+            handle,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -206,7 +249,7 @@ fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
 }
 
 fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
-    let (endpoint, token, fromRuntime) = if let Some(runtimePath) = &options.runtime {
+    let (endpoint, token, owner) = if let Some(runtimePath) = &options.runtime {
         let info = readRuntimeFile(runtimePath)?;
         let token = if options.tokenEnvExplicit {
             std::env::var(&options.tokenEnv).unwrap_or_default()
@@ -220,7 +263,11 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
                 "运行信息文件不含访问凭证，请用 --token-env 指定存放令牌的环境变量".to_owned()
             });
         }
-        (info.url, token, true)
+        (
+            info.url,
+            token,
+            Some(OwnerWatch::open(info.pid, runtimePath.clone())),
+        )
     } else {
         let endpoint = options
             .url
@@ -230,7 +277,7 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
         if token.is_empty() {
             return Err(format!("未找到 MCP 访问凭证，请设置 {}", options.tokenEnv));
         }
-        (endpoint, token, false)
+        (endpoint, token, None)
     };
 
     let url = url::Url::parse(&endpoint).map_err(|_| "MCP URL 格式无效".to_owned())?;
@@ -238,7 +285,7 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
     if !matches!(url.scheme(), "http" | "https") || (url.scheme() == "http" && !local) {
         return Err("远程 MCP 必须使用 HTTPS；本机连接允许 HTTP".to_owned());
     }
-    if fromRuntime && !local {
+    if owner.is_some() && !local {
         return Err("运行信息文件只允许指向本机 Coda Bot".to_owned());
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -248,10 +295,27 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
         return Err("MCP 访问凭证格式无效".to_owned());
     }
 
-    Ok(Target { url, token, local })
+    Ok(Target {
+        url,
+        token,
+        local,
+        owner,
+    })
 }
 
 fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
+    let raw = readRuntimeBytes(path)?;
+    let info: RuntimeInfo =
+        serde_json::from_slice(&raw).map_err(|_| "运行信息文件格式无效".to_owned())?;
+    if info.pid == 0 {
+        return Err("运行信息文件缺少有效进程号".to_owned());
+    }
+    ensureProcessAlive(info.pid)?;
+    Ok(info)
+}
+
+/// 受保护地读出运行信息文件：不在 FIFO 上阻塞、只认普通文件、校验属主与权限、限长读取。
+fn readRuntimeBytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -288,14 +352,7 @@ fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
     if raw.len() > maxRuntimeFileBytes {
         return Err("运行信息文件过大".to_owned());
     }
-
-    let info: RuntimeInfo =
-        serde_json::from_slice(&raw).map_err(|_| "运行信息文件格式无效".to_owned())?;
-    if info.pid == 0 {
-        return Err("运行信息文件缺少有效进程号".to_owned());
-    }
-    ensureProcessAlive(info.pid)?;
-    Ok(info)
+    Ok(raw)
 }
 
 #[cfg(unix)]
@@ -415,9 +472,81 @@ fn spawnSignalWatcher(ct: CancellationToken) {
     });
 }
 
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn readRuntimePid(path: &Path) -> Option<u32> {
+    let raw = readRuntimeBytes(path).ok()?;
+    let info: RuntimeInfo = serde_json::from_slice(&raw).ok()?;
+    Some(info.pid)
+}
+
+fn ownerHasExitedPolling(pid: u32, runtimePath: &Path) -> bool {
+    ensureProcessAlive(pid).is_err()
+        || matches!(readRuntimePid(runtimePath), Some(currentPid) if currentPid != pid)
+}
+
+fn spawnOwnerWatcher(owner: OwnerWatch, ct: CancellationToken, ownerExited: Arc<AtomicBool>) {
+    #[cfg(windows)]
+    if let Some(handle) = owner.handle {
+        std::thread::spawn(move || {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{
+                Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+                System::Threading::WaitForSingleObject,
+            };
+            while !ct.is_cancelled() {
+                // SAFETY: `handle` 由 `OwnedHandle` 持有，在循环等待期间保持有效。
+                match unsafe { WaitForSingleObject(handle.as_raw_handle() as _, 250) } {
+                    WAIT_TIMEOUT => continue,
+                    WAIT_OBJECT_0 => {
+                        ownerExited.store(true, Ordering::Release);
+                        ct.cancel();
+                        break;
+                    }
+                    _ => {
+                        if ensureProcessAlive(owner.pid).is_err() {
+                            ownerExited.store(true, Ordering::Release);
+                            ct.cancel();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+            }
+        });
+        return;
+    }
+
+    // 读运行信息文件是阻塞 I/O，放在独立线程，不占桥接所在的单线程运行时。
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if ct.is_cancelled() {
+                break;
+            }
+            if ownerHasExitedPolling(owner.pid, &owner.runtimePath) {
+                ownerExited.store(true, Ordering::Release);
+                ct.cancel();
+                break;
+            }
+        }
+    });
+}
+
 async fn runBridge(target: Target, locale: String) -> Result<(), String> {
     let shutdownCt = CancellationToken::new();
+    let _shutdownGuard = CancelOnDrop(shutdownCt.clone());
+    let ownerExited = Arc::new(AtomicBool::new(false));
     spawnSignalWatcher(shutdownCt.clone());
+    if let Some(owner) = target.owner {
+        spawnOwnerWatcher(owner, shutdownCt.clone(), ownerExited.clone());
+    }
 
     let httpClient = buildHttpClient(target.local)?;
     let mut customHeaders = HashMap::new();
@@ -437,19 +566,21 @@ async fn runBridge(target: Target, locale: String) -> Result<(), String> {
     )
     .with_protocol_version(ProtocolVersion::V_2025_11_25);
 
-    let mut upstream = match tokio::time::timeout(
-        connectTimeout,
-        rmcp::service::serve_client_with_ct(clientInfo, transport, shutdownCt.child_token()),
-    )
-    .await
-    {
-        Ok(Ok(service)) => service,
-        Ok(Err(rmcp::service::ClientInitializeError::Cancelled)) => return Ok(()),
-        Ok(Err(err)) if err.is_authorization_required() => {
-            return Err("MCP 未开启或访问凭证无效（HTTP 401）".to_owned());
-        }
-        Ok(Err(err)) => return Err(format!("连接 MCP 服务失败：{err}")),
-        Err(_) => return Err("连接 MCP 服务超时".to_owned()),
+    let mut upstream = tokio::select! {
+        biased;
+        _ = shutdownCt.cancelled() => return Ok(()),
+        outcome = tokio::time::timeout(
+            connectTimeout,
+            rmcp::service::serve_client_with_ct(clientInfo, transport, shutdownCt.child_token()),
+        ) => match outcome {
+            Ok(Ok(service)) => service,
+            Ok(Err(rmcp::service::ClientInitializeError::Cancelled)) => return Ok(()),
+            Ok(Err(err)) if err.is_authorization_required() => {
+                return Err("MCP 未开启或访问凭证无效（HTTP 401）".to_owned());
+            }
+            Ok(Err(err)) => return Err(format!("连接 MCP 服务失败：{err}")),
+            Err(_) => return Err("连接 MCP 服务超时".to_owned()),
+        },
     };
 
     // 始终刷新上游工具与资源，不缓存技能内容。
@@ -463,7 +594,9 @@ async fn runBridge(target: Target, locale: String) -> Result<(), String> {
         .as_ref()
         .is_some_and(|info| info.capabilities.tools.is_some());
     if !hasTools {
-        let _ = upstream.close_with_timeout(closeTimeout).await;
+        if !ownerExited.load(Ordering::Acquire) {
+            let _ = upstream.close_with_timeout(closeTimeout).await;
+        }
         return Err("目标服务未提供 MCP 工具".to_owned());
     }
     let hasResources = serverInfo
@@ -482,25 +615,32 @@ async fn runBridge(target: Target, locale: String) -> Result<(), String> {
     let stdioTransport = AsyncRwTransport::<RoleServer, _, _>::new_server(reader, writer)
         .with_max_line_length(maxMessageBytes);
 
-    let bridgeResult = match rmcp::service::serve_server_with_ct(
-        handler,
-        stdioTransport,
-        shutdownCt.clone(),
-    )
-    .await
-    {
-        Ok(running) => {
-            let _ = running.waiting().await;
-            Ok(())
-        }
-        Err(ServerInitializeError::ConnectionClosed(_) | ServerInitializeError::Cancelled) => {
-            Ok(())
-        }
-        Err(err) => Err(format!("MCP stdio 会话错误：{err}")),
+    let bridgeResult = tokio::select! {
+        biased;
+        _ = shutdownCt.cancelled() => Ok(()),
+        served = rmcp::service::serve_server_with_ct(
+            handler,
+            stdioTransport,
+            shutdownCt.clone(),
+        ) => match served {
+            Ok(running) => {
+                tokio::select! {
+                    biased;
+                    _ = shutdownCt.cancelled() => Ok(()),
+                    _ = running.waiting() => Ok(()),
+                }
+            }
+            Err(ServerInitializeError::ConnectionClosed(_) | ServerInitializeError::Cancelled) => {
+                Ok(())
+            }
+            Err(err) => Err(format!("MCP stdio 会话错误：{err}")),
+        },
     };
 
-    // 关闭上游并尽力发送 DELETE 终止远端会话，释放宿主在途调用。
-    let _ = upstream.close_with_timeout(closeTimeout).await;
+    // 仅在宿主仍在运行时关闭上游并发送 DELETE，避免向已退出宿主等待 HTTP 超时。
+    if !ownerExited.load(Ordering::Acquire) {
+        let _ = upstream.close_with_timeout(closeTimeout).await;
+    }
     bridgeResult
 }
 

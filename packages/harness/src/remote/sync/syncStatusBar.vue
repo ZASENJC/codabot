@@ -2,24 +2,15 @@
   <section class="syncBar" aria-label="同步状态">
     <template v-if="status">
       <!-- 状态条在终端下方：提醒卡排在它上面，紧贴终端底边 -->
-      <syncAlerts v-model:overreachOpen="overreachOpen" :status="status" />
+      <syncAlerts :status="status" />
       <div class="barMain">
         <!-- 分支（远端工作树）选择放最左：先看在哪个分支上，再看同步关系 -->
         <worktreeMenu :status="status" />
-        <span class="toneDot" :data-tone="tone" :title="toneTexts[tone]" aria-hidden="true" />
+        <span class="toneDot" :data-tone="tone" :title="stateLabelText" aria-hidden="true" />
         <span class="barText" :title="barTitle">
           <span v-if="stateText" class="stateText">{{ stateText }}</span>{{ barText }}
         </span>
-        <button
-          v-if="writer"
-          type="button"
-          class="writerChip"
-          :disabled="Boolean(busy) || status.state === 'offline' || paused"
-          :title="writerTitle"
-          @click="switchWriter">
-          <icon-arrows-exchange :size="12" aria-hidden="true" />{{ busy === "writer" ? "交接中…" : writer }}
-        </button>
-        <button v-if="overreachCount" type="button" class="count attention" :title="overreachTitle" @click="overreachOpen = !overreachOpen">越权写 {{ overreachCount }}</button>
+        <button v-if="status.counts.incoming" type="button" class="count" title="远端改动还没同步到本机；点击显示同步提示" @click="store.setRecord(store.hiddenIncoming, id, undefined)">远端改动 {{ status.counts.incoming }}</button>
         <button v-if="status.counts.conflicts" type="button" class="count attention" title="两端都改过、需要你选择保留哪一版" @click="store.openDetail(id, 'conflict')">冲突 {{ status.counts.conflicts }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" :title="reviewTitle" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
         <button v-if="status.counts.pendingPush" type="button" class="count" title="本机改动还没推回远端" @click="store.openDetail(id, 'push')">待推回 {{ status.counts.pendingPush }}</button>
@@ -47,10 +38,10 @@
               </button>
             </div>
           </div>
-          <button v-if="paused" type="button" class="barIcon" aria-label="继续同步" title="继续同步" :disabled="Boolean(busy)" @click="resume">
+          <button v-if="paused" type="button" class="barIcon" aria-label="恢复同步" title="恢复同步：重新检测两端改动（同步仍要你手动点）" :disabled="Boolean(busy)" @click="resume">
             <icon-player-play :size="15" aria-hidden="true" />
           </button>
-          <button v-else type="button" class="barIcon" aria-label="暂停同步" title="暂停同步" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">
+          <button v-else type="button" class="barIcon" aria-label="停止同步" title="停止同步：不再检测两端改动，重启 Coda 或重新连接主机后仍保持停止" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">
             <icon-player-pause :size="15" aria-hidden="true" />
           </button>
           <dropdownMenu placement="top-end" menuLabel="更多同步操作" @command="onMore">
@@ -84,7 +75,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconArrowBackUp, IconArrowsExchange, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
 import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
@@ -92,11 +83,11 @@ import { requestGitReview } from "../git/gitEntry";
 import { commandModeText } from "../link/linkMode";
 import { useLinkStore } from "../link/linkStore";
 import { requestSyncDialog } from "../syncEntry";
-import { handoff, pauseBinding, resumeBinding } from "./syncApi";
+import { pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import syncAlerts from "./syncAlerts.vue";
 import { syncAndBuild } from "./syncBuild";
-import { baseName, normalizePath, pathWithin, syncTone, toneTexts, transferText, writerText } from "./syncFormat";
+import { baseName, normalizePath, pathWithin, stateLabel, syncTone, transferText } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 import worktreeMenu from "./worktreeMenu.vue";
 
@@ -148,21 +139,15 @@ const transfer = computed(() => (status.value ? transferText(status.value) : "")
 const isBuilding = computed(() => ["syncing", "sending"].includes(store.buildProgress.value[id.value]?.phase ?? ""));
 // 镜像目录是当前工程本身或其中的子目录时视为已在左侧打开
 const workspaceOpen = computed(() => Boolean(status.value && pathWithin(status.value.binding.localDirectory, store.workspaceDirectory.value)));
-const writer = computed(() => (status.value ? writerText(status.value) : ""));
-const writerTitle = computed(() => (status.value?.binding.writer === "local"
-  ? "写者在本机：本机改动是预期写入，远端的写入会被记为越权写。\n点击交回远端写（先排空两端并核对一致，存在冲突时不切换）"
-  : "写者在远端：远端改动是预期写入，本机的写入会被记为越权写。\n点击切换为本机写（先排空两端并核对一致，存在冲突时不切换）"));
 const reviewTitle = computed(() => `${status.value?.counts.pendingReview ?? 0} 个远端改动命中可执行配置或 Agent 指令文件，确认前本机运行命令会先弹卡；点击审阅`);
-const overreachCount = computed(() => status.value?.overreach.count ?? 0);
-const overreachTitle = computed(() => `非写者一侧写入了 ${overreachCount.value} 处，已照常同步；点击查看样本`);
-const overreachOpen = ref(false);
 const menuRef = ref<HTMLElement>();
 const presetMenu = ref(false);
 
 const revealLabel = /Mac/i.test(navigator.platform) ? "在访达中打开" : /Win/i.test(navigator.platform) ? "在资源管理器中打开" : "打开文件夹";
 
 // 只在需要注意的状态下用文字点明（其余由状态点与计数表达）
-const stateText = computed(() => (["paused", "offline", "error"].includes(tone.value) ? `${toneTexts[tone.value]} · ` : ""));
+const stateLabelText = computed(() => (status.value ? stateLabel(status.value, tone.value) : ""));
+const stateText = computed(() => (["paused", "offline", "error"].includes(tone.value) ? `${stateLabelText.value} · ` : ""));
 // 简短标签：本机一侧写当前工程的名字（落在工程子目录时写「工程名/子目录」）；远端只写主机与目录名，完整路径放在悬停提示
 const barText = computed(() => {
   const current = status.value;
@@ -171,9 +156,9 @@ const barText = computed(() => {
   const local = workspaceOpen.value ? [baseName(store.workspaceDirectory.value), sub].filter(Boolean).join("/") : baseName(current.binding.localDirectory);
   return `${local} ⇄ ${current.hostAlias}:${baseName(current.binding.remotePath)}`;
 });
-const barTitle = computed(() => (status.value ? `${toneTexts[tone.value]}\n本机 ${status.value.binding.localDirectory}${workspaceOpen.value ? "（当前工程）" : ""}\n远端 ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));
+const barTitle = computed(() => (status.value ? `${stateLabelText.value}\n本机 ${status.value.binding.localDirectory}${workspaceOpen.value ? "（当前工程）" : ""}\n远端 ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));
 const transferShort = computed(() => transfer.value.split(" · ").slice(0, 2).join(" · "));
-const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先拉齐远端最新改动，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
+const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先把远端改动同步到本机，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
 
 function openDialog() {
   const remotePath = host.value?.defaultRemoteDir ?? "";
@@ -221,24 +206,13 @@ function reveal() {
   void remote.revealInFileManager(status.value.binding.localDirectory).catch(() => toast.error("无法打开本机目录"));
 }
 
-/** 切换写者 = 同步屏障：排空两端、核对一致后才交接。 */
-async function switchWriter() {
-  if (!status.value) return;
-  const to = status.value.binding.writer === "local" ? "remote" : "local";
-  const result = await run("writer", () => handoff(id.value, { to }), "切换写者失败");
-  if (!result) return;
-  store.setRecord(store.lastHandoff, id.value, result);
-  if (result.writer === to) toast.success(to === "local" ? "写者已切换为本机" : "写者已交回远端");
-  else toast.warning(result.conflicts.length ? "存在未决冲突，写者未切换" : "两端未能核对一致，写者未切换");
-}
-
 async function pause() {
-  const result = await run("pause", () => pauseBinding(id.value), "暂停同步失败");
+  const result = await run("pause", () => pauseBinding(id.value), "停止同步失败");
   if (result) store.apply(result);
 }
 
 async function resume() {
-  const result = await run("resume", () => resumeBinding(id.value), "继续同步失败");
+  const result = await run("resume", () => resumeBinding(id.value), "恢复同步失败");
   if (result) store.apply(result);
 }
 
@@ -293,15 +267,6 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
   color: var(--uiTextTertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.writerChip {
-  @include chipButton;
-  height: 20px;
-  padding: 0 var(--uiSpace6);
-  border-radius: var(--uiRadiusFull);
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
 }
 
 .count {

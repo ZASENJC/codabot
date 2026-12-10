@@ -20,6 +20,14 @@ import {
 import { useHost, type HarnessAgentHistory, type HarnessQuoteItem } from "../host";
 import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
+import {
+  createLiveTpsMeter,
+  diffLiveText,
+  estimateJsonTokens,
+  estimateTokens,
+  parseSpinnerOutputTokens,
+  type LiveTpsMeter,
+} from "../rows/liveTps";
 import { buildCcMessages } from "./ccMessages";
 import { createRemoteHistoryScheduler } from "./remoteHistoryScheduler";
 
@@ -434,6 +442,188 @@ export function createCcStore(remote: RemoteSession) {
     activeSession.value ? terminalOf(activeSession.value) : undefined,
   );
   const activeConversation = computed(() => (activeSessionId.value ? conversations[activeSessionId.value] : undefined));
+
+  interface CcTpsTracker {
+    meter: LiveTpsMeter;
+    lastLiveText: string;
+    lastToolKey: string;
+  }
+  const tpsTrackers = new Map<string, CcTpsTracker>();
+  const tpsBySession = reactive<Record<string, number | null>>({});
+  const lastAgentStateBySession = new Map<string, string>();
+
+  function trackerFor(sessionId: string): CcTpsTracker {
+    let tracker = tpsTrackers.get(sessionId);
+    if (!tracker) {
+      tracker = {
+        meter: createLiveTpsMeter({
+          onChange: value => {
+            tpsBySession[sessionId] = value;
+          },
+        }),
+        lastLiveText: "",
+        lastToolKey: "",
+      };
+      tpsTrackers.set(sessionId, tracker);
+    }
+    return tracker;
+  }
+
+  function resetTps(sessionId: string) {
+    const tracker = tpsTrackers.get(sessionId);
+    if (!tracker) return;
+    tracker.meter.reset();
+    tracker.lastLiveText = "";
+    tracker.lastToolKey = "";
+  }
+
+  function dropTps(sessionId: string) {
+    const tracker = tpsTrackers.get(sessionId);
+    if (tracker) {
+      tracker.meter.reset();
+      tpsTrackers.delete(sessionId);
+    }
+    lastAgentStateBySession.delete(sessionId);
+    delete tpsBySession[sessionId];
+  }
+
+  function liveTps(sessionId: string | undefined): number | null {
+    if (!sessionId) return null;
+    return tpsBySession[sessionId] ?? null;
+  }
+
+  function recordLiveTps(sessionId: string, live: HarnessConvLive | null) {
+    if (!live) return;
+    if (live.dialog) {
+      const tracker = tpsTrackers.get(sessionId);
+      if (tracker) {
+        tracker.meter.pause();
+        tracker.lastLiveText = "";
+        tracker.lastToolKey = "";
+      }
+      return;
+    }
+    if (!live.spinner && !live.text && !live.tool) return;
+    const tracker = trackerFor(sessionId);
+    if (!tracker.meter.hasStepStart()) tracker.meter.noteStepStart();
+    const exact = parseSpinnerOutputTokens(live.spinner?.detail);
+    if (exact !== null) {
+      tracker.meter.pushExactTotal(exact);
+    }
+    const toolKey = live.tool ? live.tool.title || "__tool__" : "";
+    if (toolKey && toolKey !== tracker.lastToolKey && !live.text) {
+      tracker.meter.pause();
+    }
+    tracker.lastToolKey = toolKey;
+
+    const nextText = live.text ?? "";
+    if (nextText) {
+      const preferExact = exact !== null && tracker.meter.hasRecentExact();
+      if (!tracker.lastLiveText) {
+        tracker.lastLiveText = nextText;
+        if (!preferExact) tracker.meter.beginBurst();
+      } else if (nextText !== tracker.lastLiveText) {
+        const added = diffLiveText(tracker.lastLiveText, nextText);
+        tracker.lastLiveText = nextText;
+        if (added === null) {
+          if (!preferExact) tracker.meter.beginBurst();
+        } else if (added.length > 0 && !preferExact) {
+          tracker.meter.pushText(added);
+        }
+      }
+    } else {
+      tracker.lastLiveText = "";
+    }
+  }
+
+  function recordTranscriptTps(sessionId: string, fresh: readonly HarnessConvEntry[]) {
+    const session = sessionById(sessionId);
+    const term = session ? terminalOf(session) : undefined;
+    if (!term || term.status === "ended" || term.agent.state !== "working") return;
+    const tracker = trackerFor(sessionId);
+    let pendingTokens = 0;
+    let endedWithToolUse = false;
+    for (const entry of fresh) {
+      if (entry.kind === "thinking" || entry.kind === "text") {
+        pendingTokens += estimateTokens(entry.text);
+        endedWithToolUse = false;
+      } else if (entry.kind === "toolUse") {
+        pendingTokens += estimateJsonTokens(entry.input);
+        endedWithToolUse = true;
+      } else if (entry.kind === "user" || entry.kind === "toolResult") {
+        if (pendingTokens > 0) {
+          tracker.meter.recordStepFallback(pendingTokens);
+          pendingTokens = 0;
+        }
+        tracker.meter.noteStepStart();
+        tracker.lastLiveText = "";
+        endedWithToolUse = false;
+      }
+    }
+    if (pendingTokens > 0) {
+      tracker.meter.recordStepFallback(pendingTokens);
+    }
+    if (endedWithToolUse) {
+      tracker.meter.pause();
+    }
+  }
+
+  watch(
+    () => {
+      const ids = new Set<string>(tpsTrackers.keys());
+      if (activeSessionId.value) ids.add(activeSessionId.value);
+      for (const item of sessions.value) {
+        if (isOpen(item)) ids.add(item.sessionId);
+      }
+      const rows: string[] = [];
+      for (const id of ids) {
+        const session = sessionById(id);
+        const term = session ? terminalOf(session) : undefined;
+        const state = !term || term.status === "ended" ? "ended" : term.agent.state;
+        rows.push(`${id}:${state}`);
+      }
+      return rows.join("\n");
+    },
+    snapshot => {
+      const seen = new Set<string>();
+      for (const line of snapshot ? snapshot.split("\n") : []) {
+        const sep = line.lastIndexOf(":");
+        if (sep < 0) continue;
+        const id = line.slice(0, sep);
+        const state = line.slice(sep + 1);
+        seen.add(id);
+        const prev = lastAgentStateBySession.get(id);
+        if (prev === state) continue;
+        lastAgentStateBySession.set(id, state);
+        if (state === "working") {
+          const tracker = trackerFor(id);
+          if (prev === "awaitingHuman") {
+            tracker.meter.noteStepStart();
+          } else {
+            tracker.meter.reset();
+            tracker.meter.noteStepStart();
+            tracker.lastLiveText = "";
+            tracker.lastToolKey = "";
+          }
+        } else if (state === "awaitingHuman") {
+          const tracker = tpsTrackers.get(id);
+          if (tracker) {
+            tracker.meter.pause();
+            tracker.lastLiveText = "";
+          }
+        } else {
+          resetTps(id);
+        }
+      }
+      for (const id of Array.from(lastAgentStateBySession.keys())) {
+        if (!seen.has(id)) {
+          lastAgentStateBySession.delete(id);
+          resetTps(id);
+        }
+      }
+    },
+    { immediate: true },
+  );
 
   function hideHistoryEntries(keys: readonly string[]) {
     const next = [...hiddenHistoryList.value];
@@ -890,6 +1080,7 @@ export function createCcStore(remote: RemoteSession) {
       clearTimeout(reloadTimer);
       reloadTimer = undefined;
     }
+    for (const id of Array.from(tpsTrackers.keys())) dropTps(id);
     scheduler.dispose();
   }
 
@@ -1097,11 +1288,14 @@ export function createCcStore(remote: RemoteSession) {
       if (event.seq >= state.liveSeq) {
         state.liveSeq = event.seq;
         state.live = event.live;
+        recordLiveTps(sessionId, event.live);
       }
       return;
     }
+    const wasIncremental = Boolean(state.path && !event.reset && event.fromOffset <= state.endOffset);
     if (event.reset) {
       // `/clear`、`/resume` 换了文件：插一条分界，从新文件开头接着收
+      resetTps(sessionId);
       state.generation += 1;
       state.entries = [
         ...state.entries,
@@ -1135,13 +1329,21 @@ export function createCcStore(remote: RemoteSession) {
     if (fresh.length) state.entries = [...state.entries, ...tagged(fresh, state.generation)];
     state.endOffset = Math.max(state.endOffset, event.nextOffset);
     state.meta = mergeMeta(state.meta, event.meta);
-    if (fresh.length) inspectConversationEntries(sessionId, state, false);
+    if (fresh.length) {
+      if (wasIncremental) recordTranscriptTps(sessionId, fresh);
+      inspectConversationEntries(sessionId, state, false);
+    }
   }
 
   function attach(sessionId: string, terminalId: string) {
     if (attachedTerminal === terminalId && detach) return;
     detach?.();
     attachedTerminal = terminalId;
+    const tracker = tpsTrackers.get(sessionId);
+    if (tracker) {
+      tracker.lastLiveText = "";
+      tracker.lastToolKey = "";
+    }
     const existing = conversations[sessionId];
     if (existing && existing.path) {
       // 命中前端内存缓存：立即沿用现有列表不闪加载态，后台只按偏移增量追平
@@ -1169,6 +1371,7 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 终端已结束的会话：主机连着就按索引读末页（不推送）；已有缓存时保留列表仅补齐末尾增量。 */
   function openEnded(sessionId: string) {
+    resetTps(sessionId);
     const existing = conversations[sessionId];
     if (existing?.ended && (existing.loading || existing.path)) return;
     if (existing && existing.path && existing.entries.length) {
@@ -1543,6 +1746,7 @@ export function createCcStore(remote: RemoteSession) {
     if (input.replaces) removeDiscovered(input.replaces);
     const key = session.sessionId;
     if (input.replaces && input.replaces !== session.sessionId) {
+      dropTps(input.replaces);
       delete conversations[input.replaces];
       replacements.set(input.replaces, session.sessionId);
     }
@@ -1625,6 +1829,7 @@ export function createCcStore(remote: RemoteSession) {
       hideHistoryEntries(keys);
     }
     removeDiscovered(sessionId);
+    dropTps(sessionId);
     delete conversations[sessionId];
     drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
@@ -1635,7 +1840,7 @@ export function createCcStore(remote: RemoteSession) {
     startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
-    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
+    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }
