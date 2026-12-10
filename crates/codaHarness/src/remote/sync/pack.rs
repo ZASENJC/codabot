@@ -6,7 +6,7 @@ use super::super::execStream::{StreamClass, StreamItem};
 use super::super::remoteShell::shellQuote;
 use super::super::{RemoteError, RemoteHub};
 use super::db::FileRow;
-use super::landing::{LandCtx, Outcome};
+use super::landing::{LandCtx, Outcome, StagedFile};
 use super::model::{Entry, EntryKind};
 use super::names::{linkTargetInside, validRelPath};
 use super::remoteWatch::Tools;
@@ -74,31 +74,37 @@ impl Read for ChanReader {
     }
 }
 
-/// 逐条目校验并落盘；`expected` 为请求清单。返回各路径结果与被拒绝的条目名。
-pub(crate) fn unpackArchive(ctx: &LandCtx, expected: &HashMap<String, PullItem>, comp: Compression, reader: impl Read) -> (HashMap<String, Outcome>, Vec<String>) {
+enum StagedEntry {
+    File(StagedFile),
+    Link { row: Option<FileRow>, target: String, force: bool },
+}
+
+/// 逐条目校验并写入暂存；`expected` 为请求清单。返回即刻结果（冲突/跳过/失败）、待提交暂存条目与被拒绝的条目名。
+fn unpackArchive(ctx: &LandCtx, expected: &HashMap<String, PullItem>, comp: Compression, reader: impl Read) -> (HashMap<String, Outcome>, HashMap<String, StagedEntry>, Vec<String>) {
     let mut outcomes = HashMap::new();
+    let mut staged = HashMap::new();
     let mut rejected = Vec::new();
     let boxed: Box<dyn Read> = match comp {
         Compression::Zstd => match zstd::stream::read::Decoder::new(reader) {
             Ok(d) => Box::new(d),
-            Err(_) => return (outcomes, vec!["解压失败".to_owned()]),
+            Err(_) => return (outcomes, staged, vec!["解压失败".to_owned()]),
         },
         Compression::Gzip => Box::new(flate2::read::GzDecoder::new(reader)),
         Compression::None => Box::new(reader),
     };
     let mut archive = tar::Archive::new(boxed);
-    let Ok(entries) = archive.entries() else { return (outcomes, vec!["归档无法读取".to_owned()]) };
+    let Ok(entries) = archive.entries() else { return (outcomes, staged, vec!["归档无法读取".to_owned()]) };
     for entry in entries {
         let Ok(mut entry) = entry else {
             rejected.push("归档损坏".to_owned());
             break;
         };
-        handleEntry(ctx, expected, &mut entry, &mut outcomes, &mut rejected);
+        handleEntry(ctx, expected, &mut entry, &mut outcomes, &mut staged, &mut rejected);
     }
-    (outcomes, rejected)
+    (outcomes, staged, rejected)
 }
 
-fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, entry: &mut tar::Entry<'_, R>, outcomes: &mut HashMap<String, Outcome>, rejected: &mut Vec<String>) {
+fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, entry: &mut tar::Entry<'_, R>, outcomes: &mut HashMap<String, Outcome>, staged: &mut HashMap<String, StagedEntry>, rejected: &mut Vec<String>) {
     let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
     let kind = entry.header().entry_type();
     if kind.is_dir() {
@@ -118,7 +124,16 @@ fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, ent
             rejected.push(raw);
             return;
         }
-        outcomes.insert(rel.clone(), ctx.landFileWithSize(&rel, item.row.as_ref(), item.entry.mode, item.force, Some(item.entry.size), entry));
+        match ctx.stageFileWithSize(&rel, item.row.as_ref(), item.entry.mode, item.force, Some(item.entry.size), entry) {
+            Ok(file) => {
+                outcomes.remove(&rel);
+                staged.insert(rel, StagedEntry::File(file));
+            }
+            Err(outcome) => {
+                staged.remove(&rel);
+                outcomes.insert(rel, outcome);
+            }
+        }
     } else if kind.is_symlink() {
         if item.entry.kind != EntryKind::Link {
             rejected.push(raw);
@@ -129,7 +144,8 @@ fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, ent
             rejected.push(raw);
             return;
         }
-        outcomes.insert(rel.clone(), ctx.landLink(&rel, item.row.as_ref(), &target, item.force));
+        outcomes.remove(&rel);
+        staged.insert(rel, StagedEntry::Link { row: item.row.clone(), target, force: item.force });
     } else {
         // 硬链接、设备、管道等一律拒绝
         rejected.push(raw);
@@ -229,42 +245,76 @@ async fn packSegment(env: &PullEnv<'_>, comp: Compression, items: Vec<PullItem>)
         }
     }
     drop(tx);
-    let (mut outcomes, rejected) = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
+    let (mut outcomes, mut staged, rejected) = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
     if exit.is_some_and(|c| c == 127 || c == 126) {
         return Err(RemoteError::new(502, None, "远端缺少 tar 或压缩工具"));
     }
-    if outcomes.is_empty() && !items.is_empty() {
+    if outcomes.is_empty() && staged.is_empty() && !items.is_empty() {
         return Err(RemoteError::new(502, None, "远端打包未产出有效文件，回退 SFTP"));
     }
-    if exit != Some(0) {
-        let verifyPaths: Vec<String> = outcomes
-            .iter()
-            .filter(|(_, outcome)| matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)))
-            .map(|(rel, _)| rel.clone())
-            .collect();
-        if !verifyPaths.is_empty() {
+    // 仅在远端正常退出（或非零退出但经过远端摘要核对通过）后才把暂存条目提交落盘，绝不在未知退出码前覆写工作树。
+    let toCommit: Vec<(String, StagedEntry)> = if exit == Some(0) {
+        staged.drain().collect()
+    } else {
+        let verifyPaths: Vec<String> = staged.iter().filter(|(_, entry)| matches!(entry, StagedEntry::File(_))).map(|(rel, _)| rel.clone()).collect();
+        if verifyPaths.is_empty() {
+            for (rel, entry) in staged.drain() {
+                if let StagedEntry::File(file) = entry {
+                    file.discard();
+                }
+                outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对条目".to_owned()));
+            }
+            Vec::new()
+        } else {
             match super::remoteScan::hashPaths(env.hub, env.hostId, env.root, &verifyPaths).await {
                 Ok(hashes) => {
-                    for (rel, outcome) in &mut outcomes {
-                        let matched = match outcome {
-                            Outcome::Landed(l) | Outcome::Same(l) => hashes.get(rel).is_some_and(|h| h == &l.sha),
-                            Outcome::Merged(m) => hashes.get(rel).is_some_and(|h| h == &m.remoteSha),
-                            _ => continue,
-                        };
-                        if !matched {
-                            *outcome = Outcome::Failed("打包传输非零退出且内容核对不符".to_owned());
+                    let mut verified = Vec::new();
+                    for (rel, entry) in staged.drain() {
+                        match entry {
+                            StagedEntry::File(file) => {
+                                if hashes.get(&rel).is_some_and(|h| h == file.sha()) {
+                                    verified.push((rel, StagedEntry::File(file)));
+                                } else {
+                                    file.discard();
+                                    outcomes.insert(rel, Outcome::Failed("打包传输非零退出且内容核对不符".to_owned()));
+                                }
+                            }
+                            StagedEntry::Link { .. } => {
+                                outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对符号链接".to_owned()));
+                            }
                         }
                     }
+                    verified
                 }
                 Err(_) => {
-                    for outcome in outcomes.values_mut() {
-                        if matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)) {
-                            *outcome = Outcome::Failed("打包传输非零退出且无法核对远端摘要".to_owned());
+                    for (rel, entry) in staged.drain() {
+                        if let StagedEntry::File(file) = entry {
+                            file.discard();
                         }
+                        outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对远端摘要".to_owned()));
                     }
+                    Vec::new()
                 }
             }
         }
+    };
+    if !toCommit.is_empty() {
+        let ctx = env.ctx.clone();
+        let committed = tokio::task::spawn_blocking(move || {
+            toCommit
+                .into_iter()
+                .map(|(rel, entry)| {
+                    let outcome = match entry {
+                        StagedEntry::File(file) => ctx.commitStaged(file),
+                        StagedEntry::Link { row, target, force } => ctx.landLink(&rel, row.as_ref(), &target, force),
+                    };
+                    (rel, outcome)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|_| RemoteError::new(500, None, "落盘提交任务异常"))?;
+        outcomes.extend(committed);
     }
     Ok((outcomes, rejected))
 }
@@ -307,10 +357,6 @@ pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMa
         let sizes: HashMap<String, u64> = segment.iter().map(|i| (i.rel.clone(), i.entry.size)).collect();
         match packSegment(env, comp, segment.clone()).await {
             Ok((outcomes, _rejected)) => {
-                if outcomes.is_empty() && !segment.is_empty() {
-                    fallback.extend(segment);
-                    continue;
-                }
                 for (rel, outcome) in outcomes {
                     if !matches!(outcome, Outcome::Failed(_)) {
                         env.progress.doneBytes.fetch_add(sizes.get(&rel).copied().unwrap_or(0), Ordering::Relaxed);
