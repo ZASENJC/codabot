@@ -830,7 +830,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
     if (!directory) return;
-    if (!status.value?.available || status.value.authState !== "authenticated" || versionBlocked.value) return;
+    if (!status.value?.available || status.value.authState === "authRequired" || versionBlocked.value) return;
     const limit = options.expand
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
@@ -842,6 +842,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     try {
       const res = await api.listAcpSessions(directory, limit);
       if (directoryLoadSeq.get(directory) !== seq) return;
+      if (status.value && status.value.authState === "unknown") {
+        status.value = { ...status.value, authState: "authenticated", connected: true };
+      }
       const returnedIds = new Set<string>();
       for (const item of res.sessions) {
         returnedIds.add(item.sessionId);
@@ -877,6 +880,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (res.sessions.some(item => item.running || item.background)) start();
     } catch (error) {
       // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
+      if ((error as { code?: string } | null)?.code === "ACP_AUTH_REQUIRED" && status.value) {
+        status.value = { ...status.value, authState: "authRequired" };
+      }
       void handleVersionRejected(error);
       if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
         sessionsByDirectory[directory] = [];

@@ -3672,7 +3672,7 @@ onMounted(() => {
     void listToolkitGrants().then(list => {
       if (list.length) remoteSession.start();
     }, () => undefined);
-    void acpStore.refreshStatus(true);
+    void acpStore.refreshStatus(false);
     // dsh 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示它的内核段。
     void dshStore.refreshStatus(false);
   }
