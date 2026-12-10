@@ -589,19 +589,22 @@ pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: Cycl
     if opts.land {
         rt.setState(if rt.st.lock().lastSyncAt.is_none() { SyncState::Initializing } else { SyncState::Syncing });
     }
-    // 远端有改动时一律先核对 HEAD：分支切换带来的大批改动先停下让主人选以哪一端为准
-    let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote;
-    if checkHeads(hub, rt, &hostId, forceCheck).await? {
-        rt.requestFull();
-        return Ok(CycleReport { paused: true, ..Default::default() });
+    let outcome = async {
+        // 远端有改动时一律先核对 HEAD：分支切换带来的大批改动先停下让主人选以哪一端为准
+        let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote;
+        if checkHeads(hub, rt, &hostId, forceCheck).await? {
+            rt.requestFull();
+            return Ok(CycleReport { paused: true, ..Default::default() });
+        }
+        let (rview, _) = remoteView(hub, rt, &hostId, &root, &mut dirty).await?;
+        let lview = localView(rt, &mut dirty).await;
+        process(hub, rt, &hostId, &root, tools, rview, lview, opts).await
     }
-    let (rview, _) = remoteView(hub, rt, &hostId, &root, &mut dirty).await?;
-    let lview = localView(rt, &mut dirty).await;
-    let report = process(hub, rt, &hostId, &root, tools, rview, lview, opts).await;
-    if report.is_err() {
+    .await;
+    if outcome.is_err() {
         rt.requestFull();
     }
-    report
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]

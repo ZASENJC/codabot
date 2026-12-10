@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 const handoffDefault: Duration = Duration::from_secs(180);
 const handoffMinMs: u64 = 1000;
+const handoffMaxMs: u64 = 600_000;
 /// 超过此大小的普通文件在推回批准核对中退化为比对元数据（类型、大小、修改时间、可执行位），避免对超大文件重复算全量摘要。
 /// ACT: 常规源码与配置文件均在 4 MiB 以内，超出时仅核对元数据。
 const stampHashMax: u64 = 4 << 20;
@@ -102,7 +103,7 @@ struct HandoffGuard<'a> {
 impl<'a> HandoffGuard<'a> {
     fn acquire(rt: &'a Arc<Runtime>) -> Result<Self, RemoteError> {
         let mut st = rt.st.lock();
-        if st.handoffBusy {
+        if st.handoffBusy || st.state == SyncState::Initializing {
             return Err(syncBusy());
         }
         st.handoffBusy = true;
@@ -292,7 +293,7 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
 /// 手动同步（`to: remote` 默认）：暂停检测 → 拉齐远端（先过熔断检查）→ 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复检测。
 pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest, approved: Option<ApprovedPush>) -> Result<SyncHandoffResult, RemoteError> {
     let started = Instant::now();
-    let timeout = request.timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.max(handoffMinMs)));
+    let timeout = request.timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.clamp(handoffMinMs, handoffMaxMs)));
     if rt.isPaused() {
         return Err(syncPaused());
     }
@@ -300,7 +301,7 @@ pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote), approved.as_ref())).await;
     let mut result = match outcome {
         Ok(r) => {
-            guard.completed = true;
+            guard.completed = r.is_ok();
             drop(guard);
             r?
         }
