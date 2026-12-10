@@ -170,11 +170,13 @@
             <template v-else>
               <permissionCard
                 v-if="card.question.permission"
-                :tool="cardAsTool(card)" />
+                :tool="cardAsTool(card)"
+                settleOnNotFound />
               <questionCard
                 v-else
                 :tool="cardAsTool(card)"
-                :directory="scope.directory()" />
+                :directory="scope.directory()"
+                settleOnNotFound />
             </template>
           </div>
         </div>
@@ -204,6 +206,11 @@
 
         <div v-if="allSkippedNotice" class="allSkippedBanner" role="status">
           {{ allSkippedNotice }}
+        </div>
+
+        <div v-if="streamError" class="streamErrorBanner" role="alert">
+          <icon-alert-triangle :size="15" />
+          <span>{{ streamError }}</span>
         </div>
       </div>
     </div>
@@ -288,7 +295,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
 import {
   IconAlertTriangle,
   IconArrowUp,
@@ -302,6 +309,7 @@ import {
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import type { AgentAttachment, AgentConversation, AgentMessage } from "@/components/agent/types";
+import { checkDraftAttachment } from "@/components/agent/textAttachments";
 import { useAgentScope, type GroupMentionMember } from "@/components/agent/scope";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -330,6 +338,7 @@ const {
   pendingCards,
   cascadeNotice,
   allSkippedNotice,
+  streamError,
   isSameOriginCard,
 } = room;
 
@@ -410,14 +419,25 @@ function remainingSeconds(card: GroupPendingCard): number {
   return Math.max(0, total - elapsed);
 }
 
+// 每张卡片只生成一次 tool 对象：倒计时每秒重渲染时传给卡片的仍是同一个对象，提问卡已选的选项与表单不会被重置。
+// 状态用 getter 跟随卡片是否已答；卡片换成新对象（重发或重连同步）时 WeakMap 自然换新、旧的随卡片回收。
+const cardTools = new WeakMap<GroupPendingCard, AgentToolCall>();
 function cardAsTool(card: GroupPendingCard): AgentToolCall {
-  const permTool = (card.question as unknown as Record<string, unknown>).tool;
-  return {
-    id: card.toolCallId || card.callId,
-    name: card.question.permission ? String(permTool ?? "tool") : "askUser",
-    status: card.question.answered ? "success" : "running",
-    question: card.question,
-  };
+  const key = toRaw(card);
+  let tool = cardTools.get(key);
+  if (!tool) {
+    const permTool = (card.question as unknown as Record<string, unknown>).tool;
+    tool = {
+      id: card.toolCallId || card.callId,
+      name: card.question.permission ? String(permTool ?? "tool") : "askUser",
+      get status() {
+        return card.question.answered ? "success" : "running";
+      },
+      question: card.question,
+    };
+    cardTools.set(key, tool);
+  }
+  return tool;
 }
 
 function scrollToBottom() {
@@ -510,16 +530,20 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function addFiles(files: FileList | File[]) {
-  const list = Array.from(files);
-  for (const file of list) {
+  for (const file of Array.from(files)) {
+    const checked = checkDraftAttachment(file);
+    if ("error" in checked) {
+      toast.warning(checked.error);
+      continue;
+    }
     if (draftAttachments.value.length >= 20) {
-      toast.warning("单次最多附加 20 个文件");
+      toast.warning("每条消息最多添加 20 个附件");
       break;
     }
     draftAttachments.value.push({
       name: file.name || `attachment-${Date.now()}`,
       path: "",
-      mimeType: file.type || "application/octet-stream",
+      mimeType: checked.mimeType,
       file,
     });
   }
@@ -1005,6 +1029,17 @@ defineExpose({
       font-size: var(--uiFontLabel);
       color: var(--uiTextTertiary);
       padding: 4px 0;
+    }
+
+    .streamErrorBanner {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: var(--uiSpace10) var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+      font-size: var(--uiFontBodySm);
     }
   }
 

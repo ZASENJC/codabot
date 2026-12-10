@@ -244,7 +244,7 @@ import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconAt, IconBook, IconLetterCase, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget, IconX } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
-import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
+import { readableFileAccept } from "@coda/contracts/documentFormats";
 import type { SlashActionItem, AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
@@ -264,7 +264,7 @@ import mentionContent from "../mentionContent.vue";
 import mentionThumbnail from "../mentionThumbnail.vue";
 import { mentionName, mentionParts, mentionThumbnailProps } from "../mentionText";
 import attachmentList from "../attachmentList.vue";
-import { createPastedTextFile, readTextAttachment } from "../textAttachments";
+import { checkDraftAttachment, createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
 import type { DraftSnapshot } from "./draftMemory";
 import quoteTray from "./quoteTray.vue";
@@ -1270,25 +1270,16 @@ function dropAttachments(event: DragEvent) {
 function addAttachments(files: File[]) {
   if (attachmentLocked.value) return;
   for (const file of files) {
-    const readableMimeType = getReadableFileMimeType(file.name, file.type);
-    const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
-    if (!readableMimeType && !/^(image|video|audio)\//.test(mimeType)) {
-      toast.warning("只支持图片、视频、音频和受支持的文本或文档文件");
-      continue;
-    }
-    if (!file.size || file.size > 100 * 1024 * 1024) {
-      toast.warning("附件不能为空且不能超过 100 MB");
-      continue;
-    }
-    if (mimeType === "text/plain" && file.size > 400000) {
-      toast.warning("文本附件不能超过 400000 字节");
+    const checked = checkDraftAttachment(file);
+    if ("error" in checked) {
+      toast.warning(checked.error);
       continue;
     }
     if (draftAttachments.value.length >= 20) {
       toast.warning("每条消息最多添加 20 个附件");
       break;
     }
-    draftAttachments.value.push({ name: file.name, path: "", mimeType, file });
+    draftAttachments.value.push({ name: file.name, path: "", mimeType: checked.mimeType, file });
   }
 }
 

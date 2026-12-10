@@ -211,7 +211,8 @@ function cancelIntro() {
 
 // 开场白流式返回：边收边按行解析，招呼和推荐写到哪显示到哪；收到校验后的结果才算完成，推荐按钮在此之前不可点。
 async function generateIntro() {
-  if (!active) return;
+  // 群聊界面不展示开场推荐，不为它调用模型。
+  if (!active || bot.members) return;
   // 本地配对连接不能生成开场白；同账号接力（含线上 Web 接力）等同电脑本机。连接类型未读到时按配对连接处理。
   if (isRemoteConnection && mobileConnection.value.kind !== "relay") return;
   const model = modelId.value;
@@ -317,13 +318,15 @@ watch(() => [bot.modified, bot.running, active] as const, ([modified, running, i
     void load();
     return;
   }
+  // 群聊的新内容走群事件流；会话只在打开时读一次，用来合并旧群历史，不随列表轮询整份重读。
+  if (bot.members) return;
   if (modified !== seenModified || running) void sync();
 });
 
 // 回复在后台运行（本页连接断开后续上，或由其他页面发起）时，打开的对话每 2 秒读取一次会话，进度接近实时；页面在后台时跳过。
 const recoveryReads = ref(0);
 let runningPoll: ReturnType<typeof setInterval> | undefined;
-watch(() => active && (session.value?.running === true || recoveryReads.value > 0), polling => {
+watch(() => active && !bot.members && (session.value?.running === true || recoveryReads.value > 0), polling => {
   clearInterval(runningPoll);
   runningPoll = polling ? setInterval(() => {
     if (document.hidden || refreshing || view.value?.isBusy()) return;

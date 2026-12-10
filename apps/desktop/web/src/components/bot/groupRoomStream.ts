@@ -58,6 +58,18 @@ export type GroupRoomRosterItem = {
   storeId: string;
 };
 
+const reconnectBaseMs = 1500;
+const reconnectMaxMs = 30_000;
+
+async function responseMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = await response.json() as { message?: unknown };
+    return typeof body.message === "string" && body.message.trim() ? body.message : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function currentClientOrigin(): "local" | "relay" {
   return isRemoteConnection ? "relay" : "local";
 }
@@ -87,10 +99,12 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
   const cascadeNotice = ref<GroupCascadeNotice | null>(null);
   const allSkippedNotice = ref<string | null>(null);
   const connected = ref(false);
+  const streamError = ref<string | null>(null);
   const latestSeq = ref(0);
 
   let streamController: AbortController | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectDelayMs = reconnectBaseMs;
   let disposed = false;
 
   function sortMessages() {
@@ -183,11 +197,26 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         if (Array.isArray(event.roster)) {
           roster.value = event.roster as GroupRoomRosterItem[];
         }
-        if (typeof event.latestSeq === "number" && event.latestSeq > latestSeq.value) {
-          latestSeq.value = event.latestSeq;
+        const syncedSeq = typeof event.latestSeq === "number" ? event.latestSeq : undefined;
+        if (syncedSeq !== undefined && syncedSeq > latestSeq.value) {
+          latestSeq.value = syncedSeq;
         }
         if (Array.isArray(event.messages)) {
-          for (const msg of event.messages as AgentMessage[]) {
+          const snapshot = event.messages as AgentMessage[];
+          // 每次连接都拿整份日志：本地已有 seq、却不在快照里的消息是断线期间被删掉的，一并移除。
+          // 保留旧群历史（无 seq）、未确认的乐观消息，以及快照之后才写入的消息。
+          const kept = new Set<string>();
+          for (const msg of snapshot) {
+            kept.add(msg.id);
+            if (msg.entryId) kept.add(msg.entryId);
+          }
+          messages.value = messages.value.filter(m => {
+            const seq = m.groupMessage?.seq;
+            if (seq === undefined || m.id.startsWith("optimistic:")) return true;
+            if (syncedSeq !== undefined && seq > syncedSeq) return true;
+            return kept.has(m.id) || Boolean(m.entryId && kept.has(m.entryId));
+          });
+          for (const msg of snapshot) {
             upsertMessage(msg);
           }
         }
@@ -403,16 +432,29 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
     streamController?.abort();
     const controller = new AbortController();
     streamController = controller;
-    const url = `/api/bot/group/events?file=${encodeURIComponent(groupFile())}&sinceSeq=${latestSeq.value}`;
+    // ACT: 每次连接都按 sinceSeq=0 整量同步，才能对齐断线期间删掉的消息；长群的同步帧会随之变大，
+    // 以后由服务端在 roomSync 里下发删除记录，再改回按 latestSeq 增量追平。
+    const url = `/api/bot/group/events?file=${encodeURIComponent(groupFile())}&sinceSeq=0`;
+    let retry = true;
     try {
       const response = await fetch(url, {
         headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() },
         signal: controller.signal,
       });
+      if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+        // 请求本身不被接受（配对设备无权、会话已删或不是群聊），重连也没用：停下并告诉用户。
+        retry = false;
+        streamError.value = response.status === 403
+          ? "请在电脑本机或接力设备上打开群聊"
+          : await responseMessage(response, "群聊暂时无法打开");
+        return;
+      }
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);
       }
       connected.value = true;
+      streamError.value = null;
+      reconnectDelayMs = reconnectBaseMs;
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -433,11 +475,12 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         }
       }
     } catch {
-      // 自动重连并携带 sinceSeq 无损追平
+      // 服务端错误或网络中断：按退避自动重连，重连时整量同步。
     } finally {
       connected.value = false;
-      if (!disposed && streamController === controller) {
-        reconnectTimer = setTimeout(() => { void connect(); }, 1500);
+      if (retry && !disposed && streamController === controller) {
+        reconnectTimer = setTimeout(() => { void connect(); }, reconnectDelayMs);
+        reconnectDelayMs = Math.min(reconnectMaxMs, reconnectDelayMs * 2);
       }
     }
   }
@@ -484,7 +527,6 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
       optimistic.id = res.messageId;
       optimistic.entryId = res.messageId;
       if (optimistic.groupMessage) optimistic.groupMessage.seq = res.seq;
-      if (res.seq > latestSeq.value) latestSeq.value = res.seq;
       sortMessages();
     } catch (error) {
       messages.value = messages.value.filter(m => m !== optimistic);
@@ -517,6 +559,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
     cascadeNotice,
     allSkippedNotice,
     connected,
+    streamError,
     latestSeq,
     isSameOriginCard,
     mergeLegacyMessages,
