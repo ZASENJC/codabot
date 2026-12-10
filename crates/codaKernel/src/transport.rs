@@ -70,6 +70,35 @@ pub(super) fn isTransientStreamCode(code: &str) -> bool {
     lower == "overloaded_error" || lower.starts_with("rate_limit")
 }
 
+pub(super) fn isContextLengthExceeded(code: Option<&str>, message: Option<&str>) -> bool {
+    if code.is_some_and(|c| {
+        matches!(
+            c.trim().to_ascii_lowercase().as_str(),
+            "context_length_exceeded"
+                | "prompt_too_long"
+                | "model_context_window_exceeded"
+                | "context_window_exceeded"
+        )
+    }) {
+        return true;
+    }
+    message.is_some_and(|m| {
+        let lower = m.to_ascii_lowercase();
+        [
+            "prompt is too long",
+            "prompt too long",
+            "context_length_exceeded",
+            "maximum context length",
+            "exceeds the context window",
+            "context window exceeded",
+            "exceed context limit",
+            "input is too long for requested model",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    })
+}
+
 fn retryAfterForError(error: &anyhow::Error) -> Option<Option<u64>> {
     if let Some(failure) = error.downcast_ref::<ProxyFailure>() {
         if matches!(failure.status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529)
@@ -433,11 +462,18 @@ async fn checkedResponse(response: Response) -> Result<Response> {
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&secs| secs > 0);
     let mut code = None;
+    let mut errType = None;
     let mut message = None;
     if let Ok(bytes) = to_bytes(response.into_body(), 8192).await
         && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
     {
         let errObj = parsed.get("error").and_then(Value::as_object);
+        errType = errObj
+            .and_then(|e| e.get("type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
         code = errObj
             .and_then(|e| e.get("code"))
             .or_else(|| parsed.get("code"))
@@ -486,9 +522,15 @@ async fn checkedResponse(response: Response) -> Result<Response> {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(200).collect());
     }
+    let resolvedCode = code.or(headerCode).or(errType);
+    if status.is_client_error()
+        && isContextLengthExceeded(resolvedCode.as_deref(), message.as_deref())
+    {
+        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+    }
     Err(ProxyFailure {
         status,
-        code: code.or(headerCode),
+        code: resolvedCode,
         message,
         noCharge,
         retryAfterSecs,

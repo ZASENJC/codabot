@@ -166,7 +166,7 @@ impl Driver {
             deniedCalls: Default::default(),
             single: config.target == EventTarget::Single,
             session: session.clone(),
-            run: config.runId.clone(),
+            activeRun: parking_lot::RwLock::new(config.runId.clone()),
             host: host.clone(),
             cancel: cancel.clone(),
             approval: config.approval.clone(),

@@ -1,6 +1,7 @@
 //! 将两种协议的 SSE 转成完整内核消息。
 use super::{
-    DesktopModelTransport, Emit, StreamTransientError, isTransientStreamCode, nextFrameWithIdle,
+    DesktopModelTransport, Emit, StreamTransientError, isContextLengthExceeded,
+    isTransientStreamCode, nextFrameWithIdle,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{Block, ModelDelta, ModelReply, ToolCall, Usage};
@@ -125,6 +126,9 @@ pub(super) async fn completionsReply(
                 .and_then(|o| o.get("message"))
                 .or_else(|| errVal.get("message"))
                 .and_then(Value::as_str);
+            if isContextLengthExceeded(errCode, errMsg) {
+                return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+            }
             if errCode.is_some_and(isTransientStreamCode) {
                 return Err(StreamTransientError {
                     code: errCode.unwrap_or_default().to_owned(),
@@ -377,6 +381,9 @@ impl DesktopModelTransport {
                         .and_then(|o| o.get("message"))
                         .or_else(|| e.get("message"))
                         .and_then(Value::as_str);
+                    if isContextLengthExceeded(errCode, errMsg) {
+                        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+                    }
                     if errCode.is_some_and(isTransientStreamCode) {
                         return Err(StreamTransientError {
                             code: errCode.unwrap_or_default().to_owned(),

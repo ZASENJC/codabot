@@ -103,6 +103,7 @@ pub(super) struct Operation {
     cancel: CancellationToken,
     cursor: Mutex<Option<String>>,
     terminal: Arc<parking_lot::Mutex<Vec<Value>>>,
+    attempt: std::sync::atomic::AtomicUsize,
 }
 impl Operation {
     pub(super) fn new(driver: &Driver, options: RunOptions) -> Result<Self> {
@@ -119,6 +120,7 @@ impl Operation {
             cancel: driver.cancel.clone(),
             cursor: Mutex::new(leaf),
             terminal: driver.terminal.clone(),
+            attempt: std::sync::atomic::AtomicUsize::new(0),
         })
     }
     async fn delivered(&self) -> Result<()> {
@@ -138,6 +140,7 @@ impl Operation {
     }
     async fn consume(
         &self,
+        runId: &str,
         boundary: &RequestBoundary,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<RunFrame>,
     ) -> Result<()> {
@@ -146,7 +149,7 @@ impl Operation {
         let mut lastNoCharge = false;
         let mut aborted = false;
         loop {
-            let mut frame = tokio::select! {biased;_=self.cancel.cancelled(),if !aborted=>{aborted=true;mapper.markCancelled();self.kernel.abort(&self.session,&self.options.run_id).await;continue;},frame=rx.recv()=>frame.ok_or(KernelError("KERNEL_WORKER"))?};
+            let mut frame = tokio::select! {biased;_=self.cancel.cancelled(),if !aborted=>{aborted=true;mapper.markCancelled();self.kernel.abort(&self.session,runId).await;continue;},frame=rx.recv()=>frame.ok_or(KernelError("KERNEL_WORKER"))?};
             if !boundary.observeFrame(&mut frame).await? {
                 continue;
             }
@@ -163,7 +166,10 @@ impl Operation {
                         && (code.is_empty()
                             || matches!(
                                 code.as_str(),
-                                "MODEL_COMPLETE" | "MODEL_ERROR" | "UPSTREAM_ERROR" | "INTERNAL_ERROR"
+                                "MODEL_COMPLETE"
+                                    | "MODEL_ERROR"
+                                    | "UPSTREAM_ERROR"
+                                    | "INTERNAL_ERROR"
                             ))
                         && let Ok(parsedCode) = errCode.try_into()
                     {
@@ -195,6 +201,7 @@ impl Operation {
                 _ => None,
             };
             if done.is_some()
+                && boundary.retryableOverflow()
                 && error.as_ref().is_some_and(|e: &anyhow::Error| {
                     e.downcast_ref::<KernelError>() == Some(&KernelError("MODEL_CONTEXT_LIMIT"))
                 })
@@ -285,20 +292,30 @@ impl PromptHost for Operation {
     ) -> e::BoxFuture<'a, Result<KernelOutcome<()>>> {
         Box::pin(async move {
             *self.transport.active.write() = Some(boundary.clone());
-            let id = self.options.run_id.as_str();
+            let attempt = self.attempt.fetch_add(1, Ordering::AcqRel);
+            let mut options = self.options.clone();
+            if attempt > 0 {
+                let nextId = uuid::Uuid::new_v4().to_string();
+                options.run_id = nextId.try_into()?;
+                *self.handles.callbacks.activeRun.write() = options.run_id.to_string();
+                if self.handles.history.hasDeliveredInitialUser() {
+                    self.handles.history.suppressNextUser();
+                }
+            }
+            let id = options.run_id.to_string();
             let mut rx = self
                 .handles
                 .steering
-                .startRun(self.options.clone(), self.max)
+                .startRun(options, self.max)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
-            let result = self.consume(&boundary, &mut rx).await;
+            let result = self.consume(&id, &boundary, &mut rx).await;
             if result.is_err() {
-                self.kernel.abort(&self.session, id).await;
+                self.kernel.abort(&self.session, &id).await;
             }
             self.handles
                 .steering
-                .unbind(id)
+                .unbind(&id)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
             self.handles.history.view()?;

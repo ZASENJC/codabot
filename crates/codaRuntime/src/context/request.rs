@@ -62,7 +62,9 @@ pub struct RequestBoundary {
     cancel: CancellationToken,
     enabled: bool,
     first: AtomicBool,
+    firstRequest: AtomicBool,
     initialPreflight: AtomicBool,
+    hasModelOutput: AtomicBool,
     stoppedAtTurn: AtomicBool,
     summaryFailure: Mutex<Option<anyhow::Error>>,
     overflow: AtomicBool,
@@ -83,7 +85,9 @@ impl RequestBoundary {
             cancel,
             enabled,
             first: AtomicBool::new(true),
+            firstRequest: AtomicBool::new(true),
             initialPreflight: AtomicBool::new(false),
+            hasModelOutput: AtomicBool::new(false),
             stoppedAtTurn: AtomicBool::new(false),
             summaryFailure: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -93,6 +97,9 @@ impl RequestBoundary {
     }
     pub(super) fn initialOverflow(&self) -> bool {
         self.overflow.load(Ordering::Acquire)
+    }
+    pub(crate) fn retryableOverflow(&self) -> bool {
+        self.enabled && self.overflow.load(Ordering::Acquire)
     }
     pub(super) fn takeFailure(&self) -> Option<anyhow::Error> {
         self.failure.lock().take()
@@ -122,11 +129,30 @@ impl RequestBoundary {
                 _ => (),
             }
         }
+        if let RunFrame::Event(KernelEvent::Error { code, message }) = frame
+            && code.as_str() == "MODEL_COMPLETE"
+            && (self.overflow.load(Ordering::Acquire)
+                || self
+                    .failure
+                    .lock()
+                    .as_ref()
+                    .and_then(|e| e.downcast_ref::<KernelError>())
+                    == Some(&KernelError("MODEL_CONTEXT_LIMIT")))
+        {
+            *code = "MODEL_CONTEXT_LIMIT".try_into().expect("static error code");
+            *message =
+                "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。"
+                    .to_owned();
+        }
         match frame {
             RunFrame::Event(
                 KernelEvent::Start { .. } | KernelEvent::Error { .. } | KernelEvent::Done { .. },
-            ) => return Ok(true),
-            _ => self.overflow.store(false, Ordering::Release),
+            )
+            | RunFrame::InputDelivered(_) => return Ok(true),
+            _ => {
+                self.hasModelOutput.store(true, Ordering::Release);
+                self.overflow.store(false, Ordering::Release);
+            }
         }
         match frame {
             RunFrame::Event(KernelEvent::Compaction { active: true }) => {
@@ -348,6 +374,8 @@ impl ModelTransport for RequestBoundary {
     ) -> BoxFuture<'a, Result<e::ModelReply>> {
         Box::pin(async move {
             let child = cancel.child_token();
+            let initialRequest = request.purpose == e::RequestPurpose::Generation
+                && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
                 let projected = if request.purpose == e::RequestPurpose::Generation {
@@ -357,15 +385,29 @@ impl ModelTransport for RequestBoundary {
                     } else {
                         self.retain(result)?
                     };
-                    self.retain(self.model.preflight(&projected))?;
                     Some(projected)
                 } else {
                     None
                 };
-                let result = self
-                    .model
-                    .complete(projected.as_ref().unwrap_or(request), emit, child.clone())
-                    .await;
+                let result = async {
+                    if let Some(projected) = &projected {
+                        self.model.preflight(projected)?;
+                    }
+                    self.model
+                        .complete(projected.as_ref().unwrap_or(request), emit, child.clone())
+                        .await
+                }
+                .await;
+                if initialRequest
+                    && !self.hasModelOutput.load(Ordering::Acquire)
+                    && result
+                        .as_ref()
+                        .err()
+                        .and_then(|e| e.downcast_ref::<KernelError>())
+                        == Some(&KernelError("MODEL_CONTEXT_LIMIT"))
+                {
+                    self.overflow.store(true, Ordering::Release);
+                }
                 // 普通显式摘要失败由内核区分阈值/手动/溢出。换权始终是本轮的终态。
                 if request.run_id.is_some()
                     || result

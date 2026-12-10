@@ -1,7 +1,7 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
 use super::{
-    DesktopModelTransport, Emit, StreamTransientError, blockText, isTransientStreamCode,
-    nextFrameWithIdle, plain,
+    DesktopModelTransport, Emit, StreamTransientError, blockText, isContextLengthExceeded,
+    isTransientStreamCode, nextFrameWithIdle, plain,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
@@ -177,6 +177,9 @@ impl DesktopModelTransport {
                         .as_str()
                         .or_else(|| e["error"]["message"].as_str())
                         .or_else(|| e["response"]["error"]["message"].as_str());
+                    if isContextLengthExceeded(errCode, errMsg) {
+                        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+                    }
                     if errCode.is_some_and(isTransientStreamCode) {
                         return Err(StreamTransientError {
                             code: errCode.unwrap_or_default().to_owned(),

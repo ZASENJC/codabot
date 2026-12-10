@@ -14,7 +14,7 @@
 |---|---|---|---|
 | 0 入口限流 | 单次工具输出设上限：bot 与 Harness 的 `bash`（含 `bashOutput`）只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
 | 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/{projection.rs,pruning.rs}`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
-| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
+| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求在本地预检或上游返回上下文超限错误时均触发溢出压缩并重试一次 | 是 |
 
 - 窗口减去预留 16,384 token 的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主 `shouldCompactEarly()` 判断后调用内核 `compact`。
 - 提前压缩与会话用量显示共用 `crates/codaRuntime/src/context/estimate.rs` 的 `assistantUsage()`：优先使用上游非零的 `totalTokens`，为零或缺省时加总 input、output、cacheRead、cacheWrite。不改计费与缺少实际用量时的估算。

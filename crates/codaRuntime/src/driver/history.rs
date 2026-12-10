@@ -16,6 +16,8 @@ pub struct DriverHistory(Arc<Channel>);
 struct Channel {
     sender: Sender<Command>,
     delivered: parking_lot::Mutex<std::collections::HashSet<String>>,
+    initialUserDelivered: AtomicBool,
+    suppressNextUser: AtomicBool,
     closed: AtomicBool,
     repairing: AtomicBool,
     workspace: Arc<str>,
@@ -94,6 +96,8 @@ impl DriverHistory {
             Self(Arc::new(Channel {
                 sender: tx,
                 delivered: parking_lot::Mutex::new(delivered),
+                initialUserDelivered: AtomicBool::new(false),
+                suppressNextUser: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
                 repairing: AtomicBool::new(false),
                 workspace: kernel.workspaceRoot().into(),
@@ -117,6 +121,12 @@ impl DriverHistory {
     }
     pub(super) fn prepareRepair(&self) {
         self.0.repairing.store(true, Ordering::Release);
+    }
+    pub(super) fn hasDeliveredInitialUser(&self) -> bool {
+        self.0.initialUserDelivered.load(Ordering::Acquire)
+    }
+    pub(super) fn suppressNextUser(&self) {
+        self.0.suppressNextUser.store(true, Ordering::Release);
     }
     pub(super) fn finish(&self) -> Result<History> {
         let history = self.call(Command::Close)?;
@@ -224,6 +234,19 @@ impl SteeringHistory for SteeringLog {
                 })
             };
             if row["type"] == "message" && row["message"]["role"] == "user" {
+                delivered.insert(id.into());
+                if self
+                    .history
+                    .0
+                    .suppressNextUser
+                    .swap(false, Ordering::AcqRel)
+                {
+                    continue;
+                }
+                self.history
+                    .0
+                    .initialUserDelivered
+                    .store(true, Ordering::Release);
                 let mut event = json!({"type":"userMessage","id":row["id"],"content":text(&row["message"]["content"])});
                 if let Some(original) = rows.iter().rev().find(|r| {
                     r["customType"] == "codaUserMessage" && r["data"]["messageId"] == row["id"]
@@ -234,7 +257,6 @@ impl SteeringHistory for SteeringLog {
                         }
                     }
                 }
-                delivered.insert(id.into());
                 events.push(event);
             } else if row["type"] == "custom_message"
                 && matches!(

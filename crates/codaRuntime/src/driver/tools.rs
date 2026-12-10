@@ -95,7 +95,7 @@ pub(super) struct Callbacks {
     pub(super) deniedCalls: parking_lot::Mutex<std::collections::HashMap<String, DeniedCall>>,
     pub(super) singleImages: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
     pub(super) session: String,
-    pub(super) run: String,
+    pub(super) activeRun: parking_lot::RwLock<String>,
     pub(super) approval: Arc<TurnApproval>,
     pub(super) tools: parking_lot::RwLock<Arc<DriverTools>>,
     pub(super) host: Arc<dyn DriverHost>,
@@ -104,7 +104,7 @@ pub(super) struct Callbacks {
 impl Callbacks {
     fn current(&self, session: &str, run: &str) -> Result<Arc<DriverTools>> {
         ensure!(
-            session == self.session && run == self.run && !self.cancel.is_cancelled(),
+            session == self.session && *self.activeRun.read() == run && !self.cancel.is_cancelled(),
             "STALE_RUN"
         );
         Ok(self.tools.read().clone())
@@ -194,7 +194,9 @@ impl e::ToolHost for Callbacks {
             }
             let guard = self.host.enterAction(&cancel).await?;
             self.host.beforeAction(&cancel).await?;
-            self.host.beforeToolStart(&call.name, &call.toolCallId).await;
+            self.host
+                .beforeToolStart(&call.name, &call.toolCallId)
+                .await;
             let approved = self.approval.take(&call)?;
             approved.checkActive()?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
