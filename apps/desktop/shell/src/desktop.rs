@@ -216,9 +216,12 @@ pub(crate) fn run(options: crate::LaunchOptions) {
         RunEvent::Exit => {
             app.state::<window::splash::Splash>().cancel_now(app);
             if app.state::<child::Backend>().isRunning() {
+                // 排空未完成（如普通退出超时）：保留运行标记，下次启动照常提示上次没有正常退出。
                 tracing::warn!("桌面宿主在退出确认前结束");
+                coda_core::diagnostics::flush();
+            } else {
+                coda_core::diagnostics::markCleanExit();
             }
-            coda_core::diagnostics::markCleanExit();
         }
         _ => (),
     });

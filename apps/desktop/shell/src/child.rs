@@ -10,7 +10,7 @@ use coda_core::{lease::Leases, supervisor::runtime::GatewayHost};
 use std::{
     io,
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Instant,
@@ -42,6 +42,9 @@ pub struct Backend {
     gateway: Mutex<GatewayHost>,
     running: AtomicBool,
     generationId: AtomicU64,
+    /// 串行化 `stop()`：普通退出与更新恢复可能同时排空，后来的一次等前一次结束再走，
+    /// 使 `stopStep` 只反映正在执行的那一次。
+    stopping: Mutex<()>,
     stopStep: AtomicU8,
 }
 
@@ -52,6 +55,7 @@ impl Backend {
             gateway: Mutex::new(GatewayHost::new()),
             running: AtomicBool::new(false),
             generationId: AtomicU64::new(0),
+            stopping: Mutex::default(),
             stopStep: AtomicU8::new(0),
         }
     }
@@ -111,6 +115,7 @@ impl Backend {
 
     /// 幂等排空并释放全部原生宿主资源；返回 `Ok(true)` 表示已安全排空，可授权更新换包。
     pub fn stop(&self) -> io::Result<bool> {
+        let _serial = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         let started = Instant::now();
         let rtHandle = tauri::async_runtime::handle();
         let runtime = rtHandle.inner();
