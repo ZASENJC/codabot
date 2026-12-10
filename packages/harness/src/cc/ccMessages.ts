@@ -282,9 +282,12 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
     return item;
   };
   const assistantFor = (entry: HarnessConvEntry): RowMessage => {
+    const ts = at(entry);
     if (!assistant) {
-      assistant = { id: `a:${entry.id}`, role: "assistant", text: "", parts: [], createdAt: at(entry) };
+      assistant = { id: `a:${entry.id}`, role: "assistant", text: "", parts: [], createdAt: ts };
       messages.push(assistant);
+    } else if (ts > 0 && (!assistant.createdAt || entry.kind === "text")) {
+      assistant.createdAt = ts;
     }
     return assistant;
   };

@@ -2656,6 +2656,7 @@ const welcomeSuggestions = [
           padding-inline: var(--uiSpace4);
           color: var(--uiTextTertiary);
           font-size: var(--uiFontCaption);
+          font-variant-numeric: tabular-nums;
           line-height: 1;
           white-space: nowrap;
           user-select: none;

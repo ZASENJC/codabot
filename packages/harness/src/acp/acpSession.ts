@@ -119,6 +119,28 @@ function sleep(ms: number, signal: AbortSignal) {
   });
 }
 
+// 后端快照里若仍有消息缺时间戳（如尚未落盘或远端协议未带时间），优先从本页已有缓存里保留非零时间。
+function preserveSnapshotTimestamps(incoming: AcpMessage[], cached: readonly AcpMessage[]) {
+  if (!incoming.some(m => !m.createdAt)) return;
+  const byId = new Map<string, number>();
+  for (const msg of cached) {
+    if (msg.createdAt > 0) byId.set(msg.id, msg.createdAt);
+  }
+  for (const msg of incoming) {
+    if (msg.createdAt > 0) continue;
+    const hit = byId.get(msg.id);
+    if (hit) msg.createdAt = hit;
+  }
+  if (!incoming.some(m => !m.createdAt)) return;
+  if (incoming.length === cached.length && incoming.every((m, idx) => m.role === cached[idx]!.role)) {
+    for (let i = 0; i < incoming.length; i += 1) {
+      if (!incoming[i]!.createdAt && cached[i]!.createdAt > 0) {
+        incoming[i]!.createdAt = cached[i]!.createdAt;
+      }
+    }
+  }
+}
+
 // 一段思考后面接上了别的内容（或回合结束）：记下结束时间，界面据此显示思考用时。
 function endThinking(msg: AcpMessage | undefined) {
   const last = msg?.parts?.at(-1);
@@ -453,7 +475,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         }
         if (detail && event.userMessage) {
           const exists = detail.messages.some(m => m.id === event.userMessage!.id);
-          if (!exists) detail.messages.push(event.userMessage);
+          if (!exists) {
+            detail.messages.push({
+              ...event.userMessage,
+              createdAt: event.userMessage.createdAt || Date.now(),
+            });
+          }
           if (detail.directory) {
             const list = sessionsByDirectory[detail.directory] ?? [];
             if (!list.some(item => item.sessionId === detail.sessionId)) {
@@ -526,7 +553,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail) {
           detail.stopReason = event.stopReason;
           detail.focus = undefined;
-          endThinking(detail.messages.at(-1));
+          const lastMsg = detail.messages.at(-1);
+          endThinking(lastMsg);
+          if (lastMsg?.role === "assistant") lastMsg.createdAt = Date.now();
         }
         markRunning(event.sessionId, false);
         if (!backgroundIds.value.has(event.sessionId)) clearMeter(event.sessionId);
@@ -821,6 +850,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
+    }
+    if (cached && detail.messages.length && cached.messages.length) {
+      preserveSnapshotTimestamps(detail.messages, cached.messages);
     }
     openSessions[sessionId] = detail;
     if (intact) syncedEpoch.set(sessionId, streamEpoch);

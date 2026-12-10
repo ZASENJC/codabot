@@ -456,7 +456,7 @@ impl Projector {
         }
     }
 
-    /// 最后一条是助手消息就沿用，否则新开一条。
+    /// 最后一条是助手消息就沿用，否则新开一条；同轮后续步骤有较新非零时间时顺手刷新回复时间。
     fn assistant(&mut self, id: Option<&str>, createdAt: u64) -> &mut AcpMessage {
         if self.messages.last().is_none_or(|m| m.role != "assistant") {
             self.messages.push(AcpMessage {
@@ -467,6 +467,10 @@ impl Projector {
                 attachments: Vec::new(),
                 createdAt,
             });
+        } else if createdAt > 0
+            && let Some(last) = self.messages.last_mut()
+        {
+            last.createdAt = createdAt;
         }
         self.messages.last_mut().expect("助手消息刚推入")
     }
@@ -712,7 +716,12 @@ pub fn project(sessionId: &str) -> Option<DshProjection> {
         let Some(value) = parseLine(line) else {
             return true;
         };
-        let timeMs = value.get("time").and_then(Value::as_u64).unwrap_or(0);
+        let timeMs = value
+            .get("time")
+            .or_else(|| value.get("createdAt"))
+            .or_else(|| value.get("timestamp"))
+            .and_then(super::hub::parseTimestampValue)
+            .unwrap_or(0);
         let Some(data) = value.get("data") else {
             if value.get("type").and_then(Value::as_str) == Some("session")
                 && value.get("version").and_then(Value::as_u64) != Some(supportedLogVersion)

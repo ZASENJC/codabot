@@ -30,8 +30,10 @@ use crate::validateCodingDirectory;
 use base64::Engine as _;
 use bytes::Bytes;
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -2084,13 +2086,27 @@ impl AcpHub {
 
         // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
         // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
-        if let Some(existing) = self.sessions.lock().get(&sessionId).cloned()
+        let cached = self.sessions.lock().get(&sessionId).cloned();
+        if let Some(mut existing) = cached
             && existing.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
             && (existing.running
                 || (existing.loaded
                     && !existing.replaying
                     && pathsEqual(&existing.directory, &dirStr)))
         {
+            if self.vendor.id() == AcpVendorId::Agy
+                && !existing.running
+                && existing.messages.iter().any(|m| m.createdAt == 0)
+            {
+                let sid = sessionId.clone();
+                if let Ok(turns) = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid)).await
+                    && !turns.is_empty()
+                    && hydrateMessageTimestamps(&mut existing.messages, &turns)
+                    && let Some(entry) = self.sessions.lock().get_mut(&sessionId)
+                {
+                    hydrateMessageTimestamps(&mut entry.messages, &turns);
+                }
+            }
             return Ok(self.buildSessionDetail(&existing));
         }
 
@@ -2162,11 +2178,13 @@ impl AcpHub {
         };
 
         // 准备接收 `session/load` 回放的历史通知（回放期间不向外广播增量）。
-        {
+        // 重放前先记下内存里已有的非零消息时间，供 transcript 缺失或无法定位时回退补齐。
+        let previousTurns = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
+            let preserved = turnsFromMessages(&entry.messages);
             entry.directory = dirStr.to_owned();
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
@@ -2179,7 +2197,8 @@ impl AcpHub {
                 entry.stopReason = None;
                 entry.replaying = true;
             }
-        }
+            preserved
+        };
 
         let (mcpServers, grant) = self.injectFor(dirStr);
         let res = conn
@@ -2233,7 +2252,7 @@ impl AcpHub {
             });
         }
 
-        let (snapshot, replaced) = {
+        let (mut snapshot, replaced, needAgyTimes) = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.to_owned())
@@ -2247,6 +2266,8 @@ impl AcpHub {
                     entry.title = history.title;
                 }
             }
+            let needAgyTimes = self.vendor.id() == AcpVendorId::Agy
+                && entry.messages.iter().any(|m| m.createdAt == 0);
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
@@ -2258,8 +2279,24 @@ impl AcpHub {
             if tier.is_some() {
                 entry.tier = tier;
             }
-            (entry.clone(), replaced)
+            (entry.clone(), replaced, needAgyTimes)
         };
+        if needAgyTimes {
+            let sid = sessionId.to_owned();
+            let transcriptTurns = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid))
+                .await
+                .unwrap_or_default();
+            let mut guard = self.sessions.lock();
+            if let Some(entry) = guard.get_mut(sessionId) {
+                if !transcriptTurns.is_empty() {
+                    hydrateMessageTimestamps(&mut entry.messages, &transcriptTurns);
+                }
+                if !previousTurns.is_empty() && entry.messages.iter().any(|m| m.createdAt == 0) {
+                    hydrateMessageTimestamps(&mut entry.messages, &previousTurns);
+                }
+                snapshot = entry.clone();
+            }
+        }
         self.revokeGrant(replaced);
         self.applyRememberedMode(conn, sessionId).await;
         self.alignPreset(conn, sessionId).await;
@@ -2929,6 +2966,11 @@ impl AcpHub {
                                 state.startedAtMs = None;
                                 state.focus = None;
                                 state.stopReason = Some(stopReason.clone());
+                                if let Some(last) = state.messages.last_mut()
+                                    && last.role == "assistant"
+                                {
+                                    last.createdAt = nowMs();
+                                }
                                 // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
                                 if stopReason == "cancelled" {
                                     state.clearBackground();
@@ -3987,7 +4029,7 @@ fn nowMs() -> u64 {
         .unwrap_or(0)
 }
 
-fn parseTimestampValue(value: &Value) -> Option<u64> {
+pub(super) fn parseTimestampValue(value: &Value) -> Option<u64> {
     if let Some(n) = value.as_u64() {
         return (n > 0).then(|| if n < 10_000_000_000 { n * 1000 } else { n });
     }
@@ -4075,6 +4117,320 @@ fn extractUpdateTimestamp(update: &serde_json::Map<String, Value>) -> Option<u64
                         .or_else(|| meta.get("createdAt").and_then(parseTimestampValue))
                 })
         })
+}
+
+const maxAgyTranscriptBytes: u64 = 64 * 1024 * 1024;
+const textHintMaxChars: usize = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TranscriptTurn {
+    role: &'static str,
+    createdAt: u64,
+    textHint: String,
+}
+
+#[derive(Deserialize)]
+struct AgyTranscriptLine {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    thinking: String,
+    #[serde(default)]
+    tool_calls: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    media: Vec<serde::de::IgnoredAny>,
+}
+
+/// 严格校验 `agy` 会话 ID：仅允许 ASCII 字母、数字、`-` 与 `_`，阻断路径穿越。
+fn validAgySessionId(sessionId: &str) -> bool {
+    !sessionId.is_empty()
+        && sessionId.len() <= 128
+        && sessionId
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// 定位本机 `agy` 非凭据会话记录 `brain/<sessionId>/.system_generated/logs/transcript.jsonl`（绝不触碰任何认证文件）。
+fn agyTranscriptPath(sessionId: &str) -> Option<PathBuf> {
+    if !validAgySessionId(sessionId) {
+        return None;
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    let home = PathBuf::from(home?);
+    Some(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(sessionId)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl"),
+    )
+}
+
+fn normalizeTextHint(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for word in raw.split_whitespace() {
+        if count > 0 {
+            if count >= textHintMaxChars {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= textHintMaxChars {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+        if count >= textHintMaxChars {
+            break;
+        }
+    }
+    out
+}
+
+fn extractAgyUserRequest(content: &str) -> &str {
+    if let Some((_, rest)) = content.split_once("<USER_REQUEST>")
+        && let Some((inner, _)) = rest.split_once("</USER_REQUEST>")
+    {
+        return inner.trim();
+    }
+    content.trim()
+}
+
+fn turnsFromMessages(messages: &[AcpMessage]) -> Vec<TranscriptTurn> {
+    messages
+        .iter()
+        .filter_map(|msg| {
+            let role = match msg.role.as_str() {
+                "user" => "user",
+                "assistant" => "assistant",
+                _ => return None,
+            };
+            Some(TranscriptTurn {
+                role,
+                createdAt: msg.createdAt,
+                textHint: if role == "user" {
+                    normalizeTextHint(&msg.text)
+                } else {
+                    String::new()
+                },
+            })
+        })
+        .collect()
+}
+
+fn readAgyTranscriptTurnsFromPath(path: &Path) -> Vec<TranscriptTurn> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(file.take(maxAgyTranscriptBytes));
+    let mut turns: Vec<TranscriptTurn> = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        // 跳过占绝大多数体积的 GENERIC / SYSTEM_MESSAGE / CHECKPOINT 行，避免无谓 JSON 解析。
+        if !line.contains("\"USER_INPUT\"")
+            && !line.contains("\"PLANNER_RESPONSE\"")
+            && !line.contains("\"ERROR_MESSAGE\"")
+        {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<AgyTranscriptLine>(&line) else {
+            continue;
+        };
+        let ts = parseRfc3339Ms(parsed.created_at.trim()).unwrap_or(0);
+        match parsed.kind.as_str() {
+            "USER_INPUT" => {
+                if parsed.source == "SYSTEM" {
+                    continue;
+                }
+                let req = extractAgyUserRequest(&parsed.content);
+                if req.is_empty() && parsed.media.is_empty() {
+                    continue;
+                }
+                let hint = normalizeTextHint(req);
+                if let Some(last) = turns.last_mut()
+                    && last.role == "user"
+                {
+                    if last.createdAt == 0 && ts > 0 {
+                        last.createdAt = ts;
+                    }
+                    if last.textHint.is_empty() && !hint.is_empty() {
+                        last.textHint = hint;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "user",
+                        createdAt: ts,
+                        textHint: hint,
+                    });
+                }
+            }
+            "PLANNER_RESPONSE" => {
+                let hasBody = !parsed.content.trim().is_empty()
+                    || !parsed.thinking.trim().is_empty()
+                    || !parsed.tool_calls.is_empty();
+                if !hasBody {
+                    continue;
+                }
+                if let Some(last) = turns.last_mut()
+                    && last.role == "assistant"
+                {
+                    if ts > 0 {
+                        last.createdAt = ts;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "assistant",
+                        createdAt: ts,
+                        textHint: String::new(),
+                    });
+                }
+            }
+            "ERROR_MESSAGE" => {
+                if let Some(last) = turns.last_mut()
+                    && last.role == "assistant"
+                {
+                    if ts > 0 {
+                        last.createdAt = ts;
+                    }
+                } else {
+                    turns.push(TranscriptTurn {
+                        role: "assistant",
+                        createdAt: ts,
+                        textHint: String::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    turns
+}
+
+fn loadAgyTranscriptTurns(sessionId: &str) -> Vec<TranscriptTurn> {
+    let Some(path) = agyTranscriptPath(sessionId) else {
+        return Vec::new();
+    };
+    readAgyTranscriptTurnsFromPath(&path)
+}
+
+fn userTextMatches(messageHint: &str, turnHint: &str) -> bool {
+    if messageHint.is_empty() || turnHint.is_empty() {
+        return false;
+    }
+    messageHint == turnHint || messageHint.starts_with(turnHint) || turnHint.starts_with(messageHint)
+}
+
+/// 将 `transcript.jsonl`（或重放前保留）的轮次时间补齐到 `createdAt == 0` 的回放消息上，绝不覆盖已有非零时间。
+fn hydrateMessageTimestamps(messages: &mut [AcpMessage], turns: &[TranscriptTurn]) -> bool {
+    if messages.is_empty() || turns.is_empty() {
+        return false;
+    }
+    let mut updated = false;
+    let mut apply = |msg: &mut AcpMessage, ts: u64| {
+        if msg.createdAt == 0 && ts > 0 {
+            msg.createdAt = ts;
+            updated = true;
+        }
+    };
+
+    // 快速路径：条数与角色序列完全一致（绝大多数完整回放）。
+    if messages.len() == turns.len()
+        && messages
+            .iter()
+            .zip(turns.iter())
+            .all(|(m, t)| m.role == t.role)
+    {
+        for (msg, turn) in messages.iter_mut().zip(turns.iter()) {
+            apply(msg, turn.createdAt);
+        }
+        return updated;
+    }
+
+    // 精确文本对齐：先按用户提问顺序锚定每个 user 消息，再将紧邻的 assistant 消息对齐到同一轮。
+    let mut matchedTurnForMsg: Vec<Option<usize>> = vec![None; messages.len()];
+    let mut cursor = 0usize;
+    let mut anyUserMatched = false;
+    for (msgIdx, msg) in messages.iter().enumerate() {
+        if msg.role != "user" {
+            continue;
+        }
+        let hint = normalizeTextHint(&msg.text);
+        if hint.is_empty() {
+            continue;
+        }
+        if let Some(rel) = turns[cursor..]
+            .iter()
+            .position(|t| t.role == "user" && userTextMatches(&hint, &t.textHint))
+        {
+            let turnIdx = cursor + rel;
+            matchedTurnForMsg[msgIdx] = Some(turnIdx);
+            cursor = turnIdx + 1;
+            anyUserMatched = true;
+        }
+    }
+
+    if anyUserMatched {
+        // 如果首条已锚定的 user 之前有一条 assistant，回看前一个 assistant 轮次。
+        if let Some(firstMsgIdx) = matchedTurnForMsg.iter().position(Option::is_some)
+            && firstMsgIdx == 1
+            && messages[0].role == "assistant"
+            && let Some(firstTurnIdx) = matchedTurnForMsg[firstMsgIdx]
+            && firstTurnIdx > 0
+            && turns[firstTurnIdx - 1].role == "assistant"
+        {
+            apply(&mut messages[0], turns[firstTurnIdx - 1].createdAt);
+        }
+        for msgIdx in 0..messages.len() {
+            let Some(turnIdx) = matchedTurnForMsg[msgIdx] else {
+                continue;
+            };
+            apply(&mut messages[msgIdx], turns[turnIdx].createdAt);
+            if msgIdx + 1 < messages.len()
+                && messages[msgIdx + 1].role == "assistant"
+                && turnIdx + 1 < turns.len()
+                && turns[turnIdx + 1].role == "assistant"
+            {
+                apply(&mut messages[msgIdx + 1], turns[turnIdx + 1].createdAt);
+            }
+        }
+        return updated;
+    }
+
+    // 兜底：若历史回放是最近一段后缀（如纯图片提问无文本锚点），按末尾角色序列对齐。
+    if messages.len() <= turns.len() {
+        let offset = turns.len() - messages.len();
+        if messages
+            .iter()
+            .zip(&turns[offset..])
+            .all(|(m, t)| m.role == t.role)
+        {
+            for (msg, turn) in messages.iter_mut().zip(&turns[offset..]) {
+                apply(msg, turn.createdAt);
+            }
+        }
+    }
+    updated
 }
 
 fn workspaceKey(dir: &str) -> String {
@@ -4591,5 +4947,140 @@ mod tests {
 
         let none = json!({ "sessionUpdate": "user_message_chunk" });
         assert_eq!(extractUpdateTimestamp(none.as_object().unwrap()), None);
+    }
+
+    #[test]
+    fn validAgySessionIdRejectsTraversal() {
+        assert!(validAgySessionId("9289ffab-8678-4a3c-9d2b-5a62629906b3"));
+        assert!(validAgySessionId("session_01"));
+        assert!(!validAgySessionId(""));
+        assert!(!validAgySessionId("../secret"));
+        assert!(!validAgySessionId("a/b"));
+        assert!(!validAgySessionId("a\\b"));
+        assert!(!validAgySessionId("a.b"));
+        assert!(agyTranscriptPath("../secret").is_none());
+    }
+
+    #[test]
+    fn agyTranscriptHydratesFullAndPartialReplayTimestamps() {
+        let dir = std::env::temp_dir().join(format!("coda-agy-ts-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("transcript.jsonl");
+        let lines = [
+            json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T10:00:00Z",
+                "content": "<USER_REQUEST>\nfirst prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"
+            }),
+            json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:00:02Z",
+                "thinking": "step 1",
+                "tool_calls": [{"name": "read_file"}]
+            }),
+            json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": "2026-12-10T10:00:05Z",
+                "content": "tool result"
+            }),
+            json!({
+                "step_index": 3,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-10T10:00:08Z",
+                "content": "background finished"
+            }),
+            json!({
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:01:30Z",
+                "content": "first final answer"
+            }),
+            json!({
+                "step_index": 5,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "created_at": "2026-12-10T10:02:00Z",
+                "content": "# Resuming from a compaction"
+            }),
+            json!({
+                "step_index": 6,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T10:05:00Z",
+                "content": "<USER_REQUEST>\nsecond prompt\n</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 7,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-10T10:05:15Z",
+                "content": "second answer"
+            }),
+        ];
+        let body = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file, body).unwrap();
+
+        let turns = readAgyTranscriptTurnsFromPath(&file);
+        assert_eq!(turns.len(), 4);
+        let tU1 = parseRfc3339Ms("2026-12-10T10:00:00Z").unwrap();
+        let tA1 = parseRfc3339Ms("2026-12-10T10:01:30Z").unwrap();
+        let tU2 = parseRfc3339Ms("2026-12-10T10:05:00Z").unwrap();
+        let tA2 = parseRfc3339Ms("2026-12-10T10:05:15Z").unwrap();
+        assert_eq!(turns[0].createdAt, tU1);
+        assert_eq!(turns[1].createdAt, tA1);
+        assert_eq!(turns[2].createdAt, tU2);
+        assert_eq!(turns[3].createdAt, tA2);
+
+        let makeMsg = |role: &str, text: &str, createdAt: u64| AcpMessage {
+            id: Uuid::new_v4().to_string(),
+            role: role.to_owned(),
+            text: text.to_owned(),
+            parts: Vec::new(),
+            attachments: Vec::new(),
+            createdAt,
+        };
+
+        // 完整回放：补齐 createdAt == 0，不覆盖已有非零时间戳。
+        let keepTs = 1_796_999_999_000u64;
+        let mut full = vec![
+            makeMsg("user", "first prompt", 0),
+            makeMsg("assistant", "first final answer", keepTs),
+            makeMsg("user", "second prompt", 0),
+            makeMsg("assistant", "second answer", 0),
+        ];
+        assert!(hydrateMessageTimestamps(&mut full, &turns));
+        assert_eq!(full[0].createdAt, tU1);
+        assert_eq!(full[1].createdAt, keepTs);
+        assert_eq!(full[2].createdAt, tU2);
+        assert_eq!(full[3].createdAt, tA2);
+
+        // 压缩截断后的部分回放：按用户文本锚点对齐后半段轮次。
+        let mut partial = vec![
+            makeMsg("user", "second prompt", 0),
+            makeMsg("assistant", "second answer", 0),
+        ];
+        assert!(hydrateMessageTimestamps(&mut partial, &turns));
+        assert_eq!(partial[0].createdAt, tU2);
+        assert_eq!(partial[1].createdAt, tA2);
+
+        // 无文本用户消息（如纯图片）按末尾角色序列兜底对齐。
+        let mut imageOnly = vec![makeMsg("user", "", 0), makeMsg("assistant", "second answer", 0)];
+        assert!(hydrateMessageTimestamps(&mut imageOnly, &turns));
+        assert_eq!(imageOnly[0].createdAt, tU2);
+        assert_eq!(imageOnly[1].createdAt, tA2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
