@@ -97,11 +97,11 @@
       </div>
     </Teleport>
 
-    <modalDialog v-model="deleteAsk.open" title="删除远端文件" width="400px" :closeOnClickModal="false">
+    <modalDialog :modelValue="deleteAsk.open" title="删除远端文件" width="400px" :closeOnClickModal="false" :showClose="!deleteAsk.busy" :closeOnPressEscape="!deleteAsk.busy" @update:modelValue="open => { if (!open && !deleteAsk.busy) closeDeleteAsk(); }">
       <p class="dialogText">将从远端永久删除以下内容（目录会连同其中所有文件），无法恢复：</p>
       <ul class="dialogList"><li v-for="name in deleteAsk.names.slice(0, 6)" :key="name" dir="ltr">{{ name }}</li><li v-if="deleteAsk.names.length > 6">等共 {{ deleteAsk.names.length }} 项</li></ul>
       <template #footer>
-        <actionButton variant="ghost" size="small" @click="deleteAsk.open = false">取消</actionButton>
+        <actionButton variant="ghost" size="small" :disabled="deleteAsk.busy" @click="closeDeleteAsk">取消</actionButton>
         <actionButton variant="danger" size="small" :loading="deleteAsk.busy" @click="confirmDelete">删除</actionButton>
       </template>
     </modalDialog>
@@ -191,60 +191,6 @@ async function load(target?: string) {
     if (seq === loadSeq) loading.value = false;
   }
 }
-
-function reset() {
-  loadSeq += 1;
-  path.value = "";
-  parent.value = undefined;
-  entries.value = [];
-  selection.value = [];
-  error.value = "";
-  loading.value = false;
-}
-
-watch([hostId, connected], ([id, ok]) => {
-  reset();
-  if (id && ok) void load(lastPaths.get(id));
-}, { immediate: true });
-
-// 回到本标签时静默刷新，文件可能已在终端里变化；正由终端路径切过来时不刷新旧目录，否则会盖掉要进入的目录。
-let revealing = 0;
-watch(() => props.active, active => { if (active && !revealing && connected.value && path.value) void load(path.value); });
-
-// 远程终端里点开的路径（或查看框的「在远端文件中显示」）：切到对应主机，进入目录并选中文件。
-async function reveal(request: FileRevealRequest) {
-  revealing += 1;
-  try {
-    await revealIn(request);
-  } finally {
-    revealing -= 1;
-  }
-}
-
-async function revealIn(request: FileRevealRequest) {
-  if (request.hostId !== hostId.value) {
-    session.selectHost(request.hostId);
-    await nextTick();
-  }
-  if (!connected.value) return;
-  const cut = request.path.lastIndexOf("/");
-  const dir = request.kind === "dir" ? request.path : request.path.slice(0, cut) || "/";
-  const name = request.kind === "dir" ? "" : request.path.slice(cut + 1);
-  // 隐藏文件只在本次显示，不改记住的偏好。
-  if (name.startsWith(".")) showHidden.value = true;
-  selection.value = [];
-  await load(dir);
-  if (!name || !entries.value.some(entry => entry.name === name)) return;
-  selection.value = [name];
-  anchor = name;
-  await nextTick();
-  rootRef.value?.querySelector(".fileRow.selected")?.scrollIntoView({ block: "nearest" });
-}
-
-watch(fileRevealRequest, () => {
-  const request = takeFileReveal();
-  if (request) void reveal(request);
-}, { immediate: true });
 
 function toggleHidden() {
   showHidden.value = !showHidden.value;
@@ -422,26 +368,55 @@ async function commitCreate() {
   }
 }
 
-const deleteAsk = reactive({ open: false, busy: false, names: [] as string[] });
+let deleteSeq = 0;
+const deleteAsk = reactive({
+  open: false,
+  busy: false,
+  hostId: "",
+  dir: "",
+  names: [] as string[],
+  paths: [] as string[],
+});
+
+function closeDeleteAsk() {
+  deleteSeq += 1;
+  deleteAsk.open = false;
+  deleteAsk.busy = false;
+  deleteAsk.hostId = "";
+  deleteAsk.dir = "";
+  deleteAsk.names = [];
+  deleteAsk.paths = [];
+}
 
 function askDelete() {
-  if (!selection.value.length) return;
-  deleteAsk.names = [...selection.value];
+  if (deleteAsk.busy || !connected.value || !hostId.value || !path.value || !selection.value.length) return;
+  const dir = path.value;
+  const names = [...selection.value];
+  deleteAsk.hostId = hostId.value;
+  deleteAsk.dir = dir;
+  deleteAsk.names = names;
+  deleteAsk.paths = names.map(name => joinRemote(dir, name));
   deleteAsk.open = true;
 }
 
 async function confirmDelete() {
+  if (deleteAsk.busy || !deleteAsk.open || !deleteAsk.hostId || !deleteAsk.paths.length) return;
+  // 使用弹框打开时冻结的主机与完整远端路径快照，避免切目录或重置后误删新位置。
+  const { hostId: targetHostId, dir: targetDir, paths: targetPaths } = deleteAsk;
+  const seq = ++deleteSeq;
   deleteAsk.busy = true;
   try {
-    const result = await deleteRemoteFiles(hostId.value, remotePathsOf(deleteAsk.names));
+    const result = await deleteRemoteFiles(targetHostId, targetPaths);
     toast.success(`已删除 ${result.deleted.length} 项`);
-    deleteAsk.open = false;
-    selection.value = [];
+    if (seq === deleteSeq) {
+      if (hostId.value === targetHostId && path.value === targetDir) selection.value = [];
+      closeDeleteAsk();
+    }
   } catch (failure) {
     toast.error(errorMessage(failure, "删除失败"));
   } finally {
-    deleteAsk.busy = false;
-    void load(path.value);
+    if (seq === deleteSeq) deleteAsk.busy = false;
+    if (connected.value && hostId.value === targetHostId && path.value === targetDir) void load(targetDir);
   }
 }
 
@@ -486,6 +461,79 @@ async function copyPath() {
     toast.error("复制失败");
   }
 }
+
+function reset() {
+  loadSeq += 1;
+  closeDeleteAsk();
+  menu.value = null;
+  creating.value = null;
+  editingPath.value = false;
+  if (overwriteAsk.value) answerOverwrite(false);
+  path.value = "";
+  parent.value = undefined;
+  entries.value = [];
+  selection.value = [];
+  error.value = "";
+  loading.value = false;
+}
+
+watch([hostId, connected], ([id, ok]) => {
+  reset();
+  if (id && ok) void load(lastPaths.get(id));
+}, { immediate: true });
+
+watch(path, (next, prev) => {
+  if (next !== prev) {
+    menu.value = null;
+    closeDeleteAsk();
+  }
+});
+
+// 回到本标签时静默刷新，文件可能已在终端里变化；正由终端路径切过来时不刷新旧目录，否则会盖掉要进入的目录。
+let revealing = 0;
+watch(() => props.active, active => {
+  if (!active) {
+    menu.value = null;
+    closeDeleteAsk();
+    return;
+  }
+  if (!revealing && connected.value && path.value) void load(path.value);
+});
+
+// 远程终端里点开的路径（或查看框的「在远端文件中显示」）：切到对应主机，进入目录并选中文件。
+async function reveal(request: FileRevealRequest) {
+  revealing += 1;
+  try {
+    await revealIn(request);
+  } finally {
+    revealing -= 1;
+  }
+}
+
+async function revealIn(request: FileRevealRequest) {
+  if (request.hostId !== hostId.value) {
+    session.selectHost(request.hostId);
+    await nextTick();
+  }
+  if (!connected.value) return;
+  const cut = request.path.lastIndexOf("/");
+  const dir = request.kind === "dir" ? request.path : request.path.slice(0, cut) || "/";
+  const name = request.kind === "dir" ? "" : request.path.slice(cut + 1);
+  // 隐藏文件只在本次显示，不改记住的偏好。
+  if (name.startsWith(".")) showHidden.value = true;
+  selection.value = [];
+  await load(dir);
+  if (!name || !entries.value.some(entry => entry.name === name)) return;
+  selection.value = [name];
+  anchor = name;
+  await nextTick();
+  rootRef.value?.querySelector(".fileRow.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+watch(fileRevealRequest, () => {
+  const request = takeFileReveal();
+  if (request) void reveal(request);
+}, { immediate: true });
 </script>
 
 <style lang="scss" scoped>
