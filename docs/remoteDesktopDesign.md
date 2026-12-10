@@ -850,13 +850,13 @@ RD1c / RD2a 在 Windows 实机与自建中转上实测期间连续推送了 5 �
 | --- | --- | --- |
 | P2 | `capture_internal_error` 不在设置页会话记录的对照表里，界面显示英文原码 | `deviceLink.vue` 补「屏幕采集异常中止」 |
 | P2 | `setup.sh` 在 `chown` 失败时把含共享密钥的 `turnserver.conf` 设为 `644`，服务器上所有用户可读 | 脚本要求 root，`chown` 失败即中止，新建时以 `600` 写入后改 `640`（§4.4.6） |
-| P2 | 同类时间相减下溢缺少编译期拦截 | `codaRemoteDesktop` crate 级开启 clippy `unchecked_time_subtraction`，覆盖 `Duration - Duration` 与 `Instant - Duration` |
+| P2 | 同类时间相减下溢缺少编译期拦截 | `codaRemoteDesktop` crate 级开启 clippy `unchecked_time_subtraction`，覆盖 `Duration - Duration` 与 `Instant - Duration`（Windows x64 `cargo clippy -- -D warnings` 实跑零命中） |
+| P2 | 非 Windows 平台桩代码触发 3 条 clippy 报错（`input/mod.rs` 两处 `needless_return`、`worker.rs` `drop_non_drop`） | 收敛 `injectKey` 分支并将 `drop(self.sleepGuard.take())` 改为 `let _ = self.sleepGuard.take()` |
 | — | `ac0987ae`、`498b5a22` 提交说明只有标题 | 立项分支不改写已推送提交；本段合入 `dev` 的合并提交正文按 §13.1 补写这两个提交的行为变化、验证与限制 |
 
 ### 13.3 合入前待定
 
 - **GOP**：`4bfecc77` 对硬编与软编都设 GOP = 4 × fps（至少 60 帧），连续运动时 60 fps 下约每 4 秒一个 IDR，与 §5.4「关闭周期 IDR，丢包靠限流的 PLI 恢复」不一致。按 §13.4 第 3 项的码率曲线二选一：确有必要（如某编码器默认 GOP 过短）就在 §5.4 写明原因；否则不设周期 IDR。
-- **Linux clippy 既有报错**：`cargo clippy -p coda-remote-desktop -- -D warnings` 在 Linux 上有 3 条既有报错（`input/mod.rs` 两处 `needless_return`、`worker.rs` `drop_non_drop`，均由平台桩代码触发），Windows 上不触发；合入前按平台加 `cfg` 或局部 `allow` 清掉。
 
 ### 13.4 Windows 实机验收（合入 `dev` 前）
 

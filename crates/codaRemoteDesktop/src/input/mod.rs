@@ -131,16 +131,19 @@ impl InputInjector {
         let Some(spec) = mapDomCodeToScancode(code) else {
             return;
         };
-        if pressed {
-            if !self.pressedKeys.insert(spec) {
-                // 不对物理按下重复注入，长按重复交由查看端本机节奏或系统按键处理。
-                return;
-            }
-        } else if !self.pressedKeys.remove(&spec) {
+        let changed = if pressed {
+            // 不对物理按下重复注入，长按重复交由查看端本机节奏或系统按键处理。
+            self.pressedKeys.insert(spec)
+        } else {
+            self.pressedKeys.remove(&spec)
+        };
+        if !changed {
             return;
         }
         #[cfg(windows)]
         windows::sendScancodeKey(spec, pressed);
+        #[cfg(not(windows))]
+        let _ = (spec, pressed);
     }
 
     pub fn injectText(&mut self, text: &str) {

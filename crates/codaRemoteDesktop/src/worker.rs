@@ -1683,7 +1683,7 @@ impl WorkerState {
         if let Some(mut pipe) = self.pipeline.take() {
             pipe.shutdown();
         }
-        drop(self.sleepGuard.take());
+        let _ = self.sleepGuard.take();
 
         let _ = emitHost(&WorkerToHost::Closed { reason });
     }
