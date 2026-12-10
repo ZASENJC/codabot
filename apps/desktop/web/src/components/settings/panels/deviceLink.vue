@@ -42,7 +42,7 @@
             @click="openCurrentRelayRemoteDesktop"
           >
             <icon-screen-share :size="16" aria-hidden="true" />
-            <span>远程查看桌面</span>
+            <span>远程桌面</span>
           </actionButton>
           <actionButton
             v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
@@ -281,6 +281,75 @@
               aria-label="启用远程控制"
               @change="value => saveRdSettings({ enabled: value })"
             />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdPinTitle">
+          <div class="settingRowText">
+            <div id="rdPinTitle" class="settingRowTitle rdItemTitle">
+              <span>无人值守访问密码</span>
+              <span v-if="rdSettings?.unattendedPin?.hardLocked" class="selfReportedTag">已锁定（需本机解锁）</span>
+              <span v-else-if="rdSettings?.unattendedPin?.locked" class="selfReportedTag">暂时锁定</span>
+              <span v-else-if="rdSettings?.unattendedPin?.configured" class="settingTag">已启用</span>
+              <span v-else class="settingTag">未设置</span>
+            </div>
+            <div class="settingRowDesc">
+              设置 6–8 位数字密码后，已信任设备在无人值守时可直接验证密码进入远程控制（派生校验器仅存系统钥匙串）；连续输错 5 次锁定 15 分钟，累计输错 10 次须在此解锁或改回本机 6 位短码确认。
+              <template v-if="rdSettings?.unattendedPin?.hardLocked">
+                当前已累计输错 {{ rdSettings.unattendedPin.cumulativeFailures }} 次并停用无人值守，请点击右侧解锁或重设密码。
+              </template>
+              <template v-else-if="rdSettings?.unattendedPin?.locked && rdSettings.unattendedPin.lockedUntil">
+                当前处于暂时锁定状态（预计至 {{ formatRdTimestamp(rdSettings.unattendedPin.lockedUntil) }} 解除）。
+              </template>
+              <template v-else-if="rdSettings?.unattendedPin?.configured && rdSettings.unattendedPin.cumulativeFailures > 0">
+                近期已输错 {{ rdSettings.unattendedPin.consecutiveFailures }} 次（累计 {{ rdSettings.unattendedPin.cumulativeFailures }} / 10 次）。
+              </template>
+            </div>
+          </div>
+          <div class="settingRowControl rdManualGrid">
+            <textInput
+              v-model="rdPinInput"
+              type="password"
+              showPassword
+              inputmode="numeric"
+              :maxlength="8"
+              class="manualInputWide"
+              dir="ltr"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              :placeholder="rdSettings?.unattendedPin?.configured ? '输入新密码（6–8 位数字）' : '6–8 位数字密码'"
+              aria-label="无人值守访问密码"
+              @keydown.enter.prevent="saveRdPin"
+            />
+            <actionButton
+              variant="ink"
+              size="medium"
+              compactTouch
+              :loading="rdPinSaving"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy || !isValidUnattendedPin(rdPinInput)"
+              @click="saveRdPin"
+            >
+              保存密码
+            </actionButton>
+            <actionButton
+              v-if="rdSettings?.unattendedPin?.locked || rdSettings?.unattendedPin?.hardLocked"
+              variant="secondary"
+              size="medium"
+              compactTouch
+              :disabled="rdBusy"
+              @click="unlockRdPin"
+            >
+              解锁
+            </actionButton>
+            <actionButton
+              v-if="rdSettings?.unattendedPin?.configured"
+              variant="danger"
+              size="medium"
+              compactTouch
+              :disabled="rdBusy"
+              @click="clearRdPin"
+            >
+              关闭密码
+            </actionButton>
           </div>
         </div>
 
@@ -962,6 +1031,7 @@ import {
   getApiErrorMessage,
   revokeTrustedDevice,
   rotateHostIdentity,
+  saveRemoteDesktopPin,
   saveRemoteDesktopTurn,
   testRemoteDesktopTurn,
   updateRemoteDesktopSettings,
@@ -970,6 +1040,7 @@ import {
   type RoutePolicy,
   type TrustedDevice,
 } from "@/components/remoteDesktop/remoteDesktopApi";
+import { isValidUnattendedPin } from "@/components/remoteDesktop/pinCrypto";
 import {
   probeAllTurnTransports,
   type TurnProbeOutcome,
@@ -1382,6 +1453,8 @@ const rdAdvancedOpen = ref(false);
 const rdTurnConnectionString = ref("");
 const rdTurnSaving = ref(false);
 const rdTurnTesting = ref(false);
+const rdPinInput = ref("");
+const rdPinSaving = ref(false);
 const rdTurnProbeResults = ref<TurnTransportProbeResult[]>([]);
 const rdManualTurn = reactive({
   host: "",
@@ -1402,6 +1475,7 @@ const rdBusy = computed(
     rdLoading.value ||
     rdSaving.value ||
     rdTurnSaving.value ||
+    rdPinSaving.value ||
     rdRotating.value ||
     rdRevoking.value ||
     rdClearingAudit.value,
@@ -1490,6 +1564,72 @@ async function saveRdTrustDays(value: number | undefined) {
   }
   if (rdSettings.value && value === rdSettings.value.trustDays) return;
   await saveRdSettings({ trustDays: value });
+}
+
+async function saveRdPin() {
+  const pin = rdPinInput.value.trim();
+  if (!isValidUnattendedPin(pin) || rdBusy.value) return;
+  rdPinSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopPin({ pin });
+    rdPinInput.value = "";
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    applyHostSettingsView(updated);
+    toast.success("已保存无人值守访问密码（校验派生值已存入系统钥匙串）");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "保存无人值守访问密码失败");
+    toast.error(rdError.value);
+  } finally {
+    rdPinSaving.value = false;
+  }
+}
+
+async function unlockRdPin() {
+  if (rdBusy.value) return;
+  rdPinSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopPin({ unlock: true });
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    applyHostSettingsView(updated);
+    toast.success("已解除无人值守访问密码锁定");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "解锁无人值守访问密码失败");
+    toast.error(rdError.value);
+  } finally {
+    rdPinSaving.value = false;
+  }
+}
+
+async function clearRdPin() {
+  if (rdBusy.value) return;
+  try {
+    await confirmDialog.confirm(
+      "关闭无人值守访问密码后，已信任设备发起远程控制将恢复为仅限查看，或须经过本机 6 位短码确认。",
+      "关闭无人值守访问密码",
+      { confirmButtonText: "确认关闭", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
+    );
+  } catch {
+    return;
+  }
+  rdPinSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopPin({ clear: true });
+    rdPinInput.value = "";
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    applyHostSettingsView(updated);
+    toast.success("已关闭无人值守访问密码");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "关闭无人值守访问密码失败");
+    toast.error(rdError.value);
+  } finally {
+    rdPinSaving.value = false;
+  }
 }
 
 async function saveRdFixedUdpPort(port: number | undefined | null) {
@@ -1750,6 +1890,12 @@ function formatRdOutcome(outcome: string): string {
     host_shutdown: "宿主机已退出",
     fingerprint_mismatch: "指纹校验失败",
     host_fingerprint_mismatch: "宿主机指纹校验失败",
+    pin_soft_locked: "密码连续输错暂锁",
+    pin_hard_locked: "密码累计输错硬锁",
+    pin_locked: "密码锁定拦截",
+    pin_rejected: "密码验证未通过",
+    pin_auth_timeout: "密码验证超时",
+    pin_mismatch: "密码校验不匹配",
     worker_spawn_failed: "媒体进程启动失败",
     worker_crashed: "媒体进程异常退出",
     worker_exited: "媒体进程已退出",

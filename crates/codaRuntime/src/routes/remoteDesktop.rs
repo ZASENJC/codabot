@@ -1,8 +1,8 @@
 //! 宿主机桌面远程控制原生路由（`/api/remoteDesktop/*`）。
 //!
-//! - 会话路由（6 条）：仅允许同账号接力（`RequestSource::Relay`）或本机桌面主人页面访问，
+//! - 会话路由（7 条）：仅允许同账号接力（`RequestSource::Relay`）或本机桌面主人页面访问，
 //!   显式拒绝本地配对设备（`RequestSource::Paired`）；绝不进入对外 `/mcp`。
-//! - 管理路由（8 条）：登记于 `guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，
+//! - 管理路由（12 条）：登记于 `guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，
 //!   并在本模块一律再过 `guard::strictLocalWith` 严格本机守卫。
 #![allow(non_snake_case, non_upper_case_globals)]
 

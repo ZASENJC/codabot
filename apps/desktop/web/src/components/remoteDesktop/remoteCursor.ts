@@ -10,8 +10,14 @@ export interface RemoteCursorElements {
 export interface RemoteCursor {
   handleMessage(raw: string): void;
   setActive(active: boolean): void;
+  setLocalPositionNormalized(normX: number, normY: number): void;
+  hasVisibleShape(): boolean;
   scheduleRender(): void;
   reset(): void;
+}
+
+export interface RemoteCursorOptions {
+  onRenderStateChange?: (rendered: boolean) => void;
 }
 
 interface CachedShape {
@@ -98,12 +104,22 @@ function parseInboundMessage(raw: string): CursorIncomingMessage | null {
   return null;
 }
 
-export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor {
+export function createRemoteCursor(
+  elements: RemoteCursorElements,
+  options?: RemoteCursorOptions,
+): RemoteCursor {
   const shapeCache = new Map<string, CachedShape>();
   let active = false;
+  let renderedVisible = false;
   let latestState: CursorState | null = null;
   let rafId: number | null = null;
   let currentImageSrc = "";
+
+  function setRenderedVisible(nextVisible: boolean) {
+    if (renderedVisible === nextVisible) return;
+    renderedVisible = nextVisible;
+    options?.onRenderStateChange?.(nextVisible);
+  }
 
   function cancelScheduledRender() {
     if (rafId !== null) {
@@ -117,6 +133,7 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
     if (clip) {
       clip.hidden = true;
     }
+    setRenderedVisible(false);
   }
 
   function clearImageSrcIfMatches(url: string) {
@@ -139,15 +156,18 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
     }
     if (!active || !latestState || !latestState.visible || !latestState.shapeId) {
       clip.hidden = true;
+      setRenderedVisible(false);
       return;
     }
     const shape = shapeCache.get(latestState.shapeId);
     if (!shape) {
       clip.hidden = true;
+      setRenderedVisible(false);
       return;
     }
     if (video.videoWidth <= 0 || video.videoHeight <= 0) {
       clip.hidden = true;
+      setRenderedVisible(false);
       return;
     }
 
@@ -156,6 +176,7 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
     const s = Math.min(vr.width / video.videoWidth, vr.height / video.videoHeight);
     if (!Number.isFinite(s) || s <= 0) {
       clip.hidden = true;
+      setRenderedVisible(false);
       return;
     }
 
@@ -177,6 +198,7 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
     image.style.height = `${shape.height * s}px`;
     image.style.transform = `translate(${(latestState.x - shape.hotX) * s}px, ${(latestState.y - shape.hotY) * s}px)`;
     clip.hidden = false;
+    setRenderedVisible(true);
   }
 
   function scheduleRender() {
@@ -241,6 +263,23 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
     }
   }
 
+  function setLocalPositionNormalized(normX: number, normY: number) {
+    if (!active || !latestState || !latestState.visible || !latestState.shapeId) return;
+    if (!shapeCache.has(latestState.shapeId)) return;
+    const video = elements.video();
+    if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    if (!Number.isFinite(normX) || !Number.isFinite(normY)) return;
+    const cx = Math.min(1, Math.max(0, normX));
+    const cy = Math.min(1, Math.max(0, normY));
+    latestState.x = cx * Math.max(1, video.videoWidth - 1);
+    latestState.y = cy * Math.max(1, video.videoHeight - 1);
+    scheduleRender();
+  }
+
+  function hasVisibleShape(): boolean {
+    return renderedVisible;
+  }
+
   function reset() {
     cancelScheduledRender();
     active = false;
@@ -260,6 +299,8 @@ export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor
   return {
     handleMessage,
     setActive,
+    setLocalPositionNormalized,
+    hasVisibleShape,
     scheduleRender,
     reset,
   };

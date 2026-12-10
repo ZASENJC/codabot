@@ -93,7 +93,7 @@ export type RemoteDesktopStatus = {
 
 export type CreateSessionPayload = {
   offerSdp: string;
-  mode: "viewOnly";
+  mode: SessionMode;
   viewport: { width: number; height: number; dpr: number };
   displayId?: string | null;
   viewerName: string;
@@ -102,7 +102,10 @@ export type CreateSessionPayload = {
 export type CreateSessionResult = {
   sessionId: string;
   state: "pending" | "approved";
-  mode: "viewOnly";
+  mode: SessionMode;
+  trusted?: boolean;
+  pinRequired?: boolean;
+  willReplaceActive?: boolean;
   hostDeviceId?: string;
   hostFingerprint: string;
   viewerFingerprint: string;
@@ -121,7 +124,7 @@ export type SessionIceCandidate = {
 export type SessionStreamEvent =
   | { type: "heartbeat" }
   | { type: "state"; state: "pending" | "approved" | "connecting" | "connected" | "closed" }
-  | { type: "confirmed"; trusted: boolean }
+  | { type: "confirmed"; trusted: boolean; mode?: SessionMode }
   | { type: "rejected"; reason: string }
   | { type: "answer"; sdp: string; hostFingerprint: string }
   | { type: "candidate"; candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null }
@@ -157,6 +160,7 @@ export type PendingConfirmation = {
   accountKey: string;
   viewerFingerprint: string;
   selfReportedName: string;
+  mode?: SessionMode;
   shortCode: string;
   expiresAt: number;
   willReplaceActive: boolean;
@@ -168,10 +172,31 @@ export type ActiveSessionSummary = {
   viewerFingerprint: string;
   selfReportedName: string;
   mode: SessionMode;
+  controlAllowed?: boolean;
+  hostPausedControl?: boolean;
+  trusted?: boolean;
   mediaPath: MediaPath | null;
   relayBytes?: number | null;
   startedAt: number;
   connected: boolean;
+};
+
+export type UnattendedPinStatus = {
+  configured: boolean;
+  locked: boolean;
+  hardLocked: boolean;
+  lockedUntil?: number | null;
+  consecutiveFailures: number;
+  cumulativeFailures: number;
+  remainingUntilSoftLock: number;
+  remainingUntilHardLock: number;
+  updatedAt?: number | null;
+};
+
+export type SavePinPayload = {
+  pin?: string;
+  clear?: boolean;
+  unlock?: boolean;
 };
 
 export type RemoteDesktopSettingsView = {
@@ -181,6 +206,7 @@ export type RemoteDesktopSettingsView = {
   trustDays: number;
   fixedUdpPort?: number | null;
   selfHostedServer?: SelfHostedServerView;
+  unattendedPin?: UnattendedPinStatus;
   supported: boolean;
   hostFingerprint: string | null;
   hostIdentityError?: string | null;
@@ -222,15 +248,30 @@ export type HostSettingsEvent =
 export type ControlOutgoingMessage =
   | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean }
   | { type: "viewport"; width: number; height: number; dpr: number }
+  | { type: "pinProof"; proof: string }
+  | { type: "setMode"; mode: SessionMode }
   | { type: "requestKeyframe" }
   | { type: "clientStats"; relayBytes?: number }
   | { type: "ping"; ts: number }
   | { type: "disconnect"; reason: string };
 
 export type ControlIncomingMessage =
+  | { type: "pinChallenge"; challenge: string; saltHex: string; iterations: number }
+  | {
+      type: "pinResult";
+      ok: boolean;
+      mode: SessionMode;
+      controlAllowed: boolean;
+      message?: string;
+      nextChallenge?: string;
+      retryAfterSecs?: number;
+      remainingAttempts?: number;
+    }
   | {
       type: "ready";
-      mode: "viewOnly";
+      mode: SessionMode;
+      controlAllowed?: boolean;
+      hostPausedControl?: boolean;
       mediaPath: MediaPath;
       hostFingerprint: string;
       encoder: string;
@@ -243,11 +284,22 @@ export type ControlIncomingMessage =
   | { type: "displayChanged"; width: number; height: number }
   | { type: "mediaPathChanged"; mediaPath: MediaPath }
   | { type: "iceServersRefresh"; iceServers: IceServerConfig[] }
-  | { type: "modeChanged"; mode: SessionMode }
+  | { type: "modeChanged"; mode: SessionMode; hostPausedControl?: boolean; byHost?: boolean }
   | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number }
   | { type: "pong"; ts: number }
   | { type: "error"; code: string; message: string }
   | { type: "disconnect"; reason: string };
+
+export type MouseButtonName = "left" | "right" | "middle" | "back" | "forward";
+
+export type InputOutgoingMessage =
+  | { type: "key"; code: string; pressed: boolean }
+  | { type: "mouseButton"; button: MouseButtonName; pressed: boolean; x: number; y: number }
+  | { type: "wheel"; deltaX: number; deltaY: number; x: number; y: number }
+  | { type: "text"; text: string }
+  | { type: "releaseAll" };
+
+export type PointerOutgoingMessage = { type: "move"; x: number; y: number };
 
 export type CursorIncomingMessage =
   | { type: "shape"; id: string; width: number; height: number; hotX: number; hotY: number; png: string }
@@ -706,10 +758,35 @@ export function testRemoteDesktopTurn(
   });
 }
 
+export function saveRemoteDesktopPin(
+  payload: SavePinPayload,
+  signal?: AbortSignal,
+): Promise<RemoteDesktopSettingsView> {
+  return requestJson<RemoteDesktopSettingsView>("/api/remoteDesktop/settings/pin", {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function setHostRemoteDesktopMode(
+  payload: { sessionId?: string; mode: SessionMode },
+  signal?: AbortSignal,
+): Promise<ActiveSessionSummary> {
+  return requestJson<ActiveSessionSummary>("/api/remoteDesktop/settings/mode", {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
 export async function confirmRemoteDesktopSession(payload: {
   sessionId: string;
   allow: boolean;
   trustDevice: boolean;
+  mode?: SessionMode;
 }): Promise<ConfirmSessionResponse> {
   const data = await requestJson<Partial<ConfirmSessionResponse> | undefined>(
     "/api/remoteDesktop/settings/confirm",

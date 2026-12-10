@@ -10,13 +10,27 @@
         <icon-eye :size="16" />
       </span>
       <span class="bannerText">
-        正在被远程查看（{{ activeSession.selfReportedName || "查看端" }} · {{ formatSessionModeLabel(activeSession.mode) }} · {{ formatMediaPathLabel(activeSession.mediaPath) }}）
+        {{ activeSession.mode === "control" ? "正在被远程控制" : "正在被远程查看" }}（{{ activeSession.selfReportedName || "查看端" }} · {{ activeSession.hostPausedControl ? "已暂停控制" : formatSessionModeLabel(activeSession.mode) }} · {{ formatMediaPathLabel(activeSession.mediaPath) }}）
       </span>
+      <actionButton
+        v-if="activeSession.controlAllowed || activeSession.mode === 'control'"
+        variant="secondary"
+        size="compact"
+        compactTouch
+        :loading="togglingMode"
+        :disabled="disconnecting"
+        @click="toggleHostControl"
+      >
+        <icon-player-pause v-if="!togglingMode && activeSession.mode === 'control'" :size="14" aria-hidden="true" />
+        <icon-player-play v-else-if="!togglingMode" :size="14" aria-hidden="true" />
+        <span>{{ activeSession.mode === "control" ? "暂停控制" : "恢复控制" }}</span>
+      </actionButton>
       <actionButton
         variant="danger"
         size="compact"
         compactTouch
         :loading="disconnecting"
+        :disabled="togglingMode"
         @click="disconnect"
       >
         <icon-plug-connected-x v-if="!disconnecting" :size="14" aria-hidden="true" />
@@ -28,7 +42,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconEye, IconPlugConnectedX } from "@tabler/icons-vue";
+import { IconEye, IconPlayerPause, IconPlayerPlay, IconPlugConnectedX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
 import {
@@ -36,17 +50,40 @@ import {
   formatMediaPathLabel,
   formatSessionModeLabel,
   getApiErrorMessage,
+  setHostRemoteDesktopMode,
 } from "./remoteDesktopApi";
 import {
   acquireHostEventSubscription,
   clearLocalActiveSession,
   hostRemoteDesktopState,
   isRemoteDesktopHostClient,
+  updateLocalActiveSession,
 } from "./remoteDesktopState";
 
 const activeSession = computed(() => hostRemoteDesktopState.value.activeSession);
 const disconnecting = ref(false);
+const togglingMode = ref(false);
 let releaseSubscription: (() => void) | undefined;
+
+async function toggleHostControl() {
+  const session = activeSession.value;
+  if (!session || togglingMode.value || disconnecting.value) return;
+  if (!session.controlAllowed && session.mode !== "control") return;
+  const nextMode = session.mode === "control" ? "viewOnly" : "control";
+  togglingMode.value = true;
+  try {
+    const updated = await setHostRemoteDesktopMode({
+      sessionId: session.sessionId,
+      mode: nextMode,
+    });
+    updateLocalActiveSession(updated);
+    toast.info(nextMode === "viewOnly" ? "已暂停远程控制，当前仅允许查看" : "已恢复远程控制");
+  } catch (cause) {
+    toast.error(getApiErrorMessage(cause, "切换远程控制状态失败，请重试"));
+  } finally {
+    togglingMode.value = false;
+  }
+}
 
 async function disconnect() {
   const session = activeSession.value;
@@ -55,9 +92,9 @@ async function disconnect() {
   try {
     await disconnectHostSession(session.sessionId);
     clearLocalActiveSession(session.sessionId);
-    toast.success("已断开远程查看会话");
+    toast.success("已断开远程桌面会话");
   } catch (cause) {
-    toast.error(getApiErrorMessage(cause, "断开远程查看会话失败，请重试"));
+    toast.error(getApiErrorMessage(cause, "断开远程桌面会话失败，请重试"));
   } finally {
     disconnecting.value = false;
   }
