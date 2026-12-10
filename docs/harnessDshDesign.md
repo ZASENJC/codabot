@@ -542,7 +542,7 @@ flowchart LR
     - 供应商能力：是否支持回放、Steering、模式、计划、提问、分叉、额度。
     - 版本校验结果：当前版本、是否在支持表内、已验证版本列表。
     - 模型路由插件状态：已连接、未加载、路由撞名。
-  - `AcpSettingsUpdateRequest` 加 `dsh` 分节（`path`、`preset`、`fullAccess`、三个工具包开关）。
+  - `AcpSettingsUpdateRequest` 增加顶层可选字段 `path`、`preset`（与 `agyPath`、三个工具包开关平级，无嵌套分节；`dsh` 不使用 `fullAccess`）。
 - **路由**：
   - 不新增路由族，`/api/harness/acp/*` 守卫不变；只新增一条 `POST /api/harness/acp/sessions/:id/models/refresh`（打开模型弹层时重算目录，只对 `dsh` 有效，`agy` 返回 `404 ACP_UNSUPPORTED`），现共 17 条。
   - 权限预设走现有 `sessions/:id/config`。
@@ -625,7 +625,7 @@ flowchart LR
 - **权限预设的接口形态**：预设合成为会话的模式配置项（`id: "mode"`，名「权限」，取值 `read-only`、`workspace-write`、`danger-full-access`）。盾牌菜单经现有 `sessions/:id/config` 切换，中枢转给模型桥、由插件调用权限预设服务，不走 ACP；插件未连上时不合成。
 - **回合中再发提示词**：`dsh` 不支持 Steering，前端排队；后端对进行中的回合再收到提示词返回 `409 ACP_TURN_RUNNING` 兜底。
 - **插件状态**：每个工程进程一份，`pending`（登记后未换令牌）、`connected`、`notLoaded`（30 秒没换令牌，或事件流断开超过 30 秒；重新连上恢复 `connected`）、`disabled`（宿主没有模型桥或管理连接）。状态与路由摘要随 `acp.session.updated` 的 `router` 推给该进程的所有会话。
-- **预设对齐与完全访问**：新建与续接后至多等 3 秒插件就绪，再按 §4.6 对齐一次：有记住的预设就切到它；没有而会话处在完全访问时切回 `workspace-write`。完全访问只由主人在当前会话亲手开启，不写进设置（`dsh` 不使用 `fullAccess` 设置项），重新打开会话后回到记住的预设，从不自动开启（DS-C6）。§4.6「在会话里提示一行」没有做：会话消息只有用户与助手两种角色，现在只体现在盾牌变化上。
+- **预设对齐与完全访问**：新建与续接后至多等 3 秒插件就绪，再按 §4.6 对齐一次：有记住的预设就切到它；没有而会话处在完全访问时切回 `workspace-write`（若用户自定义预设表不含 `workspace-write` 则回退至插件上报的非完全访问默认预设）。完全访问只由主人在当前会话亲手开启，不写进设置（`dsh` 不使用 `fullAccess` 设置项），重新打开会话后回到记住的预设，从不自动开启（DS-C6）。§4.6「在会话里提示一行」没有做：会话消息只有用户与助手两种角色，现在只体现在盾牌变化上。
 
 ### 12.2 插件与模型桥
 

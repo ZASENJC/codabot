@@ -3203,8 +3203,9 @@ impl AcpHub {
     }
 
     /// 新建或续接 `dsh` 会话后，等插件上报预设，把「权限」项合成进会话，并按设置对齐一次（§4.6）：
-    /// 开着完全访问则切到 `danger-full-access`；否则有记住的预设就切到它；没有记住的预设时只把误留在完全访问上的会话
-    /// 切回 `workspace-write`。会话里没有可插入系统提示的机制，对齐的结果只经配置项（盾牌）广播给页面。
+    /// 有记住的预设就切到它；没有记住的预设时只把误留在完全访问上的会话切回 `workspace-write`
+    /// （预设表无此项则回退插件上报的非完全访问默认预设），从不自动切到完全访问（DS-C6）。
+    /// 会话里没有可插入系统提示的机制，对齐的结果只经配置项（盾牌）广播给页面。
     async fn alignPreset(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
         if self.vendor.id() != AcpVendorId::Dsh {
             return;
