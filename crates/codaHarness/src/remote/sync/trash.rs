@@ -150,9 +150,9 @@ pub(crate) fn sweepLocal(bindingDir: &Path) {
         !expired
     });
     let mut total: u64 = batches.iter().map(|(_, m)| m.files.iter().map(|(_, s)| s).sum::<u64>()).sum();
-    while total > quotaBytes {
+    while total > quotaBytes && batches.len() > 1 {
         let Some((dir, m)) = batches.pop() else { break };
-        total -= m.files.iter().map(|(_, s)| s).sum::<u64>();
+        total = total.saturating_sub(m.files.iter().map(|(_, s)| s).sum::<u64>());
         let _ = std::fs::remove_dir_all(dir);
     }
     if let Ok(days) = std::fs::read_dir(bindingDir.join("trash")) {
