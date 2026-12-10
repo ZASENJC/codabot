@@ -48,7 +48,7 @@
 - [持久化会话目标与自动续跑](./sessionGoalDesign.md)：`sessionGoal` 与自动续跑。
 - [IM 连接改造（首期 QQ）](./imConnectorDesign.md)：收发分离、权限连接器与 QQ 会话记忆。
 - [客户端诊断日志](./diagnosticLogDesign.md)：后端 `tracing` 落盘、请求编号与问题反馈附带日志。
-- [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针与后续键鼠控制。
+- [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及规划中的键鼠控制（RD1c）、自建 TURN 查看端中转（RD2a）与官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
 - [Windows 退出后残留进程（#76）](./windowsQuitLingeringDesign.md)：退出排空限时、MCP 桥接进程随宿主退出与 Job 托管。
