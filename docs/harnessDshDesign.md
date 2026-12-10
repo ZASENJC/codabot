@@ -1,6 +1,6 @@
 # Coda Harness 本机 DeepSeek Harness 内核接入立项设计（DS0–DS4）
 
-> 状态（2026-12-10）：**DS1–DS3 已在立项分支 `plan/harnessDsh` 实现，未合入 `dev`**；macOS / Windows 实测与三端实机验收（DS4）待做。实现与下文的差异和补充见 §12。本文只写三项增量：
+> 状态（2026-12-10）：**DS1–DS3 已在立项分支 `plan/harnessDsh` 实现并合入 `dev`**；macOS / Windows 实测与三端实机验收（DS4）待做。实现与下文的差异和补充见 §12。本文只写三项增量：
 >
 > - 把 Harness 现有的 ACP 内核接入从单一 `agy` 扩成多供应商。
 > - 接入本机 DeepSeek Harness（`dsh --profile acp`）。
