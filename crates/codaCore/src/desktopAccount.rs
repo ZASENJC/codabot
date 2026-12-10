@@ -3016,6 +3016,9 @@ impl DesktopAccountAuthority {
                 ));
             }
             let (code, message) = match (responseStatus, errCode.as_deref()) {
+                (_, Some("site_insufficient_quota")) => {
+                    ("site_insufficient_quota", "合作站点余额不足，请到该站点充值")
+                }
                 (402, _) | (_, Some("insufficient_points")) => {
                     ("insufficient_points", "积分不足，请充值后再试")
                 }

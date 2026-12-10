@@ -100,6 +100,11 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
           if (detail.status === 502) return "服务暂时不可用，请稍后再试";
           return detail.upstreamMessage || "模型上游暂时异常，请稍后再试";
         }
+        if (errCode === "site_insufficient_quota") {
+          return detail.upstreamMessage
+            ? `合作站点余额不足，请到该站点充值（${detail.upstreamMessage}）`
+            : "合作站点余额不足，请到该站点充值";
+        }
         if (errCode === "insufficient_points") return "积分不足，请充值后再试";
         if (errCode === "session_revoked") return "登录会话已失效，请重新登录";
         if (errCode === "site_session_expired") return "合作站点登录状态已失效，请重新用该站点登录";

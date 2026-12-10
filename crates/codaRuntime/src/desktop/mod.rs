@@ -628,6 +628,10 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
             "模型返回了无效的工具调用，请重试或切换模型".into()
         }
+        Some("site_insufficient_quota") => match proxyDetail.and_then(|d| d.message) {
+            Some(msg) if !msg.is_empty() => format!("合作站点余额不足，请到该站点充值（{msg}）"),
+            _ => "合作站点余额不足，请到该站点充值".into(),
+        },
         Some("insufficient_points") => "积分不足，请充值后再试".into(),
         Some("session_revoked") => "登录会话已失效，请重新登录".into(),
         Some("site_session_expired") => "合作站点登录状态已失效，请重新用该站点登录".into(),

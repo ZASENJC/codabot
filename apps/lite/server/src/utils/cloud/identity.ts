@@ -795,6 +795,12 @@ export function createCloudIdentity(
       const status = response?.status ?? 503;
       const { code: errCode, message: errMessage } = extractGatewayErrorDetail(text);
       const retryAfterSeconds = response ? parseRetryAfterSeconds(response.headers) : undefined;
+      if (errCode === "site_insufficient_quota") {
+        throw Object.assign(
+          new Error(errMessage ? `合作站点余额不足，请到该站点充值（${errMessage}）` : "合作站点余额不足，请到该站点充值"),
+          { status: 402, code: "site_insufficient_quota" },
+        );
+      }
       if (status === 402 || errCode === "insufficient_points") {
         throw Object.assign(new Error("积分不足，请充值后再试"), { status: 402, code: "insufficient_points" });
       }

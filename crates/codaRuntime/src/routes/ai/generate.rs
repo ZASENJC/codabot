@@ -816,6 +816,7 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
         let msg = match ae.code() {
             "session_revoked" => "登录会话已失效，请重新登录",
             "site_session_expired" => "合作站点登录状态已失效，请重新用该站点登录",
+            "site_insufficient_quota" => "合作站点余额不足，请到该站点充值",
             "insufficient_points" => "积分不足，请充值后再试",
             "user_disabled" => "账号已停用",
             "too_many_concurrent_requests" => "并发请求数已达上限，请稍后再试",
@@ -832,6 +833,10 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
     }
     if let Some(detail) = coda_kernel::transport::proxyFailureDetail(&err) {
         let msg: String = match detail.code {
+            Some("site_insufficient_quota") => match detail.message {
+                Some(msg) if !msg.is_empty() => format!("合作站点余额不足，请到该站点充值（{msg}）"),
+                _ => "合作站点余额不足，请到该站点充值".into(),
+            },
             Some("insufficient_points") => "积分不足，请充值后再试".into(),
             Some("session_revoked") => "登录会话已失效，请重新登录".into(),
             Some("site_session_expired") => "合作站点登录状态已失效，请重新用该站点登录".into(),
