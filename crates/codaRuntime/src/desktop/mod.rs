@@ -658,7 +658,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "MODEL_IMAGE_FORMAT"
             | "MODEL_IMAGE_ROLE",
         ) => 400,
-        Some("EFBIG" | "MODEL_IMAGES_TOO_LARGE") => 413,
+        Some("EFBIG" | "MODEL_IMAGES_TOO_LARGE" | "SESSION_TOO_LARGE") => 413,
         Some("ABORTED" | "CANCELLED") => 499,
         Some(
             "INVALID_TOOL_ARGUMENTS"
