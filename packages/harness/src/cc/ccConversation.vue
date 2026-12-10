@@ -1369,7 +1369,10 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
     // 发送目标在发起时定下：上传附件期间左栏切到别的会话，仍发给这个会话的终端
     const sessionKey = props.store.activeSessionId.value;
     const terminalId = pending?.terminalId ?? terminal.value?.terminalId;
-    if (!terminalId) return;
+    if (!terminalId) {
+      if (pending) restoreDraft(sessionKey, { text: pending.rawText ?? pending.text, files: pending.files, quotes: pending.quotes });
+      return;
+    }
     if (!pending) {
       text.value = "";
       attachments.value = [];
@@ -1399,19 +1402,69 @@ const drafts = props.store.drafts;
 // 组件已卸掉（左栏选了 Coda 或 agy 会话，CC 的当前会话不变）：之后到达的失败回调只能存进 store 里的草稿
 let unmounted = false;
 
-/** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
-function restoreDraft(sessionKey: string, draft: { text: string; files: File[]; quotes?: HarnessQuoteItem[] }) {
-  const nextQuotes = draft.quotes?.map(item => ({ ...item })) ?? [];
-  if (unmounted || draftSlotKey.value !== sessionKey) {
-    const saved = drafts.get(sessionKey);
-    if (!saved?.text && !saved?.files.length && !saved?.quotes?.length) {
-      drafts.set(sessionKey, { text: draft.text, files: [...draft.files], quotes: nextQuotes });
+type CcDraft = { text: string; files: File[]; quotes?: HarnessQuoteItem[] };
+
+function hasDraftValue(draft: Partial<CcDraft> | undefined): boolean {
+  return Boolean(draft?.text || draft?.files?.length || draft?.quotes?.length);
+}
+
+function mergeDraftText(existing: string, failed: string): string {
+  if (!failed.trim()) return existing;
+  if (!existing.trim()) return failed;
+  return `${existing.trimEnd()}\n\n${failed.replace(/^\n+/, "")}`;
+}
+
+function mergeDraftQuotes(
+  existing: readonly HarnessQuoteItem[] | undefined,
+  failed: readonly HarnessQuoteItem[] | undefined,
+): HarnessQuoteItem[] {
+  const merged = existing?.map(item => ({ ...item })) ?? [];
+  for (const raw of failed ?? []) {
+    const item = { ...raw };
+    const key = quoteDedupKey(item);
+    const incomingReply = item.reply?.trim() || "";
+    const dup = merged.find(cur => quoteDedupKey(cur) === key);
+    if (dup) {
+      if (!dup.reply?.trim() && incomingReply) dup.reply = incomingReply;
+      continue;
     }
+    if (merged.length >= maxAttachedQuotes) break;
+    merged.push(item);
+  }
+  return merged;
+}
+
+function mergeDraft(existing: CcDraft | undefined, failed: CcDraft): CcDraft {
+  return {
+    text: mergeDraftText(existing?.text ?? "", failed.text),
+    files: [...(existing?.files ?? []), ...failed.files],
+    quotes: mergeDraftQuotes(existing?.quotes, failed.quotes),
+  };
+}
+
+/** 发送失败时把内容合并放回发起它的会话：仍停在那个会话就合入当前输入框，否则合并存为它的草稿，并提示用户。 */
+function restoreDraft(sessionKey: string, draft: CcDraft) {
+  if (!hasDraftValue(draft)) return;
+  const isDraftSlot = !sessionKey || sessionKey.startsWith("draft:");
+  if (!isDraftSlot && !props.store.sessionById(sessionKey)) return;
+  const normalized: CcDraft = {
+    text: draft.text,
+    files: [...draft.files],
+    quotes: draft.quotes?.map(item => ({ ...item })) ?? [],
+  };
+  if (unmounted || draftSlotKey.value !== sessionKey) {
+    drafts.set(sessionKey, mergeDraft(drafts.get(sessionKey), normalized));
+    toast.info("未发出的消息已放回原会话草稿");
     return;
   }
-  if (!text.value) text.value = draft.text;
-  if (!attachments.value.length) attachments.value = [...draft.files];
-  if (!draftQuotes.value.length && nextQuotes.length) draftQuotes.value = nextQuotes;
+  const merged = mergeDraft(
+    { text: text.value, files: [...attachments.value], quotes: draftQuotes.value },
+    normalized,
+  );
+  text.value = merged.text;
+  attachments.value = merged.files;
+  draftQuotes.value = merged.quotes ?? [];
+  toast.info("未发出的消息已放回草稿");
 }
 
 async function createAndSend(message: string, rawText: string, quotes: HarnessQuoteItem[], files: File[]) {
@@ -1736,10 +1789,10 @@ watch(draftSlotKey, (next, previous) => {
   dismissedSuggestion.value = "";
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
   if (previous && props.store.replacements.get(previous) === next) return;
-  const leaving = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
-  // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
-  if (pending && !leaving.text && !leaving.files.length && !leaving.quotes.length) {
-    Object.assign(leaving, {
+  let leaving: CcDraft = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
+  // 离开时冲突未处理：将那条消息合并回原会话草稿，不丢内容
+  if (pending) {
+    leaving = mergeDraft(leaving, {
       text: pending.rawText ?? pending.text,
       files: [...pending.files],
       quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
@@ -1748,7 +1801,7 @@ watch(draftSlotKey, (next, previous) => {
   // 离开的会话已被删除：它的草稿不再保留
   const isDraftSlot = !previous || previous.startsWith("draft:");
   const gone = !isDraftSlot && !props.store.sessions.value.some(item => item.sessionId === previous);
-  if ((leaving.text || leaving.files.length || leaving.quotes.length) && !gone) drafts.set(previous ?? "", leaving);
+  if (hasDraftValue(leaving) && !gone) drafts.set(previous ?? "", leaving);
   else drafts.delete(previous ?? "");
   const saved = drafts.get(next ?? "");
   drafts.delete(next ?? "");
@@ -1835,14 +1888,17 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true;
   props.store.cancelPendingSelect();
-  // 输入框为空而冲突卡还开着：那条没发出去的消息存为草稿
+  // 卸载时输入框内容与未处理冲突一并合并存为草稿，不丢消息
   const pending = conflict.value;
-  const leaving = text.value || attachments.value.length || draftQuotes.value.length
-    ? { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) }
-    : pending
-      ? { text: pending.rawText ?? pending.text, files: [...pending.files], quotes: pending.quotes?.map(item => ({ ...item })) ?? [] }
-      : null;
-  if (leaving) drafts.set(draftSlotKey.value, leaving);
+  let leaving: CcDraft = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
+  if (pending) {
+    leaving = mergeDraft(leaving, {
+      text: pending.rawText ?? pending.text,
+      files: [...pending.files],
+      quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
+    });
+  }
+  if (hasDraftValue(leaving)) drafts.set(draftSlotKey.value, leaving);
 });
 
 defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
