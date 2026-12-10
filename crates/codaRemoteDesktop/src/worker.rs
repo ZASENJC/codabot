@@ -733,6 +733,7 @@ struct WorkerState {
     mediaInfo: Option<MediaRuntimeInfo>,
     verifiedRemoteFp: Option<String>,
     mediaPath: String,
+    clientRelayBytes: Option<u64>,
     startedAt: Instant,
     everConnected: bool,
     hostConnectedReported: bool,
@@ -802,6 +803,16 @@ impl WorkerState {
                 break;
             }
             match ev {
+                WebRtcEvent::LocalCandidate(cand) => {
+                    if !emitHost(&WorkerToHost::Candidate {
+                        candidate: cand.candidate,
+                        sdpMid: cand.sdpMid,
+                        sdpMLineIndex: cand.sdpMLineIndex,
+                    }) {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                }
                 WebRtcEvent::Connected {
                     remoteFingerprint,
                     mediaPath,
@@ -838,6 +849,25 @@ impl WorkerState {
                     }
 
                     self.maybeSendReadyAndConnected();
+                }
+                WebRtcEvent::MediaPathChanged(newPath) => {
+                    self.mediaPath = newPath.clone();
+                    if self.hostConnectedReported
+                        && !emitHost(&WorkerToHost::MediaPathChanged {
+                            mediaPath: newPath.clone(),
+                        })
+                    {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                    if self.controlReadySent
+                        && self.session.isControlOpen()
+                        && let Ok((_, more)) = self
+                            .session
+                            .sendControl(&ControlOutbound::MediaPathChanged { mediaPath: newPath })
+                    {
+                        self.handleWebRtcEvents(more);
+                    }
                 }
                 WebRtcEvent::FingerprintMismatch { .. } => {
                     let _ = emitHost(&WorkerToHost::Error {
@@ -937,6 +967,11 @@ impl WorkerState {
                     self.handleWebRtcEvents(events);
                 }
             }
+            ControlInbound::ClientStats { relayBytes } => {
+                if let Some(bytes) = relayBytes {
+                    self.clientRelayBytes = Some(bytes);
+                }
+            }
             ControlInbound::Disconnect { reason } => {
                 let clean = reason
                     .as_deref()
@@ -1016,6 +1051,19 @@ impl WorkerState {
                     self.exitReason = Some(code.to_owned());
                 }
             },
+            HostToWorker::SetRelaySource { source } => {
+                let events = self.session.setRelaySource(source);
+                self.handleWebRtcEvents(events);
+            }
+            HostToWorker::RefreshIceServers { iceServers } => {
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) = self
+                        .session
+                        .sendControl(&ControlOutbound::IceServersRefresh { iceServers })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
             HostToWorker::RequestKeyframe => {
                 if let Some(pipe) = self.pipeline.as_ref() {
                     pipe.requestKeyframe();
@@ -1251,6 +1299,7 @@ impl WorkerState {
             height,
             framesSent,
             absCaptureTimeEnabled: self.session.absCaptureTimeNegotiated(),
+            relayBytes: self.clientRelayBytes,
         }) {
             self.exitReason = Some("host_pipe_closed".to_owned());
             return;
@@ -1310,6 +1359,8 @@ pub fn runSessionWorker() -> i32 {
         viewportHeight,
         maxFps,
         bitrateBps,
+        fixedUdpPort,
+        stunServers,
     ) = match firstCmd {
         HostToWorker::Init {
             sessionId: _,
@@ -1322,6 +1373,8 @@ pub fn runSessionWorker() -> i32 {
             viewportHeight,
             maxFps,
             bitrateBps,
+            fixedUdpPort,
+            stunServers,
         } => (
             hostCertDerBase64,
             hostKeyDerBase64,
@@ -1332,6 +1385,8 @@ pub fn runSessionWorker() -> i32 {
             viewportHeight,
             maxFps,
             bitrateBps,
+            fixedUdpPort,
+            stunServers,
         ),
         HostToWorker::Stop { reason } => {
             let _ = emitHost(&WorkerToHost::Closed { reason });
@@ -1394,7 +1449,13 @@ pub fn runSessionWorker() -> i32 {
     // Base64 私钥字符串解码后立即释放清零。
     drop(hostKeyDerBase64);
 
-    let mut session = match WebRtcSession::new(hostCertDer, hostKeyDer, &expectedViewerNorm) {
+    let mut session = match WebRtcSession::new(
+        hostCertDer,
+        hostKeyDer,
+        &expectedViewerNorm,
+        fixedUdpPort,
+        stunServers,
+    ) {
         Ok(s) => s,
         Err(err) => {
             emitInitErrorAndClose("webrtc_init_failed", err);
@@ -1439,6 +1500,7 @@ pub fn runSessionWorker() -> i32 {
         mediaInfo: None,
         verifiedRemoteFp: None,
         mediaPath: "lan".to_owned(),
+        clientRelayBytes: None,
         startedAt,
         everConnected: false,
         hostConnectedReported: false,
@@ -1494,7 +1556,8 @@ pub fn runSessionWorker() -> i32 {
             break;
         }
 
-        // 3. 接收 UDP 包并驱动 str0m。
+        // 3. 推进 STUN 探测发送，接收 UDP 包并驱动 str0m。
+        state.session.pollStun(Instant::now());
         match state.session.pollUdp() {
             Ok((count, events)) => {
                 if count > 0 || !events.is_empty() {

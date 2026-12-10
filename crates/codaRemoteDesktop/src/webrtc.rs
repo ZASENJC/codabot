@@ -9,8 +9,12 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::encode::EncodedFrame;
-use crate::protocol::{ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire};
+use crate::protocol::{
+    ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire, RelaySource,
+};
+use crate::stun::{StunGatherer, StunPacketOutcome};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -23,7 +27,9 @@ use str0m::format::Codec;
 use str0m::media::{MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::{AbsCaptureTime, Extension};
-use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig, RtcError};
+use str0m::{
+    Candidate, CandidateKind, Event, IceConnectionState, Input, Output, Rtc, RtcConfig, RtcError,
+};
 use zeroize::Zeroizing;
 
 const absCaptureTimeExtId: u8 = 5;
@@ -43,10 +49,12 @@ const lanProbeTargets: &[&str] = &[
 /// WebRTC 会话向工作进程主循环上报的领域事件。
 #[derive(Debug)]
 pub enum WebRtcEvent {
+    LocalCandidate(IceCandidateWire),
     Connected {
         remoteFingerprint: String,
         mediaPath: String,
     },
+    MediaPathChanged(String),
     FingerprintMismatch {
         received: String,
     },
@@ -81,6 +89,10 @@ pub struct WebRtcSession {
     cursorChannelId: Option<ChannelId>,
     selectedRemoteAddr: Option<SocketAddr>,
     lastTransmitAddr: Option<SocketAddr>,
+    relaySource: Option<RelaySource>,
+    remoteRelayAddrs: HashSet<SocketAddr>,
+    stunGatherer: StunGatherer,
+    lastReportedMediaPath: Option<&'static str>,
     lastPliAt: Option<Instant>,
     lastRtpTicks90k: Option<u64>,
     nextTimeout: Instant,
@@ -93,6 +105,8 @@ impl WebRtcSession {
         hostCertDer: Vec<u8>,
         hostKeyDer: Zeroizing<Vec<u8>>,
         expectedViewerFingerprint: &str,
+        fixedUdpPort: Option<u16>,
+        stunServers: Vec<String>,
     ) -> Result<Self, String> {
         if hostCertDer.is_empty() || hostKeyDer.is_empty() {
             return Err("宿主机 DTLS 证书或私钥内容为空".to_owned());
@@ -130,8 +144,17 @@ impl WebRtcSession {
             return Err("宿主机 DTLS 证书指纹与注入证书不一致".to_owned());
         }
 
-        let socket =
-            UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("绑定本地 UDP 套接字失败：{e}"))?;
+        let bindAddr = match fixedUdpPort {
+            Some(port) => format!("0.0.0.0:{port}"),
+            None => "0.0.0.0:0".to_owned(),
+        };
+        let socket = UdpSocket::bind(&bindAddr).map_err(|e| {
+            if fixedUdpPort.is_some() {
+                format!("绑定固定 UDP 端口（{bindAddr}）失败，请确认端口未被占用：{e}")
+            } else {
+                format!("绑定本地 UDP 套接字失败：{e}")
+            }
+        })?;
         socket
             .set_nonblocking(true)
             .map_err(|e| format!("设置 UDP 套接字非阻塞模式失败：{e}"))?;
@@ -165,6 +188,8 @@ impl WebRtcSession {
             return Err("未能收集到任何可用的本地 UDP 候选地址".to_owned());
         }
 
+        let stunGatherer = StunGatherer::new(stunServers, localPort);
+
         Ok(Self {
             rtc,
             socket,
@@ -185,6 +210,10 @@ impl WebRtcSession {
             cursorChannelId: None,
             selectedRemoteAddr: None,
             lastTransmitAddr: None,
+            relaySource: None,
+            remoteRelayAddrs: HashSet::new(),
+            stunGatherer,
+            lastReportedMediaPath: None,
             lastPliAt: None,
             lastRtpTicks90k: None,
             nextTimeout: now,
@@ -217,11 +246,39 @@ impl WebRtcSession {
     }
 
     pub fn nextTimeout(&self) -> Instant {
-        self.nextTimeout
+        match self.stunGatherer.nextTimeout() {
+            Some(stunTimeout) if stunTimeout < self.nextTimeout => stunTimeout,
+            _ => self.nextTimeout,
+        }
+    }
+
+    pub fn pollStun(&mut self, now: Instant) {
+        self.stunGatherer.poll(&self.socket, now);
+    }
+
+    pub fn setRelaySource(&mut self, source: RelaySource) -> Vec<WebRtcEvent> {
+        self.relaySource = Some(source);
+        let mut events = Vec::new();
+        if self.connected {
+            let nextPath = self.mediaPath();
+            if self.lastReportedMediaPath != Some(nextPath) {
+                self.lastReportedMediaPath = Some(nextPath);
+                events.push(WebRtcEvent::MediaPathChanged(nextPath.to_owned()));
+            }
+        }
+        events
     }
 
     pub fn mediaPath(&self) -> &'static str {
         let remoteAddr = self.selectedRemoteAddr.or(self.lastTransmitAddr);
+        if let Some(addr) = remoteAddr
+            && self.remoteRelayAddrs.contains(&addr)
+        {
+            return match self.relaySource {
+                Some(RelaySource::Official) => "officialRelay",
+                _ => "selfHostedRelay",
+            };
+        }
         match remoteAddr.map(|a| a.ip()) {
             Some(ip) if isLanOrLoopbackIp(ip) => "lan",
             Some(_) => "direct",
@@ -242,6 +299,7 @@ impl WebRtcSession {
         if let Some(mid) = extractFirstSdpMid(offerSdp) {
             self.primarySdpMid = mid;
         }
+        self.recordRemoteRelayCandidatesFromSdp(offerSdp);
 
         let parsedOffer = SdpOffer::from_sdp_string(offerSdp)
             .map_err(|e| format!("解析查看端 SDP Offer 失败：{e}"))?;
@@ -268,6 +326,7 @@ impl WebRtcSession {
 
         let mut events = Vec::new();
         self.drainOutputs(&mut events)?;
+        self.stunGatherer.poll(&self.socket, Instant::now());
 
         let wires = self.buildLocalCandidateWires();
         Ok((answerSdp, wires, events))
@@ -289,6 +348,9 @@ impl WebRtcSession {
             self.rtc.disconnect();
             return Err("Reoffer SDP 证书指纹与初始会话查看端指纹不一致".to_owned());
         }
+
+        self.remoteRelayAddrs.clear();
+        self.recordRemoteRelayCandidatesFromSdp(offerSdp);
 
         let parsedOffer = SdpOffer::from_sdp_string(offerSdp)
             .map_err(|e| format!("解析 Reoffer SDP 失败：{e}"))?;
@@ -313,6 +375,9 @@ impl WebRtcSession {
 
         let mut events = Vec::new();
         self.drainOutputs(&mut events)?;
+        let now = Instant::now();
+        self.stunGatherer.restartIfNeeded(now);
+        self.stunGatherer.poll(&self.socket, now);
 
         let wires = self.buildLocalCandidateWires();
         Ok((answerSdp, wires, events))
@@ -336,6 +401,9 @@ impl WebRtcSession {
         let Ok(candidate) = Candidate::from_sdp_string(cleaned) else {
             return Ok(Vec::new());
         };
+        if candidate.kind() == CandidateKind::Relayed {
+            self.remoteRelayAddrs.insert(candidate.addr());
+        }
         if candidate.proto() != Protocol::Udp {
             return Ok(Vec::new());
         }
@@ -382,6 +450,24 @@ impl WebRtcSession {
             packetsRead += 1;
             if len == 0 {
                 continue;
+            }
+
+            match self.stunGatherer.tryHandlePacket(&self.recvBuf[..len]) {
+                StunPacketOutcome::Discovered(mappedAddr) => {
+                    let base = self.lanAddrs.first().copied().unwrap_or(self.loopbackAddr);
+                    if let Ok(srflx) = Candidate::server_reflexive(mappedAddr, base, "udp")
+                        && let Some(added) = self.rtc.add_local_candidate(srflx)
+                    {
+                        let addedCand = added.clone();
+                        self.localCandidates.push(addedCand.clone());
+                        let localUfrag = self.rtc.direct_api().local_ice_credentials().ufrag;
+                        let wire = candidateToWire(&addedCand, &localUfrag, &self.primarySdpMid);
+                        events.push(WebRtcEvent::LocalCandidate(wire));
+                    }
+                    continue;
+                }
+                StunPacketOutcome::Ignored => continue,
+                StunPacketOutcome::NotOurs => {}
             }
 
             let destination = self.selectLocalDestination(source);
@@ -531,18 +617,32 @@ impl WebRtcSession {
         let localUfrag = self.rtc.direct_api().local_ice_credentials().ufrag;
         self.localCandidates
             .iter()
-            .map(|cand| {
-                let mut cloned = cand.clone();
-                if !localUfrag.is_empty() {
-                    cloned.set_ufrag(&localUfrag);
-                }
-                IceCandidateWire {
-                    candidate: cloned.to_sdp_string(),
-                    sdpMid: Some(self.primarySdpMid.clone()),
-                    sdpMLineIndex: Some(0),
-                }
-            })
+            .map(|cand| candidateToWire(cand, &localUfrag, &self.primarySdpMid))
             .collect()
+    }
+
+    fn recordRemoteRelayCandidatesFromSdp(&mut self, sdp: &str) {
+        for rawLine in sdp.split(['\r', '\n']) {
+            let line = rawLine.trim();
+            let Some(candLine) = stripAsciiPrefix(line, "a=candidate:")
+                .or_else(|| stripAsciiPrefix(line, "candidate:"))
+            else {
+                continue;
+            };
+            let normalized = if line.to_ascii_lowercase().starts_with("a=") {
+                &line[2..]
+            } else {
+                candLine
+            };
+            if containsMdnsLocal(normalized) {
+                continue;
+            }
+            if let Ok(cand) = Candidate::from_sdp_string(normalized)
+                && cand.kind() == CandidateKind::Relayed
+            {
+                self.remoteRelayAddrs.insert(cand.addr());
+            }
+        }
     }
 
     fn selectLocalDestination(&self, source: SocketAddr) -> SocketAddr {
@@ -654,9 +754,11 @@ impl WebRtcSession {
                 }
                 self.connected = true;
                 self.verifiedRemoteFingerprint = Some(remoteNorm.clone());
+                let initialPath = self.mediaPath();
+                self.lastReportedMediaPath = Some(initialPath);
                 events.push(WebRtcEvent::Connected {
                     remoteFingerprint: remoteNorm,
-                    mediaPath: self.mediaPath().to_owned(),
+                    mediaPath: initialPath.to_owned(),
                 });
             }
             Event::MediaAdded(mediaAdded) => {
@@ -730,6 +832,13 @@ impl WebRtcSession {
             Event::PeerStats(peerStats) => {
                 if let Some(pair) = peerStats.selected_candidate_pair {
                     self.selectedRemoteAddr = Some(pair.remote.addr);
+                    if self.connected {
+                        let nextPath = self.mediaPath();
+                        if self.lastReportedMediaPath != Some(nextPath) {
+                            self.lastReportedMediaPath = Some(nextPath);
+                            events.push(WebRtcEvent::MediaPathChanged(nextPath.to_owned()));
+                        }
+                    }
                 }
             }
             Event::Closed => {
@@ -1080,6 +1189,18 @@ fn answerHasAbsCaptureTime(sdp: &str) -> bool {
         }
     }
     false
+}
+
+fn candidateToWire(cand: &Candidate, localUfrag: &str, sdpMid: &str) -> IceCandidateWire {
+    let mut cloned = cand.clone();
+    if !localUfrag.is_empty() {
+        cloned.set_ufrag(localUfrag);
+    }
+    IceCandidateWire {
+        candidate: cloned.to_sdp_string(),
+        sdpMid: Some(sdpMid.to_owned()),
+        sdpMLineIndex: Some(0),
+    }
 }
 
 fn extractFirstSdpMid(sdp: &str) -> Option<String> {

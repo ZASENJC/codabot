@@ -9,6 +9,34 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::Zeroizing;
 
+/// ICE 服务器线缆结构（与 `codaRuntime::remoteDesktop::IceServerConfig` 一致）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+impl fmt::Debug for IceServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceServerConfig")
+            .field("urls", &self.urls)
+            .field("hasCredential", &self.credential.is_some())
+            .finish()
+    }
+}
+
+/// 会话中转凭据来源，用于在检测到 `typ relay` 候选时区分自建或官方中转。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RelaySource {
+    SelfHosted,
+    Official,
+}
+
 /// 信令与工作进程共用的 ICE 候选线缆结构。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +100,10 @@ pub enum HostToWorker {
         viewportHeight: u32,
         maxFps: u32,
         bitrateBps: u32,
+        #[serde(default)]
+        fixedUdpPort: Option<u16>,
+        #[serde(default)]
+        stunServers: Vec<String>,
     },
     AddCandidates {
         candidates: Vec<IceCandidateWire>,
@@ -79,6 +111,12 @@ pub enum HostToWorker {
     Reoffer {
         offerSdp: String,
         expectedViewerFingerprint: String,
+    },
+    SetRelaySource {
+        source: RelaySource,
+    },
+    RefreshIceServers {
+        iceServers: Vec<IceServerConfig>,
     },
     RequestKeyframe,
     Stop {
@@ -97,6 +135,8 @@ impl fmt::Debug for HostToWorker {
                 viewportHeight,
                 maxFps,
                 bitrateBps,
+                fixedUdpPort,
+                stunServers,
                 ..
             } => f
                 .debug_struct("Init")
@@ -108,6 +148,8 @@ impl fmt::Debug for HostToWorker {
                 .field("viewportHeight", viewportHeight)
                 .field("maxFps", maxFps)
                 .field("bitrateBps", bitrateBps)
+                .field("fixedUdpPort", fixedUdpPort)
+                .field("stunServerCount", &stunServers.len())
                 .finish(),
             Self::AddCandidates { candidates } => f
                 .debug_struct("AddCandidates")
@@ -119,6 +161,14 @@ impl fmt::Debug for HostToWorker {
             } => f
                 .debug_struct("Reoffer")
                 .field("expectedViewerFingerprint", expectedViewerFingerprint)
+                .finish(),
+            Self::SetRelaySource { source } => f
+                .debug_struct("SetRelaySource")
+                .field("source", source)
+                .finish(),
+            Self::RefreshIceServers { iceServers } => f
+                .debug_struct("RefreshIceServers")
+                .field("count", &iceServers.len())
                 .finish(),
             Self::RequestKeyframe => f.write_str("RequestKeyframe"),
             Self::Stop { reason } => f.debug_struct("Stop").field("reason", reason).finish(),
@@ -148,6 +198,9 @@ pub enum WorkerToHost {
         hardwareEncode: bool,
         captureBackend: String,
     },
+    MediaPathChanged {
+        mediaPath: String,
+    },
     ControlOpen,
     Stats {
         fps: f64,
@@ -157,6 +210,8 @@ pub enum WorkerToHost {
         height: u32,
         framesSent: u64,
         absCaptureTimeEnabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relayBytes: Option<u64>,
     },
     Error {
         code: String,
@@ -186,6 +241,10 @@ pub enum ControlInbound {
     Ping {
         ts: u64,
     },
+    ClientStats {
+        #[serde(default)]
+        relayBytes: Option<u64>,
+    },
     Disconnect {
         #[serde(default)]
         reason: Option<String>,
@@ -213,6 +272,12 @@ pub enum ControlOutbound {
     },
     ModeChanged {
         mode: String,
+    },
+    MediaPathChanged {
+        mediaPath: String,
+    },
+    IceServersRefresh {
+        iceServers: Vec<IceServerConfig>,
     },
     Stats {
         fps: f64,

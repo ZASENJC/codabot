@@ -8,6 +8,7 @@ pub mod capture;
 pub mod cursor;
 pub mod encode;
 pub mod protocol;
+pub mod stun;
 pub mod webrtc;
 pub mod worker;
 

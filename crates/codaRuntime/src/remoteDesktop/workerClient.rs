@@ -8,7 +8,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::remoteDesktop::{
-    DisplayInfo, HostCapabilities, IceCandidateWire, MediaPath, VideoCodec,
+    DisplayInfo, HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, RelaySource,
+    VideoCodec,
 };
 use coda_core::supervisor::processGroup;
 use parking_lot::Mutex;
@@ -75,6 +76,10 @@ pub enum HostToWorker {
         viewportHeight: u32,
         maxFps: u32,
         bitrateBps: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixedUdpPort: Option<u16>,
+        #[serde(default)]
+        stunServers: Vec<String>,
     },
     AddCandidates {
         candidates: Vec<IceCandidateWire>,
@@ -82,6 +87,12 @@ pub enum HostToWorker {
     Reoffer {
         offerSdp: String,
         expectedViewerFingerprint: String,
+    },
+    SetRelaySource {
+        source: RelaySource,
+    },
+    RefreshIceServers {
+        iceServers: Vec<IceServerConfig>,
     },
     RequestKeyframe,
     Stop {
@@ -100,6 +111,8 @@ impl fmt::Debug for HostToWorker {
                 viewportHeight,
                 maxFps,
                 bitrateBps,
+                fixedUdpPort,
+                stunServers,
                 ..
             } => f
                 .debug_struct("Init")
@@ -111,6 +124,8 @@ impl fmt::Debug for HostToWorker {
                 .field("viewportHeight", viewportHeight)
                 .field("maxFps", maxFps)
                 .field("bitrateBps", bitrateBps)
+                .field("fixedUdpPort", fixedUdpPort)
+                .field("stunServerCount", &stunServers.len())
                 .finish(),
             Self::AddCandidates { candidates } => f
                 .debug_struct("AddCandidates")
@@ -122,6 +137,14 @@ impl fmt::Debug for HostToWorker {
             } => f
                 .debug_struct("Reoffer")
                 .field("expectedViewerFingerprint", expectedViewerFingerprint)
+                .finish(),
+            Self::SetRelaySource { source } => f
+                .debug_struct("SetRelaySource")
+                .field("source", source)
+                .finish(),
+            Self::RefreshIceServers { iceServers } => f
+                .debug_struct("RefreshIceServers")
+                .field("count", &iceServers.len())
                 .finish(),
             Self::RequestKeyframe => f.write_str("RequestKeyframe"),
             Self::Stop { reason } => f.debug_struct("Stop").field("reason", reason).finish(),
@@ -151,6 +174,9 @@ pub enum WorkerToHost {
         hardwareEncode: bool,
         captureBackend: String,
     },
+    MediaPathChanged {
+        mediaPath: MediaPath,
+    },
     ControlOpen,
     Stats {
         fps: f64,
@@ -160,6 +186,8 @@ pub enum WorkerToHost {
         height: u32,
         framesSent: u64,
         absCaptureTimeEnabled: bool,
+        #[serde(default)]
+        relayBytes: Option<u64>,
     },
     Error {
         code: String,

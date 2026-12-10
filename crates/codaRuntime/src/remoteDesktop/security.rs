@@ -14,6 +14,7 @@ use coda_core::credentials::{
 };
 use parking_lot::Mutex;
 use ring::digest::{self, SHA256};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
@@ -61,6 +62,8 @@ pub struct AuditEntry {
     pub endedAt: Option<i64>,
     pub durationMs: Option<u64>,
     pub mediaPath: Option<MediaPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relayBytes: Option<u64>,
     pub mode: SessionMode,
     pub outcome: String,
 }
@@ -84,12 +87,20 @@ struct StoredHostIdentity {
     notAfterMs: Option<i64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTurnSecretMeta {
+    keyHandle: String,
+    updatedAt: i64,
+}
+
 pub struct SecurityStore {
     rootDir: PathBuf,
     vaultProfile: String,
     identityLock: Mutex<()>,
     trustedLock: Mutex<()>,
     auditLock: Mutex<()>,
+    turnLock: Mutex<()>,
 }
 
 impl SecurityStore {
@@ -100,6 +111,7 @@ impl SecurityStore {
             identityLock: Mutex::new(()),
             trustedLock: Mutex::new(()),
             auditLock: Mutex::new(()),
+            turnLock: Mutex::new(()),
         }
     }
 
@@ -113,6 +125,10 @@ impl SecurityStore {
 
     fn auditPath(&self) -> PathBuf {
         self.rootDir.join("audit.json")
+    }
+
+    fn turnSecretPath(&self) -> PathBuf {
+        self.rootDir.join("selfHostedTurn.json")
     }
 
     pub fn ensureHostDtls(&self) -> Result<HostDtlsMaterial, String> {
@@ -457,6 +473,102 @@ impl SecurityStore {
             .map_err(|_| "序列化远程控制审计记录失败".to_owned())?;
         writeAtomicPrivate(&self.auditPath(), &payload)
     }
+
+    pub fn hasTurnSecret(&self) -> bool {
+        let _guard = self.turnLock.lock();
+        let Ok(Some(raw)) = readRegularFile(&self.turnSecretPath()) else {
+            return false;
+        };
+        let Ok(meta) = serde_json::from_slice::<StoredTurnSecretMeta>(&raw) else {
+            return false;
+        };
+        CredentialHandle::fromWire(&meta.keyHandle).is_ok()
+    }
+
+    pub fn bindTurnSecret(&self, secret: &str) -> Result<(), String> {
+        let _guard = self.turnLock.lock();
+        let vault = Vault::remoteDesktopTurn(&self.vaultProfile).map_err(mapTurnVaultError)?;
+        let path = self.turnSecretPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredTurnSecretMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+
+        let newHandle = vault
+            .bindRemoteDesktopTurnSecret(secret)
+            .map_err(mapTurnVaultError)?;
+        let meta = StoredTurnSecretMeta {
+            keyHandle: newHandle.toWire(),
+            updatedAt: nowMillis(),
+        };
+        let payload = serde_json::to_vec_pretty(&meta)
+            .map_err(|_| "序列化自建 TURN 凭据元数据失败".to_owned())?;
+        if let Err(err) = writeAtomicPrivate(&path, &payload) {
+            let _ = vault.removeRemoteDesktopTurnSecret(&newHandle);
+            return Err(err);
+        }
+        if let Some(old) = oldHandle {
+            let _ = vault.removeRemoteDesktopTurnSecret(&old);
+        }
+        Ok(())
+    }
+
+    pub fn loadTurnSecret(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let _guard = self.turnLock.lock();
+        let Some(raw) = readRegularFile(&self.turnSecretPath())? else {
+            return Ok(None);
+        };
+        let meta: StoredTurnSecretMeta = serde_json::from_slice(&raw)
+            .map_err(|_| "自建 TURN 凭据元数据已损坏，请重新保存".to_owned())?;
+        let handle = CredentialHandle::fromWire(&meta.keyHandle)
+            .map_err(|_| "自建 TURN 凭据句柄无效，请重新保存".to_owned())?;
+        let vault = Vault::remoteDesktopTurn(&self.vaultProfile).map_err(mapTurnVaultError)?;
+        vault
+            .loadRemoteDesktopTurnSecret(&handle)
+            .map(Some)
+            .map_err(mapTurnVaultError)
+    }
+
+    pub fn removeTurnSecret(&self) -> Result<(), String> {
+        let _guard = self.turnLock.lock();
+        let path = self.turnSecretPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredTurnSecretMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+        if path.exists() {
+            fs::remove_file(&path).map_err(|_| "删除自建 TURN 凭据元数据失败".to_owned())?;
+        }
+        if let Some(old) = oldHandle
+            && let Ok(vault) = Vault::remoteDesktopTurn(&self.vaultProfile)
+        {
+            let _ = vault.removeRemoteDesktopTurnSecret(&old);
+        }
+        Ok(())
+    }
+}
+
+fn mapTurnVaultError(err: VaultError) -> String {
+    match err {
+        VaultError::Unavailable | VaultError::Timeout | VaultError::Busy => {
+            "系统钥匙串不可用，无法安全保存自建 TURN 共享密钥".to_owned()
+        }
+        VaultError::Forbidden => "系统钥匙串拒绝访问自建 TURN 共享密钥".to_owned(),
+        VaultError::Missing => "系统钥匙串中缺少自建 TURN 共享密钥，请重新保存配置".to_owned(),
+        VaultError::Invalid => "自建 TURN 共享密钥参数无效".to_owned(),
+        VaultError::TooLarge => "自建 TURN 共享密钥超出钥匙串大小限制".to_owned(),
+    }
+}
+
+/// 生成 16 字节（32 位小写十六进制）密码学安全随机标签，用于 TURN 短期用户名。
+pub fn generateRandomHex16() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "生成随机中转凭据标签失败".to_owned())?;
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
 }
 
 /// 归一化指纹为 `"sha-256 AA:BB:..."`（32 字节大写十六进制）；非法格式返回 Err。

@@ -33,6 +33,15 @@ pub enum MediaPath {
     Lan,
     Direct,
     SelfHostedRelay,
+    OfficialRelay,
+}
+
+/// 会话中转凭据来源，用于在检测到 `typ relay` 候选时区分自建或官方中转。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RelaySource {
+    SelfHosted,
+    Official,
 }
 
 /// 会话模式：默认只看不控，控制需查看端显式请求并经宿主机授权。
@@ -78,12 +87,27 @@ pub struct HostCapabilities {
     pub displays: Vec<DisplayInfo>,
 }
 
-/// 自建服务器（标准 TURN）的公开配置；共享密钥只存系统钥匙串，不进本结构、设置文件或中继。
+/// 自建服务器（标准 TURN）的公开视图；共享密钥只存系统钥匙串，不进本结构、设置文件或中继。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfHostedServer {
-    /// `turn:` / `turns:` 地址列表（同时作为 STUN 使用）。
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tlsHost: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tlsPort: Option<u16>,
+    #[serde(default)]
+    pub tcpEnabled: bool,
+    #[serde(default)]
     pub urls: Vec<String>,
+    #[serde(default)]
+    pub hasSecret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updatedAt: Option<u64>,
 }
 
 /// 下发给查看端的 ICE 服务器配置（公共 STUN 或后续自建 TURN 短期凭据）。
