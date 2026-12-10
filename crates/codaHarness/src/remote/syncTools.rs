@@ -306,11 +306,19 @@ impl RemoteHub {
 
 // ---------------------------------------------------------------- 信任门
 
-/// 信任门授权卡：待审项快照与卡片正文。
+/// 信任门授权卡中的单个受影响绑定快照。
+#[derive(Clone, Debug)]
+pub struct GateBinding {
+    pub bindingId: String,
+    pub scope: Option<String>,
+    pub items: Vec<SyncReviewItem>,
+}
+
+/// 信任门授权卡：工作目录、受影响绑定的待审项快照与卡片正文。
 #[derive(Clone, Debug)]
 pub struct GateCard {
-    pub bindingId: String,
-    pub items: Vec<SyncReviewItem>,
+    pub directory: String,
+    pub bindings: Vec<GateBinding>,
     pub text: String,
 }
 
@@ -401,36 +409,76 @@ impl RemoteHub {
         !self.syncReviewsFor(directory).is_empty()
     }
 
-    /// 为目录对应绑定（见 `reviewBindingFor`）的全部待审项拼信任门授权卡；没有待审项返回 `None`。
+    /// 为目录对应全部受影响绑定（见 `reviewBindingsFor`）的待审项拼信任门授权卡；没有待审项返回 `None`。
     pub async fn gateCard(&self, directory: &str) -> Option<GateCard> {
-        let rt = self.reviewBindingFor(directory)?;
-        let items = rt.reviews.lock().clone();
-        if items.is_empty() {
+        let mut bindings = Vec::new();
+        for rt in self.reviewBindingsFor(directory) {
+            let items = rt.reviews.lock().clone();
+            if items.is_empty() {
+                continue;
+            }
+            let root = rt.binding.lock().localDirectory.clone();
+            let scope = relativeDirectory(directory, &root).filter(|rel| !rel.is_empty());
+            bindings.push(GateBinding { bindingId: rt.id.clone(), scope, items });
+        }
+        if bindings.is_empty() {
             return None;
         }
-        let bindingId = rt.id.clone();
-        let root = rt.binding.lock().localDirectory.clone();
-        // 同步落在工作目录的子目录时标出是哪个子目录，卡片里的文件路径相对该子目录
-        let scope = match relativeDirectory(directory, &root) {
-            Some(rel) if !rel.is_empty() => format!("（子目录 {}/）", plainName(&rel)),
-            _ => String::new(),
+        let scope = if bindings.len() == 1 {
+            match &bindings[0].scope {
+                Some(rel) => format!("（子目录 {}/）", plainName(rel)),
+                None => String::new(),
+            }
+        } else {
+            let dirs: Vec<String> = bindings
+                .iter()
+                .map(|b| match &b.scope {
+                    Some(rel) => format!("{}/", plainName(rel)),
+                    None => "./".to_owned(),
+                })
+                .collect();
+            format!("（子目录 {}）", dirs.join("、"))
         };
-        let mut blocks = Vec::new();
-        for item in items.iter().take(cardItems) {
-            blocks.push(self.gateBlock(&bindingId, item).await);
+        let total: usize = bindings.iter().map(|b| b.items.len()).sum();
+        let mut counts = vec![0usize; bindings.len()];
+        let mut shown = 0usize;
+        while shown < cardItems {
+            let mut progressed = false;
+            for (i, b) in bindings.iter().enumerate() {
+                if counts[i] < b.items.len() {
+                    counts[i] += 1;
+                    shown += 1;
+                    progressed = true;
+                    if shown == cardItems {
+                        break;
+                    }
+                }
+            }
+            if !progressed {
+                break;
+            }
         }
-        let more = items.len().saturating_sub(cardItems);
+        let mut blocks = Vec::new();
+        for (i, b) in bindings.iter().enumerate() {
+            for item in b.items.iter().take(counts[i]) {
+                blocks.push(self.gateBlock(&b.bindingId, b.scope.as_deref(), item).await);
+            }
+        }
+        let more = total.saturating_sub(shown);
         let more = if more > 0 { format!("\n…另有 {more} 项待确认，未展开") } else { String::new() };
         let text = format!(
-            "远端同步到本机{scope}的改动里有可执行配置或 Agent 指令文件，尚未经你确认。本地 Harness 即将在本机执行命令（构建、安装或运行脚本），这些命令可能执行远端写入的内容。\n待确认的改动（{} 项）：\n{}{more}\n确认后这些改动将标为已审，继续执行命令。允许吗？",
-            items.len(),
+            "远端同步到本机{scope}的改动里有可执行配置或 Agent 指令文件，尚未经你确认。本地 Harness 即将在本机执行命令（构建、安装或运行脚本），这些命令可能执行远端写入的内容。\n待确认的改动（{total} 项）：\n{}{more}\n确认后这些改动将标为已审，继续执行命令。允许吗？",
             blocks.join("\n")
         );
-        Some(GateCard { bindingId, items, text })
+        Some(GateCard { directory: directory.to_owned(), bindings, text })
     }
 
-    async fn gateBlock(&self, bindingId: &str, item: &SyncReviewItem) -> String {
-        let head = format!("· [{}] {} {}", categoryLabel(item.category), kindLabel(item.kind), plainName(&item.relPath));
+    async fn gateBlock(&self, bindingId: &str, scope: Option<&str>, item: &SyncReviewItem) -> String {
+        let path = match scope {
+            Some(rel) => format!("{}/{}", plainName(rel), plainName(&item.relPath)),
+            None => plainName(&item.relPath),
+        };
+        let head = format!("· [{}] {} {}", categoryLabel(item.category), kindLabel(item.kind), path);
         let request = SyncDiffRequest { relPath: item.relPath.clone(), source: SyncDiffSource::Review };
         match self.syncDiff(bindingId, request).await {
             Ok(diff) if diff.binary => format!("{head}\n  （二进制内容，无法展示差异）"),
@@ -442,15 +490,28 @@ impl RemoteHub {
         }
     }
 
-    /// 主人确认后，按卡片展示时的版本标记逐项核对并放行；任一项已变化或仍有新的待审项，则拒绝放行。
+    /// 主人确认后，逐绑定按卡片展示时的版本标记逐项核对并放行；已移除的绑定不阻断，最后复核目录再无待审项。
     pub async fn approveGate(&self, card: &GateCard) -> Result<(), RemoteError> {
-        let items: Vec<SyncApproveItem> = card
-            .items
-            .iter()
-            .map(|shown| SyncApproveItem { relPath: shown.relPath.clone(), version: shown.version.clone() })
-            .collect();
-        let result = self.approveReview(&card.bindingId, SyncApproveRequest { items }).await?;
-        if result.stale.is_empty() && result.status.counts.pendingReview == 0 {
+        for binding in &card.bindings {
+            let items: Vec<SyncApproveItem> = binding
+                .items
+                .iter()
+                .map(|shown| SyncApproveItem { relPath: shown.relPath.clone(), version: shown.version.clone() })
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            match self.approveReview(&binding.bindingId, SyncApproveRequest { items }).await {
+                Ok(result) => {
+                    if !result.stale.is_empty() || result.status.counts.pendingReview > 0 {
+                        return Err(RemoteError::conflict("CONFLICT", "确认期间远端又改动了待审文件，请重新确认最新内容"));
+                    }
+                }
+                Err(e) if e.code == Some("BINDING_NOT_FOUND") => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if !self.hasSyncReviews(&card.directory) {
             return Ok(());
         }
         Err(RemoteError::conflict("CONFLICT", "确认期间远端又改动了待审文件，请重新确认最新内容"))

@@ -504,24 +504,35 @@ impl RemoteHub {
         self.sync.nudge(hostId);
     }
 
-    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）；目录不在任何绑定内时见 [`Self::reviewBindingFor`]。
+    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）；目录不在任何绑定内时汇集其内部全部有待审项的子目录绑定。
     pub fn syncReviewsFor(&self, directory: &str) -> Vec<SyncReviewItem> {
-        match self.reviewBindingFor(directory) {
-            Some(rt) => rt.reviews.lock().clone(),
-            None => Vec::new(),
-        }
+        self.reviewBindingsFor(directory)
+            .into_iter()
+            .flat_map(|rt| rt.reviews.lock().clone())
+            .collect()
     }
 
-    /// 信任门对应的绑定：目录所属的绑定；目录本身不在任何绑定内（同步落在工程子目录）时，
-    /// 取目录之内第一个有待审项的绑定，在工程根目录执行的命令同样要先确认子目录里远端写入的可执行配置。
-    pub(crate) fn reviewBindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
+    /// 信任门对应的绑定列表：若目录落在某个绑定内，返回该绑定；
+    /// 否则目录不在任何绑定内（同步落在工程子目录）时，返回该目录之内全部有待审项的绑定（按本机目录与编号排序）。
+    pub(crate) fn reviewBindingsFor(&self, directory: &str) -> Vec<Arc<Runtime>> {
         if let Some(rt) = self.bindingFor(directory) {
-            return Some(rt);
+            return vec![rt];
         }
-        self.sync.all().into_iter().find(|rt| {
-            let root = rt.binding.lock().localDirectory.clone();
-            containsDirectory(directory, &root) && !rt.reviews.lock().is_empty()
-        })
+        let mut list: Vec<Arc<Runtime>> = self
+            .sync
+            .all()
+            .into_iter()
+            .filter(|rt| {
+                let root = rt.binding.lock().localDirectory.clone();
+                containsDirectory(directory, &root) && !rt.reviews.lock().is_empty()
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            let da = a.binding.lock().localDirectory.clone();
+            let db = b.binding.lock().localDirectory.clone();
+            da.cmp(&db).then_with(|| a.id.cmp(&b.id))
+        });
+        list
     }
 
     /// 本机目录（含其子目录）所属绑定的编号。
