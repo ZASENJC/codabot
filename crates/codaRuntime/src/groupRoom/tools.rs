@@ -4,7 +4,7 @@
 use super::{
     GroupRoom,
     mention::resolveInterruptTarget,
-    state::{PreemptInfo, QueuedTrigger, TriggerSource},
+    state::{MemberPhase, PreemptInfo, QueuedTrigger, TriggerSource},
     worker::spawnMemberWorkerIfNeeded,
 };
 use crate::{
@@ -249,6 +249,7 @@ impl GroupRoomToolExecutor {
                 &entryId,
                 &written,
                 &mentions.targetFiles,
+                &self.ctx.trigger.authority,
             );
         }
 
@@ -319,6 +320,25 @@ impl GroupRoomToolExecutor {
             CascadeBlocked(super::state::CascadeLimitReason),
         }
 
+        // 授权卡登记表（`Interactions`）发卡时持自己的锁再回调成员状态锁，这里必须反过来先出锁查卡、再进锁复核，
+        // 绝不持 `state` 锁去查 `interactions`（锁序相反会死锁）。进锁后再以 `GroupCardSink` 维护的 `phase` 兜住间隙里新弹的卡。
+        let seenRunId = self
+            .ctx
+            .room
+            .state
+            .lock()
+            .members
+            .get(&target.file)
+            .and_then(|s| s.active.as_ref())
+            .map(|a| a.runId.clone());
+        let permPendingRun = seenRunId.filter(|runId| {
+            self.ctx
+                .room
+                .host
+                .interactions()
+                .hasPermissionPending(&self.ctx.room.memberSessionId(&target.file, runId), runId)
+        });
+
         let step1 = {
             let mut st = self.ctx.room.state.lock();
             let activeCheck = st.members.get(&target.file).and_then(|s| s.active.as_ref()).map(|a| {
@@ -327,6 +347,8 @@ impl GroupRoomToolExecutor {
                     self.ctx.room.memberSessionId(&target.file, &a.runId),
                     a.interruptedBy.is_some(),
                     a.settled.clone(),
+                    a.phase == MemberPhase::WaitingPermission
+                        || permPendingRun.as_deref() == Some(a.runId.as_str()),
                 )
             });
 
@@ -346,6 +368,7 @@ impl GroupRoomToolExecutor {
                                 reason: reason.to_owned(),
                                 interruptSeq: self.ctx.trigger.replyTo.seq,
                             },
+                            authority: self.ctx.trigger.authority.clone(),
                             addressed: true,
                             replyTo: self.ctx.trigger.replyTo.clone(),
                             prompt: format!(
@@ -368,14 +391,8 @@ impl GroupRoomToolExecutor {
                         Step1Outcome::IdleQueued
                     }
                 }
-                Some((activeRunId, targetSessionId, alreadyInterrupted, settled)) => {
-                    if self
-                        .ctx
-                        .room
-                        .host
-                        .interactions()
-                        .hasPermissionPending(&targetSessionId, &activeRunId)
-                    {
+                Some((activeRunId, targetSessionId, alreadyInterrupted, settled, waitingPermission)) => {
+                    if waitingPermission {
                         return errToolResult(format!(
                             "成员「{}」正在等待主人确认安全授权卡，不允许被同伴打断",
                             target.name
@@ -494,6 +511,7 @@ impl GroupRoomToolExecutor {
                         reason: reason.to_owned(),
                         interruptSeq,
                     },
+                    authority: self.ctx.trigger.authority.clone(),
                     addressed: true,
                     replyTo: newReplyTo,
                     prompt: format!(
@@ -512,19 +530,20 @@ impl GroupRoomToolExecutor {
                     burstItems: Vec::new(),
                 };
 
+                // 同样先出锁查卡，再进锁结合 `phase` 复核。
+                let permNow = self
+                    .ctx
+                    .room
+                    .host
+                    .interactions()
+                    .hasPermissionPending(&activeSessionId, &activeRunId);
                 {
                     let mut st = self.ctx.room.state.lock();
                     let slot = st.members.entry(target.file.clone()).or_default();
                     if let Some(active) = slot.active.as_mut()
                         && active.runId == activeRunId
                     {
-                        if self
-                            .ctx
-                            .room
-                            .host
-                            .interactions()
-                            .hasPermissionPending(&activeSessionId, &activeRunId)
-                        {
+                        if permNow || active.phase == MemberPhase::WaitingPermission {
                             // 落盘间隙对方恰好弹出了安全授权卡：绝不打断授权卡，回滚占位并将新指令排入队头等授权后执行。
                             active.interruptedBy = None;
                             permAppeared = true;

@@ -43,8 +43,6 @@ pub struct PreemptInfo {
 #[derive(Clone, Debug)]
 pub enum TriggerSource {
     Owner {
-        origin: RequestSource,
-        localClient: bool,
         attachments: Vec<Value>,
         mentions: Vec<Value>,
     },
@@ -56,8 +54,6 @@ pub enum TriggerSource {
         timerId: String,
         title: String,
         monitor: bool,
-        localClient: bool,
-        restricted: bool,
     },
     MemberInterrupt {
         byFile: String,
@@ -83,10 +79,52 @@ impl TriggerSource {
     }
 }
 
+/// 触发回合的权限来源。主人消息与例行任务是级联的根；成员间 `@`、打断与任务回调一律原样继承根触发，
+/// 不能借级联把接力设备、受限例行任务升级成本机完整权限，也不能给没有提问通道的例行任务补出提问卡。
+#[derive(Clone, Debug)]
+pub struct TriggerAuthority {
+    pub origin: RequestSource,
+    pub localClient: bool,
+    pub hasQuestion: bool,
+    /// 受限设备保存的例行任务：成员按受限设备身份运行。
+    pub restricted: bool,
+}
+
+impl TriggerAuthority {
+    pub fn owner(origin: RequestSource, localClient: bool) -> Self {
+        Self {
+            origin,
+            localClient,
+            hasQuestion: true,
+            restricted: false,
+        }
+    }
+
+    pub fn timer(localClient: bool, restricted: bool) -> Self {
+        Self {
+            origin: RequestSource::Local,
+            localClient,
+            hasQuestion: false,
+            restricted,
+        }
+    }
+
+    /// 合并多条主人消息时取最低权限：任一条来自接力或非本机客户端，整批都按该条运行。
+    fn weakest(items: &[BurstItem]) -> Self {
+        let pick = items
+            .iter()
+            .find(|i| !matches!(i.origin, RequestSource::Local))
+            .or_else(|| items.last())
+            .expect("burst non-empty");
+        Self::owner(pick.origin.clone(), items.iter().all(|i| i.localClient))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QueuedTrigger {
     pub id: String,
     pub source: TriggerSource,
+    pub authority: TriggerAuthority,
     pub addressed: bool,
     pub replyTo: RoomReplyTo,
     pub prompt: String,
@@ -461,11 +499,10 @@ pub fn buildMergedOwnerTrigger(
     QueuedTrigger {
         id: Uuid::new_v4().to_string(),
         source: TriggerSource::Owner {
-            origin: last.origin.clone(),
-            localClient: last.localClient,
             attachments,
             mentions,
         },
+        authority: TriggerAuthority::weakest(items),
         addressed,
         replyTo,
         prompt: combinedPrompt,

@@ -32,7 +32,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use state::{
     BroadcastOutcome, BurstItem, CascadeLimitReason, PendingBurst, QueuedTrigger, RoomState,
-    TriggerSource, buildMergedOwnerTrigger, debounceMaxWindow, debounceQuietWindow,
+    TriggerAuthority, TriggerSource, buildMergedOwnerTrigger, debounceMaxWindow, debounceQuietWindow,
     maxBurstRecomputes, maxCascadeDepth, maxCascadeTotalReplies, uncommittedMergeWindow,
 };
 use std::{
@@ -222,6 +222,7 @@ impl GroupRoom {
         sourceEntryId: &str,
         sourceMsg: &RoomMsgValue,
         targetFiles: &[String],
+        authority: &TriggerAuthority,
     ) {
         let nextDepth = sourceMsg.cascadeDepth.saturating_add(1);
         let replyTo = RoomReplyTo {
@@ -261,6 +262,7 @@ impl GroupRoom {
                         fromFile: sourceMsg.speaker.file.clone(),
                         fromName: sourceMsg.speaker.name.clone(),
                     },
+                    authority: authority.clone(),
                     addressed: true,
                     replyTo: replyTo.clone(),
                     prompt: sourceMsg.content.clone(),
@@ -771,8 +773,8 @@ impl GroupRoom {
         title: String,
         monitor: bool,
         prompt: String,
-        localClient: bool,
-        restricted: bool,
+        framedPrompt: String,
+        authority: TriggerAuthority,
     ) -> Result<(String, u64), TurnError> {
         self.refreshRoster();
         let entry = self
@@ -828,12 +830,11 @@ impl GroupRoom {
                             timerId: timerId.clone(),
                             title: title.clone(),
                             monitor,
-                            localClient,
-                            restricted,
                         },
+                        authority: authority.clone(),
                         addressed,
                         replyTo: replyTo.clone(),
-                        prompt: prompt.clone(),
+                        prompt: framedPrompt.clone(),
                         ownerWords: Vec::new(),
                         tainted: false,
                         cascadeRootId: entry.id.clone(),
@@ -878,8 +879,9 @@ impl GroupRoom {
     }
 
     fn takeRoomSyncSnapshot(&self, sinceSeq: Option<u64>, _origin: &RequestSource) -> (u64, Value) {
-        // 先持 `state.lock()` 同步拍下成员态、活跃 runId、待答卡与 `eventId`（#11 杜绝重连流式重复拼接）。
-        let (eventId, rosterJson, membersState, activeRunIds, pendingCards) = {
+        // 先持 `state.lock()` 同步拍下成员态、活跃 runId 与 `eventId`（#11 杜绝重连流式重复拼接）；
+        // 待答卡出锁后再查：`Interactions` 发卡时持自己的锁回调成员状态锁，持 `state` 锁查卡会与之锁序相反而死锁。
+        let (eventId, rosterJson, membersState, activeRunIds, activeRuns) = {
             let st = self.state.lock();
             let eventId = self.bus.currentEventId();
             let rosterJson: Vec<Value> = st
@@ -895,7 +897,7 @@ impl GroupRoom {
                 .collect();
             let membersState = st.memberStatesSnapshot();
             let mut activeRunIds = HashSet::new();
-            let mut cards = Vec::new();
+            let mut activeRuns = Vec::new();
             for (mFile, slot) in &st.members {
                 if let Some(act) = &slot.active {
                     activeRunIds.insert(act.runId.clone());
@@ -905,28 +907,38 @@ impl GroupRoom {
                         .find(|m| &m.file == mFile)
                         .map(|m| m.name.clone())
                         .unwrap_or_else(|| mFile.clone());
-                    let sid = self.memberSessionId(mFile, &act.runId);
-                    let memberCards = self
-                        .host
-                        .interactions()
-                        .cardsForSessionWithOrigin(&self.botsHome, &sid);
-                    for (mut c, cardOrigin, deadlineMs) in memberCards {
-                        if let Some(obj) = c.as_object_mut() {
-                            obj.insert("memberFile".into(), json!(mFile));
-                            obj.insert("memberName".into(), json!(memberName));
-                            obj.insert("runId".into(), json!(act.runId));
-                            obj.insert("replyTo".into(), json!(act.trigger.replyTo));
-                            obj.insert("origin".into(), json!(originLabel(&cardOrigin)));
-                            if let Some(dl) = deadlineMs {
-                                obj.insert("deadlineMs".into(), json!(dl));
-                            }
-                        }
-                        cards.push(c);
-                    }
+                    activeRuns.push((
+                        mFile.clone(),
+                        memberName,
+                        act.runId.clone(),
+                        act.trigger.replyTo.clone(),
+                    ));
                 }
             }
-            (eventId, rosterJson, membersState, activeRunIds, cards)
+            (eventId, rosterJson, membersState, activeRunIds, activeRuns)
         };
+
+        let mut pendingCards = Vec::new();
+        for (mFile, memberName, runId, replyTo) in activeRuns {
+            let sid = self.memberSessionId(&mFile, &runId);
+            let memberCards = self
+                .host
+                .interactions()
+                .cardsForSessionWithOrigin(&self.botsHome, &sid);
+            for (mut c, cardOrigin, deadlineMs) in memberCards {
+                if let Some(obj) = c.as_object_mut() {
+                    obj.insert("memberFile".into(), json!(mFile));
+                    obj.insert("memberName".into(), json!(memberName));
+                    obj.insert("runId".into(), json!(runId));
+                    obj.insert("replyTo".into(), json!(replyTo));
+                    obj.insert("origin".into(), json!(originLabel(&cardOrigin)));
+                    if let Some(dl) = deadlineMs {
+                        obj.insert("deadlineMs".into(), json!(dl));
+                    }
+                }
+                pendingCards.push(c);
+            }
+        }
 
         let (latestSeq, deltaMessages) = match self.writer.readSinceWithMeta(sinceSeq.unwrap_or(0)) {
             Ok((latest, entries, liveIds, mut danglingAckRuns)) => {

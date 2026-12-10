@@ -336,8 +336,12 @@ impl GroupMemberDriverHost {
                 self.lastSeenSeq.fetch_max(written.seq, Ordering::SeqCst);
                 self.room.broadcastPersistedGroupMsg(&entryId, &written);
                 if kind == RoomMsgKind::MemberReply && !mentions.is_empty() {
-                    self.room
-                        .dispatchMemberMentions(&entryId, &written, &mentions);
+                    self.room.dispatchMemberMentions(
+                        &entryId,
+                        &written,
+                        &mentions,
+                        &self.trigger.authority,
+                    );
                 }
                 Some((entryId, written))
             }
@@ -1106,36 +1110,20 @@ async fn executeMemberDriver(
     let host = &room.host;
     let botsHome = &room.botsHome;
 
-    // 1. 解析触发来源对应的 RequestContext 与 BotChannel::GroupRoom（§4.6）。
-    let (origin, localClient, hasQuestion, device) = match &trigger.source {
-        TriggerSource::Owner {
-            origin,
-            localClient,
-            ..
-        } => {
-            let dev = match origin {
-                RequestSource::Local => Device::Local,
-                RequestSource::Relay(_) => Device::AccountRelay,
-                RequestSource::Paired(_) => Device::Paired,
-            };
-            (origin.clone(), *localClient, true, dev)
-        }
-        TriggerSource::Timer {
-            localClient,
-            restricted,
-            ..
-        } => {
-            let dev = if *restricted {
-                Device::Paired
-            } else {
-                Device::Local
-            };
-            (RequestSource::Local, *localClient, false, dev)
-        }
-        TriggerSource::MemberMention { .. }
-        | TriggerSource::MemberInterrupt { .. }
-        | TriggerSource::TaskCallback { .. } => {
-            (RequestSource::Local, true, true, Device::Local)
+    // 1. 按根触发的权限来源解析 RequestContext 与 BotChannel::GroupRoom（§4.6）；级联触发原样继承根触发，不在此提权。
+    let authority = &trigger.authority;
+    let (origin, localClient, hasQuestion) = (
+        authority.origin.clone(),
+        authority.localClient,
+        authority.hasQuestion,
+    );
+    let device = if authority.restricted {
+        Device::Paired
+    } else {
+        match origin {
+            RequestSource::Local => Device::Local,
+            RequestSource::Relay(_) => Device::AccountRelay,
+            RequestSource::Paired(_) => Device::Paired,
         }
     };
 
@@ -1334,6 +1322,8 @@ async fn executeMemberDriver(
         &windowEntries,
         modelDesc.vision,
     );
+    // 开局带进来的群聊记录里只要有带污点的同伴发言，本回合就按带污点开局（与工具边界实时注入的判断一致）。
+    let startTainted = trigger.tainted || windowEntries.iter().any(|e| e.isTainted());
 
     // 9. 配置 180s 短超时 `QuestionChannel`（Owner.directory = ~/.coda，点取消只影响本成员本次提问，D12）。
     let cardSink = Arc::new(GroupCardSink {
@@ -1449,7 +1439,7 @@ async fn executeMemberDriver(
             // ACT: 群成员回合暂不接入权限连接器长期授权（群里没有提问通道，需要授权的操作一律拒绝）；以后按触发来源装配 GrantSource。
             standing: None,
             initialGuard: InitialTurnGuard::withSharedFingerprints(
-                trigger.tainted,
+                startTainted,
                 room.sharedFingerprints.clone(),
             ),
             goal: None,
