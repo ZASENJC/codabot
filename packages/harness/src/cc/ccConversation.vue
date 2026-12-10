@@ -494,6 +494,7 @@ import dirTreePicker from "../remote/files/dirTreePicker.vue";
 import { remoteDirSource } from "../remote/files/dirSources";
 import { uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
+import { normalizePath, pathWithin } from "../remote/sync/syncFormat";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
@@ -1163,11 +1164,19 @@ function hostLabel(hostId: string | undefined) {
   return remote.hosts.value.find(item => item.hostId === hostId)?.alias ?? "";
 }
 
+function findOuterBinding(hostId?: string) {
+  return syncStore.list.value
+    .filter(item => (!hostId || item.binding.hostId === hostId) && pathWithin(props.directory, item.binding.localDirectory))
+    .sort((a, b) => normalizePath(b.binding.localDirectory).length - normalizePath(a.binding.localDirectory).length)[0]?.binding;
+}
+
 /** 当前工程在该主机上的同步绑定远端路径，没有就用主机的默认远端目录。 */
 function defaultCwd(hostId: string): string {
-  const binding = syncStore.list.value.find(item => item.binding.hostId === hostId && props.directory.startsWith(item.binding.localDirectory))?.binding;
+  const binding = findOuterBinding(hostId);
   if (binding) {
-    const rest = props.directory.slice(binding.localDirectory.length).replace(/\\/g, "/").replace(/^\/+/, "");
+    const dirNorm = normalizePath(props.directory);
+    const localNorm = normalizePath(binding.localDirectory);
+    const rest = dirNorm.slice(localNorm.length).replace(/^\/+/, "");
     return rest ? `${binding.remotePath.replace(/\/+$/, "")}/${rest}` : binding.remotePath;
   }
   return remote.hosts.value.find(item => item.hostId === hostId)?.defaultRemoteDir ?? "";
@@ -1181,7 +1190,7 @@ function restoreLocation() {
     saved = {};
   }
   const hosts = remote.hosts.value;
-  const bound = syncStore.list.value.find(item => props.directory.startsWith(item.binding.localDirectory))?.binding.hostId;
+  const bound = findOuterBinding()?.hostId ?? syncStore.forProject(props.directory)[0]?.binding.hostId;
   const hostId = [saved.hostId, bound, remote.selectedHostId.value, hosts[0]?.hostId].find(id => id && hosts.some(item => item.hostId === id)) ?? "";
   draftHostId.value = hostId;
   draftCwd.value = saved.hostId === hostId && saved.cwd ? saved.cwd : defaultCwd(hostId);
