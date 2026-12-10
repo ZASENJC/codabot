@@ -277,14 +277,17 @@ export function apply(ctx, config) {
   }
 
   // ---------- 实时分片 ----------
-  // 尝试号在 dsh 进程内递增、进程重启后从头来过；加上本实例的随机前缀，让 Coda 不会把新进程的生成当成旧的迟到分片。
-  const instance = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+  // 尝试号只在同一个 Agent 实例内递增（续接会话会重建 Agent、从头计数，进程重启也一样）：每个 Agent 一个随机前缀，
+  // 让 Coda 不会把新的生成当成旧的迟到分片。
+  const randomId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+  const agentKeys = new WeakMap()
   const liveQueue = []
   let liveChars = 0
   let liveTimer
   let liveSending = false
   // 某批没送到的生成：之后的增量不再发，保证 Coda 收到的永远是这次生成的前缀，对账才可靠。
   const brokenAttempts = new Set()
+  const maxBrokenAttempts = 256
   // 会话 + 事件序号 -> 定稿的助手消息 ID：生成结束帧只带序号，Coda 按消息 ID 与 ACP 的定稿对上。
   const commitIds = new Map()
 
@@ -343,7 +346,7 @@ export function apply(ctx, config) {
         } catch {
           // 预览送不到不影响生成
         }
-        if (!ok) for (const item of batch) if (item.type !== 'end') brokenAttempts.add(item.attempt)
+        if (!ok) markBroken(batch)
       }
     } finally {
       liveSending = false
@@ -351,16 +354,38 @@ export function apply(ctx, config) {
     if (liveQueue.length > 0 && !closed()) flushLiveSoon(liveFlushMs)
   }
 
-  // 积压过多：在途生成的增量丢掉并停止预览（开始与结束帧保留，Coda 据此撤回或对账）。
-  function shedLive() {
+  // 一批没送到：其中还没结束的生成停止预览，队列里已排着的同一生成的增量一并丢掉（结束帧保留）。
+  function markBroken(batch) {
+    const failed = new Set(batch.filter((item) => item.type !== 'end').map((item) => item.attempt))
+    breakAttempts(batch, [...batch, ...liveQueue])
+    dropQueuedDeltas((item) => failed.has(item.attempt))
+  }
+
+  // 已经排着结束帧的生成不再记（结束帧会把它移出集合，之后再加就留在里面了）。
+  function breakAttempts(items, scan) {
+    const ended = new Set()
+    for (const item of scan) if (item.type === 'end') ended.add(item.attempt)
+    for (const item of items) {
+      if (item.type === 'end' || ended.has(item.attempt)) continue
+      brokenAttempts.add(item.attempt)
+      if (brokenAttempts.size > maxBrokenAttempts) brokenAttempts.delete(brokenAttempts.values().next().value)
+    }
+  }
+
+  function dropQueuedDeltas(match) {
     for (let i = liveQueue.length - 1; i >= 0; i -= 1) {
       const item = liveQueue[i]
-      if (item.type !== 'delta') continue
-      brokenAttempts.add(item.attempt)
+      if (item.type !== 'delta' || !match(item)) continue
       liveChars -= item.text.length
       liveQueue.splice(i, 1)
     }
     liveChars = Math.max(0, liveChars)
+  }
+
+  // 积压过多：在途生成的增量丢掉并停止预览（开始与结束帧保留，Coda 据此撤回或对账）。
+  function shedLive() {
+    breakAttempts(liveQueue.filter((item) => item.type === 'delta'), liveQueue)
+    dropQueuedDeltas(() => true)
   }
 
   function onStreamFrame(agent, frame) {
@@ -368,7 +393,12 @@ export function apply(ctx, config) {
     if (!session || session.header?.origin === 'subagent' || !frame) return
     const sessionId = String(session.id ?? session.header?.id ?? '')
     if (sessionId === '') return
-    const attempt = `${instance}:${String(frame.attemptId)}`
+    let agentKey = agentKeys.get(agent)
+    if (agentKey === undefined) {
+      agentKey = randomId()
+      agentKeys.set(agent, agentKey)
+    }
+    const attempt = `${agentKey}:${String(frame.attemptId)}`
     if (frame.type === 'start') {
       brokenAttempts.delete(attempt)
       liveQueue.push({ type: 'start', sessionId, attempt })

@@ -645,6 +645,10 @@ pub struct AcpHub {
     meta: Mutex<RuntimeMeta>,
     conns: Mutex<ConnPool>,
     sessions: Mutex<HashMap<String, SessionState>>,
+    /// `dsh` 实时预览的排序锁：ACP 读取线程、实时分片（HTTP）与回合收尾都会改实时尾巴并广播，
+    /// 「算出事件 + 广播」须整体持有它，否则两条线程放开会话锁后的广播可能乱序（页面丢字或留下实时块）。
+    /// 总在会话锁之前获取，广播不再取它。
+    liveOrder: Mutex<()>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
     /// 用户主动从左栏移除的 ACP 会话 ID（仅非机密索引，防止外部会话在下次刷新时重新出现）。
@@ -694,6 +698,7 @@ impl AcpHub {
             meta: Mutex::new(meta),
             conns: Mutex::new(ConnPool::default()),
             sessions: Mutex::new(HashMap::new()),
+            liveOrder: Mutex::new(()),
             sessionDirs: Mutex::new(sessionDirs),
             hiddenSessions: Mutex::new(hiddenSessions),
             historyProbes: Mutex::new(HashMap::new()),
@@ -2629,11 +2634,24 @@ impl AcpHub {
         }
     }
 
+    /// 结束这些会话的实时尾巴并撤回没定稿的块（回合结束、进程退出）；与实时分片、ACP 更新按同一顺序广播。
+    fn finishLive(&self, sessionIds: &[String]) {
+        let _order = self.liveOrder.lock();
+        let drops: Vec<_> = {
+            let mut sessions = self.sessions.lock();
+            sessionIds.iter().filter_map(|id| sessions.get_mut(id).map(|state| state.live.finish(id))).flatten().collect()
+        };
+        for event in drops {
+            self.broadcast(event);
+        }
+    }
+
     /// 插件转述的实时生成分片：只认绑在该进程上的会话（插件只能给自己进程里的会话发预览）。
     fn onLive(&self, ticket: &str, events: Vec<DshLiveEvent>) {
         let Some(conn) = self.routers.lock().get(ticket).and_then(|entry| entry.conn.clone()) else {
             return;
         };
+        let _order = self.liveOrder.lock();
         let mut out = Vec::new();
         {
             let mut sessions = self.sessions.lock();
@@ -2988,7 +3006,6 @@ impl AcpHub {
                         .to_owned();
                     let usage = val.get("usage").and_then(parseUsage);
                     let mut background = false;
-                    let mut liveDrops = Vec::new();
                     let finished = {
                         let mut guard = hub.sessions.lock();
                         if let Some(state) = guard.get_mut(&sid) {
@@ -2998,8 +3015,6 @@ impl AcpHub {
                                 state.usage = usage.clone();
                             }
                             if wasActive && state.activePrompts == 0 {
-                                // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
-                                liveDrops = state.live.finish(&sid);
                                 state.running = false;
                                 state.startedAtMs = None;
                                 state.focus = None;
@@ -3020,9 +3035,8 @@ impl AcpHub {
                     };
                     if finished {
                         hub.cancelPendingForSession(&sid);
-                        for event in liveDrops {
-                            hub.broadcast(event);
-                        }
+                        // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnDone {
                             sessionId: sid.clone(),
                             stopReason,
@@ -3048,14 +3062,12 @@ impl AcpHub {
                     if authNeeded {
                         hub.meta.lock().authState = AcpAuthState::AuthRequired;
                     }
-                    let mut liveDrops = Vec::new();
                     let finished = {
                         let mut guard = hub.sessions.lock();
                         if let Some(state) = guard.get_mut(&sid) {
                             let wasActive = state.activePrompts > 0;
                             state.activePrompts = state.activePrompts.saturating_sub(1);
                             if wasActive && state.activePrompts == 0 {
-                                liveDrops = state.live.finish(&sid);
                                 state.running = false;
                                 state.startedAtMs = None;
                                 state.clearBackground();
@@ -3077,9 +3089,7 @@ impl AcpHub {
                             None
                         };
                         hub.cancelPendingForSession(&sid);
-                        for event in liveDrops {
-                            hub.broadcast(event);
-                        }
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnError {
                             sessionId: sid.clone(),
                             message: err.message,
@@ -3589,7 +3599,7 @@ impl AcpHub {
                         let mut runningIds = Vec::new();
                         let mut backgroundIds = Vec::new();
                         let mut revokedGrants = Vec::new();
-                        let mut liveDrops = Vec::new();
+                        let mut connSessions = Vec::new();
                         {
                             let mut sessions = hub.sessions.lock();
                             for (id, state) in sessions.iter_mut() {
@@ -3603,7 +3613,7 @@ impl AcpHub {
                                 state.conn = None;
                                 state.loaded = false;
                                 state.replaying = false;
-                                liveDrops.extend(state.live.finish(id));
+                                connSessions.push(id.clone());
                                 if state.running || state.activePrompts > 0 {
                                     state.running = false;
                                     state.activePrompts = 0;
@@ -3623,9 +3633,7 @@ impl AcpHub {
                         for grant in revokedGrants {
                             hub.revokeGrant(Some(grant));
                         }
-                        for event in liveDrops {
-                            hub.broadcast(event);
-                        }
+                        hub.finishLive(&connSessions);
                         for sid in &backgroundIds {
                             hub.broadcast(backgroundEvent(sid.clone(), false));
                         }
@@ -3775,6 +3783,7 @@ impl AcpHub {
             }
         }
 
+        let order = self.liveOrder.lock();
         let mut broadcastEvents = Vec::new();
         let mut settle = false;
         {
@@ -4046,6 +4055,7 @@ impl AcpHub {
         for event in broadcastEvents {
             self.broadcast(event);
         }
+        drop(order);
         self.syncBackground(sessionId);
         if settle {
             self.spawnSettle(sessionId.to_owned());

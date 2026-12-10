@@ -16,6 +16,8 @@ use uuid::Uuid;
 const maxTailBytes: usize = 8 * 1024 * 1024;
 /// 记住的已结束尝试号与已定稿消息 ID 个数（只用来丢迟到的分片）。
 const keepRecent: usize = 32;
+/// 一条尾巴最多的块数（只带工具名的空增量不计字节，靠它封顶）。
+const maxTailBlocks: usize = 256;
 
 #[derive(Clone)]
 struct Block {
@@ -175,6 +177,7 @@ impl LiveState {
         }
         let block = match tail.blocks.iter().rposition(|b| b.index == index && b.kind == kind) {
             Some(found) => found,
+            None if tail.blocks.len() >= maxTailBlocks => return Vec::new(),
             None => {
                 tail.blocks.push(Block { index, kind, text: String::new(), toolCallId: None, toolName: None, committed: false });
                 tail.blocks.len() - 1

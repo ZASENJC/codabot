@@ -839,6 +839,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
     }
+    forgetLive(sessionId);
     attachLiveTail(detail);
     openSessions[sessionId] = detail;
     if (intact) syncedEpoch.set(sessionId, streamEpoch);
