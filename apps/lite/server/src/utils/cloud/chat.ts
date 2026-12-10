@@ -100,8 +100,9 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       if (detail?.noCharge === true) {
         dispatched = false;
         data.noCharge = true;
-      } else if (status !== undefined && status >= 400 && status < 500) {
+      } else if (status !== undefined && status >= 400 && status < 500 && status !== 409) {
         // 明确 4xx 拒绝（积分不足、鉴权失效、模型下线、限流等）不会在远端继续执行，归类为明确失败。
+        // 409（duplicate_request / request_conflict）说明同一请求可能已在执行或已扣费，保持「结果待确认」。
         dispatched = false;
       }
       const explicitMessage = mapGatewayErrorMessage(
