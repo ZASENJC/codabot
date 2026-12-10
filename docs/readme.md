@@ -49,6 +49,7 @@
 - [Coda Bot 群聊架构设计（无主持 / 实时共享房间）](./botGroupChatDesign.md)：V1 阶段 0–3 代码与死代码退役已合入 `dev`（PR #82，含审查修复，待实机验收）。彻底移除群主持 / Router，改为显式 `@` 直达与未 `@` 全员并行自决、两段式 `2s/15s` 防抖合并、共享 Room Log 实时增量注入、成员独立配置与独立 FIFO 队列、强制 `replyTo` 引用、任务前必先应答与 C1 `replyInGroup` 中途回话、`interruptGroupMember` 强行打断重定向与过时标记、180s 短超时 `askUser`、4 层 / 48 条原子级联护栏、5 项全仓通用底层底座及 V2 C2 异步后台任务预留。
 - [IM 连接改造立项设计（首期 QQ，IC1–IC5）](./imConnectorDesign.md)：IC1–IC5 已合入 `dev`，待实机验收。去掉 QQ 单会话独占绑定，任意 Coda 都能调用 QQ，收到的消息只交给 QQ 插件设置里指定的 Coda（缺省主 Coda）；新增独立的「权限连接器」插件统一管理所有 IM 平台上的授权（群聊认出主人、工具授权、例行任务与记忆卡的任务卡授权、被拒待批与批准后自动继续）；QQ 会话记忆白名单制，每个群聊与私聊有独立记忆，放在主 Coda 文件夹里，接上全套记忆功能并可逐项开关，群聊记忆所有人可见。
 - [Windows 退出后残留进程排查与修复立项设计（#76，WQ0–WQ3）](./windowsQuitLingeringDesign.md)：WQ1–WQ3 已合入 `dev`（PR #84，含审查修复），合入前的审查修复待 Windows 实机复验。完成 WQ0 Windows 实机复现（确认 `--coda-mcp-stdio --runtime` 在外部客户端保持 `stdin` 时不随宿主退出，以及关窗隐藏托盘属于设计行为），并按 Q1–Q3 拍板落地普通退出 12 秒排空 + 3 秒保底退出、`--runtime` 自动结束与安装器识别 `--coda-mcp-stdio`（返回码 `3` + 父进程名）、以及 `audio`/`identity`/`harnessGit`/`openFile` Windows Job 托管与工作目录隔离；常规 Linux WSL 发行版 `\\wsl$\` 工程目录与排空 12 秒强阻塞超时分支待复验。
+- [Windows 开始菜单快捷方式修复立项设计（WS1）](./windowsStartMenuShortcutDesign.md)：规划中（WS1），针对 Windows 安装后系统搜索不到应用的问题，在 `apps/desktop/shell/installer/installer.nsi` 安装段补齐开始菜单快捷方式 `$SMPROGRAMS\${appName}.lnk` 创建（与桌面快捷方式独立容错、与卸载段对称，覆盖 Coda Bot 与独立桌面 App）。
 
 ## 主目录、应用、Crate 与包说明
 
