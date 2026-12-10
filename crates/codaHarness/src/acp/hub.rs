@@ -625,6 +625,44 @@ impl Drop for ConnectingGuard {
     }
 }
 
+/// 启动守卫：确保 `spawnConnected` 在 `initialize` 握手完成前失败或所属 Future 被取消时，
+/// 同步清理覆盖层与模型桥登记，并经阻塞池异步关闭可能已启动的子进程。
+struct SpawnGuard {
+    hub: Arc<AcpHub>,
+    spec: Option<LaunchSpec>,
+    conn: Option<Arc<AcpConnection>>,
+}
+
+impl SpawnGuard {
+    fn new(hub: Arc<AcpHub>, spec: LaunchSpec) -> Self {
+        Self {
+            hub,
+            spec: Some(spec),
+            conn: None,
+        }
+    }
+
+    fn setConn(&mut self, conn: Arc<AcpConnection>) {
+        self.conn = Some(conn);
+    }
+
+    fn disarm(&mut self) -> Option<LaunchSpec> {
+        self.conn = None;
+        self.spec.take()
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            spawnShutdown(conn);
+        }
+        if let Some(spec) = self.spec.take() {
+            self.hub.releaseSpec(&spec);
+        }
+    }
+}
+
 const maxHistoryProbes: usize = 512;
 /// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
 const maxListPages: usize = 20;
@@ -1292,20 +1330,18 @@ impl AcpHub {
 
         let label = self.vendor.id().processLabel();
         let spec = self.vendor.launch(&probe, &settings, cwd).await?;
+        let mut guard = SpawnGuard::new(self.clone(), spec.clone());
         // 带模型路由插件的进程先登记状态（插件事件可能在 `initialize` 前就到）；连接建好后补上。
         if let Some(ticket) = &spec.ticket {
             self.routers.lock().insert(ticket.clone(), RouterEntry::new());
         }
-        let (conn, inboundRx) = match AcpConnection::spawn(&spec, cwd.map(Path::new), label) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.releaseSpec(&spec);
-                return Err(AcpError::unavailable(
-                    "ACP_SPAWN_FAILED",
-                    format!("启动官方 {label} 进程失败：{err}"),
-                ));
-            }
-        };
+        let (conn, inboundRx) = AcpConnection::spawn(&spec, cwd.map(Path::new), label).map_err(|err| {
+            AcpError::unavailable(
+                "ACP_SPAWN_FAILED",
+                format!("启动官方 {label} 进程失败：{err}"),
+            )
+        })?;
+        guard.setConn(conn.clone());
 
         if let Some(ticket) = &spec.ticket
             && let Some(entry) = self.routers.lock().get_mut(ticket)
@@ -1336,13 +1372,12 @@ impl AcpHub {
                 Some(initTimeout),
             )
             .await
-            .map_err(|err| {
-                spawnShutdown(conn.clone());
-                self.rpcError("ACP_INIT_FAILED", err)
-            })?;
+            .map_err(|err| self.rpcError("ACP_INIT_FAILED", err))?;
 
-        // 进程已就绪，临时文件（覆盖层等）不再需要。
-        removeCleanupFiles(&spec);
+        // 进程已就绪，解除守卫并删除临时文件（覆盖层等）。
+        if let Some(doneSpec) = guard.disarm() {
+            removeCleanupFiles(&doneSpec);
+        }
 
         let parsed = parseInitializeResult(&initRes);
         {
