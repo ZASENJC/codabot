@@ -521,94 +521,79 @@
         </div>
         </section>
 
-        <!-- 桌面停靠右栏（位于共用底板内，自带圆角分割底板） -->
-        <template v-if="!effectiveNarrow">
-          <div
-            class="columnResizer right"
-            :class="{ active: resizingSide === 'right', isCollapsed: rightResizerHidden }"
-            role="separator"
-            aria-orientation="vertical"
-            :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
-            :aria-valuemin="minRightSlotWidth"
-            :aria-valuemax="maxRightWidth"
-            :aria-valuenow="effectiveColumnWidths.right"
-            :aria-hidden="rightResizerHidden || undefined"
-            :tabindex="rightResizerHidden ? -1 : 0"
-            :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
-            @pointerdown="onResizerPointerDown('right', $event)"
-            @pointermove="onResizerPointerMove"
-            @pointerup="finishResize"
-            @pointercancel="finishResize"
-            @lostpointercapture="finishResize()"
-            @dblclick="resetColumnWidth('right')"
-            @keydown="onResizerKeydown('right', $event)" />
-          <div
-            ref="rightDockRef"
-            class="rightDockWrap"
-            :class="{ isCollapsed: rightDockHidden }"
-            :style="rightDockStyle"
-            :inert="rightDockHidden || undefined"
-            :aria-hidden="rightDockHidden || undefined">
-            <div class="dockInner rightSplitPlate" :style="rightDockInnerStyle">
+        <!-- 桌面停靠右栏（位于共用底板内，自带圆角分割底板；跨 1100px 断点与窄屏抽屉共保活同一检视实例） -->
+        <div
+          v-show="!effectiveNarrow"
+          class="columnResizer right"
+          :class="{ active: resizingSide === 'right', isCollapsed: rightResizerHidden }"
+          role="separator"
+          aria-orientation="vertical"
+          :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
+          :aria-valuemin="minRightSlotWidth"
+          :aria-valuemax="maxRightWidth"
+          :aria-valuenow="effectiveColumnWidths.right"
+          :aria-hidden="rightResizerHidden || undefined"
+          :tabindex="rightResizerHidden ? -1 : 0"
+          :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
+          @pointerdown="onResizerPointerDown('right', $event)"
+          @pointermove="onResizerPointerMove"
+          @pointerup="finishResize"
+          @pointercancel="finishResize"
+          @lostpointercapture="finishResize()"
+          @dblclick="resetColumnWidth('right')"
+          @keydown="onResizerKeydown('right', $event)" />
+        <div
+          v-show="!effectiveNarrow"
+          ref="rightDockRef"
+          class="rightDockWrap"
+          :class="{ isCollapsed: rightDockHidden }"
+          :style="rightDockStyle"
+          :inert="rightDockHidden || undefined"
+          :aria-hidden="rightDockHidden || undefined">
+          <div class="dockInner rightSplitPlate" :style="rightDockInnerStyle">
+            <Teleport defer :to="narrowDrawerSlotRef" :disabled="!effectiveNarrow || !narrowDrawerSlotRef">
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
                 v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
                 :browserTabOpen="browserTabOpen"
-                :browserActive="appMode === 'harness' && !rightDockHidden"
+                :browserActive="appMode === 'harness' && (effectiveNarrow ? rightDrawerOpen : !rightDockHidden)"
                 :browserAttention="browserAttention"
                 :browserControl="browserControl"
                 :browserRunning="browserRunning"
                 :canSwap="!effectiveNarrow"
-                :swapped="centerRightSwapped"
+                :swapped="!effectiveNarrow && centerRightSwapped"
                 :canMaximize="!effectiveNarrow"
                 :maximized="!effectiveNarrow && inspectorMaximized"
-                :chatDrawerOpen="maximizedChatOpen"
+                :chatDrawerOpen="!effectiveNarrow && maximizedChatOpen"
                 :streaming="isAnySessionRunning"
                 :reserveLeft="inspectorReserveLeft"
                 :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
-                windowDrag
+                :closable="effectiveNarrow"
+                :windowDrag="!effectiveNarrow"
                 @closeBrowserTab="closeBrowserTab"
+                @collapse="collapseRight"
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
                 @gitSummary="onGitSummary" />
-            </div>
+            </Teleport>
           </div>
-        </template>
+        </div>
       </div>
 
-      <!-- 窄屏右侧抽屉 -->
-      <template v-if="effectiveNarrow">
-        <transition name="harnessDrawerRight">
-          <div
-            v-if="rightDrawerOpen"
-            class="drawerBackdrop right"
-            role="presentation"
-            @click.self="rightDrawerOpen = false">
-            <div class="drawerSheet right" role="dialog" aria-label="代码文件与变更检视抽屉">
-              <harnessInspectorPanel
-                ref="rightInspectorRef"
-                v-model:activeTab="inspectorTab"
-                v-model:browserSessionId="browserTabSessionId"
-                :directory="displayDirectory"
-                :browserTabOpen="browserTabOpen"
-                :browserActive="appMode === 'harness' && rightDrawerOpen"
-                :browserAttention="browserAttention"
-                :browserControl="browserControl"
-                :browserRunning="browserRunning"
-                :streaming="isAnySessionRunning"
-                :isGuidePreview="isGuidePreview && !currentDirectory"
-                closable
-                @closeBrowserTab="closeBrowserTab"
-                @collapse="rightDrawerOpen = false"
-                @gitSummary="onGitSummary" />
-            </div>
-          </div>
-        </transition>
-      </template>
+      <!-- 窄屏右侧抽屉（常驻挂载以保留 Teleport 目标节点，收起时不卸载面板） -->
+      <transition name="harnessDrawerRight">
+        <div
+          v-show="effectiveNarrow && rightDrawerOpen"
+          class="drawerBackdrop right"
+          role="presentation"
+          @click.self="void closeRightDrawer()">
+          <div ref="narrowDrawerSlotRef" class="drawerSheet right" role="dialog" aria-label="代码文件与变更检视抽屉" />
+        </div>
+      </transition>
     </div>
 
     <!-- 空态：尚未打开任何工程文件夹。左侧是顶栏 + 居中引导，右侧是与工作区右栏同形制的远程侧边栏卡片（同一套外边距） -->
@@ -1424,6 +1409,7 @@ const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
+const narrowDrawerSlotRef = ref<HTMLElement>();
 const inspectorMaximized = ref(false);
 const maximizedChatOpen = ref(false);
 
@@ -1780,12 +1766,40 @@ function toggleInspectorMaximize() {
   }
 }
 
+let pendingRightDrawerConfirm: Promise<boolean> | null = null;
+async function closeRightDrawer(): Promise<boolean> {
+  if (!rightDrawerOpen.value) return true;
+  if (!rightInspectorRef.value?.isDirty()) {
+    rightDrawerOpen.value = false;
+    return true;
+  }
+  if (!pendingRightDrawerConfirm) {
+    pendingRightDrawerConfirm = confirmDialog
+      .confirm("右侧文件编辑器存在未保存修改，收起抽屉前建议先保存，是否继续收起？", "收起检视抽屉", {
+        type: "warning",
+        confirmButtonText: "继续收起",
+        cancelButtonText: "取消",
+      })
+      .then(() => true, () => false)
+      .finally(() => {
+        pendingRightDrawerConfirm = null;
+      });
+  }
+  const confirmed = await pendingRightDrawerConfirm;
+  if (!confirmed) return false;
+  rightDrawerOpen.value = false;
+  return true;
+}
+
 function toggleLeftSidebar() {
   if (effectiveNarrow.value) {
     if (leftDrawerOpen.value) {
       leftDrawerOpen.value = false;
+    } else if (rightDrawerOpen.value) {
+      void closeRightDrawer().then(ok => {
+        if (ok && effectiveNarrow.value) leftDrawerOpen.value = true;
+      });
     } else {
-      rightDrawerOpen.value = false;
       leftDrawerOpen.value = true;
     }
     return;
@@ -2129,7 +2143,7 @@ watch(
 // 收起右栏：放大态一并还原，免得收起后仍铺满。
 function collapseRight() {
   if (effectiveNarrow.value) {
-    rightDrawerOpen.value = false;
+    void closeRightDrawer();
     return;
   }
   inspectorMaximized.value = false;
@@ -2552,9 +2566,9 @@ function focusActiveInput() {
 
 async function onNewChat() {
   if (!currentDirectory.value) return;
+  if (effectiveNarrow.value && rightDrawerOpen.value && !(await closeRightDrawer())) return;
   searchModalVisible.value = false;
   leftDrawerOpen.value = false;
-  rightDrawerOpen.value = false;
   subAgentsVisible.value = false;
   editingTitle.value = false;
   if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
@@ -3190,6 +3204,8 @@ function isPageActive(): boolean {
 
 const spaceEditableSelector =
   "input, textarea, select, video, audio, [contenteditable=''], [contenteditable='true'], [role='textbox'], [role='combobox'], [role='slider'], [role='checkbox'], [role='switch'], [role='radio'], [role='menuitem'], [role='option'], .cm-editor, .monaco-editor, .xterm";
+const escEditableSelector =
+  "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='textbox'], .cm-editor, .monaco-editor, .xterm";
 const spaceKeyboardControlSelector = "button, a[href], summary, [role='tab'], [role='button']";
 const activeOverlaySelector =
   ".modalDialogOverlay, .el-overlay-dialog, .el-message-box, .dropdownMenuSurface, .popoverSurface, .selectPopper, .mentionOverlay";
@@ -3242,12 +3258,23 @@ function onWindowKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.key !== "Escape") return;
+  if (
+    event.defaultPrevented
+    || event.isComposing
+    || searchModalVisible.value
+    || settingsVisible.value
+    || hasVisibleOverlay()
+  ) {
+    return;
+  }
   if (inspectorMaximized.value && maximizedChatOpen.value) {
     maximizedChatOpen.value = false;
     return;
   }
   if (rightDrawerOpen.value) {
-    rightDrawerOpen.value = false;
+    const target = (event.target instanceof Element ? event.target : document.activeElement) as Element | null;
+    if (target?.closest(escEditableSelector)) return;
+    void closeRightDrawer();
     return;
   }
   if (leftDrawerOpen.value) {
@@ -3519,6 +3546,14 @@ watch(appMode, (mode, prev) => {
     if (prev === "harness" && pendingNewsDraft?.value) {
       pendingNewsDraft.value = undefined;
     }
+  }
+});
+
+watch(effectiveNarrow, narrow => {
+  if (!narrow) {
+    if (rightDrawerOpen.value) rightCollapsed.value = false;
+    rightDrawerOpen.value = false;
+    leftDrawerOpen.value = false;
   }
 });
 
