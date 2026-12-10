@@ -177,7 +177,7 @@
           @openPaperPage="(slug, page) => emit('openPaper', slug, page)"
           @requestRewrite="handleRequestRewrite"
           @requestRoundtableCritique="payload => emit('requestRoundtableCritique', { path: item!.path, ...payload })"
-          @quoteSelection="payload => emit('quoteSelection', { path: item!.path, kind: item!.kind, title: parsed.frontmatter?.title || item!.title || item!.slug, text: payload.text })">
+          @quoteSelection="payload => emit('quoteSelection', { path: item!.path, kind: item!.kind, title: parsed.frontmatter?.title || item!.title || item!.slug, text: payload.text, ...(payload.comment ? { comment: payload.comment } : {}) })">
           <template #suggestionActions>
             <button
               v-if="isDocxExt && !readOnlyOriginal"
@@ -243,7 +243,7 @@ const emit = defineEmits<{
   switchDocument: [item: ScienceMarkdownItem];
   requestRewrite: [payload: { path: string; selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
   requestRoundtableCritique: [payload: { path: string; selectedText: string }];
-  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string }];
+  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string; comment?: string }];
   saved: [];
 }>();
 

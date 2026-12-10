@@ -7,63 +7,77 @@ import type {
   AcpSetConfigResponse,
   AcpSettingsUpdateRequest,
   AcpStatusResponse,
+  AcpVendor,
   HarnessAccountQuota,
 } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 
 // 外部 ACP 内核路由封装：路径相对 `/api/harness/acp`，请求头与信封由宿主 `acp` 桥处理。
-const req = <T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal) =>
-  useHost().acp.request<T>(method, path, body, signal);
+// 每个供应商（`agy` / `dsh`）一套：所有请求（含事件流）都带查询参数 `vendor`，由后端选对应的中枢；路径已有查询参数时用 `&` 接上。
+export function createAcpApi(vendor: AcpVendor) {
+  const withVendor = (path: string) => `${path}${path.includes("?") ? "&" : "?"}vendor=${vendor}`;
+  const req = <T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal) =>
+    useHost().acp.request<T>(method, withVendor(path), body, signal);
+  const sessionPath = (sessionId: string, action: string) => `/sessions/${encodeURIComponent(sessionId)}/${action}`;
 
-export const fetchAcpStatus = (connect = true, signal?: AbortSignal) =>
-  req<AcpStatusResponse>("GET", `/status?connect=${connect ? "1" : "0"}`, undefined, signal);
+  return {
+    fetchAcpStatus: (connect = true, signal?: AbortSignal) =>
+      req<AcpStatusResponse>("GET", `/status?connect=${connect ? "1" : "0"}`, undefined, signal),
 
-export const fetchAcpUsage = (force = false, signal?: AbortSignal) =>
-  req<HarnessAccountQuota>("GET", `/usage${force ? "?force=1" : ""}`, undefined, signal);
+    fetchAcpUsage: (force = false, signal?: AbortSignal) =>
+      req<HarnessAccountQuota>("GET", `/usage${force ? "?force=1" : ""}`, undefined, signal),
 
-export const updateAcpSettings = (patch: AcpSettingsUpdateRequest) =>
-  req<AcpStatusResponse>("PATCH", "/settings", patch);
+    updateAcpSettings: (patch: AcpSettingsUpdateRequest) =>
+      req<AcpStatusResponse>("PATCH", "/settings", patch),
 
-export const triggerAcpAuth = (methodId: string) =>
-  req<AcpAuthResponse>("POST", "/auth", { methodId });
+    triggerAcpAuth: (methodId: string) =>
+      req<AcpAuthResponse>("POST", "/auth", { methodId }),
 
-export const logoutAcp = () =>
-  req<AcpStatusResponse>("POST", "/logout", {});
+    logoutAcp: () =>
+      req<AcpStatusResponse>("POST", "/logout", {}),
 
-export const listAcpSessions = (directory: string, limit?: number, signal?: AbortSignal) =>
-  req<AcpListSessionsResponse>(
-    "POST",
-    "/sessions/list",
-    limit === undefined ? { directory } : { directory, limit },
-    signal,
-  );
+    listAcpSessions: (directory: string, limit?: number, signal?: AbortSignal) =>
+      req<AcpListSessionsResponse>(
+        "POST",
+        "/sessions/list",
+        limit === undefined ? { directory } : { directory, limit },
+        signal,
+      ),
 
-export const createAcpSession = (directory: string) =>
-  req<AcpSessionDetail>("POST", "/sessions/create", { directory });
+    createAcpSession: (directory: string) =>
+      req<AcpSessionDetail>("POST", "/sessions/create", { directory }),
 
-export const openAcpSession = (directory: string, sessionId: string, mode: "load" | "resume" = "load") =>
-  req<AcpSessionDetail>("POST", "/sessions/open", { directory, sessionId, mode });
+    openAcpSession: (directory: string, sessionId: string, mode: "load" | "resume" = "load") =>
+      req<AcpSessionDetail>("POST", "/sessions/open", { directory, sessionId, mode }),
 
-export const closeAcpSession = (sessionId: string) =>
-  req<{ ok: true }>("POST", "/sessions/close", { sessionId });
+    closeAcpSession: (sessionId: string) =>
+      req<{ ok: true }>("POST", "/sessions/close", { sessionId }),
 
-export const setAcpConfigOption = (sessionId: string, configId: string, value: string) =>
-  req<AcpSetConfigResponse>("POST", `/sessions/${encodeURIComponent(sessionId)}/config`, { configId, value });
+    setAcpConfigOption: (sessionId: string, configId: string, value: string) =>
+      req<AcpSetConfigResponse>("POST", sessionPath(sessionId, "config"), { configId, value }),
 
-export const sendAcpPrompt = (sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) =>
-  req<AcpPromptResponse>("POST", `/sessions/${encodeURIComponent(sessionId)}/prompt`, { text, attachments });
+    // 让后端重算该会话的模型目录（`dsh` 的 Coda 模型随登录与供应商变化）；结果经 `acp.session.updated` 推回，非 `dsh` 返回 404。
+    refreshAcpModels: (sessionId: string) =>
+      req<{ ok: true }>("POST", sessionPath(sessionId, "models/refresh"), {}),
 
-export const cancelAcpTurn = (sessionId: string) =>
-  req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(sessionId)}/cancel`, {});
+    sendAcpPrompt: (sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) =>
+      req<AcpPromptResponse>("POST", sessionPath(sessionId, "prompt"), { text, attachments }),
 
-export const replyAcpPermission = (sessionId: string, requestId: string, optionId?: string, cancelled?: boolean) =>
-  req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(sessionId)}/permission`, { requestId, optionId, cancelled });
+    cancelAcpTurn: (sessionId: string) =>
+      req<{ ok: true }>("POST", sessionPath(sessionId, "cancel"), {}),
 
-export const replyAcpElicit = (sessionId: string, requestId: string, action: "accept" | "decline" | "cancel", content?: unknown) =>
-  req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(sessionId)}/elicit`, { requestId, action, content });
+    replyAcpPermission: (sessionId: string, requestId: string, optionId?: string, cancelled?: boolean) =>
+      req<{ ok: true }>("POST", sessionPath(sessionId, "permission"), { requestId, optionId, cancelled }),
 
-export const forkAcpSession = (sessionId: string) =>
-  req<AcpSessionDetail>("POST", `/sessions/${encodeURIComponent(sessionId)}/fork`, {});
+    replyAcpElicit: (sessionId: string, requestId: string, action: "accept" | "decline" | "cancel", content?: unknown) =>
+      req<{ ok: true }>("POST", sessionPath(sessionId, "elicit"), { requestId, action, content }),
 
-export const streamAcpEvents = (onEvent: (event: unknown) => void, signal: AbortSignal) =>
-  useHost().acp.stream("/events", onEvent, signal);
+    forkAcpSession: (sessionId: string) =>
+      req<AcpSessionDetail>("POST", sessionPath(sessionId, "fork"), {}),
+
+    streamAcpEvents: (onEvent: (event: unknown) => void, signal: AbortSignal) =>
+      useHost().acp.stream(withVendor("/events"), onEvent, signal),
+  };
+}
+
+export type AcpApi = ReturnType<typeof createAcpApi>;

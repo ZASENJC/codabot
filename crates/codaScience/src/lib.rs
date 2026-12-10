@@ -55,11 +55,13 @@ pub use prompts::{scienceSystemPromptGuidelines, scienceSystemPromptText, vision
 pub use roundtable::{
     ActiveRoundtableHandle, ChatMessage, ChatRequest, ChatResponse, ChatStreamCallback,
     ChatStreamDelta, FollowUpRecord, ModeratorConfig, PeerVoteItem, PinnedReference,
-    RoundtableCoordinator, RoundtableEvent, RoundtablePresetInfo, RoundtablePresetSlot,
-    RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig, SaveKnowledgeCardRequest,
-    SaveKnowledgeCardResult, ScienceChatClient, SeatOutputRecord, SteeringReceipt, SteeringRecord,
-    VoteStance, buildPinnedContext, listRoundtableSessions, loadRoundtableSession,
-    parseSteeringInput, roundtablePresets, saveKnowledgeCard, validateRoundtableConfig,
+    RoundtableCoordinator, RoundtableEvent, RoundtableIterationRecord, RoundtableOpeningMode,
+    RoundtablePresetInfo, RoundtablePresetSlot, RoundtableRoundRecord, RoundtableRunRequest,
+    RoundtableSeatConfig, SaveKnowledgeCardRequest, SaveKnowledgeCardResult, ScienceChatClient,
+    SeatOutputRecord, SteeringReceipt, SteeringRecord, VoteStance, buildPinnedContext,
+    listRoundtableSessions, loadRoundtableSession, maxRoundtableIterations,
+    maxWorkflowInstructionsChars, parseSteeringInput, roundtablePresets, saveKnowledgeCard,
+    validateRoundtableConfig,
 };
 pub use sources::{
     AcademicSource, PaperCandidate, SnowballMode, SourceSearchQuery, SourceSearchResult,

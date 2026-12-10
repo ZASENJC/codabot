@@ -5,30 +5,54 @@
         v-if="current"
         ref="menuRef"
         class="harnessSelectionQuoteMenu"
-        role="toolbar"
-        aria-label="选中内容操作"
+        role="dialog"
+        aria-label="引用回复气泡"
         data-coda-floating-surface="1"
         :data-placement="placement"
         :style="{ left: `${position.left}px`, top: `${position.top}px` }"
-        @pointerdown.prevent
-        @mousedown.prevent>
-        <button type="button" class="quoteReplyAction" aria-label="引用回复" @click="triggerQuote">
-          <icon-quote :size="14" aria-hidden="true" />
-          <span>引用回复</span>
-        </button>
+        @pointerdown.stop="onMenuPointerDown"
+        @mousedown.stop
+        @focusout="onMenuFocusOut">
+        <div class="quoteBubbleExcerpt" :title="current.item.text" @click="focusReplyInput">
+          <span class="quoteExcerptBar" aria-hidden="true" />
+          <span class="quoteExcerptText">{{ excerptPreview }}</span>
+        </div>
+        <div class="quoteBubbleInputRow">
+          <textarea
+            ref="inputRef"
+            v-model="replyText"
+            rows="1"
+            class="quoteBubbleInput"
+            placeholder="回复这段内容…"
+            aria-label="针对选中内容的回复"
+            @focus="onInputFocus"
+            @blur="onInputBlur"
+            @input="onInputChange"
+            @keydown="onInputKeydown" />
+          <button
+            type="button"
+            class="quoteCommitBtn"
+            :class="{ hasReply: Boolean(replyText.trim()) }"
+            :aria-label="commitLabel"
+            :title="commitLabel"
+            @mousedown.prevent
+            @click="commitQuote">
+            <icon-message-circle-plus :size="18" stroke="1.75" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </transition>
   </teleport>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
-import { IconQuote } from "@tabler/icons-vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { IconMessageCirclePlus } from "@tabler/icons-vue";
 import type { HarnessQuoteItem } from "../host";
 import { createQuoteItem, extractRangeQuoteText, quoteSkipContainerSelector } from "./quoteReply";
 
 // 监听 Harness 中栏会话区域（含内置 codacli、本机 ACP 与远程 TUI）的文本选区，
-// 浮现紧凑「引用回复」胶囊，点击后将选区片段交由当前内核挂入输入框引用托盘。
+// 直接在选中位置浮现内联引用回复气泡，供用户输入一一对应回复并添加到输入框引用列表。
 const props = defineProps<{
   root?: HTMLElement;
   active?: boolean;
@@ -36,7 +60,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  quote: [item: HarnessQuoteItem];
+  quote: [item: HarnessQuoteItem, done?: (accepted: boolean) => void];
 }>();
 
 type ActiveSelection = {
@@ -48,16 +72,45 @@ type ActiveSelection = {
 
 const skipSelector = `${quoteSkipContainerSelector}, input, textarea, [contenteditable="true"]`;
 const innerScrollSelector = ".terminalOutput, .diffBody, .dataPre";
+const anchorHighlightName = "coda-harness-quote-anchor";
 
 const menuGap = 10;
 const viewportMargin = 8;
 
 const current = shallowRef<ActiveSelection | null>(null);
 const menuRef = ref<HTMLElement>();
+const inputRef = ref<HTMLTextAreaElement>();
+const replyText = ref("");
+const editing = ref(false);
 const position = reactive({ left: 0, top: 0 });
 const placement = ref<"top" | "bottom">("top");
 let placeFrame: number | null = null;
 let refreshFrame: number | null = null;
+let blurFrame: number | null = null;
+let interacting = false;
+let committing = false;
+
+const excerptPreview = computed(() => current.value?.item.text.replace(/\s+/g, " ").trim() ?? "");
+const commitLabel = computed(() =>
+  replyText.value.trim() ? "添加到引用列表（Enter）" : "仅添加引用（Enter）",
+);
+
+function setAnchorHighlight(range: Range | null) {
+  if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
+  try {
+    const registry = CSS.highlights as Map<string, unknown> & { delete(name: string): boolean; set(name: string, value: unknown): unknown };
+    if (!range) {
+      registry.delete(anchorHighlightName);
+      return;
+    }
+    const HighlightCtor = (globalThis as { Highlight?: new (...ranges: AbstractRange[]) => unknown }).Highlight;
+    if (typeof HighlightCtor === "function") {
+      registry.set(anchorHighlightName, new HighlightCtor(range));
+    }
+  } catch {
+    // 浏览器不支持 Custom Highlight 时静默退回，不影响功能。
+  }
+}
 
 function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement;
@@ -85,9 +138,25 @@ function inferSourceLabel(range: Range): string {
   return "引用自对话";
 }
 
+function inferSourceMessageId(range: Range): string | undefined {
+  const startId = elementOf(range.startContainer)?.closest<HTMLElement>("[data-quote-message-id]")?.dataset.quoteMessageId;
+  const endId = elementOf(range.endContainer)?.closest<HTMLElement>("[data-quote-message-id]")?.dataset.quoteMessageId;
+  return startId && startId === endId ? startId : undefined;
+}
+
+function isRootVisible(root: HTMLElement | undefined): root is HTMLElement {
+  return Boolean(
+    root
+    && root.isConnected
+    && root.getClientRects().length
+    && !root.closest("[inert]")
+    && getComputedStyle(root).visibility !== "hidden",
+  );
+}
+
 function readSelection(): ActiveSelection | null {
   const root = props.root;
-  if (!props.active || !root || !root.isConnected || !root.getClientRects().length || root.closest("[inert]")) {
+  if (!props.active || !isRootVisible(root)) {
     return null;
   }
   const selection = window.getSelection();
@@ -111,7 +180,7 @@ function readSelection(): ActiveSelection | null {
     scrollBox,
     innerScrollBox,
     range: range.cloneRange(),
-    item: createQuoteItem(text, inferSourceLabel(range), truncated),
+    item: createQuoteItem(text, inferSourceLabel(range), truncated, undefined, inferSourceMessageId(range)),
   };
 }
 
@@ -130,8 +199,7 @@ function place() {
   if (!active || !menu) return;
   if (
     !props.active
-    || !props.root?.isConnected
-    || !props.root.getClientRects().length
+    || !isRootVisible(props.root)
     || !active.range.startContainer.isConnected
     || !active.range.endContainer.isConnected
     || (active.innerScrollBox && !active.innerScrollBox.isConnected)
@@ -144,7 +212,7 @@ function place() {
   const boxRect = active.innerScrollBox
     ? intersectRect(outerRect, active.innerScrollBox.getBoundingClientRect())
     : outerRect;
-  if (
+  const outOfView = (
     (!rect.width && !rect.height)
     || !boxRect.width
     || !boxRect.height
@@ -152,16 +220,19 @@ function place() {
     || rect.top > boxRect.bottom
     || rect.right < boxRect.left
     || rect.left > boxRect.right
-  ) {
-    hide();
-    return;
+  );
+  if (outOfView) {
+    if (!replyText.value.trim()) {
+      hide();
+      return;
+    }
   }
-  const width = menu.offsetWidth || 96;
-  const height = menu.offsetHeight || 36;
-  const anchorTop = Math.max(rect.top, boxRect.top);
-  const anchorBottom = Math.min(rect.bottom, boxRect.bottom);
-  const anchorLeft = Math.max(rect.left, boxRect.left);
-  const anchorRight = Math.min(rect.right, boxRect.right);
+  const width = menu.offsetWidth || 340;
+  const height = menu.offsetHeight || 84;
+  const anchorTop = Math.min(Math.max(rect.top, boxRect.top), boxRect.bottom);
+  const anchorBottom = Math.max(Math.min(rect.bottom, boxRect.bottom), boxRect.top);
+  const anchorLeft = Math.min(Math.max(rect.left, boxRect.left), boxRect.right);
+  const anchorRight = Math.max(Math.min(rect.right, boxRect.right), boxRect.left);
 
   let top = anchorTop - height - menuGap;
   placement.value = "top";
@@ -171,7 +242,7 @@ function place() {
   }
   const centered = anchorLeft + (anchorRight - anchorLeft) / 2 - width / 2;
   position.left = Math.round(Math.min(Math.max(centered, viewportMargin), window.innerWidth - width - viewportMargin));
-  position.top = Math.round(top);
+  position.top = Math.round(Math.max(viewportMargin, top));
 }
 
 function schedulePlace() {
@@ -181,6 +252,11 @@ function schedulePlace() {
 
 function hide() {
   current.value = null;
+  replyText.value = "";
+  editing.value = false;
+  interacting = false;
+  committing = false;
+  setAnchorHighlight(null);
   if (placeFrame !== null) {
     cancelAnimationFrame(placeFrame);
     placeFrame = null;
@@ -189,17 +265,25 @@ function hide() {
     cancelAnimationFrame(refreshFrame);
     refreshFrame = null;
   }
+  if (blurFrame !== null) {
+    cancelAnimationFrame(blurFrame);
+    blurFrame = null;
+  }
 }
 
 async function refresh() {
   refreshFrame = null;
   const next = readSelection();
   if (!next) {
-    hide();
+    if (!editing.value && !interacting) hide();
     return;
   }
   current.value = next;
+  replyText.value = "";
+  editing.value = false;
+  setAnchorHighlight(null);
   await nextTick();
+  resetInputHeight();
   place();
 }
 
@@ -212,8 +296,87 @@ function insideMenu(target: EventTarget | null): boolean {
   return target instanceof Node && Boolean(menuRef.value?.contains(target));
 }
 
-function onPointerUp(event: PointerEvent) {
+function resetInputHeight() {
+  const el = inputRef.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 84)}px`;
+}
+
+function focusReplyInput() {
+  interacting = true;
+  inputRef.value?.focus();
+}
+
+function onMenuPointerDown() {
+  interacting = true;
+}
+
+function onInputFocus() {
+  editing.value = true;
+  interacting = false;
+  if (current.value) setAnchorHighlight(current.value.range);
+}
+
+function onInputBlur() {
+  editing.value = false;
+}
+
+function onMenuFocusOut(event: FocusEvent) {
+  if (!current.value || committing) return;
+  const nextTarget = event.relatedTarget as EventTarget | null;
+  if (nextTarget && insideMenu(nextTarget)) return;
+  if (blurFrame !== null) cancelAnimationFrame(blurFrame);
+  blurFrame = requestAnimationFrame(() => {
+    blurFrame = null;
+    if (!current.value || committing || interacting) return;
+    if (insideMenu(document.activeElement)) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) hide();
+  });
+}
+
+function onDocumentFocusIn(event: FocusEvent) {
+  if (!current.value || committing) return;
   if (insideMenu(event.target)) return;
+  hide();
+}
+
+function onInputChange() {
+  resetInputHeight();
+  schedulePlace();
+}
+
+function onInputKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    commitQuote();
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    hide();
+  }
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!current.value) return;
+  if (insideMenu(event.target)) {
+    interacting = true;
+    return;
+  }
+  hide();
+}
+
+function onPointerUp(event: PointerEvent) {
+  if (insideMenu(event.target)) {
+    interacting = false;
+    return;
+  }
+  interacting = false;
   scheduleRefresh();
 }
 
@@ -232,18 +395,33 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 function onSelectionChange() {
+  if (editing.value || interacting || insideMenu(document.activeElement)) return;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) {
     if (current.value) hide();
   }
 }
 
-function triggerQuote() {
+function commitQuote() {
   const active = current.value;
-  if (!active) return;
-  hide();
-  window.getSelection()?.removeAllRanges();
-  emit("quote", active.item);
+  if (!active || committing) return;
+  const cleanReply = replyText.value.trim();
+  const item: HarnessQuoteItem = cleanReply ? { ...active.item, reply: cleanReply } : { ...active.item };
+  committing = true;
+  let settled = false;
+  const finish = (accepted: boolean) => {
+    if (settled) return;
+    settled = true;
+    committing = false;
+    if (current.value !== active) return;
+    if (!accepted) {
+      inputRef.value?.focus();
+      return;
+    }
+    hide();
+    window.getSelection()?.removeAllRanges();
+  };
+  emit("quote", item, finish);
 }
 
 watch(
@@ -271,6 +449,8 @@ watch(
 );
 
 onMounted(() => {
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  document.addEventListener("focusin", onDocumentFocusIn, true);
   document.addEventListener("pointerup", onPointerUp);
   document.addEventListener("keyup", onKeyUp);
   document.addEventListener("keydown", onKeyDown, true);
@@ -283,6 +463,8 @@ onBeforeUnmount(() => {
   hide();
   rootObserver?.disconnect();
   rootObserver = undefined;
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+  document.removeEventListener("focusin", onDocumentFocusIn, true);
   document.removeEventListener("pointerup", onPointerUp);
   document.removeEventListener("keyup", onKeyUp);
   document.removeEventListener("keydown", onKeyDown, true);
@@ -293,50 +475,116 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
+:global(::highlight(coda-harness-quote-anchor)) {
+  background-color: color-mix(in srgb, var(--uiBrand) 26%, transparent);
+}
+
 .harnessSelectionQuoteMenu {
   position: fixed;
   z-index: var(--uiZPopover);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace2);
-  padding: var(--uiSpace4);
-  border-radius: var(--uiRadiusFull);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  width: min(352px, calc(100vw - 16px));
+  padding: var(--uiSpace10) var(--uiSpace12);
+  box-sizing: border-box;
+  border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
   box-shadow: var(--uiShadowFloat);
 
-  .quoteReplyAction {
-    display: inline-flex;
+  .quoteBubbleExcerpt {
+    display: flex;
     align-items: center;
-    gap: var(--uiSpace6);
-    height: var(--uiControlDense);
-    padding: 0 var(--uiSpace10);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    background: transparent;
-    color: var(--uiTextPrimary);
-    font: inherit;
-    font-size: var(--uiFontCaption);
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    user-select: none;
-    transition:
-      background-color var(--uiDurationFast) var(--uiEaseStandard),
-      transform var(--uiDurationInstant) var(--uiEaseStandard);
+    gap: var(--uiSpace8);
+    min-width: 0;
+    cursor: text;
 
-    &:hover {
-      background: var(--uiFillDefault);
+    .quoteExcerptBar {
+      width: 2px;
+      height: 15px;
+      flex-shrink: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBorderControl);
     }
 
-    &:active {
-      background: var(--uiFillStrong);
-      transform: scale(0.96);
+    .quoteExcerptText {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: none;
     }
+  }
 
-    &:focus-visible {
+  .quoteBubbleInputRow {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--uiSpace8);
+    min-width: 0;
+
+    .quoteBubbleInput {
+      flex: 1;
+      min-width: 0;
+      min-height: 24px;
+      max-height: 84px;
+      padding: 2px 0;
+      border: 0;
       outline: none;
-      background: var(--uiFocusPlate);
+      resize: none;
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      font-size: var(--uiFontControl);
+      line-height: var(--uiLineControl);
+      caret-color: var(--uiBrand);
+
+      &::placeholder {
+        color: var(--uiTextTertiary);
+      }
+    }
+
+    .quoteCommitBtn {
+      display: inline-flex;
+      flex-shrink: 0;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      cursor: pointer;
+      user-select: none;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &.hasReply {
+        color: var(--uiTextPrimary);
+      }
+
+      &:hover {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+      }
+
+      &:active {
+        background: var(--uiFillStrong);
+        transform: scale(0.94);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
+      }
     }
   }
 }
@@ -351,16 +599,16 @@ onBeforeUnmount(() => {
 .harnessQuotePop-enter-from,
 .harnessQuotePop-leave-to {
   opacity: 0;
-  transform: translateY(4px) scale(0.96);
+  transform: translateY(4px) scale(0.97);
 }
 
 .harnessSelectionQuoteMenu[data-placement="bottom"].harnessQuotePop-enter-from,
 .harnessSelectionQuoteMenu[data-placement="bottom"].harnessQuotePop-leave-to {
-  transform: translateY(-4px) scale(0.96);
+  transform: translateY(-4px) scale(0.97);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .harnessSelectionQuoteMenu .quoteReplyAction,
+  .harnessSelectionQuoteMenu .quoteBubbleInputRow .quoteCommitBtn,
   .harnessQuotePop-enter-active,
   .harnessQuotePop-leave-active {
     transition: none;

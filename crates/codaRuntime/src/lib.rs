@@ -50,6 +50,8 @@ pub mod remoteDesktop;
 pub mod executors;
 #[cfg(feature = "harness")]
 pub(crate) mod harnessToolkit;
+#[cfg(feature = "harness")]
+pub mod modelBridge;
 #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) mod browserToolkit;
 

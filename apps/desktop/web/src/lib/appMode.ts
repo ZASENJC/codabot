@@ -158,6 +158,8 @@ export type PendingHarnessPulseTarget = {
   terminalId?: string;
   approvalId?: string;
   requestId?: string;
+  /** ACP 条目所属的供应商（`agy` / `dsh`）。 */
+  vendor?: "agy" | "dsh";
 };
 
 // Science 或其他模块请求在 Coda Harness 中直接打开的目标目录；Harness 页面取走后清空。

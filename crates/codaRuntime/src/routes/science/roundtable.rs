@@ -20,7 +20,8 @@ use coda_contracts::RunOptionsThinkingLevel;
 use coda_science::{
     roundtable::{
         ModeratorConfig, PeerVoteItem, RoundtableCoordinator, RoundtableEvent,
-        RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig, VoteStance,
+        RoundtableOpeningMode, RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig,
+        SeatOutputRecord, VoteStance, maxRoundtableIterations, maxWorkflowInstructionsChars,
         roundtablePresets, validateRoundtableConfig,
     },
     workspace::nowIsoUtc,
@@ -121,14 +122,14 @@ fn parseDivergenceLines(lines: &[&str]) -> Option<Vec<Value>> {
     (!items.is_empty()).then_some(items)
 }
 
-pub(super) struct ModeratorSections {
-    pub consensus: Option<Vec<String>>,
-    pub divergences: Option<Vec<Value>>,
-    pub openQuestions: Option<Vec<String>>,
+struct ModeratorSections {
+    consensus: Option<Vec<String>>,
+    divergences: Option<Vec<Value>>,
+    openQuestions: Option<Vec<String>>,
 }
 
 /// 解析主持收束正文中的三大结构化章节，供前端 `moderatorStructured` 与历史回放共用。
-pub(super) fn parseModeratorSections(content: &str) -> ModeratorSections {
+fn parseModeratorSections(content: &str) -> ModeratorSections {
     #[derive(Clone, Copy)]
     enum Sec {
         None,
@@ -288,17 +289,100 @@ fn parseSeatsConfig(raw: Option<&Value>) -> Result<Vec<RoundtableSeatConfig>, Fa
     Ok(seats)
 }
 
-fn parseModeratorConfig(raw: Option<&Value>) -> Result<ModeratorConfig, Fail> {
-    let obj = raw
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalidField("moderator"))?;
+fn phaseToStage(phase: &str) -> &'static str {
+    match phase {
+        "critique" => "review",
+        "revise" => "revise",
+        "synthesis" => "synthesis",
+        _ => "blind",
+    }
+}
+
+fn isSeatStagePhase(phase: &str) -> bool {
+    matches!(phase, "blind" | "revise" | "critique")
+}
+
+fn parseOpeningMode(raw: Option<&Value>) -> Result<RoundtableOpeningMode, Fail> {
+    match raw {
+        None | Some(Value::Null) => Ok(RoundtableOpeningMode::Parallel),
+        Some(Value::String(s)) => match s.trim() {
+            "" | "parallel" => Ok(RoundtableOpeningMode::Parallel),
+            "sequential" => Ok(RoundtableOpeningMode::Sequential),
+            _ => Err(invalidField("openingMode")),
+        },
+        Some(_) => Err(invalidField("openingMode")),
+    }
+}
+
+fn parseBoolOpt(raw: Option<&Value>, default: bool, field: &'static str) -> Result<bool, Fail> {
+    match raw {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(v)) => Ok(*v),
+        Some(_) => Err(invalidField(field)),
+    }
+}
+
+fn parseMaxIterations(raw: Option<&Value>) -> Result<u8, Fail> {
+    match raw {
+        None | Some(Value::Null) => Ok(1),
+        Some(Value::Number(n)) => {
+            let Some(v) = n.as_u64() else {
+                return Err(invalidField("maxIterations"));
+            };
+            if !(1..=u64::from(maxRoundtableIterations)).contains(&v) {
+                return Err(invalidField("maxIterations"));
+            }
+            Ok(v as u8)
+        }
+        Some(_) => Err(invalidField("maxIterations")),
+    }
+}
+
+fn parseWorkflowInstructions(raw: Option<&Value>) -> Result<Option<String>, Fail> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() > maxWorkflowInstructionsChars {
+                Err(invalidField("workflowInstructions"))
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Some(_) => Err(invalidField("workflowInstructions")),
+    }
+}
+
+fn parseModeratorConfig(
+    raw: Option<&Value>,
+    enableSynthesis: bool,
+) -> Result<ModeratorConfig, Fail> {
+    let Some(val) = raw else {
+        return if enableSynthesis {
+            Err(invalidField("moderator"))
+        } else {
+            Ok(ModeratorConfig::default())
+        };
+    };
+    if val.is_null() {
+        return if enableSynthesis {
+            Err(invalidField("moderator"))
+        } else {
+            Ok(ModeratorConfig::default())
+        };
+    }
+    let obj = val.as_object().ok_or_else(|| invalidField("moderator"))?;
     let modelId = obj
         .get("modelId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalidField("moderator.modelId"))?
+        .unwrap_or("")
         .to_owned();
+    if enableSynthesis && modelId.is_empty() {
+        return Err(invalidField("moderator.modelId"));
+    }
     let customProviderId = obj
         .get("customProviderId")
         .and_then(Value::as_str)
@@ -313,19 +397,20 @@ fn parseModeratorConfig(raw: Option<&Value>) -> Result<ModeratorConfig, Fail> {
     })
 }
 
-fn roundRecordToMessage(
-    record: &RoundtableRoundRecord,
+fn seatsToUiJson(
     sessionSeats: &[RoundtableSeatConfig],
-    attachedQuotes: &[Value],
-) -> Value {
-    let seats: Vec<Value> = sessionSeats
+    proposals: &[SeatOutputRecord],
+    critiques: &[SeatOutputRecord],
+) -> Vec<Value> {
+    sessionSeats
         .iter()
         .map(|s| {
-            let blind = record.blindOutputs.iter().find(|b| b.seatId == s.seatId);
-            let critique = record.critiqueOutputs.iter().find(|c| c.seatId == s.seatId);
+            let blind = proposals.iter().find(|b| b.seatId == s.seatId);
+            let critique = critiques.iter().find(|c| c.seatId == s.seatId);
             let (voteStr, targets, reason) = critique
                 .map(|c| summarizeVote(&c.votes))
                 .unwrap_or((None, None, None));
+            let votes = critique.map(|c| c.votes.as_slice()).unwrap_or(&[]);
             json!({
                 "seatId": s.seatId,
                 "roleName": s.label,
@@ -340,9 +425,44 @@ fn roundRecordToMessage(
                 "reviewContent": critique.map(|c| c.content.clone()),
                 "vote": voteStr,
                 "voteReason": reason,
+                "votes": votes,
             })
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn roundRecordToMessage(
+    record: &RoundtableRoundRecord,
+    sessionSeats: &[RoundtableSeatConfig],
+    attachedQuotes: &[Value],
+) -> Value {
+    let finalSeats = seatsToUiJson(sessionSeats, &record.blindOutputs, &record.critiqueOutputs);
+    let iterationsJson: Vec<Value> = if record.iterations.is_empty() {
+        vec![json!({
+            "iteration": 1u8,
+            "consensusReached": record.converged,
+            "seats": finalSeats.clone(),
+        })]
+    } else {
+        record
+            .iterations
+            .iter()
+            .map(|it| {
+                json!({
+                    "iteration": it.iteration,
+                    "consensusReached": it.consensusReached,
+                    "seats": seatsToUiJson(sessionSeats, &it.proposals, &it.critiques),
+                })
+            })
+            .collect()
+    };
+    let completedIterations = if record.iterations.is_empty() {
+        record.completedIterations.max(1)
+    } else {
+        record
+            .completedIterations
+            .max(record.iterations.len() as u8)
+    };
     let steers: Vec<Value> = record
         .steerings
         .iter()
@@ -382,26 +502,48 @@ fn roundRecordToMessage(
             })
         })
         .collect();
-    let sec = parseModeratorSections(&record.synthesis);
+    let synthesisText = record.synthesis.as_deref().unwrap_or("");
+    let sec = if record.enableSynthesis && !synthesisText.is_empty() {
+        parseModeratorSections(synthesisText)
+    } else {
+        ModeratorSections {
+            consensus: None,
+            divergences: None,
+            openQuestions: None,
+        }
+    };
+    let moderatorStatus = if record.enableSynthesis {
+        "done"
+    } else {
+        "skipped"
+    };
     json!({
         "id": format!("rt-{}", record.roundId),
         "entryId": record.synthesisEntryId,
         "role": "roundtable",
-        "content": record.synthesis,
+        "content": synthesisText,
         "quotes": (!attachedQuotes.is_empty()).then_some(attachedQuotes),
         "roundtable": {
             "roundId": record.roundId,
             "entryId": record.synthesisEntryId,
             "status": "done",
+            "openingMode": record.openingMode,
             "enablePeerReview": record.enablePeerReview,
-            "seats": seats,
+            "enableSynthesis": record.enableSynthesis,
+            "maxIterations": record.maxIterations.max(1),
+            "stopOnConsensus": record.stopOnConsensus,
+            "workflowInstructions": record.workflowInstructions,
+            "completedIterations": completedIterations,
+            "converged": record.converged,
+            "iterations": iterationsJson,
+            "seats": finalSeats,
             "moderator": {
                 "modelId": record.moderator.modelId,
                 "thinkingLevel": record.moderator.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
-                "status": "done",
+                "status": moderatorStatus,
                 "thinking": record.synthesisThinking.clone().unwrap_or_default(),
                 "thinkingCollapsed": true,
-                "content": record.synthesis,
+                "content": synthesisText,
                 "consensus": sec.consensus,
                 "divergences": sec.divergences,
                 "openQuestions": sec.openQuestions,
@@ -427,32 +569,20 @@ struct PartialSeatTrack {
     reviewContent: Option<String>,
     vote: Option<String>,
     voteReason: Option<String>,
+    votes: Vec<PeerVoteItem>,
 }
 
-struct PartialTurnTrack {
-    roundId: String,
-    entryId: Option<String>,
-    stage: String,
-    enablePeerReview: bool,
+struct PartialIterationTrack {
+    iteration: u8,
+    consensusReached: bool,
     seats: Vec<PartialSeatTrack>,
-    modModelId: String,
-    modThinkingLevel: RunOptionsThinkingLevel,
-    modThinking: String,
-    modContent: String,
-    steers: Vec<Value>,
 }
 
-impl PartialTurnTrack {
-    fn new(
-        seats: &[RoundtableSeatConfig],
-        moderator: &ModeratorConfig,
-        enablePeerReview: bool,
-    ) -> Self {
+impl PartialIterationTrack {
+    fn new(iteration: u8, seats: &[RoundtableSeatConfig]) -> Self {
         Self {
-            roundId: format!("round-{}", Uuid::new_v4()),
-            entryId: None,
-            stage: "blind".to_owned(),
-            enablePeerReview,
+            iteration,
+            consensusReached: false,
             seats: seats
                 .iter()
                 .map(|s| PartialSeatTrack {
@@ -469,24 +599,14 @@ impl PartialTurnTrack {
                     reviewContent: None,
                     vote: None,
                     voteReason: None,
+                    votes: Vec::new(),
                 })
                 .collect(),
-            modModelId: moderator.modelId.clone(),
-            modThinkingLevel: moderator.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
-            modThinking: String::new(),
-            modContent: String::new(),
-            steers: Vec::new(),
         }
     }
 
-    fn toFailedMessage(
-        &self,
-        finalStatus: &str,
-        errMessage: Option<&str>,
-        attachedQuotes: &[Value],
-    ) -> Value {
-        let seats: Vec<Value> = self
-            .seats
+    fn seatsToJson(&self, finalStatus: &str) -> Vec<Value> {
+        self.seats
             .iter()
             .map(|s| {
                 let st = if matches!(s.status.as_str(), "pending" | "thinking" | "streaming") {
@@ -509,10 +629,120 @@ impl PartialTurnTrack {
                     "reviewContent": s.reviewContent,
                     "vote": s.vote,
                     "voteReason": s.voteReason,
+                    "votes": s.votes,
+                })
+            })
+            .collect()
+    }
+}
+
+struct PartialTurnTrack {
+    roundId: String,
+    entryId: Option<String>,
+    stage: String,
+    openingMode: RoundtableOpeningMode,
+    enablePeerReview: bool,
+    enableSynthesis: bool,
+    maxIterations: u8,
+    stopOnConsensus: bool,
+    workflowInstructions: Option<String>,
+    completedIterations: u8,
+    converged: bool,
+    seatTemplates: Vec<RoundtableSeatConfig>,
+    iterations: Vec<PartialIterationTrack>,
+    modModelId: String,
+    modThinkingLevel: RunOptionsThinkingLevel,
+    modThinking: String,
+    modContent: String,
+    steers: Vec<Value>,
+}
+
+impl PartialTurnTrack {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        seats: &[RoundtableSeatConfig],
+        moderator: &ModeratorConfig,
+        openingMode: RoundtableOpeningMode,
+        enablePeerReview: bool,
+        enableSynthesis: bool,
+        maxIterations: u8,
+        stopOnConsensus: bool,
+        workflowInstructions: Option<String>,
+    ) -> Self {
+        Self {
+            roundId: format!("round-{}", Uuid::new_v4()),
+            entryId: None,
+            stage: "blind".to_owned(),
+            openingMode,
+            enablePeerReview,
+            enableSynthesis,
+            maxIterations,
+            stopOnConsensus,
+            workflowInstructions,
+            completedIterations: 0,
+            converged: false,
+            seatTemplates: seats.to_vec(),
+            iterations: vec![PartialIterationTrack::new(1, seats)],
+            modModelId: moderator.modelId.clone(),
+            modThinkingLevel: moderator.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
+            modThinking: String::new(),
+            modContent: String::new(),
+            steers: Vec::new(),
+        }
+    }
+
+    fn ensureIterationMut(&mut self, iteration: u8) -> &mut PartialIterationTrack {
+        let iterNum = iteration.max(1);
+        if let Some(pos) = self.iterations.iter().position(|it| it.iteration == iterNum) {
+            return &mut self.iterations[pos];
+        }
+        self.iterations
+            .push(PartialIterationTrack::new(iterNum, &self.seatTemplates));
+        let last = self.iterations.len() - 1;
+        &mut self.iterations[last]
+    }
+
+    fn toFailedMessage(
+        &self,
+        finalStatus: &str,
+        errMessage: Option<&str>,
+        attachedQuotes: &[Value],
+    ) -> Value {
+        let iterationsJson: Vec<Value> = self
+            .iterations
+            .iter()
+            .map(|it| {
+                json!({
+                    "iteration": it.iteration,
+                    "consensusReached": it.consensusReached,
+                    "seats": it.seatsToJson(finalStatus),
                 })
             })
             .collect();
-        let sec = parseModeratorSections(&self.modContent);
+        let finalSeats = self
+            .iterations
+            .last()
+            .map(|it| it.seatsToJson(finalStatus))
+            .unwrap_or_default();
+        let sec = if self.enableSynthesis && !self.modContent.is_empty() {
+            parseModeratorSections(&self.modContent)
+        } else {
+            ModeratorSections {
+                consensus: None,
+                divergences: None,
+                openQuestions: None,
+            }
+        };
+        let modStatus = if self.enableSynthesis {
+            finalStatus
+        } else {
+            "skipped"
+        };
+        let modError = if self.enableSynthesis {
+            errMessage
+        } else {
+            None
+        };
         json!({
             "id": format!("rt-{}", self.roundId),
             "entryId": self.entryId,
@@ -523,19 +753,27 @@ impl PartialTurnTrack {
                 "roundId": self.roundId,
                 "entryId": self.entryId,
                 "status": finalStatus,
+                "openingMode": self.openingMode,
                 "enablePeerReview": self.enablePeerReview,
-                "seats": seats,
+                "enableSynthesis": self.enableSynthesis,
+                "maxIterations": self.maxIterations,
+                "stopOnConsensus": self.stopOnConsensus,
+                "workflowInstructions": self.workflowInstructions,
+                "completedIterations": self.completedIterations,
+                "converged": self.converged,
+                "iterations": iterationsJson,
+                "seats": finalSeats,
                 "moderator": {
                     "modelId": self.modModelId,
                     "thinkingLevel": self.modThinkingLevel,
-                    "status": finalStatus,
+                    "status": modStatus,
                     "thinking": self.modThinking,
                     "thinkingCollapsed": true,
                     "content": self.modContent,
                     "consensus": sec.consensus,
                     "divergences": sec.divergences,
                     "openQuestions": sec.openQuestions,
-                    "error": errMessage,
+                    "error": modError,
                 },
                 "steers": self.steers,
                 "followUps": [],
@@ -593,20 +831,29 @@ pub(super) async fn start(
     let sessionId = validateSessionId(sessionIdRaw)?;
     let prompt = trimmed(input, "prompt", 1, 128_000)?.to_owned();
     let seats = parseSeatsConfig(input.get("seats"))?;
-    let moderator = parseModeratorConfig(input.get("moderator"))?;
-    let enablePeerReview = input
-        .get("enablePeerReview")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let openingMode = parseOpeningMode(input.get("openingMode"))?;
+    let enablePeerReview = parseBoolOpt(input.get("enablePeerReview"), true, "enablePeerReview")?;
+    let enableSynthesis = parseBoolOpt(input.get("enableSynthesis"), true, "enableSynthesis")?;
+    let maxIterations = parseMaxIterations(input.get("maxIterations"))?;
+    let stopOnConsensus = parseBoolOpt(input.get("stopOnConsensus"), true, "stopOnConsensus")?;
+    let workflowInstructions = parseWorkflowInstructions(input.get("workflowInstructions"))?;
+    let moderator = parseModeratorConfig(input.get("moderator"), enableSynthesis)?;
     let (pinnedUi, pinnedCore) = parsePinnedRefs(input.get("pinnedRefs"));
     let attachedQuotes = parseAttachedQuotes(input.get("quotes"));
 
-    validateRoundtableConfig(&seats, &moderator).map_err(mapScienceError)?;
+    validateRoundtableConfig(
+        &seats,
+        &moderator,
+        enableSynthesis,
+        maxIterations,
+        workflowInstructions.as_deref(),
+    )
+    .map_err(mapScienceError)?;
 
     let isLocal = isDesktopLocalOwner(caller);
     if !isLocal
-        && (moderator.modelId.starts_with("custom:")
-            || moderator.customProviderId.is_some()
+        && ((enableSynthesis
+            && (moderator.modelId.starts_with("custom:") || moderator.customProviderId.is_some()))
             || seats
                 .iter()
                 .any(|s| s.modelId.starts_with("custom:") || s.customProviderId.is_some()))
@@ -639,7 +886,7 @@ pub(super) async fn start(
         .map_err(mapScienceError)?;
     let (eventTx, mut eventRx) = mpsc::unbounded_channel();
     let activeHandle = coordinator
-        .prepareActiveHandle(&seats, &moderator, eventTx)
+        .prepareActiveHandle(&seats, &moderator, enableSynthesis, eventTx)
         .map_err(mapScienceError)?;
 
     let cancel = CancellationToken::new();
@@ -682,47 +929,103 @@ pub(super) async fn start(
             .collect();
         let runSeats = seats.clone();
         let runMod = moderator.clone();
+        let trackWorkflowInstructions = workflowInstructions.clone();
 
         let txEvents = tx.clone();
         let runsEvents = runs.clone();
         let dirEvents = dir.clone();
         let sessEvents = sessionId.clone();
         let forwardTask = tokio::spawn(async move {
-            let mut partial = PartialTurnTrack::new(&runSeats, &runMod, enablePeerReview);
-            let mut seatStreamStarted: HashMap<(String, String), bool> = HashMap::new();
+            let mut partial = PartialTurnTrack::new(
+                &runSeats,
+                &runMod,
+                openingMode,
+                enablePeerReview,
+                enableSynthesis,
+                maxIterations,
+                stopOnConsensus,
+                trackWorkflowInstructions,
+            );
+            let mut seatStreamStarted: HashMap<(u8, String, String), bool> = HashMap::new();
 
             while let Some(ev) = eventRx.recv().await {
                 match ev {
-                    RoundtableEvent::RoundStarted { roundId, .. } => {
+                    RoundtableEvent::RoundStarted {
+                        roundId,
+                        openingMode,
+                        enablePeerReview,
+                        enableSynthesis,
+                        maxIterations,
+                        stopOnConsensus,
+                        ..
+                    } => {
                         partial.roundId = roundId.clone();
                         runsEvents.setRoundtableId(&dirEvents, &sessEvents, runUuid, &roundId);
                         sendNdjsonEvent(
                             &txEvents,
-                            &json!({ "type": "roundStarted", "roundId": roundId }),
+                            &json!({
+                                "type": "roundStarted",
+                                "roundId": roundId,
+                                "openingMode": openingMode,
+                                "enablePeerReview": enablePeerReview,
+                                "enableSynthesis": enableSynthesis,
+                                "maxIterations": maxIterations,
+                                "stopOnConsensus": stopOnConsensus,
+                            }),
                         );
                     }
-                    RoundtableEvent::PhaseChanged { phase } => {
-                        let stage = match phase.as_str() {
-                            "critique" => "review",
-                            "synthesis" => "synthesis",
-                            _ => "blind",
-                        };
+                    RoundtableEvent::PhaseChanged {
+                        phase,
+                        iteration,
+                        maxIterations,
+                    } => {
+                        let stage = phaseToStage(&phase);
                         partial.stage = stage.to_owned();
-                        sendNdjsonEvent(&txEvents, &json!({ "type": "stageChanged", "stage": stage }));
+                        partial.maxIterations = maxIterations;
+                        if stage != "synthesis" {
+                            let _ = partial.ensureIterationMut(iteration);
+                        }
+                        sendNdjsonEvent(
+                            &txEvents,
+                            &json!({
+                                "type": "stageChanged",
+                                "stage": stage,
+                                "iteration": iteration,
+                                "maxIterations": maxIterations,
+                            }),
+                        );
                     }
-                    RoundtableEvent::SeatStarted { phase, seatId, .. } => {
-                        if seatId != "moderator" && matches!(phase.as_str(), "blind" | "critique") {
-                            if let Some(s) = partial.seats.iter_mut().find(|s| s.seatId == seatId) {
+                    RoundtableEvent::SeatStarted {
+                        phase,
+                        iteration,
+                        seatId,
+                        ..
+                    } => {
+                        if seatId != "moderator" && isSeatStagePhase(&phase) {
+                            let stage = phaseToStage(&phase);
+                            if let Some(s) = partial
+                                .ensureIterationMut(iteration)
+                                .seats
+                                .iter_mut()
+                                .find(|s| s.seatId == seatId)
+                            {
                                 s.status = "thinking".to_owned();
                             }
                             sendNdjsonEvent(
                                 &txEvents,
-                                &json!({ "type": "seatStatus", "seatId": seatId, "status": "thinking" }),
+                                &json!({
+                                    "type": "seatStatus",
+                                    "seatId": seatId,
+                                    "status": "thinking",
+                                    "stage": stage,
+                                    "iteration": iteration,
+                                }),
                             );
                         }
                     }
                     RoundtableEvent::SeatDelta {
                         phase,
+                        iteration,
                         seatId,
                         kind,
                         delta,
@@ -741,10 +1044,14 @@ pub(super) async fn start(
                                     &json!({ "type": "moderatorText", "delta": delta }),
                                 );
                             }
-                        } else if matches!(phase.as_str(), "blind" | "critique") {
-                            let stage = if phase == "critique" { "review" } else { "blind" };
+                        } else if isSeatStagePhase(&phase) {
+                            let stage = phaseToStage(&phase);
                             if kind == "thinking" {
-                                if let Some(s) = partial.seats.iter_mut().find(|s| s.seatId == seatId)
+                                if let Some(s) = partial
+                                    .ensureIterationMut(iteration)
+                                    .seats
+                                    .iter_mut()
+                                    .find(|s| s.seatId == seatId)
                                 {
                                     if stage == "review" {
                                         s.reviewThinking
@@ -762,18 +1069,31 @@ pub(super) async fn start(
                                         "seatId": seatId,
                                         "delta": delta,
                                         "stage": stage,
+                                        "iteration": iteration,
                                     }),
                                 );
                             } else {
-                                let key = (stage.to_owned(), seatId.clone());
-                                if !seatStreamStarted.contains_key(&key) && stage == "blind" {
+                                let key = (iteration, stage.to_owned(), seatId.clone());
+                                if !seatStreamStarted.contains_key(&key)
+                                    && matches!(stage, "blind" | "revise")
+                                {
                                     seatStreamStarted.insert(key, true);
                                     sendNdjsonEvent(
                                         &txEvents,
-                                        &json!({ "type": "seatStatus", "seatId": seatId, "status": "streaming" }),
+                                        &json!({
+                                            "type": "seatStatus",
+                                            "seatId": seatId,
+                                            "status": "streaming",
+                                            "stage": stage,
+                                            "iteration": iteration,
+                                        }),
                                     );
                                 }
-                                if let Some(s) = partial.seats.iter_mut().find(|s| s.seatId == seatId)
+                                if let Some(s) = partial
+                                    .ensureIterationMut(iteration)
+                                    .seats
+                                    .iter_mut()
+                                    .find(|s| s.seatId == seatId)
                                 {
                                     if stage == "review" {
                                         s.reviewContent
@@ -791,6 +1111,7 @@ pub(super) async fn start(
                                         "seatId": seatId,
                                         "delta": delta,
                                         "stage": stage,
+                                        "iteration": iteration,
                                     }),
                                 );
                             }
@@ -798,20 +1119,26 @@ pub(super) async fn start(
                     }
                     RoundtableEvent::SeatCompleted {
                         phase,
+                        iteration,
                         seatId,
                         content,
                         thinking,
                         votes,
                         ..
                     } => {
-                        if matches!(phase.as_str(), "blind" | "critique") {
-                            let stage = if phase == "critique" { "review" } else { "blind" };
+                        if isSeatStagePhase(&phase) {
+                            let stage = phaseToStage(&phase);
                             let (voteStr, targets, reason) = if stage == "review" {
                                 summarizeVote(&votes)
                             } else {
                                 (None, None, None)
                             };
-                            if let Some(s) = partial.seats.iter_mut().find(|s| s.seatId == seatId) {
+                            if let Some(s) = partial
+                                .ensureIterationMut(iteration)
+                                .seats
+                                .iter_mut()
+                                .find(|s| s.seatId == seatId)
+                            {
                                 s.status = "done".to_owned();
                                 if stage == "review" {
                                     s.reviewThinking = thinking.clone();
@@ -819,6 +1146,7 @@ pub(super) async fn start(
                                     s.reviewTargetLabel = targets.clone();
                                     s.vote = voteStr.map(str::to_owned);
                                     s.voteReason = reason.clone();
+                                    s.votes = votes.clone();
                                 } else {
                                     s.thinking = thinking.clone().unwrap_or_default();
                                     s.content = content.clone();
@@ -832,6 +1160,7 @@ pub(super) async fn start(
                                         "seatId": seatId,
                                         "content": t,
                                         "stage": stage,
+                                        "iteration": iteration,
                                         "done": true,
                                     }),
                                 );
@@ -843,6 +1172,7 @@ pub(super) async fn start(
                                     "seatId": seatId,
                                     "content": content,
                                     "stage": stage,
+                                    "iteration": iteration,
                                     "targetLabel": targets,
                                     "done": true,
                                 }),
@@ -855,20 +1185,37 @@ pub(super) async fn start(
                                         "seatId": seatId,
                                         "vote": v,
                                         "reason": reason,
+                                        "iteration": iteration,
+                                        "votes": votes,
                                     }),
                                 );
                             }
                             sendNdjsonEvent(
                                 &txEvents,
-                                &json!({ "type": "seatStatus", "seatId": seatId, "status": "done" }),
+                                &json!({
+                                    "type": "seatStatus",
+                                    "seatId": seatId,
+                                    "status": "done",
+                                    "stage": stage,
+                                    "iteration": iteration,
+                                }),
                             );
                         }
                     }
                     RoundtableEvent::SeatFailed {
-                        seatId, message, ..
+                        phase,
+                        iteration,
+                        seatId,
+                        message,
                     } => {
                         if seatId != "moderator" {
-                            if let Some(s) = partial.seats.iter_mut().find(|s| s.seatId == seatId) {
+                            let stage = phaseToStage(&phase);
+                            if let Some(s) = partial
+                                .ensureIterationMut(iteration)
+                                .seats
+                                .iter_mut()
+                                .find(|s| s.seatId == seatId)
+                            {
                                 s.status = "error".to_owned();
                                 s.error = Some(message.clone());
                             }
@@ -878,10 +1225,35 @@ pub(super) async fn start(
                                     "type": "seatStatus",
                                     "seatId": seatId,
                                     "status": "error",
+                                    "stage": stage,
+                                    "iteration": iteration,
                                     "error": message,
                                 }),
                             );
                         }
+                    }
+                    RoundtableEvent::IterationCompleted {
+                        iteration,
+                        maxIterations,
+                        consensusReached,
+                        willContinue,
+                    } => {
+                        partial.completedIterations = iteration;
+                        partial.maxIterations = maxIterations;
+                        partial.ensureIterationMut(iteration).consensusReached = consensusReached;
+                        if consensusReached && (partial.stopOnConsensus || !willContinue) {
+                            partial.converged = true;
+                        }
+                        sendNdjsonEvent(
+                            &txEvents,
+                            &json!({
+                                "type": "iterationCompleted",
+                                "iteration": iteration,
+                                "maxIterations": maxIterations,
+                                "consensusReached": consensusReached,
+                                "willContinue": willContinue,
+                            }),
+                        );
                     }
                     RoundtableEvent::SteeringInjected {
                         id,
@@ -977,7 +1349,12 @@ pub(super) async fn start(
             prompt: promptForRoundtable,
             seats: seats.clone(),
             moderator,
+            openingMode,
             enablePeerReview,
+            enableSynthesis,
+            maxIterations,
+            stopOnConsensus,
+            workflowInstructions,
             pinnedReferences: pinnedCore,
         };
         let runOutcome = coordinator.runRound(req, &activeHandle, &taskCancel).await;
@@ -1006,25 +1383,52 @@ pub(super) async fn start(
         match runOutcome {
             Ok(record) => {
                 let entryId = record.synthesisEntryId.clone();
-                stored.messages.push(roundRecordToMessage(&record, &seats, &attachedQuotes));
+                let completedIterations = record.completedIterations;
+                let maxIter = record.maxIterations;
+                let converged = record.converged;
+                stored
+                    .messages
+                    .push(roundRecordToMessage(&record, &seats, &attachedQuotes));
                 let _ = tokio::task::spawn_blocking(move || {
                     saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                 })
                 .await;
                 sendNdjsonEvent(
                     &tx,
-                    &json!({ "type": "done", "cancelled": false, "entryId": entryId }),
+                    &json!({
+                        "type": "done",
+                        "cancelled": false,
+                        "entryId": entryId,
+                        "completedIterations": completedIterations,
+                        "maxIterations": maxIter,
+                        "converged": converged,
+                    }),
                 );
             }
             Err(err) if err.code == "CANCELLED" || taskCancel.is_cancelled() => {
+                let (completedIterations, converged) = partial
+                    .as_ref()
+                    .map(|p| (p.completedIterations, p.converged))
+                    .unwrap_or((0, false));
                 if let Some(p) = partial {
-                    stored.messages.push(p.toFailedMessage("cancelled", None, &attachedQuotes));
+                    stored
+                        .messages
+                        .push(p.toFailedMessage("cancelled", None, &attachedQuotes));
                     let _ = tokio::task::spawn_blocking(move || {
                         saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                     })
                     .await;
                 }
-                sendNdjsonEvent(&tx, &json!({ "type": "done", "cancelled": true }));
+                sendNdjsonEvent(
+                    &tx,
+                    &json!({
+                        "type": "done",
+                        "cancelled": true,
+                        "completedIterations": completedIterations,
+                        "maxIterations": maxIterations,
+                        "converged": converged,
+                    }),
+                );
             }
             Err(err) => {
                 if let Some(p) = partial {

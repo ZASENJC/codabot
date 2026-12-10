@@ -491,6 +491,12 @@
     font-size: 11px;
     color: var(--uiTextTertiary);
   }
+
+  // 菜单里只剩这一行提示（上面没有选项可分隔）时不画分隔线。
+  :global(.#{$p}OptionMenu .#{$p}OptionFoot.#{$p}OptionFootAlone) {
+    margin-top: 0;
+    border-top: 0;
+  }
 }
 
 // 减弱动效时，浮岛与抽屉不做过渡。

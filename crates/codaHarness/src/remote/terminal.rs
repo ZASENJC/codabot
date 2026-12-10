@@ -276,6 +276,17 @@ impl Terminal {
         self.viewOf(&self.state.lock())
     }
 
+    /// 给本机模型（vps* 工具输出）与授权卡用的标题：自动标题要么是默认名、要么由远端内容推出（会话切换后来源复位为
+    /// 默认时也可能仍是上一会话的远端标题），一律换回程序默认名；主人起的名照用。
+    pub(crate) fn agentTitle(&self) -> String {
+        let st = self.state.lock();
+        if st.autoTitle {
+            defaultTitle(st.agent.adapter, &self.terminalId)
+        } else {
+            st.title.clone()
+        }
+    }
+
     fn viewOf(&self, st: &TermState) -> TerminalView {
         let (cols, rows) = st.screen.size();
         TerminalView {
@@ -394,7 +405,14 @@ impl Terminal {
 
     /// 按来源优先级刷新自动生成的终端标签名（仅对未手工命名的终端生效；切回普通 shell 时仍由 `setAgent` 恢复默认名）。
     pub(crate) fn setSessionTitleWith(&self, title: &str, source: TitleSource) {
-        let cleaned: String = title.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_owned();
+        // 标题来自远端（会话记录、屏幕、agy 库）：去掉控制符、双向控制符与零宽格式符，防止伪造显示文字。
+        let cleaned: String = title
+            .chars()
+            .filter(|c| !c.is_control() && !super::keys::isBidi(*c) && !matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'))
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_owned();
         if cleaned.is_empty() || isDefaultTitle(&cleaned) {
             return;
         }

@@ -813,6 +813,11 @@ async fn assemble(
             .or_else(|| conf.pointer("/settings/personalization/memoryEnabled"))
             != Some(&Value::Bool(false))
     {
+        // 记忆卡授权只按主记忆库记与核对：QQ 会话库的卡不交给权限连接器，否则核对时在主库查不到会被当作已删除撤掉。
+        let standing = input
+            .standing
+            .clone()
+            .filter(|_| input.host.as_ref().is_none_or(|host| Arc::ptr_eq(host.memory(), &store)));
         native(
             &mut discovered.catalog,
             Source::Host,
@@ -821,7 +826,7 @@ async fn assemble(
                 embedder: input.model.embedding(&store).await?,
                 store,
                 context,
-                standing: input.standing.clone(),
+                standing,
             }),
             &mut executors,
             &mut metadata,

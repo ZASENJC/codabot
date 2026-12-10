@@ -1,5 +1,5 @@
 import axios from "axios";
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import { isNavigationFailure } from "vue-router";
 import type { ScienceHost, ScienceModelOption } from "@coda/science";
 import router from "@/router";
@@ -13,7 +13,6 @@ import modelPopover from "@/components/modelPopover.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
-import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -152,7 +151,7 @@ function createScienceHost(): ScienceHost {
       glowField,
       thinkingOrb,
       imageGenCard,
-      imageEditor,
+      imageEditor: defineAsyncComponent(() => import("@/components/ui/imageEditor/index.vue")),
       spinnerIcon,
       scienceMark,
     },
@@ -160,11 +159,17 @@ function createScienceHost(): ScienceHost {
 }
 
 let host: ScienceHost | undefined;
+let loading: Promise<Awaited<ReturnType<typeof loadScienceModule>>> | undefined;
 
-export async function loadScience() {
+export function loadScience() {
   ensureAiModelsLoaded();
-  await ensureElementPlus();
-  const science = await loadScienceModule();
-  science.installScience(host ??= createScienceHost());
-  return science;
+  return loading ??= Promise.all([ensureElementPlus(), loadScienceModule()])
+    .then(([, science]) => {
+      science.installScience(host ??= createScienceHost());
+      return science;
+    })
+    .catch(error => {
+      loading = undefined;
+      throw error;
+    });
 }

@@ -236,16 +236,6 @@ struct State {
     local: guard::Fingerprints,
     /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
     gateLock: Arc<tokio::sync::Mutex<()>>,
-    /// 本回合受信审查上下文里的工作区，供同步挂钩解析相对路径。
-    workspace: Option<String>,
-    /// 本回合已挂上「回合结束放行延迟」的观察者。
-    readWatched: bool,
-    /// 申请写者的串行锁：并行写入只跑一次屏障。
-    claimLock: Arc<tokio::sync::Mutex<()>>,
-    /// 本回合写者申请失败的绑定及原因。
-    claimFailed: HashMap<String, String>,
-    /// 随工具结果回传给模型的同步说明，按调用编号。
-    notes: HashMap<String, String>,
 }
 
 /// 新建回合时的安全护栏初始状态（污点标记、远端发起标记与本机内容指纹），
@@ -626,14 +616,8 @@ impl TurnApproval {
             biased;
             _ = self.end.cancelled() => Err(denied("本轮回复已结束，工具调用已取消")),
             _ = cancel.cancelled() => Err(denied("工具调用已取消")),
-            result = self.prepareThenSync(call, cancel) => result,
+            result = self.prepare(call, cancel) => result,
         }
-    }
-
-    async fn prepareThenSync(&self, call: &ToolCall, cancel: &CancellationToken) -> Result<(), Denied> {
-        self.prepare(call, cancel).await?;
-        self.syncWorkspaceAccess(call).await;
-        Ok(())
     }
 
     async fn prepare(&self, call: &ToolCall, cancel: &CancellationToken) -> Result<(), Denied> {
@@ -652,7 +636,6 @@ impl TurnApproval {
         }
         let mode = context.mode;
         let workspace = context.workspace.clone();
-        self.state.lock().workspace = workspace.clone();
         let input = ReviewInput {
             name: call.name.clone(),
             params: params.clone(),
@@ -1108,10 +1091,6 @@ impl ApprovedCall {
     pub fn finish(&self, result: KernelToolResult, taskNotCreated: bool) -> KernelToolResult {
         self.noteGuard(&result);
         let mut result = redactResult(result);
-        let note = self.state.lock().notes.remove(&self.toolCallId);
-        if let Some(text) = note {
-            result.content.push(KernelContent::Text { text });
-        }
         match &self.finish {
             Finish::Plain => {}
             Finish::Media { note, modelId } if result.is_error == Some(true) => {

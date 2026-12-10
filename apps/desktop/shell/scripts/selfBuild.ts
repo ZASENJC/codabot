@@ -287,8 +287,9 @@ async function buildWindows() {
 // 容器以构建机账号的 UID 运行（root 账号即 0）：工作树、target 与产物都归这个账号，下次检出与清理不会碰到 root 属主的文件；
 // 缓存卷首次创建时属 root，开工前把卷的根目录交给这个 UID（卷里的内容本来就是它写的）。
 // 构建与启动检查容器都设内存上限：构建机可能还跑着别的服务，没有 Swap 时整机 OOM 会误杀它们，超限只让本次构建失败。
-// 实测（8 vCPU 构建机）：冷编译峰值约 7.6 GB，增量发布约 6.2 GB（coda-runtime 代码生成）。
-const linuxMemory = "9g";
+// 实测（8 vCPU 构建机）：冷编译峰值约 7.6 GB，增量发布约 6.2 GB（coda-runtime 代码生成）；v0.2.3 时 coda-runtime 单个
+// rustc 超过 8.3 GB，9 GB 上限被 OOM 杀掉，上限改为 14 GB（构建机需至少 16 GB 内存）。
+const linuxMemory = "14g";
 const smokeMemory = "3g";
 async function buildLinux() {
   const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST");

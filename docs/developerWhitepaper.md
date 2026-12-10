@@ -72,6 +72,7 @@
 2. **统一守卫**：设备限权、来源校验与工作区解析必须复用 `crates/codaRuntime/src/routes/guard.rs`（`guard::devicePolicy`、`guard::localClient`、`guard::appRequest`）与 `routes/workspace.rs`（`resolveWorkspace`）及配对设备保护 `files/pairedGuard.rs`（保护 `~/.coda` 下 `.agent`、`.coda.json`、`bots.json`、`skill` 与头像目录），严禁在单个路由内手写绕过或放宽守卫。
 3. **响应信封与状态码**：保持与 `@coda/server-kit` 一致的 `{ code, data, message }` 信封及状态码语义（401 会话失效、402 积分不足、403 权限不足、404 资源不存在或跨租户隔离、409 状态/版本/租约冲突、429 限流、502 上游响应异常、503 服务不可达；5xx 对外文案统一为「服务暂时不可用，请稍后再试」）。
 4. **移动端白名单同步**：若某接口在未连接电脑的 Android 手机本机同样开放，须核对 `crates/codaRuntime/src/mobile/gateway.rs` 的 `mobileLocalApiAllowlist` 与权限边界。
+5. **本机模型桥不是 WebView 入口**：`crates/codaRuntime/src/modelBridge/` 在 `127.0.0.1:0` 另起回环 HTTP，只服务 Coda 自己启动的本机内核子进程（首期 DeepSeek Harness `dsh` 的「Coda 模型路由」插件，见 [`harnessDshDesign.md`](./harnessDshDesign.md) §5）。它不挂任何 `/api` 路由、不进 `frontendApi.json`，只认每进程随机签发、随进程吊销的令牌，校验 `Host` 并拒绝带 `Origin` 的请求；上游凭据与模型协议转换留在宿主模型路由（`ModelAuthority` / `DesktopModelTransport`），插件与覆盖层文件里没有任何凭据。将来本机 Claude Code 内核如需模型接入，在同一公共核心上加入口，不另起监听。
 
 ### 2.6 构建期跨语言内嵌同步清单（必查项）
 

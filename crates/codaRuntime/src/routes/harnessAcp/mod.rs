@@ -1,7 +1,9 @@
-//! Harness 外部 ACP 内核原生路由（`/api/harness/acp/*`，首期适配官方 `agy acp`）。
+//! Harness 外部 ACP 内核原生路由（`/api/harness/acp/*`，按供应商接入：官方 `agy acp` 与 `dsh`）。
 //!
 //! 仅在 `harness` feature 下编译；全部路由（含 GET 与事件流）先过 `devicePolicy`
 //! （`relayLocalOnly` + `pairedLocalOnly`），再过严格本机守卫 `guard::strictLocal`（`C-5`）。
+//! 所有路由接受可选查询参数 `vendor=agy|dsh`（缺省 `agy`，非法值 `400 ACP_VENDOR_INVALID`）选中对应供应商的中枢，
+//! 事件流也按供应商分开。
 
 use super::{Caller, Control, Fail, Out, guard};
 use crate::{
@@ -13,7 +15,7 @@ use axum::{
     http::{Method, StatusCode, header, request::Parts},
 };
 use coda_harness::acp::{
-    AcpError,
+    AcpError, AcpHub, AcpVendorId,
     api::{
         AcpAuthRequest, AcpCloseSessionRequest, AcpCreateSessionRequest, AcpElicitReplyRequest,
         AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPromptRequest,
@@ -22,6 +24,7 @@ use coda_harness::acp::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
+use std::sync::Arc;
 
 const routeBase: &str = "/api/harness/acp";
 const maxBodyBytes: usize = 64 * 1024;
@@ -46,6 +49,7 @@ pub(super) enum Op {
     SessionPermission,
     SessionElicit,
     SessionFork,
+    SessionModelsRefresh,
     Events,
 }
 
@@ -92,6 +96,9 @@ impl Op {
             }
             ("POST", ["sessions", id, "elicit"]) if validSessionId(id) => Self::SessionElicit,
             ("POST", ["sessions", id, "fork"]) if validSessionId(id) => Self::SessionFork,
+            ("POST", ["sessions", id, "models", "refresh"]) if validSessionId(id) => {
+                Self::SessionModelsRefresh
+            }
             ("GET", ["events"]) => Self::Events,
             _ => return None,
         })
@@ -196,6 +203,24 @@ fn queryFlag<'a>(parts: &'a Parts, key: &str) -> Option<&'a str> {
     })
 }
 
+/// 解析查询参数 `vendor`：缺省 `agy`，只认 `agy` / `dsh`。
+fn vendorFromQuery(parts: &Parts) -> Result<AcpVendorId, Fail> {
+    match queryFlag(parts, "vendor") {
+        None => Ok(AcpVendorId::Agy),
+        Some(text) => AcpVendorId::parse(text).ok_or_else(|| {
+            acpFail(AcpError::bad(
+                "ACP_VENDOR_INVALID",
+                "vendor 只能是 agy 或 dsh",
+            ))
+        }),
+    }
+}
+
+/// 选中供应商对应的中枢。
+fn selectHub(control: &Control, parts: &Parts) -> Result<Arc<AcpHub>, Fail> {
+    Ok(control.acpHub(vendorFromQuery(parts)?))
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -204,7 +229,7 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::strictLocal(caller)?;
-    let hub = control.acpHub();
+    let hub = selectHub(control, parts)?;
     match op {
         Op::Status => {
             let probeConnect = queryFlag(parts, "connect") != Some("0");
@@ -272,6 +297,11 @@ pub(super) async fn handle(
         Op::SessionFork => {
             let sid = sessionIdFromParts(parts)?;
             data(&hub.forkSession(&sid).await.map_err(acpFail)?)
+        }
+        Op::SessionModelsRefresh => {
+            let sid = sessionIdFromParts(parts)?;
+            hub.refreshModels(&sid).map_err(acpFail)?;
+            ok()
         }
         Op::Events => {
             let stream = hub.openStream();

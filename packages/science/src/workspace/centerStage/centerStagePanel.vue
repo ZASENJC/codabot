@@ -114,7 +114,7 @@
           <div class="emptyBadge" aria-hidden="true"><icon-messages :size="28" stroke="1.4" /></div>
           <h3 class="emptyHeading">在论文工作区中展开研讨</h3>
           <p class="emptyText">
-            支持单模型深度精读、2–4 席位异构多模型圆桌（并发盲答 → 匿名互评表决 → 主持收束）及中途 @席位 定向插话。
+            支持单模型深度精读、2–4 席位异构多模型圆桌（可调并行盲答/顺序接力、多轮共识迭代、匿名互评与主持收束）及中途 @席位 定向插话。
           </p>
         </div>
 
@@ -497,7 +497,9 @@ import {
   scienceApi,
   scienceErrorMessage,
   type PinnedReference,
+  type RoundtableIterationTurn,
   type RoundtableModeratorConfig,
+  type RoundtableOpeningMode,
   type RoundtableSeatConfig,
   type RoundtableSeatMeta,
   type RoundtableSeatState,
@@ -1219,7 +1221,12 @@ async function handleSendRoundtable(payload: {
   quotes?: ScienceQuote[];
   seats: RoundtableSeatConfig[];
   moderator: RoundtableModeratorConfig;
+  openingMode: RoundtableOpeningMode;
   enablePeerReview: boolean;
+  enableSynthesis: boolean;
+  maxIterations: number;
+  stopOnConsensus: boolean;
+  workflowInstructions?: string;
 }) {
   if (streaming.value || sessionActionBusy.value) return;
   const capturedDirectory = props.directory;
@@ -1232,6 +1239,8 @@ async function handleSendRoundtable(payload: {
   }
 
   const boundQuotes = payload.quotes?.length ? payload.quotes.map(q => ({ ...q })) : undefined;
+  const normalizedInstructions = payload.workflowInstructions?.trim() || undefined;
+  const maxIter = Math.max(1, Math.min(5, Math.trunc(payload.maxIterations || 1)));
   const userMsg: ScienceChatMessage = {
     id: `u-${Date.now()}`,
     role: "user",
@@ -1241,26 +1250,47 @@ async function handleSendRoundtable(payload: {
     createdAt: new Date().toISOString(),
   };
 
-  const turn = reactive<RoundtableTurnData>({
-    roundId: `round-${Date.now()}`,
-    status: "blind",
-    enablePeerReview: payload.enablePeerReview,
-    seats: payload.seats.map(s => ({
+  const buildInitialSeats = (initialStatus: RoundtableSeatState["status"]): RoundtableSeatState[] =>
+    payload.seats.map(s => ({
       seatId: s.seatId,
       roleName: s.roleName,
       modelId: s.modelId,
       modelLabel: modelLabelFor(s.modelId),
       thinkingLevel: s.thinkingLevel,
-      status: "thinking",
+      status: initialStatus,
       thinking: "",
       thinkingCollapsed: true,
       content: "",
-    })),
+    }));
+
+  const initialRound1Seats = buildInitialSeats(payload.openingMode === "sequential" ? "pending" : "thinking");
+  const turn = reactive<RoundtableTurnData>({
+    roundId: `round-${Date.now()}`,
+    status: "blind",
+    openingMode: payload.openingMode,
+    enablePeerReview: payload.enablePeerReview,
+    enableSynthesis: payload.enableSynthesis,
+    maxIterations: maxIter,
+    stopOnConsensus: payload.stopOnConsensus,
+    workflowInstructions: normalizedInstructions ?? null,
+    completedIterations: 0,
+    converged: false,
+    currentIteration: 1,
+    iterations: [
+      {
+        iteration: 1,
+        consensusReached: false,
+        seats: initialRound1Seats,
+      },
+    ],
+    seats: initialRound1Seats,
     moderator: {
-      modelId: payload.moderator.modelId,
-      modelLabel: modelLabelFor(payload.moderator.modelId),
+      modelId: payload.enableSynthesis ? payload.moderator.modelId : "",
+      modelLabel: payload.enableSynthesis && payload.moderator.modelId
+        ? modelLabelFor(payload.moderator.modelId)
+        : undefined,
       thinkingLevel: payload.moderator.thinkingLevel,
-      status: "pending",
+      status: payload.enableSynthesis ? "pending" : "skipped",
       thinking: "",
       thinkingCollapsed: true,
       content: "",
@@ -1268,6 +1298,25 @@ async function handleSendRoundtable(payload: {
     steers: [],
     followUps: [],
   });
+
+  // 按轮次编号定位或初始化独立席位快照，始终返回响应式代理并同步顶层 seats 为最新轮次。
+  const ensureIteration = (iterationNum?: number): RoundtableIterationTurn => {
+    const num = Math.max(1, Math.trunc(iterationNum ?? turn.currentIteration ?? 1));
+    turn.iterations ??= [];
+    if (!turn.iterations.some(it => it.iteration === num)) {
+      turn.iterations.push({
+        iteration: num,
+        consensusReached: false,
+        seats: buildInitialSeats("pending"),
+      });
+      turn.iterations.sort((a, b) => a.iteration - b.iteration);
+    }
+    const latest = turn.iterations[turn.iterations.length - 1];
+    if (latest) {
+      turn.seats = latest.seats;
+    }
+    return turn.iterations.find(it => it.iteration === num)!;
+  };
 
   activeRoundId = turn.roundId;
   messages.value.push(userMsg, {
@@ -1292,8 +1341,13 @@ async function handleSendRoundtable(payload: {
         sessionId,
         prompt: payload.prompt,
         seats: payload.seats,
-        moderator: payload.moderator,
+        moderator: payload.enableSynthesis ? payload.moderator : null,
+        openingMode: payload.openingMode,
         enablePeerReview: payload.enablePeerReview,
+        enableSynthesis: payload.enableSynthesis,
+        maxIterations: maxIter,
+        stopOnConsensus: payload.stopOnConsensus,
+        workflowInstructions: normalizedInstructions ?? null,
         pinnedRefs: [...props.pinnedRefs],
         quotes: boundQuotes,
       },
@@ -1306,28 +1360,50 @@ async function handleSendRoundtable(payload: {
         turn.roundId = event.roundId;
         activeRoundId = event.roundId;
         if (event.entryId) turn.entryId = event.entryId;
+        if (event.openingMode) turn.openingMode = event.openingMode;
+        if (typeof event.enablePeerReview === "boolean") turn.enablePeerReview = event.enablePeerReview;
+        if (typeof event.enableSynthesis === "boolean") {
+          turn.enableSynthesis = event.enableSynthesis;
+          if (!event.enableSynthesis) turn.moderator.status = "skipped";
+        }
+        if (typeof event.maxIterations === "number" && event.maxIterations >= 1) {
+          turn.maxIterations = event.maxIterations;
+        }
+        if (typeof event.stopOnConsensus === "boolean") turn.stopOnConsensus = event.stopOnConsensus;
       } else if (event.type === "stageChanged") {
         turn.status = event.stage;
-        if (event.stage === "synthesis") turn.moderator.status = "thinking";
+        if (typeof event.maxIterations === "number" && event.maxIterations >= 1) {
+          turn.maxIterations = event.maxIterations;
+        }
+        if (event.stage === "synthesis") {
+          turn.moderator.status = "thinking";
+        } else {
+          const iterNum = Math.max(1, event.iteration ?? turn.currentIteration ?? 1);
+          turn.currentIteration = iterNum;
+          ensureIteration(iterNum);
+        }
         scrollToBottom();
       } else if (event.type === "seatStatus") {
-        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        const iter = ensureIteration(event.iteration);
+        const seat = iter.seats.find(s => s.seatId === event.seatId);
         if (seat) {
           seat.status = event.status;
           if (event.error) seat.error = event.error;
         }
       } else if (event.type === "seatThinking") {
-        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        const iter = ensureIteration(event.iteration);
+        const seat = iter.seats.find(s => s.seatId === event.seatId);
         if (seat) {
           if (event.stage === "review") {
             seat.reviewThinking = event.content ?? `${seat.reviewThinking ?? ""}${event.delta ?? ""}`;
           } else {
-            seat.status = "thinking";
+            if (!event.done) seat.status = "thinking";
             seat.thinking = event.content ?? `${seat.thinking}${event.delta ?? ""}`;
           }
         }
       } else if (event.type === "seatText") {
-        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        const iter = ensureIteration(event.iteration);
+        const seat = iter.seats.find(s => s.seatId === event.seatId);
         if (seat) {
           if (event.stage === "review") {
             if (event.targetLabel) seat.reviewTargetLabel = event.targetLabel;
@@ -1339,10 +1415,20 @@ async function handleSendRoundtable(payload: {
           scrollToBottom();
         }
       } else if (event.type === "seatVote") {
-        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        const iter = ensureIteration(event.iteration);
+        const seat = iter.seats.find(s => s.seatId === event.seatId);
         if (seat) {
           seat.vote = event.vote;
-          seat.voteReason = event.reason;
+          seat.voteReason = event.reason ?? undefined;
+          if (event.votes) seat.votes = event.votes;
+        }
+      } else if (event.type === "iterationCompleted") {
+        const iter = ensureIteration(event.iteration);
+        iter.consensusReached = event.consensusReached;
+        turn.completedIterations = event.iteration;
+        if (event.maxIterations >= 1) turn.maxIterations = event.maxIterations;
+        if (event.consensusReached && !event.willContinue) {
+          turn.converged = true;
         }
       } else if (event.type === "moderatorThinking") {
         turn.status = "synthesis";
@@ -1369,24 +1455,74 @@ async function handleSendRoundtable(payload: {
         }
       } else if (event.type === "done") {
         if (event.entryId) turn.entryId = event.entryId;
-        turn.status = event.cancelled ? "cancelled" : "done";
-        for (const s of turn.seats) {
-          if (s.status === "thinking" || s.status === "streaming") s.status = event.cancelled ? "cancelled" : "done";
+        if (typeof event.completedIterations === "number") {
+          turn.completedIterations = event.completedIterations;
         }
-        if (turn.moderator.status === "thinking" || turn.moderator.status === "streaming") {
+        if (typeof event.maxIterations === "number" && event.maxIterations >= 1) {
+          turn.maxIterations = event.maxIterations;
+        }
+        if (typeof event.converged === "boolean") {
+          turn.converged = event.converged;
+        }
+        turn.status = event.cancelled ? "cancelled" : "done";
+        for (const iter of turn.iterations ?? []) {
+          for (const s of iter.seats) {
+            if (s.status === "pending" || s.status === "thinking" || s.status === "streaming") {
+              s.status = event.cancelled ? "cancelled" : "done";
+            }
+          }
+        }
+        if (turn.enableSynthesis === false) {
+          turn.moderator.status = "skipped";
+        } else if (turn.moderator.status === "thinking" || turn.moderator.status === "streaming") {
           turn.moderator.status = event.cancelled ? "cancelled" : "done";
         }
       }
     }
     if (turn.status !== "cancelled" && turn.status !== "error") {
       turn.status = "done";
+      if (turn.enableSynthesis === false) {
+        turn.moderator.status = "skipped";
+      }
     }
   } catch (error) {
     if ((error as { name?: string })?.name === "AbortError") {
       turn.status = "cancelled";
+      for (const iter of turn.iterations ?? []) {
+        for (const s of iter.seats) {
+          if (s.status === "pending" || s.status === "thinking" || s.status === "streaming") {
+            s.status = "cancelled";
+          }
+        }
+      }
+      if (turn.enableSynthesis === false) {
+        turn.moderator.status = "skipped";
+      } else if (
+        turn.moderator.status === "pending"
+        || turn.moderator.status === "thinking"
+        || turn.moderator.status === "streaming"
+      ) {
+        turn.moderator.status = "cancelled";
+      }
     } else {
       turn.status = "error";
       turn.error = scienceErrorMessage(error, "圆桌研讨执行失败");
+      for (const iter of turn.iterations ?? []) {
+        for (const s of iter.seats) {
+          if (s.status === "pending" || s.status === "thinking" || s.status === "streaming") {
+            s.status = "error";
+          }
+        }
+      }
+      if (turn.enableSynthesis === false) {
+        turn.moderator.status = "skipped";
+      } else if (
+        turn.moderator.status === "pending"
+        || turn.moderator.status === "thinking"
+        || turn.moderator.status === "streaming"
+      ) {
+        turn.moderator.status = "error";
+      }
     }
   } finally {
     streaming.value = false;
@@ -1702,8 +1838,8 @@ function locateQuote(quote: ScienceQuote) {
   emit("openQuote", quote);
 }
 
-function quoteSelection(quote: ScienceQuote) {
-  composerRef.value?.attachQuote(quote);
+function quoteSelection(quote: ScienceQuote, options?: { focus?: boolean }) {
+  return composerRef.value?.attachQuote(quote, undefined, options);
 }
 
 function quickAskQuote(quote: ScienceQuote, action: keyof typeof quoteActionPrompts) {
@@ -1738,6 +1874,7 @@ function sendQuickRoundtablePrompt(prompt: string): boolean {
 }
 
 defineExpose({
+  activeSessionId,
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
   createNewSession,

@@ -139,28 +139,7 @@ pub fn parseConfigOptions(value: &Value) -> Vec<AcpConfigOption> {
             let options = obj
                 .get("options")
                 .and_then(Value::as_array)
-                .map(|opts| {
-                    opts.iter()
-                        .filter_map(|opt| {
-                            let o = opt.as_object()?;
-                            let val = o.get("value")?.as_str()?.to_owned();
-                            let optName = o
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&val)
-                                .to_owned();
-                            let description = o
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                            Some(AcpConfigChoice {
-                                value: val,
-                                name: optName,
-                                description,
-                            })
-                        })
-                        .collect()
-                })
+                .map(|opts| parseChoices(opts))
                 .unwrap_or_default();
             Some(AcpConfigOption {
                 id,
@@ -171,6 +150,64 @@ pub fn parseConfigOptions(value: &Value) -> Vec<AcpConfigOption> {
             })
         })
         .collect()
+}
+
+/// 解析配置项的选项列表。ACP 允许分组：元素若是 `{ group, name, options: [...] }` 就展平，子项带上 `group` 与 `groupName`
+/// （`dsh` 的模型按路由分组）；平铺的 `{ value, name, description? }` 照旧。
+fn parseChoices(opts: &[Value]) -> Vec<AcpConfigChoice> {
+    let mut list = Vec::new();
+    for opt in opts {
+        let Some(o) = opt.as_object() else {
+            continue;
+        };
+        match o.get("options").and_then(Value::as_array) {
+            Some(children) if !o.contains_key("value") => {
+                let groupName = o.get("name").and_then(Value::as_str).map(str::to_owned);
+                let group = o
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| groupName.clone());
+                for child in children {
+                    if let Some(co) = child.as_object()
+                        && let Some(choice) = parseChoice(co, group.clone(), groupName.clone())
+                    {
+                        list.push(choice);
+                    }
+                }
+            }
+            _ => {
+                if let Some(choice) = parseChoice(o, None, None) {
+                    list.push(choice);
+                }
+            }
+        }
+    }
+    list
+}
+
+fn parseChoice(
+    o: &serde_json::Map<String, Value>,
+    group: Option<String>,
+    groupName: Option<String>,
+) -> Option<AcpConfigChoice> {
+    let val = o.get("value")?.as_str()?.to_owned();
+    let name = o
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(&val)
+        .to_owned();
+    let description = o
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(AcpConfigChoice {
+        value: val,
+        name,
+        description,
+        group,
+        groupName,
+    })
 }
 
 /// 会话模式选项的 id（旧版 ACP `modes` 合成出的选项也用它）。
@@ -194,6 +231,8 @@ pub fn parseLegacyModes(value: &Value) -> Option<AcpConfigOption> {
                 name: mode.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned(),
                 description: mode.get("description").and_then(Value::as_str).map(str::to_owned),
                 value: id,
+                group: None,
+                groupName: None,
             })
         })
         .collect();
