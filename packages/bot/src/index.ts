@@ -336,7 +336,7 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   vpsAgentTranscript: "正在读取远端会话记录",
   vpsExec: "正在远端主机执行命令",
   vpsSyncStatus: "正在查看镜像同步状态",
-  vpsSyncHandoff: "正在做镜像同步交接",
+  vpsSyncHandoff: "正在同步镜像",
   vpsWorktreeOpen: "正在新建工作树工程",
   vpsHostConnect: "正在连接或断开远程主机",
   vpsFilesList: "正在列出远端目录",

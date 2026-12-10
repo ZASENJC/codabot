@@ -1,6 +1,7 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
 > 状态（2026-12-09）：**A1–A3、`A-D11`～`A-D13` 及按工程目录隔离 `ConnPool` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D13` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；Windows 实机已验证双工程进程隔离与无残留停服；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单、`A-D13` 协作空间工具包注入与表单提问卡/正文 Markdown 渲染均已合入 `dev`，待双平台完整实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果在顶栏切换条展示 Antigravity 图标入口（TV3 起已与 Coda、常驻远程 Claude Code 并列为三段切换）。
+> 多供应商（2026-12-10）：ACP 接入已抽出供应商接口（`crates/codaHarness/src/acp/vendor.rs`），`agy` 与本机 DeepSeek Harness（`dsh`）各建一个中枢，同一组 `/api/harness/acp/*` 路由以 `?vendor=` 区分（缺省 `agy`），会话、设置与持久化文件按供应商分开（`agy` 沿用 `acp*.json`，`dsh` 用 `dsh*.json`）。`dsh` 的适配、模型路由插件与本机模型桥以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准；本文的 `agy` 合规红线 `C-1`～`C-6` 与「不接入模型代理」不变。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---

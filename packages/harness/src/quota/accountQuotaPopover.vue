@@ -121,7 +121,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { IconAlertTriangle, IconGauge, IconInfoCircle, IconRefresh } from "@tabler/icons-vue";
 import type { HarnessAccountQuota, HarnessKernelId, HarnessQuotaBucket } from "@coda/contracts/harnessAcp";
-import { fetchAcpUsage } from "../acp/acpApi";
+import { createAcpApi } from "../acp/acpApi";
 import type { CcStore } from "../cc/ccSession";
 import { useHost } from "../host";
 import { errorMessage, fetchHostUsage } from "../remote/remoteApi";
@@ -136,8 +136,11 @@ import {
   usedPercentOf,
 } from "./quotaFormat";
 
+// 账号额度只有 agy 提供（`vendorFeatures.usage`）。
+const agyApi = createAcpApi("agy");
+
 const props = defineProps<{
-  kernel: Exclude<HarnessKernelId, "codacli">;
+  kernel: Exclude<HarnessKernelId, "codacli" | "acp:dsh">;
   acpAvailable: boolean;
   acpAuthRequired: boolean;
   acpTier?: string;
@@ -288,7 +291,7 @@ async function refresh(force: boolean) {
   try {
     const quota =
       kernel === "acp:agy"
-        ? await fetchAcpUsage(force)
+        ? await agyApi.fetchAcpUsage(force)
         : await fetchHostUsage(hostId, kernel === "tui:agy" ? "agy" : "claudeCode", {
             terminalId: kernel === "tui:claudeCode" ? terminalId : undefined,
             force,

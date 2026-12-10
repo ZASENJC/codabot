@@ -204,9 +204,9 @@
                 <icon-cloud :size="13" aria-hidden="true" />
                 <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
-              <!-- 本机 Antigravity（acp:agy）且镜像存在待审改动时，在顶栏收为紧凑提示胶囊，点击看说明并直达审阅（A-D9） -->
+              <!-- 本机 ACP 内核（Antigravity / DeepSeek Harness）且镜像存在待审改动时，在顶栏收为紧凑提示胶囊，点击看说明并直达审阅（A-D9） -->
               <popoverPanel
-                v-if="!isGuidePreview && currentDirectory && activeKernel === 'acp:agy' && mirrorPendingCount > 0"
+                v-if="!isGuidePreview && currentDirectory && isAcpKernel(activeKernel) && mirrorPendingCount > 0"
                 v-model:visible="mirrorReviewPopoverOpen"
                 class="mirrorReviewTrigger electrobun-webkit-app-region-no-drag"
                 trigger="click"
@@ -218,8 +218,8 @@
                   <button
                     type="button"
                     class="mirrorReviewPill electrobun-webkit-app-region-no-drag"
-                    :aria-label="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截`"
-                    :title="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截，点击查看或前往审阅`">
+                    :aria-label="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；${activeAcpLabel} 不受 Coda 信任门拦截`"
+                    :title="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；${activeAcpLabel} 不受 Coda 信任门拦截，点击查看或前往审阅`">
                     <icon-alert-triangle :size="12" aria-hidden="true" />
                     <span class="mirrorReviewLabel">待审</span>
                     <span class="tabularNums">{{ mirrorPendingCount }}</span>
@@ -232,7 +232,7 @@
                     <span class="mirrorReviewCount tabularNums">{{ mirrorPendingCount }} 项</span>
                   </div>
                   <p class="mirrorReviewDesc">
-                    远端改动命中了可执行配置或 Agent 指令文件清单。Antigravity（agy）在独立子进程中执行本地命令并读取工作区指令，不受 Coda 信任门拦截；建议先审阅确认{{ acpStore.status.value?.sandbox ? "" : "，或为 agy 开启终端沙盒" }}。
+                    远端改动命中了可执行配置或 Agent 指令文件清单。{{ activeAcpLabel }}（{{ activeAcpStore?.vendor }}）在独立子进程中执行本地命令并读取工作区指令，不受 Coda 信任门拦截；建议先审阅确认{{ activeAcpStore?.vendor === "agy" && !acpStore.status.value?.sandbox ? "，或为 agy 开启终端沙盒" : "" }}。
                   </p>
                   <div class="mirrorReviewActions">
                     <actionButton variant="ink" size="small" @click="openMirrorReview">前往审阅</actionButton>
@@ -315,12 +315,12 @@
                 v-if="reconnectTarget"
                 type="button"
                 class="reconnectCapsule"
-                :aria-label="`连接 ${reconnectTarget.hostAlias} 并恢复同步`"
-                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停；点击连接并恢复同步`"
+                :aria-label="`连接 ${reconnectTarget.hostAlias}`"
+                :title="`${reconnectTarget.hostAlias} 未连接，连上后才能检测和同步两端改动；点击连接（停止过的同步保持停止）`"
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
                 <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
-                <span>连接并恢复同步</span>
+                <span>连接主机</span>
               </button>
 
               <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；Antigravity 段常驻，支持本机 ACP 与远程 TUI 切换，远程 Claude Code 段常驻），
@@ -373,6 +373,24 @@
                   :title="kernelSwitchTitle('tui:claudeCode')"
                   @click="selectKernel('tui:claudeCode')">
                   <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
+                </button>
+                <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
+                <button
+                  v-if="dshKernelVisible"
+                  ref="dshSwitchBtnRef"
+                  type="button"
+                  class="kernelSwitchBtn logo"
+                  :class="{ active: activeKernel === 'acp:dsh' }"
+                  :aria-pressed="activeKernel === 'acp:dsh'"
+                  aria-label="DeepSeek Harness"
+                  :title="kernelSwitchTitle('acp:dsh')"
+                  @click="selectKernel('acp:dsh')">
+                  <img :src="deepseekLogo" class="kernelLogo" alt="" aria-hidden="true" />
+                  <span
+                    v-if="dshStore.versionBlocked.value"
+                    class="kernelWarnDot"
+                    title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
+                    aria-hidden="true" />
                 </button>
               </div>
 
@@ -430,12 +448,14 @@
                 @stateChange="onAgentStateChange"
                 @turnSettled="onAgentTurnSettled" />
               <acpConversation
-                v-if="activeKernel === 'acp:agy'"
+                v-if="activeAcpStore"
+                :key="activeAcpStore.vendor"
                 ref="acpViewRef"
                 :directory="currentDirectory"
-                :store="acpStore"
+                :store="activeAcpStore"
                 :slashActions="sessionSlashActions"
                 @openFile="onOpenFileFromAcp"
+                @openSettings="openSettingsPanel"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
@@ -700,12 +720,6 @@
                     :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
                     <icon-cloud :size="12" aria-hidden="true" />
                     <span class="mirrorHost">{{ mirrorOf(item.directory)?.hostAlias }}</span>
-                    <span
-                      v-if="writerOf(item.directory)"
-                      class="writerTag"
-                      :title="`实时双向同步，当前${writerOf(item.directory)}`">
-                      {{ writerOf(item.directory) }}
-                    </span>
                     <span class="mirrorDot" :data-tone="toneOf(item.directory)" :title="toneText(item.directory)" aria-hidden="true" />
                   </span>
                   <span class="recentPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
@@ -761,7 +775,7 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <settings v-if="appMode === 'harness'" v-model="settingsVisible" />
+    <settings v-if="appMode === 'harness'" v-model="settingsVisible" :panel="settingsPanel" />
   </main>
 </template>
 
@@ -796,11 +810,20 @@ import {
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
-import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import acpConversation from "./acp/acpConversation.vue";
-import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
+import {
+  acpVendorLabels,
+  acpVendorOfKernel,
+  createAcpSessionStore,
+  isAcpFileKey,
+  isAcpKernel,
+  parseAcpFileKey,
+  type AcpSessionStore,
+} from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
+import deepseekLogo from "./acp/deepseekLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
 import {
   createCcStore,
@@ -821,7 +844,7 @@ import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./r
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
-import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
+import { normalizePath, samePath, stateLabel, syncTone, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
@@ -1047,9 +1070,9 @@ const quoteContextKey = computed(() => `${currentDirectory.value}\0${activeKerne
 async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) => void) {
   let accepted = false;
   try {
-    if (activeKernel.value === "acp:agy") {
+    if (isAcpKernel(activeKernel.value)) {
       if (acpViewRef.value?.addQuote) accepted = acpViewRef.value.addQuote(quote);
-      else toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
+      else toast.warning(`当前 ${activeAcpLabel.value} 会话尚未就绪，请稍后再试`);
       return;
     }
     if (isRemoteTuiKernel(activeKernel.value)) {
@@ -1078,6 +1101,7 @@ const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
 const ccSwitchBtnRef = ref<HTMLButtonElement>();
+const dshSwitchBtnRef = ref<HTMLButtonElement>();
 const kernelThumbLeft = ref(0);
 const kernelThumbWidth = ref(0);
 const kernelThumbReady = ref(false);
@@ -1090,7 +1114,9 @@ let kernelSwitchObserver: ResizeObserver | undefined;
 function updateKernelThumb() {
   const btn = activeKernel.value === "acp:agy" || activeKernel.value === "tui:agy"
     ? agySwitchBtnRef.value
-    : activeKernel.value === "tui:claudeCode" ? ccSwitchBtnRef.value : codaSwitchBtnRef.value;
+    : activeKernel.value === "tui:claudeCode"
+      ? ccSwitchBtnRef.value
+      : activeKernel.value === "acp:dsh" ? dshSwitchBtnRef.value : codaSwitchBtnRef.value;
   if (!btn || btn.offsetWidth <= 0) {
     kernelThumbReady.value = false;
     return;
@@ -1113,17 +1139,40 @@ watch(kernelSwitchRef, (el, prev) => {
   void nextTick(updateKernelThumb);
 });
 
-const acpStore = createAcpSessionStore({
-  onTurnSettled: sessionId => {
-    const dir = acpStore.openSessions[sessionId]?.directory
-      || Object.entries(acpStore.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
-      || currentDirectory.value;
-    if (!dir || dir === currentDirectory.value) {
-      rightInspectorRef.value?.refreshAfterTurn();
-    }
-    if (dir) void acpStore.loadDirectorySessions(dir);
-  },
+// 回合结束：刷新右栏 Git 状态与该工程的会话列表（各供应商共用）。
+function onAcpTurnSettled(store: AcpSessionStore, sessionId: string) {
+  const dir = store.openSessions[sessionId]?.directory
+    || Object.entries(store.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
+    || currentDirectory.value;
+  if (!dir || dir === currentDirectory.value) {
+    rightInspectorRef.value?.refreshAfterTurn();
+  }
+  if (dir) void store.loadDirectorySessions(dir);
+}
+
+// 每个 ACP 供应商一个会话存储（自己的事件流、会话表与左栏历史）；文件键里的供应商决定会话归哪个存储。
+const acpStore = createAcpSessionStore({ vendor: "agy", onTurnSettled: id => onAcpTurnSettled(acpStore, id) });
+const dshStore = createAcpSessionStore({ vendor: "dsh", onTurnSettled: id => onAcpTurnSettled(dshStore, id) });
+const acpStores: Record<AcpVendor, AcpSessionStore> = { agy: acpStore, dsh: dshStore };
+const allAcpStores = Object.values(acpStores);
+
+// 当前内核是 ACP 内核时对应的存储（Coda 与远程 TUI 内核时为 null）。
+const activeAcpStore = computed<AcpSessionStore | null>(() => {
+  const vendor = acpVendorOfKernel(activeKernel.value);
+  return vendor ? acpStores[vendor] : null;
 });
+const activeAcpLabel = computed(() => acpVendorLabels[activeAcpStore.value?.vendor ?? "agy"]);
+
+// 文件键 → 所属存储、内核与会话 id。
+function parseAcpTarget(file: string | undefined) {
+  const key = parseAcpFileKey(file);
+  return key ? { store: acpStores[key.vendor], kernel: acpStores[key.vendor].kernel, sessionId: key.sessionId } : null;
+}
+
+// 顶栏 DeepSeek 段：本机探测到 dsh 才显示（已选中它时不隐藏，免得内核段凭空消失）。
+const dshKernelVisible = computed(() =>
+  !isGuidePreview.value && (dshStore.detected.value || activeKernel.value === "acp:dsh"),
+);
 
 const acpKernelAvailable = computed(() => Boolean(acpStore.status.value?.available));
 const acpAuthRequired = computed(() =>
@@ -1134,9 +1183,13 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli"> | null>(() =>
-  activeKernel.value === "codacli" ? null : activeKernel.value,
-);
+// 账号额度只有 agy 与远程 TUI 内核有，dsh 没有；本机 ACP 内核还要看状态里的 `vendorFeatures.usage`。
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() => {
+  const kernel = activeKernel.value;
+  if (kernel === "codacli" || kernel === "acp:dsh") return null;
+  if (kernel === "acp:agy" && acpStore.features.value.usage === false) return null;
+  return kernel;
+});
 const activeQuotaHostId = computed(() => {
   if (!isRemoteTuiKernel(activeKernel.value)) return "";
   if (ccStore.activeSession.value?.hostId) return ccStore.activeSession.value.hostId;
@@ -1172,7 +1225,7 @@ const activeAcpTier = computed(() =>
 );
 
 watch(
-  [activeKernel, acpAuthRequired, agySwitchTarget, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef],
+  [activeKernel, acpAuthRequired, agySwitchTarget, dshKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef],
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -1185,7 +1238,7 @@ function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessA
     item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
   );
   const archivedExternal = new Set(archivedExternalSessions.value[directory] ?? []);
-  const acpList = acpStore.historyItemsForDirectory(directory).map(item =>
+  const acpList = allAcpStores.flatMap(store => store.historyItemsForDirectory(directory)).map(item =>
     archivedExternal.has(item.file) ? { ...item, archived: true } : item,
   );
   const ccList = ccStore.historyItemsForProject(directory).map(item =>
@@ -1206,7 +1259,7 @@ const displaySessionsByDirectory = computed<Readonly<Record<string, readonly Har
   const merged: Record<string, HarnessAgentHistory[]> = {};
   const dirs = new Set<string>([
     ...Object.keys(sessionsByDirectory),
-    ...Object.keys(acpStore.sessionsByDirectory),
+    ...allAcpStores.flatMap(store => Object.keys(store.sessionsByDirectory)),
     ...ccStore.sessions.value.flatMap(item => (item.project ? [item.project] : [])),
     ...Object.keys(ccStore.remoteHistoryByProject),
   ]);
@@ -1226,6 +1279,15 @@ const agentVisible = ref(true);
 const searchModalVisible = ref(false);
 const searchModalRef = ref<InstanceType<typeof harnessSearchModal>>();
 const settingsVisible = ref(false);
+// 从会话里的入口（如 DeepSeek Harness 的「登录 Coda 账号」「去设置添加供应商」）打开设置时要切到的分类；关闭后清掉，免得下次手动打开也跳栏。
+const settingsPanel = ref<string>();
+function openSettingsPanel(panel: string) {
+  settingsPanel.value = panel;
+  settingsVisible.value = true;
+}
+watch(settingsVisible, visible => {
+  if (!visible) settingsPanel.value = undefined;
+});
 const activeRecentDirectory = ref<string | null>(null);
 const subAgentsVisible = ref(false);
 const editingTitle = ref(false);
@@ -1269,12 +1331,13 @@ const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
 );
 const displaySessionFile = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
-  if (activeKernel.value === "acp:agy") {
+  const acp = activeAcpStore.value;
+  if (acp) {
     // 选中的会话还在载入时也按它显示（左栏高亮、标题），不退回新对话。
-    const sessionId = acpStore.activeSessionId.value;
-    const active = acpStore.activeSession.value;
-    if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
-    return acpFileKey(sessionId);
+    const sessionId = acp.activeSessionId.value;
+    const active = acp.activeSession.value;
+    if (!sessionId || (acp.isDraft(sessionId) && !active?.messages.length)) return undefined;
+    return acp.fileKey(sessionId);
   }
   if (isRemoteTuiKernel(activeKernel.value)) {
     const sessionId = ccStore.activeSessionId.value;
@@ -1286,12 +1349,13 @@ const displaySessionFile = computed(() => {
 });
 const displaySessionName = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
-  if (activeKernel.value === "acp:agy") {
-    const sessionId = acpStore.activeSessionId.value;
-    const loadingTitle = sessionId && !acpStore.activeSession.value
-      ? acpStore.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
+  const acp = activeAcpStore.value;
+  if (acp) {
+    const sessionId = acp.activeSessionId.value;
+    const loadingTitle = sessionId && !acp.activeSession.value
+      ? acp.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
       : "";
-    return acpStore.activeSession.value?.title || loadingTitle || "新对话";
+    return acp.activeSession.value?.title || loadingTitle || "新对话";
   }
   if (isRemoteTuiKernel(activeKernel.value)) {
     const session = ccStore.activeSession.value;
@@ -1301,15 +1365,16 @@ const displaySessionName = computed(() => {
 });
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
-  ...acpStore.runningFileKeys.value,
+  ...allAcpStores.flatMap(store => store.runningFileKeys.value),
   ...ccStore.runningFileKeys.value,
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
-  if (activeKernel.value === "acp:agy") {
-    const sessionId = acpStore.activeSessionId.value;
-    const active = acpStore.activeSession.value;
-    return !sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length);
+  const acp = activeAcpStore.value;
+  if (acp) {
+    const sessionId = acp.activeSessionId.value;
+    const active = acp.activeSession.value;
+    return !sessionId || (acp.isDraft(sessionId) && !active?.messages.length);
   }
   if (isRemoteTuiKernel(activeKernel.value)) return !ccStore.activeSessionId.value;
   return !agentState.sessionFile;
@@ -1891,9 +1956,10 @@ function onBranchSwitched(branch: string) {
 }
 
 provide(remoteSessionKey, remoteSession);
-// agy 会话注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以 agy 在线期间常驻事件流。
+// ACP 会话（agy / dsh）注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以它们在线期间常驻事件流。
 watch(
-  () => !isGuidePreview.value && Boolean(acpStore.status.value?.connected && acpStore.status.value.remoteToolkit),
+  () => !isGuidePreview.value
+    && allAcpStores.some(store => Boolean(store.status.value?.connected && store.status.value.remoteToolkit)),
   on => {
     if (on) remoteSession.start();
   },
@@ -1926,7 +1992,7 @@ const mirrorPendingCount = computed(() =>
 const mirrorReviewPopoverOpen = ref(false);
 
 watch([activeKernel, currentDirectory, mirrorPendingCount], ([kernel, , count]) => {
-  if (kernel !== "acp:agy" || count <= 0) mirrorReviewPopoverOpen.value = false;
+  if (!isAcpKernel(kernel) || count <= 0) mirrorReviewPopoverOpen.value = false;
 });
 
 function openMirrorReview() {
@@ -1946,24 +2012,18 @@ const toneOf = (directory: string): SyncTone => {
   // 主机未连接时同步引擎可能还没来得及上报离线，这里按连接状态兜底显示灰点。
   return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? syncTone(mirror) : "offline";
 };
-const toneText = (directory: string) => toneTexts[toneOf(directory)];
-const writerOf = (directory: string) => {
+const toneText = (directory: string) => {
   const mirror = mirrorOf(directory);
-  return mirror ? writerText(mirror) : "";
+  return mirror ? stateLabel(mirror, toneOf(directory)) : "未连接";
 };
 const currentMirrorTitle = computed(() => {
   const mirror = currentMirror.value;
   if (!mirror) return "";
-  const writer = writerOf(currentDirectory.value);
-  return [
-    `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}`,
-    writer ? `实时双向同步，当前${writer}` : "",
-    toneText(currentDirectory.value),
-  ].filter(Boolean).join("\n");
+  return `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}\n${toneText(currentDirectory.value)}`;
 });
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
-  for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
+  for (const tone of ["error", "paused", "attention", "transferring", "pending"] as const) if (tones.includes(tone)) return tone;
   return tones.length ? (tones.includes("synced") ? "synced" : "offline") : "";
 });
 const reconnectTarget = computed(() => {
@@ -2156,7 +2216,7 @@ const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
-  if (directory && activeKernel.value === "acp:agy" && !pendingProjectAction.value) {
+  if (directory && isAcpKernel(activeKernel.value) && !pendingProjectAction.value) {
     void prepareAcpDraft(directory);
   }
 }, { immediate: true });
@@ -2226,7 +2286,7 @@ function syncAllBoundRemoteHistory(force = false) {
 
 function onExpandProjectMore(directory: string) {
   if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
-  void acpStore.loadDirectorySessions(directory, { expand: true });
+  for (const store of allAcpStores) void store.loadDirectorySessions(directory, { expand: true });
   void ccStore.expandProjectHistory(directory, expandedRemoteTargetsFor(directory));
 }
 
@@ -2235,7 +2295,7 @@ const hasMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>>>((
   const map: Record<string, boolean> = {};
   for (const project of displayProjects.value) {
     const dir = project.directory;
-    if (acpStore.hasMoreForDirectory(dir) || ccStore.hasMoreForProject(dir)) {
+    if (allAcpStores.some(store => store.hasMoreForDirectory(dir)) || ccStore.hasMoreForProject(dir)) {
       map[dir] = true;
     }
   }
@@ -2246,7 +2306,7 @@ const loadingMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>
   const map: Record<string, boolean> = {};
   for (const project of displayProjects.value) {
     const dir = project.directory;
-    if (acpStore.loadingMoreByDirectory[dir] || ccStore.loadingMoreByProject[dir]) {
+    if (allAcpStores.some(store => store.loadingMoreByDirectory[dir]) || ccStore.loadingMoreByProject[dir]) {
       map[dir] = true;
     }
   }
@@ -2279,15 +2339,18 @@ watch(
   { immediate: true },
 );
 
-watch(
-  () => acpStore.status.value?.available && acpStore.status.value.authState === "authenticated",
-  authenticated => {
-    if (!authenticated || (isGuidePreview.value && !currentDirectory.value)) return;
-    for (const project of displayProjects.value) {
-      void acpStore.loadDirectorySessions(project.directory);
-    }
-  },
-);
+// 各供应商就绪（已探测到且已认证）后读取各工程的历史会话。
+for (const store of allAcpStores) {
+  watch(
+    () => store.status.value?.available && store.status.value.authState === "authenticated",
+    authenticated => {
+      if (!authenticated || (isGuidePreview.value && !currentDirectory.value)) return;
+      for (const project of displayProjects.value) {
+        void store.loadDirectorySessions(project.directory);
+      }
+    },
+  );
+}
 
 async function loadProjectSessions(directory: string) {
   if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
@@ -2303,7 +2366,7 @@ async function loadProjectSessions(directory: string) {
     if (data.code === 200 && Array.isArray(data.data)) {
       sessionsByDirectory[directory] = data.data;
     }
-    void acpStore.loadDirectorySessions(directory);
+    for (const store of allAcpStores) void store.loadDirectorySessions(directory);
   } catch {
     if (sessionLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
       sessionsByDirectory[directory] = [];
@@ -2377,24 +2440,26 @@ function forkSourceTitle(item: AgentSubAgent): string {
     : `来源文件 ${item.forkedFrom.file}`;
 }
 
-async function prepareAcpDraft(directory: string) {
-  if (!directory) return;
-  const reusable = Object.values(acpStore.openSessions).find(
+async function prepareAcpDraft(directory: string, store: AcpSessionStore | null = activeAcpStore.value) {
+  if (!directory || !store) return;
+  const reusable = Object.values(store.openSessions).find(
     item => item.directory === directory
-      && acpStore.isDraft(item.sessionId)
+      && store.isDraft(item.sessionId)
       && item.messages.length === 0
       && !item.running,
   );
   if (reusable) {
-    acpStore.selectSession(reusable.sessionId);
+    store.selectSession(reusable.sessionId);
     return;
   }
-  acpStore.clearActiveDraft();
-  const status = (!acpStore.status.value || !acpStore.status.value.connected)
-    ? await acpStore.refreshStatus(true)
-    : acpStore.status.value;
-  if (status?.available && status.authState === "authenticated") {
-    await acpStore.createSession(directory);
+  store.clearActiveDraft();
+  // 版本不在支持表内的 dsh 不启动，中栏停在版本引导卡。
+  if (store.versionBlocked.value) return;
+  const status = (!store.status.value || !store.status.value.connected)
+    ? await store.refreshStatus(true)
+    : store.status.value;
+  if (status?.available && status.authState === "authenticated" && !store.versionBlocked.value) {
+    await store.createSession(directory);
   }
 }
 
@@ -2404,11 +2469,13 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   }
   const label = target === "acp:agy"
     ? "官方 Antigravity (本机 ACP)"
-    : target === "tui:agy"
-      ? "远程 Antigravity (TUI)"
-      : target === "tui:claudeCode"
-        ? "远程 Claude Code"
-        : "Coda (codacli)";
+    : target === "acp:dsh"
+      ? "DeepSeek Harness（本机）"
+      : target === "tui:agy"
+        ? "远程 Antigravity (TUI)"
+        : target === "tui:claudeCode"
+          ? "远程 Claude Code"
+          : "Coda (codacli)";
   if (activeKernel.value === target) return `当前会话使用 ${label} 内核`;
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
@@ -2425,7 +2492,7 @@ function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
   if (activeKernel.value === target) return;
   const wasDraft = isCurrentSessionDraft.value;
   activeKernel.value = target;
-  if (target === "acp:agy") {
+  if (isAcpKernel(target)) {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
@@ -2440,7 +2507,7 @@ function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
 }
 
 function onNewChat() {
-  if (activeKernel.value === "acp:agy") {
+  if (isAcpKernel(activeKernel.value)) {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
@@ -2478,7 +2545,7 @@ function onRefreshSessions() {
   refreshAllProjectSessions();
   syncAllBoundRemoteHistory(true);
   if (currentDirectory.value && !displayProjects.value.some(item => item.directory === currentDirectory.value)) {
-    void acpStore.loadDirectorySessions(currentDirectory.value);
+    for (const store of allAcpStores) void store.loadDirectorySessions(currentDirectory.value);
   }
 }
 
@@ -2491,10 +2558,10 @@ function onSelectSession(file: string) {
     void nextTick(() => ccViewRef.value?.scrollToBottom?.());
     return;
   }
-  const acpId = parseAcpFileKey(file);
-  if (acpId && currentDirectory.value) {
-    activeKernel.value = "acp:agy";
-    void acpStore.openSession(currentDirectory.value, acpId);
+  const acp = parseAcpTarget(file);
+  if (acp && currentDirectory.value) {
+    activeKernel.value = acp.kernel;
+    void acp.store.openSession(currentDirectory.value, acp.sessionId);
     void nextTick(() => acpViewRef.value?.scrollToBottom?.());
     return;
   }
@@ -2519,9 +2586,9 @@ async function selectProjectSession(directory: string, file: string) {
     return;
   }
   pendingProjectAction.value = { kind: "select", directory, file };
-  // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
-  const acpId = parseAcpFileKey(file);
-  if (acpId) acpStore.prefetchSession(directory, acpId);
+  // ACP 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
+  const acp = parseAcpTarget(file);
+  if (acp) acp.store.prefetchSession(directory, acp.sessionId);
   await activateDirectory(directory);
 }
 
@@ -2661,7 +2728,7 @@ async function patchCodacliArchive(directory: string, file: string, archived: bo
 
 async function onArchiveProjectSession(directory: string, file: string, archived: boolean) {
   if (!directory || !file || (isGuidePreview.value && !currentDirectory.value)) return;
-  const isExternal = Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
+  const isExternal = Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
   const running = displayRunningFiles.value.includes(file)
     && (directory === currentDirectory.value || isExternal);
   if (archived && running) {
@@ -2675,7 +2742,8 @@ async function onArchiveProjectSession(directory: string, file: string, archived
     dismissArchiveToast(directory, file);
     if (archived) {
       if (wasCurrent) {
-        if (parseAcpFileKey(file)) acpStore.clearActiveDraft();
+        const acp = parseAcpTarget(file);
+        if (acp) acp.store.clearActiveDraft();
         else ccStore.clearActive();
       }
       showArchiveUndoToast(directory, file, () => {
@@ -2784,10 +2852,10 @@ async function onRemoveSession(file: string) {
     }
     return;
   }
-  const acpId = parseAcpFileKey(file);
+  const acp = parseAcpTarget(file);
   let removed: boolean | void;
-  if (acpId) {
-    removed = await acpStore.closeSession(acpId);
+  if (acp) {
+    removed = await acp.store.closeSession(acp.sessionId);
   } else {
     const view = agentView.value;
     if (!view?.removeConversation) {
@@ -2817,9 +2885,9 @@ async function onRemoveProjectSession(directory: string, file: string) {
     }
     return;
   }
-  const acpId = parseAcpFileKey(file);
-  if (acpId) {
-    if (await acpStore.closeSession(acpId)) {
+  const acp = parseAcpTarget(file);
+  if (acp) {
+    if (await acp.store.closeSession(acp.sessionId)) {
       dismissArchiveToast(directory, file);
       prunePinnedSession(directory, file);
       pruneArchivedExternalSession(directory, file);
@@ -3019,7 +3087,7 @@ async function onRemoveProject(directory: string) {
     pendingProjectAction.value = null;
     const nextProject = displayProjects.value.find(item => item.directory !== directory);
     if (nextProject) {
-      if (activeKernel.value === "acp:agy") acpStore.clearActiveDraft();
+      if (activeAcpStore.value) activeAcpStore.value.clearActiveDraft();
       else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
       await activateDirectory(nextProject.directory, true);
       if (currentDirectory.value === directory) {
@@ -3031,7 +3099,7 @@ async function onRemoveProject(directory: string) {
     }
 
     if (agentView.value?.isBusy()) agentView.value.stopAll?.();
-    acpStore.clearActiveDraft();
+    for (const store of allAcpStores) store.clearActiveDraft();
     ccStore.clearActive();
     currentDirectory.value = "";
     leftDrawerOpen.value = false;
@@ -3104,7 +3172,7 @@ function onWindowKeydown(event: KeyboardEvent) {
   ) {
     event.preventDefault();
     const focusActiveInput = () => {
-      if (activeKernel.value === "acp:agy") acpViewRef.value?.focusInput?.();
+      if (isAcpKernel(activeKernel.value)) acpViewRef.value?.focusInput?.();
       else if (isRemoteTuiKernel(activeKernel.value)) ccViewRef.value?.focusInput?.();
       else agentView.value?.focusInput?.();
     };
@@ -3194,17 +3262,19 @@ function applyPulseTarget(target: HarnessPulseTarget) {
     return;
   }
   if (target.source === "acp" || target.requestId) {
+    // 脉搏条目带供应商（旧宿主不带时按 agy），据此选中枢，免得用 agy 去开 dsh 的会话。
+    const pulseStore = acpStores[target.vendor ?? "agy"];
     if (target.directory && !samePath(target.directory, currentDirectory.value)) {
       pendingProjectAction.value = target.sessionId
-        ? { kind: "select", directory: target.directory, file: acpFileKey(target.sessionId) }
+        ? { kind: "select", directory: target.directory, file: pulseStore.fileKey(target.sessionId) }
         : null;
-      if (target.sessionId) void acpStore.prefetchSession(target.directory, target.sessionId);
+      if (target.sessionId) void pulseStore.prefetchSession(target.directory, target.sessionId);
       void activateDirectory(target.directory);
       return;
     }
-    activeKernel.value = "acp:agy";
+    activeKernel.value = pulseStore.kernel;
     if (target.sessionId && currentDirectory.value) {
-      void acpStore.openSession(currentDirectory.value, target.sessionId);
+      void pulseStore.openSession(currentDirectory.value, target.sessionId);
     }
     if (inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;
@@ -3268,9 +3338,9 @@ watch(
     agentState.initialized,
     agentState.loading,
     agentState.historyLoading,
-    acpStore.status.value?.available,
-    acpStore.status.value?.authState,
-    acpStore.loadingSession.value,
+    activeAcpStore.value?.status.value?.available,
+    activeAcpStore.value?.status.value?.authState,
+    activeAcpStore.value?.loadingSession.value,
     agentView.value,
     acpViewRef.value,
     ccViewRef.value,
@@ -3317,13 +3387,13 @@ watch(
     if (inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;
     }
-    if (kernel === "acp:agy") {
+    if (isAcpKernel(kernel)) {
       if (!acpAvail || acpAuth === "authRequired" || acpLoading || !acpView?.fillPrompt) return;
       if (applyingNewsDraftKey === draftKey) return;
       applyingNewsDraftKey = draftKey;
       try {
         await nextTick();
-        if (pendingNewsDraft?.value !== draft || activeKernel.value !== "acp:agy") return;
+        if (pendingNewsDraft?.value !== draft || activeKernel.value !== kernel) return;
         if (acpViewRef.value?.fillPrompt?.(draft.prompt, { append: true })) {
           if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
         }
@@ -3411,21 +3481,21 @@ watch(
     if (!action || !samePath(dir, action.directory)) return;
     // 外部内核会话与新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
     const externalAction = action.kind === "select"
-      ? Boolean(parseAcpFileKey(action.file) || parseTuiFileKey(action.file))
-      : activeKernel.value === "acp:agy" || isRemoteTuiKernel(activeKernel.value);
+      ? Boolean(isAcpFileKey(action.file) || parseTuiFileKey(action.file))
+      : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
     if (!externalAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
-      const acpId = parseAcpFileKey(action.file);
+      const acp = parseAcpTarget(action.file);
       const tui = parseTuiFileKey(action.file);
       if (tui) {
         activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
         ccStore.select(tui.sessionId);
         remoteSession.start();
         void nextTick(() => ccViewRef.value?.scrollToBottom?.());
-      } else if (acpId) {
-        activeKernel.value = "acp:agy";
-        void acpStore.openSession(dir, acpId);
+      } else if (acp) {
+        activeKernel.value = acp.kernel;
+        void acp.store.openSession(dir, acp.sessionId);
         void nextTick(() => acpViewRef.value?.scrollToBottom?.());
       } else {
         activeKernel.value = "codacli";
@@ -3433,7 +3503,7 @@ watch(
           void agentView.value?.selectConversation?.(action.file);
         }
       }
-    } else if (activeKernel.value === "acp:agy") {
+    } else if (isAcpKernel(activeKernel.value)) {
       void prepareAcpDraft(dir);
     } else if (isRemoteTuiKernel(activeKernel.value)) {
       ccStore.clearActive();
@@ -3557,6 +3627,8 @@ onMounted(() => {
       if (list.length) remoteSession.start();
     }, () => undefined);
     void acpStore.refreshStatus(true);
+    // dsh 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示它的内核段。
+    void dshStore.refreshStatus(false);
   }
   const initialPulse = pendingPulseTarget?.value;
   const initialPulseHasOtherLocalDir = Boolean(
@@ -3594,7 +3666,7 @@ onBeforeUnmount(() => {
   unregisterLinkHooks();
   remoteSession.stop();
   ccStore.dispose();
-  acpStore.stop();
+  for (const store of allAcpStores) store.stop();
   if (resizeRafId !== null) {
     cancelAnimationFrame(resizeRafId);
     resizeRafId = null;
@@ -4765,7 +4837,6 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 
     svg,
-    .writerTag,
     .mirrorDot {
       flex-shrink: 0;
     }
@@ -4836,15 +4907,6 @@ onBeforeUnmount(() => {
     }
   }
 
-  .writerTag {
-    padding: 0 var(--uiSpace4);
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontCaption);
-    white-space: nowrap;
-  }
-
   .mirrorDot {
     display: inline-block;
     flex-shrink: 0;
@@ -4860,6 +4922,7 @@ onBeforeUnmount(() => {
     }
 
     &[data-tone="synced"] { background: var(--uiSuccessIcon); }
+    &[data-tone="pending"],
     &[data-tone="transferring"] { background: var(--uiInfoIcon); }
     &[data-tone="attention"] { background: var(--uiWarningIcon); }
     &[data-tone="paused"] { background: var(--uiTextSecondary); }

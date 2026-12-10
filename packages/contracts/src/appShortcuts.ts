@@ -94,6 +94,7 @@ export const reservedAppShortcuts: readonly { binding: string; label: string }[]
   ];
 
 const modifierNames = ["Ctrl", "Alt", "Shift", "Meta"];
+const editingKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Backspace", "Delete", "Enter", "NumpadEnter"]);
 
 /** 校验一条命令的绑定：返回规范化后的绑定（空串为不绑定），或不可用的原因。 */
 export function validateAppShortcut(value: string): { binding: string } | { error: string } {
@@ -109,6 +110,8 @@ export function validateAppShortcut(value: string): { binding: string } | { erro
     }
     const reserved = reservedAppShortcuts.find(entry => entry.binding === item);
     if (reserved) return { error: `已被系统「${reserved.label}」占用。` };
+    // 方向、行首行尾、删除与回车搭配修饰键是输入框的跳词、整行删除与发送，绑给应用命令会让全应用输入框失去这些操作。
+    if (editingKeys.has(key)) return { error: "方向键、Home / End、退格、删除与回车留给输入框编辑，不能绑定。" };
   }
   return { binding };
 }

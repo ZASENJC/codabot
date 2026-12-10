@@ -91,7 +91,7 @@ const exactToolStatus: Record<string, HarnessProgressStatus> = {
   vpsFilesTransfer: { kind: "writing", text: "正在传输远端文件…" },
   vpsFilesMkdir: { kind: "writing", text: "正在新建远端目录…" },
   vpsFilesDelete: { kind: "writing", text: "正在删除远端文件…" },
-  vpsSyncHandoff: { kind: "writing", text: "正在交接镜像同步…" },
+  vpsSyncHandoff: { kind: "writing", text: "正在同步镜像…" },
   vpsSyncControl: { kind: "writing", text: "正在控制镜像同步…" },
   vpsSyncResolve: { kind: "writing", text: "正在处理同步冲突…" },
   vpsWorktreeOpen: { kind: "writing", text: "正在打开工作树…" },

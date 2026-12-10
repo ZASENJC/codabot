@@ -8,7 +8,7 @@ use rquickjs::{Context, Function, Module, Runtime};
 use std::sync::LazyLock;
 
 /// 使用与 TS 入口完全相同的清单契约。每次授权均从同一目录句柄读当前版本，不能沿替换后的链接授权。
-pub(super) fn project(files: &ScopedFiles) -> Result<ProjectBinding> {
+pub(crate) fn project(files: &ScopedFiles) -> Result<ProjectBinding> {
     let bytes = files.read(".coda.json", 16 * 1024 * 1024)?;
     let rt = Runtime::new()?;
     rt.set_memory_limit(128 * 1024 * 1024);
