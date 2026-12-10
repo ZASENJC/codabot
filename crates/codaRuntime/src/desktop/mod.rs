@@ -585,7 +585,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
         Some("TOOL_REVIEW") => 409,
-        Some("ENOENT") => 404,
+        Some("ENOENT" | "MODEL_OFFLINE") => 404,
         Some(
             "EEXIST"
             | "ESTALE"
@@ -598,7 +598,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "MODEL_GRANT_CHANGED",
         ) => 409,
         Some("EACCES" | "EPERM") => 403,
-        Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE") => 400,
+        Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE" | "ENDPOINT_NOT_SUPPORTED") => 400,
         Some("EFBIG") => 413,
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => 502,
         _ => error
@@ -628,39 +628,21 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
             "模型返回了无效的工具调用，请重试或切换模型".into()
         }
-        Some("site_insufficient_quota") => match proxyDetail.and_then(|d| d.message) {
-            Some(msg) if !msg.is_empty() => format!("合作站点余额不足，请到该站点充值（{msg}）"),
-            _ => "合作站点余额不足，请到该站点充值".into(),
-        },
-        Some("insufficient_points") => "积分不足，请充值后再试".into(),
-        Some("session_revoked") => "登录会话已失效，请重新登录".into(),
-        Some("site_session_expired") => "合作站点登录状态已失效，请重新用该站点登录".into(),
-        Some("user_disabled") => "账号已停用".into(),
-        Some("model_not_found") => "模型不存在或已下线，请刷新模型列表".into(),
-        Some("endpoint_not_supported") => "该模型不支持当前协议".into(),
-        Some("too_many_concurrent_requests") => "并发请求数已达上限，请稍后再试".into(),
-        Some("rate_limited") => "请求过于频繁，请稍后再试".into(),
-        Some("upstream_rate_limited") => match proxyDetail.and_then(|d| d.retryAfterSecs) {
-            Some(secs) => format!("模型上游请求限流，请在 {secs} 秒后重试"),
-            None => "模型上游请求限流，请稍后再试".into(),
-        },
-        Some("upstream_invalid_request") => proxyDetail
-            .and_then(|d| d.message)
-            .map(str::to_owned)
-            .unwrap_or_else(|| "请求内容被模型上游拒绝，请调整后重试".into()),
-        Some("upstream_error") => {
-            if status == 502 {
+        Some("MODEL_OFFLINE") => "模型已下线，请重选".into(),
+        Some("ENDPOINT_NOT_SUPPORTED") => "该模型不支持当前协议".into(),
+        _ => coda_core::desktopAccount::mapGatewayErrorMessage(
+            status,
+            resolvedCode,
+            proxyDetail.and_then(|d| d.message),
+            proxyDetail.and_then(|d| d.retryAfterSecs),
+        )
+        .unwrap_or_else(|| {
+            if status >= 500 {
                 "服务暂时不可用，请稍后再试".into()
             } else {
-                proxyDetail
-                    .and_then(|d| d.message)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| "模型上游暂时异常，请稍后再试".into())
+                error.to_string()
             }
-        }
-        Some("site_unavailable") => "合作站点暂不可用，请稍后再试".into(),
-        _ if status >= 500 => "服务暂时不可用，请稍后再试".into(),
-        _ => error.to_string(),
+        }),
     };
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),

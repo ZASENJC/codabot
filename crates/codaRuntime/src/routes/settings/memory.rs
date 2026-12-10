@@ -190,26 +190,81 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
         }
     }
 
-    let mut embeddingModels: Vec<Value> = Vec::new();
+    // ACT: Rust 网关 MVP 仅开放文本模型，线上账号向量模型待第二期补齐；此处只列离线自定义供应商向量模型。
+    let embeddingModels: Vec<Value> = customEmbedding;
     let mut consolidationModels: Vec<Value> = Vec::new();
     let mut gatewayError: Option<String> = None;
     if let Some(account) = &control.account {
         match account.listGatewayModels(None, false).await {
             Ok(result) => {
-                for id in result.modelIds {
+                let orderedIds = coda_core::desktopAccount::dedupAndSortGatewayModels(
+                    &result.modelIds,
+                    &result.modelMetadata,
+                );
+                for id in orderedIds {
                     if crate::model::isEmbedding(&id) {
-                        embeddingModels.push(json!({
-                            "modelId": id,
-                            "label": id,
-                            "providerLabel": "账号模型",
-                        }));
-                    } else {
-                        consolidationModels.push(json!({
-                            "modelId": id,
-                            "label": id,
-                            "providerLabel": "账号模型",
-                        }));
+                        continue;
                     }
+                    let meta = result.modelMetadata.get(&id);
+                    let isText = meta
+                        .and_then(|m| {
+                            m.get("mediaType")
+                                .and_then(Value::as_str)
+                                .or_else(|| m.get("modelSpec").and_then(|s| s.get("type")).and_then(Value::as_str))
+                        })
+                        .unwrap_or("text")
+                        == "text";
+                    if !isText {
+                        continue;
+                    }
+                    if let Some(m) = meta {
+                        let rawEndpoints = m["supportedEndpoints"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
+                        let desktopSupported = m["supportedProtocols"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .any(|s| {
+                                matches!(
+                                    s,
+                                    "openai-responses"
+                                        | "openai-completions"
+                                        | "anthropic-messages"
+                                )
+                            });
+                        if m["endpointConstrained"].as_bool() == Some(true)
+                            && !rawEndpoints.is_empty()
+                            && !desktopSupported
+                        {
+                            continue;
+                        }
+                    }
+                    let label = meta
+                        .and_then(|m| m.get("modelSpec"))
+                        .and_then(|s| s.get("label"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id);
+                    let mut item = serde_json::Map::new();
+                    item.insert("modelId".into(), json!(id));
+                    item.insert("label".into(), json!(label));
+                    item.insert("providerLabel".into(), json!("账号模型"));
+                    if let Some(isPrimary) = meta.and_then(|m| m.get("isPrimary")).and_then(Value::as_bool) {
+                        item.insert("isPrimary".into(), json!(isPrimary));
+                    }
+                    if let Some(upstream) = meta
+                        .and_then(|m| m.get("upstreamModelId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        item.insert("upstreamModelId".into(), json!(upstream));
+                    }
+                    consolidationModels.push(Value::Object(item));
                 }
                 if result.stale == Some(true) {
                     gatewayError = Some("服务暂时不可用，请稍后再试".into());
@@ -226,7 +281,6 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
             }
         }
     }
-    embeddingModels.extend(customEmbedding);
     consolidationModels.extend(customText);
 
     let settingsStore = control.settings.clone();

@@ -105,7 +105,7 @@ import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
-import { magpieDefaultModel, modelChoices } from "@/stores/settings";
+import { magpieDefaultModel, modelChoices, resolveModelChoice } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { isSpeechSupported } from "@/lib/speechInput";
@@ -174,12 +174,12 @@ const activeSessionModelId = computed(() => {
   const id = session.value?.modelId;
   if (!id) return undefined;
   if (modelChoices.value.length > 0) {
-    return modelChoices.value.some(item => item.modelId === id) ? id : undefined;
+    return resolveModelChoice(id, modelChoices.value)?.modelId;
   }
   return parseCustomModelKey(id)?.providerId === "magpie" && !magpieDefaultModel.value ? undefined : id;
 });
 const modelId = computed(() => activeSessionModelId.value
-  || modelChoices.value.find(item => item.modelId === botLastModel.value?.modelId)?.modelId
+  || (botLastModel.value?.modelId ? resolveModelChoice(botLastModel.value.modelId, modelChoices.value)?.modelId : undefined)
   || modelChoices.value[0]?.modelId);
 let seenModified = bot.modified;
 let refreshing = false;

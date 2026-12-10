@@ -11,7 +11,8 @@ import {
 } from "@coda/identity/oidc";
 import type { OidcPublicJwk, TenantId } from "@coda/identity/oidc";
 import { identityTokenHash } from "@coda/identity/service";
-import { tenantLabels, type IdentitySession, type OpenAiWireProtocol, type SiteEntitlement, type SiteModelMetadata, type SiteModelPricing } from "@coda/identity/types";
+import { tenantLabels, type IdentitySession, type SiteEntitlement, type SiteModelMetadata, type SiteModelPricing, type TextWireProtocol } from "@coda/identity/types";
+import { dedupAndSortGatewayModels } from "@coda/music-server/modelCatalog";
 import { modelCatalogEntrySchema } from "@coda/providers/compat";
 import type { CloudDatabase } from "@/utils/cloud/database";
 import type { ProjectChannel } from "@/utils/cloud/types";
@@ -93,11 +94,71 @@ function parseRetryAfterSeconds(headers: Headers): number | undefined {
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
 }
 
-function mapOpenAiEndpoint(endpoint: string): OpenAiWireProtocol | undefined {
+export function mapGatewayErrorMessage(
+  status: number,
+  code?: string,
+  upstreamMessage?: string,
+  retryAfterSeconds?: number,
+): string | undefined {
+  const msg = upstreamMessage?.trim() || undefined;
+  switch (code) {
+    case "site_insufficient_quota":
+      return msg ? `合作站点余额不足，请到该站点充值（${msg}）` : "合作站点余额不足，请到该站点充值";
+    case "insufficient_points":
+      return "积分不足，请充值后再试";
+    case "session_revoked":
+      return "登录会话已失效，请重新登录";
+    case "site_session_expired":
+      return "合作站点登录状态已失效，请重新用该站点登录";
+    case "missing_api_key":
+    case "invalid_api_key":
+      return "登录凭证已失效，请重新登录";
+    case "user_disabled":
+      return "账号已停用";
+    case "model_not_found":
+      return "模型已下线，请重选";
+    case "endpoint_not_supported":
+      return "该模型不支持当前协议";
+    case "too_many_concurrent_requests":
+      return "并发请求数已达上限，请稍后再试";
+    case "rate_limited":
+      return "请求过于频繁，请稍后再试";
+    case "upstream_rate_limited":
+      return retryAfterSeconds ? `模型上游请求限流，请在 ${retryAfterSeconds} 秒后重试` : "模型上游请求限流，请稍后再试";
+    case "upstream_invalid_request":
+      return msg || "请求内容被模型上游拒绝，请调整后重试";
+    case "upstream_error":
+      return status === 502 ? "服务暂时不可用，请稍后再试" : (msg || "模型上游暂时异常，请稍后再试");
+    case "site_unavailable":
+      return "合作站点暂不可用，请稍后再试";
+    case "upstream_unavailable":
+      return "模型上游暂不可用，请稍后再试";
+    case "duplicate_request":
+    case "request_conflict":
+      return "重复请求正在处理或已提交，请勿重复发送";
+    default:
+      return status === 402 ? "积分不足，请充值后再试" : undefined;
+  }
+}
+
+function mapTextEndpoint(endpoint: string): TextWireProtocol | undefined {
   const normalized = endpoint.trim().toLowerCase();
   if (normalized === "openai" || normalized === "openai-completions") return "openai-completions";
   if (normalized === "openai-response" || normalized === "openai-responses") return "openai-responses";
+  if (normalized === "anthropic" || normalized === "anthropic-messages") return "anthropic-messages";
+  if (normalized === "gemini" || normalized === "google-generative-ai") return "google-generative-ai";
   return undefined;
+}
+
+function isEmbeddingModelId(id: string): boolean {
+  const lower = id.trim().toLowerCase();
+  return !lower.includes("rerank") && (
+    lower.includes("embed")
+    || lower.startsWith("voyage-")
+    || ["bge-", "gte-", "e5-"].some(prefix =>
+      lower.startsWith(prefix) || ["/", "_", "-"].some(sep => lower.includes(`${sep}${prefix}`)),
+    )
+  );
 }
 
 function projectCodaPricing(rawPricing: Record<string, unknown> | null | undefined, groupRatio?: number): SiteModelPricing | undefined {
@@ -527,7 +588,14 @@ export function createCloudIdentity(
           audience: "codaWorkbench",
         });
       } catch (error) {
-        if ((error as { status?: number })?.status === 401) await store.deleteSession(id);
+        const oauthError = (error as { oauthError?: unknown })?.oauthError;
+        if ((error as { status?: number })?.status === 401 || oauthError === "invalid_target") {
+          gatewayTokens.delete(id);
+          await store.deleteSession(id);
+        }
+        if (oauthError === "invalid_target") {
+          throw Object.assign(new Error("登录权限已更新，请重新登录"), { status: 401, code: "invalid_target" });
+        }
         throw error;
       }
       const nextRefreshToken = refreshed.refresh_token ?? session.credentials.refreshToken;
@@ -795,28 +863,21 @@ export function createCloudIdentity(
       const status = response?.status ?? 503;
       const { code: errCode, message: errMessage } = extractGatewayErrorDetail(text);
       const retryAfterSeconds = response ? parseRetryAfterSeconds(response.headers) : undefined;
+      const mappedMessage = mapGatewayErrorMessage(status, errCode, errMessage, retryAfterSeconds);
       if (errCode === "site_insufficient_quota") {
-        throw Object.assign(
-          new Error(errMessage ? `合作站点余额不足，请到该站点充值（${errMessage}）` : "合作站点余额不足，请到该站点充值"),
-          { status: 402, code: "site_insufficient_quota" },
-        );
+        throw Object.assign(new Error(mappedMessage!), { status: 402, code: "site_insufficient_quota" });
       }
       if (status === 402 || errCode === "insufficient_points") {
-        throw Object.assign(new Error("积分不足，请充值后再试"), { status: 402, code: "insufficient_points" });
+        throw Object.assign(new Error(mappedMessage ?? "积分不足，请充值后再试"), { status: 402, code: "insufficient_points" });
       }
       if (status === 403 && errCode === "user_disabled") {
-        throw Object.assign(new Error("账号已停用"), { status: 403, code: "user_disabled" });
+        throw Object.assign(new Error(mappedMessage ?? "账号已停用"), { status: 403, code: "user_disabled" });
       }
       if (errCode === "upstream_invalid_request") {
-        throw Object.assign(new Error(errMessage || "请求内容被模型上游拒绝，请稍后再试"), { status: status >= 400 && status < 500 ? status : 400, code: errCode });
+        throw Object.assign(new Error(mappedMessage ?? "请求内容被模型上游拒绝，请稍后再试"), { status: status >= 400 && status < 500 ? status : 400, code: errCode });
       }
       if (status === 429) {
-        const message = errCode === "too_many_concurrent_requests"
-          ? "并发请求数已达上限，请稍后再试"
-          : (errCode === "upstream_rate_limited"
-              ? (retryAfterSeconds ? `模型上游请求限流，请在 ${retryAfterSeconds} 秒后重试` : "模型上游请求限流，请稍后再试")
-              : "请求过于频繁，请稍后再试");
-        throw Object.assign(new Error(message), {
+        throw Object.assign(new Error(mappedMessage ?? "请求过于频繁，请稍后再试"), {
           status: 429,
           ...(errCode ? { code: errCode } : {}),
           ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
@@ -826,12 +887,9 @@ export function createCloudIdentity(
         throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "upstream_error" });
       }
       if (status >= 500) {
-        const message = errCode === "site_unavailable"
-          ? "合作站点暂不可用，请稍后再试"
-          : (errCode === "upstream_error" && errMessage ? errMessage : "服务暂时不可用，请稍后再试");
-        throw Object.assign(new Error(message), { status: 503, ...(errCode ? { code: errCode } : {}) });
+        throw Object.assign(new Error(mappedMessage ?? "服务暂时不可用，请稍后再试"), { status: 503, ...(errCode ? { code: errCode } : {}) });
       }
-      throw Object.assign(new Error(errMessage || "获取模型列表失败"), { status: status === 401 ? 401 : 502, ...(errCode ? { code: errCode } : {}) });
+      throw Object.assign(new Error(mappedMessage ?? errMessage ?? "获取模型列表失败"), { status: status === 401 ? 401 : 502, ...(errCode ? { code: errCode } : {}) });
     }
     let parsed: z.infer<typeof rawGatewayModelsSchema>;
     try {
@@ -839,42 +897,52 @@ export function createCloudIdentity(
     } catch {
       throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 502 });
     }
-    const modelIds: string[] = [];
-    const modelMetadata: Record<string, SiteModelMetadata> = {};
+    const rawModelIds: string[] = [];
+    const rawModelMetadata: Record<string, SiteModelMetadata> = {};
     for (const item of parsed.data) {
       const id = item.id.trim();
-      if (!id || modelMetadata[id]) continue;
+      if (!id || rawModelMetadata[id]) continue;
       if (item.coda) {
         const mediaType = item.coda.mediaType?.trim() || "text";
+        // ACT: Rust 网关 MVP 仅开放文本模型，过滤暂不可用的媒体与向量条目。
+        if (mediaType !== "text" || isEmbeddingModelId(id)) continue;
         const modelSpec = synthesizeCatalogSpec(id, mediaType, item.coda.spec);
         if (!modelSpec) continue;
         const supportedProtocols = [...new Set(
           (item.coda.supportedEndpoints ?? [])
-            .map(mapOpenAiEndpoint)
-            .filter((value): value is OpenAiWireProtocol => value !== undefined),
+            .map(mapTextEndpoint)
+            .filter((value): value is TextWireProtocol => value !== undefined),
         )];
-        const preferredProtocol = item.coda.preferredEndpoint ? mapOpenAiEndpoint(item.coda.preferredEndpoint) : undefined;
+        const preferredProtocol = item.coda.preferredEndpoint ? mapTextEndpoint(item.coda.preferredEndpoint) : undefined;
         const pricing = projectCodaPricing(item.coda.pricing, item.coda.groupRatio);
         const group = item.coda.group?.trim() || undefined;
         const upstreamModelId = item.coda.upstreamModelId?.trim() || undefined;
         const vendor = item.coda.vendor?.trim() || undefined;
-        modelIds.push(id);
-        modelMetadata[id] = {
+        rawModelIds.push(id);
+        rawModelMetadata[id] = {
           ...(group ? { group, groups: [group] } : {}),
           ...(vendor ? { vendor } : {}),
           ...(upstreamModelId ? { upstreamModelId } : {}),
+          ...(item.coda.isPrimary !== undefined ? { isPrimary: item.coda.isPrimary } : {}),
+          ...(item.coda.endpointConstrained !== undefined ? { endpointConstrained: item.coda.endpointConstrained } : {}),
           ...(pricing ? { pricing } : {}),
           ...(supportedProtocols.length ? { supportedProtocols } : {}),
           ...(preferredProtocol ? { preferredProtocol } : {}),
           modelSpec,
         };
       } else {
+        if (isEmbeddingModelId(id)) continue;
         const rawSpec = item.modelSpec ?? item.metadata?.modelSpec;
         const validated = modelCatalogEntrySchema.safeParse(rawSpec);
-        if (!validated.success || validated.data.id !== id) continue;
-        modelIds.push(id);
-        modelMetadata[id] = { ...(item.metadata as SiteModelMetadata | undefined), modelSpec: validated.data };
+        if (!validated.success || validated.data.id !== id || validated.data.type !== "text") continue;
+        rawModelIds.push(id);
+        rawModelMetadata[id] = { ...(item.metadata as SiteModelMetadata | undefined), modelSpec: validated.data };
       }
+    }
+    const modelIds = dedupAndSortGatewayModels(rawModelIds, rawModelMetadata);
+    const modelMetadata: Record<string, SiteModelMetadata> = {};
+    for (const id of modelIds) {
+      if (rawModelMetadata[id]) modelMetadata[id] = rawModelMetadata[id]!;
     }
     return {
       status: "active",

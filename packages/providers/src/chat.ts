@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
-export type ChatWireProtocol = "openai-completions" | "openai-responses";
+export type ChatWireProtocol = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
 
 const probeTtlMs = 30 * 60 * 1000;
 const maxProbeEntries = 1024;
@@ -84,6 +84,11 @@ async function readBoundedBytes(response: Response, limitBytes: number): Promise
   return bytes;
 }
 
+function isTruthyHeader(value: string | null | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
 function parseGatewayError(rawBody: string, responseHeaders: Headers): {
   code: string;
   message: string;
@@ -92,7 +97,8 @@ function parseGatewayError(rawBody: string, responseHeaders: Headers): {
 } {
   let code = "";
   let message = "";
-  let noCharge = responseHeaders.get("x-coda-no-charge") === "true" || responseHeaders.get("x-partner-no-charge") === "true";
+  let noCharge = isTruthyHeader(responseHeaders.get("x-coda-no-charge"))
+    || isTruthyHeader(responseHeaders.get("x-partner-no-charge"));
   const rawRetryAfter = responseHeaders.get("retry-after")?.trim();
   const parsedRetryAfter = rawRetryAfter && /^\d{1,6}$/.test(rawRetryAfter) ? Number(rawRetryAfter) : undefined;
   const retryAfterSeconds = parsedRetryAfter !== undefined && Number.isSafeInteger(parsedRetryAfter) && parsedRetryAfter > 0
@@ -171,6 +177,36 @@ function parseResponsesReply(rawJson: unknown): string {
   return parts;
 }
 
+function parseAnthropicReply(rawJson: unknown): string {
+  const parsed = z.object({
+    content: z.array(z.looseObject({
+      type: z.string().optional(),
+      text: z.string().max(500000).optional(),
+    })),
+  }).parse(rawJson);
+  return parsed.content
+    .filter(part => part.type === "text" && typeof part.text === "string")
+    .map(part => part.text!)
+    .join("");
+}
+
+function parseGeminiReply(rawJson: unknown): string {
+  const parsed = z.object({
+    candidates: z.array(z.looseObject({
+      content: z.looseObject({
+        parts: z.array(z.looseObject({
+          text: z.string().max(500000).optional(),
+          thought: z.boolean().optional(),
+        })).optional(),
+      }).optional(),
+    })).min(1),
+  }).parse(rawJson);
+  return (parsed.candidates[0]?.content?.parts ?? [])
+    .filter(part => !part.thought && typeof part.text === "string")
+    .map(part => part.text!)
+    .join("");
+}
+
 // ACT: 轻量端先提供纯文本非流式协议；不启用 SDK 自动重试，未知结果由宿主持久记录。
 export async function completeChat({
   apiUrl,
@@ -205,10 +241,16 @@ export async function completeChat({
     const current = candidates[index]!;
     const isFallback = index > 0;
     const attemptRequestId = requestId
-      ? (isFallback ? `${requestId}:${current === "openai-responses" ? "responses" : "chat"}` : requestId)
+      ? (isFallback ? `${requestId}:${current}` : requestId)
       : undefined;
     onBeforeAttempt?.({ protocol: current, requestId: attemptRequestId, fallback: isFallback });
-    const path = current === "openai-responses" ? "/v1/responses" : "/v1/chat/completions";
+    const path = current === "openai-responses"
+      ? "/v1/responses"
+      : current === "anthropic-messages"
+        ? "/v1/messages"
+        : current === "google-generative-ai"
+          ? `/v1beta/models/${encodeURIComponent(modelId)}:generateContent`
+          : "/v1/chat/completions";
     const body = current === "openai-responses"
       ? {
           model: modelId,
@@ -220,14 +262,37 @@ export async function completeChat({
           store: false,
           max_output_tokens: 4096,
         }
-      : { model: modelId, messages, stream: false, max_tokens: 4096 };
+      : current === "anthropic-messages"
+        ? {
+            model: modelId,
+            messages: messages.map(item => ({ role: item.role, content: item.content })),
+            stream: false,
+            max_tokens: 4096,
+          }
+        : current === "google-generative-ai"
+          ? {
+              contents: messages.map(item => ({
+                role: item.role === "assistant" ? "model" : "user",
+                parts: [{ text: item.content }],
+              })),
+              generationConfig: { maxOutputTokens: 4096 },
+            }
+          : { model: modelId, messages, stream: false, max_tokens: 4096 };
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(attemptRequestId ? { "Idempotency-Key": attemptRequestId } : {}),
+    };
+    if (current === "anthropic-messages") {
+      headers["anthropic-version"] = "2023-06-01";
+      headers["x-api-key"] = apiKey;
+    } else if (current === "google-generative-ai") {
+      headers["x-goog-api-key"] = apiKey;
+    } else {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
     const response = await fetch(new URL(path, apiUrl), {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        ...(attemptRequestId ? { "Idempotency-Key": attemptRequestId } : {}),
-      },
+      headers,
       body: JSON.stringify(body),
       signal,
       redirect: "error",
@@ -257,8 +322,12 @@ export async function completeChat({
     const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     const reply = current === "openai-responses"
       ? parseResponsesReply(decoded)
-      : z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().max(500000) }) })).min(1) })
-          .parse(decoded).choices[0]!.message.content;
+      : current === "anthropic-messages"
+        ? parseAnthropicReply(decoded)
+        : current === "google-generative-ai"
+          ? parseGeminiReply(decoded)
+          : z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().max(500000) }) })).min(1) })
+              .parse(decoded).choices[0]!.message.content;
     if (!reply.trim()) throw new Error("对话响应没有文本内容");
     writeProbeState(cacheKey, { verified: current });
     return reply;

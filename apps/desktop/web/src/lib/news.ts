@@ -22,7 +22,7 @@ import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
-import { ensureAiModelsLoaded, modelChoices, saveSettings, settings } from "@/stores/settings";
+import { ensureAiModelsLoaded, modelChoices, resolveModelChoice, saveSettings, settings } from "@/stores/settings";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
@@ -214,8 +214,10 @@ function createNewsHost(): NewsHost {
   );
   const defaultModelId = computed(() => {
     const last = botLastModel.value?.modelId;
-    if (last && (!modelChoices.value.length || modelChoices.value.some(item => item.modelId === last))) {
-      return last;
+    if (last) {
+      if (!modelChoices.value.length) return last;
+      const resolved = resolveModelChoice(last, modelChoices.value);
+      if (resolved) return resolved.modelId;
     }
     return modelChoices.value[0]?.modelId ?? "";
   });

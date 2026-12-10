@@ -194,6 +194,65 @@ impl WorkbenchTarget {
             done,
         })
     }
+
+    /// Sends one unauthenticated GET request to a public endpoint on this origin (such as `/api/meta`).
+    /// Never attaches credentials, follows redirects, or reads beyond `maxBytes`.
+    pub async fn getPublicBytes(
+        &self,
+        pathAndQuery: &str,
+        maxBytes: usize,
+        cancel: Cancellation,
+    ) -> Result<(u16, Vec<u8>), OidcError> {
+        if cancel.is_cancelled() {
+            return Err(OidcError::Cancelled);
+        }
+        let url = buildTargetUrl(&self.origin, pathAndQuery)?;
+        let dest = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(OidcError::Cancelled),
+            res = self.client.connect(&url) => res?,
+        };
+        let req = dest
+            .client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(ACCEPT_ENCODING, "identity");
+        let mut reply = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(OidcError::Cancelled),
+            res = tokio::time::timeout(headerTimeout, req.send()) => {
+                res.map_err(|_| OidcError::Timeout)?
+                    .map_err(|_| OidcError::Unavailable)?
+            }
+        };
+        if !reply
+            .remote_addr()
+            .is_some_and(|peer| dest.addresses.contains(&peer))
+            || reply.status().is_redirection()
+        {
+            return Err(OidcError::Forbidden);
+        }
+        let status = reply.status().as_u16();
+        let mut body = Vec::new();
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(OidcError::Cancelled),
+                res = tokio::time::timeout(headerTimeout, reply.chunk()) => {
+                    res.map_err(|_| OidcError::Timeout)?
+                        .map_err(|_| OidcError::Unavailable)?
+                }
+            };
+            let Some(chunk) = next else {
+                break;
+            };
+            if body.len().saturating_add(chunk.len()) > maxBytes {
+                return Err(OidcError::Protocol);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, body))
+    }
 }
 
 /// Streaming response from a trusted workbench/relay call.

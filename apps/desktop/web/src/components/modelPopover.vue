@@ -7,7 +7,7 @@
         class="mobileModelCircleBtn"
         :class="{ isActive: mobileSheetOpen }"
         :disabled="disabled"
-        :aria-label="selectedModelChoice ? `当前模型：${selectedModelChoice.label}，点击切换模型与思考强度` : '选择模型'"
+        :aria-label="selectedModelChoice ? `当前模型：${selectedModelChoice.label}，点击切换模型与思考强度` : (isOfflineModel ? '当前模型已下线，点击重新选择模型' : '选择模型')"
         :aria-expanded="mobileSheetOpen"
         @pointerdown.prevent
         @click="openMobileSheet">
@@ -23,7 +23,7 @@
         @click="openMobileSheet">
         <modelIcon v-if="displayModelId" :model="displayModelId" :size="18" />
         <icon-sparkles v-else :size="18" aria-hidden="true" />
-        <span class="mobileModelFieldName">{{ selectedModelChoice?.label || "选择模型" }}</span>
+        <span class="mobileModelFieldName">{{ selectedModelChoice?.label || (isOfflineModel ? "模型已下线，请重选" : "选择模型") }}</span>
         <span
           v-if="activeThinkingBadge"
           class="mobileModelEffortTag"
@@ -66,8 +66,8 @@
                     type="button"
                     role="option"
                     class="mobileModelItem"
-                    :class="{ isSelected: readNodeModelId(selectedModel) === entry.model.modelId }"
-                    :aria-selected="readNodeModelId(selectedModel) === entry.model.modelId"
+                    :class="{ isSelected: effectiveSelectedId === entry.model.modelId }"
+                    :aria-selected="effectiveSelectedId === entry.model.modelId"
                     @click="pickMobileModel(entry.model)">
                     <modelIcon :model="entry.model.id" :size="16" />
                     <span class="mobileModelItemName">
@@ -91,8 +91,8 @@
                       type="button"
                       role="option"
                       class="mobileModelItem"
-                      :class="{ isSelected: readNodeModelId(selectedModel) === model.modelId }"
-                      :aria-selected="readNodeModelId(selectedModel) === model.modelId"
+                      :class="{ isSelected: effectiveSelectedId === model.modelId }"
+                      :aria-selected="effectiveSelectedId === model.modelId"
                       @click="pickMobileModel(model)">
                       <modelIcon :model="model.id" :size="16" />
                       <span class="mobileModelItemName">{{ model.label }}</span>
@@ -117,22 +117,21 @@
       <div class="modelSelectHost" @keydown.capture="handleSelectKeydown">
         <selectBox
           ref="selectRef"
-          :modelValue="selectedModel"
+          :modelValue="selectedModelChoice?.modelId ?? selectedModel"
           class="modelSelectInput"
           filterable
           defaultFirstOption
           :filterMethod="handleFilter"
           fitInputWidth
           :disabled="disabled"
-          :placeholder="modelOpen ? '搜索模型…' : '选择模型'"
+          :placeholder="modelOpen ? '搜索模型…' : (isOfflineModel ? '模型已下线，请重选' : '选择模型')"
           ariaLabel="选择模型"
           :noDataText="isSearching ? '没有匹配的模型' : '当前站点没有可用模型'"
           noMatchText="没有匹配的模型"
           placement="top-start"
           :popperClass="`codaModelSelectPopper ${popperId}`"
           :isInsidePopper="isInsideDetail"
-          @update:modelValue="selectedModel = String($event)"
-          @change="handleModelChange"
+          @update:modelValue="handleModelChange"
           @visibleChange="handleVisibleChange">
           <template #prefix>
             <modelIcon v-if="isSearching && topRankedModel" :model="topRankedModel.model.id" :size="compact ? 16 : 15" />
@@ -144,7 +143,7 @@
             <span class="modelSelectLabel">
               <span v-if="modelOpen">{{ "搜索模型…" }}</span>
               <span v-else class="modelLabelMain">
-                <span class="modelLabelViewport"><span ref="selectedTextRef" class="modelScrollText">{{ label }}</span></span>
+                <span class="modelLabelViewport"><span ref="selectedTextRef" class="modelScrollText">{{ isOfflineModel ? "模型已下线，请重选" : label }}</span></span>
                 <span
                   v-if="activeThinkingBadge && !hideEffortBadge"
                   class="modelEffortBadge"
@@ -240,7 +239,7 @@ import { IconChevronDown, IconSearch, IconSparkles, IconX } from "@tabler/icons-
 import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
+import { aiModelGroups, ensureAiModelsLoaded, modelChoices, parseLegacyUuidModelId, resolveModelChoice, type ResolvedAiModel } from "@/stores/settings";
 import { acquireOverlayZIndex, registerEscDismiss } from "@/lib/floating";
 import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
@@ -280,8 +279,13 @@ const rankedModels = computed(() => filterAndRankModels(modelGroups.value, searc
 const mobileRankedModels = computed(() => filterAndRankModels(modelGroups.value, mobileSearchQuery.value));
 const topRankedModel = computed(() => rankedModels.value[0]);
 const showGroupHint = computed(() => modelGroups.value.length > 1);
-const selectedModelChoice = computed(() => modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)));
-const displayModelId = computed(() => selectedModelChoice.value?.modelId || readNodeModelId(selectedModel.value));
+const selectedModelChoice = computed(() => resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value));
+const effectiveSelectedId = computed(() => selectedModelChoice.value?.modelId || readNodeModelId(selectedModel.value));
+const isOfflineModel = computed(() => {
+  const current = readNodeModelId(selectedModel.value);
+  return Boolean(current) && modelChoices.value.length > 0 && !selectedModelChoice.value;
+});
+const displayModelId = computed(() => selectedModelChoice.value?.modelId || (isOfflineModel.value ? "" : readNodeModelId(selectedModel.value)));
 // 目录里给出档位（手动声明、上游或官方目录）用它，都没有时用通用档位。
 const reasoningLevels = computed(() => selectedModelChoice.value ? modelThinkingLevels(selectedModelChoice.value.reasoningLevels) : []);
 const activeThinkingBadge = computed(() =>
@@ -338,18 +342,20 @@ const hoveredDetail = computed(() => {
   const groupText = model.groups?.length ? model.groups.join("、") : model.group;
   if (groupText) specs.push({ label: "可用分组", value: groupText });
 
-  const current = readNodeModelId(selectedModel.value) === model.modelId;
+  const current = effectiveSelectedId.value === model.modelId;
   const sliders = [
     { key: "context" as const, label: "上下文", max: model.contextWindow, value: current ? contextLimit.value : undefined },
     { key: "output" as const, label: "最大输出", max: model.maxOutputTokens, value: current ? outputLimit.value : undefined },
   ].flatMap(({ max, value, ...slider }) => max ? [{ ...slider, max, min: Math.min(tokenStep, max), value: Math.min(value ?? max, max) }] : []);
   const protocol = model.protocol === "anthropic-messages"
     ? "Anthropic Compatible"
-    : model.protocol === "openai-responses"
-      ? "OpenAI Responses"
-      : model.protocol === "openai-completions"
-        ? "OpenAI Compatible"
-        : "";
+    : model.protocol === "google-generative-ai"
+      ? "Google Gemini"
+      : model.protocol === "openai-responses"
+        ? "OpenAI Responses"
+        : model.protocol === "openai-completions"
+          ? "OpenAI Compatible"
+          : "";
   const category = model.category || model.vendor || model.providerLabel;
 
   return {
@@ -373,7 +379,7 @@ let pendingPick: ModelPick | undefined;
 // 先从事件参数构造快照，再通知父组件；不能同步读回刚赋值的 defineModel。
 function pickModel(modelId: string, changes: Partial<Omit<ModelPick, "modelId">> = {}, commit = true) {
   if (props.disabled) return;
-  const current = readNodeModelId(selectedModel.value) === modelId;
+  const current = effectiveSelectedId.value === modelId;
   const pick: ModelPick = {
     modelId,
     thinkingLevel: current ? reasoningEffort.value : "",
@@ -439,21 +445,27 @@ let displaced: { wanted: string; effort: string; shown: string } | undefined;
 
 // 旧值 ["providerId","modelId"] 规范为模型 ID；不在当前列表里才替换，优先调用方给的 fallback，其次第一个模型。
 // 绑定 v-model 时，defineModel 的写入只通知父组件，同一轮里读回的仍是旧值，所以先算出结果，只写一次。
-function normalizeSelectedModel(items: readonly { modelId: string; value: string }[]) {
+function normalizeSelectedModel(items: readonly ResolvedAiModel[]) {
   const current = readNodeModelId(selectedModel.value);
-  const listed = (modelId: string) => items.some(item => item.modelId === modelId);
-  if (displaced?.shown === current && listed(displaced.wanted)) {
+  const resolved = (modelId: string) => resolveModelChoice(modelId, items);
+  if (displaced?.shown === current && resolved(displaced.wanted)) {
     selectedModel.value = displaced.wanted;
     reasoningEffort.value = displaced.effort;
     displaced = undefined;
     return;
   }
-  if (!items.length || listed(current)) {
+  if (!items.length || resolved(current)) {
     if (current && current !== selectedModel.value) selectedModel.value = current;
     return;
   }
-  const fallback = props.fallback && listed(props.fallback.modelId) ? props.fallback : undefined;
-  const next = fallback?.modelId ?? items[0]!.value;
+  // 旧版 `<modelId>@<UUID>` 在新列表中找不到主条目时保留原值并提示「模型已下线，请重选」，不擅自改写。
+  if (current && parseLegacyUuidModelId(current)) {
+    if (current !== selectedModel.value) selectedModel.value = current;
+    return;
+  }
+  const fallbackChoice = props.fallback ? resolved(props.fallback.modelId) : undefined;
+  const fallback = props.fallback && fallbackChoice ? { ...props.fallback, modelId: fallbackChoice.modelId } : undefined;
+  const next = fallback?.modelId ?? items[0]!.modelId;
   const nextChoice = modelChoices.value.find(item => item.modelId === next);
   const nextLevels = nextChoice ? modelThinkingLevels(nextChoice.reasoningLevels) : [];
   const nextEffort = fallback?.thinkingLevel && nextLevels.includes(fallback.thinkingLevel as ThinkingLevel)
@@ -603,8 +615,11 @@ function scheduleHideDetail() {
 }
 
 function handleModelChange(value: SelectValue) {
+  const nextId = readNodeModelId(String(value));
+  if (!nextId || nextId === readNodeModelId(selectedModel.value)) return;
   searchQuery.value = "";
-  pickModel(readNodeModelId(String(value)), { thinkingLevel: "", contextWindow: undefined, maxOutputTokens: undefined });
+  const sameEffective = effectiveSelectedId.value === nextId;
+  pickModel(nextId, sameEffective ? {} : { thinkingLevel: "", contextWindow: undefined, maxOutputTokens: undefined });
   void nextTick(refreshOverflowAnimations);
 }
 

@@ -49,7 +49,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
-import { modelChoices } from "@/stores/settings";
+import { modelChoices, resolveModelChoice } from "@/stores/settings";
 
 type A2aSettings = { enabled: boolean; directory: string; token?: string; hasToken?: boolean; url: string; modelId?: string; thinkingLevel?: ThinkingLevel };
 const emit = defineEmits<{ saved: []; closed: [] }>();
@@ -104,7 +104,7 @@ async function submit(rotateToken = false) {
   else saving.value = true;
   error.value = "";
   try {
-    const model = modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value));
+    const model = resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value);
     if (enabled.value && !model) throw new Error("请选择可用的文本模型");
     const { data } = await axios.put("/api/agents/a2a/save", {
       enabled: enabled.value, directory: directory.value.trim(), modelId: model?.modelId ?? "",

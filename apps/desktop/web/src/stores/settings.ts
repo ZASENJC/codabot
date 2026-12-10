@@ -222,12 +222,50 @@ export const privacySettings = computed(() => {
 export type ModelPricing = NodeModelPricing;
 
 export type ResolvedAiModel = {
-  providerLabel: string; customProviderId?: string; modelId: string; label: string; protocol?: "openai-completions" | "openai-responses" | "anthropic-messages";
+  providerLabel: string; customProviderId?: string; modelId: string; label: string;
+  protocol?: "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
   streaming?: boolean; toolCalls?: boolean;
   contextWindow?: number; maxOutputTokens?: number; reasoningLevels: ThinkingLevel[];
   category?: string; categoryOrder?: number; group?: string; groups?: string[]; vendor?: string;
+  isPrimary?: boolean; upstreamModelId?: string;
   pricing?: ModelPricing;
 };
+
+const legacyUuidSuffixPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 解析旧版 `<modelId>@<UUID>` 计费分组条目 ID，命中时返回基础模型 ID；离线自定义模型不匹配。 */
+export function parseLegacyUuidModelId(entryId: string): string | undefined {
+  const trimmed = entryId.trim();
+  if (!trimmed || parseCustomModelKey(trimmed)) return undefined;
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0 || at === trimmed.length - 1) return undefined;
+  const base = trimmed.slice(0, at);
+  const suffix = trimmed.slice(at + 1);
+  return legacyUuidSuffixPattern.test(suffix) ? base : undefined;
+}
+
+/**
+ * 内存态解析已保存的模型条目 ID：
+ * 1) 精确命中直接返回；
+ * 2) 若为旧版 `<modelId>@<UUID>`，回退到新列表中对应基础模型的主条目（`isPrimary` 或裸模型 ID），不改写磁盘文件；
+ * 3) 仍未命中返回 `undefined`（由调用方提示「模型已下线，请重选」）。
+ */
+export function resolveModelChoice<T extends { modelId: string; isPrimary?: boolean; upstreamModelId?: string }>(
+  requested: string,
+  list: readonly T[],
+): T | undefined {
+  const trimmed = requested.trim();
+  if (!trimmed || !list.length) return undefined;
+  const exact = list.find(item => item.modelId === trimmed);
+  if (exact) return exact;
+  const base = parseLegacyUuidModelId(trimmed);
+  if (!base) return undefined;
+  return list.find(item =>
+    !parseCustomModelKey(item.modelId)
+    && item.isPrimary === true
+    && (item.upstreamModelId === base || item.modelId === base),
+  ) ?? list.find(item => !parseCustomModelKey(item.modelId) && item.modelId === base);
+}
 const availableModels = ref<ResolvedAiModel[]>([]);
 export const magpieDefaultModel = ref("");
 let lastMagpieGeneration = "";

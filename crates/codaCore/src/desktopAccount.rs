@@ -729,26 +729,12 @@ fn snapshotFromAccount(
 }
 
 fn defaultSsoSites() -> Vec<DesktopSiteEntry> {
-    vec![
-        DesktopSiteEntry {
-            id: Tenant::Coda,
-            label: "Coda Bot 账号".to_owned(),
-            available: true,
-            options: None,
-        },
-        DesktopSiteEntry {
-            id: Tenant::SiteA,
-            label: "AITREEZ".to_owned(),
-            available: true,
-            options: None,
-        },
-        DesktopSiteEntry {
-            id: Tenant::SiteB,
-            label: "🍑Code".to_owned(),
-            available: true,
-            options: None,
-        },
-    ]
+    vec![DesktopSiteEntry {
+        id: Tenant::Coda,
+        label: "Coda Bot 账号".to_owned(),
+        available: true,
+        options: None,
+    }]
 }
 
 struct PendingLoginSession {
@@ -1346,30 +1332,36 @@ impl DesktopAccountAuthority {
 
     async fn fetchSsoSitesOnce(&self) -> Result<Vec<DesktopSiteEntry>, DesktopAccountError> {
         let meta = self.fetchSsoMeta().await?;
-        let siteMap: HashMap<Tenant, RawSsoMetaSite> = meta
-            .sites
-            .into_iter()
-            .map(|site| (site.tenant, site))
-            .collect();
-        let entryFor = |tenant: Tenant, defaultLabel: &str| {
-            let found = siteMap.get(&tenant);
-            let label = found
-                .map(|s| s.label.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(defaultLabel)
-                .to_owned();
-            DesktopSiteEntry {
-                id: tenant,
-                label,
-                available: tenant == Tenant::Coda || found.is_some(),
-                options: None,
+        let mut out = vec![DesktopSiteEntry {
+            id: Tenant::Coda,
+            label: "Coda Bot 账号".to_owned(),
+            available: true,
+            options: None,
+        }];
+        let mut seen = HashSet::from([Tenant::Coda]);
+        for site in meta.sites {
+            if !seen.insert(site.tenant) {
+                continue;
             }
-        };
-        Ok(vec![
-            entryFor(Tenant::Coda, "Coda Bot 账号"),
-            entryFor(Tenant::SiteA, "AITREEZ"),
-            entryFor(Tenant::SiteB, "🍑Code"),
-        ])
+            let defaultLabel = match site.tenant {
+                Tenant::Coda => "Coda Bot 账号",
+                Tenant::SiteA => "AITREEZ",
+                Tenant::SiteB => "🍑Code",
+            };
+            let trimmed = site.label.trim();
+            let label = if trimmed.is_empty() {
+                defaultLabel
+            } else {
+                trimmed
+            };
+            out.push(DesktopSiteEntry {
+                id: site.tenant,
+                label: label.to_owned(),
+                available: true,
+                options: None,
+            });
+        }
+        Ok(out)
     }
 
     pub async fn status(&self) -> Result<DesktopAccountStatus, DesktopAccountError> {
@@ -1481,6 +1473,19 @@ impl DesktopAccountAuthority {
             return Err(DesktopAccountError::conflict("正在退出登录，请稍后再试"));
         }
         self.waitInflightExchanges().await;
+
+        if let Some(hint) = tenantHint
+            && hint != Tenant::Coda
+        {
+            let sites = self.resolveSsoSites().await;
+            if !sites.iter().any(|s| s.id == hint && s.available) {
+                return Err(DesktopAccountError::withStatus(
+                    400,
+                    "SITE_UNAVAILABLE",
+                    "该合作站点暂未开放登录",
+                ));
+            }
+        }
 
         let mut inner = self.stateLock.lock().await;
         self.ensureLoadedLocked(&mut inner).await?;
@@ -2453,9 +2458,12 @@ impl DesktopAccountAuthority {
                 let _ = self
                     .clearActiveAccountLocked(inner, Some(&refreshToken))
                     .await;
-                let msg = err
-                    .description
-                    .unwrap_or_else(|| "登录已失效，请重新登录".to_owned());
+                let msg = if err.oauthError.as_deref() == Some("invalid_target") {
+                    "登录权限已更新，请重新登录".to_owned()
+                } else {
+                    err.description
+                        .unwrap_or_else(|| "登录已失效，请重新登录".to_owned())
+                };
                 return Err((DesktopAccountError::unauthorized(msg), None));
             }
         };
@@ -2991,43 +2999,36 @@ impl DesktopAccountAuthority {
                     return Ok(stale);
                 }
                 if responseStatus == 429 {
-                    let message = match errCode.as_deref() {
-                        Some("too_many_concurrent_requests") => "并发请求数已达上限，请稍后再试",
-                        Some("upstream_rate_limited") => "模型上游请求限流，请稍后再试",
-                        _ => "请求过于频繁，请稍后再试",
-                    };
+                    let message = mapGatewayErrorMessage(429, errCode.as_deref(), None, None)
+                        .unwrap_or_else(|| "请求过于频繁，请稍后再试".to_owned());
                     return Err(DesktopAccountError::tooManyRequests(message));
                 }
-                if errCode.as_deref() == Some("site_unavailable") {
-                    return Err(DesktopAccountError::unavailable(
-                        "site_unavailable",
-                        "合作站点暂不可用，请稍后再试",
-                    ));
-                }
-                if errCode.as_deref() == Some("upstream_error") {
-                    return Err(DesktopAccountError::unavailable(
-                        "upstream_error",
-                        serviceUnavailableMessage,
-                    ));
+                if let Some(code) = match errCode.as_deref() {
+                    Some("site_unavailable") => Some("site_unavailable"),
+                    Some("upstream_error") => Some("upstream_error"),
+                    Some("upstream_unavailable") => Some("upstream_unavailable"),
+                    _ => None,
+                } {
+                    let message = mapGatewayErrorMessage(responseStatus, Some(code), None, None)
+                        .unwrap_or_else(|| serviceUnavailableMessage.to_owned());
+                    return Err(DesktopAccountError::unavailable(code, message));
                 }
                 return Err(DesktopAccountError::unavailable(
                     "GATEWAY_MODELS_UPSTREAM",
                     serviceUnavailableMessage,
                 ));
             }
-            let (code, message) = match (responseStatus, errCode.as_deref()) {
-                (_, Some("site_insufficient_quota")) => {
-                    ("site_insufficient_quota", "合作站点余额不足，请到该站点充值")
-                }
-                (402, _) | (_, Some("insufficient_points")) => {
-                    ("insufficient_points", "积分不足，请充值后再试")
-                }
-                (403, Some("user_disabled")) => ("user_disabled", "账号已停用"),
-                (_, Some("upstream_invalid_request")) => {
-                    ("upstream_invalid_request", "请求参数被模型上游拒绝")
-                }
-                _ => ("GATEWAY_MODELS_ERROR", "获取模型列表失败"),
+            let mapped = mapGatewayErrorMessage(responseStatus, errCode.as_deref(), None, None);
+            let code: &'static str = match (responseStatus, errCode.as_deref()) {
+                (_, Some("site_insufficient_quota")) => "site_insufficient_quota",
+                (402, _) | (_, Some("insufficient_points")) => "insufficient_points",
+                (403, Some("user_disabled")) => "user_disabled",
+                (_, Some("upstream_invalid_request")) => "upstream_invalid_request",
+                (_, Some("model_not_found")) => "model_not_found",
+                (_, Some("endpoint_not_supported")) => "endpoint_not_supported",
+                _ => "GATEWAY_MODELS_ERROR",
             };
+            let message = mapped.unwrap_or_else(|| "获取模型列表失败".to_owned());
             return Err(DesktopAccountError::withStatus(
                 responseStatus,
                 code,
@@ -3376,10 +3377,39 @@ impl DesktopAccountAuthority {
                 Tenant::SiteA => "AITREEZ".to_owned(),
                 Tenant::SiteB => "🍑Code".to_owned(),
             });
-        let metadata = if models.modelMetadata.is_empty() {
+        // 展示用权益只计去重后的 MVP 可用文本模型，避免裸 ID 与 @主分组重复计数，也不计未开放的媒体/向量条目。
+        let displayIds: Vec<String> = dedupAndSortGatewayModels(&models.modelIds, &models.modelMetadata)
+            .into_iter()
+            .filter(|id| {
+                let meta = models.modelMetadata.get(id);
+                let isText = meta
+                    .and_then(|m| {
+                        m.get("mediaType")
+                            .and_then(serde_json::Value::as_str)
+                            .or_else(|| {
+                                m.get("modelSpec")
+                                    .and_then(|s| s.get("type"))
+                                    .and_then(serde_json::Value::as_str)
+                            })
+                    })
+                    .unwrap_or("text")
+                    == "text";
+                isText && !isEmbeddingModelId(id)
+            })
+            .collect();
+        let displayMetadata: HashMap<String, serde_json::Value> = displayIds
+            .iter()
+            .filter_map(|id| {
+                models
+                    .modelMetadata
+                    .get(id)
+                    .map(|val| (id.clone(), val.clone()))
+            })
+            .collect();
+        let metadata = if displayMetadata.is_empty() {
             None
         } else {
-            Some(models.modelMetadata)
+            Some(displayMetadata)
         };
         let manageUrl = if models.snapshot.tenant == Tenant::Coda {
             self.ssoOrigin.clone()
@@ -3395,7 +3425,7 @@ impl DesktopAccountAuthority {
                     code: models.snapshot.tenant.asStr().to_owned(),
                     name: planName,
                 },
-                modelIds: models.modelIds,
+                modelIds: displayIds,
                 modelMetadata: metadata,
                 quota: None,
                 manageUrl,
@@ -4695,4 +4725,220 @@ fn projectCodaGatewayMetadata(
         synthesizeCodaModelSpec(entryId, mediaType, coda.spec.as_ref()),
     );
     meta
+}
+
+fn isEmbeddingModelId(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    !lower.contains("rerank")
+        && (lower.contains("embed")
+            || lower.starts_with("voyage-")
+            || ["bge-", "gte-", "e5-"].iter().any(|p| {
+                lower.starts_with(p)
+                    || ['/', '_', '-']
+                        .iter()
+                        .any(|prefix| lower.contains(&format!("{prefix}{p}")))
+            }))
+}
+
+/// 识别旧版 coda 计费分组条目 `<模型 ID>@<UUID>`，返回 `@` 前的裸模型 ID；非该形态返回 `None`。
+pub fn parseLegacyUuidModelId(entryId: &str) -> Option<&str> {
+    if entryId.starts_with("custom:") {
+        return None;
+    }
+    let idx = entryId.rfind('@')?;
+    if idx == 0 || idx + 1 >= entryId.len() {
+        return None;
+    }
+    let base = &entryId[..idx];
+    let suffix = &entryId[idx + 1..];
+    if suffix.len() != 36 {
+        return None;
+    }
+    let b = suffix.as_bytes();
+    if b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
+        return None;
+    }
+    if uuid::Uuid::parse_str(suffix).is_err() {
+        return None;
+    }
+    Some(base)
+}
+
+pub fn isLegacyUuidModelId(entryId: &str) -> bool {
+    parseLegacyUuidModelId(entryId).is_some()
+}
+
+/// 按通用规则在网关模型列表中解析在线条目 ID（仅内存解析，不改写用户文件）：
+/// 1. 精确命中原条目 ID；
+/// 2. 若原 ID 为旧 `<模型>@<UUID>` 形态，按裸模型 ID 匹配新列表里的主条目（`isPrimary` 优先，其次裸模型 ID 条目）。
+pub fn resolveOnlineModelEntryId<'a>(
+    requested: &str,
+    modelIds: &'a [String],
+    modelMetadata: &HashMap<String, serde_json::Value>,
+) -> Option<&'a str> {
+    if let Some(exact) = modelIds.iter().find(|id| id.as_str() == requested) {
+        return Some(exact.as_str());
+    }
+    let base = parseLegacyUuidModelId(requested)?;
+    if let Some(primary) = modelIds.iter().find(|id| {
+        let Some(meta) = modelMetadata.get(id.as_str()) else {
+            return false;
+        };
+        if meta.get("isPrimary").and_then(serde_json::Value::as_bool) != Some(true) {
+            return false;
+        }
+        id.as_str() == base
+            || meta
+                .get("upstreamModelId")
+                .and_then(serde_json::Value::as_str)
+                == Some(base)
+    }) {
+        return Some(primary.as_str());
+    }
+    modelIds
+        .iter()
+        .find(|id| id.as_str() == base && !id.contains('@'))
+        .map(String::as_str)
+}
+
+/// 展示用模型列表去重与排序：
+/// - 同一 `(upstreamModelId, group)` 已有 `isPrimary` 主条目时，去掉冗余的 `@分组` 副本，避免重复显示；
+/// - 保持各模型首次出现顺序，同一模型下 `isPrimary` / 裸模型 ID 排在最前，其他 `@分组` 条目紧随其后。
+pub fn dedupAndSortGatewayModels(
+    modelIds: &[String],
+    modelMetadata: &HashMap<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut primaryGroupKeys: HashSet<(String, String)> = HashSet::new();
+    let mut seenIds: HashSet<&str> = HashSet::new();
+    let mut uniqueIds: Vec<&String> = Vec::with_capacity(modelIds.len());
+
+    for id in modelIds {
+        if !seenIds.insert(id.as_str()) {
+            continue;
+        }
+        uniqueIds.push(id);
+        let meta = modelMetadata.get(id.as_str());
+        let isPrimary = meta
+            .and_then(|m| m.get("isPrimary"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let isBare = !id.contains('@');
+        if isPrimary || isBare {
+            let base = meta
+                .and_then(|m| m.get("upstreamModelId"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.rsplit_once('@').map_or(id.as_str(), |(head, _)| head));
+            if let Some(group) = meta
+                .and_then(|m| m.get("group"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                primaryGroupKeys.insert((base.to_owned(), group.to_owned()));
+            }
+        }
+    }
+
+    let mut baseOrder: HashMap<String, usize> = HashMap::new();
+    let mut items: Vec<(usize, u8, usize, String)> = Vec::with_capacity(uniqueIds.len());
+    for (idx, id) in uniqueIds.into_iter().enumerate() {
+        let meta = modelMetadata.get(id.as_str());
+        let isPrimary = meta
+            .and_then(|m| m.get("isPrimary"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let isBare = !id.contains('@');
+        let base = meta
+            .and_then(|m| m.get("upstreamModelId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.rsplit_once('@').map_or(id.as_str(), |(head, _)| head))
+            .to_owned();
+        let group = meta
+            .and_then(|m| m.get("group"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if !isBare
+            && !isPrimary
+            && let Some(g) = group
+            && primaryGroupKeys.contains(&(base.clone(), g.to_owned()))
+        {
+            continue;
+        }
+        let nextOrder = baseOrder.len();
+        let groupOrder = *baseOrder.entry(base).or_insert(nextOrder);
+        let rank = if isPrimary {
+            0
+        } else if isBare {
+            1
+        } else {
+            2
+        };
+        items.push((groupOrder, rank, idx, id.clone()));
+    }
+    items.sort_by_key(|(groupOrder, rank, idx, _)| (*groupOrder, *rank, *idx));
+    items.into_iter().map(|(_, _, _, id)| id).collect()
+}
+
+/// 统一收敛网关错误码到用户可读中文提示，供桌面账号、对话回合、生成路由与模型桥共用。
+pub fn mapGatewayErrorMessage(
+    status: u16,
+    code: Option<&str>,
+    upstreamMessage: Option<&str>,
+    retryAfterSecs: Option<u64>,
+) -> Option<String> {
+    let trimmed = upstreamMessage.map(str::trim).filter(|s| !s.is_empty());
+    match code {
+        Some("site_insufficient_quota") => Some(match trimmed {
+            Some(msg) => format!("合作站点余额不足，请到该站点充值（{msg}）"),
+            None => "合作站点余额不足，请到该站点充值".to_owned(),
+        }),
+        Some("insufficient_points") => Some("积分不足，请充值后再试".to_owned()),
+        Some("session_revoked") => Some("登录会话已失效，请重新登录".to_owned()),
+        Some("site_session_expired") => {
+            Some("合作站点登录状态已失效，请重新用该站点登录".to_owned())
+        }
+        Some("missing_api_key" | "invalid_api_key") => {
+            Some("登录凭证已失效，请重新登录".to_owned())
+        }
+        Some("user_disabled") => Some("账号已停用".to_owned()),
+        Some("model_not_found") => Some("模型已下线，请重选".to_owned()),
+        Some("endpoint_not_supported") => Some("该模型不支持当前协议".to_owned()),
+        Some("too_many_concurrent_requests") => {
+            Some("并发请求数已达上限，请稍后再试".to_owned())
+        }
+        Some("rate_limited") => Some("请求过于频繁，请稍后再试".to_owned()),
+        Some("upstream_rate_limited") => Some(match retryAfterSecs {
+            Some(secs) => format!("模型上游请求限流，请在 {secs} 秒后重试"),
+            None => "模型上游请求限流，请稍后再试".to_owned(),
+        }),
+        Some("upstream_invalid_request") => Some(
+            trimmed
+                .map(str::to_owned)
+                .unwrap_or_else(|| "请求内容被模型上游拒绝，请调整后重试".to_owned()),
+        ),
+        Some("upstream_error") => {
+            if status == 502 {
+                Some("服务暂时不可用，请稍后再试".to_owned())
+            } else {
+                Some(
+                    trimmed
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "模型上游暂时异常，请稍后再试".to_owned()),
+                )
+            }
+        }
+        Some("site_unavailable") => Some("合作站点暂不可用，请稍后再试".to_owned()),
+        Some("upstream_unavailable") => Some("模型上游暂不可用，请稍后再试".to_owned()),
+        Some("duplicate_request" | "request_conflict") => {
+            Some("重复请求正在处理或已提交，请勿重复发送".to_owned())
+        }
+        None if status == 402 => Some("积分不足，请充值后再试".to_owned()),
+        _ => None,
+    }
 }

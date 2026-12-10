@@ -160,7 +160,12 @@ function filterOnlineModels(rawModels) {
     if (!id || isOfflineCustomModelId(id) || seen.has(id)) continue;
     if (item && (item.offline || item.isCustom || item.customProviderId)) continue;
     seen.add(id);
-    result.push({ id, label: getModelLabel(item) });
+    result.push({
+      id,
+      label: getModelLabel(item),
+      isPrimary: item && item.isPrimary === true,
+      upstreamModelId: item && typeof item.upstreamModelId === "string" ? item.upstreamModelId : "",
+    });
   }
   return result;
 }
@@ -476,8 +481,29 @@ function handleRelayError(err, fallbackText) {
   return false;
 }
 
+function renderTenantSelect(sites) {
+  if (!els.tenantSelect) return;
+  const availableSites = Array.isArray(sites)
+    ? sites.filter((item) => item && typeof item.id === "string" && item.id && item.available !== false)
+    : [];
+  const list = availableSites.length > 0
+    ? availableSites
+    : [{ id: "coda", label: "Coda 账号" }];
+  const previous = els.tenantSelect.value || "coda";
+  els.tenantSelect.replaceChildren();
+  for (const item of list) {
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim() : item.id;
+    opt.textContent = `${label}（${item.id}）`;
+    els.tenantSelect.appendChild(opt);
+  }
+  els.tenantSelect.value = list.some((item) => item.id === previous) ? previous : list[0].id;
+}
+
 function applyAccountStatus(data) {
   const info = data && typeof data === "object" ? data : {};
+  renderTenantSelect(info.sites);
   state.account = {
     signedIn: Boolean(info.signedIn),
     tenant: typeof info.tenant === "string" ? info.tenant : "",

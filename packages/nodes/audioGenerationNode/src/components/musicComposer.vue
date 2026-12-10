@@ -52,7 +52,7 @@
           :disabled="disabled"
           placeholder="选择模型"
           ariaLabel="音乐模型"
-          noDataText="当前没有可用的音乐模型"
+          noDataText="线上账号暂未开放音乐生成，可在「设置 → 模型供应商」添加离线模型"
           placement="top-start"
           iconModel="quanyin"
           @visibleChange="visible => visible && $emit('refreshModels')" />
@@ -136,7 +136,7 @@
       </label>
     </div>
 
-    <p v-if="!loading && !available.length" class="notice" role="status">当前没有支持此功能的音乐模型。</p>
+    <p v-if="!loading && !available.length" class="notice" role="status">线上账号暂未开放音乐生成，可在「设置 → 模型供应商」添加离线模型。</p>
 
     <slot name="sifeng" />
 

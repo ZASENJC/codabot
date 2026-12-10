@@ -57,8 +57,29 @@ function getModelLabel(model) {
   return model.label || model.name || getModelId(model);
 }
 
+const legacyUuidSuffixPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isOfflineCustomModelId(modelId) {
   return typeof modelId === "string" && modelId.startsWith("custom:");
+}
+
+function parseLegacyUuidModelId(modelId) {
+  if (typeof modelId !== "string" || !modelId.trim() || isOfflineCustomModelId(modelId)) return "";
+  const trimmed = modelId.trim();
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0 || at === trimmed.length - 1) return "";
+  return legacyUuidSuffixPattern.test(trimmed.slice(at + 1)) ? trimmed.slice(0, at) : "";
+}
+
+function resolveOnlineModelEntry(modelId, list) {
+  if (!modelId || !Array.isArray(list) || list.length === 0) return null;
+  const exact = list.find((item) => item.id === modelId);
+  if (exact) return exact;
+  const base = parseLegacyUuidModelId(modelId);
+  if (!base) return null;
+  return list.find((item) => item.isPrimary === true && (item.upstreamModelId === base || item.id === base))
+    || list.find((item) => item.id === base)
+    || null;
 }
 
 function filterOnlineModels(models) {
@@ -75,6 +96,8 @@ function filterOnlineModels(models) {
       id,
       label: getModelLabel(item),
       providerLabel: typeof item.providerLabel === "string" ? item.providerLabel : "",
+      isPrimary: item.isPrimary === true,
+      upstreamModelId: typeof item.upstreamModelId === "string" ? item.upstreamModelId : "",
     });
   }
   return list;
@@ -258,12 +281,21 @@ export function createChatView(options = {}) {
       bannerEl.className = "chatBanner hidden";
     }
 
+    const resolvedSelected = resolveOnlineModelEntry(selectedModelId, onlineModels);
+    const isModelOffline = Boolean(
+      selectedModelId
+      && !isOfflineCustomModelId(selectedModelId)
+      && !gatewayUnavailable
+      && onlineModels.length > 0
+      && !resolvedSelected,
+    );
     const canSend = Boolean(
       currentBot
       && isOnline
       && !submitting
       && selectedModelId
       && !isOfflineCustomModelId(selectedModelId)
+      && !isModelOffline
       && (draftFiles.length > 0 || (composerInputEl && composerInputEl.value.trim().length > 0)),
     );
     sendBtnEl.disabled = !canSend;
@@ -291,11 +323,20 @@ export function createChatView(options = {}) {
     placeholder.textContent = onlineModels.length > 0 ? "请选择账号模型" : "暂无可用账号模型";
     modelSelectEl.appendChild(placeholder);
 
-    const hasSelectedInList = onlineModels.some((item) => item.id === selectedModelId);
-    if (selectedModelId && !isOfflineCustomModelId(selectedModelId) && !hasSelectedInList) {
+    const resolvedSelected = resolveOnlineModelEntry(selectedModelId, onlineModels);
+    const isModelOffline = Boolean(
+      selectedModelId
+      && !isOfflineCustomModelId(selectedModelId)
+      && !gatewayUnavailable
+      && onlineModels.length > 0
+      && !resolvedSelected,
+    );
+    if (selectedModelId && !isOfflineCustomModelId(selectedModelId) && !resolvedSelected) {
       const preserved = document.createElement("option");
       preserved.value = selectedModelId;
-      preserved.textContent = `${selectedModelId}（当前配置）`;
+      preserved.textContent = isModelOffline
+        ? `${selectedModelId}（模型已下线，请重选）`
+        : `${selectedModelId}（当前配置）`;
       modelSelectEl.appendChild(preserved);
     }
 
@@ -306,10 +347,15 @@ export function createChatView(options = {}) {
       modelSelectEl.appendChild(opt);
     }
 
-    modelSelectEl.value = selectedModelId && !isOfflineCustomModelId(selectedModelId) ? selectedModelId : "";
+    modelSelectEl.value = resolvedSelected
+      ? resolvedSelected.id
+      : (selectedModelId && !isOfflineCustomModelId(selectedModelId) ? selectedModelId : "");
 
     if (gatewayUnavailable) {
       modelNoticeEl.textContent = "模型网关暂不可用，无法刷新账号模型列表（保持当前配置，不会自动切换模型）。";
+      modelNoticeEl.className = "notice noticeError chatModelNotice";
+    } else if (isModelOffline) {
+      modelNoticeEl.textContent = "当前配置的模型已下线，请重新选择可用模型。";
       modelNoticeEl.className = "notice noticeError chatModelNotice";
     } else if (currentBot && isOfflineCustomModelId(currentBot.modelId) && !selectedModelId) {
       modelNoticeEl.textContent = "此 Coda 当前配置为离线自定义模型，接力对话请先选择线上账号模型。";
@@ -1403,7 +1449,10 @@ export function createChatView(options = {}) {
 
     if (evt.type === "error") {
       liveTurn.errorCode = typeof evt.code === "string" ? evt.code : null;
-      liveTurn.error = evt.message || "执行失败";
+      const baseMsg = evt.message || "执行失败";
+      liveTurn.error = evt.noCharge === true && !baseMsg.includes("未扣费")
+        ? `${baseMsg}（本次未扣费，可重试）`
+        : baseMsg;
       renderMessages(false);
       return;
     }
@@ -1849,8 +1898,9 @@ export function createChatView(options = {}) {
       defaultModelId = isOfflineCustomModelId(nextDefaultModelId) ? "" : nextDefaultModelId;
     }
     if (!selectedModelId && !gatewayUnavailable) {
-      if (defaultModelId && onlineModels.some((m) => m.id === defaultModelId)) {
-        selectedModelId = defaultModelId;
+      const resolvedDefault = defaultModelId ? resolveOnlineModelEntry(defaultModelId, onlineModels) : null;
+      if (resolvedDefault) {
+        selectedModelId = resolvedDefault.id;
       } else if (onlineModels.length > 0) {
         selectedModelId = onlineModels[0].id;
       }

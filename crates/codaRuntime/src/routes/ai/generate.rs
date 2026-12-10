@@ -801,6 +801,15 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
     if let Some(te) = err.downcast_ref::<TurnError>() {
         return te.clone().into();
     }
+    if let Some(ke) = err.downcast_ref::<coda_kernel::KernelError>() {
+        match ke.0 {
+            "MODEL_OFFLINE" => return TurnError::new(StatusCode::NOT_FOUND, "模型已下线，请重选").into(),
+            "ENDPOINT_NOT_SUPPORTED" => {
+                return TurnError::bad("该模型不支持当前协议").into();
+            }
+            _ => {}
+        }
+    }
     if let Some(me) = err.downcast_ref::<ModelError>() {
         let status = StatusCode::from_u16(me.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let msg = match me {
@@ -813,63 +822,40 @@ fn mapOpenError(err: anyhow::Error) -> Fail {
     }
     if let Some(ae) = err.downcast_ref::<coda_core::desktopAccount::DesktopAccountError>() {
         let status = StatusCode::from_u16(ae.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        let msg = match ae.code() {
-            "session_revoked" => "登录会话已失效，请重新登录",
-            "site_session_expired" => "合作站点登录状态已失效，请重新用该站点登录",
-            "site_insufficient_quota" => "合作站点余额不足，请到该站点充值",
-            "insufficient_points" => "积分不足，请充值后再试",
-            "user_disabled" => "账号已停用",
-            "too_many_concurrent_requests" => "并发请求数已达上限，请稍后再试",
-            "upstream_rate_limited" => "模型上游请求限流，请稍后再试",
-            "upstream_error" => "服务暂时不可用，请稍后再试",
-            "site_unavailable" => "合作站点暂不可用，请稍后再试",
-            _ if status == StatusCode::UNAUTHORIZED => {
-                "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型"
+        let msg = coda_core::desktopAccount::mapGatewayErrorMessage(
+            ae.status(),
+            Some(ae.code()),
+            None,
+            None,
+        )
+        .unwrap_or_else(|| {
+            if status == StatusCode::UNAUTHORIZED {
+                "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型".to_owned()
+            } else if status.is_server_error() {
+                "服务暂时不可用，请稍后再试".to_owned()
+            } else {
+                ae.message().to_owned()
             }
-            _ if status.is_server_error() => "服务暂时不可用，请稍后再试",
-            _ => ae.message(),
-        };
+        });
         return TurnError::new(status, msg).into();
     }
     if let Some(detail) = coda_kernel::transport::proxyFailureDetail(&err) {
-        let msg: String = match detail.code {
-            Some("site_insufficient_quota") => match detail.message {
-                Some(msg) if !msg.is_empty() => format!("合作站点余额不足，请到该站点充值（{msg}）"),
-                _ => "合作站点余额不足，请到该站点充值".into(),
-            },
-            Some("insufficient_points") => "积分不足，请充值后再试".into(),
-            Some("session_revoked") => "登录会话已失效，请重新登录".into(),
-            Some("site_session_expired") => "合作站点登录状态已失效，请重新用该站点登录".into(),
-            Some("user_disabled") => "账号已停用".into(),
-            Some("model_not_found") => "模型不存在或已下线，请刷新模型列表".into(),
-            Some("endpoint_not_supported") => "该模型不支持当前协议".into(),
-            Some("too_many_concurrent_requests") => "并发请求数已达上限，请稍后再试".into(),
-            Some("rate_limited") => "请求过于频繁，请稍后再试".into(),
-            Some("upstream_rate_limited") => match detail.retryAfterSecs {
-                Some(secs) => format!("模型上游请求限流，请在 {secs} 秒后重试"),
-                None => "模型上游请求限流，请稍后再试".into(),
-            },
-            Some("upstream_invalid_request") => detail
-                .message
-                .map(str::to_owned)
-                .unwrap_or_else(|| "请求内容被模型上游拒绝，请调整后重试".into()),
-            Some("upstream_error") => {
-                if detail.status == StatusCode::BAD_GATEWAY {
-                    "服务暂时不可用，请稍后再试".into()
-                } else {
-                    detail
-                        .message
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| "模型上游暂时异常，请稍后再试".into())
-                }
+        let msg = coda_core::desktopAccount::mapGatewayErrorMessage(
+            detail.status.as_u16(),
+            detail.code,
+            detail.message,
+            detail.retryAfterSecs,
+        )
+        .unwrap_or_else(|| {
+            if detail.status.is_server_error() {
+                "服务暂时不可用，请稍后再试".to_owned()
+            } else {
+                detail
+                    .message
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "所选文本模型暂不可用".to_owned())
             }
-            Some("site_unavailable") => "合作站点暂不可用，请稍后再试".into(),
-            _ if detail.status.is_server_error() => "服务暂时不可用，请稍后再试".into(),
-            _ => detail
-                .message
-                .map(str::to_owned)
-                .unwrap_or_else(|| "所选文本模型暂不可用".into()),
-        };
+        });
         return TurnError::new(detail.status, msg).into();
     }
     let (status, _) = coda_kernel::transport::preflightFailure(&err);
@@ -1155,13 +1141,33 @@ pub(super) async fn handle(
             }
             Err(err) => {
                 if !streamCancel.is_cancelled() {
-                    let msg = err.to_string();
-                    let safe = if msg.is_empty() {
-                        "云端文本数据流中断，结果待确认；请勿重放原请求".to_owned()
-                    } else {
-                        msg
-                    };
-                    let _ = sendFrame(sseLine(&json!({ "type": "error", "message": safe }))).await;
+                    let detail = coda_kernel::transport::proxyFailureDetail(&err);
+                    let mapped = detail.and_then(|d| {
+                        coda_core::desktopAccount::mapGatewayErrorMessage(
+                            d.status.as_u16(),
+                            d.code,
+                            d.message,
+                            d.retryAfterSecs,
+                        )
+                    });
+                    let safe = mapped.unwrap_or_else(|| {
+                        let msg = err.to_string();
+                        if msg.is_empty() {
+                            "云端文本数据流中断，结果待确认；请勿重放原请求".to_owned()
+                        } else {
+                            msg
+                        }
+                    });
+                    let mut frame = json!({ "type": "error", "message": safe });
+                    if let Some(d) = detail {
+                        if let Some(code) = d.code {
+                            frame["code"] = json!(code);
+                        }
+                        if d.noCharge {
+                            frame["noCharge"] = json!(true);
+                        }
+                    }
+                    let _ = sendFrame(sseLine(&frame)).await;
                 }
             }
         }

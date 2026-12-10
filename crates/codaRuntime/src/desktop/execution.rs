@@ -1021,8 +1021,9 @@ impl Execution {
             runId: target.runId.clone(),
             autoCompact: child.as_ref().is_none_or(|_| isChild),
         };
-        let mut modelOption = json!({"modelId":modelId});
-        if let Some((p, id)) = modelId
+        let resolvedModelId = model.description().modelId.as_str();
+        let mut modelOption = json!({"modelId":resolvedModelId});
+        if let Some((p, id)) = resolvedModelId
             .strip_prefix("custom:")
             .and_then(|s| s.split_once(':'))
         {

@@ -451,7 +451,7 @@
                   {{ model.label }}
                 </option>
               </select>
-              <p v-else class="modelEmptyHint">{{ modelsError || (modelsLoading ? "正在读取图片模型…" : "暂无可用图片模型") }}</p>
+              <p v-else class="modelEmptyHint">{{ modelsError || (modelsLoading ? "正在读取图片模型…" : "线上账号暂未开放图片生成，可在「设置 → 模型供应商」添加离线模型") }}</p>
             </div>
 
             <button
@@ -558,7 +558,7 @@
                   {{ model.label }}
                 </option>
               </select>
-              <p v-else class="modelEmptyHint">{{ modelsError || (modelsLoading ? "正在读取图片模型…" : "暂无可用图片模型") }}</p>
+              <p v-else class="modelEmptyHint">{{ modelsError || (modelsLoading ? "正在读取图片模型…" : "线上账号暂未开放图片生成，可在「设置 → 模型供应商」添加离线模型") }}</p>
             </div>
 
             <button
@@ -806,7 +806,7 @@
             </option>
           </select>
           <span v-else class="metaPillNotice">
-            {{ modelsError || (modelsLoading ? "读取图片模型…" : "暂无可用图片模型") }}
+            {{ modelsError || (modelsLoading ? "读取图片模型…" : "线上账号暂未开放图片生成，可在「设置 → 模型供应商」添加离线模型") }}
           </span>
           <select
             v-if="activeModelRatios.length"

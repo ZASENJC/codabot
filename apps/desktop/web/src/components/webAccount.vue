@@ -9,8 +9,10 @@
       <dd>{{ tenantLabels[tenant] }}</dd>
       <dt>当前套餐</dt>
       <dd>{{ planText }}</dd>
-      <dt>剩余额度</dt>
-      <dd>{{ quotaText }}</dd>
+      <template v-if="entitlement?.quota">
+        <dt>剩余额度</dt>
+        <dd>{{ quotaText }}</dd>
+      </template>
       <dt>可用模型</dt>
       <dd>{{ modelsText }}</dd>
     </dl>
@@ -23,7 +25,7 @@
         :href="entitlement.manageUrl"
         target="_blank"
         rel="noopener noreferrer">
-        <span>{{ tenant === "coda" ? "账户中心" : "站点控制台" }}</span>
+        <span>{{ tenant === "coda" ? "安全设置" : "站点控制台" }}</span>
         <icon-external-link :size="14" aria-hidden="true" />
       </actionButton>
       <actionButton
@@ -96,7 +98,7 @@ async function loadEntitlement() {
   try {
     const result = await readEntitlement(tenant);
     entitlement.value = result;
-    if (!result && !error.value) error.value = "暂时读取不到账号额度信息，请稍后重试";
+    if (!result && !error.value) error.value = "暂时读取不到账号模型信息，请稍后重试";
   } finally {
     loadingEntitlement.value = false;
   }

@@ -5,7 +5,8 @@
 use crate::relay::{
     RelayAccountView, RelayAuthHandler, RelayBodyStream, RelayError, RelayFuture, RelayHandle,
     RelayLogoutView, RelayMethod, RelayPollLoginView, RelayRequest, RelayResponse,
-    RelayResponseHead, RelayStartLoginView, RelayTransport, RelayUserView, validateDeviceUuid,
+    RelayResponseHead, RelaySiteView, RelayStartLoginView, RelayTransport, RelayUserView,
+    validateDeviceUuid,
 };
 use bytes::Bytes;
 use coda_core::{
@@ -36,6 +37,7 @@ const workbenchScope: &str = "coda.workbench";
 const metaFileVersion: u32 = 1;
 const maxMetaFileBytes: usize = 4 * 1024;
 const maxSsoRelayBodyBytes: usize = 64 * 1024;
+const ssoSitesCacheTtlSecs: u64 = 300;
 const relayDeviceHeader: &str = "x-coda-relay-device";
 
 /// Configuration for `OidcRelayTransport`.
@@ -85,6 +87,7 @@ struct ActiveMeta {
     identity: Option<VerifiedIdentity>,
     relayOrigin: Option<String>,
     relayTarget: Option<WorkbenchTarget>,
+    cachedSites: Option<(Vec<RelaySiteView>, u64)>,
     keychainUnavailable: bool,
     pendingLogin: Option<PendingLoginSlot>,
     nextLoginId: u64,
@@ -102,6 +105,7 @@ impl ActiveMeta {
             identity: None,
             relayOrigin: None,
             relayTarget: None,
+            cachedSites: None,
             keychainUnavailable: false,
             pendingLogin: None,
             nextLoginId: 1,
@@ -256,6 +260,18 @@ impl OidcRelayTransport {
             }
             if let Some(previous) = meta.pendingLogin.take() {
                 previous.cancel.cancel();
+            }
+        }
+
+        if let Some(requestedTenant) = tenantHint
+            && requestedTenant != Tenant::Coda
+        {
+            let sites = self.resolveSsoSites().await;
+            if !sites
+                .iter()
+                .any(|item| item.id == requestedTenant.asStr() && item.available)
+            {
+                return Err(RelayError::Invalid("该合作站点暂未开放登录"));
             }
         }
 
@@ -603,23 +619,12 @@ impl OidcRelayTransport {
             }
         }
 
-        let request = WorkbenchRequest {
-            method: WorkbenchMethod::Get,
-            pathAndQuery: "/api/meta".to_owned(),
-            headers: vec![("accept".to_owned(), "application/json".to_owned())],
-            body: None,
-        };
+        let (status, body) = self
+            .ssoTarget
+            .getPublicBytes("/api/meta", maxSsoRelayBodyBytes, cancel.clone())
+            .await
+            .map_err(|err| self.recordAndMapError(err))?;
 
-        let mut response = {
-            let slot = self.sessionSlot.read().await;
-            let session = slot.as_ref().ok_or(RelayError::Unauthenticated)?;
-            self.ssoTarget
-                .send(session, request, cancel.clone())
-                .await
-                .map_err(|err| self.recordAndMapError(err))?
-        };
-
-        let status = response.status();
         if status == 401 {
             return Err(RelayError::Unauthenticated);
         }
@@ -630,41 +635,64 @@ impl OidcRelayTransport {
             return Err(RelayError::Unavailable);
         }
 
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .nextChunk()
-            .await
-            .map_err(|err| self.recordAndMapError(err))?
-        {
-            if body.len().saturating_add(chunk.len()) > maxSsoRelayBodyBytes {
-                return Err(RelayError::Unavailable);
-            }
-            body.extend_from_slice(&chunk);
-        }
-
         let parsed: SsoMetaResponse =
             serde_json::from_slice(&body).map_err(|_| RelayError::Unavailable)?;
+        let sites = buildSsoSites(&parsed.sites);
+        let now = nowUnixSecs();
         let Some(relay) = parsed.relay else {
             return Err(RelayError::Unavailable);
         };
-        if relay.mode != "worker" {
-            return Err(RelayError::Unavailable);
-        }
-        let workerOrigin = relay.workerOrigin.trim().trim_end_matches('/');
-        if workerOrigin.is_empty() {
+        let targetOrigin = match relay.mode.as_str() {
+            "worker" => relay.workerOrigin.trim().trim_end_matches('/'),
+            "server" => {
+                let configured = relay.origin.trim().trim_end_matches('/');
+                if configured.is_empty() {
+                    self.ssoTarget.origin()
+                } else {
+                    configured
+                }
+            }
+            _ => return Err(RelayError::Unavailable),
+        };
+        if targetOrigin.is_empty() {
             return Err(RelayError::Unavailable);
         }
         let target = self
             .client
-            .workbenchTarget(workerOrigin)
+            .workbenchTarget(targetOrigin)
             .map_err(|_| RelayError::Unavailable)?;
 
         let mut meta = lockMeta(&self.meta);
+        meta.cachedSites = Some((sites, now));
         if meta.sessionEpoch == expectedEpoch && meta.identity.is_some() {
             meta.relayOrigin = Some(target.origin().to_owned());
             meta.relayTarget = Some(target.clone());
         }
         Ok(target)
+    }
+
+    async fn resolveSsoSites(&self) -> Vec<RelaySiteView> {
+        let now = nowUnixSecs();
+        {
+            let meta = lockMeta(&self.meta);
+            if let Some((sites, fetchedAt)) = meta.cachedSites.as_ref()
+                && now.saturating_sub(*fetchedAt) < ssoSitesCacheTtlSecs
+            {
+                return sites.clone();
+            }
+        }
+        let cancel = Cancellation::new();
+        if let Ok((200, body)) = self
+            .ssoTarget
+            .getPublicBytes("/api/meta", maxSsoRelayBodyBytes, cancel)
+            .await
+            && let Ok(parsed) = serde_json::from_slice::<SsoMetaResponse>(&body)
+        {
+            let sites = buildSsoSites(&parsed.sites);
+            lockMeta(&self.meta).cachedSites = Some((sites.clone(), nowUnixSecs()));
+            return sites;
+        }
+        defaultSsoSites()
     }
 
     async fn sendOverRelay(
@@ -764,6 +792,7 @@ impl OidcRelayTransport {
 impl RelayTransport for OidcRelayTransport {
     fn accountStatus(&self) -> RelayFuture<'_, Result<RelayAccountView, RelayError>> {
         Box::pin(async move {
+            let sites = self.resolveSsoSites().await;
             let meta = lockMeta(&self.meta);
             match meta.identity.as_ref() {
                 Some(identity) => Ok(RelayAccountView {
@@ -775,10 +804,12 @@ impl RelayTransport for OidcRelayTransport {
                     displayName: identity.displayName.clone(),
                     email: identity.email.clone(),
                     keychainUnavailable: meta.keychainUnavailable,
+                    sites,
                 }),
                 None => Ok(RelayAccountView {
                     signedIn: false,
                     keychainUnavailable: meta.keychainUnavailable,
+                    sites,
                     ..RelayAccountView::default()
                 }),
             }
@@ -914,6 +945,18 @@ impl RelayAuthHandler for Arc<OidcRelayTransport> {
 struct SsoMetaResponse {
     #[serde(default)]
     relay: Option<SsoMetaRelay>,
+    #[serde(default)]
+    sites: Vec<SsoMetaSite>,
+}
+
+#[derive(Deserialize)]
+struct SsoMetaSite {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    tenant: String,
 }
 
 #[derive(Deserialize)]
@@ -921,6 +964,46 @@ struct SsoMetaRelay {
     mode: String,
     #[serde(default, rename = "workerOrigin")]
     workerOrigin: String,
+    #[serde(default)]
+    origin: String,
+}
+
+fn defaultSsoSites() -> Vec<RelaySiteView> {
+    vec![RelaySiteView {
+        id: "coda".to_owned(),
+        label: "Coda 账号".to_owned(),
+        available: true,
+    }]
+}
+
+fn buildSsoSites(raw: &[SsoMetaSite]) -> Vec<RelaySiteView> {
+    let mut sites = defaultSsoSites();
+    for entry in raw {
+        let key = if !entry.tenant.trim().is_empty() {
+            entry.tenant.trim()
+        } else {
+            entry.key.trim()
+        };
+        if !matches!(key, "siteA" | "siteB") {
+            continue;
+        }
+        if sites.iter().any(|existing| existing.id == key) {
+            continue;
+        }
+        let label = if !entry.label.trim().is_empty() {
+            entry.label.trim().to_owned()
+        } else if key == "siteA" {
+            "AITREEZ".to_owned()
+        } else {
+            "PeachCode".to_owned()
+        };
+        sites.push(RelaySiteView {
+            id: key.to_owned(),
+            label,
+            available: true,
+        });
+    }
+    sites
 }
 
 /// Combines caller cancellation and active session cancellation into a single `Cancellation`

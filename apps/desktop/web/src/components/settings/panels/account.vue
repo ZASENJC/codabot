@@ -63,13 +63,10 @@
                   <span class="mobileInfoLabel">当前套餐</span>
                   <span class="mobileInfoValue">{{ entitlement.plan.name }} · {{ entitlement.status === "active" ? "正常" : entitlement.status }}</span>
                 </div>
-                <div class="mobileInfoRow">
+                <div v-if="entitlement.quota" class="mobileInfoRow">
                   <span class="mobileInfoLabel">剩余额度</span>
                   <span class="mobileInfoValue">
-                    <template v-if="entitlement.quota">
-                      {{ entitlement.quota.remaining }} {{ entitlement.quota.unit }}
-                    </template>
-                    <template v-else>站点未提供</template>
+                    {{ entitlement.quota.remaining }} {{ entitlement.quota.unit }}
                   </span>
                 </div>
                 <div class="mobileInfoRow">
@@ -156,7 +153,7 @@
                 <img v-if="siteLogos[siteId]" class="mobileAuthLogo" :src="siteLogos[siteId]" alt="" />
                 <div class="mobileAuthTitleWrap">
                   <h2 id="mobileAuthTitle" class="mobileAuthTitle">{{ `登录 ${siteName(siteId)}` }}</h2>
-                  <p class="mobileAuthSub">在浏览器打开账号中心完成登录与人机验证，完成后回到本应用自动同步</p>
+                  <p class="mobileAuthSub">在浏览器打开账号中心完成登录，完成后回到本应用自动同步</p>
                 </div>
               </div>
 
@@ -278,21 +275,20 @@
                 </div>
                 <div class="settingRow">
                   <div class="settingRowText">
-                    <span class="settingRowTitle">额度与模型</span>
+                    <span class="settingRowTitle">{{ entitlement.quota ? "额度与模型" : "可用模型" }}</span>
                   </div>
                   <div class="settingRowControl">
                     <span class="entitlementValue">
                       <template v-if="entitlement.quota">
-                        剩余 {{ entitlement.quota.remaining }} {{ entitlement.quota.unit }}
+                        剩余 {{ entitlement.quota.remaining }} {{ entitlement.quota.unit }} ·
                       </template>
-                      <template v-else>站点未提供额度信息</template>
-                      · {{ entitlement.modelIds.length }} 个可用模型
+                      {{ entitlement.modelIds.length }} 个可用模型
                     </span>
                   </div>
                 </div>
                 <div v-if="entitlement.manageUrl || entitlement.rechargeUrl" class="entitlementLinks">
                   <a v-if="entitlement.manageUrl" class="linkBtn" :href="entitlement.manageUrl" target="_blank" rel="noopener noreferrer">
-                    <span>{{ actualTenant === "coda" ? "SSO 账户中心" : "站点控制台" }}</span>
+                    <span>{{ actualTenant === "coda" ? "安全设置" : "站点控制台" }}</span>
                     <icon-external-link :size="14" aria-hidden="true" />
                   </a>
                   <a v-if="entitlement.rechargeUrl" class="linkBtn" :href="entitlement.rechargeUrl" target="_blank" rel="noopener noreferrer">
@@ -468,8 +464,6 @@ const siteLogos: Partial<Record<TenantId, string>> = { coda: "/favicon.svg", sit
 
 const defaultSites: SiteEntry[] = [
   { id: "coda", label: tenantLabels.coda, available: true },
-  { id: "siteA", label: tenantLabels.siteA, available: true },
-  { id: "siteB", label: tenantLabels.siteB, available: true },
 ];
 
 const sites = ref<SiteEntry[]>([]);
@@ -548,13 +542,16 @@ function syncOwnSnapshot(account: Parameters<typeof syncDesktopAccountSnapshot>[
   }
 }
 
-const displaySites = computed<SiteEntry[]>(() => (sites.value.length ? sites.value : defaultSites));
+const displaySites = computed<SiteEntry[]>(() => {
+  const active = sites.value.filter(item => item.available);
+  return active.length ? active : defaultSites;
+});
 const mobileSites = computed<SiteEntry[]>(() => displaySites.value);
 const actualTenant = computed<TenantId>(() => user.value?.tenant ?? siteId.value);
 const currentSite = computed(() => displaySites.value.find(item => item.id === siteId.value) ?? displaySites.value[0]);
 const codaSite = computed(() => displaySites.value.find(item => item.id === "coda"));
-const partnerSites = computed(() => displaySites.value.filter(item => item.id !== "coda"));
-const switcherSites = computed(() => (isMobile ? mobileSites.value : displaySites.value).filter(item => item.id !== actualTenant.value));
+const partnerSites = computed(() => displaySites.value.filter(item => item.id !== "coda" && item.available));
+const switcherSites = computed(() => (isMobile ? mobileSites.value : displaySites.value).filter(item => item.id !== actualTenant.value && item.available));
 
 function isValidSiteId(value: unknown): value is TenantId {
   return value === "coda" || value === "siteA" || value === "siteB";

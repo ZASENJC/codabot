@@ -81,35 +81,51 @@ impl ModelAuthority {
                 ModelError::Denied
             );
         }
-        let id = &pick.modelId;
-        ensure!(
-            current.modelIds.contains(id) && !isEmbedding(id),
-            ModelError::Denied
-        );
-        let meta = current.modelMetadata.get(id).ok_or(ModelError::Protocol)?;
+        let resolvedId = coda_core::desktopAccount::resolveOnlineModelEntryId(
+            &pick.modelId,
+            &current.modelIds,
+            &current.modelMetadata,
+        )
+        .ok_or(KernelError("MODEL_OFFLINE"))?;
+        ensure!(!isEmbedding(resolvedId), KernelError("MODEL_OFFLINE"));
+        let meta = current
+            .modelMetadata
+            .get(resolvedId)
+            .ok_or(ModelError::Protocol)?;
         let spec: TextSpec =
             serde_json::from_value(meta["modelSpec"].clone()).map_err(|_| ModelError::Protocol)?;
         ensure!(
-            spec.id == *id
+            spec.id == resolvedId
                 && spec.kind == "text"
                 && spec.protocol == "openaiChatCompletions"
                 && spec.streaming,
-            ModelError::Denied
+            KernelError("MODEL_OFFLINE")
         );
-        let upstream = meta["upstreamModelId"].as_str().unwrap_or(id);
+        let upstream = meta["upstreamModelId"].as_str().unwrap_or(resolvedId);
         let official = inputs.official(upstream);
+        let rawEndpoints = meta["supportedEndpoints"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let declared = meta["supportedProtocols"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(onlineProtocol)
             .collect::<Vec<_>>();
+        // 网关声明端点受限且没有任何本端支持的文本协议（如仅限 gemini 原生端点）时前置拒绝，避免盲发 400。
+        if meta["endpointConstrained"].as_bool() == Some(true)
+            && !rawEndpoints.is_empty()
+            && declared.is_empty()
+        {
+            return Err(KernelError("ENDPOINT_NOT_SUPPORTED").into());
+        }
         let preferred = onlineProtocol(&meta["preferredProtocol"])
             .or(official.preferred)
             .unwrap_or(ModelProtocol::OpenAiCompletions);
-        let protocol = chooseOnlineProtocol(&declared, preferred, inputs.observedOpenAi(id));
+        let protocol = chooseOnlineProtocol(&declared, preferred, inputs.observedOpenAi(resolvedId));
         let model = ModelDescription {
-            modelId: id.clone(),
+            modelId: resolvedId.to_owned(),
             protocol,
             vision: true,
             toolCalls: spec.toolCalls,
@@ -127,13 +143,13 @@ impl ModelAuthority {
             group: meta["group"].as_str().map(str::to_owned),
         };
         let usageMeta = crate::routes::usage::UsageModelInfo {
-            modelId: id.clone(),
+            modelId: resolvedId.to_owned(),
             label: spec
                 .label
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(id)
+                .unwrap_or(resolvedId)
                 .to_owned(),
             vendor: ["vendor", "category", "group"]
                 .iter()

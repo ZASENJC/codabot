@@ -16,6 +16,8 @@ export type ScienceModelOption = {
   groupRatio?: number;
   originalGroupRatio?: number;
   customProviderId?: string;
+  isPrimary?: boolean;
+  upstreamModelId?: string;
   supportsVision?: boolean;
   thinkingLevels?: readonly ThinkingLevel[];
 };
