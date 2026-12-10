@@ -43,6 +43,9 @@ pub(crate) struct HostRecord {
     pub jumpHostId: Option<String>,
     #[serde(default)]
     pub persistencePreference: PersistencePreference,
+    /// 空闲自动结束终端的分钟数：`None` 用缺省值，`Some(0)` 不自动结束（见 [`super::idleClose`]）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idleCloseMinutes: Option<u32>,
     /// 可选远端助手的授权（H2b）；缺省为未设置。
     #[serde(default, skip_serializing_if = "HelperConsent::isUnset")]
     pub helperConsent: HelperConsent,
@@ -384,6 +387,7 @@ fn viewOf(r: &HostRecord, known: Option<&KnownEntry>) -> HostView {
         fingerprint: known.map(|k| k.fingerprint.clone()),
         jumpHostId: r.jumpHostId.clone(),
         persistencePreference: r.persistencePreference,
+        idleCloseMinutes: super::idleClose::effectiveMinutes(r.idleCloseMinutes),
     }
 }
 
@@ -409,6 +413,7 @@ fn recordFromInput(input: HostInput) -> Result<HostRecord, RemoteError> {
         defaultRemoteDir: validRemoteDir(input.defaultRemoteDir)?,
         jumpHostId: input.jumpHostId,
         persistencePreference: input.persistencePreference.unwrap_or_default(),
+        idleCloseMinutes: input.idleCloseMinutes.map(validIdleMinutes).transpose()?,
         helperConsent: HelperConsent::Unset,
         extra: Map::new(),
     })
@@ -433,6 +438,10 @@ fn applyPatch(old: &HostRecord, patch: HostPatch) -> Result<HostRecord, RemoteEr
         defaultRemoteDir: remoteDir,
         jumpHostId: if patch.clearJumpHost { None } else { patch.jumpHostId.or_else(|| old.jumpHostId.clone()) },
         persistencePreference: patch.persistencePreference.unwrap_or(old.persistencePreference),
+        idleCloseMinutes: match patch.idleCloseMinutes {
+            Some(m) => Some(validIdleMinutes(m)?),
+            None => old.idleCloseMinutes,
+        },
         helperConsent: old.helperConsent,
         extra: old.extra.clone(),
     })
@@ -468,6 +477,14 @@ fn validUsername(raw: &str) -> Result<String, RemoteError> {
         return Err(RemoteError::bad("用户名需为 1–64 个字符，且不含控制字符"));
     }
     Ok(raw.to_owned())
+}
+
+fn validIdleMinutes(minutes: u32) -> Result<u32, RemoteError> {
+    if minutes == 0 || (super::idleClose::minMinutes..=super::idleClose::maxMinutes).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err(RemoteError::bad("空闲自动结束的时长须为 0（不自动结束）或 10 分钟到 7 天"))
+    }
 }
 
 fn validRemoteDir(raw: Option<String>) -> Result<Option<String>, RemoteError> {

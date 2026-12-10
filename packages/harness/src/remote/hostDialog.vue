@@ -82,6 +82,13 @@
           <selectOption v-for="item in persistenceOptions" :key="item.value" :label="item.label" :value="item.value" />
         </selectBox>
       </div>
+      <div class="fieldRow">
+        <span class="fieldLabel">空闲终端自动结束</span>
+        <selectBox v-model="form.idleCloseMinutes" size="small" ariaLabel="空闲终端自动结束">
+          <selectOption v-for="item in idleCloseOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </selectBox>
+        <span class="fieldHint">屏幕没有变化、也没有输入超过所选时长，且没在干活时结束（含远端持久会话）；中栏会话留在左栏，可续接。</span>
+      </div>
       <div v-if="host && footprint" class="footprintBox">
         <span class="fieldLabel">远端痕迹</span>
         <span class="footprintText">
@@ -120,6 +127,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
+import { harnessRemoteIdleCloseDefault } from "@coda/contracts/harnessRemote";
 import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
@@ -152,9 +160,24 @@ const persistenceOptions: { value: HarnessRemotePersistencePreference; label: st
   { value: "plain", label: "始终使用普通终端" },
 ];
 
+const idleCloseChoices = [0, 30, 60, 120, 240, 480, 1440];
+// 打开时的空闲时长：没改就不提交，未设置的主机继续跟随缺省值。
+const idleCloseInitial = ref(harnessRemoteIdleCloseDefault);
+// 已存的时长不在常用档位里（如经配置写入的 90 分钟）时也列出来，免得打开对话框保存一次就被改掉；改选别的档位后也还能改回来。
+const idleCloseOptions = computed(() => {
+  const values = idleCloseChoices.includes(idleCloseInitial.value) ? idleCloseChoices : [...idleCloseChoices, idleCloseInitial.value].sort((a, b) => a - b);
+  return values.map(value => ({ value, label: idleCloseLabel(value) }));
+});
+
+function idleCloseLabel(minutes: number) {
+  if (minutes === 0) return "不自动结束";
+  const span = minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+  return minutes === harnessRemoteIdleCloseDefault ? `空闲 ${span}（缺省）` : `空闲 ${span}`;
+}
+
 const form = reactive({
   alias: "", host: "", port: 22, username: "", authKind: "agent" as HarnessRemoteAuthKind, keyPath: "", defaultRemoteDir: "",
-  jumpHostId: "", persistence: "ask" as HarnessRemotePersistencePreference,
+  jumpHostId: "", persistence: "ask" as HarnessRemotePersistencePreference, idleCloseMinutes: harnessRemoteIdleCloseDefault,
 });
 const footprint = ref<HarnessRemoteFootprint>();
 const clearStep = ref<"" | "confirm" | "sessions">("");
@@ -186,7 +209,9 @@ watch(() => props.modelValue, open => {
     alias: host?.alias ?? "", host: host?.host ?? "", port: host?.port ?? 22, username: host?.username ?? "",
     authKind: host?.authKind ?? "agent", keyPath: host?.keyPath ?? "", defaultRemoteDir: host?.defaultRemoteDir ?? "",
     jumpHostId: host?.jumpHostId ?? "", persistence: host?.persistencePreference ?? "ask",
+    idleCloseMinutes: host?.idleCloseMinutes ?? harnessRemoteIdleCloseDefault,
   });
+  idleCloseInitial.value = form.idleCloseMinutes;
   footprint.value = undefined;
   clearStep.value = "";
   void loadFootprint();
@@ -248,6 +273,7 @@ function buildInput(): HarnessRemoteHostInput {
   if (form.defaultRemoteDir) input.defaultRemoteDir = form.defaultRemoteDir;
   if (form.jumpHostId) input.jumpHostId = form.jumpHostId;
   input.persistencePreference = form.persistence;
+  if (form.idleCloseMinutes !== idleCloseInitial.value) input.idleCloseMinutes = form.idleCloseMinutes;
   if (secret.value && form.authKind !== "agent") input.secret = secret.value;
   return input;
 }

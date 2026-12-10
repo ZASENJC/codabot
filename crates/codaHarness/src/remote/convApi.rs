@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 一条展示级条目：来自会话记录某一行（`offset` 为该行起始字节偏移），同一行可产出多条（`index` 区分）。
-#[derive(Clone, Debug, Serialize, PartialEq)]
+/// 可反序列化：本机缓存（[`super::convCache`]）按原样写入与读回。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvEntry {
     /// `<offset>:<index>`，在同一会话文件内唯一且稳定。
@@ -18,15 +19,15 @@ pub struct ConvEntry {
 }
 
 /// 条目内容。条目只追加、不回改：工具结果是单独的 `toolResult` 条目，前端按 `toolUseId` 与调用配对。
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ConvBody {
     /// 用户消息；`queued`：工作中排队、随后送达的消息（`attachment.queued_command`）。
     User {
         text: String,
-        #[serde(skip_serializing_if = "is_zero")]
+        #[serde(default, skip_serializing_if = "is_zero")]
         images: u32,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         queued: bool,
     },
     /// 斜杠命令或 `!` 命令（`name` 为 `/model`、`!` 等）。
@@ -38,9 +39,9 @@ pub enum ConvBody {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         messageId: Option<String>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         aborted: bool,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
     /// 思考；正文为空表示被遮蔽或未显示，只显示「思考」。
@@ -50,16 +51,16 @@ pub enum ConvBody {
         toolUseId: String,
         name: String,
         input: Value,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
     /// 工具结果；`extra` 只带展示需要的少数结构化字段（问答、子代理 id、差异行数）。
     ToolResult {
         toolUseId: String,
         text: String,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         isError: bool,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         extra: Option<Value>,
@@ -86,7 +87,7 @@ pub enum ConvBody {
         summary: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         result: Option<String>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         outputFile: Option<String>,
@@ -106,7 +107,7 @@ fn is_zero(value: &u32) -> bool {
 }
 
 /// 会话元数据（输入框状态条与标题，§6.6）。事件里只带这一批记录里出现过的字段，前端合并。
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +147,9 @@ pub struct ConvPage {
     pub hasMore: bool,
     pub entries: Vec<ConvEntry>,
     pub meta: ConvMeta,
+    /// 这一页取自本机缓存（主机未连接或远端记录读不到）时为缓存最近一次同步的时间（Unix 毫秒）；读自远端时缺省。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cachedAt: Option<u64>,
 }
 
 /// 实时层（§5）：会话记录里还没有的进行中内容，来自后端屏幕模型。

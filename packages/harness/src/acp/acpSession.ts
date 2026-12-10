@@ -18,6 +18,7 @@ import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMet
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import { createAcpApi } from "./acpApi";
 import type { AcpDraft } from "./acpDrafts";
+import { applyLiveDelta, assistantTail, attachLiveTail, commitLive, dropLive, endThinkingBefore, forgetLive, liveRunStart } from "./acpLive";
 import { findEffortOption, findModelOption, isEffortOption, isModelOption, readRememberedChoice, writeRememberedChoice } from "./acpModelChoices";
 
 /** 左栏默认只读取最近 10 条可读 ACP 会话；点击展开后再按需读取其余会话。 */
@@ -159,44 +160,32 @@ function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
       }
     }
   }
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
-  endThinking(msg);
-  msg.parts.push({ type: "tool", tool: incoming });
+  insertCommitted(session, { type: "tool", tool: incoming });
+}
+
+// 正式内容插在末尾实时块之前（`dsh` 实时预览，见 acpLive.ts；没有实时块时就是末尾）。
+function insertCommitted(session: AcpSessionDetail, part: AcpMessagePart) {
+  const msg = assistantTail(session);
+  const at = liveRunStart(msg.parts);
+  endThinkingBefore(msg.parts, at);
+  msg.parts.splice(at, 0, part);
 }
 
 function appendAssistantPart(session: AcpSessionDetail, kind: "text" | "thinking", delta: string) {
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
+  const msg = assistantTail(session);
   if (kind === "text") msg.text += delta;
-  const last = msg.parts[msg.parts.length - 1];
+  const last = msg.parts[liveRunStart(msg.parts) - 1];
   if (last && last.type === kind) {
     last.text += delta;
   } else if (kind === "thinking") {
-    msg.parts.push({ type: "thinking", text: delta, startedAt: Date.now() });
+    insertCommitted(session, { type: "thinking", text: delta, startedAt: Date.now() });
   } else {
-    endThinking(msg);
-    msg.parts.push({ type: "text", text: delta });
+    insertCommitted(session, { type: "text", text: delta });
   }
 }
 
 function appendAssistantRichPart(session: AcpSessionDetail, part: AcpMessagePart) {
-  let msg = session.messages[session.messages.length - 1];
-  if (!msg || msg.role !== "assistant") {
-    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
-    session.messages.push(msg);
-  }
-  if (!msg.parts) msg.parts = [];
-  endThinking(msg);
-  msg.parts.push(part);
+  insertCommitted(session, part);
 }
 
 // 每个供应商一个会话存储：自己的事件流、会话表与左栏历史；请求都带 `vendor`，文件键前缀与内核标识随供应商。
@@ -380,7 +369,10 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (!watch) return;
     if (event.type === "acp.turn.start") watch.started = true;
     else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.settled = true;
-    else if (event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part") watch.content = true;
+    else if (
+      event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part"
+      || event.type === "acp.live.delta" || event.type === "acp.live.commit" || event.type === "acp.live.drop"
+    ) watch.content = true;
   }
 
   function afterTurn(sessionId: string) {
@@ -590,6 +582,34 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) appendAssistantRichPart(detail, event.part);
+        return;
+      }
+      case "acp.live.delta": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) applyLiveDelta(detail, event);
+        if (event.delta) meterFor(event.sessionId).pushText(event.delta);
+        // 参数已逐段计入速率：工具调用到达时不再按参数估算一次。
+        if (event.kind === "tool" && event.toolCallId) {
+          let seen = tpsSeenTools.get(event.sessionId);
+          if (!seen) {
+            seen = new Set<string>();
+            tpsSeenTools.set(event.sessionId, seen);
+          }
+          seen.add(event.toolCallId);
+        }
+        return;
+      }
+      case "acp.live.commit": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) commitLive(detail, event.attempt, event.block);
+        return;
+      }
+      case "acp.live.drop": {
+        flushPendingDeltas(event.sessionId);
+        const detail = openSessions[event.sessionId];
+        if (detail) dropLive(detail, event.attempt);
         return;
       }
       case "acp.turn.tool": {
@@ -934,6 +954,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     if (cached && detail.messages.length && cached.messages.length) {
       preserveSnapshotTimestamps(detail.messages, cached.messages);
     }
+    forgetLive(sessionId);
+    attachLiveTail(detail);
     openSessions[sessionId] = detail;
     if (intact) syncedEpoch.set(sessionId, streamEpoch);
     else syncedEpoch.delete(sessionId);
@@ -1052,6 +1074,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
     pendingDeltas.delete(sessionId);
     delete openSessions[sessionId];
+    forgetLive(sessionId);
     syncedEpoch.delete(sessionId);
     resyncAfterTurn.delete(sessionId);
     dropMeter(sessionId);

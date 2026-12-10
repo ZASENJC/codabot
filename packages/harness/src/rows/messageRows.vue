@@ -568,6 +568,25 @@ type CachedAssistantBlocks = {
 
 const assistantBlockCache = new WeakMap<RowMessage, CachedAssistantBlocks>();
 
+function toolArgsFingerprint(args: unknown): string {
+  if (!args) return "";
+  if (typeof args === "string") return `s:${args.length}:${args.slice(0, 24)}`;
+  if (typeof args !== "object" || Array.isArray(args)) return "";
+  let out = "";
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string") {
+      out += `${key}:${value.length}:${value.slice(0, 24)},`;
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      out += `${key}:${String(value)},`;
+    } else if (Array.isArray(value)) {
+      out += `${key}:[${value.length}],`;
+    } else if (value && typeof value === "object") {
+      out += `${key}:{${Object.keys(value).length}},`;
+    }
+  }
+  return out;
+}
+
 function messageContentFingerprint(msg: RowMessage): string {
   const parts = msg.parts;
   if (!parts?.length) return `t:${msg.text?.length ?? 0}`;
@@ -575,12 +594,12 @@ function messageContentFingerprint(msg: RowMessage): string {
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i]!;
     if (part.type === "text") {
-      out += `x${part.text.length};`;
+      out += `x${part.text.length}:${part.live ?? ""};`;
     } else if (part.type === "thinking") {
-      out += `k${part.text.length}:${part.startedAt ?? 0}:${part.endedAt ?? 0};`;
+      out += `k${part.text.length}:${part.startedAt ?? 0}:${part.endedAt ?? 0}:${part.live ?? ""};`;
     } else if (part.type === "tool") {
       const t = part.tool;
-      out += `u${t.toolCallId}:${t.status}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.media?.length ?? 0};`;
+      out += `u${t.toolCallId}:${t.name}:${t.title}:${t.status}:${toolArgsFingerprint(t.args)}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.locationDetails?.length ?? 0}:${t.media?.length ?? 0}:${t.resourceLinks?.length ?? 0}:${part.live ?? ""};`;
     } else if (part.type === "media") {
       out += `m${part.media.kind}:${part.media.data.length};`;
     } else {

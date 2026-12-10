@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use coda_harness::acp::dshHost::{BoxFuture as HostFuture, DshModelHost, DshPluginEvent, DshTicket};
+use coda_harness::acp::dshHost::{BoxFuture as HostFuture, DshLiveEvent, DshLiveKind, DshModelHost, DshPluginEvent, DshTicket};
 use coda_kernel::{KernelError, embedded::BoxFuture};
 use futures_util::stream;
 use parking_lot::Mutex;
@@ -51,6 +51,9 @@ const maxBound: usize = 16;
 const boundIdle: Duration = Duration::from_secs(30 * 60);
 const generateBodyLimit: usize = 32 * 1024 * 1024;
 const smallBodyLimit: usize = 64 * 1024;
+/// 实时分片一批的请求体上限与条数上限（插件约每 50 毫秒发一批，同一块的增量已合并）。
+const liveBodyLimit: usize = 1024 * 1024;
+const maxLiveEvents: usize = 512;
 
 struct State {
     /// 插件换过运行令牌。
@@ -405,7 +408,11 @@ impl Dsh {
                 Some(reg) => generate::handle(self, reg, grant, body).await,
                 None => unauthorized(),
             },
-            (_, "/dsh/v1/token" | "/dsh/v1/events" | "/dsh/v1/report" | "/dsh/v1/generate", _) => {
+            (Method::POST, "/dsh/v1/live", Some(grant)) => match self.lookup(&grant.owner) {
+                Some(reg) => live(&reg, &body),
+                None => unauthorized(),
+            },
+            (_, "/dsh/v1/token" | "/dsh/v1/events" | "/dsh/v1/report" | "/dsh/v1/generate" | "/dsh/v1/live", _) => {
                 errorResponse(StatusCode::METHOD_NOT_ALLOWED, "NOT_FOUND", "请求方法不被允许", None)
             }
             _ => errorResponse(StatusCode::NOT_FOUND, "NOT_FOUND", "没有这个接口", None),
@@ -559,6 +566,56 @@ fn unauthorized() -> Response {
     errorResponse(StatusCode::UNAUTHORIZED, "AUTH", "令牌无效或已吊销", None)
 }
 
+/// `POST /live`：插件转述的实时生成分片，整批交给中枢。只做形状与长度校验，内容不信任、不记日志；
+/// 坏条目跳过，不让整批失败（实时流只是预览，定稿仍以 ACP 为准）。
+fn live(reg: &Arc<Registration>, body: &[u8]) -> Response {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return errorResponse(StatusCode::BAD_REQUEST, "INVALID_REQUEST", "实时分片不是有效的 JSON", None);
+    };
+    let id = |v: &Value| v.as_str().filter(|s| !s.is_empty() && s.len() <= 200).map(str::to_owned);
+    let events: Vec<_> = value["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(maxLiveEvents)
+        .filter_map(|item| {
+            let (sessionId, attempt) = (id(&item["sessionId"])?, id(&item["attempt"])?);
+            match item["type"].as_str()? {
+                "start" => Some(DshLiveEvent::Start { sessionId, attempt }),
+                "delta" => {
+                    let kind = match item["kind"].as_str()? {
+                        "thinking" => DshLiveKind::Thinking,
+                        "text" => DshLiveKind::Text,
+                        "tool" => DshLiveKind::Tool,
+                        _ => return None,
+                    };
+                    let text = item["text"].as_str()?.to_owned();
+                    let toolName = id(&item["toolName"]);
+                    // 工具块的首个分片常常只有名字、参数还是空的：也转过去，让页面先显示这一行。
+                    if text.is_empty() && !(kind == DshLiveKind::Tool && toolName.is_some()) {
+                        return None;
+                    }
+                    Some(DshLiveEvent::Delta {
+                        sessionId,
+                        attempt,
+                        block: u32::try_from(item["block"].as_u64()?).ok()?,
+                        kind,
+                        text,
+                        toolCallId: id(&item["toolCallId"]),
+                        toolName,
+                    })
+                }
+                "end" => Some(DshLiveEvent::End { sessionId, attempt, committed: item["committed"] == true, messageId: id(&item["messageId"]) }),
+                _ => None,
+            }
+        })
+        .collect();
+    if !events.is_empty() {
+        reg.emit(DshPluginEvent::Live { events });
+    }
+    Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap_or_default()
+}
+
 impl Entrance for Dsh {
     fn kind(&self) -> Kind {
         Kind::Dsh
@@ -567,7 +624,11 @@ impl Entrance for Dsh {
         method == Method::POST && path == "/dsh/v1/token"
     }
     fn bodyLimit(&self, path: &str) -> usize {
-        if path == "/dsh/v1/generate" { generateBodyLimit } else { smallBodyLimit }
+        match path {
+            "/dsh/v1/generate" => generateBodyLimit,
+            "/dsh/v1/live" => liveBodyLimit,
+            _ => smallBodyLimit,
+        }
     }
     fn handle(self: Arc<Self>, call: Call) -> BoxFuture<'static, Response> {
         Box::pin(self.route(call))

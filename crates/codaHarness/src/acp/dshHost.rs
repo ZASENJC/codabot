@@ -37,6 +37,44 @@ pub enum DshPluginEvent {
     SessionPreset { sessionId: String, preset: String },
     /// 插件丢了：登记后 30 秒没来换令牌，或事件流断开超过 30 秒。
     Lost,
+    /// 一批实时生成分片（`dsh` 进程内 `agent/assistant-stream` 的转述），按插件发出的顺序。
+    Live { events: Vec<DshLiveEvent> },
+}
+
+/// 实时分片的种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DshLiveKind {
+    Thinking,
+    Text,
+    /// 工具调用参数（JSON 文本片段）。
+    Tool,
+}
+
+/// 一次模型生成（`dsh` 的一次尝试）的实时分片。`attempt` 在同一个插件实例内唯一。
+#[derive(Clone, Debug)]
+pub enum DshLiveEvent {
+    Start {
+        sessionId: String,
+        attempt: String,
+    },
+    /// 一个内容块的增量；`block` 是 `dsh` 流里的块序号。
+    Delta {
+        sessionId: String,
+        attempt: String,
+        block: u32,
+        kind: DshLiveKind,
+        text: String,
+        toolCallId: Option<String>,
+        toolName: Option<String>,
+    },
+    /// 生成结束：`committed` 为真表示已定稿成助手消息（`messageId` 是该消息的 ID，插件没对上时为空）；
+    /// 否则这次生成作废（重试、失败或中止且没有可留的内容）。
+    End {
+        sessionId: String,
+        attempt: String,
+        committed: bool,
+        messageId: Option<String>,
+    },
 }
 
 /// 模型桥对 `dsh` 中枢的接口。

@@ -1,5 +1,6 @@
 //! 连接事件驱动的后台工作（设计 §4.6）：连接成功后立即清扫远端缓存并每小时再扫一次；
 //! 连接断开时丢弃该主机的 SFTP 会话与缓存，并移除其端口转发。
+//! 另在启动时拉起空闲终端自动结束与中栏缓存同步的巡检循环（见 `idleClose`）。
 
 use super::connection::PoolEvent;
 use super::stageCache::{stageSweepInterval, sweepStages};
@@ -19,6 +20,7 @@ pub(super) fn start(hub: &Arc<RemoteHub>) {
     }
     let weak = Arc::downgrade(hub);
     startStageSweeper(weak.clone(), hub.hosts.dataDir().join("dragCache"));
+    super::idleClose::start(weak.clone());
     let mut events = hub.connections.events();
     tokio::spawn(async move {
         loop {

@@ -29,7 +29,14 @@ export interface HarnessRemoteHost {
   /** `ProxyJump`：经另一台已保存主机连接（指向直接前驱，沿链上溯最多 4 跳）。 */
   jumpHostId?: string;
   persistencePreference: HarnessRemotePersistencePreference;
+  /** 终端空闲多少分钟后自动结束（`0` 为不自动结束；未设置时为缺省 120）。 */
+  idleCloseMinutes: number;
 }
+
+/** 空闲自动结束的缺省分钟数与可设置范围（`0` 为不自动结束）。 */
+export const harnessRemoteIdleCloseDefault = 120;
+export const harnessRemoteIdleCloseMin = 10;
+export const harnessRemoteIdleCloseMax = 7 * 24 * 60;
 
 /** 新增主机，或 PATCH 时的可选字段。 */
 export interface HarnessRemoteHostInput {
@@ -44,6 +51,8 @@ export interface HarnessRemoteHostInput {
   defaultRemoteDir?: string;
   jumpHostId?: string;
   persistencePreference?: HarnessRemotePersistencePreference;
+  /** `0` 或 `harnessRemoteIdleCloseMin`～`harnessRemoteIdleCloseMax`。 */
+  idleCloseMinutes?: number;
 }
 
 export interface HarnessRemoteHostPatch extends Partial<HarnessRemoteHostInput> {
@@ -455,7 +464,7 @@ export interface HarnessRemoteSubscribe {
  * - `hello`：首个事件，给出 `streamId`；
  * - `term.snapshot`：订阅或背压重同步时先发；`data` 为 base64，写入已 `reset()` 且尺寸为 `cols×rows` 的终端即可还原画面、光标与输入模式；
  * - `term.output`：base64 原始字节，约 16ms 合批；`seq` 为该终端输出字节累计偏移（本事件结束处），用于发现缺口；
- * - `term.state`：终端新建、状态或尺寸变化；`term.removed`：终端已移除；
+ * - `term.state`：终端新建、状态或尺寸变化；`term.removed`：终端已移除；`term.idleClosed`：终端因空闲超时被自动结束；
  * - `term.portHint`：终端输出出现 `localhost:<port>` / `127.0.0.1:<port>` / `0.0.0.0:<port>`（每终端每端口只提示一次），侧边栏提议转发；
  * - `upload.progress`：上传进度；`forward.state` / `forward.removed`：端口转发变化；
  * - `host.state`：主机连接状态变化。
@@ -1136,6 +1145,8 @@ export type HarnessRemoteEvent =
   | { type: "term.output"; terminalId: string; seq: number; data: string }
   | { type: "term.state"; terminal: HarnessRemoteTerminal }
   | { type: "term.removed"; terminalId: string }
+  /** 终端空闲超过主机设置的时长，已自动结束（紧跟在 `term.removed` 之后；中栏会话带 `sessionId`）。 */
+  | { type: "term.idleClosed"; terminalId: string; hostId: string; title: string; idleMinutes: number; sessionId?: string }
   /** 会话记录增量（只发给订阅了该终端中栏会话的流）：条目来自 `[fromOffset, nextOffset)` 的完整行；`reset` 表示换了会话文件，从新文件开头读起；`meta` 只带这一批里出现过的字段。 */
   | { type: "term.transcript"; terminalId: string; path: string; fromOffset: number; nextOffset: number; entries: HarnessConvEntry[]; meta?: HarnessConvMeta; reset?: boolean }
   /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
@@ -1443,6 +1454,8 @@ export interface HarnessConvPage {
   hasMore: boolean;
   entries: HarnessConvEntry[];
   meta: HarnessConvMeta;
+  /** 这一页取自本机缓存（主机未连接或远端记录读不到）时为缓存最近一次同步的时间（Unix 毫秒）；读自远端时缺省。 */
+  cachedAt?: number;
 }
 
 /** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息；等待主人时的对话框；终端页脚上的权限模式。 */

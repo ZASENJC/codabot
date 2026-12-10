@@ -16,7 +16,9 @@ use super::api::{
     AcpSessionSummary, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
     AcpRouterState, AcpRouterStatus, AcpToolCall, AcpUsage, AcpVersionCheck,
 };
-use super::dshHost::DshPluginEvent;
+use super::api::AcpLiveKind;
+use super::dshHost::{DshLiveEvent, DshLiveKind, DshPluginEvent};
+use super::live::{LiveState, LiveStep};
 use super::dshLog;
 use super::dshRouter::{Change, RouterEntry, RouterView, fullAccessPreset, presetModeOption, workspacePreset};
 use super::mapper::{
@@ -137,6 +139,8 @@ struct SessionState {
     lastTouched: Instant,
     /// 当前会话经 `coda-browser` 工具包（含子代理调用）打开的受控浏览器会话 ID。
     browserSessionId: Option<String>,
+    /// `dsh` 正在生成、还没定稿的实时内容与对账状态（`live.rs`）。
+    live: LiveState,
 }
 
 impl SessionState {
@@ -170,6 +174,7 @@ impl SessionState {
             background: false,
             lastTouched: now,
             browserSessionId: None,
+            live: LiveState::default(),
         }
     }
 
@@ -311,6 +316,37 @@ impl SessionState {
     fn pushAssistantPart(&mut self, part: AcpMessagePart, createdAt: u64) {
         let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(part);
+    }
+
+    /// 执行实时对账的结果：转正的块单独成段（页面上它本来就是单独的一段），多出的后缀照常并入并下发。
+    fn applyLive(&mut self, steps: Vec<LiveStep>, createdAt: u64, out: &mut Vec<AcpStreamEvent>) {
+        for step in steps {
+            match step {
+                LiveStep::Emit(event) => out.push(*event),
+                LiveStep::Commit { kind, text } => {
+                    let msg = self.ensureAssistantMessage(createdAt);
+                    match kind {
+                        AcpLiveKind::Thinking => msg.parts.push(AcpMessagePart::Thinking { text }),
+                        AcpLiveKind::Text => {
+                            msg.text.push_str(&text);
+                            msg.parts.push(AcpMessagePart::Text { text });
+                        }
+                        AcpLiveKind::Tool => {}
+                    }
+                }
+                LiveStep::Append { kind, text } => match kind {
+                    AcpLiveKind::Thinking => {
+                        self.pushAssistantThinking(&text, createdAt);
+                        out.push(AcpStreamEvent::TurnThinking { sessionId: self.sessionId.clone(), delta: text });
+                    }
+                    AcpLiveKind::Text => {
+                        self.pushAssistantText(&text, createdAt);
+                        out.push(AcpStreamEvent::TurnText { sessionId: self.sessionId.clone(), delta: text });
+                    }
+                    AcpLiveKind::Tool => {}
+                },
+            }
+        }
     }
 
     /// 按工具调用 ID 找会话里已有的工具调用。
@@ -635,6 +671,10 @@ pub struct AcpHub {
     meta: Mutex<RuntimeMeta>,
     conns: Mutex<ConnPool>,
     sessions: Mutex<HashMap<String, SessionState>>,
+    /// `dsh` 实时预览的排序锁：ACP 读取线程、实时分片（HTTP）与回合收尾都会改实时尾巴并广播，
+    /// 「算出事件 + 广播」须整体持有它，否则两条线程放开会话锁后的广播可能乱序（页面丢字或留下实时块）。
+    /// 总在会话锁之前获取，广播不再取它。
+    liveOrder: Mutex<()>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
     /// 用户主动从左栏移除的 ACP 会话 ID（仅非机密索引，防止外部会话在下次刷新时重新出现）。
@@ -684,6 +724,7 @@ impl AcpHub {
             meta: Mutex::new(meta),
             conns: Mutex::new(ConnPool::default()),
             sessions: Mutex::new(HashMap::new()),
+            liveOrder: Mutex::new(()),
             sessionDirs: Mutex::new(sessionDirs),
             hiddenSessions: Mutex::new(hiddenSessions),
             historyProbes: Mutex::new(HashMap::new()),
@@ -2365,6 +2406,7 @@ impl AcpHub {
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
+            entry.live.reset();
             if !useResume && !fromLog {
                 entry.messages.clear();
                 entry.plan.clear();
@@ -2794,6 +2836,10 @@ impl AcpHub {
 
     /// 插件经模型桥上报的事件（回调可能在任意线程，这里只做内存更新与广播）。
     fn onPluginEvent(&self, ticket: &str, event: DshPluginEvent) {
+        if let DshPluginEvent::Live { events } = event {
+            self.onLive(ticket, events);
+            return;
+        }
         let (change, view) = {
             let mut routers = self.routers.lock();
             let Some(entry) = routers.get_mut(ticket) else {
@@ -2807,6 +2853,58 @@ impl AcpHub {
             Change::Status => self.pushRouterUpdates(&view, None, true),
             Change::Presets => self.pushRouterUpdates(&view, None, false),
             Change::Session(sessionId) => self.pushRouterUpdates(&view, Some(&sessionId), false),
+        }
+    }
+
+    /// 结束这些会话的实时尾巴并撤回没定稿的块（回合结束、进程退出）；与实时分片、ACP 更新按同一顺序广播。
+    fn finishLive(&self, sessionIds: &[String]) {
+        let _order = self.liveOrder.lock();
+        let drops: Vec<_> = {
+            let mut sessions = self.sessions.lock();
+            sessionIds.iter().filter_map(|id| sessions.get_mut(id).map(|state| state.live.finish(id))).flatten().collect()
+        };
+        for event in drops {
+            self.broadcast(event);
+        }
+    }
+
+    /// 插件转述的实时生成分片：只认绑在该进程上的会话（插件只能给自己进程里的会话发预览）。
+    fn onLive(&self, ticket: &str, events: Vec<DshLiveEvent>) {
+        let Some(conn) = self.routers.lock().get(ticket).and_then(|entry| entry.conn.clone()) else {
+            return;
+        };
+        let _order = self.liveOrder.lock();
+        let mut out = Vec::new();
+        {
+            let mut sessions = self.sessions.lock();
+            for event in events {
+                let sessionId = match &event {
+                    DshLiveEvent::Start { sessionId, .. } | DshLiveEvent::Delta { sessionId, .. } | DshLiveEvent::End { sessionId, .. } => sessionId,
+                };
+                let Some(state) = sessions.get_mut(sessionId) else {
+                    continue;
+                };
+                if state.replaying || !state.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+                    continue;
+                }
+                match &event {
+                    DshLiveEvent::Start { sessionId, attempt } => out.extend(state.live.start(sessionId, attempt)),
+                    DshLiveEvent::Delta { sessionId, attempt, block, kind, text, toolCallId, toolName } => {
+                        let kind = match kind {
+                            DshLiveKind::Thinking => AcpLiveKind::Thinking,
+                            DshLiveKind::Text => AcpLiveKind::Text,
+                            DshLiveKind::Tool => AcpLiveKind::Tool,
+                        };
+                        out.extend(state.live.delta(sessionId, attempt, *block, kind, text, toolCallId.clone(), toolName.clone()));
+                    }
+                    DshLiveEvent::End { sessionId, attempt, committed, messageId } => {
+                        out.extend(state.live.end(sessionId, attempt, *committed, messageId.clone()));
+                    }
+                }
+            }
+        }
+        for event in out {
+            self.broadcast(event);
         }
     }
 
@@ -3167,6 +3265,8 @@ impl AcpHub {
                     };
                     if finished {
                         hub.cancelPendingForSession(&sid);
+                        // 回合结束：没定稿的实时预览（失败或被取消的那次生成）撤回。
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnDone {
                             sessionId: sid.clone(),
                             stopReason,
@@ -3220,6 +3320,7 @@ impl AcpHub {
                             None
                         };
                         hub.cancelPendingForSession(&sid);
+                        hub.finishLive(std::slice::from_ref(&sid));
                         hub.broadcast(AcpStreamEvent::TurnError {
                             sessionId: sid.clone(),
                             message: err.message,
@@ -3630,6 +3731,7 @@ impl AcpHub {
             stopReason: state.stopReason.clone(),
             router: self.routerOf(state),
             browserSessionId: state.browserSessionId.clone(),
+            live: state.live.snapshot(),
         }
     }
 
@@ -3730,6 +3832,7 @@ impl AcpHub {
                         let mut runningIds = Vec::new();
                         let mut backgroundIds = Vec::new();
                         let mut revokedGrants = Vec::new();
+                        let mut connSessions = Vec::new();
                         {
                             let mut sessions = hub.sessions.lock();
                             for (id, state) in sessions.iter_mut() {
@@ -3743,6 +3846,7 @@ impl AcpHub {
                                 state.conn = None;
                                 state.loaded = false;
                                 state.replaying = false;
+                                connSessions.push(id.clone());
                                 if state.running || state.activePrompts > 0 {
                                     state.running = false;
                                     state.activePrompts = 0;
@@ -3762,6 +3866,7 @@ impl AcpHub {
                         for grant in revokedGrants {
                             hub.revokeGrant(Some(grant));
                         }
+                        hub.finishLive(&connSessions);
                         for sid in &backgroundIds {
                             hub.broadcast(backgroundEvent(sid.clone(), false));
                         }
@@ -3912,6 +4017,7 @@ impl AcpHub {
             }
         }
 
+        let order = self.liveOrder.lock();
         let mut broadcastEvents = Vec::new();
         let mut settle = false;
         {
@@ -3927,6 +4033,27 @@ impl AcpHub {
                 settle = state.noteActivity();
             }
 
+            // `dsh` 实时预览对账：定稿的思考与正文先和实时尾巴核对，已显示过的不再重复下发（`live.rs`）。
+            let mut consumed = false;
+            if !replaying {
+                match kind {
+                    "agent_message_chunk" | "agent_thought_chunk" => {
+                        if let Some(text) = update.get("content").and_then(extractContentText).filter(|t| !t.is_empty()) {
+                            let liveKind = if kind == "agent_thought_chunk" { AcpLiveKind::Thinking } else { AcpLiveKind::Text };
+                            let messageId = update.get("messageId").and_then(Value::as_str);
+                            let (steps, used) = state.live.content(sessionId, liveKind, &text, messageId);
+                            state.applyLive(steps, eventTime, &mut broadcastEvents);
+                            consumed = used;
+                        }
+                    }
+                    "tool_call" | "tool_call_update" | "usage_update" | "plan" | "plan_update" | "plan_removed" => {
+                        let toolCallId = if kind == "tool_call" { update.get("toolCallId").and_then(Value::as_str) } else { None };
+                        broadcastEvents.extend(state.live.boundary(sessionId, toolCallId));
+                    }
+                    _ => {}
+                }
+            }
+
             match kind {
                 "user_message_chunk" => {
                     if replaying
@@ -3935,7 +4062,7 @@ impl AcpHub {
                         state.pushUserChunk(&text, eventTime);
                     }
                 }
-                "agent_message_chunk" => {
+                "agent_message_chunk" if !consumed => {
                     if let Some(content) = update.get("content") {
                         if let Some(text) = extractContentText(content)
                             && !text.is_empty()
@@ -3958,7 +4085,7 @@ impl AcpHub {
                         }
                     }
                 }
-                "agent_thought_chunk" => {
+                "agent_thought_chunk" if !consumed => {
                     if let Some(text) = update.get("content").and_then(extractContentText)
                         && !text.is_empty()
                     {
@@ -4172,6 +4299,7 @@ impl AcpHub {
         for event in broadcastEvents {
             self.broadcast(event);
         }
+        drop(order);
         self.syncBackground(sessionId);
         if settle {
             self.spawnSettle(sessionId.to_owned());

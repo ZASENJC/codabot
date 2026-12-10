@@ -42,6 +42,8 @@ pub struct HostView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jumpHostId: Option<String>,
     pub persistencePreference: PersistencePreference,
+    /// 空闲多少分钟后自动结束这台主机上的终端（`0` 为不自动结束；未设置时为缺省值，见 `idleClose`）。
+    pub idleCloseMinutes: u32,
 }
 
 /// 新增主机（`secret` 只写，交由 [`super::SecretStore`] 存入钥匙串）。
@@ -63,6 +65,8 @@ pub struct HostInput {
     pub jumpHostId: Option<String>,
     #[serde(default)]
     pub persistencePreference: Option<PersistencePreference>,
+    #[serde(default)]
+    pub idleCloseMinutes: Option<u32>,
 }
 
 /// 修改主机（字段缺省表示保持原值）。
@@ -89,6 +93,8 @@ pub struct HostPatch {
     pub jumpHostId: Option<String>,
     #[serde(default)]
     pub persistencePreference: Option<PersistencePreference>,
+    #[serde(default)]
+    pub idleCloseMinutes: Option<u32>,
     #[serde(default)]
     pub clearSecret: bool,
     #[serde(default)]
@@ -695,6 +701,16 @@ pub enum Event {
     TermState { terminal: TerminalView },
     #[serde(rename = "term.removed", rename_all = "camelCase")]
     TermRemoved { terminalId: String },
+    /// 终端空闲超过主机设置的时长，已自动结束（紧跟在 `term.removed` 之后；中栏会话带 `sessionId`）。
+    #[serde(rename = "term.idleClosed", rename_all = "camelCase")]
+    TermIdleClosed {
+        terminalId: String,
+        hostId: String,
+        title: String,
+        idleMinutes: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sessionId: Option<String>,
+    },
     /// 会话记录增量（只发给订阅了该终端中栏会话的流）：`entries` 来自 `[fromOffset, nextOffset)` 的完整行；
     /// `reset`：换了会话文件（`/clear`、`/resume`），从新文件开头读起；`meta` 只带这一批里出现过的字段。
     #[serde(rename = "term.transcript", rename_all = "camelCase")]
