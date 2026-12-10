@@ -235,13 +235,18 @@ impl Output {
         };
         let mut blocks = vec![];
         let mut signed = vec![];
+        // 仅统计实际会进入后续回放的项，避免无 encrypted_content 的推理项造成插入下标错位。
+        let mut replayIndex = 0usize;
         for (i, item) in items.iter().enumerate() {
             ensure!(
                 item.get("status").is_none_or(|v| v == "completed"),
                 "模型输出项未完成"
             );
             match string(item, "type")? {
-                "function_call" => blocks.push(functionCall(item)?),
+                "function_call" => {
+                    blocks.push(functionCall(item)?);
+                    replayIndex += 1;
+                }
                 "reasoning" | "message" => {
                     let thinking = item["type"] == "reasoning";
                     let mut text = outputText(item, thinking)?;
@@ -254,9 +259,15 @@ impl Output {
                         .ok_or_else(|| anyhow!("模型输出与增量不一致"))?;
                     emitText(i, thinking, suffix, emit)?;
                     if thinking {
-                        signed.push((i, reasoningItem(item)?));
+                        if let Some(replay) = reasoningItem(item)? {
+                            signed.push((replayIndex, replay));
+                            replayIndex += 1;
+                        }
                         blocks.push(Block::Thinking { text });
                     } else {
+                        if !text.is_empty() {
+                            replayIndex += 1;
+                        }
                         blocks.push(Block::Text { text });
                     }
                 }
@@ -306,13 +317,14 @@ fn outputText(item: &Value, thinking: bool) -> Result<String> {
     Ok(text)
 }
 
-fn reasoningItem(item: &Value) -> Result<Value> {
-    let mut replay = json!({"type":"reasoning","summary":[]});
+fn reasoningItem(item: &Value) -> Result<Option<Value>> {
+    // store: false 下只有携带非空加密内容的推理项才能回放，否则上游会报 Item not found。
+    let Some(encrypted) = item["encrypted_content"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut replay = json!({"type":"reasoning","encrypted_content":encrypted,"summary":[]});
     if let Some(id) = item["id"].as_str() {
         replay["id"] = json!(id);
-    }
-    if let Some(encrypted) = item["encrypted_content"].as_str() {
-        replay["encrypted_content"] = json!(encrypted);
     }
     if let Some(summary) = item["summary"].as_array() {
         let summaries = summary
@@ -321,7 +333,7 @@ fn reasoningItem(item: &Value) -> Result<Value> {
             .collect::<Result<Vec<_>>>()?;
         replay["summary"] = Value::Array(summaries);
     }
-    Ok(replay)
+    Ok(Some(replay))
 }
 
 fn functionCall(item: &Value) -> Result<Block> {
