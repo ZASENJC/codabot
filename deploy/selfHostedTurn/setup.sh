@@ -77,6 +77,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "请用 root 运行：sudo bash setup.sh（需要把含密钥的配置文件交给容器用户只读，并调用 Docker）。" >&2
+  exit 1
+fi
+
 isValidIpv4() {
   local ip="$1"
   [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
@@ -198,12 +203,13 @@ content="${content//__LOCAL_IP__/${localIp}}"
 content="${content//__TURN_SECRET__/${secretHex}}"
 content="${content//__EXTRA_OPTIONS__/${extraLines}}"
 
-printf '%s\n' "${content}" > "${configFile}"
-if chown 0:65534 "${configFile}" 2>/dev/null; then
-  chmod 640 "${configFile}"
-else
-  chmod 644 "${configFile}"
+# 配置文件含共享密钥：新建时以 600 写入，再交给 root 与容器内 coturn 运行用户 nobody 所在组（65534）只读，其他用户不可读。
+(umask 077 && printf '%s\n' "${content}" > "${configFile}")
+if ! chown 0:65534 "${configFile}"; then
+  echo "无法设置 ${configFile} 的属主，已中止（文件含共享密钥，不放宽为所有用户可读）。" >&2
+  exit 1
 fi
+chmod 640 "${configFile}"
 
 cd "${scriptDir}"
 if docker compose version >/dev/null 2>&1; then

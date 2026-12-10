@@ -3,7 +3,7 @@
 本模板用于在个人公网云服务器（如腾讯云 CVM / 轻量应用服务器，已安装 Docker）上部署标准 TURN（`use-auth-secret` 模式），为账号下各台被控端提供跨网直连失败时的加密中转通道。
 
 - 媒体流量保持 WebRTC DTLS-SRTP 端到端加密，服务器只转发密文。
-- 服务器上不安装 Coda、不登录账号；共享密钥仅保存在本机 `turnserver.conf` 与被控端系统钥匙串中。
+- 服务器上不安装 Coda、不登录账号；共享密钥仅保存在本机 `turnserver.conf`（属主 root、权限 `640`，只有容器内 coturn 运行用户所在组可读）与被控端系统钥匙串中。
 
 ## 第一步：放行安全组与系统防火墙入站端口
 
@@ -18,24 +18,25 @@
 
 ## 第二步：运行一键部署脚本
 
-把本目录（`compose.yaml`、`turnserverTemplate.conf`、`setup.sh`）放到服务器同一目录，执行：
+把本目录（`compose.yaml`、`turnserverTemplate.conf`、`setup.sh`）放到服务器同一目录，用 root 执行（非 root 会直接退出）：
 
 ```bash
-bash setup.sh
+sudo bash setup.sh
 ```
 
 若云服务器不在支持元数据自动识别的环境，显式传入公网 IP（示例使用文档保留地址）：
 
 ```bash
-bash setup.sh --public-ip 203.0.113.10
+sudo bash setup.sh --public-ip 203.0.113.10
 ```
 
 脚本会完成：
 
 1. 生成 32 字节（64 位十六进制）随机共享密钥。
-2. 生成启用 `external-ip=<公网IP>/<内网IP>` 与内网/云元数据防护规则（含 `169.254.0.0/16`）的 `turnserver.conf`。
-3. 通过 Docker Compose 拉起官方 `coturn/coturn:4.6`（`network_mode: host`）。
-4. 在终端打印一行 `coda-turn://...` 连接串。
+2. 生成启用 `external-ip=<公网IP>/<内网IP>` 与内网/云元数据防护规则（含 `169.254.0.0/16`）的 `turnserver.conf`：只在内网 IP 上监听与分配中转端口（`listening-ip` / `relay-ip`），未传 `--tls-domain` 时关闭 TLS 与 DTLS 监听（`no-tls` / `no-dtls`）。
+3. 把 `turnserver.conf` 设为属主 root、属组 `65534`（容器内 coturn 运行用户 nobody 的组）、权限 `640`；设置失败即中止，不放宽为所有用户可读。
+4. 通过 Docker Compose 拉起官方 `coturn/coturn:4.6`（`network_mode: host`，日志输出到标准输出，用 `docker compose logs` 查看）。
+5. 在终端打印一行 `coda-turn://...` 连接串。
 
 ## 第三步：粘贴到被控端并测试
 
@@ -45,3 +46,8 @@ bash setup.sh --public-ip 203.0.113.10
    - 若提示「密钥不对（401）」：核对连接串是否完整，或在服务器重新运行 `setup.sh` 后重新粘贴。
    - 若提示「连不上（701/超时）」：检查云控制台安全组与本机防火墙是否放行 `3478` 及 `49160–49200`。
    - 若提示「中转地址是内网 IP」：检查 `turnserver.conf` 中 `external-ip=<公网IP>/<内网IP>` 并重启容器 `docker compose restart`。
+
+## 已知限制
+
+- 只支持单个 IPv4 出网网卡：脚本按默认路由识别内网 IP 并只在该地址上监听与中转；多网卡时用 `--local-ip` 指定，IPv6 不支持。
+- 重跑脚本会生成新的共享密钥，各被控端需要重新粘贴连接串。

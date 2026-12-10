@@ -279,6 +279,8 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
    ```ini
    listening-port=3478
+   listening-ip=<内网IP>
+   relay-ip=<内网IP>
    external-ip=<公网IP>/<内网IP>
    min-port=49160
    max-port=49200
@@ -298,15 +300,18 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
    denied-peer-ip=169.254.0.0-169.254.255.255
    denied-peer-ip=172.16.0.0-172.31.255.255
    denied-peer-ip=192.168.0.0-192.168.255.255
+   # 未传 --tls-domain 时追加
+   no-tls
+   no-dtls
    ```
 
    `denied-peer-ip` 是安全必需项：TURN 允许客户端让服务器向任意地址发包，不加限制时，拿到凭据的一方可以借它访问服务器所在内网与云元数据地址（腾讯云元数据服务位于 `169.254.0.0/16` 段）。被控端与查看端之间的中转只发往双方的公网反射地址，不受这些规则影响。
-4. **一键部署**：`setup.sh` 依次完成：生成共享密钥 → 探测内外网 IP（腾讯云从元数据服务读取，失败时要求传入 `--public-ip`）→ 写 `turnserver.conf` → `docker compose up -d`（上游 `coturn/coturn` 镜像，`network_mode: host`）→ **在终端打印连接串**。用户把连接串粘贴到各被控端，再点「测试」。
+4. **一键部署**：`sudo bash setup.sh`（非 root 直接退出）依次完成：生成共享密钥 → 探测内外网 IP（腾讯云从元数据服务读取，失败时要求传入 `--public-ip`）→ 写 `turnserver.conf`（属主 root、属组为容器内 coturn 运行用户的组 `65534`、权限 `640`，设置失败即中止，不放宽为所有用户可读）→ `docker compose up -d`（上游 `coturn/coturn` 镜像，`network_mode: host`）→ **在终端打印连接串**。用户把连接串粘贴到各被控端，再点「测试」。
 5. **流量与带宽**：按 §4.2 的估算，每路中转约 2–6 Mbps（办公）到 8–15 Mbps（视频），流量计入服务器套餐。轻量应用服务器有峰值带宽与月流量包上限，复用现有服务器前按套餐核对；带宽不足时画面自动降码率，不会断开。
 6. **域名与 TLS（可选）**：只用 IP + 3478 不涉及域名。启用 `turns:` 需要域名与证书；中国大陆地域的服务器绑定域名时，按云厂商对未备案域名的接入规则核对，建议用 5349 端口而非 443。
 7. **维护**：更换密钥 = 在服务器重跑脚本 + 各被控端重新粘贴。服务器日志只有 IP 与流量，看不到画面与键入内容。
 
-**仓库落点**：部署模板与脚本（`compose.yaml`、`turnserver.conf` 模板、`setup.sh`、说明文档）只引用上游镜像，不打包任何二进制（`RD-D1`）；目录在 RD2a 实施时按 `AGENTS.md`「核心应用与外部服务边界」登记，候选为 `deploy/selfHostedTurn/`。
+**仓库落点**：部署模板与脚本（`compose.yaml`、`turnserver.conf` 模板、`setup.sh`、说明文档）只引用上游镜像，不打包任何二进制（`RD-D1`）；目录为 `deploy/selfHostedTurn/`（见 [`deploy/selfHostedTurn/readme.md`](../deploy/selfHostedTurn/readme.md)）。
 
 ### 4.5 设置分层：一键默认与高级自由（`RD-D17`）
 
