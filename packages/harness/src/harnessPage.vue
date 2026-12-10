@@ -3061,24 +3061,37 @@ async function activateDirectory(path: string, silent = false) {
 }
 
 let pendingLeaveConfirm: Promise<boolean> | null = null;
-// 页面要卸载（离开 /harness 不留在后台，或留在后台时关闭、删除 Harness 与更新重启）前：仍有对话推进时确认后暂停。
+// 页面要卸载（离开 /harness 不留在后台，或留在后台时关闭、删除 Harness 与更新重启）前：有未保存修改或仍有对话推进时确认。
 async function confirmLeave(): Promise<boolean> {
-  if (!agentView.value?.isBusy()) return true;
-  if (!pendingLeaveConfirm) {
-    pendingLeaveConfirm = confirmDialog
-      .confirm("当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？", "离开页面", {
-        type: "warning",
-        confirmButtonText: "暂停并离开",
-        cancelButtonText: "留在当前页",
-      })
-      .then(() => true, () => false)
-      .finally(() => {
-        pendingLeaveConfirm = null;
-      });
-  }
+  if (pendingLeaveConfirm) return pendingLeaveConfirm;
+  const dirty = Boolean(rightInspectorRef.value?.isDirty());
+  const busy = Boolean(agentView.value?.isBusy());
+  if (!dirty && !busy) return true;
+  const message = dirty && busy
+    ? "右侧文件编辑器存在未保存修改，且当前仍有对话或会话目标正在推进中，离开 Harness 页面后将放弃未保存修改并立即暂停当前运行，是否继续？"
+    : dirty
+      ? "右侧文件编辑器存在未保存修改，离开 Harness 页面后将放弃这些修改，是否继续？"
+      : "当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？";
+  const confirmButtonText = dirty && busy
+    ? "放弃修改并暂停离开"
+    : dirty
+      ? "放弃修改并离开"
+      : "暂停并离开";
+  pendingLeaveConfirm = confirmDialog
+    .confirm(message, "离开页面", {
+      type: "warning",
+      confirmButtonText,
+      cancelButtonText: "留在当前页",
+    })
+    .then(() => true, () => false)
+    .finally(() => {
+      pendingLeaveConfirm = null;
+    });
   const confirmed = await pendingLeaveConfirm;
   if (!confirmed) return false;
-  agentView.value?.stopAll?.();
+  if (agentView.value?.isBusy()) {
+    agentView.value.stopAll?.();
+  }
   return true;
 }
 if (hasRouter) {
