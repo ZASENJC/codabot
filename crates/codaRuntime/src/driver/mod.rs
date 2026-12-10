@@ -38,11 +38,13 @@ use std::{
 use tools::Callbacks;
 pub use tools::{ApprovedExecutor, DriverTools, UpdateSink, toolResult};
 
-/// 保留内核发出的结构化错误代号与原文，避免拼入字符串丢失机器可读的错误类型。
+/// 保留内核发出的结构化错误代号、可选 HTTP 状态与原文，避免拼入字符串丢失机器可读的错误类型。
 #[derive(Debug)]
 pub struct KernelFailure {
     pub code: String,
     pub message: String,
+    pub status: Option<u16>,
+    pub noCharge: bool,
 }
 impl std::fmt::Display for KernelFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

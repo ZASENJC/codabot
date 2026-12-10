@@ -570,7 +570,7 @@ pub fn routesWithRegistry(
     Ok((dispatch, host))
 }
 
-fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
+pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     let error = error.into();
     if let Some(te) = error.downcast_ref::<TurnError>() {
         return te.clone();
@@ -611,6 +611,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         };
     }
     let proxy = coda_kernel::transport::proxyFailureStatus(&error);
+    let kernelFailure = error.downcast_ref::<crate::driver::KernelFailure>();
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)
@@ -620,11 +621,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                 .downcast_ref::<crate::driver::ToolStopped>()
                 .map(|e| e.code)
         })
-        .or_else(|| {
-            error
-                .downcast_ref::<crate::driver::KernelFailure>()
-                .map(|e| e.code.as_str())
-        });
+        .or_else(|| kernelFailure.map(|e| e.code.as_str()));
     let status = match code {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
@@ -650,6 +647,8 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             "EINVAL"
             | "INVALID_RESEND_TARGET"
             | "INVALID_SESSION_FILE"
+            | "INVALID_MEDIA_PATH"
+            | "UNSUPPORTED_SYSTEM_HISTORY"
             | "ENDPOINT_NOT_SUPPORTED"
             | "MODEL_CONTEXT_LIMIT"
             | "MODEL_RESPONSES_MIN_OUTPUT"
@@ -659,11 +658,18 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "MODEL_IMAGE_ROLE",
         ) => 400,
         Some("EFBIG" | "MODEL_IMAGES_TOO_LARGE" | "SESSION_TOO_LARGE") => 413,
+        Some("upstream_rate_limited" | "rate_limited" | "too_many_concurrent_requests") => 429,
         Some("ABORTED" | "CANCELLED") => 499,
+        Some("ENOSPC") => 507,
+        Some("EIO" | "SESSION_WRITE") => 500,
+        Some("MODEL_STREAM_TIMEOUT") => 504,
         Some(
             "INVALID_TOOL_ARGUMENTS"
             | "UNDECLARED_TOOL"
             | "MODEL_COMPLETE"
+            | "MODEL_OUTPUT_TRUNCATED"
+            | "MODEL_CONTENT_REFUSED"
+            | "MODEL_INVALID_RESPONSE"
             | "EMBEDDED_ENGINE"
             | "KERNEL_WORKER",
         ) => 502,
@@ -685,9 +691,13 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                     .downcast_ref::<coda_core::offlineProviders::OfflineProviderError>()
                     .map(|e| e.status())
             })
+            .or_else(|| kernelFailure.and_then(|e| e.status))
             .or_else(|| proxy.map(|(s, _)| s.as_u16()))
             .unwrap_or(503),
     };
+    let kernelMessage = kernelFailure
+        .map(|e| e.message.trim())
+        .filter(|s| !s.is_empty());
     let proxyDetail = coda_kernel::transport::proxyFailureDetail(&error);
     let resolvedCode = code.or_else(|| proxyDetail.and_then(|d| d.code));
     let message = match resolvedCode {
@@ -696,6 +706,36 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             crate::goal::maxRequestsPerRound
         ),
         Some("MODEL_COMPLETE") => "模型生成过程中断，请稍后重试或切换模型".into(),
+        Some("MODEL_OUTPUT_TRUNCATED") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
+            "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试".into()
+        }),
+        Some("MODEL_STREAM_TIMEOUT") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
+            "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型".into()
+        }),
+        Some("MODEL_CONTENT_REFUSED") => kernelMessage
+            .map(str::to_owned)
+            .unwrap_or_else(|| "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试".into()),
+        Some("MODEL_INVALID_RESPONSE") => kernelMessage
+            .map(str::to_owned)
+            .unwrap_or_else(|| "模型返回了不完整或无法解析的响应，请稍后重试或切换模型".into()),
+        Some("ENOSPC") => kernelMessage
+            .filter(|s| *s != "ENOSPC")
+            .map(str::to_owned)
+            .unwrap_or_else(|| "磁盘空间不足，无法写入会话文件。".into()),
+        Some("EIO" | "SESSION_WRITE") => kernelMessage
+            .filter(|s| !matches!(*s, "EIO" | "SESSION_WRITE"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| "写入会话文件失败，请检查磁盘状态后重试。".into()),
+        Some("INVALID_MEDIA_PATH") => kernelMessage
+            .filter(|s| *s != "INVALID_MEDIA_PATH")
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                "会话中的媒体引用路径无效或越出工作区，已拒绝读取。请保留原会话并新建对话。".into()
+            }),
+        Some("UNSUPPORTED_SYSTEM_HISTORY") => {
+            "会话仅可读取（旧会话的系统提示分段或工具声明格式无法完整回放）。请新建会话继续。"
+                .into()
+        }
         Some("MODEL_CONTEXT_LIMIT") => {
             "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型".into()
         }
@@ -719,34 +759,40 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         Some("MODEL_OFFLINE") => "模型已下线，请重选".into(),
         Some("ENDPOINT_NOT_SUPPORTED") => "该模型不支持当前协议".into(),
         _ => {
-            let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
-                status,
-                resolvedCode,
-                proxyDetail.and_then(|d| d.message),
-                proxyDetail.and_then(|d| d.retryAfterSecs),
-            );
-            if proxyDetail.is_some() && status >= 500 {
-                match mapped {
-                    Some(msg)
-                        if msg != "服务暂时不可用，请稍后再试"
-                            && msg != "模型上游暂时异常，请稍后再试" =>
-                    {
-                        if msg.contains(&format!("HTTP {status}")) {
-                            msg
-                        } else {
-                            format!("{msg}（HTTP {status}），请稍后重试或切换模型")
-                        }
-                    }
-                    _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
-                }
+            if let Some(msg) = kernelMessage
+                .filter(|s| kernelFailure.is_some_and(|kf| kf.status.is_some()) || !s.is_ascii())
+            {
+                msg.to_owned()
             } else {
-                mapped.unwrap_or_else(|| {
-                    if status >= 500 {
-                        format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型")
-                    } else {
-                        error.to_string()
+                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+                    status,
+                    resolvedCode,
+                    proxyDetail.and_then(|d| d.message),
+                    proxyDetail.and_then(|d| d.retryAfterSecs),
+                );
+                if proxyDetail.is_some() && status >= 500 {
+                    match mapped {
+                        Some(msg)
+                            if msg != "服务暂时不可用，请稍后再试"
+                                && msg != "模型上游暂时异常，请稍后再试" =>
+                        {
+                            if msg.contains(&format!("HTTP {status}")) {
+                                msg
+                            } else {
+                                format!("{msg}（HTTP {status}），请稍后重试或切换模型")
+                            }
+                        }
+                        _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
                     }
-                })
+                } else {
+                    mapped.unwrap_or_else(|| {
+                        if status >= 500 {
+                            format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型")
+                        } else {
+                            error.to_string()
+                        }
+                    })
+                }
             }
         }
     };

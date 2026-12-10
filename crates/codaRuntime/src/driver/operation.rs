@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 #[derive(Clone, Debug)]
 struct ModelFailureSnapshot {
+    status: Option<u16>,
     code: Option<String>,
     message: Option<String>,
     noCharge: bool,
@@ -40,8 +41,16 @@ fn failureSnapshot(err: &anyhow::Error) -> Option<ModelFailureSnapshot> {
                 }
                 _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
             });
+        } else if mapped.is_none() {
+            mapped = detail
+                .message
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some(format!("模型代理返回 HTTP {status}")));
         }
         return Some(ModelFailureSnapshot {
+            status: Some(status),
             code: detail.code.map(str::to_owned),
             message: mapped,
             noCharge: detail.noCharge,
@@ -49,29 +58,35 @@ fn failureSnapshot(err: &anyhow::Error) -> Option<ModelFailureSnapshot> {
     }
     use coda_kernel::transport::{TransportFailureKind, transportFailureKind};
     transportFailureKind(err).map(|kind| {
-        let (code, message) = match kind {
+        let (status, code, message) = match kind {
             TransportFailureKind::OutputTruncated => (
+                502,
                 "MODEL_OUTPUT_TRUNCATED",
                 "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试",
             ),
             TransportFailureKind::StreamIdleTimeout => (
+                504,
                 "MODEL_STREAM_TIMEOUT",
                 "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型",
             ),
             TransportFailureKind::StreamTimeout => (
+                504,
                 "MODEL_STREAM_TIMEOUT",
                 "模型单次回复总时长超时（超过 60 分钟），请精简任务或切换模型重试",
             ),
             TransportFailureKind::ContentRefused => (
+                502,
                 "MODEL_CONTENT_REFUSED",
                 "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试",
             ),
             TransportFailureKind::InvalidStreamResponse => (
+                502,
                 "MODEL_INVALID_RESPONSE",
                 "模型返回了不完整或无法解析的响应，请稍后重试或切换模型",
             ),
         };
         ModelFailureSnapshot {
+            status: Some(status),
             code: Some(code.to_owned()),
             message: Some(message.to_owned()),
             noCharge: false,
@@ -198,6 +213,7 @@ impl Operation {
     ) -> Result<()> {
         let mut mapper = EventMapper::new(self.target);
         let mut error = None;
+        let mut lastStatus = None;
         let mut lastNoCharge = false;
         let mut aborted = false;
         loop {
@@ -206,6 +222,8 @@ impl Operation {
                 continue;
             }
             if let RunFrame::Event(KernelEvent::Error { code, message }) = &mut frame {
+                lastStatus = None;
+                lastNoCharge = false;
                 if matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
                     && let Some(reason) = self.handles.callbacks.toolFailure.lock().take()
                 {
@@ -214,8 +232,8 @@ impl Operation {
                     if let Some(mapped) = failure.message {
                         *message = mapped;
                     }
-                    if let Some(errCode) = failure.code
-                        && (code.is_empty()
+                    if let Some(errCode) = failure.code {
+                        if (code.is_empty()
                             || matches!(
                                 code.as_str(),
                                 "MODEL_COMPLETE"
@@ -223,10 +241,17 @@ impl Operation {
                                     | "UPSTREAM_ERROR"
                                     | "INTERNAL_ERROR"
                             ))
-                        && let Ok(parsedCode) = errCode.try_into()
+                            && let Ok(parsedCode) = errCode.try_into()
+                        {
+                            *code = parsedCode;
+                        }
+                    } else if code.as_str() == "MODEL_COMPLETE"
+                        && let Ok(parsedCode) = "UPSTREAM_ERROR".try_into()
                     {
+                        // 代理返回 5xx/429 且无 JSON code 时避免内核泛化代号 MODEL_COMPLETE 在映射层覆盖 HTTP 文案。
                         *code = parsedCode;
                     }
+                    lastStatus = failure.status;
                     lastNoCharge = failure.noCharge;
                 }
             }
@@ -248,6 +273,8 @@ impl Operation {
                         other => KernelFailure {
                             code: other.to_owned(),
                             message: message.clone(),
+                            status: lastStatus,
+                            noCharge: lastNoCharge,
                         }
                         .into(),
                     });
