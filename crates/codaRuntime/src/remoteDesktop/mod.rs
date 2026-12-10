@@ -53,6 +53,15 @@ pub enum SessionMode {
     Control,
 }
 
+/// 无人值守 PIN 挑战参数（校验器仅存于宿主安全存储，工作进程只转达挑战）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinChallengeSpec {
+    pub challenge: String,
+    pub saltHex: String,
+    pub iterations: u32,
+}
+
 /// 视频编码（按宿主机能力与查看端解码能力取交集协商，`RD-D6`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

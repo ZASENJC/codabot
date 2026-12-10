@@ -10,7 +10,8 @@
 
 use crate::encode::EncodedFrame;
 use crate::protocol::{
-    ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire, RelaySource,
+    ControlInbound, ControlOutbound, CursorOutbound, IceCandidateWire, InputInbound,
+    PointerInbound, RelaySource,
 };
 use crate::stun::{StunGatherer, StunPacketOutcome};
 use sha2::{Digest, Sha256};
@@ -63,6 +64,12 @@ pub enum WebRtcEvent {
     ControlMessage(ControlInbound),
     CursorOpen,
     CursorClosed,
+    InputOpen,
+    InputClosed,
+    InputMessage(InputInbound),
+    PointerOpen,
+    PointerClosed,
+    PointerMessage(PointerInbound),
     KeyframeRequested,
     IceStateChanged(IceConnectionState),
     Closed,
@@ -87,6 +94,8 @@ pub struct WebRtcSession {
     absCaptureTimeNegotiated: bool,
     controlChannelId: Option<ChannelId>,
     cursorChannelId: Option<ChannelId>,
+    inputChannelId: Option<ChannelId>,
+    pointerChannelId: Option<ChannelId>,
     selectedRemoteAddr: Option<SocketAddr>,
     lastTransmitAddr: Option<SocketAddr>,
     relaySource: Option<RelaySource>,
@@ -208,6 +217,8 @@ impl WebRtcSession {
             absCaptureTimeNegotiated: false,
             controlChannelId: None,
             cursorChannelId: None,
+            inputChannelId: None,
+            pointerChannelId: None,
             selectedRemoteAddr: None,
             lastTransmitAddr: None,
             relaySource: None,
@@ -805,6 +816,12 @@ impl WebRtcSession {
                 } else if label == "cursor" && self.connected {
                     self.cursorChannelId = Some(cid);
                     events.push(WebRtcEvent::CursorOpen);
+                } else if label == "input" && self.connected {
+                    self.inputChannelId = Some(cid);
+                    events.push(WebRtcEvent::InputOpen);
+                } else if label == "pointer" && self.connected {
+                    self.pointerChannelId = Some(cid);
+                    events.push(WebRtcEvent::PointerOpen);
                 }
             }
             Event::ChannelClose(cid) => {
@@ -814,16 +831,32 @@ impl WebRtcSession {
                 } else if self.cursorChannelId == Some(cid) {
                     self.cursorChannelId = None;
                     events.push(WebRtcEvent::CursorClosed);
+                } else if self.inputChannelId == Some(cid) {
+                    self.inputChannelId = None;
+                    events.push(WebRtcEvent::InputClosed);
+                } else if self.pointerChannelId == Some(cid) {
+                    self.pointerChannelId = None;
+                    events.push(WebRtcEvent::PointerClosed);
                 }
             }
             Event::ChannelData(data) => {
                 if self.connected
-                    && self.controlChannelId == Some(data.id)
                     && !data.binary
                     && let Ok(text) = std::str::from_utf8(&data.data)
-                    && let Ok(msg) = serde_json::from_str::<ControlInbound>(text)
                 {
-                    events.push(WebRtcEvent::ControlMessage(msg));
+                    if self.controlChannelId == Some(data.id) {
+                        if let Ok(msg) = serde_json::from_str::<ControlInbound>(text) {
+                            events.push(WebRtcEvent::ControlMessage(msg));
+                        }
+                    } else if self.inputChannelId == Some(data.id) {
+                        if let Ok(msg) = serde_json::from_str::<InputInbound>(text) {
+                            events.push(WebRtcEvent::InputMessage(msg));
+                        }
+                    } else if self.pointerChannelId == Some(data.id) {
+                        if let Ok(msg) = serde_json::from_str::<PointerInbound>(text) {
+                            events.push(WebRtcEvent::PointerMessage(msg));
+                        }
+                    }
                 }
             }
             Event::IceConnectionStateChange(state) => {

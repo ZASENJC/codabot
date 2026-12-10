@@ -883,6 +883,10 @@ impl ScreenCapturer for DxgiCapturer {
         self.height
     }
 
+    fn desktopRect(&self) -> (i32, i32, u32, u32) {
+        (self.desktopLeft, self.desktopTop, self.width, self.height)
+    }
+
     fn backendName(&self) -> &'static str {
         "dxgi"
     }
@@ -1546,6 +1550,10 @@ impl ScreenCapturer for GdiCapturer {
 
     fn height(&self) -> u32 {
         self.height
+    }
+
+    fn desktopRect(&self) -> (i32, i32, u32, u32) {
+        (self.originX, self.originY, self.width, self.height)
     }
 
     fn backendName(&self) -> &'static str {

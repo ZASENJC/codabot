@@ -6,11 +6,12 @@
 
 use crate::{
     remoteDesktop::{
-        HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, RelaySource, RoutePolicy,
-        SelfHostedServer, SessionMode, ViewportSpec,
+        HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, PinChallengeSpec,
+        RelaySource, RoutePolicy, SelfHostedServer, SessionMode, ViewportSpec,
         security::{
-            AuditEntry, HostDtlsMaterial, SecurityStore, TrustedDevice, deriveShortCode,
-            extractSdpFingerprint, fingerprintsMatch, generateRandomHex16,
+            AuditEntry, HostDtlsMaterial, PinVerifyOutcome, SecurityStore, TrustedDevice,
+            UnattendedGateState, UnattendedPinStatus, deriveShortCode, extractSdpFingerprint,
+            fingerprintsMatch, generateRandomHex16, generateRandomHex32,
         },
         settings::{
             ManualTurnConfigInput, RemoteDesktopSettings, RemoteDesktopSettingsPatch,
@@ -230,6 +231,8 @@ pub struct CreateSessionResponse {
     pub shortCode: String,
     pub mode: SessionMode,
     pub trusted: bool,
+    #[serde(default)]
+    pub pinRequired: bool,
     pub willReplaceActive: bool,
     pub expiresAt: i64,
     pub iceServers: Vec<IceServerConfig>,
@@ -260,6 +263,10 @@ pub struct ActiveSessionSummary {
     pub viewerFingerprint: String,
     pub selfReportedName: String,
     pub mode: SessionMode,
+    #[serde(default)]
+    pub controlAllowed: bool,
+    #[serde(default)]
+    pub hostPausedControl: bool,
     pub trusted: bool,
     pub connected: bool,
     pub controlOpen: bool,
@@ -282,6 +289,7 @@ pub struct HostSettingsView {
     pub trustDays: u32,
     pub fixedUdpPort: Option<u16>,
     pub selfHostedServer: SelfHostedServer,
+    pub unattendedPin: UnattendedPinStatus,
     pub supported: bool,
     pub hostFingerprint: Option<String>,
     pub hostIdentityError: Option<String>,
@@ -291,6 +299,18 @@ pub struct HostSettingsView {
     pub activeSession: Option<ActiveSessionSummary>,
     pub trustedDevices: Vec<TrustedDevice>,
     pub audit: Vec<AuditEntry>,
+}
+
+/// `POST /api/remoteDesktop/settings/pin` 请求正文。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetPinRequest {
+    #[serde(default)]
+    pub pin: Option<Zeroizing<String>>,
+    #[serde(default)]
+    pub clear: bool,
+    #[serde(default)]
+    pub unlock: bool,
 }
 
 /// `POST /api/remoteDesktop/settings/confirm` 响应正文。
@@ -348,6 +368,10 @@ struct SessionRecord {
     shortCode: String,
     selfReportedDeviceName: String,
     mode: SessionMode,
+    controlAllowed: bool,
+    hostPausedControl: bool,
+    pinVerified: bool,
+    pinChallengeActive: Option<String>,
     displayId: Option<String>,
     viewportWidth: u32,
     viewportHeight: u32,
@@ -420,6 +444,8 @@ impl SessionRecord {
             viewerFingerprint: self.viewerFingerprint.clone(),
             selfReportedName: self.selfReportedDeviceName.clone(),
             mode: self.mode,
+            controlAllowed: self.controlAllowed,
+            hostPausedControl: self.hostPausedControl,
             trusted: self.trusted,
             connected: self.phase == SessionPhase::Connected,
             controlOpen: self.controlOpen,
@@ -692,11 +718,8 @@ impl RemoteDesktopManager {
         }
         if !isHostPlatformSupported() {
             return Err(ManagerError::unavailable(
-                "当前阶段（RD1b）仅支持 Windows 宿主机桌面远程控制",
+                "当前阶段仅支持 Windows 宿主机桌面远程控制",
             ));
-        }
-        if request.mode != SessionMode::ViewOnly {
-            return Err(ManagerError::bad("当前阶段仅支持仅查看模式（RD1b）"));
         }
 
         let offerSdp = request.offerSdp;
@@ -745,19 +768,87 @@ impl RemoteDesktopManager {
         let shortCode = deriveShortCode(&hostFingerprint, &viewerFingerprint)
             .map_err(ManagerError::bad)?;
 
-        // 查询设备信任状态（磁盘读，在锁外执行）。
+        // 查询设备信任状态与无人值守 PIN 门禁（磁盘与钥匙串读，在锁外执行）。
         let securityForTrust = Arc::clone(&self.security);
         let acctForTrust = accountKey.clone();
         let viewerFpForTrust = viewerFingerprint.clone();
-        let isTrustedDevice = tokio::task::spawn_blocking(move || {
-            securityForTrust.isTrusted(&acctForTrust, &viewerFpForTrust)
+        let (isTrustedDevice, pinGateResult) = tokio::task::spawn_blocking(move || {
+            let trusted = securityForTrust.isTrusted(&acctForTrust, &viewerFpForTrust);
+            let gate = if trusted {
+                securityForTrust.checkUnattendedPinGate()
+            } else {
+                Ok(UnattendedGateState::NotConfigured)
+            };
+            (trusted, gate)
         })
         .await
-        .unwrap_or(false);
+        .unwrap_or_else(|_| (false, Ok(UnattendedGateState::NotConfigured)));
+
+        let pinGate = pinGateResult.map_err(ManagerError::unavailable)?;
 
         let sessionId = Uuid::new_v4().to_string();
         let now = nowMillis();
         let iceServers = buildInitialStunIceServers(&settings);
+
+        let mut pinChallengeOpt: Option<PinChallengeSpec> = None;
+        let mut pinRequired = false;
+        let mut hardLockedFallback = false;
+
+        if isTrustedDevice {
+            match pinGate {
+                UnattendedGateState::SoftLocked { retryAfterSecs } => {
+                    let waitMinutes = retryAfterSecs.div_ceil(60).max(1);
+                    let rejectMsg = format!(
+                        "无人值守密码连续输错过多已暂时锁定，请在约 {waitMinutes} 分钟后再试或于宿主机本机解锁"
+                    );
+                    self.recordAuditAsync(AuditEntry {
+                        id: sessionId.clone(),
+                        accountKey,
+                        viewerFingerprint,
+                        selfReportedDeviceName,
+                        startedAt: now,
+                        endedAt: Some(now),
+                        durationMs: Some(0),
+                        mediaPath: None,
+                        relayBytes: None,
+                        mode: request.mode,
+                        outcome: "pin_soft_locked".to_owned(),
+                    });
+                    self.broadcastHostEvent(&json!({
+                        "type": "warning",
+                        "code": "pin_locked",
+                        "sessionId": sessionId,
+                        "message": rejectMsg,
+                    }));
+                    return Err(ManagerError::withCode(
+                        StatusCode::LOCKED,
+                        "PIN_LOCKED",
+                        rejectMsg,
+                    ));
+                }
+                UnattendedGateState::HardLocked => {
+                    hardLockedFallback = true;
+                }
+                UnattendedGateState::Ready {
+                    challenge,
+                    saltHex,
+                    iterations,
+                } => {
+                    pinRequired = true;
+                    pinChallengeOpt = Some(PinChallengeSpec {
+                        challenge,
+                        saltHex,
+                        iterations,
+                    });
+                }
+                UnattendedGateState::NotConfigured => {}
+            }
+        }
+
+        let controlAllowedAuto = pinRequired && request.mode == SessionMode::Control;
+        let canAutoApproveWithoutPending = isTrustedDevice
+            && !hardLockedFallback
+            && (pinRequired || request.mode == SessionMode::ViewOnly);
 
         enum CreateBranch {
             Pending {
@@ -767,6 +858,9 @@ impl RemoteDesktopManager {
             },
             AutoApproved {
                 activeSummary: ActiveSessionSummary,
+                initialMode: SessionMode,
+                controlAllowed: bool,
+                pinChallenge: Option<PinChallengeSpec>,
             },
         }
 
@@ -785,10 +879,16 @@ impl RemoteDesktopManager {
             }
 
             let hasActive = state.activeSessionId.is_some();
-            let autoApprove = isTrustedDevice && !hasActive;
+            let autoApprove = canAutoApproveWithoutPending && !hasActive;
             let willReplaceActive = hasActive;
 
             if autoApprove {
+                let effectiveMode = if controlAllowedAuto {
+                    SessionMode::Control
+                } else {
+                    SessionMode::ViewOnly
+                };
+                let pinChallengeActive = pinChallengeOpt.as_ref().map(|c| c.challenge.clone());
                 let mut record = SessionRecord {
                     sessionId: sessionId.clone(),
                     accountKey: accountKey.clone(),
@@ -796,7 +896,11 @@ impl RemoteDesktopManager {
                     hostFingerprint: hostFingerprint.clone(),
                     shortCode: shortCode.clone(),
                     selfReportedDeviceName: selfReportedDeviceName.clone(),
-                    mode: request.mode,
+                    mode: effectiveMode,
+                    controlAllowed: controlAllowedAuto,
+                    hostPausedControl: false,
+                    pinVerified: !pinRequired,
+                    pinChallengeActive,
                     displayId: displayId.clone(),
                     viewportWidth,
                     viewportHeight,
@@ -831,6 +935,8 @@ impl RemoteDesktopManager {
                         "state": "approved",
                         "hostFingerprint": hostFingerprint,
                         "shortCode": shortCode,
+                        "pinRequired": pinRequired,
+                        "mode": effectiveMode,
                     }),
                     false,
                 );
@@ -839,6 +945,7 @@ impl RemoteDesktopManager {
                         "type": "confirmed",
                         "sessionId": sessionId,
                         "trusted": true,
+                        "mode": effectiveMode,
                     }),
                     false,
                 );
@@ -846,7 +953,12 @@ impl RemoteDesktopManager {
                 state.activeSessionId = Some(sessionId.clone());
                 state.sessions.insert(sessionId.clone(), record);
                 state.pruneClosedSessions(now);
-                CreateBranch::AutoApproved { activeSummary }
+                CreateBranch::AutoApproved {
+                    activeSummary,
+                    initialMode: effectiveMode,
+                    controlAllowed: controlAllowedAuto,
+                    pinChallenge: pinChallengeOpt,
+                }
             } else {
                 let expiresAt = now.saturating_add(pendingConfirmTimeoutMs);
                 let mut record = SessionRecord {
@@ -857,6 +969,10 @@ impl RemoteDesktopManager {
                     shortCode: shortCode.clone(),
                     selfReportedDeviceName: selfReportedDeviceName.clone(),
                     mode: request.mode,
+                    controlAllowed: false,
+                    hostPausedControl: false,
+                    pinVerified: true,
+                    pinChallengeActive: None,
                     displayId: displayId.clone(),
                     viewportWidth,
                     viewportHeight,
@@ -939,6 +1055,14 @@ impl RemoteDesktopManager {
             } => {
                 // 待确认阶段不持有私钥，立刻销毁材料。
                 drop(hostMaterial);
+                if hardLockedFallback {
+                    self.broadcastHostEvent(&json!({
+                        "type": "warning",
+                        "code": "pin_hard_locked",
+                        "sessionId": sessionId,
+                        "message": "无人值守密码累计输错已达上限并停用，本次连接已转为本机确认，请在设置中解锁",
+                    }));
+                }
                 self.broadcastHostEvent(&json!({
                     "type": "pending",
                     "pending": summary,
@@ -963,12 +1087,18 @@ impl RemoteDesktopManager {
                     shortCode,
                     mode: request.mode,
                     trusted: false,
+                    pinRequired: false,
                     willReplaceActive,
                     expiresAt,
                     iceServers,
                 })
             }
-            CreateBranch::AutoApproved { activeSummary } => {
+            CreateBranch::AutoApproved {
+                activeSummary,
+                initialMode,
+                controlAllowed,
+                pinChallenge,
+            } => {
                 let secTouch = Arc::clone(&self.security);
                 let acctTouch = accountKey;
                 let fpTouch = viewerFingerprint.clone();
@@ -993,6 +1123,9 @@ impl RemoteDesktopManager {
                             displayId,
                             viewportWidth,
                             viewportHeight,
+                            initialMode,
+                            controlAllowed,
+                            pinChallenge,
                         )
                         .await;
                 });
@@ -1004,8 +1137,9 @@ impl RemoteDesktopManager {
                     hostFingerprint,
                     viewerFingerprint,
                     shortCode,
-                    mode: request.mode,
+                    mode: initialMode,
                     trusted: true,
+                    pinRequired,
                     willReplaceActive: false,
                     expiresAt: 0,
                     iceServers,
@@ -1600,6 +1734,7 @@ impl RemoteDesktopManager {
         sessionId: &str,
         allow: bool,
         trustDevice: bool,
+        modeOverride: Option<SessionMode>,
     ) -> Result<ConfirmSessionResponse, ManagerError> {
         self.expirePendingIfNeeded();
 
@@ -1745,6 +1880,8 @@ impl RemoteDesktopManager {
         }
         struct ApprovedTransition {
             offerSdp: String,
+            approvedMode: SessionMode,
+            controlAllowed: bool,
             replaced: Option<ReplacedSession>,
         }
         enum ConfirmCommitError {
@@ -1814,13 +1951,31 @@ impl RemoteDesktopManager {
                     .offerSdp
                     .take()
                     .expect("validated pending session offerSdp exists");
+                let approvedMode = match modeOverride {
+                    Some(SessionMode::ViewOnly) => SessionMode::ViewOnly,
+                    Some(SessionMode::Control) if session.mode == SessionMode::Control => {
+                        SessionMode::Control
+                    }
+                    _ => session.mode,
+                };
+                let controlAllowed = approvedMode == SessionMode::Control;
+                session.mode = approvedMode;
+                session.controlAllowed = controlAllowed;
+                session.hostPausedControl = false;
+                session.pinVerified = true;
+                session.pinChallengeActive = None;
                 session.phase = SessionPhase::Approved;
                 session.trusted = false;
                 session.expiresAt = None;
                 state.activeSessionId = Some(targetId.to_owned());
                 approvingGuard.disarm();
 
-                Ok(ApprovedTransition { offerSdp, replaced })
+                Ok(ApprovedTransition {
+                    offerSdp,
+                    approvedMode,
+                    controlAllowed,
+                    replaced,
+                })
             }
         };
 
@@ -1925,6 +2080,7 @@ impl RemoteDesktopManager {
                         "type": "confirmed",
                         "sessionId": targetId,
                         "trusted": effectiveTrusted,
+                        "mode": transition.approvedMode,
                     }),
                     false,
                 );
@@ -1956,6 +2112,7 @@ impl RemoteDesktopManager {
         };
         tokio::task::spawn_blocking(move || {
             let _ = secAudit.updateAudit(&auditId, |entry| {
+                entry.mode = transition.approvedMode;
                 entry.outcome = auditOutcome.to_owned();
             });
         });
@@ -1970,6 +2127,8 @@ impl RemoteDesktopManager {
         let sid = targetId.to_owned();
         let expectedViewerFp = viewerFingerprint;
         let offerSdp = transition.offerSdp;
+        let initialMode = transition.approvedMode;
+        let controlAllowed = transition.controlAllowed;
         tokio::spawn(async move {
             manager
                 .launchWorker(
@@ -1980,6 +2139,9 @@ impl RemoteDesktopManager {
                     displayId,
                     viewportWidth,
                     viewportHeight,
+                    initialMode,
+                    controlAllowed,
+                    None,
                 )
                 .await;
         });
@@ -2088,15 +2250,23 @@ impl RemoteDesktopManager {
         };
 
         let securityForLists = Arc::clone(&self.security);
-        let (hasSecret, trustedDevices, audit) = tokio::task::spawn_blocking(move || {
+        let (hasSecret, unattendedPin, trustedDevices, audit) = tokio::task::spawn_blocking(move || {
             (
                 securityForLists.hasTurnSecret(),
+                securityForLists.getUnattendedPinStatus(),
                 securityForLists.listTrusted(),
                 securityForLists.listAudit(),
             )
         })
         .await
-        .unwrap_or_else(|_| (false, Vec::new(), Vec::new()));
+        .unwrap_or_else(|_| {
+            (
+                false,
+                UnattendedPinStatus::default(),
+                Vec::new(),
+                Vec::new(),
+            )
+        });
 
         let selfHostedServer = settings
             .selfHostedServer
@@ -2118,6 +2288,7 @@ impl RemoteDesktopManager {
             trustDays: settings.trustDays,
             fixedUdpPort: settings.fixedUdpPort,
             selfHostedServer,
+            unattendedPin,
             supported,
             hostFingerprint,
             hostIdentityError,
@@ -2286,6 +2457,96 @@ impl RemoteDesktopManager {
         })
     }
 
+    /// 设置、修改、清除或解锁无人值守访问密码（`POST /api/remoteDesktop/settings/pin`）。
+    pub async fn setPinSettings(&self, req: SetPinRequest) -> Result<HostSettingsView, ManagerError> {
+        let security = Arc::clone(&self.security);
+        if req.clear {
+            tokio::task::spawn_blocking(move || security.clearUnattendedPin())
+                .await
+                .map_err(|_| ManagerError::unavailable("清除无人值守访问密码失败"))?
+                .map_err(ManagerError::unavailable)?;
+        } else if req.unlock {
+            tokio::task::spawn_blocking(move || security.unlockUnattendedPin())
+                .await
+                .map_err(|_| ManagerError::unavailable("解锁无人值守访问密码失败"))?
+                .map_err(|err| {
+                    if err.contains("尚未设置") {
+                        ManagerError::notFound(err)
+                    } else {
+                        ManagerError::unavailable(err)
+                    }
+                })?;
+        } else if let Some(pin) = req.pin {
+            tokio::task::spawn_blocking(move || security.setUnattendedPin(pin.trim()))
+                .await
+                .map_err(|_| ManagerError::unavailable("保存无人值守访问密码失败"))?
+                .map_err(|err| {
+                    if err.contains("位数字") {
+                        ManagerError::bad(err)
+                    } else {
+                        ManagerError::unavailable(err)
+                    }
+                })?;
+        } else {
+            return Err(ManagerError::bad("请填写 6 到 8 位数字密码，或指定解锁/清除操作"));
+        }
+
+        self.broadcastHostEvent(&self.buildHostSnapshotJson());
+        Ok(self.getSettingsView(false).await)
+    }
+
+    /// 宿主机本机立即暂停或恢复当前活跃会话的远程控制（`POST /api/remoteDesktop/settings/mode`）。
+    pub async fn setHostSessionMode(
+        &self,
+        sessionIdOption: Option<String>,
+        mode: SessionMode,
+    ) -> Result<ActiveSessionSummary, ManagerError> {
+        let hostPausedControl = mode == SessionMode::ViewOnly;
+        let requestedId = sessionIdOption
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let (worker, summary) = {
+            let mut state = self.state.lock();
+            let Some(activeId) = state.activeSessionId.clone() else {
+                return Err(ManagerError::notFound("当前没有活跃的远程桌面会话"));
+            };
+            if let Some(ref target) = requestedId
+                && target != &activeId
+            {
+                return Err(ManagerError::conflict("指定会话已不再处于活跃状态"));
+            }
+            let Some(session) = state.sessions.get_mut(&activeId) else {
+                return Err(ManagerError::notFound("当前没有活跃的远程桌面会话"));
+            };
+            if session.isClosed() {
+                return Err(ManagerError::conflict("当前远程桌面会话已结束"));
+            }
+            if mode == SessionMode::Control && !session.controlAllowed {
+                return Err(ManagerError::conflict("当前会话仅申请了只读查看，未授予远程控制权限"));
+            }
+            session.hostPausedControl = hostPausedControl;
+            session.mode = mode;
+            let summary = session.activeSummary();
+            (session.worker.clone(), summary)
+        };
+
+        if let Some(worker) = worker {
+            let _ = worker.send(HostToWorker::SetMode {
+                mode,
+                hostPausedControl,
+            });
+        }
+
+        self.broadcastHostEvent(&json!({
+            "type": "sessionUpdated",
+            "activeSession": summary,
+        }));
+        Ok(summary)
+    }
+
     /// 撤销已信任设备（`POST /api/remoteDesktop/settings/trusted/revoke`）。
     pub async fn revokeTrusted(&self, id: &str) -> Result<RevokeTrustedResponse, ManagerError> {
         let targetId = id.trim().to_owned();
@@ -2347,6 +2608,9 @@ impl RemoteDesktopManager {
         displayId: Option<String>,
         viewportWidth: u32,
         viewportHeight: u32,
+        initialMode: SessionMode,
+        controlAllowed: bool,
+        pinChallenge: Option<PinChallengeSpec>,
     ) {
         let HostDtlsMaterial {
             certDerBase64,
@@ -2368,6 +2632,9 @@ impl RemoteDesktopManager {
             bitrateBps: defaultBitrateBps,
             fixedUdpPort: currentSettings.fixedUdpPort,
             stunServers: collectWorkerStunServers(&currentSettings),
+            initialMode,
+            controlAllowed,
+            pinChallenge,
         };
 
         let (eventTx, eventRx) = mpsc::unbounded_channel::<WorkerEvent>();
@@ -2741,6 +3008,233 @@ impl RemoteDesktopManager {
                     "type": "sessionUpdated",
                     "activeSession": summary,
                 }));
+                false
+            }
+            WorkerToHost::PinProof { proof } => {
+                let ctx = {
+                    let state = self.state.lock();
+                    let Some(session) = state.sessions.get(sessionId) else {
+                        return true;
+                    };
+                    if session.isClosed() || session.workerGeneration != generation {
+                        return true;
+                    }
+                    if session.pinVerified {
+                        return false;
+                    }
+                    let Some(challenge) = session.pinChallengeActive.clone() else {
+                        return false;
+                    };
+                    (
+                        challenge,
+                        session.viewerFingerprint.clone(),
+                        session.hostFingerprint.clone(),
+                        session.mode,
+                        session.controlAllowed,
+                        session.worker.clone(),
+                    )
+                };
+
+                let (challenge, viewerFp, hostFp, requestedMode, controlAllowed, workerOpt) = ctx;
+                let sec = Arc::clone(&self.security);
+                let outcome = tokio::task::spawn_blocking(move || {
+                    sec.verifyUnattendedPinProof(&challenge, &viewerFp, &hostFp, &proof)
+                })
+                .await
+                .unwrap_or_else(|_| Err("校验无人值守密码任务异常".to_owned()));
+
+                match outcome {
+                    Ok(PinVerifyOutcome::Verified) => {
+                        let summaryOpt = {
+                            let mut state = self.state.lock();
+                            let Some(session) = state.sessions.get_mut(sessionId) else {
+                                return true;
+                            };
+                            if session.isClosed() || session.workerGeneration != generation {
+                                return true;
+                            }
+                            session.pinVerified = true;
+                            session.pinChallengeActive = None;
+                            Some(session.activeSummary())
+                        };
+                        if let Some(worker) = workerOpt {
+                            let _ = worker.send(HostToWorker::PinAuthResult {
+                                ok: true,
+                                mode: requestedMode,
+                                controlAllowed,
+                                message: None,
+                                nextChallenge: None,
+                                retryAfterSecs: None,
+                                remainingAttempts: None,
+                                closeSession: false,
+                            });
+                        }
+                        if let Some(summary) = summaryOpt {
+                            self.broadcastHostEvent(&json!({
+                                "type": "sessionUpdated",
+                                "activeSession": summary,
+                            }));
+                        }
+                    }
+                    Ok(PinVerifyOutcome::Mismatch {
+                        remainingAttempts,
+                        softLocked,
+                        hardLocked,
+                        retryAfterSecs,
+                    }) => {
+                        let nextChallenge = if !softLocked && !hardLocked {
+                            generateRandomHex32().ok()
+                        } else {
+                            None
+                        };
+                        if let Some(ref next) = nextChallenge {
+                            let mut state = self.state.lock();
+                            if let Some(session) = state.sessions.get_mut(sessionId)
+                                && !session.isClosed()
+                                && session.workerGeneration == generation
+                            {
+                                session.pinChallengeActive = Some(next.clone());
+                            }
+                        }
+
+                        let (msg, warnCode) = if hardLocked {
+                            (
+                                "无人值守密码累计输错已达 10 次并已停用，须在宿主机本机解锁".to_owned(),
+                                "pin_hard_locked",
+                            )
+                        } else if softLocked {
+                            (
+                                "无人值守密码连续输错 5 次，已锁定 15 分钟".to_owned(),
+                                "pin_locked",
+                            )
+                        } else {
+                            (
+                                format!("无人值守密码错误，还可尝试 {remainingAttempts} 次"),
+                                "pin_mismatch",
+                            )
+                        };
+
+                        let secAudit = Arc::clone(&self.security);
+                        let sid = sessionId.to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let _ = secAudit.updateAudit(&sid, |entry| {
+                                entry.outcome = warnCode.to_owned();
+                            });
+                        });
+                        self.broadcastHostEvent(&json!({
+                            "type": "warning",
+                            "code": warnCode,
+                            "sessionId": sessionId,
+                            "message": msg,
+                        }));
+
+                        if let Some(worker) = workerOpt {
+                            let _ = worker.send(HostToWorker::PinAuthResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message: Some(msg),
+                                nextChallenge,
+                                retryAfterSecs,
+                                remainingAttempts: Some(remainingAttempts),
+                                closeSession: softLocked || hardLocked,
+                            });
+                        }
+                    }
+                    Ok(PinVerifyOutcome::SoftLocked { retryAfterSecs }) => {
+                        let msg = "无人值守密码处于 15 分钟锁定状态，请稍后再试或于宿主机解锁".to_owned();
+                        self.broadcastHostEvent(&json!({
+                            "type": "warning",
+                            "code": "pin_locked",
+                            "sessionId": sessionId,
+                            "message": msg,
+                        }));
+                        if let Some(worker) = workerOpt {
+                            let _ = worker.send(HostToWorker::PinAuthResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message: Some(msg),
+                                nextChallenge: None,
+                                retryAfterSecs: Some(retryAfterSecs),
+                                remainingAttempts: Some(0),
+                                closeSession: true,
+                            });
+                        }
+                    }
+                    Ok(PinVerifyOutcome::HardLocked) => {
+                        let msg = "无人值守密码已停用，请在宿主机本机解锁后再试".to_owned();
+                        self.broadcastHostEvent(&json!({
+                            "type": "warning",
+                            "code": "pin_hard_locked",
+                            "sessionId": sessionId,
+                            "message": msg,
+                        }));
+                        if let Some(worker) = workerOpt {
+                            let _ = worker.send(HostToWorker::PinAuthResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message: Some(msg),
+                                nextChallenge: None,
+                                retryAfterSecs: None,
+                                remainingAttempts: Some(0),
+                                closeSession: true,
+                            });
+                        }
+                    }
+                    Ok(PinVerifyOutcome::NotConfigured) | Err(_) => {
+                        let msg = match outcome {
+                            Err(err) => err,
+                            _ => "宿主机未配置有效的无人值守密码，会话已断开".to_owned(),
+                        };
+                        if let Some(worker) = workerOpt {
+                            let _ = worker.send(HostToWorker::PinAuthResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message: Some(msg),
+                                nextChallenge: None,
+                                retryAfterSecs: None,
+                                remainingAttempts: None,
+                                closeSession: true,
+                            });
+                        }
+                    }
+                }
+                false
+            }
+            WorkerToHost::ModeChanged {
+                mode,
+                hostPausedControl,
+            } => {
+                let summaryOpt = {
+                    let mut state = self.state.lock();
+                    let Some(session) = state.sessions.get_mut(sessionId) else {
+                        return true;
+                    };
+                    if session.isClosed() || session.workerGeneration != generation {
+                        return true;
+                    }
+                    session.mode = mode;
+                    session.hostPausedControl = hostPausedControl;
+                    Some(session.activeSummary())
+                };
+                if let Some(summary) = summaryOpt {
+                    if mode == SessionMode::Control {
+                        let sec = Arc::clone(&self.security);
+                        let sid = sessionId.to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let _ = sec.updateAudit(&sid, |entry| {
+                                entry.mode = SessionMode::Control;
+                            });
+                        });
+                    }
+                    self.broadcastHostEvent(&json!({
+                        "type": "sessionUpdated",
+                        "activeSession": summary,
+                    }));
+                }
                 false
             }
             WorkerToHost::Stats {

@@ -10,9 +10,10 @@
 use crate::capture::{self, CapturePoll, ScreenCapturer};
 use crate::cursor::{EncodedCursorShape, SentShapeIds, ShapeEncoder};
 use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
+use crate::input::{DisplayRect, InputInjector};
 use crate::protocol::{
-    ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, ProbeResult,
-    WorkerToHost,
+    ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, InputInbound,
+    PinChallengeSpec, PointerInbound, ProbeResult, SessionMode, WorkerToHost,
 };
 use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
@@ -38,6 +39,7 @@ const captureReinitRetryDelay: Duration = Duration::from_millis(150);
 const maxConsecutiveCaptureErrors: usize = 3;
 const maxConsecutiveEncodeErrors: usize = 5;
 const initialConnectTimeout: Duration = Duration::from_secs(30);
+const pinAuthTimeout: Duration = Duration::from_secs(60);
 const disconnectedGraceTimeout: Duration = Duration::from_secs(30);
 
 // ============================================================================
@@ -148,10 +150,18 @@ enum CaptureEvent {
         captureBackend: String,
         width: u32,
         height: u32,
+        desktopLeft: i32,
+        desktopTop: i32,
+        desktopWidth: u32,
+        desktopHeight: u32,
     },
     DisplayChanged {
         width: u32,
         height: u32,
+        desktopLeft: i32,
+        desktopTop: i32,
+        desktopWidth: u32,
+        desktopHeight: u32,
     },
     FatalError {
         code: String,
@@ -349,6 +359,7 @@ fn runCaptureEncodeLoop(
             }
         };
 
+    let (desktopLeft, desktopTop, desktopWidth, desktopHeight) = capturer.desktopRect();
     if eventTx
         .send(CaptureEvent::Ready {
             encoderName: encoder.name().to_owned(),
@@ -356,6 +367,10 @@ fn runCaptureEncodeLoop(
             captureBackend: capturer.backendName().to_owned(),
             width: encoder.width(),
             height: encoder.height(),
+            desktopLeft,
+            desktopTop,
+            desktopWidth,
+            desktopHeight,
         })
         .is_err()
     {
@@ -459,9 +474,15 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
+                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                            capturer.desktopRect();
                         let _ = eventTx.send(CaptureEvent::DisplayChanged {
                             width: encoder.width(),
                             height: encoder.height(),
+                            desktopLeft,
+                            desktopTop,
+                            desktopWidth,
+                            desktopHeight,
                         });
                     }
                     Err((code, message)) => {
@@ -493,9 +514,15 @@ fn runCaptureEncodeLoop(
                             consecutiveEncodeErrors = 0;
                             sentFirstFrame = false;
                             forceKeyframe.store(true, Ordering::Release);
+                            let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                                capturer.desktopRect();
                             let _ = eventTx.send(CaptureEvent::DisplayChanged {
                                 width: encoder.width(),
                                 height: encoder.height(),
+                                desktopLeft,
+                                desktopTop,
+                                desktopWidth,
+                                desktopHeight,
                             });
                             continue;
                         }
@@ -621,9 +648,15 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
+                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                            capturer.desktopRect();
                         let _ = eventTx.send(CaptureEvent::DisplayChanged {
                             width: encoder.width(),
                             height: encoder.height(),
+                            desktopLeft,
+                            desktopTop,
+                            desktopWidth,
+                            desktopHeight,
                         });
                     }
                     Err(_) => {
@@ -734,6 +767,14 @@ struct WorkerState {
     verifiedRemoteFp: Option<String>,
     mediaPath: String,
     clientRelayBytes: Option<u64>,
+    sessionMode: SessionMode,
+    controlAllowed: bool,
+    hostPausedControl: bool,
+    pendingPinChallenge: Option<PinChallengeSpec>,
+    pinVerified: bool,
+    pinChallengeSent: bool,
+    pinAuthStartedAt: Option<Instant>,
+    inputInjector: InputInjector,
     startedAt: Instant,
     everConnected: bool,
     hostConnectedReported: bool,
@@ -750,7 +791,67 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn canAcceptInput(&self) -> bool {
+        self.pinVerified
+            && self.session.isConnected()
+            && self.sessionMode == SessionMode::Control
+            && self.controlAllowed
+            && !self.hostPausedControl
+    }
+
+    fn ensureCapturePipelineStarted(&mut self) {
+        if !self.pinVerified || !self.session.isConnected() || self.pipeline.is_some() {
+            return;
+        }
+        match CapturePipeline::start(CapturePipelineConfig {
+            displayId: self.displayId.clone(),
+            maxFps: self.maxFps,
+            bitrateBps: self.bitrateBps,
+            cursorSeparated: Arc::clone(&self.cursorSeparated),
+        }) {
+            Ok(pipe) => {
+                self.pipeline = Some(pipe);
+            }
+            Err(err) => {
+                let _ = emitHost(&WorkerToHost::Error {
+                    code: "capture_thread_failed".to_owned(),
+                    message: err,
+                });
+                self.exitReason = Some("capture_thread_failed".to_owned());
+            }
+        }
+    }
+
+    fn maybeSendPinChallenge(&mut self) {
+        if self.pinVerified || self.pinChallengeSent {
+            return;
+        }
+        if !self.session.isConnected() || !self.session.isControlOpen() {
+            return;
+        }
+        let Some(spec) = self.pendingPinChallenge.as_ref() else {
+            return;
+        };
+        if self.pinAuthStartedAt.is_none() {
+            self.pinAuthStartedAt = Some(Instant::now());
+        }
+        let msg = ControlOutbound::PinChallenge {
+            challenge: spec.challenge.clone(),
+            saltHex: spec.saltHex.clone(),
+            iterations: spec.iterations,
+        };
+        if let Ok((sent, events)) = self.session.sendControl(&msg) {
+            if sent {
+                self.pinChallengeSent = true;
+            }
+            self.handleWebRtcEvents(events);
+        }
+    }
+
     fn maybeSendReadyAndConnected(&mut self) {
+        if !self.pinVerified {
+            return;
+        }
         let (Some(remoteFp), Some(info)) =
             (self.verifiedRemoteFp.as_ref(), self.mediaInfo.as_ref())
         else {
@@ -774,7 +875,9 @@ impl WorkerState {
 
         if self.session.isControlOpen() && !self.controlReadySent {
             let readyMsg = ControlOutbound::Ready {
-                mode: "viewOnly".to_owned(),
+                mode: self.sessionMode,
+                controlAllowed: self.controlAllowed,
+                hostPausedControl: self.hostPausedControl,
                 mediaPath: self.mediaPath.clone(),
                 hostFingerprint: self.session.hostFingerprint().to_owned(),
                 encoder: info.encoderName.clone(),
@@ -826,29 +929,19 @@ impl WorkerState {
                         self.sleepGuard = Some(SleepInhibitGuard::acquire());
                     }
 
-                    // 严格在 DTLS 握手完成且远端指纹校验通过后才启动采集与编码线程！
-                    if self.pipeline.is_none() {
-                        match CapturePipeline::start(CapturePipelineConfig {
-                            displayId: self.displayId.clone(),
-                            maxFps: self.maxFps,
-                            bitrateBps: self.bitrateBps,
-                            cursorSeparated: Arc::clone(&self.cursorSeparated),
-                        }) {
-                            Ok(pipe) => {
-                                self.pipeline = Some(pipe);
-                            }
-                            Err(err) => {
-                                let _ = emitHost(&WorkerToHost::Error {
-                                    code: "capture_thread_failed".to_owned(),
-                                    message: err,
-                                });
-                                self.exitReason = Some("capture_thread_failed".to_owned());
-                                return;
-                            }
+                    // 严格在 DTLS 握手完成且远端指纹校验通过、且无人值守 PIN 已通过之后才启动采集与编码线程！
+                    if self.pinVerified {
+                        self.ensureCapturePipelineStarted();
+                        if self.exitReason.is_some() {
+                            return;
                         }
+                        self.maybeSendReadyAndConnected();
+                    } else {
+                        if self.pinAuthStartedAt.is_none() {
+                            self.pinAuthStartedAt = Some(Instant::now());
+                        }
+                        self.maybeSendPinChallenge();
                     }
-
-                    self.maybeSendReadyAndConnected();
                 }
                 WebRtcEvent::MediaPathChanged(newPath) => {
                     self.mediaPath = newPath.clone();
@@ -882,13 +975,18 @@ impl WorkerState {
                         self.exitReason = Some("host_pipe_closed".to_owned());
                         return;
                     }
-                    self.maybeSendReadyAndConnected();
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
+                    if self.pinVerified {
+                        self.maybeSendReadyAndConnected();
+                        if let Some(pipe) = self.pipeline.as_ref() {
+                            pipe.requestKeyframe();
+                        }
+                    } else {
+                        self.maybeSendPinChallenge();
                     }
                 }
                 WebRtcEvent::ControlClosed => {
                     self.controlReadySent = false;
+                    self.inputInjector.releaseAll();
                 }
                 WebRtcEvent::ControlMessage(msg) => {
                     self.handleControlInbound(msg);
@@ -905,12 +1003,58 @@ impl WorkerState {
                     self.pendingCursor = None;
                     self.lastCursorStateAt = None;
                 }
-                WebRtcEvent::KeyframeRequested => {
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
+                WebRtcEvent::InputOpen | WebRtcEvent::PointerOpen => {}
+                WebRtcEvent::InputClosed | WebRtcEvent::PointerClosed => {
+                    self.inputInjector.releaseAll();
+                }
+                WebRtcEvent::InputMessage(msg) => {
+                    if self.canAcceptInput() {
+                        match msg {
+                            InputInbound::Key { code, pressed } => {
+                                self.inputInjector.injectKey(&code, pressed);
+                            }
+                            InputInbound::MouseButton {
+                                button,
+                                pressed,
+                                x,
+                                y,
+                            } => {
+                                self.inputInjector.injectMouseButton(button, pressed, x, y);
+                            }
+                            InputInbound::Wheel {
+                                deltaX,
+                                deltaY,
+                                x,
+                                y,
+                            } => {
+                                self.inputInjector.injectWheel(deltaX, deltaY, x, y);
+                            }
+                            InputInbound::Text { text } => {
+                                self.inputInjector.injectText(&text);
+                            }
+                            InputInbound::ReleaseAll => {
+                                self.inputInjector.releaseAll();
+                            }
+                        }
                     }
-                    if self.session.isControlOpen() {
-                        self.maybeSendReadyAndConnected();
+                }
+                WebRtcEvent::PointerMessage(msg) => {
+                    if self.canAcceptInput() {
+                        match msg {
+                            PointerInbound::Move { x, y } => {
+                                self.inputInjector.injectPointerMove(x, y);
+                            }
+                        }
+                    }
+                }
+                WebRtcEvent::KeyframeRequested => {
+                    if self.pinVerified {
+                        if let Some(pipe) = self.pipeline.as_ref() {
+                            pipe.requestKeyframe();
+                        }
+                        if self.session.isControlOpen() {
+                            self.maybeSendReadyAndConnected();
+                        }
                     }
                 }
                 WebRtcEvent::IceStateChanged(state) => match state {
@@ -919,6 +1063,7 @@ impl WorkerState {
                         self.mediaPath = self.session.mediaPath().to_owned();
                     }
                     IceConnectionState::Disconnected => {
+                        self.inputInjector.releaseAll();
                         if self.disconnectedSince.is_none() {
                             self.disconnectedSince = Some(Instant::now());
                         }
@@ -926,6 +1071,7 @@ impl WorkerState {
                     IceConnectionState::New | IceConnectionState::Checking => {}
                 },
                 WebRtcEvent::Closed => {
+                    self.inputInjector.releaseAll();
                     self.exitReason = Some("peer_closed".to_owned());
                     return;
                 }
@@ -942,9 +1088,13 @@ impl WorkerState {
                 if let Some(supported) = supportsAbsCaptureTime {
                     self.viewerSupportsAbsCaptureTime = supported;
                 }
-                self.maybeSendReadyAndConnected();
-                if let Some(pipe) = self.pipeline.as_ref() {
-                    pipe.requestKeyframe();
+                if self.pinVerified {
+                    self.maybeSendReadyAndConnected();
+                    if let Some(pipe) = self.pipeline.as_ref() {
+                        pipe.requestKeyframe();
+                    }
+                } else {
+                    self.maybeSendPinChallenge();
                 }
             }
             ControlInbound::Viewport {
@@ -957,8 +1107,51 @@ impl WorkerState {
                     self.viewportHeight = height;
                 }
             }
+            ControlInbound::PinProof { proof } => {
+                if !self.pinVerified
+                    && !emitHost(&WorkerToHost::PinProof { proof })
+                {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                }
+            }
+            ControlInbound::SetMode { mode } => {
+                if !self.pinVerified {
+                    return;
+                }
+                let nextMode = if mode == SessionMode::Control
+                    && self.controlAllowed
+                    && !self.hostPausedControl
+                {
+                    SessionMode::Control
+                } else {
+                    SessionMode::ViewOnly
+                };
+                if nextMode != SessionMode::Control {
+                    self.inputInjector.releaseAll();
+                }
+                self.sessionMode = nextMode;
+                if !emitHost(&WorkerToHost::ModeChanged {
+                    mode: nextMode,
+                    hostPausedControl: self.hostPausedControl,
+                }) {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                    return;
+                }
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) =
+                        self.session.sendControl(&ControlOutbound::ModeChanged {
+                            mode: nextMode,
+                            hostPausedControl: self.hostPausedControl,
+                            byHost: Some(false),
+                        })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
             ControlInbound::RequestKeyframe => {
-                if let Some(pipe) = self.pipeline.as_ref() {
+                if self.pinVerified
+                    && let Some(pipe) = self.pipeline.as_ref()
+                {
                     pipe.requestKeyframe();
                 }
             }
@@ -1064,6 +1257,105 @@ impl WorkerState {
                     self.handleWebRtcEvents(events);
                 }
             }
+            HostToWorker::PinAuthResult {
+                ok,
+                mode,
+                controlAllowed,
+                message,
+                nextChallenge,
+                retryAfterSecs,
+                remainingAttempts,
+                closeSession,
+            } => {
+                if ok {
+                    self.pinVerified = true;
+                    self.pinAuthStartedAt = None;
+                    self.controlAllowed = controlAllowed;
+                    self.sessionMode = if controlAllowed && !self.hostPausedControl {
+                        mode
+                    } else {
+                        SessionMode::ViewOnly
+                    };
+                    if self.session.isControlOpen()
+                        && let Ok((_, events)) =
+                            self.session.sendControl(&ControlOutbound::PinResult {
+                                ok: true,
+                                mode: self.sessionMode,
+                                controlAllowed: self.controlAllowed,
+                                message,
+                                nextChallenge: None,
+                                retryAfterSecs: None,
+                                remainingAttempts: None,
+                            })
+                    {
+                        self.handleWebRtcEvents(events);
+                    }
+                    self.ensureCapturePipelineStarted();
+                } else {
+                    if let (Some(next), Some(spec)) =
+                        (nextChallenge.as_ref(), self.pendingPinChallenge.as_mut())
+                    {
+                        spec.challenge = next.clone();
+                    }
+                    if self.session.isControlOpen()
+                        && let Ok((_, events)) =
+                            self.session.sendControl(&ControlOutbound::PinResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message,
+                                nextChallenge,
+                                retryAfterSecs,
+                                remainingAttempts,
+                            })
+                    {
+                        self.handleWebRtcEvents(events);
+                    }
+                    if closeSession {
+                        self.notifyPeerDisconnect = true;
+                        self.exitReason = Some(if retryAfterSecs.is_some() {
+                            "pin_locked".to_owned()
+                        } else {
+                            "pin_rejected".to_owned()
+                        });
+                    }
+                }
+            }
+            HostToWorker::SetMode {
+                mode,
+                hostPausedControl,
+            } => {
+                self.hostPausedControl = hostPausedControl;
+                if !hostPausedControl && mode == SessionMode::Control {
+                    self.controlAllowed = true;
+                }
+                let nextMode = if self.pinVerified && self.controlAllowed && !self.hostPausedControl {
+                    mode
+                } else {
+                    SessionMode::ViewOnly
+                };
+                if nextMode != SessionMode::Control {
+                    self.inputInjector.releaseAll();
+                }
+                self.sessionMode = nextMode;
+                if !emitHost(&WorkerToHost::ModeChanged {
+                    mode: nextMode,
+                    hostPausedControl: self.hostPausedControl,
+                }) {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                    return;
+                }
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) =
+                        self.session.sendControl(&ControlOutbound::ModeChanged {
+                            mode: nextMode,
+                            hostPausedControl: self.hostPausedControl,
+                            byHost: Some(true),
+                        })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
             HostToWorker::RequestKeyframe => {
                 if let Some(pipe) = self.pipeline.as_ref() {
                     pipe.requestKeyframe();
@@ -1102,7 +1394,17 @@ impl WorkerState {
                     captureBackend,
                     width,
                     height,
+                    desktopLeft,
+                    desktopTop,
+                    desktopWidth,
+                    desktopHeight,
                 } => {
+                    self.inputInjector.setDisplayRect(DisplayRect {
+                        left: desktopLeft,
+                        top: desktopTop,
+                        width: desktopWidth,
+                        height: desktopHeight,
+                    });
                     self.mediaInfo = Some(MediaRuntimeInfo {
                         encoderName,
                         hardwareEncode,
@@ -1112,7 +1414,20 @@ impl WorkerState {
                     });
                     self.maybeSendReadyAndConnected();
                 }
-                CaptureEvent::DisplayChanged { width, height } => {
+                CaptureEvent::DisplayChanged {
+                    width,
+                    height,
+                    desktopLeft,
+                    desktopTop,
+                    desktopWidth,
+                    desktopHeight,
+                } => {
+                    self.inputInjector.setDisplayRect(DisplayRect {
+                        left: desktopLeft,
+                        top: desktopTop,
+                        width: desktopWidth,
+                        height: desktopHeight,
+                    });
                     if let Some(info) = self.mediaInfo.as_mut() {
                         info.width = width;
                         info.height = height;
@@ -1318,6 +1633,8 @@ impl WorkerState {
     }
 
     fn finishAndCleanup(mut self) {
+        self.inputInjector.releaseAll();
+
         let reason = self
             .exitReason
             .take()
@@ -1361,6 +1678,9 @@ pub fn runSessionWorker() -> i32 {
         bitrateBps,
         fixedUdpPort,
         stunServers,
+        initialMode,
+        controlAllowed,
+        pinChallenge,
     ) = match firstCmd {
         HostToWorker::Init {
             sessionId: _,
@@ -1375,6 +1695,9 @@ pub fn runSessionWorker() -> i32 {
             bitrateBps,
             fixedUdpPort,
             stunServers,
+            initialMode,
+            controlAllowed,
+            pinChallenge,
         } => (
             hostCertDerBase64,
             hostKeyDerBase64,
@@ -1387,6 +1710,9 @@ pub fn runSessionWorker() -> i32 {
             bitrateBps,
             fixedUdpPort,
             stunServers,
+            initialMode,
+            controlAllowed,
+            pinChallenge,
         ),
         HostToWorker::Stop { reason } => {
             let _ = emitHost(&WorkerToHost::Closed { reason });
@@ -1487,6 +1813,12 @@ pub fn runSessionWorker() -> i32 {
         }
     }
 
+    let pinRequired = pinChallenge.is_some();
+    let effectiveInitialMode = if controlAllowed {
+        initialMode
+    } else {
+        SessionMode::ViewOnly
+    };
     let startedAt = Instant::now();
     let mut state = WorkerState {
         session,
@@ -1501,6 +1833,19 @@ pub fn runSessionWorker() -> i32 {
         verifiedRemoteFp: None,
         mediaPath: "lan".to_owned(),
         clientRelayBytes: None,
+        sessionMode: effectiveInitialMode,
+        controlAllowed,
+        hostPausedControl: false,
+        pendingPinChallenge: pinChallenge,
+        pinVerified: !pinRequired,
+        pinChallengeSent: false,
+        pinAuthStartedAt: None,
+        inputInjector: InputInjector::new(DisplayRect {
+            left: 0,
+            top: 0,
+            width: viewportWidth.max(1),
+            height: viewportHeight.max(1),
+        }),
         startedAt,
         everConnected: false,
         hostConnectedReported: false,
@@ -1626,6 +1971,24 @@ pub fn runSessionWorker() -> i32 {
                 message: "等待查看端建立媒体通道超时".to_owned(),
             });
             state.exitReason = Some("connect_timeout".to_owned());
+            break;
+        }
+        if !state.pinVerified
+            && let Some(pinAt) = state.pinAuthStartedAt
+            && now.duration_since(pinAt) >= pinAuthTimeout
+        {
+            if state.session.isControlOpen() {
+                let _ = state.session.sendControl(&ControlOutbound::Error {
+                    code: "pin_auth_timeout".to_owned(),
+                    message: "无人值守密码验证超时，会话已断开".to_owned(),
+                });
+            }
+            let _ = emitHost(&WorkerToHost::Error {
+                code: "pin_auth_timeout".to_owned(),
+                message: "无人值守密码验证超时".to_owned(),
+            });
+            state.notifyPeerDisconnect = true;
+            state.exitReason = Some("pin_auth_timeout".to_owned());
             break;
         }
         if let Some(since) = state.disconnectedSince

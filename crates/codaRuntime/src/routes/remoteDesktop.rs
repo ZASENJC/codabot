@@ -10,8 +10,10 @@ use super::{Caller, Control, Fail, Out, guard, unavailable};
 use crate::{
     dispatch::RequestSource,
     remoteDesktop::{
-        IceCandidateWire, RemoteDesktopManager,
-        manager::{CreateSessionRequest, ManagerError, SaveTurnRequest, TestTurnRequest},
+        IceCandidateWire, RemoteDesktopManager, SessionMode,
+        manager::{
+            CreateSessionRequest, ManagerError, SaveTurnRequest, SetPinRequest, TestTurnRequest,
+        },
         settings::RemoteDesktopSettingsPatch,
     },
     turn::TurnError,
@@ -51,6 +53,8 @@ pub(super) enum Op {
     SettingsIdentityRotate,
     SettingsTurnSave,
     SettingsTurnTest,
+    SettingsPin,
+    SettingsMode,
 }
 
 fn validSessionId(id: &str) -> bool {
@@ -99,6 +103,8 @@ impl Op {
             ["settings", "identity", "rotate"] if isPost => Self::SettingsIdentityRotate,
             ["settings", "turn"] if isPost => Self::SettingsTurnSave,
             ["settings", "turn", "test"] if isPost => Self::SettingsTurnTest,
+            ["settings", "pin"] if isPost => Self::SettingsPin,
+            ["settings", "mode"] if isPost => Self::SettingsMode,
             _ => return None,
         })
     }
@@ -121,6 +127,8 @@ impl Op {
                 | Self::SettingsIdentityRotate
                 | Self::SettingsTurnSave
                 | Self::SettingsTurnTest
+                | Self::SettingsPin
+                | Self::SettingsMode
         )
     }
 
@@ -159,6 +167,16 @@ struct ConfirmRequest {
     allow: bool,
     #[serde(default)]
     trustDevice: bool,
+    #[serde(default)]
+    mode: Option<SessionMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetModeRequest {
+    #[serde(default)]
+    sessionId: Option<String>,
+    mode: SessionMode,
 }
 
 #[derive(Default, Deserialize)]
@@ -395,7 +413,7 @@ pub(super) async fn handle(
         Op::SettingsConfirm => {
             let req: ConfirmRequest = requiredJson(op, parts, body).await?;
             let res = hub
-                .hostConfirm(&req.sessionId, req.allow, req.trustDevice)
+                .hostConfirm(&req.sessionId, req.allow, req.trustDevice, req.mode)
                 .await
                 .map_err(managerFail)?;
             data(&res)
@@ -427,6 +445,19 @@ pub(super) async fn handle(
             let req: TestTurnRequest = optionalJson(op, parts, body).await?;
             let res = hub.testTurnSettings(req).await.map_err(managerFail)?;
             data(&res)
+        }
+        Op::SettingsPin => {
+            let req: SetPinRequest = requiredJson(op, parts, body).await?;
+            let view = hub.setPinSettings(req).await.map_err(managerFail)?;
+            data(&view)
+        }
+        Op::SettingsMode => {
+            let req: SetModeRequest = requiredJson(op, parts, body).await?;
+            let summary = hub
+                .setHostSessionMode(req.sessionId, req.mode)
+                .await
+                .map_err(managerFail)?;
+            data(&summary)
         }
     }
 }
