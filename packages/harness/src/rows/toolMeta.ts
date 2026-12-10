@@ -592,22 +592,35 @@ export function extractThinkingSnippet(raw: string): { lineIndex: number; text: 
   return { lineIndex: pickedIndex, text };
 }
 
-export function formatHarnessMessageTime(value?: string | number): { short: string; full: string; iso: string } | null {
+export function formatHarnessMessageTime(value?: string | number, nowMs = Date.now()): { short: string; full: string; iso: string } | null {
   if (value === undefined || value === null || value === "") return null;
   const ms = typeof value === "number" ? value : Date.parse(value);
   if (!Number.isFinite(ms) || ms <= 0) return null;
   const date = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  const full = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}:${pad(date.getSeconds())}`;
-  const now = new Date();
-  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  const full = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // 与左侧栏 formatShortTime 一致的紧凑相对时间（now / 5m / 2h / 3d / 2w / 3mo / 1y）。
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
   let short: string;
-  if (days === 0) short = clock;
-  else if (days === 1) short = `昨天 ${clock}`;
-  else if (date.getFullYear() === now.getFullYear()) short = `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
-  else short = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  if (diffSec < 60) {
+    short = "now";
+  } else {
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+      short = `${diffMin}m`;
+    } else {
+      const diffHour = Math.floor(diffMin / 60);
+      if (diffHour < 24) {
+        short = `${diffHour}h`;
+      } else {
+        const diffDay = Math.floor(diffHour / 24);
+        if (diffDay < 7) short = `${diffDay}d`;
+        else if (diffDay < 30) short = `${Math.floor(diffDay / 7)}w`;
+        else if (diffDay < 365) short = `${Math.floor(diffDay / 30)}mo`;
+        else short = `${Math.floor(diffDay / 365)}y`;
+      }
+    }
+  }
   return { short, full, iso: date.toISOString() };
 }
 

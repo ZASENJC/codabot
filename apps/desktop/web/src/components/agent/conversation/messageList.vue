@@ -354,10 +354,10 @@
                   <actionButton v-if="!item.directTo && !isSubAgent && item.entryId" iconOnly :loading="rewindingId === item.id" :disabled="locked || remoteRunning" aria-label="回退到此消息前" title="回退" @click="emit('rewind', item)"><icon-arrow-back-up :size="14" aria-hidden="true" /></actionButton>
                 </template>
                 <template v-else>
+                  <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                   <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
                   <actionButton v-if="item.role === 'assistant' && !item.report && !isNoticeMessage(item) && !isSubAgent && (item.entryId || item.replyTo)" iconOnly :loading="forkingId === item.id" :disabled="locked || remoteRunning" aria-label="从此回复创建对话分支" title="对话分支" @click="emit('fork', item)"><icon-git-fork :size="14" aria-hidden="true" /></actionButton>
                   <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除回复" title="删除" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
-                  <time v-if="harnessTime(item)" class="messageTimestamp tabularNums" :datetime="harnessTime(item)!.iso" :title="harnessTime(item)!.full">{{ harnessTime(item)!.short }}</time>
                 </template>
               </template>
               <template v-else>
@@ -745,8 +745,24 @@ function isHarnessProcessToolPart(part: ToolPart): boolean {
   return true;
 }
 
+const harnessNowTick = ref(Date.now());
+let harnessTimeTimer: ReturnType<typeof setInterval> | undefined;
+if (scope.surface === "harness") {
+  onMounted(() => {
+    harnessTimeTimer = setInterval(() => {
+      harnessNowTick.value = Date.now();
+    }, 30_000);
+  });
+  onBeforeUnmount(() => {
+    if (harnessTimeTimer !== undefined) {
+      clearInterval(harnessTimeTimer);
+      harnessTimeTimer = undefined;
+    }
+  });
+}
+
 function harnessTime(message: AgentMessage) {
-  return formatHarnessMessageTime(message.at);
+  return formatHarnessMessageTime(message.at, harnessNowTick.value);
 }
 
 const visibleBlocksCache = new WeakMap<AgentMessage, { tools: ReadonlySet<string>; blocks: VisibleMessageBlock[] }>();
@@ -2640,7 +2656,7 @@ const welcomeSuggestions = [
           padding-inline: var(--uiSpace4);
           color: var(--uiTextTertiary);
           font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
+          line-height: 1;
           white-space: nowrap;
           user-select: none;
         }

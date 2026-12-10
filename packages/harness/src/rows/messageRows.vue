@@ -235,6 +235,7 @@
         </template>
       </div>
       <div v-if="hasAssistantActions(msg)" class="convMsgActions" data-quote-skip="1">
+        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
         <actionButton
           v-if="capabilities?.assistantCopy && copyText(msg)"
           iconOnly
@@ -263,7 +264,6 @@
           @click="emit('delete', msg)">
           <icon-trash :size="14" aria-hidden="true" />
         </actionButton>
-        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
       </div>
     </template>
   </article>
@@ -281,7 +281,7 @@
 <script setup lang="ts">
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
-import { computed, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircleCheck, IconCopy, IconCornerDownRight, IconExternalLink, IconGitFork, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-vue";
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
@@ -501,8 +501,22 @@ function canForkAssistant(msg: RowMessage): boolean {
   return msg.id === latestNonNoteId.value;
 }
 
+const nowTick = ref(Date.now());
+let timeTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  timeTimer = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 30_000);
+});
+onBeforeUnmount(() => {
+  if (timeTimer !== undefined) {
+    clearInterval(timeTimer);
+    timeTimer = undefined;
+  }
+});
+
 function msgTime(msg: RowMessage) {
-  return formatHarnessMessageTime(msg.createdAt);
+  return formatHarnessMessageTime(msg.createdAt, nowTick.value);
 }
 
 function hasUserActions(msg: RowMessage): boolean {
@@ -574,7 +588,7 @@ function toggleSingleTool(key: string) {
   padding-inline: var(--uiSpace4);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
-  line-height: var(--uiLineCaption);
+  line-height: 1;
   white-space: nowrap;
   user-select: none;
 }
