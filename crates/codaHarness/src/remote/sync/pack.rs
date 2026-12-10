@@ -239,7 +239,8 @@ async fn packSegment(env: &PullEnv<'_>, comp: Compression, items: Vec<PullItem>)
     if exit != Some(0) {
         let verifyPaths: Vec<String> = outcomes
             .iter()
-            .filter_map(|(rel, outcome)| matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)).then(|| rel.clone()))
+            .filter(|(_, outcome)| matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)))
+            .map(|(rel, _)| rel.clone())
             .collect();
         if !verifyPaths.is_empty() {
             match super::remoteScan::hashPaths(env.hub, env.hostId, env.root, &verifyPaths).await {
