@@ -779,10 +779,14 @@ export function createCcStore(remote: RemoteSession) {
     reattachExhausted.delete(sessionId);
   }
 
+  function isReattachClaimed(sessionId: string): boolean {
+    return reattachSeen.has(sessionId) || reattachInFlight.has(sessionId) || reattachTimers.has(sessionId) || reattachExhausted.has(sessionId);
+  }
+
   function attemptReattach(sessionId: string) {
     if (disposed || !remote.loaded.value) return;
     const current = sessions.value.find(item => item.sessionId === sessionId);
-    if (!current || !current.tmuxSession || reattachSeen.has(sessionId) || reattachExhausted.has(sessionId) || reattachInFlight.has(sessionId)) return;
+    if (!current || !current.tmuxSession || isReattachClaimed(sessionId)) return;
     if (current.terminalId || terminalOf(current)) {
       reattachSeen.add(sessionId);
       clearReattachRetry(sessionId);
@@ -793,7 +797,7 @@ export function createCcStore(remote: RemoteSession) {
       return;
     }
     if (remote.terminals.value.some(t => t.hostId === current.hostId && t.sessionName === current.tmuxSession)) return;
-    if (sessions.value.some(other => (reattachSeen.has(other.sessionId) || reattachInFlight.has(other.sessionId)) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
+    if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
     reattachInFlight.add(sessionId);
     void api
       .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
@@ -851,10 +855,10 @@ export function createCcStore(remote: RemoteSession) {
           clearReattachRetry(item.sessionId);
           continue;
         }
-        if (!item.tmuxSession || reattachSeen.has(item.sessionId) || reattachExhausted.has(item.sessionId) || reattachInFlight.has(item.sessionId) || reattachTimers.has(item.sessionId)) continue;
+        if (!item.tmuxSession || isReattachClaimed(item.sessionId)) continue;
         if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
         if (remote.terminals.value.some(t => t.hostId === item.hostId && t.sessionName === item.tmuxSession)) continue;
-        if (sessions.value.some(other => (reattachSeen.has(other.sessionId) || reattachInFlight.has(other.sessionId)) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
+        if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
         attemptReattach(item.sessionId);
       }
     },
