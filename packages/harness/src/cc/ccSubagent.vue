@@ -13,7 +13,12 @@
     </div>
     <p v-else-if="state.error" class="ccSubagentNote error">{{ state.error }}</p>
     <p v-else-if="!messages.length" class="ccSubagentNote">子代理还没有记录。</p>
-    <messageRows v-else :messages="messages" :busy="Boolean(running)" :directory="directory" />
+    <messageRows
+      v-else
+      :messages="messages"
+      :busy="Boolean(running)"
+      :directory="directory"
+      :capabilities="{ userCopy: true, assistantCopy: true }" />
   </div>
 </template>
 

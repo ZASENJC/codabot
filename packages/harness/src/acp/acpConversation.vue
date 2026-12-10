@@ -152,7 +152,16 @@
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
-        <messageRows :messages="session.messages" :busy="busy" :directory="session.directory || directory" showBrowserPreview @openFile="emit('openFile', $event)" />
+        <messageRows
+          :messages="session.messages"
+          :busy="busy"
+          :directory="session.directory || directory"
+          showBrowserPreview
+          :capabilities="rowCapabilities"
+          :actionsDisabled="busy || store.loadingSession.value || Boolean(forkingMessageId)"
+          :forkingId="forkingMessageId"
+          @openFile="emit('openFile', $event)"
+          @fork="onForkMessage" />
 
         <!-- 非正常结束原因提示（max_tokens / max_turn_requests / refusal / cancelled） -->
         <div v-if="!busy && stopReasonNotice" class="acpStopNote" :class="stopReasonNotice.tone" role="status" data-quote-skip="1">
@@ -913,10 +922,10 @@ import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useCompos
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
-import messageRows from "../rows/messageRows.vue";
+import messageRows, { type MessageRowCapabilities } from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
-import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/toolMeta";
+import { diffView, formatJson, hasArgs, shortPath, toolLabel, type RowMessage } from "../rows/toolMeta";
 
 const props = defineProps<{
   directory: string;
@@ -1011,6 +1020,23 @@ const features = computed(() => props.store.features.value);
 const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
 const busy = computed(() => Boolean(session.value?.running || session.value?.background));
+const forkingMessageId = ref<string>();
+const rowCapabilities = computed<MessageRowCapabilities>(() => ({
+  userCopy: true,
+  assistantCopy: true,
+  assistantFork: features.value.fork && status.value?.capabilities?.fork ? "latest" : false,
+}));
+
+async function onForkMessage(msg: RowMessage) {
+  const current = session.value;
+  if (!current || busy.value || props.store.loadingSession.value || forkingMessageId.value) return;
+  forkingMessageId.value = msg.id;
+  try {
+    await props.store.forkSession(current.sessionId);
+  } finally {
+    forkingMessageId.value = undefined;
+  }
+}
 const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
 const isReady = computed(() => Boolean(
   status.value?.available
@@ -2050,7 +2076,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     padding: var(--uiSpace16) var(--uiSpace24);
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace14);
+    gap: var(--uiSpace16);
   }
 
   .acpCenterCard {
@@ -2399,7 +2425,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   .acpMessageList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace14);
+    gap: var(--uiSpace20);
     max-width: 880px;
     width: 100%;
     margin: 0 auto;

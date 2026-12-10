@@ -35,6 +35,7 @@
       @event="receiveAgentEvent"
       @sent="updateConversationName(item, $event)"
       @busy="setConversationBusy(item, $event)"
+      @forked="openForkedConversation"
       @settled="emit('turnSettled')" />
   </section>
 </template>
@@ -223,6 +224,20 @@ function setSessionFile(item: OpenConversation, file: string) {
   if (!history.value.some(entry => entry.file === file)) {
     history.value.unshift({ file, name: item.name, modified: new Date().toISOString(), messageCount: 0 });
   }
+}
+
+function openForkedConversation(session: AgentConversation) {
+  if (!history.value.some(entry => entry.file === session.file)) {
+    history.value.unshift({
+      file: session.file,
+      name: session.name,
+      modified: new Date().toISOString(),
+      messageCount: session.messages.length,
+      archived: session.archived,
+    });
+  }
+  showConversation(session);
+  initialized.value = true;
 }
 
 async function newConversation() {

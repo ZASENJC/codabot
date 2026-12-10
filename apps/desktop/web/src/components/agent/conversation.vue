@@ -12,6 +12,9 @@
       :compacting="compacting"
       :editingId="editingId"
       :deletingId="deletingId"
+      :rewindingId="rewindingId"
+      :forkingId="forkingId"
+      :isSubAgent="Boolean(initialSession?.parentFile)"
       :voiceActive="voiceActive"
       :intro="intro"
       :bottomInset="scope.kind === 'bot' ? dockHeight : 0"
@@ -21,6 +24,8 @@
       @copy="copyMessage"
       @resend="sendMessage($event)"
       @edit="input?.editMessage($event)"
+      @rewind="rewindMessage"
+      @fork="forkMessage"
       @delete="deleteMessage"
       @cancelEdit="input?.cancelEdit()" />
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
@@ -65,7 +70,7 @@
         :busy="busy"
         :remoteRunning="remoteRunning"
         :appendable="appendable"
-        :deletingId="deletingId"
+        :deletingId="deletingId ?? rewindingId ?? forkingId"
         :directory="directory"
         :contextUsage="contextUsage"
         :stats="stats"
@@ -98,6 +103,7 @@ import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { prepareCloudProject } from "@/lib/cloudClient";
@@ -127,7 +133,7 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean]; forked: [session: AgentConversation] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -182,6 +188,8 @@ function reconcileSend(id: string, optimistic: AgentMessage) {
   emit("reconnect");
 }
 const deletingId = ref<string>();
+const rewindingId = ref<string>();
+const forkingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
@@ -224,7 +232,7 @@ watch(dock, (element, _previous, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
 const voiceActive = ref(false);
-const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
+const locked = computed(() => props.disabled || modelSaving.value || busy.value || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 // Coda 回复进行中可追加文字；等主人回答提问或授权时先答卡，不追加（服务端会把新消息当作结束提问另起一轮）。
 const appendingCount = ref(0);
@@ -373,7 +381,7 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
 function refresh(session: AgentConversation) {
-  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || cancellingGoal.value) return false;
+  if (busy.value || appendingCount.value > 0 || editingId.value !== undefined || deletingId.value !== undefined || rewindingId.value !== undefined || forkingId.value !== undefined || cancellingGoal.value) return false;
   const unresolved = pendingSends.recover(session.requestReceipts);
   const used = new Set<AgentMessage>();
   const next = session.messages.map(item => {
@@ -487,6 +495,8 @@ defineExpose({
     || appendingCount.value > 0
     || editingId.value !== undefined
     || deletingId.value !== undefined
+    || rewindingId.value !== undefined
+    || forkingId.value !== undefined
     || cancellingGoal.value
     || Boolean(directTarget.value)
     || voiceActive.value
@@ -577,6 +587,70 @@ async function deleteMessage(item: AgentMessage) {
     toast.error(message || (error instanceof Error ? error.message : "删除消息失败"));
   } finally {
     deletingId.value = undefined;
+  }
+}
+
+async function rewindMessage(item: AgentMessage) {
+  if (locked.value || remoteRunning.value || item.streaming || item.role !== "user" || !item.entryId || props.initialSession?.parentFile) return;
+  const sessionFile = activeSessionFile();
+  if (!directory || !sessionFile) {
+    toast.error("请重新打开对话后再回退");
+    return;
+  }
+  const confirmed = await confirmDialog
+    .confirm(
+      "回退将移除这条消息以及之后的全部对话记录，不会撤销工作区里已经修改的文件。确定要回退吗？",
+      "回退对话",
+      { type: "warning", confirmButtonText: "回退", cancelButtonText: "取消" },
+    )
+    .catch(() => null);
+  if (!confirmed) return;
+  rewindingId.value = item.id;
+  try {
+    const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/rewind", {
+      directory,
+      sessionFile,
+      entryId: item.entryId,
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
+    if (data.code !== 200) throw new Error(data.message || "回退对话失败");
+    if (editingId.value !== undefined) await input.value?.cancelEdit();
+    messages.value = data.data.messages.map(normalizeSessionMessage);
+    stats.value = data.data.stats;
+    contextUsage.value = data.data.contextUsage;
+    applyRefreshGoal(data.data.goal ?? null);
+    emit("settled");
+    toast.success("已回退对话");
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    toast.error(message || (error instanceof Error ? error.message : "回退对话失败"));
+  } finally {
+    rewindingId.value = undefined;
+  }
+}
+
+async function forkMessage(item: AgentMessage) {
+  if (locked.value || remoteRunning.value || item.streaming || item.role !== "assistant" || item.report || props.initialSession?.parentFile) return;
+  if (!item.replyTo && !item.entryId) return;
+  const sessionFile = activeSessionFile();
+  if (!directory || !sessionFile) {
+    toast.error("请重新打开对话后再创建分支");
+    return;
+  }
+  forkingId.value = item.id;
+  try {
+    const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/fork", {
+      directory,
+      sessionFile,
+      ...(item.replyTo ? { replyTo: item.replyTo } : { entryId: item.entryId! }),
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
+    if (data.code !== 200) throw new Error(data.message || "创建对话分支失败");
+    emit("forked", data.data);
+    toast.success("已创建对话分支");
+  } catch (error) {
+    const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+    toast.error(message || (error instanceof Error ? error.message : "创建对话分支失败"));
+  } finally {
+    forkingId.value = undefined;
   }
 }
 

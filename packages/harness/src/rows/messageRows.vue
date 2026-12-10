@@ -56,6 +56,36 @@
         <span v-if="msg.images" class="convUserMeta" data-quote-skip="1">{{ msg.images }} 张图片</span>
         <span v-if="msg.queued" class="convUserMeta" data-quote-skip="1">工作中发送，已排队送达</span>
       </div>
+      <div v-if="hasUserActions(msg)" class="convMsgActions" data-quote-skip="1">
+        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
+        <actionButton
+          v-if="capabilities?.userCopy && copyText(msg)"
+          iconOnly
+          aria-label="复制消息"
+          title="复制"
+          @click="copyMessage(msg)">
+          <icon-copy :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.userRewrite"
+          iconOnly
+          :disabled="actionsDisabled"
+          aria-label="改写消息"
+          title="改写"
+          @click="emit('rewrite', msg)">
+          <icon-pencil :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.userRewind"
+          iconOnly
+          :loading="rewindingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="回退到此消息前"
+          title="回退"
+          @click="emit('rewind', msg)">
+          <icon-arrow-back-up :size="14" aria-hidden="true" />
+        </actionButton>
+      </div>
     </template>
     <template v-else>
       <div class="convAssistantBody">
@@ -163,6 +193,37 @@
           </div>
         </template>
       </div>
+      <div v-if="hasAssistantActions(msg)" class="convMsgActions" data-quote-skip="1">
+        <actionButton
+          v-if="capabilities?.assistantCopy && copyText(msg)"
+          iconOnly
+          aria-label="复制消息"
+          title="复制"
+          @click="copyMessage(msg)">
+          <icon-copy :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="canForkAssistant(msg)"
+          iconOnly
+          :loading="forkingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="从此回复创建对话分支"
+          title="对话分支"
+          @click="emit('fork', msg)">
+          <icon-git-fork :size="14" aria-hidden="true" />
+        </actionButton>
+        <actionButton
+          v-if="capabilities?.assistantDelete"
+          iconOnly
+          :loading="deletingId === msg.id"
+          :disabled="actionsDisabled"
+          aria-label="删除回复"
+          title="删除"
+          @click="emit('delete', msg)">
+          <icon-trash :size="14" aria-hidden="true" />
+        </actionButton>
+        <time v-if="msgTime(msg)" class="convMsgTime tabularNums" :datetime="msgTime(msg)!.iso" :title="msgTime(msg)!.full">{{ msgTime(msg)!.short }}</time>
+      </div>
     </template>
   </article>
 
@@ -180,12 +241,21 @@
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
 import { computed, reactive, ref } from "vue";
-import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconCornerDownRight, IconExternalLink, IconPaperclip } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircleCheck, IconCopy, IconCornerDownRight, IconExternalLink, IconGitFork, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-vue";
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, formatHarnessMessageTime, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
+
+export type MessageRowCapabilities = {
+  userCopy?: boolean;
+  userRewrite?: boolean;
+  userRewind?: boolean;
+  assistantCopy?: boolean;
+  assistantFork?: false | "latest" | "any";
+  assistantDelete?: boolean;
+};
 
 const props = defineProps<{
   messages: RowMessage[];
@@ -194,11 +264,24 @@ const props = defineProps<{
   directory?: string;
   /** 仅本机桌面 ACP 会话启用 Coda 受控浏览器内嵌画面卡。 */
   showBrowserPreview?: boolean;
+  /** 按所属内核真实支持的操作控制气泡下方的按钮显隐。 */
+  capabilities?: MessageRowCapabilities;
+  /** 回合进行中、加载中或操作进行中时禁用写操作按钮（复制始终可用）。 */
+  actionsDisabled?: boolean;
+  rewindingId?: string;
+  forkingId?: string;
+  deletingId?: string;
 }>();
 
-const emit = defineEmits<{ openFile: [path: string] }>();
+const emit = defineEmits<{
+  openFile: [path: string];
+  rewrite: [msg: RowMessage];
+  rewind: [msg: RowMessage];
+  fork: [msg: RowMessage];
+  delete: [msg: RowMessage];
+}>();
 
-const { appMode, remote, components: { messageMarkdown, imageEditor, browserPreview } } = useHost();
+const { appMode, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
 const browserPreviewActive = computed(() => appMode.value === "harness");
 // 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
@@ -334,9 +417,65 @@ function toggleQuote(key: string) {
   else expandedQuotes.add(key);
 }
 
+function isStreamingMsg(msg: RowMessage): boolean {
+  return props.busy && props.messages.at(-1)?.id === msg.id;
+}
+
+const latestNonNoteId = computed(() => {
+  for (let i = props.messages.length - 1; i >= 0; i -= 1) {
+    if (!props.messages[i]!.note) return props.messages[i]!.id;
+  }
+  return undefined;
+});
+
+function copyText(msg: RowMessage): string {
+  if (msg.role === "user") return msg.text ?? "";
+  if (msg.parts?.length) {
+    const texts = msg.parts
+      .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text" && Boolean(part.text))
+      .map(part => part.text);
+    if (texts.length) return texts.join("\n\n");
+  }
+  return msg.text ?? "";
+}
+
+async function copyMessage(msg: RowMessage) {
+  const text = copyText(msg);
+  if (!text) return;
+  try {
+    if (remote.writeClipboard) await remote.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
+    toast.success("已复制");
+  } catch {
+    toast.error("复制失败，请重试");
+  }
+}
+
+function canForkAssistant(msg: RowMessage): boolean {
+  const mode = props.capabilities?.assistantFork;
+  if (!mode) return false;
+  if (mode === "any") return true;
+  return msg.id === latestNonNoteId.value;
+}
+
+function msgTime(msg: RowMessage) {
+  return formatHarnessMessageTime(msg.createdAt);
+}
+
+function hasUserActions(msg: RowMessage): boolean {
+  const caps = props.capabilities;
+  return Boolean(msgTime(msg) || (caps && ((caps.userCopy && copyText(msg)) || caps.userRewrite || caps.userRewind)));
+}
+
+function hasAssistantActions(msg: RowMessage): boolean {
+  if (isStreamingMsg(msg)) return false;
+  const caps = props.capabilities;
+  return Boolean(msgTime(msg) || (caps && ((caps.assistantCopy && copyText(msg)) || canForkAssistant(msg) || caps.assistantDelete)));
+}
+
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
 function assistantBlocks(msg: RowMessage) {
-  const live = props.busy && props.messages.at(-1)?.id === msg.id;
+  const live = isStreamingMsg(msg);
   const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
   return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools);
 }
@@ -360,7 +499,29 @@ function toggleBlock(key: string) {
 
 .convMsg.user {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-bottom: var(--uiSpace4);
+}
+
+.convMsgActions {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  margin-top: var(--uiSpace6);
+}
+
+.convMsg.user .convMsgActions {
   justify-content: flex-end;
+}
+
+.convMsgTime {
+  padding-inline: var(--uiSpace4);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  white-space: nowrap;
+  user-select: none;
 }
 
 // 主人消息与内置内核同形：右对齐、fillDefault 底板、无描边。

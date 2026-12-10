@@ -87,7 +87,11 @@
           {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
-        <messageRows :messages="rows" :busy="working" :directory="session.cwd" />
+        <messageRows
+          :messages="rows"
+          :busy="working"
+          :directory="session.cwd"
+          :capabilities="{ userCopy: true, assistantCopy: true }" />
 
         <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
         <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued" data-quote-skip="1">
@@ -1809,7 +1813,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 .ccMessageList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace14);
+  gap: var(--uiSpace20);
   max-width: 880px;
   width: 100%;
   margin: 0 auto;

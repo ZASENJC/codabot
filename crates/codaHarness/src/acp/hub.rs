@@ -234,7 +234,7 @@ impl SessionState {
         true
     }
 
-    fn ensureAssistantMessage(&mut self) -> &mut AcpMessage {
+    fn ensureAssistantMessage(&mut self, createdAt: u64) -> &mut AcpMessage {
         let needNew = self
             .messages
             .last()
@@ -246,13 +246,18 @@ impl SessionState {
                 text: String::new(),
                 parts: Vec::new(),
                 attachments: Vec::new(),
-                createdAt: nowMs(),
+                createdAt,
             });
+        } else if createdAt > 0
+            && let Some(last) = self.messages.last_mut()
+            && last.createdAt == 0
+        {
+            last.createdAt = createdAt;
         }
         self.messages.last_mut().expect("assistant message pushed")
     }
 
-    fn pushUserChunk(&mut self, text: &str) {
+    fn pushUserChunk(&mut self, text: &str, createdAt: u64) {
         let needNew = self.messages.last().is_none_or(|msg| msg.role != "user");
         if needNew {
             self.messages.push(AcpMessage {
@@ -261,15 +266,18 @@ impl SessionState {
                 text: text.to_owned(),
                 parts: Vec::new(),
                 attachments: Vec::new(),
-                createdAt: nowMs(),
+                createdAt,
             });
         } else if let Some(last) = self.messages.last_mut() {
+            if last.createdAt == 0 && createdAt > 0 {
+                last.createdAt = createdAt;
+            }
             last.text.push_str(text);
         }
     }
 
-    fn pushAssistantText(&mut self, delta: &str) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantText(&mut self, delta: &str, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.text.push_str(delta);
         if let Some(AcpMessagePart::Text { text }) = msg.parts.last_mut() {
             text.push_str(delta);
@@ -280,8 +288,8 @@ impl SessionState {
         }
     }
 
-    fn pushAssistantThinking(&mut self, delta: &str) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantThinking(&mut self, delta: &str, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
             text.push_str(delta);
         } else {
@@ -291,8 +299,8 @@ impl SessionState {
         }
     }
 
-    fn pushAssistantPart(&mut self, part: AcpMessagePart) {
-        let msg = self.ensureAssistantMessage();
+    fn pushAssistantPart(&mut self, part: AcpMessagePart, createdAt: u64) {
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(part);
     }
 
@@ -308,7 +316,7 @@ impl SessionState {
             })
     }
 
-    fn upsertToolCall(&mut self, incoming: AcpToolCall) -> AcpToolCall {
+    fn upsertToolCall(&mut self, incoming: AcpToolCall, createdAt: u64) -> AcpToolCall {
         // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
         let existing = self
             .messages
@@ -356,7 +364,7 @@ impl SessionState {
             }
             return tool.clone();
         }
-        let msg = self.ensureAssistantMessage();
+        let msg = self.ensureAssistantMessage(createdAt);
         msg.parts.push(AcpMessagePart::Tool {
             tool: Box::new(incoming.clone()),
         });
@@ -3686,6 +3694,8 @@ impl AcpHub {
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), String::new()));
             let replaying = state.replaying;
+            let eventTime = extractUpdateTimestamp(update)
+                .unwrap_or_else(|| if replaying { 0 } else { nowMs() });
             // 回合外实时收到的正文与思考：agy 在后台命令跑完后自己接着输出（工具调用在下面单独判断）。
             if !replaying && matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
                 settle = state.noteActivity();
@@ -3696,7 +3706,7 @@ impl AcpHub {
                     if replaying
                         && let Some(text) = update.get("content").and_then(extractContentText)
                     {
-                        state.pushUserChunk(&text);
+                        state.pushUserChunk(&text, eventTime);
                     }
                 }
                 "agent_message_chunk" => {
@@ -3704,7 +3714,7 @@ impl AcpHub {
                         if let Some(text) = extractContentText(content)
                             && !text.is_empty()
                         {
-                            state.pushAssistantText(&text);
+                            state.pushAssistantText(&text, eventTime);
                             if !replaying {
                                 broadcastEvents.push(AcpStreamEvent::TurnText {
                                     sessionId: sessionId.to_owned(),
@@ -3712,7 +3722,7 @@ impl AcpHub {
                                 });
                             }
                         } else if let Some(part) = extractRichContentPart(content) {
-                            state.pushAssistantPart(part.clone());
+                            state.pushAssistantPart(part.clone(), eventTime);
                             if !replaying {
                                 broadcastEvents.push(AcpStreamEvent::TurnPart {
                                     sessionId: sessionId.to_owned(),
@@ -3726,7 +3736,7 @@ impl AcpHub {
                     if let Some(text) = update.get("content").and_then(extractContentText)
                         && !text.is_empty()
                     {
-                        state.pushAssistantThinking(&text);
+                        state.pushAssistantThinking(&text, eventTime);
                         if !replaying {
                             broadcastEvents.push(AcpStreamEvent::TurnThinking {
                                 sessionId: sessionId.to_owned(),
@@ -3738,7 +3748,7 @@ impl AcpHub {
                 "tool_call" | "tool_call_update" => {
                     if let Some(tool) = parseToolCall(update) {
                         let wasOpen = state.openCommands.contains(&tool.toolCallId);
-                        let merged = state.upsertToolCall(tool);
+                        let merged = state.upsertToolCall(tool, eventTime);
                         // 同步提取 `agy` 原生任务清单（`update_steps`）与活动焦点（`update_focus`），历史回放时同样重建最新清单。
                         let updatedPlan = extractStepsFromTool(&merged);
                         let updatedFocus = extractFocusFromTool(&merged);
@@ -3975,6 +3985,96 @@ fn nowMs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn parseTimestampValue(value: &Value) -> Option<u64> {
+    if let Some(n) = value.as_u64() {
+        return (n > 0).then(|| if n < 10_000_000_000 { n * 1000 } else { n });
+    }
+    if let Some(f) = value.as_f64()
+        && f.is_finite()
+        && f > 0.0
+    {
+        let n = f as u64;
+        return Some(if n < 10_000_000_000 { n * 1000 } else { n });
+    }
+    let raw = value.as_str()?.trim();
+    parseRfc3339Ms(raw)
+}
+
+fn parseRfc3339Ms(raw: &str) -> Option<u64> {
+    // 解析标准 YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM)
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let year: i64 = raw.get(0..4)?.parse().ok()?;
+    let month: u32 = raw.get(5..7)?.parse().ok()?;
+    let day: u32 = raw.get(8..10)?.parse().ok()?;
+    let hour: u32 = raw.get(11..13)?.parse().ok()?;
+    let minute: u32 = raw.get(14..16)?.parse().ok()?;
+    let second: u32 = raw.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut pos = 19usize;
+    let mut millis: i64 = 0;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let fracStart = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        let frac = raw.get(fracStart..pos)?;
+        if frac.is_empty() {
+            return None;
+        }
+        let mut scale = 100i64;
+        for b in frac.bytes().take(3) {
+            millis += i64::from(b - b'0') * scale;
+            scale /= 10;
+        }
+    }
+    let tz = raw.get(pos..)?;
+    let offsetSec: i64 = if tz == "Z" || tz == "z" {
+        0
+    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
+        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
+        let tzH: i64 = tz.get(1..3)?.parse().ok()?;
+        let tzM: i64 = tz.get(4..6)?.parse().ok()?;
+        if tzH > 23 || tzM > 59 {
+            return None;
+        }
+        sign * (tzH * 3600 + tzM * 60)
+    } else {
+        return None;
+    };
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second) - offsetSec;
+    u64::try_from(secs.checked_mul(1000)?.checked_add(millis)?).ok()
+}
+
+fn extractUpdateTimestamp(update: &serde_json::Map<String, Value>) -> Option<u64> {
+    update
+        .get("timestamp")
+        .and_then(parseTimestampValue)
+        .or_else(|| update.get("createdAt").and_then(parseTimestampValue))
+        .or_else(|| {
+            update
+                .get("_meta")
+                .and_then(Value::as_object)
+                .and_then(|meta| {
+                    meta.get("timestamp")
+                        .and_then(parseTimestampValue)
+                        .or_else(|| meta.get("createdAt").and_then(parseTimestampValue))
+                })
+        })
 }
 
 fn workspaceKey(dir: &str) -> String {
@@ -4472,5 +4572,24 @@ mod tests {
         hub.shutdown().await;
         assert!(!hub.conns.lock().hasAlive(), "shutdown 后应无残留连接");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extractUpdateTimestampParsesIsoSecondsAndMillis() {
+        let iso = json!({ "timestamp": "2026-12-10T10:00:00.500Z" });
+        let expected = 1_796_896_800_500u64;
+        assert_eq!(extractUpdateTimestamp(iso.as_object().unwrap()), Some(expected));
+
+        let offset = json!({ "timestamp": "2026-12-10T18:00:00.500+08:00" });
+        assert_eq!(extractUpdateTimestamp(offset.as_object().unwrap()), Some(expected));
+
+        let secs = json!({ "createdAt": 1_796_896_800u64 });
+        assert_eq!(extractUpdateTimestamp(secs.as_object().unwrap()), Some(1_796_896_800_000u64));
+
+        let meta = json!({ "_meta": { "timestamp": expected } });
+        assert_eq!(extractUpdateTimestamp(meta.as_object().unwrap()), Some(expected));
+
+        let none = json!({ "sessionUpdate": "user_message_chunk" });
+        assert_eq!(extractUpdateTimestamp(none.as_object().unwrap()), None);
     }
 }

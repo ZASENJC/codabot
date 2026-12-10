@@ -346,3 +346,22 @@ export function formatToolStepTarget(tool: AgentToolCall): string {
   const pattern = readString(args, ["pattern", "query", "url"]);
   return pattern.length > 72 ? `${pattern.slice(0, 72)}…` : pattern;
 }
+
+export function formatHarnessMessageTime(value?: string | number): { short: string; full: string; iso: string } | null {
+  if (value === undefined || value === null || value === "") return null;
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const full = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}:${pad(date.getSeconds())}`;
+  const now = new Date();
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  let short: string;
+  if (days === 0) short = clock;
+  else if (days === 1) short = `昨天 ${clock}`;
+  else if (date.getFullYear() === now.getFullYear()) short = `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  else short = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  return { short, full, iso: date.toISOString() };
+}
