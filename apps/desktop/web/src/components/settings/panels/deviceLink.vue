@@ -1908,6 +1908,7 @@ function formatRdOutcome(outcome: string): string {
     ice_disconnected_timeout: "网络连接中断超时",
     rtp_send_failed: "媒体发送失败",
     capture_failed: "屏幕采集失败",
+    capture_internal_error: "屏幕采集异常中止",
     encode_failed: "视频编码失败",
     connect_timeout: "连接建立超时",
     peer_closed: "对端连接已关闭",
