@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态（2026-12-11）：RD1a（无窗常驻、开机自启、唤醒重连）与 RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`；RD1c-1 虚拟指针（光标分离，§10.2）经 PR #85 合入 `dev`，Windows DXGI 单屏已实机验收。RD1c（Windows 键鼠控制与无人值守 PIN，§10.1）与 RD2a（STUN 反射候选、自建 TURN 连接串、确认后按需下发凭据与 `deploy/selfHostedTurn/` 模板，§4.4）已在 `plan/remoteDesktop` 完成代码实现并经前端类型与路由契约校验，尚待合入 `dev` 与 Windows 跨网/高 DPI 物理实机验收。待验收：RD1b 在纯局域网硬件编码环境复测 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复；RD1c-1 的高 DPI 大指针、物理多屏、GDI 回退、新旧版本互通与审查修复部分待 Windows 实机补验；RD1c 键鼠注入/UIPI 提示/无人值守 PIN 与锁定及 RD2a 自建 coturn 跨网穿透待物理双机与腾讯云实机验收。RD2c（官方有限中转节点，§4.6、`RD-D19`）在 RD2a 合入且 §11 B10 拍板后开工。决策 `RD-D1`～`RD-D19` 已定稿（§2、§11）。
+> 状态（2026-12-11）：RD1a（无窗常驻、开机自启、唤醒重连）与 RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`；RD1c-1 虚拟指针（光标分离，§10.2）经 PR #85 合入 `dev`，Windows DXGI 单屏已实机验收。RD1c（Windows 键鼠控制与无人值守 PIN，§10.1）与 RD2a（STUN 反射候选、自建 TURN 连接串、确认后按需下发凭据与 `deploy/selfHostedTurn/` 模板，§4.4）已在 `plan/remoteDesktop` 完成代码实现并经前端类型与路由契约校验，尚待合入 `dev` 与 Windows 跨网/高 DPI 物理实机验收。待验收：RD1b 在纯局域网硬件编码环境复测 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复；RD1c-1 的高 DPI 大指针、物理多屏、GDI 回退、新旧版本互通与审查修复部分待 Windows 实机补验；RD1c 键鼠注入/UIPI 提示/无人值守 PIN 与锁定及 RD2a 自建 coturn 跨网穿透待物理双机与腾讯云实机验收。RD2c（官方有限中转节点，§4.6、`RD-D19`）在 RD2a 合入且 §11 B10 拍板后开工。RD1c / RD2a 跨网实测期间的修复复核、合入前待办与实机验收清单见 §13。决策 `RD-D1`～`RD-D19` 已定稿（§2、§11）。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
@@ -466,7 +466,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 ### 5.9 资源与韧性
 
 - **按需运行**：没有会话时工作进程不运行；会话结束立即释放 GPU 编码器与采集句柄。
-- **崩溃隔离**：工作进程崩溃时会话报错，宿主机与接力不受影响，查看端可一键重连。同一编码器连续失败时，自动降到下一档编码器，并记入能力缓存。
+- **崩溃隔离**：工作进程崩溃时会话报错，宿主机与接力不受影响，查看端可一键重连。同一编码器连续失败时，自动降到下一档编码器，并记入能力缓存。工作进程内的采集编码线程意外 panic 时由 `catch_unwind` 捕获，以 `capture_internal_error` 结束会话（不会自动重建管线，是否自愈见 §13.5），不会出现画面停住却不报错的情况；panic 信息经工作进程 stderr 进入诊断日志。
 - **防休眠**：会话期间阻止宿主机休眠与息屏（Windows `SetThreadExecutionState`、macOS IOPMAssertion、Linux systemd-inhibit）。
 
 ---
@@ -827,3 +827,51 @@ flowchart LR
 | P2 | 输入通道顺序与扩展键 | `input` 与 `pointer` 是两条独立通道，彼此不保证先后 | 鼠标按键与滚轮事件自带绝对坐标；扩展键带 `KEYEVENTF_EXTENDEDKEY` | §6.1、§10.1 |
 | — | 前提核实 | `str0m` 0.26（ICE 由 `is` 0.12 实现）提供 `Candidate::server_reflexive` / `relayed`、导出 STUN 报文类型与 `ice_restart`；`desktopAccount.rs` 已有 `relayJson` 调用 `/__relay/client`；工作进程已设 Per-Monitor DPI v2 | 宿主机反射候选、RD2b 与官方凭据借用都不用换库或新建鉴权链路 | §4.4.4、§4.6.2、§10.1 |
 | — | 覆盖缺口 | 查看端中转不覆盖被控端封出站 UDP | 写明官方节点同样不覆盖，需 RD2b | §4.6.5 |
+
+---
+
+## 13. 跨网实测修复复核与后续优化（2026-12-11）
+
+RD1c / RD2a 在 Windows 实机与自建中转上实测期间连续推送了 5 个修复提交。对照 `plan/remoteDesktop` `ac0987ae` 源码逐个复核后记录如下；验证情况只写实际做过的。
+
+### 13.1 修复记录
+
+| 提交 | 问题 | 处理 | 验证情况 |
+| --- | --- | --- | --- |
+| `ac0987ae` | 采集编码线程计算帧间隔等待时两次读取已过时间，`Duration` 相减可能下溢 panic；线程退出后会话不结束，画面停住不恢复 | `minFrameInterval` 改用 `saturating_sub`；采集编码线程包 `catch_unwind`，意外中止时上报 `capture_internal_error` 并结束会话。同提交里 `duration_since` 改 `saturating_duration_since` 的几处不改变行为（标准库 `Instant::duration_since` 本就饱和） | 维护者自有环境热更新后未再观察到 panic；长时间连续运动的压力测试未做 |
+| `498b5a22` | 宿主机 `str0m` 在收到首包前计时未启动，接受 offer 时下次计时落在远期，工作进程不调用 `handleTimeout`，宿主机不主动发 ICE 连通性检测，经自建中转或防火墙时连不上；部署模板监听范围与 TLS 配置不完整 | 建会话时先推进一次 `Input::Timeout` 并排空输出；加入 STUN 反射候选后立即排空输出。模板只在内网 IP 监听与中转、无域名时 `no-tls` / `no-dtls`、容器日志输出到标准输出、收紧配置文件权限 | 维护者经自建中转实测打通；§10 RD2a 的家宽 ↔ 4G、对称 NAT、封 UDP 场景待测 |
+| `4bfecc77` | 实际帧率达不到默认 60 fps 上限（上限本身未改）；高 RTT 下控制模式虚拟光标被回传的旧位置拉回 | 编码：低延迟 VBR、软编极速档与多线程切片、按分辨率与软硬编自适应码率、输入输出缓冲池复用；采集：零整帧拷贝、按待发帧数背压；查看端：`playoutDelayHint = 0`、按 RTT 暂留本地光标坐标（220–1600 ms） | clippy、`cargo check`、`vue-tsc` 通过，审查 1 轮；实机高帧率回归待测 |
+| `e59ee560` | Windows 下 `XBUTTON` 常量导入无效致编译失败；`manager.rs` 类型推导错误 | 改用 Win32 标准常量值；修正类型推导与未用导入 | Windows x64 构建与 clippy 通过 |
+| `18d668e6` | 审查意见：清除固定 UDP 端口未生效；`input` 通道未打开即启用键鼠并隐藏本地光标；中转回退请求无法取消；横幅不区分 PIN 与建连阶段；契约声明了不会返回的 413 | 参数对齐后端 `SettingsPatch`；按 `inputChannelOpen` 门控；回退请求带 `AbortSignal` 与代次校验；拆分横幅文案、补 701 提示、删除 413 | 纯前端；`vue-tsc` 随 `4bfecc77` 通过，未单独实机 |
+
+### 13.2 复核后已处理
+
+| 级别 | 议题 | 处理 |
+| --- | --- | --- |
+| P2 | `capture_internal_error` 不在设置页会话记录的对照表里，界面显示英文原码 | `deviceLink.vue` 补「屏幕采集异常中止」 |
+| P2 | `setup.sh` 在 `chown` 失败时把含共享密钥的 `turnserver.conf` 设为 `644`，服务器上所有用户可读 | 脚本要求 root，`chown` 失败即中止，新建时以 `600` 写入后改 `640`（§4.4.6） |
+| P2 | 同类时间相减下溢缺少编译期拦截 | `codaRemoteDesktop` crate 级开启 clippy `unchecked_time_subtraction`，覆盖 `Duration - Duration` 与 `Instant - Duration` |
+| — | `ac0987ae`、`498b5a22` 提交说明只有标题 | 立项分支不改写已推送提交；本段合入 `dev` 的合并提交正文按 §13.1 补写这两个提交的行为变化、验证与限制 |
+
+### 13.3 合入前待定
+
+- **GOP**：`4bfecc77` 对硬编与软编都设 GOP = 4 × fps（至少 60 帧），连续运动时 60 fps 下约每 4 秒一个 IDR，与 §5.4「关闭周期 IDR，丢包靠限流的 PLI 恢复」不一致。按 §13.4 第 3 项的码率曲线二选一：确有必要（如某编码器默认 GOP 过短）就在 §5.4 写明原因；否则不设周期 IDR。
+- **Linux clippy 既有报错**：`cargo clippy -p coda-remote-desktop -- -D warnings` 在 Linux 上有 3 条既有报错（`input/mod.rs` 两处 `needless_return`、`worker.rs` `drop_non_drop`，均由平台桩代码触发），Windows 上不触发；合入前按平台加 `cfg` 或局部 `allow` 清掉。
+
+### 13.4 Windows 实机验收（合入 `dev` 前）
+
+| # | 项目 | 方法 | 通过标准 |
+| --- | --- | --- | --- |
+| 1 | 采集线程稳定性 | 连续变动画面（拖窗口、播视频）≥ 2 小时；中途切分辨率、锁屏再解锁、拔插显示器 | 诊断日志无 panic，画面不冻结；出现异常时恢复或以 `capture_internal_error` 结束，不出现无提示卡死 |
+| 2 | 中转连通 | 按 §10 RD2a 关键验收：家宽 ↔ 4G、被控端在对称 NAT 后、查看端封 UDP 走 TCP | 都能连上；连通性测试区分 401、701 与中转地址为内网 IP；直连成功的会话不申请中转 |
+| 3 | 帧率与码率 | release 构建（dev 档 `opt-level = 2` 不代表发布版）；硬编 / 软编 × 1080p / 1440p / 4K | 记录实际上屏帧率（`requestVideoFrameCallback`）、码率、每分钟关键帧数、宿主 CPU；静止 0 fps；GDI 回退 16 ms 节流生效 |
+| 4 | 高 RTT 光标 | 网络模拟加 100 / 300 ms RTT 与 5% 丢包，控制模式下快速移动后停下；暂留窗口内由宿主机本机移动鼠标 | 不回弹；停下后在暂留窗口内对齐；宿主机本机移动时查看端能跟上 |
+| 5 | 延迟复测 | §5.1 拍屏计时法 | 局域网 1080p60 P50 ≤ 80 ms |
+
+### 13.5 按实测结果再定
+
+1. **采集管线自愈**：当前采集线程中止即结束会话。若 §13.4 第 1 项发现偶发中止，在工作进程内重建一次采集与编码管线（强制 IDR），失败再按 §5.9 降级（硬编 → 软编、DXGI → GDI），仍失败才结束会话；不复现就不做。
+2. **中止频率**：工作进程 stderr 已经进诊断日志；需要统计时在会话审计里记 `exitReason`，不另建上报通道。
+3. **光标暂留提前结束**：暂留窗口内宿主机回传位置持续偏离本地乐观位置（宿主机本机有人或程序移动了光标）时提前结束暂留；看 §13.4 第 4 项结果决定。
+
+帧率自适应、静止补清晰、GPU 零拷贝、帧内刷新、带宽估计与抗丢包已在 §5 与 §10 RD2a、RD3 规划，不另起计划；§13.4 第 3 项的数据作为 RD3 的基线。

@@ -12,7 +12,7 @@ Coda Bot 宿主机桌面远程控制的独立媒体面工作进程 crate（Cargo
 - `stun.rs`：复用媒体 UDP 套接字的 RFC 5389 STUN Binding 轻量探测状态机，采集 `srflx` 公网反射候选用于跨网打洞。
 - `protocol.rs`：宿主机控制面与工作进程间的 stdin/stdout NDJSON 契约（`HostToWorker` / `WorkerToHost` / `ProbeResult`）、`control` DataChannel 契约（含 `PinChallenge` / `PinProof` / `PinResult` / `SetMode` / `ModeChanged`）、`input` / `pointer` 输入契约（`InputInbound` / `PointerInbound`）以及 `cursor` DataChannel 契约（`CursorOutbound`）。
 - `webrtc.rs`：基于 `str0m` sans-IO 的 WebRTC 封装，负责宿主机持久 DTLS 证书注入、双向 SHA-256 指纹恒定时间校验（`RD-D15`）、局域网 / 回环 / STUN 反射候选与按远端候选类型及凭据来源判定的 `mediaPath()`（含 `selfHostedRelay` / `officialRelay`）、H.264 RTP 推流、`abs-capture-time` 扩展头、ICE restart、`control` / `cursor` / `input` / `pointer` 四条 DataChannel 收发。
-- `worker.rs`：`--coda-remote-desktop-probe` 短生命周期能力探测与 `--coda-remote-desktop-worker` 会话主循环，包含防休眠/防息屏守卫、PIN 认证门禁（`pinVerified` 通过且指纹核对通过前严禁启动采集/推流/接收输入，60 秒 PIN 认证超时）、零整帧拷贝且背压可控（避免积压丢 P 帧触发关键帧风暴）的专用采集编码线程、8 ms 节流合并的 `pumpCursor` 泵、静止 0 fps 保证与优雅退出清理。
+- `worker.rs`：`--coda-remote-desktop-probe` 短生命周期能力探测与 `--coda-remote-desktop-worker` 会话主循环，包含防休眠/防息屏守卫、PIN 认证门禁（`pinVerified` 通过且指纹核对通过前严禁启动采集/推流/接收输入，60 秒 PIN 认证超时）、零整帧拷贝且背压可控（避免积压丢 P 帧触发关键帧风暴）的专用采集编码线程（意外 panic 经 `catch_unwind` 捕获后以 `capture_internal_error` 结束会话）、8 ms 节流合并的 `pumpCursor` 泵、静止 0 fps 保证与优雅退出清理。
 
 ## 进程入口与管道边界
 
