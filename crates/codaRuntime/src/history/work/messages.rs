@@ -285,9 +285,8 @@ fn customMessage(r: &Value) -> Option<Value> {
 
 pub(super) fn project(branch: &[&Value]) -> Vec<Value> {
     let links = Relations::new(branch);
-    let ownedBranch: Vec<Value> = branch.iter().map(|v| (*v).clone()).collect();
-    let (roomUserMetas, roomLiveIds) = crate::history::roomMessage::collectRoomIndex(&ownedBranch);
-    let danglingAckRuns = crate::history::roomMessage::danglingAckRunIds(&ownedBranch);
+    let (roomUserMetas, roomLiveIds) = crate::history::roomMessage::collectRoomIndex(branch);
+    let danglingAckRuns = crate::history::roomMessage::danglingAckRunIds(branch);
     let mut messages: Vec<Value> = Vec::new();
     let mut replyTo = None;
     // 分支按父链向前，user 锚点只会出现一次，同轮多段回复直接合并到首次出现的位置。

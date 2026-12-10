@@ -84,19 +84,17 @@ pub fn buildSidecarSlice(
     };
 
     // 新版无主持群聊（codaGroupMsg / codaGroupUser）：经 RoomMessage 适配层切片并自动过滤 tainted 发言。
-    let ownedBranch: Vec<Value> = branch.iter().map(|v| (*v).clone()).collect();
-    if crate::history::roomMessage::hasRoomMessages(&ownedBranch) {
-        let lines = crate::history::roomMessage::extractRoomMemoryLines(&ownedBranch, cursorLeafId);
-        if lines.is_empty() {
+    if crate::history::roomMessage::hasRoomMessages(branch) {
+        let lines = crate::history::roomMessage::extractRoomMemoryLines(branch, cursorLeafId);
+        let trivial = lines.iter().all(|(_, line)| {
+            line.strip_prefix("[主人]: ").is_some_and(isTrivialUserText)
+        });
+        let slice = budgetRoomLines(lines.iter().map(|(_, line)| line.as_str()));
+        if trivial || slice.is_empty() {
             return Some(SliceOutcome::NoOp {
                 endLeaf: currentLeaf,
             });
         }
-        let slice = lines
-            .into_iter()
-            .map(|(_, line)| line)
-            .collect::<Vec<_>>()
-            .join("\n");
         return Some(SliceOutcome::Ready {
             anchor: String::new(),
             slice,
@@ -131,6 +129,27 @@ pub fn buildSidecarSlice(
         slice,
         endLeaf: currentLeaf,
     })
+}
+
+/// 群聊切片与单聊同用 `maxSliceChars` 预算：从最新一行往前取，单行超长时保留尾部。
+fn budgetRoomLines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut usedChars = 0usize;
+    for line in lines.rev() {
+        let len = line.chars().count();
+        let sep = usize::from(!kept.is_empty());
+        if usedChars + sep + len > maxSliceChars {
+            if kept.is_empty() {
+                let skip = len - maxSliceChars;
+                return line.chars().skip(skip).collect();
+            }
+            break;
+        }
+        usedChars += sep + len;
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join("\n")
 }
 
 fn scanBranchMeta<'a>(branch: &[&'a Value]) -> BranchMeta<'a> {

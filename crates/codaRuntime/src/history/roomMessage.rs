@@ -242,7 +242,7 @@ pub fn truncatePreview(text: &str, maxChars: usize) -> String {
 }
 
 /// 扫描一批群聊历史行，找出没有后续终态（`memberReply`/`memberError`/`memberAborted`）的遗留 `memberAck` 的 `runId` 集合（用于重启后标「已中断」）。
-pub fn danglingAckRunIds(rows: &[Value]) -> HashSet<String> {
+pub fn danglingAckRunIds(rows: &[&Value]) -> HashSet<String> {
     let mut ackRuns = HashSet::new();
     let mut terminalRuns = HashSet::new();
     for row in rows {
@@ -262,7 +262,7 @@ pub fn danglingAckRunIds(rows: &[Value]) -> HashSet<String> {
 }
 
 /// 扫描一批群聊历史行，收集全部 `codaGroupUser` 元信息（按 `messageId` 索引）以及仍存活的消息 ID 集合。
-pub fn collectRoomIndex(rows: &[Value]) -> (HashMap<String, RoomUserMeta>, HashSet<String>) {
+pub fn collectRoomIndex(rows: &[&Value]) -> (HashMap<String, RoomUserMeta>, HashSet<String>) {
     let mut userMetas = HashMap::new();
     let mut liveIds = HashSet::new();
     for row in rows {
@@ -416,13 +416,13 @@ pub fn extractUserRowText(row: &Value) -> String {
 }
 
 /// 判断一组历史行是否包含新版 `codaGroupMsg` / `codaGroupUser` 记录。
-pub fn hasRoomMessages(rows: &[Value]) -> bool {
+pub fn hasRoomMessages(rows: &[&Value]) -> bool {
     rows.iter()
         .any(|row| parseGroupMsg(row).is_some() || parseGroupUserMeta(row).is_some())
 }
 
 /// 提取群聊记录供 `memory/slice.rs` 旁路提取使用：过滤掉 `tainted == true` 与非正文错误项。
-pub fn extractRoomMemoryLines(rows: &[Value], afterEntryId: Option<&str>) -> Vec<(String, String)> {
+pub fn extractRoomMemoryLines(rows: &[&Value], afterEntryId: Option<&str>) -> Vec<(String, String)> {
     let startIdx = match afterEntryId {
         Some(cursor) => rows
             .iter()

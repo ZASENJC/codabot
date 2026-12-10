@@ -22,8 +22,7 @@ use review::ReviewRequest;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
 
 const policyPoolMaxWorkers: usize = 4;
 const policyPoolPrewarmWorkers: usize = 3;
@@ -34,10 +33,10 @@ struct PoolState {
     max: usize,
 }
 
-/// 无状态 `PolicyWorker` 预热池：供单聊、群聊（12 人并发）与后台审查共用，避免每回合冷启线程与串行争抢。
+/// 无状态 `PolicyWorker` 预热池：供单聊、群聊（12 人并发）与后台审查共用，避免每回合冷启线程。
+/// 池满时不排队等待（调用方常在 tokio 线程上同步调用），改起一个用完即弃的临时 worker。
 struct PolicyPool {
     state: Mutex<PoolState>,
-    available: Condvar,
 }
 
 impl PolicyPool {
@@ -54,62 +53,62 @@ impl PolicyPool {
                 idle,
                 max,
             }),
-            available: Condvar::new(),
         })
     }
 
-    fn acquire(&self, cancellation: &Cancellation) -> Result<PolicyWorker> {
-        let mut state = self
-            .state
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        loop {
-            if cancellation.isCancelled() {
-                return Err(PluginError::cancelled());
-            }
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// 返回 worker 与它是否计入池容量；临时 worker 用完直接丢弃。
+    fn acquire(&self, cancellation: &Cancellation) -> Result<(PolicyWorker, bool)> {
+        if cancellation.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let pooled = {
+            let mut state = self.lock();
             if let Some(worker) = state.idle.pop() {
-                return Ok(worker);
+                return Ok((worker, true));
             }
-            if state.total < state.max {
+            let pooled = state.total < state.max;
+            if pooled {
                 state.total += 1;
-                drop(state);
-                match PolicyWorker::start() {
-                    Ok(worker) => return Ok(worker),
-                    Err(err) => {
-                        let mut state = self
-                            .state
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        state.total = state.total.saturating_sub(1);
-                        self.available.notify_one();
-                        return Err(err);
-                    }
-                }
             }
-            let (guard, _) = self
-                .available
-                .wait_timeout(state, Duration::from_millis(10))
-                .unwrap_or_else(|poison| poison.into_inner());
-            state = guard;
+            pooled
+        };
+        match PolicyWorker::start() {
+            Ok(worker) => Ok((worker, pooled)),
+            Err(err) => {
+                if pooled {
+                    let mut state = self.lock();
+                    state.total = state.total.saturating_sub(1);
+                }
+                Err(err)
+            }
         }
     }
 
-    fn release(&self, worker: PolicyWorker, healthy: bool) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if healthy {
-            state.idle.push(worker);
+    fn release(&self, worker: PolicyWorker, pooled: bool, healthy: bool) {
+        // 关闭坏掉或临时的 worker 会等它的线程退出，放在锁外，不卡住其他取用者。
+        let discard = if !pooled {
+            Some(worker)
         } else {
-            state.total = state.total.saturating_sub(1);
-            drop(worker);
-        }
-        self.available.notify_one();
+            let mut state = self.lock();
+            if healthy {
+                state.idle.push(worker);
+                None
+            } else {
+                state.total = state.total.saturating_sub(1);
+                Some(worker)
+            }
+        };
+        drop(discard);
     }
 
     fn call(&self, op: PolicyOp, payload: Value, cancellation: Cancellation) -> Result<Value> {
-        let worker = self.acquire(&cancellation)?;
+        let (worker, pooled) = self.acquire(&cancellation)?;
         let result = worker.call(op, payload, cancellation);
         let healthy = !result.as_ref().is_err_and(|e| {
             matches!(
@@ -117,7 +116,7 @@ impl PolicyPool {
                 "CANCELLED" | "CPU_LIMIT" | "MEMORY_LIMIT" | "INTERNAL"
             ) || e.message.contains("已关闭")
         });
-        self.release(worker, healthy);
+        self.release(worker, pooled, healthy);
         result
     }
 }

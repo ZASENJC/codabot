@@ -83,10 +83,7 @@ impl ThinkingStreamFilter {
                 self.leadingDone = true;
                 self.processBody(&rest, out, eof);
             } else if eof {
-                // 整段都是 vet_context 且没有后续正文，保持清空。
-                self.leadingBuf.clear();
-                self.inVetContext = false;
-                self.leadingDone = true;
+                self.finishVetWithoutBlankLine(out);
             }
             return;
         }
@@ -109,9 +106,7 @@ impl ThinkingStreamFilter {
                 self.leadingDone = true;
                 self.processBody(&rest, out, eof);
             } else if eof {
-                self.leadingBuf.clear();
-                self.inVetContext = false;
-                self.leadingDone = true;
+                self.finishVetWithoutBlankLine(out);
             }
             return;
         }
@@ -123,6 +118,26 @@ impl ThinkingStreamFilter {
         let buf = std::mem::take(&mut self.leadingBuf);
         self.leadingDone = true;
         self.processBody(&buf, out, eof);
+    }
+
+    /// 草稿段后只隔一个换行就接正文时，没有空行可切：与 `packages/bot` 的 `splitThinkingChain()` 一致，
+    /// 英文草稿行之后第一行含非 ASCII 字符的内容起算正文；找不到时整段按草稿丢弃。
+    fn finishVetWithoutBlankLine(&mut self, out: &mut String) {
+        let buf = std::mem::take(&mut self.leadingBuf);
+        self.inVetContext = false;
+        self.leadingDone = true;
+        let mut offset = 0;
+        let mut start = None;
+        for (index, line) in buf.split_inclusive('\n').enumerate() {
+            if index > 0 && !line.is_ascii() {
+                start = Some(offset);
+                break;
+            }
+            offset += line.len();
+        }
+        if let Some(start) = start {
+            self.processBody(&buf[start..], out, true);
+        }
     }
 
     fn processBody(&mut self, incoming: &str, out: &mut String, eof: bool) {

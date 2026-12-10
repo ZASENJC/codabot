@@ -1211,7 +1211,15 @@ impl TurnExecution for Execution {
                     .await
                 {
                     Ok(lease) => Some(lease),
-                    Err(crate::activity::ActivityWaitError::Cancelled) => return Ok(()),
+                    // 等同一个 Coda 在群聊里收尾时主人点了停止：这条消息还没落盘，报错让页面保留并可重发，不静默丢弃。
+                    Err(crate::activity::ActivityWaitError::Cancelled) => {
+                        return Err(TurnError {
+                            status: StatusCode::CONFLICT,
+                            message: "这个 Coda 正在群聊里执行任务，这条消息没有发出，请稍后重发"
+                                .into(),
+                            code: Some("EBUSY".into()),
+                        });
+                    }
                 }
             }
         } else {

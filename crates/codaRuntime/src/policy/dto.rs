@@ -302,7 +302,7 @@ pub struct StandingGrantCall {
     deny_unknown_fields
 )]
 pub enum PolicyInput {
-    Prompt(PromptInput),
+    Prompt(Box<PromptInput>),
     WorkPrompt(WorkPromptInput),
     SenderTools {
         sender: Sender,
