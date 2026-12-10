@@ -852,10 +852,10 @@ impl WebRtcSession {
                         if let Ok(msg) = serde_json::from_str::<InputInbound>(text) {
                             events.push(WebRtcEvent::InputMessage(msg));
                         }
-                    } else if self.pointerChannelId == Some(data.id) {
-                        if let Ok(msg) = serde_json::from_str::<PointerInbound>(text) {
-                            events.push(WebRtcEvent::PointerMessage(msg));
-                        }
+                    } else if self.pointerChannelId == Some(data.id)
+                        && let Ok(msg) = serde_json::from_str::<PointerInbound>(text)
+                    {
+                        events.push(WebRtcEvent::PointerMessage(msg));
                     }
                 }
             }

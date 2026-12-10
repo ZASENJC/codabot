@@ -8,8 +8,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, XBUTTON1, XBUTTON2,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
+
+const xButton1Data: u32 = 0x0001;
+const xButton2Data: u32 = 0x0002;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
@@ -62,10 +65,10 @@ fn mouseButtonFlags(button: MouseButtonKind, pressed: bool) -> (MOUSE_EVENT_FLAG
         (MouseButtonKind::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
         (MouseButtonKind::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
         (MouseButtonKind::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
-        (MouseButtonKind::Back, true) => (MOUSEEVENTF_XDOWN, u32::from(XBUTTON1)),
-        (MouseButtonKind::Back, false) => (MOUSEEVENTF_XUP, u32::from(XBUTTON1)),
-        (MouseButtonKind::Forward, true) => (MOUSEEVENTF_XDOWN, u32::from(XBUTTON2)),
-        (MouseButtonKind::Forward, false) => (MOUSEEVENTF_XUP, u32::from(XBUTTON2)),
+        (MouseButtonKind::Back, true) => (MOUSEEVENTF_XDOWN, xButton1Data),
+        (MouseButtonKind::Back, false) => (MOUSEEVENTF_XUP, xButton1Data),
+        (MouseButtonKind::Forward, true) => (MOUSEEVENTF_XDOWN, xButton2Data),
+        (MouseButtonKind::Forward, false) => (MOUSEEVENTF_XUP, xButton2Data),
     }
 }
 

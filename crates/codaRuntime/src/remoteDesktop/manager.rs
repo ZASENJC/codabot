@@ -14,7 +14,7 @@ use crate::{
             fingerprintsMatch, generateRandomHex16, generateRandomHex32,
         },
         settings::{
-            ManualTurnConfigInput, RemoteDesktopSettings, RemoteDesktopSettingsPatch,
+            ManualTurnConfigInput, RemoteDesktopSettingsPatch,
             SettingsHandle, buildInitialStunIceServers, buildSessionTurnIceServers,
             collectWorkerStunServers, issueTurnCredential, maxRelayAcquiresPerSession,
             parseManualTurnConfig, parseTurnConnectionString, turnCredentialRefreshLeadSecs,
@@ -2342,7 +2342,7 @@ impl RemoteDesktopManager {
         let (stored, secretToBind) = if let Some(connStr) = req
             .connectionString
             .as_deref()
-            .map(str::trim)
+            .map(|s| s.trim())
             .filter(|s| !s.is_empty())
         {
             let (srv, secret) = parseTurnConnectionString(connStr).map_err(ManagerError::bad)?;
@@ -2393,7 +2393,7 @@ impl RemoteDesktopManager {
         let (srv, secret) = if let Some(connStr) = req
             .connectionString
             .as_deref()
-            .map(str::trim)
+            .map(|s| s.trim())
             .filter(|s| !s.is_empty())
         {
             parseTurnConnectionString(connStr).map_err(ManagerError::bad)?
