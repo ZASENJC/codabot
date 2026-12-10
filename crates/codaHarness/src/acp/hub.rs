@@ -1168,26 +1168,60 @@ impl AcpHub {
             .await;
         }
         self.cancelAllPending();
-        let backgroundIds: Vec<String> = {
+        let (liveIds, runningIds, backgroundIds): (Vec<String>, Vec<String>, Vec<String>) = {
             let mut sessions = self.sessions.lock();
-            let mut ids = Vec::new();
+            let mut liveIds = Vec::new();
+            let mut runningIds = Vec::new();
+            let mut backgroundIds = Vec::new();
             for (id, state) in sessions.iter_mut() {
+                if state.conn.is_some() || state.running || state.activePrompts > 0 {
+                    liveIds.push(id.clone());
+                }
+                if state.running || state.activePrompts > 0 {
+                    runningIds.push(id.clone());
+                }
                 state.running = false;
                 state.activePrompts = 0;
                 state.startedAtMs = None;
+                state.focus = None;
                 state.replaying = false;
                 state.loaded = false;
                 state.conn = None;
                 state.clearBackground();
                 if std::mem::take(&mut state.background) {
-                    ids.push(id.clone());
+                    backgroundIds.push(id.clone());
                 }
             }
-            ids
+            (liveIds, runningIds, backgroundIds)
         };
         self.revokeAllGrants();
+        self.finishLive(&liveIds);
         for sid in backgroundIds {
             self.broadcast(backgroundEvent(sid, false));
+        }
+        if !runningIds.is_empty() {
+            let message = format!("{} 连接已断开", self.vendor.id().processLabel());
+            for sid in runningIds {
+                self.broadcast(AcpStreamEvent::TurnError {
+                    sessionId: sid.clone(),
+                    message: message.clone(),
+                    code: Some("ACP_EXITED".to_owned()),
+                });
+                self.broadcast(AcpStreamEvent::SessionUpdated {
+                    sessionId: sid,
+                    title: None,
+                    configOptions: None,
+                    commands: None,
+                    running: Some(false),
+                    usage: None,
+                    contextUsage: None,
+                    plan: None,
+                    focus: Some(String::new()),
+                    background: None,
+                    router: None,
+                    browserSessionId: None,
+                });
+            }
         }
     }
 
