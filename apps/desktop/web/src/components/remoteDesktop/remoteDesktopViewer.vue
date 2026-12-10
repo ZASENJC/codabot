@@ -562,6 +562,7 @@ const statsOpen = ref(false);
 const scaleMode = ref<"fit" | "original">("fit");
 const isFullscreen = ref(false);
 const hasVideoTrack = ref(false);
+const inputChannelOpen = ref(false);
 const sessionMode = ref<SessionMode>("viewOnly");
 const controlAllowed = ref(false);
 const hostPausedControl = ref(false);
@@ -716,8 +717,10 @@ const hideNativeCursor = computed(
   () =>
     phase.value === "connected" &&
     hasVideoTrack.value &&
+    inputChannelOpen.value &&
     sessionMode.value === "control" &&
     !hostPausedControl.value &&
+    !textPopoverOpen.value &&
     virtualCursorRendered.value,
 );
 
@@ -947,10 +950,10 @@ watch([phase, hasVideoTrack], ([nextPhase, hasTrack]) => {
 });
 
 watch(
-  [phase, hasVideoTrack, sessionMode, hostPausedControl, textPopoverOpen],
-  ([nextPhase, hasTrack, mode, paused, textOpen]) => {
+  [phase, hasVideoTrack, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen],
+  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen]) => {
     const activeControl =
-      nextPhase === "connected" && hasTrack && mode === "control" && !paused && !textOpen;
+      nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused && !textOpen;
     remoteInput.setEnabled(activeControl);
     if (!activeControl) {
       quickMenuOpen.value = false;
@@ -1091,6 +1094,7 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
   relayUpgradeQueuedAfterAnswer = false;
   relayFallbackArmed = false;
   hasVideoTrack.value = false;
+  inputChannelOpen.value = false;
   remoteDescriptionSet = false;
   hasConnectedOnce = false;
   expectedHostPinnedBeforeSession = false;
@@ -1148,7 +1152,7 @@ async function triggerRelayFallbackUpgrade(generation: number, fromFailure = fal
   const pc = peerConnection;
 
   try {
-    const relay = await acquireRemoteDesktopSessionRelay(sessionId);
+    const relay = await acquireRemoteDesktopSessionRelay(sessionId, setupAbortController?.signal);
     if (generation !== runGeneration || peerConnection !== pc || activeSessionId !== sessionId || hasConnectedOnce) {
       return;
     }
@@ -1184,7 +1188,9 @@ async function triggerRelayFallbackUpgrade(generation: number, fromFailure = fal
       failSession("获取中转凭据失败", getApiErrorMessage(cause, "无法向宿主机申请中转凭据，请重试"), true);
     }
   } finally {
-    relayAcquireInFlight = false;
+    if (generation === runGeneration) {
+      relayAcquireInFlight = false;
+    }
   }
 }
 
@@ -1939,8 +1945,14 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
 
     const inputDc = pc.createDataChannel("input", { ordered: true });
     inputChannel = inputDc;
+    inputDc.onopen = () => {
+      if (generation === runGeneration) {
+        inputChannelOpen.value = true;
+      }
+    };
     inputDc.onclose = () => {
       if (generation === runGeneration) {
+        inputChannelOpen.value = false;
         remoteInput.setEnabled(false);
       }
     };

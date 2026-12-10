@@ -150,7 +150,10 @@ export async function probeTurnUrl(
               elapsedMs: null,
               relayAddress: null,
               errorCode: lastErrorCode,
-              message: "未拿到可用中转候选：请检查安全组与 49160–49200 端口段",
+              message:
+                lastErrorCode === 701
+                  ? "连不上服务器（701）：请检查安全组与系统防火墙入站端口"
+                  : "未拿到可用中转候选：请检查安全组与 49160–49200 端口段",
             });
           }
           return;

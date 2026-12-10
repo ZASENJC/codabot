@@ -159,6 +159,7 @@ export type PendingConfirmation = {
   sessionId: string;
   accountKey: string;
   viewerFingerprint: string;
+  hostFingerprint?: string;
   selfReportedName: string;
   mode?: SessionMode;
   shortCode: string;
@@ -234,6 +235,7 @@ export type RemoteDesktopSettingsPatch = {
   routePolicy?: RoutePolicy;
   trustDays?: number;
   fixedUdpPort?: number | null;
+  clearFixedUdpPort?: boolean;
 };
 
 export type HostSettingsEvent =

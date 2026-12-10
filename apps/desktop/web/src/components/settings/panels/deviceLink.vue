@@ -1642,7 +1642,11 @@ async function saveRdFixedUdpPort(port: number | undefined | null) {
   }
   const normalized = port ?? null;
   if ((rdSettings.value?.fixedUdpPort ?? null) === normalized) return;
-  await saveRdSettings({ fixedUdpPort: normalized });
+  if (normalized === null) {
+    await saveRdSettings({ clearFixedUdpPort: true });
+  } else {
+    await saveRdSettings({ fixedUdpPort: normalized });
+  }
 }
 
 async function saveTurnByConnectionString() {

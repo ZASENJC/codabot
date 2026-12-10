@@ -10,7 +10,13 @@
         <icon-eye :size="16" />
       </span>
       <span class="bannerText">
-        {{ activeSession.mode === "control" ? "正在被远程控制" : "正在被远程查看" }}（{{ activeSession.selfReportedName || "查看端" }} · {{ activeSession.hostPausedControl ? "已暂停控制" : formatSessionModeLabel(activeSession.mode) }} · {{ formatMediaPathLabel(activeSession.mediaPath) }}）
+        <template v-if="!activeSession.connected">
+          {{ activeSession.mode === "control" ? "正在等待连接或密码验证" : "正在建立远程查看连接" }}
+        </template>
+        <template v-else>
+          {{ activeSession.mode === "control" ? "正在被远程控制" : "正在被远程查看" }}
+        </template>
+        （{{ activeSession.selfReportedName || "查看端" }} · {{ activeSession.hostPausedControl ? "已暂停控制" : formatSessionModeLabel(activeSession.mode) }} · {{ formatMediaPathLabel(activeSession.mediaPath) }}）
       </span>
       <actionButton
         v-if="activeSession.controlAllowed || activeSession.mode === 'control'"
