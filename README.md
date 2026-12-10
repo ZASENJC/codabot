@@ -43,7 +43,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 | --- | --- | --- |
 | **Coda Bot** | 全平台个人 Agent（主应用）。支持查资料、处理文件、操控浏览器、定时巡检与多角色群聊协作。 | 桌面、Android 与线上 Web（Web 提供 Coda Cloud 轻量会话与跨端接力） |
 | **Coda for Work** | 节点画布工作台与团队协作空间，串联文本/图片/视频/配音/音乐创作、TODO、在线文档、运维知识库（含审稿箱与 MCP）及调研表。 | 桌面模块（`/work`、`/workbench`、`/workspace`），支持离线 SQLite 与自建 Cloudflare Worker（`apps/workspace`）；公网 CF 一键部署待进一步验收 |
-| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪；远程 VPS 侧边栏、远程联调、中栏远程 Claude Code 视图、会话指令与外部 ACP 内核（`agy`）已默认开放（部分平台专项待实机复验） |
+| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪；远程 VPS 侧边栏、远程联调、中栏远程 Claude Code 视图、会话指令与外部 ACP 内核（`agy`、本机 DeepSeek Harness `dsh`）已默认开放（部分平台专项待实机复验） |
 | **Coda for Science** | 科研论文独立工作区：聚合公开学术信源与本地 Zotero 只读桥接、OCR 审校、多模型圆桌讨论及可溯源科研绘图。 | 桌面模块（`/science`）与 macOS arm64 独立 App 已落地；付费多模态生成与 Win / Linux 独立安装包验收中 |
 | **Coda News** | 面向 AI 编程间隙的科技/AI 资讯、早晚报刊物、三口吻按需 AI 锐评、双语对照阅读器与 Harness 脉搏守望联动。 | 桌面内置模块（`/news` 与全局右侧伴随抽屉 `Cmd/Ctrl+Shift+N`），由 `apps/news` 公开只读聚合 + 本地 SQLite/RSS 混合驱动；`askCoda` / `sendToHarness` 严格只预填不发送 |
 
@@ -237,14 +237,14 @@ bun run --cwd packages/ext/myViewer build
 | **客户端统一前端** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Vue 3 前端、自有 UI 原语、内置工具懒加载组件） |
 | **产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science）· [`packages/news`](./packages/news/readme.md)（News） |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) · [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内 Rust 宿主） |
-| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（13 个顶层 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务、新闻引擎、桌面远控媒体进程与 477 条前端登记路由） |
+| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（13 个顶层 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务、新闻引擎、桌面远控媒体进程与 509 条前端登记路由） |
 | **策略、契约与 Token** | [`packages/bot`](./packages/bot/readme.md) · [`packages/contracts`](./packages/contracts/readme.md) · [`packages/tokens`](./packages/tokens/readme.md) |
 | **插件脚手架与内置集合** | [`toolScaffold`](./packages/toolScaffold/readme.md) · [`host`](./packages/host/readme.md) · [`nodes`](./packages/nodes/readme.md) · [`ext`](./packages/ext/readme.md) · [`teams`](./packages/teams/readme.md) · [`skills`](./packages/skills/readme.md) |
 | **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md) · [`apps/relay`](./apps/relay/readme.md) · [`apps/workspace`](./apps/workspace/readme.md) · [`apps/news`](./apps/news/readme.md) · [`apps/site`](./apps/site/readme.md) · [`apps/feedback`](./apps/feedback/readme.md) · [`apps/telemetry`](./apps/telemetry/readme.md) |
 
 ### 本地开发快速开始
 
-前置环境：Git、Rust 工具链（Edition 2024）与 **Bun 1.4.4**（客户端运行时已零 Bun；Bun 用于工作区依赖与构建脚本）。各平台编译依赖及 WASM 工具要求详见 [贡献指南](./CONTRIBUTING.md)。
+前置环境：Git、Rust 工具链（Edition 2024）与 **Bun 1.4.4**（客户端运行时已零 Bun；Bun 用于工作区依赖与构建脚本）。各平台编译依赖详见 [贡献指南](./CONTRIBUTING.md)。
 
 ```sh
 git clone https://github.com/ZASENJC/codabot.git
@@ -261,7 +261,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | 命令 | 说明 |
 | --- | --- |
 | `bun run dev` | 启动 Tauri 2 单 Rust 宿主并连接 Vite 热更新 |
-| `cargo check --workspace --locked` | 检查全部 14 个 Cargo workspace 成员 |
+| `cargo check --workspace --locked` | 检查全部 15 个 Cargo workspace 成员 |
 | `cargo clippy --workspace --locked` | 运行 Rust 静态 lint 检查 |
 | `bun run typecheck` | 运行全仓 TypeScript / Vue 类型检查 |
 | `bun run build` | 组装当前平台 Tauri 应用（可设 `CODA_APP_PRODUCT` 构建独立 App） |

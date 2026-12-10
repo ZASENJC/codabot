@@ -26,4 +26,4 @@ const items = await call("fs.list", { path: { root: "workspace", relative: "" } 
 1. **实时权限取交集**：每次调用由 Rust 宿主按 `清单声明 (declared) ∩ 主人已授权 (granted) ∩ 本次调用上下文 ∩ 设备限制` 计算有效能力，绝不信任插件自报身份、路径或字符串句柄。
 2. **文件与租约（`fs.*` / `lease.*`）**：仅限具名根 + 相对路径，阻断越界、符号链接与重解析点，接入宿主唯一 `WriteQueue`；`lease.*` 不开放强制接管。
 3. **网络与凭据（`fetch.*` / `socket.*` / `secretStore`）**：仅限精确列名的公网 `https://` origin，核验全部 DNS 结果并绑定实际公网 IP，禁止重定向、私网、回环及纯 TUN Fake-IP（`198.18.0.0/15`）；内置插件单次只读例外须满足白皮书第 3.1 节全部四项条件；插件外部账号凭据存入系统钥匙串，WebSocket 鉴权帧统一经 `socket.authenticate` 在 Rust 内构造，明文令牌绝不进插件或日志。
-4. **私有存储与业务桥（`kv` / `sqlite` / `ffmpeg` / `asr` / `browser` / `routes` / `service`）**：KV 与参数化 SQLite 仅限插件私有空间；子进程与浏览器不暴露原生 shell 或任意 CDP socket；私有路由不得遮蔽 `/api`、`/v1`、`/oidc`、`/mcp`；`service` 仅转发已登记动作并继续受 `toolsForSender()` 与 `reviewToolCall()` 约束。
+4. **私有存储与业务桥（`kv` / `sqlite` / `ffmpeg` / `asr` / `browser` / `routes` / `service`）**：KV 仅限按实例隔离的私有空间，`sqlite.transaction` 已在契约中定义但原生宿主尚未实现（一律 403）；子进程与浏览器不暴露原生 shell 或任意 CDP socket；私有路由由宿主另起 `127.0.0.1:0` 监听并按每次注册的随机令牌核验，不挂在主服务路由上；`service` 仅转发已登记动作并继续受 `toolsForSender()` 与 `reviewToolCall()` 约束。

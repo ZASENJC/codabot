@@ -1,12 +1,12 @@
 # Coda for Work 协作空间工具包设计（WT0–WT4）
 
-> 状态（2026-12-09）：**WT1–WT4 已合入 `dev` 并完成本机静态验证（§9），§11 实机验收待做**。本文是「把 Coda for Work 协作空间（Workspace）的全部协作能力做成原生 Rust 工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一权威文档；协作空间本身的产品、数据模型与部署边界仍以 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 为准，接入操作以 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 为准，开放架构对齐 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)（`T-D2`～`T-D10`），本文只写工具包本身与对上述文档的修订。
+> 状态（2026-12-10）：**WT1–WT4 已合入 `dev`，编译、类型检查、`validate:inventory` 与本地 Worker 冒烟通过，§11 实机验收待做**。本文是「把 Coda for Work 协作空间（Workspace）的全部协作能力做成原生 Rust 工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一权威文档；协作空间本身的产品、数据模型与部署边界仍以 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 为准，接入操作以 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 为准，开放架构对齐 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)（`T-D2`～`T-D10`），本文只写工具包本身与对上述文档的修订。
 
 ## 1. 目标与已定决策
 
 ### 1.1 目标
 
-- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 53 条业务路由（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
+- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 53 条业务路由（另有 6 条工具包自身管理路由，共 59 条）（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
 - **开放**：同一份执行器（`crates/codaWork/src/tools.rs::executeWorkspaceTool`）经三个出口服务不同的 Agent：
   1. **内嵌 codacli**：Coda Bot、Work 浮窗 Agent 与 Harness 回合（折叠组 `workspace`）。
   2. **外部 ACP 内核**：agy 等 ACP 会话按需注入（`mcpServers`），随会话签发与吊销。
@@ -27,12 +27,6 @@
 | `WT-D8` | 授权模型 | 同 `T-D7`：外部来源凭作用域令牌 `coda_wst_`（子集、空间范围、本机目录）；ACP 授权随会话签发、只在内存、会话结束吊销；对外授权由主人在 Work 设置签发、可吊销，只存 SHA-256 摘要；全局 MCP 令牌可见本机出口的工具但没有本机目录 | §5 |
 | `WT-D9` | 不可信内容与污点 | 调研样本 / 统计 / CSV（公网受访者输入）、附件内容、待审提案（他人提交）标为不可信来源：Coda 回合记入污点，`coda_wst_` / ACP 授权会话读过后标记污点，agy 的权限卡据此去掉「总是允许」 | §7 |
 | `WT-D10` | 防漂移 | 路由→工具归类在 Rust 里穷举（无通配分支，新增路由不归类即编译失败）；`packages/contracts` 的 `validate:inventory` 逐行交叉核对路由、工具目录、`frontendApi.json`、`packages/bot`、标签、保留名单、污点、团队排除、远端 Worker、Agent scope 与本文 | §8 |
-
-### 1.3 对现行规则的修订（已随本次落到对应文档）
-
-- [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §7.2 原「12 个工具」与「任意永久删除禁止经 MCP 暴露」修订为：35 个工具以本文 §2 为准；删除 / 恢复 / 公开分享等改为「本机出口可调用、执行器每次强制主人授权卡、远端 Worker 不提供」。
-- [`harnessAcpDesign.md`](./harnessAcpDesign.md) 的 `mcpServers` 注入由「远程 VPS 工具包」扩展为按设置组合注入（`remoteToolkit` / `workspaceToolkit` 两个开关，§6）。
-- 本机 MCP 授权令牌从单前缀改为按前缀分派（`coda_hrt_` → Harness 远程工具包，`coda_wst_` → 协作空间工具包），见 `crates/codaRuntime/src/mcpServer/access.rs::addGrantAuthority`。
 
 ## 2. 工具清单与路由映射
 
@@ -141,7 +135,7 @@
 
 ### 5.1 令牌与存储
 
-- 前缀 `coda_wst_`，授权 ID `wsg_…`；对外授权存于 `<数据目录>/workspace/toolkitGrants.json`，只存 SHA-256 摘要，令牌明文只在签发响应中出现一次；最多 32 个对外授权；最近使用时间每 10 分钟落盘一次。
+- 前缀 `coda_wst_`，授权 ID `wsg_…`；本机 `/mcp` 按令牌前缀分派（`coda_hrt_` → Harness 远程工具包，`coda_wst_` → 协作空间工具包，见 `crates/codaRuntime/src/mcpServer/access.rs::addGrantAuthority`）；对外授权存于 `<数据目录>/workspace/toolkitGrants.json`，只存 SHA-256 摘要，令牌明文只在签发响应中出现一次；最多 32 个对外授权；最近使用时间每 10 分钟落盘一次。
 - ACP 授权只在内存，随会话签发（全部可授权子集、全部空间、本机目录为会话工作目录），会话关闭、Coda 停服时吊销；吊销立即中止在途调用与等待中的授权卡。
 - 签发路由 `/api/workspace/toolkit/grants/create` 要求名称（≤60 字符）、至少一个子集、`acceptRisk: true`；空间范围须为已登记空间；勾选 `files` 时必须指定存在的本机绝对目录。
 
@@ -171,7 +165,7 @@
 
 ## 6. ACP 注入
 
-- `crates/codaHarness/src/acp/inject.rs::McpInjector::issue(cwd, InjectOptions { remoteToolkit, workspaceToolkit })` 返回 `entries: Vec<Value>`；`crates/codaRuntime/src/workspaceToolkit/mod.rs::CombinedInjector` 分别向 Harness 远程工具包与协作空间工具包签发，组合 ID 统一吊销与查询污点。
+- `crates/codaHarness/src/acp/inject.rs::McpInjector::issue(cwd, InjectOptions { remoteToolkit, workspaceToolkit, browserToolkit })` 返回 `entries: Vec<Value>`；`crates/codaRuntime/src/harnessToolkit/mod.rs::CombinedInjector` 按开关分别向 Harness 远程工具包、协作空间工具包（`WorkspaceToolkit::issueAcp`，仅 `work` feature）与受控浏览器工具包签发，组合 ID 统一吊销与查询污点。
 - 设置 `AcpSettings.workspaceToolkit`（默认开启），Harness ACP 会话「+」菜单「协作空间工具包」开关；只影响之后新建或载入的会话；Work 未下载或本机 `/mcp` 端口尚未就绪时不注入。
 - 注入条目名 `coda-workspace`，为 Coda 自身可执行文件的 `--coda-mcp-stdio` 桥；`mcpServers` 是 ACP 公开协议字段，不触碰合规红线 `C-1`～`C-6`。
 
@@ -209,7 +203,7 @@
 
 **自动核对**：`bun run --cwd packages/contracts validate:inventory`（`packages/contracts/scripts/validateApiInventory.ts`）在校验路由清单格式后逐行解析 `toolCatalog.rs` 的 `tool(...)` 与 `mod.rs` 的 `routeTable` / `Op::binding()`，核对：路由表 ↔ 归类 ↔ `frontendApi.json` 完全一致；归类引用的工具都在目录里，目录工具都有路由（纯界面跳转 `openInWorkspace` 除外）；`packages/bot` 工具常量、进度文案与按风险的审查分级；桌面标签；保留名单；不可信工具都在污点来源；带卡工具都在团队排除；远端 Worker 工具 = 目录 `everywhere` 子集；Worker scope = contracts scope；contracts 子集 = Rust 可授权子集；本文登记了每个工具与每条路由。书写格式变化须同步脚本。
 
-## 9. 分期与验证
+## 9. 分期
 
 | 分期 | 内容 | 状态 |
 | --- | --- | --- |
@@ -218,15 +212,15 @@
 | WT3 | 桌面授权卡、Work 设置授权签发面板、ACP 开关、`packages/bot` 登记与标签 | 已合入 `dev` |
 | WT4 | 远端 Worker 补齐 7 个工具与 `survey:read`、公开调研页字段说明渲染、文档与防漂移核对 | 已合入 `dev` |
 
-本机静态验证结果见 §11 末尾「本机验证记录」；未在真机执行的项目一律标注待实机验证。
+已在 Linux 开发机通过：工作区 `cargo check` / `clippy`、Work 与 Harness 独立 App 特性组合编译、相关包 `typecheck`、`validate:inventory`，以及 `wrangler dev --local` 加载内嵌 bundle 的远端 `/mcp` 冒烟（7 个 scope 下 `tools/list` 为 15 个、样本不含 IP / IP 哈希 / UA、成员令牌调 `/mcp` 返回 401）。桌面 GUI、真机全流程与 `coda-desktop` 编译未执行，见 §11。
 
-## 10. 现行文档同步状态
+## 10. 远端 Worker 更新部署
 
-已同步：[`AGENTS.md`](../AGENTS.md)、[`docMap.md`](./docMap.md)、[`readme.md`](./readme.md)、[`productFamily.md`](./productFamily.md)、[`workWorkspaceDesign.md`](./workWorkspaceDesign.md)、[`workspaceMcpGuide.md`](./workspaceMcpGuide.md)、[`developerWhitepaper.md`](./developerWhitepaper.md)、[`harnessAcpDesign.md`](./harnessAcpDesign.md)、`crates/codaWork/readme.md`、`crates/codaRuntime/readme.md`、`apps/workspace/readme.md`、`packages/workbench/readme.md`。
+桌面一键部署建的 Worker 用 wrangler 更新时，须沿用一键部署的产物与配置（同一 Worker 名与 D1 / R2 绑定、`compatibility_date`、可观测性、`workers.dev` 与预览地址开关，`keep_vars`，secret 不动），以 `no_bundle` 上传 `coda_work` 内嵌的同一份 bundle、只执行 `wrangler deploy`；**不能**跑 `apps/workspace` 的 `deploy` / `migrate` 脚本：一键部署的 D1 由 `POST /api/bootstrap` 幂等建表，没有 `d1_migrations` 记录，`wrangler d1 migrations apply` 会把 `0001_init.sql` 当成未执行再跑一遍。
 
 ## 11. 实机验收清单
 
-全部**待实机验证**（2026-12-07 未在真机执行）：
+全部**待实机验证**：
 
 | # | 场景 | 预期 | 状态 |
 | --- | --- | --- | --- |
@@ -242,20 +236,3 @@
 | 10 | 公开调研页字段说明 | 有 `description` 的字段在标签下显示说明并以 `aria-describedby` 关联；联系方式按 `contactKind` 使用 email / tel 输入 | 待实机验证（需重新部署 Worker） |
 | 11 | 只给真人的接口 | 任何出口的 `tools/list` 都没有审稿、成员、邀请码、Agent Token、原始 IP、空间增删、归档相关工具 | 待实机验证 |
 | 12 | 浅色 / 深色模式下授权卡与授权面板 | 无泛黄与控件阴影外的多余装饰，文字可读 | 待实机验证 |
-
-### 本机验证记录（2026-12-07，Linux x64 开发机，只记录真实执行的结果）
-
-| 命令 | 结果 |
-| --- | --- |
-| `cargo check --workspace --exclude coda-desktop --locked --all-targets` | 通过；只有既有告警（`coda-core` 4 条、`coda-runtime` `memory/archive.rs` 1 条、`coda-harness` / `coda-work` / `coda-mobile` 未用依赖），本次改动零新增 |
-| `cargo clippy -p coda-work -p coda-runtime -p coda-harness --locked --all-targets` | 通过；本次改动涉及的文件零告警（其余告警均在未改动文件中） |
-| `cargo check -p coda-runtime --locked --no-default-features --features bot,harness` 与 `--features bot,work` | 均通过，无新增告警（Harness / Work 独立 App 的特性组合） |
-| `cargo test -p coda-work --locked` | 通过（该 crate 没有测试模块，0 项；仓库规则不新增测试模块） |
-| `cargo test -p coda-runtime --locked --lib approval` | 通过（既有 2 项） |
-| `bun run typecheck`：`packages/contracts`、`packages/bot`、`packages/workbench`、`packages/harness`、`apps/workspace`、`apps/desktop/web` | 全部通过 |
-| `bun run --cwd packages/contracts validate:inventory` | 通过：423 条路由；协作空间工具包 35 个工具、58 条路由（22 条只给真人）一致。反向核对：临时删去一条工具行标签与一条污点来源后报出 2 处不一致并以非零退出，已恢复 |
-| `wrangler dev --local`（wrangler 4.171.1，`no_bundle` 直接加载 `coda_work` 内嵌的 `coda_bundler` 产物，本地临时 D1 / R2） | 通过：`/api/bootstrap` 初始化；调研保存后 `description` / `contactKind` / `acceptedMimes` / `maxFileBytes` 留在 `schemaJson`；公开页 `/f/<slug>` 渲染 3 处 `fieldHint` 与 `aria-describedby`，联系方式为 `type="email"`，开启附件时文件输入带 `accept`；签发含 `survey:read` 的 Agent Token，全部 7 个 scope 时远端 `/mcp` `tools/list` 为 15 个；新增只读工具逐个调用成功（不存在的 `docId` 正确报错）；`workspaceSurveyRead` 不含 `introJson` / `turnstileSiteKey`；公开提交一条样本后 `workspaceSurveyResponses` 只返回 `id`、`answers`、`isInvalid`、`submitterCountry`、`submittedAt`，不含 IP、IP 哈希与 UA；成员令牌直接调 `/mcp` 返回 401 |
-
-自建 Worker 的更新部署须沿用一键部署的产物与配置（同一 Worker 名与 D1 / R2 绑定、`compatibility_date`、可观测性、`workers.dev` 与预览地址开关，`keep_vars`，secret 不动），并且**不能**跑 `apps/workspace` 的 `deploy` / `migrate` 脚本：一键部署的 D1 由 `POST /api/bootstrap` 幂等建表，没有 `d1_migrations` 记录，`wrangler d1 migrations apply` 会把 `0001_init.sql` 当成未执行再跑一遍。
-
-未执行：桌面 GUI 与真机全流程（§11 表中各项）、`coda-desktop` 编译（开发机缺 GTK）。编译、类型检查与本地 Worker 冒烟通过不等于真机功能验证通过。

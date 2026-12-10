@@ -27,7 +27,7 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：桌面与安卓客户端共用的 Rust 宿主（`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`），以及线上 Web 的浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`）。客户端经在线身份服务公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）读取本服务地址。
+- **调用方**：桌面与安卓客户端共用的 Rust 宿主（`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`），以及线上 Web 的浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`）。客户端经在线身份服务公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）读取本服务地址：`mode = worker` 时连本 Worker；`mode = server` 时改连服务端提供的同一套 `/__relay/*` 接口（桌面与线上 Web 用工作台同源地址，iOS 用 `relay.origin`，缺省为 SSO 同源），不经本 Worker。
 - **出站**：只访问配置的 `SSO_ORIGIN`（公钥与实时核验）和 `WORKBENCH_ORIGIN`（浏览器票据续签），都是固定 HTTPS 根地址，不跟随重定向。
 - **依赖**：无 `@coda/*` 包，本目录不设 `package.json`，只用 Cloudflare Workers 运行时与 Web Crypto。与仓库内其他应用源码互不导入，只经 HTTP / WebSocket 交互。
 - **不做的事**：不保存任何工程内容，请求与响应只在内存中按帧转发；不签发令牌或浏览器票据。
@@ -49,4 +49,4 @@
 
 - [跨端接力](../../docs/crossDeviceHandoff.md)
 - [模块边界](../../docs/moduleBoundaries.md)
-- [宿主机桌面远程控制立项设计（规划中）](../../docs/remoteDesktopDesign.md)（远控信令作为宿主机 `/api/remoteDesktop/*` 路由经现有请求转发，不改中继协议、不承载视频流）
+- [宿主机桌面远程控制立项设计](../../docs/remoteDesktopDesign.md)（远控信令作为宿主机 `/api/remoteDesktop/*` 路由经现有请求转发，不改中继协议、不承载视频流）
