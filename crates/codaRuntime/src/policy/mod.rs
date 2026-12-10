@@ -177,14 +177,6 @@ impl BotPolicy {
         })
     }
 
-    /// 创建独立隔离的单/多 worker 池（仅供需要隔离生命周期的测试使用）。
-    #[cfg(test)]
-    pub fn startIsolated(workers: usize) -> Result<Self> {
-        Ok(Self {
-            pool: Arc::new(PolicyPool::new(workers, workers)?),
-        })
-    }
-
     fn invoke(&self, op: PolicyOp, payload: Value, cancellation: &Cancellation) -> Result<Value> {
         ensureActive(cancellation)?;
         let output = self.pool.call(op, payload, cancellation.clone())?;
