@@ -259,7 +259,11 @@ impl HostStore {
         }
         file.hosts.remove(index);
         self.write(hostsFile, &file).await?;
-        self.knownRemoveLocked(&record.host, record.port).await
+        let key = knownKey(&record.host, record.port);
+        if !file.hosts.iter().any(|r| knownKey(&r.host, r.port) == key) {
+            self.knownRemoveLocked(&record.host, record.port).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn knownGet(&self, host: &str, port: u16) -> Result<Option<KnownEntry>, RemoteError> {
