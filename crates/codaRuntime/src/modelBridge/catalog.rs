@@ -83,20 +83,34 @@ fn reasoningLevels(item: &Value) -> Vec<Value> {
     levels.into_iter().map(|level| json!({ "id": level.to_string(), "name": levelName(level) })).collect()
 }
 
+/// 新会话的默认思考档：有 `medium` 用 `medium`，否则取可调档位（不含 `off`）的中间一档。
+/// 不声明默认档时 dsh 的默认是「Provider default」（空值），模型桥不带强度，Claude 等模型就完全不思考。
+fn defaultReasoning(levels: &[Value]) -> Option<String> {
+    let ids: Vec<&str> = levels.iter().filter_map(|level| level["id"].as_str()).filter(|id| *id != "off").collect();
+    if ids.contains(&"medium") {
+        return Some("medium".to_owned());
+    }
+    ids.get(ids.len() / 2).map(|id| (*id).to_owned())
+}
+
 /// 账号模型的图片能力与 `ModelAuthority::resolve` 一致（恒支持）；自定义模型只认目录里声明的 `vision`（目前只有 Magpie 会声明）。
 fn modelJson(item: &Value, id: &str, custom: bool) -> Value {
     let vision = !custom || item["vision"] == true;
     let window = item["contextWindow"].as_u64().unwrap_or(262144);
     let maxTokens = item["maxOutputTokens"].as_u64().unwrap_or(32768).min(window);
     let name = item["label"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+    let levels = reasoningLevels(item);
     let mut model = json!({
         "id": id,
         "name": name,
         "inputModalities": if vision { json!(["text", "image"]) } else { json!(["text"]) },
         "contextWindow": window,
         "maxTokens": maxTokens,
-        "reasoningLevels": reasoningLevels(item),
+        "reasoningLevels": levels,
     });
+    if let Some(level) = defaultReasoning(&levels) {
+        model["defaultReasoning"] = json!(level);
+    }
     if let Some(label) = item["providerLabel"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         model["description"] = json!(label);
     }
