@@ -248,7 +248,7 @@
       </template>
 
       <template v-if="isDesktop && !isStandaloneApp">
-        <div class="settingSubTitle">远程控制</div>
+        <div class="settingSubTitle">远程控制 · 基础</div>
 
         <inlineAlert
           v-if="rdSettings?.hostIdentityError"
@@ -270,7 +270,7 @@
           <div class="settingRowText">
             <div id="rdEnabledTitle" class="settingRowTitle">启用远程控制</div>
             <div class="settingRowDesc">
-              {{ rdSettings?.supported === false ? "当前系统环境暂不支持作为远程控制宿主机。" : "默认关闭。开启后允许同账号接力设备查看本机桌面（当前仅查看模式），每次新设备连接须经本机 6 位短码确认。" }}
+              {{ rdSettings?.supported === false ? "当前系统环境暂不支持作为远程控制宿主机。" : "默认关闭。开启后允许同账号接力设备查看或经授权控制本机桌面，每次新设备连接须经本机 6 位短码确认。" }}
             </div>
           </div>
           <div class="settingRowControl">
@@ -281,97 +281,6 @@
               aria-label="启用远程控制"
               @change="value => saveRdSettings({ enabled: value })"
             />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="rdPublicStunTitle">
-          <div class="settingRowText">
-            <div id="rdPublicStunTitle" class="settingRowTitle">使用公共 STUN 服务器</div>
-            <div class="settingRowDesc">
-              使用公共 STUN（如 <code class="codeText" dir="ltr">stun.cloudflare.com:3478</code>）会向该服务暴露本机公网 IP；关闭后仅使用局域网候选与自建服务器。
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <toggleSwitch
-              :modelValue="rdSettings?.publicStunEnabled ?? true"
-              :loading="rdSaving"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-              aria-label="使用公共 STUN 服务器"
-              @change="value => saveRdSettings({ publicStunEnabled: value })"
-            />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="rdRoutePolicyTitle">
-          <div class="settingRowText">
-            <div id="rdRoutePolicyTitle" class="settingRowTitle">选路策略</div>
-            <div class="settingRowDesc">自动优先尝试局域网与直连，不可达时回退自建中转。</div>
-          </div>
-          <div class="settingRowControl">
-            <segmentedRadio
-              :modelValue="rdSettings?.routePolicy ?? 'auto'"
-              :options="routePolicyOptions"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-              aria-label="选路策略"
-              @change="value => saveRdSettings({ routePolicy: value })"
-            />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="rdTrustDaysTitle">
-          <div class="settingRowText">
-            <div id="rdTrustDaysTitle" class="settingRowTitle">设备信任有效期（天）</div>
-            <div class="settingRowDesc">在本机确认窗选择「允许并信任此设备」时的有效天数（1–365 天，默认 30 天）。</div>
-          </div>
-          <div class="settingRowControl">
-            <numberInput
-              v-model="rdTrustDays"
-              :min="1"
-              :max="365"
-              :precision="0"
-              controlsPosition="right"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
-              aria-label="设备信任有效期（天）"
-              @change="value => saveRdTrustDays(value)"
-            />
-          </div>
-        </div>
-
-        <div class="settingRow" aria-labelledby="rdIdentityTitle">
-          <div class="settingRowText">
-            <div id="rdIdentityTitle" class="settingRowTitle">本机身份指纹</div>
-            <div class="settingRowDesc">
-              <template v-if="rdSettings?.hostFingerprint">
-                <tooltipHint :content="rdSettings.hostFingerprint" placement="top">
-                  <code class="codeText" dir="ltr">{{ formatFingerprintShort(rdSettings.hostFingerprint) }}</code>
-                </tooltipHint>
-              </template>
-              <template v-else>
-                尚未生成，启用远程控制或首次建连时自动创建。
-              </template>
-            </div>
-          </div>
-          <div class="settingRowControl">
-            <actionButton
-              v-if="rdSettings?.hostFingerprint"
-              size="medium"
-              compactTouch
-              :disabled="rdBusy"
-              @click="copyConnectionInfo(rdSettings.hostFingerprint)"
-            >
-              复制
-            </actionButton>
-            <actionButton
-              variant="danger"
-              size="medium"
-              compactTouch
-              :loading="rdRotating"
-              :disabled="!rdSettings || rdBusy"
-              @click="rotateRdHostIdentity"
-            >
-              <icon-rotate-clockwise v-if="!rdRotating" :size="16" aria-hidden="true" />
-              <span>重置宿主机证书</span>
-            </actionButton>
           </div>
         </div>
 
@@ -417,46 +326,356 @@
           </div>
         </div>
 
-        <div class="settingRow" aria-labelledby="rdAuditTitle">
+        <div class="settingSubTitle">自建服务器（可选）</div>
+
+        <inlineAlert
+          v-if="rdSettings?.selfHostedServer?.configured && rdSettings?.publicStunEnabled"
+          class="rdAlert"
+          type="info"
+          showIcon
+          title="已有自建服务器，可在下方「高级」中关闭公共 STUN 以免向第三方暴露公网 IP。"
+        />
+
+        <div class="settingRow" aria-labelledby="rdSelfHostedTitle">
           <div class="settingRowText">
-            <div id="rdAuditTitle" class="settingRowTitle">会话审计记录</div>
+            <div id="rdSelfHostedTitle" class="settingRowTitle rdItemTitle">
+              <span>自建 TURN 连接串</span>
+              <span v-if="rdSettings?.selfHostedServer?.configured" class="settingTag">
+                {{ rdSettings.selfHostedServer.hasSecret ? "密钥已保存" : "缺少密钥" }}
+              </span>
+            </div>
             <div class="settingRowDesc">
-              仅记录连接时间、路径、模式与证书指纹，不记录画面与键入内容。{{ rdAuditList.length ? "" : "暂无会话记录。" }}
+              <template v-if="rdSettings?.selfHostedServer?.configured">
+                当前服务器：<code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.port }}</code>
+                <template v-if="rdSettings.selfHostedServer.tlsPort">
+                  · TLS <code class="codeText" dir="ltr">{{ rdSettings.selfHostedServer.tlsHost || rdSettings.selfHostedServer.host }}:{{ rdSettings.selfHostedServer.tlsPort }}</code>
+                </template>
+                （连接串与共享密钥仅存本机钥匙串）。
+              </template>
+              <template v-else>
+                局域网或可打洞网络无需配置；跨网直连失败时自动回退自建 TURN（查看端零配置）。如何搭建见 <code class="codeText" dir="ltr">deploy/selfHostedTurn/readme.md</code>。
+              </template>
             </div>
           </div>
           <div class="settingRowControl">
+            <textInput
+              v-model="rdTurnConnectionString"
+              class="urlInput"
+              dir="ltr"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+              placeholder="coda-turn://<共享密钥>@<公网IP>:3478"
+              aria-label="自建 TURN 连接串"
+            />
             <actionButton
-              v-if="rdAuditList.length"
+              variant="ink"
+              size="medium"
+              compactTouch
+              :loading="rdTurnSaving"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting || !rdTurnConnectionString.trim()"
+              @click="saveTurnByConnectionString"
+            >
+              保存
+            </actionButton>
+            <actionButton
+              variant="secondary"
+              size="medium"
+              compactTouch
+              :loading="rdTurnTesting"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy || (!rdTurnConnectionString.trim() && !rdSettings.selfHostedServer?.configured)"
+              @click="runTurnConnectivityTest(false)"
+            >
+              测试
+            </actionButton>
+            <actionButton
+              v-if="rdSettings?.selfHostedServer?.configured"
               variant="danger"
               size="medium"
               compactTouch
-              :loading="rdClearingAudit"
-              :disabled="rdBusy"
-              @click="clearRdAudit"
+              :disabled="rdBusy || rdTurnTesting"
+              @click="clearTurnConfig"
             >
-              <icon-trash v-if="!rdClearingAudit" :size="16" aria-hidden="true" />
-              <span>清除记录</span>
+              清除
             </actionButton>
           </div>
         </div>
-        <div v-for="entry in rdAuditList" :key="entry.id" class="settingRow">
+
+        <div v-for="probe in rdTurnProbeResults" :key="`${probe.transport}-${probe.url}`" class="settingRow">
           <div class="settingRowText">
             <div class="settingRowTitle rdItemTitle">
-              <span>{{ entry.selfReportedDeviceName || "未命名设备" }}</span>
-              <span class="selfReportedTag">自报</span>
-              <span class="settingTag">{{ formatRdOutcome(entry.outcome) }}</span>
+              <span class="settingTag">{{ probe.transport.toUpperCase() }}</span>
+              <span :class="['turnProbeOutcome', probe.outcome]">{{ formatTurnProbeOutcome(probe.outcome) }}</span>
             </div>
             <div class="settingRowDesc">
-              {{ formatRdTimestamp(entry.startedAt) }} · {{ formatSessionModeLabel(entry.mode) }} · {{ formatMediaPathLabel(entry.mediaPath) }} · 时长 {{ formatRdDuration(entry.durationMs) }}
-            </div>
-            <div class="settingRowDesc">
-              指纹：
-              <tooltipHint :content="entry.viewerFingerprint" placement="top">
-                <code class="codeText" dir="ltr">{{ formatFingerprintShort(entry.viewerFingerprint) }}</code>
-              </tooltipHint>
+              <code class="codeText" dir="ltr">{{ probe.url }}</code> · {{ probe.message }}
             </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          class="settingRow settingActionRow"
+          :aria-expanded="rdAdvancedOpen"
+          @click="rdAdvancedOpen = !rdAdvancedOpen"
+        >
+          <div class="settingRowText">
+            <div class="settingRowTitle">高级</div>
+            <div class="settingRowDesc">公共 STUN 开关、选路策略、固定 UDP 端口、手动 TURN 参数与审计记录。</div>
+          </div>
+          <div class="settingRowControl">
+            <icon-chevron-right class="chevronIcon" :class="{ expanded: rdAdvancedOpen }" :size="16" aria-hidden="true" />
+          </div>
+        </button>
+
+        <template v-if="rdAdvancedOpen">
+          <div class="settingRow" aria-labelledby="rdPublicStunTitle">
+            <div class="settingRowText">
+              <div id="rdPublicStunTitle" class="settingRowTitle">使用公共 STUN 服务器</div>
+              <div class="settingRowDesc">
+                使用公共 STUN（如 <code class="codeText" dir="ltr">stun.cloudflare.com:3478</code>）会向该服务暴露本机公网 IP；关闭后仅使用局域网候选与自建服务器。
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <toggleSwitch
+                :modelValue="rdSettings?.publicStunEnabled ?? true"
+                :loading="rdSaving"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="使用公共 STUN 服务器"
+                @change="value => saveRdSettings({ publicStunEnabled: value })"
+              />
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdRoutePolicyTitle">
+            <div class="settingRowText">
+              <div id="rdRoutePolicyTitle" class="settingRowTitle">选路策略</div>
+              <div class="settingRowDesc">自动优先尝试局域网与直连，5 秒未通或失败时申请自建中转；「仅中转」隐藏直连地址。</div>
+            </div>
+            <div class="settingRowControl">
+              <segmentedRadio
+                :modelValue="rdSettings?.routePolicy ?? 'auto'"
+                :options="routePolicyOptions"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="选路策略"
+                @change="value => saveRdSettings({ routePolicy: value })"
+              />
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdFixedPortTitle">
+            <div class="settingRowText">
+              <div id="rdFixedPortTitle" class="settingRowTitle">固定 UDP 端口（可选）</div>
+              <div class="settingRowDesc">仅调试或严格防火墙穿透时填写（1024–65535），留空则每次随机分配端口。</div>
+            </div>
+            <div class="settingRowControl">
+              <numberInput
+                v-model="rdFixedUdpPort"
+                :min="1024"
+                :max="65535"
+                :precision="0"
+                controlsPosition="right"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="固定 UDP 端口"
+              />
+              <actionButton
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                @click="saveRdFixedUdpPort(rdFixedUdpPort)"
+              >
+                应用
+              </actionButton>
+              <actionButton
+                v-if="rdSettings?.fixedUdpPort"
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy"
+                @click="saveRdFixedUdpPort(null)"
+              >
+                改回随机
+              </actionButton>
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdTrustDaysTitle">
+            <div class="settingRowText">
+              <div id="rdTrustDaysTitle" class="settingRowTitle">设备信任有效期（天）</div>
+              <div class="settingRowDesc">在本机确认窗选择「允许并信任此设备」时的有效天数（1–365 天，默认 30 天）。</div>
+            </div>
+            <div class="settingRowControl">
+              <numberInput
+                v-model="rdTrustDays"
+                :min="1"
+                :max="365"
+                :precision="0"
+                controlsPosition="right"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+                aria-label="设备信任有效期（天）"
+                @change="value => saveRdTrustDays(value)"
+              />
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdIdentityTitle">
+            <div class="settingRowText">
+              <div id="rdIdentityTitle" class="settingRowTitle">本机身份指纹</div>
+              <div class="settingRowDesc">
+                <template v-if="rdSettings?.hostFingerprint">
+                  <tooltipHint :content="rdSettings.hostFingerprint" placement="top">
+                    <code class="codeText" dir="ltr">{{ formatFingerprintShort(rdSettings.hostFingerprint) }}</code>
+                  </tooltipHint>
+                </template>
+                <template v-else>
+                  尚未生成，启用远程控制或首次建连时自动创建。
+                </template>
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <actionButton
+                v-if="rdSettings?.hostFingerprint"
+                size="medium"
+                compactTouch
+                :disabled="rdBusy"
+                @click="copyConnectionInfo(rdSettings.hostFingerprint)"
+              >
+                复制
+              </actionButton>
+              <actionButton
+                variant="danger"
+                size="medium"
+                compactTouch
+                :loading="rdRotating"
+                :disabled="!rdSettings || rdBusy"
+                @click="rotateRdHostIdentity"
+              >
+                <icon-rotate-clockwise v-if="!rdRotating" :size="16" aria-hidden="true" />
+                <span>重置宿主机证书</span>
+              </actionButton>
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdManualTurnTitle">
+            <div class="settingRowText">
+              <div id="rdManualTurnTitle" class="settingRowTitle">分别填写自建 TURN 参数</div>
+              <div class="settingRowDesc">适用于未使用一键脚本连接串时手动填写主机、端口与共享密钥（密钥留空则沿用已保存值）。</div>
+            </div>
+            <div class="settingRowControl rdManualGrid">
+              <textInput
+                v-model="rdManualTurn.host"
+                class="manualInputWide"
+                dir="ltr"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                placeholder="公网 IP 或域名"
+                aria-label="TURN 主机"
+              />
+              <numberInput
+                v-model="rdManualTurn.port"
+                :min="1"
+                :max="65535"
+                :precision="0"
+                controlsPosition="right"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                aria-label="TURN 端口"
+              />
+              <textInput
+                v-model="rdManualTurn.tlsHost"
+                class="manualInputWide"
+                dir="ltr"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                placeholder="TLS 域名（可选）"
+                aria-label="TURN TLS 主机"
+              />
+              <numberInput
+                v-model="rdManualTurn.tlsPort"
+                :min="1"
+                :max="65535"
+                :precision="0"
+                controlsPosition="right"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                aria-label="TURN TLS 端口"
+              />
+              <toggleSwitch
+                :modelValue="rdManualTurn.tcpEnabled"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                aria-label="启用 TCP TURN"
+                @change="value => (rdManualTurn.tcpEnabled = value)"
+              />
+              <textInput
+                v-model="rdManualTurn.secret"
+                type="password"
+                class="manualInputWide"
+                dir="ltr"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting"
+                :placeholder="rdSettings?.selfHostedServer?.hasSecret ? '已保存（留空保留）' : '64 位十六进制密钥'"
+                aria-label="TURN 共享密钥"
+              />
+              <actionButton
+                variant="ink"
+                size="medium"
+                compactTouch
+                :loading="rdTurnSaving"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || rdTurnTesting || !rdManualTurn.host.trim()"
+                @click="saveManualTurnSettings"
+              >
+                保存手动配置
+              </actionButton>
+              <actionButton
+                variant="secondary"
+                size="medium"
+                compactTouch
+                :loading="rdTurnTesting"
+                :disabled="!rdSettings || !rdSettings.supported || rdBusy || !rdManualTurn.host.trim()"
+                @click="runTurnConnectivityTest(true)"
+              >
+                测试手动输入
+              </actionButton>
+            </div>
+          </div>
+
+          <div class="settingRow" aria-labelledby="rdAuditTitle">
+            <div class="settingRowText">
+              <div id="rdAuditTitle" class="settingRowTitle">会话审计记录</div>
+              <div class="settingRowDesc">
+                仅记录连接时间、路径、模式与证书指纹，不记录画面与键入内容。{{ rdAuditList.length ? "" : "暂无会话记录。" }}
+              </div>
+            </div>
+            <div class="settingRowControl">
+              <actionButton
+                v-if="rdAuditList.length"
+                variant="danger"
+                size="medium"
+                compactTouch
+                :loading="rdClearingAudit"
+                :disabled="rdBusy"
+                @click="clearRdAudit"
+              >
+                <icon-trash v-if="!rdClearingAudit" :size="16" aria-hidden="true" />
+                <span>清除记录</span>
+              </actionButton>
+            </div>
+          </div>
+          <div v-for="entry in rdAuditList" :key="entry.id" class="settingRow">
+            <div class="settingRowText">
+              <div class="settingRowTitle rdItemTitle">
+                <span>{{ entry.selfReportedDeviceName || "未命名设备" }}</span>
+                <span class="selfReportedTag">自报</span>
+                <span class="settingTag">{{ formatRdOutcome(entry.outcome) }}</span>
+              </div>
+              <div class="settingRowDesc">
+                {{ formatRdTimestamp(entry.startedAt) }} · {{ formatSessionModeLabel(entry.mode) }} · {{ formatMediaPathLabel(entry.mediaPath) }}
+                <template v-if="entry.relayBytes && entry.relayBytes > 0"> · 中转 {{ formatRelayBytesLabel(entry.relayBytes) }}</template>
+                · 时长 {{ formatRdDuration(entry.durationMs) }}
+              </div>
+              <div class="settingRowDesc">
+                指纹：
+                <tooltipHint :content="entry.viewerFingerprint" placement="top">
+                  <code class="codeText" dir="ltr">{{ formatFingerprintShort(entry.viewerFingerprint) }}</code>
+                </tooltipHint>
+              </div>
+            </div>
+          </div>
+        </template>
       </template>
 
       <div v-if="hostCapabilities.desktopAccount || isDesktop" class="settingSubTitle">配对连接</div>
@@ -738,16 +957,24 @@ import {
   fetchRemoteDesktopSettings,
   formatFingerprintShort,
   formatMediaPathLabel,
+  formatRelayBytesLabel,
   formatSessionModeLabel,
   getApiErrorMessage,
   revokeTrustedDevice,
   rotateHostIdentity,
+  saveRemoteDesktopTurn,
+  testRemoteDesktopTurn,
   updateRemoteDesktopSettings,
   type RemoteDesktopSettingsPatch,
   type RemoteDesktopSettingsView,
   type RoutePolicy,
   type TrustedDevice,
 } from "@/components/remoteDesktop/remoteDesktopApi";
+import {
+  probeAllTurnTransports,
+  type TurnProbeOutcome,
+  type TurnTransportProbeResult,
+} from "@/components/remoteDesktop/turnConnectivityTest";
 import {
   applyHostSettingsView,
   hostEventsRevision,
@@ -1150,15 +1377,57 @@ const routePolicyOptions: readonly SegmentedRadioOption<RoutePolicy>[] = [
 ];
 const rdSettings = ref<RemoteDesktopSettingsView>();
 const rdTrustDays = ref(30);
+const rdFixedUdpPort = ref<number | undefined>(undefined);
+const rdAdvancedOpen = ref(false);
+const rdTurnConnectionString = ref("");
+const rdTurnSaving = ref(false);
+const rdTurnTesting = ref(false);
+const rdTurnProbeResults = ref<TurnTransportProbeResult[]>([]);
+const rdManualTurn = reactive({
+  host: "",
+  port: 3478,
+  tlsHost: "",
+  tlsPort: undefined as number | undefined,
+  tcpEnabled: true,
+  secret: "",
+});
 const rdLoading = ref(false);
 const rdSaving = ref(false);
 const rdRotating = ref(false);
 const rdRevoking = ref(false);
 const rdClearingAudit = ref(false);
 const rdError = ref("");
-const rdBusy = computed(() => rdLoading.value || rdSaving.value || rdRotating.value || rdRevoking.value || rdClearingAudit.value);
+const rdBusy = computed(
+  () =>
+    rdLoading.value ||
+    rdSaving.value ||
+    rdTurnSaving.value ||
+    rdRotating.value ||
+    rdRevoking.value ||
+    rdClearingAudit.value,
+);
 const rdAuditList = computed(() => [...(rdSettings.value?.audit ?? [])].sort((a, b) => b.startedAt - a.startedAt));
 let rdController: AbortController | undefined;
+
+function syncTurnFormFromSettings(view: RemoteDesktopSettingsView) {
+  rdTrustDays.value = view.trustDays || 30;
+  rdFixedUdpPort.value = view.fixedUdpPort ?? undefined;
+  const srv = view.selfHostedServer;
+  if (srv?.configured) {
+    rdManualTurn.host = srv.host ?? "";
+    rdManualTurn.port = srv.port ?? 3478;
+    rdManualTurn.tlsHost = srv.tlsHost ?? "";
+    rdManualTurn.tlsPort = srv.tlsPort ?? undefined;
+    rdManualTurn.tcpEnabled = srv.tcpEnabled ?? true;
+  } else {
+    rdManualTurn.host = "";
+    rdManualTurn.port = 3478;
+    rdManualTurn.tlsHost = "";
+    rdManualTurn.tlsPort = undefined;
+    rdManualTurn.tcpEnabled = true;
+  }
+  rdManualTurn.secret = "";
+}
 
 function openCurrentRelayRemoteDesktop() {
   if (isStandaloneApp || mobileConnection.value.kind !== "relay") return;
@@ -1181,7 +1450,7 @@ async function loadRemoteDesktopSettings(quiet = false) {
     const view = await fetchRemoteDesktopSettings(request.signal);
     if (request.signal.aborted) return;
     rdSettings.value = view;
-    rdTrustDays.value = view.trustDays || 30;
+    syncTurnFormFromSettings(view);
     applyHostSettingsView(view);
   } catch (cause) {
     if (!request.signal.aborted && !quiet) {
@@ -1199,12 +1468,12 @@ async function saveRdSettings(patch: RemoteDesktopSettingsPatch) {
   try {
     const updated = await updateRemoteDesktopSettings(patch);
     rdSettings.value = updated;
-    rdTrustDays.value = updated.trustDays || 30;
+    syncTurnFormFromSettings(updated);
     applyHostSettingsView(updated);
   } catch (cause) {
     rdError.value = getApiErrorMessage(cause, "保存远程控制设置失败");
     toast.error(rdError.value);
-    if (rdSettings.value) rdTrustDays.value = rdSettings.value.trustDays || 30;
+    if (rdSettings.value) syncTurnFormFromSettings(rdSettings.value);
   } finally {
     rdSaving.value = false;
   }
@@ -1221,6 +1490,145 @@ async function saveRdTrustDays(value: number | undefined) {
   }
   if (rdSettings.value && value === rdSettings.value.trustDays) return;
   await saveRdSettings({ trustDays: value });
+}
+
+async function saveRdFixedUdpPort(port: number | undefined | null) {
+  if (rdBusy.value) return;
+  if (port !== null && port !== undefined) {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      toast.warning("固定 UDP 端口须在 1024–65535 之间");
+      return;
+    }
+  }
+  const normalized = port ?? null;
+  if ((rdSettings.value?.fixedUdpPort ?? null) === normalized) return;
+  await saveRdSettings({ fixedUdpPort: normalized });
+}
+
+async function saveTurnByConnectionString() {
+  const conn = rdTurnConnectionString.value.trim();
+  if (!conn || rdBusy.value || rdTurnTesting.value) return;
+  rdTurnSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopTurn({ connectionString: conn });
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    rdTurnConnectionString.value = "";
+    rdTurnProbeResults.value = [];
+    applyHostSettingsView(updated);
+    toast.success("已保存自建 TURN 服务器配置（共享密钥已存入系统钥匙串）");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "保存自建 TURN 连接串失败");
+    toast.error(rdError.value);
+  } finally {
+    rdTurnSaving.value = false;
+  }
+}
+
+async function saveManualTurnSettings() {
+  const host = rdManualTurn.host.trim();
+  if (!host || rdBusy.value || rdTurnTesting.value) return;
+  rdTurnSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopTurn({
+      host,
+      port: rdManualTurn.port || 3478,
+      tlsHost: rdManualTurn.tlsHost.trim() || undefined,
+      tlsPort: rdManualTurn.tlsPort || undefined,
+      tcpEnabled: rdManualTurn.tcpEnabled,
+      secret: rdManualTurn.secret.trim() || undefined,
+    });
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    rdTurnProbeResults.value = [];
+    applyHostSettingsView(updated);
+    toast.success("已保存手动自建 TURN 配置");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "保存手动自建 TURN 配置失败");
+    toast.error(rdError.value);
+  } finally {
+    rdTurnSaving.value = false;
+  }
+}
+
+async function clearTurnConfig() {
+  if (rdBusy.value || rdTurnTesting.value) return;
+  try {
+    await confirmDialog.confirm(
+      "确定清除自建 TURN 服务器配置并从系统钥匙串删除共享密钥吗？",
+      "清除自建服务器",
+      { confirmButtonText: "确认清除", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
+    );
+  } catch {
+    return;
+  }
+  rdTurnSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await saveRemoteDesktopTurn({ clear: true });
+    rdSettings.value = updated;
+    syncTurnFormFromSettings(updated);
+    rdTurnConnectionString.value = "";
+    rdTurnProbeResults.value = [];
+    applyHostSettingsView(updated);
+    toast.success("已清除自建 TURN 服务器配置");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "清除自建 TURN 配置失败");
+    toast.error(rdError.value);
+  } finally {
+    rdTurnSaving.value = false;
+  }
+}
+
+async function runTurnConnectivityTest(fromManualForm: boolean) {
+  if (rdBusy.value || rdTurnTesting.value) return;
+  rdTurnTesting.value = true;
+  rdTurnProbeResults.value = [];
+  rdError.value = "";
+  try {
+    const conn = rdTurnConnectionString.value.trim();
+    const payload = fromManualForm
+      ? {
+          host: rdManualTurn.host.trim(),
+          port: rdManualTurn.port || 3478,
+          tlsHost: rdManualTurn.tlsHost.trim() || undefined,
+          tlsPort: rdManualTurn.tlsPort || undefined,
+          tcpEnabled: rdManualTurn.tcpEnabled,
+          secret: rdManualTurn.secret.trim() || undefined,
+        }
+      : conn
+        ? { connectionString: conn }
+        : {};
+    const testCreds = await testRemoteDesktopTurn(payload);
+    const results = await probeAllTurnTransports({
+      udpUrl: testCreds.udpUrl,
+      tcpUrl: testCreds.tcpUrl,
+      tlsUrl: testCreds.tlsUrl,
+      username: testCreds.username,
+      credential: testCreds.credential,
+    });
+    rdTurnProbeResults.value = results;
+    if (results.some(r => r.outcome === "ok")) {
+      toast.success("自建 TURN 连通性测试已完成");
+    } else if (results.length > 0) {
+      toast.warning("自建 TURN 连通性测试未通过，请按提示排查");
+    }
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "自建 TURN 连通性测试失败");
+    toast.error(rdError.value);
+  } finally {
+    rdTurnTesting.value = false;
+  }
+}
+
+function formatTurnProbeOutcome(outcome: TurnProbeOutcome): string {
+  if (outcome === "ok") return "可用";
+  if (outcome === "authFailed") return "密钥不对";
+  if (outcome === "privateRelayIp") return "缺公网映射";
+  if (outcome === "skipped") return "已跳过";
+  return "连不上";
 }
 
 async function rotateRdHostIdentity() {
@@ -1474,6 +1882,30 @@ onBeforeUnmount(() => {
 
   .warningText {
     color: var(--uiWarningText);
+  }
+
+  .rdManualGrid {
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+  }
+
+  .manualInputWide {
+    width: min(190px, 100%);
+  }
+
+  .turnProbeOutcome {
+    font-size: var(--uiFontCaption);
+    font-weight: 600;
+
+    &.ok {
+      color: var(--uiSuccessText);
+    }
+
+    &.authFailed,
+    &.unreachable,
+    &.privateRelayIp {
+      color: var(--uiDangerText);
+    }
   }
 
   .modeList {

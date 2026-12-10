@@ -320,6 +320,7 @@ import { isLinuxDesktop } from "@/lib/platform";
 import { createRemoteCursor } from "./remoteCursor";
 import remoteDesktopStats, { type RemoteDesktopStatsData } from "./remoteDesktopStats.vue";
 import {
+  acquireRemoteDesktopSessionRelay,
   createRemoteDesktopSession,
   deleteRemoteDesktopSession,
   fetchRemoteDesktopStatus,
@@ -328,9 +329,13 @@ import {
   getApiErrorMessage,
   postSessionCandidates,
   postSessionOffer,
+  RemoteDesktopApiError,
   subscribeSessionEvents,
   type ControlIncomingMessage,
   type ControlOutgoingMessage,
+  type IceServerConfig,
+  type RelaySource,
+  type RoutePolicy,
   type SessionIceCandidate,
   type SessionStreamEvent,
 } from "./remoteDesktopApi";
@@ -378,6 +383,8 @@ type SyncSourceWithCaptureTime = RTCRtpSynchronizationSource & {
 
 const maxIceRestarts = 3;
 const iceRestartTimeoutMs = 15_000;
+const autoRelayFallbackDelayMs = 5_000;
+const relayStatsReportIntervalMs = 3_000;
 const maxChannelReconnectAttempts = 1;
 const stableConnectionResetMs = 5_000;
 const ntpEpochOffsetMs = 2_208_988_800_000;
@@ -434,6 +441,7 @@ const stats = reactive<RemoteDesktopStatsData>({
   bitrateBps: null,
   decodeMs: null,
   encodeMs: null,
+  relayBytes: null,
   estimatedLatencyMs: null,
   absCaptureTimeSupported: false,
   iceState: "new",
@@ -443,6 +451,18 @@ const stats = reactive<RemoteDesktopStatsData>({
 let runGeneration = 0;
 let activeSessionId: string | null = null;
 let peerConnection: RTCPeerConnection | null = null;
+let viewerCertificate: RTCCertificate | null = null;
+let baseStunServers: RTCIceServer[] = [];
+let currentRoutePolicy: RoutePolicy = "auto";
+let hostSelfHostedConfigured = false;
+let sessionRelaySource: RelaySource | null = null;
+let relayAcquiredForSession = false;
+let relayAcquireInFlight = false;
+let relayUpgradeQueuedAfterAnswer = false;
+let relayFallbackArmed = false;
+let relayFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+let lastReportedRelayBytes = -1;
+let lastRelayReportSentAt = 0;
 let controlChannel: RTCDataChannel | null = null;
 let cursorChannel: RTCDataChannel | null = null;
 let videoReceiver: RTCRtpReceiver | null = null;
@@ -544,6 +564,7 @@ function resetStatsState() {
   stats.bitrateBps = null;
   stats.decodeMs = null;
   stats.encodeMs = null;
+  stats.relayBytes = null;
   stats.estimatedLatencyMs = null;
   stats.absCaptureTimeSupported = false;
   stats.iceState = "new";
@@ -554,7 +575,17 @@ function resetStatsState() {
   prevTotalDecodeTime = null;
   prevFramesDecoded = null;
   lastPongRttMs = null;
+  lastReportedRelayBytes = -1;
+  lastRelayReportSentAt = 0;
   frameTimestamps.length = 0;
+}
+
+function toRtcIceServers(servers: IceServerConfig[] | undefined): RTCIceServer[] {
+  return (servers ?? []).map(server => ({
+    urls: server.urls,
+    ...(server.username ? { username: server.username } : {}),
+    ...(server.credential ? { credential: server.credential } : {}),
+  }));
 }
 
 function getCurrentViewport() {
@@ -596,6 +627,13 @@ function clearIceRestartTimer() {
   if (iceRestartTimer !== undefined) {
     clearTimeout(iceRestartTimer);
     iceRestartTimer = undefined;
+  }
+}
+
+function clearRelayFallbackTimer() {
+  if (relayFallbackTimer !== undefined) {
+    clearTimeout(relayFallbackTimer);
+    relayFallbackTimer = undefined;
   }
 }
 
@@ -682,6 +720,7 @@ function stopRuntimeTimers() {
   stopCountdownTimer();
   stopVideoFrameMetrics();
   clearIceRestartTimer();
+  clearRelayFallbackTimer();
   if (candidateFlushTimer !== undefined) {
     clearTimeout(candidateFlushTimer);
     candidateFlushTimer = undefined;
@@ -764,6 +803,15 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
 
   videoReceiver = null;
   remoteMediaStream = null;
+  viewerCertificate = null;
+  baseStunServers = [];
+  currentRoutePolicy = "auto";
+  hostSelfHostedConfigured = false;
+  sessionRelaySource = null;
+  relayAcquiredForSession = false;
+  relayAcquireInFlight = false;
+  relayUpgradeQueuedAfterAnswer = false;
+  relayFallbackArmed = false;
   hasVideoTrack.value = false;
   remoteDescriptionSet = false;
   hasConnectedOnce = false;
@@ -775,6 +823,91 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
 
   if (videoRef.value) {
     videoRef.value.srcObject = null;
+  }
+}
+
+function failWithNetworkGuidance(title: string) {
+  const message = hostSelfHostedConfigured
+    ? "当前网络无法直连且未能经自建服务器连通，请检查宿主机自建服务器连通性测试与安全组端口（UDP/TCP 3478、UDP 49160–49200）。"
+    : "当前网络无法直连，请在宿主机「设置 → 设备互联 → 远程控制 → 自建服务器」配置自建 TURN 服务器后再试。";
+  failSession(title, message, true);
+}
+
+async function triggerRelayFallbackUpgrade(generation: number, fromFailure = false) {
+  if (
+    generation !== runGeneration ||
+    !peerConnection ||
+    !activeSessionId ||
+    hasConnectedOnce ||
+    relayAcquiredForSession ||
+    relayAcquireInFlight ||
+    currentRoutePolicy === "directOnly"
+  ) {
+    if (fromFailure && generation === runGeneration && !hasConnectedOnce && !relayAcquireInFlight) {
+      failWithNetworkGuidance("当前网络无法直连");
+    }
+    return;
+  }
+
+  relayAcquireInFlight = true;
+  clearRelayFallbackTimer();
+  const sessionId = activeSessionId;
+  const pc = peerConnection;
+
+  try {
+    const relay = await acquireRemoteDesktopSessionRelay(sessionId);
+    if (generation !== runGeneration || peerConnection !== pc || activeSessionId !== sessionId || hasConnectedOnce) {
+      return;
+    }
+    relayAcquiredForSession = true;
+    sessionRelaySource = relay.relaySource;
+    const turnServers = toRtcIceServers(relay.iceServers);
+    const mergedServers =
+      currentRoutePolicy === "relayOnly" ? turnServers : [...baseStunServers, ...turnServers];
+
+    if (typeof pc.setConfiguration === "function") {
+      pc.setConfiguration({
+        ...(viewerCertificate ? { certificates: [viewerCertificate] } : {}),
+        iceServers: mergedServers,
+        iceTransportPolicy: currentRoutePolicy === "relayOnly" ? "relay" : "all",
+      });
+    }
+
+    if (pc.signalingState === "stable" && remoteDescriptionSet) {
+      await performIceRestart(generation);
+    } else {
+      relayUpgradeQueuedAfterAnswer = true;
+    }
+  } catch (cause) {
+    if (generation !== runGeneration) return;
+    const errCode = cause instanceof RemoteDesktopApiError ? cause.errorCode : undefined;
+    if (errCode === "RELAY_NOT_CONFIGURED" || errCode === "RELAY_DISABLED") {
+      if (fromFailure || currentRoutePolicy === "relayOnly" || pc.iceConnectionState === "failed") {
+        failWithNetworkGuidance("当前网络无法直连");
+      }
+      return;
+    }
+    if (fromFailure || currentRoutePolicy === "relayOnly") {
+      failSession("获取中转凭据失败", getApiErrorMessage(cause, "无法向宿主机申请中转凭据，请重试"), true);
+    }
+  } finally {
+    relayAcquireInFlight = false;
+  }
+}
+
+function armPostConfirmRelayPolicy(generation: number) {
+  if (generation !== runGeneration || relayFallbackArmed || hasConnectedOnce) return;
+  relayFallbackArmed = true;
+  if (currentRoutePolicy === "relayOnly") {
+    void triggerRelayFallbackUpgrade(generation, false);
+    return;
+  }
+  if (currentRoutePolicy === "auto") {
+    clearRelayFallbackTimer();
+    relayFallbackTimer = setTimeout(() => {
+      relayFallbackTimer = undefined;
+      void triggerRelayFallbackUpgrade(generation, false);
+    }, autoRelayFallbackDelayMs);
   }
 }
 
@@ -916,17 +1049,34 @@ async function sampleWebRtcStats(generation: number) {
       } else if (lastPongRttMs !== null) {
         stats.rttMs = lastPongRttMs;
       }
+      const localCand = typeof pair.localCandidateId === "string" ? localCandidates.get(pair.localCandidateId) : undefined;
+      const remoteCand = typeof pair.remoteCandidateId === "string" ? remoteCandidates.get(pair.remoteCandidateId) : undefined;
+      const localType = String(localCand?.candidateType ?? "");
+      const remoteType = String(remoteCand?.candidateType ?? "");
+      const isRelayedPair = localType === "relay" || remoteType === "relay";
+
       if (!stats.mediaPath) {
-        const localCand = typeof pair.localCandidateId === "string" ? localCandidates.get(pair.localCandidateId) : undefined;
-        const remoteCand = typeof pair.remoteCandidateId === "string" ? remoteCandidates.get(pair.remoteCandidateId) : undefined;
-        const localType = String(localCand?.candidateType ?? "");
-        const remoteType = String(remoteCand?.candidateType ?? "");
-        if (localType === "relay" || remoteType === "relay") {
-          stats.mediaPath = "selfHostedRelay";
+        if (isRelayedPair) {
+          stats.mediaPath = sessionRelaySource === "official" ? "officialRelay" : "selfHostedRelay";
         } else if (localType === "host" && remoteType === "host") {
           stats.mediaPath = "lan";
         } else if (localType || remoteType) {
           stats.mediaPath = "direct";
+        }
+      }
+
+      if (isRelayedPair) {
+        const sent = typeof pair.bytesSent === "number" && Number.isFinite(pair.bytesSent) ? pair.bytesSent : 0;
+        const received =
+          typeof pair.bytesReceived === "number" && Number.isFinite(pair.bytesReceived) ? pair.bytesReceived : 0;
+        const totalRelayBytes = Math.max(0, Math.round(sent + received));
+        stats.relayBytes = totalRelayBytes;
+        const now = Date.now();
+        if (totalRelayBytes > lastReportedRelayBytes && now - lastRelayReportSentAt >= relayStatsReportIntervalMs) {
+          if (sendControlMessage({ type: "clientStats", relayBytes: totalRelayBytes })) {
+            lastReportedRelayBytes = totalRelayBytes;
+            lastRelayReportSentAt = now;
+          }
         }
       }
     } else if (lastPongRttMs !== null) {
@@ -999,6 +1149,38 @@ function handleControlMessage(raw: string, generation: number) {
     if (message.width > 0) stats.width = message.width;
     if (message.height > 0) stats.height = message.height;
     remoteCursor.scheduleRender();
+    return;
+  }
+
+  if (message.type === "mediaPathChanged") {
+    stats.mediaPath = message.mediaPath;
+    return;
+  }
+
+  if (message.type === "iceServersRefresh") {
+    const pc = peerConnection;
+    if (pc && typeof pc.setConfiguration === "function") {
+      const refreshed = toRtcIceServers(message.iceServers);
+      const mergedServers =
+        currentRoutePolicy === "relayOnly" ? refreshed : [...baseStunServers, ...refreshed];
+      try {
+        pc.setConfiguration({
+          ...(viewerCertificate ? { certificates: [viewerCertificate] } : {}),
+          iceServers: mergedServers,
+          iceTransportPolicy: currentRoutePolicy === "relayOnly" ? "relay" : "all",
+        });
+      } catch {
+        // 忽略不支持即时更新配置的浏览器实现
+      }
+      if (
+        !iceRestartInFlight &&
+        (stats.mediaPath === "selfHostedRelay" ||
+          stats.mediaPath === "officialRelay" ||
+          currentRoutePolicy === "relayOnly")
+      ) {
+        void performIceRestart(generation);
+      }
+    }
     return;
   }
 
@@ -1085,6 +1267,7 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
     } else if ((event.state === "approved" || event.state === "connecting") && phase.value === "awaitingConfirm") {
       stopCountdownTimer();
       phase.value = "connecting";
+      armPostConfirmRelayPolicy(generation);
     } else if (event.state === "closed") {
       teardownSession(false, "hostClosed");
       errorTitle.value = "会话已结束";
@@ -1099,6 +1282,7 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
     if (phase.value !== "connected") {
       phase.value = "connecting";
     }
+    armPostConfirmRelayPolicy(generation);
     return;
   }
 
@@ -1140,6 +1324,11 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
       remoteDescriptionSet = true;
       await applyPendingRemoteCandidates(pc);
       flushLocalCandidates();
+      armPostConfirmRelayPolicy(generation);
+      if (relayUpgradeQueuedAfterAnswer && generation === runGeneration) {
+        relayUpgradeQueuedAfterAnswer = false;
+        void performIceRestart(generation);
+      }
     } catch (cause) {
       if (generation !== runGeneration) return;
       failSession("应用应答失败", getApiErrorMessage(cause, "无法完成 WebRTC 应答协商"), true);
@@ -1199,18 +1388,24 @@ function handleUnexpectedChannelClosed(generation: number) {
 
 async function performIceRestart(generation: number) {
   if (generation !== runGeneration || !peerConnection || !activeSessionId || iceRestartInFlight) return;
-  if (!controlChannel || controlChannel.readyState !== "open") {
+  if (hasConnectedOnce && (!controlChannel || controlChannel.readyState !== "open")) {
     handleUnexpectedChannelClosed(generation);
+    return;
+  }
+  if (!hasConnectedOnce && (!controlChannel || controlChannel.readyState === "closing" || controlChannel.readyState === "closed")) {
+    failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
     return;
   }
   if (iceRestartCount >= maxIceRestarts) {
     closeEventStream();
-    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+    failWithNetworkGuidance("当前网络无法直连");
     return;
   }
   iceRestartInFlight = true;
   iceRestartCount += 1;
-  phase.value = "reconnecting";
+  if (hasConnectedOnce) {
+    phase.value = "reconnecting";
+  }
   remoteDescriptionSet = false;
 
   const sessionId = activeSessionId;
@@ -1222,15 +1417,19 @@ async function performIceRestart(generation: number) {
     if (generation !== runGeneration || !iceRestartInFlight) return;
     iceRestartInFlight = false;
     closeEventStream();
-    if (!controlChannel || controlChannel.readyState !== "open") {
+    if (hasConnectedOnce && (!controlChannel || controlChannel.readyState !== "open")) {
       handleUnexpectedChannelClosed(generation);
+      return;
+    }
+    if (!hasConnectedOnce && (!controlChannel || controlChannel.readyState === "closing" || controlChannel.readyState === "closed")) {
+      failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
       return;
     }
     if (iceRestartCount < maxIceRestarts) {
       void performIceRestart(generation);
       return;
     }
-    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+    failWithNetworkGuidance("当前网络无法直连");
   }, iceRestartTimeoutMs);
 
   try {
@@ -1314,20 +1513,16 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     if (generation !== runGeneration) return;
     persistenceNote.value = identity.persistenceNote;
 
-    // 3. 创建 RTCPeerConnection
-    const iceServers: RTCIceServer[] = (status.iceServers ?? []).map(server => ({
-      urls: server.urls,
-      ...(server.username ? { username: server.username } : {}),
-      ...(server.credential ? { credential: server.credential } : {}),
-    }));
-    const hasTurnServer = iceServers.some(server => {
-      const list = Array.isArray(server.urls) ? server.urls : [server.urls];
-      return list.some(url => /^turns?:/i.test(url));
-    });
+    // 3. 创建 RTCPeerConnection（确认前只用 STUN，不携带 TURN 凭据；仅中转模式先发无候选 Offer）
+    viewerCertificate = identity.certificate;
+    currentRoutePolicy = status.routePolicy;
+    hostSelfHostedConfigured = Boolean(status.selfHostedConfigured);
+    const iceServers = toRtcIceServers(status.iceServers);
+    baseStunServers = iceServers;
     const pc = new RTCPeerConnection({
       certificates: [identity.certificate],
-      iceServers,
-      iceTransportPolicy: status.routePolicy === "relayOnly" && hasTurnServer ? "relay" : "all",
+      iceServers: status.routePolicy === "relayOnly" ? [] : iceServers,
+      iceTransportPolicy: status.routePolicy === "relayOnly" ? "relay" : "all",
     });
     peerConnection = pc;
 
@@ -1385,6 +1580,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       stats.iceState = pc.iceConnectionState;
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
         clearIceRestartTimer();
+        clearRelayFallbackTimer();
         iceRestartInFlight = false;
         iceRestartCount = 0;
         if (controlChannel?.readyState === "open") {
@@ -1407,7 +1603,11 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
           void performIceRestart(generation);
         }
       } else if (pc.iceConnectionState === "failed" && !hasConnectedOnce) {
-        failSession("媒体通道建立失败", "WebRTC 连通性检查未通过，请确认双方在同一局域网或已正确配置穿透与自建中转。", true);
+        if (currentRoutePolicy === "auto" && relayFallbackArmed && !relayAcquiredForSession) {
+          void triggerRelayFallbackUpgrade(generation, true);
+        } else {
+          failWithNetworkGuidance("当前网络无法直连");
+        }
       }
     };
 
@@ -1415,13 +1615,11 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       if (generation !== runGeneration || peerConnection !== pc) return;
       if (
         phase.value === "connecting" &&
+        !iceRestartInFlight &&
+        !relayAcquireInFlight &&
         (pc.connectionState === "failed" || pc.connectionState === "closed")
       ) {
-        failSession(
-          "媒体连接建立失败",
-          "WebRTC 端到端连接建立失败或已关闭，请确认网络连通性后重新连接。",
-          true,
-        );
+        failWithNetworkGuidance("当前网络无法直连");
       }
     };
 
@@ -1430,6 +1628,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       // 关键：control DataChannel 连通后立即关闭 HTTP 事件流，不再占用中继长流。
       closeEventStream();
       clearIceRestartTimer();
+      clearRelayFallbackTimer();
       stopCountdownTimer();
       iceRestartInFlight = false;
       iceRestartCount = 0;
@@ -1549,6 +1748,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       startCountdownTimer(created.expiresAt);
     } else {
       phase.value = "connecting";
+      armPostConfirmRelayPolicy(generation);
     }
 
     // 6. 立即订阅会话事件流（45 秒无字节自动重开）

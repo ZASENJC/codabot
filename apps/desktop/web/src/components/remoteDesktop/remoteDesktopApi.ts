@@ -1,8 +1,58 @@
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 
 export type RoutePolicy = "auto" | "directOnly" | "relayOnly";
-export type MediaPath = "lan" | "direct" | "selfHostedRelay";
+export type MediaPath = "lan" | "direct" | "selfHostedRelay" | "officialRelay";
+export type RelaySource = "selfHosted" | "official";
 export type SessionMode = "viewOnly" | "control";
+
+export type SelfHostedServerView = {
+  configured: boolean;
+  host?: string;
+  port?: number;
+  tlsHost?: string | null;
+  tlsPort?: number | null;
+  tcpEnabled?: boolean;
+  urls?: string[];
+  hasSecret?: boolean;
+  updatedAt?: number;
+};
+
+export type RelayIceResponse = {
+  iceServers: IceServerConfig[];
+  expiresAt: number;
+  relaySource: RelaySource;
+};
+
+export type SaveTurnPayload = {
+  clear?: boolean;
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  tlsHost?: string;
+  tlsPort?: number;
+  tcpEnabled?: boolean;
+  secret?: string;
+};
+
+export type TestTurnPayload = {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  tlsHost?: string;
+  tlsPort?: number;
+  tcpEnabled?: boolean;
+  secret?: string;
+};
+
+export type TurnTestResponse = {
+  ok: boolean;
+  udpUrl?: string;
+  tcpUrl?: string;
+  tlsUrl?: string;
+  username: string;
+  credential: string;
+  ttlSecs: number;
+};
 
 export type DisplayInfo = {
   id: string;
@@ -36,6 +86,7 @@ export type RemoteDesktopStatus = {
   routePolicy: RoutePolicy;
   iceServers: IceServerConfig[];
   publicStunEnabled: boolean;
+  selfHostedConfigured?: boolean;
   activeSession: boolean;
   platformNote: string | null;
 };
@@ -96,6 +147,7 @@ export type AuditEntry = {
   endedAt: number | null;
   durationMs: number | null;
   mediaPath: MediaPath | null;
+  relayBytes?: number | null;
   mode: SessionMode;
   outcome: string;
 };
@@ -117,6 +169,7 @@ export type ActiveSessionSummary = {
   selfReportedName: string;
   mode: SessionMode;
   mediaPath: MediaPath | null;
+  relayBytes?: number | null;
   startedAt: number;
   connected: boolean;
 };
@@ -126,6 +179,8 @@ export type RemoteDesktopSettingsView = {
   publicStunEnabled: boolean;
   routePolicy: RoutePolicy;
   trustDays: number;
+  fixedUdpPort?: number | null;
+  selfHostedServer?: SelfHostedServerView;
   supported: boolean;
   hostFingerprint: string | null;
   hostIdentityError?: string | null;
@@ -152,6 +207,7 @@ export type RemoteDesktopSettingsPatch = {
   publicStunEnabled?: boolean;
   routePolicy?: RoutePolicy;
   trustDays?: number;
+  fixedUdpPort?: number | null;
 };
 
 export type HostSettingsEvent =
@@ -167,6 +223,7 @@ export type ControlOutgoingMessage =
   | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean }
   | { type: "viewport"; width: number; height: number; dpr: number }
   | { type: "requestKeyframe" }
+  | { type: "clientStats"; relayBytes?: number }
   | { type: "ping"; ts: number }
   | { type: "disconnect"; reason: string };
 
@@ -184,6 +241,8 @@ export type ControlIncomingMessage =
       height: number;
     }
   | { type: "displayChanged"; width: number; height: number }
+  | { type: "mediaPathChanged"; mediaPath: MediaPath }
+  | { type: "iceServersRefresh"; iceServers: IceServerConfig[] }
   | { type: "modeChanged"; mode: SessionMode }
   | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number }
   | { type: "pong"; ts: number }
@@ -203,12 +262,14 @@ type ApiEnvelope<T> = {
 export class RemoteDesktopApiError extends Error {
   status?: number;
   code?: number;
+  errorCode?: string;
 
-  constructor(message: string, status?: number, code?: number) {
+  constructor(message: string, status?: number, code?: number, errorCode?: string) {
     super(message);
     this.name = "RemoteDesktopApiError";
     this.status = status;
     this.code = code;
+    this.errorCode = errorCode;
   }
 }
 
@@ -247,11 +308,18 @@ async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
       body = null;
     }
   }
+  const errData = body?.data as { code?: unknown } | undefined;
+  const errorCode = typeof errData?.code === "string" ? errData.code : undefined;
   if (!response.ok) {
-    throw new RemoteDesktopApiError(body?.message || `请求失败（HTTP ${response.status}）`, response.status, body?.code);
+    throw new RemoteDesktopApiError(
+      body?.message || `请求失败（HTTP ${response.status}）`,
+      response.status,
+      body?.code,
+      errorCode,
+    );
   }
   if (body && typeof body.code === "number" && body.code !== 200) {
-    throw new RemoteDesktopApiError(body.message || `请求失败（${body.code}）`, response.status, body.code);
+    throw new RemoteDesktopApiError(body.message || `请求失败（${body.code}）`, response.status, body.code, errorCode);
   }
   return (body && "data" in body ? body.data : body) as T;
 }
@@ -540,6 +608,21 @@ export async function postSessionOffer(
   });
 }
 
+export function acquireRemoteDesktopSessionRelay(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<RelayIceResponse> {
+  return requestJson<RelayIceResponse>(
+    `/api/remoteDesktop/sessions/${encodeURIComponent(sessionId)}/relay`,
+    {
+      method: "POST",
+      headers: viewerHeaders(true),
+      body: JSON.stringify({}),
+      signal,
+    },
+  );
+}
+
 export async function deleteRemoteDesktopSession(sessionId: string): Promise<void> {
   await requestJson<unknown>(`/api/remoteDesktop/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
@@ -595,6 +678,30 @@ export function updateRemoteDesktopSettings(
     method: "POST",
     headers: hostHeaders(true),
     body: JSON.stringify(patch),
+    signal,
+  });
+}
+
+export function saveRemoteDesktopTurn(
+  payload: SaveTurnPayload,
+  signal?: AbortSignal,
+): Promise<RemoteDesktopSettingsView> {
+  return requestJson<RemoteDesktopSettingsView>("/api/remoteDesktop/settings/turn", {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function testRemoteDesktopTurn(
+  payload: TestTurnPayload = {},
+  signal?: AbortSignal,
+): Promise<TurnTestResponse> {
+  return requestJson<TurnTestResponse>("/api/remoteDesktop/settings/turn/test", {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: JSON.stringify(payload),
     signal,
   });
 }
@@ -683,9 +790,18 @@ export function subscribeHostSettingsEvents(
 
 export function formatMediaPathLabel(path: MediaPath | null | undefined): string {
   if (path === "lan") return "局域网";
-  if (path === "direct") return "直连";
+  if (path === "direct") return "跨网直连";
   if (path === "selfHostedRelay") return "自建中转";
+  if (path === "officialRelay") return "官方中转";
   return "协商中";
+}
+
+export function formatRelayBytesLabel(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
 }
 
 export function formatRoutePolicyLabel(policy: RoutePolicy): string {
