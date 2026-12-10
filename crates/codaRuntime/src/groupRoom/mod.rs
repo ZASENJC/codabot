@@ -817,7 +817,6 @@ impl GroupRoom {
         title: String,
         monitor: bool,
         prompt: String,
-        framedPrompt: String,
         authority: TriggerAuthority,
     ) -> Result<(String, u64), TurnError> {
         self.refreshRoster();
@@ -878,7 +877,7 @@ impl GroupRoom {
                         authority: authority.clone(),
                         addressed,
                         replyTo: replyTo.clone(),
-                        prompt: framedPrompt.clone(),
+                        prompt: prompt.clone(),
                         ownerWords: Vec::new(),
                         tainted: false,
                         cascadeRootId: entry.id.clone(),

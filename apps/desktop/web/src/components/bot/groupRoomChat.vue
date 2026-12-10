@@ -420,7 +420,7 @@ function remainingSeconds(card: GroupPendingCard): number {
 }
 
 // 每张卡片只生成一次 tool 对象：倒计时每秒重渲染时传给卡片的仍是同一个对象，提问卡已选的选项与表单不会被重置。
-// 状态用 getter 跟随卡片是否已答；卡片换成新对象（重发或重连同步）时 WeakMap 自然换新、旧的随卡片回收。
+// 状态用 getter 跟随卡片是否已答；重连同步沿用同一张卡的原对象，只有后端重发同一 callId 的新卡时才换新。
 const cardTools = new WeakMap<GroupPendingCard, AgentToolCall>();
 function cardAsTool(card: GroupPendingCard): AgentToolCall {
   const key = toRaw(card);

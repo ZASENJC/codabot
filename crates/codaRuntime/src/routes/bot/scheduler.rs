@@ -269,11 +269,11 @@ struct GrantResume<'a> {
     note: &'a str,
 }
 
-/// 例行任务触发前的共用核验（单聊与群聊同一份）：经接力保存的任务须与电脑当前登录的账号一致，再经内置策略构造任务正文。
-async fn timerPreflight(
+/// 例行任务触发前的接力账号核验（单聊与群聊同一份）：经接力保存的任务须与电脑当前登录的账号一致。
+async fn checkRelayAccount(
     account: Option<&DesktopAccountAuthority>,
     timer: &BotTimer,
-) -> Result<String, FireFailure> {
+) -> Result<(), FireFailure> {
     if let Some(ref relay) = timer.cloudRelay {
         let Some(acc) = account else {
             return Err(FireFailure {
@@ -300,7 +300,15 @@ async fn timerPreflight(
             });
         }
     }
+    Ok(())
+}
 
+/// 单聊例行任务：核验后经内置策略构造任务正文（群聊由成员回合按群聊模板另行包装，不走这一层）。
+async fn timerPreflight(
+    account: Option<&DesktopAccountAuthority>,
+    timer: &BotTimer,
+) -> Result<String, FireFailure> {
+    checkRelayAccount(account, timer).await?;
     let timerClone = timer.clone();
     tokio::task::spawn_blocking(move || formatTimerPromptViaPolicy(&timerClone))
         .await
@@ -442,7 +450,8 @@ async fn runTimerBackground(
     Ok(())
 }
 
-/// 群聊例行任务：与单聊相同的接力账号核验与受限判定，再投递进群聊房间；房间里仍显示主人写的原文，成员收到经策略构造的正文。
+/// 群聊例行任务：与单聊相同的接力账号核验与受限判定，再投递进群聊房间。
+/// 正文只用主人写的原文，由成员回合套群聊模板（含 `[NO_REPLY]` 约定），不再叠一层单聊的例行任务指令。
 async fn deliverGroupTimer(
     host: &Arc<DesktopHost>,
     account: Option<&DesktopAccountAuthority>,
@@ -450,7 +459,7 @@ async fn deliverGroupTimer(
     id: &str,
     timer: &BotTimer,
 ) -> Result<(), FireFailure> {
-    let framed = timerPreflight(account, timer).await?;
+    checkRelayAccount(account, timer).await?;
     // 旧任务缺少 restricted 记录时按来源判定，与单聊路径一致：非本机创建的任务按受限设备处理。
     let restricted = timer.restricted.unwrap_or(!timer.localClient);
     host.groupRooms()
@@ -461,7 +470,6 @@ async fn deliverGroupTimer(
                 timer.title.clone(),
                 matches!(timer.schedule, BotSchedule::Interval { .. }),
                 timer.prompt.clone(),
-                framed,
                 TriggerAuthority::timer(timer.localClient, restricted),
             )
         })

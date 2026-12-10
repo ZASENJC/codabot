@@ -237,7 +237,9 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
           syncDockActivity();
         }
         if (Array.isArray(event.pendingCards)) {
-          pendingCards.value = (event.pendingCards as Record<string, unknown>[]).map(raw => ({
+          // 重连同步时同一张卡（callId 相同）沿用原对象：提问卡已选的选项、表单与倒计时起点都不因整量同步被重置。
+          const known = new Map(pendingCards.value.map(card => [card.callId, card]));
+          pendingCards.value = (event.pendingCards as Record<string, unknown>[]).map(raw => known.get(String(raw.callId ?? "")) ?? ({
             callId: String(raw.callId ?? ""),
             toolCallId: String(raw.toolCallId ?? ""),
             memberFile: String(raw.memberFile ?? ""),
@@ -249,7 +251,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
             receivedAt: Date.now(),
             deadlineMs: typeof raw.deadlineMs === "number" ? raw.deadlineMs : undefined,
             timeoutSeconds: raw.permission ? undefined : 180,
-          }));
+          } satisfies GroupPendingCard));
         }
         break;
       }
