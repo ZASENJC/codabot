@@ -10,7 +10,7 @@
 use super::super::sync::landing::Outcome;
 use super::super::sync::model::{EntryKind, dateDir, nowMs};
 use super::super::sync::pack::{PullEnv, PullItem};
-use super::super::sync::push::{PushEnv, PushItem};
+use super::super::sync::push::{PushEnv, PushItem, openRegularNoFollow};
 use super::super::sync::trash::reasonText;
 use super::artifact::hex;
 use super::session::HelperSession;
@@ -46,12 +46,9 @@ struct LocalBlocks {
     sha: String,
 }
 
-/// 本机文件的分块摘要与整文件摘要（只读取普通文件，不跟随符号链接）。
-fn hashLocal(path: &Path, blockSize: u64) -> std::io::Result<LocalBlocks> {
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(std::io::Error::other("不是普通文件"));
-    }
-    let mut file = std::fs::File::open(path)?;
+/// 本机文件的分块摘要与整文件摘要（统一经 `openRegularNoFollow` 打开，只读取普通文件，不跟随符号链接或目录联接）。
+fn hashLocal(localRoot: &Path, rel: &str, blockSize: u64) -> std::io::Result<LocalBlocks> {
+    let mut file = openRegularNoFollow(localRoot, rel)?;
     let (mut hashes, mut whole) = (Vec::new(), Sha256::new());
     let mut buf = vec![0u8; blockSize as usize];
     loop {
@@ -75,10 +72,11 @@ fn hashLocal(path: &Path, blockSize: u64) -> std::io::Result<LocalBlocks> {
     Ok(LocalBlocks { hashes, sha: hex(&whole.finalize()) })
 }
 
-fn readLocalBlock(path: &Path, index: u64, blockSize: u64, size: u64) -> std::io::Result<Vec<u8>> {
+/// 读取本机普通文件指定分块（经 `openRegularNoFollow` 校验中间目录与句柄元数据，防止双阶段窗口内软链替换）。
+fn readLocalBlock(localRoot: &Path, rel: &str, index: u64, blockSize: u64, size: u64) -> std::io::Result<Vec<u8>> {
     let start = index * blockSize;
     let len = blockSize.min(size.saturating_sub(start)) as usize;
-    let mut file = std::fs::File::open(path)?;
+    let mut file = openRegularNoFollow(localRoot, rel)?;
     file.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf)?;
@@ -109,7 +107,8 @@ async fn remoteBlocks(session: &HelperSession, root: &str, rel: &str, blockSize:
 
 /// 把拼接结果当作一个 `Read`：变化块来自远端，其余块来自本机现有文件；读完时核对整文件摘要。
 struct DeltaReader {
-    path: PathBuf,
+    localRoot: PathBuf,
+    rel: String,
     blockSize: u64,
     size: u64,
     next: u64,
@@ -133,7 +132,7 @@ impl Read for DeltaReader {
             }
             self.current = match self.fetched.remove(&self.next) {
                 Some(block) => block,
-                None => readLocalBlock(&self.path, self.next, self.blockSize, self.size)?,
+                None => readLocalBlock(&self.localRoot, &self.rel, self.next, self.blockSize, self.size)?,
             };
             self.offset = 0;
             self.next += 1;
@@ -183,11 +182,10 @@ async fn fetchBlocks(session: &HelperSession, root: &str, rel: &str, changed: &[
 
 /// 一个文件的差分拉取；`None` 表示不适用或失败，调用方走整文件拉取。
 async fn pullOne(env: &PullEnv<'_>, session: &HelperSession, item: &PullItem) -> Option<Outcome> {
-    let path = env.ctx.root.join(&item.rel);
     let size = item.entry.size;
     let blockSize = blockSizeFor(size);
-    let hashPath = path.clone();
-    let local = tokio::task::spawn_blocking(move || hashLocal(&hashPath, blockSize)).await.ok()?.ok()?;
+    let (hashRoot, hashRel) = (env.ctx.root.clone(), item.rel.clone());
+    let local = tokio::task::spawn_blocking(move || hashLocal(&hashRoot, &hashRel, blockSize)).await.ok()?.ok()?;
     let remote = remoteBlocks(session, env.root, &item.rel, blockSize).await?;
     if remote.size != size || remote.hashes.len() as u64 != size.div_ceil(blockSize) {
         return None;
@@ -199,7 +197,7 @@ async fn pullOne(env: &PullEnv<'_>, session: &HelperSession, item: &PullItem) ->
     }
     let fetched = fetchBlocks(session, env.root, &item.rel, &changed, blockSize, size).await?;
     let mismatch = Arc::new(AtomicBool::new(false));
-    let mut reader = DeltaReader { path, blockSize, size, next: 0, fetched, current: Vec::new(), offset: 0, hasher: Sha256::new(), expected: remote.sha, mismatch: mismatch.clone() };
+    let mut reader = DeltaReader { localRoot: env.ctx.root.clone(), rel: item.rel.clone(), blockSize, size, next: 0, fetched, current: Vec::new(), offset: 0, hasher: Sha256::new(), expected: remote.sha, mismatch: mismatch.clone() };
     let (ctx, rel, row, mode, force) = (env.ctx.clone(), item.rel.clone(), item.row.clone(), item.entry.mode, item.force);
     let outcome = tokio::task::spawn_blocking(move || ctx.landFile(&rel, row.as_ref(), mode, force, &mut reader)).await.ok()?;
     if mismatch.load(Ordering::SeqCst) {
@@ -251,11 +249,10 @@ fn pushStep(chunk: &mut Chunk, step: Value) {
 
 /// 一个文件的差分推回；返回是否已由助手写入完成。
 async fn pushOne(env: &PushEnv<'_>, session: &HelperSession, batch: &str, item: &PushItem) -> bool {
-    let path = env.localRoot.join(&item.rel);
     let size = item.entry.size;
     let blockSize = blockSizeFor(size);
-    let hashPath = path.clone();
-    let Some(local) = tokio::task::spawn_blocking(move || hashLocal(&hashPath, blockSize)).await.ok().and_then(Result::ok) else { return false };
+    let (hashRoot, hashRel) = (env.localRoot.clone(), item.rel.clone());
+    let Some(local) = tokio::task::spawn_blocking(move || hashLocal(&hashRoot, &hashRel, blockSize)).await.ok().and_then(Result::ok) else { return false };
     let Some(remote) = remoteBlocks(session, env.root, &item.rel, blockSize).await else { return false };
     let literalBytes: u64 = (0..local.hashes.len() as u64).filter(|i| remote.hashes.get(*i as usize) != local.hashes.get(*i as usize)).map(|i| blockLen(i, blockSize, size)).sum();
     if literalBytes * 100 > size * worthwhilePercent {
@@ -271,8 +268,8 @@ async fn pushOne(env: &PushEnv<'_>, session: &HelperSession, batch: &str, item: 
         if same {
             pushStep(&mut chunk, json!({"c": index}));
         } else {
-            let (p, bs, sz) = (path.clone(), blockSize, size);
-            let Ok(Ok(block)) = tokio::task::spawn_blocking(move || readLocalBlock(&p, index, bs, sz)).await else { return false };
+            let (root, rel, bs, sz) = (env.localRoot.clone(), item.rel.clone(), blockSize, size);
+            let Ok(Ok(block)) = tokio::task::spawn_blocking(move || readLocalBlock(&root, &rel, index, bs, sz)).await else { return false };
             pushStep(&mut chunk, json!({"l": block.len()}));
             chunk.payload.extend_from_slice(&block);
         }

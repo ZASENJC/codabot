@@ -134,7 +134,7 @@ fn unixOpenFlags() -> i32 {
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let nonblock: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
+        let nonblock: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64", target_arch = "mips32r6", target_arch = "mips64r6")) {
             0o200
         } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
             0x4000
@@ -164,7 +164,7 @@ fn unixOpenFlags() -> i32 {
 }
 
 /// 逐段校验 `localRoot` 内部路径分量并原子防跟随打开普通文件（不限制 `localRoot` 祖先目录软链）。
-fn openRegularNoFollow(localRoot: &std::path::Path, rel: &str) -> std::io::Result<std::fs::File> {
+pub(in crate::remote) fn openRegularNoFollow(localRoot: &std::path::Path, rel: &str) -> std::io::Result<std::fs::File> {
     if !super::names::validRelPath(rel) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法相对路径"));
     }
