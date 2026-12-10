@@ -219,9 +219,9 @@ pub(crate) fn pickBrowserControlCandidates(
     }
 
     let currentProvider = customProviderOf(currentModelId);
-    let currentIsCustom = currentProvider.is_some();
+    let currentIsCustom = currentModelId.starts_with("custom:");
 
-    let mut ranked: Vec<(u8, u8, usize, String)> = Vec::new();
+    let mut ranked: Vec<(u8, usize, String)> = Vec::new();
     for (idx, item) in catalogModels.iter().enumerate() {
         let Some(id) = item.get("modelId").and_then(Value::as_str).map(str::trim) else {
             continue;
@@ -236,25 +236,20 @@ pub(crate) fn pickBrowserControlCandidates(
         if isCustom && !localOwner {
             continue;
         }
+        // auto 只在同一来源里挑：账号会话只用账号目录，自定义模型会话只用同一自定义供应商。
+        // 跨来源会把任务文本与页面快照发给主人没选的渠道并另行计费，只在主人明确配置 controlModel 时才允许。
+        if isCustom != currentIsCustom || (isCustom && customProviderOf(id) != currentProvider) {
+            continue;
+        }
         let Some(tier) = candidateTier(id) else {
             continue;
         };
-        // 同来源优先（在线账号会话优先账号目录，同自定义供应商优先同供应商），避免无谓跨渠道切换。
-        let sourceBias = if isCustom == currentIsCustom
-            && (!isCustom || customProviderOf(id) == currentProvider)
-        {
-            0
-        } else if !isCustom {
-            1
-        } else {
-            2
-        };
-        ranked.push((tier, sourceBias, idx, id.to_owned()));
+        ranked.push((tier, idx, id.to_owned()));
     }
-    ranked.sort_by_key(|(tier, sourceBias, idx, _)| (*tier, *sourceBias, *idx));
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
 
     let mut out = Vec::new();
-    for (_, _, _, id) in ranked {
+    for (_, _, id) in ranked {
         if !out.contains(&id) {
             out.push(id);
         }
