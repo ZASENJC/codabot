@@ -682,8 +682,9 @@ impl RemoteHub {
     fn linkSource(&self, hostId: &str, terminalId: &str) -> String {
         match self.terminals.find(terminalId) {
             Some(t) if t.hostId() == hostId => {
-                let view = t.view();
-                let title = if view.title.trim().is_empty() { "终端".to_owned() } else { view.title.trim().chars().take(40).collect() };
+                // 进主人授权卡与外发确认卡：用不含远端推出标题的展示名。
+                let agentTitle = t.agentTitle();
+                let title = if agentTitle.trim().is_empty() { "终端".to_owned() } else { agentTitle.trim().chars().take(40).collect() };
                 format!("「{title}」")
             }
             _ => "远端进程".to_owned(),

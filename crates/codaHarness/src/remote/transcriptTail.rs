@@ -216,7 +216,8 @@ impl ConvTails {
                 combined.extend(existing.entries.iter().filter(|e| e.offset >= page.endOffset).cloned());
                 let trimmed = combined.len() > cacheEntriesMax;
                 let kept = keepLast(combined, cacheEntriesMax);
-                let startOffset = if trimmed { kept[0].offset } else { page.startOffset.min(existing.startOffset) };
+                // 只保留了本页与其后的缓存条目，覆盖范围从本页起点算，不能沿用更早的缓存起点（否则 `cachedAfter` 会漏掉中间条目）。
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
                 CachedConv {
                     path: page.path.clone(),
                     startOffset,

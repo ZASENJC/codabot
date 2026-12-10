@@ -15,7 +15,7 @@ pub(crate) const repeatMax: u32 = 100;
 /// 图片文件名后缀：以它结尾的行不在其后切段。
 const imageSuffixes: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp"];
 
-fn isBidi(c: char) -> bool {
+pub(crate) fn isBidi(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 

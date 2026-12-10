@@ -942,9 +942,14 @@ pub fn forwardStderr<R: Read + Send + 'static>(name: &'static str, reader: R) {
             };
             loop {
                 buffer.clear();
-                match reader.read_until(b'\n', &mut buffer) {
+                // 读入时就限长：不换行的超长输出只留开头，余下部分丢到行尾，不整段进内存。
+                let limit = (workerLineBytes * 2) as u64;
+                match (&mut reader).take(limit).read_until(b'\n', &mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
+                }
+                if buffer.last() != Some(&b'\n') && buffer.len() as u64 >= limit && reader.skip_until(b'\n').is_err() {
+                    break;
                 }
                 if window.elapsed() >= Duration::from_secs(60) {
                     reportSkipped(skipped);
