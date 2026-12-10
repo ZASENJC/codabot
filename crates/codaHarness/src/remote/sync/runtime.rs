@@ -71,6 +71,18 @@ impl Drop for TransferGuard<'_> {
     }
 }
 
+/// 待审条目的版本标记：涵盖审阅类型、基准摘要、单调时间戳与落盘元数据，确认请求据此绑定展示过的版本。
+pub(crate) fn reviewVersion(row: &super::db::FileRow) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        row.reviewKind.as_deref().unwrap_or(""),
+        row.baseSha.as_deref().unwrap_or(""),
+        row.reviewAt.unwrap_or(0),
+        row.localMtime.unwrap_or(0),
+        row.localSize.unwrap_or(0)
+    )
+}
+
 pub(crate) struct RtState {
     pub state: SyncState,
     pub pause: Option<SyncPause>,
@@ -279,12 +291,16 @@ impl Runtime {
         let items = self.db.reviews().unwrap_or_default();
         let list = items
             .into_iter()
-            .map(|r| SyncReviewItem {
-                relPath: r.relPath,
-                category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
-                kind: changeKind(r.reviewKind.as_deref()),
-                at: r.reviewAt.unwrap_or(0),
-                committed: None,
+            .map(|r| {
+                let version = reviewVersion(&r);
+                SyncReviewItem {
+                    relPath: r.relPath,
+                    category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
+                    kind: changeKind(r.reviewKind.as_deref()),
+                    at: r.reviewAt.unwrap_or(0),
+                    version,
+                    committed: None,
+                }
             })
             .collect();
         *self.reviews.lock() = list;

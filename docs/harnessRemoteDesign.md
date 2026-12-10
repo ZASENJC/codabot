@@ -514,7 +514,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **可执行配置清单**：`package.json`、各语言锁文件（`bun.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`）、`Cargo.toml`、`build.rs`、`.cargo/config*`、`rust-toolchain*`、`Makefile`、`CMakeLists.txt`、`.npmrc`、`.yarnrc*`、`bunfig.toml`、`.envrc`、`.tool-versions`、`pyproject.toml`、`setup.py`、`requirements*.txt`、`.pre-commit-config.yaml`、`.vscode/**`、`.idea/**`、`.devcontainer/**`（可在设置中扩展）。
 - **Agent 指令文件清单**：`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`.cursor/**`、`.cursorrules`、`**/SKILL.md`。
-- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。
+- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。无论同步详情（含「全部确认」与分组确认）还是 `reviewToolCall()` 放行，确认请求都逐项携带展示时的版本标记（`version`），后端在绑定操作锁下只清除版本仍匹配的待审项并返回未匹配的 `stale` 路径；若确认期间远端又改写待审文件，详情页提示「内容已变化，请重新查看」并重拉列表，工具确认门直接拒绝放行。
 
 - **本机 git 例外（`H-D23`）**：远端写入的受控文件落地后，若同步根是本机 git 工作树的根目录，就拿落地内容与本机可信提交里同一路径的版本比对（`git hash-object --no-filters` 对 `git cat-file --batch-check <提交>:<路径>`）：可信提交只有本机 git 从远程（origin 等）取到的 `refs/remotes/*`（按提交时间取最新 24 个，Coda 自己的 `coda-remote/*`、`coda-local/*` 除外）与首次按 git 对齐前本机检出的提交（状态库 `trustHead`）。相同即视为本机早已有这份内容，不列待审；被本机 git 跟随移动过的分支、Coda 从远端主机取入的提交都不算可信来源。删除与自动合并的结果照常待审。
 - **按提交分组确认**：同步详情「待审」页读取待审项时顺带在远端查一次 `git status` 与内容摘要，把远端工作区与 `HEAD` 一致且仍是落地内容的标为「远端已提交（`<分支>@<提交>`）」，其余为「远端未提交的改动」，每组可一次确认。

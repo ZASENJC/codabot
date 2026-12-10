@@ -3,7 +3,7 @@
 
 use super::sync::{conflictOrigin, handoff, history, preflight, resolve, worktree, worktreeProject};
 use super::syncApi::{
-    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
+    SyncApproveRequest, SyncApproveResult, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
     SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
     SyncTrashBatch, SyncWorktreeDismissRequest, SyncWorktreeList, SyncWorktreeSwitchRequest, SyncWorktreeSwitchResult, SyncArchiveRequest, SyncArchiveResult,
     SyncWorktreeProjectRequest, SyncWorktreeProjectResult, SyncWorktreeProjectSource,
@@ -79,10 +79,9 @@ impl RemoteHub {
         Ok(rt.snapshot())
     }
 
-    pub async fn approveReview(&self, bindingId: &str, request: SyncApproveRequest) -> Result<SyncStatus, RemoteError> {
+    pub async fn approveReview(&self, bindingId: &str, request: SyncApproveRequest) -> Result<SyncApproveResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
-        resolve::approve(&rt, request)?;
-        Ok(rt.snapshot())
+        resolve::approve(&rt, request).await
     }
 
     pub async fn restoreTrash(&self, bindingId: &str, request: SyncRestoreRequest) -> Result<SyncRestoreResult, RemoteError> {

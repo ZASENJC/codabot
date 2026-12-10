@@ -197,24 +197,50 @@ fn landCtx(rt: &Runtime, reason: SyncTrashReason) -> Arc<LandCtx> {
 
 // ---- 待审 ----
 
-pub(crate) fn approve(rt: &Arc<Runtime>, request: SyncApproveRequest) -> Result<(), RemoteError> {
-    let mut rows = rt.db.reviews()?;
-    if !request.all {
-        rows.retain(|r| request.relPaths.contains(&r.relPath));
+pub(crate) async fn approve(rt: &Arc<Runtime>, request: SyncApproveRequest) -> Result<SyncApproveResult, RemoteError> {
+    if request.items.is_empty() || request.items.iter().any(|i| i.relPath.trim().is_empty() || i.version.trim().is_empty()) {
+        return Err(RemoteError::bad("请提供要确认的待审项及版本标记"));
     }
-    let mut remove = Vec::new();
-    for r in &mut rows {
-        r.reviewState = "none".to_owned();
-        (r.reviewCategory, r.reviewKind, r.reviewAt) = (None, None, None);
-        if r.baseSha.is_none() && r.remoteMtime.is_none() && r.localMtime.is_none() && r.pushState == "none" {
-            remove.push(r.relPath.clone());
+    let _op = rt.op.lock().await;
+    let dbRt = rt.clone();
+    let items = request.items;
+    let (approved, stale) = tokio::task::spawn_blocking(move || -> Result<(Vec<String>, Vec<String>), RemoteError> {
+        let byRel: HashMap<String, FileRow> = dbRt.db.reviews()?.into_iter().map(|r| (r.relPath.clone(), r)).collect();
+        let (mut seen, mut update, mut remove, mut approved, mut stale) = (HashSet::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for item in items {
+            if !seen.insert(item.relPath.clone()) {
+                continue;
+            }
+            let Some(row) = byRel.get(&item.relPath) else {
+                continue;
+            };
+            if super::runtime::reviewVersion(row) != item.version {
+                stale.push(item.relPath);
+                continue;
+            }
+            let mut r = row.clone();
+            r.reviewState = "none".to_owned();
+            (r.reviewCategory, r.reviewKind, r.reviewAt) = (None, None, None);
+            if r.baseSha.is_none() && r.remoteMtime.is_none() && r.localMtime.is_none() && r.pushState == "none" {
+                remove.push(r.relPath.clone());
+            } else {
+                update.push(r);
+            }
+            approved.push(item.relPath);
         }
+        if !approved.is_empty() {
+            dbRt.db.putMany(&update)?;
+            dbRt.db.removeMany(&remove)?;
+            dbRt.reloadReviews();
+        }
+        Ok((approved, stale))
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "待审确认任务异常"))??;
+    if !approved.is_empty() {
+        rt.emit();
     }
-    rt.db.putMany(&rows)?;
-    rt.db.removeMany(&remove)?;
-    rt.reloadReviews();
-    rt.emit();
-    Ok(())
+    Ok(SyncApproveResult { status: rt.snapshot(), approved, stale })
 }
 
 // ---- 回收目录 ----

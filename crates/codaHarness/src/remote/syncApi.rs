@@ -874,6 +874,8 @@ pub struct SyncReviewItem {
     pub category: SyncReviewCategory,
     pub kind: SyncChangeKind,
     pub at: i64,
+    /// 当前待审版本标记，确认时原样回传以绑定展示过的内容。
+    pub version: String,
     /// 远端是否已提交这份内容（远端工作区与 `HEAD` 一致且仍是落地时的内容）；只在列出待审时查，查不到时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed: Option<bool>,
@@ -981,14 +983,25 @@ pub struct SyncResolveConflictRequest {
     pub action: SyncConflictAction,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncApproveItem {
+    pub relPath: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncApproveRequest {
-    #[serde(default)]
-    pub relPaths: Vec<String>,
-    /// 一次确认全部待审项。
-    #[serde(default)]
-    pub all: bool,
+    pub items: Vec<SyncApproveItem>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncApproveResult {
+    pub status: SyncStatus,
+    pub approved: Vec<String>,
+    pub stale: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

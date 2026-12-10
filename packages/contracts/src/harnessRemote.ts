@@ -1013,6 +1013,8 @@ export interface HarnessSyncReviewItem {
   category: "exec" | "agent";
   kind: HarnessSyncChangeKind;
   at: number;
+  /** 当前待审版本标记，确认时原样回传以绑定主人查看的内容。 */
+  version: string;
   /** 远端是否已提交这份内容（远端工作区与 HEAD 一致且仍是落地时的内容）；查不到时省略。 */
   committed?: boolean;
 }
@@ -1061,9 +1063,19 @@ export interface HarnessSyncResolveConflictRequest {
   action: "keepLocal" | "takeRemote" | "resolved";
 }
 
+export interface HarnessSyncApproveItem {
+  relPath: string;
+  version: string;
+}
+
 export interface HarnessSyncApproveRequest {
-  relPaths?: string[];
-  all?: boolean;
+  items: HarnessSyncApproveItem[];
+}
+
+export interface HarnessSyncApproveResult {
+  status: HarnessSyncStatus;
+  approved: string[];
+  stale: string[];
 }
 
 export interface HarnessSyncConflictOriginsRequest {

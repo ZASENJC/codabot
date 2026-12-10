@@ -442,19 +442,15 @@ impl RemoteHub {
         }
     }
 
-    /// 主人确认后，只把卡片上的那些待审项标为已审；任一项在授权期间又变过，或又出现新的待审项，则返回错误且不放行。
+    /// 主人确认后，按卡片展示时的版本标记逐项核对并放行；任一项已变化或仍有新的待审项，则拒绝放行。
     pub async fn approveGate(&self, card: &GateCard) -> Result<(), RemoteError> {
-        let current = self.pendingChanges(&card.bindingId).await?.reviews;
-        let relPaths: Vec<String> = card
+        let items: Vec<SyncApproveItem> = card
             .items
             .iter()
-            .filter(|shown| current.iter().any(|c| c.relPath == shown.relPath && c.at == shown.at))
-            .map(|shown| shown.relPath.clone())
+            .map(|shown| SyncApproveItem { relPath: shown.relPath.clone(), version: shown.version.clone() })
             .collect();
-        if !relPaths.is_empty() {
-            self.approveReview(&card.bindingId, SyncApproveRequest { relPaths, all: false }).await?;
-        }
-        if self.pendingChanges(&card.bindingId).await?.reviews.is_empty() {
+        let result = self.approveReview(&card.bindingId, SyncApproveRequest { items }).await?;
+        if result.stale.is_empty() && result.status.counts.pendingReview == 0 {
             return Ok(());
         }
         Err(RemoteError::conflict("CONFLICT", "确认期间远端又改动了待审文件，请重新确认最新内容"))

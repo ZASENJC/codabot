@@ -411,7 +411,8 @@ fn markReview(rt: &Runtime, r: &mut FileRow, rel: &str, existed: bool) {
         r.reviewState = "pending".to_owned();
         r.reviewCategory = Some(if category == SyncReviewCategory::Agent { "agent" } else { "exec" }.to_owned());
         r.reviewKind = Some(kindText(if existed { SyncChangeKind::Modified } else { SyncChangeKind::Added }).to_owned());
-        r.reviewAt = Some(nowMs());
+        let ts = nowMs();
+        r.reviewAt = Some(r.reviewAt.map_or(ts, |prev| ts.max(prev.saturating_add(1))));
     }
 }
 
@@ -519,7 +520,8 @@ async fn applyDeletes(rt: &Arc<Runtime>, ctx: &Arc<LandCtx>, deletes: &[FileRow]
                         t.reviewState = "pending".to_owned();
                         t.reviewCategory = Some(if category == SyncReviewCategory::Agent { "agent" } else { "exec" }.to_owned());
                         t.reviewKind = Some("deleted".to_owned());
-                        t.reviewAt = Some(nowMs());
+                        let ts = nowMs();
+                        t.reviewAt = Some(row.reviewAt.map_or(ts, |prev| ts.max(prev.saturating_add(1))));
                         applied.rows.push(t);
                     }
                     None => applied.removes.push(rel),
