@@ -252,7 +252,7 @@ impl NativeAsrBridge {
         let (Some(program), Some(model)) = (whisperProgram(&settings), whisperModel(&settings))
         else {
             return Err(unavailable(
-                "请在设置 → 扩展 → 音频转写配置 whisper-cli 程序和多语言模型",
+                "请在设置 → 设备与工具 → 音频转写配置 whisper-cli 程序和多语言模型",
             ));
         };
         let (Some(ffmpeg), Some(ffprobe)) = (&settings.ffmpeg, &settings.ffprobe) else {

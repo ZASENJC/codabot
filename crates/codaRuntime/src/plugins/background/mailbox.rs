@@ -1136,7 +1136,7 @@ impl MailboxBackground {
             return Err(fail(
                 400,
                 "INVALID_INPUT",
-                "邮箱尚未连接，请先在「设置 → 扩展 → 插件 → 邮箱」中完成授权连接",
+                "邮箱尚未连接，请先在「设置 → 插件与 MCP → 插件市场 → 邮箱」中完成授权连接",
             ));
         };
         if meta.file != defaultFile || meta.accountScope.as_deref() != accountScope {
@@ -1150,7 +1150,7 @@ impl MailboxBackground {
             return Err(fail(
                 401,
                 "UNAUTHORIZED",
-                "邮箱授权已失效，请先在「设置 → 扩展 → 插件 → 邮箱」中重新授权连接",
+                "邮箱授权已失效，请先在「设置 → 插件与 MCP → 插件市场 → 邮箱」中重新授权连接",
             ));
         }
         Ok((defaultFile, meta))
