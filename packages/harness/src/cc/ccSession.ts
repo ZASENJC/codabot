@@ -382,6 +382,7 @@ export function createCcStore(remote: RemoteSession) {
   const sessions = ref<HarnessCcSession[]>([]);
   const loaded = ref(false);
   const activeSessionId = ref("");
+  let selectionSeq = 0;
   const conversations = reactive<Record<string, CcConversation>>({});
   // 新建与续接的启动阶段按会话分开记：启动要等 CC 就绪（最长 `startWaitMs`），期间左栏可以切到别的会话，
   // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
@@ -393,8 +394,8 @@ export function createCcStore(remote: RemoteSession) {
   const drafts = new Map<string, { text: string; files: File[]; quotes?: HarnessQuoteItem[] }>();
   // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
   const replacements = new Map<string, string>();
-  // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
-  const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
+  // 新建会话发出的第一条消息：按会话记录，等 CC / agy 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
+  const pendingFirst = reactive(new Map<string, string>());
   // 从已连接远程主机自动发现的未入索引可读主会话（按本机工程目录分桶，仅存内存）。
   const remoteHistoryByProject = reactive<Record<string, HarnessCcSession[]>>({});
   // 工程是否仍有更多未展开的远端主会话（后端精确返回 `hasMore`）。
@@ -725,7 +726,7 @@ export function createCcStore(remote: RemoteSession) {
         const phase = startPhases[item.sessionId];
         if (phase && phase !== "blocked") return true;
         if (sendingKeys.has(item.sessionId)) return true;
-        if (pendingFirst.value?.sessionId === item.sessionId && phase !== "blocked") return true;
+        if (pendingFirst.has(item.sessionId) && phase !== "blocked") return true;
         return isOpen(item) && terminalOf(item)?.agent.state === "working";
       })
       .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
@@ -1094,7 +1095,7 @@ export function createCcStore(remote: RemoteSession) {
     const open = isOpen(session);
     const activeRun =
       Boolean(startPhases[session.sessionId]) ||
-      pendingFirst.value?.sessionId === session.sessionId ||
+      pendingFirst.has(session.sessionId) ||
       sendingKeys.has(session.sessionId) ||
       (open && (terminalOf(session)?.agent.state === "working" || terminalOf(session)?.agent.state === "awaitingHuman"));
     if (activeRun) return true;
@@ -1670,11 +1671,12 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
+    const mine = ++selectionSeq;
     try {
       const session = await api.attachCcSession({ terminalId, project });
       loadSeq += 1;
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
-      activeSessionId.value = session.sessionId;
+      if (mine === selectionSeq) activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
       warnStartFailure(api.errorMessage(error, "接入这个终端失败"), api.errorCode(error));
@@ -1689,15 +1691,19 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 新建 ——
 
-  function waitForStart(sessionId: string): Promise<"idle" | "gone" | "timeout"> {
+  function waitForStart(sessionId: string): Promise<"idle" | "gone" | "timeout" | "removed"> {
     return new Promise(resolve => {
       const deadline = setTimeout(() => finish("timeout"), startWaitMs);
       const stopWatch = watch(
         () => {
           const session = sessions.value.find(item => item.sessionId === sessionId);
-          return session ? terminalOf(session) : undefined;
+          return { exists: Boolean(session), terminal: session ? terminalOf(session) : undefined };
         },
-        terminal => {
+        ({ exists, terminal }) => {
+          if (!exists) {
+            finish("removed");
+            return;
+          }
           if (!terminal) return;
           if (terminal.status === "ended" || terminal.agent.state === "ended") finish("gone");
           else if (terminal.agent.state === "idle") finish("idle");
@@ -1706,7 +1712,7 @@ export function createCcStore(remote: RemoteSession) {
         },
         { immediate: true },
       );
-      function finish(result: "idle" | "gone" | "timeout") {
+      function finish(result: "idle" | "gone" | "timeout" | "removed") {
         clearTimeout(deadline);
         queueMicrotask(() => stopWatch());
         resolve(result);
@@ -1737,7 +1743,8 @@ export function createCcStore(remote: RemoteSession) {
   }): Promise<string | undefined> {
     const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
     const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
-    const openingKey = activeSessionId.value;
+    const mine = ++selectionSeq;
+    const openingKey = input.replaces ?? activeSessionId.value;
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
@@ -1775,39 +1782,39 @@ export function createCcStore(remote: RemoteSession) {
     }
     loadSeq += 1;
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
-    activeSessionId.value = session.sessionId;
+    if (mine === selectionSeq) activeSessionId.value = session.sessionId;
     void remote.refresh();
     if (!input.text.trim() && !input.upload) return session.sessionId;
-    pendingFirst.value = { sessionId: key, text: input.text };
+    pendingFirst.set(key, input.text);
     setStartPhase(key, "waiting");
-    const started = await waitForStart(key);
-    const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
-    if (started !== "idle" || !terminalId) {
-      setStartPhase(key, "");
-      pendingFirst.value = null;
-      warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
-      input.onUnsent?.(key);
-      return key;
-    }
-    setStartPhase(key, "sending");
-    let uploaded: string[] = [];
     try {
-      uploaded = input.upload ? await input.upload(terminalId) : [];
-    } catch (error) {
-      setStartPhase(key, "");
-      pendingFirst.value = null;
-      warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
-      input.onUnsent?.(key);
+      const started = await waitForStart(key);
+      if (started === "removed") return key;
+      const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
+      if (started !== "idle" || !terminalId) {
+        warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
+        input.onUnsent?.(key);
+        return key;
+      }
+      setStartPhase(key, "sending");
+      let uploaded: string[] = [];
+      try {
+        uploaded = input.upload ? await input.upload(terminalId) : [];
+      } catch (error) {
+        warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
+        input.onUnsent?.(key);
+        return key;
+      }
+      const result = await send(input.text, { terminalId, uploaded });
+      if (!result.ok) {
+        warnStartFailure(result.message, result.code);
+        input.onUnsent?.(key);
+      }
       return key;
+    } finally {
+      setStartPhase(key, "");
+      pendingFirst.delete(key);
     }
-    const result = await send(input.text, { terminalId, uploaded });
-    setStartPhase(key, "");
-    pendingFirst.value = null;
-    if (!result.ok) {
-      warnStartFailure(result.message, result.code);
-      input.onUnsent?.(key);
-    }
-    return key;
   }
 
   /** 正在「打开终端」的会话（同一会话同时只续接一次）。 */
@@ -1860,11 +1867,17 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function select(sessionId: string) {
+    selectionSeq += 1;
     activeSessionId.value = sessionId;
   }
 
   function clearActive() {
+    selectionSeq += 1;
     activeSessionId.value = "";
+  }
+
+  function cancelPendingSelect() {
+    selectionSeq += 1;
   }
 
   async function remove(sessionId: string, kill: boolean) {
@@ -1883,6 +1896,9 @@ export function createCcStore(remote: RemoteSession) {
     }
     removeDiscovered(sessionId);
     dropTps(sessionId);
+    pendingFirst.delete(sessionId);
+    delete startPhases[sessionId];
+    sendingKeys.delete(sessionId);
     delete conversations[sessionId];
     drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
@@ -1892,7 +1908,7 @@ export function createCcStore(remote: RemoteSession) {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
-    select, clearActive, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
+    select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };

@@ -1825,6 +1825,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  props.store.cancelPendingSelect();
   // 输入框为空而冲突卡还开着：那条没发出去的消息存为草稿
   const pending = conflict.value;
   const leaving = text.value || attachments.value.length || draftQuotes.value.length
