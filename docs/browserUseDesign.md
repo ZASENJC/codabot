@@ -72,9 +72,10 @@
 - **不开放任意脚本**：继续不提供 `evaluate` 类动作，需要的读取能力以宿主内置片段实现。
 - **不做反检测扩张**：保持 §1 现有的标志与 UA 覆盖，不做指纹伪装、验证码绕过或规避站点自动化检测。
 
-### 3.5 对外 MCP 与插件桥
+### 3.5 对外 MCP、插件桥与 Science 研讨会话
 
 - 新增与修改的动作经同一份注册对外暴露（`AGENTS.md`「一份实现，多处对接」）；`CONTROL_RECLAIMED`、`SENSITIVE_INPUT` 对 MCP 调用同样生效。
+- Science 研讨会话（`/api/science/chat/stream`，自有工具循环）在桌面本机主人回合、原生浏览器桥已装配且内置 `browser` 未停用或卸载时开放同一 `browser` 工具（描述、Schema 与 `browserPrompt` 复用内置工具）；执行与 Coda 回合同走 `builtinTools::browser::callBrowser`（参数校验、`B-D3` 闸门、执行器与结果规范化只有一份），闸门主人卡走该会话的内联授权卡通道，没有通道即拒绝。每次结果经 `ApprovedCall::finish` 记账，`B-D1` 污点与 `B-D3` 指纹在该回合生效。浏览器归属为「论文工作区 + `science:<sessionId>`」，与 Coda 会话一样跨回合保留，动作执行中停止或页面断开即关闭该会话，不在回合结束时关闭；Science 页没有内嵌画面方块，经全局常驻胶囊（`B-D12`）查看、接管与关闭。接力与配对设备不开放。
 - MCP 每次调用新建 `TurnApproval`，调用之间没有污点与指纹，`B-D1`、`B-D3` 在 MCP 下不起作用：外部 Agent 自己持有上下文，这一侧只由 `reviewToolCall()` 的权限模式与 Bearer 鉴权约束，不写成已受护栏保护。`upload` 在 MCP 下没有提问通道，直接拒绝。
 - v2 插件经 `BrowserBridge` 调用浏览器时，结果记在插件工具名下，`B-D1` 按名登记覆盖不到。本立项不扩到插件，列为已知限制，与 §8 第 2 项一并由维护者决定。
 
@@ -127,6 +128,7 @@
 6. 会话以浏览器主进程退出为结束信号（每 0.5 秒轮询），关闭时进行中的 CDP 调用立即失败。Windows 上并发启动的其他子进程若在句柄继承窗口内拿到管道写端副本，会话仍能按时结束，但管道读线程与事件分发任务要等那个子进程退出才结束。`executablePath` 须指向浏览器主程序本身，启动后自行退出、另起浏览器进程的包装程序会被当作浏览器已退出。
 7. 本机运行 TUN 模式代理并启用 fake-ip（域名解析结果落在 `198.18.0.0/15`）时，过滤代理只能看到假地址：为不让这类用户断网，DNS 结果中的 fake-ip 地址照常放行连接（字面 fake-ip 地址仍拦截），真实解析与出网发生在 TUN 代理侧，可能解析到私网或回环。这类环境不属于系统代理、也检测不出来，`B-D5`「按实际连接的 IP 判定」在此退化为依赖 TUN 代理自身的规则，残余窗口与系统代理环境相同。
 8. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
+9. 科研工具（`scienceKnowledge`、`scienceManuscript`、`zoteroLibrary` 等）不在本机内容来源名单内，读到的文献、文稿与题录不记指纹；Science 研讨会话与 Coda 回合里，`B-D3` 闸门实际只比对 `memory` 等已登记来源的内容。读过网页后，Science 回合里除 `memory` 读取检索外的科研工具同样按污点规则逐次确认（完全访问模式除外）。
 
 ## 8. 维护者决定（2026-12-07 确认，均采用推荐项）
 

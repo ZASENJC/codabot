@@ -1,7 +1,10 @@
 //! Science 单模型流式语义研讨路由：`/api/science/chat/{stream,answer,stop}`。
 //! 支持将 `pinnedRefs` 文献/知识卡分块注入上下文，在模型支持工具调用时开放当前工作区工具
-//! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`runScienceFigure`、`scienceOcrWorkflow` 及本机 `zoteroLibrary`），
+//! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`scienceManuscript`、`runScienceFigure`、`scienceOcrWorkflow`、
+//! 工作区 `memory`，以及仅限桌面本机主人的 `zoteroLibrary` 与受控浏览器 `browser`），
 //! 统一接入 `TurnApproval` / `reviewToolCall()` 授权审查，并对非桌面本机连接统一拦截 Zotero、本地脚本执行及本机磁盘 PDF 导入；
+//! 每次执行结果都经 `ApprovedCall::finish` 记回合护栏（`browser` 置回合污点、`memory` 记本机内容指纹）并统一脱敏，
+//! `browser` 与 Coda 回合共用 `builtinTools::callBrowser`（外传闸门的主人卡走本会话内联授权卡通道）；
 //! 每轮最多请求模型 `maxChatRequests` 次，完整回合历史落盘至 `sci-<sessionId>.json`，续聊时为历史回复附带执行附注（工具调用摘要与中途停下的原因）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -13,6 +16,11 @@ use super::{
 };
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, Asker, ToolCall, TurnApproval, redactSecrets},
+    builtinTools::{
+        BrowserTurnCall, browserParameters, browserPrompt, browserToolDescription, callBrowser,
+        hostFailureToResult,
+    },
+    driver::toolResult,
     model::BoundModel,
     policy::{PermissionMode, TrustedReviewContext},
     profile::{
@@ -34,6 +42,8 @@ use anyhow::{Context as _, bail};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use bytes::Bytes;
+use coda_contracts::{KernelContent, KernelToolResult};
+use coda_host::{BrowserBridge, BrowserContext};
 use coda_kernel::embedded::{Block, Content, Message, ToolDefinition, ToolResult};
 use coda_science::{
     prompts::scienceSystemPromptText,
@@ -53,6 +63,8 @@ const maxChatRequests: usize = 64;
 /// 续聊历史里每条回复最多附带的工具调用摘要条数与单条参数长度。
 const historyToolDigestItems: usize = 30;
 const historyToolDigestArgChars: usize = 160;
+/// 开放受控浏览器时追加的系统提示；通用操作规范沿用内置工具的 `browserPrompt`。
+const scienceBrowserNote: &str = "本机受控浏览器 `browser` 可用：需要浏览网页、查找文献线索或核对出版信息时使用；它不下载文件，找到论文后改用 DOI 或 arXiv 编号经 `scienceKnowledge`（`importPaper`）导入工作区。研究者可在窗口顶部的浏览器状态胶囊里查看画面、接管或关闭浏览器。";
 
 /// Science 单聊与圆桌席位查阅共用的审查宿主：主人按设置里的权限模式，非主人强制严格模式。
 pub(super) struct ScienceChatApprovalHost {
@@ -220,9 +232,68 @@ impl Asker for ScienceChatAsker {
     }
 }
 
+/// 研讨会话可用的受控浏览器：仅桌面本机主人回合，原生浏览器桥已装配且内置 `browser` 未被停用或卸载（与 Coda 回合同一开关）。
+fn scienceBrowser(control: &Control, isLocal: bool) -> Option<Arc<dyn BrowserBridge>> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if isLocal
+        && !control.desktopHost.isMobile()
+        && crate::builtinTools::isEnabled(&control.data, "browser")
+    {
+        return control
+            .browser
+            .get()
+            .cloned()
+            .map(|bridge| bridge as Arc<dyn BrowserBridge>);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = (control, isLocal);
+    None
+}
+
+/// 科研工具与记忆的执行结果统一成工具结果，交给 `ApprovedCall::finish` 记回合护栏并脱敏（只在那里做一次）。
+fn textToolResult(outcome: Result<Value, String>) -> anyhow::Result<KernelToolResult> {
+    let wire = match outcome {
+        Ok(value) => {
+            let text = serde_json::to_string(&value)?;
+            json!({ "content": [{ "type": "text", "text": text }], "details": value })
+        }
+        Err(message) => json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
+    };
+    toolResult(wire)
+}
+
+fn toolResultText(result: &KernelToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            KernelContent::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 交给模型的工具结果：文字原样；浏览器截图只给支持视觉的模型，否则换成一句说明，不把 base64 当文字塞进上下文。
+fn modelToolContent(result: &KernelToolResult, vision: bool) -> Vec<Content> {
+    result
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            KernelContent::Text { text } => Some(Content::Text { text: text.clone() }),
+            KernelContent::Image { .. } if vision => coda_kernel::media::content(part.clone()).ok(),
+            KernelContent::Image { .. } => Some(Content::Text {
+                text: "（截图已省略：所选模型不支持图片输入）".to_owned(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 fn buildWorkspaceScienceTools(
     isLocal: bool,
     scienceMemoryCtx: Option<&crate::memory::MemoryContext>,
+    withBrowser: bool,
 ) -> Vec<ToolDefinition> {
     let mut tools = Vec::new();
     for desc in scienceToolDescriptorsForMode(ToolCatalogMode::ScienceWorkspace) {
@@ -249,6 +320,13 @@ fn buildWorkspaceScienceTools(
                 parameters: params.clone(),
             });
         }
+    }
+    if withBrowser && let Value::Object(params) = browserParameters() {
+        tools.push(ToolDefinition {
+            name: "browser".to_owned(),
+            description: browserToolDescription.to_owned(),
+            parameters: params,
+        });
     }
     tools
 }
@@ -474,6 +552,7 @@ pub(super) async fn stream(
     let memoryStore = control.memory.clone();
     let hostForSciMem = control.desktopHost.clone();
     let outbound = control.scienceOutbound()?;
+    let browser = scienceBrowser(control, isLocal);
 
     let existingStored = tokio::task::spawn_blocking({
         let dir = dir.clone();
@@ -579,10 +658,17 @@ pub(super) async fn stream(
                     .map(|reason| format!("\n\n{}", scienceMemoryUnavailableNotice(reason)))
             })
             .unwrap_or_default();
+        let browser = browser.filter(|_| bound.description().toolCalls);
+        let browserSystemAddon = if browser.is_some() {
+            format!("\n\n{scienceBrowserNote}\n{browserPrompt}")
+        } else {
+            String::new()
+        };
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。研究者交代的多步任务在本轮连续做完，不要每完成一步就停下来问是否继续；只有缺少必要信息或需要研究者拍板时才停下提问。{}",
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。研究者交代的多步任务在本轮连续做完，不要每完成一步就停下来问是否继续；只有缺少必要信息或需要研究者拍板时才停下提问。{}{}",
             scienceSystemPromptText(),
-            memSystemAddon
+            memSystemAddon,
+            browserSystemAddon
         );
         let mut kernelMessages = buildHistoryMessages(&existingStored.messages, &composedPrompt);
 
@@ -590,11 +676,13 @@ pub(super) async fn stream(
             buildWorkspaceScienceTools(
                 isLocal,
                 sciWorkspaceMemory.as_ref().map(|(_, ctx, _)| ctx),
+                browser.is_some(),
             )
         } else {
             Vec::new()
         };
-        let defaultVisionModelId = bound.description().vision.then(|| modelId.clone());
+        let modelVision = bound.description().vision;
+        let defaultVisionModelId = modelVision.then(|| modelId.clone());
 
         let mut toolCtx = if !tools.is_empty() {
             buildScienceToolContext(ScienceContextParams {
@@ -630,6 +718,14 @@ pub(super) async fn stream(
             bound: bound.clone(),
         });
         let profileEntry = scienceProfileEntry(isOwner, isLocal, true);
+        // 审查授权卡与浏览器外传闸门的主人卡共用本会话的内联授权卡通道。
+        let asker: Option<Arc<dyn Asker>> = isOwner.then(|| {
+            Arc::new(ScienceChatAsker {
+                tx: tx.clone(),
+                pendingApprovals: pendingApprovals.clone(),
+                taskCancel: taskCancel.clone(),
+            }) as Arc<dyn Asker>
+        });
         let approval = TurnApproval::new(ApprovalOptions {
             target: RunTarget {
                 sessionId: sessionId.clone(),
@@ -638,13 +734,7 @@ pub(super) async fn stream(
             host: approvalHost,
             policy,
             standing: None,
-            question: isOwner.then(|| {
-                Arc::new(ScienceChatAsker {
-                    tx: tx.clone(),
-                    pendingApprovals: pendingApprovals.clone(),
-                    taskCancel: taskCancel.clone(),
-                }) as Arc<dyn Asker>
-            }),
+            question: asker.clone(),
             ownerWords: if isOwner {
                 vec![prompt.clone()]
             } else {
@@ -771,7 +861,7 @@ pub(super) async fn stream(
                     }),
                 );
 
-                let outcome: Result<Value, String> = if let Err(msg) =
+                let outcome: Result<KernelToolResult, String> = if let Err(msg) =
                     validateLocalOwnerScienceTool(isLocal, &tc.name, &argsVal)
                 {
                     Err(msg.to_owned())
@@ -808,38 +898,82 @@ pub(super) async fn stream(
                                 recordedTools.push(toolEntry);
                                 break 'turns;
                             }
-                            if tc.name == "memory" {
-                                if let Some((ref sciStore, ref sciMemCtx, _)) = sciWorkspaceMemory {
-                                    let memEmbedder = bound.embedding(sciStore).await.ok().flatten();
-                                    let res = sciStore
-                                        .execute(sciMemCtx, approved.params().clone(), memEmbedder)
-                                        .await
-                                        .map(|val| redactSecrets(&val["details"]))
-                                        .map_err(|e| e.message);
-                                    if res.is_ok() {
-                                        let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
-                                        authority.spawnIndexMemoriesWithLease(
-                                            sciStore.clone(),
-                                            isLocal,
-                                            sciLease,
+                            let raw = match tc.name.as_str() {
+                                "memory" => textToolResult(
+                                    if let Some((ref sciStore, ref sciMemCtx, _)) = sciWorkspaceMemory {
+                                        let memEmbedder = bound.embedding(sciStore).await.ok().flatten();
+                                        let res = sciStore
+                                            .execute(sciMemCtx, approved.params().clone(), memEmbedder)
+                                            .await
+                                            .map(|mut val| {
+                                                val.get_mut("details").map(Value::take).unwrap_or_default()
+                                            })
+                                            .map_err(|e| e.message);
+                                        if res.is_ok() {
+                                            let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
+                                            authority.spawnIndexMemoriesWithLease(
+                                                sciStore.clone(),
+                                                isLocal,
+                                                sciLease,
+                                            );
+                                        }
+                                        res
+                                    } else {
+                                        Err("当前论文工作区记忆未启用".into())
+                                    },
+                                ),
+                                "browser" => match &browser {
+                                    // 归属与 Coda 会话一致：按论文工作区与本研讨会话隔离，跨回合复用，
+                                    // 动作执行中停止或页面断开即丢弃调用并关闭该浏览器会话。
+                                    Some(bridge) => {
+                                        let context = BrowserContext {
+                                            instanceId: "browser".to_owned(),
+                                            pluginId: "browser".to_owned(),
+                                            callId: tc.id.clone(),
+                                            workspaceId: Some(dir.to_string_lossy().into_owned()),
+                                            ownerSessionId: format!("science:{sessionId}"),
+                                            isOwner: true,
+                                            restricted: false,
+                                            mobile: false,
+                                        };
+                                        let turnGuard = approved.turnGuard();
+                                        let args = approved.params().as_object().cloned().unwrap_or_default();
+                                        let call = callBrowser(
+                                            BrowserTurnCall {
+                                                bridge: bridge.as_ref(),
+                                                context: &context,
+                                                turnGuard: Some(&turnGuard),
+                                                asker: asker.as_ref(),
+                                                cancel: &taskCancel,
+                                            },
+                                            args,
                                         );
+                                        tokio::select! {
+                                            biased;
+                                            _ = taskCancel.cancelled() => textToolResult(Err("浏览器操作已取消".to_owned())),
+                                            res = call => match res {
+                                                Ok(output) => Ok(output.result),
+                                                Err(failure) => hostFailureToResult(&failure),
+                                            },
+                                        }
                                     }
-                                    res
-                                } else {
-                                    Err("当前论文工作区记忆未启用".into())
-                                }
-                            } else {
-                                executeScienceTool(
-                                    ctx,
-                                    ToolCatalogMode::ScienceWorkspace,
-                                    &tc.name,
-                                    approved.params(),
-                                    &taskCancel,
-                                )
-                                .await
-                                .map(|val| redactSecrets(&val))
-                                .map_err(|e| e.message)
-                            }
+                                    None => textToolResult(Err("受控浏览器当前不可用".to_owned())),
+                                },
+                                _ => textToolResult(
+                                    executeScienceTool(
+                                        ctx,
+                                        ToolCatalogMode::ScienceWorkspace,
+                                        &tc.name,
+                                        approved.params(),
+                                        &taskCancel,
+                                    )
+                                    .await
+                                    .map_err(|e| e.message),
+                                ),
+                            };
+                            // 回合护栏记账（网页置污点、本机来源记内容指纹）与结果脱敏只在这里做一次。
+                            raw.map(|result| approved.finish(result, false))
+                                .map_err(|e| e.to_string())
                         }
                         Err(denied) if denied.isToolError() => Err(denied.to_string()),
                         Err(denied) => {
@@ -864,18 +998,30 @@ pub(super) async fn stream(
                     }
                 };
 
-                let (statusStr, resultVal, isError, resultText) = match outcome {
-                    Ok(v) => {
-                        let s = serde_json::to_string(&v).unwrap_or_else(|_| v.to_string());
-                        ("success", v, false, s)
-                    }
-                    Err(msg) if taskCancel.is_cancelled() => (
-                        "interrupted",
+                let failedStatus = if taskCancel.is_cancelled() {
+                    "interrupted"
+                } else {
+                    "error"
+                };
+                let (statusStr, resultVal, isError, modelContent) = match outcome {
+                    Ok(result) if result.is_error == Some(true) => (
+                        failedStatus,
+                        json!({ "error": toolResultText(&result) }),
+                        true,
+                        modelToolContent(&result, modelVision),
+                    ),
+                    Ok(result) => (
+                        "success",
+                        result.details.0.clone(),
+                        false,
+                        modelToolContent(&result, modelVision),
+                    ),
+                    Err(msg) => (
+                        failedStatus,
                         json!({ "error": msg }),
                         true,
-                        msg,
+                        vec![Content::Text { text: msg }],
                     ),
-                    Err(msg) => ("error", json!({ "error": msg }), true, msg),
                 };
 
                 let toolEntry = json!({
@@ -892,7 +1038,7 @@ pub(super) async fn stream(
                     call_id: tc.id,
                     name: tc.name,
                     result: ToolResult {
-                        content: vec![Content::Text { text: resultText }],
+                        content: modelContent,
                         details: Value::Null,
                         is_error: isError,
                     },
