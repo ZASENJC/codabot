@@ -120,8 +120,20 @@ export function useBottomFollow(options: {
     if (!following.value && el.scrollTop < topThreshold) options.onReachTop?.();
   }
 
+  const lastObservedHeights = new WeakMap<Element, number>();
   const observer = typeof ResizeObserver !== "undefined"
-    ? new ResizeObserver(() => {
+    ? new ResizeObserver(entries => {
+        // 仅高度变化时才同步视口与贴底：纯水平拖拽（行未换行或宽屏阅读列不变）跳过 scrollHeight 读取与 scrollTop 写入。
+        let heightChanged = false;
+        for (const entry of entries) {
+          const nextHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+          const prevHeight = lastObservedHeights.get(entry.target);
+          lastObservedHeights.set(entry.target, nextHeight);
+          if (prevHeight === undefined || Math.abs(nextHeight - prevHeight) >= 0.5) {
+            heightChanged = true;
+          }
+        }
+        if (!heightChanged) return;
         if (syncViewportHeight()) return;
         if (following.value) scrollToEnd();
       })

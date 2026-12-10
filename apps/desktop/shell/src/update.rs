@@ -501,7 +501,6 @@ impl Updater {
             return Err(Fault::local("已交接更新，請等待重新啟動"));
         }
         if matches!(op, Op::Check) {
-            *selected = None;
             let target: Target = serde_json::from_slice(&output(&self.helper, &["check", base])?)?;
             let result = json!(target);
             *selected = Some((base.to_owned(), target));

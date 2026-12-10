@@ -1,20 +1,18 @@
 <template>
   <div class="acpConversation">
-    <!-- 远端镜像工作区待审提醒（A-D9） -->
-    <div v-if="mirrorPendingCount > 0" class="acpMirrorWarn" role="alert">
-      <icon-alert-triangle :size="15" aria-hidden="true" />
-      <span>
-        当前镜像工作区存在 {{ mirrorPendingCount }} 项待审远端改动；Antigravity（agy）在独立子进程中执行本地命令，不受 Coda 信任门拦截，建议先在同步面板完成审阅。
-      </span>
-    </div>
-
     <!-- 主内容区域：引导卡 / 消息流 -->
     <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在检测本机官方 Antigravity CLI（agy）…</p>
+        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
       </div>
+
+      <!-- DeepSeek Harness 引导卡：未安装 / 不可用，或版本不在支持表内 -->
+      <dshGuide
+        v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
+        :store="store"
+        @switchToCoda="emit('switchToCoda')" />
 
       <!-- 未安装 / 不可用引导卡 -->
       <div v-else-if="status && !status.available" class="acpCenterCard">
@@ -50,7 +48,7 @@
       </div>
 
       <!-- 已安装但未登录官方认证引导卡（C-3：凭据零接触，完全委派 agy） -->
-      <div v-else-if="status && status.authState === 'authRequired'" class="acpAuthStage">
+      <div v-else-if="status && features.auth && status.authState === 'authRequired'" class="acpAuthStage">
         <div class="acpAuthCard" role="region" aria-label="登录官方 Antigravity 账号">
           <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
             <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
@@ -119,35 +117,46 @@
       <!-- 会话加载中 -->
       <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在载入 Antigravity 会话…</p>
+        <p class="acpCardTitle">正在载入 {{ vendorLabel }} 会话…</p>
       </div>
 
       <!-- 空会话欢迎态 -->
       <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
-        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
-        </div>
-        <div class="acpBadgeLine">
-          <span class="acpEnginePill">Antigravity · ACP v1</span>
-          <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
-          <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-        </div>
-        <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
-        <p class="acpEmptySub">
-          直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
-        </p>
+        <template v-if="isDsh">
+          <div class="acpBadgeLine">
+            <span class="acpEnginePill">DeepSeek Harness · ACP</span>
+            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">dsh {{ status.binaryVersion }}</span>
+          </div>
+          <h3 class="acpEmptyTitle">使用 DeepSeek Harness 开始编程</h3>
+          <p class="acpEmptySub">
+            DeepSeek Harness 在本机运行，可以读写本机文件；工具权限按盾牌菜单与授权卡执行。
+          </p>
+          <dshNoModels v-if="noUsableModels" :router="session?.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
+        </template>
+        <template v-else>
+          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+          </div>
+          <div class="acpBadgeLine">
+            <span class="acpEnginePill">Antigravity · ACP v1</span>
+            <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
+            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
+          </div>
+          <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
+          <p class="acpEmptySub">
+            直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
+          </p>
+        </template>
       </div>
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
-        <messageRows :messages="session.messages" :busy="busy" :directory="directory" />
+        <messageRows :messages="session.messages" :busy="busy" :directory="session.directory || directory" showBrowserPreview @openFile="emit('openFile', $event)" />
 
-        <!-- 运行中指示；回合结束后后台命令还在跑（或 agy 跑完后自己接着汇报）时照样显示，会话不当作已结束 -->
-        <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar" data-quote-skip="1">
-          <component :is="spinnerIcon" class="acpSpin" :size="14" />
-          <span v-if="session.running">Antigravity 正在执行…（可继续输入进行插话引导）</span>
-          <span v-else>Antigravity 仍在后台执行，完成后会接着汇报…（可直接发送新消息）</span>
+        <!-- 非正常结束原因提示（max_tokens / max_turn_requests / refusal / cancelled） -->
+        <div v-if="!busy && stopReasonNotice" class="acpStopNote" :class="stopReasonNotice.tone" role="status" data-quote-skip="1">
+          {{ stopReasonNotice.text }}
         </div>
 
         <!-- 待审批权限卡（C-6） -->
@@ -157,7 +166,7 @@
           class="acpPermissionCard"
           data-quote-skip="1"
           role="region"
-          aria-label="Antigravity 权限确认">
+          :aria-label="`${vendorLabel} 权限确认`">
           <div class="acpPermHead">
             <icon-shield-check class="acpPermIcon" :size="16" aria-hidden="true" />
             <span>需要你确认：<strong>{{ permissionLabel(perm) }}</strong></span>
@@ -165,7 +174,7 @@
           <div v-if="perm.title && perm.title !== perm.toolName" class="acpPermTitle">{{ perm.title }}</div>
           <p v-if="perm.tainted" class="acpCardDesc acpTaintNote">
             <icon-alert-triangle :size="14" aria-hidden="true" />
-            <span>本会话读过远端 VPS 的内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
+            <span>本会话读过外部网页或远端主机的不可信内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
           </p>
           <pre v-if="hasArgs(perm.args) && !perm.diffs?.length" class="acpToolPre">{{ formatJson(perm.args) }}</pre>
           <div v-for="(diff, dIdx) in permissionDiffs(perm)" :key="dIdx" class="acpDiffItem">
@@ -200,15 +209,51 @@
           </div>
         </div>
 
-        <!-- 待答复提问卡（ACP 表单提问，agy 的 ask_question） -->
-        <acpQuestionCard
-          v-for="elicit in session.pendingElicitations"
-          :key="elicit.requestId"
-          data-quote-skip="1"
-          :elicit="elicit"
-          :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
+        <!-- 待答复提问卡（ACP 表单提问，agy 的 ask_question）；供应商没有提问表单时不显示 -->
+        <template v-if="features.elicit">
+          <acpQuestionCard
+            v-for="elicit in session.pendingElicitations"
+            :key="elicit.requestId"
+            data-quote-skip="1"
+            :elicit="elicit"
+            :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
+        </template>
+
+        <!-- 会话里没有能选的模型：给出登录 Coda、添加供应商与 dsh 登录的入口 -->
+        <dshNoModels v-if="noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
       </div>
     </div>
+
+    <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
+    <acpPlanDock
+      v-if="isReady && session && features.plan"
+      :plan="session.plan ?? []"
+      :messages="session.messages"
+      :busy="busy"
+      :expanded="composerExpanded"
+      :directory="directory" />
+
+    <!-- 排队中的消息（不支持回合内追加输入的供应商）：回合结束后按顺序自动发出，可撤回或删除 -->
+    <acpQueueDock
+      v-if="isReady && session"
+      :items="queuedItems"
+      :running="Boolean(session.running)"
+      :paused="queuePause"
+      :expanded="composerExpanded"
+      @withdraw="onWithdrawQueued"
+      @remove="onRemoveQueued"
+      @resume="onResumeQueue" />
+
+    <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
+    <harnessProgress
+      v-if="isReady"
+      :status="progressStatus"
+      :timing="busy"
+      :sessionKey="session?.sessionId ?? ''"
+      :toolCount="turnProgress.toolCount"
+      :turnStartedAt="turnProgress.turnStartedAt"
+      :tps="liveTps"
+      :expanded="composerExpanded" />
 
     <!-- 底部输入浮岛（视觉与展开/收起交互与 Coda Harness messageInput.harnessSurface 保持一致） -->
     <div
@@ -247,7 +292,7 @@
           @click="applySlashCommand(cmd)">
           <span class="acpSlashName">/{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
           <span class="acpSlashDesc">{{ cmd.description }}</span>
-          <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : "Antigravity" }}</span>
+          <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : vendorLabel }}</span>
         </button>
       </div>
 
@@ -286,7 +331,14 @@
         </div>
 
         <!-- 划词引用托盘 -->
-        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="store.loadingSession.value" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+        <quoteTray
+          v-if="draftQuotes.length"
+          :quotes="draftQuotes"
+          :disabled="store.loadingSession.value"
+          @remove="removeDraftQuote"
+          @clear="draftQuotes = []"
+          @updateReply="updateDraftQuoteReply"
+          @submit="onSubmit" />
 
         <!-- 附件预览行 -->
         <div v-if="draftAttachments.length" class="acpDraftAttachments">
@@ -319,7 +371,7 @@
               aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
-              :placeholder="draftQuotes.length ? '针对引用内容输入回复…' : session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
+              :placeholder="dshSendBlock ? dshSendBlock : draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? (steeringQueued ? '回合结束后自动发送，Enter 加入排队…' : '输入消息以引导当前执行，Enter 发送…') : `向 ${vendorLabel} 发送指令…`"
               @input="adjustTextareaHeight"
               @keydown="onKeydown"
               @paste="onPaste" />
@@ -354,16 +406,25 @@
                       <dropdownItem v-if="status?.promptCapabilities?.image" command="image" :icon="IconPhoto">
                         <span class="harnessPlusItemLabel">添加图片</span>
                       </dropdownItem>
+                      <dropdownItem v-if="status?.promptCapabilities?.audio" command="audio" :icon="IconMusic">
+                        <span class="harnessPlusItemLabel">添加音频</span>
+                      </dropdownItem>
                       <dropdownItem command="file" :icon="IconAt">
                         <span class="harnessPlusItemLabel">引用工作区文件</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
                       </dropdownItem>
-                      <dropdownItem command="slash" :icon="IconBook">
+                      <dropdownItem v-if="showSlashEntry" command="slash" :icon="IconBook">
                         <span class="harnessPlusItemLabel">调用斜线命令</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">/</kbd>
                       </dropdownItem>
-                      <dropdownItem command="agyPath" :icon="IconTerminal2">
-                        <span class="harnessPlusItemLabel">设置 agy 路径</span>
+                      <dropdownItem
+                        v-if="features.fork && status?.capabilities?.fork && session?.messages.length && !busy"
+                        command="fork"
+                        :icon="IconGitFork">
+                        <span class="harnessPlusItemLabel">分叉当前会话</span>
+                      </dropdownItem>
+                      <dropdownItem command="binaryPath" :icon="IconTerminal2">
+                        <span class="harnessPlusItemLabel">设置 {{ binaryName }} 路径</span>
                       </dropdownItem>
                       <dropdownItem command="remoteToolkit" :icon="IconServer">
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
@@ -372,6 +433,16 @@
                       <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
                         <span class="harnessPlusItemLabel">协作空间工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
+                      <dropdownItem command="browserToolkit" :icon="IconBrowser">
+                        <span class="harnessPlusItemLabel">受控浏览器工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ (status?.browserToolkit ?? true) ? "开" : "关" }}</span>
+                      </dropdownItem>
+                      <dropdownItem
+                        v-if="features.auth && status?.capabilities?.logout && status?.authState === 'authenticated'"
+                        command="logout"
+                        :icon="IconLogout">
+                        <span class="harnessPlusItemLabel">退出 Antigravity 账号</span>
                       </dropdownItem>
                     </template>
                   </dropdownMenu>
@@ -385,22 +456,32 @@
                       :offset="10"
                       :width="268"
                       :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                      panelLabel="选择 Antigravity 模型">
+                      :panelLabel="`选择 ${vendorLabel} 模型`">
                       <template #reference>
                         <button
                           type="button"
                           class="acpModelTrigger"
                           :class="{ isOpen: modelPopOpen }"
                           :disabled="store.loadingSession.value"
-                          title="依 Antigravity 官方 ACP 规范，显示账号可用的 Gemini 系列模型"
-                          :aria-label="`当前模型：${currentOptionLabel(modelOption)}`">
-                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpModelIcon" />
+                          :title="isDsh ? (currentModelStale ? '所选模型已不可用，请重选' : '选择模型：Coda 账号模型、自定义模型与 DeepSeek Harness 自带模型') : '依 Antigravity 官方 ACP 规范，显示当前账号可用模型'"
+                          :aria-label="`当前模型：${currentOptionLabel(modelOption)}${currentModelStale ? '（已不可用，请重选）' : ''}`">
+                          <modelIcon v-if="modelIcon" :model="modelIconId(modelOption.currentValue)" :size="15" class="acpModelIcon" />
                           <icon-sparkles v-else :size="15" class="acpModelIcon" aria-hidden="true" />
                           <span class="acpModelName">{{ currentOptionLabel(modelOption) }}</span>
+                          <span v-if="currentModelStale" class="acpModelStaleTag">不可用</span>
                           <icon-chevron-down :size="13" class="acpModelChevron" aria-hidden="true" />
                         </button>
                       </template>
-                      <div class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 模型列表">
+                      <acpModelMenu
+                        v-if="isDsh"
+                        :option="modelOption"
+                        :router="session?.router"
+                        :refreshing="store.refreshingCatalog.value"
+                        ariaLabel="DeepSeek Harness 模型列表"
+                        footText="Coda 模型随登录与供应商变化，会自动更新"
+                        @pick="pickConfigOption(modelOption.id, $event, 'model')"
+                        @openSettings="onOpenSettings" />
+                      <div v-else class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 模型列表">
                         <button
                           v-for="choice in modelOption.options"
                           :key="choice.value"
@@ -409,14 +490,14 @@
                           class="acpOptionRow"
                           :aria-checked="choice.value === modelOption.currentValue"
                           @click="pickConfigOption(modelOption.id, choice.value, 'model')">
-                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpOptionLeadIcon" />
+                          <modelIcon v-if="modelIcon" :model="choice.value" :size="15" class="acpOptionLeadIcon" />
                           <span class="acpOptionText">
                             <strong>{{ choice.name }}</strong>
                             <span v-if="choice.description">{{ choice.description }}</span>
                           </span>
                           <icon-check v-if="choice.value === modelOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
                         </button>
-                        <p class="acpOptionFoot">官方 ACP 提供当前账号可用的 Gemini 系列模型</p>
+                        <p class="acpOptionFoot">官方 ACP 提供当前账号可用的模型</p>
                       </div>
                     </popoverPanel>
                   </div>
@@ -427,6 +508,7 @@
                   v-if="thinkingSlider && thinkingSliderState"
                   :modelValue="thinkingSliderState.current"
                   :levels="thinkingSliderState.levels"
+                  :allowDefault="thinkingSliderState.defaultRaw !== undefined"
                   :active="true"
                   :disabled="store.loadingSession.value"
                   @commit="onCommitThinkingLevel" />
@@ -443,11 +525,11 @@
                     <button
                       type="button"
                       class="acpThinkingTrigger"
-                      :class="{ isOpen: thinkingPopOpen, isExplicit: thinkingOption.currentValue !== 'off' }"
+                      :class="{ isOpen: thinkingPopOpen, isExplicit: thinkingOption.currentValue !== 'off' && thinkingOption.currentValue !== '' }"
                       :disabled="store.loadingSession.value"
-                      :title="`思考强度：${currentOptionLabel(thinkingOption)}`"
-                      :aria-label="`思考强度：${currentOptionLabel(thinkingOption)}`">
-                      <span>思考 · {{ shortThinkingLabel(currentOptionLabel(thinkingOption)) }}</span>
+                      :title="`思考强度：${currentThinkingLabel}`"
+                      :aria-label="`思考强度：${currentThinkingLabel}`">
+                      <span>思考 · {{ shortThinkingLabel(currentThinkingLabel) }}</span>
                     </button>
                   </template>
                   <div class="acpOptionMenu" role="radiogroup" aria-label="思考强度">
@@ -460,7 +542,7 @@
                       :aria-checked="choice.value === thinkingOption.currentValue"
                       @click="pickConfigOption(thinkingOption.id, choice.value, 'thinking')">
                       <span class="acpOptionText">
-                        <strong>{{ choice.name }}</strong>
+                        <strong>{{ thinkingChoiceLabel(choice) }}</strong>
                         <span v-if="choice.description">{{ choice.description }}</span>
                       </span>
                       <icon-check v-if="choice.value === thinkingOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
@@ -506,9 +588,80 @@
                   </div>
                 </popoverPanel>
 
-                <span v-if="session?.usage?.totalTokens" class="acpUsageChip tabularNums" title="本会话累计 Token">
-                  {{ formatTokens(session.usage.totalTokens) }}
-                </span>
+                <!-- 上下文窗口实时占用环 + 回合 Token 明细弹层（对齐 Coda contextUsage.vue，来自 ACP usage_update） -->
+                <popoverPanel
+                  v-if="hasUsageInfo"
+                  v-model:visible="usagePopOpen"
+                  trigger="hover"
+                  placement="top-end"
+                  :offset="10"
+                  :width="276"
+                  panelLabel="上下文与 Token 用量">
+                  <template #reference>
+                    <actionButton
+                      class="acpActionIconBtn acpContextBtn"
+                      iconOnly
+                      compactTouch
+                      :aria-label="contextUsageAriaLabel"
+                      :title="contextUsageAriaLabel"
+                      @click="usagePopOpen = !usagePopOpen">
+                      <svg class="acpContextRing" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
+                        <circle class="ringTrack" cx="9" cy="9" r="7" fill="none" stroke-width="1.8" />
+                        <circle
+                          class="ringFill"
+                          cx="9"
+                          cy="9"
+                          r="7"
+                          fill="none"
+                          stroke-width="1.8"
+                          stroke-linecap="round"
+                          :stroke="contextRingColor"
+                          :stroke-dasharray="ringCircumference"
+                          :stroke-dashoffset="contextRingOffset" />
+                      </svg>
+                    </actionButton>
+                  </template>
+                  <div class="acpUsagePopover">
+                    <template v-if="session?.contextUsage && session.contextUsage.size > 0">
+                      <div class="acpUsageHead">
+                        <span>上下文窗口</span>
+                        <span class="acpUsagePct tabularNums">{{ contextPercent.toFixed(1) }}%</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>{{ session.contextUsage.used.toLocaleString() }} / {{ session.contextUsage.size.toLocaleString() }} tok</span>
+                      </div>
+                      <div class="acpUsageTrack">
+                        <div class="acpUsageBar" :style="{ width: `${Math.min(100, contextPercent)}%`, background: contextRingColor }" />
+                      </div>
+                    </template>
+                    <template v-if="session?.usage?.totalTokens">
+                      <div class="acpUsageHead">
+                        <span>最近回合用量</span>
+                        <span class="tabularNums">{{ formatTokens(session.usage.totalTokens) }}</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>输入</span>
+                        <span>{{ session.usage.inputTokens.toLocaleString() }} tok</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>输出</span>
+                        <span>{{ session.usage.outputTokens.toLocaleString() }} tok</span>
+                      </div>
+                      <div v-if="session.usage.cachedReadTokens > 0" class="acpUsageRow tabularNums">
+                        <span>缓存读取</span>
+                        <span>{{ session.usage.cachedReadTokens.toLocaleString() }} tok{{ cacheHitSuffix }}</span>
+                      </div>
+                      <div v-if="session.usage.thoughtTokens > 0" class="acpUsageRow tabularNums">
+                        <span>思考</span>
+                        <span>{{ session.usage.thoughtTokens.toLocaleString() }} tok</span>
+                      </div>
+                    </template>
+                    <div v-if="session?.contextUsage?.costAmount !== undefined" class="acpUsageRow tabularNums">
+                      <span>预估费用</span>
+                      <span>{{ session.contextUsage.costAmount.toFixed(4) }} {{ session.contextUsage.costCurrency || "USD" }}</span>
+                    </div>
+                  </div>
+                </popoverPanel>
 
                 <!-- 权限：agy 会话模式 + 进程级的终端沙盒与完全访问（视觉对齐 Coda permissionMode 图标按钮，A-D12） -->
                 <popoverPanel
@@ -518,7 +671,7 @@
                   :offset="10"
                   :width="288"
                   :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                  panelLabel="Antigravity 权限">
+                  :panelLabel="`${vendorLabel} 权限`">
                   <template #reference>
                     <actionButton
                       class="acpActionIconBtn"
@@ -533,55 +686,93 @@
                     </actionButton>
                   </template>
                   <div class="acpOptionMenu acpPermissionMenu">
-                    <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" aria-label="Antigravity 会话模式">
-                      <button
-                        v-for="choice in modeOption.options"
-                        :key="choice.value"
-                        type="button"
-                        role="radio"
-                        class="acpOptionRow"
-                        :aria-checked="choice.value === modeOption.currentValue"
-                        @click="pickConfigOption(modeOption.id, choice.value, 'mode')">
-                        <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
-                        <span class="acpOptionText">
-                          <strong>{{ modeCopy(choice).label }}</strong>
-                          <span v-if="modeCopy(choice).description">{{ modeCopy(choice).description }}</span>
-                        </span>
-                        <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <p v-else class="acpOptionFoot">agy 没有提供会话模式，权限按它本机的规则走。</p>
-                    <div class="acpOptionGroup" aria-label="进程选项">
-                      <span class="acpOptionCaption">进程选项 · 切换会重启 agy</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        class="acpOptionRow"
-                        :aria-checked="sandbox"
-                        :disabled="store.loadingStatus.value"
-                        @click="toggleSandbox()">
-                        <icon-box class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
-                        <span class="acpOptionText">
-                          <strong>终端沙盒</strong>
-                          <span>命令在受限沙盒里运行，「自动」模式需要它 <code class="acpOptionFlag">--sandbox</code></span>
-                        </span>
-                        <icon-check v-if="sandbox" class="acpOptionCheck" :size="15" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        role="switch"
-                        class="acpOptionRow acpOptionWarn"
-                        :aria-checked="fullAccess"
-                        :disabled="store.loadingStatus.value"
-                        @click="toggleFullAccess()">
-                        <icon-shield-off class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
-                        <span class="acpOptionText">
-                          <strong>完全访问</strong>
-                          <span>不再询问，所有工具调用直接放行 <code class="acpOptionFlag">--dangerously-skip-permissions</code></span>
-                        </span>
-                        <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
-                      </button>
-                    </div>
+                    <!-- DeepSeek Harness：模型路由插件上报的权限预设，完全访问单独放在下方、须确认；没有预设时只读 -->
+                    <template v-if="isDsh">
+                      <div v-if="modeOption && features.modes" class="acpOptionGroup" role="radiogroup" aria-label="DeepSeek Harness 权限预设">
+                        <button
+                          v-for="choice in dshPresetChoices"
+                          :key="choice.value"
+                          type="button"
+                          role="radio"
+                          class="acpOptionRow"
+                          :aria-checked="choice.value === modeOption.currentValue"
+                          @click="pickDshPreset(choice.value)">
+                          <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                          <span class="acpOptionText">
+                            <strong>{{ modeCopy(choice).label }}</strong>
+                            <span v-if="modeCopy(choice).description">{{ modeCopy(choice).description }}</span>
+                          </span>
+                          <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <div v-if="modeOption && features.modes && dshFullAccessChoice" class="acpOptionGroup" role="group" aria-label="完全访问">
+                        <button
+                          type="button"
+                          role="switch"
+                          class="acpOptionRow acpOptionWarn"
+                          :aria-checked="fullAccess"
+                          @click="toggleDshFullAccess()">
+                          <icon-shield-off class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                          <span class="acpOptionText">
+                            <strong>完全访问</strong>
+                            <span>不弹授权卡，越界写文件与命令直接执行</span>
+                          </span>
+                          <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <p v-if="!modeOption || !features.modes" class="acpOptionFoot acpOptionFootAlone">由 DeepSeek Harness 决定：没有可切换的权限预设，工具权限按它自己的规则与授权卡执行。</p>
+                    </template>
+                    <template v-else>
+                      <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" :aria-label="`${vendorLabel} 会话模式`">
+                        <button
+                          v-for="choice in modeOption.options"
+                          :key="choice.value"
+                          type="button"
+                          role="radio"
+                          class="acpOptionRow"
+                          :aria-checked="choice.value === modeOption.currentValue"
+                          @click="pickConfigOption(modeOption.id, choice.value, 'mode')">
+                          <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                          <span class="acpOptionText">
+                            <strong>{{ modeCopy(choice).label }}</strong>
+                            <span v-if="modeCopy(choice).description">{{ modeCopy(choice).description }}</span>
+                          </span>
+                          <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <p v-else class="acpOptionFoot">{{ binaryName }} 没有提供会话模式，权限按它本机的规则走。</p>
+                      <div class="acpOptionGroup" aria-label="进程选项">
+                        <span class="acpOptionCaption">进程选项 · 切换会重启 agy</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          class="acpOptionRow"
+                          :aria-checked="sandbox"
+                          :disabled="store.loadingStatus.value"
+                          @click="toggleSandbox()">
+                          <icon-box class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                          <span class="acpOptionText">
+                            <strong>终端沙盒</strong>
+                            <span>命令在受限沙盒里运行，「自动」模式需要它 <code class="acpOptionFlag">--sandbox</code></span>
+                          </span>
+                          <icon-check v-if="sandbox" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          class="acpOptionRow acpOptionWarn"
+                          :aria-checked="fullAccess"
+                          :disabled="store.loadingStatus.value"
+                          @click="toggleFullAccess()">
+                          <icon-shield-off class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                          <span class="acpOptionText">
+                            <strong>完全访问</strong>
+                            <span>不再询问，所有工具调用直接放行 <code class="acpOptionFlag">--dangerously-skip-permissions</code></span>
+                          </span>
+                          <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </template>
                   </div>
                 </popoverPanel>
               </div>
@@ -606,7 +797,7 @@
               :variant="busy && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="slashMenuOrigin === 'empty' || (!busy && store.loadingSession.value)"
+              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || Boolean(dshSendBlock)))"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
@@ -622,24 +813,30 @@
           accept="image/*"
           class="acpHiddenInput"
           @change="onImageSelected" />
+        <input
+          ref="audioInputRef"
+          type="file"
+          accept="audio/*"
+          class="acpHiddenInput"
+          @change="onAudioSelected" />
       </div>
     </div>
 
     <modalDialog
       v-model="pathDialogOpen"
-      title="设置 agy 可执行路径"
+      :title="`设置 ${binaryName} 可执行路径`"
       width="440px"
       alignCenter>
       <div class="acpPathDialogBody">
         <div class="acpPathCurrent">
           <span class="acpPathLabel">当前生效路径</span>
-          <code class="acpPathVal">{{ status?.agyPath || "自动探测" }}</code>
+          <code class="acpPathVal">{{ (isDsh ? status?.binaryPath : status?.agyPath) || "自动探测" }}</code>
         </div>
         <textInput
           v-model="pathDraft"
           size="small"
-          placeholder="留空自动探测 PATH 中的 agy"
-          aria-label="agy 可执行文件绝对路径"
+          :placeholder="`留空自动探测 PATH 中的 ${binaryName}`"
+          :aria-label="`${binaryName} 可执行文件绝对路径`"
           @keydown.enter.prevent="applyPathSettings" />
       </div>
       <template #footer>
@@ -662,7 +859,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
 import type { SlashActionItem } from "@coda/contracts/agent/types";
 import type {
   AcpConfigChoice,
@@ -674,22 +871,27 @@ import type {
   AcpSettingsUpdateRequest,
   AcpToolCall,
 } from "@coda/contracts/harnessAcp";
-import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { thinkingLevelLabels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   IconAlertTriangle,
   IconArrowUp,
   IconAt,
   IconBook,
   IconBox,
+  IconBrowser,
   IconCheck,
   IconChevronDown,
+  IconGitFork,
   IconListCheck,
+  IconLogout,
+  IconMusic,
   IconPaperclip,
   IconPhoto,
   IconPlayerStopFilled,
   IconPlus,
   IconShieldBolt,
   IconShieldCheck,
+  IconShieldLock,
   IconShieldOff,
   IconShieldQuestion,
   IconServer,
@@ -698,11 +900,19 @@ import {
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost, type HarnessQuoteItem } from "../host";
-import type { AcpSessionStore } from "./acpSession";
+import { acpVendorLabels, type AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
+import acpModelMenu from "./acpModelMenu.vue";
+import acpPlanDock from "./acpPlanDock.vue";
+import acpQueueDock from "./acpQueueDock.vue";
+import dshGuide from "./dshGuide.vue";
+import dshNoModels from "./dshNoModels.vue";
+import { groupModelChoices, hasUsableModel, modelIconName } from "./acpModelChoices";
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
+import harnessProgress from "../rows/harnessProgress.vue";
+import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
@@ -711,7 +921,6 @@ import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/too
 const props = defineProps<{
   directory: string;
   store: AcpSessionStore;
-  mirrorPendingCount: number;
   slashActions: readonly SlashActionItem[];
 }>();
 
@@ -719,6 +928,9 @@ const emit = defineEmits<{
   switchToCoda: [];
   switchToRemoteAgy: [];
   sessionCreated: [sessionId: string];
+  openFile: [path: string];
+  /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
+  openSettings: [panel: "account" | "providers"];
 }>();
 
 const {
@@ -733,6 +945,7 @@ const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
+const audioInputRef = ref<HTMLInputElement>();
 const fileFilterInputRef = ref<{ focus?: () => void }>();
 
 const inputText = ref("");
@@ -743,6 +956,7 @@ const pathDialogOpen = ref(false);
 const modelPopOpen = ref(false);
 const thinkingPopOpen = ref(false);
 const modePopOpen = ref(false);
+const usagePopOpen = ref(false);
 const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
@@ -787,9 +1001,82 @@ async function saveEditedDraftImage(payload: { blob: Blob; mimeType: string }) {
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
+// 供应商（agy / dsh）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
+const isDsh = computed(() => props.store.vendor === "dsh");
+const vendorLabel = computed(() => acpVendorLabels[props.store.vendor]);
+const binaryName = computed(() => props.store.vendor);
+// 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
+const features = computed(() => props.store.features.value);
+// 不支持回合内追加输入（`dsh`）：回合进行中发的消息先排队，回合结束后自动发出。
+const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
 const busy = computed(() => Boolean(session.value?.running || session.value?.background));
-const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
+const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
+const isReady = computed(() => Boolean(
+  status.value?.available
+  && !(features.value.auth && status.value.authState === "authRequired")
+  && !props.store.versionBlocked.value,
+));
+const turnProgress = computed(() => {
+  const current = session.value;
+  if (!current || (!busy.value && !current.pendingPermissions.length && !current.pendingElicitations.length)) {
+    return { toolCount: 0, runningTool: undefined, lastPart: undefined, turnStartedAt: undefined };
+  }
+  return inspectCurrentTurn(current.messages, Boolean(!current.running && current.background));
+});
+const progressStatus = computed<HarnessProgressStatus | null>(() => {
+  const current = session.value;
+  if (!current) return null;
+  if (current.pendingPermissions.length) return { kind: "asking", text: "等你授权…" };
+  if (current.pendingElicitations.length) return { kind: "asking", text: "等你回答…" };
+  if (!busy.value) return null;
+  if (current.focus) return { kind: "thinking", text: current.focus };
+  const { runningTool, lastPart } = turnProgress.value;
+  if (runningTool) return classifyToolStatus(runningTool);
+  if (!current.running && current.background) return { kind: "running", text: "正在后台执行…" };
+  if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
+  return { kind: "thinking", text: "正在思考…" };
+});
+
+const stopReasonNotice = computed<{ text: string; tone: "warning" | "muted" } | null>(() => {
+  const reason = session.value?.stopReason;
+  if (!reason || reason === "end_turn") return null;
+  if (reason === "max_tokens") return { text: "已达到单轮输出长度上限，可继续发送消息续写。", tone: "warning" };
+  if (reason === "max_turn_requests") return { text: "已达到单轮最大步骤次数上限，可发送消息继续。", tone: "warning" };
+  if (reason === "refusal") return { text: "模型拒绝了本次请求。", tone: "warning" };
+  if (reason === "cancelled") return { text: "已停止生成", tone: "muted" };
+  return null;
+});
+
+const ringCircumference = 2 * Math.PI * 7;
+const hasUsageInfo = computed(() => Boolean(
+  (session.value?.contextUsage && session.value.contextUsage.size > 0)
+  || session.value?.usage?.totalTokens,
+));
+const contextPercent = computed(() => {
+  const ctx = session.value?.contextUsage;
+  if (!ctx || ctx.size <= 0) return 0;
+  return Math.min(100, Math.max(0, (ctx.used / ctx.size) * 100));
+});
+const contextRingColor = computed(() =>
+  contextPercent.value >= 90 ? "var(--uiDangerIcon)" : contextPercent.value >= 75 ? "var(--uiWarningIcon)" : "var(--uiBrand)",
+);
+const contextRingOffset = computed(() =>
+  ringCircumference * (1 - Math.min(100, contextPercent.value) / 100),
+);
+const contextUsageAriaLabel = computed(() => {
+  const ctx = session.value?.contextUsage;
+  if (ctx && ctx.size > 0) return `上下文用量 ${contextPercent.value.toFixed(1)}%（${ctx.used.toLocaleString()} / ${ctx.size.toLocaleString()} tok）`;
+  const total = session.value?.usage?.totalTokens;
+  return total ? `本会话累计 ${formatTokens(total)} tok` : "查看上下文用量";
+});
+const cacheHitSuffix = computed(() => {
+  const usage = session.value?.usage;
+  if (!usage || !usage.cachedReadTokens) return "";
+  const totalIn = usage.inputTokens + usage.cachedReadTokens;
+  if (totalIn <= 0) return "";
+  return `（命中 ${((usage.cachedReadTokens / totalIn) * 100).toFixed(0)}%）`;
+});
 const activeTierName = computed(() => session.value?.tier?.name || status.value?.tier?.name || "");
 
 const configOptions = computed<AcpConfigOption[]>(() => session.value?.configOptions ?? []);
@@ -799,6 +1086,60 @@ const modeOption = computed(() => configOptions.value.find(opt => opt.id === "mo
 const extraConfigOptions = computed(() =>
   configOptions.value.filter(opt => opt !== modelOption.value && opt !== thinkingOption.value && opt !== modeOption.value),
 );
+
+// 模型弹层分区：用来判断所选模型是否已不在 Coda 目录、会话里还有没有能选的模型（`dsh`）。
+const modelSections = computed(() =>
+  isDsh.value && modelOption.value ? groupModelChoices(modelOption.value, session.value?.router) : [],
+);
+const currentModelStale = computed(() => modelSections.value.some(section => section.rows.some(row => row.stale)));
+const noUsableModels = computed(() =>
+  isDsh.value
+  && isReady.value
+  && Boolean(session.value)
+  && !props.store.loadingSession.value
+  && !hasUsableModel(modelSections.value),
+);
+// `dsh` 的模型选项值是 JSON 编码的 ["路由","模型"]：图标按真实模型 ID 取，发回后端仍用原值。
+const modelIconId = (value: string) => (isDsh.value ? modelIconName(value) : value);
+
+function recheckModels() {
+  if (session.value) void props.store.refreshCatalog(session.value.sessionId);
+}
+
+// 打开模型弹层时顺带让后端重算一次模型目录（`dsh`）。
+watch(modelPopOpen, open => {
+  if (open && isDsh.value && session.value) void props.store.refreshCatalog(session.value.sessionId);
+});
+
+function onOpenSettings(panel: "account" | "providers") {
+  modelPopOpen.value = false;
+  emit("openSettings", panel);
+}
+
+// 排队中的消息（按会话）：撤回填回输入框，删除直接丢弃，暂停后可手动继续发送。
+const queuedItems = computed(() => (session.value ? props.store.queuedPrompts(session.value.sessionId) : []));
+const queuePause = computed(() => (session.value ? props.store.queuePauses[session.value.sessionId] : undefined));
+
+function onWithdrawQueued(id: string) {
+  const sessionId = session.value?.sessionId;
+  const item = sessionId ? props.store.takeQueued(sessionId, id) : undefined;
+  if (!item) return;
+  inputText.value = inputText.value.trim() ? `${item.draft.text.trimEnd()}\n\n${inputText.value}` : item.draft.text;
+  draftAttachments.value = [...item.draft.attachments, ...draftAttachments.value];
+  draftQuotes.value = [...(item.draft.quotes ?? []).map(quote => ({ ...quote })), ...draftQuotes.value].slice(0, maxAttachedQuotes);
+  expandComposer(true);
+  void nextTick(() => textareaRef.value?.focus());
+}
+
+function onRemoveQueued(id: string) {
+  const sessionId = session.value?.sessionId;
+  if (sessionId) props.store.takeQueued(sessionId, id);
+}
+
+function onResumeQueue() {
+  const sessionId = session.value?.sessionId;
+  if (sessionId) props.store.resumeQueue(sessionId);
+}
 
 const validThinkingSet = new Set<string>(thinkingLevels);
 
@@ -812,27 +1153,36 @@ function normalizeThinkingLevel(raw: string): ThinkingLevel | null {
   return null;
 }
 
+// 强度选项里的空值项（dsh 的 "Provider default"）对应滑块的「默认」位置：不参与档位判断，选中时原样发回空值。
 const thinkingSliderState = computed(() => {
   const opt = thinkingOption.value;
   if (!opt || !opt.options.length) return null;
   const levels: ThinkingLevel[] = [];
   const levelToRaw = new Map<ThinkingLevel, string>();
+  let defaultRaw: string | undefined;
   for (const choice of opt.options) {
+    if (!choice.value.trim()) {
+      defaultRaw = choice.value;
+      continue;
+    }
     const normalized = normalizeThinkingLevel(choice.value);
     if (!normalized || levelToRaw.has(normalized)) return null;
     levels.push(normalized);
     levelToRaw.set(normalized, choice.value);
   }
-  const current = normalizeThinkingLevel(opt.currentValue) ?? levels[0] ?? "medium";
-  return { levels, current, levelToRaw };
+  if (!levels.length) return null;
+  const current = !opt.currentValue.trim() && defaultRaw !== undefined
+    ? ""
+    : (normalizeThinkingLevel(opt.currentValue) ?? levels[0] ?? "medium");
+  return { levels, current, levelToRaw, defaultRaw };
 });
 
 async function onCommitThinkingLevel(level: string) {
   const opt = thinkingOption.value;
   const state = thinkingSliderState.value;
   if (!opt || !state) return;
-  const raw = state.levelToRaw.get(level as ThinkingLevel);
-  if (!raw || raw === opt.currentValue) return;
+  const raw = level === "" ? state.defaultRaw : state.levelToRaw.get(level as ThinkingLevel);
+  if (raw === undefined || raw === opt.currentValue) return;
   await onChangeConfig(opt.id, raw);
 }
 
@@ -890,9 +1240,20 @@ const filteredFiles = computed(() => {
   return files.filter(item => item.path.toLowerCase().includes(q)).slice(0, 20);
 });
 
-const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
+// 「调用斜线命令」入口：dsh 只在会话给了命令时显示（输入 / 仍可调用 Harness 自己的面板动作）。
+const showSlashEntry = computed(() => !isDsh.value || Boolean(session.value?.commands?.length));
+
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
+const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
+// dsh 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
+const dshSendBlock = computed(() => {
+  if (!isDsh.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
+  if (noUsableModels.value) return session.value.router?.state === "pending" ? "正在连接 Coda 模型路由…" : "还没有可用的模型";
+  if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";
+  return "";
+});
 const canSend = computed(() =>
-  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value && !dshSendBlock.value),
 );
 
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
@@ -902,12 +1263,14 @@ const hasAnyOpenPopover = computed(() =>
   || modelPopOpen.value
   || thinkingPopOpen.value
   || modePopOpen.value
+  || usagePopOpen.value
   || Object.values(extraPopOpen).some(Boolean),
 );
 const {
   expanded: composerExpanded,
   overflowVisible: composerOverflowVisible,
   expand: expandComposer,
+  collapseIfIdle: collapseComposerIfIdle,
   onPointerDown: onComposerPointerDown,
   onFocusIn: onComposerFocusIn,
   onFocusOut: onComposerFocusOut,
@@ -926,7 +1289,8 @@ const {
 const stopLabel = computed(() => (session.value?.running ? "停止生成" : "停止后台任务"));
 const sendButtonLabel = computed(() => {
   if (busy.value && !hasSendableDraft.value) return stopLabel.value;
-  if (session.value?.running) return "发送插话引导";
+  if (dshSendBlock.value) return dshSendBlock.value;
+  if (session.value?.running) return steeringQueued.value ? "加入排队，回合结束后自动发送" : "发送插话引导";
   return "发送消息";
 });
 
@@ -938,6 +1302,7 @@ const draftTarget = computed<AcpDraftTarget>(() => {
   const sessionId = props.store.activeSessionId.value;
   const current = session.value;
   return {
+    vendor: props.store.vendor,
     directory: current?.directory || props.directory,
     sessionId,
     fresh: !sessionId || (props.store.isDraft(sessionId) && !current?.messages.length),
@@ -974,6 +1339,21 @@ function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
 
+// dsh 的强度选项：空值项（"Provider default"）显示「默认」，英文档位名（off / low / xhigh…）换成滑块用的中文档位名；其余原样。
+function thinkingChoiceLabel(choice: AcpConfigChoice): string {
+  if (!isDsh.value) return choice.name;
+  if (!choice.value.trim()) return "默认";
+  const level = normalizeThinkingLevel(choice.value);
+  return level && /^[a-z][a-z\s_-]*$/i.test(choice.name) ? thinkingLevelLabels[level] : choice.name;
+}
+
+const currentThinkingLabel = computed(() => {
+  const opt = thinkingOption.value;
+  if (!opt) return "";
+  const hit = opt.options.find(item => item.value === opt.currentValue);
+  return hit ? thinkingChoiceLabel(hit) : thinkingChoiceLabel({ value: opt.currentValue, name: opt.currentValue });
+});
+
 function shortThinkingLabel(raw: string): string {
   return raw.replace(/^Thinking\s*[-·:]?\s*/i, "").trim() || raw;
 }
@@ -989,6 +1369,10 @@ const modeCopies: Record<string, { label: string; description: string }> = {
   "accept-edits": { label: "自动接受编辑", description: "工作区里的文件改动直接通过，运行命令仍会询问" },
   auto: { label: "自动", description: "编辑直接通过，命令在沙盒里运行，要出沙盒时由审查器判断；需终端沙盒与个人账号" },
   plan: { label: "规划", description: "先分析并列出步骤，再动手写代码" },
+  // DeepSeek Harness 的权限预设（显示名由 Coda 自配，预设表里没有描述）；用户自定义的预设按后端给的名称显示。
+  "read-only": { label: "只读", description: "只能读文件，写文件会被沙箱拦下" },
+  "workspace-write": { label: "工作区可写", description: "工作区内读写与命令直接执行，越界操作被沙箱拦下后再向你申请" },
+  "danger-full-access": { label: "完全访问", description: "不再限制也不再询问，工具调用直接执行" },
 };
 
 function modeCopy(choice: AcpConfigChoice): { label: string; description: string } {
@@ -999,6 +1383,8 @@ function modeCopy(choice: AcpConfigChoice): { label: string; description: string
 function modeIcon(value: string) {
   const v = value.toLowerCase();
   if (isBroadMode(v)) return IconShieldOff;
+  if (v === "read-only") return IconShieldLock;
+  if (v === "workspace-write") return IconShieldCheck;
   if (v === "plan") return IconListCheck;
   if (v === "auto") return IconShieldBolt;
   if (v.includes("auto") || v.includes("accept")) return IconShieldCheck;
@@ -1006,11 +1392,18 @@ function modeIcon(value: string) {
 }
 
 const sandbox = computed(() => Boolean(status.value?.sandbox));
-const fullAccess = computed(() => Boolean(status.value?.fullAccess));
+// agy 的完全访问是进程启动参数；dsh 的是会话权限预设（盾牌显示插件上报的实际预设，不推测）。
+const dshFullAccessPreset = "danger-full-access";
+const fullAccess = computed(() =>
+  isDsh.value ? modeOption.value?.currentValue === dshFullAccessPreset : Boolean(status.value?.fullAccess),
+);
+const dshPresetChoices = computed(() => modeOption.value?.options.filter(choice => choice.value !== dshFullAccessPreset) ?? []);
+const dshFullAccessChoice = computed(() => modeOption.value?.options.find(choice => choice.value === dshFullAccessPreset));
 const permissionWarn = computed(() => fullAccess.value || isBroadMode(modeOption.value?.currentValue ?? ""));
 const permissionSummary = computed(() => {
   const option = modeOption.value;
   const current = option?.options.find(choice => choice.value === option.currentValue);
+  if (isDsh.value) return current ? modeCopy(current).label : "由 DeepSeek Harness 决定";
   const mode = current ? modeCopy(current).label : "按 agy 本机规则";
   return fullAccess.value ? `完全访问（会话模式：${mode}）` : mode;
 });
@@ -1056,6 +1449,53 @@ function toggleFullAccess() {
   );
 }
 
+// 选权限预设：切换走会话配置项（后端经模型桥下发给 dsh）；成功后记住这个非完全访问的预设。
+async function pickDshPreset(value: string) {
+  modePopOpen.value = false;
+  const option = modeOption.value;
+  const current = session.value;
+  if (!current || !option || value === option.currentValue) return;
+  if (await props.store.setConfig(current.sessionId, option.id, value)) {
+    void props.store.saveSettings({ preset: value }, { quiet: true });
+  }
+}
+
+// 完全访问的确认文案：一句结论、几条影响、两句建议，按短句列出（弹窗只有 300px 宽，整段读不动）。
+const dshFullAccessWarning = () => h("div", { style: { textAlign: "left" } }, [
+  h("p", { style: { margin: "0 0 6px" } }, "开启后将不再询问："),
+  h("ul", { style: { margin: "0 0 8px", paddingLeft: "18px" } }, [
+    h("li", "越界写文件与命令直接执行"),
+    h("li", "Coda 不再弹出授权卡"),
+    h("li", "读过远端或网页内容后不再提醒"),
+    h("li", "远程工具包等仍由授权卡把关"),
+  ]),
+  h("p", { style: { margin: "0" } }, "建议只在沙箱或可丢弃的环境使用。"),
+  h("p", { style: { margin: "0" } }, "只作用于当前会话，重新打开后恢复为记住的预设。"),
+]);
+
+async function toggleDshFullAccess() {
+  modePopOpen.value = false;
+  const option = modeOption.value;
+  const full = dshFullAccessChoice.value;
+  const current = session.value;
+  if (!current || !option || !full) return;
+  if (fullAccess.value) {
+    // 关闭：回到记住的预设，没有记住的就用 dsh 默认的工作区可写。
+    const remembered = status.value?.preset;
+    const back = dshPresetChoices.value.find(choice => choice.value === remembered)
+      ?? dshPresetChoices.value.find(choice => choice.value === "workspace-write")
+      ?? dshPresetChoices.value[0];
+    if (back) await pickDshPreset(back.value);
+    return;
+  }
+  const confirmed = await confirmDialog
+    .confirm(dshFullAccessWarning(), "开启完全访问？", { type: "warning", confirmButtonText: "开启完全访问", cancelButtonText: "取消" })
+    .catch(() => null);
+  if (!confirmed) return;
+  // 完全访问只切本会话，不写进设置：不随记忆带到别的会话，也不在重新打开时自动恢复（§4.6、DS-C6）。
+  await props.store.setConfig(current.sessionId, option.id, full.value);
+}
+
 async function pickConfigOption(configId: string, value: string, kind: string) {
   if (kind === "model") modelPopOpen.value = false;
   else if (kind === "thinking") thinkingPopOpen.value = false;
@@ -1068,6 +1508,18 @@ function onPlusCommand(command: string | number) {
   expandComposer(false);
   if (command === "image") {
     imageInputRef.value?.click();
+    return;
+  }
+  if (command === "audio") {
+    audioInputRef.value?.click();
+    return;
+  }
+  if (command === "fork") {
+    if (session.value) void props.store.forkSession(session.value.sessionId);
+    return;
+  }
+  if (command === "logout") {
+    void onLogout();
     return;
   }
   if (command === "file") {
@@ -1088,13 +1540,20 @@ function onPlusCommand(command: string | number) {
     void nextTick(() => textareaRef.value?.focus());
     return;
   }
-  if (command === "agyPath") {
+  if (command === "binaryPath") {
     pathDraft.value = status.value?.configuredPath ?? "";
     pathDialogOpen.value = true;
     return;
   }
   if (command === "remoteToolkit") void toggleRemoteToolkit();
   if (command === "workspaceToolkit") void toggleWorkspaceToolkit();
+  if (command === "browserToolkit") void toggleBrowserToolkit();
+}
+
+// 受控浏览器工具包注入（`coda-browser`）：只影响之后新建或载入的会话；调用后自动触发会话污点护栏，
+// 会话内嵌小窗展示实时画面、点击可在右侧边栏打开「浏览器」栏。
+function toggleBrowserToolkit() {
+  return props.store.saveSettings({ browserToolkit: !(status.value?.browserToolkit ?? true) });
 }
 
 // Coda for Work 协作空间工具包注入（workWorkspaceToolkitDesign §6）：同样只影响之后新建或载入的会话；
@@ -1241,10 +1700,21 @@ async function onAuthenticate(methodId: string) {
   }
 }
 
+async function onLogout() {
+  const confirmed = await confirmDialog
+    .confirm("退出后需要重新完成官方登录才能继续使用本机 Antigravity 内核。", "退出 Antigravity 账号", {
+      type: "warning",
+      confirmButtonText: "退出登录",
+      cancelButtonText: "取消",
+    })
+    .catch(() => null);
+  if (!confirmed) return;
+  await props.store.logout();
+}
+
 async function applyPathSettings() {
-  await props.store.saveSettings({
-    agyPath: pathDraft.value.trim(),
-  });
+  const path = pathDraft.value.trim();
+  await props.store.saveSettings(isDsh.value ? { path } : { agyPath: path });
   pathDialogOpen.value = false;
   if (props.directory && status.value?.available && status.value.authState === "authenticated") {
     void props.store.loadDirectorySessions(props.directory);
@@ -1329,6 +1799,33 @@ function onImageSelected(event: Event) {
   input.value = "";
 }
 
+function readAudioFile(file: File) {
+  if (!file.type.startsWith("audio/")) return;
+  if (file.size > 12 * 1024 * 1024) {
+    toast.error("音频超过 12 MiB 上限");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = typeof reader.result === "string" ? reader.result : "";
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) return;
+    const base64 = dataUrl.slice(comma + 1);
+    draftAttachments.value.push({
+      label: file.name || "音频",
+      payload: { type: "audio", data: base64, mimeType: file.type, name: file.name || "audio" },
+    });
+  };
+  reader.readAsDataURL(file);
+}
+
+function onAudioSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) readAudioFile(file);
+  input.value = "";
+}
+
 function onPaste(event: ClipboardEvent) {
   const items = event.clipboardData?.items;
   if (!items || !status.value?.promptCapabilities?.image) return;
@@ -1375,12 +1872,18 @@ function onKeydown(event: KeyboardEvent) {
       return;
     }
   }
-  if (event.key === "Escape" && filePickerOpen.value) {
-    event.preventDefault();
-    filePickerOpen.value = false;
-    return;
+  if (event.key === "Escape") {
+    if (filePickerOpen.value) {
+      event.preventDefault();
+      filePickerOpen.value = false;
+      return;
+    }
+    if (collapseComposerIfIdle()) {
+      event.preventDefault();
+      return;
+    }
   }
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing) {
     event.preventDefault();
     void onSubmit();
   }
@@ -1391,28 +1894,60 @@ function removeDraftQuote(id: string) {
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
 }
 
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (props.store.loadingSession.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (target) target.reply = reply;
+}
+
 function addQuote(quote: HarnessQuoteItem): boolean {
   if (!isReady.value || props.store.loadingSession.value) {
     toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
     return false;
   }
   const key = quoteDedupKey(quote);
-  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
     toast.info("该片段已在引用列表中");
-    expandComposer(true);
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    toast.info("已更新该引用的回复");
     return true;
   }
   if (draftQuotes.value.length >= maxAttachedQuotes) {
     toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
     return false;
   }
-  draftQuotes.value = [...draftQuotes.value, { ...quote }];
-  expandComposer(true);
+  draftQuotes.value = [...draftQuotes.value, { ...quote, ...(incomingReply ? { reply: incomingReply } : {}) }];
   return true;
 }
 
+// 发送进行中（建会话、套用记住的模型、请求未返回）再按回车不重复提交。
+let submitting = false;
 async function onSubmit() {
+  if (submitting) return;
+  submitting = true;
+  try {
+    await submitDraft();
+  } finally {
+    submitting = false;
+  }
+}
+
+async function submitDraft() {
   if (!canSend.value) {
+    if (dshSendBlock.value && hasSendableDraft.value) {
+      toast.warning(dshSendBlock.value);
+      return;
+    }
     if (draftQuotes.value.length && !hasSendableDraft.value && isReady.value && !props.store.loadingSession.value) {
       toast.info("请输入针对引用内容的回复");
       textareaRef.value?.focus();
@@ -1425,6 +1960,21 @@ async function onSubmit() {
   const text = formatQuotedPrompt(rawText, savedQuotes);
   const attachments = savedAttachments.map(item => item.payload);
 
+  // 不支持回合内追加输入：回合进行中先排队，回合结束后自动发出（显示在输入浮岛上方）。
+  const running = session.value;
+  if (steeringQueued.value && running?.running) {
+    props.store.queuePrompt(running.sessionId, {
+      text,
+      attachments,
+      draft: { text: rawText, attachments: savedAttachments, quotes: savedQuotes },
+    });
+    inputText.value = "";
+    draftAttachments.value = [];
+    draftQuotes.value = [];
+    pinToBottom();
+    return;
+  }
+
   let targetSessionId = session.value?.sessionId ?? "";
   if (!targetSessionId) {
     const created = await props.store.createSession(props.directory);
@@ -1432,7 +1982,10 @@ async function onSubmit() {
     targetSessionId = created.sessionId;
     emit("sessionCreated", targetSessionId);
   }
+  // 首条提示词前确认已套用本工程记住的模型与强度（建会话时没套上的补一次；主人自己选过的不覆盖）。
+  if (isDsh.value && props.store.isDraft(targetSessionId)) await props.store.applyRememberedChoice(targetSessionId);
   const sentTarget: AcpDraftTarget = {
+    vendor: props.store.vendor,
     directory: session.value?.directory || props.directory,
     sessionId: targetSessionId,
     fresh: props.store.isDraft(targetSessionId) && !session.value?.messages.length,
@@ -1482,33 +2035,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   min-height: 0;
   height: 100%;
   overflow: hidden;
-
-  .acpMirrorWarn {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--uiSpace8);
-    box-sizing: border-box;
-    width: min(calc(100% - var(--uiSpace48)), 880px);
-    margin: var(--uiSpace6) auto 0;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    border: 1px solid var(--uiWarningIcon);
-    background: var(--uiWarningTint);
-    color: var(--uiWarningText);
-    font-size: 12px;
-    line-height: 1.5;
-
-    svg {
-      flex-shrink: 0;
-      margin-top: 2px;
-      color: var(--uiWarningIcon);
-    }
-
-    code {
-      font-family: var(--uiFontMono);
-      font-size: 11px;
-    }
-  }
 
   .acpScroll {
     flex: 1;
@@ -1956,17 +2482,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     font-size: var(--uiFontCaption);
   }
 
-  // 与工具行同一条图标列，转圈落在 14px 图标位上。
-  .acpRunningBar {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace4) var(--uiSpace8);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-    color: var(--uiTextTertiary);
-  }
-
   // 内嵌授权卡与内置内核的 permissionCard 同形：fillSubtle 底板、md 圆角、无描边，一张卡最多一个主按钮。
   .acpPermissionCard {
     display: flex;
@@ -2160,6 +2675,83 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   .acpSpin {
     animation: acpSpinAnim 1s linear infinite;
   }
+
+  .acpModelStaleTag {
+    flex-shrink: 0;
+    font-size: var(--uiFontCaption);
+    color: var(--uiWarningText);
+  }
+
+  .acpStopNote {
+    align-self: flex-start;
+    padding: var(--uiSpace4) var(--uiSpace10);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+
+    &.warning {
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+    }
+  }
+
+  .acpContextRing {
+    transform: rotate(-90deg);
+
+    .ringTrack {
+      stroke: var(--uiFillStrong);
+    }
+
+    .ringFill {
+      transition: stroke-dashoffset var(--uiDurationBase) var(--uiEaseStandard);
+    }
+  }
+}
+
+:global(.acpUsagePopover) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4);
+  font-size: var(--uiFontLabel);
+  color: var(--uiTextPrimary);
+}
+
+:global(.acpUsagePopover .acpUsageHead) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  font-weight: 500;
+}
+
+:global(.acpUsagePopover .acpUsagePct) {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+:global(.acpUsagePopover .acpUsageRow) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+:global(.acpUsagePopover .acpUsageTrack) {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+}
+
+:global(.acpUsagePopover .acpUsageBar) {
+  height: 100%;
+  border-radius: var(--uiRadiusFull);
+  transition: width var(--uiDurationBase) var(--uiEaseStandard);
 }
 
 @include composer.optionMenu("acp");

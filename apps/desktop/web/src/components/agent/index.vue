@@ -1,5 +1,5 @@
 <template>
-  <section v-show="visible" class="agent">
+  <section v-show="visible" class="agent" :class="{ harnessSurface: scope.surface === 'harness' }">
     <agentMenu
       v-if="!props.hideMenu"
       :key="conversationKey"
@@ -107,6 +107,22 @@ let nextConversationKey = 0;
 const conversationRefs = new Map<number, InstanceType<typeof conversation>>();
 const conversationRefSeq = ref(0);
 const pendingEvents = new Map<number, AgentEvent[]>();
+const archiveToasts = new Map<string, { close(): void }>();
+
+function dismissArchiveToast(file?: string) {
+  if (file) {
+    const handle = archiveToasts.get(file);
+    if (handle) {
+      archiveToasts.delete(file);
+      handle.close();
+    }
+    return;
+  }
+  for (const handle of archiveToasts.values()) {
+    handle.close();
+  }
+  archiveToasts.clear();
+}
 
 // 还没有会话文件、没发过消息也不在回复中的对话，即空白的新对话；要开新对话时优先回到它，不再另开一个。
 function idleDraft() {
@@ -353,53 +369,69 @@ async function setSessionArchived(directory: string, file: string, archived: boo
 }
 
 function applyArchiveState(file: string, archived: boolean) {
-  const entry = history.value.find(item => item.file === file);
-  if (entry) entry.archived = archived;
+  history.value = history.value.map(item => (item.file === file ? { ...item, archived } : item));
   const opened = conversations.value.find(item => item.file === file);
   if (opened) opened.archived = archived;
 }
 
 async function archiveConversation(file: string, archived: boolean) {
   const directory = scope.directory();
-  if (!directory || loading.value || historyLoading.value) return;
-  if (!/^[\w-]+\.jsonl$/.test(file)) return toast.error("对话文件名无效");
-  const openedTarget = conversations.value.find(item => item.file === file);
-  if (archived && openedTarget && conversationRefs.get(openedTarget.key)?.isBusy()) {
-    return toast.warning("对话正在进行中，请等待结束后再归档");
+  if (!directory) return false;
+  if (!/^[\w-]+\.jsonl$/.test(file)) {
+    toast.error("对话文件名无效");
+    return false;
   }
-  const wasCurrent = file === sessionFile.value;
+  if (loading.value || historyLoading.value) {
+    toast.warning("对话列表正在加载，请稍后再操作");
+    return false;
+  }
+  if (
+    archived
+    && conversations.value.some(item => (item.file === file || item.parentFile === file) && conversationRefs.get(item.key)?.isBusy())
+  ) {
+    toast.warning("对话正在进行中，请等待结束后再归档");
+    return false;
+  }
+  const wasCurrent = file === sessionFile.value || file === selectedConversation.value?.parentFile;
   const currentRequest = ++requestId;
   loading.value = true;
   try {
     const result = await setSessionArchived(directory, file, archived);
-    if (currentRequest !== requestId) return;
+    if (currentRequest !== requestId) return false;
     applyArchiveState(file, result.archived);
+    dismissArchiveToast(file);
     if (result.archived) {
       if (wasCurrent) {
-        const nextActive = history.value.find(item => item.file !== file && !item.archived);
-        if (nextActive) {
-          const nextOpened = conversations.value.find(item => item.file === nextActive.file);
-          if (nextOpened) {
-            conversationKey.value = nextOpened.key;
-          } else {
-            const session = await readConversation(directory, nextActive.file);
-            if (currentRequest !== requestId) return;
-            showConversation(session);
-            initialized.value = true;
-          }
-        } else {
+        if (scope.surface === "harness") {
           showConversation(null);
           initialized.value = true;
+        } else {
+          const nextActive = history.value.find(item => item.file !== file && !item.archived);
+          if (nextActive) {
+            const nextOpened = conversations.value.find(item => item.file === nextActive.file);
+            if (nextOpened) {
+              conversationKey.value = nextOpened.key;
+            } else {
+              const session = await readConversation(directory, nextActive.file);
+              if (currentRequest !== requestId) return true;
+              showConversation(session);
+              initialized.value = true;
+            }
+          } else {
+            showConversation(null);
+            initialized.value = true;
+          }
         }
       }
       const capturedDirectory = directory;
-      toast.archive({
+      const handle = toast.archive({
         onUndo: async () => {
+          archiveToasts.delete(file);
           try {
             const restored = await setSessionArchived(capturedDirectory, file, false);
             if (scope.directory() !== capturedDirectory) return;
             applyArchiveState(file, restored.archived);
-            if (wasCurrent && !currentBusy.value) {
+            if (wasCurrent && !currentBusy.value && (scope.surface !== "harness" || !sessionFile.value)) {
               const restoredOpened = conversations.value.find(item => item.file === file);
               if (restoredOpened) {
                 conversationKey.value = restoredOpened.key;
@@ -414,14 +446,20 @@ async function archiveConversation(file: string, archived: boolean) {
             throw error;
           }
         },
+        onComplete: () => {
+          archiveToasts.delete(file);
+        },
       });
+      archiveToasts.set(file, handle);
     } else {
       toast.success("已恢复对话");
     }
+    return true;
   } catch (error) {
     if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || (archived ? "归档对话失败" : "取消归档失败")
       : error instanceof Error ? error.message : (archived ? "归档对话失败" : "取消归档失败"));
+    return false;
   } finally {
     if (currentRequest === requestId) loading.value = false;
   }
@@ -451,6 +489,7 @@ async function removeConversation(file: string) {
   try {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
     if (currentRequest !== requestId) return true;
+    dismissArchiveToast(file);
     history.value = history.value.filter(item => item.file !== file);
     if (file === sessionFile.value) {
       showConversation(null);
@@ -477,6 +516,7 @@ function stopAll() {
 watch(() => scope.directory(), directory => {
   // 切换工程前先中止旧工程仍在进行中的对话流，避免释放租约或卸载前产生孤儿写入。
   stopAll();
+  dismissArchiveToast();
   requestId++;
   history.value = [];
   conversations.value = [];
@@ -518,7 +558,10 @@ watch(
   state => emit("stateChange", state),
   { immediate: true, deep: true },
 );
-onBeforeUnmount(() => { requestId++; });
+onBeforeUnmount(() => {
+  requestId++;
+  dismissArchiveToast();
+});
 // 宿主扩展点：向当前打开的对话发送一条消息；加载中、没有对话、回复进行中或输入框里有主人未发送的草稿时返回 false。
 function send(text: string) {
   const view = conversationRefs.get(conversationKey.value);
@@ -577,5 +620,10 @@ defineExpose({
   overflow: hidden;
   font-size: 13px;
   font-family: var(--uiFontSans);
+
+  // Harness 中栏下三套内核输入浮岛统一距底 28px（composerStyle / messageInput.harnessSurface），不再叠加 8px 底垫。
+  &.harnessSurface {
+    padding-bottom: 0;
+  }
 }
 </style>

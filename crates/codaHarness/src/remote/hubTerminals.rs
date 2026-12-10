@@ -157,6 +157,7 @@ impl RemoteHub {
             Some(id) => Some(id),
             None => attachedCc.as_ref().map(|s| s.lastSessionId.clone().unwrap_or_else(|| s.sessionId.clone())),
         };
+        let attachedTitle = attachedCc.as_ref().map(|s| s.title.clone()).filter(|t| !super::terminal::isDefaultTitle(t));
         let cwdHint = attachedCc.map(|s| s.cwd);
         let flags = launchFlags(&request)?;
         let resume = sessionId.is_some() && request.resumeSession.is_some();
@@ -175,6 +176,9 @@ impl RemoteHub {
         let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, String::new(), None)).await?;
         let binding = TmuxBinding { sessionName, target };
         let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId, cwdHint), io);
+        if let Some(title) = attachedTitle.as_deref() {
+            term.setSessionTitle(title);
+        }
         tracker::start(self, &term);
         Ok(term.view())
     }

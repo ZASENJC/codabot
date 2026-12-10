@@ -17,26 +17,46 @@ function attach(element: HTMLLinkElement | HTMLScriptElement, errorMessage: stri
   });
 }
 
-export async function loadInstalledModuleBundle<T>(options: {
+const loadingBundles = new Map<string, Promise<unknown>>();
+
+export function loadInstalledModuleBundle<T>(options: {
   cssHref: string;
   jsHref: string;
   globalKey: "codaWorkbench" | "codaHarness" | "codaScience";
   errorMessage: string;
   validate(mod: T | undefined): boolean;
 }): Promise<T> {
-  const { elementPlus, ElFocusTrap } = await ensureElementPlus();
-  const sharedHost = { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons };
-  Object.assign(window, { codaWorkbenchHost: sharedHost, codaHarnessHost: sharedHost, codaScienceHost: sharedHost });
-  const style = Object.assign(document.createElement("link"), { rel: "stylesheet", href: options.cssHref });
-  const script = Object.assign(document.createElement("script"), { src: options.jsHref });
-  try {
-    await Promise.all([attach(style, options.errorMessage), attach(script, options.errorMessage)]);
-    const mod = (window as unknown as Record<string, T | undefined>)[options.globalKey];
-    if (!mod || !options.validate(mod)) throw new Error(options.errorMessage);
-    return mod;
-  } catch (error) {
-    style.remove();
-    script.remove();
+  const cacheKey = `${options.globalKey}:${options.cssHref}:${options.jsHref}`;
+  const existing = loadingBundles.get(cacheKey);
+  if (existing) return existing as Promise<T>;
+
+  const task = (async () => {
+    // 样式表不依赖宿主全局桥，先与 ensureElementPlus() 并行拉取；脚本仍严格在挂载全局桥后再注入执行。
+    const style = Object.assign(document.createElement("link"), { rel: "stylesheet", href: options.cssHref });
+    let styleFailed = false;
+    const styleReady = attach(style, options.errorMessage);
+    styleReady.catch(() => { styleFailed = true; });
+    let script: HTMLScriptElement | undefined;
+    try {
+      const { elementPlus, ElFocusTrap } = await ensureElementPlus();
+      if (styleFailed) await styleReady;
+      const sharedHost = { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons };
+      Object.assign(window, { codaWorkbenchHost: sharedHost, codaHarnessHost: sharedHost, codaScienceHost: sharedHost });
+      script = Object.assign(document.createElement("script"), { src: options.jsHref });
+      await Promise.all([styleReady, attach(script, options.errorMessage)]);
+      const mod = (window as unknown as Record<string, T | undefined>)[options.globalKey];
+      if (!mod || !options.validate(mod)) throw new Error(options.errorMessage);
+      return mod;
+    } catch (error) {
+      style.remove();
+      script?.remove();
+      throw error;
+    }
+  })().catch(error => {
+    if (loadingBundles.get(cacheKey) === task) loadingBundles.delete(cacheKey);
     throw error;
-  }
+  });
+
+  loadingBundles.set(cacheKey, task);
+  return task;
 }

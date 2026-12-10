@@ -23,6 +23,9 @@ export type {
   HarnessServicesBridge,
   HarnessSessionService,
   HarnessSessionServiceOutput,
+  HarnessBrowserBridge,
+  HarnessBrowserSessionSummary,
+  HarnessBrowserSidebarRequest,
   AgentHandle,
   WorkspacePickerHandle,
 } from "./host";

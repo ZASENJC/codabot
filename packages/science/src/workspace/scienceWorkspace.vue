@@ -11,6 +11,26 @@
       isResizing: resizingSide !== null,
     }"
     :aria-busy="loadingTree && !tree">
+    <!-- 左右侧边栏缩放展开按钮：始终固定在工作区最左侧 / 最右侧，不随侧栏收放或中右互换位移 -->
+    <button
+      type="button"
+      class="workspaceSidebarToggle left electrobun-webkit-app-region-no-drag"
+      :aria-expanded="leftSidebarOpen"
+      :aria-label="leftSidebarOpen ? '收起左栏' : '展开左栏'"
+      :title="leftToggleTitle"
+      @click="toggleLeftSidebar">
+      <icon-layout-sidebar :size="16" aria-hidden="true" />
+    </button>
+    <button
+      type="button"
+      class="workspaceSidebarToggle right electrobun-webkit-app-region-no-drag"
+      :aria-expanded="rightSidebarOpen"
+      :aria-label="rightSidebarOpen ? '收起右栏' : '展开右栏'"
+      :title="rightSidebarOpen ? '收起右栏' : '展开右栏'"
+      @click="toggleRightSidebar">
+      <icon-layout-sidebar-right :size="16" aria-hidden="true" />
+    </button>
+
     <!-- 桌面停靠左栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
       <div
@@ -28,8 +48,8 @@
             :pinnedRefs="pinnedRefs"
             :activeKind="activeTreeKind"
             :activeId="activeTreeId"
+            reserveLeft
             @exitWorkspace="emit('exitWorkspace')"
-            @collapse="leftCollapsed = true"
             @refresh="loadTree"
             @togglePin="togglePin"
             @clearPinned="clearPinned"
@@ -74,6 +94,7 @@
               :pinnedRefs="pinnedRefs"
               :activeKind="activeTreeKind"
               :activeId="activeTreeId"
+              showCollapseButton
               @exitWorkspace="emit('exitWorkspace')"
               @collapse="leftDrawerOpen = false"
               @refresh="loadTree"
@@ -111,11 +132,8 @@
             ref="centerStageRef"
             :directory="directory"
             :pinnedRefs="pinnedRefs"
-            :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
-            :rightCollapsed="effectiveRightCollapsed || (!effectiveNarrow && inspectorMaximized)"
-            :swapped="centerRightSwapped && !effectiveNarrow"
-            @expandLeft="expandLeft"
-            @expandRight="expandRight"
+            :reserveLeft="stageReserveLeft"
+            :reserveRight="stageReserveRight"
             @treeRefresh="loadTree"
             @cardSaved="onCardSaved"
             @openQuote="onOpenBoundQuote"
@@ -168,12 +186,11 @@
               :maximized="!effectiveNarrow && inspectorMaximized"
               :chatDrawerOpen="maximizedChatOpen"
               :streaming="centerStageRef?.isStreaming() ?? false"
-              :showExpandLeft="centerRightSwapped && leftCollapsed"
-              @collapse="rightCollapsed = true"
+              :reserveLeft="inspectorReserveLeft"
+              :reserveRight="inspectorReserveRight"
               @toggleSwap="toggleCenterRightSwap"
               @toggleMaximize="toggleInspectorMaximize"
               @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
-              @expandLeft="expandLeft"
               @togglePin="togglePin"
               @openPaper="onSelectPaper"
               @openOcrFromPaper="onOpenOcrFromPaper"
@@ -206,6 +223,7 @@
               :selectedMarkdown="selectedMarkdown"
               :selectedFigureId="selectedFigureId"
               :pinnedRefs="pinnedRefs"
+              closable
               @collapse="rightDrawerOpen = false"
               @togglePin="togglePin"
               @openPaper="onSelectPaper"
@@ -221,7 +239,11 @@
       </transition>
     </template>
 
-    <selectionQuoteMenu :root="workspaceRef" @action="onQuoteAction" />
+    <selectionQuoteMenu
+      :root="workspaceRef"
+      :active="quoteMenuActive"
+      :contextKey="quoteContextKey"
+      @action="onQuoteAction" />
 
     <!-- 选择或新建目标文稿弹窗（用于划词插入文稿 / 圆桌转修改建议） -->
     <modalDialog v-model="manuscriptPicker.open" width="440px" alignCenter>
@@ -273,7 +295,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { IconAlertCircle } from "@tabler/icons-vue";
+import { IconAlertCircle, IconLayoutSidebar, IconLayoutSidebarRight } from "@tabler/icons-vue";
 import {
   isAbortError,
   scienceApi,
@@ -457,12 +479,29 @@ let resizeRafId: number | null = null;
 let initialSelectionDone = false;
 
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
-const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
-const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
 const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
 const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
+const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
+const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
+const stageReserveLeft = computed(() =>
+  effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
+);
+const stageReserveRight = computed(() =>
+  effectiveNarrow.value || rightCollapsed.value || centerRightSwapped.value || inspectorMaximized.value,
+);
+const inspectorReserveLeft = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value || (centerRightSwapped.value && leftCollapsed.value)),
+);
+const inspectorReserveRight = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
+);
+const leftToggleTitle = computed(() => {
+  const label = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
+  const hint = host.appShortcutHint?.("toggleSidebar");
+  return hint ? `${label} (${hint})` : label;
+});
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
@@ -941,22 +980,42 @@ function clearPinned() {
   savePinnedRefs(props.directory, []);
 }
 
-function expandLeft() {
+function toggleLeftSidebar() {
   if (effectiveNarrow.value) {
-    rightDrawerOpen.value = false;
-    leftDrawerOpen.value = true;
-  } else {
-    leftCollapsed.value = false;
+    if (leftDrawerOpen.value) {
+      leftDrawerOpen.value = false;
+    } else {
+      rightDrawerOpen.value = false;
+      leftDrawerOpen.value = true;
+    }
+    return;
   }
+  if (!leftDockHidden.value) {
+    leftCollapsed.value = true;
+    return;
+  }
+  inspectorMaximized.value = false;
+  maximizedChatOpen.value = false;
+  leftCollapsed.value = false;
 }
 
-function expandRight() {
+function toggleRightSidebar() {
   if (effectiveNarrow.value) {
-    leftDrawerOpen.value = false;
-    rightDrawerOpen.value = true;
-  } else {
-    rightCollapsed.value = false;
+    if (rightDrawerOpen.value) {
+      rightDrawerOpen.value = false;
+    } else {
+      leftDrawerOpen.value = false;
+      rightDrawerOpen.value = true;
+    }
+    return;
   }
+  if (!rightDockHidden.value) {
+    inspectorMaximized.value = false;
+    maximizedChatOpen.value = false;
+    rightCollapsed.value = true;
+    return;
+  }
+  rightCollapsed.value = false;
 }
 
 // 页面留在后台或被遮挡时不响应宿主转来的快捷键。
@@ -968,9 +1027,7 @@ function isFrontmost() {
 // Ctrl/⌘+B：收放左栏（窄屏为左侧抽屉）。
 host.useMenuCommand?.("toggleSidebar", () => {
   if (!isFrontmost()) return;
-  if (!effectiveNarrow.value) leftCollapsed.value = !leftCollapsed.value;
-  else if (leftDrawerOpen.value) leftDrawerOpen.value = false;
-  else expandLeft();
+  toggleLeftSidebar();
 });
 
 // 默认 ⇧⌘M：放大右栏 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
@@ -1138,11 +1195,23 @@ function onOpenBoundQuote(quote: ScienceQuote) {
   }
 }
 
-function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
+const quoteMenuActive = computed(() =>
+  (!host.appMode || host.appMode.value === "science")
+  && !manuscriptPicker.open,
+);
+const quoteContextKey = computed(() =>
+  `${props.directory}\0${centerStageRef.value?.activeSessionId ?? ""}\0${inspectorTab.value}\0${selectedPaperSlug.value ?? ""}\0${selectedMarkdown.value?.path ?? ""}`,
+);
+
+function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote, done?: (accepted: boolean) => void) {
   const stage = centerStageRef.value;
-  if (!stage) return;
+  if (!stage) {
+    done?.(false);
+    return;
+  }
   if (action === "saveCard") {
     stage.saveQuoteAsCard(quote);
+    done?.(true);
     return;
   }
   if (action === "insertManuscript") {
@@ -1150,6 +1219,7 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
     if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript") {
       rightInspectorRef.value?.insertIntoManuscript(block);
       toast.success(`已插入到「${selectedMarkdown.value.title || selectedMarkdown.value.slug}」`);
+      done?.(true);
       return;
     }
     manuscriptPicker.mode = "insertQuote";
@@ -1157,17 +1227,30 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
     manuscriptPicker.pendingSynthesis = "";
     manuscriptPicker.newTitle = "";
     manuscriptPicker.open = true;
+    done?.(true);
     return;
   }
-  // 窄屏下抽屉盖住输入框，提问前先收起。
+  // 窄屏下「解释 / 翻译」立即发送并收起抽屉查看回复；「引用回复」保留当前阅读抽屉便于继续多选引用。
+  if (action === "ask") {
+    if (!effectiveNarrow.value && inspectorMaximized.value) {
+      maximizedChatOpen.value = true;
+    }
+    const result = stage.quoteSelection(quote, { focus: false });
+    const accepted = result === "added" || result === "updated" || result === "duplicate";
+    if (result === "added" && effectiveNarrow.value && (leftDrawerOpen.value || rightDrawerOpen.value)) {
+      toast.info("已添加到引用列表");
+    }
+    done?.(accepted);
+    return;
+  }
   if (effectiveNarrow.value) {
     leftDrawerOpen.value = false;
     rightDrawerOpen.value = false;
   } else if (inspectorMaximized.value) {
     maximizedChatOpen.value = true;
   }
-  if (action === "ask") stage.quoteSelection(quote);
-  else stage.quickAskQuote(quote, action);
+  stage.quickAskQuote(quote, action);
+  done?.(true);
 }
 
 function onRequestRewrite(payload: {
@@ -1199,17 +1282,24 @@ function onEditorQuoteSelection(payload: {
   kind: "knowledge" | "manuscript";
   title: string;
   text: string;
+  comment?: string;
 }) {
   const stage = centerStageRef.value;
   if (!stage) return;
-  if (effectiveNarrow.value) rightDrawerOpen.value = false;
-  else if (inspectorMaximized.value) maximizedChatOpen.value = true;
-  stage.quoteSelection({
-    text: payload.text,
-    kind: payload.kind,
-    title: payload.title,
-    path: payload.path,
-  });
+  if (!effectiveNarrow.value && inspectorMaximized.value) maximizedChatOpen.value = true;
+  const result = stage.quoteSelection(
+    {
+      text: payload.text,
+      comment: payload.comment,
+      kind: payload.kind,
+      title: payload.title,
+      path: payload.path,
+    },
+    { focus: false },
+  );
+  if (result === "added" && effectiveNarrow.value && rightDrawerOpen.value) {
+    toast.info("已添加到引用列表");
+  }
 }
 
 function onConvertRoundtableToSuggestions(payload: { synthesisContent: string; entryId?: string }) {
@@ -1264,26 +1354,69 @@ defineExpose({
   // 右栏内嵌 6px 边距的 12px 圆角分割底板并以轻微明度区分（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
   --scienceRightPlateBg: var(--uiBgSplitPlate);
   --scienceRightPlateInset: var(--uiSpace6);
+  --workspacePadTop: max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px));
+  --workspacePadRight: var(--uiSpace12);
+  --workspacePadBottom: var(--uiSpace12);
+  --workspacePadLeft: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+  --workspaceToggleInset: var(--uiSpace10);
 
+  position: relative;
   display: flex;
   box-sizing: border-box;
   width: 100%;
   height: var(--appHeight);
   padding:
-    max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px))
-    var(--uiSpace12)
-    var(--uiSpace12)
-    max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+    var(--workspacePadTop)
+    var(--workspacePadRight)
+    var(--workspacePadBottom)
+    var(--workspacePadLeft);
   color: var(--uiTextPrimary);
   overflow: hidden;
 
   &.standalone {
-    padding-left: var(--uiSpace12);
+    --workspacePadLeft: var(--uiSpace12);
   }
 
   &.narrow {
-    padding-right: var(--uiSpace8);
-    padding-bottom: var(--uiSpace8);
+    --workspacePadRight: var(--uiSpace8);
+    --workspacePadBottom: var(--uiSpace8);
+  }
+
+  .workspaceSidebarToggle {
+    position: absolute;
+    top: calc(var(--workspacePadTop) + var(--workspaceToggleInset));
+    z-index: 6;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextSecondary);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+    -webkit-user-select: none;
+    user-select: none;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &.left {
+      left: calc(var(--workspacePadLeft) + var(--workspaceToggleInset));
+    }
+
+    &.right {
+      right: calc(var(--workspacePadRight) + var(--workspaceToggleInset));
+    }
+
+    &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+    &:active:not(:disabled) { transform: scale(0.94); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+    &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
   &.isResizing {
@@ -1296,7 +1429,9 @@ defineExpose({
     .centerDockWrap,
     .columnResizer,
     .dockInner,
-    .centerDockInner {
+    .centerDockInner,
+    :deep(.stageTopBar),
+    :deep(.inspectorTabs) {
       transition: none !important;
     }
 
@@ -1760,7 +1895,9 @@ html.macLiveResizing .scienceWorkspace {
   .centerDockWrap,
   .columnResizer,
   .dockInner,
-  .centerDockInner {
+  .centerDockInner,
+  :deep(.stageTopBar),
+  :deep(.inspectorTabs) {
     transition: none !important;
   }
 }
@@ -1774,6 +1911,8 @@ html.macLiveResizing .scienceWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    :deep(.stageTopBar),
+    :deep(.inspectorTabs),
     .pickerModalBody .pickerDocList .pickerDocBtn {
       transition: none;
     }

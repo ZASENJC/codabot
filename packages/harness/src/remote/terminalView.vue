@@ -292,9 +292,14 @@ function decode(base64: string) {
   return bytes;
 }
 
+let lastThemeKey = "";
+
 function applyTheme() {
   if (!term || !screenRef.value) return;
   const { theme, minimumContrastRatio } = terminalAppearance(screenRef.value);
+  const key = `${theme.background}|${theme.foreground}|${theme.cursor}|${theme.selectionBackground}|${minimumContrastRatio}`;
+  if (key === lastThemeKey) return;
+  lastThemeKey = key;
   term.options.theme = theme;
   term.options.minimumContrastRatio = minimumContrastRatio;
 }
@@ -500,6 +505,7 @@ async function statPaths(paths: string[]) {
 function createTerminal(element: HTMLElement) {
   const style = getComputedStyle(element);
   const { theme, minimumContrastRatio } = terminalAppearance(element);
+  lastThemeKey = `${theme.background}|${theme.foreground}|${theme.cursor}|${theme.selectionBackground}|${minimumContrastRatio}`;
   const created = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
@@ -624,7 +630,7 @@ onMounted(async () => {
   observer = new ResizeObserver(scheduleResize);
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
-  themeObserver.observe(document.documentElement, { attributes: true });
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
   // 先按容器尺寸对齐远端，再订阅，使首个快照即是目标尺寸。
   await syncSize();
   if (disposed) return;

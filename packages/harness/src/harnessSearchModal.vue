@@ -137,6 +137,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from "vue";
 import {
+  IconArchive,
   IconArrowsExchange,
   IconArrowsMaximize,
   IconArrowsMinimize,
@@ -358,19 +359,26 @@ const conversationItems = computed<PaletteResultItem[]>(() => {
     }
   }
   rows.sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const archivedA = Boolean(a.sess.archived);
+    const archivedB = Boolean(b.sess.archived);
+    if (archivedA !== archivedB) return archivedA ? 1 : -1;
+    if (!archivedA && a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return b.ts - a.ts;
   });
-  return rows.map(row => ({
-    key: `conv:${row.dir}::${row.sess.file}`,
-    icon: IconMessageCircle,
-    iconTone: row.dir === props.currentDirectory && row.sess.file === props.activeSessionFile ? "current" : undefined,
-    title: row.sess.name || "未命名对话",
-    projectTag: row.projectName,
-    pinned: row.pinned,
-    meta: formatShortTime(row.sess.modified),
-    run: () => emit("selectSession", row.dir, row.sess.file),
-  }));
+  return rows.map(row => {
+    const time = formatShortTime(row.sess.modified);
+    const archived = Boolean(row.sess.archived);
+    return {
+      key: `conv:${row.dir}::${row.sess.file}`,
+      icon: archived ? IconArchive : IconMessageCircle,
+      iconTone: row.dir === props.currentDirectory && row.sess.file === props.activeSessionFile ? "current" : undefined,
+      title: row.sess.name || "未命名对话",
+      projectTag: row.projectName,
+      pinned: !archived && row.pinned,
+      meta: archived ? (time ? `已归档 · ${time}` : "已归档") : time,
+      run: () => emit("selectSession", row.dir, row.sess.file),
+    };
+  });
 });
 
 const projectItems = computed<PaletteResultItem[]>(() => {
@@ -378,7 +386,7 @@ const projectItems = computed<PaletteResultItem[]>(() => {
   return props.projects
     .filter(project => matchesTokens(`${project.name} ${project.directory}`, q))
     .map(project => {
-      const count = props.sessionsByDirectory[project.directory]?.length ?? 0;
+      const count = props.sessionsByDirectory[project.directory]?.filter(item => !item.archived).length ?? 0;
       const isCurrent = project.directory === props.currentDirectory;
       return {
         key: `proj:${project.directory}`,

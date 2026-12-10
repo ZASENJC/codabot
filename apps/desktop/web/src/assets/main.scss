@@ -360,9 +360,10 @@ html {
     }
   }
 
-  // macOS 拖拽窗口边缘实时缩放期间（NSWindowWillStartLiveResizeNotification）：
-  // 暂停多个浮层同时执行实时 backdrop-filter 离屏模糊采样，减少每帧 GPU 合成耗时，让 WebView 画面紧跟窗口边缘。
-  &.macLiveResizing {
+  // macOS 拖拽窗口边缘实时缩放（NSWindowWillStartLiveResizeNotification）与面板分栏拖拽期间：
+  // 暂停多个浮层同时执行实时 backdrop-filter 离屏模糊采样，减少每帧 GPU 合成耗时，让 WebView 画面紧跟窗口或分栏边缘。
+  &.macLiveResizing,
+  &.panelResizing {
     .modeSwitch,
     .workspacePage .panelSwitcher,
     .workspacePage .toolMenu,

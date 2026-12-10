@@ -284,15 +284,6 @@ pub struct BuildPreset {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SyncDelivery {
-    /// H2a：远端 → 本机单向镜像，本机改动进入「待推回」。
-    Mirror,
-    /// H2b：实时双向同步，本机改动自动推到远端；由单写者令牌标明当前预期的写入方，非写者一侧的写入照常同步但记为越权写。
-    Live,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum SyncSide {
     Local,
     Remote,
@@ -303,10 +294,6 @@ pub enum SyncSide {
 pub enum SyncDirection {
     Pull,
     Push,
-}
-
-pub fn defaultWriter() -> SyncSide {
-    SyncSide::Remote
 }
 
 /// `syncBindings/index.json` 中的一条绑定。
@@ -323,15 +310,8 @@ pub struct SyncBinding {
     pub filter: SyncFilter,
     #[serde(default)]
     pub limits: SyncLimits,
-    pub delivery: SyncDelivery,
-    /// 单写者令牌（实时双向模式的预期写入方；旧绑定缺省为远端）。
-    #[serde(default = "defaultWriter")]
-    pub writer: SyncSide,
     #[serde(default)]
     pub buildPresets: Vec<BuildPreset>,
-    /// 连接恢复后自动继续同步。
-    #[serde(default)]
-    pub autoResume: bool,
     /// Unix 毫秒。
     pub createdAt: i64,
     /// 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树），
@@ -385,8 +365,6 @@ pub struct SyncBindingInput {
     pub initial: Option<SyncInitial>,
     #[serde(default)]
     pub buildPresets: Vec<BuildPreset>,
-    #[serde(default)]
-    pub autoResume: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -398,21 +376,16 @@ pub struct SyncBindingPatch {
     pub limits: Option<SyncLimits>,
     #[serde(default)]
     pub buildPresets: Option<Vec<BuildPreset>>,
-    #[serde(default)]
-    pub autoResume: Option<bool>,
-    /// 切换同步方式；镜像 → 实时双向会先跑一次同步屏障，把待推回改动推完。
-    #[serde(default)]
-    pub delivery: Option<SyncDelivery>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncState {
-    /// 首次镜像进行中。
+    /// 首次对齐进行中。
     Initializing,
-    /// 正在传输一批改动。
+    /// 正在传输一批改动（主人点同步、推回或工具交接时）。
     Syncing,
-    /// 已一致，等待新改动。
+    /// 正在检测两端改动：远端改动列在 `incoming`、本机改动列在「待推回」，都等主人手动同步。
     Idle,
     Paused,
     /// 主机未连接。
@@ -423,11 +396,11 @@ pub enum SyncState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncPauseKind {
-    /// 熔断（单批新增 / 变更或删除过多）。
+    /// 熔断：一次同步要拉取的新增 / 变更或删除过多，先停下等主人确认。
     Burst,
-    /// 任一端 `.git/HEAD` 变化。
+    /// 任一端 `.git/HEAD` 变化（切分支、改写历史），等主人选以哪一端为准。
     Head,
-    /// 主人手动暂停。
+    /// 主人手动停止：不再检测改动，重启 Coda 或重新连接主机后仍保持停止。
     User,
     /// 目录被其他 Coda App 的同步绑定占用。
     Lock,
@@ -445,8 +418,6 @@ pub enum SyncBurstKind {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBurst {
-    /// 触发熔断的一侧：远端改动（拉取）或本机改动（实时双向模式下的推送）。
-    pub side: SyncSide,
     pub kind: SyncBurstKind,
     pub files: u32,
     pub bytes: u64,
@@ -490,9 +461,27 @@ pub struct SyncPause {
 #[serde(rename_all = "camelCase")]
 pub struct SyncCounts {
     pub tracked: u32,
+    /// 本机还没推回远端的改动数，含两端都改了的文件（同步时先合并，合并结果随推回发往远端）。
     pub pendingPush: u32,
     pub pendingReview: u32,
     pub conflicts: u32,
+    /// 检测到、还没同步到本机的远端改动数（明细见 [`SyncStatus::incoming`]）。
+    pub incoming: u32,
+}
+
+/// 检测到、还没同步到本机的远端改动（同步只由主人或工具手动发起，设计 §6.2）。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncIncoming {
+    pub added: u32,
+    pub modified: u32,
+    pub deleted: u32,
+    /// 本机也改过的文件：同步时先三方合并，合并不了进冲突。
+    pub both: u32,
+    /// 新增与变更文件的远端大小合计。
+    pub bytes: u64,
+    /// 样本路径（最多 20 条，按路径排序；远端文件名，不可信）。
+    pub samples: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -505,26 +494,6 @@ pub struct SyncTransfer {
     pub rateBps: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etaMs: Option<u64>,
-}
-
-/// 非写者一侧的一次写入（越权写）样本。
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncOverreachSample {
-    pub relPath: String,
-    pub kind: SyncChangeKind,
-    /// 发生写入的一侧（非当前写者）。
-    pub side: SyncSide,
-    pub at: i64,
-}
-
-/// 自上次交接写者以来的越权写统计。
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncOverreach {
-    pub count: u32,
-    /// 最近的样本（最多 20 条，新的在后）。
-    pub samples: Vec<SyncOverreachSample>,
 }
 
 /// 一次自动合并记录（两端改动不重叠，已三方合并）。
@@ -569,12 +538,10 @@ pub struct SyncStatus {
     pub newRemoteCommits: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// 实时双向模式下的越权写统计（镜像模式恒为空）。
-    pub overreach: SyncOverreach,
+    /// 检测到、还没同步到本机的远端改动。
+    pub incoming: SyncIncoming,
     /// 两端同时改动且不重叠时的自动合并记录。
     pub merges: SyncMerges,
-    /// 写者在本机而远端终端正在工作：界面提示「把写者交回远端？」（不会自动交回）。
-    pub handBackHint: bool,
     /// 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录或尚未检查时为空）。
     pub worktrees: Vec<SyncWorktree>,
 }
@@ -927,8 +894,8 @@ pub struct SyncPending {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncHandoffRequest {
-    /// 镜像模式：`remote`（默认）拉齐远端最新改动后推回本机待推回改动；`local` 只拉齐并核对一致（「同步并在本地构建」）。
-    /// 实时双向模式：把 `to` 设为写者（默认 `remote`），两端排空并核对一致后才交接。
+    /// `local`：把远端改动同步到本机并核对一致（「同步到本机」「同步并在本地构建」）；
+    /// `remote`（默认）：同样先同步远端改动、检查冲突，再推回本机待推回的改动。
     #[serde(default)]
     pub to: Option<SyncSide>,
     #[serde(default)]
@@ -972,22 +939,20 @@ pub struct SyncHandoffResult {
     /// 存在未决冲突时不覆写，列出冲突。
     pub conflicts: Vec<SyncConflict>,
     pub durationMs: u64,
-    /// 交接后的写者（实时双向模式下仅在核对一致且无冲突时才会变更）。
-    pub writer: SyncSide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncPauseAction {
-    /// 熔断：照常同步这一批。
+    /// 熔断：照常同步这一批（立即同步，不再检查数量）。
     Continue,
-    /// 熔断：把 `rules` 加入排除规则后继续。
+    /// 熔断：把 `rules` 加入排除规则后立即同步其余改动。
     Exclude,
-    /// 熔断（远端侧）：撤销本批并保持暂停。搁置的批次整批不同步：远端新增不拉取，远端删除在本机保留并记入待推回。
+    /// 熔断：跳过这一批。远端新增不拉取（远端再改动时重新提示），远端删除在本机保留并记入待推回；随后继续检测。
     Undo,
-    /// 分支切换：以远端为准继续镜像。
+    /// 分支切换：以远端为准立即同步。
     PreferRemote,
-    /// 分支切换：以本机为准（本机差异进入待推回）。
+    /// 分支切换：以本机为准（本机差异进入待推回），立即对账一次。
     PreferLocal,
     StayPaused,
 }

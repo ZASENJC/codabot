@@ -303,7 +303,7 @@ pub(super) async fn write(ctx: &Ctx, args: &Value, payload: Vec<u8>) -> Result<i
             return Err(LinkFail::outside(format!("{}：{reason}", display(target))));
         }
         if rules.allowed(target, false) {
-            return Err(LinkFail::outside(format!("{} 在同步范围内：请直接修改远端副本，同步会把它带到本机", display(target))));
+            return Err(LinkFail::outside(format!("{} 在同步范围内：请直接修改远端副本，本机执行命令前会先同步到本机", display(target))));
         }
         if let Some(category) = rt.trust.classify(target) {
             let what = match category {

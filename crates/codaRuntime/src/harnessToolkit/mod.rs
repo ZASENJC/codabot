@@ -271,3 +271,122 @@ impl ToolSource for ToolkitMcpSource {
         Box::pin(async move { Err(ErrorData::resource_not_found(format!("资源不存在：{uri}"), None)) })
     }
 }
+
+#[derive(Clone, Default)]
+struct IssuedGrants {
+    harness: Option<String>,
+    #[cfg(feature = "work")]
+    workspace: Option<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browser: Option<String>,
+}
+
+/// ACP 注入组合器（Harness 远程工具包 + 可选协作空间工具包 + 桌面受控浏览器工具包）：
+/// 一个会话一个组合授权 ID，吊销与污点查询统一分派给已签发的三方。
+pub(crate) struct CombinedInjector {
+    harness: Arc<Toolkit>,
+    #[cfg(feature = "work")]
+    workspace: Arc<crate::workspaceToolkit::WorkspaceToolkit>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browser: Arc<crate::browserToolkit::BrowserToolkit>,
+    issued: parking_lot::Mutex<std::collections::HashMap<String, IssuedGrants>>,
+}
+
+impl CombinedInjector {
+    pub(crate) fn new(
+        harness: Arc<Toolkit>,
+        #[cfg(feature = "work")] workspace: Arc<crate::workspaceToolkit::WorkspaceToolkit>,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))] browser: Arc<crate::browserToolkit::BrowserToolkit>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            harness,
+            #[cfg(feature = "work")]
+            workspace,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            browser,
+            issued: Default::default(),
+        })
+    }
+}
+
+impl McpInjector for CombinedInjector {
+    fn issue(&self, cwd: &str, options: InjectOptions) -> Option<InjectedServer> {
+        let mut entries = Vec::new();
+        let harness = if options.remoteToolkit {
+            self.harness.issue(cwd, options).map(|server| {
+                entries.extend(server.entries);
+                server.grantId
+            })
+        } else {
+            None
+        };
+        #[cfg(feature = "work")]
+        let workspace = if options.workspaceToolkit {
+            self.workspace.issueAcp(cwd).map(|(grantId, entry)| {
+                entries.push(entry);
+                grantId
+            })
+        } else {
+            None
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let browser = if options.browserToolkit {
+            self.browser.issueAcp(cwd).map(|(grantId, entry)| {
+                entries.push(entry);
+                grantId
+            })
+        } else {
+            None
+        };
+        if entries.is_empty() {
+            return None;
+        }
+        let grantId = format!("acp_{}", uuid::Uuid::new_v4().simple());
+        self.issued.lock().insert(
+            grantId.clone(),
+            IssuedGrants {
+                harness,
+                #[cfg(feature = "work")]
+                workspace,
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                browser,
+            },
+        );
+        Some(InjectedServer { grantId, entries })
+    }
+
+    fn revoke(&self, grantId: &str) {
+        let Some(grants) = self.issued.lock().remove(grantId) else {
+            return;
+        };
+        if let Some(id) = grants.harness {
+            McpInjector::revoke(self.harness.as_ref(), &id);
+        }
+        #[cfg(feature = "work")]
+        if let Some(id) = grants.workspace {
+            self.workspace.revokeGrant(&id);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(id) = grants.browser {
+            self.browser.revokeGrant(&id);
+        }
+    }
+
+    fn tainted(&self, grantId: &str) -> bool {
+        let Some(grants) = self.issued.lock().get(grantId).cloned() else {
+            return false;
+        };
+        let mut result = grants
+            .harness
+            .is_some_and(|id| McpInjector::tainted(self.harness.as_ref(), &id));
+        #[cfg(feature = "work")]
+        {
+            result = result || grants.workspace.is_some_and(|id| self.workspace.grantTainted(&id));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            result = result || grants.browser.is_some_and(|id| self.browser.grantTainted(&id));
+        }
+        result
+    }
+}

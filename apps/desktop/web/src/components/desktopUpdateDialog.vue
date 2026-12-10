@@ -1,9 +1,17 @@
 <template>
   <modalDialog v-model="visible" width="420px" alignCenter>
     <template #header="{ titleId, titleClass }">
-      <span
-        class="dialogBadge"
-        :data-tone="updateError || snapshot?.installFailure ? 'warning' : !working && !snapshot?.updateAvailable ? 'success' : 'info'">
+      <button
+        v-if="showRefreshButton"
+        type="button"
+        class="dialogRefreshButton"
+        :disabled="refreshDisabled"
+        :aria-label="checking ? '正在检查更新' : '刷新版本信息'"
+        :title="checking ? '正在检查更新' : '刷新版本信息'"
+        @click="triggerUpdateAction('check')">
+        <icon-refresh :size="16" :class="{ loadingIcon: checking }" aria-hidden="true" />
+      </button>
+      <span class="dialogBadge" :data-tone="badgeTone">
         <icon-refresh v-if="working || downloading" class="loadingIcon" aria-hidden="true" />
         <icon-alert-circle v-else-if="updateError || snapshot?.installFailure" aria-hidden="true" />
         <icon-arrow-up-circle v-else-if="snapshot?.updateAvailable" aria-hidden="true" />
@@ -14,22 +22,10 @@
     </template>
     <div class="updateResult" aria-live="polite" :aria-busy="working || downloading">
       <p class="dialogMessage">{{ resultMessage }}</p>
-      <div
-        v-if="!updateError && !snapshot?.installFailure && (action === 'download' || updateProgress || (snapshot?.updateReady && !updateInProgress))"
-        class="updateProgress">
-        <div v-if="updateInProgress" class="progressHeader">
-          <span>{{ progressLabel }}</span>
-          <span v-if="updateProgress && (updateProgress.received > 0 || updateProgress.total)">
-            {{ formatBytes(updateProgress.received) }}<template v-if="updateProgress.total"> / {{ formatBytes(updateProgress.total) }}</template>
-          </span>
-        </div>
-        <progressBar
-          v-if="updateProgress?.total || (!updateInProgress && snapshot?.updateReady)"
-          :percentage="updatePercentage"
-          :status="!updateInProgress && snapshot?.updateReady ? 'success' : undefined"
-          aria-label="更新进度" />
+      <div v-if="hasCheckFailureWithReady" class="checkFailureNotice" role="alert">
+        <span>检查最新版本失败：{{ updateError }}</span>
       </div>
-      <div v-if="!checking && !updateError && snapshot?.updateAvailable" class="releaseInfo">
+      <div v-if="showReleaseInfo && snapshot" class="releaseInfo">
         <div class="versionComparison">
           <div class="versionItem">
             <span>当前版本</span>
@@ -47,28 +43,59 @@
           <code :title="snapshot.latestHash">{{ snapshot.latestHash }}</code>
         </div>
       </div>
-      <section v-if="!checking && !updateError && snapshot?.updateAvailable && snapshot.releaseNotes" class="releaseNotes" aria-label="更新内容">
+      <section v-if="showReleaseInfo && snapshot?.releaseNotes" class="releaseNotes" aria-label="更新内容">
         <messageMarkdown :content="snapshot.releaseNotes" />
       </section>
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">{{ readyToRestart ? "稍后" : "关闭" }}</actionButton>
-      <actionButton v-if="updateError && !snapshot?.installFailure && !updateInProgress" variant="secondary" size="medium" compactTouch :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
-      <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="brand" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
-      <actionButton v-else-if="snapshot?.updating && !working && !downloading" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
       <actionButton
-        v-else-if="snapshot?.canUpdate && snapshot.updateAvailable && !downloading"
+        v-if="updateError && !snapshot?.installFailure && !updateInProgress && !hasCheckFailureWithReady"
+        variant="secondary"
+        size="medium"
+        compactTouch
+        :href="downloadPageUrl"
+        target="_blank"
+        rel="noopener noreferrer">
+        前往下载页
+      </actionButton>
+      <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="brand" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
+      <div
+        v-else-if="downloading"
+        class="downloadProgressButton"
+        :class="{ indeterminate: !hasKnownProgress }"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="hasKnownProgress ? updatePercentage : undefined"
+        :aria-valuetext="downloadProgressText"
+        aria-label="更新下载进度">
+        <span v-if="!hasKnownProgress" class="progressIndeterminateBar" aria-hidden="true" />
+        <span class="progressLabelBase"><span>{{ downloadProgressText }}</span></span>
+        <span
+          v-if="hasKnownProgress"
+          class="progressFillLayer"
+          :style="{ clipPath: `inset(0 ${100 - updatePercentage}% 0 0)` }"
+          aria-hidden="true">
+          <span class="progressLabelFilled"><span>{{ downloadProgressText }}</span></span>
+        </span>
+      </div>
+      <template v-else-if="checking || action === 'read'" />
+      <actionButton v-else-if="action === 'apply'" variant="danger" size="medium" compactTouch loading>正在重启并更新</actionButton>
+      <actionButton v-else-if="snapshot?.updating && !working" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
+      <actionButton
+        v-else-if="snapshot?.canUpdate && snapshot.updateAvailable && (!updateError || snapshot.updateReady)"
         :variant="snapshot.updateReady ? 'danger' : 'brand'"
         size="medium"
         compactTouch
         :loading="working"
-        :disabled="readyToRestart && busy"
+        :disabled="snapshot.updateReady && busy"
         @click="triggerUpdateAction(snapshot.updateReady ? 'apply' : 'download')">
         <icon-refresh v-if="snapshot.updateReady && !working" :size="16" aria-hidden="true" />
         {{ snapshot.updateReady ? "重启并更新" : "下载更新" }}
       </actionButton>
       <actionButton
-        v-else-if="snapshot?.updateAvailable"
+        v-else-if="snapshot?.updateAvailable && !snapshot.canUpdate && !updateError"
         variant="brand"
         size="medium"
         compactTouch
@@ -78,6 +105,7 @@
         @click="visible = false">
         下载新版安装包
       </actionButton>
+      <actionButton v-else-if="updateError && !updateInProgress && snapshot?.channel !== 'dev'" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('check')">重新检查</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -94,13 +122,14 @@ import {
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import progressBar from "@/components/ui/progressBar.vue";
 import { isStandaloneApp } from "@/lib/appProduct";
+import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import {
   desktopUpdateAction as action,
   desktopUpdateChecking,
   desktopUpdateError as updateError,
+  desktopUpdateErrorSource as updateErrorSource,
   desktopUpdateSnapshot as snapshot,
   triggerDesktopUpdateAction,
 } from "@/stores/desktopUpdate";
@@ -118,36 +147,69 @@ const checking = computed(() => desktopUpdateChecking.value);
 const working = computed(() => !!action.value);
 const updateInProgress = computed(() => working.value || !!snapshot.value?.updating);
 const updateProgress = computed(() => snapshot.value?.updateProgress);
-const progressLabel = computed(() => {
-  const phase = updateProgress.value?.phase;
-  return phase === "preparing" ? "正在解压并校验更新包" : phase === "modules" ? "正在下载模块更新" : "下载进度";
+// 前台点击下载，或后台/重载恢复观察下载且未出错超时时展示下载进度条。
+const downloading = computed(() => action.value === "download"
+  || (!updateError.value && !!snapshot.value?.updating && !!updateProgress.value));
+const showRefreshButton = computed(() => isDesktop && !isRemoteConnection && snapshot.value?.channel !== "dev" && !snapshot.value?.installFailure);
+const refreshDisabled = computed(() => updateInProgress.value);
+// 离线或远端不可达导致“检查最新版”失败，但本地仍保留已校验的待重启包：保留安装能力并展示检查失败提示。
+const hasCheckFailureWithReady = computed(() => !!updateError.value && updateErrorSource.value === "check"
+  && !snapshot.value?.installFailure && !working.value && !downloading.value && !snapshot.value?.updating
+  && !!snapshot.value?.canUpdate && !!snapshot.value?.updateReady);
+const readyToRestart = computed(() => !working.value && !snapshot.value?.installFailure
+  && !snapshot.value?.updating && !!snapshot.value?.canUpdate && !!snapshot.value?.updateReady
+  && (!updateError.value || hasCheckFailureWithReady.value));
+const showReleaseInfo = computed(() => !checking.value && !snapshot.value?.installFailure
+  && !!snapshot.value?.updateAvailable && (!updateError.value || hasCheckFailureWithReady.value));
+const hasKnownProgress = computed(() => updateProgress.value?.phase !== "preparing"
+  && !!updateProgress.value?.total && updateProgress.value.total > 0);
+const updatePercentage = computed(() => hasKnownProgress.value && updateProgress.value?.total
+  ? Math.min(100, Math.floor((updateProgress.value.received / updateProgress.value.total) * 100)) : 0);
+const badgeTone = computed(() => {
+  if (working.value || downloading.value) return "info";
+  if (updateError.value || snapshot.value?.installFailure) return "warning";
+  return snapshot.value?.updateAvailable ? "info" : "success";
 });
-// 前台点击下载或后台静默下载进行中（后者只有快照里的下载进度）。
-const downloading = computed(() => action.value === "download" || (!!snapshot.value?.updating && !!updateProgress.value));
-const readyToRestart = computed(() => !working.value && !updateError.value && !snapshot.value?.installFailure
-  && !snapshot.value?.updating && !!snapshot.value?.canUpdate && !!snapshot.value?.updateReady);
-const updatePercentage = computed(() => !updateInProgress.value && snapshot.value?.updateReady ? 100
-  : updateProgress.value?.total ? Math.min(100, Math.floor((updateProgress.value.received / updateProgress.value.total) * 100)) : 0);
+const downloadProgressText = computed(() => {
+  const progress = updateProgress.value;
+  if (progress?.phase === "preparing") return translate("正在解压并校验更新包…");
+  if (progress?.phase === "modules") {
+    return hasKnownProgress.value
+      ? `${translate("正在下载模块更新")} ${updatePercentage.value}%`
+      : translate("正在下载模块更新…");
+  }
+  if (hasKnownProgress.value && progress?.total) {
+    return `${translate("正在下载更新")} ${updatePercentage.value}% · ${formatBytes(progress.received)} / ${formatBytes(progress.total)}`;
+  }
+  if (progress && progress.received > 0) {
+    return `${translate("正在下载更新")} · ${formatBytes(progress.received)}`;
+  }
+  return translate("正在下载更新…");
+});
 
 const resultTitle = computed(() => {
   if (snapshot.value?.installFailure) return translate("上次更新未成功");
-  if (updateError.value) return translate("更新未完成");
   if (checking.value) return translate("正在检查更新");
-  if (action.value === "read") return translate("正在读取更新状态");
   if (action.value === "apply") return translate("正在重启并更新");
   if (downloading.value) return translate("正在下载更新");
+  if (action.value === "read") return translate("正在读取更新状态");
   if (working.value) return translate("正在准备更新");
+  if (hasCheckFailureWithReady.value) return translate("更新已准备完成");
+  if (updateError.value) return translate("更新未完成");
   if (snapshot.value?.updateReady) return translate("更新已准备完成");
   return snapshot.value?.updateAvailable ? translate("发现新版本") : translate("暂无更新");
 });
 
 const resultMessage = computed(() => {
   if (snapshot.value?.installFailure) return snapshot.value.installFailure.message;
-  if (updateError.value) return updateError.value;
   if (checking.value) return translate("正在获取最新版本信息…");
-  if (action.value === "read") return translate("正在确认客户端的更新状态，请稍候…");
   if (action.value === "apply") return translate("客户端即将关闭，更新完成后会自动重新打开。");
-  if (working.value || downloading.value) return translate("正在下载并校验更新包，可以关闭此弹窗继续使用。");
+  if (working.value || downloading.value) {
+    return action.value === "read" && !downloading.value
+      ? translate("正在确认客户端的更新状态，请稍候…")
+      : translate("正在下载并校验更新包，可以关闭此弹窗继续使用。");
+  }
+  if (updateError.value && !hasCheckFailureWithReady.value) return updateError.value;
   if (snapshot.value?.updateReady) {
     const message = isStandaloneApp
       ? translate("重启后即可使用新版本，你的对话记录、工程和设置都会原样保留。暂不重启的话，完全退出后再次打开应用时通常会自动完成更新。")
@@ -168,8 +230,115 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
 </script>
 
 <style lang="scss" scoped>
+@use "./ui/interaction" as *;
+
+.dialogRefreshButton {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  display: grid;
+  place-items: center;
+  width: var(--uiControlSm);
+  height: var(--uiControlSm);
+  padding: 0;
+  border: none;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--uiDurationFast) var(--uiEaseStandard);
+
+  @include stateLayer;
+
+  &:hover:not(:disabled),
+  &:focus-visible {
+    outline: none;
+    color: var(--uiTextPrimary);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 .loadingIcon {
   animation: spin 1.2s linear infinite;
+}
+
+.downloadProgressButton {
+  position: relative;
+  width: 100%;
+  height: var(--uiControlLg);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandContainer);
+  overflow: hidden;
+  font-size: var(--uiFontBody);
+  font-weight: 500;
+  line-height: var(--uiLineBody);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+
+  .progressIndeterminateBar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    width: 36%;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--uiBrand) 22%, transparent);
+    animation: downloadProgressSlide var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+  }
+
+  .progressLabelBase,
+  .progressLabelFilled {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 0 var(--uiSpace16);
+    box-sizing: border-box;
+
+    > span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .progressLabelBase {
+    position: relative;
+    z-index: 1;
+    color: var(--uiOnBrandContainer);
+  }
+
+  .progressFillLayer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    background: var(--uiBrandFill);
+    transition: clip-path var(--uiDurationSpringGentle) var(--uiSpringGentle);
+  }
+
+  .progressLabelFilled {
+    color: var(--uiTextOnBrand);
+  }
 }
 
 .updateResult {
@@ -178,18 +347,15 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
     overflow-wrap: anywhere;
   }
 
-  .updateProgress {
-    margin-top: var(--uiSpace16);
-
-    .progressHeader {
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: var(--uiSpace8);
-      margin-bottom: var(--uiSpace8);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontLabel);
-    }
+  .checkFailureNotice {
+    margin-top: var(--uiSpace12);
+    padding: var(--uiSpace10) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    overflow-wrap: anywhere;
   }
 
   .releaseInfo {
@@ -285,9 +451,34 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
   }
 }
 
+@keyframes downloadProgressSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(278%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .dialogRefreshButton {
+    transition: none;
+  }
+
   .loadingIcon {
     animation: none;
+  }
+
+  .downloadProgressButton {
+    .progressIndeterminateBar {
+      left: 32%;
+      animation: none;
+    }
+
+    .progressFillLayer {
+      transition: none;
+    }
   }
 }
 </style>

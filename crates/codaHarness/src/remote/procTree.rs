@@ -95,15 +95,38 @@ fn baseName(path: &str) -> &str {
 const agySubcommands: &[&str] = &[
     "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage",
 ];
+/// `claude` 的非交互子命令：在终端或工具子进程里运行这些短命令时不误认作交互式 Claude Code TUI。
+const claudeSubcommands: &[&str] = &[
+    "auth", "config", "doctor", "help", "install", "mcp", "migrate-installer", "plugin", "plugins", "setup-token", "update", "upgrade",
+];
 
-/// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex` / `agy`，或由 `node` / `bun` 运行其脚本。
+/// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex` / `agy`（含原生版本路径 `~/.local/share/claude/versions/...`），或由 `node` / `bun` 运行其脚本。
 fn agentOf(args: &str) -> Option<Adapter> {
     let mut words = args.split_whitespace();
-    let program = baseName(words.next()?);
+    let rawProgram = words.next()?;
+    let program = baseName(rawProgram);
     let script = words.next().unwrap_or("");
-    let byName = |name: &str| program == name || (matches!(program, "node" | "bun") && (baseName(script) == name || script.contains(&format!("/{name}/")) || script.contains(&format!("{name}-code/"))));
-    if byName("claude") || (matches!(program, "node" | "bun") && script.contains("claude-code/")) {
-        return Some(Adapter::ClaudeCode);
+    let isWrapper = matches!(program, "node" | "bun");
+    let byName = |name: &str| program == name || (isWrapper && (baseName(script) == name || script.contains(&format!("/{name}/")) || script.contains(&format!("{name}-code/"))));
+    if byName("claude")
+        || (isWrapper && script.contains("claude-code/"))
+        || rawProgram.contains("/claude/versions/")
+        || rawProgram.contains("/claude-code/")
+    {
+        let mut rest: Vec<&str> = if isWrapper {
+            words.collect()
+        } else {
+            std::iter::once(script).chain(words).filter(|w| !w.is_empty()).collect()
+        };
+        let first = rest.first().copied().unwrap_or("");
+        let nonInteractive = claudeSubcommands.contains(&first)
+            || rest
+                .drain(..)
+                .any(|w| matches!(w, "-p" | "--print" | "-h" | "--help" | "-v" | "--version") || w.starts_with("--print="));
+        if !nonInteractive {
+            return Some(Adapter::ClaudeCode);
+        }
+        return None;
     }
     if byName("codex") {
         return Some(Adapter::Codex);
@@ -120,22 +143,31 @@ fn agentOf(args: &str) -> Option<Adapter> {
 }
 
 impl ProcSnapshot {
-    /// `root` 的全部后代（含自身），由浅到深。
-    pub(crate) fn subtree(&self, root: u32) -> Vec<&ProcInfo> {
-        let mut out: Vec<&ProcInfo> = self.procs.iter().filter(|p| p.pid == root).collect();
+    /// `root` 的全部后代（含自身），按 BFS 由浅到深并附带层级深度。
+    fn subtreeWithDepth(&self, root: u32) -> Vec<(usize, &ProcInfo)> {
+        let mut out: Vec<(usize, &ProcInfo)> = self.procs.iter().filter(|p| p.pid == root).map(|p| (0, p)).collect();
         let mut at = 0;
         while at < out.len() && out.len() < 4096 {
-            let pid = out[at].pid;
-            out.extend(self.procs.iter().filter(|p| p.ppid == pid && p.pid != pid));
+            let (depth, pid) = (out[at].0, out[at].1.pid);
+            out.extend(self.procs.iter().filter(|p| p.ppid == pid && p.pid != pid).map(|p| (depth + 1, p)));
             at += 1;
         }
         out
     }
 
-    /// 根进程下最新启动的 CLI Agent 进程。
+    /// `root` 的全部后代（含自身），由浅到深。
+    pub(crate) fn subtree(&self, root: u32) -> Vec<&ProcInfo> {
+        self.subtreeWithDepth(root).into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// 根进程下最外层（同层取最新启动）的交互式 CLI Agent 进程：避免工具子进程里的嵌套命令抢占主 TUI PID。
     pub(crate) fn findAgent(&self) -> Option<(Adapter, &ProcInfo)> {
         let root = self.root?;
-        self.subtree(root).into_iter().filter_map(|p| agentOf(&p.args).map(|a| (a, p))).min_by_key(|(_, p)| p.elapsed)
+        self.subtreeWithDepth(root)
+            .into_iter()
+            .filter_map(|(depth, p)| agentOf(&p.args).map(|a| (depth, a, p)))
+            .min_by_key(|(depth, _, p)| (*depth, p.elapsed))
+            .map(|(_, a, p)| (a, p))
     }
 
     /// 「在等什么」：优先列出 CLI Agent 进程的后代，否则列出根进程的后代（不含根与 Agent 本身）。

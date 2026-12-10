@@ -26,7 +26,7 @@
     <!-- Coda 里消息流延伸到这块下面，由它的顶边（进度行）直接盖住内容，不另加遮罩。 -->
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
-      <div v-else-if="compacting" class="compactionStatus" role="status">
+      <div v-else-if="scope.surface !== 'harness' && compacting" class="compactionStatus" role="status">
         <spinnerIcon class="spinIcon" :size="14" />
         <span>正在压缩上下文…</span>
       </div>
@@ -40,6 +40,15 @@
         @resume="resumeGoal"
         @cancel="cancelGoal"
         @dismiss="dismissSessionGoal" />
+      <botProgress
+        v-if="scope.surface === 'harness'"
+        harness
+        :expanded="harnessComposerExpanded"
+        :messages="messages"
+        :retryAttempt="retryAttempt"
+        :running="busy || remoteRunning"
+        :compacting="compacting"
+        :tps="liveTps" />
       <messageInput
         ref="input"
         v-model:selectedModel="selectedModel"
@@ -107,6 +116,7 @@ import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
+import { createLiveTpsMeter } from "./conversation/liveTps";
 import { stripLeadingQuotes, type QuoteReplyItem } from "./conversation/quoteReply";
 import botProgress from "@/components/bot/botProgress.vue";
 import goalStartDialog from "@/components/bot/goalStartDialog.vue";
@@ -143,7 +153,22 @@ function activeSessionFile(): string | undefined {
 }
 
 const busy = ref(false);
-watch(() => busy.value || remoteRunning.value, active => emit("busy", active), { immediate: true });
+const liveTps = ref<number | null>(null);
+const tpsMeter = scope.surface === "harness"
+  ? createLiveTpsMeter({ onChange: value => { liveTps.value = value; } })
+  : null;
+let lastStatsOutput = props.initialSession?.stats?.tokens.output ?? 0;
+watch(() => busy.value || remoteRunning.value, active => {
+  emit("busy", active);
+  if (!tpsMeter) return;
+  if (active) {
+    lastStatsOutput = stats.value?.tokens.output ?? lastStatsOutput;
+    tpsMeter.reset();
+    tpsMeter.noteStepStart();
+  } else {
+    tpsMeter.reset();
+  }
+}, { immediate: true });
 const compacting = ref(false);
 const retryAttempt = ref(props.initialSession?.modelRetry);
 function reconcileSend(id: string, optimistic: AgentMessage) {
@@ -160,6 +185,7 @@ const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
+const harnessComposerExpanded = computed(() => Boolean(input.value?.harnessExpanded));
 // 输入框上下方向键翻看的历史：本会话主人亲自发送的文字消息，相邻重复只留一条（跳过续跑轮宿主提示）。
 const inputHistory = computed(() => messages.value.reduce<string[]>((list, item) => {
   const text = item.role === "user" && !item.relay && !item.link && !item.report && !item.goalRound ? item.content.trim() : "";
@@ -179,13 +205,21 @@ function pauseAllMedia() {
 watch(() => props.active, active => {
   if (!active) pauseAllMedia();
 });
-// 输入区高度（进度行 + 输入框，多行输入时会变高），消息流按它在底部留出位置。
+// 输入区高度（进度行 + 输入框，多行输入时会变高），仅 bot 对话用它给消息流底部留白；Harness 不使用 bottomInset，不挂观察器。
 const dock = ref<HTMLDivElement>();
 const dockHeight = ref(0);
 watch(dock, (element, _previous, onCleanup) => {
-  if (!element) return;
+  if (!element || scope.kind !== "bot") {
+    dockHeight.value = 0;
+    return;
+  }
   dockHeight.value = element.offsetHeight;
-  const observer = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; });
+  const observer = new ResizeObserver(entries => {
+    const entry = entries[0];
+    const nextHeight = entry?.borderBoxSize?.[0]?.blockSize ?? element.offsetHeight;
+    const rounded = Math.round(nextHeight);
+    if (dockHeight.value !== rounded) dockHeight.value = rounded;
+  });
   observer.observe(element);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
@@ -216,16 +250,45 @@ function applyEvent(event: AgentEvent) {
       break;
     case "modelRetry":
       retryAttempt.value = event.attempt || undefined;
-      if (event.attempt) console.warn("模型请求重连", props.sessionFile, event.code, event.attempt);
+      if (event.attempt) {
+        tpsMeter?.pause();
+        console.warn("模型请求重连", props.sessionFile, event.code, event.attempt);
+      }
       break;
-    case "compaction": compacting.value = event.active; break;
+    case "compaction":
+      compacting.value = event.active;
+      if (event.active) tpsMeter?.pause();
+      else tpsMeter?.noteStepStart();
+      break;
     case "goalEvent": updateSessionGoal(event.goal, isGoalTerminal(event.goal)); break;
     case "session":
       latestSessionFile = event.file;
       emit("session", event.file);
       break;
-    case "stats": stats.value = event.stats; contextUsage.value = event.contextUsage; break;
-    default: stream.receive(event);
+    case "stats": {
+      const nextOutput = event.stats?.tokens?.output ?? 0;
+      if (tpsMeter && (busy.value || remoteRunning.value)) {
+        tpsMeter.recordStepFallback(Math.max(0, nextOutput - lastStatsOutput));
+      }
+      if (nextOutput > 0) lastStatsOutput = nextOutput;
+      stats.value = event.stats;
+      contextUsage.value = event.contextUsage;
+      break;
+    }
+    default:
+      if (tpsMeter) {
+        if ((event.type === "text" || event.type === "thinking") && event.delta) {
+          tpsMeter.pushText(event.delta);
+        } else if (event.type === "question") {
+          tpsMeter.pause();
+        } else if (event.type === "tool") {
+          if (event.tool.status === "running") tpsMeter.pause(true);
+          else tpsMeter.noteNextStepStart();
+        } else if (event.type === "userMessage") {
+          tpsMeter.noteStepStart();
+        }
+      }
+      stream.receive(event);
   }
 }
 
@@ -346,6 +409,7 @@ function refresh(session: AgentConversation) {
   remoteRunning.value = session.running ?? false;
   retryAttempt.value = session.modelRetry;
   stats.value = session.stats;
+  lastStatsOutput = session.stats?.tokens.output ?? lastStatsOutput;
   contextUsage.value = session.contextUsage;
   applyRefreshGoal(session.goal ?? null);
   return true;
@@ -684,7 +748,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       : undefined;
   const previousSourceError = source?.error;
   const hasDraftQuotes = Boolean((!source || editing) && !resend && !goalRequest && draft?.quotes.length);
-  if (hasDraftQuotes && !(draft?.rawPrompt.trim() || attachments.length)) return;
+  const hasDraftQuoteReply = Boolean(draft?.quotes.some(item => Boolean(item.reply?.trim())));
+  if (hasDraftQuotes && !(draft?.rawPrompt.trim() || attachments.length || hasDraftQuoteReply)) return;
   const hasUserBubble = Boolean(resend || source || prompt || attachments.length);
   if (locked.value || !instance || (goalRequest && remoteRunning.value) || (!hasUserBubble && goalRequest?.action !== "resume")) return;
   if (goalRequest?.action === "start" && (prompt.length < minGoalObjectiveChars || prompt.length > maxGoalObjectiveChars)) {
@@ -853,6 +918,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
                 messages.value.push(userMessage, reply);
               }
               stats.value = undefined;
+              lastStatsOutput = 0;
               contextUsage.value = undefined;
             }
             if (editing) await instance.restoreEditingDraft();

@@ -42,6 +42,9 @@ const archiveRequest = ref<{ bindingId: string } | null>(null);
 // 最近一次「推回远端」的结果与「同步并在本地构建」的进度，按绑定保存。
 const lastHandoff = ref<Record<string, HarnessSyncHandoffResult>>({});
 const buildProgress = ref<Record<string, { phase: "syncing" | "sending" | "failed" | "done"; message: string }>>({});
+// 主人点「暂不同步」「暂不推回」收起的提示：记下收起时的改动指纹（见 syncFormat 的 incomingKey / pushKey），改动有变化时重新提示。
+const hiddenIncoming = ref<Record<string, string>>({});
+const hiddenPush = ref<Record<string, string>>({});
 
 // 页面注入的能力：切换左侧工作区、在左侧打开某个工程的会话、向左侧对话发送消息。
 const hooks = reactive({
@@ -66,6 +69,8 @@ function remove(bindingId: string) {
   bindings.value = rest;
   setRecord(lastHandoff, bindingId, undefined);
   setRecord(buildProgress, bindingId, undefined);
+  setRecord(hiddenIncoming, bindingId, undefined);
+  setRecord(hiddenPush, bindingId, undefined);
   setRecord(linkSessions, bindingId, undefined);
   pinned.value = Object.fromEntries(Object.entries(pinned.value).filter(([, id]) => id !== bindingId));
   if (detail.value?.bindingId === bindingId) detail.value = null;
@@ -157,7 +162,7 @@ function openDetail(bindingId: string, tab: DetailTab) {
 
 export function useSyncStore() {
   return {
-    bindings, list, loaded, notReady, loadError, workspaceDirectory, projectDirectories, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
+    bindings, list, loaded, notReady, loadError, workspaceDirectory, projectDirectories, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, hiddenIncoming, hiddenPush, worktreePick,
     terminalRequest, toolProject, toolArchived, archiveRequest, worktreeProjects, linkSessions,
     setRecord, apply, remove, load, handleEvent, forHost, forProject, projectFor, pickForHost, pinnedFor, shownForHost, pin, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },

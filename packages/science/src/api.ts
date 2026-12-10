@@ -487,6 +487,21 @@ export type PinnedReference = {
   slug?: string;
 };
 
+export type RoundtableOpeningMode = "parallel" | "sequential";
+
+export type RoundtableSeatStage = "blind" | "revise" | "review";
+
+export type RoundtableStage = RoundtableSeatStage | "synthesis";
+
+export type RoundtableWorkflowConfig = {
+  openingMode: RoundtableOpeningMode;
+  enablePeerReview: boolean;
+  enableSynthesis: boolean;
+  maxIterations: number;
+  stopOnConsensus: boolean;
+  workflowInstructions?: string;
+};
+
 export type RoundtableSeatConfig = {
   seatId: string;
   roleName: string;
@@ -501,6 +516,13 @@ export type RoundtableModeratorConfig = {
 
 export type RoundtableVote = "approve" | "reserve" | "reject";
 
+export type PeerVoteItem = {
+  targetAlias: string;
+  targetSeatId: string | null;
+  stance: "approve" | "reserve" | "oppose";
+  reason: string;
+};
+
 export type RoundtableSeatState = {
   seatId: string;
   roleName: string;
@@ -512,34 +534,41 @@ export type RoundtableSeatState = {
   thinkingDuration?: number;
   thinkingCollapsed?: boolean;
   content: string;
-  error?: string;
-  reviewTargetLabel?: string;
-  reviewThinking?: string;
-  reviewContent?: string;
-  vote?: RoundtableVote;
-  voteReason?: string;
+  error?: string | null;
+  reviewTargetLabel?: string | null;
+  reviewThinking?: string | null;
+  reviewContent?: string | null;
+  vote?: RoundtableVote | null;
+  voteReason?: string | null;
+  votes?: PeerVoteItem[];
 };
 
 export type RoundtableModeratorState = {
   modelId: string;
   modelLabel?: string;
   thinkingLevel: ThinkingLevel;
-  status: "pending" | "thinking" | "streaming" | "done" | "error" | "cancelled";
+  status: "pending" | "thinking" | "streaming" | "done" | "skipped" | "error" | "cancelled";
   thinking: string;
   thinkingCollapsed?: boolean;
   content: string;
-  consensus?: string[];
-  divergences?: Array<{ topic: string; positions: string[]; assessment?: string }>;
-  openQuestions?: string[];
-  error?: string;
+  consensus?: string[] | null;
+  divergences?: Array<{ topic: string; positions: string[]; assessment?: string | null }> | null;
+  openQuestions?: string[] | null;
+  error?: string | null;
+};
+
+export type RoundtableIterationTurn = {
+  iteration: number;
+  consensusReached: boolean;
+  seats: RoundtableSeatState[];
 };
 
 export type RoundtableSteerItem = {
   id: string;
   content: string;
   quotes?: ScienceQuote[];
-  targetSeatId?: string;
-  targetSeatName?: string;
+  targetSeatId?: string | null;
+  targetSeatName?: string | null;
   createdAt: string;
 };
 
@@ -555,20 +584,29 @@ export type RoundtableFollowUpItem = {
   thinking: string;
   thinkingCollapsed?: boolean;
   content: string;
-  error?: string;
+  error?: string | null;
   createdAt: string;
 };
 
 export type RoundtableTurnData = {
   roundId: string;
-  entryId?: string;
-  status: "blind" | "review" | "synthesis" | "done" | "cancelled" | "error";
+  entryId?: string | null;
+  status: "blind" | "revise" | "review" | "synthesis" | "done" | "cancelled" | "error";
+  openingMode?: RoundtableOpeningMode;
   enablePeerReview: boolean;
+  enableSynthesis?: boolean;
+  maxIterations?: number;
+  stopOnConsensus?: boolean;
+  workflowInstructions?: string | null;
+  completedIterations?: number;
+  converged?: boolean;
+  currentIteration?: number;
+  iterations?: RoundtableIterationTurn[];
   seats: RoundtableSeatState[];
   moderator: RoundtableModeratorState;
   steers: RoundtableSteerItem[];
   followUps: RoundtableFollowUpItem[];
-  error?: string;
+  error?: string | null;
 };
 
 export type ScienceChatApprovalRequest = {
@@ -640,20 +678,84 @@ export type ScienceChatStreamEvent =
 
 export type RoundtableStreamEvent =
   | { type: "session"; sessionId: string }
-  | { type: "roundStarted"; roundId: string; entryId?: string }
-  | { type: "stageChanged"; stage: "blind" | "review" | "synthesis" }
-  | { type: "seatThinking"; seatId: string; delta?: string; content?: string; stage?: "blind" | "review"; done?: boolean }
-  | { type: "seatText"; seatId: string; delta?: string; content?: string; stage?: "blind" | "review"; targetLabel?: string; done?: boolean }
-  | { type: "seatVote"; seatId: string; vote: RoundtableVote; reason?: string }
-  | { type: "seatStatus"; seatId: string; status: RoundtableSeatState["status"]; error?: string }
+  | {
+    type: "roundStarted";
+    roundId: string;
+    entryId?: string;
+    openingMode?: RoundtableOpeningMode;
+    enablePeerReview?: boolean;
+    enableSynthesis?: boolean;
+    maxIterations?: number;
+    stopOnConsensus?: boolean;
+  }
+  | {
+    type: "stageChanged";
+    stage: RoundtableStage;
+    iteration?: number;
+    maxIterations?: number;
+  }
+  | {
+    type: "seatThinking";
+    seatId: string;
+    delta?: string;
+    content?: string;
+    stage?: RoundtableSeatStage;
+    iteration?: number;
+    done?: boolean;
+  }
+  | {
+    type: "seatText";
+    seatId: string;
+    delta?: string;
+    content?: string;
+    stage?: RoundtableSeatStage;
+    iteration?: number;
+    targetLabel?: string | null;
+    done?: boolean;
+  }
+  | {
+    type: "seatVote";
+    seatId: string;
+    vote: RoundtableVote;
+    reason?: string | null;
+    iteration?: number;
+    votes?: PeerVoteItem[];
+  }
+  | {
+    type: "seatStatus";
+    seatId: string;
+    status: RoundtableSeatState["status"];
+    stage?: RoundtableSeatStage;
+    iteration?: number;
+    error?: string;
+  }
+  | {
+    type: "iterationCompleted";
+    iteration: number;
+    maxIterations: number;
+    consensusReached: boolean;
+    willContinue: boolean;
+  }
   | { type: "moderatorThinking"; delta?: string; content?: string; done?: boolean }
   | { type: "moderatorText"; delta?: string; content?: string; done?: boolean }
-  | { type: "moderatorStructured"; consensus?: string[]; divergences?: Array<{ topic: string; positions: string[]; assessment?: string }>; openQuestions?: string[] }
-  | { type: "steerAccepted"; id: string; content: string; targetSeatId?: string; targetSeatName?: string; createdAt?: string }
+  | {
+    type: "moderatorStructured";
+    consensus?: string[] | null;
+    divergences?: Array<{ topic: string; positions: string[]; assessment?: string | null }> | null;
+    openQuestions?: string[] | null;
+  }
+  | { type: "steerAccepted"; id: string; content: string; targetSeatId?: string | null; targetSeatName?: string | null; createdAt?: string }
   | { type: "followUpThinking"; followUpId?: string; seatId: string; delta?: string; content?: string }
   | { type: "followUpText"; followUpId?: string; seatId: string; delta?: string; content?: string }
   | { type: "error"; message: string; code?: string }
-  | { type: "done"; cancelled?: boolean; entryId?: string };
+  | {
+    type: "done";
+    cancelled?: boolean;
+    entryId?: string | null;
+    completedIterations?: number;
+    maxIterations?: number;
+    converged?: boolean;
+  };
 
 export type OcrStreamEvent =
   | { type: "progress"; currentPage: number; totalPages: number; status?: SciencePaperOcrProgress["status"] }
@@ -1050,6 +1152,10 @@ export const scienceApi = {
     scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>("/api/science/sessions/history", { directory, sessionId }, signal),
   archiveSession: (payload: { directory: string; sessionId: string; archived: boolean }, signal?: AbortSignal) =>
     sciencePost<ScienceSessionSummary>("/api/science/sessions/archive", payload, signal),
+  renameSession: (payload: { directory: string; sessionId: string; title: string }, signal?: AbortSignal) =>
+    sciencePost<ScienceSessionSummary>("/api/science/sessions/rename", payload, signal),
+  deleteSession: (payload: { directory: string; sessionId: string }, signal?: AbortSignal) =>
+    sciencePost<{ deleted: boolean; sessionId: string }>("/api/science/sessions/delete", payload, signal),
   streamChat: (
     payload: {
       directory: string;
@@ -1072,13 +1178,36 @@ export const scienceApi = {
       sessionId: string;
       prompt: string;
       seats: RoundtableSeatConfig[];
-      moderator: RoundtableModeratorConfig;
-      enablePeerReview: boolean;
+      moderator?: RoundtableModeratorConfig | null;
+      openingMode?: RoundtableOpeningMode;
+      enablePeerReview?: boolean;
+      enableSynthesis?: boolean;
+      maxIterations?: number;
+      stopOnConsensus?: boolean;
+      workflowInstructions?: string | null;
       pinnedRefs: PinnedReference[];
       quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
-  ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/start", payload, signal),
+  ) => {
+    const enableSynthesis = payload.enableSynthesis ?? true;
+    const trimmedInstructions = payload.workflowInstructions?.trim();
+    const maxIterations = Math.max(1, Math.min(5, Math.trunc(payload.maxIterations ?? 1)));
+    return readScienceStream<RoundtableStreamEvent>(
+      "/api/science/roundtable/start",
+      {
+        ...payload,
+        moderator: enableSynthesis ? payload.moderator : null,
+        openingMode: payload.openingMode ?? "parallel",
+        enablePeerReview: payload.enablePeerReview ?? true,
+        enableSynthesis,
+        maxIterations,
+        stopOnConsensus: payload.stopOnConsensus ?? true,
+        workflowInstructions: trimmedInstructions ? trimmedInstructions : null,
+      },
+      signal,
+    );
+  },
   steerRoundtable: (
     payload: {
       directory: string;

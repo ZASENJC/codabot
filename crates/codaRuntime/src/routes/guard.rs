@@ -81,6 +81,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/science/remove",
     "/api/science/projects/create",
     "/api/science/projects/remove",
+    "/api/science/sessions/delete",
     "/api/science/zotero/collections",
     "/api/science/zotero/items",
     "/api/science/zotero/sync",

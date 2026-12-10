@@ -473,7 +473,9 @@ function readDocumentFlags() {
 }
 
 function isLiveResizing(): boolean {
-  return typeof document !== "undefined" && document.documentElement.classList.contains("macLiveResizing");
+  if (typeof document === "undefined") return false;
+  const cls = document.documentElement.classList;
+  return cls.contains("macLiveResizing") || cls.contains("panelResizing");
 }
 
 function shouldRunLoop(): boolean {

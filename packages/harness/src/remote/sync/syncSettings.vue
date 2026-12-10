@@ -10,11 +10,8 @@
 
       <div class="block">
         <span class="blockTitle">同步方式</span>
-        <label v-for="item in deliveryOptions" :key="item.value" class="radioRow">
-          <input v-model="delivery" type="radio" name="syncDelivery" :value="item.value" />
-          <span class="radioText">{{ item.label }}<span class="hint">{{ item.hint }}</span></span>
-        </label>
-        <p v-if="switchingToLive" class="hint">保存时会先排空两端：把本机待推回的改动推到远端并核对一致，存在冲突时不会切换。</p>
+        <p class="modeText">手动同步：两端改动只检测、不会自动同步。远端有改动时弹出提示，点「同步到本机」才拉取；本机改动列入「待推回」，点「推回远端」才推送。</p>
+        <p class="hint">在状态条停止同步后，重启 Coda 或重新连接主机仍保持停止，点「恢复同步」才重新检测。</p>
       </div>
 
       <div class="block">
@@ -24,22 +21,20 @@
 
       <div class="block">
         <span class="blockTitle">熔断阈值</span>
-        <checkBox v-model="limits.enabled" class="checkRow">单批改动过大时自动暂停</checkBox>
+        <checkBox v-model="limits.enabled" class="checkRow">一次同步改动过多时先停下，等你确认</checkBox>
         <div v-if="limits.enabled" class="limitGrid">
           <label class="limitItem">新增或变更文件数<input v-model.number="limits.addFiles" class="fieldInput" type="number" min="1" aria-label="新增文件数上限" /></label>
           <label class="limitItem">新增体积（MiB）<input v-model.number="addMib" class="fieldInput" type="number" min="1" aria-label="新增体积上限" /></label>
           <label class="limitItem">删除文件数<input v-model.number="limits.deleteFiles" class="fieldInput" type="number" min="1" aria-label="删除文件数上限" /></label>
           <label class="limitItem">删除占比（%）<input v-model.number="deletePercent" class="fieldInput" type="number" min="1" max="100" aria-label="删除占比上限" /></label>
         </div>
-        <p class="hint">切换分支或历史改写导致的暂停不受此开关影响。</p>
+        <p class="hint">任一端切换分支或改写历史时总会先停下，让你选以哪一端为准，不受此开关影响。</p>
       </div>
 
       <div class="block">
         <span class="blockTitle">构建预设</span>
         <presetEditor v-model="presets" />
       </div>
-
-      <checkBox v-model="autoResume" class="checkRow">重新连接主机后自动恢复同步</checkBox>
 
       <p v-if="error" class="notice danger" role="alert">{{ error }}</p>
 
@@ -58,7 +53,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import type { HarnessSyncBuildPreset, HarnessSyncDelivery, HarnessSyncFilter, HarnessSyncLimits } from "@coda/contracts/harnessRemote";
+import type { HarnessSyncBuildPreset, HarnessSyncFilter, HarnessSyncLimits } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import filterEditor from "./filterEditor.vue";
 import presetEditor from "./presetEditor.vue";
@@ -73,13 +68,6 @@ const status = computed(() => store.bindings.value[store.settingsId.value]);
 const filter = ref<HarnessSyncFilter>({ mode: "gitignore" });
 const limits = reactive<HarnessSyncLimits>({ enabled: true, addFiles: 2000, addBytes: 0, deleteFiles: 200, deleteRatio: 0.05 });
 const presets = ref<HarnessSyncBuildPreset[]>([]);
-const autoResume = ref(true);
-const delivery = ref<HarnessSyncDelivery>("mirror");
-const deliveryOptions: { value: HarnessSyncDelivery; label: string; hint: string }[] = [
-  { value: "mirror", label: "单向镜像（推荐）", hint: "远端是主力开发机（Agent、终端都在远端写）时用：远端改动自动同步到本机；本机改动先进入「待推回」，确认后再推回。" },
-  { value: "live", label: "实时双向", hint: "只在本机也要直接改文件时用：两端改动都自动同步，同一时刻只有一个写者，非写者一侧的写入照常同步但记为越权写。远端有多个 Agent 同时写时容易两端改到同一文件，进入冲突。" },
-];
-const switchingToLive = computed(() => delivery.value === "live" && status.value?.binding.delivery === "mirror");
 const saving = ref(false);
 const deleting = ref(false);
 const confirmingDelete = ref(false);
@@ -104,8 +92,6 @@ watch(() => store.settingsId.value, id => {
   filter.value = JSON.parse(JSON.stringify(current.binding.filter)) as HarnessSyncFilter;
   Object.assign(limits, current.binding.limits);
   presets.value = current.binding.buildPresets.map(item => ({ ...item }));
-  autoResume.value = current.binding.autoResume;
-  delivery.value = current.binding.delivery;
 }, { immediate: true });
 
 const cleanPresets = computed(() => presets.value.map(item => ({ ...item, name: item.name.trim(), command: item.command.trim() })).filter(item => item.name || item.command));
@@ -126,7 +112,7 @@ async function save() {
   saving.value = true;
   error.value = "";
   try {
-    const result = await updateBinding(status.value.binding.bindingId, { filter: cleanFilter(), limits: { ...limits }, buildPresets: cleanPresets.value, autoResume: autoResume.value, delivery: delivery.value });
+    const result = await updateBinding(status.value.binding.bindingId, { filter: cleanFilter(), limits: { ...limits }, buildPresets: cleanPresets.value });
     store.apply(result);
     toast.success("同步设置已保存");
     store.settingsId.value = "";
@@ -179,8 +165,7 @@ async function removeBinding() {
 .block { display: flex; flex-direction: column; gap: var(--uiSpace6); }
 .blockTitle { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
 .hint { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
-.radioRow { display: flex; align-items: flex-start; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
-.radioText { display: flex; flex-direction: column; gap: var(--uiSpace2); }
+.modeText { margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .settings .checkRow { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .limitGrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--uiSpace8); }
 .limitItem { display: flex; flex-direction: column; gap: var(--uiSpace4); color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }

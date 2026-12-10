@@ -7,6 +7,7 @@ use crate::{
     },
     prompts::{
         roundtableBlindSystemPrompt, roundtableCritiqueSystemPrompt,
+        roundtableRevisionSystemPrompt, roundtableSequentialSystemPrompt,
         roundtableSynthesisSystemPrompt,
     },
     workspace::{
@@ -32,6 +33,8 @@ use uuid::Uuid;
 
 const heartbeatInterval: Duration = Duration::from_secs(5);
 const maxPinnedReferenceChars: usize = 36_000;
+pub const maxRoundtableIterations: u8 = 5;
+pub const maxWorkflowInstructionsChars: usize = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,14 +95,23 @@ pub struct RoundtableSeatConfig {
     pub systemPersona: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeratorConfig {
+    #[serde(default)]
     pub modelId: String,
     #[serde(default)]
     pub customProviderId: Option<String>,
     #[serde(default)]
     pub thinkingLevel: Option<RunOptionsThinkingLevel>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoundtableOpeningMode {
+    #[default]
+    Parallel,
+    Sequential,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,15 +245,30 @@ pub struct RoundtableRunRequest {
     pub sessionId: Option<String>,
     pub prompt: String,
     pub seats: Vec<RoundtableSeatConfig>,
+    #[serde(default)]
     pub moderator: ModeratorConfig,
-    #[serde(default = "defaultPeerReview")]
+    #[serde(default)]
+    pub openingMode: RoundtableOpeningMode,
+    #[serde(default = "defaultTrue")]
     pub enablePeerReview: bool,
+    #[serde(default = "defaultTrue")]
+    pub enableSynthesis: bool,
+    #[serde(default = "defaultMaxIterations")]
+    pub maxIterations: u8,
+    #[serde(default = "defaultTrue")]
+    pub stopOnConsensus: bool,
+    #[serde(default)]
+    pub workflowInstructions: Option<String>,
     #[serde(default)]
     pub pinnedReferences: Vec<PinnedReference>,
 }
 
-fn defaultPeerReview() -> bool {
+fn defaultTrue() -> bool {
     true
+}
+
+fn defaultMaxIterations() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,18 +338,50 @@ pub struct FollowUpRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoundtableIterationRecord {
+    pub iteration: u8,
+    #[serde(default)]
+    pub proposals: Vec<SeatOutputRecord>,
+    #[serde(default)]
+    pub critiques: Vec<SeatOutputRecord>,
+    #[serde(default)]
+    pub consensusReached: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoundtableRoundRecord {
     pub roundId: String,
     pub prompt: String,
     pub seats: Vec<RoundtableSeatConfig>,
+    #[serde(default)]
     pub moderator: ModeratorConfig,
+    #[serde(default)]
+    pub openingMode: RoundtableOpeningMode,
+    #[serde(default = "defaultTrue")]
     pub enablePeerReview: bool,
+    #[serde(default = "defaultTrue")]
+    pub enableSynthesis: bool,
+    #[serde(default = "defaultMaxIterations")]
+    pub maxIterations: u8,
+    #[serde(default = "defaultTrue")]
+    pub stopOnConsensus: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflowInstructions: Option<String>,
+    #[serde(default = "defaultMaxIterations")]
+    pub completedIterations: u8,
+    #[serde(default)]
+    pub converged: bool,
+    #[serde(default)]
+    pub iterations: Vec<RoundtableIterationRecord>,
     pub pinnedReferences: Vec<PinnedReference>,
     pub blindOutputs: Vec<SeatOutputRecord>,
     pub critiqueOutputs: Vec<SeatOutputRecord>,
     pub supplements: Vec<FollowUpRecord>,
-    pub synthesisEntryId: String,
-    pub synthesis: String,
+    #[serde(default)]
+    pub synthesisEntryId: Option<String>,
+    #[serde(default)]
+    pub synthesis: Option<String>,
     #[serde(default)]
     pub synthesisThinking: Option<String>,
     #[serde(default)]
@@ -351,24 +410,34 @@ pub enum RoundtableEvent {
         sessionId: String,
         roundId: String,
         seats: Vec<RoundtableSeatConfig>,
+        openingMode: RoundtableOpeningMode,
+        enablePeerReview: bool,
+        enableSynthesis: bool,
+        maxIterations: u8,
+        stopOnConsensus: bool,
     },
     PhaseChanged {
         phase: String,
+        iteration: u8,
+        maxIterations: u8,
     },
     SeatStarted {
         phase: String,
+        iteration: u8,
         seatId: String,
         label: String,
         alias: Option<String>,
     },
     SeatDelta {
         phase: String,
+        iteration: u8,
         seatId: String,
         kind: String,
         delta: String,
     },
     SeatCompleted {
         phase: String,
+        iteration: u8,
         seatId: String,
         entryId: String,
         content: String,
@@ -377,8 +446,15 @@ pub enum RoundtableEvent {
     },
     SeatFailed {
         phase: String,
+        iteration: u8,
         seatId: String,
         message: String,
+    },
+    IterationCompleted {
+        iteration: u8,
+        maxIterations: u8,
+        consensusReached: bool,
+        willContinue: bool,
     },
     SteeringInjected {
         id: String,
@@ -388,6 +464,7 @@ pub enum RoundtableEvent {
     },
     Heartbeat {
         phase: String,
+        iteration: u8,
         elapsedSecs: u64,
     },
     SynthesisCompleted {
@@ -405,6 +482,8 @@ pub enum RoundtableEvent {
     RoundFinished {
         sessionId: String,
         roundId: String,
+        completedIterations: u8,
+        converged: bool,
     },
     RoundFailed {
         message: String,
@@ -533,6 +612,24 @@ impl ActiveRoundtableHandle {
         msgs
     }
 
+    fn hasUnconsumedSteerings(&self) -> bool {
+        let Ok(guard) = self.state.lock() else {
+            return false;
+        };
+        guard.items.iter().any(|item| {
+            if item.needsTargetedReply {
+                return true;
+            }
+            match item.targetSeatId.as_deref() {
+                Some(target) => !item.consumedBySeats.contains(target),
+                None => self
+                    .seats
+                    .iter()
+                    .any(|s| !item.consumedBySeats.contains(&s.seatId)),
+            }
+        })
+    }
+
     fn snapshotSteerings(&self, appliedPhase: &str) -> Vec<SteeringRecord> {
         let Ok(guard) = self.state.lock() else {
             return Vec::new();
@@ -555,12 +652,27 @@ impl ActiveRoundtableHandle {
 pub fn validateRoundtableConfig(
     seats: &[RoundtableSeatConfig],
     moderator: &ModeratorConfig,
+    enableSynthesis: bool,
+    maxIterations: u8,
+    workflowInstructions: Option<&str>,
 ) -> ScienceResult<()> {
     if !(2..=4).contains(&seats.len()) {
         return Err(ScienceError::bad("异构圆桌研讨必须配置 2 至 4 个研讨席位"));
     }
-    if moderator.modelId.trim().is_empty() {
-        return Err(ScienceError::bad("主持收束席位必须指定模型"));
+    if enableSynthesis && moderator.modelId.trim().is_empty() {
+        return Err(ScienceError::bad("开启主持综合时，主持收束席位必须指定模型"));
+    }
+    if !(1..=maxRoundtableIterations).contains(&maxIterations) {
+        return Err(ScienceError::bad(format!(
+            "圆桌最大迭代轮数须在 1 至 {maxRoundtableIterations} 之间"
+        )));
+    }
+    if let Some(inst) = workflowInstructions.map(str::trim).filter(|s| !s.is_empty())
+        && inst.chars().count() > maxWorkflowInstructionsChars
+    {
+        return Err(ScienceError::bad(format!(
+            "自定义流程规则不能超过 {maxWorkflowInstructionsChars} 字"
+        )));
     }
     let mut seenIds = HashSet::new();
     let mut seenModels: HashSet<(String, String)> = HashSet::new();
@@ -693,6 +805,7 @@ pub fn buildPinnedContext(workspace: &Path, refs: &[PinnedReference]) -> String 
 
 fn spawnHeartbeat(
     phase: String,
+    iteration: u8,
     eventTx: mpsc::UnboundedSender<RoundtableEvent>,
     stop: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
@@ -707,11 +820,120 @@ fn spawnHeartbeat(
                 _ = ticker.tick() => {
                     let _ = eventTx.send(RoundtableEvent::Heartbeat {
                         phase: phase.clone(),
+                        iteration,
                         elapsedSecs: start.elapsed().as_secs(),
                     });
                 }
             }
         }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn runSeatProposal(
+    chatClient: Arc<dyn ScienceChatClient>,
+    eventTx: mpsc::UnboundedSender<RoundtableEvent>,
+    seat: &RoundtableSeatConfig,
+    alias: String,
+    phase: &str,
+    iteration: u8,
+    sysPrompt: String,
+    userContent: String,
+    cancel: &CancellationToken,
+) -> ScienceResult<SeatOutputRecord> {
+    let seatId = seat.seatId.clone();
+    let label = seat.label.clone();
+    let _ = eventTx.send(RoundtableEvent::SeatStarted {
+        phase: phase.to_owned(),
+        iteration,
+        seatId: seatId.clone(),
+        label: label.clone(),
+        alias: Some(alias.clone()),
+    });
+    let cb = makeStreamCallback(
+        eventTx.clone(),
+        phase.to_owned(),
+        iteration,
+        seatId.clone(),
+    );
+    let msgs = [ChatMessage {
+        role: "user".to_owned(),
+        content: userContent,
+    }];
+    let res = chatClient
+        .complete(ChatRequest {
+            modelId: &seat.modelId,
+            customProviderId: seat.customProviderId.as_deref(),
+            thinkingLevel: seat.thinkingLevel,
+            systemPrompt: &sysPrompt,
+            messages: &msgs,
+            onDelta: cb,
+            cancel,
+            workspaceLookup: true,
+        })
+        .await;
+    match res {
+        Ok(reply) => {
+            let entryId = Uuid::new_v4().to_string();
+            let _ = eventTx.send(RoundtableEvent::SeatCompleted {
+                phase: phase.to_owned(),
+                iteration,
+                seatId: seatId.clone(),
+                entryId: entryId.clone(),
+                content: reply.text.clone(),
+                thinking: reply.thinking.clone(),
+                votes: Vec::new(),
+            });
+            Ok(SeatOutputRecord {
+                entryId,
+                seatId,
+                label,
+                modelId: seat.modelId.clone(),
+                customProviderId: seat.customProviderId.clone(),
+                alias,
+                content: reply.text,
+                thinking: reply.thinking,
+                votes: Vec::new(),
+                createdAt: nowIsoUtc(),
+            })
+        }
+        Err(err) => {
+            if !cancel.is_cancelled() && err.code != "CANCELLED" {
+                let _ = eventTx.send(RoundtableEvent::SeatFailed {
+                    phase: phase.to_owned(),
+                    iteration,
+                    seatId: seatId.clone(),
+                    message: err.message.clone(),
+                });
+            }
+            Err(err)
+        }
+    }
+}
+
+fn evaluateIterationConsensus(
+    enablePeerReview: bool,
+    expectedSeats: usize,
+    proposals: &[SeatOutputRecord],
+    critiques: &[SeatOutputRecord],
+    handle: &ActiveRoundtableHandle,
+    cancel: &CancellationToken,
+) -> bool {
+    if !enablePeerReview || expectedSeats < 2 || proposals.len() != expectedSeats || cancel.is_cancelled() {
+        return false;
+    }
+    if critiques.len() != proposals.len() {
+        return false;
+    }
+    if handle.hasUnconsumedSteerings() {
+        return false;
+    }
+    // 每份评议须对其余每个方案都投赞成且无保留 / 反对；投给自己或不存在方案的票不计入。
+    critiques.iter().all(|c| {
+        proposals.iter().filter(|p| p.seatId != c.seatId).all(|p| {
+            let mut toTarget = c.votes.iter().filter(|v| v.targetSeatId.as_deref() == Some(p.seatId.as_str())).peekable();
+            toTarget.peek().is_some() && toTarget.all(|v| v.stance == VoteStance::Approve)
+        })
     })
 }
 
@@ -740,9 +962,10 @@ impl RoundtableCoordinator {
         &self,
         seats: &[RoundtableSeatConfig],
         moderator: &ModeratorConfig,
+        enableSynthesis: bool,
         eventTx: mpsc::UnboundedSender<RoundtableEvent>,
     ) -> ScienceResult<ActiveRoundtableHandle> {
-        validateRoundtableConfig(seats, moderator)?;
+        validateRoundtableConfig(seats, moderator, enableSynthesis, 1, None)?;
         Ok(ActiveRoundtableHandle {
             seats: seats.to_vec(),
             state: Arc::new(Mutex::new(ActiveSteeringState::default())),
@@ -756,11 +979,23 @@ impl RoundtableCoordinator {
         handle: &ActiveRoundtableHandle,
         cancel: &CancellationToken,
     ) -> ScienceResult<RoundtableRoundRecord> {
-        validateRoundtableConfig(&request.seats, &request.moderator)?;
+        validateRoundtableConfig(
+            &request.seats,
+            &request.moderator,
+            request.enableSynthesis,
+            request.maxIterations,
+            request.workflowInstructions.as_deref(),
+        )?;
         let promptTrimmed = request.prompt.trim();
         if promptTrimmed.is_empty() {
             return Err(ScienceError::bad("圆桌研讨问题不能为空"));
         }
+        let workflowInstructions = request
+            .workflowInstructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         let sessionId = request
             .sessionId
@@ -776,6 +1011,11 @@ impl RoundtableCoordinator {
             sessionId: sessionId.clone(),
             roundId: roundId.clone(),
             seats: request.seats.clone(),
+            openingMode: request.openingMode,
+            enablePeerReview: request.enablePeerReview,
+            enableSynthesis: request.enableSynthesis,
+            maxIterations: request.maxIterations,
+            stopOnConsensus: request.stopOnConsensus,
         });
 
         let pinnedContext = buildPinnedContext(&self.workspace, &request.pinnedReferences);
@@ -783,327 +1023,484 @@ impl RoundtableCoordinator {
             .map(|i| format!("方案 {}", (b'A' + i as u8) as char))
             .collect();
 
-        // ---------------- 阶段一：并发独立盲答 ----------------
-        let _ = handle.eventTx.send(RoundtableEvent::PhaseChanged {
-            phase: "blind".to_owned(),
-        });
-        let blindHeartbeatStop = cancel.child_token();
-        let blindHeartbeat = spawnHeartbeat(
-            "blind".to_owned(),
-            handle.eventTx.clone(),
-            blindHeartbeatStop.clone(),
-        );
+        let mut iterations: Vec<RoundtableIterationRecord> = Vec::new();
+        let mut converged = false;
 
-        let blindFuts = request.seats.iter().enumerate().map(|(idx, seat)| {
-            let alias = aliases[idx].clone();
-            let seatId = seat.seatId.clone();
-            let label = seat.label.clone();
-            let sysPrompt = roundtableBlindSystemPrompt(
-                &seat.label,
-                seat.systemPersona.as_deref().unwrap_or(&seat.role),
-            );
-            let steerMsgs = handle.drainForSeat(&seat.seatId);
-            let userContent = composeBlindUserMessage(promptTrimmed, &pinnedContext, &steerMsgs);
-            let eventTx = handle.eventTx.clone();
-            let chat = Arc::clone(&self.chatClient);
-            let cancelRef = cancel;
-            async move {
-                let _ = eventTx.send(RoundtableEvent::SeatStarted {
-                    phase: "blind".to_owned(),
-                    seatId: seatId.clone(),
-                    label: label.clone(),
-                    alias: Some(alias.clone()),
-                });
-                let cb = makeStreamCallback(eventTx.clone(), "blind".to_owned(), seatId.clone());
-                let msgs = [ChatMessage {
-                    role: "user".to_owned(),
-                    content: userContent,
-                }];
-                let res = chat
-                    .complete(ChatRequest {
-                        modelId: &seat.modelId,
-                        customProviderId: seat.customProviderId.as_deref(),
-                        thinkingLevel: seat.thinkingLevel,
-                        systemPrompt: &sysPrompt,
-                        messages: &msgs,
-                        onDelta: cb,
-                        cancel: cancelRef,
-                        workspaceLookup: true,
-                    })
-                    .await;
-                match res {
-                    Ok(reply) => {
-                        let entryId = Uuid::new_v4().to_string();
-                        let _ = eventTx.send(RoundtableEvent::SeatCompleted {
-                            phase: "blind".to_owned(),
-                            seatId: seatId.clone(),
-                            entryId: entryId.clone(),
-                            content: reply.text.clone(),
-                            thinking: reply.thinking.clone(),
-                            votes: Vec::new(),
-                        });
-                        Ok(SeatOutputRecord {
-                            entryId,
-                            seatId,
-                            label,
-                            modelId: seat.modelId.clone(),
-                            customProviderId: seat.customProviderId.clone(),
-                            alias,
-                            content: reply.text,
-                            thinking: reply.thinking,
-                            votes: Vec::new(),
-                            createdAt: nowIsoUtc(),
-                        })
-                    }
-                    Err(err) => {
-                        let _ = eventTx.send(RoundtableEvent::SeatFailed {
-                            phase: "blind".to_owned(),
-                            seatId: seatId.clone(),
-                            message: err.message.clone(),
-                        });
-                        Err(err)
-                    }
-                }
-            }
-        });
-
-        let blindOutcomes = futures_util::future::join_all(blindFuts).await;
-        blindHeartbeatStop.cancel();
-        let _ = blindHeartbeat.await;
-
-        if cancel.is_cancelled() {
-            return Err(ScienceError::cancelled());
-        }
-
-        let mut blindOutputs = Vec::new();
-        let mut firstBlindErr: Option<ScienceError> = None;
-        for res in blindOutcomes {
-            match res {
-                Ok(record) => blindOutputs.push(record),
-                Err(err) => {
-                    if firstBlindErr.is_none() {
-                        firstBlindErr = Some(err);
-                    }
-                }
-            }
-        }
-        if blindOutputs.is_empty() {
-            return Err(firstBlindErr.unwrap_or_else(|| {
-                ScienceError::badGateway("所有圆桌席位在阶段一均执行失败")
-            }));
-        }
-
-        // ---------------- 阶段二：匿名交叉评议与表决 ----------------
-        let mut critiqueOutputs = Vec::new();
-        if request.enablePeerReview && blindOutputs.len() >= 2 {
+        for iteration in 1..=request.maxIterations {
             if cancel.is_cancelled() {
                 return Err(ScienceError::cancelled());
             }
+            let proposalPhase = if iteration == 1 { "blind" } else { "revise" };
             let _ = handle.eventTx.send(RoundtableEvent::PhaseChanged {
-                phase: "critique".to_owned(),
+                phase: proposalPhase.to_owned(),
+                iteration,
+                maxIterations: request.maxIterations,
             });
-            let critiqueHeartbeatStop = cancel.child_token();
-            let critiqueHeartbeat = spawnHeartbeat(
-                "critique".to_owned(),
+            let proposalHeartbeatStop = cancel.child_token();
+            let proposalHeartbeat = spawnHeartbeat(
+                proposalPhase.to_owned(),
+                iteration,
                 handle.eventTx.clone(),
-                critiqueHeartbeatStop.clone(),
+                proposalHeartbeatStop.clone(),
             );
 
-            let aliasToSeatId: HashMap<String, String> = blindOutputs
-                .iter()
-                .map(|b| (b.alias.clone(), b.seatId.clone()))
-                .collect();
+            let prevIter = iterations.last();
+            let mut currentProposals = Vec::new();
+            let mut firstProposalErr: Option<ScienceError> = None;
 
-            let critiqueFuts = request.seats.iter().filter_map(|seat| {
-                let ownBlind = blindOutputs.iter().find(|b| b.seatId == seat.seatId)?;
-                let ownAlias = ownBlind.alias.clone();
-                let seatId = seat.seatId.clone();
-                let label = seat.label.clone();
-                let sysPrompt = roundtableCritiqueSystemPrompt(&seat.label);
-                let steerMsgs = handle.drainForSeat(&seat.seatId);
-                let userContent = composeCritiqueUserMessage(
-                    promptTrimmed,
-                    &pinnedContext,
-                    &blindOutputs,
-                    &ownAlias,
-                    &steerMsgs,
-                );
-                let eventTx = handle.eventTx.clone();
-                let chat = Arc::clone(&self.chatClient);
-                let aliasMap = &aliasToSeatId;
-                let cancelRef = cancel;
-                Some(async move {
-                    let _ = eventTx.send(RoundtableEvent::SeatStarted {
-                        phase: "critique".to_owned(),
-                        seatId: seatId.clone(),
-                        label: label.clone(),
-                        alias: Some(ownAlias.clone()),
+            match request.openingMode {
+                RoundtableOpeningMode::Parallel => {
+                    let futs = request.seats.iter().enumerate().map(|(idx, seat)| {
+                        let alias = aliases[idx].clone();
+                        let rolePrompt = seat.systemPersona.as_deref().unwrap_or(&seat.role);
+                        let steerMsgs = handle.drainForSeat(&seat.seatId);
+                        let (sysPrompt, userContent) = if iteration == 1 {
+                            (
+                                roundtableBlindSystemPrompt(
+                                    &seat.label,
+                                    rolePrompt,
+                                    workflowInstructions.as_deref(),
+                                ),
+                                composeBlindUserMessage(promptTrimmed, &pinnedContext, &steerMsgs),
+                            )
+                        } else {
+                            let (prevProps, prevCrits) = prevIter
+                                .map(|it| (it.proposals.as_slice(), it.critiques.as_slice()))
+                                .unwrap_or((&[], &[]));
+                            (
+                                roundtableRevisionSystemPrompt(
+                                    &seat.label,
+                                    rolePrompt,
+                                    iteration,
+                                    request.maxIterations,
+                                    false,
+                                    workflowInstructions.as_deref(),
+                                ),
+                                composeRevisionUserMessage(
+                                    promptTrimmed,
+                                    &pinnedContext,
+                                    iteration,
+                                    prevProps,
+                                    prevCrits,
+                                    &[],
+                                    &alias,
+                                    &steerMsgs,
+                                ),
+                            )
+                        };
+                        runSeatProposal(
+                            Arc::clone(&self.chatClient),
+                            handle.eventTx.clone(),
+                            seat,
+                            alias,
+                            proposalPhase,
+                            iteration,
+                            sysPrompt,
+                            userContent,
+                            cancel,
+                        )
                     });
-                    let cb =
-                        makeStreamCallback(eventTx.clone(), "critique".to_owned(), seatId.clone());
-                    let msgs = [ChatMessage {
-                        role: "user".to_owned(),
-                        content: userContent,
-                    }];
-                    let res = chat
-                        .complete(ChatRequest {
-                            modelId: &seat.modelId,
-                            customProviderId: seat.customProviderId.as_deref(),
-                            thinkingLevel: seat.thinkingLevel,
-                            systemPrompt: &sysPrompt,
-                            messages: &msgs,
-                            onDelta: cb,
-                            cancel: cancelRef,
-                            workspaceLookup: true,
-                        })
-                        .await;
-                    match res {
-                        Ok(reply) => {
-                            let entryId = Uuid::new_v4().to_string();
-                            let votes = parsePeerVotes(&reply.text, aliasMap);
-                            let _ = eventTx.send(RoundtableEvent::SeatCompleted {
-                                phase: "critique".to_owned(),
-                                seatId: seatId.clone(),
-                                entryId: entryId.clone(),
-                                content: reply.text.clone(),
-                                thinking: reply.thinking.clone(),
-                                votes: votes.clone(),
-                            });
-                            Ok(SeatOutputRecord {
-                                entryId,
-                                seatId,
-                                label,
-                                modelId: seat.modelId.clone(),
-                                customProviderId: seat.customProviderId.clone(),
-                                alias: ownAlias,
-                                content: reply.text,
-                                thinking: reply.thinking,
-                                votes,
-                                createdAt: nowIsoUtc(),
-                            })
-                        }
-                        Err(err) => {
-                            let _ = eventTx.send(RoundtableEvent::SeatFailed {
-                                phase: "critique".to_owned(),
-                                seatId: seatId.clone(),
-                                message: err.message.clone(),
-                            });
-                            Err(err)
+                    let outcomes = futures_util::future::join_all(futs).await;
+                    for res in outcomes {
+                        match res {
+                            Ok(record) => currentProposals.push(record),
+                            Err(err) => {
+                                if firstProposalErr.is_none() {
+                                    firstProposalErr = Some(err);
+                                }
+                            }
                         }
                     }
-                })
-            });
+                }
+                RoundtableOpeningMode::Sequential => {
+                    let totalSeats = request.seats.len();
+                    for (idx, seat) in request.seats.iter().enumerate() {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let alias = aliases[idx].clone();
+                        let rolePrompt = seat.systemPersona.as_deref().unwrap_or(&seat.role);
+                        let steerMsgs = handle.drainForSeat(&seat.seatId);
+                        let (sysPrompt, userContent) = if iteration == 1 {
+                            (
+                                roundtableSequentialSystemPrompt(
+                                    &seat.label,
+                                    rolePrompt,
+                                    idx + 1,
+                                    totalSeats,
+                                    !currentProposals.is_empty(),
+                                    workflowInstructions.as_deref(),
+                                ),
+                                composeSequentialUserMessage(
+                                    promptTrimmed,
+                                    &pinnedContext,
+                                    &currentProposals,
+                                    &steerMsgs,
+                                ),
+                            )
+                        } else {
+                            let (prevProps, prevCrits) = prevIter
+                                .map(|it| (it.proposals.as_slice(), it.critiques.as_slice()))
+                                .unwrap_or((&[], &[]));
+                            (
+                                roundtableRevisionSystemPrompt(
+                                    &seat.label,
+                                    rolePrompt,
+                                    iteration,
+                                    request.maxIterations,
+                                    true,
+                                    workflowInstructions.as_deref(),
+                                ),
+                                composeRevisionUserMessage(
+                                    promptTrimmed,
+                                    &pinnedContext,
+                                    iteration,
+                                    prevProps,
+                                    prevCrits,
+                                    &currentProposals,
+                                    &alias,
+                                    &steerMsgs,
+                                ),
+                            )
+                        };
+                        match runSeatProposal(
+                            Arc::clone(&self.chatClient),
+                            handle.eventTx.clone(),
+                            seat,
+                            alias,
+                            proposalPhase,
+                            iteration,
+                            sysPrompt,
+                            userContent,
+                            cancel,
+                        )
+                        .await
+                        {
+                            Ok(record) => currentProposals.push(record),
+                            Err(err) => {
+                                if firstProposalErr.is_none() {
+                                    firstProposalErr = Some(err);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-            let critiqueOutcomes = futures_util::future::join_all(critiqueFuts).await;
-            critiqueHeartbeatStop.cancel();
-            let _ = critiqueHeartbeat.await;
+            proposalHeartbeatStop.cancel();
+            let _ = proposalHeartbeat.await;
+
             if cancel.is_cancelled() {
                 return Err(ScienceError::cancelled());
             }
-            critiqueOutputs.extend(critiqueOutcomes.into_iter().flatten());
-        }
+            if currentProposals.is_empty() {
+                return Err(firstProposalErr.unwrap_or_else(|| {
+                    ScienceError::badGateway(if iteration == 1 {
+                        "所有圆桌席位在第 1 轮均执行失败".to_owned()
+                    } else {
+                        format!("所有圆桌席位在第 {iteration} 轮修订均执行失败")
+                    })
+                }));
+            }
 
-        // 若运行中有未消费的定向 `@席位` 插话，先让目标席位定向补答再进主持收束
-        let mut supplements = Vec::new();
-        let pendingTargeted = handle.takePendingTargetedReplies();
-        for (targetSeatId, steerContent) in pendingTargeted {
-            if let Some(seat) = request.seats.iter().find(|s| s.seatId == targetSeatId) {
-                let sup = self
-                    .runTargetedTurn(
-                        "supplement",
-                        seat,
+            // ---------------- 交叉评议与表决 ----------------
+            let mut currentCritiques = Vec::new();
+            if request.enablePeerReview && currentProposals.len() >= 2 {
+                if cancel.is_cancelled() {
+                    return Err(ScienceError::cancelled());
+                }
+                let _ = handle.eventTx.send(RoundtableEvent::PhaseChanged {
+                    phase: "critique".to_owned(),
+                    iteration,
+                    maxIterations: request.maxIterations,
+                });
+                let critiqueHeartbeatStop = cancel.child_token();
+                let critiqueHeartbeat = spawnHeartbeat(
+                    "critique".to_owned(),
+                    iteration,
+                    handle.eventTx.clone(),
+                    critiqueHeartbeatStop.clone(),
+                );
+
+                let aliasToSeatId: HashMap<String, String> = currentProposals
+                    .iter()
+                    .map(|b| (b.alias.clone(), b.seatId.clone()))
+                    .collect();
+
+                let critiqueFuts = request.seats.iter().filter_map(|seat| {
+                    let ownProposal = currentProposals.iter().find(|b| b.seatId == seat.seatId)?;
+                    let ownAlias = ownProposal.alias.clone();
+                    let seatId = seat.seatId.clone();
+                    let label = seat.label.clone();
+                    let sysPrompt = roundtableCritiqueSystemPrompt(
+                        &seat.label,
+                        iteration,
+                        request.maxIterations,
+                        workflowInstructions.as_deref(),
+                    );
+                    let steerMsgs = handle.drainForSeat(&seat.seatId);
+                    let userContent = composeCritiqueUserMessage(
                         promptTrimmed,
                         &pinnedContext,
-                        &blindOutputs,
-                        &critiqueOutputs,
-                        None,
-                        &steerContent,
-                        &handle.eventTx,
-                        cancel,
-                    )
-                    .await;
-                supplements.push(keepUnfinishedFollowUp(sup, seat, &steerContent, cancel)?);
+                        iteration,
+                        request.maxIterations,
+                        &currentProposals,
+                        &ownAlias,
+                        &steerMsgs,
+                    );
+                    let eventTx = handle.eventTx.clone();
+                    let chat = Arc::clone(&self.chatClient);
+                    let aliasMap = &aliasToSeatId;
+                    let cancelRef = cancel;
+                    Some(async move {
+                        let _ = eventTx.send(RoundtableEvent::SeatStarted {
+                            phase: "critique".to_owned(),
+                            iteration,
+                            seatId: seatId.clone(),
+                            label: label.clone(),
+                            alias: Some(ownAlias.clone()),
+                        });
+                        let cb = makeStreamCallback(
+                            eventTx.clone(),
+                            "critique".to_owned(),
+                            iteration,
+                            seatId.clone(),
+                        );
+                        let msgs = [ChatMessage {
+                            role: "user".to_owned(),
+                            content: userContent,
+                        }];
+                        let res = chat
+                            .complete(ChatRequest {
+                                modelId: &seat.modelId,
+                                customProviderId: seat.customProviderId.as_deref(),
+                                thinkingLevel: seat.thinkingLevel,
+                                systemPrompt: &sysPrompt,
+                                messages: &msgs,
+                                onDelta: cb,
+                                cancel: cancelRef,
+                                workspaceLookup: true,
+                            })
+                            .await;
+                        match res {
+                            Ok(reply) => {
+                                let entryId = Uuid::new_v4().to_string();
+                                let votes = parsePeerVotes(&reply.text, aliasMap);
+                                let _ = eventTx.send(RoundtableEvent::SeatCompleted {
+                                    phase: "critique".to_owned(),
+                                    iteration,
+                                    seatId: seatId.clone(),
+                                    entryId: entryId.clone(),
+                                    content: reply.text.clone(),
+                                    thinking: reply.thinking.clone(),
+                                    votes: votes.clone(),
+                                });
+                                Ok(SeatOutputRecord {
+                                    entryId,
+                                    seatId,
+                                    label,
+                                    modelId: seat.modelId.clone(),
+                                    customProviderId: seat.customProviderId.clone(),
+                                    alias: ownAlias,
+                                    content: reply.text,
+                                    thinking: reply.thinking,
+                                    votes,
+                                    createdAt: nowIsoUtc(),
+                                })
+                            }
+                            Err(err) => {
+                                if !cancelRef.is_cancelled() && err.code != "CANCELLED" {
+                                    let _ = eventTx.send(RoundtableEvent::SeatFailed {
+                                        phase: "critique".to_owned(),
+                                        iteration,
+                                        seatId: seatId.clone(),
+                                        message: err.message.clone(),
+                                    });
+                                }
+                                Err(err)
+                            }
+                        }
+                    })
+                });
+
+                let critiqueOutcomes = futures_util::future::join_all(critiqueFuts).await;
+                critiqueHeartbeatStop.cancel();
+                let _ = critiqueHeartbeat.await;
+                if cancel.is_cancelled() {
+                    return Err(ScienceError::cancelled());
+                }
+                currentCritiques.extend(critiqueOutcomes.into_iter().flatten());
+            }
+
+            let consensusReached = evaluateIterationConsensus(
+                request.enablePeerReview,
+                request.seats.len(),
+                &currentProposals,
+                &currentCritiques,
+                handle,
+                cancel,
+            );
+            let stopEarly = request.stopOnConsensus && consensusReached;
+            let willContinue = !stopEarly && iteration < request.maxIterations;
+
+            iterations.push(RoundtableIterationRecord {
+                iteration,
+                proposals: currentProposals,
+                critiques: currentCritiques,
+                consensusReached,
+            });
+            let _ = handle.eventTx.send(RoundtableEvent::IterationCompleted {
+                iteration,
+                maxIterations: request.maxIterations,
+                consensusReached,
+                willContinue,
+            });
+
+            if stopEarly {
+                converged = true;
+                break;
+            }
+            if iteration == request.maxIterations && consensusReached {
+                converged = true;
             }
         }
 
-        // ---------------- 阶段三：主持结构化收束 ----------------
+        let completedIterations = iterations.len() as u8;
+        let (blindOutputs, critiqueOutputs) = iterations
+            .last()
+            .map(|it| (it.proposals.clone(), it.critiques.clone()))
+            .unwrap_or_default();
+
+        // 若启用主持综合且运行中有未消费的定向 `@席位` 插话，先让目标席位定向补答再进主持收束；跳过综合时不额外触发不可见的补答调用
+        let mut supplements = Vec::new();
+        if request.enableSynthesis {
+            let pendingTargeted = handle.takePendingTargetedReplies();
+            for (targetSeatId, steerContent) in pendingTargeted {
+                if let Some(seat) = request.seats.iter().find(|s| s.seatId == targetSeatId) {
+                    let sup = self
+                        .runTargetedTurn(
+                            "supplement",
+                            completedIterations,
+                            seat,
+                            promptTrimmed,
+                            &pinnedContext,
+                            &blindOutputs,
+                            &critiqueOutputs,
+                            None,
+                            &steerContent,
+                            &handle.eventTx,
+                            cancel,
+                        )
+                        .await;
+                    supplements.push(keepUnfinishedFollowUp(sup, seat, &steerContent, cancel)?);
+                }
+            }
+        }
+
+        // ---------------- 主持结构化收束（可按配置跳过） ----------------
         if cancel.is_cancelled() {
             return Err(ScienceError::cancelled());
         }
-        let _ = handle.eventTx.send(RoundtableEvent::PhaseChanged {
-            phase: "synthesis".to_owned(),
-        });
-        let synthHeartbeatStop = cancel.child_token();
-        let synthHeartbeat = spawnHeartbeat(
-            "synthesis".to_owned(),
-            handle.eventTx.clone(),
-            synthHeartbeatStop.clone(),
-        );
-        let modSteers = handle.drainForModerator();
-        let synthPrompt = composeSynthesisUserMessage(
-            promptTrimmed,
-            &pinnedContext,
-            &blindOutputs,
-            &critiqueOutputs,
-            &supplements,
-            &modSteers,
-        );
-        let _ = handle.eventTx.send(RoundtableEvent::SeatStarted {
-            phase: "synthesis".to_owned(),
-            seatId: "moderator".to_owned(),
-            label: "主持收束席位".to_owned(),
-            alias: None,
-        });
-        let synthCb = makeStreamCallback(
-            handle.eventTx.clone(),
-            "synthesis".to_owned(),
-            "moderator".to_owned(),
-        );
-        let synthRes = self
-            .chatClient
-            .complete(ChatRequest {
-                modelId: &request.moderator.modelId,
-                customProviderId: request.moderator.customProviderId.as_deref(),
-                thinkingLevel: request.moderator.thinkingLevel,
-                systemPrompt: roundtableSynthesisSystemPrompt(),
-                messages: &[ChatMessage {
-                    role: "user".to_owned(),
-                    content: synthPrompt,
-                }],
-                onDelta: synthCb,
-                cancel,
-                workspaceLookup: false,
-            })
-            .await;
-        synthHeartbeatStop.cancel();
-        let _ = synthHeartbeat.await;
-        let synthReply = synthRes?;
-        let synthesisEntryId = Uuid::new_v4().to_string();
-        let _ = handle.eventTx.send(RoundtableEvent::SynthesisCompleted {
-            entryId: synthesisEntryId.clone(),
-            content: synthReply.text.clone(),
-            thinking: synthReply.thinking.clone(),
-        });
-
+        let mut synthesisEntryId: Option<String> = None;
+        let mut synthesis: Option<String> = None;
+        let mut synthesisThinking: Option<String> = None;
         let mut postFollowUps = Vec::new();
-        for (targetSeatId, steerContent) in handle.takePendingTargetedReplies() {
-            if let Some(seat) = request.seats.iter().find(|s| s.seatId == targetSeatId) {
-                let fu = self
-                    .runTargetedTurn(
-                        "followUp",
-                        seat,
-                        promptTrimmed,
-                        &pinnedContext,
-                        &blindOutputs,
-                        &critiqueOutputs,
-                        Some(&synthReply.text),
-                        &steerContent,
-                        &handle.eventTx,
-                        cancel,
-                    )
-                    .await;
-                postFollowUps.push(keepUnfinishedFollowUp(fu, seat, &steerContent, cancel)?);
+
+        if request.enableSynthesis {
+            let _ = handle.eventTx.send(RoundtableEvent::PhaseChanged {
+                phase: "synthesis".to_owned(),
+                iteration: completedIterations,
+                maxIterations: request.maxIterations,
+            });
+            let synthHeartbeatStop = cancel.child_token();
+            let synthHeartbeat = spawnHeartbeat(
+                "synthesis".to_owned(),
+                completedIterations,
+                handle.eventTx.clone(),
+                synthHeartbeatStop.clone(),
+            );
+            let modSteers = handle.drainForModerator();
+            let synthPrompt = composeSynthesisUserMessage(
+                promptTrimmed,
+                &pinnedContext,
+                &iterations,
+                &blindOutputs,
+                &critiqueOutputs,
+                &supplements,
+                &modSteers,
+                request.maxIterations,
+                request.enablePeerReview,
+                converged,
+            );
+            let synthSystemPrompt = roundtableSynthesisSystemPrompt(
+                completedIterations,
+                request.enablePeerReview,
+                converged,
+                workflowInstructions.as_deref(),
+            );
+            let _ = handle.eventTx.send(RoundtableEvent::SeatStarted {
+                phase: "synthesis".to_owned(),
+                iteration: completedIterations,
+                seatId: "moderator".to_owned(),
+                label: "主持收束席位".to_owned(),
+                alias: None,
+            });
+            let synthCb = makeStreamCallback(
+                handle.eventTx.clone(),
+                "synthesis".to_owned(),
+                completedIterations,
+                "moderator".to_owned(),
+            );
+            let synthRes = self
+                .chatClient
+                .complete(ChatRequest {
+                    modelId: &request.moderator.modelId,
+                    customProviderId: request.moderator.customProviderId.as_deref(),
+                    thinkingLevel: request.moderator.thinkingLevel,
+                    systemPrompt: &synthSystemPrompt,
+                    messages: &[ChatMessage {
+                        role: "user".to_owned(),
+                        content: synthPrompt,
+                    }],
+                    onDelta: synthCb,
+                    cancel,
+                    workspaceLookup: false,
+                })
+                .await;
+            synthHeartbeatStop.cancel();
+            let _ = synthHeartbeat.await;
+            let synthReply = synthRes?;
+            let entryId = Uuid::new_v4().to_string();
+            let _ = handle.eventTx.send(RoundtableEvent::SynthesisCompleted {
+                entryId: entryId.clone(),
+                content: synthReply.text.clone(),
+                thinking: synthReply.thinking.clone(),
+            });
+            synthesisEntryId = Some(entryId);
+            synthesisThinking = synthReply.thinking;
+            let synthText = synthReply.text;
+
+            for (targetSeatId, steerContent) in handle.takePendingTargetedReplies() {
+                if let Some(seat) = request.seats.iter().find(|s| s.seatId == targetSeatId) {
+                    let fu = self
+                        .runTargetedTurn(
+                            "followUp",
+                            completedIterations,
+                            seat,
+                            promptTrimmed,
+                            &pinnedContext,
+                            &blindOutputs,
+                            &critiqueOutputs,
+                            Some(&synthText),
+                            &steerContent,
+                            &handle.eventTx,
+                            cancel,
+                        )
+                        .await;
+                    postFollowUps.push(keepUnfinishedFollowUp(fu, seat, &steerContent, cancel)?);
+                }
             }
+            synthesis = Some(synthText);
         }
 
         let completedAt = nowIsoUtc();
@@ -1112,14 +1509,22 @@ impl RoundtableCoordinator {
             prompt: promptTrimmed.to_owned(),
             seats: request.seats,
             moderator: request.moderator,
+            openingMode: request.openingMode,
             enablePeerReview: request.enablePeerReview,
+            enableSynthesis: request.enableSynthesis,
+            maxIterations: request.maxIterations,
+            stopOnConsensus: request.stopOnConsensus,
+            workflowInstructions,
+            completedIterations,
+            converged,
+            iterations,
             pinnedReferences: request.pinnedReferences,
             blindOutputs,
             critiqueOutputs,
             supplements,
             synthesisEntryId,
-            synthesis: synthReply.text,
-            synthesisThinking: synthReply.thinking,
+            synthesis,
+            synthesisThinking,
             steerings: handle.snapshotSteerings("round"),
             followUps: postFollowUps,
             createdAt,
@@ -1130,6 +1535,8 @@ impl RoundtableCoordinator {
         let _ = handle.eventTx.send(RoundtableEvent::RoundFinished {
             sessionId,
             roundId,
+            completedIterations,
+            converged,
         });
         Ok(record)
     }
@@ -1209,12 +1616,13 @@ impl RoundtableCoordinator {
         let followUp = self
             .runTargetedTurn(
                 "followUp",
+                targetRound.completedIterations.max(1),
                 &seat,
                 &targetRound.prompt,
                 &pinnedContext,
                 &targetRound.blindOutputs,
                 &targetRound.critiqueOutputs,
-                Some(&targetRound.synthesis),
+                targetRound.synthesis.as_deref(),
                 questionTrimmed,
                 &tx,
                 cancel,
@@ -1239,6 +1647,7 @@ impl RoundtableCoordinator {
     async fn runTargetedTurn(
         &self,
         phase: &str,
+        iteration: u8,
         seat: &RoundtableSeatConfig,
         topicPrompt: &str,
         pinnedContext: &str,
@@ -1251,12 +1660,13 @@ impl RoundtableCoordinator {
     ) -> ScienceResult<FollowUpRecord> {
         let _ = eventTx.send(RoundtableEvent::SeatStarted {
             phase: phase.to_owned(),
+            iteration,
             seatId: seat.seatId.clone(),
             label: seat.label.clone(),
             alias: None,
         });
         let hbStop = cancel.child_token();
-        let hb = spawnHeartbeat(phase.to_owned(), eventTx.clone(), hbStop.clone());
+        let hb = spawnHeartbeat(phase.to_owned(), iteration, eventTx.clone(), hbStop.clone());
 
         let ownBlind = blindOutputs
             .iter()
@@ -1274,10 +1684,10 @@ impl RoundtableCoordinator {
             contextParts.push(pinnedContext.to_owned());
         }
         if !ownBlind.is_empty() {
-            contextParts.push(format!("### 你在阶段一的盲答观点\n\n{ownBlind}"));
+            contextParts.push(format!("### 你在本轮圆桌的最新发言\n\n{ownBlind}"));
         }
         if !ownCritique.is_empty() {
-            contextParts.push(format!("### 你在阶段二的评议\n\n{ownCritique}"));
+            contextParts.push(format!("### 你在本轮圆桌的最新评议\n\n{ownCritique}"));
         }
         if let Some(synth) = synthesis.filter(|s| !s.trim().is_empty()) {
             contextParts.push(format!("### 本轮主持收束摘要\n\n{synth}"));
@@ -1288,7 +1698,12 @@ impl RoundtableCoordinator {
             "你是科研圆桌的「{}」（{}）。用户当前仅向你单独追问，请直接针对追问进行深化论证或纠偏，保持学术严谨与引文溯源。",
             seat.label, seat.role
         );
-        let cb = makeStreamCallback(eventTx.clone(), phase.to_owned(), seat.seatId.clone());
+        let cb = makeStreamCallback(
+            eventTx.clone(),
+            phase.to_owned(),
+            iteration,
+            seat.seatId.clone(),
+        );
         let res = self
             .chatClient
             .complete(ChatRequest {
@@ -1311,6 +1726,7 @@ impl RoundtableCoordinator {
         let entryId = Uuid::new_v4().to_string();
         let _ = eventTx.send(RoundtableEvent::SeatCompleted {
             phase: phase.to_owned(),
+            iteration,
             seatId: seat.seatId.clone(),
             entryId: entryId.clone(),
             content: reply.text.clone(),
@@ -1359,12 +1775,14 @@ impl RoundtableCoordinator {
 fn makeStreamCallback(
     tx: mpsc::UnboundedSender<RoundtableEvent>,
     phase: String,
+    iteration: u8,
     seatId: String,
 ) -> ChatStreamCallback {
     Arc::new(move |delta| match delta {
         ChatStreamDelta::Text(text) => {
             let _ = tx.send(RoundtableEvent::SeatDelta {
                 phase: phase.clone(),
+                iteration,
                 seatId: seatId.clone(),
                 kind: "text".to_owned(),
                 delta: text,
@@ -1373,6 +1791,7 @@ fn makeStreamCallback(
         ChatStreamDelta::Thinking(thinking) => {
             let _ = tx.send(RoundtableEvent::SeatDelta {
                 phase: phase.clone(),
+                iteration,
                 seatId: seatId.clone(),
                 kind: "thinking".to_owned(),
                 delta: thinking,
@@ -1406,6 +1825,23 @@ fn keepUnfinishedFollowUp(
     }
 }
 
+fn voteStanceLabel(stance: VoteStance) -> &'static str {
+    match stance {
+        VoteStance::Approve => "赞成(approve)",
+        VoteStance::Reserve => "保留(reserve)",
+        VoteStance::Oppose => "反对(oppose)",
+    }
+}
+
+fn truncateChars(text: &str, maxChars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= maxChars {
+        return trimmed.to_owned();
+    }
+    let head: String = trimmed.chars().take(maxChars).collect();
+    format!("{head}…（已截断）")
+}
+
 fn composeBlindUserMessage(prompt: &str, pinnedContext: &str, steers: &[String]) -> String {
     let mut parts = Vec::new();
     if !pinnedContext.is_empty() {
@@ -1418,10 +1854,129 @@ fn composeBlindUserMessage(prompt: &str, pinnedContext: &str, steers: &[String])
     parts.join("\n\n")
 }
 
+fn composeSequentialUserMessage(
+    prompt: &str,
+    pinnedContext: &str,
+    priorProposals: &[SeatOutputRecord],
+    steers: &[String],
+) -> String {
+    let mut parts = Vec::new();
+    if !pinnedContext.is_empty() {
+        parts.push(pinnedContext.to_owned());
+    }
+    parts.push(format!("### 研讨问题\n\n{prompt}"));
+    if !priorProposals.is_empty() {
+        let priorBlocks: Vec<String> = priorProposals
+            .iter()
+            .map(|out| format!("#### {} · {}\n\n{}", out.alias, out.label, out.content))
+            .collect();
+        parts.push(format!(
+            "### 本轮前面席位的发言\n\n{}",
+            priorBlocks.join("\n\n---\n\n")
+        ));
+    }
+    if !steers.is_empty() {
+        parts.push(format!("### 用户中途补充要求\n\n- {}", steers.join("\n- ")));
+    }
+    parts.join("\n\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composeRevisionUserMessage(
+    prompt: &str,
+    pinnedContext: &str,
+    iteration: u8,
+    prevProposals: &[SeatOutputRecord],
+    prevCritiques: &[SeatOutputRecord],
+    currentRoundPrior: &[SeatOutputRecord],
+    ownAlias: &str,
+    steers: &[String],
+) -> String {
+    let prevIter = iteration.saturating_sub(1);
+    let mut parts = vec![format!("### 原研讨问题\n\n{prompt}")];
+    if !pinnedContext.is_empty() {
+        parts.push(pinnedContext.to_owned());
+    }
+    if !prevProposals.is_empty() {
+        let prevBlocks: Vec<String> = prevProposals
+            .iter()
+            .map(|out| {
+                let tag = if out.alias == ownAlias {
+                    format!("{}（你的上一轮发言）", out.alias)
+                } else {
+                    out.alias.clone()
+                };
+                format!("#### {tag}\n\n{}", out.content)
+            })
+            .collect();
+        parts.push(format!(
+            "### 上一轮（第 {prevIter} 轮）各席位发言\n\n{}",
+            prevBlocks.join("\n\n---\n\n")
+        ));
+    }
+    if !prevCritiques.is_empty() {
+        let critiqueBlocks: Vec<String> = prevCritiques
+            .iter()
+            .map(|c| {
+                let tag = if c.alias == ownAlias {
+                    format!("来自 {} 的评议（你的上一轮评议）", c.alias)
+                } else {
+                    format!("来自 {} 的评议", c.alias)
+                };
+                let voteLines: Vec<String> = c
+                    .votes
+                    .iter()
+                    .map(|v| {
+                        if v.reason.is_empty() {
+                            format!("- {}：{}", v.targetAlias, voteStanceLabel(v.stance))
+                        } else {
+                            format!(
+                                "- {}：{}（{}）",
+                                v.targetAlias,
+                                voteStanceLabel(v.stance),
+                                v.reason
+                            )
+                        }
+                    })
+                    .collect();
+                if voteLines.is_empty() {
+                    format!("#### {tag}\n\n{}", c.content)
+                } else {
+                    format!(
+                        "#### {tag}\n\n表决汇总：\n{}\n\n{}",
+                        voteLines.join("\n"),
+                        c.content
+                    )
+                }
+            })
+            .collect();
+        parts.push(format!(
+            "### 上一轮（第 {prevIter} 轮）交叉评议与表决结果\n\n{}",
+            critiqueBlocks.join("\n\n---\n\n")
+        ));
+    }
+    if !currentRoundPrior.is_empty() {
+        let curBlocks: Vec<String> = currentRoundPrior
+            .iter()
+            .map(|out| format!("#### {} · {}\n\n{}", out.alias, out.label, out.content))
+            .collect();
+        parts.push(format!(
+            "### 本轮（第 {iteration} 轮）前面席位的最新修订发言\n\n{}",
+            curBlocks.join("\n\n---\n\n")
+        ));
+    }
+    if !steers.is_empty() {
+        parts.push(format!("### 用户补充指令\n\n- {}", steers.join("\n- ")));
+    }
+    parts.join("\n\n")
+}
+
 fn composeCritiqueUserMessage(
     prompt: &str,
     pinnedContext: &str,
-    blindOutputs: &[SeatOutputRecord],
+    iteration: u8,
+    maxIterations: u8,
+    proposals: &[SeatOutputRecord],
     ownAlias: &str,
     steers: &[String],
 ) -> String {
@@ -1429,35 +1984,121 @@ fn composeCritiqueUserMessage(
     if !pinnedContext.is_empty() {
         parts.push(pinnedContext.to_owned());
     }
-    let mut proposals = Vec::new();
-    for out in blindOutputs {
+    let mut blocks = Vec::new();
+    for out in proposals {
         let tag = if out.alias == ownAlias {
-            format!("{}（你的盲答）", out.alias)
+            if maxIterations > 1 {
+                format!("{}（你的本轮方案）", out.alias)
+            } else {
+                format!("{}（你的盲答）", out.alias)
+            }
         } else {
             out.alias.clone()
         };
-        proposals.push(format!("#### {tag}\n\n{}", out.content));
+        blocks.push(format!("#### {tag}\n\n{}", out.content));
     }
-    parts.push(format!("### 阶段一匿名方案列表\n\n{}", proposals.join("\n\n---\n\n")));
+    let heading = if maxIterations > 1 {
+        format!("### 第 {iteration}/{maxIterations} 轮匿名方案列表")
+    } else {
+        "### 阶段一匿名方案列表".to_owned()
+    };
+    parts.push(format!("{heading}\n\n{}", blocks.join("\n\n---\n\n")));
     if !steers.is_empty() {
         parts.push(format!("### 用户补充指令\n\n- {}", steers.join("\n- ")));
     }
     parts.join("\n\n")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn composeSynthesisUserMessage(
     prompt: &str,
     pinnedContext: &str,
-    blindOutputs: &[SeatOutputRecord],
-    critiqueOutputs: &[SeatOutputRecord],
+    iterations: &[RoundtableIterationRecord],
+    finalProposals: &[SeatOutputRecord],
+    finalCritiques: &[SeatOutputRecord],
     supplements: &[FollowUpRecord],
     modSteers: &[String],
+    maxIterations: u8,
+    enablePeerReview: bool,
+    converged: bool,
 ) -> String {
     let mut parts = vec![format!("### 研讨问题\n\n{prompt}")];
     if !pinnedContext.is_empty() {
         parts.push(pinnedContext.to_owned());
     }
-    let blindBlock: Vec<String> = blindOutputs
+
+    if iterations.len() > 1 {
+        let statusText = if !enablePeerReview {
+            "已完成全部预定轮次（未启用交叉互评表决）"
+        } else if converged {
+            "已达成一致共识"
+        } else {
+            "未完全收敛（达到最大轮数）"
+        };
+        let mut digestBlocks = vec![format!(
+            "共完成 {} / {} 轮迭代；最终状态：{}。",
+            iterations.len(),
+            maxIterations,
+            statusText
+        )];
+        for it in &iterations[..iterations.len() - 1] {
+            let mut lines = vec![format!(
+                "#### 第 {} 轮演进摘要（{}）",
+                it.iteration,
+                if it.consensusReached {
+                    "本轮达成共识"
+                } else {
+                    "继续迭代"
+                }
+            )];
+            for p in &it.proposals {
+                lines.push(format!(
+                    "- **{} · {}**：{}",
+                    p.alias,
+                    p.label,
+                    truncateChars(&p.content, 600)
+                ));
+            }
+            if !it.critiques.is_empty() {
+                let mut voteSummaryLines = Vec::new();
+                for c in &it.critiques {
+                    if c.votes.is_empty() {
+                        voteSummaryLines.push(format!(
+                            "  - {}：{}",
+                            c.label,
+                            truncateChars(&c.content, 240)
+                        ));
+                    } else {
+                        for v in &c.votes {
+                            voteSummaryLines.push(format!(
+                                "  - {} -> {}：{}（{}）",
+                                c.label,
+                                v.targetAlias,
+                                voteStanceLabel(v.stance),
+                                truncateChars(&v.reason, 160)
+                            ));
+                        }
+                    }
+                }
+                if !voteSummaryLines.is_empty() {
+                    lines.push(format!("- 本轮互评表决：\n{}", voteSummaryLines.join("\n")));
+                }
+            }
+            digestBlocks.push(lines.join("\n"));
+        }
+        parts.push(format!(
+            "### 多轮迭代演进摘要\n\n{}",
+            digestBlocks.join("\n\n")
+        ));
+    }
+
+    let finalIterNum = iterations.len().max(1);
+    let proposalHeading = if iterations.len() > 1 {
+        format!("### 最终一轮（第 {finalIterNum} 轮）各席位完整发言")
+    } else {
+        "### 阶段一各席位盲答".to_owned()
+    };
+    let blindBlock: Vec<String> = finalProposals
         .iter()
         .map(|b| {
             format!(
@@ -1466,15 +2107,20 @@ fn composeSynthesisUserMessage(
             )
         })
         .collect();
-    parts.push(format!("### 阶段一各席位盲答\n\n{}", blindBlock.join("\n\n---\n\n")));
+    parts.push(format!("{proposalHeading}\n\n{}", blindBlock.join("\n\n---\n\n")));
 
-    if !critiqueOutputs.is_empty() {
-        let critiqueBlock: Vec<String> = critiqueOutputs
+    if !finalCritiques.is_empty() {
+        let critiqueHeading = if iterations.len() > 1 {
+            format!("### 最终一轮（第 {finalIterNum} 轮）交叉评议与表决")
+        } else {
+            "### 阶段二交叉评议与表决".to_owned()
+        };
+        let critiqueBlock: Vec<String> = finalCritiques
             .iter()
             .map(|c| format!("#### {}（{}）评议\n\n{}", c.label, c.alias, c.content))
             .collect();
         parts.push(format!(
-            "### 阶段二交叉评议与表决\n\n{}",
+            "{critiqueHeading}\n\n{}",
             critiqueBlock.join("\n\n---\n\n")
         ));
     }
@@ -1482,8 +2128,15 @@ fn composeSynthesisUserMessage(
         let supBlock: Vec<String> = supplements
             .iter()
             .map(|s| {
-                let body = if s.error.is_some() { "（该席位这次没有答完补答）" } else { s.content.as_str() };
-                format!("#### 定向补答 · {}（@{}）\n\n追问：{}\n\n{body}", s.label, s.seatId, s.userPrompt)
+                let body = if s.error.is_some() {
+                    "（该席位这次没有答完补答）"
+                } else {
+                    s.content.as_str()
+                };
+                format!(
+                    "#### 定向补答 · {}（@{}）\n\n追问：{}\n\n{body}",
+                    s.label, s.seatId, s.userPrompt
+                )
             })
             .collect();
         parts.push(format!("### 中途定向补答\n\n{}", supBlock.join("\n\n---\n\n")));
@@ -1640,23 +2293,27 @@ pub fn saveKnowledgeCard(
     if let Some(sessId) = request.sourceSessionId.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Ok(session) = loadRoundtableSession(&root, sessId)
     {
-        for round in &session.rounds {
+        for round in session.rounds.iter().rev() {
+            let targetEntry = request.sourceEntryId.as_deref();
+            let matchedRound = targetEntry.is_none()
+                || (targetEntry.is_some() && targetEntry == round.synthesisEntryId.as_deref())
+                || round.blindOutputs.iter().any(|b| Some(b.entryId.as_str()) == targetEntry)
+                || round.critiqueOutputs.iter().any(|c| Some(c.entryId.as_str()) == targetEntry)
+                || round.iterations.iter().any(|it| {
+                    it.proposals.iter().any(|b| Some(b.entryId.as_str()) == targetEntry)
+                        || it.critiques.iter().any(|c| Some(c.entryId.as_str()) == targetEntry)
+                })
+                || round.supplements.iter().any(|s| Some(s.entryId.as_str()) == targetEntry)
+                || round.followUps.iter().any(|f| Some(f.entryId.as_str()) == targetEntry);
+            if !matchedRound {
+                continue;
+            }
             for r in &round.pinnedReferences {
                 if let Some(slug) = r.paperSlug.as_ref()
                     && !citedPapers.contains(slug)
                 {
                     citedPapers.push(slug.clone());
                 }
-            }
-            let targetEntry = request.sourceEntryId.as_deref();
-            let matchedRound = targetEntry.is_none()
-                || targetEntry == Some(round.synthesisEntryId.as_str())
-                || round.blindOutputs.iter().any(|b| Some(b.entryId.as_str()) == targetEntry)
-                || round.critiqueOutputs.iter().any(|c| Some(c.entryId.as_str()) == targetEntry)
-                || round.supplements.iter().any(|s| Some(s.entryId.as_str()) == targetEntry)
-                || round.followUps.iter().any(|f| Some(f.entryId.as_str()) == targetEntry);
-            if !matchedRound {
-                continue;
             }
             for s in &round.seats {
                 roundtableSeats.push(format!("{}:{}", s.label, s.modelId));
@@ -1671,19 +2328,38 @@ pub fn saveKnowledgeCard(
             }
             if bodyText.is_empty() {
                 if let Some(eid) = targetEntry {
-                    if eid == round.synthesisEntryId {
-                        bodyText = round.synthesis.clone();
+                    if round.synthesisEntryId.as_deref() == Some(eid) {
+                        bodyText = round.synthesis.clone().unwrap_or_default();
                     } else if let Some(b) = round.blindOutputs.iter().find(|x| x.entryId == eid) {
                         bodyText = b.content.clone();
                     } else if let Some(c) = round.critiqueOutputs.iter().find(|x| x.entryId == eid) {
                         bodyText = c.content.clone();
+                    } else if let Some(found) = round.iterations.iter().find_map(|it| {
+                        it.proposals
+                            .iter()
+                            .chain(it.critiques.iter())
+                            .find(|x| x.entryId == eid)
+                    }) {
+                        bodyText = found.content.clone();
                     } else if let Some(s) = round.supplements.iter().find(|x| x.entryId == eid) {
                         bodyText = s.content.clone();
                     } else if let Some(f) = round.followUps.iter().find(|x| x.entryId == eid) {
                         bodyText = f.content.clone();
                     }
-                } else {
-                    bodyText = round.synthesis.clone();
+                } else if let Some(synth) = round
+                    .synthesis
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    bodyText = synth.to_owned();
+                } else if !round.blindOutputs.is_empty() {
+                    bodyText = round
+                        .blindOutputs
+                        .iter()
+                        .map(|b| format!("### {}\n\n{}", b.label, b.content))
+                        .collect::<Vec<_>>()
+                        .join("\n\n---\n\n");
                 }
             }
             break;

@@ -695,20 +695,46 @@ pub(crate) fn mapChunk(data: &[u8], startOffset: u64, limits: Limits, meta: &mut
 }
 
 /// 按会话格式把一段字节里的完整行映射成展示级条目并合并元数据。
+/// Claude Code 在同一块里若同时出现 `custom-title` 与 `ai-title`，始终以最新的 `custom-title` 为准。
 pub(crate) fn mapChunkFor(format: Format, data: &[u8], startOffset: u64, limits: Limits, meta: &mut ConvMeta) -> (Vec<ConvEntry>, usize) {
     let mut entries = Vec::new();
     let mut consumed = 0usize;
     let mut rest = data;
+    let mut customTitle: Option<String> = None;
     while let Some(nl) = rest.iter().position(|b| *b == b'\n') {
         let line = String::from_utf8_lossy(&rest[..nl]);
         if let Ok(rec) = serde_json::from_str::<Value>(&line) {
+            if format == Format::Claude
+                && str(&rec, "type") == Some("custom-title")
+                && let Some(v) = str(&rec, "customTitle").map(str::trim).filter(|v| !v.is_empty() && v.len() < 512)
+            {
+                customTitle = Some(v.to_owned());
+            }
             foldMetaFor(format, &rec, meta);
             entries.extend(mapRecordFor(format, &rec, startOffset + consumed as u64, limits));
         }
         consumed += nl + 1;
         rest = &rest[nl + 1..];
     }
+    if let Some(title) = customTitle {
+        meta.title = Some(title);
+    }
     (entries, consumed)
+}
+
+/// 从已映射条目中的首条可读用户输入提取临时会话标题（新会话尚未写入 `ai-title` 时的即时兜底，单行去控制字符至多 120 字）。
+pub(crate) fn provisionalUserTitle(entries: &[ConvEntry]) -> Option<String> {
+    for entry in entries {
+        if let ConvBody::User { text, .. } = &entry.body
+            && let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty())
+        {
+            let clean: String = line.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn mapLineFor(format: Format, line: &str, offset: u64, limits: Limits) -> Vec<ConvEntry> {

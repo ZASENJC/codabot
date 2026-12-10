@@ -51,7 +51,14 @@
         @lostpointercapture="stopSenderResize"
         @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
         @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
-      <quoteTray v-if="harnessSurface && draftQuotes.length" :quotes="draftQuotes" :disabled="inputDisabled || voiceActive" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+      <quoteTray
+        v-if="harnessSurface && draftQuotes.length"
+        :quotes="draftQuotes"
+        :disabled="inputDisabled || voiceActive"
+        @remove="removeDraftQuote"
+        @clear="draftQuotes = []"
+        @updateReply="updateDraftQuoteReply"
+        @submit="onQuoteTraySubmit" />
       <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
       <div class="senderBody" :style="mobileChat ? { '--voiceLevel': voiceLevel.toFixed(3) } : undefined">
         <!-- 手机辉光浮岛（docs/mobileCodaDesign.md M-D4、M-D5）：光云常驻在浮岛实体层下方；长按语音时浮岛缩成胶囊，光随音量起伏。 -->
@@ -140,9 +147,9 @@
                   </template>
                 </dropdownMenu>
                 <div
+                  ref="harnessModelSlotRef"
                   class="harnessModelSlot"
-                  :class="{ isCompact: harnessCompactModel }"
-                  :style="harnessCompactModel ? { '--harnessModelPillW': `${harnessCompactModelPillWidth}px` } : undefined">
+                  :class="{ isCompact: harnessCompactModel }">
                   <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" :compact="harnessCompactModel" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
                 </div>
               </div>
@@ -270,7 +277,7 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
-import { isMobile } from "@/lib/platform";
+import { isMacWindow, isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
@@ -301,6 +308,7 @@ const showThinkingSlider = computed(() =>
 );
 const draftAttachments = ref<AgentAttachment[]>([]);
 const draftQuotes = ref<QuoteReplyItem[]>([]);
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
@@ -314,6 +322,7 @@ let pendingDraft: DraftSnapshot | undefined;
 let restorePromise: Promise<void> | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
+const harnessModelSlotRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
 const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
@@ -496,7 +505,7 @@ function onHarnessPointerDown(event: PointerEvent) {
   }
   if (!harnessEngaged.value) {
     harnessEngaged.value = true;
-    if (!locked.value && !target?.closest(".senderEditor, button, input, [role='button']")) {
+    if (!locked.value && !target?.closest(".senderEditor, button, input, textarea, [role='button']")) {
       requestAnimationFrame(() => {
         if (harnessEngaged.value && !locked.value) sender?.focus("last");
       });
@@ -558,16 +567,31 @@ function onHarnessSendClick() {
   trySubmit();
 }
 
+watch(
+  [harnessModelSlotRef, harnessCompactModel, harnessCompactModelPillWidth],
+  ([slot, isCompact, pillW]) => {
+    if (!slot) return;
+    if (isCompact) slot.style.setProperty("--harnessModelPillW", `${pillW}px`);
+    else slot.style.removeProperty("--harnessModelPillW");
+  },
+  { immediate: true },
+);
+
 watch(messageInputRef, (el, _previous, onCleanup) => {
   if (!harnessSurface || !el) return;
   const host = el.parentElement ?? el;
-  const syncWidth = () => {
-    const width = Math.round(host.getBoundingClientRect().width);
-    if (width > 0) harnessContainerWidth.value = width;
+  const syncWidth = (rawWidth?: number) => {
+    const width = Math.round(rawWidth ?? host.getBoundingClientRect().width);
+    if (width <= 0) return;
+    // 超过 708px（660 + 48）时 harnessExpandedWidth 恒为 660，夹紧上限避免宽屏拖拽每帧触发响应式更新。
+    const capped = Math.min(708, width);
+    if (harnessContainerWidth.value !== capped) harnessContainerWidth.value = capped;
   };
   syncWidth();
   if (typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(syncWidth);
+  const observer = new ResizeObserver(entries => {
+    syncWidth(entries[0]?.contentRect.width);
+  });
   observer.observe(host);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
@@ -661,13 +685,18 @@ function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
   if (harnessSurface) {
-    return draftQuotes.value.length ? translate("针对引用内容输入回复…") : translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
+    if (draftQuotes.value.length) {
+      return hasQuoteReply.value
+        ? translate("可选：补充整体说明…")
+        : translate("针对引用内容输入回复，或在上方逐条填写…");
+    }
+    return translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
   }
   return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出…" : "输入消息，@ 提及节点输出…");
 }
 watch(voiceActive, value => { recording.value = value; }, { flush: "sync" });
 watch(() => props.placeholder, () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
-watch(() => draftQuotes.value.length > 0, () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
+watch([() => draftQuotes.value.length > 0, hasQuoteReply], () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
 watch(locale, () => {
   if (!sender) return;
   sender.updateConfig({ placeholder: inputPlaceholder() });
@@ -760,6 +789,29 @@ function updateMentionQuery() {
 }
 
 function handleSenderKeydown(event: KeyboardEvent) {
+  // x-sender 的 text-jump 拦截所有 Tab（含 Ctrl+Tab / Ctrl+Shift+Tab），且其 contenteditable 会让宿主把 ⌘/Ctrl+B 误判为富文本加粗；
+  // 捕获阶段直接转发给 window 快捷键总线，避免拦截或误触发富文本加粗，与 agy / CC 原生 textarea 保持一致。
+  if (!event.isComposing && event.keyCode !== 229) {
+    const isModTab = (event.ctrlKey || event.metaKey || event.altKey) && (event.key === "Tab" || event.code === "Tab");
+    const primaryMod = isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const isPrimaryB = primaryMod && !event.altKey && !event.shiftKey && event.code === "KeyB";
+    if (isModTab || isPrimaryB) {
+      event.stopPropagation();
+      const forwarded = new KeyboardEvent("keydown", {
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (!window.dispatchEvent(forwarded) || isPrimaryB) event.preventDefault();
+      return;
+    }
+  }
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
   if (id && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
@@ -959,6 +1011,23 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
 function removeDraftQuote(id: string) {
   if (inputDisabled.value || voiceActive.value) return;
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
+  if (!sender && pendingDraft) {
+    pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+  }
+}
+
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (inputDisabled.value || voiceActive.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (!target) return;
+  target.reply = reply;
+  if (!sender && pendingDraft) {
+    pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+  }
+}
+
+function onQuoteTraySubmit() {
+  if (!locked.value) trySubmit();
 }
 
 async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
@@ -969,14 +1038,23 @@ async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
     return false;
   }
   const key = quoteDedupKey(quote);
-  const existing = draftQuotes.value.find(item => quoteDedupKey(item) === key);
-  if (existing) {
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
     toast.info("该片段已在引用列表中");
-    if (harnessSurface) harnessEngaged.value = true;
-    if (!locked.value && sender) {
-      setEditorEnabled(sender, props.active && !locked.value);
-      sender.focus("last");
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    if (!sender && pendingDraft) {
+      pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
     }
+    toast.info("已更新该引用的回复");
     return true;
   }
   if (draftQuotes.value.length >= maxAttachedQuotes) {
@@ -986,19 +1064,14 @@ async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
   const item: QuoteReplyItem = {
     ...quote,
     id: quote.id || `hq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ...(incomingReply ? { reply: incomingReply } : {}),
   };
   draftQuotes.value = [...draftQuotes.value, item];
   if (!sender && pendingDraft) {
     pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
   }
-  if (harnessSurface) harnessEngaged.value = true;
   if (running.value) {
     toast.info("当前回复仍在生成，已将引用放入输入框");
-    return true;
-  }
-  if (!locked.value && sender) {
-    setEditorEnabled(sender, props.active && !locked.value);
-    sender.focus("last");
   }
   return true;
 }
@@ -1019,9 +1092,16 @@ async function editMessage(item: AgentMessage) {
   draftMentions.value = [...item.mentions ?? []];
   draftAttachments.value = [...item.attachments ?? []];
   const parsedQuotes = harnessSurface ? splitLeadingQuotes(item.content, Boolean(item.attachments?.length)) : null;
-  const canExtractQuotes = Boolean(parsedQuotes && parsedQuotes.quotes.every(quote => !quote.includes("{{mention:")));
+  const canExtractQuotes = Boolean(
+    parsedQuotes
+    && parsedQuotes.quotes.every(quote => !quote.text.includes("{{mention:") && !quote.reply?.includes("{{mention:")),
+  );
   draftQuotes.value = canExtractQuotes
-    ? parsedQuotes!.quotes.map((text, index) => ({ id: `edit-${item.id}-${index}`, text }))
+    ? parsedQuotes!.quotes.map((quote, index) => ({
+        id: `edit-${item.id}-${index}`,
+        text: quote.text,
+        ...(quote.reply ? { reply: quote.reply } : {}),
+      }))
     : [];
   const editableContent = canExtractQuotes ? parsedQuotes!.body : item.content;
   mentionMenuRef.value?.closeMenu();
@@ -1107,12 +1187,12 @@ function looksLikeCloudflareToken(text: string): boolean {
 
 function trySubmit() {
   const rawPrompt = getDraftContent();
-  if (draftQuotes.value.length && !rawPrompt.trim() && !draftAttachments.value.length) {
+  if (draftQuotes.value.length && !rawPrompt.trim() && !draftAttachments.value.length && !hasQuoteReply.value) {
     toast.info("请输入针对引用内容的回复");
     if (!locked.value && sender) sender.focus("last");
     return;
   }
-  if (looksLikeCloudflareToken(rawPrompt)) {
+  if (looksLikeCloudflareToken(rawPrompt) || draftQuotes.value.some(item => item.reply && looksLikeCloudflareToken(item.reply))) {
     toast.warning("检测到疑似 Cloudflare API Token 或密钥：为防泄露已拦截发送，请等待预检卡片弹出后在密码框内提交");
     return;
   }
@@ -1223,8 +1303,8 @@ watch(senderElement, (element, _previous, onCleanup) => {
     chatStyle: harnessSurface
       ? { minHeight: harnessExpanded.value ? "36px" : "42px", maxHeight: "164px", fontSize: "14px", lineHeight: "22px" }
       : { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
-    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
+    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   const stopCompositionGuard = guardXSenderComposition(instance);
@@ -1360,7 +1440,7 @@ function mergeDraftQuotes(base?: readonly QuoteReplyItem[], extra?: readonly Quo
   const merged: QuoteReplyItem[] = [];
   const seen = new Set<string>();
   for (const item of [...(base ?? []), ...(extra ?? [])]) {
-    const key = quoteDedupKey(item);
+    const key = `${quoteDedupKey(item)}\0${item.reply?.trim() ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     merged.push({ ...item });
@@ -1445,6 +1525,7 @@ async function clearDraft() {
 }
 
 defineExpose({
+  harnessExpanded,
   getDraft,
   snapshotDraft,
   hasUserDraft,

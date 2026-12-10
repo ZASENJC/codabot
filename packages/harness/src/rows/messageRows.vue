@@ -5,6 +5,7 @@
     class="convMsg"
     :class="msg.role"
     :data-quote-role="msg.note ? undefined : msg.role"
+    :data-quote-message-id="msg.note ? undefined : msg.id"
     :data-quote-skip="msg.note ? '1' : undefined">
     <!-- 分界、提示、打断（CC 会话记录） -->
     <div v-if="msg.note" class="convNote" :class="[msg.note.kind, msg.note.level]" role="note">
@@ -19,25 +20,34 @@
           </span>
         </div>
         <template v-if="msg.text && userQuoteParts(msg)">
-          <div class="convUserQuotes" aria-label="引用内容">
+          <div class="convUserQuotes" aria-label="引用回复">
             <div
-              v-for="(quoteText, qIndex) in userQuoteParts(msg)!.quotes"
+              v-for="(quoteItem, qIndex) in userQuoteParts(msg)!.quotes"
               :key="qIndex"
               class="convUserQuoteCard">
-              <p
-                class="convUserQuoteText"
-                :class="{ expanded: expandedQuotes.has(`${msg.id}:${qIndex}`) }">
-                {{ quoteText }}
-              </p>
-              <button
-                v-if="isLongQuoteText(quoteText)"
-                type="button"
-                class="convUserQuoteToggle"
-                data-quote-skip="1"
-                :aria-expanded="expandedQuotes.has(`${msg.id}:${qIndex}`)"
-                @click="toggleQuote(`${msg.id}:${qIndex}`)">
-                {{ expandedQuotes.has(`${msg.id}:${qIndex}`) ? "收起" : "展开" }}
-              </button>
+              <div class="convUserQuoteSource">
+                <span v-if="userQuoteParts(msg)!.quotes.length > 1" class="convUserQuoteIndex tabularNums">#{{ qIndex + 1 }}</span>
+                <div class="convUserQuoteBody">
+                  <p
+                    class="convUserQuoteText"
+                    :class="{ expanded: expandedQuotes.has(`${msg.id}:${qIndex}`) }">
+                    {{ quoteItem.text }}
+                  </p>
+                  <button
+                    v-if="isLongQuoteText(quoteItem.text)"
+                    type="button"
+                    class="convUserQuoteToggle"
+                    data-quote-skip="1"
+                    :aria-expanded="expandedQuotes.has(`${msg.id}:${qIndex}`)"
+                    @click="toggleQuote(`${msg.id}:${qIndex}`)">
+                    {{ expandedQuotes.has(`${msg.id}:${qIndex}`) ? "收起" : "展开" }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="quoteItem.reply" class="convUserQuoteReply">
+                <icon-corner-down-right :size="13" class="convUserQuoteReplyIcon" aria-hidden="true" />
+                <span class="convUserQuoteReplyText">{{ quoteItem.reply }}</span>
+              </div>
             </div>
           </div>
           <p v-if="userQuoteParts(msg)!.body" class="convUserText">{{ userQuoteParts(msg)!.body }}</p>
@@ -74,16 +84,54 @@
             <template v-else>{{ block.text }}</template>
           </div>
 
+          <!-- 助手直接返回的富媒体（图片 / 音频）与资源链接 -->
+          <div v-else-if="block.kind === 'media'" class="convMediaBlock">
+            <button
+              v-if="block.media.kind === 'image'"
+              type="button"
+              class="convMediaImageBtn"
+              title="点击查看大图"
+              @click="openImagePreview(`data:${block.media.mimeType};base64,${block.media.data}`, 'Antigravity 输出图片')">
+              <img class="convMediaImage" :src="`data:${block.media.mimeType};base64,${block.media.data}`" alt="助手输出图片" />
+            </button>
+            <audio v-else-if="block.media.kind === 'audio'" class="convMediaAudio" controls :src="`data:${block.media.mimeType};base64,${block.media.data}`" />
+          </div>
+
+          <div v-else-if="block.kind === 'resourceLink'" class="convResourceRow" data-quote-skip="1">
+            <button
+              type="button"
+              class="convResourceChip"
+              :title="block.link.description || block.link.uri"
+              @click="openResourceLink(block.link)">
+              <icon-external-link :size="13" aria-hidden="true" />
+              <span>{{ block.link.title || block.link.name }}</span>
+            </button>
+          </div>
+
+          <!-- 会话内嵌受控浏览器画面卡（原位嵌入消息流，固定横屏大小） -->
+          <component
+            :is="browserPreview"
+            v-else-if="block.kind === 'browser' && browserPreview && browserToolsOf(msg).length"
+            class="convBrowserPreview"
+            data-quote-skip="1"
+            :tools="browserToolsOf(msg)"
+            :fallbackSessionId="browserFallbackSessionId(msg)"
+            :directory="directory"
+            :active="browserPreviewActive"
+            :live="msg.id === liveBrowserMessageId" />
+
           <!-- 单个工具调用 -->
           <toolStep
             v-else-if="block.kind === 'tool'"
             :tool="block.tool"
             :directory="directory"
             :open="isBlockOpen(block.key)"
-            @toggle="toggleBlock(block.key)" />
+            @toggle="toggleBlock(block.key)"
+            @openFile="emit('openFile', $event)"
+            @openImage="openImagePreview($event.src, $event.title)" />
 
           <!-- 连续的工具调用收成执行时间线（§11.11） -->
-          <div v-else class="convTimeline">
+          <div v-else-if="block.kind === 'timeline'" class="convTimeline">
             <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
               <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
@@ -108,23 +156,35 @@
                 :directory="directory"
                 inTimeline
                 :open="isBlockOpen(tool.toolCallId)"
-                @toggle="toggleBlock(tool.toolCallId)" />
+                @toggle="toggleBlock(tool.toolCallId)"
+                @openFile="emit('openFile', $event)"
+                @openImage="openImagePreview($event.src, $event.title)" />
             </div>
           </div>
         </template>
       </div>
     </template>
   </article>
+
+  <component
+    :is="imageEditor"
+    v-if="imageEditor && previewImage"
+    v-model:open="previewImage.open"
+    :src="previewImage.src"
+    :title="previewImage.title"
+    :directory="directory"
+    @close="previewImage = null" />
 </template>
 
 <script setup lang="ts">
 // 会话消息列表（设计 harnessTermViewDesign §6.4）：用户气泡、正文、思考、工具与执行时间线同一种行，`agy` 与 CC 内核共用；
 // CC 会话记录另有分界、提示与打断（`note`）、排队送达（`queued`）、图片数（`images`）与斜杠命令（`command`）。
-import { reactive } from "vue";
-import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconPaperclip } from "@tabler/icons-vue";
+import { computed, reactive, ref } from "vue";
+import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconCornerDownRight, IconExternalLink, IconPaperclip } from "@tabler/icons-vue";
+import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const props = defineProps<{
@@ -132,12 +192,137 @@ const props = defineProps<{
   /** 会话运行中：最后一条消息末尾的思考与正文按进行中显示。 */
   busy: boolean;
   directory?: string;
+  /** 仅本机桌面 ACP 会话启用 Coda 受控浏览器内嵌画面卡。 */
+  showBrowserPreview?: boolean;
 }>();
 
-const { components: { messageMarkdown } } = useHost();
+const emit = defineEmits<{ openFile: [path: string] }>();
+
+const { appMode, remote, components: { messageMarkdown, imageEditor, browserPreview } } = useHost();
+const browserPreviewActive = computed(() => appMode.value === "harness");
 // 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
 const expandedQuotes = reactive(new Set<string>());
+const previewImage = ref<{ open: boolean; src: string; title: string } | null>(null);
+
+function openImagePreview(src: string, title: string) {
+  if (imageEditor) previewImage.value = { open: true, src, title };
+}
+
+function openResourceLink(link: AcpResourceLink) {
+  if (link.uri.startsWith("file://")) {
+    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
+    return;
+  }
+  if (/^https?:\/\//i.test(link.uri)) {
+    void remote.openExternal(link.uri);
+  }
+}
+
+type BrowserPreviewTool = { id: string; name: string; status: string; args?: Record<string, unknown>; result?: string };
+
+function extractBrowserSessionHint(raw: unknown, depth = 0): { id?: string; closed?: boolean } {
+  if (depth > 4 || raw === null || raw === undefined) return {};
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || !trimmed.includes("browserSessionId")) return {};
+    const firstLine = trimmed.split("\n", 1)[0]!;
+    const candidates = firstLine === trimmed ? [trimmed] : [firstLine, trimmed];
+    for (const candidate of candidates) {
+      try {
+        const hit = extractBrowserSessionHint(JSON.parse(candidate), depth + 1);
+        if (hit.id) return hit;
+      } catch { /* 尝试下一候选 */ }
+    }
+    const idMatch = /"browserSessionId"\s*:\s*"([^"]+)"/.exec(trimmed);
+    if (idMatch?.[1]?.trim()) {
+      const closed = /"status"\s*:\s*"closed"/.test(trimmed);
+      return { id: idMatch[1].trim(), closed };
+    }
+    return {};
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const hit = extractBrowserSessionHint(item, depth + 1);
+      if (hit.id) return hit;
+    }
+    return {};
+  }
+  if (typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.browserSessionId === "string" && rec.browserSessionId.trim()) {
+      return { id: rec.browserSessionId.trim(), closed: rec.status === "closed" };
+    }
+    for (const key of ["details", "structuredContent", "structured_content", "result", "content", "text", "output"]) {
+      if (rec[key] !== undefined) {
+        const hit = extractBrowserSessionHint(rec[key], depth + 1);
+        if (hit.id) return hit;
+      }
+    }
+  }
+  return {};
+}
+
+function readBrowserSessionHint(tool: BrowserPreviewTool): { id?: string; closed?: boolean } {
+  const fromResult = extractBrowserSessionHint(tool.result);
+  if (fromResult.id) return fromResult;
+  const argId = tool.args?.browserSessionId;
+  if (typeof argId === "string" && argId.trim()) {
+    return { id: argId.trim(), closed: tool.args?.action === "close" && tool.status === "done" };
+  }
+  return {};
+}
+
+function toBrowserPreviewTools(msg: RowMessage): BrowserPreviewTool[] {
+  if (!props.showBrowserPreview) return [];
+  const result: BrowserPreviewTool[] = [];
+  for (const part of msg.parts ?? []) {
+    if (part.type !== "tool" || !isCodaBrowserToolCall(part.tool)) continue;
+    const tool = part.tool;
+    const st = toolState(tool.status);
+    result.push({
+      id: tool.toolCallId,
+      name: "browser",
+      status: st === "running" || st === "pending" ? "running" : st === "failed" ? "error" : "done",
+      args: unwrapBrowserToolArgs(tool),
+      result: tool.output,
+    });
+  }
+  return result;
+}
+
+const browserPreviews = computed(() => {
+  const toolsByMsg = new Map<string, BrowserPreviewTool[]>();
+  const toolIdsByMsg = new Map<string, Set<string>>();
+  const fallbackByMsg = new Map<string, string>();
+  let lastSessionId: string | undefined;
+  let latestMsgId: string | undefined;
+  for (const msg of props.messages) {
+    if (msg.role !== "assistant" || msg.note) continue;
+    const tools = toBrowserPreviewTools(msg);
+    if (!tools.length) continue;
+    if (lastSessionId) fallbackByMsg.set(msg.id, lastSessionId);
+    for (const tool of tools) {
+      const hint = readBrowserSessionHint(tool);
+      if (hint.closed) lastSessionId = undefined;
+      else if (hint.id) lastSessionId = hint.id;
+    }
+    toolsByMsg.set(msg.id, tools);
+    toolIdsByMsg.set(msg.id, new Set(tools.map(t => t.id)));
+    latestMsgId = msg.id;
+  }
+  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, latestMsgId };
+});
+
+const liveBrowserMessageId = computed(() => browserPreviews.value.latestMsgId);
+
+function browserToolsOf(msg: RowMessage) {
+  return browserPreviews.value.toolsByMsg.get(msg.id) ?? [];
+}
+
+function browserFallbackSessionId(msg: RowMessage) {
+  return browserPreviews.value.fallbackByMsg.get(msg.id);
+}
 
 function userQuoteParts(msg: RowMessage) {
   if (msg.role !== "user" || msg.command || !msg.text) return null;
@@ -152,7 +337,8 @@ function toggleQuote(key: string) {
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
 function assistantBlocks(msg: RowMessage) {
   const live = props.busy && props.messages.at(-1)?.id === msg.id;
-  return buildAcpBlocks(msg, live, props.directory);
+  const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
+  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools);
 }
 
 function isBlockOpen(key: string): boolean {
@@ -197,7 +383,7 @@ function toggleBlock(key: string) {
 .convUserQuotes {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace4);
+  gap: var(--uiSpace6);
   margin-bottom: var(--uiSpace6);
 
   &:last-child {
@@ -208,12 +394,43 @@ function toggleBlock(key: string) {
 .convUserQuoteCard {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace4);
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+}
+
+.convUserQuoteSource {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+  min-width: 0;
+  padding-left: var(--uiSpace8);
+  border-left: 2px solid var(--uiBorderControl);
+}
+
+.convUserQuoteIndex {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 var(--uiSpace4);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+  font-size: var(--uiFontCaption);
+  font-weight: 600;
+}
+
+.convUserQuoteBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   align-items: flex-start;
   gap: var(--uiSpace2);
-  padding: var(--uiSpace4) var(--uiSpace8);
-  border-left: 2px solid var(--uiBorderControl);
-  border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
-  background: var(--uiFillSubtle);
+  min-width: 0;
 }
 
 .convUserQuoteText {
@@ -255,6 +472,30 @@ function toggleBlock(key: string) {
     background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
+}
+
+.convUserQuoteReply {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace6);
+  padding-top: var(--uiSpace4);
+  border-top: 1px solid var(--uiBorderSubtle);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+}
+
+.convUserQuoteReplyIcon {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--uiBrandText);
+}
+
+.convUserQuoteReplyText {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .convAttachTags {
@@ -371,5 +612,80 @@ function toggleBlock(key: string) {
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
   line-height: var(--uiLineCaption);
+}
+
+.convMediaBlock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+  align-items: flex-start;
+}
+
+.convMediaImageBtn {
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  overflow: hidden;
+  background: var(--uiFillSubtle);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--uiBrand);
+  }
+}
+
+.convMediaImage {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 280px;
+  object-fit: contain;
+}
+
+.convMediaAudio {
+  max-width: 100%;
+  height: 36px;
+}
+
+.convResourceRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace6);
+}
+
+.convResourceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 var(--uiSpace10);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.convBrowserPreview {
+  margin: var(--uiSpace4) 0;
 }
 </style>

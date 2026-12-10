@@ -6,18 +6,20 @@
       :key="entry.id"
       type="button"
       class="entryButton"
-      :class="{ active: appMode === entry.id }"
+      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id }"
       :aria-current="appMode === entry.id ? 'page' : undefined"
+      :aria-busy="loadingMode === entry.id ? 'true' : undefined"
       :aria-label="entryAriaLabel(entry.id, entry.label)"
       @click="switchTo(entry.id, $event.currentTarget as HTMLElement)">
-      <botAvatar v-if="entry.id === 'bot'" neutral :size="20" />
+      <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
+      <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
       <workMark v-else-if="entry.id === 'work'" :size="20" />
       <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
       <scienceMark v-else-if="entry.id === 'science'" :size="20" />
       <newsMark v-else :size="20" />
       <span class="entryTooltip" aria-hidden="true">
-        <span class="entryTooltipLabel">{{ entry.label }}</span>
-        <kbd v-if="entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
+        <span class="entryTooltipLabel">{{ loadingMode === entry.id ? `正在加载 ${entry.label}…` : entry.label }}</span>
+        <kbd v-if="loadingMode !== entry.id && entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
       </span>
     </button>
   </nav>
@@ -27,9 +29,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
-import { enterMode, onCoda } from "@/lib/modeRoute";
+import { enterMode, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import { toast } from "@/components/ui/toast";
 import botAvatar from "./botAvatar.vue";
 import { creatingBot } from "./botState";
 import harnessMark from "./harnessMark.vue";
@@ -61,13 +65,17 @@ function entryHint(id: AppMode) {
 }
 
 function entryAriaLabel(id: AppMode, label: string) {
+  if (loadingMode.value === id) return `正在加载 ${label}…`;
   if (appMode.value === id) return `${label}（当前）`;
   const hint = entryHint(id);
   return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
 }
 
+let switchingTarget: AppMode | undefined;
+
 async function switchTo(target: AppMode, originElement?: HTMLElement) {
-  if (target === appMode.value) return;
+  if (target === appMode.value || target === loadingMode.value || target === switchingTarget) return;
+  switchingTarget = target;
   const origin = originElement ?? navElement.value;
   if (origin && (target === "bot" || appMode.value === "bot")) setModeOrigin(origin);
   else setModeOrigin(undefined);
@@ -76,8 +84,14 @@ async function switchTo(target: AppMode, originElement?: HTMLElement) {
     if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.cancelled)) {
       setModeOrigin(undefined);
     }
-  } catch {
-    setModeOrigin(undefined);
+  } catch (error) {
+    if (!loadingMode.value || loadingMode.value === target) setModeOrigin(undefined);
+    if (!isNavigationFailure(error, NavigationFailureType.cancelled) && !isNavigationFailure(error, NavigationFailureType.aborted)) {
+      const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+      toast.error(detail || `加载 ${modeLabel(target)} 失败，请重试`);
+    }
+  } finally {
+    if (switchingTarget === target) switchingTarget = undefined;
   }
 }
 
@@ -203,11 +217,17 @@ useMenuCommand("new", () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover:not(.active) {
+    &:hover:not(.active):not(.loading) {
       background: var(--uiFillSubtle);
     }
 
-    &:active {
+    &.loading {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      cursor: progress;
+    }
+
+    &:active:not(.loading) {
       transform: scale(0.94);
     }
 

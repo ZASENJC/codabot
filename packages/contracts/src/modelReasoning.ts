@@ -5,6 +5,18 @@ export const defaultThinkingLevels = ["low", "medium", "high"] as const;
 export type ThinkingLevel = typeof thinkingLevels[number];
 export type ReasoningEfforts = false | Partial<Record<ThinkingLevel, string | null>>;
 
+// 档位的中文显示名：思考滑块、模型弹层与外部内核（dsh）的强度选项共用同一份。
+export const thinkingLevelLabels: Record<ThinkingLevel, string> = {
+  off: "关闭",
+  minimal: "最小",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最大",
+  ultra: "极致",
+};
+
 // 模型目录给出的档位已按“手动声明 → 上游声明 → 官方目录”取好；都没有时用通用档位。页面展示与服务端校验共用这一条规则。
 // 只有 ["off"] 表示已知不支持思考，不能调节。
 export function modelThinkingLevels(declared?: readonly ThinkingLevel[]): readonly ThinkingLevel[] {
