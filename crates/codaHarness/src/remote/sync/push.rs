@@ -15,7 +15,7 @@ use super::trash::reasonText;
 use bytes::Bytes;
 use russh_sftp::protocol::OpenFlags;
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -99,6 +99,29 @@ async fn stageAbsolute(env: &PushEnv<'_>, batch: &str) -> Result<String, RemoteE
     Ok(format!("{root}/sync/{}/stage/{batch}", env.bindingId))
 }
 
+/// 读取普通文件且绝不跟随符号链接（Unix 另核对 `dev`/`ino`，防止检查与打开之间被替换）。
+fn readRegularNoFollow(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let before = std::fs::symlink_metadata(path)?;
+    if !before.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非普通文件"));
+    }
+    let mut file = std::fs::File::open(path)?;
+    let after = file.metadata()?;
+    if !after.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非普通文件"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "文件在读取前被替换"));
+        }
+    }
+    let mut buf = Vec::with_capacity(after.len() as usize);
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 async fn uploadSftp(env: &PushEnv<'_>, batch: &str, files: &[PushItem]) -> Result<(), RemoteError> {
     let link = env.hub.sftpLink(env.hostId).await?;
     let stage = stageAbsolute(env, batch).await?;
@@ -113,7 +136,7 @@ async fn uploadSftp(env: &PushEnv<'_>, batch: &str, files: &[PushItem]) -> Resul
         let progress = f.entry.size;
         set.spawn(async move {
             let _p = gate.acquire_owned().await;
-            let data = tokio::task::spawn_blocking(move || std::fs::read(local)).await.map_err(|_| RemoteError::bad("读取本机文件失败"))?.map_err(|_| RemoteError::bad("读取本机文件失败"))?;
+            let data = tokio::task::spawn_blocking(move || readRegularNoFollow(&local)).await.map_err(|_| RemoteError::bad("读取本机文件失败"))?.map_err(|_| RemoteError::bad("读取本机文件失败"))?;
             let (tx, mut rx) = mpsc::channel(2);
             let sha = super::localScan::sha256Bytes(&data);
             let size = data.len() as u64;
@@ -174,10 +197,15 @@ fn buildTar(localRoot: PathBuf, files: Vec<PushItem>, comp: Compression, tx: mps
 }
 
 fn appendAll<W: Write>(builder: &mut tar::Builder<W>, root: &std::path::Path, files: &[PushItem]) -> std::io::Result<()> {
-    // 不跟随符号链接：扫描后被换成链接的路径只按链接本身打包，绝不把同步根外的文件内容带到远端
+    // 不跟随符号链接：扫描后被换成链接或非普通文件的路径直接拒绝，绝不把同步根外的文件内容带到远端
     builder.follow_symlinks(false);
     for f in files {
-        builder.append_path_with_name(root.join(&f.rel), &f.rel)?;
+        let abs = root.join(&f.rel);
+        let meta = std::fs::symlink_metadata(&abs)?;
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "待推回文件已被替换为非普通文件"));
+        }
+        builder.append_path_with_name(&abs, &f.rel)?;
     }
     Ok(())
 }
