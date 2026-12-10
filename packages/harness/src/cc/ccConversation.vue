@@ -487,7 +487,7 @@ import { uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
-import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
+import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifySpinnerStatus, classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
@@ -1484,8 +1484,8 @@ async function onStop() {
 function acceptSuggestion() {
   const full = ghostDisplay.value?.full;
   if (!full) return;
-  text.value = full;
   expandComposer(true);
+  if (!replaceTextareaText(textareaRef.value, full)) text.value = full;
   void nextTick(() => {
     autoGrow();
     const el = textareaRef.value;
@@ -1498,6 +1498,11 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ghostDisplay.value) {
     event.preventDefault();
     acceptSuggestion();
+    return;
+  }
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    insertTextareaText(textareaRef.value, "\n");
     return;
   }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {

@@ -1,5 +1,5 @@
 <template>
-  <section class="cfDeployCard" :data-status="tool.status" @keydown.stop @keyup.stop>
+  <section class="cfDeployCard" :data-status="tool.status" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <header class="cardHeader">
       <icon-cloud class="cardIcon" :size="16" aria-hidden="true" />
       <span class="cardTitle">{{ headerTitle }}</span>
@@ -285,6 +285,7 @@ import {
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { workbenchAvailable } from "@/lib/appMode";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import actionButton from "@/components/ui/actionButton.vue";
 import { openWorkspacePage } from "@/components/bot/openWorkspace";
 

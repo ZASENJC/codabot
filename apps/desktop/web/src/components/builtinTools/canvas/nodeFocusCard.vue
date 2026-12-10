@@ -1,5 +1,5 @@
 <template>
-  <div v-if="nodes.length" class="nodeFocusCard" @keydown.stop @keyup.stop>
+  <div v-if="nodes.length" class="nodeFocusCard" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="nodeFocusChips">
       <button
         v-for="item in nodes"
@@ -22,6 +22,7 @@ import { ElMessage } from "element-plus";
 import { IconFocus2 } from "@tabler/icons-vue";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
 import type { CanvasContext } from "@coda/contracts/canvas";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 
 const props = defineProps<{ tool: ToolCall; directory?: string }>();
 

@@ -49,6 +49,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { IconMessageCirclePlus } from "@tabler/icons-vue";
 import type { HarnessQuoteItem } from "../host";
+import { insertTextareaText } from "./composerExpand";
 import { createQuoteItem, extractRangeQuoteText, quoteSkipContainerSelector } from "./quoteReply";
 
 // 监听 Harness 中栏会话区域（含内置 codacli、本机 ACP 与远程 TUI）的文本选区，
@@ -349,6 +350,11 @@ function onInputChange() {
 
 function onInputKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    insertTextareaText(inputRef.value, "\n");
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     event.stopPropagation();

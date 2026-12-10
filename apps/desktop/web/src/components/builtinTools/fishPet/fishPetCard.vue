@@ -1,5 +1,5 @@
 <template>
-  <el-card class="fishPetCard" shadow="never" @keydown.stop @keyup.stop>
+  <el-card class="fishPetCard" shadow="never" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="petHeader">
       <div class="petTitleGroup">
         <span class="petName">{{ petName }}</span>
@@ -82,6 +82,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import type { FishPetActionResult, FishPetMood, FishPetState } from "./fishPetTypes";
 
 const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string }>();

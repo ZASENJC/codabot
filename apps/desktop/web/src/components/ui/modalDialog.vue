@@ -262,7 +262,7 @@ function onOverlayClick(event: MouseEvent) {
 }
 
 function onPanelKeydown(event: KeyboardEvent) {
-  if (event.key !== "Tab") return;
+  if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
   const panel = panelRef.value;
   if (!panel) return;
   const focusables = getFocusableElements(panel);

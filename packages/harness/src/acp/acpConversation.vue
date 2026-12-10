@@ -909,7 +909,7 @@ import dshGuide from "./dshGuide.vue";
 import dshNoModels from "./dshNoModels.vue";
 import { groupModelChoices, hasUsableModel, modelIconName } from "./acpModelChoices";
 import acpQuestionCard from "./acpQuestionCard.vue";
-import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
+import { insertTextareaText, replaceTextareaText, useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import harnessProgress from "../rows/harnessProgress.vue";
 import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
@@ -1749,7 +1749,8 @@ function applySlashCommand(cmd: SlashOption) {
     return;
   }
   const args = bareSlash.test(draft) ? "" : draft;
-  inputText.value = `/${cmd.name} ${args}`;
+  const nextText = `/${cmd.name} ${args}`;
+  if (!replaceTextareaText(textareaRef.value, nextText)) inputText.value = nextText;
   textareaRef.value?.focus();
 }
 
@@ -1882,6 +1883,11 @@ function onKeydown(event: KeyboardEvent) {
       event.preventDefault();
       return;
     }
+  }
+  if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    insertTextareaText(textareaRef.value, "\n");
+    return;
   }
   if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing) {
     event.preventDefault();

@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef } from "vue";
+import { matchAppShortcut } from "@/lib/appShortcuts";
 import { recordBrowserFrame, syncBrowserSessionSnapshot } from "./browserState";
 import type { BrowserControl, BrowserInput, BrowserSessionState, BrowserStreamEvent } from "./browserTypes";
 
@@ -727,6 +728,8 @@ export function createBrowserViewer(options: {
       sendInput({ type: "key", event: "up", key, modifiers: inputModifiers(event) });
       return;
     }
+    // 全局与模块应用快捷键（如 ⌘N、⌘K、⌘B、⌘\、Ctrl+Tab）留给宿主，不截断也不发往受控浏览器。
+    if (matchAppShortcut(event)) return;
     if (event.isComposing || composing.value || event.keyCode === 229 || ["Process", "Dead", "Unidentified", "AltGraph"].includes(event.key) || event.getModifierState("AltGraph")) return;
     if (((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v") || (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Insert")) return;
     const clipboard = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ["c", "v", "x"].includes(event.key.toLowerCase());

@@ -1,5 +1,5 @@
 <template>
-  <el-card class="questionCard" shadow="never" @keydown.stop @keyup.stop>
+  <el-card class="questionCard" shadow="never" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="questionHeader">
       <icon-message-question :size="18" />
       <span class="questionTitle">{{ title }}</span>
@@ -64,6 +64,7 @@ for (const component of [
 </script>
 
 <script setup lang="ts">
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string }>();
 const customChoice = "__codaCustomAnswer__";
 const title = computed(() => props.tool.question?.title || (typeof props.tool.args?.title === "string" ? props.tool.args.title.trim() : "") || "请确认");

@@ -1,5 +1,5 @@
 <template>
-  <el-card class="qqOfficialCard" shadow="never" @keydown.stop @keyup.stop>
+  <el-card class="qqOfficialCard" shadow="never" @keydown="stopPropagationUnlessAppShortcut" @keyup.stop>
     <div class="cardHeader">
       <span class="cardTitle">QQ 官方机器人</span>
       <el-tag size="small" :type="tagType">{{ statusLabel }}</el-tag>
@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import axios from "axios";
 import { ElButton, ElCard, ElTag } from "element-plus";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
+import { stopPropagationUnlessAppShortcut } from "@/lib/appShortcuts";
 import type { QqOfficialConnectionStatus } from "./officialTypes";
 
 const props = defineProps<{ tool: ToolCall }>();
