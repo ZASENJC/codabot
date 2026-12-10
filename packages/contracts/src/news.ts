@@ -289,6 +289,8 @@ export type NewsPulseTarget = {
   hostId?: string;
   approvalId?: string;
   requestId?: string;
+  /** ACP 条目所属的供应商；其他来源没有。 */
+  vendor?: "agy" | "dsh";
 };
 
 export type NewsPulseItem = {

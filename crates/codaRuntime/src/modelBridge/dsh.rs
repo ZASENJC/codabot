@@ -431,6 +431,11 @@ impl Dsh {
             Ok(token) => token,
             Err(_) => return errorResponse(StatusCode::INTERNAL_SERVER_ERROR, "SERVER", "无法签发令牌", None),
         };
+        // 签发前后进程恰好退出、登记已被吊销：把刚签的令牌也收回，不留有效令牌。
+        if reg.revoked() {
+            self.server.revoke(&reg.id);
+            return unauthorized();
+        }
         let summary = {
             let mut state = reg.state.lock();
             state.connected = true;

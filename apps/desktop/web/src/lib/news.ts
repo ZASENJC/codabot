@@ -154,6 +154,7 @@ async function jumpToAgentTarget(target: NewsPulseTarget, item?: NewsPulseItem) 
       terminalId: target.terminalId,
       approvalId: target.approvalId,
       requestId: target.requestId,
+      vendor: target.vendor,
     };
     pendingHarnessPulseTarget.value = payload;
     try {

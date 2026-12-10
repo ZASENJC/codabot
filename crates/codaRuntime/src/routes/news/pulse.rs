@@ -159,6 +159,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                     hostId: None,
                     approvalId: None,
                     requestId: None,
+                    vendor: None,
                 },
             });
         } else {
@@ -188,6 +189,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                     hostId: None,
                     approvalId: None,
                     requestId: None,
+                    vendor: None,
                 },
             });
         }
@@ -239,6 +241,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                 hostId: None,
                 approvalId: Some(q.callId),
                 requestId: None,
+                vendor: None,
             },
         });
     }
@@ -276,6 +279,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                     hostId: None,
                     approvalId: None,
                     requestId: None,
+                    vendor: Some(snap.vendor.to_owned()),
                 },
             });
         }
@@ -307,6 +311,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                     hostId: None,
                     approvalId: None,
                     requestId: Some(p.requestId),
+                    vendor: Some(snap.vendor.to_owned()),
                 },
             });
         }
@@ -337,6 +342,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                     hostId: None,
                     approvalId: Some(app.approvalId),
                     requestId: None,
+                    vendor: None,
                 },
             });
         }
@@ -385,6 +391,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
                             hostId: Some(term.hostId),
                             approvalId: None,
                             requestId: None,
+                            vendor: None,
                         },
                     });
                 }

@@ -235,6 +235,8 @@ export type HarnessPulseTarget = {
   terminalId?: string;
   approvalId?: string;
   requestId?: string;
+  /** ACP 条目所属的供应商；缺省按 `agy`（旧宿主不带）。 */
+  vendor?: "agy" | "dsh";
 };
 
 export type HarnessNewsDraft = {

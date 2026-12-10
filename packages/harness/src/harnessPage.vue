@@ -3274,17 +3274,19 @@ function applyPulseTarget(target: HarnessPulseTarget) {
     return;
   }
   if (target.source === "acp" || target.requestId) {
+    // 脉搏条目带供应商（旧宿主不带时按 agy），据此选中枢，免得用 agy 去开 dsh 的会话。
+    const pulseStore = acpStores[target.vendor ?? "agy"];
     if (target.directory && !samePath(target.directory, currentDirectory.value)) {
       pendingProjectAction.value = target.sessionId
-        ? { kind: "select", directory: target.directory, file: acpStore.fileKey(target.sessionId) }
+        ? { kind: "select", directory: target.directory, file: pulseStore.fileKey(target.sessionId) }
         : null;
-      if (target.sessionId) void acpStore.prefetchSession(target.directory, target.sessionId);
+      if (target.sessionId) void pulseStore.prefetchSession(target.directory, target.sessionId);
       void activateDirectory(target.directory);
       return;
     }
-    activeKernel.value = "acp:agy";
+    activeKernel.value = pulseStore.kernel;
     if (target.sessionId && currentDirectory.value) {
-      void acpStore.openSession(currentDirectory.value, target.sessionId);
+      void pulseStore.openSession(currentDirectory.value, target.sessionId);
     }
     if (inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;

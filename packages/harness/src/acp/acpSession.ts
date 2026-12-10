@@ -266,6 +266,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const draining = new Set<string>();
   // 上一条是排队自动发出的会话：它出错就暂停排队，避免同一个错误把整个队列逐条打出去。
   const autoSent = new Set<string>();
+  // 排队消息的发送请求还没返回时回合就结束了：请求返回后要再出一次队，免得队列卡住。
+  const settledWhileDraining = new Set<string>();
   // 打开模型弹层时触发的目录重算在途；记住的模型已经套用过的会话（不重复覆盖主人之后的手动选择）。
   const refreshingCatalog = ref(false);
   const memoryApplied = new Set<string>();
@@ -532,6 +534,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         afterTurn(event.sessionId);
         autoSent.delete(event.sessionId);
         if (event.stopReason === "cancelled" && queues[event.sessionId]?.length) queuePauses[event.sessionId] ??= "stopped";
+        if (draining.has(event.sessionId)) settledWhileDraining.add(event.sessionId);
         void drainQueue(event.sessionId);
         return;
       }
@@ -555,6 +558,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         toast.error(event.message);
         afterTurn(event.sessionId);
         if (autoSent.delete(event.sessionId) && queues[event.sessionId]?.length) queuePauses[event.sessionId] ??= "error";
+        if (draining.has(event.sessionId)) settledWhileDraining.add(event.sessionId);
         void drainQueue(event.sessionId);
         return;
       }
@@ -1007,6 +1011,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (saved.model && model && model.currentValue !== saved.model && model.options.some(item => item.value === saved.model)) {
         if (!(await setConfig(sessionId, model.id, saved.model, { remember: false, quiet: true }))) return;
       }
+      // 套用途中主人自己选过（手选会标记已套用）：不再拿记住的强度覆盖。
+      if (memoryApplied.has(sessionId)) return;
       const effort = findEffortOption(openSessions[sessionId]?.configOptions ?? []);
       if (saved.effort && effort && effort.currentValue !== saved.effort && effort.options.some(item => item.value === saved.effort)) {
         await setConfig(sessionId, effort.id, saved.effort, { remember: false, quiet: true });
@@ -1088,17 +1094,20 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     const next = queues[sessionId]?.[0];
     if (!next || queuePauses[sessionId] || runningIds.value.has(sessionId) || draining.has(sessionId)) return;
     draining.add(sessionId);
+    // 先记下「这是排队自动发出的回合」：回合可能在请求返回前就报错，那时队列也要据此暂停。
+    autoSent.add(sessionId);
     try {
       const accepted = await dispatchPrompt(sessionId, next.text, next.attachments);
       if (accepted) {
-        autoSent.add(sessionId);
         takeQueued(sessionId, next.id);
       } else {
+        autoSent.delete(sessionId);
         next.failed = true;
         queuePauses[sessionId] = "failed";
       }
     } finally {
       draining.delete(sessionId);
+      if (settledWhileDraining.delete(sessionId)) void drainQueue(sessionId);
     }
   }
 

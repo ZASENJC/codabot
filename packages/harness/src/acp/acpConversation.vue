@@ -1449,14 +1449,14 @@ function toggleFullAccess() {
   );
 }
 
-// 选权限预设：切换走会话配置项（后端经模型桥下发给 dsh）；成功后记住非完全访问的预设，并关掉完全访问的记忆。
+// 选权限预设：切换走会话配置项（后端经模型桥下发给 dsh）；成功后记住这个非完全访问的预设。
 async function pickDshPreset(value: string) {
   modePopOpen.value = false;
   const option = modeOption.value;
   const current = session.value;
   if (!current || !option || value === option.currentValue) return;
   if (await props.store.setConfig(current.sessionId, option.id, value)) {
-    void props.store.saveSettings({ preset: value, fullAccess: false }, { quiet: true });
+    void props.store.saveSettings({ preset: value }, { quiet: true });
   }
 }
 
@@ -1470,7 +1470,7 @@ const dshFullAccessWarning = () => h("div", { style: { textAlign: "left" } }, [
     h("li", "远程工具包等仍由授权卡把关"),
   ]),
   h("p", { style: { margin: "0" } }, "建议只在沙箱或可丢弃的环境使用。"),
-  h("p", { style: { margin: "0" } }, "只作用于当前会话。"),
+  h("p", { style: { margin: "0" } }, "只作用于当前会话，重新打开后恢复为记住的预设。"),
 ]);
 
 async function toggleDshFullAccess() {
@@ -1492,9 +1492,8 @@ async function toggleDshFullAccess() {
     .confirm(dshFullAccessWarning(), "开启完全访问？", { type: "warning", confirmButtonText: "开启完全访问", cancelButtonText: "取消" })
     .catch(() => null);
   if (!confirmed) return;
-  if (await props.store.setConfig(current.sessionId, option.id, full.value)) {
-    void props.store.saveSettings({ fullAccess: true }, { quiet: true });
-  }
+  // 完全访问只切本会话，不写进设置：不随记忆带到别的会话，也不在重新打开时自动恢复（§4.6、DS-C6）。
+  await props.store.setConfig(current.sessionId, option.id, full.value);
 }
 
 async function pickConfigOption(configId: string, value: string, kind: string) {
@@ -1931,7 +1930,19 @@ function addQuote(quote: HarnessQuoteItem): boolean {
   return true;
 }
 
+// 发送进行中（建会话、套用记住的模型、请求未返回）再按回车不重复提交。
+let submitting = false;
 async function onSubmit() {
+  if (submitting) return;
+  submitting = true;
+  try {
+    await submitDraft();
+  } finally {
+    submitting = false;
+  }
+}
+
+async function submitDraft() {
   if (!canSend.value) {
     if (dshSendBlock.value && hasSendableDraft.value) {
       toast.warning(dshSendBlock.value);

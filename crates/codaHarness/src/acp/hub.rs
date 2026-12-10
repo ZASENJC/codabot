@@ -89,6 +89,8 @@ pub struct AcpPulsePendingItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct AcpPulseSnapshot {
+    /// 快照所属的供应商（`agy` / `dsh`），脉搏条跳转时据此选中枢。
+    pub vendor: &'static str,
     pub running: Vec<AcpPulseRunningSession>,
     pub pending: Vec<AcpPulsePendingItem>,
 }
@@ -1098,7 +1100,7 @@ impl AcpHub {
             .await
             .map_err(|err| {
                 spawnShutdown(conn.clone());
-                mapRpcError("ACP_INIT_FAILED", err)
+                self.rpcError("ACP_INIT_FAILED", err)
             })?;
 
         // 进程已就绪，临时文件（覆盖层等）不再需要。
@@ -1531,7 +1533,7 @@ impl AcpHub {
                     saw
                 }
                 Err(err) => {
-                    if !conn.isClosed() && !isAuthRequiredError(&err) {
+                    if !conn.isClosed() && !self.authError(&err) {
                         self.recordHistoryProbe(sessionId, updatedAt, false);
                     }
                     false
@@ -1579,7 +1581,7 @@ impl AcpHub {
                 meta.authState = AcpAuthState::Authenticated;
                 meta.lastError = None;
             }
-            Err(err) if isAuthRequiredError(&err) => {
+            Err(err) if self.authError(&err) => {
                 let mut meta = self.meta.lock();
                 meta.authState = AcpAuthState::AuthRequired;
                 meta.lastError = Some((
@@ -1620,7 +1622,7 @@ impl AcpHub {
             Some(authTimeout),
         )
         .await
-        .map_err(|err| mapRpcError("ACP_AUTH_FAILED", err))?;
+        .map_err(|err| self.rpcError("ACP_AUTH_FAILED", err))?;
 
         self.refreshAuthState(&conn).await;
         *self.usageCache.lock() = None;
@@ -1643,7 +1645,7 @@ impl AcpHub {
         let (conn, _ctrlGuard) = self.ensureAnyConnected(None).await?;
         conn.request("auth/logout", json!({}), Some(rpcTimeout))
             .await
-            .map_err(|err| mapRpcError("ACP_LOGOUT_FAILED", err))?;
+            .map_err(|err| self.rpcError("ACP_LOGOUT_FAILED", err))?;
 
         *self.usageCache.lock() = None;
         self.meta.lock().authState = AcpAuthState::AuthRequired;
@@ -1715,11 +1717,11 @@ impl AcpHub {
             .request("session/list", json!({}), Some(rpcTimeout))
             .await
             .map_err(|err| {
-                if isAuthRequiredError(&err) {
+                if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     AcpError::authRequired("请先登录官方 Antigravity 账号")
                 } else {
-                    mapRpcError("ACP_LIST_FAILED", err)
+                    self.rpcError("ACP_LIST_FAILED", err)
                 }
             })?;
 
@@ -1856,7 +1858,7 @@ impl AcpHub {
             let res = conn
                 .request("session/list", params, Some(rpcTimeout))
                 .await
-                .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?;
+                .map_err(|err| self.rpcError("ACP_LIST_FAILED", err))?;
             listed.extend(parseSessionList(&res).into_iter().map(|item| item.sessionId));
             cursor = res
                 .get("nextCursor")
@@ -1893,6 +1895,10 @@ impl AcpHub {
         let (picked, mut hasMore) = tokio::task::spawn_blocking(move || dshLog::selectConversations(&task, cap))
             .await
             .map_err(|_| AcpError::badGateway("ACP_LIST_FAILED", "读取 dsh 会话日志的任务被中断"))?;
+        // 翻满页数上限仍有下一页：候选没取全，如实告诉前端还有更多。
+        if cursor.is_some() {
+            hasMore = true;
+        }
         let mut sessions: Vec<AcpSessionSummary> = picked
             .into_iter()
             .map(|(index, summary)| AcpSessionSummary {
@@ -1960,11 +1966,11 @@ impl AcpHub {
             .await
             .inspect_err(|_| self.revokeGrant(grant.clone()))
             .map_err(|err| {
-                if isAuthRequiredError(&err) {
+                if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     AcpError::authRequired("请先登录官方 Antigravity 账号")
                 } else {
-                    mapRpcError("ACP_CREATE_FAILED", err)
+                    self.rpcError("ACP_CREATE_FAILED", err)
                 }
             })?;
 
@@ -2168,11 +2174,11 @@ impl AcpHub {
                     entry.replaying = false;
                     entry.loaded = false;
                 }
-                if isAuthRequiredError(&err) {
+                if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     return Err(AcpError::authRequired("请先登录官方 Antigravity 账号"));
                 }
-                return Err(mapRpcError("ACP_OPEN_FAILED", err));
+                return Err(self.rpcError("ACP_OPEN_FAILED", err));
             }
         };
 
@@ -2324,7 +2330,7 @@ impl AcpHub {
                 None => (false, false),
             }
         };
-        // `dsh` 的权限预设不在 ACP 里：经模型桥交给插件切换，记不记住由前端写设置（`settings.preset` / `fullAccess`）。
+        // `dsh` 的权限预设不在 ACP 里：经模型桥交给插件切换，记住哪个非完全访问的预设由前端写 `settings.preset`；完全访问只作用于当前会话、不写设置。
         if isMode && presetMode {
             return self.setPresetOption(&conn, sessionId, &request.value).await;
         }
@@ -2356,7 +2362,7 @@ impl AcpHub {
                 Some(rpcTimeout),
             )
             .await
-            .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+            .map_err(|err| self.rpcError("ACP_CONFIG_FAILED", err))?;
             Vec::new()
         } else {
             let res = conn
@@ -2370,7 +2376,7 @@ impl AcpHub {
                     Some(rpcTimeout),
                 )
                 .await
-                .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+                .map_err(|err| self.rpcError("ACP_CONFIG_FAILED", err))?;
             res.get("configOptions").map(parseConfigOptions).unwrap_or_default()
         };
 
@@ -2445,11 +2451,11 @@ impl AcpHub {
             .await
             .inspect_err(|_| self.revokeGrant(grant.clone()))
             .map_err(|err| {
-                if isAuthRequiredError(&err) {
+                if self.authError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
                     AcpError::authRequired("请先登录官方 Antigravity 账号")
                 } else {
-                    mapRpcError("ACP_FORK_FAILED", err)
+                    self.rpcError("ACP_FORK_FAILED", err)
                 }
             })?;
 
@@ -2682,13 +2688,9 @@ impl AcpHub {
         let (Some(table), Some(actual)) = (&view.presets, view.sessionPresets.get(sessionId)) else {
             return;
         };
-        let (fullAccess, remembered) = {
-            let settings = self.settings.lock();
-            (settings.fullAccess, settings.preset.clone())
-        };
-        let wanted = if fullAccess {
-            fullAccessPreset.to_owned()
-        } else if !remembered.is_empty() {
+        // 完全访问只由主人在会话里亲手开启，从不自动切过去（DS-C6）；记住的预设也不会是完全访问。
+        let remembered = self.settings.lock().preset.clone();
+        let wanted = if !remembered.is_empty() && remembered != fullAccessPreset {
             remembered
         } else if actual == fullAccessPreset {
             // 回落到基础默认预设；预设表里没有它（用户改过表）就用插件报的默认预设。
@@ -2936,7 +2938,7 @@ impl AcpHub {
                     }
                 }
                 Err(err) => {
-                    let authNeeded = isAuthRequiredError(&err);
+                    let authNeeded = hub.authError(&err);
                     if authNeeded {
                         hub.meta.lock().authState = AcpAuthState::AuthRequired;
                     }
@@ -3007,7 +3009,7 @@ impl AcpHub {
         };
         if let Some(conn) = self.findLiveSessionConn(boundConn, directory.as_deref()) {
             conn.notify("session/cancel", json!({ "sessionId": sessionId }))
-                .map_err(|err| mapRpcError("ACP_CANCEL_FAILED", err))?;
+                .map_err(|err| self.rpcError("ACP_CANCEL_FAILED", err))?;
         }
         // 没有进行中的回合时停的是后台命令与 agy 自己接着的输出（agy 收到 session/cancel 会结束它的命令）：
         // 不会再有回合结束来收尾，这里直接收起后台运行态。
@@ -3063,7 +3065,7 @@ impl AcpHub {
         pending
             .conn
             .respondResult(pending.rpcId, outcome)
-            .map_err(|err| mapRpcError("ACP_REPLY_FAILED", err))?;
+            .map_err(|err| self.rpcError("ACP_REPLY_FAILED", err))?;
 
         self.touchActivity(sessionId);
         self.broadcast(AcpStreamEvent::PermissionResolved {
@@ -3080,6 +3082,9 @@ impl AcpHub {
         sessionId: &str,
         request: AcpElicitReplyRequest,
     ) -> Result<(), AcpError> {
+        if !self.features.elicit {
+            return Err(self.unsupported("表单提问"));
+        }
         // 先校验动作再移除挂起项，理由同 replyPermission。
         let action = match request.action.as_str() {
             "accept" | "decline" | "cancel" => request.action.clone(),
@@ -3114,7 +3119,7 @@ impl AcpHub {
         pending
             .conn
             .respondResult(pending.rpcId, result)
-            .map_err(|err| mapRpcError("ACP_REPLY_FAILED", err))?;
+            .map_err(|err| self.rpcError("ACP_REPLY_FAILED", err))?;
 
         self.touchActivity(sessionId);
         self.broadcast(AcpStreamEvent::ElicitResolved {
@@ -3190,6 +3195,22 @@ impl AcpHub {
         self.streams.lock().clear();
     }
 
+    /// 这条 JSON-RPC 错误是否表示要登录：只对有认证流程的供应商成立（`dsh` 没有，`-32000` 对它只是普通失败）。
+    fn authError(&self, err: &JsonRpcError) -> bool {
+        self.features.auth && isAuthRequiredError(err)
+    }
+
+    /// JSON-RPC 错误转成路由错误；没有认证流程的供应商不映射成「请先登录」。
+    fn rpcError(&self, code: &'static str, err: JsonRpcError) -> AcpError {
+        if self.features.auth {
+            return mapRpcError(code, err);
+        }
+        if err.code == -32098 {
+            return AcpError::timeout(err.message);
+        }
+        AcpError::badGateway(code, err.message)
+    }
+
     pub fn pulseSnapshot(&self) -> AcpPulseSnapshot {
         let sessions = self.sessions.lock();
         let sessionDirs = self.sessionDirs.lock();
@@ -3237,7 +3258,11 @@ impl AcpHub {
             });
         }
 
-        AcpPulseSnapshot { running, pending }
+        AcpPulseSnapshot {
+            vendor: self.vendor.id().asStr(),
+            running,
+            pending,
+        }
     }
 
     /// 取消归属指定连接的待决授权与提问卡片，不影响其他工程的连接。
