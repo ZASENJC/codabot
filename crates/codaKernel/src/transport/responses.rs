@@ -1,5 +1,5 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
-use super::{DesktopModelTransport, Emit, blockText, plain};
+use super::{DesktopModelTransport, Emit, blockText, nextFrameWithIdle, plain};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
     Block, Content, Message, ModelDelta, ModelReply, ModelRequest, ToolCall, Usage,
@@ -132,7 +132,7 @@ impl DesktopModelTransport {
     ) -> Result<ModelReply> {
         let mut stream = Output::default();
         loop {
-            let data = frames.nextData().await?;
+            let data = nextFrameWithIdle(&mut frames).await?;
             // 终态可能回显深层工具声明，C3 参数深度限制只在取出真正要执行的参数时应用。
             let e: Value =
                 serde_json::from_slice(&data).map_err(|_| anyhow!("Responses 流 JSON 无效"))?;

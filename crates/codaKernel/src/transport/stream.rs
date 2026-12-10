@@ -1,5 +1,5 @@
 //! 将两种协议的 SSE 转成完整内核消息。
-use super::{DesktopModelTransport, Emit};
+use super::{DesktopModelTransport, Emit, nextCompletionWithIdle, nextFrameWithIdle};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{Block, ModelDelta, ModelReply, ToolCall, Usage};
 use coda_core::model::{Finish, ProxyModelFrames};
@@ -86,7 +86,7 @@ pub(super) async fn completionsReply(
     let mut calls: BTreeMap<u16, CallParts> = BTreeMap::new();
     let mut finish = None;
     let mut usage = None;
-    while let Some(chunk) = frames.nextCompletion().await? {
+    while let Some(chunk) = nextCompletionWithIdle(&mut frames).await? {
         if let Some(u) = chunk.usage {
             let (read, write) = (u.cacheRead(), u.cacheWrite());
             usage = Some(Usage {
@@ -185,7 +185,7 @@ impl DesktopModelTransport {
         let mut finish = None;
         let mut usage = None;
         loop {
-            let data = frames.nextData().await?;
+            let data = nextFrameWithIdle(&mut frames).await?;
             let e = crate::schema::args(std::str::from_utf8(&data)?)
                 .map_err(|_| anyhow!("模型流 JSON 无效"))?;
             let index = e["index"].as_u64();

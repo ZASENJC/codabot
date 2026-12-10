@@ -33,6 +33,77 @@ use zeroize::Zeroizing;
 
 type Emit<'a> = dyn Fn(ModelDelta) -> Result<()> + Send + Sync + 'a;
 
+const streamIdleTimeout: Duration = Duration::from_secs(300);
+const streamTotalTimeout: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportFailureKind {
+    OutputTruncated,
+    StreamTimeout,
+    StreamIdleTimeout,
+    ContentRefused,
+    InvalidStreamResponse,
+}
+
+#[derive(Debug)]
+pub(super) struct TransportFailure {
+    pub(super) kind: TransportFailureKind,
+    pub(super) message: &'static str,
+}
+
+impl TransportFailure {
+    pub(super) fn new(kind: TransportFailureKind, message: &'static str) -> Self {
+        Self { kind, message }
+    }
+}
+
+impl std::fmt::Display for TransportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for TransportFailure {}
+
+/// 识别模型传输层的结构化失败类型，保持既有 `.to_string()` 文案不变。
+pub fn transportFailureKind(error: &anyhow::Error) -> Option<TransportFailureKind> {
+    error
+        .downcast_ref::<TransportFailure>()
+        .map(|failure| failure.kind)
+}
+
+pub(super) async fn nextFrameWithIdle(frames: &mut ProxyModelFrames) -> Result<Vec<u8>> {
+    match tokio::time::timeout(streamIdleTimeout, frames.nextData()).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(coda_core::model::ModelError::Vault(
+            coda_core::credentials::VaultError::Timeout,
+        )))
+        | Err(_) => Err(TransportFailure::new(
+            TransportFailureKind::StreamIdleTimeout,
+            "模型流超时（超过 300 秒未收到新数据）",
+        )
+        .into()),
+        Ok(Err(err)) => Err(err.into()),
+    }
+}
+
+pub(super) async fn nextCompletionWithIdle(
+    frames: &mut ProxyModelFrames,
+) -> Result<Option<coda_core::model::ModelChunk>> {
+    match tokio::time::timeout(streamIdleTimeout, frames.nextCompletion()).await {
+        Ok(Ok(chunk)) => Ok(chunk),
+        Ok(Err(coda_core::model::ModelError::Vault(
+            coda_core::credentials::VaultError::Timeout,
+        )))
+        | Err(_) => Err(TransportFailure::new(
+            TransportFailureKind::StreamIdleTimeout,
+            "模型流超时（超过 300 秒未收到新数据）",
+        )
+        .into()),
+        Ok(Err(err)) => Err(err.into()),
+    }
+}
+
 /// 只能由已核验工程、目录和接力上下文的宿主构造。协议和模型能力均来自该目录项。
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,18 +350,22 @@ async fn checkedResponse(response: Response) -> Result<Response> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(128).collect::<String>());
-    let mut noCharge = ["x-coda-no-charge", "x-coda-model-no-charge", "x-partner-no-charge"]
-        .iter()
-        .any(|name| {
-            response
-                .headers()
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    let t = v.trim();
-                    t == "1" || t.eq_ignore_ascii_case("true")
-                })
-        });
+    let mut noCharge = [
+        "x-coda-no-charge",
+        "x-coda-model-no-charge",
+        "x-partner-no-charge",
+    ]
+    .iter()
+    .any(|name| {
+        response
+            .headers()
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true")
+            })
+    });
     let retryAfterSecs = response
         .headers()
         .get(header::RETRY_AFTER)
@@ -311,7 +386,10 @@ async fn checkedResponse(response: Response) -> Result<Response> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(128).collect());
-        if let Some(details) = errObj.and_then(|e| e.get("details")).and_then(Value::as_array) {
+        if let Some(details) = errObj
+            .and_then(|e| e.get("details"))
+            .and_then(Value::as_array)
+        {
             for item in details {
                 if code.is_none()
                     && let Some(reason) = item.get("reason").and_then(Value::as_str)
@@ -947,7 +1025,17 @@ impl ModelTransport for DesktopModelTransport {
                 }
             };
             // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。
-            let result = tokio::select! { biased; _ = cancel.cancelled() => Err(anyhow!("已取消")), r = tokio::time::timeout(Duration::from_secs(600),read) => r.map_err(|_| anyhow!("模型流超时")).and_then(|r|r) };
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(anyhow!("已取消")),
+                r = tokio::time::timeout(streamTotalTimeout, read) => r.unwrap_or_else(|_| {
+                    Err(TransportFailure::new(
+                        TransportFailureKind::StreamTimeout,
+                        "模型流超时（总时长超过 60 分钟）",
+                    )
+                    .into())
+                }),
+            };
             if let Some(done) = finished {
                 done.0.cancelled().await;
             }

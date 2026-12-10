@@ -327,6 +327,14 @@ enum Source {
 }
 
 impl Source {
+    fn chunkTimeout(&self) -> Duration {
+        match self {
+            Self::Http(_) => Duration::from_secs(120),
+            // 已由 B4 代理过滤的流与代理自身的 300 秒空闲超时保持一致，避免在静默长思考期间被提前截断。
+            #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+            Self::Proxy(_) => Duration::from_secs(300),
+        }
+    }
     async fn chunk(&mut self) -> Result<Option<Bytes>, ModelError> {
         match self {
             Self::Http(reply) => reply
@@ -411,7 +419,7 @@ impl Frames {
         const maxEvent: usize = 1024 * 1024;
         loop {
             if self.pos == self.chunk.len() {
-                self.chunk = timeout(Duration::from_secs(120), self.reply.chunk())
+                self.chunk = timeout(self.reply.chunkTimeout(), self.reply.chunk())
                     .await
                     .map_err(|_| VaultError::Timeout)??
                     .ok_or(ModelError::Protocol)?;
