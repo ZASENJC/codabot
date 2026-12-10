@@ -210,6 +210,7 @@ impl Operation {
         runId: &str,
         boundary: &RequestBoundary,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<RunFrame>,
+        sawInputDelivered: &mut bool,
     ) -> Result<()> {
         let mut mapper = EventMapper::new(self.target);
         let mut error = None;
@@ -301,12 +302,16 @@ impl Operation {
             {
                 mapper.rememberImageResult(call_id, raw);
             }
+            let isInputDelivered = matches!(frame, RunFrame::InputDelivered(_));
             let mut cursor = self.cursor.lock().await;
             let events = self
                 .handles
                 .steering
                 .publicFrames(frame, &mut mapper, &mut cursor)
                 .map_err(|e| anyhow!(e.message))?;
+            if isInputDelivered {
+                *sawInputDelivered = true;
+            }
             for mut event in events {
                 if done.is_some()
                     && matches!(
@@ -373,16 +378,32 @@ impl PromptHost for Operation {
         boundary: Arc<RequestBoundary>,
         _: &'a str,
     ) -> e::BoxFuture<'a, Result<KernelOutcome<()>>> {
+        struct SuppressGuard<'a> {
+            history: &'a DriverHistory,
+            armed: bool,
+        }
+        impl Drop for SuppressGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.history.clearSuppressNextUser();
+                }
+            }
+        }
         Box::pin(async move {
             *self.transport.active.write() = Some(boundary.clone());
             let attempt = self.attempt.fetch_add(1, Ordering::AcqRel);
             let mut options = self.options.clone();
+            let mut suppressGuard = SuppressGuard {
+                history: &self.handles.history,
+                armed: false,
+            };
             if attempt > 0 {
                 let nextId = uuid::Uuid::new_v4().to_string();
                 options.run_id = nextId.try_into()?;
                 *self.handles.callbacks.activeRun.write() = options.run_id.to_string();
                 if self.handles.history.hasDeliveredInitialUser() {
                     self.handles.history.suppressNextUser();
+                    suppressGuard.armed = true;
                 }
             }
             let id = options.run_id.to_string();
@@ -392,7 +413,15 @@ impl PromptHost for Operation {
                 .startRun(options, self.max)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
-            let result = self.consume(&id, &boundary, &mut rx).await;
+            let mut sawInputDelivered = false;
+            let result = self
+                .consume(&id, &boundary, &mut rx, &mut sawInputDelivered)
+                .await;
+            if sawInputDelivered {
+                suppressGuard.armed = false;
+            }
+            // 未观测到本次尝试的 InputDelivered 即失败或取消时立即复位，防止误吞后续用户/插话消息。
+            drop(suppressGuard);
             if result.is_err() {
                 self.kernel.abort(&self.session, &id).await;
             }
