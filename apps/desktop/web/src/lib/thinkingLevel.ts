@@ -1,15 +1,6 @@
-import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { modelThinkingLevels, thinkingLevelLabels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 
-export const reasoningLabels: Record<ThinkingLevel, string> = {
-  off: "关闭",
-  minimal: "最小",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高",
-  max: "最大",
-  ultra: "极致",
-};
+export const reasoningLabels = thinkingLevelLabels;
 
 export type ThinkingSliderOption = {
   value: "" | ThinkingLevel;

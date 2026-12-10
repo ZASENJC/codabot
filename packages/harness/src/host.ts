@@ -2,6 +2,7 @@ import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue"
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
+import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
@@ -102,8 +103,8 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，本机外部 ACP 为 `"acp:agy"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
-  kernel?: "codacli" | "acp:agy" | "tui:claudeCode" | "tui:agy";
+  /** 所属内核标识；缺省为 `codacli`，本机外部 ACP 为 `"acp:agy"` 或 `"acp:dsh"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
+  kernel?: HarnessKernelId;
   /** 远程 TUI 会话是否在线已连接（所属主机已连接且远端终端处于运行态）。 */
   remoteConnected?: boolean;
 };
@@ -234,6 +235,8 @@ export type HarnessPulseTarget = {
   terminalId?: string;
   approvalId?: string;
   requestId?: string;
+  /** ACP 条目所属的供应商；缺省按 `agy`（旧宿主不带）。 */
+  vendor?: "agy" | "dsh";
 };
 
 export type HarnessNewsDraft = {

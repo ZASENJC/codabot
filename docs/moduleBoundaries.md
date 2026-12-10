@@ -41,7 +41,7 @@
 
 ## 独立 Harness 模块
 
-Coda Harness 已独立为前端包 `packages/harness`（`@coda/harness`，仅桌面与按需下载，不进入线上 Web `--mode web` 构建）；DSH 兼容层（含 `/api/modules/*` 与 `ModuleRuntime`）已退役，不得恢复。Harness 统一使用基于 codacli 的内置对话与工具能力，在独立页（`/harness`，保留 `/module/*` 重定向）可直接复用宿主的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
+Coda Harness 已独立为前端包 `packages/harness`（`@coda/harness`，仅桌面与按需下载，不进入线上 Web `--mode web` 构建）；DSH 兼容层（含 `/api/modules/*` 与 `ModuleRuntime`）已退役，不得恢复。本机 DeepSeek Harness 改经 ACP 内核接入（`crates/codaHarness/src/acp/dsh.rs`，见 [`harnessDshDesign.md`](./harnessDshDesign.md)），与已退役的旧兼容层无关：不恢复 `/api/modules/*`、`ModuleRuntime` 与 `packages/dshHarness`，`dsh` 作为用户自行安装的外部进程经 `/api/harness/acp/*?vendor=dsh` 接入。Harness 统一使用基于 codacli 的内置对话与工具能力，在独立页（`/harness`，保留 `/module/*` 重定向）可直接复用宿主的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
 
 打开 Work 工程后，工作区顶部只有「工作台 | 文件」两段切换，工作台内的 Agent 入口只有右上角的 Coda Bot 浮窗，不再内嵌 Harness 覆盖层（2026-12-08 移除，`WorkbenchHost` 随 v7 去掉 `embeddedHarness` 与 `harnessAvailable`）；在「设置 → 模块」关闭/删除 Harness 时若在 `/harness` 路由则回到 `/coda`。用户在 `/workbench` 打开工程后通过一级入口切到 `/coda` 或 `/harness` 时，已打开的工作区均保留在后台保活（不卸载、不释放租约），直到回到 `/workbench` 或退出工程。模块界面的下载、开关与删除由桌面 Rust 宿主 `crates/codaRuntime/src/routes/workbench.rs`（基于 `coda_core::update::verifyModule`）与 `apps/desktop/web/src/components/settings/panels/modules.vue` 统一管理。
 

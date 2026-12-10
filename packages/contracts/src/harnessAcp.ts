@@ -1,10 +1,62 @@
-// Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，首期官方 `agy acp`）前后端共用契约，
+// Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，按供应商接入：官方 `agy acp` 与 DeepSeek Harness `dsh`）前后端共用契约，
 // 与 `crates/codaHarness/src/acp/api.rs` 逐字段对应。
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-/** 中栏内核：内置 Coda、本机外部 ACP（`agy`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode" | "tui:agy";
+/** 外部 ACP 供应商：每个供应商一个后端中枢、一条事件流；所有 `/api/harness/acp/*` 请求用查询参数 `vendor` 选中枢，缺省 `agy`。 */
+export type AcpVendor = "agy" | "dsh";
+
+/** 中栏内核：内置 Coda、本机外部 ACP（`agy` / `dsh`，内核标识为 `acp:<供应商>`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "tui:claudeCode" | "tui:agy";
+
+/** 供应商能力：中栏据此显示或隐藏部件（回放、回合中追加输入、模式菜单、计划、提问表单、分叉、额度、认证）。 */
+export type AcpVendorFeatures = {
+  /** `session/load` 回放历史（`agy` 有；`dsh` 无，改读会话日志）。 */
+  replay: boolean;
+  /** 回合进行中追加输入（Steering）。 */
+  steering: boolean;
+  /** 会话模式 / 权限预设菜单。 */
+  modes: boolean;
+  plan: boolean;
+  /** 提问表单。 */
+  elicit: boolean;
+  fork: boolean;
+  /** 账号额度。 */
+  usage: boolean;
+  /** 认证 / 退出登录。 */
+  auth: boolean;
+  /** 打开旧会话时由 Coda 读日志投影（`dsh`）。 */
+  historyLog: boolean;
+};
+
+/** 供应商版本校验（只有 `dsh` 有）：不在支持版本表内时后端拒绝启动，状态里照常带这一项。 */
+export type AcpVersionCheck = {
+  /** `dsh --version` 的结果。 */
+  current: string;
+  supported: boolean;
+  /** 支持版本表，新在前。 */
+  verified: string[];
+};
+
+/** 模型路由插件注册的一条路由（`dsh` 会话才有）。 */
+export type AcpRouterRoute = {
+  id: "coda" | "coda-custom";
+  /** 插件注册这条路由成功。 */
+  registered: boolean;
+  /** 用户配置里已有同名路由。 */
+  collision: boolean;
+  /** 当前目录里这条路由的模型数。 */
+  models: number;
+  /** 模型数为 0 时的原因。 */
+  reason?: "notLoggedIn" | "noProviders" | "unavailable";
+};
+
+/** 模型路由插件状态（`dsh` 会话才有）。 */
+export type AcpRouterStatus = {
+  /** `disabled`：宿主没有模型桥。 */
+  state: "connected" | "pending" | "notLoaded" | "disabled";
+  routes: AcpRouterRoute[];
+};
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 
@@ -18,6 +70,10 @@ export type AcpConfigChoice = {
   value: string;
   name: string;
   description?: string;
+  /** `dsh` 的模型选项按路由分组（后端把 ACP 的分组选项展平）：路由 id，如 `coda` / `coda-custom` / `deepseek-official` / 用户路由。 */
+  group?: string;
+  /** `dsh` 给出的分组显示名。 */
+  groupName?: string;
 };
 
 export type AcpConfigOption = {
@@ -87,7 +143,15 @@ export type AcpResourceLink = {
 };
 
 export type AcpStatusResponse = {
+  /** 本状态所属的供应商（同一供应商的事件流与状态一一对应）。 */
+  vendor: AcpVendor;
+  vendorFeatures: AcpVendorFeatures;
   available: boolean;
+  /** 供应商可执行文件的路径与版本（两种供应商都填；`agy` 同时保留 `agyPath` / `agyVersion`）。 */
+  binaryPath?: string;
+  binaryVersion?: string;
+  /** 版本校验（`dsh` 才有）。 */
+  versionCheck?: AcpVersionCheck;
   agyPath?: string;
   agyVersion?: string;
   agentName?: string;
@@ -106,8 +170,11 @@ export type AcpStatusResponse = {
   workspaceToolkit: boolean;
   /** 新建与载入的会话是否注入 Coda 受控浏览器工具包（`coda-browser`，默认开启）。 */
   browserToolkit?: boolean;
-  /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
+  /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）；`dsh` 为权限预设 `danger-full-access`。 */
   fullAccess: boolean;
+  /** `dsh` 记住的非完全访问权限预设；缺省沿用 `dsh` 的默认。 */
+  preset?: string;
+  /** 设置里手填的可执行文件路径（`agy` 为 `agyPath`，`dsh` 为 `path`）。 */
   configuredPath: string;
   promptCapabilities: AcpPromptCapabilities;
   capabilities?: AcpAgentCapabilities;
@@ -115,6 +182,10 @@ export type AcpStatusResponse = {
 
 export type AcpSettingsUpdateRequest = {
   agyPath?: string;
+  /** 通用可执行文件路径（`dsh` 用；`agy` 继续用 `agyPath`）。 */
+  path?: string;
+  /** `dsh` 记住的非完全访问权限预设；空字符串表示沿用 `dsh` 默认。 */
+  preset?: string;
   sandbox?: boolean;
   remoteToolkit?: boolean;
   workspaceToolkit?: boolean;
@@ -290,6 +361,8 @@ export type AcpSessionDetail = {
   plan?: AcpPlanEntry[];
   focus?: string;
   stopReason?: string;
+  /** 模型路由插件状态（`dsh` 会话才有）。 */
+  router?: AcpRouterStatus;
 };
 
 export type AcpPromptAttachment =
@@ -321,6 +394,7 @@ export type AcpStreamEvent =
       plan?: AcpPlanEntry[];
       focus?: string;
       background?: boolean;
+      router?: AcpRouterStatus;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }

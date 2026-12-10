@@ -125,6 +125,34 @@ const exactToolLabels: Record<string, string> = {
   read_resource: "读取资源",
   call_mcp_tool: "MCP 工具",
   browser: "浏览器",
+  // DeepSeek Harness（dsh）的原生工具：名称就是标题、类型是 other，只能按名称识别。
+  bash: "运行命令",
+  read: "读取文件",
+  write: "写入文件",
+  edit: "编辑文件",
+  glob: "查找文件",
+  grep: "搜索代码",
+  web_fetch: "获取网页",
+  subagent: "子代理",
+  subagent_fork: "子代理",
+  job_list: "后台任务",
+  job_output: "后台输出",
+  job_kill: "停止后台任务",
+};
+
+// dsh 工具按名称给图标（类型是 other，按类型取不到）；`bash` 走终端判断，不在此列。
+const leafIcons: Record<string, Component> = {
+  read: IconFileText,
+  write: IconFileDiff,
+  edit: IconFileDiff,
+  glob: IconSearch,
+  grep: IconSearch,
+  web_fetch: IconWorld,
+  subagent: IconUsersGroup,
+  subagent_fork: IconUsersGroup,
+  job_list: IconTerminal2,
+  job_output: IconTerminal2,
+  job_kill: IconTerminal2,
 };
 
 function canonicalToolLeaf(raw: string): string {
@@ -315,7 +343,7 @@ export function toolIcon(tool: AcpToolCall): Component {
   if (leaf === "search_marketplace") return IconSearch;
   if (isTerminalTool(tool)) return IconTerminal2;
   if (tool.diffs?.length) return IconFileDiff;
-  return kindIcons[tool.kind] ?? IconTool;
+  return kindIcons[tool.kind] ?? leafIcons[leaf] ?? IconTool;
 }
 
 /** 行首名称：识别 `agy` 原生工具为简洁中文名，其余有独立工具名就用它，否则用工具类型的中文名。 */
@@ -404,6 +432,19 @@ export function toolTarget(tool: AcpToolCall, directory?: string): string {
       const range = typeof start === "number" ? (typeof end === "number" ? `:${start}-${end}` : `:${start}`) : "";
       return `${shortPath(filePath, directory)}${range}`;
     }
+  }
+  // dsh：搜索类先看检索模式（目录是次要信息），子代理看任务描述，后台任务看任务编号。
+  if (leaf === "grep" || leaf === "glob") {
+    const pattern = readString(tool.args, ["pattern"]) || readString(tool.args, ["path"]);
+    if (pattern) return oneLine(pattern);
+  }
+  if (leaf === "subagent" || leaf === "subagent_fork") {
+    const brief = readString(tool.args, ["description", "name"]);
+    if (brief) return oneLine(brief);
+  }
+  if (leaf === "job_output" || leaf === "job_kill") {
+    const jobId = readString(tool.args, ["job_id"]);
+    if (jobId) return jobId;
   }
   if (leaf === "schedule") {
     const cron = readString(tool.args, ["CronExpression"]);
