@@ -383,15 +383,32 @@ impl DesktopModelTransport {
         }
         if self.anthropic() {
             if let Some(level) = level.filter(|v| *v != "off") {
-                let target = match level {
-                    "minimal" => 1024,
-                    "low" => 2048,
-                    "medium" => 8192,
-                    _ => 16384,
-                };
-                let budget = output.saturating_sub(1024).min(target);
-                ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
-                payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                if let Some(claude46) = adaptiveClaude(&self.upstream) {
+                    let effort = match level {
+                        "minimal" | "low" => "low",
+                        "medium" => "medium",
+                        "high" => "high",
+                        "xhigh" if !claude46 => "xhigh",
+                        _ => "max",
+                    };
+                    // 4.7 起思考内容默认不返回，显式要摘要，思考区才有内容。
+                    payload["thinking"] = if claude46 {
+                        json!({"type":"adaptive"})
+                    } else {
+                        json!({"type":"adaptive","display":"summarized"})
+                    };
+                    payload["output_config"] = json!({"effort": effort});
+                } else {
+                    let target = match level {
+                        "minimal" => 1024,
+                        "low" => 2048,
+                        "medium" => 8192,
+                        _ => 16384,
+                    };
+                    let budget = output.saturating_sub(1024).min(target);
+                    ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
+                    payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                }
             }
         } else if responses {
             match level {
@@ -422,7 +439,7 @@ impl DesktopModelTransport {
         if req.purpose == coda::embedded::RequestPurpose::Compaction {
             builder = builder.header("x-coda-compact", "1");
         }
-        if self.anthropic() && payload.get("thinking").is_some() {
+        if self.anthropic() && payload["thinking"]["type"] == "enabled" {
             builder = builder.header("anthropic-beta", "interleaved-thinking-2025-05-14");
         }
         builder = match &self.grant.target {
@@ -690,6 +707,41 @@ impl DesktopModelTransport {
             msg["tool_calls"] = Value::Array(calls);
         }
         Ok(msg)
+    }
+}
+
+/// Claude 4.6 及以后（含 5.x、Fable、Mythos）只接受 `adaptive` 思考加 `output_config.effort`，
+/// 4.7 起发 `budget_tokens` 直接 400。返回值表示是否为 4.6（没有 xhigh，思考摘要默认返回）。
+/// 更早的 Claude 与走 Anthropic 协议的第三方模型返回 `None`，沿用 `budget_tokens`。
+/// 模型名可带供应商前缀与日期、版本后缀，如 `us.anthropic.claude-opus-4-7-v1:0`。
+fn adaptiveClaude(model: &str) -> Option<bool> {
+    let model = model.to_ascii_lowercase();
+    let rest = &model[model.rfind("claude-")? + "claude-".len()..];
+    let parts: Vec<&str> = rest
+        .split(['-', '.', '_', '@', ':', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let small = |i: usize| {
+        parts
+            .get(i)
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|n| *n < 100)
+    };
+    let (major, minor) = match small(0) {
+        Some(major) => (major, small(1).unwrap_or(0)),
+        None if matches!(
+            parts.first(),
+            Some(&("opus" | "sonnet" | "haiku" | "fable" | "mythos"))
+        ) =>
+        {
+            (small(1)?, small(2).unwrap_or(0))
+        }
+        None => return None,
+    };
+    match (major, minor) {
+        (5.., _) | (4, 7..) => Some(false),
+        (4, 6) => Some(true),
+        _ => None,
     }
 }
 
