@@ -419,7 +419,7 @@
                 placement="bottom-end"
                 showDiffLink
                 :isGuidePreview="isGuidePreview && !currentDirectory"
-                :beforeCheckout="confirmBranchSwitchWithUnsaved"
+                :beforeCheckout="beforeBranchCheckout"
                 @switched="onBranchSwitched"
                 @openDiff="openGitInspector" />
 
@@ -572,6 +572,8 @@
                 :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 :closable="effectiveNarrow"
+                :panelOpen="rightSidebarOpen"
+                :beforeCheckout="beforeBranchCheckout"
                 :windowDrag="!effectiveNarrow"
                 @closeBrowserTab="closeBrowserTab"
                 @collapse="collapseRight"
@@ -841,6 +843,7 @@ import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
 import { formatQuotedPrompt } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
+import { fetchGitStatus, isAbortError } from "./gitApi";
 
 const {
   remote,
@@ -1126,13 +1129,16 @@ watch(kernelSwitchRef, (el, prev) => {
   void nextTick(updateKernelThumb);
 });
 
-// 回合结束：刷新右栏 Git 状态与该工程的会话列表（各供应商共用）。
+// 回合结束：刷新右栏状态与该工程的会话列表（各供应商共用）。
 function onAcpTurnSettled(store: AcpSessionStore, sessionId: string) {
   const dir = store.openSessions[sessionId]?.directory
     || Object.entries(store.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
     || currentDirectory.value;
   if (!dir || dir === currentDirectory.value) {
     rightInspectorRef.value?.refreshAfterTurn();
+    if ((!rightInspectorRef.value || !gitTabVisible.value) && currentDirectory.value) {
+      void refreshGitSummary(currentDirectory.value);
+    }
   }
   if (dir) void store.loadDirectorySessions(dir);
 }
@@ -1307,7 +1313,11 @@ const gitSummary = reactive<GitSummary>({
   isRepo: false,
   branch: "",
   changedCount: 0,
+  prefix: "",
+  repoRoot: "",
 });
+let gitSummaryAbort: AbortController | undefined;
+let gitSummarySeq = 0;
 
 const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
   currentDirectory.value
@@ -1521,6 +1531,7 @@ const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximiz
 const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
 const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
 const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
+const gitTabVisible = computed(() => rightSidebarOpen.value && inspectorTab.value === "git");
 const stageReserveLeft = computed(() =>
   effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
 );
@@ -1948,27 +1959,170 @@ function onSearchCommand(command: HarnessCommandId) {
   }
 }
 
-function onGitSummary(summary: GitSummary) {
-  gitSummary.isRepo = summary.isRepo;
-  gitSummary.branch = summary.branch;
-  gitSummary.changedCount = summary.changedCount;
+function resetGitSummary() {
+  gitSummaryAbort?.abort();
+  gitSummarySeq++;
+  gitSummary.isRepo = false;
+  gitSummary.branch = "";
+  gitSummary.changedCount = 0;
+  gitSummary.prefix = "";
+  gitSummary.repoRoot = "";
 }
 
-async function confirmBranchSwitchWithUnsaved(): Promise<boolean> {
-  if (!rightInspectorRef.value?.isDirty()) return true;
-  const confirmed = await confirmDialog
-    .confirm("右侧文件编辑器存在未保存修改，切换分支前建议先保存；继续切换可能导致这些修改与分支内容冲突，是否继续？", "切换 Git 分支", {
-      type: "warning",
-      confirmButtonText: "继续切换",
-      cancelButtonText: "取消",
-    })
-    .catch(() => null);
-  return Boolean(confirmed);
+async function refreshGitSummary(dir: string) {
+  if (!dir) return;
+  if (isGuidePreview.value && !currentDirectory.value) {
+    gitSummary.isRepo = true;
+    gitSummary.branch = "dev";
+    gitSummary.changedCount = 2;
+    gitSummary.prefix = "";
+    gitSummary.repoRoot = dir;
+    return;
+  }
+  gitSummaryAbort?.abort();
+  const controller = new AbortController();
+  gitSummaryAbort = controller;
+  const seq = ++gitSummarySeq;
+  try {
+    const data = await fetchGitStatus(dir, controller.signal, { summaryOnly: true });
+    if (seq !== gitSummarySeq || dir !== displayDirectory.value) return;
+    gitSummary.isRepo = Boolean(data.isRepo);
+    gitSummary.branch = data.branch || "";
+    if (!data.summaryOnly) {
+      gitSummary.changedCount = data.entries.length;
+    }
+    gitSummary.prefix = data.prefix ?? "";
+    gitSummary.repoRoot = data.repoRoot ?? "";
+  } catch (error) {
+    if (isAbortError(error) || seq !== gitSummarySeq || dir !== displayDirectory.value) return;
+    gitSummary.isRepo = false;
+    gitSummary.branch = "";
+    gitSummary.changedCount = 0;
+    gitSummary.prefix = "";
+    gitSummary.repoRoot = "";
+  }
+}
+
+watch(displayDirectory, () => {
+  resetGitSummary();
+});
+
+watch(
+  displayDirectory,
+  dir => {
+    if (!dir) return;
+    if (!rightInspectorRef.value || !gitTabVisible.value) {
+      void refreshGitSummary(dir);
+    }
+  },
+  { flush: "post", immediate: true },
+);
+
+function onGitSummary(summary: GitSummary) {
+  gitSummaryAbort?.abort();
+  gitSummarySeq++;
+  gitSummary.isRepo = summary.isRepo;
+  gitSummary.branch = summary.branch;
+  if (summary.changedCount !== undefined) {
+    gitSummary.changedCount = summary.changedCount;
+  }
+  gitSummary.prefix = summary.prefix ?? "";
+  gitSummary.repoRoot = summary.repoRoot ?? "";
+}
+
+function normalizeFsPath(raw: string): string {
+  let normalized = raw.trim().replace(/\\/g, "/");
+  if (/^\/\/wsl\$\//i.test(normalized)) {
+    normalized = `//wsl.localhost/${normalized.slice(7)}`;
+  }
+  normalized = normalized.replace(/\/+$/, "");
+  if (/^[a-zA-Z]:/.test(normalized) || normalized.startsWith("//")) {
+    normalized = normalized.toLowerCase();
+  }
+  return normalized;
+}
+
+function isWithinPath(candidate: string, ancestor: string): boolean {
+  const a = normalizeFsPath(ancestor);
+  const c = normalizeFsPath(candidate);
+  if (!a || !c) return false;
+  return c === a || c.startsWith(`${a}/`);
+}
+
+function findRunningCheckoutKernels(targetDir: string): string[] {
+  const kernels: string[] = [];
+  const repoRoot = gitSummary.repoRoot;
+  const matchesScope = (dir: string | undefined) => {
+    if (!dir) return false;
+    if (normalizeFsPath(dir) === normalizeFsPath(targetDir)) return true;
+    return Boolean(repoRoot && isWithinPath(dir, repoRoot));
+  };
+  if (matchesScope(currentDirectory.value) && (Boolean(agentView.value?.isBusy()) || agentState.runningFiles.length > 0)) {
+    kernels.push("Coda");
+  }
+  for (const store of allAcpStores) {
+    const hasRunning = store.busyIds.value.some(sessionId => {
+      const sessionDir = store.openSessions[sessionId]?.directory
+        || Object.entries(store.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0];
+      return matchesScope(sessionDir);
+    });
+    if (hasRunning) {
+      kernels.push(acpVendorLabels[store.vendor]);
+    }
+  }
+  return kernels;
+}
+
+async function beforeBranchCheckout(): Promise<boolean> {
+  const dir = displayDirectory.value;
+  if (!dir) return false;
+  if (rightInspectorRef.value?.isDirty()) {
+    toast.warning("右侧文件编辑器存在未保存修改，请先保存或放弃修改后再切换分支");
+    return false;
+  }
+  const runningKernels = findRunningCheckoutKernels(dir);
+  if (runningKernels.length > 0) {
+    toast.warning(`当前工程或同仓库目录下仍有对话或后台任务正在执行（${runningKernels.join("、")}），请等待结束后再切换分支`);
+    return false;
+  }
+  const trimmedPrefix = (gitSummary.prefix ?? "").replace(/\/+$/, "");
+  const rootDiffers = Boolean(gitSummary.repoRoot)
+    && normalizeFsPath(gitSummary.repoRoot!) !== normalizeFsPath(dir);
+  if (trimmedPrefix || rootDiffers) {
+    const scopeHint = trimmedPrefix ? `的子目录（${trimmedPrefix}）` : "的子目录";
+    const repoHint = gitSummary.repoRoot ? `（${gitSummary.repoRoot}）` : "";
+    const confirmed = await confirmDialog
+      .confirm(
+        `当前工程只是外层 Git 仓库${repoHint}${scopeHint}。切换分支会修改整个外层仓库的工作区文件，影响仓库根目录及同仓库下的其他目录，是否继续？`,
+        "切换 Git 分支",
+        {
+          type: "warning",
+          confirmButtonText: "继续切换",
+          cancelButtonText: "取消",
+        },
+      )
+      .catch(() => null);
+    if (!confirmed) return false;
+    // 弹窗确认期间复检未保存修改与运行回合，防止状态变化后误切分支。
+    if (rightInspectorRef.value?.isDirty()) {
+      toast.warning("右侧文件编辑器存在未保存修改，请先保存或放弃修改后再切换分支");
+      return false;
+    }
+    const recheckKernels = findRunningCheckoutKernels(dir);
+    if (recheckKernels.length > 0) {
+      toast.warning(`当前工程或同仓库目录下仍有对话或后台任务正在执行（${recheckKernels.join("、")}），请等待结束后再切换分支`);
+      return false;
+    }
+  }
+  return true;
 }
 
 function onBranchSwitched(branch: string) {
   gitSummary.branch = branch;
   rightInspectorRef.value?.refreshAfterTurn();
+  if ((!rightInspectorRef.value || !gitTabVisible.value) && displayDirectory.value) {
+    void refreshGitSummary(displayDirectory.value);
+  }
 }
 
 provide(remoteSessionKey, remoteSession);
@@ -2439,6 +2593,9 @@ function onAgentStateChange(state: HarnessAgentState) {
 function onAgentTurnSettled() {
   linkStore.pump();
   rightInspectorRef.value?.refreshAfterTurn();
+  if ((!rightInspectorRef.value || !gitTabVisible.value) && currentDirectory.value) {
+    void refreshGitSummary(currentDirectory.value);
+  }
   if (currentDirectory.value) void loadProjectSessions(currentDirectory.value);
 }
 
@@ -3751,6 +3908,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   dismissArchiveToast();
+  gitSummaryAbort?.abort();
+  gitSummarySeq++;
   if (remoteHistoryTimer) {
     clearTimeout(remoteHistoryTimer);
     remoteHistoryTimer = undefined;
