@@ -262,6 +262,7 @@ impl AcpVendor for AgyVendor {
                 env: Vec::new(),
                 cleanup: Vec::new(),
                 ticket: None,
+                workDir: None,
             })
         })
     }

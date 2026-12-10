@@ -1,4 +1,4 @@
-//! 应用级 `AcpHub`：每个供应商（`AcpVendor`）一个中枢，按工程目录隔离托管该供应商的 ACP 连接（官方 `agy acp` 等，
+//! 应用级 `AcpHub`：每个供应商（`AcpVendor`）一个中枢，按工程目录隔离托管该供应商的 ACP 连接（官方 `agy acp`、`dsh acp`，
 //! 子进程 `cwd` 绑定为各自工程目录），管理会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
@@ -13,9 +13,10 @@ use super::api::{
     AcpPermissionReplyRequest, AcpPermissionRequest, AcpPlanEntry, AcpPromptAttachment,
     AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
     AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings, AcpSettingsUpdateRequest,
-    AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo, AcpToolCall, AcpUsage,
-    AcpVersionCheck,
+    AcpSessionSummary, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
+    AcpToolCall, AcpUsage, AcpVersionCheck,
 };
+use super::dshLog;
 use super::mapper::{
     extractContentText, extractFocusFromTool, extractRichContentPart, extractStepsFromTool,
     isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions, parseContextUsage,
@@ -261,6 +262,18 @@ impl SessionState {
     fn pushAssistantPart(&mut self, part: AcpMessagePart) {
         let msg = self.ensureAssistantMessage();
         msg.parts.push(part);
+    }
+
+    /// 按工具调用 ID 找会话里已有的工具调用。
+    fn findTool(&self, toolCallId: &str) -> Option<&AcpToolCall> {
+        self.messages
+            .iter()
+            .rev()
+            .flat_map(|msg| msg.parts.iter().rev())
+            .find_map(|part| match part {
+                AcpMessagePart::Tool { tool } if tool.toolCallId == toolCallId => Some(tool.as_ref()),
+                _ => None,
+            })
     }
 
     fn upsertToolCall(&mut self, incoming: AcpToolCall) -> AcpToolCall {
@@ -526,6 +539,8 @@ impl Drop for ConnectingGuard {
 }
 
 const maxHistoryProbes: usize = 512;
+/// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
+const maxListPages: usize = 20;
 const maxHiddenSessions: usize = 512;
 const probeLoadTimeout: Duration = Duration::from_secs(10);
 const probeCloseTimeout: Duration = Duration::from_secs(5);
@@ -743,7 +758,12 @@ impl AcpHub {
             agentVersion: meta.agentVersion.clone(),
             launchArgs: meta.launchArgs.clone(),
             connected,
-            authState: meta.authState,
+            // 没有认证流程的供应商（`dsh`）恒为已认证：轻量探测也不必等握手，前端据此决定是否读历史。
+            authState: if self.features.auth {
+                meta.authState
+            } else {
+                AcpAuthState::Authenticated
+            },
             authMethods: meta.authMethods.clone(),
             tier: meta.tier.clone(),
             error,
@@ -1626,6 +1646,9 @@ impl AcpHub {
     ) -> Result<AcpListSessionsResponse, AcpError> {
         let dir = validateCodingDirectory(&request.directory).map_err(mapDirError)?;
         let dirStr = dir.to_string_lossy().into_owned();
+        if self.features.historyLog {
+            return self.listSessionsFromLog(request.limit, dirStr).await;
+        }
         let (conn, _ctrlGuard) = self.ensureAnyConnected(Some(&dirStr)).await?;
         let res = conn
             .request("session/list", json!({}), Some(rpcTimeout))
@@ -1751,6 +1774,107 @@ impl AcpHub {
             sessions: matched,
             hasMore,
         })
+    }
+
+    /// 读日志的供应商（`dsh`）列会话：它没有 `session/load` 回放，也分不出空会话，列表信息全部读会话日志。
+    /// 经管理连接 `session/list`（按目录过滤、翻页）取候选，再按日志挑出有对话内容的；`dsh` 的 `session/list`
+    /// 不含进程里的活动会话，这里把本中枢会话表里该目录的活动会话合并进来。
+    async fn listSessionsFromLog(
+        self: &Arc<Self>,
+        limit: Option<usize>,
+        dirStr: String,
+    ) -> Result<AcpListSessionsResponse, AcpError> {
+        let (conn, ctrlGuard) = self.ensureAnyConnected(Some(&dirStr)).await?;
+        let mut listed: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..maxListPages {
+            let params = match &cursor {
+                Some(next) => json!({ "cwd": dirStr, "cursor": next }),
+                None => json!({ "cwd": dirStr }),
+            };
+            let res = conn
+                .request("session/list", params, Some(rpcTimeout))
+                .await
+                .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?;
+            listed.extend(parseSessionList(&res).into_iter().map(|item| item.sessionId));
+            cursor = res
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|next| !next.is_empty())
+                .map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        drop(ctrlGuard);
+
+        let hidden = self.hiddenSessions.lock().clone();
+        // 本中枢会话表里该目录的活动会话（有对话或正在跑；刚建的空会话不列）：（会话、标题、运行、后台）。
+        let active: Vec<(String, String, bool, bool)> = self
+            .sessions
+            .lock()
+            .values()
+            .filter(|s| {
+                pathsEqual(&s.directory, &dirStr)
+                    && !hidden.contains(&s.sessionId)
+                    && (s.running || s.background || !s.messages.is_empty())
+            })
+            .map(|s| (s.sessionId.clone(), s.title.clone(), s.running, s.background))
+            .collect();
+        let mut seen: HashSet<String> = active.iter().map(|(id, ..)| id.clone()).collect();
+        let ids: Vec<String> = listed
+            .into_iter()
+            .filter(|id| !hidden.contains(id) && seen.insert(id.clone()))
+            .collect();
+
+        let cap = limit.map(|n| n.clamp(1, 200));
+        let task = ids.clone();
+        let (picked, mut hasMore) = tokio::task::spawn_blocking(move || dshLog::selectConversations(&task, cap))
+            .await
+            .map_err(|_| AcpError::badGateway("ACP_LIST_FAILED", "读取 dsh 会话日志的任务被中断"))?;
+        let mut sessions: Vec<AcpSessionSummary> = picked
+            .into_iter()
+            .map(|(index, summary)| AcpSessionSummary {
+                sessionId: ids[index].clone(),
+                cwd: dirStr.clone(),
+                title: summary.title,
+                updatedAt: summary.updatedAt,
+                running: false,
+                background: false,
+            })
+            .collect();
+        for (sessionId, title, running, background) in active {
+            let logged = {
+                let id = sessionId.clone();
+                tokio::task::spawn_blocking(move || dshLog::summary(&id)).await.ok().flatten()
+            };
+            // 回合进行中日志写入有节流，更新时间以「现在」为准。
+            let updatedAt = match &logged {
+                Some(summary) if !running && !background => summary.updatedAt.clone(),
+                _ => dshLog::isoFromMs(nowMs() as i64),
+            };
+            let title = if title.is_empty() {
+                logged.map(|summary| summary.title).unwrap_or_default()
+            } else {
+                title
+            };
+            sessions.push(AcpSessionSummary {
+                sessionId,
+                cwd: dirStr.clone(),
+                title,
+                updatedAt,
+                running,
+                background,
+            });
+        }
+        sessions.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
+        if let Some(cap) = cap
+            && sessions.len() > cap
+        {
+            sessions.truncate(cap);
+            hasMore = true;
+        }
+        Ok(AcpListSessionsResponse { sessions, hasMore })
     }
 
     pub async fn createSession(
@@ -1879,23 +2003,66 @@ impl AcpHub {
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case("resume"));
         self.unhideSession(&sessionId);
-        self.loadSessionOnConn(&conn, &sessionId, &dirStr, useResume)
+        self.loadSessionOnConn(&conn, &sessionId, &dirStr, useResume, true)
             .await
     }
 
+    /// 载入或续接会话。读日志的供应商（`dsh`）没有回放：一律 `session/resume`，历史消息读日志投影得到
+    /// （`refreshHistory` 为真时无条件重新投影，否则只在内存里还没有消息时投影）。
     async fn loadSessionOnConn(
         self: &Arc<Self>,
         conn: &Arc<AcpConnection>,
         sessionId: &str,
         dirStr: &str,
         useResume: bool,
+        refreshHistory: bool,
     ) -> Result<AcpSessionDetail, AcpError> {
         // 若后台列表正好在探测同一会话，先等其 `session/close` 收尾，避免通知路由交错。
         self.waitProbeFinished(sessionId).await;
-        let method = if useResume {
+        let fromLog = self.features.historyLog;
+        let method = if useResume || fromLog {
             "session/resume"
         } else {
             "session/load"
+        };
+
+        // `dsh` 对进程里已经活动的会话再 `session/resume` 会报 `session is already active`：本中枢认为它还绑在
+        // 这条存活连接上（工具包开关变化后需要换注入的情形），先关掉再续接。
+        let activeHere = fromLog
+            && self.sessions.lock().get(sessionId).is_some_and(|s| {
+                s.conn
+                    .as_ref()
+                    .is_some_and(|bound| Arc::ptr_eq(bound, conn) && !bound.isClosed())
+            });
+        if activeHere {
+            let _ = conn
+                .request(
+                    "session/close",
+                    json!({ "sessionId": sessionId }),
+                    Some(Duration::from_secs(10)),
+                )
+                .await;
+        }
+
+        // 读日志投影历史（先于续接：此时日志已落盘，续接又会往里追加）。
+        let projected = if fromLog {
+            let wanted = refreshHistory
+                || self
+                    .sessions
+                    .lock()
+                    .get(sessionId)
+                    .is_none_or(|s| s.messages.is_empty());
+            if wanted {
+                let id = sessionId.to_owned();
+                tokio::task::spawn_blocking(move || dshLog::project(&id))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
         };
 
         // 准备接收 `session/load` 回放的历史通知（回放期间不向外广播增量）。
@@ -1908,7 +2075,7 @@ impl AcpHub {
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
-            if !useResume {
+            if !useResume && !fromLog {
                 entry.messages.clear();
                 entry.plan.clear();
                 entry.focus = None;
@@ -1978,6 +2145,12 @@ impl AcpHub {
             entry.replaying = false;
             entry.loaded = true;
             entry.conn = Some(conn.clone());
+            if let Some(history) = projected {
+                entry.messages = history.messages;
+                if !history.title.is_empty() {
+                    entry.title = history.title;
+                }
+            }
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
@@ -2030,7 +2203,7 @@ impl AcpHub {
                 && (s.running || (s.loaded && !s.replaying))
         });
         if !alreadyLoaded {
-            self.loadSessionOnConn(&conn, sessionId, &directory, false)
+            self.loadSessionOnConn(&conn, sessionId, &directory, false, false)
                 .await?;
         }
         Ok(conn)
@@ -3044,6 +3217,21 @@ impl AcpHub {
                     let _ = conn.respondResult(id, json!({ "outcome": { "outcome": "cancelled" } }));
                     return;
                 };
+                // `dsh` 的授权请求只带 `toolCallId`，工具名与参数在先到的 `tool_call` 通知里：从会话里已有的工具调用补全。
+                if perm.title.is_empty()
+                    && perm.toolName.is_empty()
+                    && let Some(tool) = self
+                        .sessions
+                        .lock()
+                        .get(&perm.sessionId)
+                        .and_then(|state| state.findTool(&perm.toolCallId).cloned())
+                {
+                    perm.toolName = tool.name;
+                    perm.title = tool.title;
+                    perm.kind = tool.kind;
+                    perm.args = tool.args;
+                    perm.diffs = tool.diffs;
+                }
                 // 本会话读过远端不可信内容：去掉「总是允许」类选项，卡片标出提示（`T-D10`）。
                 if self.sessionTainted(&perm.sessionId) {
                     perm.tainted = true;

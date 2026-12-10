@@ -237,7 +237,7 @@ pub struct Control {
     #[cfg(feature = "harness")]
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
     /// 外部 ACP 内核中枢，一个供应商一个：官方 `agy acp` 与 DeepSeek Harness `dsh`。首次使用时创建，应用退出时由
-    /// `shutdownHarness` 关闭。`dsh` 中枢待其供应商实现接入后才会创建，此前路由对 `dsh` 返回 `404 ACP_UNSUPPORTED`。
+    /// `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
     #[cfg(feature = "harness")]
@@ -447,21 +447,21 @@ impl Control {
             .clone()
     }
 
-    /// 取指定供应商的 ACP 中枢（首次使用时创建）；该供应商尚未接入时为 `None`，路由层据此返回 `404 ACP_UNSUPPORTED`。
+    /// 取指定供应商的 ACP 中枢（首次使用时创建）。
     #[cfg(feature = "harness")]
-    pub(crate) fn acpHub(
-        &self,
-        vendor: coda_harness::acp::AcpVendorId,
-    ) -> Option<Arc<coda_harness::acp::AcpHub>> {
+    pub(crate) fn acpHub(&self, vendor: coda_harness::acp::AcpVendorId) -> Arc<coda_harness::acp::AcpHub> {
         use coda_harness::acp::AcpVendorId;
         match vendor {
-            AcpVendorId::Agy => Some(
-                self.harnessAcp
-                    .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
-                    .clone(),
-            ),
-            // 供应商实现（`DshVendor`）下一步接入，届时在这里 `get_or_init` 并装配模型桥。
-            AcpVendorId::Dsh => self.harnessDsh.get().cloned(),
+            AcpVendorId::Agy => self
+                .harnessAcp
+                .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
+                .clone(),
+            AcpVendorId::Dsh => self
+                .harnessDsh
+                .get_or_init(|| {
+                    self.newAcpHub(Arc::new(coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"))))
+                })
+                .clone(),
         }
     }
 

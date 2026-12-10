@@ -1,6 +1,6 @@
 //! ACP 供应商抽象：一个供应商一个 `AcpHub`（`AcpHub::new(.., vendor)`），连接池、会话表、权限回执与事件流各自独立。
 //! 供应商只负责探测、启动参数与专属能力（认证 / 额度等）；ACP 协议与会话管理仍由中枢统一处理。
-//! 设计见 `docs/harnessDshDesign.md` §4.1，现有供应商：官方 `agy`（`agy.rs`）。
+//! 设计见 `docs/harnessDshDesign.md` §4.1，现有供应商：官方 `agy`（`agy.rs`）与 DeepSeek Harness `dsh`（`dsh.rs`）。
 
 use super::AcpError;
 use super::api::AcpSettings;
@@ -121,6 +121,8 @@ pub struct LaunchSpec {
     pub cleanup: Vec<PathBuf>,
     /// 模型桥登记号；进程结束时由 `released` 吊销。
     pub ticket: Option<String>,
+    /// 没有指定工程目录的管理连接用的工作目录（`dsh` 用一个空目录，免得继承到桌面应用自己的当前目录）。
+    pub workDir: Option<PathBuf>,
 }
 
 pub trait AcpVendor: Send + Sync {

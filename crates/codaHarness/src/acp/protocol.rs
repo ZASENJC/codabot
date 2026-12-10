@@ -60,7 +60,7 @@ impl AcpConnection {
         label: &'static str,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<InboundMessage>)> {
         let (process, mut stdoutRx) =
-            ManagedAcpProcess::spawn(&spec.program, &spec.args, &spec.env, cwd)?;
+            ManagedAcpProcess::spawn(&spec.program, &spec.args, &spec.env, cwd.or(spec.workDir.as_deref()))?;
         let process = Arc::new(process);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let conn = Arc::new(Self {

@@ -71,14 +71,25 @@ pub struct QuickOutput {
 }
 
 /// 执行短时只读探测命令（如 `agy --version` / `agy acp --help`），带硬超时与进程组回收。
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn runQuickCommand(binary: &Path, args: &[&str], timeout: Duration) -> io::Result<QuickOutput> {
+    runQuickCommandEnv(binary, args, &[], timeout)
+}
+
+/// 同 [`runQuickCommand`]，并给子进程追加环境变量（后者覆盖默认补齐的 `PATH`，如 `dsh` 需要 `node` 在 `PATH` 上）。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub fn runQuickCommandEnv(
+    binary: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    timeout: Duration,
+) -> io::Result<QuickOutput> {
     let (outRead, outWrite) = io::pipe()?;
     let (errRead, errWrite) = io::pipe()?;
     let mut owned = {
         let mut cmd = Command::new(binary);
         cmd.args(args)
             .env("PATH", augmentedPathEnv())
+            .envs(env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(outWrite)
             .stderr(errWrite);
@@ -136,7 +147,12 @@ pub fn runQuickCommand(binary: &Path, args: &[&str], timeout: Duration) -> io::R
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-pub fn runQuickCommand(_binary: &Path, _args: &[&str], _timeout: Duration) -> io::Result<QuickOutput> {
+pub fn runQuickCommandEnv(
+    _binary: &Path,
+    _args: &[&str],
+    _env: &[(String, String)],
+    _timeout: Duration,
+) -> io::Result<QuickOutput> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "当前平台不支持 ACP 子进程",

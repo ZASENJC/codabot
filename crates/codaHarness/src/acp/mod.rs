@@ -1,4 +1,4 @@
-//! Coda Harness 外部 ACP（Agent Client Protocol）内核中枢（按供应商实例化：官方 `agy acp`，`dsh` 随后接入）。
+//! Coda Harness 外部 ACP（Agent Client Protocol）内核中枢（按供应商实例化：官方 `agy acp` 与 DeepSeek Harness `dsh`）。
 //!
 //! 严格遵循 `docs/harnessAcpDesign.md` 的六条合规红线（`C-1`～`C-6`）：
 //! - 仅调用用户本机未修改的官方 `agy acp` 与公开参数白名单；
@@ -11,6 +11,8 @@
 
 pub mod agy;
 pub mod api;
+pub mod dsh;
+pub mod dshLog;
 pub mod hub;
 pub mod inject;
 pub mod mapper;

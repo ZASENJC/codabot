@@ -212,15 +212,9 @@ fn vendorFromQuery(parts: &Parts) -> Result<AcpVendorId, Fail> {
     }
 }
 
-/// 选中供应商对应的中枢；供应商尚未接入时 `404 ACP_UNSUPPORTED`。
+/// 选中供应商对应的中枢。
 fn selectHub(control: &Control, parts: &Parts) -> Result<Arc<AcpHub>, Fail> {
-    let vendor = vendorFromQuery(parts)?;
-    control.acpHub(vendor).ok_or_else(|| {
-        acpFail(AcpError::unsupported(format!(
-            "{} 内核暂未接入",
-            vendor.displayName()
-        )))
-    })
+    Ok(control.acpHub(vendorFromQuery(parts)?))
 }
 
 pub(super) async fn handle(
