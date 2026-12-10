@@ -53,7 +53,7 @@ function fail(message: string, status: number) {
   return Object.assign(new Error(message), { status });
 }
 
-export function createCloudRelay(identity: CloudIdentity, ticketSecret = "") {
+export function createCloudRelay(identity: CloudIdentity, ticketSecret = "", serverOrigin = "") {
   const ticketKey = /^[a-f0-9]{64}$/i.test(ticketSecret) ? Buffer.from(ticketSecret, "hex") : undefined;
   const ticketAad = Buffer.from("codaRelayTicket");
   const consumedEnters = new Map<string, number>();
@@ -92,7 +92,11 @@ export function createCloudRelay(identity: CloudIdentity, ticketSecret = "") {
       });
       const parsed = metaSchema.safeParse(await response.json());
       const relay = parsed.success ? parsed.data.relay : undefined;
-      const value = relay?.mode === "worker" ? relay.workerOrigin.trim() : "";
+      const value = relay?.mode === "worker"
+        ? relay.workerOrigin.trim().replace(/\/$/, "")
+        : relay?.mode === "server"
+          ? serverOrigin.trim().replace(/\/$/, "")
+          : "";
       if (!response.ok || !isAllowedRelayOrigin(value)) throw new Error("读取接力服务地址失败");
       originCache = { value, at: Date.now() };
       return value;

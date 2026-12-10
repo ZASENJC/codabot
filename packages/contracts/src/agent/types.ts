@@ -94,7 +94,7 @@ export type AgentEvent =
   | ({ type: "workbenchCall"; callId: string; directory: string } & CanvasToolCall)
   | ({ type: "question"; toolCallId: string } & AgentQuestion)
   | { type: "questionSettled"; callId: string; toolCallId?: string; reason: "answered" | "skipped" | "cancelled" | "timedOut" | "interrupted" | "closed"; interruptedBy?: string; taskId?: string }
-  | { type: "error"; message: string; code?: string }
+  | { type: "error"; message: string; code?: string; noCharge?: boolean }
   | { type: "session"; file: string }
   | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[]; link?: { kind: "ask" | "tell"; source: string; hostId?: string }; goalRound?: AgentGoalRound }
   | { type: "statusReply"; id: string; content: string; stepBlockPrefix?: string; speaker?: string; speakerFile?: string; at: string }

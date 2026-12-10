@@ -399,7 +399,8 @@ function trackedFetch(apiKey: string, options: StreamAiOptions, streaming = fals
       : await dispatch(false);
     let reason = "";
     let code: string | undefined;
-    let noCharge = response.headers.get("x-coda-no-charge") === "true" || response.headers.get("x-partner-no-charge") === "true";
+    let noCharge = ["1", "true"].includes(response.headers.get("x-coda-no-charge")?.trim().toLowerCase() ?? "")
+      || ["1", "true"].includes(response.headers.get("x-partner-no-charge")?.trim().toLowerCase() ?? "");
     if (!response.ok) {
       try {
         const reader = response.clone().body?.getReader();
