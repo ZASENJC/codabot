@@ -299,7 +299,7 @@ impl RemoteHub {
         runCycle(self, rt, CycleOptions::landing(true)).await?;
         let pushAll = matches!(initial, Some(SyncInitial::Local | SyncInitial::Merge)) || (initial.is_none() && rt.db.count("WHERE baseSha IS NULL AND pushState='added'") > 0 && rt.db.count("WHERE remoteMtime IS NOT NULL") == 0);
         if pushAll {
-            pushPending(self, rt, SyncTrashReason::Initial).await?;
+            pushPending(self, rt, SyncTrashReason::Initial, None).await?;
         }
         Ok(())
     }

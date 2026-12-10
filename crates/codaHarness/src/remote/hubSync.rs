@@ -55,7 +55,16 @@ impl RemoteHub {
         if self.connections.epoch(&rt.binding().hostId).is_none() {
             return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
         }
-        handoff::handoff(&self.arcSelf()?, &rt, request).await
+        handoff::handoff(&self.arcSelf()?, &rt, request, None).await
+    }
+
+    /// 工具推回入口：在同步屏障内核对主人批准的完整待推回清单与内容指纹。
+    pub async fn handoffApproved(&self, bindingId: &str, request: SyncHandoffRequest, approved: handoff::ApprovedPush) -> Result<SyncHandoffResult, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        if self.connections.epoch(&rt.binding().hostId).is_none() {
+            return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
+        }
+        handoff::handoff(&self.arcSelf()?, &rt, request, Some(approved)).await
     }
 
     pub async fn resolvePause(&self, bindingId: &str, request: SyncResolvePauseRequest) -> Result<SyncStatus, RemoteError> {

@@ -456,7 +456,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **「本机改动未推回」蓝色提醒卡**：待推回非空时出现，按钮「查看」打开详情的待推回页，**「推回远端」** 经同步屏障推送（`handoff to: "remote"`：先把远端改动同步到本机、检查冲突，再推回并核对一致），右上角「暂不推回」收起，待推回数变化时重新出现。
 - **同步屏障**（`vpsSyncHandoff` 与上述按钮共用）：绑定已停止或在等主人确认（熔断、分支切换）时拒绝；否则排他执行一轮完整同步（熔断照常检查，超限即停下等确认）→ `to: "remote"` 时推送待推回 → 双端哈希核对一致；存在未决冲突时返回冲突清单而不覆写。「同步并在本地构建」（§6.11）与远程联调的本地构建（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)）同样先过屏障。
 - **停止记忆**：状态条「停止同步」把用户暂停写进状态库（`meta.userPaused`），重启 Coda、重新连接主机后保持停止（只在界面显示「已停止」，不检测改动）；点「恢复同步」才重新检测。没有被停止的绑定在 Coda 重启或主机重连后自动继续检测（只检测，仍不自动同步），不再有「重新连接后自动恢复」选项。
-- **本地 Harness 与 Agent**：对话里的 Harness / agy 只能经 `vpsSyncHandoff` 显式同步：`to: "local"` 直接执行，`to: "remote"` 每次弹主人授权卡；本机 `write` / `edit` 写镜像目录只会进入待推回，不再申请写者。
+- **本地 Harness 与 Agent**：对话里的 Harness / agy 只能经 `vpsSyncHandoff` 显式同步：`to: "local"` 直接执行，`to: "remote"` 经工具推回时把主人确认过的完整未截断待推回清单与内容指纹（普通文件 ≤ 4 MiB 算 SHA-256，超出退化核对大小/修改时间/可执行位；预览为空时同样传空清单）传入屏障；`pushPending` 在远端未变检查前后逐项核对，一旦对账后新出现待推回、原本为空变为非空或内容变化，拒绝推送并返回 `409 SYNC_PENDING_CHANGED`（工具最多重新预览并弹卡一次）。真人在同步面板点击「推回远端」仍按当前待推回直接推送，无需批准清单。本机 `write` / `edit` 写镜像目录只会进入待推回，不再申请写者。
 
 ### 6.3 三档同步过滤模式（`H-D6`）
 
@@ -639,7 +639,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | `vpsAgentTranscript` | 增量读取原生 TUI 会话自身的会话记录 | `terminalId`、`sinceOffset?`、`limit?`；返回规范化条目（角色、文字、工具调用摘要）与 `nextOffset`，截断并脱敏 | 只读（自动放行）；污点源 |
 | `vpsExec` | 经同一连接非交互执行命令（探测环境、查远端 `git status` 等），不干扰 TUI | `hostId`、`command`、`cwd?`、`timeoutMs?`；返回脱敏截断的 `stdout`、`stderr` 与 `exitCode` | 远端命令执行（同 `shell` 分级，消费一次性 `ApprovedCall`）；命令内容受外传闸门约束；输出为污点源 |
 | `vpsSyncStatus` | 查询绑定状态、待同步的远端改动（`counts.incoming`）与新提交数、待推回、熔断、冲突与待审清单 | `bindingId?` / `directory?` | 只读（自动放行） |
-| `vpsSyncHandoff` | 手动同步（同步屏障）：`to: "local"` 把远端改动同步到本机并核对一致，`to: "remote"`（缺省）再推回本机待推回改动 | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`；存在未决冲突时返回冲突清单而不覆写 | `to: "local"` 按工作区写入过审；推回每次弹主人授权卡，内容受外传闸门约束 |
+| `vpsSyncHandoff` | 手动同步（同步屏障）：`to: "local"` 把远端改动同步到本机并核对一致，`to: "remote"`（缺省）再推回本机待推回改动 | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`（下限 1000ms）；存在未决冲突时返回冲突清单而不覆写；工具路径推回在屏障内核对主人批准清单，不符返回 `SYNC_PENDING_CHANGED` | `to: "local"` 按工作区写入过审；`to: "remote"` 经屏障核对完整批准清单并每次弹卡（最多重弹一次），内容受外传闸门约束 |
 | `vpsWorktreeOpen` | 在来源绑定的远端仓库新建工作树（或打开已有的远端工作树），并在本机主克隆旁建立同名工作树工程与新的同步绑定（§3.4） | `bindingId?` / `directory?`（来源绑定，二选一）、`branch?` / `path?`（二选一）、`base?`；返回新 `bindingId`、`localDirectory`、`remotePath` 与本机检出情况；对话留在原工程，可用 `vpsTerminalOpen` 以 `remotePath` 为 `cwd` 在新分支上工作 | **每次弹授权卡**（说明两端将新建什么）；打开已有远端工作树（`path`）时结果里的分支名取自远端，该次结果计为污点源 |
 | `vpsWorktreeArchive` | 归档工作树工程：停止同步、本机未同步文件与会话并入主工程、删除本机工作树；`scope: "both"` 时远端工作树一并删除（分支与提交两端保留） | `bindingId?` / `directory?`、`scope: "local" \| "both"`、`stashRemote?`；不能归档本对话所在的工程（`ARCHIVE_SELF`）；完成后广播 `sync.worktreeArchived`（`source: "tool"`），界面据此把它移出左侧工程列表 | **每次弹授权卡** |
 | `vpsHostConnect` | 连接或断开已保存的主机 | `hostId`、`action: "connect" \| "disconnect"`；指纹未信任或需要录入凭据时返回 `NEEDS_OWNER`（只由主人在侧边栏处理） | 连接自动放行；断开**每次弹授权卡** |

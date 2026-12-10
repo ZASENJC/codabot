@@ -2,10 +2,17 @@
 //! 这里只做与 `RemoteHub` 交互的取数、拼卡与批准；弹卡、拒绝措辞和工具注册在 `coda-runtime` 一侧。
 //! 文件名来自远端，是攻击者可控文字：展示前统一去掉控制字符并截断。
 
+use super::sync::cycle::kindFrom;
+use super::sync::handoff::{PushEntryStamp, stampForLocal, stampForRow};
 use super::sync::lifecycle::relativeDirectory;
+use super::sync::localScan::statLocal;
+use super::sync::runtime::Incoming;
 use super::syncApi::*;
 use super::{RemoteError, RemoteHub};
 use serde::Serialize;
+use std::collections::HashSet;
+
+pub use super::sync::handoff::ApprovedPush;
 
 /// 状态与冲突列表各自最多回传的条数。
 const listCap: usize = 50;
@@ -17,6 +24,8 @@ const lineChars: usize = 160;
 const nameChars: usize = 200;
 /// 推回清单在卡片上最多逐项列出的路径数。
 const pushListed: usize = 15;
+/// 预览结构体 `files` 展示列表的条目上限（内部批准指纹集 `approved` 不受此上限截断）。
+const previewDisplayMax: usize = 500;
 
 /// 去掉控制字符并截断，防止远端文件名伪造卡片或提示结构。
 pub fn plainName(raw: &str) -> String {
@@ -166,7 +175,7 @@ fn capped<T>(items: Vec<T>, show: impl Fn(T) -> T) -> (Vec<T>, u32) {
 
 // ---------------------------------------------------------------- 推回预览
 
-/// 即将推回远端的本机改动（取自 `pendingChanges`）。
+/// 即将推回远端的本机改动（展示列截至 500 项；`approved` 覆盖全部待推回路径及指纹）。
 #[derive(Clone, Debug)]
 pub struct PushPreview {
     pub bindingId: String,
@@ -178,6 +187,7 @@ pub struct PushPreview {
     /// `files` 中已知大小之和；列表被截断时只是下限。
     pub bytes: u64,
     pub truncated: bool,
+    pub approved: ApprovedPush,
 }
 
 impl PushPreview {
@@ -202,7 +212,7 @@ impl PushPreview {
         )
     }
 
-    /// 授权时已列出的路径集合；推回前用它核对清单是否变大。
+    /// 授权卡参数展示的路径集合（展示列表有条数上限，实际推回前在屏障内按完整 `approved` 指纹清单核对）。
     pub fn pathSet(&self) -> Vec<String> {
         self.files.iter().map(|c| c.relPath.clone()).collect()
     }
@@ -229,37 +239,68 @@ fn byteText(bytes: u64) -> String {
 }
 
 impl RemoteHub {
-    /// 待推回清单；没有待推回改动时返回 `None`（此时交接不会有本机内容离开本机）。
+    /// 待推回清单；没有待推回改动时返回 `None`（此时仍由调用方传入空 [`ApprovedPush`] 以拦截屏障对账后新增的待推回改动）。
     pub async fn pushPreview(&self, bindingId: &str) -> Result<Option<PushPreview>, RemoteError> {
-        let status = self.bindingStatus(bindingId).await?;
-        let pending = self.pendingChanges(bindingId).await?;
-        if pending.pushes.is_empty() && status.counts.pendingPush == 0 {
-            return Ok(None);
-        }
-        let bytes = pending.pushes.iter().filter_map(|c| c.size).sum();
-        let count = status.counts.pendingPush.max(pending.pushes.len() as u32);
-        Ok(Some(PushPreview {
-            bindingId: bindingId.to_owned(),
-            hostAlias: status.hostAlias,
-            remotePath: status.binding.remotePath,
-            files: pending.pushes,
-            count,
-            bytes,
-            truncated: pending.truncated,
-        }))
-    }
-
-    /// 授权之后、推回之前：待推回清单里出现授权时没列出的路径则拒绝（主人没见过的改动不得外传）。
-    pub async fn ensurePushUnchanged(&self, approved: &PushPreview) -> Result<(), RemoteError> {
-        let Some(now) = self.pushPreview(&approved.bindingId).await? else {
-            return Ok(());
-        };
-        let known = approved.pathSet();
-        let unknown = now.files.iter().any(|c| !known.contains(&c.relPath));
-        if unknown || now.count > approved.count {
-            return Err(RemoteError::conflict("CONFLICT", "授权期间本机又有新的待推回改动，请重新发起交接让主人确认最新清单"));
-        }
-        Ok(())
+        let rt = self.runtimeFor(bindingId)?;
+        let status = rt.snapshot();
+        let root = rt.root();
+        let id = bindingId.to_owned();
+        let bothRels: Vec<String> = rt.st.lock().incoming.iter().filter(|(_, kind)| matches!(kind, Incoming::Both { .. })).map(|(rel, _)| rel.clone()).collect();
+        tokio::task::spawn_blocking(move || -> Result<Option<PushPreview>, RemoteError> {
+            let mut pushes = rt.db.pushes()?;
+            pushes.retain(|r| !r.hasConflict());
+            pushes.sort_by(|a, b| a.relPath.cmp(&b.relPath));
+            let listed: HashSet<String> = pushes.iter().map(|r| r.relPath.clone()).collect();
+            let mut changes = Vec::with_capacity(pushes.len() + bothRels.len());
+            let mut approved = ApprovedPush::default();
+            for row in pushes {
+                let Some(stamp) = stampForRow(&root, &row) else {
+                    return Err(RemoteError::new(500, None, "无法计算待推回文件摘要"));
+                };
+                approved.entries.insert(row.relPath.clone(), stamp);
+                changes.push(SyncChange {
+                    size: (row.pushState != "deleted").then_some(row.localSize.unwrap_or(0).max(0) as u64),
+                    kind: kindFrom(Some(&row.pushState)),
+                    at: row.pushAt.unwrap_or(0),
+                    relPath: row.relPath,
+                });
+            }
+            for rel in bothRels {
+                if listed.contains(&rel) {
+                    continue;
+                }
+                let local = statLocal(&root, &rel).map_err(|_| RemoteError::new(500, None, "无法读取待推回文件状态"))?;
+                let existing = rt.db.get(&rel)?;
+                let (kind, stamp) = match &local {
+                    Some(entry) => (SyncChangeKind::Modified, stampForLocal(&root, &rel, entry, existing.as_ref())),
+                    None => (SyncChangeKind::Deleted, Some(PushEntryStamp::Deleted)),
+                };
+                let Some(stamp) = stamp else {
+                    return Err(RemoteError::new(500, None, "无法计算待推回文件摘要"));
+                };
+                approved.entries.insert(rel.clone(), stamp);
+                changes.push(SyncChange { size: local.as_ref().map(|e| e.size), kind, at: local.map_or(0, |e| e.mtimeMs), relPath: rel });
+            }
+            if changes.is_empty() {
+                return Ok(None);
+            }
+            let count = changes.len() as u32;
+            let truncated = changes.len() > previewDisplayMax;
+            changes.truncate(previewDisplayMax);
+            let bytes = changes.iter().filter_map(|c| c.size).sum();
+            Ok(Some(PushPreview {
+                bindingId: id,
+                hostAlias: status.hostAlias,
+                remotePath: status.binding.remotePath,
+                files: changes,
+                count,
+                bytes,
+                truncated,
+                approved,
+            }))
+        })
+        .await
+        .map_err(|_| RemoteError::new(500, None, "待推回清单读取任务异常"))?
     }
 }
 

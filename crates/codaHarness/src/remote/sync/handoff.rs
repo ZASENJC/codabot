@@ -6,17 +6,92 @@ use super::super::{RemoteError, RemoteHub};
 use super::cycle::{CycleOptions, runCycle, toolsFor};
 use super::db::FileRow;
 use super::localScan::{hashEntry, statLocal};
-use super::model::{EntryKind, nowMs};
+use super::model::{Entry, EntryKind, nowMs};
 use super::pack::Progress;
 use super::push::{PushEnv, PushItem, pushItems};
 use super::remoteScan::{hashPaths, statPaths};
 use super::runtime::{Runtime, TransferGuard, TransferInfo};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const handoffDefault: Duration = Duration::from_secs(180);
 const handoffMinMs: u64 = 1000;
+/// 超过此大小的普通文件在推回批准核对中退化为比对元数据（类型、大小、修改时间、可执行位），避免对超大文件重复算全量摘要。
+/// ACT: 常规源码与配置文件均在 4 MiB 以内，超出时仅核对元数据。
+const stampHashMax: u64 = 4 << 20;
+
+/// 主人批准推回时对应单条路径的本机快照指纹，用于在同步屏障内核对清单与内容未被篡改或新增。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PushEntryStamp {
+    Deleted,
+    Present { kind: EntryKind, size: u64, mtimeMs: i64, exec: bool, linkTarget: Option<String>, sha: Option<String> },
+}
+
+impl PushEntryStamp {
+    pub(crate) fn matches(&self, actual: &Self) -> bool {
+        match (self, actual) {
+            (Self::Deleted, Self::Deleted) => true,
+            (
+                Self::Present { kind: ek, size: es, mtimeMs: em, exec: ex, linkTarget: el, sha: esha },
+                Self::Present { kind: ak, size: as_, mtimeMs: am, exec: ax, linkTarget: al, sha: asha },
+            ) => {
+                if ek != ak || es != as_ || ex != ax || el != al {
+                    return false;
+                }
+                if *ek == EntryKind::File {
+                    match (esha, asha) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => em == am,
+                        _ => false,
+                    }
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+/// 工具推回前由主人确认过的完整待推回指纹清单（不透明封装，未截断）；空清单同样受核对以防空快照绕过。
+#[derive(Clone, Debug, Default)]
+pub struct ApprovedPush {
+    pub(crate) entries: HashMap<String, PushEntryStamp>,
+}
+
+pub(crate) fn stampForLocal(root: &Path, rel: &str, entry: &Entry, row: Option<&FileRow>) -> Option<PushEntryStamp> {
+    let exec = if cfg!(unix) { entry.exec() } else { row.is_some_and(|r| r.mode & 0o111 != 0) };
+    let sha = if entry.kind == EntryKind::File && entry.size <= stampHashMax { Some(hashEntry(root, rel, entry)?) } else { None };
+    Some(PushEntryStamp::Present { kind: entry.kind, size: entry.size, mtimeMs: entry.mtimeMs, exec, linkTarget: entry.linkTarget.clone(), sha })
+}
+
+pub(crate) fn stampForRow(root: &Path, row: &FileRow) -> Option<PushEntryStamp> {
+    if row.pushState == "deleted" {
+        return Some(PushEntryStamp::Deleted);
+    }
+    match statLocal(root, &row.relPath) {
+        Ok(Some(entry)) => stampForLocal(root, &row.relPath, &entry, Some(row)),
+        Ok(None) => Some(PushEntryStamp::Deleted),
+        Err(_) => None,
+    }
+}
+
+fn pendingChanged() -> RemoteError {
+    RemoteError::conflict("SYNC_PENDING_CHANGED", "授权期间本机待推回改动已变化，请重新确认最新清单")
+}
+
+fn verifyRowsApproved(root: &Path, rows: &[FileRow], approved: &ApprovedPush) -> Result<(), RemoteError> {
+    for row in rows {
+        let Some(expected) = approved.entries.get(&row.relPath) else { return Err(pendingChanged()) };
+        let Some(actual) = stampForRow(root, row) else { return Err(pendingChanged()) };
+        if !expected.matches(&actual) {
+            return Err(pendingChanged());
+        }
+    }
+    Ok(())
+}
 
 /// 保证同步交接在正常返回、出错、超时或 future 被取消丢弃时都复位占用状态并唤醒检测循环。
 struct HandoffGuard<'a> {
@@ -73,26 +148,70 @@ pub(crate) struct PushReport {
     pub verified: bool,
 }
 
+struct PreparedPush {
+    files: Vec<PushItem>,
+    deletes: Vec<String>,
+    done: Vec<FileRow>,
+}
+
 /// 推回本机全部待推回改动（跳过有冲突的路径）。调用方须持有 `rt.op`。
-pub(crate) async fn pushPending(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reason: SyncTrashReason) -> Result<PushReport, RemoteError> {
+/// 传入 `approved` 时，在 `guardRemoteUnchanged` 前后核对待推回路径与指纹均未超出主人批准清单。
+pub(crate) async fn pushPending(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reason: SyncTrashReason, approved: Option<&ApprovedPush>) -> Result<PushReport, RemoteError> {
     let b = rt.binding();
     let rows: Vec<FileRow> = rt.db.pushes()?.into_iter().filter(|r| !r.hasConflict()).collect();
     if rows.is_empty() {
         return Ok(PushReport { pushed: 0, verified: true });
     }
-    let rows = guardRemoteUnchanged(hub, rt, &b.hostId, &b.remotePath, rows).await?;
     let root = rt.root();
-    let (mut files, mut deletes, mut done) = (Vec::new(), Vec::new(), Vec::new());
-    for row in &rows {
-        match (row.pushState.as_str(), statLocal(&root, &row.relPath).ok().flatten()) {
-            ("deleted", _) | (_, None) => deletes.push(row.relPath.clone()),
-            (_, Some(entry)) => {
-                let exec = if cfg!(unix) { entry.exec() } else { row.mode & 0o111 != 0 };
-                files.push(PushItem { rel: row.relPath.clone(), entry, exec });
-            }
-        }
-        done.push(row.clone());
+    if let Some(ap) = approved {
+        let (checkRoot, checkRows, checkApproved) = (root.clone(), rows.clone(), ap.clone());
+        tokio::task::spawn_blocking(move || verifyRowsApproved(&checkRoot, &checkRows, &checkApproved))
+            .await
+            .map_err(|_| RemoteError::new(500, None, "待推回核对任务异常"))??;
     }
+    let rows = guardRemoteUnchanged(hub, rt, &b.hostId, &b.remotePath, rows).await?;
+    if rows.is_empty() {
+        return Ok(PushReport { pushed: 0, verified: true });
+    }
+    let buildRoot = root.clone();
+    let buildApproved = approved.cloned();
+    let PreparedPush { files, deletes, done } = tokio::task::spawn_blocking(move || -> Result<PreparedPush, RemoteError> {
+        let (mut files, mut deletes, mut done) = (Vec::new(), Vec::new(), Vec::new());
+        for row in rows {
+            let actualStamp = if row.pushState == "deleted" {
+                deletes.push(row.relPath.clone());
+                Some(PushEntryStamp::Deleted)
+            } else {
+                match statLocal(&buildRoot, &row.relPath) {
+                    Ok(Some(entry)) => {
+                        let stamp = stampForLocal(&buildRoot, &row.relPath, &entry, Some(&row));
+                        let exec = if cfg!(unix) { entry.exec() } else { row.mode & 0o111 != 0 };
+                        files.push(PushItem { rel: row.relPath.clone(), entry, exec });
+                        stamp
+                    }
+                    Ok(None) => {
+                        deletes.push(row.relPath.clone());
+                        Some(PushEntryStamp::Deleted)
+                    }
+                    Err(_) if buildApproved.is_some() => return Err(pendingChanged()),
+                    Err(_) => {
+                        deletes.push(row.relPath.clone());
+                        None
+                    }
+                }
+            };
+            if let Some(ap) = &buildApproved {
+                let matched = actualStamp.as_ref().is_some_and(|actual| ap.entries.get(&row.relPath).is_some_and(|expected| expected.matches(actual)));
+                if !matched {
+                    return Err(pendingChanged());
+                }
+            }
+            done.push(row);
+        }
+        Ok(PreparedPush { files, deletes, done })
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "待推回准备任务异常"))??;
     let tools = toolsFor(hub, &b.hostId).await?;
     let progress = Arc::new(Progress::default());
     let bytes: u64 = files.iter().map(|f| f.entry.size).sum();
@@ -169,14 +288,14 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
 }
 
 /// 手动同步（`to: remote` 默认）：暂停检测 → 拉齐远端（先过熔断检查）→ 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复检测。
-pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest) -> Result<SyncHandoffResult, RemoteError> {
+pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest, approved: Option<ApprovedPush>) -> Result<SyncHandoffResult, RemoteError> {
     let started = Instant::now();
     let timeout = request.timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.max(handoffMinMs)));
     if rt.isPaused() {
         return Err(syncPaused());
     }
     let mut guard = HandoffGuard::acquire(rt)?;
-    let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote))).await;
+    let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote), approved.as_ref())).await;
     let mut result = match outcome {
         Ok(r) => {
             guard.completed = true;
@@ -192,7 +311,7 @@ pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     Ok(result)
 }
 
-async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Result<SyncHandoffResult, RemoteError> {
+async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide, approved: Option<&ApprovedPush>) -> Result<SyncHandoffResult, RemoteError> {
     let _op = rt.op.lock().await;
     rt.requestFull();
     let report = runCycle(hub, rt, CycleOptions::landing(false)).await?;
@@ -203,7 +322,7 @@ async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Resul
     let mut pushed = 0;
     let mut verified = report.retry == 0;
     if to == SyncSide::Remote && conflicts.is_empty() {
-        let p = pushPending(hub, rt, SyncTrashReason::Overwrite).await?;
+        let p = pushPending(hub, rt, SyncTrashReason::Overwrite, approved).await?;
         (pushed, verified) = (p.pushed, verified && p.verified);
     }
     verified &= conflicts.is_empty() && verifyPulled(hub, rt, &report.touched).await?;
