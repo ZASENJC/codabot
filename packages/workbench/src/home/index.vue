@@ -1,9 +1,6 @@
 <template>
   <div class="home" :inert="creating || opening || workspaceStore.projectLoadingVisible">
     <h1 class="visuallyHidden">Coda for Work</h1>
-    <div class="homeBackdrop" aria-hidden="true">
-      <bg class="homeTide" />
-    </div>
 
     <div v-if="showTrackSwitch" class="trackSwitch" role="tablist" aria-label="Work 首页视图">
       <button
@@ -249,7 +246,7 @@ const {
   confirmDialog,
   toast,
   startCfDeployGuide,
-  components: { spinnerIcon, actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
+  components: { spinnerIcon, actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu },
 } = useHost();
 
 // 首页双轨显示开关（设置 → 模块 → Coda for Work 设置）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。
@@ -608,15 +605,6 @@ async function createProject(name?: string) {
   background: var(--uiBgApp);
 
   .visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-
-  // 背景始终是字符潮汐，首次进入也一样，不加光晕。
-  .homeBackdrop {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-
-    .homeTide { z-index: 0; }
-  }
 
   .trackSwitch {
     position: absolute;

@@ -32,6 +32,7 @@
 - **四产品共用沉浸式空间图片编辑器（2026-12-09）**：新增 `apps/desktop/web/src/components/ui/imageEditor/`（`index.vue`、`prismaticCanvas.vue`、`taperedSlider.vue`、`editorApi.ts`、`editorPresets.ts`、`editorContext.ts`），统一服务 Coda Bot（会话 Markdown 图片、工作区媒体、图片附件、引用预览与 Coda Cloud 本地编辑）、Coda Harness（会话图片、ACP 草稿图片附件、右栏文件检视图片编辑覆写与远程文件预览）、Coda for Work 画布工作台（`imageNode` / `imageGenerationNode` 全屏打开并回写新建连线节点/宫格切分节点，及项目「库」图片预览编辑）与 Coda for Science（单模型/圆桌会话图片与右栏科研图表预览编辑），由各模块宿主契约经可选 `components.imageEditor` 注入。界面采用当前图片模糊环境背板、直角（`0px`）画布舞台、左侧悬浮工具条滑动圆形高亮与磨砂悬停提示、无边框动态上下羽化遮罩浮动控制栏、展开编辑栏时的 `perspective(1200px) rotateY(-9.5deg)` 空间透视与悬停绘画自动展平、水滴锥形画笔粗细滑杆，以及 AI 编辑生成时的 WebGL 弧形棱镜色散扫光；全部功能项严格对齐项目既有能力——客户端本地能力（画面标记、比例裁切、旋转翻转、宫格切分、缩放平移、撤销重做、复制与导出）与本机工作区 AI 图片能力（描述修改、红区涂抹蒙版局部重绘、8 组光影重打预设/主光轮廓光控制、10 组多角度重拍预设/机位景别焦段控制），线上 Web 与无本地工作区预览自动收起 AI 项仅保留本地编辑；完整适配 `prefers-reduced-motion`、`prefers-reduced-transparency`、D15 无外环焦点与窄屏底部面板。
 - **Harness 与 Science 三栏底板重排（2026-12-09，D71）**：桌面三栏工作区（Coda Harness 与 Coda for Science）取消左栏卡片底色（直接承接 `--uiBgApp` / `macGlass`），中栏与右栏共用一张 `md 16` `bgSurface` 圆角底板（`.workspacePlate`），右栏在共用底板内保留 `6px` 边距并自带 `12px`（`--uiRadiusControl`）圆角分割底板，以轻微明度区隔（浅色叠 `--uiFillSubtle`，深色叠 `70% --uiFillSubtle`）划分检视/远程区与对话舞台；右栏面板头在共用底板内收为 `36px`（`dense` 面板头）使按钮与左/中 `44px` 顶栏贴齐，中栏内嵌卡片（Harness Diff 块与 ACP 卡、Science 回复卡/圆桌席位卡/状态条/席位配置条）改用 `fillSubtle`，底部输入浮岛在 `bgSurface` 上以不透明叠加 `fillSubtle` 保持光云亮起时的清晰轮廓；Harness 顶栏内核滑块改用 `--uiFillDefault` + `--uiSegIndicator`、右栏内嵌代码编辑器与 Diff 卡圆角收为 `sm 8`，Science 右栏文稿工具栏/大纲轨与图表底栏改为透明以融入分割底板。
 - **中性底板 10-bit 色深支持与 `--uiBgSplitPlate`（2026-12-09，D72）**：将 Harness 与 Science 共用的右栏分割底板抽离为 `@coda/tokens` 语义 Token `--uiBgSplitPlate`（浅 `rgba(20,23,29,0.04)` / 深 `rgba(231,233,238,0.035)`；`macGlass` 下浅 `0.045` / 深 `0.0455`），消除组件内 `color-mix(in srgb, ...)` 的 8-bit 混色量化；同时在 `tokens.css`、`autoDark.css`、`main.scss`（`macGlass` 及减弱透明度回退）与 `index.html` 启动底板中，通过 `@supports (color: oklch(0.5 0 0))` 与 `@media (min-color: 10), (color-gamut: p3), (dynamic-range: high)` 为全部中性底板与填充提供 **OKLCH 264° 浮点高色深层**（8-bit sRGB 回退值保持完全一致，10-bit / Display P3 / HDR 显示下消除暗石墨与冷浅灰相邻层级的 8-bit 量化色相偏移与阶梯）；macOS 原生 `macChrome.rs` 底层色膜同步切换为 Display P3 浮点色值与 `RGBA16Float` `CALayer`；`--uiTerminalBg`（xterm 主题解析）与 `.uiPaperSurface`（2D Canvas 小票 PNG 导出）维持 8-bit 兼容写法。
+- **全面下线字符潮汐背景（2026-12-10）**：移除客户端与官网的全部字符潮汐代码与视觉设计（D40 退役），Work 首页、协作空间空态与官网首屏直接承接纯色/通透底面（`--uiBgApp` / `--uiBgCanvas`），官网首屏直接展示 `logoMark.svg` 品牌线稿形象。
 
 ### v2.0（2026-12-02，定稿）
 
@@ -662,12 +663,12 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 ### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 
 实现位于 `packages/workbench/src/home/` 与 `packages/workbench/src/collab/`：
-- **Work 首页（`/work`）**：沿用 v1.2 四角悬浮按钮（`.floatButton` 保留 `scale(1.08)`）、内置固定参数字符潮汐（D40）、零项目雕塑居中创建条（使用重绘后的 `workMark`）与瀑布流「排列」/ 指针跟随「幻灯片」双视图（D32–D35）；顶部玻璃切换胶囊（画布工程 / 协作空间）统一采用 `--uiShadowFloat`；画布项目卡片与协作空间卡片均采用 `bgNode`、统一圆角 `md 16`、零阴影、间距 `16`、悬停上浮 `3` 走 `--uiSpringBouncy`；协作空间轨道顶栏收敛为刷新图标钮 + `secondary`「新建 / 接入」+ `brand`「AI 向导建云空间」三动作，空间删除钮悬停/聚焦显现（触控常驻）；原全局素材库与首页侧栏已于 2026-12-08 移除，改由画布左上菜单的按工程「库」面板取代。
+- **Work 首页（`/work`）**：沿用 v1.2 四角悬浮按钮（`.floatButton` 保留 `scale(1.08)`）、直接承接 `--uiBgApp` 纯色/通透底面（字符潮汐背景已于 2026-12-10 全面下线）、零项目雕塑居中创建条（使用重绘后的 `workMark`）与瀑布流「排列」/ 指针跟随「幻灯片」双视图（D32–D35）；顶部玻璃切换胶囊（画布工程 / 协作空间）统一采用 `--uiShadowFloat`；画布项目卡片与协作空间卡片均采用 `bgNode`、统一圆角 `md 16`、零阴影、间距 `16`、悬停上浮 `3` 走 `--uiSpringBouncy`；协作空间轨道顶栏收敛为刷新图标钮 + `secondary`「新建 / 接入」+ `brand`「AI 向导建云空间」三动作，空间删除钮悬停/聚焦显现（触控常驻）；原全局素材库与首页侧栏已于 2026-12-08 移除，改由画布左上菜单的按工程「库」面板取代。
 - **协作空间（`/workspace`）**：整屏统一继承根部 `--uiBgApp`（与 Bot / Science 一致，`macGlass` 下通透衔接左侧专用切换轨）；左侧导航采用 `md 16` 圆角 `bgSurface` 悬浮停靠面板卡（默认 `248px`，支持 `208–360px` 隐形 `12px` 列宽拖拽手柄与折叠展开，无生硬竖线与底部横线，导览行 `36px`、`gap: 2px`、纯底板高亮、零噪音 `0` 徽章；`≤ 960px` 退化为侧滑抽屉）；右侧主区取消独立空行工具栏，由各模块页唯一单行顶栏右侧统一承接 `Work Agent` 与侧栏展开按钮；全模块淘汰原生 `<select>`（改用 `dropdownMenu` 胶囊/软矩形触发器与分段控件），TODO 看板采用三列自适应均分（零横向滚动条）与列内就地快速连录，在线文档与调研报告正文采用居中限宽 `780px` + `--uiFontProse` 排版，运维知识库采用可折叠高级筛选与 `--uiDiff*` 审稿 Diff，双栏空间设置与冲突弹窗内嵌区使用 `fillSubtle` 避免 `bgElevated` 深色层级倒挂。
 
 ### 11.9 官网
 
-实现位于 `apps/site/`（`codabot.app`），沿用 v1.2 §11.9 全部布局规则（D36–D37：展示字号 `--uiFontHero` / `--uiFontSection`、首屏下载主线与字符潮汐线稿、交流群固定白底二维码），颜色、字体（`Google Sans + MiSans`）与深色（石墨）经 `@coda/tokens` 与客户端完全对齐，大标题句号用 `--uiBrand`，下载与运行按钮独占 `--uiBrandFill`。
+实现位于 `apps/site/`（`codabot.app`），沿用 v1.2 §11.9 全部布局规则（D36–D37：展示字号 `--uiFontHero` / `--uiFontSection`、首屏下载主线与品牌线稿形象、交流群固定白底二维码），颜色、字体（`Google Sans + MiSans`）与深色（石墨）经 `@coda/tokens` 与客户端完全对齐，大标题句号用 `--uiBrand`，下载与运行按钮独占 `--uiBrandFill`。
 
 ### 11.10 设置引导
 
@@ -750,7 +751,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 ### 13.1 共用前端的竖屏布局
 
-沿用 v1.2 §13.1 全部规则：桌面是业务主线，窄屏由 CSS 断点与 `lib/viewport.ts` 驱动；Coda 输入区窄屏重排并保持软键盘贴底、会话不卸载；模型参数共用底部弹层；文件与编辑器使用 Dockview 最大化组切换；字符潮汐在触屏背景限 30fps / 1.5 DPR，后台停绘。
+沿用 v1.2 §13.1 全部规则：桌面是业务主线，窄屏由 CSS 断点与 `lib/viewport.ts` 驱动；Coda 输入区窄屏重排并保持软键盘贴底、会话不卸载；模型参数共用底部弹层；文件与编辑器使用 Dockview 最大化组切换。
 
 ### 13.2 Android 卡牌舞台（MVP，2026-12-07）
 
@@ -858,7 +859,7 @@ Android 不再有独立的列表 / 详情 / 创作多页导航，改为一屏卡
 | D37 | 官网下载主线 | 首屏下载 + 线稿形象，实心主按钮专给下载与运行 |
 | D38 | 固定白纸 | `.uiPaperSurface` 恒定保持浅色暖纸黑字，深色下不变 |
 | D39 | 界面音效 | 只用于实物隐喻一次性动作（小票走纸、撕纸），Web Audio 现场合成 |
-| D40 | 字符潮汐参数 | 删除 8 个调参滑杆，背景固定使用内置默认参数 |
+| D40 | （已下线）字符潮汐背景 | v1.2 曾取消 8 个调参滑杆改用固定参数；2026-12-10 全面下线并移除客户端与官网全部字符潮汐代码与设计 |
 | D41 | 早期深色底色与定位条刻度 | 定位条刻度 `--uiTickIdle` / `--uiTickActive` 保留；深色底由 D43 升级至 Flexoki Black |
 | D42 | 设置引导 | macOS 原生四周渐隐毛玻璃启动字标 + 真实界面高亮引导（现已演进为 §11.10 八步同级毛玻璃悬浮弹窗）+ 墨色继续键 + 品牌模块启用键 |
 | **D43** | 微暖纸白、Flexoki Black 暗底、光学棱线与纯净去线 | 浅色 `#F7F6F4`、深色 Flexoki Black `#100F0F`（BG）/ `#1C1B1A`（950 面板与卡片）/ `#282726`（900 浮层）/ `#CECDC3`（200 护眼正文）；双模式引入 `0.5px` `--uiSurfaceRim`；混色改 `oklch`；**严禁卡片顶沿细线与标题栏下方的装饰分隔细线**（v3.0 色值与棱线由 D57、D60 取代，纯净去线规则保留） |

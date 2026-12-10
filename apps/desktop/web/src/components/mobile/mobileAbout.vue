@@ -43,7 +43,7 @@ import { glyphRamp, loadGlyphFigure, sampleGlyphFigure } from "@/lib/glyphFigure
 import { darkTheme } from "@/stores/settings";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 
-// 手机「关于 Coda」：官网首屏同款的 Coda 线稿字符画（沿用 apps/site 的 glyphTide figure 采样规则；手机不挂 WebGL 潮汐，用 2D 画布静态绘制），
+// 手机「关于 Coda」：Coda 线稿字符画（用 2D 画布静态绘制），
 // 下面是名字与标语，页脚是版本与联系方式。按住页面时字符画与文字持续乱码，松开后逐字归位；减弱动效时不播放。
 const version = String(import.meta.env.appVersion ?? "");
 const qqLink = "https://qm.qq.com/q/HK5GbsHDaK";
@@ -61,7 +61,7 @@ const shown = reactive({ ...texts });
 const glitching = ref(false);
 const art = ref<HTMLCanvasElement>();
 
-// 与官网同一套规则（行高两倍、线条按浓淡从 figureRamp 取字符）；手机画幅小，格宽从官网的 6.5px 缩到 5px 才留得住五官，
+// 行高两倍、线条按浓淡从 glyphRamp 取字符；手机画幅小，格宽用 5px 才留得住五官，
 // 字号 8px 让字符铺满格子，线条才连得起来。乱码时混入经典的“锟斤拷”“烫”“屯”。
 const cellWidth = 5;
 const cellHeight = 10;
