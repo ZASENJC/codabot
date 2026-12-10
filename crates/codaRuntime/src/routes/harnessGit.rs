@@ -391,13 +391,27 @@ fn isConflictPair(x: char, y: char) -> bool {
 
 async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
     let query = queryMap(parts);
-    strictObject(&query, &["directory"])?;
+    strictObject(&query, &["directory", "summaryOnly"])?;
     let directory = text(&query, "directory", 1, 4096)?;
+    let summaryOnly = match query.get("summaryOnly") {
+        None => false,
+        Some(Value::String(s)) => match s.as_str() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => return Err(invalidField("summaryOnly")),
+        },
+        Some(_) => return Err(invalidField("summaryOnly")),
+    };
     let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
 
     let probe = match runGit(
         &root,
-        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-prefix",
+            "--show-toplevel",
+        ],
         16 * 1024,
     )
     .await
@@ -432,6 +446,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
     }
 
     let probeText = String::from_utf8_lossy(&probe.stdout);
+    // 仓库根目录时第 2 行 prefix 为空行，必须严格按行序读取，不可按空白折叠。
     let mut probeLines = probeText.lines();
     let inside = probeLines.next().unwrap_or("").trim() == "true";
     if !inside {
@@ -451,6 +466,63 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
     } else {
         format!("{rawPrefix}/")
     };
+    let rawTop = probeLines.next().unwrap_or("").trim();
+    let repoRoot = if rawTop.is_empty() {
+        None
+    } else if let Some((distro, _)) = coda_core::path::parseWslUncPath(&root)
+        && rawTop.starts_with('/')
+    {
+        Some(
+            wslUncFromPath(&root, &distro, "/", rawTop)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        Some(rawTop.to_owned())
+    };
+
+    if summaryOnly {
+        let (branchName, detached) =
+            match runGit(&root, &["symbolic-ref", "--short", "-q", "HEAD"], 1024).await {
+                Ok(sym) if sym.code == Some(0) => {
+                    let name = String::from_utf8_lossy(&sym.stdout).trim().to_owned();
+                    if name.is_empty() {
+                        ("HEAD".to_owned(), true)
+                    } else {
+                        (name, false)
+                    }
+                }
+                Ok(_) => ("HEAD".to_owned(), true),
+                Err(GitRunError::Timeout) => {
+                    return Err(
+                        TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 状态超时").into(),
+                    );
+                }
+                Err(GitRunError::NotFound) => {
+                    return Ok(Out::Data(json!({
+                        "isRepo": false,
+                        "gitAvailable": false,
+                        "reason": "未检测到 git 命令",
+                        "entries": [],
+                        "totalAdded": 0,
+                        "totalRemoved": 0,
+                    })));
+                }
+                Err(GitRunError::Failed) => return Err(super::unavailable()),
+            };
+        return Ok(Out::Data(json!({
+            "isRepo": true,
+            "gitAvailable": true,
+            "summaryOnly": true,
+            "branch": branchName,
+            "detached": detached,
+            "prefix": prefix,
+            "repoRoot": repoRoot,
+            "totalAdded": 0,
+            "totalRemoved": 0,
+            "entries": [],
+        })));
+    }
 
     let statusOut = runGit(
         &root,
@@ -628,6 +700,7 @@ async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Resu
         "detached": branch.detached,
         "unborn": branch.unborn,
         "prefix": prefix,
+        "repoRoot": repoRoot,
         "truncated": truncated,
         "totalAdded": totalAdded,
         "totalRemoved": totalRemoved,
@@ -1062,28 +1135,22 @@ async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Re
 
     let formatArg =
         "--format=%(HEAD)%00%(refname:short)%00%(refname)%00%(upstream:short)%00%(worktreepath)";
+    let localArgs = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        formatArg,
+        "refs/heads",
+    ];
+    let remoteArgs = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        formatArg,
+        "--count=550",
+        "refs/remotes",
+    ];
     let (localOut, remoteOut) = tokio::try_join!(
-        runGit(
-            &root,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                formatArg,
-                "refs/heads",
-            ],
-            maxBranchesBytes,
-        ),
-        runGit(
-            &root,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                formatArg,
-                "--count=550",
-                "refs/remotes",
-            ],
-            maxBranchesBytes,
-        ),
+        runGit(&root, &localArgs, maxBranchesBytes),
+        runGit(&root, &remoteArgs, maxBranchesBytes),
     )
     .map_err(|err| match err {
         GitRunError::Timeout => {
