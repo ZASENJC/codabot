@@ -3,13 +3,11 @@
 use super::AcpError;
 use super::api::AcpSettings;
 use super::process::runQuickCommand;
+use super::vendor::{AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe};
 use crate::quota::{AccountQuota, classifyAgyUsageError, parseAgyUsageJson};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// ACP `initialize.clientInfo.name`：固定如实申报，严禁伪装白名单 IDE（`C-2`）。
-pub const clientName: &str = "Coda Harness";
 
 const probeTimeout: Duration = Duration::from_secs(6);
 const usageTimeout: Duration = Duration::from_secs(15);
@@ -214,4 +212,84 @@ pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota
             AcpError::badGateway("ACP_USAGE_FAILED", msg)
         }
     })
+}
+
+/// 官方 Antigravity CLI 供应商：探测、白名单参数与额度查询沿用本文件的函数，ACP 协议与会话管理由中枢统一处理。
+pub struct AgyVendor;
+
+impl AcpVendor for AgyVendor {
+    fn id(&self) -> AcpVendorId {
+        AcpVendorId::Agy
+    }
+
+    fn features(&self) -> VendorFeatures {
+        VendorFeatures {
+            replay: true,
+            steering: true,
+            modes: true,
+            plan: true,
+            elicit: true,
+            fork: true,
+            usage: true,
+            auth: true,
+            historyLog: false,
+        }
+    }
+
+    fn probe(&self, settings: &AcpSettings) -> Result<VendorProbe, AcpError> {
+        let binary = resolveAgyBinary(&settings.agyPath)?;
+        let probed = probeAgy(&binary)?;
+        Ok(VendorProbe {
+            binary: probed.binary,
+            version: probed.version,
+            supported: true,
+            verified: Vec::new(),
+        })
+    }
+
+    fn launch<'a>(
+        &'a self,
+        probe: &'a VendorProbe,
+        settings: &'a AcpSettings,
+        _cwd: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<LaunchSpec, AcpError>> {
+        Box::pin(async move {
+            let args = buildPublicArgs(settings);
+            Ok(LaunchSpec {
+                program: probe.binary.clone(),
+                displayArgs: args.clone(),
+                args,
+                env: Vec::new(),
+                cleanup: Vec::new(),
+                ticket: None,
+            })
+        })
+    }
+
+    fn configuredPath<'a>(&self, settings: &'a AcpSettings) -> &'a str {
+        &settings.agyPath
+    }
+
+    fn previewArgs(&self, settings: &AcpSettings) -> Vec<String> {
+        buildPublicArgs(settings)
+    }
+
+    fn restartsOn(&self, before: &AcpSettings, after: &AcpSettings) -> bool {
+        after.agyPath != before.agyPath
+            || after.sandbox != before.sandbox
+            || after.fullAccess != before.fullAccess
+    }
+
+    fn fetchUsage(
+        &self,
+        settings: &AcpSettings,
+        knownBinary: Option<PathBuf>,
+        tier: Option<String>,
+    ) -> Result<AccountQuota, AcpError> {
+        let binary = match knownBinary {
+            Some(path) if path.is_file() => path,
+            _ => resolveAgyBinary(&settings.agyPath)?,
+        };
+        fetchAgyUsage(&binary, tier)
+    }
 }

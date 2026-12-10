@@ -1,4 +1,4 @@
-//! Coda Harness 外部 ACP（Agent Client Protocol）内核中枢（首期适配官方 `agy acp`）。
+//! Coda Harness 外部 ACP（Agent Client Protocol）内核中枢（按供应商实例化：官方 `agy acp`，`dsh` 随后接入）。
 //!
 //! 严格遵循 `docs/harnessAcpDesign.md` 的六条合规红线（`C-1`～`C-6`）：
 //! - 仅调用用户本机未修改的官方 `agy acp` 与公开参数白名单；
@@ -16,9 +16,13 @@ pub mod inject;
 pub mod mapper;
 pub mod process;
 pub mod protocol;
+pub mod vendor;
 
 pub use hub::AcpHub;
 pub use inject::{InjectOptions, InjectedServer, McpInjector};
+pub use vendor::{
+    AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, clientName,
+};
 
 /// ACP 中枢错误，映射到原生路由 `{ code, data: { code }, message }` 信封。
 #[derive(Debug, Clone)]
@@ -41,6 +45,15 @@ impl AcpError {
         Self {
             status: 401,
             code: Some("ACP_AUTH_REQUIRED"),
+            message: message.into(),
+        }
+    }
+
+    /// 当前供应商不支持的操作（`dsh` 的额度、认证、分叉与提问等）。
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            status: 404,
+            code: Some("ACP_UNSUPPORTED"),
             message: message.into(),
         }
     }

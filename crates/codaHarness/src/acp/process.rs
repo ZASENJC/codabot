@@ -1,5 +1,5 @@
 //! ACP 子进程跨平台托管：复用 `coda_core::supervisor::processGroup`（Unix 守护进程组 / Windows Job Object），
-//! 确保桌面退出或异常崩溃时不遗留僵尸 `agy` 进程（`A-D3`）。
+//! 确保桌面退出或异常崩溃时不遗留僵尸 ACP 内核进程（`A-D3`）。
 
 use super::agy::augmentedPathEnv;
 use parking_lot::Mutex;
@@ -143,7 +143,7 @@ pub fn runQuickCommand(_binary: &Path, _args: &[&str], _timeout: Duration) -> io
     ))
 }
 
-/// 常驻 `agy acp` 托管进程：行级 JSON-RPC `stdin`/`stdout` 与有界 `stderr` 环形缓冲。
+/// 常驻 ACP 内核托管进程：行级 JSON-RPC `stdin`/`stdout` 与有界 `stderr` 环形缓冲。
 pub struct ManagedAcpProcess {
     stdinTx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     stderrTail: Arc<Mutex<Vec<u8>>>,
@@ -157,6 +157,7 @@ impl ManagedAcpProcess {
     pub fn spawn(
         binary: &Path,
         args: &[String],
+        env: &[(String, String)],
         cwd: Option<&Path>,
     ) -> io::Result<(Self, mpsc::UnboundedReceiver<String>)> {
         let (childIn, mut hostIn) = io::pipe()?;
@@ -167,6 +168,7 @@ impl ManagedAcpProcess {
             let mut cmd = Command::new(binary);
             cmd.args(args)
                 .env("PATH", augmentedPathEnv())
+                .envs(env.iter().map(|(key, value)| (key, value)))
                 .stdin(childIn)
                 .stdout(childOut)
                 .stderr(childErr);
@@ -244,6 +246,7 @@ impl ManagedAcpProcess {
     pub fn spawn(
         _binary: &Path,
         _args: &[String],
+        _env: &[(String, String)],
         _cwd: Option<&Path>,
     ) -> io::Result<(Self, mpsc::UnboundedReceiver<String>)> {
         Err(io::Error::new(
