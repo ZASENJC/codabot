@@ -54,7 +54,14 @@ impl BindingStore {
     fn write(&self, list: &[SyncBinding]) -> Result<(), RemoteError> {
         let fail = |_| RemoteError::new(500, None, "无法写入同步绑定索引");
         std::fs::create_dir_all(&self.root).map_err(fail)?;
-        let bytes = serde_json::to_vec_pretty(&IndexFile { version: 1, bindings: list.to_vec() }).map_err(|_| RemoteError::new(500, None, "无法序列化同步绑定索引"))?;
+        let mut value = serde_json::to_value(IndexFile { version: 1, bindings: list.to_vec() }).map_err(|_| RemoteError::new(500, None, "无法序列化同步绑定索引"))?;
+        // 2026-12-10 之前的版本读索引时 `delivery` 是必填字段，缺了整份索引读不出来；照旧写一个常量，退回旧版本时绑定不丢（新版读入时忽略）
+        if let Some(bindings) = value.get_mut("bindings").and_then(serde_json::Value::as_array_mut) {
+            for binding in bindings.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                binding.insert("delivery".to_owned(), serde_json::Value::from("mirror"));
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|_| RemoteError::new(500, None, "无法序列化同步绑定索引"))?;
         let temp = self.root.join(format!("index.json.{}.tmp", uuid::Uuid::new_v4().simple()));
         std::fs::write(&temp, bytes).map_err(fail)?;
         std::fs::rename(&temp, self.root.join("index.json")).map_err(|e| {

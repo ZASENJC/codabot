@@ -328,7 +328,6 @@ import { agentBadge, agentName } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
-import { resumeBinding } from "./sync/syncApi";
 import { switchBlocked, useWorktreeSwitch } from "./sync/worktreeSwitch";
 import { normalizePath, samePath } from "./sync/syncFormat";
 import { orderKey, saveOrder, sortTerminals } from "./terminalOrder";
@@ -466,16 +465,12 @@ watch([session.pendingAddHost, session.loaded], ([pending, loaded]) => {
   addIfNothingToImport();
 }, { immediate: true });
 
-// 项目切换器「连接 <主机> 并恢复同步」：选中该主机、连接成功后恢复其同步绑定。
+// 顶栏「连接主机」：选中该主机并连接。连上后同步引擎自动继续检测改动；主人停止过的同步保持停止，不在这里恢复。
 watch(syncStore.pendingConnectHostId, async target => {
   if (!target) return;
   syncStore.pendingConnectHostId.value = "";
   session.selectHost(target);
   if (session.hostStates.value[target]?.status !== "connected") await connector.connect(target);
-  if (session.hostStates.value[target]?.status !== "connected") return;
-  for (const item of syncStore.forHost(target)) {
-    if (item.state === "paused" || item.state === "offline") void resumeBinding(item.binding.bindingId).then(syncStore.apply).catch(() => {});
-  }
 }, { immediate: true });
 
 // 新加的主机直接选中；编辑已有主机不改变当前选择（可能编辑的是下拉里别的主机）。

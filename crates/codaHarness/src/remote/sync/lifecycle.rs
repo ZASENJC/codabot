@@ -81,21 +81,18 @@ impl RemoteHub {
         super::worktree::restoreKnown(&rt);
         if userPaused {
             rt.st.lock().userPaused = true;
-            rt.st.lock().pause = Some(userPause("已暂停"));
+            rt.st.lock().pause = Some(userPause("已停止同步"));
             rt.st.lock().state = SyncState::Paused;
         }
         Some(rt)
     }
 
+    /// 启动时恢复：主人停止过的绑定保持停止（记在状态库），其余照常检测改动（检测只登记，不落盘）。
     async fn resumeOnStart(self: &Arc<Self>, rt: &Arc<Runtime>) {
         if let Ok(host) = self.hosts.get(&rt.binding().hostId).await {
             *rt.alias.lock() = host.alias;
         }
         if rt.st.lock().userPaused {
-            return;
-        }
-        if !rt.binding().autoResume {
-            rt.setPause(userPause("应用重启后需手动继续同步"));
             return;
         }
         let _ = self.activate(rt).await;
@@ -104,13 +101,12 @@ impl RemoteHub {
     async fn onPoolEvent(self: &Arc<Self>, event: PoolEvent) {
         match event {
             PoolEvent::Connected { hostId } => {
+                // 重新连接后继续检测；主人停止过的与目录被占用的保持原样，等主人处理
                 for rt in self.sync.forHost(&hostId) {
-                    if rt.st.lock().userPaused || rt.isPaused() && rt.st.lock().pause.as_ref().is_some_and(|p| p.kind == SyncPauseKind::Lock) {
+                    if rt.st.lock().userPaused || rt.st.lock().pause.as_ref().is_some_and(|p| p.kind == SyncPauseKind::Lock) {
                         continue;
                     }
-                    if rt.binding().autoResume { let _ = self.activate(&rt).await; } else if rt.lock.lock().is_some() {
-                        rt.setPause(userPause("连接已恢复，点击继续同步"));
-                    }
+                    let _ = self.activate(&rt).await;
                 }
             }
             PoolEvent::Lost { hostId, .. } | PoolEvent::Disconnected { hostId } => {
@@ -124,7 +120,8 @@ impl RemoteHub {
         }
     }
 
-    /// 持锁并（主机已连接时）启动检测与对账；主机未连接则显示离线，连上后自动继续。
+    /// 持锁并（主机已连接时）启动检测循环；主机未连接则显示离线，连上后自动继续检测。
+    /// 熔断、分支切换等待主人确认的停顿保留（检测循环停顿期间跳过，答复后接着检测），只清掉停止与占用。
     pub(crate) async fn activate(self: &Arc<Self>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
         self.lockBinding(rt)?;
         let hostId = rt.binding().hostId;
@@ -132,11 +129,13 @@ impl RemoteHub {
             rt.setState(SyncState::Offline);
             return Ok(());
         }
-        if rt.st.lock().pause.as_ref().is_some_and(|p| p.kind != SyncPauseKind::User && p.kind != SyncPauseKind::Lock) {
-            return Ok(());
+        let waiting = rt.st.lock().pause.as_ref().is_some_and(|p| p.kind != SyncPauseKind::User && p.kind != SyncPauseKind::Lock);
+        if waiting {
+            rt.setState(SyncState::Paused);
+        } else {
+            rt.clearPause();
+            rt.setState(SyncState::Idle);
         }
-        rt.clearPause();
-        rt.setState(SyncState::Idle);
         loops::start(self, rt);
         Ok(())
     }
@@ -155,14 +154,14 @@ impl RemoteHub {
                 Err(locked(holder))
             }
             // 目录不见了或暂时访问不到（重启后外接盘未挂载、目录被移走、系统未授权）属于环境问题：
-            // 停在可见的暂停卡上说明原因，用户处理后点「继续同步」重试，不当作内部错误。
+            // 停在可见的暂停卡上说明原因，用户处理后点「恢复同步」重试，不当作内部错误。
             Err(SyncBindingLockError::DirectoryMissing) => {
-                let message = format!("本机目录不存在：{}。恢复该目录后点「继续同步」，或删除这条同步绑定", rt.root().display());
+                let message = format!("本机目录不存在：{}。恢复该目录后点「恢复同步」，或删除这条同步绑定", rt.root().display());
                 rt.setPause(lockPause(message.clone()));
                 Err(RemoteError::conflict("LOCAL_MISSING", message))
             }
             Err(SyncBindingLockError::Unavailable { detail }) => {
-                let message = format!("无法取得同步绑定锁（{detail}），处理后点「继续同步」重试");
+                let message = format!("无法取得同步绑定锁（{detail}），处理后点「恢复同步」重试");
                 rt.setPause(lockPause(message.clone()));
                 Err(RemoteError::conflict("BINDING_LOCK_UNAVAILABLE", message))
             }
@@ -238,10 +237,7 @@ impl RemoteHub {
             landing: input.landing,
             filter: input.filter.clone(),
             limits: input.limits.clone().unwrap_or_default(),
-            delivery: SyncDelivery::Mirror,
-            writer: SyncSide::Remote,
             buildPresets: normalizePresets(input.buildPresets),
-            autoResume: input.autoResume,
             createdAt: nowMs(),
             repoRoot: origin.as_ref().map(|o| o.remoteMain.clone()),
             worktreeOf: origin,
@@ -277,7 +273,7 @@ impl RemoteHub {
         Ok(input.initial.or(alignable.then_some(SyncInitial::Git)))
     }
 
-    /// 首次初始化：按所选方向做第一轮对账，必要时推回，随后启动持续同步。
+    /// 首次初始化：按所选方向做第一轮对账（开启同步即主人确认的一次同步），必要时推回，随后只检测改动。
     async fn runInitial(self: &Arc<Self>, rt: &Arc<Runtime>, initial: Option<SyncInitial>) {
         let result = self.initialRound(rt, initial).await;
         match result {
@@ -300,7 +296,7 @@ impl RemoteHub {
             Some(SyncInitial::Local) => Some(SyncSide::Local),
             _ => None,
         };
-        runCycle(self, rt, CycleOptions { forceHeads: true, ignoreBurst: true }).await?;
+        runCycle(self, rt, CycleOptions::landing(true)).await?;
         let pushAll = matches!(initial, Some(SyncInitial::Local | SyncInitial::Merge)) || (initial.is_none() && rt.db.count("WHERE baseSha IS NULL AND pushState='added'") > 0 && rt.db.count("WHERE remoteMtime IS NOT NULL") == 0);
         if pushAll {
             pushPending(self, rt, SyncTrashReason::Initial).await?;
@@ -318,7 +314,7 @@ impl RemoteHub {
             rt.db.metaSet(super::gitTrust::trustHeadKey, &head.commit);
         }
         rt.requestFull();
-        runCycle(self, rt, CycleOptions { forceHeads: true, ignoreBurst: true }).await?;
+        runCycle(self, rt, CycleOptions::landing(true)).await?;
         if plan.is_some_and(|p| p.follow) {
             let _ = super::worktree::follow(self, rt).await;
             {
@@ -333,9 +329,6 @@ impl RemoteHub {
 
     pub(crate) async fn updateBindingImpl(self: &Arc<Self>, bindingId: &str, patch: SyncBindingPatch) -> Result<SyncStatus, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
-        if let Some(delivery) = patch.delivery {
-            super::writer::switchDelivery(self, &rt, delivery).await?;
-        }
         let mut binding = rt.binding();
         let filterChanged = patch.filter.is_some();
         if let Some(filter) = patch.filter {
@@ -347,9 +340,6 @@ impl RemoteHub {
         }
         if let Some(presets) = patch.buildPresets {
             binding.buildPresets = normalizePresets(presets);
-        }
-        if let Some(auto) = patch.autoResume {
-            binding.autoResume = auto;
         }
         self.sync.store.put(binding.clone())?;
         *rt.binding.lock() = binding;
@@ -395,7 +385,7 @@ impl RemoteHub {
             st.userPaused = true;
             st.transfer = None;
         }
-        rt.setPause(userPause("已手动暂停"));
+        rt.setPause(userPause("已停止同步"));
         drop(guard);
         Ok(rt.snapshot())
     }

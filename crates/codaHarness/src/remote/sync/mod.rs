@@ -1,12 +1,11 @@
-//! 工作树镜像同步引擎（设计 §3.1～§3.3、§6）：绑定存储与状态库、规则集、本机与远端检测、
-//! 打包传输与落盘、熔断与待审、回收目录、同步屏障与历史回流。对外只经 [`RemoteHub`](super::RemoteHub) 的同步方法暴露。
+//! 工作树镜像同步引擎（设计 §3.1～§3.3、§6）：绑定存储与状态库、规则集、本机与远端检测（只登记改动，不自动落盘）、
+//! 手动同步的打包传输与落盘、熔断与待审、回收目录与历史回流。对外只经 [`RemoteHub`](super::RemoteHub) 的同步方法暴露。
 
 pub(crate) mod base;
 pub(crate) mod classify;
 pub(crate) mod conflictOrigin;
 pub(crate) mod cycle;
 pub(crate) mod db;
-pub(crate) mod deferral;
 pub(crate) mod gitAlign;
 pub(crate) mod gitLocal;
 pub(crate) mod gitTrust;
@@ -14,7 +13,6 @@ pub(crate) mod handoff;
 pub(crate) mod heads;
 pub(crate) mod history;
 pub(crate) mod landing;
-pub(crate) mod live;
 pub(crate) mod lifecycle;
 pub(crate) mod localScan;
 pub(crate) mod localWatch;
@@ -35,7 +33,6 @@ pub(crate) mod store;
 pub(crate) mod trash;
 pub(crate) mod worktree;
 pub(crate) mod worktreeProject;
-pub(crate) mod writer;
 
 use super::RemoteHub;
 use parking_lot::{Mutex, RwLock};
@@ -100,7 +97,7 @@ impl SyncHub {
         self.all().into_iter().filter(|rt| rt.binding.lock().hostId == hostId).collect()
     }
 
-    /// 尚未做完的远端改动检查：立即触发一次（见 [`RemoteHub::nudgeSync`]）。
+    /// 立即检查一次远端改动（只更新待同步列表，见 [`RemoteHub::nudgeSync`]）。
     pub(crate) fn nudge(&self, hostId: &str) {
         for rt in self.forHost(hostId) {
             rt.nudge.notify_one();

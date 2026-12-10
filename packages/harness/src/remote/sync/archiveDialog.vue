@@ -84,7 +84,7 @@ const blockedText = computed(() => {
   if (!value) return "";
   if (session.hostStates.value[value.binding.hostId]?.status !== "connected") return `需要先连接主机 ${hostAlias.value}：归档前要核对两端已同步。`;
   const parts: string[] = [];
-  if (value.counts.pendingPush && value.binding.delivery !== "live") parts.push(`${value.counts.pendingPush} 个本机改动未推回远端`);
+  if (value.counts.pendingPush) parts.push(`${value.counts.pendingPush} 个本机改动未推回远端`);
   if (value.counts.conflicts) parts.push(`${value.counts.conflicts} 个冲突未解决`);
   if (value.counts.pendingReview) parts.push(`${value.counts.pendingReview} 个待审改动`);
   if (parts.length) return `还有${parts.join("、")}，请先处理再归档。`;

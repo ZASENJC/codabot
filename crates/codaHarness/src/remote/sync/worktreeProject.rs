@@ -11,7 +11,6 @@ use super::super::{RemoteError, RemoteHub};
 use super::cycle::{CycleOptions, runCycle};
 use super::db::FileRow;
 use super::gitLocal;
-use super::handoff::pushPending;
 use super::history::fetchRemoteRef;
 use super::localScan::entryOf;
 use super::model::nowMs;
@@ -273,7 +272,6 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
         // 本机是刚检出的同一提交：以远端为准补齐远端未提交的改动，内容相同的文件只比摘要不传输
         initial: Some(SyncInitial::Remote),
         buildPresets: b.buildPresets.clone(),
-        autoResume: b.autoResume,
     };
     let status = match hub.createBindingWith(input, Some(origin)).await {
         Ok(status) => status,
@@ -507,9 +505,6 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         }
         if let Some(pause) = rt.st.lock().pause.as_ref().filter(|p| p.kind != SyncPauseKind::Head) {
             return Err(RemoteError::conflict("SYNC_PAUSED", format!("同步暂停中（{}），请先处理再归档", pause.message)));
-        }
-        if alive && super::live::isLive(rt) && rt.db.count("WHERE pushState<>'none' AND conflictState='none'") > 0 {
-            pushPending(hub, rt, SyncTrashReason::Overwrite).await?;
         }
         if let Some(message) = archiveBlocked(&rt.snapshot().counts) {
             return Err(RemoteError::conflict("ARCHIVE_BLOCKED", message));

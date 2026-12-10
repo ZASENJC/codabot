@@ -1,4 +1,5 @@
-//! 推回与同步屏障（设计 §6.2）：本机待推回改动经远端暂存区就位；`handoff` 依次拉齐远端、检测冲突、推回、核对两端摘要。
+//! 手动同步与推回（设计 §6.2）：`handoff` 是唯一落地远端改动的入口（「同步到本机」「推回远端」「同步并在本地构建」与
+//! `vpsSyncHandoff`），依次拉齐远端、检测冲突、（`to=remote` 时）推回、核对两端摘要；本机待推回改动经远端暂存区就位。
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
@@ -17,11 +18,11 @@ use std::time::{Duration, Instant};
 const handoffDefault: Duration = Duration::from_secs(180);
 
 pub(crate) fn syncPaused() -> RemoteError {
-    RemoteError::conflict("SYNC_PAUSED", "同步已暂停（熔断或分支切换），请先在同步面板处理后再交接")
+    RemoteError::conflict("SYNC_PAUSED", "同步已停止，或在等主人确认（改动过多、分支切换），请先在同步提示里处理")
 }
 
 pub(crate) fn syncBusy() -> RemoteError {
-    RemoteError::conflict("SYNC_BUSY", "另一次同步交接正在进行")
+    RemoteError::conflict("SYNC_BUSY", "另一次同步正在进行")
 }
 
 /// 推回结果：已推数量与摘要核对是否一致。
@@ -126,7 +127,7 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
     Ok(verified)
 }
 
-/// 同步屏障（`to: remote` 默认）：暂停新事件 → 拉齐远端 → 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复。
+/// 手动同步（`to: remote` 默认）：暂停检测 → 拉齐远端（先过熔断检查）→ 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复检测。
 pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest) -> Result<SyncHandoffResult, RemoteError> {
     let started = Instant::now();
     let timeout = request.timeoutMs.map_or(handoffDefault, Duration::from_millis);
@@ -145,21 +146,16 @@ pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     rt.wake.notify_one();
     let mut result = match outcome {
         Ok(r) => r?,
-        Err(_) => return Err(RemoteError::new(504, None, "同步交接超时")),
+        Err(_) => return Err(RemoteError::new(504, None, "同步超时")),
     };
     result.durationMs = started.elapsed().as_millis() as u64;
     Ok(result)
 }
 
 async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Result<SyncHandoffResult, RemoteError> {
-    if super::live::isLive(rt) {
-        return super::writer::liveBarrier(hub, rt, to).await;
-    }
     let _op = rt.op.lock().await;
-    // 显式同步屏障同样放行因本机回合读过而延迟的落盘，否则「先拉齐再构建」永远核对不一致（设计 §6.5 第 6 项）
-    let _bypass = rt.deferral.bypass();
     rt.requestFull();
-    let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: false }).await?;
+    let report = runCycle(hub, rt, CycleOptions::landing(false)).await?;
     if report.paused || rt.isPaused() {
         return Err(syncPaused());
     }
@@ -171,7 +167,7 @@ async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Resul
         (pushed, verified) = (p.pushed, verified && p.verified);
     }
     verified &= conflicts.is_empty() && verifyPulled(hub, rt, &report.touched).await?;
-    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0, writer: rt.binding.lock().writer })
+    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0 })
 }
 
 /// 核对本轮拉取的文件两端摘要一致。

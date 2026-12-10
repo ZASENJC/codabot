@@ -63,7 +63,6 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
     }
     if let Some(hub) = hub.upgrade() {
         hub.convTails.forget(term.terminalId());
-        hub.noteTerminalGone(&term);
     }
 }
 
@@ -156,14 +155,10 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
     let before = term.agentView().state;
     let (recognized, frameSeq, mut nextWait, hasBox, screenTitle) = observeNow(term);
     if before == AgentState::Working && term.agentView().state == AgentState::Idle {
-        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次同步（设计 §6.5 第 3 步）
+        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次远端改动（设计 §6.5 第 3 步）
         hub.nudgeSync(term.hostId());
     }
     let now = term.agentView().state;
-    if before != now && (before == AgentState::Working || now == AgentState::Working) {
-        // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
-        hub.noteTerminalWorking(term, now == AgentState::Working);
-    }
     let adapter = term.agentView().adapter;
     applyScreenTitle(hub, term, hasBox, screenTitle.as_deref());
     if before != now && adapter != Adapter::Generic {

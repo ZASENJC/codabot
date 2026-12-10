@@ -315,12 +315,12 @@
                 v-if="reconnectTarget"
                 type="button"
                 class="reconnectCapsule"
-                :aria-label="`连接 ${reconnectTarget.hostAlias} 并恢复同步`"
-                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停；点击连接并恢复同步`"
+                :aria-label="`连接 ${reconnectTarget.hostAlias}`"
+                :title="`${reconnectTarget.hostAlias} 未连接，连上后才能检测和同步两端改动；点击连接（停止过的同步保持停止）`"
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
                 <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
-                <span>连接并恢复同步</span>
+                <span>连接主机</span>
               </button>
 
               <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；Antigravity 段常驻，支持本机 ACP 与远程 TUI 切换，远程 Claude Code 段常驻），
@@ -720,12 +720,6 @@
                     :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
                     <icon-cloud :size="12" aria-hidden="true" />
                     <span class="mirrorHost">{{ mirrorOf(item.directory)?.hostAlias }}</span>
-                    <span
-                      v-if="writerOf(item.directory)"
-                      class="writerTag"
-                      :title="`实时双向同步，当前${writerOf(item.directory)}`">
-                      {{ writerOf(item.directory) }}
-                    </span>
                     <span class="mirrorDot" :data-tone="toneOf(item.directory)" :title="toneText(item.directory)" aria-hidden="true" />
                   </span>
                   <span class="recentPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
@@ -850,7 +844,7 @@ import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./r
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
-import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
+import { normalizePath, samePath, stateLabel, syncTone, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
@@ -2018,24 +2012,18 @@ const toneOf = (directory: string): SyncTone => {
   // 主机未连接时同步引擎可能还没来得及上报离线，这里按连接状态兜底显示灰点。
   return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? syncTone(mirror) : "offline";
 };
-const toneText = (directory: string) => toneTexts[toneOf(directory)];
-const writerOf = (directory: string) => {
+const toneText = (directory: string) => {
   const mirror = mirrorOf(directory);
-  return mirror ? writerText(mirror) : "";
+  return mirror ? stateLabel(mirror, toneOf(directory)) : "未连接";
 };
 const currentMirrorTitle = computed(() => {
   const mirror = currentMirror.value;
   if (!mirror) return "";
-  const writer = writerOf(currentDirectory.value);
-  return [
-    `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}`,
-    writer ? `实时双向同步，当前${writer}` : "",
-    toneText(currentDirectory.value),
-  ].filter(Boolean).join("\n");
+  return `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}\n${toneText(currentDirectory.value)}`;
 });
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
-  for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
+  for (const tone of ["error", "paused", "attention", "transferring", "pending"] as const) if (tones.includes(tone)) return tone;
   return tones.length ? (tones.includes("synced") ? "synced" : "offline") : "";
 });
 const reconnectTarget = computed(() => {
@@ -4849,7 +4837,6 @@ onBeforeUnmount(() => {
     white-space: nowrap;
 
     svg,
-    .writerTag,
     .mirrorDot {
       flex-shrink: 0;
     }
@@ -4920,15 +4907,6 @@ onBeforeUnmount(() => {
     }
   }
 
-  .writerTag {
-    padding: 0 var(--uiSpace4);
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontCaption);
-    white-space: nowrap;
-  }
-
   .mirrorDot {
     display: inline-block;
     flex-shrink: 0;
@@ -4944,6 +4922,7 @@ onBeforeUnmount(() => {
     }
 
     &[data-tone="synced"] { background: var(--uiSuccessIcon); }
+    &[data-tone="pending"],
     &[data-tone="transferring"] { background: var(--uiInfoIcon); }
     &[data-tone="attention"] { background: var(--uiWarningIcon); }
     &[data-tone="paused"] { background: var(--uiTextSecondary); }

@@ -52,6 +52,8 @@ pub struct BindingReport {
     pub transfer: Option<SyncTransfer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lastSyncAt: Option<i64>,
+    /// 远端有、本机 git 还没跟上的提交数。
+    pub newRemoteCommits: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub reviews: Vec<SyncReviewItem>,
@@ -142,6 +144,7 @@ impl RemoteHub {
             counts: status.counts,
             transfer: status.transfer,
             lastSyncAt: status.lastSyncAt,
+            newRemoteCommits: status.newRemoteCommits,
             error: status.error,
             reviews,
             reviewsMore,

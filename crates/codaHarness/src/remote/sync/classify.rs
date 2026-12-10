@@ -22,12 +22,17 @@ impl View {
     }
 
     pub(crate) fn covers(&self, rel: &str) -> bool {
-        self.coverage.iter().any(|c| c.is_empty() || rel == c || rel.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        covered(&self.coverage, rel)
     }
 
     pub(crate) fn isFull(&self) -> bool {
         self.coverage.iter().any(String::is_empty)
     }
+}
+
+/// `rel` 是否落在覆盖范围内：空串表示整树，其余为路径本身或其下的路径。
+pub(crate) fn covered(coverage: &[String], rel: &str) -> bool {
+    coverage.iter().any(|c| c.is_empty() || rel == c || rel.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
 pub(crate) enum Decision {
