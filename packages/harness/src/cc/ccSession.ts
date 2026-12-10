@@ -756,31 +756,106 @@ export function createCcStore(remote: RemoteSession) {
     },
   );
 
-  // 重启 Coda 后受管 tmux 会话还在远端：主机连上时按索引里的会话名自动接回（每个会话本次运行只试一次；
-  // 本次运行里接入过的不再自动接回，主人在右栏手动断开的不会弹回来），接回后由后端认领（§6.2）。
+  // 重启 Coda 后受管 tmux 会话还在远端：主机连上时按索引里的会话名自动接回（成功或远端会话已不在时记为已处理，
+  // 手动断开的不弹回；其余临时失败有限次指数退避重试，最终失败提示一次，断线重连后复位重试配额），接回后由后端认领（§6.2）。
   // 只接回索引里没有认领到终端的会话：刚新建的会话已带终端号，但终端列表可能还没刷新到，不能当成要接回（否则同一个
-  // tmux 会话会被接成两个一模一样的标签）。远端会话已不在时记下，之后不再尝试，会话照常留在历史里。
+  // tmux 会话会被接成两个一模一样的标签）。
+  const maxReattachRetries = 3;
+  const reattachBaseDelayMs = 1000;
+  let disposed = false;
   const reattachSeen = new Set<string>();
+  const reattachInFlight = new Set<string>();
+  const reattachAttempts = new Map<string, number>();
+  const reattachExhausted = new Set<string>();
+  const reattachTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearReattachRetry(sessionId: string) {
+    const timer = reattachTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      reattachTimers.delete(sessionId);
+    }
+    reattachAttempts.delete(sessionId);
+    reattachExhausted.delete(sessionId);
+  }
+
+  function attemptReattach(sessionId: string) {
+    if (disposed || !remote.loaded.value) return;
+    const current = sessions.value.find(item => item.sessionId === sessionId);
+    if (!current || !current.tmuxSession || reattachSeen.has(sessionId) || reattachExhausted.has(sessionId) || reattachInFlight.has(sessionId)) return;
+    if (current.terminalId || terminalOf(current)) {
+      reattachSeen.add(sessionId);
+      clearReattachRetry(sessionId);
+      return;
+    }
+    if (remote.hostStates.value[current.hostId]?.status !== "connected") {
+      clearReattachRetry(sessionId);
+      return;
+    }
+    if (remote.terminals.value.some(t => t.hostId === current.hostId && t.sessionName === current.tmuxSession)) return;
+    if (sessions.value.some(other => (reattachSeen.has(other.sessionId) || reattachInFlight.has(other.sessionId)) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
+    reattachInFlight.add(sessionId);
+    void api
+      .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
+      .then(terminal => {
+        reattachInFlight.delete(sessionId);
+        if (disposed) return;
+        reattachSeen.add(sessionId);
+        clearReattachRetry(sessionId);
+        remote.upsertTerminal(terminal);
+        void load();
+      })
+      .catch(error => {
+        reattachInFlight.delete(sessionId);
+        if (disposed) return;
+        if (api.errorCode(error) === "SESSION_NOT_FOUND") {
+          reattachSeen.add(sessionId);
+          clearReattachRetry(sessionId);
+          current.tmuxSession = undefined;
+          void api.patchCcSession(sessionId, { ended: true }).catch(() => undefined);
+          return;
+        }
+        const latest = sessions.value.find(item => item.sessionId === sessionId);
+        if (!latest || !latest.tmuxSession || latest.terminalId || terminalOf(latest)) {
+          clearReattachRetry(sessionId);
+          return;
+        }
+        if (remote.hostStates.value[latest.hostId]?.status !== "connected") {
+          clearReattachRetry(sessionId);
+          return;
+        }
+        const retries = (reattachAttempts.get(sessionId) ?? 0) + 1;
+        if (retries <= maxReattachRetries) {
+          reattachAttempts.set(sessionId, retries);
+          const delay = reattachBaseDelayMs * 2 ** (retries - 1);
+          const timer = setTimeout(() => {
+            reattachTimers.delete(sessionId);
+            attemptReattach(sessionId);
+          }, delay);
+          reattachTimers.set(sessionId, timer);
+        } else {
+          clearReattachRetry(sessionId);
+          reattachExhausted.add(sessionId);
+          toast.warning(`自动接回「${title(latest)}」失败：${api.errorMessage(error, "请在右栏手动接入")}`);
+        }
+      });
+  }
+
   watch(
     () => [sessions.value, remote.hostStates.value, remote.terminals.value, remote.loaded.value] as const,
     () => {
-      if (!remote.loaded.value) return;
+      if (disposed || !remote.loaded.value) return;
       for (const item of sessions.value) {
-        if (item.terminalId || terminalOf(item)) reattachSeen.add(item.sessionId);
-        if (!item.tmuxSession || reattachSeen.has(item.sessionId)) continue;
+        if (item.terminalId || terminalOf(item)) {
+          reattachSeen.add(item.sessionId);
+          clearReattachRetry(item.sessionId);
+          continue;
+        }
+        if (!item.tmuxSession || reattachSeen.has(item.sessionId) || reattachExhausted.has(item.sessionId) || reattachInFlight.has(item.sessionId) || reattachTimers.has(item.sessionId)) continue;
         if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
         if (remote.terminals.value.some(t => t.hostId === item.hostId && t.sessionName === item.tmuxSession)) continue;
-        if (sessions.value.some(other => reattachSeen.has(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
-        reattachSeen.add(item.sessionId);
-        void api
-          .openTerminal({ hostId: item.hostId, launch: sessionAdapter(item) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
-          .then(terminal => {
-            remote.upsertTerminal(terminal);
-            void load();
-          })
-          .catch(error => {
-            if (api.errorCode(error) === "SESSION_NOT_FOUND") void api.patchCcSession(item.sessionId, { ended: true }).catch(() => undefined);
-          });
+        if (sessions.value.some(other => (reattachSeen.has(other.sessionId) || reattachInFlight.has(other.sessionId)) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
+        attemptReattach(item.sessionId);
       }
     },
   );
@@ -924,6 +999,11 @@ export function createCcStore(remote: RemoteSession) {
           hostConnectEpoch.set(hostId, (hostConnectEpoch.get(hostId) ?? 0) + 1);
         } else {
           scheduler.cancelHost(hostId);
+          for (const item of sessions.value) {
+            if (item.hostId === hostId && !reattachSeen.has(item.sessionId)) {
+              clearReattachRetry(item.sessionId);
+            }
+          }
           for (const key of Array.from(fetchedLimitByTarget.keys())) {
             if (key.startsWith(`${hostId}|`)) fetchedLimitByTarget.delete(key);
           }
@@ -1081,6 +1161,10 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function dispose() {
+    disposed = true;
+    for (const timer of reattachTimers.values()) clearTimeout(timer);
+    reattachTimers.clear();
+    reattachInFlight.clear();
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = undefined;
@@ -1896,6 +1980,9 @@ export function createCcStore(remote: RemoteSession) {
     }
     removeDiscovered(sessionId);
     dropTps(sessionId);
+    clearReattachRetry(sessionId);
+    reattachInFlight.delete(sessionId);
+    reattachSeen.delete(sessionId);
     pendingFirst.delete(sessionId);
     delete startPhases[sessionId];
     sendingKeys.delete(sessionId);
