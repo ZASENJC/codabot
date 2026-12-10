@@ -455,6 +455,7 @@
                 :store="activeAcpStore"
                 :slashActions="sessionSlashActions"
                 @openFile="onOpenFileFromAcp"
+                @openSettings="openSettingsPanel"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
@@ -780,7 +781,7 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <settings v-if="appMode === 'harness'" v-model="settingsVisible" />
+    <settings v-if="appMode === 'harness'" v-model="settingsVisible" :panel="settingsPanel" />
   </main>
 </template>
 
@@ -1188,10 +1189,13 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-// 账号额度只有 agy 与远程 TUI 内核有，dsh 没有。
-const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() =>
-  activeKernel.value === "codacli" || activeKernel.value === "acp:dsh" ? null : activeKernel.value,
-);
+// 账号额度只有 agy 与远程 TUI 内核有，dsh 没有；本机 ACP 内核还要看状态里的 `vendorFeatures.usage`。
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() => {
+  const kernel = activeKernel.value;
+  if (kernel === "codacli" || kernel === "acp:dsh") return null;
+  if (kernel === "acp:agy" && acpStore.features.value.usage === false) return null;
+  return kernel;
+});
 const activeQuotaHostId = computed(() => {
   if (!isRemoteTuiKernel(activeKernel.value)) return "";
   if (ccStore.activeSession.value?.hostId) return ccStore.activeSession.value.hostId;
@@ -1281,6 +1285,15 @@ const agentVisible = ref(true);
 const searchModalVisible = ref(false);
 const searchModalRef = ref<InstanceType<typeof harnessSearchModal>>();
 const settingsVisible = ref(false);
+// 从会话里的入口（如 DeepSeek Harness 的「登录 Coda 账号」「去设置添加供应商」）打开设置时要切到的分类；关闭后清掉，免得下次手动打开也跳栏。
+const settingsPanel = ref<string>();
+function openSettingsPanel(panel: string) {
+  settingsPanel.value = panel;
+  settingsVisible.value = true;
+}
+watch(settingsVisible, visible => {
+  if (!visible) settingsPanel.value = undefined;
+});
 const activeRecentDirectory = ref<string | null>(null);
 const subAgentsVisible = ref(false);
 const editingTitle = ref(false);

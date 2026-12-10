@@ -56,6 +56,10 @@ export function createAcpApi(vendor: AcpVendor) {
     setAcpConfigOption: (sessionId: string, configId: string, value: string) =>
       req<AcpSetConfigResponse>("POST", sessionPath(sessionId, "config"), { configId, value }),
 
+    // 让后端重算该会话的模型目录（`dsh` 的 Coda 模型随登录与供应商变化）；结果经 `acp.session.updated` 推回，非 `dsh` 返回 404。
+    refreshAcpModels: (sessionId: string) =>
+      req<{ ok: true }>("POST", sessionPath(sessionId, "models/refresh"), {}),
+
     sendAcpPrompt: (sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) =>
       req<AcpPromptResponse>("POST", sessionPath(sessionId, "prompt"), { text, attachments }),
 
