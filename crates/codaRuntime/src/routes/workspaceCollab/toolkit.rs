@@ -176,24 +176,19 @@ fn events(hub: &Arc<WorkspaceHub>) -> Out {
                     (guard, rx, heartbeat, None, approvals),
                 ));
             }
-            loop {
-                tokio::select! {
-                    _ = heartbeat.tick() => {
-                        return Some((Ok(Bytes::from_static(b": keepalive\n\n")), (guard, rx, heartbeat, None, approvals)));
+            let chunk = tokio::select! {
+                _ = heartbeat.tick() => Bytes::from_static(b": keepalive\n\n"),
+                next = rx.recv() => match next {
+                    Ok(frame) => Bytes::from(format!("data: {frame}\n\n")),
+                    // 页面读得慢、事件被挤掉时补发一帧当前快照，页面以快照为准，不漏卡也不留已撤的卡。
+                    Err(RecvError::Lagged(_)) => {
+                        let frame = json!({ "type": "snapshot", "approvals": approvals.list() });
+                        Bytes::from(format!("data: {frame}\n\n"))
                     }
-                    next = rx.recv() => match next {
-                        Ok(frame) => {
-                            return Some((Ok(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None, approvals)));
-                        }
-                        // 页面读得慢、事件被挤掉时补发一帧当前快照，页面以快照为准，不漏卡也不留已撤的卡。
-                        Err(RecvError::Lagged(_)) => {
-                            let frame = json!({ "type": "snapshot", "approvals": approvals.list() });
-                            return Some((Ok(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None, approvals)));
-                        }
-                        Err(RecvError::Closed) => return None,
-                    }
-                }
-            }
+                    Err(RecvError::Closed) => return None,
+                },
+            };
+            Some((Ok(chunk), (guard, rx, heartbeat, None, approvals)))
         },
     );
     let mut response = Response::new(Body::from_stream(stream));
