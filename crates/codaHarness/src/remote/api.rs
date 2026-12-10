@@ -502,6 +502,12 @@ pub struct Subscribe {
     /// 订阅中栏会话（会话记录增量与实时层）的终端（设计 harnessTermViewDesign §4.3）。
     #[serde(default)]
     pub conversation: Vec<String>,
+    /// 显式要求对已在订阅集内的终端重发 `term.snapshot`。
+    #[serde(default)]
+    pub resync: Vec<String>,
+    /// 前端单调递增的订阅请求序号；用于丢弃乱序到达的旧请求。
+    #[serde(default)]
+    pub seq: Option<u64>,
 }
 
 /// 受管 tmux 会话。

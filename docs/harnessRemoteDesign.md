@@ -271,7 +271,7 @@ flowchart TB
 
 回环网关只提供 HTTP/1.1（`crates/codaCore/src/gateway.rs`），WebView 对同一主机最多 6 个并发连接；若每个终端一条流，加上同步事件与对话流，开到第 4–5 个终端时输入请求会排队。因此：
 
-- **一条流承载全部事件**：每个页面只开 `GET /api/harness/remote/events`。前端以 `fetch` 流读取（可带宿主请求头，不用 `EventSource`），首个事件返回 `streamId`；`POST /api/harness/remote/events/:streamId/subscribe`（`{ terminals: string[], sync: boolean }`）增减订阅。事件类型：
+- **一条流承载全部事件**：每个页面只开 `GET /api/harness/remote/events`。前端以 `fetch` 流读取（可带宿主请求头，不用 `EventSource`），首个事件返回 `streamId`；`POST /api/harness/remote/events/:streamId/subscribe`（`{ terminals: string[], sync: boolean, conversation?: string[], resync?: string[], seq?: number }`）原子更新订阅，服务端按单调 `seq` 丢弃乱序过期请求并对新订阅或命中 `resync` 的已订阅终端补发 `term.snapshot`，前端丢弃过期意向并在临时失败时有限次指数退避重试。事件类型：
   - `term.snapshot`：整屏快照（`vt100` `contents_formatted()` 与光标、模式状态），订阅或重连时先发；
   - `term.output`：`seq` + base64 原始字节，约 16ms 合批；
   - `term.state`：适配器状态、控制权、尺寸；

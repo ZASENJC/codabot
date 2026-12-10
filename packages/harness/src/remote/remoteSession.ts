@@ -27,6 +27,7 @@ export type RemotePanelView = "terminal" | "files";
 const reconnectMaxMs = 10_000;
 const verifyDebounceMs = 800;
 const uploadDoneKeepMs = 4000;
+const subRetryDelaysMs = [250, 750, 2000];
 
 /** 单个终端的一次上传进度（`percent` 为 0–100）。 */
 export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
@@ -85,14 +86,18 @@ export function createRemoteSession() {
 
   const feeds = new Map<string, TerminalFeed>();
   const wanted = new Set<string>();
+  const pendingResync = new Set<string>();
   // 中栏 CC 会话订阅（设计 harnessTermViewDesign §4.3）：与终端画面订阅分开，中栏看会话不必挂终端视图。
   const conversations = new Map<string, ConversationFeed>();
   let streamId = "";
   let lastSubKey = "";
+  let subSeq = 0;
+  let latestIntentId = 0;
   let hasConnected = false;
   let refreshing: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let pushTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let backoff = 500;
 
   function applyHostList(list: { hosts: HarnessRemoteHost[]; states: HarnessRemoteHostState[] }) {
@@ -438,10 +443,23 @@ export function createRemoteSession() {
       }
       streamId = "";
       lastSubKey = "";
+      latestIntentId += 1;
+      clearSubTimers();
       streamOnline.value = false;
       if (signal.aborted) return;
       await sleep(backoff, signal);
       backoff = Math.min(backoff * 2, reconnectMaxMs);
+    }
+  }
+
+  function clearSubTimers() {
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = undefined;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
     }
   }
 
@@ -459,7 +477,8 @@ export function createRemoteSession() {
     controller = undefined;
     window.removeEventListener("online", verifyConnections);
     document.removeEventListener("visibilitychange", onVisibility);
-    if (pushTimer) clearTimeout(pushTimer);
+    latestIntentId += 1;
+    clearSubTimers();
     if (verifyTimer) clearTimeout(verifyTimer);
     streamId = "";
     lastSubKey = "";
@@ -467,28 +486,55 @@ export function createRemoteSession() {
     streamOnline.value = false;
   }
 
-  // 合并同一时刻的多次订阅变化，按同流去重后下发当前终端与中栏订阅集合。
+  // 合并同一时刻的多次订阅变化，按同流去重并附带单调序号后下发当前终端与中栏订阅集合。
   function pushSubscription(force = false) {
     if (force) lastSubKey = "";
-    if (pushTimer) clearTimeout(pushTimer);
-    pushTimer = setTimeout(async () => {
+    clearSubTimers();
+    const intentId = ++latestIntentId;
+    pushTimer = setTimeout(() => {
       pushTimer = undefined;
-      if (!streamId) return;
-      const terminalIds = [...wanted];
-      const conversationIds = [...conversations.keys()];
-      const key = `${streamId}|${terminalIds.join(",")}|${conversationIds.join(",")}`;
-      if (key === lastSubKey) return;
-      lastSubKey = key;
-      try {
-        await api.subscribeEvents(streamId, { terminals: terminalIds, conversation: conversationIds, sync: true });
-      } catch {
-        // 发送失败时清掉缓存键，下次变化或重连后会重新下发。
-        if (lastSubKey === key) lastSubKey = "";
-      }
+      void flushSubscription(intentId, 0);
     }, 0);
   }
 
-  function resubscribe() {
+  async function flushSubscription(intentId: number, attempt: number) {
+    const activeStreamId = streamId;
+    if (intentId !== latestIntentId || !activeStreamId) return;
+    const terminalIds = [...wanted];
+    const conversationIds = [...conversations.keys()];
+    const resyncIds = [...pendingResync].filter(id => wanted.has(id));
+    const key = `${activeStreamId}|${terminalIds.join(",")}|${conversationIds.join(",")}`;
+    if (key === lastSubKey && !resyncIds.length) return;
+    const seq = ++subSeq;
+    try {
+      await api.subscribeEvents(activeStreamId, {
+        terminals: terminalIds,
+        conversation: conversationIds,
+        sync: true,
+        resync: resyncIds.length ? resyncIds : undefined,
+        seq,
+      });
+      if (intentId !== latestIntentId || streamId !== activeStreamId) return;
+      lastSubKey = key;
+      for (const id of resyncIds) pendingResync.delete(id);
+    } catch (error) {
+      if (intentId !== latestIntentId || streamId !== activeStreamId) return;
+      if (lastSubKey === key) lastSubKey = "";
+      if (api.errorCode(error) === "STREAM_NOT_FOUND" || attempt >= subRetryDelaysMs.length) return;
+      const delay = subRetryDelaysMs[attempt]!;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        void flushSubscription(intentId, attempt + 1);
+      }, delay);
+    }
+  }
+
+  function resubscribe(terminalId?: string) {
+    if (terminalId) {
+      if (wanted.has(terminalId)) pendingResync.add(terminalId);
+    } else {
+      for (const id of wanted) pendingResync.add(id);
+    }
     pushSubscription(true);
   }
 
@@ -496,11 +542,13 @@ export function createRemoteSession() {
   function attachTerminal(terminalId: string, feed: TerminalFeed) {
     feeds.set(terminalId, feed);
     wanted.add(terminalId);
+    pendingResync.add(terminalId);
     pushSubscription();
     return () => {
       if (feeds.get(terminalId) !== feed) return;
       feeds.delete(terminalId);
       wanted.delete(terminalId);
+      pendingResync.delete(terminalId);
       pushSubscription();
     };
   }

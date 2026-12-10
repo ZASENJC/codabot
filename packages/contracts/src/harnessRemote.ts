@@ -457,6 +457,10 @@ export interface HarnessRemoteSubscribe {
   sync: boolean;
   /** 订阅中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立，至多 16 个（设计 harnessTermViewDesign §4.3）。 */
   conversation?: string[];
+  /** 显式要求服务端对已在订阅集内的终端重新发送 `term.snapshot`（视图挂载或输出缺口重同步时使用）。 */
+  resync?: string[];
+  /** 前端单调递增的订阅请求序号；服务端丢弃不大于已应用序号的乱序旧请求。 */
+  seq?: number;
 }
 
 /**

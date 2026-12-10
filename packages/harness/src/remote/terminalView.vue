@@ -309,7 +309,7 @@ function applyTheme() {
 function requestResync() {
   if (awaitingSnapshot) return;
   awaitingSnapshot = true;
-  session.resubscribe();
+  session.resubscribe(props.terminal.terminalId);
 }
 
 function onFeed(event: TerminalFeedEvent) {

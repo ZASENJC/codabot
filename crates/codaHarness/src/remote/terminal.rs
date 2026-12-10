@@ -1071,17 +1071,19 @@ impl TerminalRegistry {
         Ok(())
     }
 
-    /// 替换某条流的终端订阅集；新增的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
-    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
-        let added = self.streams.setTerminals(streamId, &request.terminals, request.sync)?;
-        self.streams.setConversation(streamId, &request.conversation)?;
-        for id in added {
+    /// 替换某条流的终端订阅集与中栏订阅集；新增或要求重同步的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
+    /// 若请求因序号过期而被丢弃则返回 `Ok(false)`。
+    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<bool, RemoteError> {
+        let Some(needSnapshot) = self.streams.applySubscribe(streamId, &request)? else {
+            return Ok(false);
+        };
+        for id in needSnapshot {
             match self.find(&id) {
                 Some(term) => term.attachStream(streamId),
                 None => self.streams.dropSubscription(streamId, &id),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// 关闭全部终端（应用退出）。
