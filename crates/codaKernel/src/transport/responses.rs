@@ -33,7 +33,10 @@ impl DesktopModelTransport {
         for block in blocks {
             match block {
                 Block::Text { text } => {
-                    items.push(json!({"role":"assistant","content":self.scrub(text)}))
+                    let t = self.scrub(text);
+                    if !t.is_empty() {
+                        items.push(json!({"role":"assistant","content":t}));
+                    }
                 }
                 Block::Thinking { .. } => (),
                 Block::ToolCall { call } => {
@@ -58,6 +61,9 @@ impl DesktopModelTransport {
                 ensure!(index <= items.len(), "思考项与工具历史不匹配");
                 items.insert(index, item);
             }
+        }
+        if items.is_empty() {
+            items.push(json!({"role":"assistant","content":"（无正文）"}));
         }
         Ok(items)
     }

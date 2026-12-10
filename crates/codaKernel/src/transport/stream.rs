@@ -171,6 +171,18 @@ fn nativeUsage(v: &Value, previous: &mut Option<Usage>) -> Result<()> {
     Ok(())
 }
 
+fn signedReplayIndex(blocks: &[Block], signedCount: usize) -> usize {
+    // 编码时会跳过 Thinking 与空文本块，记录签名块位置时须同步扣除它们以免插入错位。
+    blocks
+        .iter()
+        .filter(|b| {
+            !matches!(b, Block::Thinking { .. })
+                && !matches!(b, Block::Text { text } if text.is_empty())
+        })
+        .count()
+        + signedCount
+}
+
 impl DesktopModelTransport {
     pub(super) async fn messagesReply(
         &self,
@@ -217,8 +229,9 @@ impl DesktopModelTransport {
                             )
                         }
                         "redacted_thinking" => {
+                            let replayIndex = signedReplayIndex(&blocks, signed.len());
                             signed.push((
-                                position as usize,
+                                replayIndex,
                                 json!({"type":"redacted_thinking","data":field(b,"data")?}),
                             ));
                             NativeBlock::Redacted
@@ -272,8 +285,9 @@ impl DesktopModelTransport {
                             let Some(Block::Thinking { text }) = blocks.last() else {
                                 bail!("思考块缺失")
                             };
+                            let replayIndex = signedReplayIndex(&blocks, signed.len());
                             signed.push((
-                                position as usize,
+                                replayIndex,
                                 json!({"type":"thinking","thinking":text,"signature":signature}),
                             ));
                         }

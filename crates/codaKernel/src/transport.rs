@@ -821,10 +821,12 @@ impl DesktopModelTransport {
             match block {
                 Block::Text { text: raw } => {
                     let t = self.scrub(raw);
-                    if self.anthropic() {
-                        parts.push(json!({"type":"text","text":t}));
-                    } else {
-                        text.push_str(&t);
+                    if !t.is_empty() {
+                        if self.anthropic() {
+                            parts.push(json!({"type":"text","text":t}));
+                        } else {
+                            text.push_str(&t);
+                        }
                     }
                 }
                 Block::ToolCall { call } => {
@@ -862,7 +864,13 @@ impl DesktopModelTransport {
                     parts.insert(index, block);
                 }
             }
+            if parts.is_empty() {
+                parts.push(json!({"type":"text","text":"（无正文）"}));
+            }
             return Ok(json!({"role":"assistant","content":parts}));
+        }
+        if text.is_empty() && calls.is_empty() {
+            text.push_str("（无正文）");
         }
         let mut msg = json!({"role":"assistant","content":text});
         if !calls.is_empty() {
