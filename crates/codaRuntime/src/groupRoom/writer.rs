@@ -15,6 +15,7 @@ use crate::history::{
     },
 };
 use anyhow::{Context, Result};
+use coda_core::lease::Leases;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::{
@@ -25,6 +26,7 @@ use std::{
 };
 
 pub const idleCloseTimeout: Duration = Duration::from_secs(30);
+const leaseRenewInterval: Duration = Duration::from_secs(30);
 /// 锚定上下文窗口默认保留条数与触发前移阈值（§4.3.2：20–30 条锚定，超 40 条整体前移一档保护缓存）。
 pub const defaultWindowSize: usize = 25;
 pub const windowShiftThreshold: usize = 40;
@@ -80,6 +82,7 @@ impl RoomEntry {
 struct OpenLog {
     history: History,
     lastUsed: Instant,
+    lastClaimed: Instant,
     latestSeq: u64,
     entries: Vec<RoomEntry>,
     seqToIdx: HashMap<u64, usize>,
@@ -182,9 +185,11 @@ impl OpenLog {
         }
 
         let windowAnchorIdx = entries.len().saturating_sub(defaultWindowSize);
+        let now = Instant::now();
         let mut open = Self {
             history,
-            lastUsed: Instant::now(),
+            lastUsed: now,
+            lastClaimed: now,
             latestSeq: maxSeq,
             entries,
             seqToIdx: HashMap::new(),
@@ -228,12 +233,20 @@ impl RoomLogWriter {
         }
     }
 
+    fn claimLease(&self) -> Result<()> {
+        Leases::open(&self.botsHome, &self.sessionClient)
+            .and_then(|lease| lease.claim())
+            .map_err(|e| anyhow::anyhow!("无法获取群聊工作区租约：{e}"))?;
+        Ok(())
+    }
+
     fn ensureOpen<'a>(&self, guard: &'a mut Option<OpenLog>) -> Result<&'a mut OpenLog> {
         if guard.is_none() {
             let dirStr = self
                 .botsHome
                 .to_str()
                 .context("群聊工作区路径无效")?;
+            self.claimLease()?;
             let dir = HistoryDirectory::open(dirStr, ".agent/sessions", &self.sessionClient)
                 .map_err(|e| anyhow::anyhow!("无法打开群聊会话目录：{}", e.0))?;
             let history = dir
@@ -249,6 +262,10 @@ impl RoomLogWriter {
             *guard = Some(loaded);
         }
         let open = guard.as_mut().context("群聊日志未打开")?;
+        if open.lastClaimed.elapsed() >= leaseRenewInterval {
+            self.claimLease()?;
+            open.lastClaimed = Instant::now();
+        }
         open.lastUsed = Instant::now();
         Ok(open)
     }
