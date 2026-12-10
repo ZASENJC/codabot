@@ -664,6 +664,7 @@ impl Drop for SpawnGuard {
 }
 
 const maxHistoryProbes: usize = 512;
+const maxSessionLoadLocks: usize = 256;
 /// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
 const maxListPages: usize = 20;
 const maxHiddenSessions: usize = 512;
@@ -730,6 +731,8 @@ pub struct AcpHub {
     usageCache: Mutex<Option<AccountQuota>>,
     /// 串行化额度刷新请求，避免连点同时拉起多个 `agy usage` 子进程。
     usageLock: tokio::sync::Mutex<()>,
+    /// 按 `sessionId` 串行化打开、就绪检查与关闭操作，防止并发重复回放、授权覆盖与 `dsh` 误关在途会话。
+    sessionLoadLocks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// `dsh` 模型路由插件的进程级状态：模型桥登记号 -> 该进程（工程目录连接）。只在锁内读写、不跨锁持有，
     /// 且持有它时不再去拿 `sessions`（先拷出快照再动会话表）。
     routers: Mutex<HashMap<String, RouterEntry>>,
@@ -773,6 +776,7 @@ impl AcpHub {
             injector: Mutex::new(None),
             usageCache: Mutex::new(None),
             usageLock: tokio::sync::Mutex::new(()),
+            sessionLoadLocks: Mutex::new(HashMap::new()),
             routers: Mutex::new(HashMap::new()),
             routerWake: Notify::new(),
         });
@@ -2360,6 +2364,8 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
 
+        let loadLock = self.sessionLoadLock(&sessionId);
+        let _loadGuard = loadLock.lock().await;
         let conn = self.ensureWorkspaceConnected(&dirStr).await?;
 
         // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
@@ -2472,6 +2478,7 @@ impl AcpHub {
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
             let preserved = turnsFromMessages(&entry.messages);
             entry.directory = dirStr.to_owned();
+            entry.loaded = false;
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
@@ -2592,6 +2599,19 @@ impl AcpHub {
         Ok(self.buildSessionDetail(&snapshot))
     }
 
+    fn sessionLoadLock(&self, sessionId: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.sessionLoadLocks.lock();
+        if let Some(existing) = locks.get(sessionId).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        if locks.len() >= maxSessionLoadLocks {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(sessionId.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
     /// 确保目标会话已在所属工程的活跃 `agy acp` 进程中就绪：
     /// 若该工程进程曾重启或工具包开关变化导致 `loaded == false`，先自动补做 `session/load` 与工具包注入，
     /// 避免向未载入该会话的新进程直发 `session/prompt` 或 `session/set_config_option`。
@@ -2599,6 +2619,8 @@ impl AcpHub {
         self: &Arc<Self>,
         sessionId: &str,
     ) -> Result<Arc<AcpConnection>, AcpError> {
+        let loadLock = self.sessionLoadLock(sessionId);
+        let _loadGuard = loadLock.lock().await;
         let (directory, boundConn, ready) = {
             let guard = self.sessions.lock();
             let Some(state) = guard.get(sessionId) else {
@@ -2641,6 +2663,8 @@ impl AcpHub {
         if sessionId.is_empty() {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
+        let loadLock = self.sessionLoadLock(sessionId);
+        let _loadGuard = loadLock.lock().await;
         self.cancelPendingForSession(sessionId);
         let removed = self.sessions.lock().remove(sessionId);
         let grant = removed.as_ref().and_then(|s| s.toolkitGrant.clone());
