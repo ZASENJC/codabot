@@ -129,14 +129,10 @@ impl ModelTransport for Store {
             let audit = self.audit.lock();
             let audit = audit.as_ref().ok_or(KernelError("MISSING_MODEL_AUDIT"))?;
             for block in &reply.blocks {
-                if let Block::ToolCall { call } = block {
-                    let validator = audit
-                        .validators
-                        .get(&call.name)
-                        .ok_or(KernelError("UNDECLARED_TOOL"))?;
-                    if !validator.is_valid(&Value::Object(call.args.clone())) {
-                        return Err(KernelError("INVALID_TOOL_ARGUMENTS").into());
-                    }
+                if let Block::ToolCall { call } = block
+                    && !audit.validators.contains_key(&call.name)
+                {
+                    return Err(KernelError("UNDECLARED_TOOL").into());
                 }
             }
             Ok(reply)

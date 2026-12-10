@@ -17,6 +17,7 @@ pub trait ApprovedExecutor: Send + Sync {
 struct Entry {
     descriptor: Value,
     definition: e::ToolDefinition,
+    validator: Arc<jsonschema::Validator>,
     executor: Arc<dyn ApprovedExecutor>,
 }
 pub struct DriverTools {
@@ -40,9 +41,14 @@ impl DriverTools {
                     .any(|e| e.definition.name == definition.name),
             "INVALID_TOOL_REGISTRATION"
         );
+        let validator = Arc::new(
+            jsonschema::validator_for(&json!(definition.parameters))
+                .map_err(|_| anyhow!("INVALID_TOOL_SCHEMA"))?,
+        );
         self.entries.push(Entry {
             descriptor,
             definition,
+            validator,
             executor,
         });
         Ok(())
@@ -82,6 +88,34 @@ fn embedded(result: KernelToolResult) -> Result<e::ToolResult> {
         is_error: result.is_error.unwrap_or(false),
     })
 }
+fn formatSchemaErrors(
+    name: &str,
+    validator: &jsonschema::Validator,
+    params: &Value,
+) -> Option<String> {
+    let mut details = Vec::new();
+    for err in validator.iter_errors(params).take(5) {
+        let path = err.instance_path().to_string();
+        let loc = if path.is_empty() {
+            "根参数".to_owned()
+        } else {
+            format!("字段 {path}")
+        };
+        let mut msg = err.to_string();
+        if msg.chars().count() > 160 {
+            msg = format!("{}...", msg.chars().take(160).collect::<String>());
+        }
+        details.push(format!("{loc}：{msg}"));
+    }
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "「{name}」调用参数不符合 schema 要求：{}。请按参数定义修正后重试。",
+        details.join("；")
+    ))
+}
+
 pub(super) struct DeniedCall {
     name: String,
     params: Value,
@@ -109,7 +143,14 @@ impl Callbacks {
         );
         Ok(self.tools.read().clone())
     }
-    fn lookup(&self, call: &e::Invocation) -> Result<(ToolCall, Arc<dyn ApprovedExecutor>)> {
+    fn lookup(
+        &self,
+        call: &e::Invocation,
+    ) -> Result<(
+        ToolCall,
+        Arc<dyn ApprovedExecutor>,
+        Arc<jsonschema::Validator>,
+    )> {
         let tools = self.current(&call.session_id, &call.run_id)?;
         let tool = tools
             .entries
@@ -125,6 +166,7 @@ impl Callbacks {
                 revision: tools.revision,
             },
             tool.executor.clone(),
+            tool.validator.clone(),
         ))
     }
 }
@@ -143,8 +185,21 @@ impl e::ToolHost for Callbacks {
         cancel: CancellationToken,
     ) -> e::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
-            let (call, _) = self.lookup(call)?;
+            let (call, _, validator) = self.lookup(call)?;
             self.host.beforeAction(&cancel).await?;
+            if let Some(message) = formatSchemaErrors(&call.name, &validator, &call.params) {
+                // 参数不合 schema 时不进入 reviewToolCall 策略审查与授权签发，直接交由 execute 回传错误结果。
+                self.deniedCalls.lock().insert(
+                    call.toolCallId,
+                    DeniedCall {
+                        name: call.name,
+                        params: call.params,
+                        revision: call.revision,
+                        message,
+                    },
+                );
+                return Ok(true);
+            }
             let reviewed = self.approval.review(&call, &cancel).await;
             ensure!(!cancel.is_cancelled(), "ABORTED");
             if let Err(denied) = reviewed {
@@ -175,7 +230,7 @@ impl e::ToolHost for Callbacks {
         cancel: CancellationToken,
     ) -> e::BoxFuture<'a, Result<e::ToolResult>> {
         Box::pin(async move {
-            let (call, executor) = self.lookup(call)?;
+            let (call, executor, validator) = self.lookup(call)?;
             if let Some(denied) = self.deniedCalls.lock().remove(&call.toolCallId) {
                 ensure!(!cancel.is_cancelled(), "ABORTED");
                 ensure!(
@@ -188,6 +243,13 @@ impl e::ToolHost for Callbacks {
                     content: vec![KernelContent::Text {
                         text: denied.message,
                     }],
+                    details: coda_contracts::KernelJson(Value::Null),
+                    is_error: Some(true),
+                }));
+            }
+            if let Some(message) = formatSchemaErrors(&call.name, &validator, &call.params) {
+                return embedded(redactResult(KernelToolResult {
+                    content: vec![KernelContent::Text { text: message }],
                     details: coda_contracts::KernelJson(Value::Null),
                     is_error: Some(true),
                 }));
