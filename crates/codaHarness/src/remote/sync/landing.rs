@@ -138,8 +138,13 @@ impl LandCtx {
         Ok(Some(LocalState { sha, entry }))
     }
 
-    /// 把一个远端文件的内容流落盘；`expectSha` 为已知的内容摘要（可空），`reader` 提供内容。
+    /// 把一个远端文件的内容流落盘；`reader` 提供内容。
     pub(crate) fn landFile(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, reader: &mut dyn Read) -> Outcome {
+        self.landFileWithSize(rel, row, mode, force, None, reader)
+    }
+
+    /// 把一个远端文件的内容流落盘，并在加目标写锁前核对预期字节数（不符时删临时文件并记为失败留待重试）。
+    pub(crate) fn landFileWithSize(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, expectedSize: Option<u64>, reader: &mut dyn Read) -> Outcome {
         if localInvalid(rel, self.windows) {
             return Outcome::Conflict(SyncConflictReason::InvalidName);
         }
@@ -155,6 +160,10 @@ impl LandCtx {
                 return failed(e);
             }
         };
+        if expectedSize.is_some_and(|expected| size != expected) {
+            let _ = std::fs::remove_file(&temp);
+            return failed(format!("传输字节数与预期不符（收到 {size}）"));
+        }
         let _guard = match self.lockTarget(&abs) {
             Ok(guard) => guard,
             Err(outcome) => {

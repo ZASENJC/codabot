@@ -114,12 +114,16 @@ fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, ent
         return;
     };
     if kind.is_file() || kind.is_contiguous() {
-        if item.entry.kind != EntryKind::File {
+        if item.entry.kind != EntryKind::File || entry.size() != item.entry.size {
             rejected.push(raw);
             return;
         }
-        outcomes.insert(rel.clone(), ctx.landFile(&rel, item.row.as_ref(), item.entry.mode, item.force, entry));
+        outcomes.insert(rel.clone(), ctx.landFileWithSize(&rel, item.row.as_ref(), item.entry.mode, item.force, Some(item.entry.size), entry));
     } else if kind.is_symlink() {
+        if item.entry.kind != EntryKind::Link {
+            rejected.push(raw);
+            return;
+        }
         let target = entry.link_name_bytes().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if !linkTargetInside(&rel, &target) {
             rejected.push(raw);
@@ -176,11 +180,16 @@ async fn waitForeground(env: &PullEnv<'_>) {
 
 fn packScript(root: &str, comp: Compression) -> String {
     let pipe = match comp {
-        Compression::Zstd => " | zstd -3 -q -c",
-        Compression::Gzip => " | gzip -1 -c",
-        Compression::None => "",
+        Compression::Zstd => "zstd -3 -q -c",
+        Compression::Gzip => "gzip -1 -c",
+        Compression::None => {
+            return format!("cd -- {} || exit 3\ntar --null --no-recursion -T - -cf - 2>/dev/null\n", shellQuote(root));
+        }
     };
-    format!("cd -- {} || exit 3\ntar --null --no-recursion -T - -cf - 2>/dev/null{pipe}\n", shellQuote(root))
+    format!(
+        "cd -- {} || exit 3\nexec 3>&1\nt=1\nc=1\neval \"$(exec 4>&1\n  {{ tar --null --no-recursion -T - -cf - 2>/dev/null 3>&- 4>&-; printf 't=%d\\n' $? >&4; }} | {{ {pipe} >&3 3>&- 4>&-; printf 'c=%d\\n' $? >&4; }}\n)\"\nexec 3>&-\ncase \"$t\" in 126|127) exit \"$t\";; esac\ncase \"$c\" in 126|127) exit \"$c\";; esac\n[ \"$t\" -ne 0 ] && exit \"$t\"\nexit \"$c\"\n",
+        shellQuote(root)
+    )
 }
 
 fn nulNames(items: &[PullItem]) -> Bytes {
@@ -220,11 +229,43 @@ async fn packSegment(env: &PullEnv<'_>, comp: Compression, items: Vec<PullItem>)
         }
     }
     drop(tx);
-    let result = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
+    let (mut outcomes, rejected) = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
     if exit.is_some_and(|c| c == 127 || c == 126) {
         return Err(RemoteError::new(502, None, "远端缺少 tar 或压缩工具"));
     }
-    Ok(result)
+    if outcomes.is_empty() && !items.is_empty() {
+        return Err(RemoteError::new(502, None, "远端打包未产出有效文件，回退 SFTP"));
+    }
+    if exit != Some(0) {
+        let verifyPaths: Vec<String> = outcomes
+            .iter()
+            .filter_map(|(rel, outcome)| matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)).then(|| rel.clone()))
+            .collect();
+        if !verifyPaths.is_empty() {
+            match super::remoteScan::hashPaths(env.hub, env.hostId, env.root, &verifyPaths).await {
+                Ok(hashes) => {
+                    for (rel, outcome) in &mut outcomes {
+                        let matched = match outcome {
+                            Outcome::Landed(l) | Outcome::Same(l) => hashes.get(rel).is_some_and(|h| h == &l.sha),
+                            Outcome::Merged(m) => hashes.get(rel).is_some_and(|h| h == &m.remoteSha),
+                            _ => continue,
+                        };
+                        if !matched {
+                            *outcome = Outcome::Failed("打包传输非零退出且内容核对不符".to_owned());
+                        }
+                    }
+                }
+                Err(_) => {
+                    for outcome in outcomes.values_mut() {
+                        if matches!(outcome, Outcome::Landed(_) | Outcome::Same(_) | Outcome::Merged(_)) {
+                            *outcome = Outcome::Failed("打包传输非零退出且无法核对远端摘要".to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((outcomes, rejected))
 }
 
 /// 拉取一批文件并落盘；返回每个路径的结果。缺失的路径（远端在打包期间变化）不在结果里，由下一轮重试。
@@ -265,8 +306,14 @@ pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMa
         let sizes: HashMap<String, u64> = segment.iter().map(|i| (i.rel.clone(), i.entry.size)).collect();
         match packSegment(env, comp, segment.clone()).await {
             Ok((outcomes, _rejected)) => {
+                if outcomes.is_empty() && !segment.is_empty() {
+                    fallback.extend(segment);
+                    continue;
+                }
                 for (rel, outcome) in outcomes {
-                    env.progress.doneBytes.fetch_add(sizes.get(&rel).copied().unwrap_or(0), Ordering::Relaxed);
+                    if !matches!(outcome, Outcome::Failed(_)) {
+                        env.progress.doneBytes.fetch_add(sizes.get(&rel).copied().unwrap_or(0), Ordering::Relaxed);
+                    }
                     results.insert(rel, outcome);
                 }
             }
@@ -410,7 +457,7 @@ async fn pullOne(link: Arc<SftpLink>, path: String, item: PullItem, ctx: Arc<Lan
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(8);
     let size = item.entry.size;
     let (rel, row, mode, force) = (item.rel.clone(), item.row.clone(), item.entry.mode, item.force);
-    let writer = tokio::task::spawn_blocking(move || ctx.landFile(&rel, row.as_ref(), mode, force, &mut StreamReader { rx, cur: Bytes::new(), left: size }));
+    let writer = tokio::task::spawn_blocking(move || ctx.landFileWithSize(&rel, row.as_ref(), mode, force, Some(size), &mut StreamReader { rx, cur: Bytes::new(), left: size }));
     let mut governor = Governor::new(move || foreground.load(Ordering::Relaxed));
     let read = super::super::sftp::readFile(&link, &path, size, &mut governor, &tx, |_| {}).await;
     drop(tx);
