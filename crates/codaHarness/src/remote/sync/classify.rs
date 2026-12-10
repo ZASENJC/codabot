@@ -45,7 +45,8 @@ pub(crate) enum Decision {
     PullDelete(FileRow),
     /// 两端都改动：需要远端摘要才能判定。
     Both { rel: String, remote: Entry, local: Entry, row: Option<FileRow> },
-    Push { rel: String, kind: SyncChangeKind, local: Option<Entry>, row: Option<FileRow> },
+    /// 待推回；`remoteBaseline` 为 `Some` 表示「以本机为准」对齐时写入/清空远端基线，常规本机改动传 `None`。
+    Push { rel: String, kind: SyncChangeKind, local: Option<Entry>, remoteBaseline: Option<Option<Entry>>, row: Option<FileRow> },
     Conflict { rel: String, reason: SyncConflictReason, row: Option<FileRow>, local: Option<Entry>, remote: Option<Entry> },
 }
 
@@ -130,7 +131,7 @@ pub(crate) fn decide(inputs: &Inputs<'_>, rel: &str) -> Decision {
 fn localDiff(root: &Path, rel: &str, local: &Option<Entry>, row: Option<&FileRow>) -> (bool, Option<String>) {
     match (local, row) {
         (None, None) => (false, None),
-        (None, Some(b)) => (b.localMtime.is_some(), None),
+        (None, Some(b)) => (b.localMtime.is_some() || b.pushState == "deleted", None),
         (Some(_), None) => (true, None),
         (Some(e), Some(b)) => {
             if localSame(b, e) {
@@ -159,9 +160,24 @@ fn route(inputs: &Inputs<'_>, rel: &str, row: Option<FileRow>, remote: Option<En
         }
         return Decision::Pull(PullItem { rel, entry: e, row, force: true });
     }
-    if prefer == Some(SyncSide::Local) && rChanged && (local.is_some() || row.is_some()) {
-        let kind = pushKind(local.as_ref(), row.as_ref());
-        return Decision::Push { rel, kind, local, row };
+    if prefer == Some(SyncSide::Local) && rChanged {
+        match (local.clone(), remote.clone()) {
+            (None, None) => return if row.is_some() { Decision::Forget } else { Decision::Nothing },
+            (Some(l), Some(r)) => {
+                // 两端都有且类型与大小/目标一致时先比摘要：内容相同直接收敛不产生冲突，不同则以本机版本覆盖远端并记录本轮远端基线
+                if l.kind == r.kind && ((l.kind == EntryKind::File && l.size == r.size) || (l.kind == EntryKind::Link && l.linkTarget == r.linkTarget)) {
+                    return Decision::Both { rel, remote: r, local: l, row };
+                }
+                return Decision::Push { rel, kind: SyncChangeKind::Modified, local: Some(l), remoteBaseline: Some(Some(r)), row };
+            }
+            (None, Some(r)) if row.is_some() => {
+                return Decision::Push { rel, kind: SyncChangeKind::Deleted, local: None, remoteBaseline: Some(Some(r)), row };
+            }
+            (Some(l), None) => {
+                return Decision::Push { rel, kind: SyncChangeKind::Added, local: Some(l), remoteBaseline: Some(None), row };
+            }
+            (None, Some(_)) => {}
+        }
     }
     // 本机新建、还没推到远端就又删掉：两端都没有，直接忘掉，不留一条空的「删除」待推回（否则会挡住交接与切换工作树）
     if local.is_none() && remote.is_none() && row.as_ref().is_some_and(|r| r.baseSha.is_none() && r.remoteMtime.is_none()) {
@@ -169,7 +185,7 @@ fn route(inputs: &Inputs<'_>, rel: &str, row: Option<FileRow>, remote: Option<En
     }
     match (rChanged, lDiff) {
         (false, false) => touch(row, &local, lHashed),
-        (false, true) => Decision::Push { rel, kind: pushKind(local.as_ref(), row.as_ref()), local, row },
+        (false, true) => Decision::Push { rel, kind: pushKind(local.as_ref(), row.as_ref()), local, remoteBaseline: None, row },
         (true, false) => match remote {
             Some(entry) => Decision::Pull(PullItem { rel, entry, row, force: false }),
             None => row.map_or(Decision::Nothing, Decision::PullDelete),

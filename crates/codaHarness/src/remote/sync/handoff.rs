@@ -274,6 +274,8 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
                 super::base::BaseStore::new(&rt.dir).capture(&localRoot.join(&f.rel), sha);
             }
             let mut n = (*row).clone();
+            n.kind = f.entry.kind.text().to_owned();
+            n.linkTarget = r.linkTarget.clone();
             (n.baseSha, n.size, n.pushState, n.pushAt, n.origin) = (local, f.entry.size as i64, "none".to_owned(), None, "both".to_owned());
             (n.localMtime, n.localSize, n.remoteMtime, n.remoteSize) = (Some(f.entry.mtimeMs), Some(f.entry.size as i64), Some(r.mtimeMs), Some(r.size as i64));
             update.push(n);

@@ -75,12 +75,15 @@ fn disconnected() -> RemoteError {
     RemoteError::conflict("NOT_CONNECTED", "主机尚未连接")
 }
 
+/// 一条待登记的推回：路径、动作种类、本机条目、可选远端基线（`PreferLocal` 时填写）与原记录。
+type PushPlanItem = (String, SyncChangeKind, Option<Entry>, Option<Option<Entry>>, Option<FileRow>);
+
 #[derive(Default)]
 struct Plan {
     pulls: Vec<PullItem>,
     deletes: Vec<FileRow>,
     boths: Vec<(String, Entry, Entry, Option<FileRow>)>,
-    pushes: Vec<(String, SyncChangeKind, Option<Entry>, Option<FileRow>)>,
+    pushes: Vec<PushPlanItem>,
     conflicts: Vec<ConflictItem>,
     touches: Vec<FileRow>,
     forgets: Vec<String>,
@@ -96,7 +99,7 @@ fn aggregate(decisions: Vec<Decision>) -> Plan {
             Decision::Pull(item) => plan.pulls.push(item),
             Decision::PullDelete(row) => plan.deletes.push(row),
             Decision::Both { rel, remote, local, row } => plan.boths.push((rel, remote, local, row)),
-            Decision::Push { rel, kind, local, row } => plan.pushes.push((rel, kind, local, row)),
+            Decision::Push { rel, kind, local, remoteBaseline, row } => plan.pushes.push((rel, kind, local, remoteBaseline, row)),
             Decision::Conflict { rel, reason, row, local, remote } => plan.conflicts.push((rel, reason, row, local, remote)),
         }
     }
@@ -326,13 +329,18 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
             r.mode = remote.mode as i64;
             r.linkTarget = remote.linkTarget.clone();
             (r.localMtime, r.localSize, r.remoteMtime, r.remoteSize) = (Some(local.mtimeMs), Some(local.size as i64), Some(remote.mtimeMs), Some(remote.size as i64));
-            (r.pushState, r.conflictState, r.origin) = ("none".to_owned(), "none".to_owned(), "both".to_owned());
+            (r.pushState, r.pushAt, r.conflictState, r.conflictAt, r.hold, r.origin) = ("none".to_owned(), None, "none".to_owned(), None, false, "both".to_owned());
             plan.touches.push(r);
             continue;
         }
         // 以远端为准的首次对齐：内容不同就强制拉取（本机旧版本进回收目录），不尝试合并
         if prefer == Some(SyncSide::Remote) && row.is_none() {
             plan.pulls.push(PullItem { rel, entry: remote, row, force: true });
+            continue;
+        }
+        // 以本机为准的对齐：内容不同时保留本机版本进入待推回，并记录本轮观察到的远端基线（不尝试合并也不进冲突）
+        if prefer == Some(SyncSide::Local) {
+            plan.pushes.push((rel, SyncChangeKind::Modified, Some(local), Some(Some(remote)), row));
             continue;
         }
         match tryMerge(hub, rt, &ctx, hostId, root, (&rel, &remote, &local), (row.as_ref(), rSha.as_deref(), lSha.as_deref())).await {
@@ -523,7 +531,7 @@ async fn applyDeletes(rt: &Arc<Runtime>, ctx: &Arc<LandCtx>, deletes: &[FileRow]
     }
 }
 
-fn pushRow(rel: &str, kind: SyncChangeKind, local: &Option<Entry>, row: Option<FileRow>) -> FileRow {
+fn pushRow(rel: &str, kind: SyncChangeKind, local: &Option<Entry>, remoteBaseline: Option<Option<&Entry>>, row: Option<FileRow>) -> FileRow {
     let mut r = row.unwrap_or_else(|| FileRow::new(rel, local.as_ref().map_or("file", |e| e.kind.text())));
     if r.pushState == "none" || r.pushState != kindText(kind) {
         r.pushAt = Some(nowMs());
@@ -534,7 +542,30 @@ fn pushRow(rel: &str, kind: SyncChangeKind, local: &Option<Entry>, row: Option<F
         r.localSize = Some(e.size as i64);
         r.mode = e.mode as i64;
         r.kind = e.kind.text().to_owned();
-        r.linkTarget = e.linkTarget.clone();
+        if remoteBaseline.is_none() && r.remoteMtime.is_none() {
+            r.linkTarget = e.linkTarget.clone();
+        }
+    } else {
+        r.localMtime = None;
+        r.localSize = None;
+    }
+    if let Some(baseline) = remoteBaseline {
+        r.conflictState = "none".to_owned();
+        r.conflictAt = None;
+        r.hold = false;
+        match baseline {
+            Some(re) => {
+                r.remoteMtime = Some(re.mtimeMs);
+                r.remoteSize = Some(re.size as i64);
+                r.linkTarget = re.linkTarget.clone();
+            }
+            None => {
+                r.remoteMtime = None;
+                r.remoteSize = None;
+                r.baseSha = None;
+                r.linkTarget = local.as_ref().and_then(|e| e.linkTarget.clone());
+            }
+        }
     }
     r.origin = if r.baseSha.is_some() { "both" } else { "local" }.to_owned();
     r
@@ -650,8 +681,8 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     }
     let mut report = CycleReport::default();
     let mut rowsOut: Vec<FileRow> = plan.touches.clone();
-    for (rel, kind, local, row) in std::mem::take(&mut plan.pushes) {
-        rowsOut.push(pushRow(&rel, kind, &local, row));
+    for (rel, kind, local, remoteBaseline, row) in std::mem::take(&mut plan.pushes) {
+        rowsOut.push(pushRow(&rel, kind, &local, remoteBaseline.as_ref().map(Option::as_ref), row));
     }
     let mut applied = if plan.pulls.is_empty() && plan.deletes.is_empty() {
         Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new() }
@@ -695,7 +726,7 @@ async fn detectOnly(rt: &Arc<Runtime>, plan: Plan, remoteCoverage: &[String]) ->
     found.extend(plan.boths.iter().map(|(rel, _, _, row)| (rel.clone(), Incoming::Both { listed: listed(row) })));
     found.extend(plan.conflicts.iter().map(|(rel, _, row, ..)| (rel.clone(), Incoming::Both { listed: listed(row) })));
     let mut rows = plan.touches;
-    rows.extend(plan.pushes.into_iter().map(|(rel, kind, local, row)| pushRow(&rel, kind, &local, row)));
+    rows.extend(plan.pushes.into_iter().map(|(rel, kind, local, remoteBaseline, row)| pushRow(&rel, kind, &local, remoteBaseline.as_ref().map(Option::as_ref), row)));
     let removes = plan.forgets;
     let dbRt = rt.clone();
     tokio::task::spawn_blocking(move || -> Result<(), RemoteError> {
