@@ -42,7 +42,7 @@
           class="railIconBtn"
           :disabled="loadingSessions"
           aria-label="刷新会话列表"
-          title="刷新会话列表"
+          :title="withShortcut('刷新会话列表', 'harness.refreshSessions')"
           @click="emit('refreshSessions')">
           <icon-refresh :size="15" :class="{ spin: loadingSessions }" aria-hidden="true" />
         </button>
@@ -55,6 +55,7 @@
         type="button"
         class="newChatRow"
         :disabled="!currentDirectory || loadingSessions || switchingDirectory"
+        :title="withShortcut('新建对话', 'new')"
         @click="emit('newChat')">
         <icon-message-plus :size="15" aria-hidden="true" />
         <span>新建对话</span>
@@ -64,7 +65,7 @@
         class="openFolderIconBtn"
         :disabled="pickingDirectory"
         aria-label="打开项目文件夹"
-        title="打开项目文件夹"
+        :title="withShortcut('打开项目文件夹', 'harness.pickDirectory')"
         @click="emit('pickDirectory')">
         <icon-folder-plus :size="15" aria-hidden="true" />
       </button>

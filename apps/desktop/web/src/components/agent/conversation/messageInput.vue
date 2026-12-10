@@ -1520,6 +1520,7 @@ defineExpose({
   focus: () => {
     if (harnessSurface) harnessEngaged.value = true;
     if (!locked.value && sender) {
+      setEditorEnabled(sender, props.active && !locked.value);
       sender.chatElement.richText.focus({ preventScroll: true });
       sender.focus("last");
     }
