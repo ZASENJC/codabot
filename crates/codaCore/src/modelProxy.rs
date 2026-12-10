@@ -290,6 +290,113 @@ async fn readBoundedErrorBody(
 #[derive(Clone)]
 pub struct ModelStreamFinished(pub crate::model::Cancellation);
 
+fn safeAsciiHeader(headers: &reqwest::header::HeaderMap, name: &str, maxLen: usize) -> Option<HeaderValue> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.is_empty()
+        || raw.len() > maxLen
+        || raw.bytes().any(|b| b < 0x20 || b >= 0x7f)
+    {
+        return None;
+    }
+    HeaderValue::from_str(raw).ok()
+}
+
+fn sanitizedErrorResponse(
+    sanitized: crate::model::SanitizedUpstreamError,
+    upstreamHeaders: Option<&reqwest::header::HeaderMap>,
+) -> Response {
+    let respStatus = StatusCode::from_u16(sanitized.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut response = (
+        respStatus,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        sanitized.bodyJson,
+    )
+        .into_response();
+    if let Some(ref code) = sanitized.code
+        && let Ok(val) = HeaderValue::from_str(code)
+    {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static(modelErrorCodeHeader), val);
+    }
+    if sanitized.noCharge {
+        response.headers_mut().insert(
+            HeaderName::from_static(modelNoChargeHeader),
+            HeaderValue::from_static("1"),
+        );
+    }
+    if let Some(headers) = upstreamHeaders
+        && let Some(retryAfter) = safeAsciiHeader(headers, "retry-after", 64)
+    {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, retryAfter);
+    }
+    response
+}
+
+#[cfg(feature = "desktopAccount")]
+fn gatewayErrorResponse(
+    statusCode: u16,
+    upstreamHeaders: &reqwest::header::HeaderMap,
+    rawErrBody: &[u8],
+    sanitized: &crate::model::SanitizedUpstreamError,
+    secretRefs: &[&str],
+) -> Response {
+    let respStatus = StatusCode::from_u16(statusCode).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut filter = SecretRedactingFilter::new(secretRefs);
+    let mut scrubbed = filter.push(rawErrBody);
+    scrubbed.extend_from_slice(&filter.finish());
+    let bodyBytes = if serde_json::from_slice::<Value>(&scrubbed).is_ok() {
+        scrubbed
+    } else {
+        sanitized.bodyJson.clone()
+    };
+    let mut response = (
+        respStatus,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bodyBytes,
+    )
+        .into_response();
+    if let Some(ref code) = sanitized.code
+        && let Ok(val) = HeaderValue::from_str(code)
+    {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static(modelErrorCodeHeader), val);
+    }
+    if sanitized.noCharge {
+        response.headers_mut().insert(
+            HeaderName::from_static(modelNoChargeHeader),
+            HeaderValue::from_static("1"),
+        );
+    }
+    if let Some(noChargeHdr) = safeAsciiHeader(upstreamHeaders, "x-coda-no-charge", 16) {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-coda-no-charge"),
+            noChargeHdr,
+        );
+    }
+    if let Some(retryAfter) = safeAsciiHeader(upstreamHeaders, "retry-after", 64) {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, retryAfter);
+    }
+    if let Some(requestId) = safeAsciiHeader(upstreamHeaders, "x-request-id", 128) {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-request-id"),
+            requestId,
+        );
+    }
+    response
+}
+
 async fn handleUpstreamResponse(
     mut upstream: reqwest::Response,
     secrets: Vec<Zeroizing<String>>,
@@ -315,30 +422,7 @@ async fn handleUpstreamResponse(
             &rawErrBody,
             &secretRefs,
         );
-        let respStatus = StatusCode::from_u16(sanitized.status).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut response = (
-            respStatus,
-            [
-                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            sanitized.bodyJson,
-        )
-            .into_response();
-        if let Some(ref code) = sanitized.code
-            && let Ok(val) = HeaderValue::from_str(code)
-        {
-            response
-                .headers_mut()
-                .insert(HeaderName::from_static(modelErrorCodeHeader), val);
-        }
-        if sanitized.noCharge {
-            response.headers_mut().insert(
-                HeaderName::from_static(modelNoChargeHeader),
-                HeaderValue::from_static("1"),
-            );
-        }
-        return response;
+        return sanitizedErrorResponse(sanitized, Some(upstream.headers()));
     }
 
     let filter = SecretRedactingFilter::new(&secretRefs);
@@ -715,22 +799,6 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
         return modelErrorResponse(ModelError::Denied, "无效的租户标识");
     };
 
-    let cancelToken = cancelGuard.token();
-    let tokenResult = tokio::select! {
-        biased;
-        _ = cancelToken.cancelled() => {
-            return modelErrorResponse(ModelError::Cancelled, "请求已取消");
-        }
-        res = state.authority.internalAccessToken(DesktopAudience::CodaGateway, Some(parsedTenant)) => res,
-    };
-    let (token, snapshot, _) = match tokenResult {
-        Ok(v) => v,
-        Err(err) => return accountErrorResponse(err),
-    };
-    if snapshot.epoch.to_string() != epoch {
-        return epochMismatchResponse();
-    }
-
     let upstreamPath = match protocol.upstreamPath(fileId.as_deref()) {
         Ok(p) => p,
         Err(err) => return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err)),
@@ -762,80 +830,185 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
         _ => return modelErrorResponse(ModelError::Denied, "网关目标地址校验失败"),
     };
 
-    let mut outHeaders = outHeadersBase;
-    match protocol {
-        ModelProtocol::AnthropicMessages => {
-            if !outHeaders.contains_key("anthropic-version") {
-                outHeaders.insert(
-                    reqwest::header::HeaderName::from_static("anthropic-version"),
-                    reqwest::header::HeaderValue::from_static("2023-06-01"),
-                );
-            }
-            let Ok(val) = reqwest::header::HeaderValue::from_str(token.as_str()) else {
-                return accountErrorResponse(DesktopAccountError::unavailable(
-                    "CREDENTIAL_INVALID",
-                    serviceUnavailableMessage,
-                ));
-            };
-            outHeaders.insert(reqwest::header::HeaderName::from_static("x-api-key"), val);
-        }
-        _ => {
-            let bearer = Zeroizing::new(format!("Bearer {}", token.as_str()));
-            let Ok(val) = reqwest::header::HeaderValue::from_str(&bearer) else {
-                return accountErrorResponse(DesktopAccountError::unavailable(
-                    "CREDENTIAL_INVALID",
-                    serviceUnavailableMessage,
-                ));
-            };
-            outHeaders.insert(reqwest::header::AUTHORIZATION, val);
-        }
-    }
-
-    let dest = match tokio::select! {
-        biased;
-        _ = cancelToken.cancelled() => {
-            return modelErrorResponse(ModelError::Cancelled, "请求已取消");
-        }
-        res = connectOrigin(&targetUrl) => res,
-    } {
-        Ok(d) => d,
-        Err(err) => return accountErrorResponse(err),
-    };
-
     let rMethod = match method {
         Method::POST => reqwest::Method::POST,
         Method::DELETE => reqwest::Method::DELETE,
         _ => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
     };
-    let mut builder = dest.client.request(rMethod, targetUrl).headers(outHeaders);
-    if !reqBody.is_empty() {
-        builder = builder.body(reqBody);
+
+    let cancelToken = cancelGuard.token();
+    for attempt in 0..2 {
+        let tokenResult = tokio::select! {
+            biased;
+            _ = cancelToken.cancelled() => {
+                return modelErrorResponse(ModelError::Cancelled, "请求已取消");
+            }
+            res = state.authority.internalAccessToken(DesktopAudience::CodaGateway, Some(parsedTenant)) => res,
+        };
+        let (token, snapshot, _) = match tokenResult {
+            Ok(v) => v,
+            Err(err) => return accountErrorResponse(err),
+        };
+        if snapshot.epoch.to_string() != epoch {
+            return epochMismatchResponse();
+        }
+
+        let mut outHeaders = outHeadersBase.clone();
+        match protocol {
+            ModelProtocol::AnthropicMessages => {
+                if !outHeaders.contains_key("anthropic-version") {
+                    outHeaders.insert(
+                        reqwest::header::HeaderName::from_static("anthropic-version"),
+                        reqwest::header::HeaderValue::from_static("2023-06-01"),
+                    );
+                }
+                let Ok(val) = reqwest::header::HeaderValue::from_str(token.as_str()) else {
+                    return accountErrorResponse(DesktopAccountError::unavailable(
+                        "CREDENTIAL_INVALID",
+                        serviceUnavailableMessage,
+                    ));
+                };
+                outHeaders.insert(reqwest::header::HeaderName::from_static("x-api-key"), val);
+            }
+            _ => {
+                let bearer = Zeroizing::new(format!("Bearer {}", token.as_str()));
+                let Ok(val) = reqwest::header::HeaderValue::from_str(&bearer) else {
+                    return accountErrorResponse(DesktopAccountError::unavailable(
+                        "CREDENTIAL_INVALID",
+                        serviceUnavailableMessage,
+                    ));
+                };
+                outHeaders.insert(reqwest::header::AUTHORIZATION, val);
+            }
+        }
+
+        let dest = match tokio::select! {
+            biased;
+            _ = cancelToken.cancelled() => {
+                return modelErrorResponse(ModelError::Cancelled, "请求已取消");
+            }
+            res = connectOrigin(&targetUrl) => res,
+        } {
+            Ok(d) => d,
+            Err(err) => return accountErrorResponse(err),
+        };
+
+        let mut builder = dest
+            .client
+            .request(rMethod.clone(), targetUrl.clone())
+            .headers(outHeaders);
+        if !reqBody.is_empty() {
+            builder = builder.body(reqBody.clone());
+        }
+
+        let mut upstream = match tokio::select! {
+            biased;
+            _ = cancelToken.cancelled() => {
+                return modelErrorResponse(ModelError::Cancelled, "请求已取消");
+            }
+            res = timeout(modelStreamIdleTimeout, builder.send()) => res,
+        } {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) | Err(_) => {
+                return accountErrorResponse(DesktopAccountError::unavailable(
+                    "UPSTREAM_UNAVAILABLE",
+                    serviceUnavailableMessage,
+                ));
+            }
+        };
+
+        if !upstream
+            .remote_addr()
+            .is_some_and(|addr| dest.addresses.contains(&addr))
+        {
+            return modelErrorResponse(ModelError::Denied, "上游连接地址校验失败");
+        }
+
+        let status = upstream.status();
+        if status.is_redirection() {
+            return modelErrorResponse(ModelError::Protocol, "上游返回重定向，已拒绝");
+        }
+        let statusCode = status.as_u16();
+        if !status.is_success() {
+            let rawErrBody = match readBoundedErrorBody(&mut upstream, &cancelToken).await {
+                Ok(b) => b,
+                Err(err) => return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err)),
+            };
+            let secretRefs = [token.as_str()];
+            let sanitized = redactAndParseUpstreamError(
+                statusCode,
+                upstream.headers(),
+                &rawErrBody,
+                &secretRefs,
+            );
+            if statusCode == 401 {
+                match sanitized.code.as_deref() {
+                    Some("session_revoked") => {
+                        state.authority.handleSessionRevoked(snapshot.epoch).await;
+                        return gatewayErrorResponse(
+                            statusCode,
+                            upstream.headers(),
+                            &rawErrBody,
+                            &sanitized,
+                            &secretRefs,
+                        );
+                    }
+                    Some("site_session_expired") => {
+                        return gatewayErrorResponse(
+                            statusCode,
+                            upstream.headers(),
+                            &rawErrBody,
+                            &sanitized,
+                            &secretRefs,
+                        );
+                    }
+                    Some("missing_api_key" | "invalid_api_key") => {
+                        let hash = crate::desktopAccount::migration::sha256Hex(token.as_bytes());
+                        let _ = state
+                            .authority
+                            .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                            .await;
+                        if attempt == 0 {
+                            continue;
+                        }
+                        return gatewayErrorResponse(
+                            statusCode,
+                            upstream.headers(),
+                            &rawErrBody,
+                            &sanitized,
+                            &secretRefs,
+                        );
+                    }
+                    _ => {
+                        return gatewayErrorResponse(
+                            statusCode,
+                            upstream.headers(),
+                            &rawErrBody,
+                            &sanitized,
+                            &secretRefs,
+                        );
+                    }
+                }
+            }
+            if statusCode == 404 && sanitized.code.as_deref() == Some("model_not_found") {
+                state.authority.invalidateGatewayModelsCache().await;
+            }
+            return gatewayErrorResponse(
+                statusCode,
+                upstream.headers(),
+                &rawErrBody,
+                &sanitized,
+                &secretRefs,
+            );
+        }
+
+        return handleUpstreamResponse(upstream, vec![token], cancelGuard, Some(Box::new(dest)))
+            .await;
     }
 
-    let upstream = match tokio::select! {
-        biased;
-        _ = cancelToken.cancelled() => {
-            return modelErrorResponse(ModelError::Cancelled, "请求已取消");
-        }
-        res = timeout(modelStreamIdleTimeout, builder.send()) => res,
-    } {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(_)) | Err(_) => {
-            return accountErrorResponse(DesktopAccountError::unavailable(
-                "UPSTREAM_UNAVAILABLE",
-                serviceUnavailableMessage,
-            ));
-        }
-    };
-
-    if !upstream
-        .remote_addr()
-        .is_some_and(|addr| dest.addresses.contains(&addr))
-    {
-        return modelErrorResponse(ModelError::Denied, "上游连接地址校验失败");
-    }
-
-    handleUpstreamResponse(upstream, vec![token], cancelGuard, Some(Box::new(dest))).await
+    accountErrorResponse(DesktopAccountError::unauthorized(
+        "登录凭证已过期，请重新登录",
+    ))
 }
 
 // ============================================================================

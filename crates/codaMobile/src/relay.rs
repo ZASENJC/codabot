@@ -1719,6 +1719,7 @@ fn isAllowedResponseHeader(lowerName: &str) -> bool {
             | "last-modified"
             | "x-coda-identity"
             | "x-coda-gateway-models"
+            | "x-coda-no-charge"
             | "x-accel-buffering"
             | "retry-after"
     )

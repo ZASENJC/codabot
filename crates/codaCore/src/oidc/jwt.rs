@@ -148,20 +148,17 @@ pub(crate) fn validateAccessTokenScope(
     }
     match audience {
         OidcAudience::CodaGateway => {
-            if !seen.contains("coda.gateway") || seen.contains("coda.workbench") {
+            if !seen.contains("coda.gateway") {
                 return Err(OidcError::ClaimMismatch);
             }
         }
         OidcAudience::CodaWorkbench => {
-            if !seen.contains("coda.workbench") || seen.contains("coda.gateway") {
+            if !seen.contains("coda.workbench") {
                 return Err(OidcError::ClaimMismatch);
             }
         }
         OidcAudience::OidcUserinfo => {
-            if seen
-                .iter()
-                .any(|s| s.starts_with("coda.") || *s == "offline_access")
-            {
+            if !seen.contains("openid") {
                 return Err(OidcError::ClaimMismatch);
             }
         }

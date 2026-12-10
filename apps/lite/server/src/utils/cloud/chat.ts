@@ -88,8 +88,28 @@ export function createCloudChat(database: CloudDatabase, projects: ReturnType<ty
       identity.assertDeviceAccess(data);
       db.query("UPDATE chatTurns SET state='succeeded',sealed=?,updatedAt=? WHERE id=?").run(seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);
     } catch (err) {
-      if ((err as { noCharge?: boolean })?.noCharge === true) dispatched = false;
-      data.message = dispatched ? "结果待确认，请勿重复发送" : "发送前检查未通过，请确认登录、模型权益和文本服务";
+      const detail = err as { status?: number; code?: string; upstreamMessage?: string; noCharge?: boolean; retryAfterSeconds?: number };
+      if (detail?.noCharge === true) dispatched = false;
+      const errCode = detail?.code;
+      const explicitMessage = (() => {
+        if (errCode === "upstream_invalid_request") return detail.upstreamMessage || "请求内容被模型上游拒绝，请调整后重试";
+        if (errCode === "upstream_rate_limited") {
+          return detail.retryAfterSeconds ? `模型上游请求限流，请在 ${detail.retryAfterSeconds} 秒后重试` : "模型上游请求限流，请稍后再试";
+        }
+        if (errCode === "upstream_error") {
+          if (detail.status === 502) return "服务暂时不可用，请稍后再试";
+          return detail.upstreamMessage || "模型上游暂时异常，请稍后再试";
+        }
+        if (errCode === "insufficient_points") return "积分不足，请充值后再试";
+        if (errCode === "session_revoked") return "登录会话已失效，请重新登录";
+        if (errCode === "site_session_expired") return "合作站点登录状态已失效，请重新用该站点登录";
+        if (errCode === "user_disabled") return "账号已停用";
+        if (errCode === "model_not_found") return "模型不存在或已下线，请刷新模型列表";
+        if (errCode === "too_many_concurrent_requests") return "并发请求数已达上限，请稍后再试";
+        if (errCode === "rate_limited") return "请求过于频繁，请稍后再试";
+        return undefined;
+      })();
+      data.message = explicitMessage ?? (dispatched ? "结果待确认，请勿重复发送" : "发送前检查未通过，请确认登录、模型权益和文本服务");
       db.query("UPDATE chatTurns SET state=?,sealed=?,updatedAt=? WHERE id=?")
         .run(dispatched ? "unknown" : "failed", seal(data, `chatTurns:${turn.id}`), Date.now(), turn.id);
     } finally { active.delete(turn.id); }
