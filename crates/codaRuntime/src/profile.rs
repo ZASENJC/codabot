@@ -414,7 +414,6 @@ impl Profile {
             _ => Some(RelayKind::Bot),
         };
         let input = MemoryAccessInput {
-            group: false,
             room: matches!(relay, Some(RelayKind::Group)),
             relay,
         };

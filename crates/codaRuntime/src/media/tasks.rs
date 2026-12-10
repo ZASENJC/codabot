@@ -1,7 +1,7 @@
 //! 持久化媒体与音乐任务引擎（`.coda/tasks.json`、`.coda/music/<requestId>.json`），
 //! 同时供 `/api/ai/media/*` HTTP 路由与插件 `media` 服务 15 个动作共用。
 //!
-//! 对照 `apps/desktop/server/src/utils/desktop/media.ts` 与 `utils/backgroundActivity.ts`：
+//! 规则：
 //! - 在线调用只经 `DesktopAccountAuthority::gatewayMediaRequest`；
 //! - 离线/自定义供应商按显式 `customProviderId` 经 `OfflineProviderStore::mediaRequest` 路由；
 //! - 任务恢复严格绑定原 `customProviderId`，在线异常绝不静默切换；

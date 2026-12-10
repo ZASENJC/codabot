@@ -1,4 +1,4 @@
-//! 对齐 `apps/desktop/server/src/utils/mcp/redaction.ts`：工具结果与复核参数里的密钥字段一律脱敏。
+//! 工具结果与复核参数里的密钥字段一律脱敏。
 use crate::{context::jsJson, tools::trimJs};
 use coda_contracts::{KernelContent, KernelJson, KernelToolResult};
 use serde_json::{Map, Value};

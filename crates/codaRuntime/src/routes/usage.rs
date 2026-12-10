@@ -1,5 +1,4 @@
 //! 每日文本模型用量账本（`<data>/dailyUsage.json`）与 `GET /api/usage/{daily,activity}`。
-//! 对照 `apps/desktop/server/src/utils/usage/index.ts` 与 `routes/usage/daily.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
 use super::{Caller, Control, Fail, Reply, invalidField, strictObject};
 use crate::{

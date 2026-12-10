@@ -1,6 +1,5 @@
 //! 媒体素材编解码、受控公网 HTTPS 下载、工作区参考媒体读取与生成产物原子落盘/回滚。
-//! 对照 `packages/media/src/assets.ts`、`apps/desktop/server/src/utils/media/storage.ts`
-//! 与 `apps/desktop/server/src/utils/desktop/media.ts` 的 `createDesktopWorkspaceStorage`。
+//! 素材编解码规则对照 `packages/media/src/assets.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_core::storage::{LockKind, PathKey, WriteQueue, renameExclusivePath};
@@ -585,7 +584,7 @@ pub fn writeAtomicFile(path: &Path, data: &[u8], exclusive: bool, mode: u32) -> 
     Ok(())
 }
 
-/// 读取工作区内参考媒体（对照 `apps/desktop/server/src/utils/media/storage.ts`）。
+/// 读取工作区内参考媒体。
 pub fn readWorkspaceReference(
     directory: &Path,
     refPath: &str,

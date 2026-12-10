@@ -43,7 +43,7 @@ fn validSessionFile(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// 对应 `apps/desktop/server/src/agent/runtime/delegation.ts::runAgentForReply` 的最终正文提取逻辑。
+/// 委派运行结束后的最终正文提取。
 #[derive(Default)]
 struct ReplyCollector {
     sessionFile: Option<String>,

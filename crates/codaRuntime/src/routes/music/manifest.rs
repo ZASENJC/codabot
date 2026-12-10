@@ -351,7 +351,6 @@ fn readManifestSync(directory: &Path) -> Result<Result<ProjectManifest, Manifest
     }
 }
 
-/// 对应 `apps/desktop/server/src/utils/desktop/music.ts` 的 `readProject`。
 pub(crate) async fn readProject(
     directory: &Path,
     requested: Option<Tenant>,
@@ -390,7 +389,6 @@ pub(crate) async fn readProject(
     Ok((manifest, siteId))
 }
 
-/// 对应 `apps/desktop/server/src/utils/desktop/manifest.ts` 的 `readDesktopManifestAllowOffline`。
 pub(super) async fn readManifestAllowOffline(directory: &Path) -> Result<DesktopProject, Fail> {
     let dir = directory.to_path_buf();
     let manifest = tokio::task::spawn_blocking(move || readManifestSync(&dir))

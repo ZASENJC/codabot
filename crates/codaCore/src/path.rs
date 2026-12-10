@@ -2,11 +2,11 @@
 
 use std::{
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 #[cfg(windows)]
-use std::path::Prefix;
+use std::path::{Component, Prefix};
 
 fn stripMatchingQuotes(raw: &str) -> &str {
     let trimmed = raw.trim();
