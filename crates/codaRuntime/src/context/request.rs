@@ -4,7 +4,10 @@ use super::{
     compactTokensBefore,
     estimate::imageChars,
     exceedsCompactionThreshold,
-    projection::{ProjectionHost, ProjectionOptions, projectRequest},
+    projection::{
+        ProjectionHost, ProjectionOptions, collapseOldestTools, projectRequest,
+        pruneCompactionMessages, shortenOldestTools,
+    },
 };
 use crate::model::BoundModel;
 use anyhow::{Result, ensure};
@@ -69,6 +72,7 @@ pub struct RequestBoundary {
     summaryFailure: Mutex<Option<anyhow::Error>>,
     overflow: AtomicBool,
     pending: watch::Sender<Option<PendingSummary>>,
+    compactionSeed: Mutex<Option<String>>,
     failure: Mutex<Option<anyhow::Error>>,
 }
 
@@ -92,8 +96,18 @@ impl RequestBoundary {
             summaryFailure: Mutex::new(None),
             overflow: AtomicBool::new(false),
             pending: watch::channel(None).0,
+            compactionSeed: Mutex::new(None),
             failure: Mutex::new(None),
         }
+    }
+    pub(super) fn seedCompaction(&self, branch: &[Value]) {
+        let boundaryId = branch
+            .iter()
+            .rev()
+            .find(|r| r["type"] == "custom" && r["customType"] == "codaPrune")
+            .and_then(|r| r["data"]["toolCallId"].as_str())
+            .map(str::to_owned);
+        *self.compactionSeed.lock() = boundaryId;
     }
     pub(super) fn initialOverflow(&self) -> bool {
         self.overflow.load(Ordering::Acquire)
@@ -260,6 +274,7 @@ impl RequestBoundary {
             .find(|r| r["type"] == "compaction")
             .and_then(|r| r["id"].as_str())
             .map(str::to_owned);
+        self.seedCompaction(&state.history.branch);
         self.pending
             .send_replace(Some(PendingSummary { previous, tokens }));
         Ok(e::CompactionDecision::Compact {
@@ -309,6 +324,44 @@ impl RequestBoundary {
         })
         .await?
     }
+    fn prepareCompaction(
+        &self,
+        request: &e::ModelRequest,
+        cancel: &CancellationToken,
+    ) -> Result<e::ModelRequest> {
+        running(cancel)?;
+        let mut projected = request.clone();
+        let savedBoundaryId = self.compactionSeed.lock().clone();
+        pruneCompactionMessages(&mut projected.messages, savedBoundaryId.as_deref());
+        let mut preflight = self.model.preflight(&projected);
+        while let Err(err) = &preflight
+            && isCompactionBudgetError(err)
+        {
+            running(cancel)?;
+            if shortenOldestTools(&mut projected.messages, 8_000)
+                || collapseOldestTools(&mut projected.messages, 8_000, false)
+                || collapseOldestTools(&mut projected.messages, 4_800, true)
+            {
+                preflight = self.model.preflight(&projected);
+            } else {
+                break;
+            }
+        }
+        preflight?;
+        Ok(projected)
+    }
+}
+
+fn isCompactionBudgetError(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<KernelError>().is_some_and(|e| {
+        matches!(
+            e.0,
+            "MODEL_CONTEXT_LIMIT"
+                | "MODEL_RESPONSES_MIN_OUTPUT"
+                | "MODEL_THINKING_BUDGET"
+                | "MODEL_IMAGES_TOO_LARGE"
+        )
+    }) || error.to_string().contains("请求超过模型代理限制")
 }
 
 pub fn pendingTokens(messages: &[e::Message]) -> u64 {
@@ -354,6 +407,9 @@ impl ModelTransport for RequestBoundary {
     }
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         running(&self.cancel)?;
+        if request.purpose == e::RequestPurpose::Compaction {
+            return self.prepareCompaction(request, &self.cancel).map(drop);
+        }
         let result = self.model.preflight(request);
         if request.purpose == e::RequestPurpose::Generation
             && self.initialPreflight.swap(false, Ordering::AcqRel)
@@ -381,24 +437,30 @@ impl ModelTransport for RequestBoundary {
                 && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
-                let projected = if request.purpose == e::RequestPurpose::Generation {
-                    let result = self.beforeModel(request, &child).await;
-                    let projected = if self.stoppedAtTurn.load(Ordering::Acquire) {
-                        result?
-                    } else {
-                        self.retain(result)?
-                    };
-                    Some(projected)
-                } else {
-                    None
+                let projected = match request.purpose {
+                    e::RequestPurpose::Generation => {
+                        let result = self.beforeModel(request, &child).await;
+                        let projected = if self.stoppedAtTurn.load(Ordering::Acquire) {
+                            result?
+                        } else {
+                            self.retain(result)?
+                        };
+                        Some(projected)
+                    }
+                    e::RequestPurpose::Compaction => None,
                 };
                 let result = async {
-                    if let Some(projected) = &projected {
-                        self.model.preflight(projected)?;
-                    }
-                    self.model
-                        .complete(projected.as_ref().unwrap_or(request), emit, child.clone())
-                        .await
+                    let request = match &projected {
+                        Some(projected) => {
+                            self.model.preflight(projected)?;
+                            projected
+                        }
+                        None if request.purpose == e::RequestPurpose::Compaction => {
+                            &self.prepareCompaction(request, &child)?
+                        }
+                        None => request,
+                    };
+                    self.model.complete(request, emit, child.clone()).await
                 }
                 .await;
                 if initialRequest
