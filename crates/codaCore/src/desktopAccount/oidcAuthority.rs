@@ -466,6 +466,7 @@ fn isPermanentOAuthErrorCode(code: &str) -> bool {
             | "unsupported_grant_type"
             | "invalid_scope"
             | "invalid_token"
+            | "invalid_target"
             | "login_required"
             | "interaction_required"
             | "consent_required"

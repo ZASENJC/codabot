@@ -52,6 +52,8 @@ impl Failure {
     fn byKernel(code: &str) -> Option<Self> {
         Some(match code {
             "MODEL_GRANT_CHANGED" => Self::unsupported("登录账号或工程已变化，请重新选择模型"),
+            "MODEL_OFFLINE" => Self::new(404, "MODEL_UNSUPPORTED", "模型已下线，请重选"),
+            "ENDPOINT_NOT_SUPPORTED" => Self::invalid("该模型不支持当前协议"),
             "MODEL_GATEWAY_UNAVAILABLE" => Self::new(503, "SERVER", "Coda 模型网关暂时不可用，请稍后再试"),
             "MODEL_CONTEXT_LIMIT" => Self::new(400, "CONTEXT_WINDOW_EXCEEDED", "对话内容超出了所选模型的上下文上限"),
             "MODEL_VISION_UNSUPPORTED" | "MODEL_IMAGE_FORMAT" | "MODEL_IMAGE_ROLE" => {

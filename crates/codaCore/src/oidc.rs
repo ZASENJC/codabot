@@ -515,7 +515,7 @@ impl OidcClient {
                     && failure.error == OidcError::AccessDenied
                     && !matches!(
                         failure.oauthError.as_deref(),
-                        Some("invalid_grant" | "invalid_client" | "unauthorized_client")
+                        Some("invalid_grant" | "invalid_client" | "unauthorized_client" | "invalid_target")
                     )
                 {
                     return Err(OidcError::AccessDenied);
@@ -1371,7 +1371,7 @@ fn isTransientRefreshFailure(f: &TokenHttpFailure) -> bool {
         && f.httpStatus != Some(401)
         && !matches!(
             f.oauthError.as_deref(),
-            Some("invalid_grant" | "invalid_client" | "unauthorized_client")
+            Some("invalid_grant" | "invalid_client" | "unauthorized_client" | "invalid_target")
         )
     {
         return true;
@@ -1607,7 +1607,7 @@ impl ClientInner {
                     .ok()
                     .and_then(|e| e.error);
                 let error = match oauthError.as_deref() {
-                    Some("invalid_grant") => OidcError::InvalidGrant,
+                    Some("invalid_grant" | "invalid_target") => OidcError::InvalidGrant,
                     Some("invalid_client" | "unauthorized_client") => OidcError::InvalidClient,
                     Some("access_denied") => OidcError::AccessDenied,
                     Some("invalid_scope") => OidcError::InvalidScope,

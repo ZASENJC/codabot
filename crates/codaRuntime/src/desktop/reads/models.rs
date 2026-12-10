@@ -138,21 +138,25 @@ fn magpie(auth: &ModelAuthority) -> Result<Value, TurnError> {
     Ok(disconnected("missing"))
 }
 fn online(result: GatewayModelsResult) -> Result<Vec<Value>, TurnError> {
+    let orderedIds = coda_core::desktopAccount::dedupAndSortGatewayModels(
+        &result.modelIds,
+        &result.modelMetadata,
+    );
     let mut models = Vec::new();
-    let mut seen = HashSet::new();
-    for id in result.modelIds {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
+    for id in orderedIds {
         let meta = result.modelMetadata.get(&id).ok_or_else(unavailable)?;
         let spec = &meta["modelSpec"];
         if spec["id"] != id || !spec["type"].is_string() {
             return Err(unavailable());
         }
-        if spec["type"] != "text" {
+        if spec["type"] != "text" || super::isEmbedding(&id) {
             continue;
         }
         let defaults = official(meta["upstreamModelId"].as_str().unwrap_or(&id));
+        let rawEndpoints = meta["supportedEndpoints"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let supported = meta["supportedProtocols"]
             .as_array()
             .into_iter()
@@ -165,6 +169,12 @@ fn online(result: GatewayModelsResult) -> Result<Vec<Value>, TurnError> {
                 )
             })
             .collect::<Vec<_>>();
+        if meta["endpointConstrained"].as_bool() == Some(true)
+            && !rawEndpoints.is_empty()
+            && supported.is_empty()
+        {
+            continue;
+        }
         let preferred = meta["preferredProtocol"]
             .as_str()
             .filter(|s| {
@@ -197,6 +207,8 @@ fn online(result: GatewayModelsResult) -> Result<Vec<Value>, TurnError> {
             "groups",
             "vendor",
             "pricing",
+            "isPrimary",
+            "upstreamModelId",
         ] {
             if let Some(v) = meta.get(k) {
                 model[k] = v.clone();

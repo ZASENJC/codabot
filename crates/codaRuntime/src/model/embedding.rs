@@ -2,22 +2,6 @@ use super::*;
 use crate::memory::{
     MemoryEmbedder, MemoryEmbeddingFuture, MemoryError, MemoryResult, MemoryStore,
 };
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::Request,
-};
-use coda_core::desktopAccount::proxy;
-use serde_json::json;
-use uuid::Uuid;
-
-struct AccountEmbedding {
-    turn: Arc<BoundModel>,
-    modelId: String,
-    snapshot: DesktopAccountSnapshot,
-    router: Router,
-    token: String,
-}
 struct Unavailable(u16, String);
 impl Unavailable {
     fn new(status: u16, message: impl Into<String>) -> Self {
@@ -52,148 +36,11 @@ impl BoundModel {
                 Err(err) => Ok(Some(Arc::new(Unavailable::new(err.status, err.message)))),
             };
         }
-        if !routes::isEmbedding(&modelId) {
-            return Ok(Some(Arc::new(Unavailable::new(
-                409,
-                "所选模型不属于向量模型目录",
-            ))));
-        }
-        let account = &self.authority.account;
-        let snapshot = match &self.identity {
-            Identity::Account { snapshot, .. } => Some(snapshot.clone()),
-            _ => match account.currentAccount().await {
-                Ok(view) => view.snapshot,
-                Err(_) => {
-                    return Ok(Some(Arc::new(Unavailable::new(
-                        503,
-                        "无法读取向量模型的账号状态",
-                    ))));
-                }
-            },
-        };
-        let Some(snapshot) = snapshot else {
-            return Ok(Some(Arc::new(Unavailable::new(401, "账号向量模型需要登录"))));
-        };
-        let project = &self.selection.project;
-        if project.cloud
-            && (project.siteId != Some(snapshot.tenant)
-                || project.userId.as_ref() != Some(&snapshot.userId))
-        {
-            return Ok(Some(Arc::new(Unavailable::new(
-                403,
-                "账号与工程绑定不一致",
-            ))));
-        }
-        let token = Uuid::new_v4().to_string();
-        // 此 router 只在进程内发送下方固定请求，不挂载中继控制面。
-        let router = proxy::router(account.clone(), Arc::new(token.clone().into()));
-        Ok(Some(Arc::new(AccountEmbedding {
-            turn: self.clone(),
-            modelId,
-            snapshot,
-            router,
-            token,
-        })))
-    }
-}
-impl MemoryEmbedder for AccountEmbedding {
-    fn embed<'a>(
-        &'a self,
-        model: &'a str,
-        texts: &'a [String],
-        maxBytes: usize,
-    ) -> MemoryEmbeddingFuture<'a> {
-        Box::pin(async move {
-            let changed = || MemoryError::new(409, "账号、工程或所选模型已变更");
-            if model != self.modelId
-                || self.turn.inputs.current().await.map_err(|_| changed())? != self.turn.selection
-            {
-                return Err(changed());
-            }
-            let account = &self.turn.authority.account;
-            let models = account
-                .listGatewayModels(Some(self.snapshot.tenant), true)
-                .await
-                .map_err(|e| MemoryError::new(e.status(), "无法核验账号向量模型"))?;
-            if models.snapshot != self.snapshot
-                || models.stale == Some(true)
-                || !models.modelIds.contains(&self.modelId)
-            {
-                return Err(changed());
-            }
-            let request=Request::post("/a/gateway/bearer/v1/embeddings").header("x-coda-vault-proxy-token",&self.token).header("x-coda-account-tenant",self.snapshot.tenant.asStr()).header("x-coda-account-epoch",self.snapshot.epoch.to_string()).header("content-type","application/json").body(Body::from(json!({"model":model,"input":texts,"encoding_format":"float","request_id":Uuid::new_v4()}).to_string())).map_err(|_|MemoryError::new(400,"向量请求无效"))?;
-            let response = coda_core::gateway::callLocal(self.router.clone(), request).await;
-            if !response.status().is_success() {
-                return Err(MemoryError::new(
-                    response.status().as_u16(),
-                    "账号向量请求失败",
-                ));
-            }
-            let bytes = to_bytes(response.into_body(), maxBytes)
-                .await
-                .map_err(|_| MemoryError::new(502, "向量响应无效或超限"))?;
-            account
-                .assertAccountSnapshot(&self.snapshot)
-                .await
-                .map_err(|_| changed())?;
-            if self.turn.inputs.current().await.map_err(|_| changed())? != self.turn.selection {
-                return Err(changed());
-            }
-            Ok(bytes.to_vec())
-        })
-    }
-}
-
-struct BackgroundAccountEmbedding {
-    account: Arc<DesktopAccountAuthority>,
-    modelId: String,
-    snapshot: DesktopAccountSnapshot,
-    router: Router,
-    token: String,
-}
-
-impl MemoryEmbedder for BackgroundAccountEmbedding {
-    fn embed<'a>(
-        &'a self,
-        model: &'a str,
-        texts: &'a [String],
-        maxBytes: usize,
-    ) -> MemoryEmbeddingFuture<'a> {
-        Box::pin(async move {
-            if model != self.modelId {
-                return Err(MemoryError::new(409, "所选向量模型已变更"));
-            }
-            let request = Request::post("/a/gateway/bearer/v1/embeddings")
-                .header("x-coda-vault-proxy-token", &self.token)
-                .header("x-coda-account-tenant", self.snapshot.tenant.asStr())
-                .header("x-coda-account-epoch", self.snapshot.epoch.to_string())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": model,
-                        "input": texts,
-                        "encoding_format": "float",
-                        "request_id": Uuid::new_v4(),
-                    })
-                    .to_string(),
-                ))
-                .map_err(|_| MemoryError::new(400, "向量请求无效"))?;
-            let response = coda_core::gateway::callLocal(self.router.clone(), request).await;
-            if !response.status().is_success() {
-                return Err(MemoryError::new(
-                    response.status().as_u16(),
-                    "账号向量请求失败",
-                ));
-            }
-            let bytes = to_bytes(response.into_body(), maxBytes)
-                .await
-                .map_err(|_| MemoryError::new(502, "向量响应无效或超限"))?;
-            self.account
-                .assertAccountSnapshot(&self.snapshot)
-                .await
-                .map_err(|_| MemoryError::new(409, "账号已变更"))?;
-            Ok(bytes.to_vec())
-        })
+        // ACT: Rust 网关 MVP 仅开放文本模型，线上账号向量模型待第二期补齐；避免盲发 /v1/embeddings 报 404/503。
+        Ok(Some(Arc::new(Unavailable::new(
+            501,
+            "线上账号向量模型暂未开放，当前使用关键词检索",
+        ))))
     }
 }
 
@@ -277,25 +124,8 @@ impl ModelAuthority {
                     None
                 }
             }
-        } else if routes::isEmbedding(modelId) {
-            let current = match self.account.currentAccount().await {
-                Ok(current) => current,
-                Err(_) => {
-                    tracing::warn!("[memory] 后台记忆向量索引失败：无法读取账号状态");
-                    return None;
-                }
-            };
-            let snapshot = current.snapshot?;
-            let token = Uuid::new_v4().to_string();
-            let router = proxy::router(self.account.clone(), Arc::new(token.clone().into()));
-            Some(Arc::new(BackgroundAccountEmbedding {
-                account: self.account.clone(),
-                modelId: modelId.to_owned(),
-                snapshot,
-                router,
-                token,
-            }))
         } else {
+            // ACT: Rust 网关 MVP 暂未开放 /v1/embeddings，后台向量补齐仅对离线自定义向量模型执行。
             None
         }
     }
@@ -415,61 +245,22 @@ pub(crate) async fn embedTexts(
         return normalizeEmbeddingsJson(&bytes, texts.len());
     }
 
-    if !routes::isEmbedding(modelId) {
-        return Err((409, "所选模型不属于向量模型目录".to_owned()));
-    }
-    let current = authority
-        .account
-        .currentAccount()
-        .await
-        .map_err(|e| (e.status(), "无法读取账号状态".to_owned()))?;
-    let Some(snapshot) = current.snapshot else {
-        return Err((401, "账号向量模型需要先登录".to_owned()));
-    };
-    let models = authority
-        .account
-        .listGatewayModels(Some(snapshot.tenant), true)
-        .await
-        .map_err(|e| (e.status(), "无法核验账号向量模型".to_owned()))?;
-    if models.snapshot != snapshot || models.stale == Some(true) || !models.modelIds.iter().any(|m| m == modelId) {
-        return Err((409, "所选网关向量模型当前不可用或已过期".to_owned()));
-    }
-    let token = Uuid::new_v4().to_string();
-    let router = proxy::router(authority.account.clone(), Arc::new(token.clone().into()));
-    let embedder = BackgroundAccountEmbedding {
-        account: authority.account.clone(),
-        modelId: modelId.to_owned(),
-        snapshot,
-        router,
-        token,
-    };
-    let bytes = embedder
-        .embed(modelId, texts, maxBytes)
-        .await
-        .map_err(|e| (e.status, e.message))?;
-    normalizeEmbeddingsJson(&bytes, texts.len())
+    // ACT: Rust 网关 MVP 暂未开放 /v1/embeddings，待第二期补齐后恢复线上账号向量模型调用。
+    Err((501, "线上账号向量模型暂未开放，可在「设置 → 模型供应商」添加离线自定义向量模型".to_owned()))
 }
 
-/// 若已配置全局向量模型或账号网关存在可用向量模型，则返回其模型标识。
+/// 若已配置全局离线自定义向量模型，则返回其模型标识（MVP 网关暂不提供线上向量模型）。
 #[cfg(feature = "science")]
 pub(crate) async fn resolveScienceEmbeddingModel(
-    authority: &ModelAuthority,
+    _authority: &ModelAuthority,
     memory: &MemoryStore,
     localOwner: bool,
 ) -> Option<String> {
     if let Ok(Some(configured)) = memory.embeddingModel() {
         let trimmed = configured.trim();
-        if !trimmed.is_empty() && (!trimmed.starts_with("custom:") || localOwner) {
+        if !trimmed.is_empty() && trimmed.starts_with("custom:") && localOwner {
             return Some(trimmed.to_owned());
         }
-    }
-    if let Ok(models) = authority.account.listGatewayModels(None, true).await
-        && models.stale != Some(true)
-    {
-        return models
-            .modelIds
-            .into_iter()
-            .find(|id| routes::isEmbedding(id));
     }
     None
 }

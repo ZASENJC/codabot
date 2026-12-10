@@ -294,7 +294,7 @@ fn safeAsciiHeader(headers: &reqwest::header::HeaderMap, name: &str, maxLen: usi
     let raw = headers.get(name)?.to_str().ok()?.trim();
     if raw.is_empty()
         || raw.len() > maxLen
-        || raw.bytes().any(|b| b < 0x20 || b >= 0x7f)
+        || raw.bytes().any(|b| !(0x20..0x7f).contains(&b))
     {
         return None;
     }

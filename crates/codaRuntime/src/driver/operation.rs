@@ -10,9 +10,17 @@ use coda_kernel::RunFrame;
 use parking_lot::RwLock;
 use tokio::sync::Mutex;
 
+#[derive(Clone, Debug)]
+struct ModelFailureSnapshot {
+    code: Option<String>,
+    message: Option<String>,
+    noCharge: bool,
+}
+
 pub(super) struct Transport {
     pub(super) operation: RwLock<std::sync::Weak<Operation>>,
     active: RwLock<Option<Arc<RequestBoundary>>>,
+    lastModelFailure: parking_lot::Mutex<Option<ModelFailureSnapshot>>,
     pub(super) host: Arc<dyn DriverHost>,
 }
 impl Transport {
@@ -20,6 +28,7 @@ impl Transport {
         Self {
             active: RwLock::new(None),
             operation: Default::default(),
+            lastModelFailure: parking_lot::Mutex::new(None),
             host,
         }
     }
@@ -31,6 +40,7 @@ impl Transport {
     }
     pub(super) fn clear(&self) {
         *self.active.write() = None;
+        *self.lastModelFailure.lock() = None;
     }
 }
 impl e::ModelTransport for Transport {
@@ -60,7 +70,24 @@ impl e::ModelTransport for Transport {
                     .ok_or_else(|| anyhow!("RUN_ENDED"))?;
                 op.delivered().await?;
             }
-            self.get()?.complete(req, emit, cancel).await
+            *self.lastModelFailure.lock() = None;
+            let result = self.get()?.complete(req, emit, cancel).await;
+            if let Err(ref err) = result
+                && let Some(detail) = coda_kernel::transport::proxyFailureDetail(err)
+            {
+                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+                    detail.status.as_u16(),
+                    detail.code,
+                    detail.message,
+                    detail.retryAfterSecs,
+                );
+                *self.lastModelFailure.lock() = Some(ModelFailureSnapshot {
+                    code: detail.code.map(str::to_owned),
+                    message: mapped,
+                    noCharge: detail.noCharge,
+                });
+            }
+            result
         })
     }
 }
@@ -116,17 +143,34 @@ impl Operation {
     ) -> Result<()> {
         let mut mapper = EventMapper::new(self.target);
         let mut error = None;
+        let mut lastNoCharge = false;
         let mut aborted = false;
         loop {
             let mut frame = tokio::select! {biased;_=self.cancel.cancelled(),if !aborted=>{aborted=true;mapper.markCancelled();self.kernel.abort(&self.session,&self.options.run_id).await;continue;},frame=rx.recv()=>frame.ok_or(KernelError("KERNEL_WORKER"))?};
             if !boundary.observeFrame(&mut frame).await? {
                 continue;
             }
-            if let RunFrame::Event(KernelEvent::Error { code, message }) = &mut frame
-                && matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
-                && let Some(reason) = self.handles.callbacks.toolFailure.lock().take()
-            {
-                *message = reason;
+            if let RunFrame::Event(KernelEvent::Error { code, message }) = &mut frame {
+                if matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
+                    && let Some(reason) = self.handles.callbacks.toolFailure.lock().take()
+                {
+                    *message = reason;
+                } else if let Some(failure) = self.transport.lastModelFailure.lock().take() {
+                    if let Some(mapped) = failure.message {
+                        *message = mapped;
+                    }
+                    if let Some(errCode) = failure.code
+                        && (code.is_empty()
+                            || matches!(
+                                code.as_str(),
+                                "MODEL_COMPLETE" | "MODEL_ERROR" | "UPSTREAM_ERROR" | "INTERNAL_ERROR"
+                            ))
+                        && let Ok(parsedCode) = errCode.try_into()
+                    {
+                        *code = parsedCode;
+                    }
+                    lastNoCharge = failure.noCharge;
+                }
             }
             let done = match &frame {
                 RunFrame::Event(KernelEvent::Error { code, message }) => {
@@ -180,6 +224,9 @@ impl Operation {
                         Some("done" | "error" | "complete" | "status")
                     )
                 {
+                    if event["type"] == "error" && lastNoCharge {
+                        event["noCharge"] = json!(true);
+                    }
                     self.terminal.lock().push(event);
                     continue;
                 }
