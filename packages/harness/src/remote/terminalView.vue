@@ -138,6 +138,7 @@ let fit: FitAddon | undefined;
 let terminalLinks: { dispose(): void } | undefined;
 let imeText: ReturnType<typeof installImeText> | undefined;
 let detach: (() => void) | undefined;
+let stopControlGate: (() => void) | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -597,17 +598,26 @@ function bindInput(created: Terminal) {
   created.element?.addEventListener("paste", onPaste, true);
 }
 
-// 粘贴内容含图片时改为上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+// 粘贴内容含图片时先经收回闸门收回控制权，再上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
 function onPaste(event: ClipboardEvent) {
   const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
   if (images.length && !inputBlocked()) {
     event.preventDefault();
     event.stopPropagation();
-    void uploadBlobFiles(props.terminal.terminalId, images).then(message => { if (message) notice.value = message; });
+    void pasteImages(images);
     return;
   }
   pasting = true;
   setTimeout(() => { pasting = false; });
+}
+
+async function pasteImages(images: File[]) {
+  if (props.terminal.control.kind === "harness" || gate.busy) {
+    const ok = await gate.reclaimNow();
+    if (!ok || disposed || inputBlocked()) return;
+  }
+  const message = await uploadBlobFiles(props.terminal.terminalId, images);
+  if (message && !disposed) notice.value = message;
 }
 
 async function forwardHint(hint: PortHint) {
@@ -637,6 +647,7 @@ onMounted(async () => {
   document.addEventListener("pointerdown", closeSelectionMenu);
   // 拖到终端外才松开同样算数，所以挂在窗口上。
   window.addEventListener("mouseup", onPointerRelease, true);
+  stopControlGate = session.registerControlGate(props.terminal.terminalId, gate);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
   if (props.terminal.openedBy !== "harness") term.focus();
 });
@@ -659,6 +670,8 @@ onBeforeUnmount(() => {
   if (resizeTimer) clearTimeout(resizeTimer);
   clearTimeout(terminalScrollTimer);
   clearTimeout(tipTimer);
+  stopControlGate?.();
+  stopControlGate = undefined;
   detach?.();
   gate.discard();
   input.close();

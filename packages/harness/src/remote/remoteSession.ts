@@ -137,6 +137,36 @@ export function createRemoteSession() {
     toast.info({ message: `「${event.title}」${where}空闲超过 ${span}，已自动结束${tail}`, duration: 8000, showClose: true });
   }
 
+  type ControlGateHandle = { readonly busy: boolean; reclaimNow(): Promise<boolean> };
+  const controlGates = new Map<string, ControlGateHandle>();
+
+  function registerControlGate(terminalId: string, gate: ControlGateHandle) {
+    controlGates.set(terminalId, gate);
+    return () => {
+      if (controlGates.get(terminalId) === gate) controlGates.delete(terminalId);
+    };
+  }
+
+  function isControlBusy(terminalId: string) {
+    return controlGates.get(terminalId)?.busy ?? false;
+  }
+
+  // 拖入文件前优先复用当前终端视图的收回闸门（与键盘输入共用串行队列），视图未挂载时直接向后端收回。
+  async function ensureHumanControl(terminalId: string): Promise<boolean> {
+    const gate = controlGates.get(terminalId);
+    if (gate) return gate.reclaimNow();
+    const terminal = terminals.value.find(item => item.terminalId === terminalId);
+    if (!terminal) return false;
+    if (terminal.control.kind !== "harness") return true;
+    try {
+      const updated = await reclaimTerminal(terminalId);
+      return updated.control.kind !== "harness";
+    } catch (error) {
+      toast.error(api.errorMessage(error, "收回控制权失败"));
+      return false;
+    }
+  }
+
   async function reclaimTerminal(terminalId: string) {
     const terminal = await api.reclaimTerminal(terminalId);
     upsertTerminal(terminal);
@@ -262,6 +292,7 @@ export function createRemoteSession() {
   }
 
   function forgetTerminal(terminalId: string) {
+    controlGates.delete(terminalId);
     dismissedOpenedBars.delete(terminalId);
     histories.delete(terminalId);
     pendingCommands.delete(terminalId);
@@ -490,7 +521,7 @@ export function createRemoteSession() {
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
+    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

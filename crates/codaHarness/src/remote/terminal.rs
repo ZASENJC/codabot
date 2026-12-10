@@ -693,7 +693,7 @@ impl Terminal {
         }
     }
 
-    /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入。
+    /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入，接管期间先收回控制权再写入。
     pub async fn pasteText(&self, text: &str) -> Result<(), RemoteError> {
         let gate = self.inputGate.clone().lock_owned().await;
         let bracketed = {
@@ -703,6 +703,7 @@ impl Terminal {
             }
             st.screen.bracketedPaste()
         };
+        let _ = self.reclaim();
         let mut bytes = Vec::with_capacity(text.len() + 12);
         if bracketed {
             bytes.extend_from_slice(b"\x1b[200~");

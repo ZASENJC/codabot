@@ -22,7 +22,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `pty.rs`：连接层与终端层之间唯一的 PTY 接口（`PtySpec`、`PtyEvent`、`PtyControl`、`PtyIo`）。
   - `ptyChannel.rs`：在已认证连接上打开 PTY 会话通道并包装为 `PtyIo`，读循环始终及时读空通道；终端启动脚本统一带 `FORCE_HYPERLINK=0`，让远端 CLI 把网址原样写到屏幕上（受管 tmux 与屏幕快照都不保留 OSC 8 超链接）；并把 `BROWSER` 指向每次原子重写的 `coda-harness/bin/browser`，远端程序要打开的 `http(s)` 网址经私有 OSC 7766 写回本终端（tmux 内包成 DCS 直通，受管 tmux 3.3 起开 `allow-passthrough`），由前端决定直接打开或请用户确认；`sweep.rs` 在会结束受管会话的「清理远端痕迹」里一并删除 `bin/`。
   - `screen.rs`：`vt100` 屏幕模型、查询应答器与「自清屏以来绘制文字」扫描器；识别受管 tmux 的回滚模式（首行贴右端的 `[当前行/历史行数]`）。
-  - `terminal.rs`：`PtyHub`（唯一终端应答者、now / plain / seen 视图、2000 行回滚、按 `inputSeq` 去重排序写入）；控制权持有方（我控制 / Harness 接管中，绑定对话回合）、`ControlLease` 与接管期间真人按键收回；tmux 终端断线后的 `reconnecting` 与接回；`setSessionTitle` / `setSessionTitleWith` 按来源优先级（默认占位 < 窄屏截断顶分隔线 < 完整顶分隔线或首条消息兜底 < 会话记录权威标题）刷新未手工命名的 CLI 终端标签标题。
+  - `terminal.rs`：`PtyHub`（唯一终端应答者、now / plain / seen 视图、2000 行回滚、按 `inputSeq` 去重排序写入、`pasteText` 写入前收回控制权）；控制权持有方（我控制 / Harness 接管中，绑定对话回合）、`ControlLease` 与接管期间真人按键收回；tmux 终端断线后的 `reconnecting` 与接回；`setSessionTitle` / `setSessionTitleWith` 按来源优先级（默认占位 < 窄屏截断顶分隔线 < 完整顶分隔线或首条消息兜底 < 会话记录权威标题）刷新未手工命名的 CLI 终端标签标题。
   - `stream.rs`：单条多路复用 NDJSON 事件流，约 16 ms 合批，单终端积压超 1 MiB 时改发快照。
   - `toolkit.rs`：远程工具包的外部授权收件箱 `ToolkitApprovals`（[`docs/harnessRemoteToolkitDesign.md`](../../docs/harnessRemoteToolkitDesign.md) §4）：agy 会话与对外 MCP 授权需要主人授权时登记待批，经事件流推 `toolkit.approval` / `toolkit.approvalResolved`，新事件流补发全部待批；没有打开中的事件流时直接拒绝（`OWNER_UNAVAILABLE`），同时待批超 20 张拒绝；询问的 future 被丢弃即撤卡。
   - `hubHosts.rs` / `hubTerminals.rs`：`RemoteHub` 的主机与连接方法、终端与事件流方法；`selfHost.rs` 是本机主机警告（`GET /hosts/:id/selfCheck`：地址是回环或本机网卡地址，或主机指纹与本机 sshd 相同）。
