@@ -2307,7 +2307,7 @@ function syncAllBoundRemoteHistory(force = false) {
 
 function onExpandProjectMore(directory: string) {
   if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
-  for (const store of allAcpStores) void store.loadDirectorySessions(directory, { expand: true });
+  for (const store of allAcpStores) void store.loadDirectorySessions(directory, { expand: true, allowUnknown: true });
   void ccStore.expandProjectHistory(directory, expandedRemoteTargetsFor(directory));
 }
 
@@ -2600,8 +2600,14 @@ function onRefreshSessions() {
   void ccStore.load();
   refreshAllProjectSessions();
   syncAllBoundRemoteHistory(true);
-  if (currentDirectory.value && !displayProjects.value.some(item => item.directory === currentDirectory.value)) {
-    for (const store of allAcpStores) void store.loadDirectorySessions(currentDirectory.value);
+  const acpDir = currentDirectory.value || displayProjects.value[0]?.directory;
+  if (acpDir) {
+    const inList = displayProjects.value.some(item => item.directory === acpDir);
+    for (const store of allAcpStores) {
+      if (!inList || store.status.value?.authState === "unknown") {
+        void store.loadDirectorySessions(acpDir, { allowUnknown: true });
+      }
+    }
   }
 }
 
