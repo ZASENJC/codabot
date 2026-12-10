@@ -3,6 +3,8 @@
 //! 仅由桌面 Coda Bot 构建档（`product-bot`，排除 Android / iOS）链接；
 //! 无会话时不启动，以隐藏命令行参数作为受管子进程按需运行。
 #![allow(non_snake_case, non_upper_case_globals)]
+// 采集编码循环曾因 `Duration` 相减下溢 panic 而永久冻结画面（ac0987ae），时间相减一律用饱和或 checked 写法。
+#![warn(clippy::unchecked_time_subtraction)]
 
 pub mod capture;
 pub mod cursor;
