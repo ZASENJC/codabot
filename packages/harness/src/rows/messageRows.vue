@@ -90,20 +90,93 @@
     <template v-else>
       <div class="convAssistantBody">
         <template v-for="block in assistantBlocks(msg)" :key="block.key">
-          <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
-          <div v-if="block.kind === 'thinking'" class="convThinking">
+          <!-- 思考与执行过程：默认全部折叠，标题纵向滚动显示当前思考/执行状态，点击展开完整步骤 -->
+          <div v-if="block.kind === 'process'" class="convProcess">
             <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
-              <span v-if="block.live" class="rowPulse" aria-hidden="true" />
-              <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
-              <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
+              <span v-if="block.summary.status === 'running'" class="rowPulse" aria-hidden="true" />
+              <icon-alert-circle v-else-if="block.summary.status === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
+              <icon-atom v-else-if="block.summary.toolCount === 0" class="rowIcon" :size="14" aria-hidden="true" />
+              <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
+              <span class="processTickerViewport">
+                <transition name="processStatusRoll">
+                  <span :key="block.summary.tickerKey" class="processTickerLine">
+                    <span class="rowTitle" :class="{ shimmer: block.summary.status === 'running' }">
+                      {{ block.summary.headline }}
+                    </span>
+                    <span
+                      v-if="!isBlockOpen(block.key) && block.summary.detail"
+                      class="rowTarget"
+                      :class="{ proseSnippet: !block.summary.detailMono }"
+                      :title="block.summary.detail">
+                      {{ block.summary.detail }}
+                    </span>
+                  </span>
+                </transition>
+              </span>
               <span class="rowMeta">
-                <span v-if="block.duration" class="rowDuration">{{ block.duration }}</span>
+                <span v-if="block.summary.stepCountLabel" class="rowDuration">{{ block.summary.stepCountLabel }}</span>
+                <span v-if="block.summary.diff" class="rowDiff">
+                  <span v-if="block.summary.diff.added" class="added">+{{ block.summary.diff.added }}</span>
+                  <span v-if="block.summary.diff.removed" class="removed">-{{ block.summary.diff.removed }}</span>
+                </span>
+                <span v-if="block.summary.duration" class="rowDuration">{{ block.summary.duration }}</span>
                 <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
               </span>
             </button>
-            <div v-if="isBlockOpen(block.key)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
-              <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
-              <template v-else>{{ block.text }}</template>
+            <div v-if="isBlockOpen(block.key)" class="convProcessSteps">
+              <template v-if="block.items.length === 1">
+                <div
+                  v-if="block.items[0]!.kind === 'thinking'"
+                  class="convProcessSingleThinking"
+                  :class="{ plain: !messageMarkdown }">
+                  <component
+                    :is="messageMarkdown"
+                    v-if="messageMarkdown"
+                    :content="block.items[0]!.text"
+                    :streaming="block.items[0]!.live"
+                    :directory="directory"
+                    :remote-images="false" />
+                  <template v-else>{{ block.items[0]!.text }}</template>
+                </div>
+                <toolStep
+                  v-else
+                  :tool="block.items[0]!.tool"
+                  :directory="directory"
+                  inTimeline
+                  :open="!isSingleToolClosed(block.items[0]!.key)"
+                  @toggle="toggleSingleTool(block.items[0]!.key)"
+                  @openFile="emit('openFile', $event)"
+                  @openImage="openImagePreview($event.src, $event.title)" />
+              </template>
+              <template v-else>
+                <template v-for="step in block.items" :key="step.key">
+                  <div v-if="step.kind === 'thinking'" class="convThinking">
+                    <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(step.key)" @click="toggleBlock(step.key)">
+                      <span v-if="step.live" class="rowPulse" aria-hidden="true" />
+                      <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
+                      <span class="rowTitle" :class="{ shimmer: step.live }">{{ step.live ? "正在思考" : "思考" }}</span>
+                      <span v-if="!isBlockOpen(step.key) && step.snippet" class="rowTarget proseSnippet" :title="step.snippet">{{ step.snippet }}</span>
+                      <span class="rowMeta">
+                        <span v-if="step.duration" class="rowDuration">{{ step.duration }}</span>
+                        <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(step.key) }" :size="14" aria-hidden="true" />
+                      </span>
+                    </button>
+                    <div v-if="isBlockOpen(step.key)" class="convThinkingText" :class="{ plain: !messageMarkdown }">
+                      <component :is="messageMarkdown" v-if="messageMarkdown" :content="step.text" :streaming="step.live" :directory="directory" :remote-images="false" />
+                      <template v-else>{{ step.text }}</template>
+                    </div>
+                  </div>
+                  <toolStep
+                    v-else
+                    :tool="step.tool"
+                    :directory="directory"
+                    inTimeline
+                    :open="isBlockOpen(step.key)"
+                    @toggle="toggleBlock(step.key)"
+                    @openFile="emit('openFile', $event)"
+                    @openImage="openImagePreview($event.src, $event.title)" />
+                </template>
+              </template>
             </div>
           </div>
 
@@ -150,7 +223,7 @@
             :active="browserPreviewActive"
             :live="msg.id === liveBrowserMessageId" />
 
-          <!-- 单个工具调用 -->
+          <!-- 独立可见的工具卡（如生图占位动效） -->
           <toolStep
             v-else-if="block.kind === 'tool'"
             :tool="block.tool"
@@ -159,38 +232,6 @@
             @toggle="toggleBlock(block.key)"
             @openFile="emit('openFile', $event)"
             @openImage="openImagePreview($event.src, $event.title)" />
-
-          <!-- 连续的工具调用收成执行时间线（§11.11） -->
-          <div v-else-if="block.kind === 'timeline'" class="convTimeline">
-            <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
-              <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
-              <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
-              <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
-              <span class="rowTitle" :class="{ shimmer: block.state === 'running' }">
-                {{ block.state === 'running' ? `正在执行 ${block.tools.length} 个步骤…` : `执行了 ${block.tools.length} 个步骤` }}
-              </span>
-              <span v-if="!isBlockOpen(block.key) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
-              <span class="rowMeta">
-                <span v-if="block.diff" class="rowDiff">
-                  <span v-if="block.diff.added" class="added">+{{ block.diff.added }}</span>
-                  <span v-if="block.diff.removed" class="removed">-{{ block.diff.removed }}</span>
-                </span>
-                <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key) }" :size="14" aria-hidden="true" />
-              </span>
-            </button>
-            <div v-if="isBlockOpen(block.key)" class="convTimelineSteps">
-              <toolStep
-                v-for="tool in block.tools"
-                :key="tool.toolCallId"
-                :tool="tool"
-                :directory="directory"
-                inTimeline
-                :open="isBlockOpen(tool.toolCallId)"
-                @toggle="toggleBlock(tool.toolCallId)"
-                @openFile="emit('openFile', $event)"
-                @openImage="openImagePreview($event.src, $event.title)" />
-            </div>
-          </div>
         </template>
       </div>
       <div v-if="hasAssistantActions(msg)" class="convMsgActions" data-quote-skip="1">
@@ -245,6 +286,7 @@ import { IconAlertCircle, IconArrowBackUp, IconAtom, IconChevronRight, IconCircl
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
+import { classifyToolStatus } from "./harnessProgress";
 import { buildAcpBlocks, formatHarnessMessageTime, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
@@ -283,8 +325,9 @@ const emit = defineEmits<{
 
 const { appMode, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
 const browserPreviewActive = computed(() => appMode.value === "harness");
-// 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
+// 思考、工具与过程块的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
+const closedSingleTools = reactive<Record<string, boolean>>({});
 const expandedQuotes = reactive(new Set<string>());
 const previewImage = ref<{ open: boolean; src: string; title: string } | null>(null);
 
@@ -473,11 +516,15 @@ function hasAssistantActions(msg: RowMessage): boolean {
   return Boolean(msgTime(msg) || (caps && ((caps.assistantCopy && copyText(msg)) || canForkAssistant(msg) || caps.assistantDelete)));
 }
 
-// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
+function formatRunningTool(tool: Parameters<typeof classifyToolStatus>[0]): string {
+  return classifyToolStatus(tool).text;
+}
+
+// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的过程块保持实时滚动状态。
 function assistantBlocks(msg: RowMessage) {
   const live = isStreamingMsg(msg);
   const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
-  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools);
+  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools, formatRunningTool);
 }
 
 function isBlockOpen(key: string): boolean {
@@ -486,6 +533,14 @@ function isBlockOpen(key: string): boolean {
 
 function toggleBlock(key: string) {
   openBlocks[key] = !openBlocks[key];
+}
+
+function isSingleToolClosed(key: string): boolean {
+  return Boolean(closedSingleTools[key]);
+}
+
+function toggleSingleTool(key: string) {
+  closedSingleTools[key] = !closedSingleTools[key];
 }
 </script>
 
@@ -690,11 +745,52 @@ function toggleBlock(key: string) {
 }
 
 .convThinking,
-.convTimeline {
+.convProcess {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
   min-width: 0;
+}
+
+.processTickerViewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: var(--uiLineBodySm);
+  overflow: hidden;
+}
+
+.processTickerLine {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-width: 0;
+}
+
+.processStatusRoll-enter-active,
+.processStatusRoll-leave-active {
+  transition:
+    transform var(--uiDurationBase) var(--uiEaseOutExpo),
+    opacity var(--uiDurationFast) var(--uiEaseStandard);
+}
+
+.processStatusRoll-enter-from {
+  opacity: 0;
+  transform: translateY(100%);
+}
+
+.processStatusRoll-leave-to {
+  opacity: 0;
+  transform: translateY(-100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .processStatusRoll-enter-active,
+  .processStatusRoll-leave-active {
+    transition: none;
+  }
 }
 
 .convThinkingText {
@@ -709,12 +805,23 @@ function toggleBlock(key: string) {
   &.plain { white-space: pre-wrap; }
 }
 
-.convTimelineSteps {
+.convProcessSteps {
   @include rail;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
   padding-left: var(--uiSpace6);
+}
+
+.convProcessSingleThinking {
+  min-width: 0;
+  padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace6);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  overflow-wrap: anywhere;
+
+  &.plain { white-space: pre-wrap; }
 }
 
 // 字号与行高同内置内核 Harness 视图的正文（messageList 的 .messageMarkdown）。

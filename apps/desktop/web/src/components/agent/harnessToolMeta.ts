@@ -347,6 +347,31 @@ export function formatToolStepTarget(tool: AgentToolCall): string {
   return pattern.length > 72 ? `${pattern.slice(0, 72)}…` : pattern;
 }
 
+export function extractThinkingSnippet(raw: string): { lineIndex: number; text: string } | null {
+  if (!raw) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map(line =>
+      line
+        .trim()
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*+]\s+/, "")
+        .replace(/^\d+[.)]\s+/, "")
+        .replace(/[*_`~]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  if (!lines.length) return null;
+  let pickedIndex = lines.length - 1;
+  if (lines[pickedIndex]!.length < 4 && lines.length >= 2) {
+    pickedIndex = lines.length - 2;
+  }
+  const picked = lines[pickedIndex]!;
+  const text = picked.length > 72 ? `${picked.slice(0, 72)}…` : picked;
+  return { lineIndex: pickedIndex, text };
+}
+
 export function formatHarnessMessageTime(value?: string | number): { short: string; full: string; iso: string } | null {
   if (value === undefined || value === null || value === "") return null;
   const ms = typeof value === "number" ? value : Date.parse(value);
