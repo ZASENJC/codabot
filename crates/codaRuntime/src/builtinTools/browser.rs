@@ -105,7 +105,7 @@ const browserReadme: &str = r#"# 网页浏览器（`browser`）
 | --- | --- | --- | --- | --- |
 | `executablePath` | `input` | `浏览器程序路径` | `""` | 可选字符串，留空自动查找本机安装的 Chrome 或 Edge 可执行文件 |
 | `allowPrivateNetwork` | `switch` | `允许访问局域网地址` | `false` | 布尔值；默认对导航与子请求均拦截本机、局域网、保留网段与云元数据地址，开启后仅放行受信任的局域网地址，回环地址始终拦截 |
-| `controlModel` | `input` | `浏览器执行模型` | `"auto"` | 可选字符串；`auto`（默认）在 `action: "task"` 时自动优先绑定 `gemini-4-hydrogen`（不可用时回退轻量 Flash 或当前会话模型），`inherit` 始终跟随当前对话模型，也可填写具体模型 ID |
+| `controlModel` | `input` | `浏览器执行模型` | `"auto"` | 可选字符串；`auto`（默认）在 `action: "task"` 时在当前会话同一来源内（账号会话用账号目录，自定义模型会话只用同一供应商）优先绑定 `gemini-4-hydrogen`，其次轻量 Flash，挑不到就沿用当前会话模型；跨来源需显式填写模型 ID，`inherit` 始终跟随当前对话模型，也可填写具体模型 ID |
 
 ## 运行环境与边界
 
