@@ -946,6 +946,69 @@ fn translateCheckoutError(stderrBytes: &[u8]) -> TurnError {
     }
 }
 
+fn parseBranchEntries(
+    stdout: &[u8],
+    byteTruncated: bool,
+    expectLocal: bool,
+    maxEntries: Option<usize>,
+) -> (Vec<Value>, String, bool) {
+    // 字节上限截断时丢弃最后一个换行符之后的残缺记录，避免输出半截分支名。
+    let slice = if byteTruncated {
+        match stdout.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => &stdout[..pos],
+            None => &[][..],
+        }
+    } else {
+        stdout
+    };
+    let mut entries = Vec::new();
+    let mut currentBranch = String::new();
+    let mut listTruncated = byteTruncated;
+
+    for line in slice.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split(|&b| b == 0);
+        let headMark = String::from_utf8_lossy(fields.next().unwrap_or_default());
+        let shortName = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let fullRef = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let upstream = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let worktreePath = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        if shortName.is_empty() || fullRef.is_empty() {
+            continue;
+        }
+        let isLocal = fullRef.starts_with("refs/heads/");
+        let isRemote = fullRef.starts_with("refs/remotes/");
+        if expectLocal && !isLocal {
+            continue;
+        }
+        if !expectLocal && (!isRemote || fullRef.ends_with("/HEAD") || !shortName.contains('/')) {
+            continue;
+        }
+        if let Some(limit) = maxEntries
+            && entries.len() >= limit
+        {
+            listTruncated = true;
+            break;
+        }
+        let isCurrent = isLocal && headMark.trim() == "*";
+        if isCurrent {
+            currentBranch = shortName.clone();
+        }
+        let inOtherWorktree = isLocal && !isCurrent && !worktreePath.trim().is_empty();
+        entries.push(json!({
+            "name": shortName,
+            "kind": if isLocal { "local" } else { "remote" },
+            "current": isCurrent,
+            "upstream": if upstream.trim().is_empty() { Value::Null } else { Value::String(upstream) },
+            "inOtherWorktree": inOtherWorktree,
+        }));
+    }
+
+    (entries, currentBranch, listTruncated)
+}
+
 async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
     let query = queryMap(parts);
     strictObject(&query, &["directory"])?;
@@ -970,73 +1033,53 @@ async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Re
         })));
     }
 
-    let refsOut = runGit(
-        &root,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(HEAD)%00%(refname:short)%00%(refname)%00%(upstream:short)%00%(worktreepath)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-        maxBranchesBytes,
+    let formatArg =
+        "--format=%(HEAD)%00%(refname:short)%00%(refname)%00%(upstream:short)%00%(worktreepath)";
+    let (localOut, remoteOut) = tokio::try_join!(
+        runGit(
+            &root,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                formatArg,
+                "refs/heads",
+            ],
+            maxBranchesBytes,
+        ),
+        runGit(
+            &root,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                formatArg,
+                "--count=550",
+                "refs/remotes",
+            ],
+            maxBranchesBytes,
+        ),
     )
-    .await
     .map_err(|err| match err {
         GitRunError::Timeout => {
             TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 分支超时").into()
         }
         _ => super::unavailable(),
     })?;
-    if refsOut.code != Some(0) && !refsOut.truncated {
+    if (localOut.code != Some(0) && !localOut.truncated)
+        || (remoteOut.code != Some(0) && !remoteOut.truncated)
+    {
         return Err(TurnError::bad("读取 Git 分支列表失败").into());
     }
 
-    let mut currentBranch = String::new();
-    let mut localBranches = Vec::new();
-    let mut remoteBranches = Vec::new();
-
-    for line in refsOut.stdout.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.split(|&b| b == 0);
-        let headMark = String::from_utf8_lossy(fields.next().unwrap_or_default());
-        let shortName = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
-        let fullRef = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
-        let upstream = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
-        let worktreePath = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
-        if shortName.is_empty() || fullRef.is_empty() {
-            continue;
-        }
-        let isLocal = fullRef.starts_with("refs/heads/");
-        let isRemote = fullRef.starts_with("refs/remotes/");
-        if !isLocal && !isRemote {
-            continue;
-        }
-        if isRemote && (fullRef.ends_with("/HEAD") || !shortName.contains('/')) {
-            continue;
-        }
-        let isCurrent = headMark.trim() == "*";
-        if isCurrent {
-            currentBranch = shortName.clone();
-        }
-        let inOtherWorktree = isLocal && !isCurrent && !worktreePath.trim().is_empty();
-        let item = json!({
-            "name": shortName,
-            "kind": if isLocal { "local" } else { "remote" },
-            "current": isCurrent,
-            "upstream": if upstream.trim().is_empty() { Value::Null } else { Value::String(upstream) },
-            "inOtherWorktree": inOtherWorktree,
-        });
-        if isLocal {
-            if localBranches.len() < maxBranchEntries {
-                localBranches.push(item);
-            }
-        } else if remoteBranches.len() < maxBranchEntries {
-            remoteBranches.push(item);
-        }
-    }
+    // 本地分支全量列出不受远端数量挤压，远端分支独立按上限截取。
+    let (mut branches, mut currentBranch, _) =
+        parseBranchEntries(&localOut.stdout, localOut.truncated, true, None);
+    let (remoteBranches, _, remoteTruncated) = parseBranchEntries(
+        &remoteOut.stdout,
+        remoteOut.truncated,
+        false,
+        Some(maxBranchEntries),
+    );
+    branches.extend(remoteBranches);
 
     let mut detached = false;
     if currentBranch.is_empty() {
@@ -1050,14 +1093,11 @@ async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Re
         }
     }
 
-    let mut branches = localBranches;
-    let remaining = maxBranchEntries.saturating_sub(branches.len());
-    branches.extend(remoteBranches.into_iter().take(remaining));
-
     Ok(Out::Data(json!({
         "isRepo": true,
         "current": currentBranch,
         "detached": detached,
+        "remoteTruncated": remoteTruncated,
         "branches": branches,
     })))
 }
