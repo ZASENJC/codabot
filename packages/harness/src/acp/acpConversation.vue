@@ -220,7 +220,7 @@
         </template>
 
         <!-- 会话里没有能选的模型：给出登录 Coda、添加供应商与 dsh 登录的入口 -->
-        <dshNoModels v-if="noUsableModels && !busy" :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
+        <dshNoModels v-if="noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
       </div>
     </div>
 
@@ -371,7 +371,7 @@
               aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
-              :placeholder="draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? (steeringQueued ? '回合结束后自动发送，Enter 加入排队…' : '输入消息以引导当前执行，Enter 发送…') : `向 ${vendorLabel} 发送指令…`"
+              :placeholder="dshSendBlock ? dshSendBlock : draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? (steeringQueued ? '回合结束后自动发送，Enter 加入排队…' : '输入消息以引导当前执行，Enter 发送…') : `向 ${vendorLabel} 发送指令…`"
               @input="adjustTextareaHeight"
               @keydown="onKeydown"
               @paste="onPaste" />
@@ -478,7 +478,7 @@
                         :router="session?.router"
                         :refreshing="store.refreshingCatalog.value"
                         ariaLabel="DeepSeek Harness 模型列表"
-                        footText="Coda 模型随登录与供应商变化，打开时会自动更新"
+                        footText="Coda 模型随登录与供应商变化，会自动更新"
                         @pick="pickConfigOption(modelOption.id, $event, 'model')"
                         @openSettings="onOpenSettings" />
                       <div v-else class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 模型列表">
@@ -508,6 +508,7 @@
                   v-if="thinkingSlider && thinkingSliderState"
                   :modelValue="thinkingSliderState.current"
                   :levels="thinkingSliderState.levels"
+                  :allowDefault="thinkingSliderState.defaultRaw !== undefined"
                   :active="true"
                   :disabled="store.loadingSession.value"
                   @commit="onCommitThinkingLevel" />
@@ -524,11 +525,11 @@
                     <button
                       type="button"
                       class="acpThinkingTrigger"
-                      :class="{ isOpen: thinkingPopOpen, isExplicit: thinkingOption.currentValue !== 'off' }"
+                      :class="{ isOpen: thinkingPopOpen, isExplicit: thinkingOption.currentValue !== 'off' && thinkingOption.currentValue !== '' }"
                       :disabled="store.loadingSession.value"
-                      :title="`思考强度：${currentOptionLabel(thinkingOption)}`"
-                      :aria-label="`思考强度：${currentOptionLabel(thinkingOption)}`">
-                      <span>思考 · {{ shortThinkingLabel(currentOptionLabel(thinkingOption)) }}</span>
+                      :title="`思考强度：${currentThinkingLabel}`"
+                      :aria-label="`思考强度：${currentThinkingLabel}`">
+                      <span>思考 · {{ shortThinkingLabel(currentThinkingLabel) }}</span>
                     </button>
                   </template>
                   <div class="acpOptionMenu" role="radiogroup" aria-label="思考强度">
@@ -541,7 +542,7 @@
                       :aria-checked="choice.value === thinkingOption.currentValue"
                       @click="pickConfigOption(thinkingOption.id, choice.value, 'thinking')">
                       <span class="acpOptionText">
-                        <strong>{{ choice.name }}</strong>
+                        <strong>{{ thinkingChoiceLabel(choice) }}</strong>
                         <span v-if="choice.description">{{ choice.description }}</span>
                       </span>
                       <icon-check v-if="choice.value === thinkingOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
@@ -704,7 +705,7 @@
                           <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
                         </button>
                       </div>
-                      <div v-if="modeOption && features.modes && dshFullAccessChoice" class="acpOptionGroup" aria-label="完全访问">
+                      <div v-if="modeOption && features.modes && dshFullAccessChoice" class="acpOptionGroup" role="group" aria-label="完全访问">
                         <button
                           type="button"
                           role="switch"
@@ -714,12 +715,12 @@
                           <icon-shield-off class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
                           <span class="acpOptionText">
                             <strong>完全访问</strong>
-                            <span>不再弹授权卡，越界写文件与命令直接执行</span>
+                            <span>不弹授权卡，越界写文件与命令直接执行</span>
                           </span>
                           <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
                         </button>
                       </div>
-                      <p v-if="!modeOption || !features.modes" class="acpOptionFoot">由 DeepSeek Harness 决定：没有可切换的权限预设，工具权限按它自己的规则与授权卡执行。</p>
+                      <p v-if="!modeOption || !features.modes" class="acpOptionFoot acpOptionFootAlone">由 DeepSeek Harness 决定：没有可切换的权限预设，工具权限按它自己的规则与授权卡执行。</p>
                     </template>
                     <template v-else>
                       <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" :aria-label="`${vendorLabel} 会话模式`">
@@ -796,7 +797,7 @@
               :variant="busy && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="slashMenuOrigin === 'empty' || (!busy && store.loadingSession.value)"
+              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || Boolean(dshSendBlock)))"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
@@ -858,7 +859,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
 import type { SlashActionItem } from "@coda/contracts/agent/types";
 import type {
   AcpConfigChoice,
@@ -870,7 +871,7 @@ import type {
   AcpSettingsUpdateRequest,
   AcpToolCall,
 } from "@coda/contracts/harnessAcp";
-import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { thinkingLevelLabels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   IconAlertTriangle,
   IconArrowUp,
@@ -1152,27 +1153,36 @@ function normalizeThinkingLevel(raw: string): ThinkingLevel | null {
   return null;
 }
 
+// 强度选项里的空值项（dsh 的 "Provider default"）对应滑块的「默认」位置：不参与档位判断，选中时原样发回空值。
 const thinkingSliderState = computed(() => {
   const opt = thinkingOption.value;
   if (!opt || !opt.options.length) return null;
   const levels: ThinkingLevel[] = [];
   const levelToRaw = new Map<ThinkingLevel, string>();
+  let defaultRaw: string | undefined;
   for (const choice of opt.options) {
+    if (!choice.value.trim()) {
+      defaultRaw = choice.value;
+      continue;
+    }
     const normalized = normalizeThinkingLevel(choice.value);
     if (!normalized || levelToRaw.has(normalized)) return null;
     levels.push(normalized);
     levelToRaw.set(normalized, choice.value);
   }
-  const current = normalizeThinkingLevel(opt.currentValue) ?? levels[0] ?? "medium";
-  return { levels, current, levelToRaw };
+  if (!levels.length) return null;
+  const current = !opt.currentValue.trim() && defaultRaw !== undefined
+    ? ""
+    : (normalizeThinkingLevel(opt.currentValue) ?? levels[0] ?? "medium");
+  return { levels, current, levelToRaw, defaultRaw };
 });
 
 async function onCommitThinkingLevel(level: string) {
   const opt = thinkingOption.value;
   const state = thinkingSliderState.value;
   if (!opt || !state) return;
-  const raw = state.levelToRaw.get(level as ThinkingLevel);
-  if (!raw || raw === opt.currentValue) return;
+  const raw = level === "" ? state.defaultRaw : state.levelToRaw.get(level as ThinkingLevel);
+  if (raw === undefined || raw === opt.currentValue) return;
   await onChangeConfig(opt.id, raw);
 }
 
@@ -1235,8 +1245,15 @@ const showSlashEntry = computed(() => !isDsh.value || Boolean(session.value?.com
 
 const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
 const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
+// dsh 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
+const dshSendBlock = computed(() => {
+  if (!isDsh.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
+  if (noUsableModels.value) return session.value.router?.state === "pending" ? "正在连接 Coda 模型路由…" : "还没有可用的模型";
+  if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";
+  return "";
+});
 const canSend = computed(() =>
-  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value && !dshSendBlock.value),
 );
 
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
@@ -1272,6 +1289,7 @@ const {
 const stopLabel = computed(() => (session.value?.running ? "停止生成" : "停止后台任务"));
 const sendButtonLabel = computed(() => {
   if (busy.value && !hasSendableDraft.value) return stopLabel.value;
+  if (dshSendBlock.value) return dshSendBlock.value;
   if (session.value?.running) return steeringQueued.value ? "加入排队，回合结束后自动发送" : "发送插话引导";
   return "发送消息";
 });
@@ -1320,6 +1338,21 @@ onMounted(() => restoreInputDraft(draftTarget.value));
 function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
+
+// dsh 的强度选项：空值项（"Provider default"）显示「默认」，英文档位名（off / low / xhigh…）换成滑块用的中文档位名；其余原样。
+function thinkingChoiceLabel(choice: AcpConfigChoice): string {
+  if (!isDsh.value) return choice.name;
+  if (!choice.value.trim()) return "默认";
+  const level = normalizeThinkingLevel(choice.value);
+  return level && /^[a-z][a-z\s_-]*$/i.test(choice.name) ? thinkingLevelLabels[level] : choice.name;
+}
+
+const currentThinkingLabel = computed(() => {
+  const opt = thinkingOption.value;
+  if (!opt) return "";
+  const hit = opt.options.find(item => item.value === opt.currentValue);
+  return hit ? thinkingChoiceLabel(hit) : thinkingChoiceLabel({ value: opt.currentValue, name: opt.currentValue });
+});
 
 function shortThinkingLabel(raw: string): string {
   return raw.replace(/^Thinking\s*[-·:]?\s*/i, "").trim() || raw;
@@ -1427,7 +1460,18 @@ async function pickDshPreset(value: string) {
   }
 }
 
-const dshFullAccessWarning = "开启后 DeepSeek Harness 不再询问：越界写文件、运行命令等所有工具调用都直接执行，Coda 不再弹出授权卡；会话读过远端主机或网页内容后的提醒也不会出现。建议只在沙箱或可随时丢弃的环境里使用。远程工具包等需要主人授权的操作仍由 Coda 授权卡把关。只作用于当前会话。";
+// 完全访问的确认文案：一句结论、几条影响、两句建议，按短句列出（弹窗只有 300px 宽，整段读不动）。
+const dshFullAccessWarning = () => h("div", { style: { textAlign: "left" } }, [
+  h("p", { style: { margin: "0 0 6px" } }, "开启后将不再询问："),
+  h("ul", { style: { margin: "0 0 8px", paddingLeft: "18px" } }, [
+    h("li", "越界写文件与命令直接执行"),
+    h("li", "Coda 不再弹出授权卡"),
+    h("li", "读过远端或网页内容后不再提醒"),
+    h("li", "远程工具包等仍由授权卡把关"),
+  ]),
+  h("p", { style: { margin: "0" } }, "建议只在沙箱或可丢弃的环境使用。"),
+  h("p", { style: { margin: "0" } }, "只作用于当前会话。"),
+]);
 
 async function toggleDshFullAccess() {
   modePopOpen.value = false;
@@ -1445,7 +1489,7 @@ async function toggleDshFullAccess() {
     return;
   }
   const confirmed = await confirmDialog
-    .confirm(dshFullAccessWarning, "开启完全访问？", { type: "warning", confirmButtonText: "开启完全访问", cancelButtonText: "取消" })
+    .confirm(dshFullAccessWarning(), "开启完全访问？", { type: "warning", confirmButtonText: "开启完全访问", cancelButtonText: "取消" })
     .catch(() => null);
   if (!confirmed) return;
   if (await props.store.setConfig(current.sessionId, option.id, full.value)) {
@@ -1889,6 +1933,10 @@ function addQuote(quote: HarnessQuoteItem): boolean {
 
 async function onSubmit() {
   if (!canSend.value) {
+    if (dshSendBlock.value && hasSendableDraft.value) {
+      toast.warning(dshSendBlock.value);
+      return;
+    }
     if (draftQuotes.value.length && !hasSendableDraft.value && isReady.value && !props.store.loadingSession.value) {
       toast.info("请输入针对引用内容的回复");
       textareaRef.value?.focus();

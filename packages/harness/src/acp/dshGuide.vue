@@ -30,6 +30,8 @@
       <actionButton variant="ghost" size="small" @click="copyCommand">{{ copied ? "已复制" : "复制" }}</actionButton>
     </div>
 
+    <p class="dshGuideNote">安装或更新到支持的版本后，原来的 DeepSeek Harness 会话会重新出现在左栏。</p>
+
     <div class="dshGuidePath">
       <textInput
         v-model="pathDraft"
@@ -43,10 +45,10 @@
     </div>
 
     <div class="dshGuideActions">
-      <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(false)">
+      <actionButton size="small" variant="secondary" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
         重新检测
       </actionButton>
-      <actionButton size="small" @click="emit('switchToCoda')">
+      <actionButton size="small" variant="secondary" @click="emit('switchToCoda')">
         切回 Coda 内核
       </actionButton>
     </div>
@@ -161,6 +163,13 @@ async function applyPath() {
     font-size: 13px;
     line-height: 1.6;
     color: var(--uiTextSecondary);
+  }
+
+  .dshGuideNote {
+    margin: 0;
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    color: var(--uiTextTertiary);
   }
 
   .dshGuideFacts {

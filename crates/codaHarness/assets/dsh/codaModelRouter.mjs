@@ -24,7 +24,7 @@ export const inject = ['llm']
 
 const routes = ['coda', 'coda-custom']
 const routeNames = { coda: 'Coda 账号模型', 'coda-custom': 'Coda 自定义模型' }
-const levelNames = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' }
+const levelNames = { off: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' }
 
 // 这三种会话事件之一出现，就可能改变会话当前的权限预设。
 const presetEvents = new Set(['permission/preset', 'sandbox/mode', 'approval/policy'])
