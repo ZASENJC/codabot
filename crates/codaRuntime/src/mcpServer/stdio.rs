@@ -304,6 +304,18 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
 }
 
 fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
+    let raw = readRuntimeBytes(path)?;
+    let info: RuntimeInfo =
+        serde_json::from_slice(&raw).map_err(|_| "运行信息文件格式无效".to_owned())?;
+    if info.pid == 0 {
+        return Err("运行信息文件缺少有效进程号".to_owned());
+    }
+    ensureProcessAlive(info.pid)?;
+    Ok(info)
+}
+
+/// 受保护地读出运行信息文件：不在 FIFO 上阻塞、只认普通文件、校验属主与权限、限长读取。
+fn readRuntimeBytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -340,14 +352,7 @@ fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
     if raw.len() > maxRuntimeFileBytes {
         return Err("运行信息文件过大".to_owned());
     }
-
-    let info: RuntimeInfo =
-        serde_json::from_slice(&raw).map_err(|_| "运行信息文件格式无效".to_owned())?;
-    if info.pid == 0 {
-        return Err("运行信息文件缺少有效进程号".to_owned());
-    }
-    ensureProcessAlive(info.pid)?;
-    Ok(info)
+    Ok(raw)
 }
 
 #[cfg(unix)]
@@ -476,10 +481,7 @@ impl Drop for CancelOnDrop {
 }
 
 fn readRuntimePid(path: &Path) -> Option<u32> {
-    let raw = std::fs::read(path).ok()?;
-    if raw.len() > maxRuntimeFileBytes {
-        return None;
-    }
+    let raw = readRuntimeBytes(path).ok()?;
     let info: RuntimeInfo = serde_json::from_slice(&raw).ok()?;
     Some(info.pid)
 }
@@ -521,21 +523,17 @@ fn spawnOwnerWatcher(owner: OwnerWatch, ct: CancellationToken, ownerExited: Arc<
         return;
     }
 
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // 跳过首次立即触发，等待一个轮询周期后再检查宿主存活。
-        interval.tick().await;
+    // 读运行信息文件是阻塞 I/O，放在独立线程，不占桥接所在的单线程运行时。
+    std::thread::spawn(move || {
         loop {
-            tokio::select! {
-                _ = ct.cancelled() => break,
-                _ = interval.tick() => {
-                    if ownerHasExitedPolling(owner.pid, &owner.runtimePath) {
-                        ownerExited.store(true, Ordering::Release);
-                        ct.cancel();
-                        break;
-                    }
-                }
+            std::thread::sleep(Duration::from_millis(500));
+            if ct.is_cancelled() {
+                break;
+            }
+            if ownerHasExitedPolling(owner.pid, &owner.runtimePath) {
+                ownerExited.store(true, Ordering::Release);
+                ct.cancel();
+                break;
             }
         }
     });
