@@ -167,7 +167,7 @@ pub trait TurnHost: Send + Sync {
 
 #[async_trait]
 pub trait TurnExecution: Send + Sync {
-    /// Coda 按来源建 profile；directTo 由宿主核对群成员并进入成员线程。Work 绑定工程与两座页面桥。
+    /// Coda 按来源建 profile；Work 绑定工程与两座页面桥。
     async fn run(
         &self,
         request: &TurnRequest,
@@ -189,24 +189,9 @@ pub trait TurnExecution: Send + Sync {
     fn relayedMessage(&self) -> bool {
         false
     }
-    /// 群里正在协作的成员须由宿主按成员线程投递，不能作为主持线程普通插话。
-    async fn appendToMember(
-        &self,
-        _member: &str,
-        _text: &str,
-        _context: &RequestContext,
-    ) -> Result<(), TurnError> {
-        Err(TurnError {
-            code: Some("EBUSY".into()),
-            ..TurnError::busy("成员未在本轮协作中")
-        })
-    }
     /// Work 主线程不能插话；持有父会话的子线程由历史适配器明确开启。
     fn appendableChild(&self) -> bool {
         false
-    }
-    fn groupStatus(&self, _session: &str, _run: &str, _data: &Value) -> Result<(), TurnError> {
-        Err(TurnError::ended())
     }
     fn pendingQuestion(&self) -> bool;
     /// 由历史权威跟踪事件；收据须和首次 userMessage（含 id）或 accepted 一起记入实际线程。
@@ -331,7 +316,6 @@ fn sessionName(name: &str) -> String {
 }
 
 struct Running {
-    backgroundId: Option<Uuid>,
     source: RequestSource,
     lease: Option<String>,
     ending: CancellationToken,
@@ -522,7 +506,6 @@ impl Turns {
             return Slot::Ended;
         }
         let active = Arc::new(Running {
-            backgroundId: req.background.as_ref().map(|b| b.requestId),
             source: req.context.source.clone(),
             lease: req.context.lease.clone(),
             ending: CancellationToken::new(),
@@ -612,9 +595,6 @@ impl Turns {
             Err(err) => return context.error(err),
         };
         let paired = matches!(context.source, RequestSource::Paired(_));
-        if paired && input.directTo.is_some() {
-            return context.error(TurnError::forbidden("共享连接不能单独传话"));
-        }
         if paired && input.goal.is_some() {
             return context.error(TurnError::forbidden("共享连接不支持会话目标"));
         }
@@ -805,7 +785,6 @@ impl Turns {
             }
             if !ending {
                 if request.input.append
-                    || request.input.directTo.is_some()
                     || request.input.goal.is_some()
                     || !active.execution.pendingQuestion()
                 {
@@ -846,10 +825,6 @@ impl Turns {
             Err(err)
         } else if signals.cancelled.is_cancelled() {
             Ok(())
-        } else if request.input.directTo.is_some()
-            && (request.input.hasReferences() || request.input.resendFrom.is_some())
-        {
-            Err(TurnError::bad("单独传话只能发文字"))
         } else {
             match &slot {
                 Slot::Ended => Err(TurnError::ended()),
@@ -955,13 +930,7 @@ impl Turns {
         if execution.pendingQuestion() {
             return Err(TurnError::busy("请先回答提问或授权，再追加消息"));
         }
-        if let Some(member) = &req.input.directTo {
-            execution
-                .appendToMember(member, req.input.text(), &req.context)
-                .await?;
-        } else {
-            execution.append(req.input.text()).await?;
-        }
+        execution.append(req.input.text()).await?;
         output.execution = execution;
         output.emit(json!({"type":"accepted"})).await
     }

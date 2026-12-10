@@ -64,7 +64,8 @@ for (const component of [
 </script>
 
 <script setup lang="ts">
-const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string }>();
+// settleOnNotFound：只有群聊传入。卡片已被超时或同伴打断结算时，作答返回 404 就按已跳过收起；其他页面照常报错。
+const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string; settleOnNotFound?: boolean }>();
 const customChoice = "__codaCustomAnswer__";
 const title = computed(() => props.tool.question?.title || (typeof props.tool.args?.title === "string" ? props.tool.args.title.trim() : "") || "请确认");
 const selected = ref("");
@@ -163,6 +164,12 @@ async function submitAnswer(skip: boolean) {
     submittedAnswer.value = response.data.data.answer;
     submittedSkipped.value = response.data.data.skipped === true;
   } catch (error) {
+    // 群聊竞态提交（卡片已超时或已被打断）返回 404 时静默吸收（botGroupChatDesign §3.1）。
+    if (props.settleOnNotFound && axios.isAxiosError(error) && error.response?.status === 404) {
+      submittedSkipped.value = true;
+      if (props.tool.question) (props.tool.question as { answered?: boolean }).answered = true;
+      return;
+    }
     const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
     ElMessage.error(message || (error instanceof Error ? error.message : "提交回答失败"));
   } finally {

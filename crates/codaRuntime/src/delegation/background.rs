@@ -9,18 +9,6 @@ pub enum BackgroundRequest {
     Cancel {
         requestId: Uuid,
     },
-    GroupStatus {
-        thread: String,
-        session: String,
-        run: String,
-        data: Value,
-    },
-    GroupPost {
-        requestId: Uuid,
-        thread: String,
-        text: String,
-        details: Value,
-    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,7 +80,6 @@ pub struct Relay {
 #[serde(rename_all = "camelCase")]
 pub enum RelayKind {
     Bot,
-    Group,
     Timer,
 }
 #[derive(Debug, Clone, Deserialize)]

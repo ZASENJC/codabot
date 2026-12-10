@@ -48,6 +48,13 @@ pub struct RoomMember {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct GroupPeerEntry {
+    pub name: String,
+    pub mention: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BotPlugins {
     pub tools: Vec<String>,
     pub skills: Vec<String>,
@@ -64,6 +71,14 @@ pub struct BotIdentity {
     pub isDefault: Option<bool>,
     pub room: Option<String>,
     pub roomMembers: Option<Vec<RoomMember>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupRoomMode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupAddressed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupPeers: Option<Vec<GroupPeerEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupPreemptedNotice: Option<String>,
     pub preset: Option<BotPreset>,
     pub persona: Option<String>,
     pub plugins: Option<BotPlugins>,

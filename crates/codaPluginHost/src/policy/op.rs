@@ -33,7 +33,6 @@ policyOperations! {
     ParseCharacterCard => "parseCharacterCard",
     ReplaceCardMacros => "replaceCardMacros",
     FormatRelayMessage => "formatRelayMessage",
-    FormatGroupPost => "formatGroupPost",
     SplitThinkingChain => "splitThinkingChain",
     StripThinkingChain => "stripThinkingChain",
     ExtractShortStatusReplies => "extractShortStatusReplies",

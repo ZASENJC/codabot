@@ -1,17 +1,14 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
   buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
-  buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, matchStandingGrant, coreBotToolPlugins, createProgressTracker,
-  extractShortStatusReplies, formatGroupPost, formatRelayMessage,
+  buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, matchStandingGrant, coreBotToolPlugins,
+  evaluateProgressNote, extractShortStatusReplies, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
   parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewCodes, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
 export const policyVersion = 1;
-
-// 一回合一份 ESM 实例；闭包随 worker 一起释放，不创建可跨回合引用的句柄。
-const trackProgress = createProgressTracker();
 
 function characterCard(input) {
   if (typeof input.text === "string") return parseCharacterCard(input.text, input.fileName);
@@ -116,8 +113,6 @@ export function callBot(op, input) {
       return replaceCardMacros(input.text, input);
     case "formatRelayMessage":
       return formatRelayMessage(input.source, input.content);
-    case "formatGroupPost":
-      return formatGroupPost(input);
     case "splitThinkingChain":
       return splitThinkingChain(input.text);
     case "stripThinkingChain":
@@ -130,8 +125,10 @@ export function callBot(op, input) {
       return summarizeBotProgress(input.text, { explicitOnly: input.explicitOnly });
     case "statusTiming":
       return { thresholdMs: botStatusReplyThresholdMs, intervalMs: botStatusReplyIntervalMs };
-    case "progressNote":
-      return trackProgress(input.steps, input.elapsedMs, input.allowStatusReply, input) ?? null;
+    case "progressNote": {
+      const evaluated = evaluateProgressNote(input.state, input.steps, input.elapsedMs, input.allowStatusReply, input);
+      return { note: evaluated.note ?? null, state: evaluated.state };
+    }
     case "review":
       return review(input);
     case "parseBotIntro":
