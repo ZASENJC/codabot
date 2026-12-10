@@ -242,6 +242,9 @@ pub struct Control {
     harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
     #[cfg(feature = "harness")]
     harnessDsh: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
+    /// 本机模型桥（回环 HTTP，`dsh` 的「Coda 模型路由」插件经它用账号与自定义供应商模型生成）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
+    #[cfg(feature = "harness")]
+    modelBridge: std::sync::OnceLock<Arc<crate::modelBridge::ModelBridge>>,
     /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "harness")]
     harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
@@ -370,6 +373,8 @@ impl Control {
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
+            modelBridge: std::sync::OnceLock::new(),
+            #[cfg(feature = "harness")]
             harnessToolkit: std::sync::OnceLock::new(),
             #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
             browserToolkit: std::sync::OnceLock::new(),
@@ -410,6 +415,10 @@ impl Control {
         #[cfg(feature = "harness")]
         for hub in self.acpHubs() {
             hub.shutdown().await;
+        }
+        #[cfg(feature = "harness")]
+        if let Some(bridge) = self.modelBridge.get() {
+            bridge.shutdown();
         }
         #[cfg(feature = "harness")]
         if let Some(toolkit) = self.harnessToolkit.get() {
@@ -492,6 +501,15 @@ impl Control {
             self.browserToolkit(),
         ));
         hub
+    }
+
+    /// 本机模型桥：实现 `DshModelHost`，供 `AcpHub` 启动 `dsh` 前登记（由后续接入包调用）。
+    #[cfg(feature = "harness")]
+    #[allow(dead_code)]
+    pub(crate) fn modelBridge(&self) -> Arc<crate::modelBridge::ModelBridge> {
+        self.modelBridge
+            .get_or_init(|| crate::modelBridge::ModelBridge::new(self.model.clone()))
+            .clone()
     }
 
     #[cfg(feature = "harness")]
