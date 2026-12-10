@@ -665,6 +665,8 @@ impl Drop for SpawnGuard {
 
 const maxHistoryProbes: usize = 512;
 const maxSessionLoadLocks: usize = 256;
+const maxEarlyUpdates: usize = 64;
+const earlyUpdateTtl: Duration = Duration::from_secs(60);
 /// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
 const maxListPages: usize = 20;
 const maxHiddenSessions: usize = 512;
@@ -697,6 +699,103 @@ impl Drop for ProbeGuard {
     fn drop(&mut self) {
         self.hub.probingSessions.lock().remove(&self.sessionId);
         let _ = self.tx.send(true);
+    }
+}
+
+struct EarlySessionUpdates {
+    connPtr: usize,
+    updatedAt: Instant,
+    configOptions: Option<Vec<AcpConfigOption>>,
+    currentModeId: Option<String>,
+    commands: Option<Vec<AcpSlashCommand>>,
+    contextUsage: Option<AcpContextUsage>,
+    plan: Option<Vec<AcpPlanEntry>>,
+    title: Option<String>,
+}
+
+impl EarlySessionUpdates {
+    fn new(connPtr: usize) -> Self {
+        Self {
+            connPtr,
+            updatedAt: Instant::now(),
+            configOptions: None,
+            currentModeId: None,
+            commands: None,
+            contextUsage: None,
+            plan: None,
+            title: None,
+        }
+    }
+}
+
+fn applyEarlyUpdates(state: &mut SessionState, early: EarlySessionUpdates) {
+    if let Some(options) = early.configOptions
+        && !options.is_empty()
+    {
+        let hasMode = options.iter().any(isModeOption);
+        state.replaceConfigOptions(options);
+        if hasMode {
+            state.legacyModes = false;
+        }
+    }
+    if let Some(modeId) = early.currentModeId
+        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
+    {
+        option.currentValue = modeId;
+    }
+    if let Some(commands) = early.commands {
+        state.commands = commands;
+    }
+    if let Some(contextUsage) = early.contextUsage {
+        state.contextUsage = Some(contextUsage);
+    }
+    if let Some(plan) = early.plan {
+        state.plan = plan;
+    }
+    if state.title.is_empty()
+        && let Some(title) = early.title
+        && !title.is_empty()
+    {
+        state.title = title;
+    }
+}
+
+/// 在途新建/分叉会话守卫：标记该连接正在等待 `session/new` 或 `session/fork` 返回，
+/// 允许 `handleSessionUpdate` 暂存先于结果帧到达的初始化与配置通知；全部在途创建结束后清理该连接残留暂存。
+struct PendingCreationGuard {
+    hub: Arc<AcpHub>,
+    connPtr: usize,
+}
+
+impl PendingCreationGuard {
+    fn new(hub: Arc<AcpHub>, conn: &Arc<AcpConnection>) -> Self {
+        let connPtr = Arc::as_ptr(conn) as usize;
+        {
+            let mut creating = hub.creatingConns.lock();
+            *creating.entry(connPtr).or_insert(0) += 1;
+        }
+        Self { hub, connPtr }
+    }
+}
+
+impl Drop for PendingCreationGuard {
+    fn drop(&mut self) {
+        let mut early = self.hub.earlyUpdates.lock();
+        let mut creating = self.hub.creatingConns.lock();
+        let empty = match creating.get_mut(&self.connPtr) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                creating.remove(&self.connPtr);
+                true
+            }
+            None => true,
+        };
+        if empty {
+            early.retain(|_, item| item.connPtr != self.connPtr);
+        }
     }
 }
 
@@ -733,6 +832,10 @@ pub struct AcpHub {
     usageLock: tokio::sync::Mutex<()>,
     /// 按 `sessionId` 串行化打开、就绪检查与关闭操作，防止并发重复回放、授权覆盖与 `dsh` 误关在途会话。
     sessionLoadLocks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// `session/new` / `session/fork` 在途创建计数（`connPtr -> count`）；锁序为 `liveOrder -> sessions -> earlyUpdates -> creatingConns`。
+    creatingConns: Mutex<HashMap<usize, usize>>,
+    /// `session/new` / `session/fork` 返回前到达的未知会话初始化/配置类通知暂存（上限 `maxEarlyUpdates`、TTL `earlyUpdateTtl`）。
+    earlyUpdates: Mutex<HashMap<String, EarlySessionUpdates>>,
     /// `dsh` 模型路由插件的进程级状态：模型桥登记号 -> 该进程（工程目录连接）。只在锁内读写、不跨锁持有，
     /// 且持有它时不再去拿 `sessions`（先拷出快照再动会话表）。
     routers: Mutex<HashMap<String, RouterEntry>>,
@@ -777,6 +880,8 @@ impl AcpHub {
             usageCache: Mutex::new(None),
             usageLock: tokio::sync::Mutex::new(()),
             sessionLoadLocks: Mutex::new(HashMap::new()),
+            creatingConns: Mutex::new(HashMap::new()),
+            earlyUpdates: Mutex::new(HashMap::new()),
             routers: Mutex::new(HashMap::new()),
             routerWake: Notify::new(),
         });
@@ -1237,6 +1342,8 @@ impl AcpHub {
             (liveIds, runningIds, backgroundIds)
         };
         self.revokeAllGrants();
+        self.earlyUpdates.lock().clear();
+        self.creatingConns.lock().clear();
         self.finishLive(&liveIds);
         for sid in backgroundIds {
             self.broadcast(backgroundEvent(sid, false));
@@ -2264,6 +2371,7 @@ impl AcpHub {
         let dir = validateCodingDirectory(&request.directory).map_err(mapDirError)?;
         let dirStr = dir.to_string_lossy().into_owned();
         let conn = self.ensureWorkspaceConnected(&dirStr).await?;
+        let createGuard = PendingCreationGuard::new(self.clone(), &conn);
 
         // 只注入 Harness 远程工具包（`A-D11`），不注入其他 Coda 内部工具。
         let (mcpServers, grant) = self.injectFor(&dirStr);
@@ -2324,26 +2432,16 @@ impl AcpHub {
         state.toolkitGrant = grant;
         let replaced = {
             let mut guard = self.sessions.lock();
-            let replaced = guard.get_mut(&sessionId).and_then(|existing| {
-                // `session/new` 返回前 agy 会先推送 `available_commands_update` 与 `usage_update` 等初始化通知，必须保留。
-                state.commands = existing.commands.clone();
-                if state.contextUsage.is_none() {
-                    state.contextUsage = existing.contextUsage.clone();
-                }
-                if state.plan.is_empty() && !existing.plan.is_empty() {
-                    state.plan = existing.plan.clone();
-                }
-                if state.focus.is_none() {
-                    state.focus = existing.focus.clone();
-                }
-                if state.title.is_empty() && !existing.title.is_empty() {
-                    state.title = existing.title.clone();
-                }
-                existing.toolkitGrant.take()
-            });
+            if let Some(early) = self.earlyUpdates.lock().remove(&sessionId) {
+                applyEarlyUpdates(&mut state, early);
+            }
+            let replaced = guard
+                .get_mut(&sessionId)
+                .and_then(|existing| existing.toolkitGrant.take());
             guard.insert(sessionId.clone(), state.clone());
             replaced
         };
+        drop(createGuard);
         self.revokeGrant(replaced);
 
         self.applyRememberedMode(&conn, &sessionId).await;
@@ -2667,6 +2765,7 @@ impl AcpHub {
         let _loadGuard = loadLock.lock().await;
         self.cancelPendingForSession(sessionId);
         let removed = self.sessions.lock().remove(sessionId);
+        self.earlyUpdates.lock().remove(sessionId);
         let grant = removed.as_ref().and_then(|s| s.toolkitGrant.clone());
         let boundConn = removed.as_ref().and_then(|s| s.conn.clone());
         let sessionDir = removed
@@ -2815,6 +2914,7 @@ impl AcpHub {
             )
         };
         let conn = self.ensureSessionReady(sessionId).await?;
+        let createGuard = PendingCreationGuard::new(self.clone(), &conn);
         let (mcpServers, grant) = self.injectFor(&directory);
         let mut forkParams = json!({
             "sessionId": sessionId,
@@ -2862,18 +2962,16 @@ impl AcpHub {
         state.toolkitGrant = grant;
         let replaced = {
             let mut guard = self.sessions.lock();
-            let replaced = guard.get_mut(&newSessionId).and_then(|existing| {
-                if state.commands.is_empty() {
-                    state.commands = existing.commands.clone();
-                }
-                if state.contextUsage.is_none() {
-                    state.contextUsage = existing.contextUsage.clone();
-                }
-                existing.toolkitGrant.take()
-            });
+            if let Some(early) = self.earlyUpdates.lock().remove(&newSessionId) {
+                applyEarlyUpdates(&mut state, early);
+            }
+            let replaced = guard
+                .get_mut(&newSessionId)
+                .and_then(|existing| existing.toolkitGrant.take());
             guard.insert(newSessionId.clone(), state.clone());
             replaced
         };
+        drop(createGuard);
         self.revokeGrant(replaced);
         self.unhideSession(&newSessionId);
         self.recordSessionDir(&newSessionId, &directory);
@@ -3897,7 +3995,7 @@ impl AcpHub {
                 match msg {
                     InboundMessage::Notification { method, params } => {
                         if method == "session/update" {
-                            hub.handleSessionUpdate(&params);
+                            hub.handleSessionUpdate(&conn, &params);
                         }
                     }
                     InboundMessage::Request { id, method, params } => {
@@ -4085,7 +4183,95 @@ impl AcpHub {
         }
     }
 
-    fn handleSessionUpdate(self: &Arc<Self>, params: &Value) {
+    fn bufferEarlyUpdate(
+        &self,
+        conn: &Arc<AcpConnection>,
+        sessionId: &str,
+        kind: &str,
+        update: &serde_json::Map<String, Value>,
+    ) {
+        if !matches!(
+            kind,
+            "config_option_update"
+                | "current_mode_update"
+                | "available_commands_update"
+                | "usage_update"
+                | "plan"
+                | "plan_update"
+                | "plan_removed"
+                | "session_info_update"
+        ) {
+            return;
+        }
+        let connPtr = Arc::as_ptr(conn) as usize;
+        let mut early = self.earlyUpdates.lock();
+        let creating = self.creatingConns.lock();
+        if creating.get(&connPtr).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        drop(creating);
+
+        let now = Instant::now();
+        early.retain(|_, item| now.saturating_duration_since(item.updatedAt) < earlyUpdateTtl);
+        if !early.contains_key(sessionId)
+            && early.len() >= maxEarlyUpdates
+            && let Some(oldestKey) = early
+                .iter()
+                .min_by_key(|(_, item)| item.updatedAt)
+                .map(|(k, _)| k.clone())
+        {
+            early.remove(&oldestKey);
+        }
+        let entry = early
+            .entry(sessionId.to_owned())
+            .or_insert_with(|| EarlySessionUpdates::new(connPtr));
+        entry.connPtr = connPtr;
+        entry.updatedAt = now;
+        match kind {
+            "config_option_update" => {
+                if let Some(raw) = update.get("configOptions") {
+                    let opts = parseConfigOptions(raw);
+                    if !opts.is_empty() {
+                        if opts.iter().any(isModeOption) {
+                            entry.currentModeId = None;
+                        }
+                        entry.configOptions = Some(opts);
+                    }
+                }
+            }
+            "current_mode_update" => {
+                if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str) {
+                    entry.currentModeId = Some(modeId.to_owned());
+                }
+            }
+            "available_commands_update" => {
+                if let Some(raw) = update.get("availableCommands") {
+                    entry.commands = Some(parseCommands(raw));
+                }
+            }
+            "usage_update" => {
+                if let Some(ctxUsage) = parseContextUsage(update) {
+                    entry.contextUsage = Some(ctxUsage);
+                }
+            }
+            "plan" | "plan_update" => {
+                if let Some(plan) = parsePlanUpdate(update) {
+                    entry.plan = Some(plan);
+                }
+            }
+            "plan_removed" => {
+                entry.plan = Some(Vec::new());
+            }
+            "session_info_update" => {
+                if let Some(title) = update.get("title").and_then(Value::as_str) {
+                    entry.title = Some(title.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handleSessionUpdate(self: &Arc<Self>, conn: &Arc<AcpConnection>, params: &Value) {
         let Some(obj) = params.as_object() else {
             return;
         };
@@ -4115,9 +4301,11 @@ impl AcpHub {
         let mut settle = false;
         {
             let mut guard = self.sessions.lock();
-            let state = guard
-                .entry(sessionId.to_owned())
-                .or_insert_with(|| SessionState::new(sessionId.to_owned(), String::new()));
+            let Some(state) = guard.get_mut(sessionId) else {
+                // 不为未知或已关闭会话在 `self.sessions` 新建条目；仅在当前连接存在在途创建时暂存初始化/配置类通知。
+                self.bufferEarlyUpdate(conn, sessionId, kind, update);
+                return;
+            };
             let replaying = state.replaying;
             let eventTime = extractUpdateTimestamp(update)
                 .unwrap_or_else(|| if replaying { 0 } else { nowMs() });
