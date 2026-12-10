@@ -104,6 +104,9 @@ impl RequestBoundary {
     pub(super) fn takeFailure(&self) -> Option<anyhow::Error> {
         self.failure.lock().take()
     }
+    pub(crate) fn withFailure<R>(&self, f: impl FnOnce(&anyhow::Error) -> R) -> Option<R> {
+        self.failure.lock().as_ref().map(f)
+    }
     pub(super) fn takeSummaryFailure(&self) -> Option<anyhow::Error> {
         self.summaryFailure.lock().take()
     }

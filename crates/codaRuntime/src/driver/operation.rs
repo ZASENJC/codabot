@@ -17,6 +17,68 @@ struct ModelFailureSnapshot {
     noCharge: bool,
 }
 
+fn failureSnapshot(err: &anyhow::Error) -> Option<ModelFailureSnapshot> {
+    if let Some(detail) = coda_kernel::transport::proxyFailureDetail(err) {
+        let status = detail.status.as_u16();
+        let mut mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+            status,
+            detail.code,
+            detail.message,
+            detail.retryAfterSecs,
+        );
+        if status >= 500 {
+            mapped = Some(match mapped {
+                Some(msg)
+                    if msg != "服务暂时不可用，请稍后再试"
+                        && msg != "模型上游暂时异常，请稍后再试" =>
+                {
+                    if msg.contains(&format!("HTTP {status}")) {
+                        msg
+                    } else {
+                        format!("{msg}（HTTP {status}），请稍后重试或切换模型")
+                    }
+                }
+                _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
+            });
+        }
+        return Some(ModelFailureSnapshot {
+            code: detail.code.map(str::to_owned),
+            message: mapped,
+            noCharge: detail.noCharge,
+        });
+    }
+    use coda_kernel::transport::{TransportFailureKind, transportFailureKind};
+    transportFailureKind(err).map(|kind| {
+        let (code, message) = match kind {
+            TransportFailureKind::OutputTruncated => (
+                "MODEL_OUTPUT_TRUNCATED",
+                "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试",
+            ),
+            TransportFailureKind::StreamIdleTimeout => (
+                "MODEL_STREAM_TIMEOUT",
+                "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型",
+            ),
+            TransportFailureKind::StreamTimeout => (
+                "MODEL_STREAM_TIMEOUT",
+                "模型单次回复总时长超时（超过 60 分钟），请精简任务或切换模型重试",
+            ),
+            TransportFailureKind::ContentRefused => (
+                "MODEL_CONTENT_REFUSED",
+                "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试",
+            ),
+            TransportFailureKind::InvalidStreamResponse => (
+                "MODEL_INVALID_RESPONSE",
+                "模型返回了不完整或无法解析的响应，请稍后重试或切换模型",
+            ),
+        };
+        ModelFailureSnapshot {
+            code: Some(code.to_owned()),
+            message: Some(message.to_owned()),
+            noCharge: false,
+        }
+    })
+}
+
 pub(super) struct Transport {
     pub(super) operation: RwLock<std::sync::Weak<Operation>>,
     active: RwLock<Option<Arc<RequestBoundary>>>,
@@ -71,21 +133,11 @@ impl e::ModelTransport for Transport {
                 op.delivered().await?;
             }
             *self.lastModelFailure.lock() = None;
-            let result = self.get()?.complete(req, emit, cancel).await;
-            if let Err(ref err) = result
-                && let Some(detail) = coda_kernel::transport::proxyFailureDetail(err)
-            {
-                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
-                    detail.status.as_u16(),
-                    detail.code,
-                    detail.message,
-                    detail.retryAfterSecs,
-                );
-                *self.lastModelFailure.lock() = Some(ModelFailureSnapshot {
-                    code: detail.code.map(str::to_owned),
-                    message: mapped,
-                    noCharge: detail.noCharge,
-                });
+            let boundary = self.get()?;
+            let result = boundary.complete(req, emit, cancel).await;
+            if let Err(ref err) = result {
+                *self.lastModelFailure.lock() = failureSnapshot(err)
+                    .or_else(|| boundary.withFailure(failureSnapshot).flatten());
             }
             result
         })
@@ -193,7 +245,11 @@ impl Operation {
                             message: "工具授权未能完成，本次回复已停止，请重新发送".into(),
                         }
                         .into(),
-                        other => anyhow!("{other}: {message}"),
+                        other => KernelFailure {
+                            code: other.to_owned(),
+                            message: message.clone(),
+                        }
+                        .into(),
                     });
                     None
                 }

@@ -1,7 +1,7 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
 use super::{
-    DesktopModelTransport, Emit, StreamTransientError, blockText, isContextLengthExceeded,
-    isTransientStreamCode, nextFrameWithIdle, plain,
+    DesktopModelTransport, Emit, StreamTransientError, TransportFailure, TransportFailureKind,
+    blockText, isContextLengthExceeded, isTransientStreamCode, nextFrameWithIdle, plain,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
@@ -143,8 +143,12 @@ impl DesktopModelTransport {
         loop {
             let data = nextFrameWithIdle(&mut frames).await?;
             // 终态可能回显深层工具声明，C3 参数深度限制只在取出真正要执行的参数时应用。
-            let e: Value =
-                serde_json::from_slice(&data).map_err(|_| anyhow!("Responses 流 JSON 无效"))?;
+            let e: Value = serde_json::from_slice(&data).map_err(|_| {
+                TransportFailure::new(
+                    TransportFailureKind::InvalidStreamResponse,
+                    "Responses 流 JSON 无效",
+                )
+            })?;
             match string(&e, "type")? {
                 "response.output_text.delta" | "response.refusal.delta" => {
                     stream.delta(&e, false, emit)?
@@ -165,7 +169,25 @@ impl DesktopModelTransport {
                     );
                 }
                 "response.completed" => return stream.finish(self, &e["response"], emit),
-                "response.incomplete" => bail!("模型回复未完成"),
+                "response.incomplete" => {
+                    return Err(
+                        match e["response"]["incomplete_details"]["reason"].as_str() {
+                            Some("max_output_tokens") => TransportFailure::new(
+                                TransportFailureKind::OutputTruncated,
+                                "模型输出被截断",
+                            ),
+                            Some("content_filter") => TransportFailure::new(
+                                TransportFailureKind::ContentRefused,
+                                "模型输出被过滤",
+                            ),
+                            _ => TransportFailure::new(
+                                TransportFailureKind::InvalidStreamResponse,
+                                "模型回复未完成",
+                            ),
+                        }
+                        .into(),
+                    );
+                }
                 "error" | "response.failed" => {
                     let errCode = e["code"]
                         .as_str()
@@ -188,9 +210,19 @@ impl DesktopModelTransport {
                         }
                         .into());
                     }
-                    bail!("模型生成失败或已取消");
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "模型生成失败或已取消",
+                    )
+                    .into());
                 }
-                "response.cancelled" => bail!("模型生成失败或已取消"),
+                "response.cancelled" => {
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "模型生成失败或已取消",
+                    )
+                    .into());
+                }
                 // 工具只取完整终态中的参数；增量、心跳和生命周期通知不触发工具。
                 _ => (),
             }
