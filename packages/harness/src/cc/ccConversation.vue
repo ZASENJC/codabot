@@ -1798,11 +1798,17 @@ watch(draftSlotKey, (next, previous) => {
       quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
     });
   }
-  // 离开的会话已被删除：它的草稿不再保留
-  const isDraftSlot = !previous || previous.startsWith("draft:");
-  const gone = !isDraftSlot && !props.store.sessions.value.some(item => item.sessionId === previous);
-  if (hasDraftValue(leaving) && !gone) drafts.set(previous ?? "", leaving);
-  else drafts.delete(previous ?? "");
+  // 离开的会话已被删除：它的草稿不再保留；否则与 store 中已有草稿（如旧实例异步回填）合并，不覆盖或误删
+  const prevKey = previous ?? "";
+  const isDraftSlot = !prevKey || prevKey.startsWith("draft:");
+  const gone = !isDraftSlot && !props.store.sessionById(prevKey);
+  if (gone) {
+    drafts.delete(prevKey);
+  } else {
+    const merged = mergeDraft(drafts.get(prevKey), leaving);
+    if (hasDraftValue(merged)) drafts.set(prevKey, merged);
+    else drafts.delete(prevKey);
+  }
   const saved = drafts.get(next ?? "");
   drafts.delete(next ?? "");
   text.value = saved?.text ?? "";
@@ -1898,7 +1904,16 @@ onBeforeUnmount(() => {
       quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
     });
   }
-  if (hasDraftValue(leaving)) drafts.set(draftSlotKey.value, leaving);
+  const slotKey = draftSlotKey.value;
+  const isDraftSlot = !slotKey || slotKey.startsWith("draft:");
+  const gone = !isDraftSlot && !props.store.sessionById(slotKey);
+  if (gone) {
+    drafts.delete(slotKey);
+    return;
+  }
+  const merged = mergeDraft(drafts.get(slotKey), leaving);
+  if (hasDraftValue(merged)) drafts.set(slotKey, merged);
+  else drafts.delete(slotKey);
 });
 
 defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
