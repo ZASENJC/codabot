@@ -364,7 +364,11 @@ impl DesktopModelTransport {
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
         // 在线网关按 x-coda-session-id 自己补缓存键；离线自定义供应商直连上游，由这里补齐。
-        let offlineResponses = responses && !matches!(self.grant.target, Target::Online { .. });
+        let offline = !matches!(self.grant.target, Target::Online { .. });
+        let offlineResponses = responses && offline;
+        if self.anthropic() && offline {
+            addCacheBreakpoints(&mut payload);
+        }
         if responses {
             ensure!(
                 output >= 16,
@@ -686,6 +690,45 @@ impl DesktopModelTransport {
             msg["tool_calls"] = Value::Array(calls);
         }
         Ok(msg)
+    }
+}
+
+/// 直连 Anthropic Messages 的提示词缓存（块级 `cache_control`，5 分钟）：系统提示（没有时为最后一个工具）
+/// 带一个标记，连同工具声明一起缓存；请求带工具或已有助手回合时，再在最新一条消息的最后一个可缓存块上加一个，
+/// 下一次请求读取整段历史，共不超过两个标记。不带工具的单轮请求（如压缩摘要）只标系统提示，不为一次性内容付写入加价。
+fn addCacheBreakpoints(body: &mut Value) {
+    let marker = json!({"type": "ephemeral"});
+    let hasTools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    if let Some(system) = body["system"].as_str().map(str::to_owned) {
+        body["system"] = json!([{"type": "text", "text": system, "cache_control": marker}]);
+    } else if let Some(tool) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+        tool["cache_control"] = marker.clone();
+    }
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    if !hasTools && !messages.iter().any(|m| m["role"] == "assistant") {
+        return;
+    }
+    let Some(blocks) = messages
+        .last_mut()
+        .and_then(|m| m["content"].as_array_mut())
+    else {
+        return;
+    };
+    // 思考块与空文本不能带标记。
+    let cacheable = |block: &Value| match block["type"].as_str() {
+        Some("text") => block["text"].as_str().is_some_and(|t| !t.is_empty()),
+        Some("tool_result") => match &block["content"] {
+            Value::String(text) => !text.is_empty(),
+            Value::Array(parts) => !parts.is_empty(),
+            _ => false,
+        },
+        Some("image" | "tool_use" | "document") => true,
+        _ => false,
+    };
+    if let Some(block) = blocks.iter_mut().rev().find(|b| cacheable(b)) {
+        block["cache_control"] = marker;
     }
 }
 

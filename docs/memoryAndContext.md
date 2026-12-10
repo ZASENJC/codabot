@@ -27,6 +27,7 @@
 - **工具规则进工具定义**：各工具的 `promptGuidelines` 由 `withToolRules()` 写进工具描述末尾的 `Rules:`，插件清单的 `prompt` 只挂在该插件的第一个工具上；系统提示词不再重复列出工具。
 - **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 会话记忆（白名单里的群聊、私聊各一份，`crates/codaRuntime/src/qqChatMemory.rs`；`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
 - **按需取时间**：日期、时区与平台不再写进提示词，由 `runtimeInfo` 工具按需返回。
+- **缓存标记**：离线自定义供应商直连时，OpenAI Responses 请求补同一会话的 `prompt_cache_key`，Anthropic Messages 请求在系统提示与最新消息上加块级 `cache_control`（规则见 [`crates/codaKernel/readme.md`](../crates/codaKernel/readme.md)）；在线网关按 `x-coda-session-id` 自行处理，客户端不重复添加。DeepSeek 等自动前缀缓存的供应商不需要标记。
 - **请求头**：客户端 codacli 传输层（`crates/codaKernel/src/transport.rs`）的模型请求同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。云端 `@coda/server-kit/ai` 的模型请求另统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识）。
 - **压缩提示词**：第 2 层压缩把 Coda 的英文压缩提示词（检查点格式参照 DSH）作为指令交给 codacli 的压缩请求；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
 

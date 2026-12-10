@@ -11,6 +11,7 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 - **发给上游**：目录只声明 `vision`，本仓库也没有音视频的上游格式，所以三种块一律用 `format_media_placeholder` 投影成占位文本，例如 `[audio: clips/a.wav (audio/wav, 1500ms, intro)]`。预算按 s6 估算：音频 1600 字符、视频 3200、资源 128 + 路径长度。
 - **路径校验**：进程内嵌入时内核不核对路径，宿主在五个来源核对。先用 `validate_media_path` 检查形式，再按工作区边界检查：已存在的部分取真实路径比较，挡住经符号链接越界，悬空链接直接拒绝。五个来源分别是：用户输入（`Kernel::run`）、插话与其余待提交消息（`Store::append`，宿主补写插话时也核对）、工具结果（`CheckedTools` 包住所有工具宿主，进度与终态都核对）、模型回复的助手块（`Store::complete`）、读回的会话历史（`Store::load`）。宿主的逐请求覆盖替换工具正文时同样核对。非法时返回 `INVALID_MEDIA_PATH`，不修正。
 - **离线 Responses**：直连自定义供应商时，请求体补 `prompt_cache_key`（不超过 64 字符原样使用，过长取 SHA-256 摘要，同一会话同一个键），并带 `X-Session-ID`。在线网关按 `x-coda-session-id` 自己补，这里不重复补。
+- **离线 Anthropic Messages**：直连自定义供应商时加块级 `cache_control`（5 分钟）：系统提示（没有时为最后一个工具）一个，请求带工具或已有助手回合时，最新一条消息的最后一个可缓存块再加一个（跳过思考块与空文本），每个请求不超过两个。不带工具的单轮请求（如压缩摘要）只标系统提示。在线网关的请求不加。命中情况见会话用量里的缓存读写。
 
 ## C3 v2 文件
 
