@@ -17,6 +17,7 @@ pub mod dshLog;
 mod dshRouter;
 pub mod hub;
 pub mod inject;
+mod live;
 pub mod mapper;
 pub mod process;
 pub mod protocol;
