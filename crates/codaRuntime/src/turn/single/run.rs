@@ -217,7 +217,21 @@ impl SingleRun {
             Ok(text) => {
                 json!({"type":"complete", "text":text, "toolResults":std::mem::take(&mut flow.toolResults)})
             }
-            Err(error) => json!({"type":"error", "message":error.message}),
+            Err(error) => {
+                let mut frame = json!({"type":"error", "message":error.message});
+                if let Some(code) = error
+                    .data
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    frame["code"] = json!(code);
+                }
+                if error.data.get("noCharge").and_then(Value::as_bool) == Some(true) {
+                    frame["noCharge"] = json!(true);
+                }
+                frame
+            }
         };
         let mut frames = std::mem::take(&mut flow.stoppedTools);
         frames.push(terminal);

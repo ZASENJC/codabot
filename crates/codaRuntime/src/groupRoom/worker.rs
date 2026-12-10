@@ -300,6 +300,7 @@ struct GroupMemberDriverHost {
     steering: OnceLock<Arc<Steering>>,
     approval: OnceLock<Arc<TurnApproval>>,
     hadVisibleReply: AtomicBool,
+    mappedError: Mutex<Option<String>>,
 }
 
 impl GroupMemberDriverHost {
@@ -848,6 +849,16 @@ impl DriverHost for GroupMemberDriverHost {
                     self.onToolEvent(toolVal);
                 }
             }
+            Some("error") => {
+                if let Some(msg) = event
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    *self.mappedError.lock() = Some(msg.to_owned());
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -985,6 +996,69 @@ impl DriverHost for GroupMemberDriverHost {
     }
 }
 
+fn groupTurnErrorMessage(err: anyhow::Error, mappedError: Option<String>) -> String {
+    let te = crate::desktop::turnError(err);
+    if te.code.as_deref() == Some("REQUEST_LIMIT") {
+        return format!(
+            "本轮已连续请求模型 {maxGroupTurnRequests} 次仍未做完，先停在这里；发送新消息可接着做"
+        );
+    }
+    if te.code.as_deref().is_some_and(|c| {
+        matches!(
+            c,
+            "COMPACTION_MODEL"
+                | "COMPACTION_SUMMARY"
+                | "COMPACTION_PREFLIGHT"
+                | "C3_INVALID_JSON"
+                | "C3_INVALID_CONTENT"
+                | "C3_INVALID_IDENTIFIER"
+                | "UNSUPPORTED_HOST_PROJECTION"
+                | "UNSUPPORTED_IMAGE_REFERENCE"
+        )
+    }) && let Some(msg) = mappedError
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return msg.to_owned();
+    }
+    if !te.message.trim().is_empty() {
+        return te.message;
+    }
+    mappedError
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "成员回复失败".to_owned())
+}
+
+fn preDriverErrorMessage(err: anyhow::Error) -> String {
+    let isTyped = err.downcast_ref::<crate::turn::TurnError>().is_some()
+        || err.downcast_ref::<crate::driver::KernelFailure>().is_some()
+        || err.downcast_ref::<crate::driver::ToolStopped>().is_some()
+        || err.downcast_ref::<coda_kernel::KernelError>().is_some()
+        || err
+            .downcast_ref::<coda_core::storage::StorageError>()
+            .is_some()
+        || err.downcast_ref::<coda_core::model::ModelError>().is_some()
+        || err
+            .downcast_ref::<coda_core::desktopAccount::DesktopAccountError>()
+            .is_some()
+        || err
+            .downcast_ref::<coda_core::offlineProviders::OfflineProviderError>()
+            .is_some()
+        || coda_kernel::transport::transportFailureKind(&err).is_some()
+        || coda_kernel::transport::proxyFailureStatus(&err).is_some();
+    if isTyped {
+        return groupTurnErrorMessage(err, None);
+    }
+    let raw = err.to_string();
+    if !raw.trim().is_empty() && !raw.is_ascii() {
+        raw
+    } else {
+        groupTurnErrorMessage(err, None)
+    }
+}
+
 /// 单个成员单次触发回合的完整执行流程。
 async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: QueuedTrigger) {
     let runId = Uuid::new_v4().to_string();
@@ -1110,7 +1184,7 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
             name: memberName,
             storeId: Some(memberStoreId),
         };
-        let message = err.to_string();
+        let message = preDriverErrorMessage(err);
         if cancel.is_cancelled() {
             room.recordBroadcastFailed(&trigger, None);
         } else if trigger.addressed {
@@ -1524,6 +1598,7 @@ async fn executeMemberDriver(
         steering: OnceLock::new(),
         approval: OnceLock::new(),
         hadVisibleReply: AtomicBool::new(false),
+        mappedError: Mutex::new(None),
     });
     let _ = driverHost.approval.set(openedCatalog.approval.clone());
 
@@ -1675,7 +1750,8 @@ async fn executeMemberDriver(
             driverHost.finalizeAfterDriver(None, cancel.is_cancelled());
         }
         Err(err) => {
-            let errText = err.to_string();
+            let mapped = driverHost.mappedError.lock().take();
+            let errText = groupTurnErrorMessage(err, mapped);
             driverHost.finalizeAfterDriver(Some(&errText), cancel.is_cancelled());
         }
     }
