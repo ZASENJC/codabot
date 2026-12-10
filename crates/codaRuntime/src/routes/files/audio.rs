@@ -59,11 +59,16 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
         }
     }
     #[cfg(windows)]
-    command.current_dir(std::env::temp_dir());
-    #[cfg(windows)]
-    let (mut child, job) = coda_core::supervisor::processGroup::Group::spawn(&mut command).ok()?;
-    #[cfg(not(windows))]
+    {
+        // 工作目录切离安装目录，免得占住目录挡住更新换包。
+        command.current_dir(coda_core::path::windowsNeutralWorkingDir());
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    }
     let mut child = command.spawn().ok()?;
+    #[cfg(windows)]
+    let job = coda_core::supervisor::processGroup::Group::tryAdopt(
+        std::os::windows::io::AsRawHandle::as_raw_handle(&child),
+    );
     let stdin = child.stdin.take();
     let writer = std::thread::spawn(move || stdin.map(|mut pipe| pipe.write_all(&input)));
     let stdout = child.stdout.take();
@@ -81,7 +86,7 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
             }
             _ => {
                 #[cfg(windows)]
-                {
+                if let Some(job) = &job {
                     let _ = job.terminate();
                 }
                 let _ = child.kill();
@@ -91,9 +96,8 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
         }
     };
     #[cfg(windows)]
-    {
+    if let Some(job) = job {
         let _ = job.terminate();
-        drop(job);
     }
     let _ = writer.join();
     let output = reader.join().ok()?;

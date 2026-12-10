@@ -206,6 +206,18 @@ impl Group {
         Self::spawnInJob(command, 0)
     }
 
+    /// 尽力把已启动、未挂起的子进程放进新 Job：建 Job 或加组失败时返回 `None`，子进程照常运行，
+    /// 供 Job 只用于随宿主回收、不以隔离为前提的短命辅助命令使用。
+    pub fn tryAdopt(processHandle: std::os::windows::io::RawHandle) -> Option<Self> {
+        Self::create()
+            .and_then(|group| {
+                group.assignHandle(processHandle)?;
+                Ok(group)
+            })
+            .inspect_err(|error| tracing::warn!("子进程未能加入 Job，照常运行：{error}"))
+            .ok()
+    }
+
     fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
         use std::os::windows::{io::AsRawHandle, process::CommandExt};
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
