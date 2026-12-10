@@ -6,7 +6,7 @@ Coda Bot 宿主机桌面远程控制的独立媒体面工作进程 crate（Cargo
 
 - `lib.rs`：导出隐藏命令行参数常量（`workerArg` / `probeArg`）与入口 `tryRunWorker()`。
 - `capture/`：平台桌面采集与显示器枚举（Windows 首发 DXGI Desktop Duplication 主路径 + GDI 回退，支持静止 `Unchanged` 检测、`ModeChanged` 通知以及光标分离快照上报与合成回退）。
-- `cursor.rs`：平台无关光标形状转换（直通 BGRA / 掩码 BGRA / AND+XOR 单色位图，含反色近似描边）、内容寻址 SHA-256 标识、RGBA PNG 编码（超 60 KiB 最近邻缩小兜底）与 `ShapeEncoder` 编码缓存。
+- `cursor.rs`：平台无关光标形状转换（直通 BGRA / 掩码 BGRA / AND+XOR 单色位图，含反色近似描边）、内容寻址 SHA-256 标识、RGBA PNG 编码（超 60 KiB 最近邻缩小兜底）、`ShapeEncoder` 编码缓存，以及镜像查看端 64 项 FIFO 形状缓存的已发记录 `SentShapeIds`（被查看端淘汰的形状再次出现时重发）。
 - `encode/`：硬件优先 H.264 编码与能力探测（Windows Media Foundation D3D11 硬件 MFT 主路径 + 同步软件 H.264 MFT 兜底，输出 Annex-B 且保证 IDR 前置 SPS/PPS）。
 - `protocol.rs`：宿主机控制面与工作进程间的 stdin/stdout NDJSON 契约（`HostToWorker` / `WorkerToHost` / `ProbeResult`）、查看端 `control` DataChannel 的 JSON 契约（`ControlInbound` / `ControlOutbound`），以及 `cursor` DataChannel 的下发消息契约（`CursorOutbound`）。
 - `webrtc.rs`：基于 `str0m` sans-IO 的 WebRTC 封装，负责宿主机持久 DTLS 证书注入、双向 SHA-256 指纹恒定时间校验（`RD-D15`）、局域网与回环 UDP 候选、H.264 RTP 推流、`abs-capture-time` 扩展头，以及 `control` / `cursor` DataChannel 收发。

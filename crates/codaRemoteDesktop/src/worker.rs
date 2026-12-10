@@ -8,7 +8,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::capture::{self, CapturePoll, ScreenCapturer};
-use crate::cursor::{EncodedCursorShape, ShapeEncoder};
+use crate::cursor::{EncodedCursorShape, SentShapeIds, ShapeEncoder};
 use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
 use crate::protocol::{
     ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, ProbeResult,
@@ -18,7 +18,6 @@ use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
-use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -744,7 +743,7 @@ struct WorkerState {
     exitReason: Option<String>,
     notifyPeerDisconnect: bool,
     cursorSeparated: Arc<AtomicBool>,
-    cursorShapesSent: HashSet<String>,
+    cursorShapesSent: SentShapeIds,
     pendingCursor: Option<CursorUpdate>,
     lastCursorStateAt: Option<Instant>,
 }
@@ -1450,7 +1449,7 @@ pub fn runSessionWorker() -> i32 {
         exitReason: None,
         notifyPeerDisconnect: false,
         cursorSeparated: Arc::new(AtomicBool::new(false)),
-        cursorShapesSent: HashSet::new(),
+        cursorShapesSent: SentShapeIds::new(),
         pendingCursor: None,
         lastCursorStateAt: None,
     };

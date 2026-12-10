@@ -4,7 +4,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -12,6 +12,9 @@ pub const maxCursorSide: u32 = 256;
 pub const maxShapeMessageBytes: usize = 60 * 1024;
 const shapeCacheCapacity: usize = 32;
 const shapeMessageHeaderReserveBytes: usize = 256;
+/// 查看端形状缓存容量（`remoteCursor.ts` 的 `maxCachedShapes`，按插入顺序淘汰最早项）。
+/// 宿主机按同一容量镜像已发记录，两端必须一致（设计 §10.2.2）。
+pub const viewerShapeCacheCapacity: usize = 64;
 
 /// 直通 Alpha 的 RGBA 光标位图：行优先、无行填充，热点已夹到形状内。
 #[derive(Debug, PartialEq, Eq)]
@@ -435,5 +438,43 @@ impl ShapeEncoder {
         self.lastSource = Some(Arc::clone(shape));
         self.lastEncoded = Some(Arc::clone(&encoded));
         Some(encoded)
+    }
+}
+
+/// 宿主机「查看端已缓存的形状」记录，镜像查看端的 FIFO 缓存：只在新 id 写入成功后登记，
+/// 满 [`viewerShapeCacheCapacity`] 项时淘汰最早登记的 id。`cursor` 通道有序可靠、查看端只在收到新 id 时按到达顺序插入，
+/// 因此这里登记的 id 一定还在查看端缓存里；被查看端淘汰的形状再次出现时会重新下发，不会永久缺图。
+#[derive(Default)]
+pub struct SentShapeIds {
+    order: VecDeque<String>,
+    ids: HashSet<String>,
+}
+
+impl SentShapeIds {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub fn insert(&mut self, id: String) {
+        if self.ids.contains(&id) {
+            return;
+        }
+        while self.order.len() >= viewerShapeCacheCapacity {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.ids.remove(&oldest);
+        }
+        self.ids.insert(id.clone());
+        self.order.push_back(id);
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.ids.clear();
     }
 }

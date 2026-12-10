@@ -31,6 +31,8 @@ interface CursorState {
 
 const maxCursorSide = 256;
 const maxCursorPngBytes = 64 * 1024;
+// 与宿主机 `cursor.rs` 的 `viewerShapeCacheCapacity` 一致：宿主机按同一容量、同一淘汰顺序镜像已发形状，
+// 被这里淘汰的形状再次出现时宿主机会重发。改动须两端同步（设计 §10.2.2）。
 const maxCachedShapes = 64;
 const cursorIdPattern = /^[0-9a-f]{32}$/;
 
