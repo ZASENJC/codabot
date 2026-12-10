@@ -1367,6 +1367,8 @@ struct GdiCapturer {
     monitor: HMONITOR,
     lastBgra: Vec<u8>,
     hasSentFirstFrame: bool,
+    lastGrabAt: Option<Instant>,
+    lastReturnWasCursor: bool,
     seq: u64,
     cursorSeparated: bool,
     lastReportedCursor: Option<CursorSnapshot>,
@@ -1478,6 +1480,8 @@ impl GdiCapturer {
                 monitor,
                 lastBgra: Vec::new(),
                 hasSentFirstFrame: false,
+                lastGrabAt: None,
+                lastReturnWasCursor: false,
                 seq: 0,
                 cursorSeparated: false,
                 lastReportedCursor: None,
@@ -1588,32 +1592,48 @@ impl ScreenCapturer for GdiCapturer {
 
         let deadline = Instant::now() + timeout;
         let pollSlice = Duration::from_millis(16);
+        let cursorPollSlice = Duration::from_millis(4);
         let bitsPtr = self.bitsPtr;
         let byteLen = self.byteLen;
+        // 上次调用因光标变化提前返回时，下次整屏截取仍按上次截取结束后 pollSlice 的节奏进行，
+        // 其间只查光标，避免鼠标持续移动时连续 BitBlt；返回视频帧或到期之后照旧立即截取。
+        let mut nextGrabAt = if self.lastReturnWasCursor {
+            self.lastGrabAt.map(|prev| prev + pollSlice)
+        } else {
+            None
+        };
+        self.lastReturnWasCursor = false;
 
         loop {
-            self.grabIntoDib()?;
-            let grabbed = unsafe { std::slice::from_raw_parts(bitsPtr, byteLen) };
-            let changed = !self.hasSentFirstFrame || self.lastBgra.as_slice() != grabbed;
+            let grabDue =
+                !self.hasSentFirstFrame || nextGrabAt.is_none_or(|at| Instant::now() >= at);
+            if grabDue {
+                self.grabIntoDib()?;
+                let grabbedAt = Instant::now();
+                self.lastGrabAt = Some(grabbedAt);
+                nextGrabAt = Some(grabbedAt + pollSlice);
+                let grabbed = unsafe { std::slice::from_raw_parts(bitsPtr, byteLen) };
+                let changed = !self.hasSentFirstFrame || self.lastBgra.as_slice() != grabbed;
 
-            if changed {
-                if self.lastBgra.len() != grabbed.len() {
-                    self.lastBgra = grabbed.to_vec();
-                } else {
-                    self.lastBgra.copy_from_slice(grabbed);
+                if changed {
+                    if self.lastBgra.len() != grabbed.len() {
+                        self.lastBgra = grabbed.to_vec();
+                    } else {
+                        self.lastBgra.copy_from_slice(grabbed);
+                    }
+                    self.hasSentFirstFrame = true;
+                    self.seq += 1;
+
+                    return Ok(CapturePoll::Frame(CapturedFrame {
+                        width: self.width,
+                        height: self.height,
+                        stride: self.width * 4,
+                        bgra: self.lastBgra.clone(),
+                        capturedAt: Instant::now(),
+                        seq: self.seq,
+                        isDxgi: false,
+                    }));
                 }
-                self.hasSentFirstFrame = true;
-                self.seq += 1;
-
-                return Ok(CapturePoll::Frame(CapturedFrame {
-                    width: self.width,
-                    height: self.height,
-                    stride: self.width * 4,
-                    bgra: self.lastBgra.clone(),
-                    capturedAt: Instant::now(),
-                    seq: self.seq,
-                    isDxgi: false,
-                }));
             }
 
             if self.cursorSeparated {
@@ -1625,6 +1645,7 @@ impl ScreenCapturer for GdiCapturer {
                     .as_ref()
                     .is_none_or(|prev| !prev.sameAs(&snap))
                 {
+                    self.lastReturnWasCursor = true;
                     return Ok(CapturePoll::Unchanged);
                 }
             }
@@ -1633,7 +1654,13 @@ impl ScreenCapturer for GdiCapturer {
             if now >= deadline {
                 return Ok(CapturePoll::Unchanged);
             }
-            std::thread::sleep((deadline - now).min(pollSlice));
+            let mut wakeAt = nextGrabAt.unwrap_or(now).min(deadline);
+            if self.cursorSeparated {
+                wakeAt = wakeAt.min(now + cursorPollSlice);
+            }
+            if wakeAt > now {
+                std::thread::sleep(wakeAt - now);
+            }
         }
     }
 }
