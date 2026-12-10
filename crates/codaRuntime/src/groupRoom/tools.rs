@@ -418,16 +418,16 @@ impl GroupRoomToolExecutor {
                     limitReason,
                     vec![target.name.clone()],
                 );
-                return errToolResult("触发群聊自动级联上限，未派发重定向指令");
+                errToolResult("触发群聊自动级联上限，未派发重定向指令")
             }
             Step1Outcome::IdleQueued => {
                 spawnMemberWorkerIfNeeded(self.ctx.room.clone(), target.file.clone());
                 self.ctx.room.broadcastMemberStates();
-                return okToolResult(json!({
+                okToolResult(json!({
                     "status": "targetIdleQueued",
                     "member": target.name,
                     "memberFile": target.file,
-                }));
+                }))
             }
             Step1Outcome::ActiveClaimed {
                 activeRunId,

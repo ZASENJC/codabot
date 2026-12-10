@@ -1657,16 +1657,19 @@ async fn executeMemberDriver(
     Ok(())
 }
 
+/// 成员模型配置：`(modelId, 思考强度, 上下文窗口, 输出上限)`。
+type MemberModelConfig = (String, Option<String>, Option<u64>, Option<u64>);
+
 /// 读取成员主会话记录的自身模型、思考强度、上下文与输出上限（G-4），若未选过则回退设置默认模型。
 async fn readMemberModelConfig(
     host: &crate::desktop::DesktopHost,
     memberFile: &str,
-) -> Result<(String, Option<String>, Option<u64>, Option<u64>)> {
+) -> Result<MemberModelConfig> {
     let botsHome = host.botsDir().to_path_buf();
     let sessionClient = host.sessionClient().to_owned();
     let file = memberFile.to_owned();
     let parsed = tokio::task::spawn_blocking(
-        move || -> Result<Option<(String, Option<String>, Option<u64>, Option<u64>)>> {
+        move || -> Result<Option<MemberModelConfig>> {
             let dirStr = botsHome.to_str().context("Bot 目录路径无效")?;
             let dir = HistoryDirectory::open(dirStr, ".agent/sessions", &sessionClient)
                 .map_err(|e| anyhow!("无法打开成员主会话目录：{}", e.0))?;

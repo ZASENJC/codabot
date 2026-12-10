@@ -196,6 +196,9 @@ impl OpenLog {
     }
 }
 
+/// `roomSync` 增量读取结果：`(latestSeq, 新消息, 全量存活 ID, 悬空未终结的 memberAck runId)`。
+pub type RoomSyncRead = (u64, Vec<RoomEntry>, HashSet<String>, HashSet<String>);
+
 /// 每个 `GroupRoom` 唯一的单写者日志管理器。
 pub struct RoomLogWriter {
     botsHome: PathBuf,
@@ -353,10 +356,7 @@ impl RoomLogWriter {
     }
 
     /// 供 `roomSync` 使用：增量读取群消息，同时返回全量存活 ID 集合与悬空未终结的 `memberAck` runId 集合（§5 / #10）。
-    pub fn readSinceWithMeta(
-        &self,
-        afterSeq: u64,
-    ) -> Result<(u64, Vec<RoomEntry>, HashSet<String>, HashSet<String>)> {
+    pub fn readSinceWithMeta(&self, afterSeq: u64) -> Result<RoomSyncRead> {
         let mut guard = self.open.lock();
         let open = self.ensureOpen(&mut guard)?;
         let liveIds: HashSet<String> = open.idToIdx.keys().cloned().collect();
