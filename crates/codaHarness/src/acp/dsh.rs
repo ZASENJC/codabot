@@ -446,6 +446,7 @@ impl AcpVendor for DshVendor {
                 .iter()
                 .map(|v| (*v).to_owned())
                 .collect(),
+            supportsProcessPerSession: false,
         })
     }
 

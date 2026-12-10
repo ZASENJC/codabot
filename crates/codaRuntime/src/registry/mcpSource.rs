@@ -1195,6 +1195,7 @@ impl NativeMcpSource {
                     config: builtin.config.clone(),
                     runtime: runtime.clone(),
                     host: Some(self.desktop.clone()),
+                    model: None,
                     context: trusted,
                     pages,
                     workspaceAccess,

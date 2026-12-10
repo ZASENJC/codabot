@@ -363,6 +363,8 @@ export type AcpSessionDetail = {
   stopReason?: string;
   /** 模型路由插件状态（`dsh` 会话才有）。 */
   router?: AcpRouterStatus;
+  /** 本会话经 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。 */
+  browserSessionId?: string;
 };
 
 export type AcpPromptAttachment =
@@ -395,6 +397,8 @@ export type AcpStreamEvent =
       focus?: string;
       background?: boolean;
       router?: AcpRouterStatus;
+      /** 受控浏览器会话 ID 变化（空串表示已关闭清空）。 */
+      browserSessionId?: string;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }

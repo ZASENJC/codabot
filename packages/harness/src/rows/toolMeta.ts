@@ -216,11 +216,16 @@ export function unwrapBrowserToolArgs(tool: AcpToolCall): Record<string, unknown
   return parseToolArgsObject(tool.args) ?? undefined;
 }
 
+const codaBrowserServerPattern = /^coda[-_]browser(?:_[0-9a-f]{8})?$/i;
+
+function isCodaBrowserServerName(name: string): boolean {
+  return codaBrowserServerPattern.test(name.trim());
+}
+
 export function isBrowserToolCall(tool: AcpToolCall): boolean {
   const mcp = unwrapMcpToolCall(tool);
   if (mcp) {
-    const server = mcp.serverName.trim().toLowerCase();
-    if (server === "coda-browser" || server === "coda_browser") return true;
+    if (isCodaBrowserServerName(mcp.serverName)) return true;
     const strippedTool = mcp.toolName.trim();
     if (strippedTool) {
       const leaf = canonicalToolLeaf(strippedTool).toLowerCase();
@@ -242,9 +247,9 @@ export function isBrowserToolCall(tool: AcpToolCall): boolean {
 export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
   const mcp = unwrapMcpToolCall(tool);
   if (mcp) {
-    const server = mcp.serverName.trim().toLowerCase();
+    const server = mcp.serverName.trim();
     const toolLeafName = canonicalToolLeaf(mcp.toolName).toLowerCase();
-    if (server === "coda-browser" || server === "coda_browser") {
+    if (isCodaBrowserServerName(server)) {
       return !toolLeafName || toolLeafName === "browser";
     }
     if (server) return false;

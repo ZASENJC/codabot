@@ -287,7 +287,7 @@ import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
 import { classifyToolStatus } from "./harnessProgress";
-import { buildAcpBlocks, formatHarnessMessageTime, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, formatHarnessMessageTime, isCodaBrowserToolCall, toolState, unwrapBrowserToolArgs, type AcpBlock, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 export type MessageRowCapabilities = {
@@ -306,6 +306,8 @@ const props = defineProps<{
   directory?: string;
   /** 仅本机桌面 ACP 会话启用 Coda 受控浏览器内嵌画面卡。 */
   showBrowserPreview?: boolean;
+  /** 后端上报的当前活跃受控浏览器会话 ID（覆盖子代理委派执行 `coda-browser` 时父消息流的内嵌画面联动）。 */
+  activeBrowserSessionId?: string;
   /** 按所属内核真实支持的操作控制气泡下方的按钮显隐。 */
   capabilities?: MessageRowCapabilities;
   /** 回合进行中、加载中或操作进行中时禁用写操作按钮（复制始终可用）。 */
@@ -421,10 +423,17 @@ const browserPreviews = computed(() => {
   const toolsByMsg = new Map<string, BrowserPreviewTool[]>();
   const toolIdsByMsg = new Map<string, Set<string>>();
   const fallbackByMsg = new Map<string, string>();
+  const syntheticBrowserMsgIds = new Set<string>();
   let lastSessionId: string | undefined;
   let latestMsgId: string | undefined;
+  let lastAssistantMsgId: string | undefined;
+  let lastSubagentAssistantMsgId: string | undefined;
   for (const msg of props.messages) {
     if (msg.role !== "assistant" || msg.note) continue;
+    lastAssistantMsgId = msg.id;
+    if (msg.parts?.some(part => part.type === "tool" && /(?:^|__)(?:invoke_subagent|subAgent|Agent|Task)$/i.test(part.tool.name))) {
+      lastSubagentAssistantMsgId = msg.id;
+    }
     const tools = toBrowserPreviewTools(msg);
     if (!tools.length) continue;
     if (lastSessionId) fallbackByMsg.set(msg.id, lastSessionId);
@@ -437,7 +446,22 @@ const browserPreviews = computed(() => {
     toolIdsByMsg.set(msg.id, new Set(tools.map(t => t.id)));
     latestMsgId = msg.id;
   }
-  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, latestMsgId };
+  const delegatedId = props.showBrowserPreview ? props.activeBrowserSessionId?.trim() : "";
+  if (delegatedId && lastSessionId !== delegatedId) {
+    const targetMsgId = lastSubagentAssistantMsgId || lastAssistantMsgId;
+    if (targetMsgId && !toolsByMsg.has(targetMsgId)) {
+      const synthTool: BrowserPreviewTool = {
+        id: `delegated-browser:${delegatedId}`,
+        name: "browser",
+        status: props.busy ? "running" : "done",
+        result: JSON.stringify({ browserSessionId: delegatedId, status: "running" }),
+      };
+      toolsByMsg.set(targetMsgId, [synthTool]);
+      syntheticBrowserMsgIds.add(targetMsgId);
+      latestMsgId = targetMsgId;
+    }
+  }
+  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, syntheticBrowserMsgIds, latestMsgId };
 });
 
 const liveBrowserMessageId = computed(() => browserPreviews.value.latestMsgId);
@@ -534,11 +558,68 @@ function formatRunningTool(tool: Parameters<typeof classifyToolStatus>[0]): stri
   return classifyToolStatus(tool).text;
 }
 
+type CachedAssistantBlocks = {
+  fingerprint: string;
+  live: boolean;
+  directory?: string;
+  browserKey: string;
+  blocks: AcpBlock[];
+};
+
+const assistantBlockCache = new WeakMap<RowMessage, CachedAssistantBlocks>();
+
+function messageContentFingerprint(msg: RowMessage): string {
+  const parts = msg.parts;
+  if (!parts?.length) return `t:${msg.text?.length ?? 0}`;
+  let out = `p:${parts.length}:`;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.type === "text") {
+      out += `x${part.text.length};`;
+    } else if (part.type === "thinking") {
+      out += `k${part.text.length}:${part.startedAt ?? 0}:${part.endedAt ?? 0};`;
+    } else if (part.type === "tool") {
+      const t = part.tool;
+      out += `u${t.toolCallId}:${t.status}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.media?.length ?? 0};`;
+    } else if (part.type === "media") {
+      out += `m${part.media.kind}:${part.media.data.length};`;
+    } else {
+      out += `r${part.link.uri};`;
+    }
+  }
+  return out;
+}
+
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的过程块保持实时滚动状态。
-function assistantBlocks(msg: RowMessage) {
+// 按消息内容指纹缓存解析结果，避免流式增量或 30s 时间刷新触发全部历史消息重算。
+function assistantBlocks(msg: RowMessage): AcpBlock[] {
   const live = isStreamingMsg(msg);
   const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
-  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools, formatRunningTool);
+  const syntheticBrowser = Boolean(browserPreview && browserPreviews.value.syntheticBrowserMsgIds.has(msg.id));
+  const browserKey = `${hiddenBrowserTools ? hiddenBrowserTools.size : 0}:${syntheticBrowser ? 1 : 0}`;
+  const fingerprint = messageContentFingerprint(msg);
+  const cached = assistantBlockCache.get(msg);
+  if (
+    cached
+    && cached.fingerprint === fingerprint
+    && cached.live === live
+    && cached.directory === props.directory
+    && cached.browserKey === browserKey
+  ) {
+    return cached.blocks;
+  }
+  const blocks = buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools, formatRunningTool);
+  if (syntheticBrowser && !blocks.some(block => block.kind === "browser")) {
+    blocks.push({ kind: "browser", key: `${msg.id}:browser` });
+  }
+  assistantBlockCache.set(msg, {
+    fingerprint,
+    live,
+    directory: props.directory,
+    browserKey,
+    blocks,
+  });
+  return blocks;
 }
 
 function isBlockOpen(key: string): boolean {

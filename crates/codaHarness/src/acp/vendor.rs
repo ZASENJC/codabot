@@ -110,6 +110,8 @@ pub struct VendorProbe {
     pub supported: bool,
     /// 支持版本表，新在前（`agy` 为空）。
     pub verified: Vec<String>,
+    /// 该供应商是否支持公开参数 `--process-per-session`（`agy` 经 `acp --help` 探测）。
+    pub supportsProcessPerSession: bool,
 }
 
 /// 一次子进程启动的完整描述。

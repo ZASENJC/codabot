@@ -23,7 +23,7 @@ pub mod protocol;
 pub mod vendor;
 
 pub use hub::AcpHub;
-pub use inject::{InjectOptions, InjectedServer, McpInjector};
+pub use inject::{BrowserActivitySink, InjectOptions, InjectedServer, McpInjector};
 pub use vendor::{
     AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, clientName,
 };

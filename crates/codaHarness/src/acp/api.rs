@@ -608,6 +608,9 @@ pub struct AcpSessionDetail {
     /// 模型路由插件状态（`dsh` 会话才有）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router: Option<AcpRouterStatus>,
+    /// 本会话经注入的 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browserSessionId: Option<String>,
 }
 
 /// 单条多路复用 NDJSON 事件流帧（`GET /api/harness/acp/events`）。
@@ -641,6 +644,9 @@ pub enum AcpStreamEvent {
         background: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         router: Option<AcpRouterStatus>,
+        /// 受控浏览器会话 ID 变化（`Some("")` 表示已关闭清空）。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browserSessionId: Option<String>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {

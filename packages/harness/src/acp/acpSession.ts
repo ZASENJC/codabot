@@ -410,6 +410,78 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
   }
 
+  // 高频流式增量按帧合并写入响应式会话（避免每 token 触发整条消息列表重算）；
+  // 任何非增量事件（工具、回合结束、快照对齐、关闭）前同步 flush，保证严格先后顺序与零丢字。
+  const pendingDeltas = new Map<string, { kind: "text" | "thinking"; text: string }[]>();
+  let deltaFlushHandle: number | ReturnType<typeof setTimeout> | undefined;
+  let deltaFlushUsesRaf = false;
+
+  function cancelDeltaFlush() {
+    if (deltaFlushHandle === undefined) return;
+    if (deltaFlushUsesRaf && typeof globalThis.cancelAnimationFrame === "function") {
+      globalThis.cancelAnimationFrame(deltaFlushHandle as number);
+    } else {
+      clearTimeout(deltaFlushHandle as ReturnType<typeof setTimeout>);
+    }
+    deltaFlushHandle = undefined;
+    deltaFlushUsesRaf = false;
+  }
+
+  function flushPendingDeltas(sessionId?: string) {
+    if (sessionId) {
+      const queue = pendingDeltas.get(sessionId);
+      if (!queue?.length) return;
+      pendingDeltas.delete(sessionId);
+      const detail = openSessions[sessionId];
+      if (!detail) return;
+      for (const item of queue) {
+        appendAssistantPart(detail, item.kind, item.text);
+      }
+      return;
+    }
+    cancelDeltaFlush();
+    if (!pendingDeltas.size) return;
+    const snapshot = Array.from(pendingDeltas.entries());
+    pendingDeltas.clear();
+    for (const [sid, queue] of snapshot) {
+      const detail = openSessions[sid];
+      if (!detail) continue;
+      for (const item of queue) {
+        appendAssistantPart(detail, item.kind, item.text);
+      }
+    }
+  }
+
+  function enqueueDelta(sessionId: string, kind: "text" | "thinking", delta: string) {
+    if (!delta) return;
+    let queue = pendingDeltas.get(sessionId);
+    if (!queue) {
+      queue = [];
+      pendingDeltas.set(sessionId, queue);
+    }
+    const last = queue[queue.length - 1];
+    if (last && last.kind === kind) {
+      last.text += delta;
+    } else {
+      queue.push({ kind, text: delta });
+    }
+    if (deltaFlushHandle !== undefined) return;
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      deltaFlushUsesRaf = true;
+      deltaFlushHandle = globalThis.requestAnimationFrame(() => {
+        deltaFlushHandle = undefined;
+        deltaFlushUsesRaf = false;
+        flushPendingDeltas();
+      });
+    } else {
+      deltaFlushUsesRaf = false;
+      deltaFlushHandle = setTimeout(() => {
+        deltaFlushHandle = undefined;
+        flushPendingDeltas();
+      }, 16);
+    }
+  }
+
   function applyEvent(raw: unknown) {
     if (!raw || typeof raw !== "object") return;
     const event = raw as AcpStreamEvent;
@@ -425,6 +497,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         status.value = event.status;
         return;
       case "acp.session.updated": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
           if (event.title !== undefined) detail.title = event.title;
@@ -435,8 +508,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
           if (event.plan !== undefined) detail.plan = event.plan;
           if (event.focus !== undefined) detail.focus = event.focus || undefined;
           if (event.router !== undefined) detail.router = event.router;
-          // 草稿会话建好时 Coda 目录可能还没到：目录推过来后再补套本工程记住的模型与强度。
-          if (event.configOptions !== undefined && vendor === "dsh" && isDraft(event.sessionId) && !detail.messages.length) {
+          if (event.browserSessionId !== undefined) detail.browserSessionId = event.browserSessionId || undefined;
+          // 草稿会话建好时配置选项可能异步到达：推过来后再补套本工程记住的模型与强度（dsh / agy 均支持）。
+          if (event.configOptions !== undefined && isDraft(event.sessionId) && !detail.messages.length) {
             void applyRememberedChoice(event.sessionId);
           }
         }
@@ -465,6 +539,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.start": {
+        flushPendingDeltas(event.sessionId);
         markDraft(event.sessionId, false);
         clearMeter(event.sessionId);
         meterFor(event.sessionId).noteStepStart();
@@ -502,23 +577,23 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.text": {
-        const detail = openSessions[event.sessionId];
-        if (detail) appendAssistantPart(detail, "text", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "text", event.delta);
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.thinking": {
-        const detail = openSessions[event.sessionId];
-        if (detail) appendAssistantPart(detail, "thinking", event.delta);
+        if (openSessions[event.sessionId]) enqueueDelta(event.sessionId, "thinking", event.delta);
         if (event.delta) meterFor(event.sessionId).pushText(event.delta);
         return;
       }
       case "acp.turn.part": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) appendAssistantRichPart(detail, event.part);
         return;
       }
       case "acp.turn.tool": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail) {
           upsertMessageTool(detail, event.tool);
@@ -548,6 +623,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.done": {
+        flushPendingDeltas(event.sessionId);
         const detail = openSessions[event.sessionId];
         if (detail && event.usage) detail.usage = event.usage;
         if (detail) {
@@ -568,6 +644,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.error": {
+        flushPendingDeltas(event.sessionId);
         markRunning(event.sessionId, false);
         clearMeter(event.sessionId);
         const detail = openSessions[event.sessionId];
@@ -648,6 +725,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
 
   function stop() {
+    flushPendingDeltas();
     controller?.abort();
     controller = undefined;
     started = false;
@@ -832,6 +910,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     watch: { started: boolean; settled: boolean; content: boolean },
   ): { detail: AcpSessionDetail; resync: boolean } {
     const sessionId = detail.sessionId;
+    flushPendingDeltas(sessionId);
     if (!detail.title) {
       const summary = sessionsByDirectory[detail.directory]?.find(item => item.sessionId === sessionId);
       if (summary?.title) detail.title = summary.title;
@@ -847,6 +926,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (detail.plan?.length) cached.plan = detail.plan;
       if (detail.focus) cached.focus = detail.focus;
       if (detail.router) cached.router = detail.router;
+      if (detail.browserSessionId !== undefined) cached.browserSessionId = detail.browserSessionId || undefined;
       if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
@@ -970,6 +1050,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       toast.error(error instanceof Error && error.message ? error.message : "移除会话失败");
       return false;
     }
+    pendingDeltas.delete(sessionId);
     delete openSessions[sessionId];
     syncedEpoch.delete(sessionId);
     resyncAfterTurn.delete(sessionId);
@@ -1021,21 +1102,20 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
 
   function rememberChoice(sessionId: string) {
-    if (vendor !== "dsh") return;
     const detail = openSessions[sessionId];
     const model = detail && findModelOption(detail.configOptions);
     if (!detail || !model) return;
     writeRememberedChoice(detail.directory, {
       model: model.currentValue,
       effort: findEffortOption(detail.configOptions)?.currentValue || undefined,
-    });
+    }, vendor);
   }
 
   /** 把本工程记住的模型与强度套到新会话上（先模型、再强度，模型换了强度会被清空）；记住的值不在选项里就不动。 */
   async function applyRememberedChoice(sessionId: string) {
-    if (vendor !== "dsh" || memoryApplied.has(sessionId) || memoryApplying.has(sessionId)) return;
+    if (memoryApplied.has(sessionId) || memoryApplying.has(sessionId)) return;
     const detail = openSessions[sessionId];
-    const saved = detail ? readRememberedChoice(detail.directory) : null;
+    const saved = detail ? readRememberedChoice(detail.directory, vendor) : null;
     if (!detail || !saved) return;
     memoryApplying.add(sessionId);
     try {

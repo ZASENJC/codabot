@@ -157,6 +157,7 @@
           :busy="busy"
           :directory="session.directory || directory"
           showBrowserPreview
+          :activeBrowserSessionId="session.browserSessionId"
           :capabilities="rowCapabilities"
           :actionsDisabled="busy || store.loadingSession.value || Boolean(forkingMessageId)"
           :forkingId="forkingMessageId"
@@ -925,7 +926,7 @@ import { classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } fr
 import messageRows, { type MessageRowCapabilities } from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
-import { diffView, formatJson, hasArgs, shortPath, toolLabel, type RowMessage } from "../rows/toolMeta";
+import { diffView, extractThinkingSnippet, formatJson, hasArgs, shortPath, toolLabel, toolTarget, type RowMessage } from "../rows/toolMeta";
 
 const props = defineProps<{
   directory: string;
@@ -1058,9 +1059,24 @@ const progressStatus = computed<HarnessProgressStatus | null>(() => {
   if (!busy.value) return null;
   if (current.focus) return { kind: "thinking", text: current.focus };
   const { runningTool, lastPart } = turnProgress.value;
-  if (runningTool) return classifyToolStatus(runningTool);
+  if (runningTool) {
+    const base = classifyToolStatus(runningTool);
+    const target = toolTarget(runningTool, current.directory || props.directory);
+    if (target) {
+      const compactTarget = target.length > 36 ? `${target.slice(0, 36)}…` : target;
+      return { kind: base.kind, text: `${base.text.replace(/…+$/, "")} · ${compactTarget}` };
+    }
+    return base;
+  }
   if (!current.running && current.background) return { kind: "running", text: "正在后台执行…" };
   if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
+  if (lastPart?.type === "thinking" && lastPart.text) {
+    const snippet = extractThinkingSnippet(lastPart.text);
+    if (snippet?.text) {
+      const compact = snippet.text.length > 44 ? `${snippet.text.slice(0, 44)}…` : snippet.text;
+      return { kind: "thinking", text: compact };
+    }
+  }
   return { kind: "thinking", text: "正在思考…" };
 });
 
