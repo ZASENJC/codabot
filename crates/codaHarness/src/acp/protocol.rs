@@ -1,6 +1,7 @@
 //! ACP v1 JSON-RPC 2.0 双向异步传输客户端（over `stdio`）。
 
 use super::process::ManagedAcpProcess;
+use super::vendor::LaunchSpec;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ pub struct JsonRpcError {
 
 type PendingWaiter = oneshot::Sender<Result<Value, JsonRpcError>>;
 
-/// 来自 `agy acp` 的入站消息：单向通知、反向 RPC 请求（如 `session/request_permission`）或对本端请求的回复。
+/// 来自 ACP 内核进程的入站消息：单向通知、反向 RPC 请求（如 `session/request_permission`）或对本端请求的回复。
 #[derive(Debug)]
 pub enum InboundMessage {
     Notification {
@@ -45,6 +46,8 @@ type PendingMap = Arc<Mutex<HashMap<u64, PendingWaiter>>>;
 
 pub struct AcpConnection {
     process: Arc<ManagedAcpProcess>,
+    /// 错误消息里指代该进程的称呼（如 `agy acp`）。
+    label: &'static str,
     nextId: AtomicU64,
     closed: AtomicBool,
     pending: PendingMap,
@@ -52,15 +55,17 @@ pub struct AcpConnection {
 
 impl AcpConnection {
     pub fn spawn(
-        binary: &Path,
-        args: &[String],
+        spec: &LaunchSpec,
         cwd: Option<&Path>,
+        label: &'static str,
     ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<InboundMessage>)> {
-        let (process, mut stdoutRx) = ManagedAcpProcess::spawn(binary, args, cwd)?;
+        let (process, mut stdoutRx) =
+            ManagedAcpProcess::spawn(&spec.program, &spec.args, &spec.env, cwd.or(spec.workDir.as_deref()))?;
         let process = Arc::new(process);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let conn = Arc::new(Self {
             process: process.clone(),
+            label,
             nextId: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             pending: pending.clone(),
@@ -135,9 +140,9 @@ impl AcpConnection {
                 let _ = tx.send(Err(JsonRpcError {
                     code: -32099,
                     message: if stderr.is_empty() {
-                        "agy acp 进程已断开连接".to_owned()
+                        format!("{label} 进程已断开连接")
                     } else {
-                        format!("agy acp 进程已退出：{stderr}")
+                        format!("{label} 进程已退出：{stderr}")
                     },
                     data: None,
                 }));
@@ -161,7 +166,7 @@ impl AcpConnection {
         if self.isClosed() {
             return Err(JsonRpcError {
                 code: -32099,
-                message: "agy acp 连接已关闭".to_owned(),
+                message: format!("{} 连接已关闭", self.label),
                 data: None,
             });
         }
@@ -206,7 +211,7 @@ impl AcpConnection {
 
         awaited.unwrap_or_else(|_| Err(JsonRpcError {
             code: -32099,
-            message: "agy acp 响应通道中断".to_owned(),
+            message: format!("{} 响应通道中断", self.label),
             data: None,
         }))
     }

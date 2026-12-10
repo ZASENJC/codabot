@@ -15,7 +15,13 @@ const titleSpanMax: usize = 8;
 /// 对话框原文最大字符数。
 const dialogTextMax: usize = 2000;
 /// 转圈行与输入框之间允许夹着的行数（待办列表、提示行等）。
-const spinnerSpan: usize = 12;
+const spinnerSpan: usize = 24;
+/// 输入框底分隔线下无明确页脚关键词时允许的最大非空行数。
+const footerLinesPlainMax: usize = 4;
+/// 已确认属于 CLI 输入栏（模式栏、子代理列表或斜杠补全等）时允许的最大非空行数。
+const footerLinesExtendedMax: usize = 16;
+/// 输入框内部最多跨越的行数（避免跨半屏误匹配历史分隔线）。
+const promptSpanMax: usize = 30;
 /// 被截断的忙碌片段至少要保留的字符数（如 `esc t…`），更短的不认。
 const truncatedMin: usize = 5;
 /// 转圈行里动词部分的最大字符数（自定义动词也不会太长）。
@@ -94,13 +100,15 @@ pub(crate) struct Observation {
     pub view: AgentView,
     pub dialog: Option<DialogInfo>,
     pub prompt: Option<PromptBox>,
+    /// 屏幕输入框顶分隔线上展示的会话名（如 Claude Code 的 `─── clear-conversation ─`）。
+    pub sessionTitle: Option<String>,
     /// 屏幕特征是否被识别（`false` 即 `unknown`）。
     pub recognized: bool,
 }
 
 impl Observation {
     fn unknown(adapter: Adapter) -> Self {
-        Self { view: AgentView { adapter, state: AgentState::Unknown, dialog: None }, dialog: None, prompt: None, recognized: false }
+        Self { view: AgentView { adapter, state: AgentState::Unknown, dialog: None }, dialog: None, prompt: None, sessionTitle: None, recognized: false }
     }
 }
 
@@ -131,17 +139,29 @@ pub(crate) fn observeScreen(adapter: Adapter, screen: &vt100::Screen) -> Observa
 fn observeRows(adapter: Adapter, rows: &[&str], screen: Option<&vt100::Screen>) -> Observation {
     let Some(p) = patternsOf(adapter) else { return Observation::unknown(adapter) };
     let boxed = findBox(rows, p);
+    let sessionTitle = (adapter == Adapter::ClaudeCode).then(|| boxed.and_then(|span| separatorTitle(rows[span.top]))).flatten();
     if let Some(dialog) = detectDialog(rows, p, boxed) {
         let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
-        return Observation { view, dialog: Some(dialog), prompt: None, recognized: true };
+        return Observation { view, dialog: Some(dialog), prompt: None, sessionTitle, recognized: true };
     }
-    let Some(boxed) = boxed else { return Observation::unknown(adapter) };
+    let Some(boxed) = boxed else {
+        if hasBusyFallback(rows, p) {
+            let view = AgentView { adapter, state: AgentState::Working, dialog: None };
+            return Observation { view, dialog: None, prompt: None, sessionTitle: None, recognized: true };
+        }
+        if let Some(dialog) = detectModalFooter(rows, p) {
+            let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
+            return Observation { view, dialog: Some(dialog), prompt: None, sessionTitle: None, recognized: true };
+        }
+        return Observation::unknown(adapter);
+    };
     let busy = isBusy(rows, boxed, p);
     let state = if busy { AgentState::Working } else { AgentState::Idle };
     Observation {
         view: AgentView { adapter, state, dialog: None },
         dialog: None,
         prompt: Some(readPrompt(adapter, rows, boxed, p, screen)),
+        sessionTitle,
         recognized: true,
     }
 }
@@ -157,10 +177,19 @@ pub(crate) struct BoxSpan {
     pub scrolledTop: bool,
 }
 
-/// Claude Code 多行输入框滚动时把上/下分隔线画成 `─── ↑ 2 more ─────────` 或 `─── ↓ 2 more ─────────`。
+fn isRuleChar(c: char) -> bool {
+    matches!(c, '─' | '━')
+}
+
+fn hasForbiddenSepChar(c: char) -> bool {
+    matches!(c, '│' | '┃' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' | '╭' | '╮' | '╰' | '╯' | '║' | '╔' | '╗' | '╚' | '╝')
+}
+
+/// Claude Code 多行输入框滚动时把上/下分隔线画成 `─── ↑ 2 more ─────────` 或 `─── ↓ 2 more ─────────`
+/// （右侧同时带会话名时结尾可能是单个 `─`）。
 fn isScrolledSeparator(line: &str, arrow: char) -> bool {
     let t = line.trim();
-    if !t.starts_with("───") || !t.ends_with("───") || t.chars().count() < 10 {
+    if !(t.starts_with("───") || t.starts_with("━━━")) || !t.chars().last().is_some_and(isRuleChar) || t.chars().count() < 10 {
         return false;
     }
     let Some((_, afterArrow)) = t.split_once(arrow) else { return false };
@@ -168,28 +197,100 @@ fn isScrolledSeparator(line: &str, arrow: char) -> bool {
     !digits.is_empty() && afterArrow.contains("more")
 }
 
-fn isSeparator(line: &str) -> bool {
-    let t = line.trim();
-    if t.chars().count() >= 10 && t.chars().all(|c| c == '─' || c == '━') {
-        return true;
+/// 带内嵌标签的输入框分隔线（如 Claude Code 在顶分隔线右端绘制当前会话名：`─────── clear-conversation ─`）。
+fn isLabeledSeparator(t: &str) -> bool {
+    if t.chars().count() < 10 || t.chars().any(hasForbiddenSepChar) {
+        return false;
     }
-    isScrolledSeparator(t, '↑') || isScrolledSeparator(t, '↓')
+    let leftCount = t.chars().take_while(|&c| isRuleChar(c)).count();
+    let rightCount = t.chars().rev().take_while(|&c| isRuleChar(c)).count();
+    if leftCount == 0 || rightCount == 0 || (leftCount < 3 && rightCount < 3) {
+        return false;
+    }
+    let totalRule = t.chars().filter(|&c| isRuleChar(c)).count();
+    if totalRule < 4 {
+        return false;
+    }
+    let middle = t.trim_start_matches(isRuleChar).trim_end_matches(isRuleChar);
+    !middle.is_empty()
+        && middle.starts_with([' ', '\u{a0}'])
+        && middle.ends_with([' ', '\u{a0}'])
+        && !middle.trim().is_empty()
 }
 
-/// 分隔线下方的页脚是否明显是 CLI 输入框状态栏（而非对话框导航提示）。
-fn isPromptFooter(footer: &[&str], p: &Patterns) -> bool {
+fn isSeparator(line: &str) -> bool {
+    let t = line.trim();
+    if t.chars().count() >= 10 && t.chars().all(isRuleChar) {
+        return true;
+    }
+    isScrolledSeparator(t, '↑') || isScrolledSeparator(t, '↓') || isLabeledSeparator(t)
+}
+
+fn isScrollLabel(label: &str) -> bool {
+    let trimmed = label.trim();
+    let Some(rest) = trimmed.strip_prefix('↑').or_else(|| trimmed.strip_prefix('↓')) else {
+        return false;
+    };
+    let digits: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
+    !digits.is_empty() && rest.to_ascii_lowercase().contains("more")
+}
+
+/// 从 Claude Code 带标签的顶分隔线（如 `─────── clear-conversation ─` 或 `─── ↑ 2 more ──── clear-conversation ─`）
+/// 提取会话标题；纯横线、滚动提示与快捷键提示返回 `None`。
+pub(crate) fn separatorTitle(line: &str) -> Option<String> {
+    let t = line.trim();
+    if !isLabeledSeparator(t) {
+        return None;
+    }
+    let beforeRight = t.trim_end_matches(isRuleChar);
+    let rest = beforeRight.trim_end();
+    // 找 `rest` 中最后一段长度 ≥ 3 的横线，取其后的标签（同时兼容左侧 `─── ↑ N more ───` + 右侧会话名）
+    let mut run = 0usize;
+    let mut lastRunEnd: Option<usize> = None;
+    for (idx, ch) in rest.char_indices() {
+        if isRuleChar(ch) {
+            run += 1;
+            if run >= 3 {
+                lastRunEnd = Some(idx + ch.len_utf8());
+            }
+        } else {
+            run = 0;
+        }
+    }
+    let raw = match lastRunEnd {
+        Some(end) if end < rest.len() => rest[end..].trim(),
+        _ => t.trim_start_matches(isRuleChar).trim_end_matches(isRuleChar).trim(),
+    };
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
+    if cleaned.is_empty() || isScrollLabel(&cleaned) || cleaned.chars().all(|c| isRuleChar(c) || c.is_whitespace()) {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.starts_with("ctrl+") || lower.starts_with("shift+") || lower.starts_with("esc ") || lower.starts_with("tab ") {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn hasDialogFooter(footer: &[&str], p: &Patterns) -> bool {
     let joined = footer.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>().join("\n");
     if joined.contains("enter to select")
         || joined.contains("enter to confirm")
         || joined.contains("↑/↓ to navigate")
         || joined.contains("tab to amend")
     {
+        return true;
+    }
+    joined.contains("esc to cancel") && !p.busy.contains(&"esc to cancel")
+}
+
+/// 分隔线下方的页脚是否明显是 CLI 输入框状态栏（而非对话框导航提示）。
+fn isPromptFooter(footer: &[&str], p: &Patterns) -> bool {
+    if hasDialogFooter(footer, p) {
         return false;
     }
-    if joined.contains("esc to cancel") && !p.busy.contains(&"esc to cancel") {
-        return false;
-    }
-    p.busy.iter().any(|m| joined.contains(m))
+    let joined = footer.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>().join("\n");
+    footer.iter().any(|row| hasBusyMarker(row, p))
         || [
             "shift+tab",
             "auto mode on",
@@ -197,11 +298,38 @@ fn isPromptFooter(footer: &[&str], p: &Patterns) -> bool {
             "accept edits on",
             "plan mode on",
             "bypass permissions on",
+            "bypass permissions",
+            "accept edits",
             "for shortcuts",
             "paste again to expand",
+            "↓ to manage",
+            "ctrl+t to",
+            "ctrl+o to",
         ]
         .iter()
         .any(|m| joined.contains(m))
+        || footer.iter().any(|row| row.trim_start().starts_with("● main"))
+}
+
+/// 校验底分隔线下方的页脚行数：常规页脚至多 4 行；确认属于 CLI 输入栏（含子代理列表、自定义 statusLine 或斜杠命令补全）时放宽至 16 行。
+fn validFooter(rows: &[&str], top: usize, footerTop: usize, p: &Patterns) -> bool {
+    let nonBlank: Vec<&str> = rows[footerTop + 1..].iter().copied().filter(|r| !r.trim().is_empty()).collect();
+    if nonBlank.len() <= footerLinesPlainMax {
+        return true;
+    }
+    if nonBlank.len() > footerLinesExtendedMax || hasDialogFooter(&nonBlank, p) {
+        return false;
+    }
+    let head = &nonBlank[..nonBlank.len().min(4)];
+    if isPromptFooter(head, p) {
+        return true;
+    }
+    // 斜杠命令补全菜单（用户输入 `❯ /…` 时输入框下方列出候选项）
+    let slashPrompt = rows
+        .get(top + 1)
+        .and_then(|first| stripGlyph(first, p.promptGlyph))
+        .is_some_and(|rest| rest.trim_start().starts_with('/'));
+    slashPrompt && nonBlank.iter().take(4).any(|r| r.trim_start().starts_with('/'))
 }
 
 /// 行首提示符后的文字；不是提示符行返回 `None`。
@@ -255,21 +383,45 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
         return None;
     }
     let n = seps.len();
-    let (top, bottom) = (seps[n - 2], seps[n - 1]);
-    // 分隔线之下只允许少量页脚行
-    let below = rows[bottom + 1..].iter().filter(|r| !r.trim().is_empty()).count();
-    if below <= 4 && validPrompt(rows, top, bottom, p, false) {
-        return Some(BoxSpan { top, bottom, footerTop: bottom, scrolledTop: isScrolledSeparator(rows[top], '↑') });
-    }
-    // `agy` 有运行中子代理 / 后台任务时，输入框与页脚之间夹着状态槽（第三条分隔线）
-    if p.statusDock && n >= 3 {
-        let (top, bottom, footerTop) = (seps[n - 3], seps[n - 2], seps[n - 1]);
-        let belowFooter = rows[footerTop + 1..].iter().filter(|r| !r.trim().is_empty()).count();
-        if belowFooter <= 4
-            && validPrompt(rows, top, bottom, p, true)
-            && isStatusDock(&rows[bottom + 1..footerTop], p)
-        {
-            return Some(BoxSpan { top, bottom, footerTop, scrolledTop: isScrolledSeparator(rows[top], '↑') });
+    let minBi = n.saturating_sub(3).max(1);
+    for bi in (minBi..n).rev() {
+        let bottom = seps[bi];
+        // 若不是最后一条分隔线，只有其下方明确是输入框状态栏（如自定义 statusLine 带装饰横线）才视作候选底边
+        if bi + 1 < n {
+            let below: Vec<&str> = rows[bottom + 1..].iter().copied().filter(|r| !r.trim().is_empty()).collect();
+            let head = &below[..below.len().min(4)];
+            if !isPromptFooter(head, p) {
+                continue;
+            }
+        }
+        // 1. 常规输入框：从离 `bottom` 最近的分隔线向上找有效上边（兼容输入框内粘贴的 `────` 横线）
+        for ti in (0..bi).rev() {
+            let top = seps[ti];
+            if bottom.saturating_sub(top) > promptSpanMax {
+                break;
+            }
+            if ti + 1 < bi && isPromptFooter(&rows[seps[ti + 1] + 1..bottom], p) {
+                break;
+            }
+            if validPrompt(rows, top, bottom, p, ti + 1 < bi) && validFooter(rows, top, bottom, p) {
+                return Some(BoxSpan { top, bottom, footerTop: bottom, scrolledTop: isScrolledSeparator(rows[top], '↑') });
+            }
+        }
+        // 2. `agy` 有运行中子代理 / 后台任务时，输入框与页脚之间夹着状态槽（第三条分隔线）
+        if p.statusDock && bi >= 2 {
+            let footerTop = bottom;
+            let boxBottom = seps[bi - 1];
+            if isStatusDock(&rows[boxBottom + 1..footerTop], p) {
+                for ti in (0..bi - 1).rev() {
+                    let top = seps[ti];
+                    if boxBottom.saturating_sub(top) > promptSpanMax {
+                        break;
+                    }
+                    if validPrompt(rows, top, boxBottom, p, true) && validFooter(rows, top, footerTop, p) {
+                        return Some(BoxSpan { top, bottom: boxBottom, footerTop, scrolledTop: isScrolledSeparator(rows[top], '↑') });
+                    }
+                }
+            }
         }
     }
     None
@@ -552,7 +704,7 @@ fn hasBusyMarker(row: &str, p: &Patterns) -> bool {
     })
 }
 
-/// 转圈行：行首（不缩进）是转圈字形与一个空格，随后是以 `…` 收尾、不含括号与 `·` 的动词。
+/// 转圈行：行首（不缩进）是转圈字形与一个空格，随后是以 `…` 或 `...` 收尾、不含括号与 `·` 的动词。
 /// 不缩进可排除回复正文里的列表（正文续行缩进两格，首行用 `●` 起头，不在字形表里）。
 fn isSpinnerLine(row: &str, p: &Patterns) -> bool {
     let mut chars = row.chars();
@@ -560,9 +712,16 @@ fn isSpinnerLine(row: &str, p: &Patterns) -> bool {
     if !p.spinnerGlyphs.contains(&glyph) || chars.next() != Some(' ') {
         return false;
     }
-    let Some((verb, _)) = chars.as_str().split_once('…') else { return false };
+    let rest = chars.as_str();
+    let Some((verb, _)) = rest.split_once('…').or_else(|| rest.split_once("...")) else { return false };
     let verb = verb.trim();
     verb.chars().next().is_some_and(char::is_alphabetic) && verb.chars().count() <= spinnerVerbMax && !verb.contains(['(', ')', '·'])
+}
+
+/// 屏幕无可见输入框（极矮终端或全屏详细输出态）但底部明确存在忙碌标记或转圈行时，仍判为运行中。
+fn hasBusyFallback(rows: &[&str], p: &Patterns) -> bool {
+    let tail: Vec<&str> = rows.iter().copied().filter(|r| !r.trim().is_empty()).rev().take(6).collect();
+    tail.iter().any(|row| hasBusyMarker(row, p) || isSpinnerLine(row, p))
 }
 
 fn isPlaceholder(lower: &str, p: &Patterns) -> bool {
@@ -981,7 +1140,7 @@ struct OptionLine {
 }
 
 fn indentOf(line: &str) -> usize {
-    line.chars().take_while(|c| *c == ' ').count()
+    line.chars().take_while(|c| *c == ' ' || *c == '\u{a0}').count()
 }
 
 /// `1. xxx` / `2) xxx` 形式；返回（数字起始列，标签）。
@@ -993,28 +1152,44 @@ fn parseNumbered(line: &str) -> Option<(usize, String)> {
         rest = r.trim_start();
     }
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let after = rest[digits.len()..].chars();
-    let mut after = after;
-    let ok = !digits.is_empty() && digits.len() <= 2 && matches!(after.next(), Some('.' | ')')) && after.next() == Some(' ');
-    ok.then(|| (col, rest[digits.len() + 2..].trim().to_owned()))
+    let mut after = rest[digits.len()..].chars();
+    let punct = after.next();
+    let ws = after.next();
+    let ok = !digits.is_empty() && digits.len() <= 2 && matches!(punct, Some('.' | ')')) && matches!(ws, Some(' ' | '\u{a0}'));
+    ok.then(|| {
+        let skip = digits.len() + 1 + ws.map_or(0, char::len_utf8);
+        (col, rest[skip..].trim().to_owned())
+    })
 }
 
 fn parseSelected(line: &str) -> Option<OptionLine> {
     let indent = indentOf(line);
     let rest = line.trim_start();
     let after = rest.strip_prefix(selectorGlyphs)?;
-    if !after.starts_with(' ') {
+    if !after.starts_with([' ', '\u{a0}']) {
         return None;
     }
     let mut label = after.trim_start();
-    let mut col = indent + 1 + (after.len() - label.len());
+    let mut col = indent + 1 + indentOf(after);
     if let Some(r) = label.strip_prefix('✔') {
-        col += 1 + (r.len() - r.trim_start().len());
+        col += 1 + indentOf(r);
         label = r.trim_start();
     }
     // 编号菜单里选中行也带 `1. `：标签统一去掉编号，使移动光标不改变选项文字
     let label = parseNumbered(&format!("{} {}", " ".repeat(indent), label)).map_or_else(|| label.trim().to_owned(), |(_, l)| l);
     (!label.is_empty()).then_some(OptionLine { labelCol: col, label })
+}
+
+fn isDialogControlFooter(line: &str) -> bool {
+    let lower = line.trim_start().to_lowercase();
+    lower.starts_with("enter to ")
+        || lower.starts_with("esc to ")
+        || lower.starts_with("press esc")
+        || lower.starts_with("↑/↓")
+        || lower.starts_with("tab to ")
+        || lower.starts_with("keyboard:")
+        || lower.contains(" · esc to ")
+        || lower.contains(" · enter to ")
 }
 
 /// 由下往上找到光标所在的选项行：其下方的非空行不得超过 [`belowOptionsMax`] 加选项块自身。
@@ -1049,8 +1224,21 @@ fn expandBlock(rows: &[&str], at: usize) -> Block {
     let accept = |line: &str| -> Option<Option<String>> {
         // 返回 Some(Some(标签))：选项行；Some(None)：选项说明行；None：不属于选项块
         match &numbered {
-            Some((numCol, _)) => parseNumbered(line).map(|(_, l)| Some(l)).or_else(|| (indentOf(line) > *numCol).then_some(None)),
-            None => (indentOf(line) == sel.labelCol && !isPickerControlLine(line)).then(|| Some(line.trim().to_owned())),
+            Some((numCol, _)) => parseNumbered(line).map(|(_, l)| Some(l)).or_else(|| (indentOf(line) > *numCol && !isDialogControlFooter(line)).then_some(None)),
+            None => {
+                if isPickerControlLine(line) || isDialogControlFooter(line) {
+                    None
+                } else {
+                    let ind = indentOf(line);
+                    if ind == sel.labelCol {
+                        Some(Some(line.trim().to_owned()))
+                    } else if ind > sel.labelCol {
+                        Some(None)
+                    } else {
+                        None
+                    }
+                }
+            }
         }
     };
     let mut first = at;
@@ -1453,6 +1641,48 @@ fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
     let (kind, _) = p.textOnly.iter().find(|(_, needle)| joined.contains(needle))?;
     let text = clipText(tail);
     Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None, actions: Vec::new() })
+}
+
+/// 无输入框且非标准多选项菜单时的模态浮层（如 `/usage`、`/status`、`/help`、`/config`、仅单项的 `/tasks` 或 `ctrl+o` 详情页）：
+/// 根据底部明确的控制提示行归入 `awaitingHuman`，避免终端栏误报「状态未知」。
+fn detectModalFooter(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
+    let trimmed = trimTrailingBlank(rows);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let footLines: Vec<&str> = trimmed.iter().copied().filter(|r| !r.trim().is_empty()).rev().take(4).collect();
+    let foot = footLines.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>().join("\n");
+    let hasControl = [
+        "enter to select",
+        "enter to confirm",
+        "enter to continue",
+        "↑/↓ to navigate",
+        "tab to amend",
+        "esc to close",
+        "esc to go back",
+        "esc to exit",
+        "press esc",
+        "showing detailed transcript",
+        "ctrl+o to toggle",
+        "type to search",
+    ]
+    .iter()
+    .any(|m| foot.contains(m))
+        || (foot.contains("esc to cancel") && !p.busy.contains(&"esc to cancel"));
+    if !hasControl {
+        return None;
+    }
+    let tail = &trimmed[trimmed.len().saturating_sub(16)..];
+    let text = clipText(tail);
+    let kind = classify(&text, p);
+    Some(DialogInfo {
+        kind,
+        fingerprint: fingerprintOf(kind, &text, &[]),
+        text,
+        options: Vec::new(),
+        selected: None,
+        actions: Vec::new(),
+    })
 }
 
 fn clipText(rows: &[&str]) -> String {

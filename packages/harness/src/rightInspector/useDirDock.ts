@@ -63,11 +63,17 @@ export function useDirDock(options: {
   resizerWidth?: number;
 }) {
   const resizerWidth = options.resizerWidth ?? 10;
+  const maxRelevantContainerWidth = minCodePaneWidth + maxDirDockWidth + resizerWidth;
   const containerWidth = ref(0);
   const isResizing = ref(false);
   let observer: ResizeObserver | undefined;
   let activeResize: ActiveResize | null = null;
   let rafId: number | null = null;
+
+  function clampObservedContainerWidth(width: number): number {
+    const rounded = Math.round(width);
+    return rounded > 0 ? Math.min(maxRelevantContainerWidth, rounded) : 0;
+  }
 
   function maxAllowedWidth(): number {
     const total = containerWidth.value || options.containerRef.value?.clientWidth || 0;
@@ -182,10 +188,12 @@ export function useDirDock(options: {
       observer?.disconnect();
       observer = undefined;
       if (!el) return;
-      containerWidth.value = el.clientWidth;
+      containerWidth.value = clampObservedContainerWidth(el.clientWidth);
       if (typeof ResizeObserver !== "undefined") {
         observer = new ResizeObserver(([entry]) => {
-          if (entry) containerWidth.value = Math.round(entry.contentRect.width);
+          if (!entry) return;
+          const next = clampObservedContainerWidth(entry.contentRect.width);
+          if (containerWidth.value !== next) containerWidth.value = next;
         });
         observer.observe(el);
       }

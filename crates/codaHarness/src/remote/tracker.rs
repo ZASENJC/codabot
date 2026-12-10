@@ -5,7 +5,7 @@ use super::RemoteHub;
 use super::adapter::Observation;
 use super::api::{Adapter, AgentState, AgentView, TerminalStatus};
 use super::procTree::{self, ProcSnapshot};
-use super::terminal::Terminal;
+use super::terminal::{Terminal, TitleSource};
 use super::transcript::{self, Format, TranscriptRef};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ const debounceQuiet: Duration = Duration::from_millis(120);
 const debounceMax: Duration = Duration::from_millis(500);
 /// 刚启动的适配器在屏幕特征出现之前保持 `starting` 的时长。
 const startingGrace: Duration = Duration::from_secs(20);
+/// 已识别的活动态遇到 Ink 重绘中间帧时保持原状态的短暂宽限，避免终端栏闪烁「状态未知」。
+const unrecognizedGrace: Duration = Duration::from_millis(1200);
 /// 进程探测的基础间隔；真人刚输入过时缩短，便于及时发现手动启动的 CLI。
 const probeGap: Duration = Duration::from_secs(3);
 const probeGapTyping: Duration = Duration::from_millis(1200);
@@ -61,7 +63,6 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
     }
     if let Some(hub) = hub.upgrade() {
         hub.convTails.forget(term.terminalId());
-        hub.noteTerminalGone(&term);
     }
 }
 
@@ -76,82 +77,164 @@ async fn settle(frames: &mut watch::Receiver<u64>) {
     }
 }
 
-/// 把观察结果折算成对外状态：屏幕特征未识别时，刚启动保持 `starting`，其余为 `unknown`（不猜测）。
-fn decide(term: &Terminal, obs: &Observation) -> AgentView {
+/// 把观察结果折算成对外状态：屏幕特征未识别时，刚启动保持 `starting`，已识别的活动态在重绘宽限期内保持原状态并安排复核，其余为 `unknown`（不猜测）。
+fn decide(term: &Terminal, obs: &Observation) -> (AgentView, Option<Duration>) {
     let current = term.agentView();
     if obs.recognized || current.adapter == Adapter::Generic {
-        return obs.view;
+        term.ctx().noteRecognized();
+        return (obs.view, None);
     }
-    let starting = current.state == AgentState::Starting && term.ctx().age() < startingGrace;
-    let state = if starting { AgentState::Starting } else { AgentState::Unknown };
-    AgentView { adapter: current.adapter, state, dialog: None }
+    if current.state == AgentState::Starting {
+        let age = term.ctx().age();
+        if age < startingGrace {
+            return (current, Some(startingGrace.saturating_sub(age)));
+        }
+    }
+    if matches!(current.state, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman) {
+        let elapsed = term.ctx().unrecognizedElapsed();
+        if elapsed < unrecognizedGrace {
+            return (current, Some(unrecognizedGrace.saturating_sub(elapsed)));
+        }
+    }
+    (AgentView { adapter: current.adapter, state: AgentState::Unknown, dialog: None }, None)
 }
 
-/// 观察当前屏并发布；返回屏幕特征是否被识别。
-fn observeNow(term: &Terminal) -> (bool, u64) {
+/// 观察当前屏并发布；返回（是否识别、帧序号、重绘宽限剩余复核时长、是否观察到输入框顶分隔线、顶分隔线会话名）。
+fn observeNow(term: &Terminal) -> (bool, u64, Option<Duration>, bool, Option<String>) {
     let adapter = term.agentView().adapter;
     let (screen, mut obs) = term.observeScreen(adapter);
     let rows: Vec<&str> = screen.contents.split('\n').collect();
     term.ctx().recordRows(screen.frameSeq, &rows);
-    obs.view = decide(term, &obs);
+    let hasBox = obs.prompt.is_some();
+    let screenTitle = obs.sessionTitle.clone();
+    let (view, graceLeft) = decide(term, &obs);
+    obs.view = view;
     let recognized = obs.recognized;
-    let view = obs.view;
     term.ctx().publish(obs);
     term.setAgent(view);
-    (recognized, screen.frameSeq)
+    (recognized, screen.frameSeq, graceLeft, hasBox, screenTitle)
 }
 
-/// 一次判定；返回被节流的进程探测应再试的时间。
+/// 将 Claude Code 输入框顶分隔线上观察到的会话名同步到终端标签；仅在确实看到输入框时更新，避免 `/usage` 等全屏浮层误判为标题消失。
+fn applyScreenTitle(hub: &Arc<RemoteHub>, term: &Arc<Terminal>, hasBox: bool, screenTitle: Option<&str>) {
+    if term.agentView().adapter != Adapter::ClaudeCode || !hasBox {
+        return;
+    }
+    let changed = term.ctx().updateScreenTitle(screenTitle);
+    if let Some(label) = screenTitle {
+        let truncated = label.ends_with('…') || label.ends_with("...");
+        if changed {
+            if !term.titleMatches(label) {
+                let source = if truncated { TitleSource::ScreenTruncated } else { TitleSource::Fallback };
+                if !truncated {
+                    term.resetSessionTitle();
+                }
+                term.setSessionTitleWith(label, source);
+                refreshWorkDir(hub, term, true);
+            }
+        } else if !term.hasSessionTitle() {
+            let source = if truncated { TitleSource::ScreenTruncated } else { TitleSource::Fallback };
+            term.setSessionTitleWith(label, source);
+        }
+    } else if changed {
+        // 顶分隔线会话名消失（如执行了 `/clear`）：重查进程会话与标题
+        refreshWorkDir(hub, term, true);
+    }
+}
+
+fn minWait(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+/// 一次判定；返回宽限复核或被节流的进程探测应再试的时间。
 async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
     let before = term.agentView().state;
-    let (recognized, frameSeq) = observeNow(term);
+    let (recognized, frameSeq, mut nextWait, hasBox, screenTitle) = observeNow(term);
     if before == AgentState::Working && term.agentView().state == AgentState::Idle {
-        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次同步（设计 §6.5 第 3 步）
+        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次远端改动（设计 §6.5 第 3 步）
         hub.nudgeSync(term.hostId());
     }
     let now = term.agentView().state;
-    if before != now && (before == AgentState::Working || now == AgentState::Working) {
-        // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
-        hub.noteTerminalWorking(term, now == AgentState::Working);
-    }
     let adapter = term.agentView().adapter;
-    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) && adapter != Adapter::Agy {
-        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录（`agy` 会话记录不带 `cwd`）
-        refreshWorkDir(hub, term);
+    applyScreenTitle(hub, term, hasBox, screenTitle.as_deref());
+    if before != now && adapter != Adapter::Generic {
+        if matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
+            // 一轮结束或停下等人（含刚接入时第一次认出）：刷新会话记录中的工作目录与会话标题
+            let relocate = before == AgentState::Working && adapter == Adapter::ClaudeCode;
+            refreshWorkDir(hub, term, relocate);
+        } else if now == AgentState::Working && (matches!(before, AgentState::Starting | AgentState::Unknown) || !term.hasSessionTitle()) {
+            // 刚接入时即处于运行中，或新建会话发出首条消息进入运行中：立即后台读取会话标题与目录
+            refreshWorkDir(hub, term, false);
+        }
     }
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
-        return None;
+        return nextWait;
     }
     let typing = term.lastHumanInput().is_some_and(|at| at.elapsed() < Duration::from_secs(2));
     match term.ctx().probeDue(frameSeq, if typing { probeGapTyping } else { probeGap }) {
         Ok(()) => {
             if detect(hub, term, adapter).await {
-                observeNow(term);
+                let (_, _, afterGrace, afterHasBox, afterScreenTitle) = observeNow(term);
+                nextWait = minWait(nextWait, afterGrace);
+                applyScreenTitle(hub, term, afterHasBox, afterScreenTitle.as_deref());
+                let after = term.agentView();
+                if after.adapter != Adapter::Generic && matches!(after.state, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman) {
+                    refreshWorkDir(hub, term, false);
+                }
             }
-            None
+            nextWait
         }
-        Err(left) => left,
+        Err(left) => minWait(nextWait, left),
     }
 }
 
-/// 后台读 CLI Agent 最近的工作目录：同一终端同时只有一次读取，读的过程中再来的请求合并成读完后再读一次。
-fn refreshWorkDir(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
-    if !term.ctx().beginWorkRead() {
+/// 后台读 CLI Agent 最近的工作目录与会话标题：同一终端同时只有一次读取，读的过程中再来的请求合并成读完后再读一次。
+fn refreshWorkDir(hub: &Arc<RemoteHub>, term: &Arc<Terminal>, relocate: bool) {
+    if !term.ctx().beginWorkRead(relocate) {
         return;
     }
     let (hub, term) = (hub.clone(), term.clone());
     tokio::spawn(async move {
+        let mut needRelocate = relocate;
         loop {
-            readWorkDirOnce(&hub, &term).await;
-            if !term.ctx().endWorkRead() {
-                break;
+            readWorkDirOnce(&hub, &term, needRelocate).await;
+            match term.ctx().endWorkRead() {
+                Some(nextRelocate) => needRelocate = nextRelocate,
+                None => break,
             }
         }
     });
 }
 
-/// 读一次；会话记录刚启动时可能还没定位到，稍后重试几次。读不到时保留上次的结果。
-async fn readWorkDirOnce(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
+/// 核对 Claude Code 进程是否因 `/clear` 或 `/resume` 切换了会话文件；切换时更新缓存并重置自动标题优先级。
+async fn relocateClaudeIfSwitched(hub: &RemoteHub, term: &Terminal) {
+    if term.agentView().adapter != Adapter::ClaudeCode {
+        return;
+    }
+    let Some(current) = term.ctx().transcript() else { return };
+    let Ok(snap) = procTree::snapshot(hub, term).await else { return };
+    let Some((Adapter::ClaudeCode, proc)) = snap.findAgent() else { return };
+    let Some(sid) = transcript::claudeSessionOfPid(hub, term.hostId(), proc.pid).await else { return };
+    if current.path.ends_with(&format!("/{sid}.jsonl")) {
+        return;
+    }
+    let view = term.view();
+    let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+    let found = transcript::locateClaudeBySessionHint(hub, term.hostId(), &sid, cwd).await;
+    term.ctx().setTranscript(found);
+    term.resetSessionTitle();
+}
+
+/// 读一次；会话记录刚启动时可能还没定位到或标题尚未异步写入，稍后重试几次。读不到时保留上次的结果。
+async fn readWorkDirOnce(hub: &RemoteHub, term: &Arc<Terminal>, relocate: bool) {
+    if relocate {
+        relocateClaudeIfSwitched(hub, term).await;
+    }
+    let adapter = term.agentView().adapter;
     for attempt in 0..workReadRetries {
         if attempt > 0 {
             tokio::time::sleep(workReadRetryGap).await;
@@ -160,17 +243,24 @@ async fn readWorkDirOnce(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
             return;
         }
         let Some(tr) = transcriptFor(hub, term).await else { continue };
-        let (work, title) = tokio::join!(
-            transcript::readWorkDir(hub, term.hostId(), &tr),
-            transcript::readSessionTitle(hub, term.hostId(), &tr),
-        );
+        let (work, title) = if adapter == Adapter::Agy {
+            (None, transcript::readSessionTitle(hub, term.hostId(), &tr).await)
+        } else {
+            tokio::join!(
+                transcript::readWorkDir(hub, term.hostId(), &tr),
+                transcript::readSessionTitle(hub, term.hostId(), &tr),
+            )
+        };
         if let Some(work) = work {
             term.setWorkDir(Some((work.path, work.branch)));
         }
         if let Some(title) = title {
             term.setSessionTitle(&title);
+            return;
         }
-        return;
+        if !matches!(tr.format, Format::Claude | Format::Agy) {
+            return;
+        }
     }
 }
 
@@ -222,14 +312,35 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
     Some(found)
 }
 
+fn peerTranscriptHints(hub: &RemoteHub, term: &Terminal) -> (Vec<String>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut sids = Vec::new();
+    for other in hub.terminals.ofHost(term.hostId()) {
+        if other.terminalId() == term.terminalId() {
+            continue;
+        }
+        if let Some(tr) = other.ctx().transcript() {
+            paths.push(tr.path);
+        }
+        if let Some(sid) = other.ctx().sessionId.as_deref().filter(|s| transcript::validSessionId(s)) {
+            sids.push(sid.to_owned());
+        }
+    }
+    (paths, sids)
+}
+
 async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<TranscriptRef> {
     let hostId = term.hostId();
+    let hasKnownSession = term.ctx().sessionId.is_some();
     if adapter == Adapter::ClaudeCode
         && let Some(sid) = term.ctx().sessionId.as_deref()
     {
         let view = term.view();
         let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
-        return transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await;
+        // 找不到初始 `--session-id` 文件（如已执行 `/clear` 或 `/resume`）时继续按进程登记精确重定位，不回退目录盲扫
+        if let Some(found) = transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await {
+            return Some(found);
+        }
     }
     if adapter == Adapter::Agy
         && let Some(sid) = term.ctx().sessionId.as_deref()
@@ -243,13 +354,22 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
         return None;
     }
     let startedAt = startOf(&snap, proc.elapsed);
+    let (excludePaths, excludeSids) = peerTranscriptHints(hub, term);
+    let hint = transcript::ProcessLocate {
+        pid: proc.pid,
+        startedAt,
+        elapsed: proc.elapsed,
+        allowDirFallback: !hasKnownSession,
+        excludePaths: &excludePaths,
+        excludeSids: &excludeSids,
+    };
     match adapter {
-        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, proc.pid, startedAt).await,
+        Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, &hint).await,
         Adapter::Codex => {
             let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
-            transcript::locateCodex(hub, hostId, &cwd, startedAt).await
+            transcript::locateCodex(hub, hostId, &cwd, startedAt, &excludePaths).await
         }
-        Adapter::Agy => transcript::locateAgy(hub, hostId, proc.pid, startedAt).await,
+        Adapter::Agy => transcript::locateAgy(hub, hostId, &hint).await,
         Adapter::Generic => None,
     }
 }

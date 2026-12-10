@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from "vue";
-import { syncBrowserSessionSnapshot } from "./browserState";
+import { recordBrowserFrame, syncBrowserSessionSnapshot } from "./browserState";
 import type { BrowserControl, BrowserInput, BrowserSessionState, BrowserStreamEvent } from "./browserTypes";
 
 export function isBrowserTool(tool: { name: string }) {
@@ -8,6 +8,78 @@ export function isBrowserTool(tool: { name: string }) {
 
 export function parseBrowserControl(value: unknown): BrowserControl | undefined {
   return value === "agent" || value === "human" ? value : undefined;
+}
+
+export type ParsedBrowserToolSession = Pick<BrowserSessionState, "browserSessionId"> & Partial<Omit<BrowserSessionState, "browserSessionId">>;
+
+function toParsedBrowserSession(record: Record<string, unknown>): ParsedBrowserToolSession | undefined {
+  if (typeof record.browserSessionId !== "string" || !record.browserSessionId.trim()) return;
+  if (record.status !== "running" && record.status !== "closed") return;
+  const parsed: ParsedBrowserToolSession = {
+    browserSessionId: record.browserSessionId.trim(),
+    status: record.status,
+  };
+  if (typeof record.tabId === "string") parsed.tabId = record.tabId;
+  if (typeof record.title === "string") parsed.title = record.title;
+  if (typeof record.url === "string") parsed.url = record.url;
+  if (typeof record.canGoBack === "boolean") parsed.canGoBack = record.canGoBack;
+  if (typeof record.canGoForward === "boolean") parsed.canGoForward = record.canGoForward;
+  if (record.attention === "sensitiveInput") parsed.attention = "sensitiveInput";
+  const control = parseBrowserControl(record.control);
+  if (control) parsed.control = control;
+  return parsed;
+}
+
+/** 从工具输出中提取受控浏览器会话状态（兼容首行 JSON、多行 JSON 及 MCP `details`/`structuredContent`/`content[].text` 包裹）。 */
+export function parseBrowserToolSession(raw: unknown, depth = 0): ParsedBrowserToolSession | undefined {
+  if (depth > 4 || raw === null || raw === undefined) return;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || !trimmed.includes("browserSessionId")) return;
+    const firstLine = trimmed.split("\n", 1)[0]!;
+    const candidates = firstLine === trimmed ? [trimmed] : [firstLine, trimmed];
+    for (const candidate of candidates) {
+      try {
+        const hit = parseBrowserToolSession(JSON.parse(candidate), depth + 1);
+        if (hit) return hit;
+      } catch { /* 尝试下一候选 */ }
+    }
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        const hit = parseBrowserToolSession(JSON.parse(trimmed.slice(start, end + 1)), depth + 1);
+        if (hit) return hit;
+      } catch { /* 忽略非完整 JSON 片段 */ }
+    }
+    const idMatch = /"browserSessionId"\s*:\s*"([^"]+)"/.exec(trimmed);
+    if (idMatch?.[1]?.trim()) {
+      return {
+        browserSessionId: idMatch[1].trim(),
+        status: /"status"\s*:\s*"closed"/.test(trimmed) ? "closed" : "running",
+      };
+    }
+    return;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const hit = parseBrowserToolSession(item, depth + 1);
+      if (hit) return hit;
+    }
+    return;
+  }
+  if (typeof raw === "object") {
+    const record = raw as Record<string, unknown>;
+    const direct = toParsedBrowserSession(record);
+    if (direct) return direct;
+    for (const key of ["details", "structuredContent", "structured_content", "result", "content", "text", "output"]) {
+      if (record[key] !== undefined) {
+        const hit = parseBrowserToolSession(record[key], depth + 1);
+        if (hit) return hit;
+      }
+    }
+  }
+  return;
 }
 
 export function isValidBrowserSessionState(state: unknown, sessionId: string): state is BrowserSessionState {
@@ -168,7 +240,9 @@ export function createBrowserViewer(options: {
       if (event.sessionId !== sessionId || event.tabId !== liveSession.value?.tabId) return true;
       if (event.mimeType !== "image/jpeg" || typeof event.data !== "string" || !event.data) throw new Error("浏览器画面无效");
       frameViewport.value = { width: event.width, height: event.height };
-      frame.value = `data:image/jpeg;base64,${event.data}`;
+      const dataUrl = `data:image/jpeg;base64,${event.data}`;
+      frame.value = dataUrl;
+      recordBrowserFrame(sessionId, dataUrl);
       connectionMessage.value = "";
       status.value = "live";
     }

@@ -10,11 +10,78 @@ export type QqOfficialConfig = {
   appSecret: string;
   sandbox: boolean;
   ownerOpenid: string;
+  // 接收 QQ 消息的 Coda（专属文件夹名 cd-<uuid>），空为主 Coda；所有 Coda 都能主动用 QQ 发消息。
+  inboundCoda: string;
   modelId: string;
   redactSecrets: boolean;
   readOnly: boolean;
   stickerReplyRules: StickerReplyRule[];
+  // QQ 会话记忆（docs/imConnectorDesign.md §7）：白名单与开关只能在设置面板里改。
+  chatMemory: ChatMemoryConfig;
 } & QqReplyPolicy;
+
+export type ChatMemoryType = "group" | "c2c";
+
+export type ChatMemoryEntry = { chatType: ChatMemoryType; targetId: string; note: string };
+
+export type ChatMemoryFeatures = {
+  tool: boolean;
+  extraction: boolean;
+  rules: boolean;
+  ephemeral: boolean;
+  vector: boolean;
+  consolidation: boolean;
+  skills: boolean;
+  pinned: boolean;
+  crossQuery: boolean;
+};
+
+export type ChatMemoryConfig = { whitelist: ChatMemoryEntry[]; features: ChatMemoryFeatures };
+
+export type ChatMemoryRow = {
+  dir: string | null;
+  chatType: ChatMemoryType;
+  targetId: string;
+  name: string;
+  whitelisted: boolean;
+  count: number | null;
+  updatedAt: string | null;
+};
+
+export type RecentChat = { chatType: ChatMemoryType; targetId: string; name: string; lastAt: number };
+
+export const defaultChatMemoryFeatures: ChatMemoryFeatures = {
+  tool: true,
+  extraction: true,
+  rules: true,
+  ephemeral: true,
+  vector: true,
+  consolidation: true,
+  skills: false,
+  pinned: true,
+  crossQuery: true,
+};
+
+/** 设置里存的 chatMemory 可能缺字段或来自旧版本：补齐缺省开关，丢掉无效的白名单项。 */
+export function normalizeChatMemory(raw: unknown): ChatMemoryConfig {
+  const value = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const features = value.features && typeof value.features === "object" ? value.features as Record<string, unknown> : {};
+  const merged = { ...defaultChatMemoryFeatures };
+  for (const key of Object.keys(merged) as (keyof ChatMemoryFeatures)[]) {
+    if (typeof features[key] === "boolean") merged[key] = features[key] as boolean;
+  }
+  const whitelist = Array.isArray(value.whitelist)
+    ? value.whitelist.flatMap((item): ChatMemoryEntry[] => {
+      if (!item || typeof item !== "object") return [];
+      const entry = item as Record<string, unknown>;
+      const chatType: ChatMemoryType | undefined = entry.chatType === "group" || entry.chatType === "c2c" ? entry.chatType : undefined;
+      const targetId = typeof entry.targetId === "string" ? entry.targetId.trim() : "";
+      if (!chatType || !targetId) return [];
+      return [{ chatType, targetId, note: typeof entry.note === "string" ? entry.note : "" }];
+    })
+    : [];
+  return { whitelist, features: merged };
+}
 
 // 入站回复策略：被@回复概率（单聊与频道私信沿用）与主动回复概率均为 0–100 的整数百分比；白名单为允许主动回复的 group_openid 或 channel_id。
 export type QqReplyPolicy = {

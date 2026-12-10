@@ -280,7 +280,7 @@ function onMenuPointerMove(event: PointerEvent) {
 
 function openUpdateDialog() {
   open.value = false;
-  openDesktopUpdateDialog();
+  openDesktopUpdateDialog({ check: true });
 }
 
 function openSettings(panel?: string) {

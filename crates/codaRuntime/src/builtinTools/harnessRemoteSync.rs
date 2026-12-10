@@ -15,7 +15,7 @@ use coda_contracts::HostFailure;
 use coda_harness::remote::{
     syncApi::{
         SyncArchiveRequest, SyncArchiveScope, SyncConflictAction, SyncDiffRequest, SyncDiffSource,
-        SyncDirection, SyncHandoffRequest, SyncHistoryRequest, SyncPauseAction,
+        SyncDirection, SyncHandoffRequest, SyncHistoryRequest, SyncPauseAction, SyncPauseKind,
         SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncSide,
         SyncStatus, SyncWorktreeProjectRequest, SyncWorktreeProjectSource, SyncWorktreeSwitchRequest,
     },
@@ -33,7 +33,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
             jsonSpec(
                 "vpsSyncStatus",
                 "查看镜像同步状态",
-                "Show mirror binding status, counts, review and conflict lists (up to 50). Omit selectors for all. Untrusted names.",
+                "Show mirror binding status, counts (incoming = remote changes not yet synced to local; pendingPush = local changes not pushed), review and conflict lists (up to 50). Omit selectors for all. Untrusted names.",
                 json!({
                     "bindingId": bindingId.clone(),
                     "directory": directory.clone()
@@ -45,7 +45,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
             jsonSpec(
                 "vpsSyncHandoff",
                 "同步交接",
-                "Sync barrier (bindingId or directory). to=local pulls & hash-verifies; to=remote (default, asks owner) also pushes local changes. Conflicts are never overwritten. Errors: OWNER_DENIED, SYNC_PAUSED, SYNC_BUSY, NOT_CONNECTED.",
+                "Sync now (bindingId or directory); nothing syncs on its own. to=local pulls remote changes & hash-verifies; to=remote (default, asks owner) also pushes local changes. Conflicts are never overwritten. Errors: OWNER_DENIED, SYNC_PAUSED, SYNC_BUSY, NOT_CONNECTED.",
                 json!({
                     "bindingId": bindingId.clone(),
                     "directory": directory.clone(),
@@ -89,7 +89,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
             jsonSpec(
                 "vpsSyncControl",
                 "控制镜像同步",
-                "Control mirror binding (bindingId or directory): pause/resume, historyPull/historyPush (asks owner), switchWorktree (path, asks owner). Errors: OWNER_DENIED, SYNC_BUSY, NOT_CONNECTED.",
+                "Control mirror binding (bindingId or directory): pause (stop detecting; stays stopped across restarts)/resume, historyPull/historyPush (asks owner), switchWorktree (path, asks owner). Errors: OWNER_DENIED, SYNC_BUSY, NOT_CONNECTED.",
                 json!({
                     "bindingId": bindingId.clone(),
                     "directory": directory.clone(),
@@ -103,7 +103,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
             jsonSpec(
                 "vpsSyncResolve",
                 "处理同步冲突与暂停",
-                "Resolve sync conflict (keepLocal/takeRemote/resolved + relPath), restoreTrash (batchId), or resolvePause (pauseAction + optional rules). Always asks owner; never approves review files. Errors: OWNER_DENIED, CONFLICT_NOT_FOUND, NOT_PAUSED.",
+                "Resolve sync conflict (keepLocal/takeRemote/resolved + relPath), restoreTrash (batchId), or resolvePause (pauseAction + optional rules; continue/exclude/prefer* sync right away, undo skips the batch). Always asks owner; never approves review files. Errors: OWNER_DENIED, CONFLICT_NOT_FOUND, NOT_PAUSED.",
                 json!({
                     "bindingId": bindingId.clone(),
                     "directory": directory.clone(),
@@ -428,8 +428,8 @@ async fn syncControl(c: &RemoteCaller, args: Map<String, Value>) -> Result<Built
     let id = status.binding.bindingId.clone();
     let alias = status.hostAlias.clone();
     let (note, body) = match request.action {
-        ControlAction::Pause => ("已暂停同步", json!(c.raced(c.hub.pauseBinding(&id)).await?)),
-        ControlAction::Resume => ("已恢复同步", json!(c.raced(c.hub.resumeBinding(&id)).await?)),
+        ControlAction::Pause => ("已停止同步（重启或重新连接后仍保持停止）", json!(c.raced(c.hub.pauseBinding(&id)).await?)),
+        ControlAction::Resume => ("已恢复同步检测（改动仍须手动同步）", json!(c.raced(c.hub.resumeBinding(&id)).await?)),
         ControlAction::HistoryPull | ControlAction::HistoryPush => {
             let pull = request.action == ControlAction::HistoryPull;
             let question = if pull {
@@ -495,12 +495,12 @@ struct ResolveArgs {
 
 fn pauseLabel(action: SyncPauseAction) -> &'static str {
     match action {
-        SyncPauseAction::Continue => "照常同步触发熔断的这一批改动",
-        SyncPauseAction::Exclude => "把下列规则加入排除后继续同步",
-        SyncPauseAction::Undo => "撤销这一批改动（远端新增不拉取，远端删除在本机保留）并保持暂停",
-        SyncPauseAction::PreferRemote => "分支切换后以远端为准继续镜像",
+        SyncPauseAction::Continue => "照常同步改动较多的这一批（立即同步到本机）",
+        SyncPauseAction::Exclude => "把下列规则加入排除，再同步其余改动",
+        SyncPauseAction::Undo => "跳过这一批（远端新增与变更不拉取，远端删除在本机保留并记入待推回）",
+        SyncPauseAction::PreferRemote => "分支切换后以远端为准，立即把远端内容同步到本机",
         SyncPauseAction::PreferLocal => "分支切换后以本机为准（本机差异进入待推回）",
-        SyncPauseAction::StayPaused => "保持暂停",
+        SyncPauseAction::StayPaused => "先不处理",
     }
 }
 
@@ -563,8 +563,8 @@ async fn syncResolve(c: &RemoteCaller, args: Map<String, Value>) -> Result<Built
             if action == SyncPauseAction::Exclude && request.rules.is_empty() {
                 return Err(badRequest("pauseAction=exclude 需要 rules"));
             }
-            let Some(pause) = status.pause.as_ref() else {
-                return Err(badRequest("这条同步当前没有暂停"));
+            let Some(pause) = status.pause.as_ref().filter(|p| !matches!(p.kind, SyncPauseKind::User | SyncPauseKind::Lock)) else {
+                return Err(badRequest("这条同步当前没有等待确认的停顿（主人停止的同步只能由主人在状态条恢复）"));
             };
             let rules = request.rules.iter().map(|r| format!("· {}", truncateText(r, 200))).collect::<Vec<_>>().join("\n");
             let question = format!(

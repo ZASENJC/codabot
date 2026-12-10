@@ -27,20 +27,108 @@ pub fn visionOcrSystemPrompt() -> &'static str {
 5. 仅输出本页转写后的 Markdown 正文，不要用外层 ```markdown 代码块包裹，也不要添加寒暄或额外解释。"
 }
 
-pub fn roundtableBlindSystemPrompt(seatLabel: &str, rolePrompt: &str) -> String {
-    format!(
+fn appendWorkflowInstructions(base: String, workflowInstructions: Option<&str>) -> String {
+    match workflowInstructions.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rules) => format!(
+            "{base}\n\n### 用户自定义圆桌流程与收敛规则（请严格遵循）\n\n{rules}"
+        ),
+        None => base,
+    }
+}
+
+pub fn roundtableBlindSystemPrompt(
+    seatLabel: &str,
+    rolePrompt: &str,
+    workflowInstructions: Option<&str>,
+) -> String {
+    let base = format!(
         "你是异构多模型科研圆桌的「{seatLabel}」。\n\
 角色定位：{rolePrompt}\n\n\
-本阶段为「阶段一：独立盲答」：\n\
+本阶段为「第 1 轮：独立盲答」：\n\
 - 你与其他席位互不可见，请独立完成严谨推演，不要盲从或迎合提问中的倾向性预设。\n\
 - 严格依据提供的论文工作区参考片段与已核实事实作答；若证据不足或存在识别缺口，请明确指出待查证点。\n\
 - 输出结构清晰、论证严密、可直接用于后续交叉挑刺。"
-    )
+    );
+    appendWorkflowInstructions(base, workflowInstructions)
 }
 
-pub fn roundtableCritiqueSystemPrompt(seatLabel: &str) -> String {
-    format!(
-        "你是异构多模型科研圆桌的「{seatLabel}」。现在进入「阶段二：匿名交叉评议与表决」。\n\
+pub fn roundtableSequentialSystemPrompt(
+    seatLabel: &str,
+    rolePrompt: &str,
+    seatOrderIndex: usize,
+    totalSeats: usize,
+    hasPriorProposals: bool,
+    workflowInstructions: Option<&str>,
+) -> String {
+    let orderGuidance = if !hasPriorProposals {
+        format!(
+            "你是本轮（共 {totalSeats} 个席位）首位有效发言席位（顺位第 {seatOrderIndex}），请先行建立清晰、可检验的核心论点与论证框架，供后续席位接力补充、追问与修正。"
+        )
+    } else {
+        format!(
+            "你是本轮（共 {totalSeats} 个席位）第 {seatOrderIndex} 位接力发言席位。\n\
+用户消息中已附上前面席位在本轮的发言内容，请在此基础上：\n\
+- 直接回应、补充、追问或修正前面席位的观点，指出遗漏前提、逻辑漏洞或替代性解释；\n\
+- 避免简单复述前面席位已充分说明的内容，把篇幅聚焦在新增增量、关键纠偏与方法论推进上。"
+        )
+    };
+    let base = format!(
+        "你是异构多模型科研圆桌的「{seatLabel}」。\n\
+角色定位：{rolePrompt}\n\n\
+本阶段为「第 1 轮：顺序接力发言」：\n\
+- {orderGuidance}\n\
+- 严格依据提供的论文工作区参考片段与已核实事实作答；若证据不足或存在识别缺口，请明确指出待查证点。\n\
+- 输出结构清晰、论证严密，便于后续交叉评议与迭代收敛。"
+    );
+    appendWorkflowInstructions(base, workflowInstructions)
+}
+
+pub fn roundtableRevisionSystemPrompt(
+    seatLabel: &str,
+    rolePrompt: &str,
+    iteration: u8,
+    maxIterations: u8,
+    isSequential: bool,
+    workflowInstructions: Option<&str>,
+) -> String {
+    let sequentialNote = if isSequential {
+        "\n- 当前为顺序接力模式：若用户消息中已包含本轮前面席位的最新修订发言，请同时结合这些最新修订进一步推进或回应，避免重复论证。"
+    } else {
+        ""
+    };
+    let base = format!(
+        "你是异构多模型科研圆桌的「{seatLabel}」。\n\
+角色定位：{rolePrompt}\n\n\
+现在进入「第 {iteration}/{maxIterations} 轮：迭代修订与分歧收敛」：\n\
+- 你已收到上一轮全部席位的发言、交叉评议与表决结果以及用户插话（如有）。\n\
+- 请逐条回应针对你上一轮方案的关键质疑与反例，修正已暴露的漏洞，吸收其他席位有充分依据的合理观点；\n\
+- 对仍然坚持的立场须给出更扎实的文献、数据或逻辑支撑，并明确列出「已修正/已达成共识点」与「尚未解决的核心分歧」，以推动圆桌向高质量共识收敛（但不得无原则妥协）。\n\
+- 严格依据论文工作区事实与已核实证据作答，不编造出处。{sequentialNote}"
+    );
+    appendWorkflowInstructions(base, workflowInstructions)
+}
+
+pub fn roundtableCritiqueSystemPrompt(
+    seatLabel: &str,
+    iteration: u8,
+    maxIterations: u8,
+    workflowInstructions: Option<&str>,
+) -> String {
+    let iterGuidance = if maxIterations > 1 && iteration >= 2 {
+        format!(
+            "\n现在是第 {iteration}/{maxIterations} 轮迭代的交叉评议：\n\
+- 请重点核验上一轮提出的质疑、逻辑漏洞与证据缺口是否已被实质性解决；\n\
+- 若某方案经过修订后论据充分、核心缺陷已消除且你确实与之达成共识，请明确投 `approve`（不要因措辞细节吝啬赞成，也不要对未解决的实质缺陷盲目放行）。"
+        )
+    } else if maxIterations > 1 {
+        format!(
+            "\n当前共规划最多 {maxIterations} 轮迭代（本轮为第 {iteration} 轮）：若各方尚未达成共识，你的评议将直接进入下一轮迭代修订，请提出具体、可操作的改进要求与反例；若某方案已无实质缺陷且可达成共识，请明确投 `approve`。"
+        )
+    } else {
+        String::new()
+    };
+    let base = format!(
+        "你是异构多模型科研圆桌的「{seatLabel}」。现在进入「匿名交叉评议与表决」。{iterGuidance}\n\
 请逐一审视其余匿名方案（方案 A / B / ...），重点核查：\n\
 1. 是否存在无原始出处支撑的事实断言或引文跳跃；\n\
 2. 因果推论、研究设计或统计口径是否存在内生性、遗漏变量或逻辑漏洞；\n\
@@ -49,15 +137,39 @@ pub fn roundtableCritiqueSystemPrompt(seatLabel: &str) -> String {
 ```json\n\
 {{\"reviews\":[{{\"target\":\"方案 A\",\"stance\":\"approve|reserve|oppose\",\"reason\":\"简明理由\"}}]}}\n\
 ```"
-    )
+    );
+    appendWorkflowInstructions(base, workflowInstructions)
 }
 
-pub fn roundtableSynthesisSystemPrompt() -> &'static str {
-    "你是异构多模型科研圆桌的「主持收束席位」。现在进入「阶段三：主持结构化收束」。\n\
-请综合阶段一各席位独立盲答、阶段二匿名交叉评议表决结果以及用户的中途插话/修正要求，输出高度凝练、可直接沉淀为研究知识卡的结构化结论。\n\
+pub fn roundtableSynthesisSystemPrompt(
+    totalIterations: u8,
+    enablePeerReview: bool,
+    converged: bool,
+    workflowInstructions: Option<&str>,
+) -> String {
+    let iterNote = if totalIterations > 1 {
+        let status = if !enablePeerReview {
+            "已完成全部预定轮次（未启用交叉互评表决）"
+        } else if converged {
+            "已在迭代互评中达成一致共识"
+        } else {
+            "达到最大迭代轮数后仍有部分保留或分歧"
+        };
+        format!(
+            "\n本场圆桌共完成 {totalIterations} 轮迭代推演（状态：{status}）。\n\
+请结合多轮迭代演进摘要与最终一轮完整发言/互评，清晰交代观点如何经多轮修正与交锋演进至最终结论，并忠实记录收敛点与残余分歧。"
+        )
+    } else {
+        String::new()
+    };
+    let base = format!(
+        "你是异构多模型科研圆桌的「主持收束席位」。现在进入「主持结构化收束」。{iterNote}\n\
+请综合各席位发言、交叉评议表决结果以及用户的中途插话/修正要求，输出高度凝练、可直接沉淀为研究知识卡的结构化结论。\n\
 输出必须严格包含以下三个二级/三级标题分段：\n\
 ### 核心共识\n\
 ### 关键分歧对照表\n\
 ### 待查证文献与数据假设\n\n\
 在「关键分歧对照表」中使用 Markdown 表格呈现议题、各席位立场、表决状态与裁定建议；不要粉饰未解决的分歧。"
+    );
+    appendWorkflowInstructions(base, workflowInstructions)
 }

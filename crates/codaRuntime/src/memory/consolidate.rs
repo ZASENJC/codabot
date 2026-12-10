@@ -131,10 +131,21 @@ fn intervalDuration(interval: &str) -> Option<chrono::Duration> {
     }
 }
 
-struct ConsolidationModelInputs {
+/// 后台整理与 QQ 群聊记录提炼共用的模型绑定输入（不在任何对话回合里）。
+pub(crate) struct ConsolidationModelInputs {
     home: PathBuf,
     modelId: String,
     localOwner: bool,
+}
+
+impl ConsolidationModelInputs {
+    pub(crate) fn new(home: PathBuf, modelId: String, localOwner: bool) -> Self {
+        Self {
+            home,
+            modelId,
+            localOwner,
+        }
+    }
 }
 
 impl ModelInputs for ConsolidationModelInputs {
@@ -943,20 +954,34 @@ pub async fn tickIfDue(host: &Arc<DesktopHost>, startedAt: Instant, cancel: Canc
     let Some(interval) = intervalDuration(&config.consolidationInterval) else {
         return;
     };
-    let prevStatus = readConsolidatorStatus(store.memoryDirectory());
-    let now = Utc::now();
-    let due = match prevStatus
-        .lastRunAt
-        .as_deref()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-    {
-        Some(last) => now - last.with_timezone(&Utc) >= interval,
-        None => true,
+    let isDue = |memoryDir: &std::path::Path| {
+        readConsolidatorStatus(memoryDir)
+            .lastRunAt
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_none_or(|last| Utc::now() - last.with_timezone(&Utc) >= interval)
     };
-    if !due {
-        return;
+    if isDue(store.memoryDirectory()) {
+        let _ = runConsolidationWithCancel(host.clone(), None, true, None, cancel.clone()).await;
     }
-    let _ = runConsolidationWithCancel(host.clone(), None, true, None, cancel).await;
+    // QQ 会话独立记忆库按各自的上次整理时间排期（docs/imConnectorDesign.md §7.5）。
+    #[cfg(feature = "bot")]
+    {
+        let hostForTargets = host.clone();
+        let targets = tokio::task::spawn_blocking(move || {
+            crate::qqChatMemory::consolidationTargets(&hostForTargets)
+        })
+        .await
+        .unwrap_or_default();
+        for (chatStore, target) in targets {
+            if cancel.is_cancelled() || host.hasAnyActiveRuns() {
+                break;
+            }
+            if isDue(chatStore.memoryDirectory()) {
+                let _ = runTargetConsolidation(host.clone(), chatStore, target, true).await;
+            }
+        }
+    }
 }
 
 /// 针对单个显式 `ArchiveTarget`（如 Harness 工作区或 Science 独立论文工作区）执行立即整理（共用同一整理引擎）。
@@ -1031,7 +1056,7 @@ pub async fn runTargetConsolidation(
     }
     let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut nextStatus = readConsolidatorStatus(store.memoryDirectory());
-    if target.isScience || nextStatus.lastRunAt.is_none() {
+    if target.ownsStore() || nextStatus.lastRunAt.is_none() {
         nextStatus.lastRunAt = Some(nowIso);
     }
     nextStatus.lastSessionCount = consolidatedSessions;

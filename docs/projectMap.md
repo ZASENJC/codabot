@@ -7,8 +7,8 @@
 | 项 | 值 |
 | --- | --- |
 | 分支 | `dev` |
-| 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、16 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.2.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
+| 版本 | `0.2.3`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android 卡牌舞台 MVP（MA1/MA2）已在 Android 16 真机完成本机实测验收（线上主力机自动接力待联机验收，发布构建仍默认跳过）。产品线进度见第 11 节 |
 
 ## 1. 全景
@@ -144,7 +144,7 @@ flowchart BT
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.7k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
 | `coda-work`（`crates/codaWork`） | 15 文件，约 11.0k 行 | Coda for Work 专属后端：工作台规格（`expectedHostVersion: 7`）、离线协作空间 SQLite FTS5、CF 一键部署器与 35 个协作空间工具 |
-| `coda-harness`（`crates/codaHarness`） | 103 文件，约 28.4k 行（另有 `agent/` 8 文件，约 1.1k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 6`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、远程 Claude Code 会话视图、`sync/` 工作树镜像同步引擎（单向镜像与实时双向、三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（首期适配官方 `agy acp`，按工程目录隔离 `ConnPool`、合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流）。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
+| `coda-harness`（`crates/codaHarness`） | 103 文件，约 28.4k 行（另有 `agent/` 8 文件，约 1.1k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 6`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、远程 Claude Code 会话视图、`sync/` 工作树镜像同步引擎（只检测、手动同步，三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（首期适配官方 `agy acp`，按工程目录隔离 `ConnPool`、合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流）。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
 | `coda-science`（`crates/codaScience`） | 23 文件，约 20.8k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
 | `coda-news`（`crates/codaNews`） | 8 文件，约 4.4k 行 | Coda News 本机引擎：`<data>/news/news.db` SQLite WAL、云端离线镜像、RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` 防 SSRF、正文清洗与三口吻 AI 伴读缓存 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 3.9k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
@@ -177,7 +177,7 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
-| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；16 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；17 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer`、`harnessToolkit`（仅 `harness` feature） | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp）；`harnessToolkit` 把远程 VPS 工具包经 `/mcp` 开放给 agy 会话（ACP 注入）与主人签发的对外 MCP 授权（`coda_hrt_` 令牌、作用域、外部授权卡、外传密钥扫描） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
@@ -342,7 +342,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
-### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 16 个原生内置工具组，已退役 `packages/tools/*`）
+### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 17 个原生内置工具组，已退役 `packages/tools/*`）
 
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
@@ -353,13 +353,14 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | — |
 | ffmpeg | ffmpeg、ffprobe、transcribeAudio | — |
 | webSearch / webFetch | web_search / web_fetch | `webSearch/configPanel.vue` |
-| browser | browser | `browser/browserPanel.vue`、`browser/browserStatusDock.vue`、`browser/browserClient.ts` |
+| browser | browser | `browser/browserPanel.vue`、`browser/browserSidebarPane.vue`、`browser/browserStatusDock.vue`、`browser/browserClient.ts` |
 | skillOperator / pluginBuilder | 同名 | — |
 | biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
+| permissionConnector（权限连接器：IM 与例行任务的长期授权、群聊主人身份与待批请求） | permissionConnector（仅 App 页面主人单聊回合可见；propose 逐次确认） | `permissionConnector/{configPanel,grantCard,pendingItem}.vue`；数据与判定 `codaRuntime::permissionConnector` |
 | mailbox | mailbox | `mailbox/mailboxPanel.vue` |
 | fishPet | fishPet | `fishPet/fishPetCard.vue` |
-| harnessRemote（仅 `harness` feature；全局 MCP 令牌不可见，经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端） | vpsListSessions、vpsHostConnect、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec、vpsFilesList、vpsFileRead、vpsFilesTransfer、vpsFilesMkdir、vpsFilesDelete、vpsPortsList、vpsPortForward、vpsGitReview、vpsSyncStatus、vpsSyncDetail、vpsSyncHandoff、vpsSyncControl、vpsSyncResolve、vpsWorktreeOpen、vpsWorktreeArchive | `codaRuntime::builtinTools::harnessRemote`（插件外壳；调用方抽象 `RemoteCaller` 在 `harnessRemoteCaller.rs`，工具按 `harnessRemoteTerminal.rs`、`harnessRemoteFiles.rs`、`harnessRemoteSync.rs` 分模块；授权卡在 `harnessRemoteCards.rs`；同步信任门与写者申请挂钩在 `harnessRemoteGate.rs` 与 `approval/syncGate.rs`） |
+| harnessRemote（仅 `harness` feature；全局 MCP 令牌不可见，经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端） | vpsListSessions、vpsHostConnect、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec、vpsFilesList、vpsFileRead、vpsFilesTransfer、vpsFilesMkdir、vpsFilesDelete、vpsPortsList、vpsPortForward、vpsGitReview、vpsSyncStatus、vpsSyncDetail、vpsSyncHandoff、vpsSyncControl、vpsSyncResolve、vpsWorktreeOpen、vpsWorktreeArchive | `codaRuntime::builtinTools::harnessRemote`（插件外壳；调用方抽象 `RemoteCaller` 在 `harnessRemoteCaller.rs`，工具按 `harnessRemoteTerminal.rs`、`harnessRemoteFiles.rs`、`harnessRemoteSync.rs` 分模块；授权卡在 `harnessRemoteCards.rs`；同步信任门挂钩在 `harnessRemoteGate.rs` 与 `approval/syncGate.rs`） |
 
 原 `packages/tools/*` 15 个内置工具包及 `build/toolsV2` 随包构建已于 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/` 与 `apps/desktop/web/src/components/builtinTools/` 后退役移除；`<data>/toolsV2/` 专供用户导入或经 `pluginBuilder` 生成的自定义第三方 v2 插件（在 `codaPluginHost` QuickJS 中运行）。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
 

@@ -1,13 +1,57 @@
-import { computed, ref, shallowRef } from "vue";
+import { computed, ref, shallowReactive, shallowRef } from "vue";
 import { bots, isBotRunning, type BotSummary } from "@/components/bot/botState";
 import type { BrowserSessionState, BrowserSessionSummary } from "./browserTypes";
 
 const activePollIntervalMs = 2500;
 const idlePollIntervalMs = 10_000;
+const maxCachedFrames = 12;
+
+export type BrowserSidebarRequest = {
+  sessionId?: string;
+  directory?: string;
+  seq: number;
+};
 
 export const browserSessions = shallowRef<BrowserSessionSummary[]>([]);
 export const browserModalOpen = ref(false);
 export const activeBrowserSessionId = ref<string>();
+export const browserLatestFrames = shallowReactive<Record<string, string>>({});
+export const browserSidebarVisible = ref(false);
+export const browserSidebarSessionId = ref<string>();
+export const browserSidebarRequest = ref<BrowserSidebarRequest>();
+const inlineVisibleBrowserViewers = shallowRef<ReadonlyMap<string, string>>(new Map());
+
+export const allBrowserSessionsVisibleInline = computed(() => {
+  const sessions = browserSessions.value;
+  if (!sessions.length) return false;
+  const visible = inlineVisibleBrowserViewers.value;
+  if (!visible.size) return false;
+  let hasWildcard = false;
+  const visibleIds = new Set<string>();
+  for (const id of visible.values()) {
+    if (id === "*") hasWildcard = true;
+    else visibleIds.add(id);
+  }
+  if (hasWildcard && sessions.length === 1) return true;
+  return sessions.every(item => visibleIds.has(item.browserSessionId));
+});
+
+export function setInlineBrowserVisible(viewerId: string, sessionId?: string) {
+  const normalized = sessionId?.trim() || "*";
+  if (inlineVisibleBrowserViewers.value.get(viewerId) === normalized) return;
+  const next = new Map(inlineVisibleBrowserViewers.value);
+  next.set(viewerId, normalized);
+  inlineVisibleBrowserViewers.value = next;
+}
+
+export function clearInlineBrowserVisible(viewerId: string) {
+  if (!inlineVisibleBrowserViewers.value.has(viewerId)) return;
+  const next = new Map(inlineVisibleBrowserViewers.value);
+  next.delete(viewerId);
+  inlineVisibleBrowserViewers.value = next;
+}
+
+let sidebarRequestSeq = 0;
 
 let pollingActive = false;
 let pollingBlocked = false;
@@ -47,7 +91,13 @@ export function resolveBrowserSourceLabel(
 }
 
 function nextPollDelay(): number {
-  if (browserSessions.value.length > 0 || browserModalOpen.value || bots.value.some(isBotRunning)) {
+  if (
+    browserSessions.value.length > 0
+    || browserModalOpen.value
+    || browserSidebarVisible.value
+    || inlineVisibleBrowserViewers.value.size > 0
+    || bots.value.some(isBotRunning)
+  ) {
     return activePollIntervalMs;
   }
   return idlePollIntervalMs;
@@ -151,6 +201,38 @@ export function notifyBrowserActivity() {
   pollTimer = undefined;
   if (!inflightRefresh) {
     void refreshBrowserSessions();
+  }
+}
+
+export function recordBrowserFrame(sessionId: string, dataUrl: string) {
+  if (!sessionId || !dataUrl) return;
+  browserLatestFrames[sessionId] = dataUrl;
+  const keys = Object.keys(browserLatestFrames);
+  if (keys.length <= maxCachedFrames) return;
+  const activeIds = new Set(browserSessions.value.map(item => item.browserSessionId));
+  activeIds.add(sessionId);
+  for (const key of keys) {
+    if (!activeIds.has(key)) {
+      delete browserLatestFrames[key];
+      if (Object.keys(browserLatestFrames).length <= maxCachedFrames) break;
+    }
+  }
+}
+
+export function requestBrowserSidebar(sessionId?: string, directory?: string) {
+  if (sessionId) activeBrowserSessionId.value = sessionId;
+  browserModalOpen.value = false;
+  browserSidebarRequest.value = { sessionId, directory, seq: ++sidebarRequestSeq };
+  notifyBrowserActivity();
+}
+
+export function setBrowserSidebarState(visible: boolean, sessionId?: string) {
+  browserSidebarVisible.value = visible;
+  browserSidebarSessionId.value = visible ? sessionId : undefined;
+  if (visible) {
+    notifyBrowserActivity();
+  } else {
+    scheduleNextPoll();
   }
 }
 

@@ -102,7 +102,7 @@ import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
-const { remote, toast } = useHost();
+const { remote, toast, isAppShortcut } = useHost();
 
 const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
@@ -292,9 +292,14 @@ function decode(base64: string) {
   return bytes;
 }
 
+let lastThemeKey = "";
+
 function applyTheme() {
   if (!term || !screenRef.value) return;
   const { theme, minimumContrastRatio } = terminalAppearance(screenRef.value);
+  const key = `${theme.background}|${theme.foreground}|${theme.cursor}|${theme.selectionBackground}|${minimumContrastRatio}`;
+  if (key === lastThemeKey) return;
+  lastThemeKey = key;
   term.options.theme = theme;
   term.options.minimumContrastRatio = minimumContrastRatio;
 }
@@ -500,6 +505,7 @@ async function statPaths(paths: string[]) {
 function createTerminal(element: HTMLElement) {
   const style = getComputedStyle(element);
   const { theme, minimumContrastRatio } = terminalAppearance(element);
+  lastThemeKey = `${theme.background}|${theme.foreground}|${theme.cursor}|${theme.selectionBackground}|${minimumContrastRatio}`;
   const created = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
@@ -573,7 +579,9 @@ function bindInput(created: Terminal) {
     // 输入法补丁要看到每一个按键事件（含复制键），先调用再判断复制。
     const pass = imeText?.onKey(event) ?? true;
     if (handleFontKey(event)) return false;
-    return handleCopyKey(event) ? false : pass;
+    if (handleCopyKey(event)) return false;
+    // 应用快捷键（如 Ctrl+Tab 切换会话、Ctrl+` 终端面板）交给宿主，不发往远端；不带其他修饰键的 Ctrl+字母等控制字符宿主不认领，照常进终端。
+    return event.type === "keydown" && isAppShortcut?.(event) ? false : pass;
   });
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
@@ -622,7 +630,7 @@ onMounted(async () => {
   observer = new ResizeObserver(scheduleResize);
   observer.observe(element);
   themeObserver = new MutationObserver(applyTheme);
-  themeObserver.observe(document.documentElement, { attributes: true });
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
   // 先按容器尺寸对齐远端，再订阅，使首个快照即是目标尺寸。
   await syncSize();
   if (disposed) return;

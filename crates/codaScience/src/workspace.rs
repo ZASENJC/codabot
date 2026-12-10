@@ -750,6 +750,46 @@ pub fn removeWorkspaceDir(
     }
 }
 
+pub fn removeWorkspaceFile(
+    workspace: &Path,
+    clientId: Option<&str>,
+    relPath: &str,
+) -> ScienceResult<bool> {
+    let root = resolveExistingDirectory(workspace)?;
+    let parts = validateRelativeSegments(relPath)?;
+    let normalizedRel = parts.join("/");
+    if let Some(cid) = clientId.filter(|s| !s.is_empty()) {
+        let lease = Leases::open(&root, cid)?;
+        let rootFiles = lease.scope("")?;
+        return match rootFiles.remove(&normalizedRel, false) {
+            Ok(()) => Ok(true),
+            Err(err) if err.code() == "ENOENT" => Ok(false),
+            Err(err) => Err(err.into()),
+        };
+    }
+
+    let mut lockTarget = root.clone();
+    for p in &parts {
+        lockTarget.push(p);
+    }
+    let lockKey = PathKey::resolve(&lockTarget)?;
+    let scopeId = format!("sci-{}", Uuid::new_v4().simple());
+    let _guard = WriteQueue::global().acquireLocal(
+        &[lockKey],
+        LockKind::Write,
+        false,
+        Some(&scopeId),
+        None,
+    )?;
+    Leases::assertWrite(&root, None)?;
+    let scoped = ScopedFiles::openUnleasedScoped(&root, &scopeId)?;
+    match scoped.remove(&normalizedRel, false) {
+        Ok(()) => Ok(true),
+        Err(err) if err.code() == "ENOENT" => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn readDataRootBytes(dataRoot: &Path, relPath: &str, maxBytes: usize) -> ScienceResult<Option<Vec<u8>>> {
     if !dataRoot.exists() {
         return Ok(None);

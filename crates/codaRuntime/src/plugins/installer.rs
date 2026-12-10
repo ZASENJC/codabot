@@ -569,6 +569,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "loadTools",
         "teamResources",
         "codaNotice",
+        "codaGrantRequest",
         "listBots",
         "readBotChat",
         "messageBot",

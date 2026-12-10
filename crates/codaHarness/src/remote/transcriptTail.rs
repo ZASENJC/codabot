@@ -9,10 +9,10 @@ use super::execStream::{ExecStream, StreamClass, StreamItem};
 use super::hubConversation::{keepLast, sessionIdOf};
 use super::procTree;
 use super::remoteShell::shellQuote;
-use super::terminal::Terminal;
+use super::terminal::{Terminal, TitleSource};
 use super::tracker;
 use super::transcript::{self, Format, TranscriptRef};
-use super::transcriptView::{Limits, mapChunkFor};
+use super::transcriptView::{Limits, mapChunkFor, provisionalUserTitle};
 use super::RemoteHub;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -216,7 +216,8 @@ impl ConvTails {
                 combined.extend(existing.entries.iter().filter(|e| e.offset >= page.endOffset).cloned());
                 let trimmed = combined.len() > cacheEntriesMax;
                 let kept = keepLast(combined, cacheEntriesMax);
-                let startOffset = if trimmed { kept[0].offset } else { page.startOffset.min(existing.startOffset) };
+                // 只保留了本页与其后的缓存条目，覆盖范围从本页起点算，不能沿用更早的缓存起点（否则 `cachedAfter` 会漏掉中间条目）。
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
                 CachedConv {
                     path: page.path.clone(),
                     startOffset,
@@ -418,6 +419,10 @@ async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             agyTitle: None,
             agyTitleDue: (tr.format == Format::Agy).then(|| Instant::now() + Duration::from_secs(2)),
             agyTitleTries: 0,
+            claudeAuthTitle: None,
+            claudeProvisionalTitle: None,
+            claudeTitleDue: (tr.format == Format::Claude).then(|| Instant::now() + Duration::from_secs(3)),
+            claudeTitleTries: 0,
         }
         .run(switched, &mut wanted)
         .await;
@@ -439,6 +444,13 @@ struct Follow<'a> {
     agyTitleDue: Option<Instant>,
     /// 连续未查到 `agy` DB 标题时的退避计数。
     agyTitleTries: u8,
+    /// Claude Code 已收到的权威会话标题（`custom-title` / `ai-title`）。
+    claudeAuthTitle: Option<String>,
+    /// Claude Code 新会话尚未出现权威标题前由首条用户输入派生的临时标题。
+    claudeProvisionalTitle: Option<String>,
+    /// 下次补查 Claude Code 远端完整会话标题的时刻。
+    claudeTitleDue: Option<Instant>,
+    claudeTitleTries: u8,
 }
 
 enum Next {
@@ -518,6 +530,15 @@ impl Follow<'_> {
                         self.agyTitleDue = None;
                         self.refreshAgyTitle(liveStream).await;
                     }
+                } else if self.tr.format == Format::Claude {
+                    if lastAgentState == AgentState::Working && currentState == AgentState::Idle && self.claudeAuthTitle.is_none() {
+                        self.claudeTitleDue = Some(Instant::now() + Duration::from_secs(2));
+                        self.claudeTitleTries = 0;
+                    }
+                    if self.claudeTitleDue.is_some_and(|at| Instant::now() >= at) {
+                        self.claudeTitleDue = None;
+                        self.refreshClaudeTitle(liveStream).await;
+                    }
                 }
                 lastAgentState = currentState;
                 let latestInput = self.term.lastHumanInput();
@@ -543,6 +564,7 @@ impl Follow<'_> {
                     lastRelocate = Instant::now();
                     if let Some(found) = self.relocate().await {
                         self.term.ctx().setTranscript(Some(found));
+                        self.term.resetSessionTitle();
                         return;
                     }
                     if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
@@ -588,11 +610,26 @@ impl Follow<'_> {
                 self.needRelocate = true;
             }
             if let Some(title) = meta.title.as_deref() {
+                if self.tr.format == Format::Claude {
+                    self.claudeAuthTitle = Some(title.to_owned());
+                    self.claudeTitleDue = None;
+                }
                 self.term.setSessionTitle(title);
+            } else if self.tr.format == Format::Claude
+                && self.claudeAuthTitle.is_none()
+                && self.claudeProvisionalTitle.is_none()
+                && let Some(fallback) = provisionalUserTitle(&entries)
+            {
+                self.claudeProvisionalTitle = Some(fallback.clone());
+                self.term.setSessionTitleWith(&fallback, TitleSource::Fallback);
+                meta.title = Some(fallback);
             }
             if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
                 self.agyTitleDue = Some(Instant::now() + Duration::from_secs(2));
                 self.agyTitleTries = 0;
+            } else if self.tr.format == Format::Claude && self.claudeAuthTitle.is_none() && self.claudeTitleDue.is_none() {
+                self.claudeTitleDue = Some(Instant::now() + Duration::from_secs(3));
+                self.claudeTitleTries = 0;
             }
             let from = self.offset;
             self.buf.drain(..consumed);
@@ -603,6 +640,34 @@ impl Follow<'_> {
             self.offset += self.buf.len() as u64;
             self.buf.clear();
             self.emit(from, Vec::new(), None, false, liveStream);
+        }
+    }
+
+    /// 查远端 Claude Code 会话文件的完整标题（`custom-title` > `ai-title` > 首条用户消息），用于补齐订阅前已写入或异步延迟落盘的标题。
+    async fn refreshClaudeTitle(&mut self, liveStream: bool) {
+        if let Some(title) = transcript::readClaudeTitle(self.hub, self.term.hostId(), &self.tr.path).await {
+            let sameAsProvisional = self.claudeProvisionalTitle.as_deref() == Some(title.as_str());
+            if !sameAsProvisional && self.claudeAuthTitle.as_deref() != Some(title.as_str()) {
+                self.claudeAuthTitle = Some(title.clone());
+                self.term.setSessionTitle(&title);
+                let meta = ConvMeta { title: Some(title), ..ConvMeta::default() };
+                self.emit(self.offset, Vec::new(), Some(meta), false, liveStream);
+                return;
+            }
+            if self.claudeProvisionalTitle.is_none() {
+                self.claudeProvisionalTitle = Some(title.clone());
+                self.term.setSessionTitleWith(&title, TitleSource::Fallback);
+                let meta = ConvMeta { title: Some(title), ..ConvMeta::default() };
+                self.emit(self.offset, Vec::new(), Some(meta), false, liveStream);
+            }
+            if !sameAsProvisional {
+                return;
+            }
+        }
+        if self.claudeAuthTitle.is_none() && self.claudeTitleTries < 2 {
+            let delay = 4u64 << self.claudeTitleTries;
+            self.claudeTitleTries += 1;
+            self.claudeTitleDue = Some(Instant::now() + Duration::from_secs(delay));
         }
     }
 

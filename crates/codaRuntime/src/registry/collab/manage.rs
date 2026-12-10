@@ -330,10 +330,22 @@ pub(super) async fn execRoutine(ctx: &CollabContext, args: &Value) -> Result<Val
         }
         "remove" => {
             let id = reqTrimmedString(args, "id", 64).context("删除例行任务需要 id，请先 list")?;
-            let timers = tokio::task::spawn_blocking(move || store.removeTimer(&selfFile, &id))
-                .await
-                .context("删除例行任务失败")?
-                .map_err(|e| anyhow!("{}", e.message))?;
+            let data = ctx.data.clone();
+            let timers = tokio::task::spawn_blocking(move || {
+                let timers = store.removeTimer(&selfFile, &id)?;
+                #[cfg(feature = "bot")]
+                crate::permissionConnector::forgetRoutine(
+                    &data,
+                    &crate::desktop::reads::storeId(&selfFile),
+                    &id,
+                );
+                #[cfg(not(feature = "bot"))]
+                let _ = data;
+                Ok::<_, crate::turn::TurnError>(timers)
+            })
+            .await
+            .context("删除例行任务失败")?
+            .map_err(|e| anyhow!("{}", e.message))?;
             Ok(json!({ "action": "remove", "timers": timers }))
         }
         "save" => {
@@ -714,6 +726,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
             t.enabled
                 && t.loadError.is_none()
                 && !coreSet.contains(t.name.as_str())
+                && !crate::routes::bot::registry::isConnectorToolPlugin(&t.name)
                 && t.name != "mailbox"
         })
         .collect();
@@ -735,6 +748,13 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         let mut out = json!({
             "mode": if current.is_some() { "bound" } else { "all" },
             "coreTools": coreBotToolPlugins,
+            "connectorTools": allTools
+                .iter()
+                .filter(|t| t.enabled
+                    && t.loadError.is_none()
+                    && crate::routes::bot::registry::isConnectorToolPlugin(&t.name))
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
             "bound": current,
             "available": {
                 "tools": bindableTools.iter().map(|t| json!({
@@ -779,7 +799,9 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         .clone()
         .unwrap_or_default()
         .into_iter()
-        .filter(|n| !coreSet.contains(n.as_str()))
+        .filter(|n| {
+            !coreSet.contains(n.as_str()) && !crate::routes::bot::registry::isConnectorToolPlugin(n)
+        })
         .collect();
     let reqSkills: Vec<String> = skillsArg.clone().unwrap_or_default();
 

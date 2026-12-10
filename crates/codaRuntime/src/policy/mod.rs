@@ -8,7 +8,9 @@ mod review;
 
 pub use dto::*;
 pub use prompt::*;
-pub use review::{BuiltinKind, PermissionMode, ReviewDecision, ReviewInput, TrustedReviewContext};
+pub use review::{
+    BuiltinKind, PermissionMode, ReviewDecision, ReviewInput, TrustedReviewContext, validReviewCode,
+};
 
 use crate::tools::BotToolPolicy;
 use coda_plugin_host::policy::{PolicyOp, PolicyWorker};
@@ -331,6 +333,18 @@ impl BotPolicy {
                 };
                 self.request(PolicyOp::Review, &request, &cancellation)
                     .map(PolicyOutput::Review)
+            }
+            PolicyInput::MatchStandingGrant { grants, .. } => {
+                let op = PolicyOp::MatchStandingGrant;
+                let result: Option<String> = decode(invoke(op)?, op)?;
+                // 只能交回传入的授权编号，策略不能凭空造出授权。
+                if result
+                    .as_ref()
+                    .is_some_and(|id| !grants.iter().any(|grant| &grant.id == id))
+                {
+                    return Err(invalidOutput(op));
+                }
+                Ok(PolicyOutput::MatchStandingGrant(result))
             }
             PolicyInput::ParseBotIntro { .. } => call!(ParseBotIntro),
             PolicyInput::PickBotAvatar { .. } => call!(PickBotAvatar),

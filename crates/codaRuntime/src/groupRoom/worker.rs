@@ -1312,6 +1312,7 @@ async fn executeMemberDriver(
             &profile,
             Some(identity),
             pinned,
+            None,
             &policy,
             true,
         )
@@ -1445,6 +1446,8 @@ async fn executeMemberDriver(
             host: Some(host.clone()),
             source: origin.clone(),
             lease: None,
+            // ACT: 群成员回合暂不接入权限连接器长期授权（群里没有提问通道，需要授权的操作一律拒绝）；以后按触发来源装配 GrantSource。
+            standing: None,
             initialGuard: InitialTurnGuard::withSharedFingerprints(
                 trigger.tainted,
                 room.sharedFingerprints.clone(),

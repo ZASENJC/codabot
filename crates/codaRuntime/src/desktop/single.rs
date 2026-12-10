@@ -198,6 +198,7 @@ impl TemporaryDriver for DesktopHost {
             None
         };
         let input = catalog::CatalogInput {
+            standing: None,
             data: self.data.clone(),
             bots: self.bots.clone(),
             file: None,

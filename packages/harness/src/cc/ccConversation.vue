@@ -83,7 +83,7 @@
           <span>正在读取会话记录…</span>
         </div>
         <p v-else-if="conv?.error" class="ccCenter" data-quote-skip="1">{{ conv.error }}</p>
-        <p v-else-if="!view.messages.length && !startPhaseText && !ended" class="ccCenter" data-quote-skip="1">
+        <p v-else-if="!view.messages.length && !store.startPhase.value && !ended" class="ccCenter" data-quote-skip="1">
           {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
@@ -95,16 +95,11 @@
           <span class="ccQueuedText">{{ text }}</span>
         </div>
 
-        <!-- 新建过程：启动、等待空闲、遇到对话框 -->
-        <div v-if="startPhaseText" class="ccStatusRow" data-quote-skip="1" role="status">
-          <component :is="spinnerIcon" v-if="store.startPhase.value !== 'blocked'" :size="14" />
-          <span>{{ startPhaseText }}</span>
-        </div>
-
-        <!-- 运行中指示：实时层的转圈行（动词、耗时与 token 数，§5） -->
-        <div v-else-if="working" class="ccStatusRow" data-quote-skip="1" role="status">
-          <span class="ccPulse" aria-hidden="true" />
-          <span class="ccSpinnerText">{{ spinnerText }}</span>
+        <!-- 启动时遇终端交互对话框（信任目录、登录等）：留在消息流给出完整说明与跳转按钮 -->
+        <div v-if="store.startPhase.value === 'blocked'" class="ccAwait" data-quote-skip="1" role="alert">
+          <icon-alert-triangle :size="15" aria-hidden="true" />
+          <span>{{ brandName }} 启动时需要在终端作答（{{ dialogLabel }}），完成后会自动发出第一条消息</span>
+          <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
         </div>
 
         <!-- 等待主人：编号菜单与快捷键权限横幅在中栏作答（权限菜单、子代理权限横幅、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
@@ -156,7 +151,7 @@
         </div>
 
         <!-- 终端已结束或远端发现的历史会话：记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
-        <div v-if="ended && !startPhaseText" class="ccEnded" data-quote-skip="1" role="status">
+        <div v-if="ended && !store.startPhase.value" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
           <span v-if="hostConnected(session.hostId)">{{ store.isIndexed(session.sessionId) ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。" }}</span>
           <span v-else>{{ store.isIndexed(session.sessionId) ? "终端已结束" : "远端历史会话" }}，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
@@ -189,6 +184,16 @@
       <button type="button" class="ccLinkBtn muted" @click="resolveConflict('cancel')">取消</button>
     </div>
 
+    <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
+    <harnessProgress
+      :status="progressStatus"
+      :timing="working"
+      :sessionKey="session?.sessionId ?? ''"
+      :toolCount="turnProgress.toolCount"
+      :turnStartedAt="turnProgress.turnStartedAt"
+      :tps="liveTps"
+      :expanded="composerExpanded" />
+
     <!-- 底部输入浮岛：与 agy 及 Coda Harness messageInput.harnessSurface 同一结构、展开收起与样式（rows/composerStyle.scss） -->
     <div
       ref="composerRef"
@@ -215,7 +220,14 @@
           <small>支持常见图片格式</small>
         </div>
 
-        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="inputDisabled || sending" @remove="removeDraftQuote" @clear="draftQuotes = []" />
+        <quoteTray
+          v-if="draftQuotes.length"
+          :quotes="draftQuotes"
+          :disabled="inputDisabled || sending"
+          @remove="removeDraftQuote"
+          @clear="draftQuotes = []"
+          @updateReply="updateDraftQuoteReply"
+          @submit="onQuoteTraySubmit" />
 
         <div v-if="attachments.length" class="ccDraftAttachments">
           <span v-for="(file, index) in attachments" :key="index" class="ccDraftChip">
@@ -477,6 +489,8 @@ import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
+import harnessProgress from "../rows/harnessProgress.vue";
+import { classifySpinnerStatus, classifyToolStatus, inspectCurrentTurn, type HarnessProgressStatus } from "../rows/harnessProgress";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
 import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
@@ -693,11 +707,15 @@ const rows = computed<RowMessage[]>(() => {
 });
 
 const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : liveQueued.value) : []));
-
-const spinnerText = computed(() => {
-  const spinner = live.value?.spinner;
-  if (!spinner) return isAgy.value ? "Antigravity 正在执行…" : "Claude Code 正在执行…（可以继续输入，回车即排队）";
-  return `${spinner.verb}…${spinner.detail ? `（${spinner.detail}）` : ""}`;
+const spinnerVerb = computed(() => (working.value ? live.value?.spinner?.verb ?? "" : ""));
+const liveTps = computed(() => {
+  if (props.store.startPhase.value || props.store.switchingModel.value) return null;
+  if (!working.value && !awaiting.value) return null;
+  return props.store.liveTps(session.value?.sessionId);
+});
+const turnProgress = computed(() => {
+  if (!working.value) return { toolCount: 0, runningTool: undefined, lastPart: undefined, turnStartedAt: undefined };
+  return inspectCurrentTurn(rows.value);
 });
 
 const dialogLabels: Record<string, string> = {
@@ -1067,19 +1085,37 @@ provide(subagentSlotKey, {
   view: subagentView,
 });
 
-const startPhaseText = computed(() => {
+const progressStatus = computed<HarnessProgressStatus | null>(() => {
   switch (props.store.startPhase.value) {
-    case "connecting": return "正在连接主机…";
-    case "opening": return `正在远端新开终端并启动 ${brandName.value}…`;
-    case "waiting": return `等待 ${brandName.value} 就绪…`;
-    case "blocked": return `${brandName.value} 启动时需要在终端作答（${dialogLabel.value}），完成后会自动发出第一条消息`;
-    case "sending": return "正在发出第一条消息…";
-    default: return "";
+    case "connecting": return { kind: "running", text: "正在连接主机…" };
+    case "opening": return { kind: "running", text: `正在启动 ${brandName.value}…` };
+    case "waiting": return { kind: "thinking", text: `等待 ${brandName.value} 就绪…` };
+    case "blocked": return { kind: "asking", text: `等待在终端作答（${dialogLabel.value}）…` };
+    case "sending": return { kind: "writing", text: "正在发出消息…" };
   }
+  if (props.store.switchingModel.value) return { kind: "thinking", text: "正在切换模型…" };
+  const card = dialogCard.value;
+  if (card) {
+    if (card.picker === "model") return { kind: "asking", text: "等你选模型…" };
+    if (card.kind === "permission") return { kind: "asking", text: "等你授权…" };
+    return { kind: "asking", text: "等你回答…" };
+  }
+  if (awaiting.value && !checkingUsage.value) {
+    return { kind: "asking", text: `需要在终端作答（${dialogLabel.value}）…` };
+  }
+  if (!working.value) return null;
+  const { runningTool, lastPart } = turnProgress.value;
+  if (runningTool) return classifyToolStatus(runningTool);
+  if (liveText.value) return { kind: "writing", text: "正在回复…" };
+  if (lastPart?.type === "thinking" && !lastPart.endedAt) return { kind: "thinking", text: "正在思考…" };
+  if (spinnerVerb.value) return classifySpinnerStatus(spinnerVerb.value);
+  if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
+  return { kind: "thinking", text: "正在思考…" };
 });
 
 const inputDisabled = computed(() => Boolean(session.value) && Boolean(props.store.startPhase.value));
-const hasSendableDraft = computed(() => Boolean(text.value.trim() || attachments.value.length));
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
+const hasSendableDraft = computed(() => Boolean(text.value.trim() || attachments.value.length || hasQuoteReply.value));
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
 /** 能发出：新建要选好执行位置，续接要主机连着。 */
 const sendReady = computed(() => {
@@ -1091,8 +1127,9 @@ const canSend = computed(() => !sending.value && !inputDisabled.value && hasSend
 const placeholder = computed(() => {
   if (draftQuotes.value.length) {
     if (session.value && ended.value && !hostConnected(session.value.hostId)) return "终端已结束，连接主机后可续接";
-    if (working.value) return "针对引用内容输入回复，回车排队发送…";
-    return "针对引用内容输入回复…";
+    if (hasQuoteReply.value) return working.value ? "可选：补充整体说明，回车排队发送…" : "可选：补充整体说明…";
+    if (working.value) return "针对引用内容输入回复，或在上方逐条填写，回车排队发送…";
+    return "针对引用内容输入回复，或在上方逐条填写…";
   }
   if (!session.value) return `在所选主机与目录启动 ${brandName.value} 并发送…`;
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
@@ -1100,7 +1137,7 @@ const placeholder = computed(() => {
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
-  if (working.value && !hasSendableDraft.value) return "停止";
+  if (working.value && !hasSendableDraft.value) return "停止（Esc）";
   if (working.value) return "排队发送";
   return session.value && ended.value ? "续接并发送" : "发送";
 });
@@ -1227,7 +1264,8 @@ async function resumeHistory(item: HarnessCcHistory["items"][number]) {
     emit("sessionCreated", openId);
     return;
   }
-  const targetCwd = draftCwd.value.startsWith("/") ? draftCwd.value : item.cwd?.startsWith("/") ? item.cwd : "";
+  // agy 历史按主机列出、可来自其他目录：优先回到会话原目录续接，避免工具改动落到当前目录。
+  const targetCwd = item.cwd?.startsWith("/") ? item.cwd : draftCwd.value.startsWith("/") ? draftCwd.value : "";
   if (!targetCwd) {
     toast.warning("请先填写或浏览选择远端目录再续接");
     return;
@@ -1291,7 +1329,8 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
   const quotes = pending ? (pending.quotes ?? []) : draftQuotes.value.map(item => ({ ...item }));
   const message = pending?.text ?? formatQuotedPrompt(rawText, quotes);
   const files = pending?.files ?? [...attachments.value];
-  if (!rawText.trim() && !files.length) {
+  const hasPerQuoteReply = quotes.some(item => Boolean(item.reply?.trim()));
+  if (!rawText.trim() && !files.length && !hasPerQuoteReply) {
     if (!pending && quotes.length) {
       toast.info("请输入针对引用内容的回复");
       textareaRef.value?.focus();
@@ -1467,13 +1506,16 @@ function onKeydown(event: KeyboardEvent) {
     else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
       toast.info("请输入针对引用内容的回复");
     }
-  } else if (event.key === "Escape" && !text.value) {
+  } else if (event.key === "Escape") {
+    // 工作中按 Esc 停止，与终端里的 Claude Code / agy 一致；输入框里已写的草稿保留，停下后可直接发送。
     if (working.value) {
       event.preventDefault();
       void onStop();
-    } else if (activeSuggestion.value) {
+    } else if (!text.value && activeSuggestion.value) {
       event.preventDefault();
       dismissedSuggestion.value = activeSuggestion.value;
+    } else if (collapseComposerIfIdle()) {
+      event.preventDefault();
     }
   }
 }
@@ -1553,6 +1595,7 @@ const {
   expanded: composerExpanded,
   overflowVisible: composerOverflowVisible,
   expand: expandComposer,
+  collapseIfIdle: collapseComposerIfIdle,
   onPointerDown: onComposerPointerDown,
   onFocusIn: onComposerFocusIn,
   onFocusOut: onComposerFocusOut,
@@ -1655,23 +1698,46 @@ function removeDraftQuote(id: string) {
   draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
 }
 
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (inputDisabled.value || sending.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (target) target.reply = reply;
+}
+
+function onQuoteTraySubmit() {
+  if (canSend.value) void submit();
+  else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
+    toast.info("请输入针对引用内容的回复");
+  }
+}
+
 function addQuote(quote: HarnessQuoteItem): boolean {
   if (inputDisabled.value) {
     toast.warning("当前远程会话正在启动中，请稍后再试");
     return false;
   }
   const key = quoteDedupKey(quote);
-  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
     toast.info("该片段已在引用列表中");
-    expandComposer(true);
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    toast.info("已更新该引用的回复");
     return true;
   }
   if (draftQuotes.value.length >= maxAttachedQuotes) {
     toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
     return false;
   }
-  draftQuotes.value = [...draftQuotes.value, { ...quote }];
-  expandComposer(true);
+  draftQuotes.value = [...draftQuotes.value, { ...quote, ...(incomingReply ? { reply: incomingReply } : {}) }];
   return true;
 }
 
@@ -1886,49 +1952,16 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   &.muted { color: var(--uiTextSecondary); }
 }
 
-.ccCenter,
-.ccStatusRow {
+.ccCenter {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--uiSpace8);
   margin: 0;
-  padding: 0 var(--uiSpace8);
+  padding: var(--uiSpace24) 0;
   color: var(--uiTextSecondary);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
-}
-
-.ccCenter { justify-content: center; padding: var(--uiSpace24) 0; }
-
-// 运行中：§9.4 品牌色光点，与行组件的 rowPulse 同形。
-.ccPulse {
-  display: inline-grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-
-  &::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiBrand);
-    animation: ccPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-  }
-}
-
-.ccSpinnerText {
-  font-variant-numeric: tabular-nums;
-}
-
-@keyframes ccPulse {
-  0%, 100% { transform: scale(1); opacity: 0.92; }
-  50% { transform: scale(1.16); opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ccPulse::before { animation: none; }
 }
 
 .ccOlder {

@@ -429,6 +429,12 @@ async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ direct
   }
 }
 
+export async function copyDialogFileName(file: Pick<ResolvedDialogFile, "path" | "absolutePath">): Promise<void> {
+  const source = file.path || file.absolutePath;
+  await writeClipboardText(source.split(/[\\/]/).filter(Boolean).at(-1) || source);
+  toast.success("已复制文件名");
+}
+
 export async function copyDialogFilePath(file: ResolvedDialogFile): Promise<void> {
   const resolved = await resolveExistingTarget(file);
   await writeClipboardText(resolved.absolutePath);

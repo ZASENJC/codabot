@@ -72,6 +72,7 @@
 2. **统一守卫**：设备限权、来源校验与工作区解析必须复用 `crates/codaRuntime/src/routes/guard.rs`（`guard::devicePolicy`、`guard::localClient`、`guard::appRequest`）与 `routes/workspace.rs`（`resolveWorkspace`）及配对设备保护 `files/pairedGuard.rs`（保护 `~/.coda` 下 `.agent`、`.coda.json`、`bots.json`、`skill` 与头像目录），严禁在单个路由内手写绕过或放宽守卫。
 3. **响应信封与状态码**：保持与 `@coda/server-kit` 一致的 `{ code, data, message }` 信封及状态码语义（401 会话失效、402 积分不足、403 权限不足、404 资源不存在或跨租户隔离、409 状态/版本/租约冲突、429 限流、502 上游响应异常、503 服务不可达；5xx 对外文案统一为「服务暂时不可用，请稍后再试」）。
 4. **移动端白名单同步**：若某接口在未连接电脑的 Android 手机本机同样开放，须核对 `crates/codaRuntime/src/mobile/gateway.rs` 的 `mobileLocalApiAllowlist` 与权限边界。
+5. **本机模型桥不是 WebView 入口**：`crates/codaRuntime/src/modelBridge/` 在 `127.0.0.1:0` 另起回环 HTTP，只服务 Coda 自己启动的本机内核子进程（首期 DeepSeek Harness `dsh` 的「Coda 模型路由」插件，见 [`harnessDshDesign.md`](./harnessDshDesign.md) §5）。它不挂任何 `/api` 路由、不进 `frontendApi.json`，只认每进程随机签发、随进程吊销的令牌，校验 `Host` 并拒绝带 `Origin` 的请求；上游凭据与模型协议转换留在宿主模型路由（`ModelAuthority` / `DesktopModelTransport`），插件与覆盖层文件里没有任何凭据。将来本机 Claude Code 内核如需模型接入，在同一公共核心上加入口，不另起监听。
 
 ### 2.6 构建期跨语言内嵌同步清单（必查项）
 
@@ -260,7 +261,7 @@ bun run typecheck
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` 的 `toolActions` | **必须** | 工具名 → `[动词, 宾语]`，用于对话进度行展示（含宿主工具与子动作标签） |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | 按需（带对话卡片或设置配置面板时） | 以动态 `import()` 登记 `.vue` 组件按需懒加载映射 |
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（仅当需向自定义第三方 v2 插件开放新 C1 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
-| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `exclusiveBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、单会话独占连接器（后台连接器另接 `codaRuntime/src/plugins/background/`） |
+| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `connectorBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、对所有 Coda 开放且不进插件绑定的连接器插件（后台连接器另接 `codaRuntime/src/plugins/background/`，收到的消息交给插件设置里的接收 Coda） |
 | `crates/codaRuntime/src/plugins/installer.rs`（或 `builtinTools` 默认态表） | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不启用项 |
 | `crates/codaRuntime/readme.md` | **必须** | 同步更新原生内置工具目录与边界说明 |
 

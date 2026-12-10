@@ -11,6 +11,7 @@ import { isRemoteConnection, isTauriShell } from "./platform";
 // 收集端 apps/feedback/src/report.ts 的 parseReport() 按 buildFeedbackReport() 的结构校验，两边同时改。
 
 export type FeedbackError = { source: "error" | "rejection" | "vue" | "http"; name: string; message: string; stack: string };
+export type FeedbackRequest = { id: number; error?: FeedbackError };
 export type FeedbackImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
 export type FeedbackImage = {
   mimeType: FeedbackImageMime;
@@ -48,11 +49,13 @@ const maxDismissals = 3;
 const logs: FeedbackLog[] = [];
 const notified = new Set<string>();
 let dismissals = 0;
+let feedbackSeq = 0;
+let visibleFeedbackId: number | null = null;
 
 // 显示中的报错通知（文字与附带的错误）；为空时不显示。
 export const feedbackNotice = shallowRef<FeedbackNotice>();
-// 打开中的反馈弹窗；error 是从报错通知进入时附带的错误。
-export const activeFeedback = shallowRef<{ error?: FeedbackError }>();
+// 打开中的反馈弹窗；每次打开分配递增 id，error 是从报错通知进入时附带的错误。
+export const activeFeedback = shallowRef<FeedbackRequest>();
 // 反馈弹窗打开时取来的后端最近 error / warn（已在后端脱敏），提交时与前端日志按时间合并。
 export const backendFeedbackLogs = shallowRef<readonly FeedbackLog[]>([]);
 
@@ -156,11 +159,15 @@ export function recentFeedbackLogs(): readonly FeedbackLog[] {
   return logs.slice();
 }
 
+function isFeedbackDialogOpen(): boolean {
+  return activeFeedback.value !== undefined && visibleFeedbackId === activeFeedback.value.id;
+}
+
 // 通知或弹窗已经打开时只记日志；真正弹出过的错误才记为已通知，同一会话不再重复弹。
 function raise(error: FeedbackError) {
   record("error", [`${error.name}: ${error.message}`, error.stack].filter(Boolean).join("\n"));
   const key = `${error.name}:${error.message.replace(/\d+/g, "#")}`;
-  if (notified.has(key) || dismissals >= maxDismissals || feedbackNotice.value || activeFeedback.value) return;
+  if (notified.has(key) || dismissals >= maxDismissals || feedbackNotice.value || isFeedbackDialogOpen()) return;
   notified.add(key);
   feedbackNotice.value = { error, text: "Oops！Coda 遇到了些问题" };
 }
@@ -174,7 +181,7 @@ async function checkPreviousExit() {
     });
     if (!response.ok) return;
     const body = (await response.json()) as { data?: { previous?: unknown } } | null;
-    if (!body?.data?.previous || feedbackNotice.value || activeFeedback.value) return;
+    if (!body?.data?.previous || feedbackNotice.value || isFeedbackDialogOpen()) return;
     feedbackNotice.value = { text: "Coda 上次没有正常退出" };
   } catch {
     // 宿主不支持时不提醒。
@@ -189,9 +196,23 @@ function handleThrown(source: "rejection" | "vue", reason: unknown) {
   raise({ source, ...describeError(reason) });
 }
 
+export function markFeedbackDialogVisible(id: number, visible: boolean) {
+  if (visible) {
+    if (activeFeedback.value?.id === id) visibleFeedbackId = id;
+    return;
+  }
+  if (visibleFeedbackId === id) visibleFeedbackId = null;
+}
+
 export function openFeedback(error?: FeedbackError) {
   feedbackNotice.value = undefined;
-  if (!activeFeedback.value) activeFeedback.value = { error };
+  const current = activeFeedback.value;
+  if (current && visibleFeedbackId === current.id) {
+    if (error && !current.error) activeFeedback.value = { ...current, error };
+    return;
+  }
+  visibleFeedbackId = null;
+  activeFeedback.value = { id: ++feedbackSeq, error };
 }
 
 export function dismissFeedbackNotice() {
@@ -199,7 +220,13 @@ export function dismissFeedbackNotice() {
   dismissals++;
 }
 
-export function closeFeedback() {
+export function closeFeedback(id?: number) {
+  if (id !== undefined) {
+    if (visibleFeedbackId === id) visibleFeedbackId = null;
+    if (activeFeedback.value?.id !== id) return;
+  } else {
+    visibleFeedbackId = null;
+  }
   activeFeedback.value = undefined;
 }
 

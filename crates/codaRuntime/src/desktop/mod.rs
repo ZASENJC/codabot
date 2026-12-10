@@ -102,6 +102,10 @@ pub struct DesktopHost {
     scienceMemories: Arc<
         parking_lot::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::MemoryStore>>>,
     >,
+    /// QQ 会话独立记忆库（docs/imConnectorDesign.md §7），按会话目录缓存。
+    qqChatMemories: Arc<
+        parking_lot::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::MemoryStore>>>,
+    >,
     #[cfg(feature = "science")]
     scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
     #[cfg(feature = "work")]
@@ -394,6 +398,48 @@ impl DesktopHost {
         Ok(store)
     }
 
+    /// 打开并缓存 QQ 会话独立记忆库（`<会话目录>/.memory/`），每次取用时按当前「设置 → 记忆」与会话的「向量检索」开关重新配置。
+    pub fn qqChatMemoryStore(
+        &self,
+        chatDir: &Path,
+        vector: bool,
+    ) -> Result<Arc<crate::memory::MemoryStore>> {
+        let conf = self.settings()?;
+        let memCfg = crate::memory::parseSettingsConfig(&conf);
+        let cached = self.qqChatMemories.lock().get(chatDir).cloned();
+        if let Some(existing) = cached {
+            existing
+                .configureQqChat(memCfg, vector)
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            return Ok(existing);
+        }
+        for path in [chatDir.to_path_buf(), chatDir.join(".memory")] {
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                anyhow::bail!("QQ 会话记忆目录不能是符号链接");
+            }
+        }
+        let store = Arc::new(
+            crate::memory::MemoryStore::openQqChat(chatDir).map_err(|e| anyhow::anyhow!(e.message))?,
+        );
+        store
+            .configureQqChat(memCfg, vector)
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        let mut map = self.qqChatMemories.lock();
+        if let Some(raced) = map.get(chatDir) {
+            return Ok(raced.clone());
+        }
+        map.insert(chatDir.to_path_buf(), store.clone());
+        Ok(store)
+    }
+
+    /// 删除会话记忆前从缓存取出并排空关闭。
+    pub async fn closeQqChatMemoryStore(&self, chatDir: &Path) {
+        let taken = self.qqChatMemories.lock().remove(chatDir);
+        if let Some(store) = taken {
+            let _ = store.closeForHandoff().await;
+        }
+    }
+
     /// 当全局记忆配置更新时，同步刷新所有已打开的论文工作区记忆库配置并返回其实例列表以便触发后台向量补齐。
     pub fn refreshScienceMemoryStores(
         &self,
@@ -494,6 +540,7 @@ pub fn routesWithRegistry(
         userHome: Arc::new(std::sync::OnceLock::new()),
         vaultProfile: Arc::new(std::sync::OnceLock::new()),
         scienceMemories: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+        qqChatMemories: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
         #[cfg(feature = "science")]
         scienceOutbound: Arc::new(std::sync::OnceLock::new()),
         #[cfg(feature = "work")]

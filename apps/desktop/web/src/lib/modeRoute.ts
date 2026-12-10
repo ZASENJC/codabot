@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { isNavigationFailure, loadRouteLocation, type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from "vue-router";
+import { productModules } from "@coda/contracts/productModules";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { appProduct } from "@/lib/appProduct";
@@ -19,6 +20,29 @@ export const onScience = computed(() => router.currentRoute.value.path === "/sci
 export const onNews = computed(() => router.currentRoute.value.path === "/news");
 const isCollabPath = (path: string) => path === "/workspace" || path.startsWith("/workspace/");
 export const isWorkPath = (path: string) => path === "/work" || path === "/workbench" || isCollabPath(path);
+
+export function modeOfPath(path: string): AppMode | undefined {
+  if (path === "/coda") return "bot";
+  if (path === "/harness" || path.startsWith("/module/")) return "harness";
+  if (path === "/science") return "science";
+  if (path === "/news") return "news";
+  if (isWorkPath(path) || path === "/home" || path === "/canvas") return "work";
+  return undefined;
+}
+
+export function modeLabel(mode: AppMode): string {
+  return mode === "bot" ? "Coda" : productModules[mode].entryLabel;
+}
+
+// 跨一级入口切换并异步加载目标模块时记录目标模式，防止重复点击取消进行中的导航，并为导航栏与页面过渡提供加载态。
+export const loadingMode = ref<AppMode | undefined>();
+let activeNavigationTarget: RouteLocationNormalized | undefined;
+let pendingModeNavigation: { mode: AppMode; promise: ReturnType<typeof router.push> } | undefined;
+
+function clearLoadingMode() {
+  activeNavigationTarget = undefined;
+  loadingMode.value = undefined;
+}
 // 在 Coda 或 Harness 时，Work 最后停在画布工作台（/workbench）则留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
 export const workspaceInBackground = computed(() => (onCoda.value || onHarness.value) && hostCapabilities.agent && workRoute.value?.path === "/workbench");
 
@@ -54,6 +78,35 @@ const codaProject = ref<string>();
 router.afterEach((to, _from, failure) => {
   if (!failure && to.path === "/workbench") codaProject.value = undefined;
 });
+// 留在后台的协作空间要被换成别的 Work 页面（或另一个空间）时，先确认放弃未保存的文档；主人取消则留在原处。
+router.beforeEach(async (to, from) => {
+  const kept = keptWorkPageRoute.value;
+  if (!kept || !isCollabPath(kept.path) || isWorkPath(from.path) || !isWorkPath(to.path) || to.path === kept.path) return;
+  if (collabLeaveGuard && !(await collabLeaveGuard())) return false;
+});
+
+// 仅在跨一级入口导航时记录 loadingMode，普通同模式内子路由切换（如 /work ↔ /workbench）与启动首次重定向不触发。
+router.beforeEach((to, from) => {
+  const fromMode = modeOfPath(from.path);
+  const targetMode = modeOfPath(to.path);
+  if (from.path !== "/" && targetMode && targetMode !== fromMode) {
+    activeNavigationTarget = to;
+    loadingMode.value = targetMode;
+  } else {
+    clearLoadingMode();
+  }
+});
+
+router.afterEach((to, _from, failure) => {
+  if (activeNavigationTarget === to || (!failure && modeOfPath(to.path) === loadingMode.value)) {
+    clearLoadingMode();
+  }
+});
+
+router.onError((_error, to) => {
+  if (!to || activeNavigationTarget === to) clearLoadingMode();
+});
+
 // 从 Coda 或 Harness 直接去 Work 的其他页面（如 /work、/workspace）或切到 Science 时，后台画布工作区随之卸下：先保存并释放占用；保存失败时回到画布工作区，由它的离开守卫处理。
 // 切到 Science 时（与画布共用同一份项目占用）仍记着这个工程，回到 Coda、Harness 或 Work 时画布重新挂载并领取占用，不必回首页重新打开。
 router.beforeEach(async (to, from) => {
@@ -66,27 +119,33 @@ router.beforeEach(async (to, from) => {
   if (to.path !== "/science") codaProject.value = undefined;
 });
 
-// 留在后台的协作空间要被换成别的 Work 页面（或另一个空间）时，先确认放弃未保存的文档；主人取消则留在原处。
-router.beforeEach(async (to, from) => {
-  const kept = keptWorkPageRoute.value;
-  if (!kept || !isCollabPath(kept.path) || isWorkPath(from.path) || !isWorkPath(to.path) || to.path === kept.path) return;
-  if (collabLeaveGuard && !(await collabLeaveGuard())) return false;
-});
-
-// 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness / Science 页面。
-export function enterMode(mode: AppMode) {
-  if (mode === "bot") return router.push("/coda");
+function modeTarget(mode: AppMode): string {
+  if (mode === "bot") return "/coda";
   if (mode === "work") {
     const saved = workRoute.value;
     const blocked = saved
       && ((saved.path === "/workbench" && !generalSettings.value.workCanvasVisible)
         || (isCollabPath(saved.path) && !generalSettings.value.workCollabVisible));
-    return router.push(!blocked && saved ? saved.fullPath : "/work");
+    return !blocked && saved ? saved.fullPath : "/work";
   }
-  if (mode === "harness") return router.push(harnessRoute.value?.fullPath ?? "/harness");
-  if (mode === "science") return router.push(scienceRoute.value?.fullPath ?? "/science");
-  if (mode === "news") return router.push(newsRoute.value?.fullPath ?? "/news");
-  return router.push("/coda");
+  if (mode === "harness") return harnessRoute.value?.fullPath ?? "/harness";
+  if (mode === "science") return scienceRoute.value?.fullPath ?? "/science";
+  if (mode === "news") return newsRoute.value?.fullPath ?? "/news";
+  return "/coda";
+}
+
+// 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness / Science / News 页面；目标模式已在加载中时复用进行中的导航，避免重复 router.push 取消前一次懒加载。
+export function enterMode(mode: AppMode) {
+  if (pendingModeNavigation?.mode === mode) return pendingModeNavigation.promise;
+  if (loadingMode.value === mode) return Promise.resolve();
+  const promise = router.push(modeTarget(mode));
+  const entry = { mode, promise };
+  pendingModeNavigation = entry;
+  const clearPending = () => {
+    if (pendingModeNavigation === entry) pendingModeNavigation = undefined;
+  };
+  promise.then(clearPending, clearPending);
+  return promise;
 }
 
 // 画布工作台在后台失去占用等情况下关闭它，主人留在 Coda 或 Harness；在 Work 里时照常回到 Work 首页。

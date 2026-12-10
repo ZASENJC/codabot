@@ -6,18 +6,20 @@
       :key="entry.id"
       type="button"
       class="entryButton"
-      :class="{ active: appMode === entry.id }"
+      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id }"
       :aria-current="appMode === entry.id ? 'page' : undefined"
+      :aria-busy="loadingMode === entry.id ? 'true' : undefined"
       :aria-label="entryAriaLabel(entry.id, entry.label)"
       @click="switchTo(entry.id, $event.currentTarget as HTMLElement)">
-      <botAvatar v-if="entry.id === 'bot'" neutral :size="20" />
+      <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
+      <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
       <workMark v-else-if="entry.id === 'work'" :size="20" />
       <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
       <scienceMark v-else-if="entry.id === 'science'" :size="20" />
       <newsMark v-else :size="20" />
       <span class="entryTooltip" aria-hidden="true">
-        <span class="entryTooltipLabel">{{ entry.label }}</span>
-        <kbd v-if="toggleTarget === entry.id" class="entryShortcut">{{ shortcutLabel }}</kbd>
+        <span class="entryTooltipLabel">{{ loadingMode === entry.id ? `正在加载 ${entry.label}…` : entry.label }}</span>
+        <kbd v-if="loadingMode !== entry.id && entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
       </span>
     </button>
   </nav>
@@ -27,8 +29,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
-import { enterMode, onCoda } from "@/lib/modeRoute";
+import { enterMode, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
+import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import { toast } from "@/components/ui/toast";
 import botAvatar from "./botAvatar.vue";
 import { creatingBot } from "./botState";
 import harnessMark from "./harnessMark.vue";
@@ -39,8 +44,7 @@ import workMark from "./workMark.vue";
 
 // 固定在视口左侧垂直居中的竖向一级入口胶囊（Coda → Work → Harness → Science → News，规范 §11.2、D56）；没有可用模块时由外层隐藏。
 const navElement = ref<HTMLElement>();
-const mac = /mac|iphone|ipad/i.test(navigator.platform);
-const shortcutLabel = mac ? "⌘⇧B" : "Ctrl+Shift+B";
+const switchEntryCommands = ["switchEntry1", "switchEntry2", "switchEntry3", "switchEntry4", "switchEntry5"] as const;
 
 const activeIndex = computed(() => primaryEntries.value.findIndex(item => item.id === appMode.value));
 const pillStyle = computed(() => ({ "--activeIndex": String(Math.max(activeIndex.value, 0)) }));
@@ -53,13 +57,25 @@ const toggleTarget = computed<AppMode | undefined>(() => {
   return availableProductModules.value[0]?.id;
 });
 
-function entryAriaLabel(id: AppMode, label: string) {
-  if (appMode.value === id) return `${label}（当前）`;
-  return toggleTarget.value === id ? `切换到 ${label}（${shortcutLabel}）` : `切换到 ${label}`;
+// 提示里的快捷键：Coda 与最近模块互切的目标优先显示 ⇧⌘B，其余显示各自的 ⌘1…（随「设置 → 通用 → 快捷键」变化）。
+function entryHint(id: AppMode) {
+  const toggleHint = toggleTarget.value === id ? appShortcutHintFor("toggleRecentModule") : "";
+  const index = primaryEntries.value.findIndex(item => item.id === id);
+  return toggleHint || (switchEntryCommands[index] ? appShortcutHintFor(switchEntryCommands[index]) : "");
 }
 
+function entryAriaLabel(id: AppMode, label: string) {
+  if (loadingMode.value === id) return `正在加载 ${label}…`;
+  if (appMode.value === id) return `${label}（当前）`;
+  const hint = entryHint(id);
+  return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
+}
+
+let switchingTarget: AppMode | undefined;
+
 async function switchTo(target: AppMode, originElement?: HTMLElement) {
-  if (target === appMode.value) return;
+  if (target === appMode.value || target === loadingMode.value || target === switchingTarget) return;
+  switchingTarget = target;
   const origin = originElement ?? navElement.value;
   if (origin && (target === "bot" || appMode.value === "bot")) setModeOrigin(origin);
   else setModeOrigin(undefined);
@@ -68,8 +84,14 @@ async function switchTo(target: AppMode, originElement?: HTMLElement) {
     if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.cancelled)) {
       setModeOrigin(undefined);
     }
-  } catch {
-    setModeOrigin(undefined);
+  } catch (error) {
+    if (!loadingMode.value || loadingMode.value === target) setModeOrigin(undefined);
+    if (!isNavigationFailure(error, NavigationFailureType.cancelled) && !isNavigationFailure(error, NavigationFailureType.aborted)) {
+      const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+      toast.error(detail || `加载 ${modeLabel(target)} 失败，请重试`);
+    }
+  } finally {
+    if (switchingTarget === target) switchingTarget = undefined;
   }
 }
 
@@ -112,16 +134,15 @@ onMounted(() => {
 });
 watch([hasAvailableModules, primaryEntries], scheduleRailSync, { flush: "post" });
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || !event.shiftKey || event.code !== "KeyB" || !hasAvailableModules.value) return;
-  if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-  event.preventDefault();
-  toggle();
-}
-window.addEventListener("keydown", onKeydown);
+// 快捷键由 lib/appShortcuts.ts 统一识别：⇧⌘B 在 Coda 与最近模块间切换，⌘1… 按入口栏顺序直达。
+useMenuCommand("toggleRecentModule", toggle);
+switchEntryCommands.forEach((command, index) => useMenuCommand(command, () => {
+  const target = primaryEntries.value[index];
+  if (!target) return;
+  void switchTo(target.id, navElement.value?.querySelectorAll<HTMLElement>(".entryButton")[index] ?? navElement.value);
+}));
 onBeforeUnmount(() => {
   unmounted = true;
-  window.removeEventListener("keydown", onKeydown);
   resizeObserver?.disconnect();
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
@@ -196,11 +217,17 @@ useMenuCommand("new", () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover:not(.active) {
+    &:hover:not(.active):not(.loading) {
       background: var(--uiFillSubtle);
     }
 
-    &:active {
+    &.loading {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      cursor: progress;
+    }
+
+    &:active:not(.loading) {
       transform: scale(0.94);
     }
 

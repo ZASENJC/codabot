@@ -302,6 +302,8 @@ export interface HarnessRemoteTmuxSession {
   command?: string;
   /** 活动窗格的当前目录。 */
   cwd?: string;
+  /** 已知的远端会话标题（来自中栏索引或受管 tmux 窗格的 CLI 标题），后台会话标签优先展示。 */
+  title?: string;
 }
 
 /** `GET /hosts/:hostId/probe`：连接后的只读探针（不写文件、不改配置），供首次持久化确认弹窗使用。 */
@@ -680,8 +682,6 @@ export interface HarnessSyncBuildPreset {
   command: string;
 }
 
-export type HarnessSyncDelivery = "mirror" | "live";
-
 export interface HarnessSyncBinding {
   bindingId: string;
   hostId: string;
@@ -690,12 +690,7 @@ export interface HarnessSyncBinding {
   landing: HarnessSyncLanding;
   filter: HarnessSyncFilter;
   limits: HarnessSyncLimits;
-  /** `mirror`：远端 → 本机单向镜像，本机改动进入待推回；`live`：实时双向同步（由单写者令牌标明预期写入方）。 */
-  delivery: HarnessSyncDelivery;
-  /** 单写者令牌：实时双向模式下预期的写入方；非写者一侧的写入照常同步但记为越权写。镜像模式下恒为 `remote`。 */
-  writer: HarnessSyncSide;
   buildPresets: HarnessSyncBuildPreset[];
-  autoResume: boolean;
   /** Unix 毫秒。 */
   createdAt: number;
   /** 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树）。 */
@@ -731,24 +726,24 @@ export interface HarnessSyncBindingInput {
   /** 预检 `needsChoice` 时必填。 */
   initial?: HarnessSyncInitial;
   buildPresets?: HarnessSyncBuildPreset[];
-  autoResume?: boolean;
 }
 
 export interface HarnessSyncBindingPatch {
   filter?: HarnessSyncFilter;
   limits?: HarnessSyncLimits;
   buildPresets?: HarnessSyncBuildPreset[];
-  autoResume?: boolean;
-  /** 切换同步方式；镜像 → 实时双向会先跑一次同步屏障（推完待推回改动，有冲突则不切换）。 */
-  delivery?: HarnessSyncDelivery;
 }
 
+/**
+ * 同步不会自动进行：`idle` 表示正在检测两端改动（远端改动列在 `incoming`，本机改动列入待推回），
+ * `syncing` 只在主人点同步、推回或工具交接时出现。
+ */
 export type HarnessSyncState = "initializing" | "syncing" | "idle" | "paused" | "offline" | "error";
+/** `user`：主人手动停止（重启 Coda、重新连接主机后保持停止）；`burst` / `head`：一次同步改动过多或分支切换，等主人确认。 */
 export type HarnessSyncPauseKind = "burst" | "head" | "user" | "lock" | "attention";
 
+/** 一次同步要拉取的新增 / 变更或删除超出阈值，先停下等主人确认。 */
 export interface HarnessSyncBurst {
-  /** 触发熔断的一侧：`remote` 为远端改动（拉取），`local` 为本机改动（实时双向模式下的推送）。 */
-  side: HarnessSyncSide;
   kind: "add" | "delete";
   files: number;
   bytes: number;
@@ -768,20 +763,17 @@ export interface HarnessSyncPause {
   head?: { side: HarnessSyncSide; from?: HarnessGitHead; to?: HarnessGitHead };
 }
 
-/** 非写者一侧的一次写入（越权写）。 */
-export interface HarnessSyncOverreachSample {
-  relPath: string;
-  kind: HarnessSyncChangeKind;
-  /** 发生写入的一侧（非当前写者）。 */
-  side: HarnessSyncSide;
-  at: number;
-}
-
-/** 自上次交接写者以来的越权写统计。 */
-export interface HarnessSyncOverreach {
-  count: number;
-  /** 最近的样本（最多 20 条，新的在后）。 */
-  samples: HarnessSyncOverreachSample[];
+/** 检测到、还没同步到本机的远端改动（同步只由主人或工具手动发起）。 */
+export interface HarnessSyncIncoming {
+  added: number;
+  modified: number;
+  deleted: number;
+  /** 本机也改过：同步时先三方合并，合并不了进冲突。 */
+  both: number;
+  /** 新增与变更文件的远端大小合计。 */
+  bytes: number;
+  /** 样本路径（最多 20 条；远端文件名，不可信）。 */
+  samples: string[];
 }
 
 /** 一次自动合并记录（两端改动不重叠，已三方合并）。 */
@@ -805,7 +797,8 @@ export interface HarnessSyncStatus {
   hostAlias: string;
   state: HarnessSyncState;
   pause?: HarnessSyncPause;
-  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number };
+  /** `incoming`：还没同步到本机的远端改动数；`pendingPush` 含两端都改了的文件（同步时先合并，合并结果随推回发往远端）。 */
+  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number; incoming: number };
   transfer?: { direction: HarnessSyncDirection; files: number; bytes: number; doneBytes: number; rateBps: number; etaMs?: number };
   lastSyncAt?: number;
   localHead?: HarnessGitHead;
@@ -813,12 +806,10 @@ export interface HarnessSyncStatus {
   /** 远端有而本机没有的提交数（可经 `historyPull` 回流）。 */
   newRemoteCommits: number;
   error?: string;
-  /** 实时双向模式下的越权写统计（镜像模式恒为空）。 */
-  overreach: HarnessSyncOverreach;
+  /** 检测到、还没同步到本机的远端改动。 */
+  incoming: HarnessSyncIncoming;
   /** 两端同时改动且不重叠时的自动合并记录。 */
   merges: HarnessSyncMerges;
-  /** 写者在本机而远端终端正在工作：提示「把写者交回远端？」（不会自动交回）。 */
-  handBackHint: boolean;
   /** 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录时为空）。 */
   worktrees: HarnessSyncWorktree[];
 }
@@ -1025,7 +1016,7 @@ export interface HarnessSyncPending {
   remoteHead?: HarnessGitHead;
 }
 
-/** 镜像模式：`to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。实时双向模式：把 `to` 设为写者，两端排空并核对一致后才交接。 */
+/** 手动同步：`to: "local"` 把远端改动同步到本机并核对一致；`to: "remote"`（默认）同样先同步远端改动、检查冲突，再推回本机待推回的改动。 */
 export interface HarnessSyncHandoffRequest {
   to?: HarnessSyncSide;
   timeoutMs?: number;
@@ -1047,8 +1038,6 @@ export interface HarnessSyncHandoffResult {
   verified: boolean;
   conflicts: HarnessSyncConflict[];
   durationMs: number;
-  /** 交接后的写者（实时双向模式下仅在核对一致且无冲突时才会变更）。 */
-  writer: HarnessSyncSide;
 }
 
 export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "preferRemote" | "preferLocal" | "stayPaused";

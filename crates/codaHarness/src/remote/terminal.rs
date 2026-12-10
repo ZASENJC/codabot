@@ -59,6 +59,19 @@ enum Holder {
     Harness { runId: String, goal: String, since: u64, borrowed: bool },
 }
 
+/// 自动终端标签标题的来源优先级：低来源（如窄屏截断分隔线名）不覆盖高来源（完整会话记录标题）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TitleSource {
+    /// 程序默认名（如 `Claude Code 044c`、`终端 12ab`）。
+    Default = 0,
+    /// 屏幕顶分隔线上可能被窄屏截断的会话名（以 `…` 结尾）。
+    ScreenTruncated = 1,
+    /// 屏幕完整顶分隔线名或首条用户消息兜底标题。
+    Fallback = 2,
+    /// 会话记录权威标题（`custom-title` / `ai-title` / `agy` DB）或索引显式标题。
+    Authoritative = 3,
+}
+
 struct TermState {
     screen: Screen,
     /// 已收到的输出字节累计偏移。
@@ -68,6 +81,7 @@ struct TermState {
     title: String,
     /// 标题由程序生成（打开时未指定）：识别出的 CLI 变化时随之改名，指定过的标题不动。
     autoTitle: bool,
+    titleSource: TitleSource,
     lastApplied: Option<u64>,
     lastHumanInput: Option<Instant>,
     holder: Holder,
@@ -146,6 +160,26 @@ fn adapterLabel(adapter: Adapter) -> &'static str {
 /// 生成的标题：适配器名 + 终端 id 前 4 位（同名终端可区分）。
 fn defaultTitle(adapter: Adapter, terminalId: &str) -> String {
     format!("{} {}", adapterLabel(adapter), &terminalId[..4])
+}
+
+/// 判断标题是否只是未同步会话标题前的程序默认占位名（`Claude Code 044c`、`Antigravity 3e64`、`终端 abcd` 等）。
+pub(crate) fn isDefaultTitle(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    for prefix in ["Claude Code", "Antigravity", "Codex", "终端"] {
+        if trimmed == prefix {
+            return true;
+        }
+        if let Some(rest) = trimmed.strip_prefix(prefix).and_then(|s| s.strip_prefix(' '))
+            && rest.len() == 4
+            && rest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn nowMillis() -> u64 {
@@ -242,6 +276,17 @@ impl Terminal {
         self.viewOf(&self.state.lock())
     }
 
+    /// 给本机模型（vps* 工具输出）与授权卡用的标题：自动标题要么是默认名、要么由远端内容推出（会话切换后来源复位为
+    /// 默认时也可能仍是上一会话的远端标题），一律换回程序默认名；主人起的名照用。
+    pub(crate) fn agentTitle(&self) -> String {
+        let st = self.state.lock();
+        if st.autoTitle {
+            defaultTitle(st.agent.adapter, &self.terminalId)
+        } else {
+            st.title.clone()
+        }
+    }
+
     fn viewOf(&self, st: &TermState) -> TerminalView {
         let (cols, rows) = st.screen.size();
         TerminalView {
@@ -306,6 +351,7 @@ impl Terminal {
                 st.work = None;
                 if st.autoTitle {
                     st.title = defaultTitle(agent.adapter, &self.terminalId);
+                    st.titleSource = TitleSource::Default;
                 }
             }
             st.agent = agent;
@@ -327,21 +373,67 @@ impl Terminal {
         self.broadcastState(view);
     }
 
-    /// 按远端会话标题刷新自动生成的终端标签名（仅对未手工命名的终端生效；切回普通 shell 时仍由 `setAgent` 恢复默认名）。
-    pub(crate) fn setSessionTitle(&self, title: &str) {
-        let cleaned: String = title.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_owned();
-        if cleaned.is_empty() {
+    /// 是否已取得非默认占位名的会话标题（用户指定或已同步到会话标题）。
+    pub(crate) fn hasSessionTitle(&self) -> bool {
+        let st = self.state.lock();
+        !st.autoTitle || st.titleSource >= TitleSource::Fallback
+    }
+
+    /// 当前自动标题是否已经与给定标题一致（含被窄屏省略号截断的前缀匹配）。
+    pub(crate) fn titleMatches(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let st = self.state.lock();
+        if st.title == trimmed {
+            return true;
+        }
+        if let Some(prefix) = trimmed.strip_suffix('…').or_else(|| trimmed.strip_suffix("...")).map(str::trim_end) {
+            return !prefix.is_empty() && st.title.starts_with(prefix);
+        }
+        false
+    }
+
+    /// 切换会话（`/clear` / `/resume`）后重置自动标题优先级，使新会话标题可覆盖旧会话标题。
+    pub(crate) fn resetSessionTitle(&self) {
+        let mut st = self.state.lock();
+        if st.autoTitle {
+            st.titleSource = TitleSource::Default;
+        }
+    }
+
+    /// 按来源优先级刷新自动生成的终端标签名（仅对未手工命名的终端生效；切回普通 shell 时仍由 `setAgent` 恢复默认名）。
+    pub(crate) fn setSessionTitleWith(&self, title: &str, source: TitleSource) {
+        // 标题来自远端（会话记录、屏幕、agy 库）：去掉控制符、双向控制符与零宽格式符，防止伪造显示文字。
+        let cleaned: String = title
+            .chars()
+            .filter(|c| !c.is_control() && !super::keys::isBidi(*c) && !matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'))
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        if cleaned.is_empty() || isDefaultTitle(&cleaned) {
             return;
         }
         let view = {
             let mut st = self.state.lock();
-            if !st.autoTitle || st.status == TerminalStatus::Ended || st.title == cleaned {
+            if !st.autoTitle || st.status == TerminalStatus::Ended || source < st.titleSource {
+                return;
+            }
+            st.titleSource = source;
+            if st.title == cleaned {
                 return;
             }
             st.title = cleaned;
             self.viewOf(&st)
         };
         self.broadcastState(view);
+    }
+
+    /// 按远端会话权威标题刷新自动生成的终端标签名。
+    pub(crate) fn setSessionTitle(&self, title: &str) {
+        self.setSessionTitleWith(title, TitleSource::Authoritative);
     }
 
     /// 当前控制权。
@@ -869,6 +961,7 @@ impl TerminalRegistry {
             exitCode: None,
             title,
             autoTitle,
+            titleSource: if autoTitle { TitleSource::Default } else { TitleSource::Authoritative },
             lastApplied: None,
             lastHumanInput: None,
             holder: Holder::Human,

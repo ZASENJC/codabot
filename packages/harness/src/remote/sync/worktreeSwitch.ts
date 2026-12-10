@@ -11,9 +11,9 @@ import { useSyncStore } from "./syncStore";
  */
 export function switchBlocked(status: HarnessSyncStatus) {
   if (!status.worktrees.some(item => item.current)) return "";
-  const { counts, binding } = status;
+  const { counts } = status;
   const parts: string[] = [];
-  if (counts.pendingPush && binding.delivery !== "live") parts.push(`${counts.pendingPush} 个本机改动未推回远端`);
+  if (counts.pendingPush) parts.push(`${counts.pendingPush} 个本机改动未推回远端`);
   if (counts.conflicts) parts.push(`${counts.conflicts} 个冲突未解决`);
   if (counts.pendingReview) parts.push(`${counts.pendingReview} 个待审改动`);
   return parts.length ? `还有 ${parts.join("、")}，请先处理再切换。` : "";

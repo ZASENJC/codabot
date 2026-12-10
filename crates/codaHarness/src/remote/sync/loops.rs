@@ -1,4 +1,5 @@
-//! 每个绑定的三条后台循环：本机监听、远端检测、对账执行（设计 §6.5）。
+//! 每个绑定的三条后台循环：本机监听、远端检测、检测对账（设计 §6.5）。后台只登记改动（本机改动进「待推回」、
+//! 远端改动进待同步列表），从不落盘或推送；同步只在主人或工具发起时经 [`super::handoff`] 进行。
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
@@ -59,8 +60,8 @@ async fn cycleLoop(weak: Weak<RemoteHub>, rt: Arc<Runtime>) {
     }
 }
 
-/// 等改动安静下来再成批处理：连续 [`settleQuiet`] 没有新事件即开始，最多等 [`settleMax`]。
-/// 一次大改动（如远端 `rm -rf`）的事件会陆续到达，不等安静就会被拆成几批，前几小批绕过熔断直接落盘。
+/// 等改动安静下来再成批检测：连续 [`settleQuiet`] 没有新事件即开始，最多等 [`settleMax`]。
+/// 一次大改动（如远端 `rm -rf`）的事件会陆续到达，不等安静就会被拆成许多次小扫描。
 async fn settle(rt: &Runtime) {
     let until = tokio::time::Instant::now() + settleMax;
     tokio::time::sleep(Duration::from_millis(120)).await;

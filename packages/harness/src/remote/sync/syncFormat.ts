@@ -1,10 +1,12 @@
 import type { HarnessSyncStatus, HarnessSyncWorktree } from "@coda/contracts/harnessRemote";
 
 // 同步状态的展示辅助：状态点颜色、速率、体积与路径。
-export type SyncTone = "synced" | "transferring" | "attention" | "paused" | "offline" | "error";
+// 同步不会自动进行：`pending` 表示检测到还没同步的改动（远端改动或本机待推回），等主人手动同步。
+export type SyncTone = "synced" | "pending" | "transferring" | "attention" | "paused" | "offline" | "error";
 
 export const toneTexts: Record<SyncTone, string> = {
   synced: "已同步",
+  pending: "有改动未同步",
   transferring: "传输中",
   attention: "待处理",
   paused: "已暂停",
@@ -12,22 +14,25 @@ export const toneTexts: Record<SyncTone, string> = {
   error: "同步出错",
 };
 
-export const deliveryTexts = { mirror: "单向镜像", live: "实时双向" } as const;
-
-/** 写者标记：只有实时双向模式才有（单写者令牌）。 */
-export function writerText(status: HarnessSyncStatus) {
-  if (status.binding.delivery !== "live") return "";
-  return status.binding.writer === "local" ? "本机写" : "远端写";
-}
-
 export function syncTone(status: HarnessSyncStatus): SyncTone {
   if (status.state === "offline") return "offline";
   if (status.state === "error") return "error";
   if (status.state === "paused") return "paused";
   if (status.counts.conflicts || status.counts.pendingReview) return "attention";
   if (status.state === "syncing" || status.state === "initializing") return "transferring";
+  if (status.counts.incoming || status.counts.pendingPush || status.newRemoteCommits) return "pending";
   return "synced";
 }
+
+/** 状态条上的状态文字：主人手动停止写「已停止」，熔断与分支切换等停顿写「已暂停」。 */
+export function stateLabel(status: HarnessSyncStatus, tone: SyncTone) {
+  return tone === "paused" && status.pause?.kind === "user" ? "已停止" : toneTexts[tone];
+}
+
+/** 「远端有改动」提示的指纹：改动数、新提交数或远端提交变化时，收起的提示重新出现。 */
+export const incomingKey = (status: HarnessSyncStatus) => `${status.counts.incoming}|${status.newRemoteCommits}|${status.remoteHead?.commit ?? ""}`;
+/** 「本机改动未推回」提示的指纹。 */
+export const pushKey = (status: HarnessSyncStatus) => String(status.counts.pendingPush);
 
 export function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
