@@ -820,7 +820,7 @@ impl WebRtcSession {
                     let now = Instant::now();
                     let allowed = self
                         .lastPliAt
-                        .is_none_or(|prev| now.duration_since(prev) >= pliThrottleInterval);
+                        .is_none_or(|prev| now.saturating_duration_since(prev) >= pliThrottleInterval);
                     if allowed {
                         self.lastPliAt = Some(now);
                         events.push(WebRtcEvent::KeyframeRequested);

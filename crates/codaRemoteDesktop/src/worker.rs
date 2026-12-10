@@ -20,6 +20,7 @@ use crate::webrtc::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
 use std::io::{self, BufRead, BufReader, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
@@ -212,19 +213,29 @@ impl CapturePipeline {
         let stopThread = Arc::clone(&stopFlag);
         let keyframeThread = Arc::clone(&forceKeyframe);
         let pendingThread = Arc::clone(&pendingFrames);
+        let panicEventTx = eventTx.clone();
+        let panicStop = Arc::clone(&stopThread);
 
         let handle = thread::Builder::new()
             .name("coda-rd-capture-encode".to_owned())
             .spawn(move || {
-                runCaptureEncodeLoop(
-                    config,
-                    stopThread,
-                    keyframeThread,
-                    pendingThread,
-                    frameTx,
-                    cursorTx,
-                    eventTx,
-                );
+                let res = catch_unwind(AssertUnwindSafe(move || {
+                    runCaptureEncodeLoop(
+                        config,
+                        stopThread,
+                        keyframeThread,
+                        pendingThread,
+                        frameTx,
+                        cursorTx,
+                        eventTx,
+                    );
+                }));
+                if res.is_err() && !panicStop.load(Ordering::Acquire) {
+                    let _ = panicEventTx.send(CaptureEvent::FatalError {
+                        code: "capture_internal_error".to_owned(),
+                        message: "桌面采集编码线程意外中止".to_owned(),
+                    });
+                }
             })
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
@@ -430,10 +441,10 @@ fn runCaptureEncodeLoop(
             capturePollTimeout
         } else if pendingFrames.load(Ordering::Acquire) >= 1 {
             Duration::from_millis(2)
-        } else if let Some(prevAt) = lastEncodeAt
-            && prevAt.elapsed() < minFrameInterval
-        {
-            (minFrameInterval - prevAt.elapsed()).min(Duration::from_millis(4))
+        } else if let Some(prevAt) = lastEncodeAt {
+            minFrameInterval
+                .saturating_sub(prevAt.elapsed())
+                .min(Duration::from_millis(4))
         } else {
             Duration::ZERO
         };
@@ -747,7 +758,7 @@ impl StatsAccumulator {
     }
 
     fn takeWindowIfDue(&mut self, now: Instant) -> Option<(f64, u64, f64, u64)> {
-        let elapsed = now.duration_since(self.windowStart);
+        let elapsed = now.saturating_duration_since(self.windowStart);
         if elapsed < statsReportInterval {
             return None;
         }
@@ -1496,7 +1507,7 @@ impl WorkerState {
         }
         if self
             .lastCursorStateAt
-            .is_some_and(|prev| now.duration_since(prev) < cursorStateThrottleInterval)
+            .is_some_and(|prev| now.saturating_duration_since(prev) < cursorStateThrottleInterval)
         {
             return false;
         }
@@ -1985,7 +1996,7 @@ pub fn runSessionWorker() -> i32 {
         }
         if !state.everConnected
             && !state.session.isConnected()
-            && now.duration_since(state.startedAt) >= initialConnectTimeout
+            && now.saturating_duration_since(state.startedAt) >= initialConnectTimeout
         {
             let _ = emitHost(&WorkerToHost::Error {
                 code: "connect_timeout".to_owned(),
@@ -1996,7 +2007,7 @@ pub fn runSessionWorker() -> i32 {
         }
         if !state.pinVerified
             && let Some(pinAt) = state.pinAuthStartedAt
-            && now.duration_since(pinAt) >= pinAuthTimeout
+            && now.saturating_duration_since(pinAt) >= pinAuthTimeout
         {
             if state.session.isControlOpen() {
                 let _ = state.session.sendControl(&ControlOutbound::Error {
@@ -2013,7 +2024,7 @@ pub fn runSessionWorker() -> i32 {
             break;
         }
         if let Some(since) = state.disconnectedSince
-            && now.duration_since(since) >= disconnectedGraceTimeout
+            && now.saturating_duration_since(since) >= disconnectedGraceTimeout
         {
             state.exitReason = Some("ice_disconnected_timeout".to_owned());
             break;

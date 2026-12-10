@@ -1658,8 +1658,9 @@ impl ScreenCapturer for GdiCapturer {
             if self.cursorSeparated {
                 wakeAt = wakeAt.min(now + cursorPollSlice);
             }
-            if wakeAt > now {
-                std::thread::sleep(wakeAt - now);
+            let sleepDur = wakeAt.saturating_duration_since(now);
+            if !sleepDur.is_zero() {
+                std::thread::sleep(sleepDur);
             }
         }
     }
