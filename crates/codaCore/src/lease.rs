@@ -776,7 +776,8 @@ impl Leases {
                         let memoryLabel = table
                             .get(&self.id)
                             .and_then(|entry| entry.owner.as_ref())
-                            .filter(|h| h.client == self.client)
+                            // 进程内占用已过期（期间他进程可能领取、编辑后又释放）就不再迁移，按失去占用处理。
+                            .filter(|h| h.client == self.client && h.expires > now)
                             .map(|h| h.label.to_string());
                         match memoryLabel {
                             Some(label) if !isClientRevoked(&disk.revoked, &self.client, nowMs) => {
