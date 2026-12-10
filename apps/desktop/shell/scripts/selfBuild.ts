@@ -1,6 +1,6 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
 // 默认在部分平台构建或启动检查失败时跳过失败平台、自动发布已通过的平台（传入 --strictAll 可恢复任一失败即中止）。
-// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
+// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll] [--prebuildModules]
 //   macOS ARM64 与 Android ARM64 在本机同时构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO；
 //   Windows 签名证书须事先导入 Windows 构建机证书库，指纹写在 CODA_WINDOWS_SIGNING_THUMBPRINT。
@@ -26,7 +26,7 @@ import { findSigningCertificate } from "./windowsSigning";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" }, strictAll: { type: "boolean" } },
+  options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" }, strictAll: { type: "boolean" }, prebuildModules: { type: "boolean" } },
 });
 const profile = desktopConfig.app;
 const product = profile.product;
@@ -143,8 +143,8 @@ const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Mach
 const startedAt = Date.now();
 const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
 const commit = git("rev-parse", "HEAD");
-// 要发布时先查完发布配置、gh 登录与提交是否已推送，不让构建几十分钟后才发现。
-const publishSettings = values.skipPublish ? undefined : publishConfig(commit);
+// 要发布（或编排器传 --prebuildModules 并行预构建模块包）时先查完发布配置、gh 登录与提交是否已推送，不让构建几十分钟后才发现。
+const publishSettings = !values.skipPublish || values.prebuildModules ? publishConfig(commit) : undefined;
 
 // 同一提交：工作树干净、标签指向 HEAD，远端都检出这个提交。
 if (git("status", "--porcelain")) throw new Error("工作树有未提交改动；自构建发布只构建已提交的代码。");
@@ -160,7 +160,7 @@ for (const target of selected) {
   if (existsSync(productReleaseDir(target, version, product))) throw new Error(`${target} 已有 ${version} 的产物目录；版本号不能重复构建。`);
 }
 // 先挡住回退：线上清单已是更高版本时不必花时间构建。
-if (!values.skipPublish) await assertRemoteNotNewer(version, selected.flatMap(name => productTargets[name].manifest ?? []));
+if (!values.skipPublish || values.prebuildModules) await assertRemoteNotNewer(version, selected.flatMap(name => productTargets[name].manifest ?? []));
 
 // 远端前置检查（bun 版本、剩余空间、签名证书）写在各平台的远端构建脚本开头，失败即作业失败，不阻断其余平台。
 const minFreeGb = 5;
@@ -368,11 +368,19 @@ const build = async (name: TargetName) => {
   passed.add(name);
   console.log(`${productTargets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
 };
+function formatBuildError(error: unknown) {
+  const base = error instanceof Error ? error.message : String(error);
+  const stderr = typeof error === "object" && error && "stderr" in error ? String((error as { stderr?: unknown }).stderr ?? "") : "";
+  if (!stderr.trim()) return base;
+  const lines = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const detail = lines.find(line => /^error(?:\[E\d+\])?:/.test(line)) ?? lines.at(-1);
+  return detail && !base.includes(detail) ? `${base}（${detail.slice(0, 200)}）` : base;
+}
 const runTarget = async (name: TargetName) => {
   try {
     await build(name);
   } catch (error) {
-    errors.set(name, error instanceof Error ? error.message : String(error));
+    errors.set(name, formatBuildError(error));
     // 清理失败平台可能留下的半成品目录，避免干扰后续重试或被误发布。
     rmSync(productReleaseDir(name, version, product), { recursive: true, force: true });
   }
