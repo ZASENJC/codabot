@@ -20,6 +20,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -205,6 +206,8 @@ pub struct RoomLogWriter {
     groupFile: String,
     sessionClient: String,
     open: Mutex<Option<OpenLog>>,
+    /// 本进程内分配过的最大 `seq`：关闭或删消息后重新打开时不回退，避免删尾后重用 seq 导致客户端按 `sinceSeq` 漏消息。
+    seqHighWater: AtomicU64,
 }
 
 impl RoomLogWriter {
@@ -214,6 +217,14 @@ impl RoomLogWriter {
             groupFile,
             sessionClient,
             open: Mutex::new(None),
+            seqHighWater: AtomicU64::new(0),
+        }
+    }
+
+    /// 关闭当前打开的日志，先记下已分配到的最大 `seq`。
+    fn closeOpen(&self, guard: &mut Option<OpenLog>) {
+        if let Some(open) = guard.take() {
+            self.seqHighWater.fetch_max(open.latestSeq, Ordering::SeqCst);
         }
     }
 
@@ -228,7 +239,14 @@ impl RoomLogWriter {
             let history = dir
                 .take(&self.groupFile, crate::history::Selection::Last)
                 .map_err(|e| anyhow::anyhow!("无法独占打开群聊日志：{}", e.0))?;
-            *guard = Some(OpenLog::loadFromHistory(history)?);
+            let mut loaded = OpenLog::loadFromHistory(history)?;
+            // 删掉的尾部消息不在文件里了：按本进程分配过的最大 seq 与滚动纪要覆盖到的 seq 取高，继续单调递增。
+            let summarized = loaded.latestSummary.as_ref().map_or(0, |s| s.upToSeq);
+            loaded.latestSeq = loaded
+                .latestSeq
+                .max(summarized)
+                .max(self.seqHighWater.load(Ordering::SeqCst));
+            *guard = Some(loaded);
         }
         let open = guard.as_mut().context("群聊日志未打开")?;
         open.lastUsed = Instant::now();
@@ -241,10 +259,11 @@ impl RoomLogWriter {
             return false;
         }
         let mut guard = self.open.lock();
-        if let Some(open) = guard.as_ref()
-            && open.lastUsed.elapsed() >= idleCloseTimeout
+        if guard
+            .as_ref()
+            .is_some_and(|open| open.lastUsed.elapsed() >= idleCloseTimeout)
         {
-            *guard = None;
+            self.closeOpen(&mut guard);
             return true;
         }
         false
@@ -252,12 +271,12 @@ impl RoomLogWriter {
 
     /// 供 `DELETE /api/bot/remove` 同步释放群聊写锁（调用方已确认群聊空闲）。
     pub fn forceClose(&self) {
-        *self.open.lock() = None;
+        self.closeOpen(&mut self.open.lock());
     }
 
     /// 供 `DELETE /api/agent/message` 删除消息后重新从磁盘对齐内存缓存。
     pub fn reloadFromDisk(&self) {
-        *self.open.lock() = None;
+        self.closeOpen(&mut self.open.lock());
     }
 
     pub fn latestSeq(&self) -> Result<u64> {

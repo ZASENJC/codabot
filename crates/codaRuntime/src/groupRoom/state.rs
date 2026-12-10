@@ -212,13 +212,35 @@ pub struct BroadcastOutcome {
     pub failedCount: usize,
     pub repliedCount: usize,
     pub replyToSeq: u64,
+    /// 本批里第一个没写进群的失败（未 `@` 的成员失败时不单独报错），全员都没回复时用它给主人一条可见错误。
+    pub firstFailure: Option<BroadcastFailure>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BroadcastFailure {
+    pub speaker: RoomSpeaker,
+    pub runId: String,
+    pub message: String,
+}
+
+/// 一条未 `@` 群发里某位成员的结局。
+pub enum BroadcastMark {
+    Skipped,
+    Replied,
+    Failed(Option<BroadcastFailure>),
+}
+
+/// 一条未 `@` 群发全部成员都有结局、且没有任何人回复时的收尾。
+pub enum BroadcastDone {
+    AllSkipped { burstId: String, replyToSeq: u64 },
+    NoReply(BroadcastFailure),
 }
 
 #[derive(Clone, Debug)]
 pub struct IdempotentReceipt {
     pub clientRequestId: String,
-    pub messageId: String,
-    pub seq: u64,
+    /// 落盘完成前为 `None`（已占位、正在写）。
+    pub written: Option<(String, u64)>,
 }
 
 pub struct RoomState {
@@ -253,22 +275,38 @@ impl RoomState {
         true
     }
 
-    pub fn lookupIdempotent(&self, clientRequestId: &str) -> Option<(String, u64)> {
+    /// `Some(None)` 表示同一个 id 已占位、还在落盘。
+    pub fn lookupIdempotent(&self, clientRequestId: &str) -> Option<Option<(String, u64)>> {
         self.idempotency
             .iter()
             .find(|r| r.clientRequestId == clientRequestId)
-            .map(|r| (r.messageId.clone(), r.seq))
+            .map(|r| r.written.clone())
     }
 
-    pub fn recordIdempotent(&mut self, clientRequestId: String, messageId: String, seq: u64) {
+    /// 落盘前先占位，与查重在同一把锁里完成。
+    pub fn claimIdempotent(&mut self, clientRequestId: String) {
         if self.idempotency.len() >= maxIdempotencyEntries {
             self.idempotency.pop_front();
         }
         self.idempotency.push_back(IdempotentReceipt {
             clientRequestId,
-            messageId,
-            seq,
+            written: None,
         });
+    }
+
+    pub fn completeIdempotent(&mut self, clientRequestId: &str, messageId: String, seq: u64) {
+        if let Some(receipt) = self
+            .idempotency
+            .iter_mut()
+            .find(|r| r.clientRequestId == clientRequestId)
+        {
+            receipt.written = Some((messageId, seq));
+        }
+    }
+
+    pub fn abandonIdempotent(&mut self, clientRequestId: &str) {
+        self.idempotency
+            .retain(|r| r.clientRequestId != clientRequestId || r.written.is_some());
     }
 
     /// 原子校验并扣减级联配额（D3：深度 `<= 4`、单次主人消息总自动回复 `<= 48`）。
@@ -309,6 +347,36 @@ impl RoomState {
                 self.cascadeQuotas.remove(rootId);
             }
         }
+    }
+
+    /// 记一位成员在未 `@` 群发里的结局；全部成员都有结局且无人回复时返回收尾动作。
+    pub fn markBroadcast(&mut self, burstId: &str, mark: BroadcastMark) -> Option<BroadcastDone> {
+        let outcome = self.broadcastOutcomes.get_mut(burstId)?;
+        match mark {
+            BroadcastMark::Skipped => outcome.skippedCount += 1,
+            BroadcastMark::Replied => outcome.repliedCount += 1,
+            BroadcastMark::Failed(failure) => {
+                outcome.failedCount += 1;
+                if outcome.firstFailure.is_none() {
+                    outcome.firstFailure = failure;
+                }
+            }
+        }
+        let done = outcome.skippedCount + outcome.failedCount + outcome.repliedCount;
+        if done < outcome.expectedTargets {
+            return None;
+        }
+        let outcome = self.broadcastOutcomes.remove(burstId)?;
+        if outcome.repliedCount > 0 {
+            return None;
+        }
+        if outcome.failedCount == 0 {
+            return Some(BroadcastDone::AllSkipped {
+                burstId: burstId.to_owned(),
+                replyToSeq: outcome.replyToSeq,
+            });
+        }
+        outcome.firstFailure.map(BroadcastDone::NoReply)
     }
 
     /// 预检查目标成员队列是否还能接收新项（不会触发 `QUEUE_FULL`）。

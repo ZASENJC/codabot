@@ -886,7 +886,7 @@ impl DesktopHost {
             return Ok(name.to_owned());
         }
         if let Some(hub) = self.groupRooms.get() {
-            hub.releaseWriterForMutation(file);
+            hub.releaseWriterForMutation(file)?;
         }
         let dir = self.openSessionsDirectorySync(home)?;
         let mut history = dir

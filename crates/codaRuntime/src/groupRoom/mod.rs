@@ -19,8 +19,8 @@ use crate::{
     dispatch::RequestSource,
     events::{SnapshotBus, openSnapshotStream},
     history::roomMessage::{
-        RoomMsgValue, RoomReplyTo, RoomSummaryRecord, RoomTimerMeta, projectGroupMsgForUi,
-        truncatePreview,
+        RoomMsgKind, RoomMsgValue, RoomReplyTo, RoomSpeaker, RoomSummaryRecord, RoomTimerMeta,
+        projectGroupMsgForUi, truncatePreview,
     },
     turn::TurnError,
 };
@@ -31,8 +31,9 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use state::{
-    BroadcastOutcome, BurstItem, CascadeLimitReason, PendingBurst, QueuedTrigger, RoomState,
-    TriggerAuthority, TriggerSource, buildMergedOwnerTrigger, debounceMaxWindow, debounceQuietWindow,
+    BroadcastDone, BroadcastFailure, BroadcastMark, BroadcastOutcome, BurstItem,
+    CascadeLimitReason, PendingBurst, QueuedTrigger, RoomState, TriggerAuthority, TriggerSource,
+    buildMergedOwnerTrigger, debounceMaxWindow, debounceQuietWindow,
     maxBurstRecomputes, maxCascadeDepth, maxCascadeTotalReplies, uncommittedMergeWindow,
 };
 use std::{
@@ -291,36 +292,15 @@ impl GroupRoom {
     }
 
     pub fn recordBroadcastSkip(&self, trigger: &QueuedTrigger, _memberFile: &str) {
-        let mut emitAllSkipped: Option<(String, u64)> = None;
-        {
+        let done = {
             let mut st = self.state.lock();
             st.refundCascade(&trigger.cascadeRootId, 1);
-            if let Some(burstId) = &trigger.burstId
-                && let Some(outcome) = st.broadcastOutcomes.get_mut(burstId)
-            {
-                outcome.skippedCount += 1;
-                let done = outcome.skippedCount + outcome.failedCount + outcome.repliedCount;
-                if done >= outcome.expectedTargets {
-                    let allSkipped =
-                        outcome.skippedCount == outcome.expectedTargets && outcome.failedCount == 0;
-                    let replySeq = outcome.replyToSeq;
-                    st.broadcastOutcomes.remove(burstId);
-                    if allSkipped {
-                        emitAllSkipped = Some((burstId.clone(), replySeq));
-                    }
-                }
-            }
-        }
-        if let Some((burstId, replyToSeq)) = emitAllSkipped {
-            self.bus.publish(
-                json!({
-                    "type": "allSkipped",
-                    "burstId": burstId,
-                    "replyToSeq": replyToSeq,
-                }),
-                false,
-            );
-        }
+            trigger
+                .burstId
+                .as_deref()
+                .and_then(|id| st.markBroadcast(id, BroadcastMark::Skipped))
+        };
+        self.finishBroadcast(trigger, done);
     }
 
     pub fn recordBroadcastReplied(
@@ -334,28 +314,73 @@ impl GroupRoom {
         if let Some(slot) = st.members.get_mut(memberFile) {
             slot.prevTurnLastSeenSeq = slot.prevTurnLastSeenSeq.max(lastSeenSeq);
         }
-        if let Some(burstId) = &trigger.burstId
-            && let Some(outcome) = st.broadcastOutcomes.get_mut(burstId)
-        {
-            outcome.repliedCount += 1;
-            let done = outcome.skippedCount + outcome.failedCount + outcome.repliedCount;
-            if done >= outcome.expectedTargets {
-                st.broadcastOutcomes.remove(burstId);
-            }
+        if let Some(id) = trigger.burstId.as_deref() {
+            st.markBroadcast(id, BroadcastMark::Replied);
         }
     }
 
-    pub fn recordBroadcastFailed(&self, trigger: &QueuedTrigger) {
-        let mut st = self.state.lock();
-        st.finishCascadeActive(&trigger.cascadeRootId);
-        if let Some(burstId) = &trigger.burstId
-            && let Some(outcome) = st.broadcastOutcomes.get_mut(burstId)
-        {
-            outcome.failedCount += 1;
-            let done = outcome.skippedCount + outcome.failedCount + outcome.repliedCount;
-            if done >= outcome.expectedTargets {
-                st.broadcastOutcomes.remove(burstId);
+    /// `failure` 为没有写进群里的失败（未 `@` 群发时成员出错不单独发言）；取消与已写过错误的传 `None`。
+    pub fn recordBroadcastFailed(&self, trigger: &QueuedTrigger, failure: Option<BroadcastFailure>) {
+        let done = {
+            let mut st = self.state.lock();
+            st.finishCascadeActive(&trigger.cascadeRootId);
+            trigger
+                .burstId
+                .as_deref()
+                .and_then(|id| st.markBroadcast(id, BroadcastMark::Failed(failure)))
+        };
+        self.finishBroadcast(trigger, done);
+    }
+
+    fn finishBroadcast(&self, trigger: &QueuedTrigger, done: Option<BroadcastDone>) {
+        match done {
+            Some(BroadcastDone::AllSkipped { burstId, replyToSeq }) => {
+                self.bus.publish(
+                    json!({
+                        "type": "allSkipped",
+                        "burstId": burstId,
+                        "replyToSeq": replyToSeq,
+                    }),
+                    false,
+                );
             }
+            // 全员都没回复且有人出错：把第一个错误写进群里，不让主人对着一条没人理的消息干等。
+            Some(BroadcastDone::NoReply(failure)) => {
+                self.writeMemberError(trigger, failure.speaker, &failure.runId, failure.message);
+            }
+            None => {}
+        }
+    }
+
+    /// 落盘并广播一条成员错误终态（`MemberError`）。
+    pub fn writeMemberError(
+        &self,
+        trigger: &QueuedTrigger,
+        speaker: RoomSpeaker,
+        runId: &str,
+        message: String,
+    ) {
+        let msg = RoomMsgValue {
+            seq: 0,
+            kind: RoomMsgKind::MemberError,
+            runId: runId.to_owned(),
+            segmentId: format!("{runId}:0"),
+            speaker,
+            target: None,
+            interruptedBy: None,
+            replyTo: trigger.replyTo.clone(),
+            mentions: Vec::new(),
+            content: message,
+            tainted: trigger.tainted,
+            cascadeRootId: trigger.cascadeRootId.clone(),
+            cascadeDepth: trigger.cascadeDepth,
+            modelFallback: None,
+            at: None,
+            tools: None,
+        };
+        match self.writer.appendGroupMsg(msg) {
+            Ok((entryId, written)) => self.broadcastPersistedGroupMsg(&entryId, &written),
+            Err(err) => tracing::warn!("群成员错误落盘失败：{err}"),
         }
     }
 
@@ -373,17 +398,26 @@ impl GroupRoom {
         }
         self.refreshRoster();
 
-        // 1. 幂等去重（进入防抖前完成）。
-        if let Some(ref clientReqId) = req.clientRequestId
-            && !clientReqId.trim().is_empty()
-            && let Some(existing) = self.state.lock().lookupIdempotent(clientReqId)
+        // 1. 幂等去重（进入防抖前完成）：查重与占位在同一把锁里，同一个 id 并发重发时只有一个请求能落盘。
+        // 1.5 同锁内预检查显式 `@` 目标队列容量：防止消息落盘后因 `QUEUE_FULL` 返 429 留下孤儿记录（#5）。
+        let clientReqId = req
+            .clientRequestId
+            .clone()
+            .filter(|id| !id.trim().is_empty());
         {
-            return Ok(existing);
-        }
-
-        // 1.5 预检查显式 `@` 目标队列容量：防止消息落盘后因 `QUEUE_FULL` 返 429 留下孤儿记录（#5）。
-        {
-            let st = self.state.lock();
+            let mut st = self.state.lock();
+            if let Some(id) = &clientReqId {
+                match st.lookupIdempotent(id) {
+                    Some(Some(existing)) => return Ok(existing),
+                    Some(None) => {
+                        return Err(TurnError::new(
+                            StatusCode::CONFLICT,
+                            "这条消息正在发送，请稍候",
+                        ));
+                    }
+                    None => {}
+                }
+            }
             let mentionRes = parseMentions(&prompt, &st.roster, None);
             if !mentionRes.targetFiles.is_empty()
                 && mentionRes
@@ -397,27 +431,36 @@ impl GroupRoom {
                     code: Some("QUEUE_FULL".into()),
                 });
             }
+            if let Some(id) = &clientReqId {
+                st.claimIdempotent(id.clone());
+            }
         }
 
-        // 2. 立即落盘 Room Log（先写盘、释放写锁、再广播）。
-        let entry = self
-            .writer
-            .appendOwnerMessage(
-                &prompt,
-                req.clientRequestId.clone(),
-                Some("主人".into()),
-                None,
-                (!req.attachments.is_empty()).then_some(req.attachments.clone()),
-                (!req.mentions.is_empty()).then_some(req.mentions.clone()),
-            )
-            .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        // 2. 立即落盘 Room Log（先写盘、释放写锁、再广播）；写盘失败撤销占位，让客户端可以重试。
+        let entry = match self.writer.appendOwnerMessage(
+            &prompt,
+            req.clientRequestId.clone(),
+            Some("主人".into()),
+            None,
+            (!req.attachments.is_empty()).then_some(req.attachments.clone()),
+            (!req.mentions.is_empty()).then_some(req.mentions.clone()),
+        ) {
+            Ok(entry) => entry,
+            Err(e) => {
+                if let Some(id) = &clientReqId {
+                    self.state.lock().abandonIdempotent(id);
+                }
+                return Err(TurnError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    e.to_string(),
+                ));
+            }
+        };
 
-        if let Some(clientReqId) = req.clientRequestId.clone()
-            && !clientReqId.trim().is_empty()
-        {
+        if let Some(id) = clientReqId {
             self.state
                 .lock()
-                .recordIdempotent(clientReqId, entry.id.clone(), entry.seq);
+                .completeIdempotent(&id, entry.id.clone(), entry.seq);
         }
 
         // 广播主人消息上屏（前端按 `clientRequestId` 合并乐观气泡并按 `seq` 排序）。
@@ -747,6 +790,7 @@ impl GroupRoom {
                         failedCount: 0,
                         repliedCount: 0,
                         replyToSeq: template.replyTo.seq,
+                        firstFailure: None,
                     },
                 );
             }
@@ -1052,17 +1096,26 @@ impl GroupRoom {
                 merged.push_str(prev.summary.trim());
                 merged.push('\n');
             }
-            // 本地确定性滚动摘要（零额外模型阻塞），保留最新关键结论与议题脉络。
-            let compact = truncatePreview(&transcript, 1500);
-            merged.push_str(&compact);
+            // 本地确定性滚动摘要（零额外模型阻塞）：新记录接在旧纪要后面，超长时丢最早的部分，保留最新的结论与议题脉络。
+            merged.push_str(&keepTail(&transcript, 1500));
             let record = RoomSummaryRecord {
                 upToSeq: latestSeq,
-                summary: truncatePreview(&merged, 2000),
+                summary: keepTail(&merged, 2000),
                 updatedAt: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             };
             let _ = room.writer.appendSummary(record);
         });
     }
+}
+
+/// 只保留末尾 `maxChars` 个字符，被截掉的开头用省略号标出。
+fn keepTail(text: &str, maxChars: usize) -> String {
+    let total = text.chars().count();
+    if total <= maxChars {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().skip(total - maxChars + 1).collect();
+    format!("…{tail}")
 }
 
 struct ResetFlag<'a>(&'a AtomicBool);
@@ -1196,11 +1249,20 @@ impl GroupRoomHub {
         }
     }
 
-    /// 改名或删消息前临时释放 `RoomLogWriter` 的独占写锁，避免与 `WorkAction::{Rename,Message}` 冲突。
-    pub fn releaseWriterForMutation(&self, groupFile: &str) {
-        if let Some(room) = self.rooms.lock().get(groupFile).cloned() {
+    /// 改名、删消息或归档前临时释放 `RoomLogWriter` 的独占写锁，避免与 `WorkAction::{Rename,Message,Archive}` 冲突。
+    /// 群聊还有成员在回复、排队或防抖等待时返回 409，不强关写者（否则成员落盘失败、已流式显示的回复凭空消失）。
+    pub fn releaseWriterForMutation(&self, groupFile: &str) -> Result<(), TurnError> {
+        let room = self.rooms.lock().get(groupFile).cloned();
+        if let Some(room) = room {
+            if room.state.lock().isAnyMemberActive() {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "群聊正在回复中，请先停止后再改名、删除消息或归档",
+                ));
+            }
             room.writer.forceClose();
         }
+        Ok(())
     }
 
     /// `DELETE /api/agent/message` 删除群消息后同步剔除防抖批次与队列并重载缓存（§5）。

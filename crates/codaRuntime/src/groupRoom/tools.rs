@@ -237,7 +237,8 @@ impl GroupRoomToolExecutor {
         };
 
         self.ctx.ownEntryIds.lock().insert(entryId.clone());
-        {
+        // 只登记显式回应别的消息（通常是自己队列里还没轮到的主人消息）；回应本轮触发本身不登记，免得同 seq 的新触发被误跳过。
+        if targetSeq != self.ctx.trigger.replyTo.seq {
             let mut st = self.ctx.room.state.lock();
             st.recordMidRepliedSeq(&self.ctx.memberFile, replyTo.seq);
         }

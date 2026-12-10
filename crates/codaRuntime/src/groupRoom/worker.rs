@@ -12,7 +12,7 @@ use super::{
     GroupRoom,
     gate::{GateOutput, NoReplyGate},
     mention::{buildGroupPeerEntries, formatGroupMembersBlock},
-    state::{ActiveMemberRun, MemberPhase, QueuedTrigger, TriggerSource},
+    state::{ActiveMemberRun, BroadcastFailure, MemberPhase, QueuedTrigger, TriggerSource},
     tools::{
         GroupRoomToolContext, GroupRoomToolExecutor, interruptGroupMemberDescriptor,
         replyInGroupDescriptor,
@@ -85,6 +85,12 @@ pub fn spawnMemberWorkerIfNeeded(room: Arc<GroupRoom>, memberFile: String) {
 
     tokio::spawn(async move {
         let _shutdownGuard = room.host.shutdownEnter();
+        // 回合 panic 时循环被展开跳出，靠这个守卫复位 `workerRunning` 并接着消费剩余队列；正常退出前在锁内解除。
+        let mut running = WorkerRunningGuard {
+            room: room.clone(),
+            memberFile: memberFile.clone(),
+            armed: true,
+        };
         loop {
             let nextTrigger = {
                 let mut st = room.state.lock();
@@ -92,15 +98,20 @@ pub fn spawnMemberWorkerIfNeeded(room: Arc<GroupRoom>, memberFile: String) {
                     if let Some(slot) = st.members.get_mut(&memberFile) {
                         slot.workerRunning = false;
                     }
+                    running.armed = false;
                     break;
                 }
                 let Some(slot) = st.members.get_mut(&memberFile) else {
+                    running.armed = false;
                     break;
                 };
                 match slot.queue.pop_front() {
                     Some(trigger) => {
-                        // 极简去重（§4.4.3）：若本成员刚发过 replyToSeq == trigger.seq 的 memberMidReply，直接跳过并结算配额与广播计数。
-                        if slot.midRepliedSeqs.remove(&trigger.replyTo.seq) {
+                        // 极简去重（§4.4.3）：本成员已用 `replyInGroup` 回应过这条还没轮到的主人消息，直接跳过并结算配额与广播计数。
+                        // 只对主人消息去重；同伴 `@`、打断与例行任务带的是新指令，不能因 seq 相同被吞掉。
+                        if matches!(trigger.source, TriggerSource::Owner { .. })
+                            && slot.midRepliedSeqs.remove(&trigger.replyTo.seq)
+                        {
                             drop(st);
                             room.recordBroadcastSkip(&trigger, &memberFile);
                             continue;
@@ -109,6 +120,7 @@ pub fn spawnMemberWorkerIfNeeded(room: Arc<GroupRoom>, memberFile: String) {
                     }
                     None => {
                         slot.workerRunning = false;
+                        running.armed = false;
                         break;
                     }
                 }
@@ -120,6 +132,25 @@ pub fn spawnMemberWorkerIfNeeded(room: Arc<GroupRoom>, memberFile: String) {
         room.broadcastMemberStates();
         room.maybeScheduleIdleSummary();
     });
+}
+
+struct WorkerRunningGuard {
+    room: Arc<GroupRoom>,
+    memberFile: String,
+    armed: bool,
+}
+
+impl Drop for WorkerRunningGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(slot) = self.room.state.lock().members.get_mut(&self.memberFile) {
+            slot.workerRunning = false;
+        }
+        spawnMemberWorkerIfNeeded(self.room.clone(), self.memberFile.clone());
+        self.room.broadcastMemberStates();
+    }
 }
 
 struct GroupCardSink {
@@ -731,11 +762,11 @@ impl GroupMemberDriverHost {
                     interruptedBy,
                 );
             }
-            self.room.recordBroadcastFailed(&self.trigger);
+            self.room.recordBroadcastFailed(&self.trigger, None);
             return;
         }
 
-        // 5. 运行错误
+        // 5. 运行错误：已在群里露面或被 `@` 时直接报错；未 `@` 群发交给整批收尾，全员都没回复才写出第一个错误。
         let errText = runErr.unwrap_or("成员回复失败").to_owned();
         if ackWritten || self.trigger.addressed {
             self.persistAndBroadcastMsg(
@@ -745,8 +776,21 @@ impl GroupMemberDriverHost {
                 toolsSnapshot,
                 None,
             );
+            self.room.recordBroadcastFailed(&self.trigger, None);
+        } else {
+            self.room.recordBroadcastFailed(
+                &self.trigger,
+                Some(BroadcastFailure {
+                    speaker: RoomSpeaker {
+                        file: self.memberFile.clone(),
+                        name: self.memberName.clone(),
+                        storeId: Some(self.memberStoreId.clone()),
+                    },
+                    runId: self.runId.clone(),
+                    message: errText,
+                }),
+            );
         }
-        self.room.recordBroadcastFailed(&self.trigger);
     }
 }
 
@@ -1025,7 +1069,7 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
             if mergedResend {
                 room.state.lock().refundCascade(&trigger.cascadeRootId, 1);
             } else {
-                room.recordBroadcastFailed(&trigger);
+                room.recordBroadcastFailed(&trigger, None);
             }
             return;
         }
@@ -1061,35 +1105,27 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
             room.state.lock().refundCascade(&trigger.cascadeRootId, 1);
             return;
         }
-        let msg = err.to_string();
-        if !cancel.is_cancelled() && trigger.addressed {
-            let errMsg = RoomMsgValue {
-                seq: 0,
-                kind: RoomMsgKind::MemberError,
-                runId: runId.clone(),
-                segmentId: format!("{runId}:0"),
-                speaker: RoomSpeaker {
-                    file: memberFile.clone(),
-                    name: memberName,
-                    storeId: Some(memberStoreId),
-                },
-                target: None,
-                interruptedBy: None,
-                replyTo: trigger.replyTo.clone(),
-                mentions: Vec::new(),
-                content: msg,
-                tainted: trigger.tainted,
-                cascadeRootId: trigger.cascadeRootId.clone(),
-                cascadeDepth: trigger.cascadeDepth,
-                modelFallback: None,
-                at: None,
-                tools: None,
-            };
-            if let Ok((entryId, written)) = room.writer.appendGroupMsg(errMsg) {
-                room.broadcastPersistedGroupMsg(&entryId, &written);
-            }
+        let speaker = RoomSpeaker {
+            file: memberFile.clone(),
+            name: memberName,
+            storeId: Some(memberStoreId),
+        };
+        let message = err.to_string();
+        if cancel.is_cancelled() {
+            room.recordBroadcastFailed(&trigger, None);
+        } else if trigger.addressed {
+            room.writeMemberError(&trigger, speaker, &runId, message);
+            room.recordBroadcastFailed(&trigger, None);
+        } else {
+            room.recordBroadcastFailed(
+                &trigger,
+                Some(BroadcastFailure {
+                    speaker,
+                    runId: runId.clone(),
+                    message,
+                }),
+            );
         }
-        room.recordBroadcastFailed(&trigger);
     }
 }
 
