@@ -248,7 +248,7 @@ import { readableFileAccept } from "@coda/contracts/documentFormats";
 import type { SlashActionItem, AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
-import { modelChoices } from "@/stores/settings";
+import { modelChoices, resolveModelChoice } from "@/stores/settings";
 import { supportsThinkingAdjustment } from "@/lib/thinkingLevel";
 import modelPopover from "@/components/modelPopover.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
@@ -300,7 +300,7 @@ const compact = scope.kind === "bot";
 const harnessSurface = scope.surface === "harness";
 const mobileChat = isMobile && compact;
 const selectedModelChoice = computed(() =>
-  modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)),
+  resolveModelChoice(readNodeModelId(selectedModel.value), modelChoices.value),
 );
 const thinkingLevelsForModel = computed(() => selectedModelChoice.value?.reasoningLevels);
 const showThinkingSlider = computed(() =>

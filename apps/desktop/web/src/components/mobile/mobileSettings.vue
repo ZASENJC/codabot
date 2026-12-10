@@ -15,13 +15,13 @@
               <template v-else>{{ initial }}</template>
             </span>
             <span class="rowText">
-              <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / XPeach）" }}</strong>
+              <strong>{{ account.user?.displayName || account.user?.username || "登录账号" }}</strong>
               <small v-if="account.user?.email">{{ account.user.email }}</small>
               <small v-else-if="!account.signedIn">已登录默认使用账号接力（仅限站点模型）；未登录可配对连接并使用自定义模型</small>
             </span>
             <icon-chevron-right :size="20" />
           </button>
-          <button v-if="account.signedIn" type="button" class="mobileRow" @click="emit('openPanel', 'account')"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span><icon-chevron-right :size="20" /></button>
+          <button v-if="account.signedIn" type="button" class="mobileRow" @click="emit('openPanel', 'account')"><span class="rowText">{{ quota ? "用量与账户" : "账号详情" }}</span><span v-if="quota" class="rowValue">{{ quota }}</span><icon-chevron-right :size="20" /></button>
         </div>
         <div v-else class="mobileGroup">
           <button type="button" class="mobileRow accountRow" @click="emit('connect')">
@@ -35,7 +35,7 @@
             </span>
             <icon-chevron-right :size="20" />
           </button>
-          <div v-if="account.signedIn" class="mobileRow"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span></div>
+          <div v-if="account.signedIn && quota" class="mobileRow"><span class="rowText">用量与账户</span><span class="rowValue">{{ quota }}</span></div>
         </div>
         <h2>连接与模型</h2>
         <div class="mobileGroup">
@@ -163,7 +163,7 @@ async function loadAccount() {
     failure.value = "";
     if (result.signedIn && result.tenant) {
       const entitlement = await readEntitlement(result.tenant);
-      if (current === generation) quota.value = entitlement?.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "未提供";
+      if (current === generation) quota.value = entitlement?.quota ? `${entitlement.quota.remaining} ${entitlement.quota.unit}` : "";
     } else {
       quota.value = "";
     }

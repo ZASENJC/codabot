@@ -44,9 +44,17 @@ export async function* readAgentEvents<T extends { type: string; message?: strin
         const event = JSON.parse(line) as T | Extract<AgentEvent, { type: "done" }>;
         if (event.type === "done") { yield event; return; }
         if (event.type === "error") {
-          // 错误码（如追加时回复已结束 ENDED）随错误带给调用方。
-          const code = (event as { code?: unknown }).code;
-          throw Object.assign(new Error(event.message), typeof code === "string" ? { code } : {});
+          // 错误码（如追加时回复已结束 ENDED）与免扣费标记随错误带给调用方。
+          const { code, noCharge } = event as { code?: unknown; noCharge?: unknown };
+          const base = event.message ?? "";
+          const text = noCharge === true && base && !base.includes("未扣费")
+            ? `${base}（本次未扣费，可重试）`
+            : base;
+          throw Object.assign(
+            new Error(text),
+            typeof code === "string" ? { code } : {},
+            noCharge === true ? { noCharge: true } : {},
+          );
         }
         yield event;
         signal.throwIfAborted();
@@ -269,7 +277,9 @@ export function createConversationStream(messages: Ref<AgentMessage[]>, options?
       ensureReply().receive(event as Extract<AgentEvent, { type: "text" | "thinking" | "tool" | "question" }>);
     } else if (event.type === "error") {
       ensureReply();
-      reply!.error = event.message;
+      reply!.error = event.noCharge === true && !event.message.includes("未扣费")
+        ? `${event.message}（本次未扣费，可重试）`
+        : event.message;
       finish();
     } else if (event.type === "done") {
       if (reply && event.cancelled) reply.cancelled = true;

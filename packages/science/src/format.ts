@@ -2,6 +2,19 @@ import { displayModelId } from "@coda/contracts/customModel";
 import type { RoundtableSeatMeta } from "./api";
 import type { ScienceModelOption } from "./host";
 
+const legacyUuidSuffixPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveScienceModel(modelId: string, byId: Map<string, ScienceModelOption>, models: readonly ScienceModelOption[]) {
+  const exact = byId.get(modelId);
+  if (exact) return exact;
+  if (!modelId || modelId.startsWith("custom:")) return undefined;
+  const at = modelId.lastIndexOf("@");
+  if (at <= 0 || at === modelId.length - 1 || !legacyUuidSuffixPattern.test(modelId.slice(at + 1))) return undefined;
+  const base = modelId.slice(0, at);
+  return models.find(item => !item.customProviderId && item.isPrimary === true && (item.upstreamModelId === base || item.id === base))
+    ?? models.find(item => !item.customProviderId && item.id === base);
+}
+
 // 站点同一模型在多个可用分组时各列一条（主分组沿用原模型 ID，其余分组各占一个 ID），名称相同；
 // 同名条目另给出所在分组以便区分，其余照旧只显示名称；列表里找不到的模型按模型 ID 显示（自定义供应商去掉前缀）。
 export function createModelLabeler(models: readonly ScienceModelOption[]) {
@@ -13,7 +26,7 @@ export function createModelLabeler(models: readonly ScienceModelOption[]) {
     return group && (labelCounts.get(model.label) ?? 0) > 1 ? group : "";
   };
   const describe = (modelId: string) => {
-    const model = byId.get(modelId);
+    const model = resolveScienceModel(modelId, byId, models);
     return model
       ? { known: true, name: model.label, group: groupOf(model) }
       : { known: false, name: displayModelId(modelId), group: "" };

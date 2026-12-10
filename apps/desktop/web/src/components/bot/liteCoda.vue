@@ -4,7 +4,7 @@
       <li v-if="error" class="notice" role="alert">{{ error }} <actionButton compactTouch @click="load">重试</actionButton></li>
       <li v-else-if="!loading && !items.length" class="notice intro">
         <botAvatar neutral size="var(--heroSize)" />
-        <p>我是 Coda Cloud，可以陪你聊天，也能生成图片、视频和音乐。生成结果保留 24 小时，请及时下载。</p>
+        <p>{{ availableModeOptions.length > 1 ? "我是 Coda Cloud，可以陪你聊天，也能生成图片、视频和音乐。生成结果保留 24 小时，请及时下载。" : "我是 Coda Cloud，可以随时陪你对话。" }}</p>
       </li>
       <li v-for="item in items" :key="item.requestId" class="entry">
         <div class="chatEntry user"><p class="chatDetail">{{ item.prompt }}</p></div>
@@ -37,8 +37,8 @@
       </li>
     </ol>
     <form class="composer" @submit.prevent="send">
-      <div class="modeRow">
-        <button v-for="option in modeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="mode = option.value">
+      <div v-if="availableModeOptions.length > 1" class="modeRow">
+        <button v-for="option in availableModeOptions" :key="option.value" type="button" class="modeChip" :class="{ on: mode === option.value }" :aria-pressed="mode === option.value" :disabled="sending" @click="mode = option.value">
           <component :is="option.icon" :size="14" aria-hidden="true" />{{ option.label }}
         </button>
       </div>
@@ -128,6 +128,16 @@ function formatMusicModelLabel(model: TextModel) {
   const tier = resolveMusicVersionTier(model.modelId);
   return tier && !model.label.includes(tier.shortLabel) ? `${model.label} · ${tier.shortLabel}` : model.label;
 }
+const availableModeOptions = computed(() => modeOptions.filter(option => {
+  if (option.value === "chat") return true;
+  if (option.value === "music") {
+    return mediaModels.value.some(model => model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate"));
+  }
+  return mediaModels.value.some(model => model.type === option.value);
+}));
+watch(availableModeOptions, list => {
+  if (!list.some(option => option.value === mode.value)) mode.value = "chat";
+}, { immediate: true });
 const modelChoices = computed<TextModel[]>(() => mode.value === "chat" ? textModels.value
   : mediaModels.value
     .filter(model => mode.value === "music" ? model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate") : model.type === mode.value)

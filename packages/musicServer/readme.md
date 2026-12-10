@@ -10,7 +10,7 @@
 | `@coda/music-server/lyricsAssets` | `./src/lyricsAssets.ts` | `lyricsAssetPath(asset)`，校验并定位日文歌词词典文件（支持 `CODA_LYRICS_ROOT` 覆盖） |
 | `@coda/music-server/catalog` | `./src/catalog.ts` | `createMusicCatalog(partner)`，结合 `@coda/music` 模型配置与伙伴目录投影可用音乐模型、档位与功能开关（另读 `CODA_BILIBILI_ENABLED`） |
 | `@coda/music-server/netease` | `./src/netease.ts` | `neteaseConfig()`、`searchNeteaseLyrics()`、`prepareNeteaseLyrics()`、`neteaseHttpError()`，按 `issuer + userId` 隔离作用域并清洗 LRC 时间戳与演职员行 |
-| `@coda/music-server/modelCatalog` | `./src/modelCatalog.ts` | `createCloudModelCatalog(env)`，核验 `CODA_SSO_ORIGIN` 签发方并校验 SSO 返回的 `modelSpec`，按分类顺序输出文本与媒体模型列表 |
+| `@coda/music-server/modelCatalog` | `./src/modelCatalog.ts` | `createCloudModelCatalog(env)`、`parseLegacyUuidModelId`、`resolveOnlineModelId`、`dedupAndSortGatewayModels`：核验 `CODA_SSO_ORIGIN` 签发方并校验 `modelSpec`，去重排序 `isPrimary` 主条目、内存回退旧 `<模型>@<UUID>` 并按分类顺序输出模型列表 |
 | `@coda/music-server/identity` | `./src/identity.ts` | `MusicIdentity` 接口定义，声明宿主需注入的 `ssoOrigin`、安全出站 `fetchRequest`、租户判定、会话实时核验与权益读取方法 |
 | `@coda/music-server/bilibili` | `./src/bilibili.ts` | `resolveBilibiliVideo()`、`readBilibiliAudio()`，配合 `./src/outbound.ts`（域名白名单、DNS 解析校验与私网/Loopback SSRF 阻断）和 `./src/bilibiliMp4.ts`（分片 AAC 重封装为 M4A）提取公开视频音频 |
 | `@coda/music-server/partner` | `./src/partner.ts` | `createMusicPartner(identity)`，Rust 新后端不迁移 `/api/sso/music/*`，统一对外返回未配置并拒绝发起音乐伙伴连接 |
