@@ -51,6 +51,26 @@ pub(crate) struct TransferInfo {
     pub started: Instant,
 }
 
+/// 保证传输进度指示在正常结束、出错、超时或 future 被取消丢弃时必定清空并通知界面。
+pub(crate) struct TransferGuard<'a>(&'a Arc<Runtime>);
+
+impl<'a> TransferGuard<'a> {
+    pub(crate) fn start(rt: &'a Arc<Runtime>, info: TransferInfo) -> Self {
+        rt.st.lock().transfer = Some(info);
+        rt.emit();
+        Self(rt)
+    }
+}
+
+impl Drop for TransferGuard<'_> {
+    fn drop(&mut self) {
+        let cleared = self.0.st.lock().transfer.take().is_some();
+        if cleared {
+            self.0.emit();
+        }
+    }
+}
+
 pub(crate) struct RtState {
     pub state: SyncState,
     pub pause: Option<SyncPause>,

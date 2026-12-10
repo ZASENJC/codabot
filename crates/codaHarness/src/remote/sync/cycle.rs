@@ -13,7 +13,7 @@ use super::model::{Entry, EntryKind, nowMs};
 use super::names::findCollisions;
 use super::pack::{Progress, PullEnv, PullItem, pullItems};
 use super::remoteScan::{hashPaths, scanRemote, statPaths};
-use super::runtime::{Incoming, Runtime, TransferInfo, changeKind, kindText};
+use super::runtime::{Incoming, Runtime, TransferGuard, TransferInfo, changeKind, kindText};
 use super::trash::LocalTrash;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -482,8 +482,7 @@ async fn applyPulls(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str
     let ctx = Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), base: BaseStore::new(&rt.dir), caseInsensitive, windows: cfg!(windows) });
     let progress = Arc::new(Progress::default());
     let bytes: u64 = pulls.iter().map(|p| p.entry.size).sum();
-    rt.st.lock().transfer = Some(TransferInfo { direction: SyncDirection::Pull, files: pulls.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
-    rt.emit();
+    let _transfer = TransferGuard::start(rt, TransferInfo { direction: SyncDirection::Pull, files: pulls.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
     let env = PullEnv { hub, hostId, root, ctx: ctx.clone(), tools: localTools, progress: &progress };
     let results = pullItems(&env, pulls.clone()).await;
     let mut applied = collect(rt, &pulls, results);
@@ -494,7 +493,7 @@ async fn applyPulls(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str
     applyDeletes(rt, &ctx, &plan.deletes, &mut applied).await;
     let trashCtx = ctx.clone();
     let _ = tokio::task::spawn_blocking(move || trashCtx.trash.finish()).await;
-    rt.st.lock().transfer = None;
+    drop(_transfer);
     Ok(applied)
 }
 

@@ -10,12 +10,54 @@ use super::model::{EntryKind, nowMs};
 use super::pack::Progress;
 use super::push::{PushEnv, PushItem, pushItems};
 use super::remoteScan::{hashPaths, statPaths};
-use super::runtime::{Runtime, TransferInfo};
+use super::runtime::{Runtime, TransferGuard, TransferInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const handoffDefault: Duration = Duration::from_secs(180);
+const handoffMinMs: u64 = 1000;
+
+/// 保证同步交接在正常返回、出错、超时或 future 被取消丢弃时都复位占用状态并唤醒检测循环。
+struct HandoffGuard<'a> {
+    rt: &'a Arc<Runtime>,
+    completed: bool,
+}
+
+impl<'a> HandoffGuard<'a> {
+    fn acquire(rt: &'a Arc<Runtime>) -> Result<Self, RemoteError> {
+        let mut st = rt.st.lock();
+        if st.handoffBusy {
+            return Err(syncBusy());
+        }
+        st.handoffBusy = true;
+        Ok(Self { rt, completed: false })
+    }
+}
+
+impl Drop for HandoffGuard<'_> {
+    fn drop(&mut self) {
+        let resetState = {
+            let mut st = self.rt.st.lock();
+            st.handoffBusy = false;
+            if matches!(st.state, SyncState::Syncing | SyncState::Initializing) && st.pause.is_none() {
+                st.state = SyncState::Idle;
+                true
+            } else {
+                false
+            }
+        };
+        if self.completed {
+            self.rt.wake.notify_one();
+        } else {
+            // 超时或 future 被丢弃时，内层 `runCycle` 可能已取出脏集合，补一次全量标记再唤醒检测循环
+            self.rt.requestFull();
+        }
+        if resetState {
+            self.rt.emit();
+        }
+    }
+}
 
 pub(crate) fn syncPaused() -> RemoteError {
     RemoteError::conflict("SYNC_PAUSED", "同步已停止，或在等主人确认（改动过多、分支切换），请先在同步提示里处理")
@@ -54,11 +96,10 @@ pub(crate) async fn pushPending(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reason:
     let tools = toolsFor(hub, &b.hostId).await?;
     let progress = Arc::new(Progress::default());
     let bytes: u64 = files.iter().map(|f| f.entry.size).sum();
-    rt.st.lock().transfer = Some(TransferInfo { direction: SyncDirection::Push, files: files.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
-    rt.emit();
+    let _transfer = TransferGuard::start(rt, TransferInfo { direction: SyncDirection::Push, files: files.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
     let env = PushEnv { hub, hostId: &b.hostId, root: &b.remotePath, localRoot: root.clone(), bindingId: &rt.id, tools, progress: &progress, reason };
     let result = pushItems(&env, files.clone(), deletes.clone()).await;
-    rt.st.lock().transfer = None;
+    drop(_transfer);
     result?;
     let verified = settlePushed(hub, rt, &b.hostId, &b.remotePath, &done, &files, &deletes).await?;
     Ok(PushReport { pushed: done.len() as u32, verified })
@@ -130,23 +171,22 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
 /// 手动同步（`to: remote` 默认）：暂停检测 → 拉齐远端（先过熔断检查）→ 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复检测。
 pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest) -> Result<SyncHandoffResult, RemoteError> {
     let started = Instant::now();
-    let timeout = request.timeoutMs.map_or(handoffDefault, Duration::from_millis);
+    let timeout = request.timeoutMs.map_or(handoffDefault, |ms| Duration::from_millis(ms.max(handoffMinMs)));
     if rt.isPaused() {
         return Err(syncPaused());
     }
-    {
-        let mut st = rt.st.lock();
-        if st.handoffBusy {
-            return Err(syncBusy());
-        }
-        st.handoffBusy = true;
-    }
+    let mut guard = HandoffGuard::acquire(rt)?;
     let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote))).await;
-    rt.st.lock().handoffBusy = false;
-    rt.wake.notify_one();
     let mut result = match outcome {
-        Ok(r) => r?,
-        Err(_) => return Err(RemoteError::new(504, None, "同步超时")),
+        Ok(r) => {
+            guard.completed = true;
+            drop(guard);
+            r?
+        }
+        Err(_) => {
+            drop(guard);
+            return Err(RemoteError::new(504, None, "同步超时"));
+        }
     };
     result.durationMs = started.elapsed().as_millis() as u64;
     Ok(result)
