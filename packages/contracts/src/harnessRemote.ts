@@ -1341,6 +1341,7 @@ export type HarnessToolkitGrantIssued = {
 export type HarnessRemoteErrorCode =
   | "HOST_NOT_FOUND"
   | "HOST_ALIAS_EXISTS"
+  | "HOST_HAS_BINDINGS"
   | "HOST_KEY_CHANGED"
   | "AUTH_FAILED"
   | "AUTH_UNAVAILABLE"

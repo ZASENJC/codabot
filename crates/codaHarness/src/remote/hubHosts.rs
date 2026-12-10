@@ -38,6 +38,9 @@ impl RemoteHub {
     pub async fn deleteHost(&self, hostId: &str) -> Result<(), RemoteError> {
         self.hosts.get(hostId).await?;
         self.hosts.ensureNotJump(hostId).await?;
+        if self.sync.store.all().iter().any(|b| b.hostId == hostId) || !self.sync.forHost(hostId).is_empty() {
+            return Err(RemoteError::conflict("HOST_HAS_BINDINGS", "该主机仍有工作树同步绑定，请先删除对应同步绑定后再删除主机"));
+        }
         self.connections.disconnect(hostId).await;
         self.hosts.delete(hostId).await?;
         self.connections.forget(hostId);
