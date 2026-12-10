@@ -1,5 +1,4 @@
-//! Coda 协作 13 项工具的描述符与 JSON Schema（与 `utils/bot/collab.ts` 对齐）。
-use super::super::groupBus::{groupTurnLimitsMaxWaitSeconds, groupTurnLimitsWaitSeconds};
+//! Coda 协作工具的描述符与 JSON Schema。
 use crate::routes::bot::registry::{botAvatarIds, maxGroupMembers, maxPersonaLength};
 use serde_json::{Value, json};
 
@@ -48,17 +47,12 @@ pub(super) fn readBotChatDescriptor() -> Value {
     })
 }
 
-pub(super) fn messageBotDescriptor(isGroupHost: bool) -> Value {
-    let description = if isGroupHost {
-        "Hand the owner's message or task to a group member (bot accepts a member name or file; an unmatched name prompts the owner to pick from the member list) and return its reply text once it answers. The reply is shown directly in the group. Multiple calls in one step run members concurrently, and they can message each other in the group."
-    } else {
-        "Message another Coda to ask for its help (bot accepts the Coda name the owner used, or a file; an unmatched or duplicate name lists all Codas in the chat for the owner to pick) and return its reply text once it answers. The other Coda keeps this message in its own conversation."
-    };
+pub(super) fn messageBotDescriptor() -> Value {
     json!({
         "name": "messageBot",
         "label": "发消息给 Coda",
-        "description": description,
-        "executionMode": if isGroupHost { "parallel" } else { "sequential" },
+        "description": "Message another Coda to ask for its help (bot accepts the Coda name the owner used, or a file; an unmatched or duplicate name lists all Codas in the chat for the owner to pick) and return its reply text once it answers. The other Coda keeps this message in its own conversation.",
+        "executionMode": "sequential",
         "parameters": {
             "type": "object",
             "properties": {
@@ -76,55 +70,6 @@ pub(super) fn messageBotDescriptor(isGroupHost: bool) -> Value {
                 }
             },
             "required": ["bot", "message"],
-            "additionalProperties": false
-        }
-    })
-}
-
-pub(super) fn postToGroupDescriptor() -> Value {
-    json!({
-        "name": "postToGroup",
-        "label": "群里发言",
-        "description": "Post in the group chat and deliver it live to the other running members of this collaboration: busy members receive it before their next step, waiting members are woken immediately. Use it to hand off interim results, sync progress, ask questions or give review notes.",
-        "executionMode": "sequential",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1000,
-                    "description": "Group message: interim results, progress, questions or review notes. For long content, write it to shared/ and post the path"
-                },
-                "to": {
-                    "type": "array",
-                    "maxItems": 12,
-                    "items": { "type": "string", "pattern": "^[\\w-]+\\.jsonl$" },
-                    "description": "Member files to @, taken from the group members listed in the prompt. Omit to deliver to all other running members of this collaboration; pass an empty array to show in the group only without delivering (e.g. replying to the owner)"
-                }
-            },
-            "required": ["content"],
-            "additionalProperties": false
-        }
-    })
-}
-
-pub(super) fn waitGroupDescriptor() -> Value {
-    json!({
-        "name": "waitGroup",
-        "label": "等群消息",
-        "description": "Wait for group messages sent to you by other members of this collaboration. Returns on a message, when all others have finished, when everyone is waiting, or on timeout.",
-        "executionMode": "sequential",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "seconds": {
-                    "type": "integer",
-                    "minimum": 10,
-                    "maximum": groupTurnLimitsMaxWaitSeconds,
-                    "description": format!("Maximum seconds to wait, default {groupTurnLimitsWaitSeconds}")
-                }
-            },
             "additionalProperties": false
         }
     })

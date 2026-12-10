@@ -16,6 +16,7 @@ use crate::{
     delegation::background::{BackgroundRequest, BackgroundTurn, CloudRelay, Relay, RelayKind},
     desktop::DesktopHost,
     dispatch::NativeDispatch,
+    groupRoom::state::TriggerAuthority,
     policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
     turn::TurnError,
 };
@@ -268,16 +269,10 @@ struct GrantResume<'a> {
     note: &'a str,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn runTimerBackground(
-    host: &Arc<DesktopHost>,
-    dispatch: &Arc<NativeDispatch>,
+/// 例行任务触发前的接力账号核验（单聊与群聊同一份）：经接力保存的任务须与电脑当前登录的账号一致。
+async fn checkRelayAccount(
     account: Option<&DesktopAccountAuthority>,
-    file: &str,
-    id: &str,
     timer: &BotTimer,
-    lastRunAt: &str,
-    resume: Option<GrantResume<'_>>,
 ) -> Result<(), FireFailure> {
     if let Some(ref relay) = timer.cloudRelay {
         let Some(acc) = account else {
@@ -305,9 +300,17 @@ async fn runTimerBackground(
             });
         }
     }
+    Ok(())
+}
 
+/// 单聊例行任务：核验后经内置策略构造任务正文（群聊由成员回合按群聊模板另行包装，不走这一层）。
+async fn timerPreflight(
+    account: Option<&DesktopAccountAuthority>,
+    timer: &BotTimer,
+) -> Result<String, FireFailure> {
+    checkRelayAccount(account, timer).await?;
     let timerClone = timer.clone();
-    let prompt = tokio::task::spawn_blocking(move || formatTimerPromptViaPolicy(&timerClone))
+    tokio::task::spawn_blocking(move || formatTimerPromptViaPolicy(&timerClone))
         .await
         .map_err(|_| FireFailure {
             busy: false,
@@ -316,7 +319,21 @@ async fn runTimerBackground(
         .map_err(|e| FireFailure {
             busy: false,
             message: e.message,
-        })?;
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn runTimerBackground(
+    host: &Arc<DesktopHost>,
+    dispatch: &Arc<NativeDispatch>,
+    account: Option<&DesktopAccountAuthority>,
+    file: &str,
+    id: &str,
+    timer: &BotTimer,
+    lastRunAt: &str,
+    resume: Option<GrantResume<'_>>,
+) -> Result<(), FireFailure> {
+    let prompt = timerPreflight(account, timer).await?;
 
     // 旧任务缺少 restricted 记录时按来源判定：非本机创建的任务按受限设备处理，不能借例行任务升级为完整工具。
     let restricted = timer.restricted.unwrap_or(!timer.localClient);
@@ -433,6 +450,36 @@ async fn runTimerBackground(
     Ok(())
 }
 
+/// 群聊例行任务：与单聊相同的接力账号核验与受限判定，再投递进群聊房间。
+/// 正文只用主人写的原文，由成员回合套群聊模板（含 `[NO_REPLY]` 约定），不再叠一层单聊的例行任务指令。
+async fn deliverGroupTimer(
+    host: &Arc<DesktopHost>,
+    account: Option<&DesktopAccountAuthority>,
+    file: &str,
+    id: &str,
+    timer: &BotTimer,
+) -> Result<(), FireFailure> {
+    checkRelayAccount(account, timer).await?;
+    // 旧任务缺少 restricted 记录时按来源判定，与单聊路径一致：非本机创建的任务按受限设备处理。
+    let restricted = timer.restricted.unwrap_or(!timer.localClient);
+    host.groupRooms()
+        .getOrOpen(file)
+        .and_then(|room| {
+            room.deliverTimer(
+                id.to_owned(),
+                timer.title.clone(),
+                matches!(timer.schedule, BotSchedule::Interval { .. }),
+                timer.prompt.clone(),
+                TriggerAuthority::timer(timer.localClient, restricted),
+            )
+        })
+        .map(|_| ())
+        .map_err(|err| FireFailure {
+            busy: err.status == StatusCode::CONFLICT || err.status == StatusCode::TOO_MANY_REQUESTS,
+            message: err.message,
+        })
+}
+
 async fn fireTimer(
     store: &Arc<BotRegistryStore>,
     host: &Arc<DesktopHost>,
@@ -479,9 +526,13 @@ async fn fireTimer(
     }
     let (timer, lastRunAt) = claimed;
     tracing::info!(timer = id, "例行任务触发");
-    if let Err(err) =
+    // D8：群聊例行任务直接投递进 GroupRoom（绕过防抖，按 @ 直达或全员自决，使用成员自身模型，无 askUser）。
+    let result = if host.isGroupBotFile(file) {
+        deliverGroupTimer(host, account, file, id, &timer).await
+    } else {
         runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt, None).await
-    {
+    };
+    if let Err(err) = result {
         tracing::warn!(timer = id, busy = err.busy, "例行任务未能执行：{}", err.message);
         let storePatch = store.clone();
         let filePatch = file.to_owned();

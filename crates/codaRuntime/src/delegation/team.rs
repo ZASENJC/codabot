@@ -47,6 +47,8 @@ const excluded: &[&str] = &[
     "listBots",
     "readBotChat",
     "messageBot",
+    "replyInGroup",
+    "interruptGroupMember",
     "copyBotFile",
     "routine",
     "listAppOperations",

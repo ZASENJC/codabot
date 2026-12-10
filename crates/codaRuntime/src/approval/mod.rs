@@ -232,20 +232,22 @@ struct State {
     remoteOrigin: bool,
     /// 本回合内主人是否在授权卡上拒绝或跳过过授权。
     ownerDenied: bool,
-    /// 本回合读到的本机内容指纹，供外传闸门比对。
-    local: guard::Fingerprints,
+    /// 本回合读到的本机内容指纹，供外传闸门比对；群聊并发成员可共享同一份 `Arc<Mutex<...>>`。
+    local: Arc<Mutex<guard::Fingerprints>>,
     /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
     gateLock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// 新建回合时的安全护栏初始状态（污点标记、远端发起标记与本机内容指纹），
-/// 供分叉子回合继承父回合状态、持久化会话目标（sessionGoal）等场景统一复用。
+/// 供分叉子回合继承父回合状态、持久化会话目标（sessionGoal）及群聊同房间并发指纹共享复用。
 #[derive(Clone, Default)]
 pub struct InitialTurnGuard {
     pub tainted: bool,
     /// 回合由远端发起（远程联调来信）：完全访问模式下污点确认照常逐次弹卡。
     pub remoteOrigin: bool,
     pub localFingerprints: Option<LocalFingerprints>,
+    /// 共享本机内容指纹表（如群聊同房间并发成员实时互通外传指纹）。
+    pub sharedLocalFingerprints: Option<Arc<Mutex<LocalFingerprints>>>,
 }
 
 impl InitialTurnGuard {
@@ -254,6 +256,7 @@ impl InitialTurnGuard {
             tainted,
             remoteOrigin: false,
             localFingerprints: None,
+            sharedLocalFingerprints: None,
         }
     }
 
@@ -263,6 +266,20 @@ impl InitialTurnGuard {
             tainted: true,
             remoteOrigin: true,
             localFingerprints: None,
+            sharedLocalFingerprints: None,
+        }
+    }
+
+    /// 绑定共享本机内容指纹表，供群聊多成员实时互通外传闸门指纹。
+    pub fn withSharedFingerprints(
+        tainted: bool,
+        shared: Arc<Mutex<LocalFingerprints>>,
+    ) -> Self {
+        Self {
+            tainted,
+            remoteOrigin: false,
+            localFingerprints: None,
+            sharedLocalFingerprints: Some(shared),
         }
     }
 }
@@ -410,6 +427,14 @@ impl TurnApproval {
         let standing = options
             .standing
             .filter(|_| question.is_none() && ownerAccess && backgroundOwner);
+        let local = options
+            .initialGuard
+            .sharedLocalFingerprints
+            .unwrap_or_else(|| {
+                Arc::new(Mutex::new(
+                    options.initialGuard.localFingerprints.unwrap_or_default(),
+                ))
+            });
         Self {
             target: options.target,
             host: options.host,
@@ -425,7 +450,7 @@ impl TurnApproval {
                 words,
                 tainted: options.initialGuard.tainted,
                 remoteOrigin: options.initialGuard.remoteOrigin,
-                local: options.initialGuard.localFingerprints.unwrap_or_default(),
+                local,
                 ..State::default()
             })),
         }
@@ -436,6 +461,11 @@ impl TurnApproval {
         if self.intent && !text.is_empty() {
             self.state.lock().words.push(text.to_owned());
         }
+    }
+
+    /// 手动标记本回合带污点（例如成员被带污点群消息或 `interruptGroupMember` 唤醒）。
+    pub fn markTainted(&self) {
+        self.state.lock().tainted = true;
     }
 
     /// 回合结束：未消费的许可作废，之后的审查与迟到的执行一律拒绝。
@@ -941,12 +971,14 @@ pub struct TurnGuard {
 impl TurnGuard {
     /// 待发往远端或网页的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
     pub fn localContentHits(&self, text: &str) -> Vec<String> {
-        self.state.lock().local.hits(text)
+        let local = self.state.lock().local.clone();
+        local.lock().hits(text)
     }
 
     /// 待访问的网页地址中疑似包含本回合读取的高精度本机凭据：返回疑似来源标签，无命中为空。
     pub fn localUrlCredentialHits(&self, url: &str) -> Vec<String> {
-        self.state.lock().local.highPrecisionUrlHits(url)
+        let local = self.state.lock().local.clone();
+        local.lock().highPrecisionUrlHits(url)
     }
 }
 
@@ -998,11 +1030,16 @@ impl ApprovedCall {
     }
     /// 导出当前回合的安全护栏快照（污点状态与本机内容指纹的独立副本），供派生回合注入初值。
     pub fn guardSnapshot(&self) -> InitialTurnGuard {
-        let state = self.state.lock();
+        let (tainted, remoteOrigin, local) = {
+            let state = self.state.lock();
+            (state.tainted, state.remoteOrigin, state.local.clone())
+        };
+        let snapshot = local.lock();
         InitialTurnGuard {
-            tainted: state.tainted,
-            remoteOrigin: state.remoteOrigin,
-            localFingerprints: (!state.local.isEmpty()).then(|| state.local.clone()),
+            tainted,
+            remoteOrigin,
+            localFingerprints: (!snapshot.isEmpty()).then(|| snapshot.clone()),
+            sharedLocalFingerprints: None,
         }
     }
     /// 当前回合是否具备非受限的主人上下文权限（排除受限配对设备、非主人发送者与纯聊天模式）。
@@ -1082,9 +1119,10 @@ impl ApprovedCall {
         if prints.is_empty() && highPrints.is_empty() {
             return;
         }
-        let mut state = self.state.lock();
-        state.local.record(&label, prints);
-        state.local.recordHighPrecision(&label, highPrints);
+        let local = self.state.lock().local.clone();
+        let mut local = local.lock();
+        local.record(&label, prints);
+        local.recordHighPrecision(&label, highPrints);
     }
 
     /// 结果文字与结构化详情统一脱敏；模型改参说明随对应许可返回。

@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod windows;
 
+use crate::cursor::CursorSnapshot;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,11 @@ pub trait ScreenCapturer: Send {
     fn height(&self) -> u32;
     fn backendName(&self) -> &'static str;
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String>;
+    /// 切换光标分离；与当前值相同时不做任何事。切换后下一次 nextFrame 必须产出一帧（即使桌面未变），
+    /// 并清空「上次已上报的光标状态」，使 takeCursorUpdate 立即返回当前状态。
+    fn setCursorSeparated(&mut self, separated: bool);
+    /// 仅在分离模式下、且光标状态与上次返回值不同（按 CursorSnapshot::sameAs 判断）时返回 Some。
+    fn takeCursorUpdate(&mut self) -> Option<CursorSnapshot>;
 }
 
 pub fn initProcessDpiAwareness() {

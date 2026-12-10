@@ -1,5 +1,5 @@
 use super::*;
-use crate::delegation::background::{BackgroundRequest, BackgroundTurn, RelayKind};
+use crate::delegation::background::{BackgroundRequest, BackgroundTurn};
 
 fn threadMatches(turn: &BackgroundTurn) -> bool {
     if turn.restricted {
@@ -23,19 +23,6 @@ fn threadMatches(turn: &BackgroundTurn) -> bool {
                 .and_then(|s| s.strip_suffix(".jsonl"))
                 .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()));
     }
-    if turn.relay.kind == RelayKind::Group {
-        return turn
-            .relay
-            .file
-            .as_deref()
-            .and_then(|name| name.strip_suffix(".jsonl"))
-            .filter(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            })
-            .is_some_and(|group| turn.thread == format!("groups/{group}/{}", turn.file));
-    }
     turn.thread == turn.file
 }
 impl Turns {
@@ -46,46 +33,6 @@ impl Turns {
     ) -> Response {
         let turn = match request {
             BackgroundRequest::Run(turn) => *turn,
-            BackgroundRequest::GroupStatus {
-                thread,
-                session,
-                run,
-                data,
-            } => {
-                let active = self.runs.lock().unwrap().get(&Key::bot(&thread)).cloned();
-                let Some(active) = active.filter(|a| !a.ending.is_cancelled()) else {
-                    return context.error(TurnError::ended());
-                };
-                return match active.execution.groupStatus(&session, &run, &data) {
-                    Ok(()) => Json(json!({"code":200,"data":null})).into_response(),
-                    Err(e) => context.error(e),
-                };
-            }
-            BackgroundRequest::GroupPost {
-                requestId,
-                thread,
-                text,
-                details,
-            } => {
-                let active = self.runs.lock().unwrap().get(&Key::bot(&thread)).cloned();
-                if !thread.starts_with("groups/") || text.trim().is_empty() || text.len() > 131072 {
-                    return context.error(TurnError::bad("群消息无效"));
-                }
-                let Some(active) = active.filter(|r| r.backgroundId == Some(requestId)) else {
-                    return context.error(crate::steering::relayBusy());
-                };
-                let _lock = active.admission.lock().await;
-                if active.ending.is_cancelled() || active.signals.cancelled.is_cancelled() {
-                    return context.error(TurnError::ended());
-                }
-                let Some(queue) = active.execution.steering() else {
-                    return context.error(crate::steering::relayBusy());
-                };
-                return match queue.groupPost(text, details).await {
-                    Ok(()) => Json(json!({"code":200,"data":null})).into_response(),
-                    Err(e) => context.error(e),
-                };
-            }
             BackgroundRequest::Cancel { requestId } => {
                 if let Some(p) = self.pending.lock().unwrap().get(&requestId) {
                     p.signals.stop();

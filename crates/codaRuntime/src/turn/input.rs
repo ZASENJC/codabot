@@ -22,7 +22,6 @@ pub struct TurnInput {
     pub append: bool,
     #[serde(default)]
     pub stop: bool,
-    pub directTo: Option<String>,
     #[serde(skip)]
     pub goal: Option<crate::goal::GoalTurnInput>,
     /// Work 回合来自 Harness 页面；是否开放本机终端仍由 `Profile::hasHarnessShell` 按来源判定。
@@ -48,7 +47,7 @@ impl TurnInput {
         let fields = value.as_object_mut().ok_or_else(invalid)?;
         // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
         let allowed = match entry {
-            Entry::Bot => &["clientRequestId", "append", "stop", "directTo", "goal"][..],
+            Entry::Bot => &["clientRequestId", "append", "stop", "goal"][..],
             Entry::Work => &["directory", "canvas", "harness", "linkMessageId", "goal", "stop"][..],
         };
         fields.retain(|name, _| {
@@ -78,7 +77,6 @@ impl TurnInput {
         let mut input: Self = serde_json::from_value(value).map_err(|_| invalid())?;
         input.goal = goal;
         if input.sessionFile.as_deref().is_some_and(|s| !validFile(s))
-            || input.directTo.as_deref().is_some_and(|s| !validFile(s))
             || (entry == Entry::Bot && input.sessionFile.is_none())
             || (entry == Entry::Work
                 && (input.directory.as_deref().is_none_or(str::is_empty)
@@ -122,13 +120,9 @@ impl TurnInput {
         }
         let trimmedPrompt = input.prompt.as_deref().unwrap_or("").trim().to_owned();
         if let Some(goalInput) = &input.goal {
-            if input.stop
-                || input.append
-                || input.resendFrom.is_some()
-                || input.directTo.is_some()
-            {
+            if input.stop || input.append || input.resendFrom.is_some() {
                 return Err(TurnError::bad(
-                    "会话目标请求不能与停止、追加、重发或单独传话同时使用",
+                    "会话目标请求不能与停止、追加或重发同时使用",
                 ));
             }
             if matches!(goalInput, crate::goal::GoalTurnInput::Start { .. }) {

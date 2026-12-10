@@ -6,6 +6,7 @@ mod legacy;
 mod native;
 mod pending;
 mod resend;
+pub mod roomMessage;
 mod storage;
 pub mod work;
 
@@ -269,6 +270,13 @@ impl History {
     pub fn appendHost(&mut self, body: Value) -> Result<String> {
         let row = self.hostEntry(body, self.leaf())?;
         self.appendLine(&row.to_string(), self.reserved())
+    }
+
+    /// 活跃 `RoomLog` 单行快速追加：保留单行转换、128 MiB 上限、`SessionFile::push` 实时校验与原子落盘，
+    /// 仅跳过 O(N) 全树 `legacy::audit` 复查（见 `botGroupChatDesign` §4.1）。
+    pub(crate) fn appendHostFast(&mut self, body: Value) -> Result<String> {
+        let row = self.hostEntry(body, self.leaf())?;
+        self.appendLineInner(&row.to_string(), self.reserved(), false)
     }
 
     /// 供内存批量建档（如分叉快照）使用的 O(N) 追加：保留单行转换、128 MiB 上限与
