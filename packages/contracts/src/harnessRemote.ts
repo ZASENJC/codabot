@@ -202,6 +202,8 @@ export interface HarnessRemoteTerminal {
   workDir?: string;
   /** 与 `workDir` 同一条记录里的 git 分支（Codex 只在会话开头记录，可能缺省）。 */
   workBranch?: string;
+  /** CLI Agent 当前所在的会话 id（Claude Code / `agy` 已定位到的会话记录）；`/clear`、`/new`、`/resume` 换会话后随之变化，中栏据此重读会话索引。 */
+  agentSessionId?: string;
   agent: HarnessRemoteAgent;
   control: HarnessRemoteControl;
   openedBy: HarnessRemoteOpenedBy;
@@ -1579,7 +1581,7 @@ export interface HarnessCcSession {
   /** 最近一次新建或续接时选的模型与思考强度。 */
   model?: string;
   effort?: string;
-  /** `/clear` 换文件后最新的 CC 会话 id（续接与读历史用它）。 */
+  /** 实际会话 id 与 `sessionId` 不同时的实际 id（续接与读历史用它）：`agy` 新建后首条消息生成的真实 UUID，或旧版本 `/clear` 后记下的最新 id。 */
   lastSessionId?: string;
   /** 是否已确认存在可读对话历史（新建尚未发消息时为 `false`，旧索引缺省）。 */
   hasHistory?: boolean;
@@ -1610,7 +1612,7 @@ export interface HarnessCcCreate {
 /** `PATCH /cc/sessions/:sessionId`。 */
 export interface HarnessCcPatch {
   title?: string;
-  /** `/clear` 换文件后的最新 CC 会话 id。 */
+  /** 实际会话 id（兼容旧前端；现由后端在定位会话记录时自行维护）。 */
   lastSessionId?: string;
   /** 受管 tmux 会话已不在远端：清掉会话名，之后不再自动接回（会话仍留在历史里）。 */
   ended?: boolean;
