@@ -12,6 +12,8 @@ use std::time::Duration;
 
 /// 上传文件的保留时长（分钟）。
 const uploadKeepMinutes: u32 = 24 * 60;
+/// 推回暂存批目录的保留时长（分钟）。
+const stageKeepMinutes: u32 = 24 * 60;
 /// 普通终端（键为终端 id）的上传目录在本机已无对应终端时，需闲置这么久才算孤儿：
 /// 其他电脑上的普通终端本机无从知晓，不能一见到就删（tmux 会话名在共享的受管 server 上可查，不受此限）。
 const plainOrphanMinutes: u32 = 6 * 60;
@@ -50,12 +52,13 @@ pub(super) async fn resolveRoot(hub: &RemoteHub, hostId: &str) -> Result<String,
     Ok(root)
 }
 
-/// 清扫脚本：删除没有存活会话对应的上传目录、过期上传文件与过期回收内容。
+/// 清扫脚本：删除没有存活会话对应的上传目录、过期上传文件、过期回收内容与过期推回暂存批次。
 fn sweepScript(root: &str, liveKeys: &[String]) -> String {
     let live: Vec<&str> = liveKeys.iter().map(String::as_str).filter(|k| validUploadKey(k)).collect();
     format!(
         r#"R={root}
 case "$R" in /*) ;; *) exit 1;; esac
+realR=$(cd -P -- "$R" 2>/dev/null && pwd -P) || realR="$R"
 LIVE=" {live} "
 if [ -d "$R/uploads" ]; then
   out=$({tmux} list-sessions -F '#{{session_name}}' 2>&1); rc=$?
@@ -82,12 +85,21 @@ fi
 if [ -d "$R/agent" ]; then
   find "$R/agent" -mindepth 1 -maxdepth 1 -mtime +{agentDays} -exec rm -rf -- {{}} + 2>/dev/null
 fi
+if [ -d "$R/sync" ] && [ ! -L "$R/sync" ]; then
+  for d in "$R"/sync/*/stage; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "${{d%/stage}}" ] || continue
+    real=$(cd -P -- "$d" 2>/dev/null && pwd -P) || continue
+    case "$real" in "$realR"/*) ;; *) continue;; esac
+    find "$d" -mindepth 1 -maxdepth 1 -mmin +{stageMin} -exec rm -rf -- {{}} + 2>/dev/null
+  done
+fi
 exit 0
 "#,
         root = shellQuote(root),
         live = live.join(" "),
         tmux = tmuxBase,
         keepMin = uploadKeepMinutes,
+        stageMin = stageKeepMinutes,
         trashDays = trashKeepDays,
         agentDays = agentKeepDays,
         orphanMin = plainOrphanMinutes,

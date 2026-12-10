@@ -333,8 +333,8 @@ flowchart TB
 
 ### 4.6 远端写入范围与痕迹清理（`H-D14`）
 
-- Coda 在远端写入的位置只限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（`uploads/`、`trash/`、可选助手 `agent/<版本>/`、`BROWSER` 转交脚本 `bin/browser`；远程联调开启时另有套接字目录 `run/` 与 `bin/coda-local`、`bin/coda-launch` 两个包装脚本）与受管 tmux socket；镜像绑定目录内的写入，以及真人经文件栏或按住 Option / Alt 拖入的文件，属于用户授权的内容，不计入。目录权限 `0700`、文件 `0600`。
-- 每次连接成功后与连接期间每小时执行一次清扫：删除对应会话已不存在的上传目录、存活会话中最后使用超过 24 小时的上传文件（可调）、超过保留期的远端回收内容。
+- Coda 在远端写入的位置只限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（`uploads/`、`trash/`、`sync/<bindingId>/stage/` 推回暂存区、可选助手 `agent/<版本>/`、`BROWSER` 转交脚本 `bin/browser`；远程联调开启时另有套接字目录 `run/` 与 `bin/coda-local`、`bin/coda-launch` 两个包装脚本）与受管 tmux socket；镜像绑定目录内的写入，以及真人经文件栏或按住 Option / Alt 拖入的文件，属于用户授权的内容，不计入。目录权限 `0700`、文件 `0600`。
+- 每次连接成功后与连接期间每小时执行一次清扫：删除对应会话已不存在的上传目录、存活会话中最后使用超过 24 小时的上传文件（可调）、超过保留期的远端回收内容，以及 `sync/*/stage/` 内超过 24 小时的残留推回暂存批次（限定在缓存根目录内、不跟随符号链接）。
 - 主机设置展示远端痕迹占用，并提供「清理远端痕迹」（若会结束受管 tmux 会话则另行确认）。
 
 ---
