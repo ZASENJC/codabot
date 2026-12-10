@@ -5,8 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Component;
 #[cfg(windows)]
-use std::path::{Component, Prefix};
+use std::path::Prefix;
 
 fn stripMatchingQuotes(raw: &str) -> &str {
     let trimmed = raw.trim();

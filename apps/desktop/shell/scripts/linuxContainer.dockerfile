@@ -1,5 +1,5 @@
 # 原生 Linux x64 发布构建环境；自构建（selfBuild.ts）挂载同一提交，在一次性容器内构建。
-ARG BUN_VERSION
+ARG BUN_VERSION=1.4.4
 FROM oven/bun:${BUN_VERSION}
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl git pkg-config libssl-dev \
