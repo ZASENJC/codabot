@@ -205,10 +205,27 @@ tarReady:
   WriteRegStr HKCU "Software\Classes\coda\DefaultIcon" "" '$\"$INSTDIR\app\Resources\app.ico$\",0'
   WriteRegStr HKCU "Software\Classes\coda\shell\open\command" "" '$\"$INSTDIR\app\Resources\app\protocolLauncher.exe$\" $\"%1$\"'
   IfErrors installFailed
+  StrCpy $0 ""
+  ClearErrors
   CreateShortCut "$DESKTOP\${appName}.lnk" "$INSTDIR\app\Resources\app\startupLauncher.exe" "" "$INSTDIR\app\Resources\app.ico" 0
-  IfErrors 0 installDone
-  ; ACT: 快捷方式不影响程序使用，失败时保留成功安装结果并告知手动启动路径。
-  MessageBox MB_OK|MB_ICONEXCLAMATION "${appName} 已安装，但无法创建桌面快捷方式。可以从以下位置启动：$\r$\n$INSTDIR\app\Resources\app\startupLauncher.exe" /SD IDOK
+  ${If} ${Errors}
+    StrCpy $0 "桌面"
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$SMPROGRAMS"
+  CreateShortCut "$SMPROGRAMS\${appName}.lnk" "$INSTDIR\app\Resources\app\startupLauncher.exe" "" "$INSTDIR\app\Resources\app.ico" 0
+  ${If} ${Errors}
+    ${If} $0 == ""
+      StrCpy $0 "开始菜单"
+    ${Else}
+      StrCpy $0 "桌面和开始菜单"
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 != ""
+    ; ACT: 快捷方式不影响程序使用，失败时保留成功安装结果并告知手动启动路径。
+    MessageBox MB_OK|MB_ICONEXCLAMATION "${appName} 已安装，但无法创建$0快捷方式。可以从以下位置启动：$\r$\n$INSTDIR\app\Resources\app\startupLauncher.exe" /SD IDOK
+  ${EndIf}
+  ClearErrors
   Goto installDone
 
 installFailed:

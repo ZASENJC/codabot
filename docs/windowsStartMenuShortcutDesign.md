@@ -1,6 +1,6 @@
 # Windows 开始菜单快捷方式修复立项设计（WS1）
 
-> 状态（2026-12-10）：**规划中（WS1）**。针对 Windows 安装后在系统搜索中无法检索到应用的问题，在 NSIS 安装脚本补齐开始菜单快捷方式创建，保持安装/卸载对称，并覆盖 Coda Bot 与各独立桌面 App 构建档。
+> 状态（2026-12-10）：**WS1 已在立项分支 `plan/windowsStartMenuShortcut` 实现并完成 `makensis.exe` 最小占位编译验证，待 Windows 实机安装/卸载验收**。针对 Windows 安装后在系统搜索中无法检索到应用的问题，在 NSIS 安装脚本补齐开始菜单快捷方式创建，保持安装/卸载对称，并覆盖 Coda Bot 与各独立桌面 App 构建档。
 
 ## 1. 问题与根因
 
@@ -27,9 +27,13 @@
 - 不在 Rust 桌面宿主启动期、开机自启或应用内更新器（`codaUpdate`）中新增 COM 快捷方式创建逻辑，保持快捷方式生命周期收口在 NSIS 安装/卸载阶段。
 - 不修改现有开始菜单目录结构，仍直接放在 `$SMPROGRAMS\${appName}.lnk`（与卸载段一致）。
 
-## 3. 验证计划与已知限制
+## 3. 验证结果与已知限制
 
-- **验证计划**：在 Windows x64 环境使用 `makensis.exe` 配合最小占位参数分别编译 **Coda Bot**（`local.coda.desktop`）与独立桌面 App 构建档，确认退出码为 `0` 且无新增编译告警；后续合入前由维护者在 Windows 实机走一遍完整安装包安装、开始菜单搜索与卸载流程。
+- **编译验证（Windows x64，`makensis.exe` 最小占位参数）**：
+  - 使用 `makensis.exe` 配合最小占位文件（占位 `webview2/*`、`checkRunning.exe`、`app.tar`）对 `apps/desktop/shell/installer/installer.nsi` 执行三组构建档编译，均以退出码 `0` 通过且无报错或新增告警：
+    - Coda Bot（`appName="Coda Bot"`、`appDirName=CodaBot`、`appIdentifier=local.coda.desktop`）
+    - 独立桌面 App 占位（`appName="Coda Work"`、`appDirName=CodaWork`、`appIdentifier=local.coda.work`）
+    - 独立桌面 App 配置名（`appName="Coda for Work"`、`appDirName=CodaForWork`、`appIdentifier=local.coda.work`）
 - **已知限制**：
   - 仅通过应用内增量更新升级、未重新运行 NSIS 安装包的已有 Windows 用户，不会自动补建开始菜单快捷方式（需重新运行新版 NSIS 安装包，或手动将桌面快捷方式复制到 `%APPDATA%\Microsoft\Windows\Start Menu\Programs`）；
-  - 本立项仅在 `installer.nsi` 生效前做最小占位编译验证，完整 NSIS 图形安装与卸载流程待 Windows 实机验收。
+  - 本立项仅完成 `makensis.exe` 最小占位编译验证，完整 NSIS 图形安装、Windows 开始菜单应用索引与卸载流程待 Windows 实机验收。
