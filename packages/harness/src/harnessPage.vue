@@ -2059,8 +2059,7 @@ function openCcTerminal(hostId: string, terminalId: string) {
   inspectorTab.value = "remote";
   expandRight();
   remoteSession.start();
-  remoteSession.selectHost(hostId);
-  remoteSession.activeTerminalId.value = terminalId;
+  remoteSession.selectTerminal(terminalId, hostId);
 }
 
 // 左栏「打开终端」（`TV-D19`）：先在中栏选中这个会话；终端开着就切过去，已结束或远端历史会话在原目录续接后打开新终端。
@@ -2123,8 +2122,7 @@ watch(
   terminalId => {
     const session = ccStore.activeSession.value;
     if (!terminalId || !session || !remoteFaceOpen.value || inspectorTab.value !== "remote") return;
-    remoteSession.selectHost(session.hostId);
-    remoteSession.activeTerminalId.value = terminalId;
+    remoteSession.selectTerminal(terminalId, session.hostId);
   },
 );
 
@@ -3268,14 +3266,13 @@ function applyRemoteFocus(focus: { hostId?: string; terminalId?: string }): bool
     ? terminals.find(item => item.terminalId === focus.terminalId)
     : undefined;
   const resolvedHostId = terminal?.hostId ?? focus.hostId;
-  if (resolvedHostId && hosts.some(item => item.hostId === resolvedHostId) && remoteSession.selectedHostId.value !== resolvedHostId) {
-    remoteSession.selectHost(resolvedHostId);
-  }
   if (terminal) {
-    remoteSession.activeTerminalId.value = terminal.terminalId;
+    if (!hosts.some(item => item.hostId === terminal.hostId)) return false;
+    remoteSession.selectTerminal(terminal.terminalId);
     return true;
   }
   if (!focus.terminalId && resolvedHostId && hosts.some(item => item.hostId === resolvedHostId)) {
+    if (remoteSession.selectedHostId.value !== resolvedHostId) remoteSession.selectHost(resolvedHostId);
     return true;
   }
   return false;

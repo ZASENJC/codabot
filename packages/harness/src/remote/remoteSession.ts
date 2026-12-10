@@ -56,6 +56,7 @@ export function createRemoteSession() {
   const terminals = ref<HarnessRemoteTerminal[]>([]);
   const selectedHostId = ref("");
   const activeTerminalId = ref("");
+  const explicitTerminalId = ref("");
   const loaded = ref(false);
   const loadError = ref("");
   const streamOnline = ref(false);
@@ -80,7 +81,7 @@ export function createRemoteSession() {
   const selectedState = computed(() => hostStates.value[selectedHostId.value]);
   const connectedCount = computed(() => Object.values(hostStates.value).filter(item => item.status === "connected").length);
   const hostTerminals = computed(() => terminals.value.filter(item => item.hostId === selectedHostId.value));
-  const activeTerminal = computed(() => terminals.value.find(item => item.terminalId === activeTerminalId.value));
+  const activeTerminal = computed(() => hostTerminals.value.find(item => item.terminalId === activeTerminalId.value));
 
   const feeds = new Map<string, TerminalFeed>();
   const wanted = new Set<string>();
@@ -97,7 +98,7 @@ export function createRemoteSession() {
   function applyHostList(list: { hosts: HarnessRemoteHost[]; states: HarnessRemoteHostState[] }) {
     hosts.value = list.hosts;
     hostStates.value = Object.fromEntries(list.states.map(item => [item.hostId, item]));
-    if (!hosts.value.some(item => item.hostId === selectedHostId.value)) selectedHostId.value = hosts.value[0]?.hostId ?? "";
+    if (!hosts.value.some(item => item.hostId === selectedHostId.value)) selectHost(hosts.value[0]?.hostId ?? "");
   }
 
   function applyTerminals(list: HarnessRemoteTerminal[]) {
@@ -123,7 +124,7 @@ export function createRemoteSession() {
     const became = after.agent.state;
     if (became !== "awaitingHuman" && !(became === "idle" && before.agent.state === "working")) return;
     const message = became === "idle" ? `${after.title}：${agentName(after)} 已回到空闲` : `${after.title}：${agentName(after)} 正在等待你处理`;
-    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { activeTerminalId.value = after.terminalId; } });
+    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); } });
   }
 
   // 空闲超时被后端自动结束的终端：提示一次；中栏会话留在左栏，可读记录、可续接。
@@ -167,8 +168,20 @@ export function createRemoteSession() {
   // 换主机时重新选标签；仍是同一台主机（如切换左侧工程时的左右对齐）保留正在看的终端。
   function selectHost(hostId: string) {
     if (hostId !== selectedHostId.value) activeTerminalId.value = "";
+    explicitTerminalId.value = "";
     selectedHostId.value = hostId;
     ensureActiveTerminal();
+  }
+
+  // 选中指定终端并同步切换到它所属的主机；仅在终端存在（或调用方显式给出兜底主机，如列表刷新完成前跳转）时生效。
+  function selectTerminal(terminalId: string, fallbackHostId?: string) {
+    const terminal = terminals.value.find(item => item.terminalId === terminalId);
+    const targetHostId = terminal?.hostId ?? fallbackHostId;
+    if (!targetHostId) return;
+    if (loaded.value && !hosts.value.some(item => item.hostId === targetHostId)) return;
+    if (targetHostId !== selectedHostId.value) selectedHostId.value = targetHostId;
+    explicitTerminalId.value = terminalId;
+    activeTerminalId.value = terminalId;
   }
 
   // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
@@ -473,11 +486,11 @@ export function createRemoteSession() {
   }
 
   return {
-    hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
+    hosts, hostStates, terminals, selectedHostId, activeTerminalId, explicitTerminalId, loaded, loadError, streamOnline, pendingAddHost,
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
+    refresh, reclaimTerminal, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

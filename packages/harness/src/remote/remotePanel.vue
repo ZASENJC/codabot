@@ -376,9 +376,9 @@ const opener = useTerminalOpener(session);
 const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
 const opening = opener.opening;
 const hostSelectRef = ref<{ close: () => void }>();
-// 关闭菜单：已打开的持久终端带 `terminalId`（可断开或结束），后台会话只带 `sessionName`（只能结束）。
+// 关闭菜单：已打开的持久终端带 `terminalId`（可断开或结束），后台会话只带 `sessionName`（只能结束）；同时记录归属主机，防止切主机后误操作。
 // 定位用 top + right：右缘贴所在标签的右缘，宽度随文字收缩、往左长，不用先量菜单宽度。
-const closeMenu = ref<{ terminalId?: string; sessionName?: string; top: number; right: number; confirming: boolean } | null>(null);
+const closeMenu = ref<{ hostId: string; terminalId?: string; sessionName?: string; top: number; right: number; confirming: boolean } | null>(null);
 
 const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
@@ -586,14 +586,19 @@ function moveDraggedTo(state: TabDrag, x: number) {
   saveOrder(hostId.value, next);
 }
 
-function endTabDrag(event: PointerEvent) {
-  const state = tabDrag.value;
-  if (state && event.pointerId !== state.pointerId) return;
-  if (state?.moved) dragEndedAt = performance.now();
+function cancelTabDrag() {
+  if (!tabDrag.value) return;
   tabDrag.value = null;
   window.removeEventListener("pointermove", onTabDragMove);
   window.removeEventListener("pointerup", endTabDrag);
   window.removeEventListener("pointercancel", endTabDrag);
+}
+
+function endTabDrag(event: PointerEvent) {
+  const state = tabDrag.value;
+  if (state && event.pointerId !== state.pointerId) return;
+  if (state?.moved) dragEndedAt = performance.now();
+  cancelTabDrag();
 }
 
 const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
@@ -701,7 +706,7 @@ function followText(target: TerminalFollow | null) {
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
-  session.activeTerminalId.value = item.terminalId;
+  session.selectTerminal(item.terminalId);
   const tree = terminalTrees.value[item.terminalId];
   const target = tree ? targetOf(tree) : undefined;
   const away = item.terminalId in awayTerminals.value;
@@ -769,7 +774,7 @@ function alignToProject() {
   const active = session.activeTerminal.value;
   if (active && active.hostId === hostId.value && inside(active)) return;
   const next = orderedTerminals.value.find(item => item.openedBy !== "harness" && inside(item));
-  if (next) session.activeTerminalId.value = next.terminalId;
+  if (next) session.selectTerminal(next.terminalId);
 }
 
 // 换工程时对齐一次。
@@ -777,16 +782,29 @@ watch(() => syncStore.workspaceDirectory.value, alignToProject);
 
 // 刚打开（含重启后重新接入）或换主机后的一小段时间里，标签是自动选的、各终端的目录也陆续才读到（Agent 一轮结束才报目录）：
 // 用户还没自己选过标签时，目录一读到就再对齐一次；选过之后不再替用户换。
+// 跨主机显式切到某个指定终端（如点通知或中栏「去终端」）时保留该选择，不被自动对齐覆盖。
 watch(hostId, () => {
-  pickedByUser = false;
+  closeMenu.value = null;
+  menuOpen.value = false;
+  portsOpen.value = false;
+  cancelTabDrag();
+  pickedByUser = Boolean(session.activeTerminalId.value && session.activeTerminalId.value === session.explicitTerminalId.value);
   autoAlignUntil = performance.now() + autoAlignWindow;
+});
+watch(status, next => {
+  if (next !== "connected") {
+    closeMenu.value = null;
+    menuOpen.value = false;
+    portsOpen.value = false;
+    cancelTabDrag();
+  }
 });
 const treeKey = computed(() => [
   syncedStatus.value?.binding.bindingId ?? "",
   ...session.hostTerminals.value.map(item => `${item.terminalId}:${terminalTrees.value[item.terminalId]?.worktree?.path ?? ""}`),
 ].join("|"));
 watch(treeKey, () => {
-  if (!pickedByUser && performance.now() < autoAlignUntil) alignToProject();
+  if (!pickedByUser && session.explicitTerminalId.value !== session.activeTerminalId.value && performance.now() < autoAlignUntil) alignToProject();
 }, { immediate: true });
 
 // 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
@@ -836,13 +854,14 @@ function onSessionCloseClick(sessionName: string, event: MouseEvent) {
 // 菜单挂在 body 上按视口定位：贴着 × 所在标签的下方、右缘与标签对齐；再点同一个 × 收起。
 function openCloseMenu(event: MouseEvent, target: { terminalId?: string; sessionName?: string }) {
   const current = closeMenu.value;
-  if (current && current.terminalId === target.terminalId && current.sessionName === target.sessionName) {
+  const currentHostId = hostId.value;
+  if (current && current.hostId === currentHostId && current.terminalId === target.terminalId && current.sessionName === target.sessionName) {
     closeMenu.value = null;
     return;
   }
   const button = event.currentTarget as HTMLElement;
   const rect = (button.closest(".tabItem") ?? button).getBoundingClientRect();
-  closeMenu.value = { ...target, top: rect.bottom + 4, right: Math.max(8, document.documentElement.clientWidth - rect.right), confirming: false };
+  closeMenu.value = { hostId: currentHostId, ...target, top: rect.bottom + 4, right: Math.max(8, document.documentElement.clientWidth - rect.right), confirming: false };
 }
 
 // 标签条滚动、窗口改尺寸后锚点已变，直接收起；Esc 同样收起。
@@ -855,12 +874,20 @@ function closeMenuOnEscape(event: KeyboardEvent) {
 }
 
 function detachFromMenu() {
-  if (closeMenu.value?.terminalId) void closeTab(closeMenu.value.terminalId, "detach");
+  const menu = closeMenu.value;
+  if (!menu || menu.hostId !== hostId.value) {
+    closeMenu.value = null;
+    return;
+  }
+  if (menu.terminalId) void closeTab(menu.terminalId, "detach");
 }
 
 function confirmKill() {
   const menu = closeMenu.value;
-  if (!menu) return;
+  if (!menu || menu.hostId !== hostId.value) {
+    closeMenu.value = null;
+    return;
+  }
   if (!menu.confirming) { menu.confirming = true; return; }
   closeMenu.value = null;
   if (menu.terminalId) void closeTab(menu.terminalId, "kill");
