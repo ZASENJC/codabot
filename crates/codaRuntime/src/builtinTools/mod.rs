@@ -9,10 +9,14 @@ mod askUser;
 mod biliEyes;
 mod browser;
 #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-pub(crate) use browser::{
-    browserParameters, browserPrompt, browserToolDescription, normalizeHostResult as normalizeBrowserHostResult,
-    parseBrowserArgs,
-};
+pub(crate) use browser::{normalizeHostResult as normalizeBrowserHostResult, parseBrowserArgs};
+#[cfg(any(
+    feature = "science",
+    all(feature = "harness", any(target_os = "linux", target_os = "macos", windows))
+))]
+pub(crate) use browser::{browserParameters, browserPrompt, browserToolDescription};
+#[cfg(feature = "science")]
+pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
 mod exfilCard;
 pub mod ffmpeg;
@@ -603,7 +607,7 @@ pub(crate) fn textDetailsOutput(
     }))
 }
 
-fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {
+pub(crate) fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {
     toolResult(json!({
         "content": [{"type": "text", "text": format!("{} ({})", error.message, error.code.as_str())}],
         "details": {"status": error.status, "code": error.code.as_str()},

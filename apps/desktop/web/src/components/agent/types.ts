@@ -26,6 +26,32 @@ export type AgentMessagePart =
   | { id: string; type: "thinking"; content: string; collapsed?: boolean; duration?: number }
   | { id: string; type: "tool"; tool: AgentToolCall; collapsed?: boolean; startedAt?: number; durationMs?: number };
 
+export type GroupMessageReplyTo = {
+  id: string;
+  seq: number;
+  speakerName: string;
+  preview: string;
+  batchSeqs?: number[];
+  deleted?: boolean;
+};
+
+export type GroupMessageMeta = {
+  seq: number;
+  kind: "owner" | "memberAck" | "memberMidReply" | "memberReply" | "memberInterrupt" | "memberError" | "memberAborted";
+  runId?: string;
+  segmentId?: string;
+  clientRequestId?: string;
+  replyTo?: GroupMessageReplyTo;
+  target?: { file: string; name: string; storeId?: string };
+  interruptedBy?: { file: string; name: string; storeId?: string };
+  mentions?: string[];
+  tainted?: boolean;
+  cascadeRootId?: string;
+  cascadeDepth?: number;
+  interrupted?: boolean;
+  modelFallback?: { configuredModelId: string; effectiveModelId: string; reason: string };
+};
+
 export type AgentMessage = {
   id: string;
   entryId?: string;
@@ -38,6 +64,7 @@ export type AgentMessage = {
   streaming?: boolean;
   statusReply?: boolean;
   memberSpeaker?: { file: string; name: string };
+  groupMessage?: GroupMessageMeta;
   error?: string;
   cancelled?: boolean;
   report?: { file: string; name: string; kind?: "group" };

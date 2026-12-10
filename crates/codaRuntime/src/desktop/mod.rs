@@ -3,11 +3,10 @@
 pub(crate) mod catalog;
 pub use catalog::protectedPaths;
 mod children;
-mod direct;
 mod execution;
 mod goal;
 mod history;
-mod inputs;
+pub(crate) mod inputs;
 mod locale;
 pub(crate) use locale::Language;
 mod mcpRun;
@@ -93,7 +92,8 @@ pub struct DesktopHost {
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
-    groupBus: Arc<crate::registry::groupBus::GroupBus>,
+    activity: Arc<crate::activity::ActivityRegistry>,
+    groupRooms: Arc<std::sync::OnceLock<Arc<crate::groupRoom::GroupRoomHub>>>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
@@ -179,8 +179,154 @@ impl DesktopHost {
         self.operationRouter()?.control().control().harnessHubForGate()
     }
 
-    pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
-        &self.groupBus
+    pub fn activity(&self) -> &Arc<crate::activity::ActivityRegistry> {
+        &self.activity
+    }
+
+    pub fn groupRooms(&self) -> Arc<crate::groupRoom::GroupRoomHub> {
+        if let Some(existing) = self.groupRooms.get() {
+            return existing.clone();
+        }
+        let created = crate::groupRoom::GroupRoomHub::new(self.clone());
+        let _ = self.groupRooms.set(created.clone());
+        self.groupRooms.get().cloned().unwrap_or(created)
+    }
+
+    pub(crate) fn botsDir(&self) -> &Path {
+        &self.bots
+    }
+
+    pub(crate) fn memoryStore(&self) -> &Arc<crate::memory::MemoryStore> {
+        &self.memory
+    }
+
+    pub(crate) fn plugins(&self) -> Option<&Arc<crate::plugins::PluginRuntime>> {
+        self.plugins.as_ref()
+    }
+
+    pub(crate) fn mcpClients(&self) -> Option<&Arc<crate::mcpClient::McpClients>> {
+        self.mcp.as_ref()
+    }
+
+    pub(crate) fn bundleTools(&self) -> Option<&PathBuf> {
+        self.bundleTools.as_ref()
+    }
+
+    pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
+        &self.protectedRoots
+    }
+
+    pub(crate) fn sessionClient(&self) -> &str {
+        &self.sessionClient
+    }
+
+    pub(crate) fn userHomeDir(&self) -> Option<PathBuf> {
+        self.userHome.get().cloned().or_else(std::env::home_dir)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn browserBridge(
+        &self,
+    ) -> Option<Arc<crate::executors::browser::NativeBrowserBridge>> {
+        self.browser.get().cloned()
+    }
+
+    pub(crate) fn shutdownEnter(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        self.dispatch()?.turns().shutdown.enter().ok()
+    }
+
+    pub(crate) fn isGroupBotFile(&self, file: &str) -> bool {
+        let Ok(reg) = readJson(&self.bots, "bots.json") else {
+            return false;
+        };
+        reg["bots"][file]["members"].is_array()
+    }
+
+    pub(crate) fn readBotMeta(&self, file: &str) -> Result<Value> {
+        let reg = readJson(&self.bots, "bots.json")?;
+        Ok(reg["bots"][file].clone())
+    }
+
+    pub(crate) fn loadGroupRoster(
+        &self,
+        groupFile: &str,
+    ) -> Result<Vec<crate::groupRoom::mention::RosterMember>> {
+        let reg = readJson(&self.bots, "bots.json")?;
+        let Some(members) = reg["bots"][groupFile]["members"].as_array() else {
+            anyhow::bail!("目标会话不是群聊");
+        };
+        let ctx = RequestContext::local(None, Arc::new(locale::Language));
+        let mut out = Vec::new();
+        for item in members {
+            let Some(mFile) = item.as_str() else {
+                continue;
+            };
+            // 仅保留仍登记在册的非群聊单个成员。
+            if !reg["bots"][mFile].is_object() || reg["bots"][mFile]["members"].is_array() {
+                continue;
+            }
+            let name = self
+                .botName(mFile, &ctx)
+                .unwrap_or_else(|_| mFile.trim_end_matches(".jsonl").to_owned());
+            out.push(crate::groupRoom::mention::RosterMember {
+                file: mFile.to_owned(),
+                name,
+                storeId: reads::storeId(mFile),
+            });
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn defaultBotModelId(&self) -> Result<String> {
+        let conf = self.settings()?;
+        if let Some(m) = conf
+            .pointer("/settings/botLastModel/modelId")
+            .or_else(|| conf.pointer("/settings/botLastModel"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(m.to_owned());
+        }
+        if let Some(authority) = self.model.as_ref()
+            && let Ok(catalog) = authority.listTextCatalog(true, None, false).await
+            && let Some(id) = catalog
+                .iter()
+                .find(|m| m["streaming"].as_bool() == Some(true))
+                .and_then(|m| m["modelId"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return Ok(id.to_owned());
+        }
+        self.defaultOnlineAccountModelId().await
+    }
+
+    pub(crate) async fn defaultOnlineAccountModelId(&self) -> Result<String> {
+        let conf = self.settings()?;
+        if let Some(m) = conf
+            .pointer("/settings/botLastModel/modelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("custom:"))
+        {
+            return Ok(m.to_owned());
+        }
+        if let Some(authority) = self.model.as_ref()
+            && let Ok(catalog) = authority.listTextCatalog(false, None, false).await
+            && let Some(id) = catalog
+                .iter()
+                .find(|m| {
+                    m["streaming"].as_bool() == Some(true)
+                        && m["modelId"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && !s.starts_with("custom:"))
+                })
+                .and_then(|m| m["modelId"].as_str())
+        {
+            return Ok(id.to_owned());
+        }
+        anyhow::bail!("当前没有可用的在线账号流式模型，请先登录账号或为该成员配置可用模型")
     }
 
     pub(crate) fn weakDispatch(&self) -> Weak<NativeDispatch> {
@@ -386,7 +532,8 @@ pub fn routesWithRegistry(
         plugins,
         pageControl,
         botRegistry,
-        groupBus: crate::registry::groupBus::GroupBus::new(),
+        activity: crate::activity::ActivityRegistry::new(),
+        groupRooms: Arc::new(std::sync::OnceLock::new()),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -556,7 +703,7 @@ impl DesktopHost {
             .filter_map(|v| canonicalDirectory(Path::new(v)).ok())
             .collect())
     }
-    fn resolveWorkspace(&self, context: &RequestContext, path: &str) -> Result<PathBuf, TurnError> {
+    pub(crate) fn resolveWorkspace(&self, context: &RequestContext, path: &str) -> Result<PathBuf, TurnError> {
         let cleaned = coda_core::path::normalizeDirectoryInput(path);
         let dir = canonicalDirectory(Path::new(&cleaned))?;
         if context.localOwner && !matches!(context.source, RequestSource::Paired(_)) {
@@ -639,6 +786,11 @@ impl DesktopHost {
     }
     pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
         self.active(home, file).is_some()
+            || self.activity.isActive(file)
+            || self
+                .groupRooms
+                .get()
+                .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn hasAnyActiveRuns(&self) -> bool {
@@ -646,23 +798,22 @@ impl DesktopHost {
     }
 
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
-        if self.groupBus.isMemberInGroupRun(home, file) {
+        if self.activity.isActive(file)
+            || self
+                .groupRooms
+                .get()
+                .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
+        {
             return true;
         }
         let stem = file.strip_suffix(".jsonl").unwrap_or(file);
-        let groupPrefix = format!("groups/{stem}/");
-        let memberSuffix = format!("/{file}");
         let qqPrefix = format!("qq/{stem}/");
         let deviceThread = format!("devices/{file}");
         let runs = self.runs.lock();
         runs.iter().any(|((ws, key), weak)| {
             ws == home
                 && weak.upgrade().is_some()
-                && (key == file
-                    || key == &deviceThread
-                    || key.starts_with(&groupPrefix)
-                    || (key.starts_with("groups/") && key.ends_with(&memberSuffix))
-                    || key.starts_with(&qqPrefix))
+                && (key == file || key == &deviceThread || key.starts_with(&qqPrefix))
         })
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
@@ -729,13 +880,22 @@ impl DesktopHost {
             writer
                 .append(json!({"type":"session_info","name":name}))
                 .map_err(turnError)?;
+            if let Some(hub) = self.groupRooms.get() {
+                hub.notifyRosterOrConfigChanged(file);
+            }
             return Ok(name.to_owned());
+        }
+        if let Some(hub) = self.groupRooms.get() {
+            hub.releaseWriterForMutation(file)?;
         }
         let dir = self.openSessionsDirectorySync(home)?;
         let mut history = dir
             .take(file, crate::history::Selection::Last)
             .map_err(turnError)?;
         history.rename(name).map_err(turnError)?;
+        if let Some(hub) = self.groupRooms.get() {
+            hub.notifyRosterOrConfigChanged(file);
+        }
         Ok(name.to_owned())
     }
     pub(crate) fn ensureRestrictedThreadSync(
@@ -762,50 +922,6 @@ impl DesktopHost {
                 json!({"type":"session_info","name":"受限设备对话"}),
             ];
             match dir.create(file, None, &rows) {
-                Ok(_) => {}
-                Err(KernelError("EEXIST")) => {}
-                Err(e) => return Err(turnError(e)),
-            }
-        }
-        Ok(relative)
-    }
-    pub(crate) fn ensureGroupThreadSync(
-        &self,
-        home: &Path,
-        groupFile: &str,
-        groupName: &str,
-        memberFile: &str,
-    ) -> Result<String, TurnError> {
-        if !crate::routes::bot::registry::isValidBotFile(groupFile)
-            || !crate::routes::bot::registry::isValidBotFile(memberFile)
-        {
-            return Err(TurnError::bad("群或成员标识无效"));
-        }
-        let stem = groupFile
-            .strip_suffix(".jsonl")
-            .ok_or_else(|| TurnError::bad("群标识无效"))?;
-        let relative = format!("groups/{stem}/{memberFile}");
-        let full = home.join(".agent").join("sessions").join(&relative);
-        if !full.is_file() {
-            if let Some(parent) = full.parent() {
-                std::fs::create_dir_all(parent).map_err(turnError)?;
-            }
-            let client = &self.sessionClient;
-            Leases::open(home, client)
-                .and_then(|l| l.claim())
-                .map_err(turnError)?;
-            let dir = HistoryDirectory::open(
-                home.to_str()
-                    .ok_or_else(|| TurnError::bad("工作目录无效"))?,
-                &format!(".agent/sessions/groups/{stem}"),
-                client,
-            )
-            .map_err(turnError)?;
-            let rows = [
-                json!({"type":"custom","customType":"codaGroupThread","data":{"group":groupFile,"member":memberFile}}),
-                json!({"type":"session_info","name":format!("群聊「{groupName}」")}),
-            ];
-            match dir.create(memberFile, None, &rows) {
                 Ok(_) => {}
                 Err(KernelError("EEXIST")) => {}
                 Err(e) => return Err(turnError(e)),
@@ -885,6 +1001,10 @@ impl TurnHost for DesktopHost {
             .clone()
             .or_else(|| request.input.sessionFile.clone())
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
+        // 群聊文件禁止经 POST /api/agent 或旧 POST /api/bot 发起回合（botGroupChatDesign §4.8.2）。
+        if self.isGroupBotFile(&file) {
+            return Err(TurnError::bad("群聊请通过 /api/bot/group/send 发送消息"));
+        }
         Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
             .map_err(turnError)?;
         if let Some(goalInput) = &request.input.goal {

@@ -285,6 +285,8 @@ fn customMessage(r: &Value) -> Option<Value> {
 
 pub(super) fn project(branch: &[&Value]) -> Vec<Value> {
     let links = Relations::new(branch);
+    let (roomUserMetas, roomLiveIds) = crate::history::roomMessage::collectRoomIndex(branch);
+    let danglingAckRuns = crate::history::roomMessage::danglingAckRunIds(branch);
     let mut messages: Vec<Value> = Vec::new();
     let mut replyTo = None;
     // 分支按父链向前，user 锚点只会出现一次，同轮多段回复直接合并到首次出现的位置。
@@ -294,8 +296,43 @@ pub(super) fn project(branch: &[&Value]) -> Vec<Value> {
             replyTo = r["id"].as_str();
             lastReply = None;
         }
+        // 新版群聊成员消息（codaGroupMsg）经统一 RoomMessage 适配层投影，不与单聊 lastReply 合并。
+        if let Some((entryId, groupMsg)) = crate::history::roomMessage::parseGroupMsg(r) {
+            let projected = crate::history::roomMessage::projectGroupMsgForUi(
+                &entryId,
+                &groupMsg,
+                &roomLiveIds,
+                &danglingAckRuns,
+            );
+            messages.push(projected);
+            continue;
+        }
         let msg = if r["type"] == "message" {
-            links.message(r, replyTo)
+            links.message(r, replyTo).map(|mut m| {
+                if m["role"] == "user"
+                    && let Some(uid) = r["id"].as_str()
+                    && let Some(meta) = roomUserMetas.get(uid)
+                {
+                    m["groupMessage"] = json!({
+                        "seq": meta.seq,
+                        "kind": "owner",
+                        "clientRequestId": meta.clientRequestId,
+                    });
+                    if let Some(atts) = &meta.attachments {
+                        m["attachments"] = json!(atts);
+                    }
+                    if let Some(ments) = &meta.mentions {
+                        m["mentions"] = json!(ments);
+                    }
+                    if let Some(timer) = &meta.timer {
+                        m["relay"] = json!({
+                            "kind": "timer",
+                            "name": timer.title,
+                        });
+                    }
+                }
+                m
+            })
         } else {
             customMessage(r)
         };
@@ -306,6 +343,7 @@ pub(super) fn project(branch: &[&Value]) -> Vec<Value> {
                     && m["replyTo"].is_string()
                     && m["statusReply"] != true
                     && !m["report"].is_object()
+                    && !m["groupMessage"].is_object()
             });
             let pos = messages.len() - usize::from(beforeTail);
             messages.insert(pos, msg);
@@ -337,7 +375,11 @@ pub(super) fn project(branch: &[&Value]) -> Vec<Value> {
         }
     }
     for m in &mut messages {
-        if m["role"] == "assistant" && !m["report"].is_object() && m["statusReply"] != true {
+        if m["role"] == "assistant"
+            && !m["report"].is_object()
+            && m["statusReply"] != true
+            && !m["groupMessage"].is_object()
+        {
             m["content"] = json!(
                 array(&m["parts"])
                     .iter()

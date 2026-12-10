@@ -178,9 +178,10 @@ function onLeaseLost(event: Event) {
   leaseReleased = true;
   workspaceRef.value?.stopStream();
   activeProject.value = null;
-  const message = (event as CustomEvent<{ message?: string }>).detail?.message || "论文工作区已在其他客户端打开";
+  // 失去占用不一定是被他端接管（也可能是占用失效），标题保持中性，原因以服务端说明为准。
+  const message = (event as CustomEvent<{ message?: string }>).detail?.message || "论文工作区占用已失效";
   void confirmDialog
-    .alert(`${message}。本端已停止编辑，接管前已保存的内容保留在本地工作区中。`, "工作区已被其他客户端接管", {
+    .alert(`${message}。此前已保存的内容保留在本地工作区中。`, "已停止编辑此工作区", {
       type: "warning",
     })
     .catch(() => {});

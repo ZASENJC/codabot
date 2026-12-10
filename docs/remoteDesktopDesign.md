@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态（2026-12-09）：**RD0.2–RD0.3 设计与 RD1a（常驻）、RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`，并已补齐 RD1c 落地方案（见 §10.1）；RD1c（Windows 键鼠控制与无人值守）与 RD2a（跨网查看端 TURN 中转）待下一阶段实施**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连）与 RD1b（Windows 局域网仅查看：`crates/codaRemoteDesktop` DXGI/GDI + MF H.264 编解码与 WebRTC `str0m` 独立工作进程、系统钥匙串宿主机 DTLS 证书与双向指纹固定、14 条 `/api/remoteDesktop/*` 控制面路由与 20 s 心跳 NDJSON 事件流、查看器/统计浮层/宿主机确认窗/提示条/设备互联远控分区，且仅在桌面 `product-bot` 档链接、Android 与独立 App 档均零链接）已通过代码审查与 Windows 实机/远程端口转发联调验证；后续仍待在自有纯局域网硬件编码环境复测拍屏法 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复及 Android 目标回归。 **2026-12-09 修订（RD0.3 & RD1c 规划）**：维护者确认跨网走「用户自建公网服务器 + 标准 TURN」，一台服务器给账号下所有被控端当中转，查看端零配置；新增 `RD-D17`（设置三层）与 `RD-D18`（自建中转分 RD2a 查看端中转 / RD2b 宿主机中转两步），§11 B1 拍板为 A8（落地方案见 §4.4、§4.5、§13.3），并在 §10.1 细化 RD1c 键鼠注入、光标分离与无人值守 PIN 挑战应答方案。
+> 状态（2026-12-10）：**RD0.2–RD0.3 设计与 RD1a（常驻）、RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`，并已补齐 RD1c 落地方案（见 §10.1）；RD1c-1（Windows 宿主机光标分离、`cursor` 数据通道与查看端虚拟指针叠层，见 §10.2）已合入 `dev`（PR #85，含审查修复），Windows DXGI 单屏实机联调验收通过（高 DPI 大指针、物理多屏显隐、GDI 回退与跨版本端互通待补验，审查修复部分待 Windows 实机复验）；RD1c 其余部分（Windows 键鼠控制与无人值守）与 RD2a（跨网查看端 TURN 中转）待下一阶段实施**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连）与 RD1b（Windows 局域网仅查看：`crates/codaRemoteDesktop` DXGI/GDI + MF H.264 编解码与 WebRTC `str0m` 独立工作进程、系统钥匙串宿主机 DTLS 证书与双向指纹固定、14 条 `/api/remoteDesktop/*` 控制面路由与 20 s 心跳 NDJSON 事件流、查看器/统计浮层/宿主机确认窗/提示条/设备互联远控分区，且仅在桌面 `product-bot` 档链接、Android 与独立 App 档均零链接）已通过代码审查与 Windows 实机/远程端口转发联调验证；后续仍待在自有纯局域网硬件编码环境复测拍屏法 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复及 Android 目标回归。 **2026-12-09 修订（RD0.3 & RD1c 规划）**：维护者确认跨网走「用户自建公网服务器 + 标准 TURN」，一台服务器给账号下所有被控端当中转，查看端零配置；新增 `RD-D17`（设置三层）与 `RD-D18`（自建中转分 RD2a 查看端中转 / RD2b 宿主机中转两步），§11 B1 拍板为 A8（落地方案见 §4.4、§4.5、§13.3），并在 §10.1 细化 RD1c 键鼠注入、光标分离与无人值守 PIN 挑战应答方案；§10.2 补齐 RD1c-1 虚拟指针（光标分离）的实施计划（2026-12-10 已合入 `dev` 并通过 Windows DXGI 单屏实机联调验收，多屏/高 DPI/GDI/跨版本补验项见 §10.2.11）。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
@@ -391,7 +391,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 ### 5.7 查看端播放
 
 - **解码与缓冲**：用 `<video>` 播放 WebRTC 轨道，走硬件解码。Chromium 系（WebView2、Android WebView、Chrome / Edge）设置 `RTCRtpReceiver.jitterBufferTarget`，把抖动缓冲压到最小；Safari / WKWebView 目前没有该属性，按默认策略实测，延迟不纳入 RD1 门槛。
-- **统计**：用 `requestVideoFrameCallback` 统计实际上屏帧率，交给统计浮层。端到端延迟估算依赖 RTP 头扩展 abs-capture-time；宿主机所选 WebRTC 栈（`str0m`）是否支持待 RD1b 核实，不支持时浮层只显示 RTT 与解码耗时，不给端到端估算。
+- **统计**：用 `requestVideoFrameCallback` 统计实际上屏帧率，交给统计浮层。端到端延迟估算依赖 RTP 头扩展 abs-capture-time：RD1b 已在宿主机 `str0m` 上协商该扩展（`crates/codaRemoteDesktop/src/webrtc.rs`，`ready` 消息带 `absCaptureTime` 标记），查看端浏览器经 `getSynchronizationSources()` 也拿得到捕获时间时，浮层给出端到端参考估算；任一端不支持时只显示 RTT 与解码耗时，不给端到端估算。
 - **窗口**：桌面查看端以独立窗口打开，支持全屏、窗口自适应与 1:1 原始像素模式。
 - **Linux 查看端（已拍板，§11 A6）**：Tauri 在 Linux 上用 WebKitGTK，各发行版构建的 WebRTC 支持不一，不再实测内嵌方案；Linux 桌面查看端直接「在系统浏览器中打开」，走现有的浏览器接力入口。
 
@@ -601,7 +601,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | --- | --- | --- |
 | **RD1a：常驻** | • 无窗（仅托盘）启动、三平台开机自启；<br>• 睡眠唤醒与网络变化时即刻触发 `RelayAgent` 重连。<br>不含任何远控代码，对现有接力本身有价值，可独立合入（跨立项第一批） | • 宿主机休眠唤醒后 10 s 内恢复接力在线；<br>• 无窗启动后接力照常可用 |
 | **RD1b：Windows 局域网仅查看** | • 控制面：`/api/remoteDesktop/*` 会话、`pending` 确认与事件流（20 秒心跳，`control` 通道连通后关闭）、查看端候选提交、守卫登记、宿主机本机确认与提示条、双向指纹固定（`RD-D15`：查看端证书指纹信任 + 宿主机持久证书与查看端记住宿主机指纹）、两端指纹派生短码与审计；<br>• 构建：`coda-runtime` 的 `remoteDesktop` feature 与 `lib.rs` 门控、`coda-remote-desktop` 登记为非移动目标的可选依赖（`RD-D16`、§12）；<br>• 媒体面：工作进程；DXGI 全屏采集 + 硬件 H.264 + WebRTC 局域网直连（光标合成进画面）；宿主机通知经 `control` 通道下发；<br>• 查看端：Windows 桌面与浏览器，统计浮层；<br>• 实测：各端证书持久化、`str0m` 注入持久证书与读取远端指纹、abs-capture-time 支持 | • 局域网 1080p60 端到端 P50 ≤ 80 ms（拍屏计时法，§5.1）；<br>• 静止 0 fps；<br>• 工作进程崩溃不影响宿主；<br>• 配对设备访问 `/api/remoteDesktop/*` 返回 `403`；<br>• 未确认或任一端指纹不符时不推流；<br>• 经云端中继确认等待超过 120 s 不出现 `504`，事件流不断开；<br>• `control` 通道连通后中继上不残留该会话的 HTTP 流；<br>• Android 目标不引入媒体 crate（`cargo tree -p coda-desktop --target aarch64-linux-android -i coda-remote-desktop` 无匹配，`cargo check -p coda-desktop --target aarch64-linux-android` 通过）；独立 App 构建档同样不含 |
-| **RD1c：Windows 键鼠控制** | • 物理按键与鼠标注入、仅查看 / 控制切换；<br>• 光标分离；<br>• 防卡键（断开时释放全部按键）；<br>• 无人值守（双向固定的信任设备 + 6–8 位 PIN，挑战应答、5 次锁 15 分钟、累计 10 次须本机解锁、信任默认 30 天） | • 能在查看端完成登录验证、系统弹窗等操作；<br>• 断开后宿主机无残留按下的键；<br>• PIN 不出现在任何经中继的请求里；<br>• 伪造宿主机指纹（模拟假宿主机 / 篡改 SDP）时查看端拒绝且不发送任何 PIN 派生值；<br>• 锁定与本机解锁按参数生效并记入审计 |
+| **RD1c：Windows 键鼠控制** | • 物理按键与鼠标注入、仅查看 / 控制切换；<br>• 光标分离（RD1c-1 虚拟指针：**已合入 `dev`，Windows DXGI 单屏实机联调验收通过**，高 DPI/多屏/GDI/跨版本待补验，详见 §10.2）；<br>• 防卡键（断开时释放全部按键）；<br>• 无人值守（双向固定的信任设备 + 6–8 位 PIN，挑战应答、5 次锁 15 分钟、累计 10 次须本机解锁、信任默认 30 天） | • 能在查看端完成登录验证、系统弹窗等操作；<br>• 静止桌面移动鼠标时宿主机编码帧率保持 0，虚拟指针跨缩放/滚动/多屏对位准确且新旧版本互通（RD1c-1）；<br>• 断开后宿主机无残留按下的键；<br>• PIN 不出现在任何经中继的请求里；<br>• 伪造宿主机指纹（模拟假宿主机 / 篡改 SDP）时查看端拒绝且不发送任何 PIN 派生值；<br>• 锁定与本机解锁按参数生效并记入审计 |
 | **RD1d：macOS 被控端** | • ScreenCaptureKit + VideoToolbox + `CGEvent`；<br>• 屏幕录制与辅助功能授权引导与状态检测 | • 达到 RD1b、RD1c 同等验收；<br>• 正式签名版升级后授权保持；<br>• 记录 macOS 15 授权复核的实测周期 |
 | **RD2a：跨网（查看端中转）** | • 方案 A：媒体工作进程 STUN 反射候选与打洞直连（默认内置可关闭的公共 STUN，设置页写明暴露公网 IP 并可一键关闭）；<br>• 方案 B：连接串解析、钥匙串与凭据句柄、会话级短期凭据（§4.4.3）、本机连通性测试（§4.4.5）、部署模板与一键脚本（§4.4.6）；<br>• 媒体路径判定与中转流量统计；<br>• 设置三层与失败引导（`RD-D17`）；<br>• 选路策略与 ICE restart；<br>• 带宽估计与抗丢包；<br>• Android / iOS 查看端 | • 家宽 ↔ 4G 经直连或自建中转可用；<br>• 被控端在对称 NAT 后、查看端在封 UDP 的网络（走 TCP）时，经自建中转可用；<br>• 按 §4.4.6 在腾讯云部署时，从拿到服务器到连接成功只需「运行脚本 + 粘贴连接串」两步；<br>• 连通性测试能区分密钥错误、端口不通、缺 `external-ip`；<br>• Wi-Fi ↔ 蜂窝切换 ≤ 3 s 恢复；<br>• 5% 丢包不花屏；<br>• 中继、设置文件与日志里没有共享密钥；<br>• 服务器按模板拒绝向内网与 `169.254.0.0/16` 中转 |
 | **RD2b：宿主机中转（按需）** | • 媒体工作进程内置 TURN 客户端（UDP / TCP / TLS），relay 候选交给 `str0m`；<br>• 「仅中转」改为双向 | • 被控端所在网络封出站 UDP 时可经 TCP / TLS 中转连通；<br>• 仅中转时 answer 中不含被控端真实地址；<br>• 开工条件：RD2a 实测存在被控端侧打不通的场景 |
@@ -617,12 +617,510 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
    - 工作进程维护当前按下的扫描码与鼠标键集合；当查看端失焦、切回「仅查看」、会话断开或输入处理器析构（`Drop`）时，自动补发全部按键/鼠标释放事件防止卡键。按 §7.3 在 UI 明确提示：RD5 服务模式前，普通权限被控端无法向管理员权限窗口（UIPI）及 UAC/锁屏安全桌面注入输入。
 2. **光标分离与数据通道扩展**：
    - `crates/codaRemoteDesktop/src/capture/windows.rs` 已具备 DXGI `GetFramePointerShape` 与 Win32 `GetCursorInfo` 光标形状解析；RD1c 增加光标分离模式：分离启用时跳过 `compositeCursor` 画面内叠加，改为把光标位图与热点坐标按 SHA-256 内容哈希缓存去重后经可靠有序 `cursor` 通道下发，位置变化增量同步，查看端在 `<video>` 之上本地绘制实时光标以消除网络延迟导致的拖拽滞后感。
+   - 光标分离（虚拟指针）作为 RD1c 第一个可独立合入的子阶段 **RD1c-1**，实施计划见 §10.2；它不依赖键鼠注入，仅查看会话同样受益。
    - `crates/codaRemoteDesktop/src/webrtc.rs` 除既有 `control` 通道外，接入 `input`（可靠有序：按键、点击、滚轮）与 `pointer`（不可靠无重传：鼠标移动）两条 DataChannel，并在服务端严格门控于 `SessionMode::Control` 且完成认证之后才消费输入包。
 3. **「仅查看 / 控制」双向切换与宿主机接管**：
    - 打通前后端契约已预留的 `SessionMode = "viewOnly" | "control"`：确认弹窗与发起选项允许协商控制权限，查看器（`remoteDesktopViewer.vue`）顶栏增加「仅查看 / 控制」切换，宿主机常驻提示条（`hostActiveBanner.vue`）增加「暂停控制（切回仅查看）」按钮并经 `control` 通道同步状态，保障宿主机主人随时立即收回操控权。
 4. **无人值守 6–8 位 PIN 挑战应答**：
    - 宿主机设置面板（`deviceLink.vue` 远程控制基础区）支持本机预设、修改及解锁 6–8 位无人值守 PIN；宿主生成随机盐并用 workspace 既有密码学原语（`pbkdf2` / `hmac` / `sha2`）将慢哈希派生值密封存入系统钥匙串（`coda_core::credentials::Vault` 专用绑定域，明文 PIN 与派生值永不出 Rust），磁盘只保留非机密元数据与失败/锁定计数。
    - 无人值守仅对双向 DTLS 证书指纹均已固定的信任设备生效：DTLS 握手双向核对通过后，宿主机经已加密 `control` 通道下发一次性随机挑战，查看端利用浏览器原生 WebCrypto `crypto.subtle` 计算绑定「挑战 + 两端 DTLS 指纹」的证明（PIN 与派生值绝不出现在任何 HTTP 或中继请求中）。查看端发现宿主机指纹变化时硬阻断并不发任何证明；认证未通过前严禁采集、推流或接收输入。连续输错 5 次锁定 15 分钟、自上次成功起累计 10 次停用无人值守并须宿主机本机解锁，全部异常写入会话审计。
+
+### 10.2 RD1c-1 虚拟指针（光标分离）实施计划
+
+> 状态（2026-12-10）：已合入 `dev`（PR #85，含审查修复，见 §10.2.11 末尾）；Windows DXGI 单屏（1280 × 800）实机联调验收通过；高 DPI 大指针、物理多屏显隐、GDI 回退、新旧版本互通与审查修复部分待 Windows 实机补验（见 §10.2.11）。本节是对照 `plan/remoteDesktop`（基线 `dev` `f4b3b507`）源码落地的实施清单，文中行号以该基线版本为准。全部验收通过并合入后，本节只保留目标、10.2.1–10.2.2 与已知限制，删去执行步骤（`AGENTS.md`「规则唯一、清理过期」）。
+
+**目标**：宿主机不再把光标画进视频，而是经 `cursor` 数据通道下发「光标形状 + 位置」，查看端在 `<video>` 之上本地绘制虚拟指针。收益：
+
+- 鼠标在静止桌面上移动不再触发视频编码，「静止 0 fps」在鼠标移动时也成立；
+- 光标清晰，不受码率影响；
+- 为 RD1c 控制模式的「本地即时跟手 + 宿主机回传校正」打底。
+
+**范围**：
+
+| 做 | 不做（留到后续） |
+| --- | --- |
+| • Windows 宿主机 DXGI 与 GDI 两条采集路径的光标分离；<br>• `cursor` 通道协商、形状去重下发与位置增量同步；<br>• 查看端虚拟指针绘制（适应窗口 / 1:1 / 全屏 / 滚动）；<br>• 新旧版本互通 | • 键鼠注入与 `input` / `pointer` 通道（§10.1 第 1、3 项）；<br>• 控制模式下查看端本地跟手与位置校正；<br>• 动画光标的专门处理（不另做动画：DXGI 路径按系统上报的形状变化下发，GDI 与 Win32 回退路径按光标句柄缓存、只取首帧）；<br>• macOS 光标（§11 B8，RD1d） |
+
+**执行约束**（摘自 `AGENTS.md`，执行代理必须遵守）：
+
+- 在立项分支 `plan/remoteDesktop` 上开发，开工前先 merge 最新 `dev`；不推 `main`。合入 `dev` 须由维护者在自有 Windows 环境验证后，以 merge commit 进行。
+- 命名一律小驼峰：新文件 `cursor.rs`、`remoteCursor.ts`；新 Rust 文件开头同样写 `#![allow(non_snake_case, non_upper_case_globals)]`。
+- 不写测试文件，不加测试依赖；除 `png` 外不新增依赖。
+- 只实现本节内容：不顺手做键鼠注入、`input` / `pointer` 通道或控制模式。人类远控不是模型工具（§7.4），不涉及工具注册与对外 `/mcp`。
+- 控制面（`crates/codaRuntime/src/remoteDesktop/`、`routes/remoteDesktop.rs`）与 `apps/relay` 零改动。
+
+#### 10.2.1 协商与兼容
+
+- 查看端在 `createOffer()` 之前、紧接 `control` 之后创建 `pc.createDataChannel("cursor", { ordered: true })`（可靠有序，同 §6.1）。
+- 宿主机**只在**收到标签为 `cursor` 的 `ChannelOpen`，且该会话已通过 DTLS 指纹核对（`connected == true`）后，才启用光标分离；该通道关闭时立即恢复把光标合成进画面。不新增 `ready` 字段。
+- 互通矩阵：
+  - 新查看端 + 旧宿主机：旧宿主机忽略未知标签的通道，继续合成光标；查看端收不到光标消息，不绘制。
+  - 旧查看端 + 新宿主机：没有 `cursor` 通道，宿主机照旧合成。
+  - 新 + 新：光标分离。
+  - 任何组合都不会出现「两个光标」或「没有光标」。
+- 切换瞬间允许画面内最多残留一帧旧的合成光标：切换后宿主机立即补发一帧不含光标的画面（见 10.2.7）。
+
+#### 10.2.2 `cursor` 通道线缆契约
+
+只用 UTF-8 JSON 文本消息，字段 camelCase。Rust 侧为 `protocol.rs` 的 `CursorOutbound`，前端为 `remoteDesktopApi.ts` 的 `CursorIncomingMessage`，两边字段逐字一致。查看端不向该通道发送任何消息，宿主机丢弃该通道上的入站数据。
+
+| `type` | 字段 | 说明 |
+| --- | --- | --- |
+| `shape` | `id`、`width`、`height`、`hotX`、`hotY`、`png` | • `id`：对 `width`、`height`、`hotX`、`hotY`（各按 u32 小端）与随后的 RGBA 像素计算 SHA-256，取前 16 字节的小写十六进制（32 个字符）；按**原始**形状计算，与是否缩小无关；<br>• 尺寸与热点均为宿主机显示器物理像素；<br>• `png`：RGBA PNG 的 Base64；<br>• 只对查看端缓存里没有的 `id` 下发（见下文「形状缓存」） |
+| `state` | `visible`、`x`、`y`、`shapeId` | • `x`、`y`：**热点**在当前采集画面中的像素坐标，与视频像素同一坐标系，可为负或越界；<br>• `shapeId`：形状不可用时为 `null`（必须序列化为 `null`，不省略字段）；<br>• 只在可见性、位置或形状变化时发送 |
+
+示例：
+
+```json
+{"type":"shape","id":"3f1c0a9e5b7d42c88e1f6a0b2c4d6e8f","width":32,"height":32,"hotX":0,"hotY":0,"png":"iVBORw0KGgo..."}
+{"type":"state","visible":true,"x":812,"y":447,"shapeId":"3f1c0a9e5b7d42c88e1f6a0b2c4d6e8f"}
+```
+
+- **单条上限**：宿主机发往查看端的消息受查看端 SDP `a=max-message-size` 限制（各浏览器不同，Safari 系可能只有 64 KiB；`str0m` 默认 256 KiB 的接收上限只约束反方向），因此 `shape` 消息序列化后须 ≤ 60 KiB。超出时把 RGBA 按最近邻每次缩小一半后重新编码，直到满足；`width`、`height`、`hotX`、`hotY` 仍填原始值，查看端按原始尺寸显示，PNG 像素变少只影响清晰度。Windows 光标最大 256×256，一般压缩后只有几 KiB，缩小分支只是兜底。
+- **发送频率**：`state` 最多每 8 ms 一条（约 125 Hz），其间只保留最新状态，合并而不排队。
+- **形状缓存**：查看端最多缓存 64 个形状，按插入顺序淘汰最早项，同 `id` 不重复插入（`remoteCursor.ts` 的 `maxCachedShapes`）。宿主机按同一容量与顺序镜像已发记录（`cursor.rs` 的 `viewerShapeCacheCapacity` / `SentShapeIds`），只在写入成功后登记、满了淘汰最早项；通道有序可靠，所以宿主机记录里的 `id` 一定还在查看端缓存里，被查看端淘汰的形状再次出现时会重新下发。两端容量必须一起改。
+
+#### 10.2.3 数据流总览
+
+```mermaid
+flowchart LR
+  subgraph worker["媒体工作进程"]
+    CAP["采集器 DXGI / GDI<br/>setCursorSeparated · takeCursorUpdate"]
+    ENC["采集线程<br/>RGBA → SHA-256 → PNG → Base64<br/>（ShapeEncoder 按 id 缓存）"]
+    MAIN["主循环 pumpCursor<br/>合并最新 · 8 ms 节流 · 先 shape 后 state"]
+    FLAG[("共享开关<br/>cursorSeparated")]
+    RTC["webrtc.rs<br/>sendCursor"]
+    CAP --> ENC -->|"cursorTx：CursorUpdate"| MAIN --> RTC
+    FLAG -->|"每轮同步"| CAP
+    MAIN -->|"CursorOpen 置 true<br/>CursorClosed 置 false"| FLAG
+  end
+  subgraph viewer["查看端"]
+    RC["remoteCursor.ts<br/>校验 · 形状缓存 · rAF 绘制"]
+    IMG["video 之上的 img 叠层"]
+    RC --> IMG
+  end
+  RTC -->|"cursor 数据通道"| RC
+```
+
+#### 10.2.4 执行顺序与提交拆分
+
+| 步骤 | 内容 | 涉及文件 | 完成后自查 |
+| --- | --- | --- | --- |
+| S1 | 平台无关光标模块（10.2.5） | `crates/codaRemoteDesktop/src/cursor.rs`（新）、`lib.rs`、`Cargo.toml`、`Cargo.lock` | `cargo check -p coda-remote-desktop --locked`（Linux 也能跑） |
+| S2 | 协议与 WebRTC 通道（10.2.6） | `protocol.rs`、`webrtc.rs` | 同上 |
+| S3 | 采集器接口与 Windows 实现（10.2.7） | `capture/mod.rs`、`capture/windows.rs` | 只能在 Windows 上 `cargo check` / `clippy` |
+| S4 | 采集线程与主循环（10.2.8） | `worker.rs` | 同上，Linux 只能覆盖非 Windows 分支 |
+| S5 | 查看端（10.2.9） | `remoteDesktopApi.ts`、`remoteCursor.ts`（新）、`remoteDesktopViewer.vue` | `bun run --cwd apps/desktop/web typecheck` |
+| S6 | 文档同步（10.2.10） | 两份 `readme.md`、本文、`docs/docMap.md` | — |
+| S7 | 自查、送审与实机验收（10.2.11） | — | — |
+
+提交拆分如下。得益于 10.2.1 的互通设计，两次提交各自可编译，单独存在也不破坏现有会话：
+
+1. `feat(remoteDesktop): 宿主机光标分离与 cursor 数据通道（RD1c-1）`：S1–S4，加上 `crates/codaRemoteDesktop/readme.md`。
+2. `feat(remoteDesktop): 查看端虚拟指针叠层（RD1c-1）`：S5，加上 S6 的其余文档。
+
+提交正文按 `AGENTS.md`「提交说明」用中文写清行为变化、实际验证与已知限制。
+
+#### 10.2.5 S1：平台无关光标模块 `crates/codaRemoteDesktop/src/cursor.rs`
+
+像素转换、内容寻址、PNG 编码与缩小兜底全部放在这里：它不依赖 Windows API，三平台都能编译，Linux 开发机可以直接检查。`capture/windows.rs` 只负责取出原始数据，再调用这里的函数。
+
+```rust
+//! 光标形状转换、内容寻址与 PNG 编码（RD1c-1 光标分离，见 docs/remoteDesktopDesign.md §10.2）。
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub const maxCursorSide: u32 = 256;
+pub const maxShapeMessageBytes: usize = 60 * 1024;
+const shapeCacheCapacity: usize = 32;
+
+/// 直通 Alpha 的 RGBA 光标位图：行优先、无行填充，热点已夹到形状内。
+#[derive(Debug, PartialEq, Eq)]
+pub struct CursorShape { pub width: u32, pub height: u32, pub hotX: u32, pub hotY: u32, pub rgba: Vec<u8> }
+
+/// 采集器上报的光标快照；`x`、`y` 为热点在当前采集画面中的像素坐标。
+#[derive(Clone, Debug)]
+pub struct CursorSnapshot { pub visible: bool, pub x: i32, pub y: i32, pub shape: Option<Arc<CursorShape>> }
+
+impl CursorSnapshot {
+    pub fn hidden() -> Self;
+    /// 判等：双方都不可见时视为相同；否则比较可见性、坐标，形状用 `Arc::ptr_eq`
+    /// （采集器在形状未变时复用同一个 `Arc`）。
+    pub fn sameAs(&self, other: &Self) -> bool;
+}
+
+/// 已编码、可直接下发的形状。
+#[derive(Debug)]
+pub struct EncodedCursorShape { pub id: String, pub width: u32, pub height: u32, pub hotX: u32, pub hotY: u32, pub pngBase64: String }
+```
+
+**转换函数**：遇到非法输入（尺寸为 0、超过 `maxCursorSide`、缓冲长度不足）一律返回 `None`；热点超出形状时夹到 `width - 1` / `height - 1`。
+
+| 函数 | 用于 | 像素规则 |
+| --- | --- | --- |
+| `fromStraightBgra(width, height, pitch, bgra, hotX, hotY)` | DXGI `COLOR`；Win32 带 Alpha 的彩色位图（`pitch = width * 4`） | BGRA → RGBA，Alpha 原样（视为直通 Alpha，与现行 `blendDxgiPointerShape` 的混合公式一致） |
+| `fromMaskedBgra(width, height, pitch, bgra, hotX, hotY)` | DXGI `MASKED_COLOR`；Win32 无 Alpha 的彩色位图加掩码（调用方把掩码白写成 Alpha `0xFF`、黑写成 `0x00`） | Alpha `0x00` → 不透明原色；`0xFF` 且 RGB 全 0 → 透明；`0xFF` 且 RGB 非 0 → 反色 |
+| `fromAndXor(width, height, hotX, hotY, bits: impl Fn(u32, u32) -> (bool, bool))` | DXGI `MONOCHROME`（`height` 传缓冲高度的一半）；Win32 仅掩码位图 | (AND, XOR)：(0,0) 黑、(0,1) 白、(1,0) 透明、(1,1) 反色；`bits` 越界时返回 (1,0) |
+
+三者最后都调用内部的 `finishWithInverted(width, height, hotX, hotY, rgba, inverted: Vec<bool>)`：
+
+1. 反色像素写成不透明黑 `(0,0,0,255)`；
+2. 再遍历一次：Alpha 为 0、且 8 邻域内有反色像素的像素，写成不透明白 `(255,255,255,255)`（描边不越出形状边界）；
+3. 整个形状没有任何不透明像素时返回 `None`（全透明光标，例如应用用空白光标隐藏指针，查看端按不可见处理）。
+
+**编码**：
+
+```rust
+/// 计算内容 id，编码 PNG（必要时最近邻对半缩小）并做 Base64；缩到 1×1 仍超限时返回 None。
+pub fn encodeShape(shape: &CursorShape) -> Option<EncodedCursorShape>;
+
+/// 采集线程内的编码缓存：同一个 Arc 直接复用上次结果；否则按 id 查表，未命中才编码；超过 32 项清空重建。
+pub struct ShapeEncoder { lastSource: Option<Arc<CursorShape>>, lastEncoded: Option<Arc<EncodedCursorShape>>, byId: HashMap<String, Arc<EncodedCursorShape>> }
+impl ShapeEncoder {
+    pub fn new() -> Self;
+    pub fn encode(&mut self, shape: &Arc<CursorShape>) -> Option<Arc<EncodedCursorShape>>;
+}
+```
+
+- **id**：`Sha256` 依次喂入 `width`、`height`、`hotX`、`hotY` 的 `to_le_bytes()` 与 `rgba`，取前 16 字节转小写十六进制。
+- **PNG**（`png 0.18`）：`png::Encoder::new(&mut buf, w, h)`，然后 `set_color(png::ColorType::Rgba)`、`set_depth(png::BitDepth::Eight)`、`set_compression(png::Compression::Balanced)`，再 `write_header()?` → `write_image_data(&rgba)?` → `finish()?`。
+- **上限判断**：`pngBase64.len() + 256 > maxShapeMessageBytes`（256 字节留给 JSON 其余字段）时缩小。新宽高为 `max(1, (w + 1) / 2)`，目标像素 `(x, y)` 取源像素 `(min(2x, w-1), min(2y, h-1))`；下发的 `width`、`height`、`hotX`、`hotY` 始终为原始值。
+- **Base64**：用 crate 已有的 `base64::engine::general_purpose::STANDARD`。
+
+**接线**：
+
+- `lib.rs` 加 `pub mod cursor;`。
+- `Cargo.toml` 的 `[dependencies]` 加 `png = "0.18"`。先不带 `--locked` 跑一次 `cargo check -p coda-remote-desktop`，让 `Cargo.lock` 在本 crate 下登记 `png`。锁文件应只多出这一处依赖名，不应出现新包或版本变化；一旦出现，停下检查。之后的检查一律带 `--locked`。
+
+#### 10.2.6 S2：协议与 WebRTC 通道
+
+**`protocol.rs`** 末尾新增：
+
+```rust
+/// 宿主机经 `cursor` DataChannel 发往查看端的 JSON 消息（RD1c-1，见设计 §10.2.2）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CursorOutbound {
+    Shape { id: String, width: u32, height: u32, hotX: u32, hotY: u32, png: String },
+    State { visible: bool, x: i32, y: i32, shapeId: Option<String> },
+}
+```
+
+`shapeId: None` 必须序列化为 `null`，不加 `skip_serializing_if`。文件头注释补上 `cursor` 通道。
+
+**`webrtc.rs`**：
+
+1. `WebRtcEvent` 增加 `CursorOpen`、`CursorClosed`。
+2. `WebRtcSession` 增加字段 `cursorChannelId: Option<ChannelId>`（`new()` 中初始化为 `None`）与方法 `isCursorOpen()`。
+3. `handleStr0mEvent`（现 670–681 行）：
+   - `ChannelOpen(cid, label)`：在 `control` 分支后加 `else if label == "cursor" && self.connected`，记录 `cursorChannelId` 并上报 `CursorOpen`；
+   - `ChannelClose(cid)`：同理清除 `cursorChannelId` 并上报 `CursorClosed`；
+   - `ChannelData` 保持只接受 `control`，`cursor` 通道的入站数据因此自然被丢弃。
+4. 把 `sendControl`（464–489 行）中的通道写入部分抽成私有方法 `writeChannel(&mut self, cid: ChannelId, payload: &[u8]) -> Result<(bool, Vec<WebRtcEvent>), String>`。`sendControl` 与新增的 `sendCursor(&mut self, msg: &CursorOutbound)` 都只做「序列化 → 取通道 id → 调 `writeChannel`」，前置条件同 `sendControl`（`connected` 且 `rtc.is_alive()`；通道不存在时返回 `Ok((false, …))`）。
+5. 文件头模块注释补上 `cursor` 通道。
+
+#### 10.2.7 S3：采集器接口与 Windows 实现
+
+**`capture/mod.rs`**：`ScreenCapturer` 新增两个方法（写文档注释）。非 Windows 平台没有实现者，无需改动。
+
+```rust
+/// 切换光标分离；与当前值相同时不做任何事。切换后下一次 nextFrame 必须产出一帧（即使桌面未变），
+/// 并清空「上次已上报的光标状态」，使 takeCursorUpdate 立即返回当前状态。
+fn setCursorSeparated(&mut self, separated: bool);
+/// 仅在分离模式下、且光标状态与上次返回值不同（按 CursorSnapshot::sameAs 判断）时返回 Some。
+fn takeCursorUpdate(&mut self) -> Option<CursorSnapshot>;
+```
+
+**`capture/windows.rs`：Win32 光标缓存**（新增，DXGI 回退与 GDI 共用）：
+
+```rust
+struct Win32CursorCache { handle: usize, shape: Option<Arc<CursorShape>> }
+impl Win32CursorCache {
+    fn new() -> Self;
+    /// 读取当前系统光标；只有句柄变化时才重新读取位图。
+    fn snapshot(&mut self, originX: i32, originY: i32, width: u32, height: u32) -> CursorSnapshot;
+}
+fn win32CursorShape(hcursor: HCURSOR) -> Option<CursorShape>;
+```
+
+- 句柄存成 `usize`（`hCursor.0 as usize`），不要存 `HCURSOR`：它含裸指针，不满足 `Send`，而 `Box<dyn ScreenCapturer>` 要求 `Send`。
+- `snapshot`：`GetCursorInfo` 失败、`flags != CURSOR_SHOWING` 或句柄无效时返回 `CursorSnapshot::hidden()`；否则 `x = ptScreenPos.x - originX`、`y = ptScreenPos.y - originY`，`visible = 0 <= x < width && 0 <= y < height && shape.is_some()`。
+- `win32CursorShape` 复用 `compositeWin32CursorIntoBgra`（884–1048 行）的读法：`GetIconInfo` + `IconInfoGuard`、`CreateCompatibleDC` + `TempDcGuard`、`readBitmapBgra32`。热点取 `xHotspot` / `yHotspot`。
+  - 有彩色位图且有像素 Alpha 非 0 → `cursor::fromStraightBgra(w, h, w * 4, …)`；
+  - 有彩色位图但无 Alpha → 读掩码位图，把每个像素的掩码白 / 黑写进彩色缓冲的 Alpha（`0xFF` / `0x00`），再调 `cursor::fromMaskedBgra`；掩码读不到时 Alpha 全写 `0x00`（按全不透明处理）；
+  - 只有掩码位图（高度为两倍）→ `cursor::fromAndXor(w, h / 2, …)`：AND 取上半、XOR 取下半，像素非 0 即为 1。
+- 现有的 `compositeWin32CursorIntoBgra` 与 `blendDxgiPointerShape` 不改，避免影响 RD1b 已验收的合成效果。
+
+**DXGI（`DxgiCapturer`，356–716 行）**：
+
+- `CachedPointerShape` 增加 `hotX: u32, hotY: u32`（取自 `shapeInfo.HotSpot.x/y`，负值按 0）。
+- `DxgiCapturer` 新增字段：
+
+  ```rust
+  cursorSeparated: bool,
+  recomposePending: bool,                     // 模式切换后需补一帧
+  pointerKnown: bool,                         // 收到过 LastMouseUpdateTime != 0 的帧
+  shapeDirty: bool,                           // cachedPointer 已更新、尚未转换
+  pointerShapeArc: Option<Arc<CursorShape>>,  // cachedPointer 的转换结果
+  lastReportedCursor: Option<CursorSnapshot>,
+  win32Cursor: Win32CursorCache,
+  ```
+
+- `updatePointerState`（489–533 行）：`LastMouseUpdateTime != 0` 时置 `pointerKnown = true`；替换 `cachedPointer` 后置 `shapeDirty = true`。
+- `nextFrame`（641–715 行），按现有代码顺序改三处：
+  1. `AcquireNextFrame` 返回 `DXGI_ERROR_WAIT_TIMEOUT` 时：若 `recomposePending && !lastDesktopBgra.is_empty()`，返回 `Ok(CapturePoll::Frame(self.emitFromLastDesktop()))`，否则维持返回 `Unchanged`。
+  2. `updatePointerState` 之后：现有「无更新返回 `Unchanged`」的条件追加 `&& !self.recomposePending`。紧接着新增一个判断：`self.cursorSeparated && !desktopUpdated && !self.forceFirstFrame && !self.recomposePending && !self.lastDesktopBgra.is_empty()` 时直接 `return Ok(CapturePoll::Unchanged)`，即纯鼠标更新不出帧。提前返回时 `acquiredResource` 先于 `releaseGuard` 析构，符合现有注释要求的释放顺序。
+  3. 末尾「复制 `lastDesktopBgra` → `compositeCursor` → 组帧」的部分抽成 `fn emitFromLastDesktop(&mut self) -> CapturedFrame`：只在 `!self.cursorSeparated` 时合成光标，并清除 `recomposePending`、`forceFirstFrame`，`seq += 1`。
+- `setCursorSeparated(s)`：与当前值相同直接返回；否则写入新值，置 `recomposePending = true`、`lastReportedCursor = None`。
+- `takeCursorUpdate()`：
+  - 未分离 → `None`。
+  - `pointerKnown && cachedPointer.is_some()` 时用 DXGI 数据：`shapeDirty` 时按 `shapeType` 惰性转换（`COLOR` → `fromStraightBgra`，`MASKED_COLOR` → `fromMaskedBgra`，`MONOCHROME` → `fromAndXor`；单色缓冲高度为两倍、每行 `pitch` 字节、按位读取，位序同 `blendDxgiPointerShape` 816–850 行），结果包成 `Arc` 存入 `pointerShapeArc`。快照为 `visible = pointerVisible && shape.is_some()`、`x = pointerPos.x + hotX`、`y = pointerPos.y + hotY`。坐标约定沿用现行合成代码：`PointerPosition.Position` 视为形状**左上角**。
+  - 否则（DXGI 尚未给出位置或形状，现行合成代码此时同样回退 Win32）→ `self.win32Cursor.snapshot(desktopLeft, desktopTop, width, height)`。
+  - 与 `lastReportedCursor` 用 `sameAs` 比较：相同返回 `None`；不同则记录，并返回克隆。
+
+**GDI（`GdiCapturer`，1054–1289 行）**：
+
+- 新增字段：`cursorSeparated: bool`、`lastReportedCursor: Option<CursorSnapshot>`、`win32Cursor: Win32CursorCache`。
+- `grabIntoDib`：`GetCursorInfo` + `DrawIconEx` 整段只在 `!self.cursorSeparated` 时执行。
+- `nextFrame` 轮询循环：帧未变化时，若已分离且 `win32Cursor.snapshot(...)` 与 `lastReportedCursor` 不同，立即 `return Ok(CapturePoll::Unchanged)`。这里只返回、不记录，留给 `takeCursorUpdate` 处理；这样光标变化不必等到 50 ms 期限。因光标变化提前返回后，下一次整屏截取仍等到上次截取结束 16 ms 后（`lastGrabAt`），其间每 4 ms 查一次光标，避免鼠标持续移动时连续 BitBlt；返回视频帧或到期之后照旧立即截取，非分离模式节奏不变。
+- `setCursorSeparated(s)`：值变化时写入新值，置 `hasSentFirstFrame = false`（下一轮必出帧）、`lastReportedCursor = None`。
+- `takeCursorUpdate()`：未分离返回 `None`；否则取 `win32Cursor.snapshot(originX, originY, width, height)`，比较与记录方式同 DXGI。
+
+#### 10.2.8 S4：采集线程与主循环（`worker.rs`）
+
+1. **类型**：
+
+   ```rust
+   struct CursorUpdate { visible: bool, x: i32, y: i32, shape: Option<Arc<EncodedCursorShape>> }
+   ```
+
+   - `CapturePipelineConfig` 加 `cursorSeparated: Arc<AtomicBool>`；
+   - `CapturePipeline` 加 `cursorRx: Receiver<CursorUpdate>`；`start` 中建 `mpsc::channel::<CursorUpdate>()`，把 `cursorTx` 作为新增参数交给 `runCaptureEncodeLoop`。
+
+2. **采集线程**（`runCaptureEncodeLoop`，315–609 行）：循环外先 `let mut shapeEncoder = ShapeEncoder::new();`，再把 `while` 体开头的 `match capturer.nextFrame(capturePollTimeout) {` 改为：
+
+   ```rust
+   capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
+   let poll = capturer.nextFrame(capturePollTimeout);
+   if let Some(snapshot) = capturer.takeCursorUpdate() {
+       let shape = snapshot.shape.as_ref().and_then(|s| shapeEncoder.encode(s));
+       let visible = snapshot.visible && shape.is_some();
+       if cursorTx.send(CursorUpdate { visible, x: snapshot.x, y: snapshot.y, shape }).is_err() {
+           break;
+       }
+   }
+   match poll {
+   ```
+
+   这样写有三点效果：
+   - `Unchanged` 分支里的 `continue` 不会跳过光标；
+   - 采集器重建后，下一轮开头就把开关设给新采集器；
+   - PNG 编码只在形状变化时发生，因为 `ShapeEncoder` 对同一个 `Arc` 直接复用结果。
+
+3. **`WorkerState`**（691–712 行）新增：
+
+   ```rust
+   cursorSeparated: Arc<AtomicBool>,
+   cursorShapesSent: SentShapeIds, // 镜像查看端 64 项 FIFO 缓存，见 §10.2.2「形状缓存」
+   pendingCursor: Option<CursorUpdate>,
+   lastCursorStateAt: Option<Instant>,
+   ```
+
+   - `runSessionWorker` 初始化处（1300–1321 行）依次为 `Arc::new(AtomicBool::new(false))`、空集合、`None`、`None`；
+   - `Connected` 分支创建采集管线时传入 `cursorSeparated: Arc::clone(&self.cursorSeparated)`。开关在工作进程初始化时就已存在，所以 `Connected` 与 `cursor` 通道打开谁先谁后都不影响。
+
+4. **`handleWebRtcEvents`** 新增两个分支：
+   - `CursorOpen`：开关 `store(true)`，清空 `cursorShapesSent`，`pendingCursor = None`。采集器检测到开关变化后会立刻产出当前状态，不需要补发旧状态。
+   - `CursorClosed`：开关 `store(false)`，清空集合与 `pendingCursor`。
+
+5. **新增 `fn pumpCursor(&mut self, now: Instant) -> bool`**（返回是否发出了消息）。在主循环第 2 步 `drainCaptureEvents` 之后调用，结果计入 `didWork`：
+   - 先取空 `pipeline.cursorRx`，只保留最新一条放进 `pendingCursor`；开关为 `false` 时丢弃。
+   - `!session.isCursorOpen()` 或没有待发 → 返回。距 `lastCursorStateAt` 不足 8 ms → 返回，留到下一轮（主循环每轮最多睡 4 ms）。
+   - 有形状且 `id` 不在 `cursorShapesSent` 里时，先发 `CursorOutbound::Shape`（字段取自 `EncodedCursorShape`，`png` 取 `pngBase64` 的克隆）：
+     - `Ok((true, ev))`：记入集合；
+     - `Ok((false, ev))`：处理事件后返回，保留待发；
+     - `Err(_)`：忽略并返回。这与现有 `sendControl` 失败时的处理一致，协议栈错误会由 UDP / 定时器路径上报。
+   - 再发 `CursorOutbound::State { visible, x, y, shapeId }`：成功则清掉 `pendingCursor`，记 `lastCursorStateAt = now`；失败则保留待发。
+   - 所有返回的 `WebRtcEvent` 照例交给 `handleWebRtcEvents`。
+
+6. **不改的部分**：`WorkerToHost` 与 `crates/codaRuntime` 的 `workerClient.rs` 都不改；光标流量不计入视频统计。
+
+#### 10.2.9 S5：查看端（`apps/desktop/web/src/components/remoteDesktop/`）
+
+1. **`remoteDesktopApi.ts`**：在 `ControlIncomingMessage` 之后新增：
+
+   ```ts
+   export type CursorIncomingMessage =
+     | { type: "shape"; id: string; width: number; height: number; hotX: number; hotY: number; png: string }
+     | { type: "state"; visible: boolean; x: number; y: number; shapeId: string | null };
+   ```
+
+2. **新文件 `remoteCursor.ts`**：虚拟指针的全部状态与绘制都放在这里，查看器只负责接线，不再加长已有近两千行的 `remoteDesktopViewer.vue`。
+
+   ```ts
+   export interface RemoteCursorElements {
+     stage: () => HTMLElement | null;
+     video: () => HTMLVideoElement | null;
+     clip: () => HTMLElement | null;
+     image: () => HTMLImageElement | null;
+   }
+   export interface RemoteCursor {
+     handleMessage(raw: string): void; // 解析、校验、缓存形状、更新状态，并排一次绘制
+     setActive(active: boolean): void; // 为 false 时立即隐藏（phase 不是 connected 或没有视频轨）
+     scheduleRender(): void;           // 布局变化时调用，经 requestAnimationFrame 合并
+     reset(): void;                    // 取消 rAF、revoke 全部 object URL、清状态并隐藏
+   }
+   export function createRemoteCursor(elements: RemoteCursorElements): RemoteCursor;
+   ```
+
+   - **入站校验**（不合规的消息静默丢弃）：
+     - 常量：`maxCursorSide = 256`、`maxCursorPngBytes = 64 * 1024`、`maxCachedShapes = 64`、`cursorIdPattern = /^[0-9a-f]{32}$/`；
+     - `shape`：`id` 匹配正则；`width`、`height` 为 1–`maxCursorSide` 的整数；`hotX`、`hotY` 为整数且落在形状内；`png` 为字符串；
+     - `state`：`visible` 为布尔值；`x`、`y` 为有限数；`shapeId` 为 `null` 或匹配正则的字符串。
+   - **形状缓存**：
+     - `atob` 解码，抛异常即丢弃；解码后字节数须 ≤ `maxCursorPngBytes`；
+     - 用 `new Blob([bytes], { type: "image/png" })` 建 Blob，再 `URL.createObjectURL`；
+     - `Map` 按插入顺序淘汰最早项，并 `revokeObjectURL`；同 `id` 已存在则忽略。
+   - **状态**：存在闭包内的普通变量里，不放进 Vue 响应式。`shapeId` 非 `null` 但未缓存时按不可见处理；按协议形状消息一定先到，所以这种情况只在异常时出现。
+   - **绘制**（每帧最多一次），其中 `vr`、`sr` 分别是 `<video>` 与舞台的 `getBoundingClientRect()`：
+
+     ```ts
+     const s = Math.min(vr.width / video.videoWidth, vr.height / video.videoHeight);
+     const contentW = video.videoWidth * s;
+     const contentH = video.videoHeight * s;
+     const left = vr.left - sr.left - stage.clientLeft + stage.scrollLeft + (vr.width - contentW) / 2;
+     const top = vr.top - sr.top - stage.clientTop + stage.scrollTop + (vr.height - contentH) / 2;
+     // clip：left / top / width / height 设为内容区（超出远端画面的部分随之裁掉）
+     // image：src 设为形状 URL（变化时才赋值）；width / height = 形状原始尺寸 × s；
+     //        transform = translate((x - hotX) × s px, (y - hotY) × s px)
+     ```
+
+     以下任一情况都把 `clip.hidden` 设为 `true`：未激活、无状态、`visible == false`、形状未缓存、`videoWidth` 或 `videoHeight` 为 0、`s` 不是有限正数。
+
+3. **`remoteDesktopViewer.vue` 接线**（行号为当前版本）：
+   - **模板**：在 `<video>`（121–130 行）之后加：
+
+     ```html
+     <div ref="cursorClipRef" class="cursorClip" hidden aria-hidden="true">
+       <img ref="cursorImageRef" class="remoteCursor" alt="" draggable="false" />
+     </div>
+     ```
+
+     `<video>` 加 `@resize="remoteCursor.scheduleRender()"`，`<main ref="stageRef">` 加 `@scroll.passive="remoteCursor.scheduleRender()"`。
+   - **脚本**：
+     - 引入 `createRemoteCursor`；新增 `cursorClipRef`、`cursorImageRef` 两个 ref；
+     - `const remoteCursor = createRemoteCursor({ stage: () => stageRef.value, video: () => videoRef.value, clip: () => cursorClipRef.value, image: () => cursorImageRef.value });`
+     - 新增 `let cursorChannel: RTCDataChannel | null = null;`。
+   - **`startSession`**：在 1289 行创建 `control` 通道之后加：
+
+     ```ts
+     const cursorDc = pc.createDataChannel("cursor", { ordered: true });
+     cursorChannel = cursorDc;
+     cursorDc.onmessage = event => {
+       if (generation === runGeneration && typeof event.data === "string") remoteCursor.handleMessage(event.data);
+     };
+     ```
+
+     `cursor` 通道关闭时不触发重连，重连仍由 `control` 通道与 ICE 状态驱动。
+   - **`teardownSession`**（673–733 行）：在关闭 `controlChannel` 的地方，同样解绑并关闭 `cursorChannel`，然后调用 `remoteCursor.reset()`。
+   - **触发绘制**：
+     - `watch([phase, hasVideoTrack], ([p, has]) => remoteCursor.setActive(p === "connected" && has))`；
+     - 在 `handleControlMessage` 的 `displayChanged` 分支末尾、`startViewportObservation` 的 `ResizeObserver` 回调里、新增的 `watch(scaleMode, …)` 里，各调用一次 `remoteCursor.scheduleRender()`。
+   - **样式**：写在 `.videoStage` 内。`.cursorClip` 不要设置 `display`，否则 `hidden` 属性会失效；层级低于 `.stateBackdrop`（`z-index: 10`）。
+
+     ```scss
+     .cursorClip {
+       position: absolute;
+       top: 0;
+       left: 0;
+       z-index: 1;
+       overflow: hidden;
+       pointer-events: none;
+
+       .remoteCursor {
+         position: absolute;
+         top: 0;
+         left: 0;
+         display: block;
+         max-width: none;
+         transform-origin: 0 0;
+         will-change: transform;
+         user-select: none;
+         pointer-events: none;
+       }
+     }
+     ```
+
+4. 查看端自己的系统指针保持原样：仅查看模式下它与虚拟指针互不相干。控制模式下是否隐藏本地指针、或改用远端形状，留到 RD1c 键鼠注入时一并设计。
+
+#### 10.2.10 S6：文档同步
+
+以下修改与对应代码放在同一次提交（见 10.2.4）：
+
+- **本文**：本节状态改为「已实施，待实机验收」，同步 §10 的 RD1c 行与文首状态。
+- **`docs/docMap.md`**：同步远控条目的状态。
+- **`crates/codaRemoteDesktop/readme.md`**：
+  - 职责清单新增 `cursor.rs`；`protocol.rs`、`webrtc.rs`、`capture/` 三行补上 `cursor` 通道与光标分离；
+  - 「RD1b 范围」一节改写为包含 RD1c-1 光标分离（仅 Windows）。
+- **`apps/desktop/web/src/components/remoteDesktop/readme.md`**：
+  - 文件清单新增 `remoteCursor.ts`；
+  - 查看器职责补上 `cursor` 通道与虚拟指针；
+  - 「后续分期」删去已完成的「光标本地绘制」。
+
+#### 10.2.11 S7：自查、送审与验收
+
+**自查**：
+
+- 用 `git diff` 确认改动已落盘，并核对改动只在 10.2.4 列出的文件内（外加 `Cargo.lock`）。
+- 跑以下检查：
+  - `cargo check -p coda-remote-desktop --locked`；
+  - `cargo clippy -p coda-remote-desktop --locked -- -D warnings`；
+  - `bun run --cwd apps/desktop/web typecheck`；
+  - Android 目标仍不引入该 crate，命令同 §10 的 RD1b 验收。
+- Linux 开发机只能覆盖平台无关部分（`cursor.rs`、`protocol.rs`、`webrtc.rs`、`worker.rs` 的非 Windows 分支）。`capture/windows.rs` 与 Windows 分支须在 Windows 上编译检查，或在已安装 `x86_64-pc-windows-msvc` 目标的机器上检查。
+
+**送审**：本改动涉及跨进程契约与新数据通道，按 `AGENTS.md`「代码审查轮次」送审 1 轮（只读审查子代理）。
+
+- 送审说明写一句需求加 `git diff <基准>`，请审查代理重点看：
+  - DXGI `AcquireNextFrame` / `ReleaseFrame` 的配对，以及提前返回时的释放顺序；
+  - 分离开关在 `Connected`、`CursorOpen`、`CursorClosed` 与采集器重建之间的时序；
+  - `shape` 消息的大小上限与查看端入站校验；
+  - `teardownSession` 的资源释放（通道、rAF、object URL）。
+- 只修 P0/P1。修了才复审一次，且只审修复部分。
+
+**Windows 实机验收**：按 `AGENTS.md`「本地测试与桌面落地」用临时副本加 `bun run dev`；查看端用另一台设备经局域网接力，或用本机浏览器。
+
+1. 在静止桌面上持续移动鼠标：统计浮层中宿主机编码帧率保持 0，查看端虚拟指针实时跟随。
+2. 在箭头、I 形文本、调整大小、手形、忙碌等形状间来回切换：显示正确，不超过 64 种形状时每种形状在一个会话里只下发一次（用工作进程调试输出或计数核对，核对后删除调试代码）；I 形光标在深色与浅色背景上都可见。
+3. 光标位置与分离前合成路径一致（热点对准）；系统缩放为 150% / 200%、「辅助功能 → 鼠标指针大小」调到最大时，形状消息不超过 60 KiB，且显示正常。
+4. 多显示器：光标移到未被采集的显示器时虚拟指针隐藏，移回后出现。
+5. 适应窗口、1:1 像素（含滚动）、全屏、调整查看器窗口大小、宿主机显示器分辨率变化后，对位都不偏移；光标贴近远端画面边缘时被裁切，不画到黑边上。
+6. `control` 通道干净重建与 ICE restart 后，形状与位置自动恢复。
+7. 新查看端连旧宿主机、旧查看端连新宿主机：都只有一个光标（来自画面）。
+8. GDI 回退路径（DXGI 不可用的环境，例如在远程桌面会话内）同样满足第 1、2、4 项。
+
+**实机联调记录（2026-12-10）**：已在 Windows 交互桌面（`1280 × 800`、100% 缩放、DXGI Desktop Duplication + Media Foundation H.264 软编）与 Chromium 浏览器查看端完成端到端联调验收：6 位短码确认与 30 天信任设备免弹窗重连、静止桌面及纯鼠标移动/形状切换期间宿主机编码帧率保持 `0.0 fps`（码率 `0 bps`、视频流无合成光标残留）、多形状（箭头 / I 形文本 / 手形）`blob:` Object URL 缓存切换、适应窗口与 `1:1` 像素下坐标及热点精确对准（无偏移）、画面边缘 `.cursorClip` 裁切、`1:1` 滚动与手动请求关键帧、主动断开清理及会话审计均通过。尚未覆盖项：150% / 200% 系统缩放叠加辅助功能最大指针（`<= 60 KiB` 缩小兜底实机路径）、物理多显示器移出未采集屏幕隐藏、GDI 回退路径下的光标分离，以及新旧版本跨端回退合成。
+
+**合入审查（2026-12-10，PR #85）**：维护者审查 1 轮，修复后合入 `dev`；修复部分只经 Linux 与 Windows 交叉编译检查及下述离线实测，未在 Windows 实机复验。
+
+- P1：宿主机已发形状记录原为只增不删的集合，查看端缓存却是 64 项 FIFO。最早下发的箭头会最先被查看端淘汰，宿主机又认为已发过、不再重发，本会话内该形状一直不显示。改为按同一容量与顺序镜像（§10.2.2「形状缓存」，`SentShapeIds`）。
+- P2：GDI 分离模式下鼠标持续移动时，采集循环每次调用都重新整屏 BitBlt。改为：因光标变化提前返回后，下一次整屏截取仍等到上次截取结束 16 ms 后，其间每 4 ms 查一次光标；返回视频帧之后照旧立即截取。
+- 离线实测：
+  - 仓库外驱动核对了 `cursor.rs` 的像素转换、编码、缩小与 `SentShapeIds`；
+  - 只有回环网卡的网络命名空间里，宿主机会话与 `str0m` 客户端互通 `cursor` 通道；
+  - 查看端 `remoteCursor.ts` 用桩 DOM 核对了契约、适应窗口与 1:1+DPR 几何和入站校验；
+  - 同一条 5000 次状态、201 种形状的长序列：按修复后规则回放给查看端，虚拟指针始终可见；按修复前规则，同一序列有 3835 次不可见。
+
+**待实测的风险**：
+
+- **DXGI 坐标语义**：官方文档说 `PointerPosition.Position` 是热点位置，而微软示例与现行合成代码都把它当形状左上角用。本计划沿用左上角约定；1280 × 800（100% 缩放）DXGI 实机已核实沿用左上角约定与热点完全对准、无一倍热点偏移；150% / 200% 高 DPI 缩放组合待补验。若高 DPI 下实测虚拟指针偏移了恰好一个热点距离，再按实测修正坐标语义及 `blendDxgiPointerShape` 绘制位置。
+- **查看端 `max-message-size`**：60 KiB 门槛按最保守的浏览器选取；若实测某端更小，下调 `maxShapeMessageBytes` 即可。
+
+**已知限制**（实施后写入提交说明）：
+
+- 虚拟指针比视频画面领先约一个视频延迟：拖动窗口时光标先到，属光标分离的固有现象；
+- 动画光标：GDI 与 Win32 回退路径只显示首帧；DXGI 路径按系统上报的形状变化下发，动画光标可能逐帧各成一个新形状（未实机核对），靠 64 项缓存与宿主机镜像重发兜底，不会永久缺图；
+- 反色光标以黑底白边近似；
+- 仅支持 Windows 宿主机。
 
 ---
 

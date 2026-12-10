@@ -4,15 +4,23 @@ use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, exfilCard,
     hostFailure,
 };
-use crate::driver::toolResult;
+use crate::{
+    approval::{Asker, TurnGuard},
+    driver::toolResult,
+};
 use coda_contracts::{
     HostBrowserInput, HostBrowserInputAction, HostFailure, HostId, JsonValue as ContractJson,
     ToolDescriptor,
 };
-use coda_host::{BoxFuture, BrowserContext};
+use coda_host::{BoxFuture, BrowserBridge, BrowserContext};
+use coda_kernel::embedded::CancellationToken;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use url::Url;
 
 const browserActions: &[&str] = &[
@@ -415,6 +423,94 @@ pub(crate) fn normalizeHostResult(raw: Value) -> Result<BuiltinToolOutput, HostF
     Ok(BuiltinToolOutput::from(result))
 }
 
+/// 一次受控浏览器工具调用的宿主输入；Coda 对话回合与 Science 研讨会话各自装配，执行走同一份 `callBrowser`。
+pub(crate) struct BrowserTurnCall<'a> {
+    pub bridge: &'a dyn BrowserBridge,
+    /// 浏览器归属与调用身份；`callId` 同时是外传确认卡所挂的工具调用 ID。
+    pub context: &'a BrowserContext,
+    /// 本回合护栏；有护栏时 `type` 文本与 `open` / `navigate` / `newTab` 网址先过外传闸门（browserUseDesign §3.1 B-D3）。
+    pub turnGuard: Option<&'a TurnGuard>,
+    /// 本回合的主人提问通道；闸门命中而没有通道时拒绝。
+    pub asker: Option<&'a Arc<dyn Asker>>,
+    pub cancel: &'a CancellationToken,
+}
+
+/// 受控浏览器的唯一执行入口：参数校验 → 外传闸门 → 原生执行器 → 结果规范化。
+pub(crate) async fn callBrowser(
+    call: BrowserTurnCall<'_>,
+    args: Map<String, Value>,
+) -> Result<BuiltinToolOutput, HostFailure> {
+    if call.cancel.is_cancelled() {
+        return Err(hostFailure(499, "CANCELLED", "浏览器操作已取消"));
+    }
+    let input = parseBrowserArgs(args)?;
+    if let Some(turnGuard) = call.turnGuard {
+        match input.action {
+            HostBrowserInputAction::Type => {
+                if let Some(text) = input.args.get("text").and_then(|v| v.0.as_str()) {
+                    let hits = turnGuard.localContentHits(text);
+                    if !hits.is_empty()
+                        && !exfilCard::confirmTurnExfil(
+                            call.asker,
+                            &call.context.callId,
+                            call.cancel,
+                            "当前网页",
+                            "这段准备填入网页的内容",
+                            &hits,
+                            json!({ "action": "type" }),
+                        )
+                        .await?
+                    {
+                        return Err(hostFailure(
+                            403,
+                            "FORBIDDEN",
+                            "主人拒绝了疑似包含本机内容的浏览器输入操作",
+                        ));
+                    }
+                }
+            }
+            HostBrowserInputAction::Open
+            | HostBrowserInputAction::Navigate
+            | HostBrowserInputAction::NewTab => {
+                if let Some(url) = input.args.get("url").and_then(|v| v.0.as_str()) {
+                    let hits = turnGuard.localUrlCredentialHits(url);
+                    if !hits.is_empty() {
+                        let actionStr = match input.action {
+                            HostBrowserInputAction::Open => "open",
+                            HostBrowserInputAction::Navigate => "navigate",
+                            HostBrowserInputAction::NewTab => "newTab",
+                            _ => unreachable!(),
+                        };
+                        if !exfilCard::confirmTurnExfil(
+                            call.asker,
+                            &call.context.callId,
+                            call.cancel,
+                            "外部网页",
+                            "这个即将访问的网页地址",
+                            &hits,
+                            json!({ "action": actionStr }),
+                        )
+                        .await?
+                        {
+                            return Err(hostFailure(
+                                403,
+                                "FORBIDDEN",
+                                "主人拒绝了疑似包含本机凭据的网页访问操作",
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let raw = call.bridge.call(call.context, input).await?;
+    if call.cancel.is_cancelled() {
+        return Err(hostFailure(499, "CANCELLED", "浏览器操作已取消"));
+    }
+    normalizeHostResult(raw)
+}
+
 pub(crate) struct BrowserPlugin;
 
 pub(crate) static plugin: BrowserPlugin = BrowserPlugin;
@@ -518,66 +614,7 @@ impl BuiltinToolPlugin for BrowserPlugin {
             if toolName != "browser" {
                 return Err(badRequest(format!("未知工具：{toolName}")));
             }
-            if ctx.cancel.is_cancelled() {
-                return Err(hostFailure(499, "CANCELLED", "浏览器操作已取消"));
-            }
-            let input = parseBrowserArgs(args)?;
-            if let Some(turnGuard) = &ctx.turnGuard {
-                match input.action {
-                    HostBrowserInputAction::Type => {
-                        if let Some(text) = input.args.get("text").and_then(|v| v.0.as_str()) {
-                            let hits = turnGuard.localContentHits(text);
-                            if !hits.is_empty()
-                                && !exfilCard::confirmTurnExfil(
-                                    &ctx,
-                                    "当前网页",
-                                    "这段准备填入网页的内容",
-                                    &hits,
-                                    json!({ "action": "type" }),
-                                )
-                                .await?
-                            {
-                                return Err(hostFailure(
-                                    403,
-                                    "FORBIDDEN",
-                                    "主人拒绝了疑似包含本机内容的浏览器输入操作",
-                                ));
-                            }
-                        }
-                    }
-                    HostBrowserInputAction::Open
-                    | HostBrowserInputAction::Navigate
-                    | HostBrowserInputAction::NewTab => {
-                        if let Some(url) = input.args.get("url").and_then(|v| v.0.as_str()) {
-                            let hits = turnGuard.localUrlCredentialHits(url);
-                            if !hits.is_empty() {
-                                let actionStr = match input.action {
-                                    HostBrowserInputAction::Open => "open",
-                                    HostBrowserInputAction::Navigate => "navigate",
-                                    HostBrowserInputAction::NewTab => "newTab",
-                                    _ => unreachable!(),
-                                };
-                                if !exfilCard::confirmTurnExfil(
-                                    &ctx,
-                                    "外部网页",
-                                    "这个即将访问的网页地址",
-                                    &hits,
-                                    json!({ "action": actionStr }),
-                                )
-                                .await?
-                                {
-                                    return Err(hostFailure(
-                                        403,
-                                        "FORBIDDEN",
-                                        "主人拒绝了疑似包含本机凭据的网页访问操作",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let asker = exfilCard::pageAsker(&ctx);
             let browserCtx = BrowserContext {
                 instanceId: ctx.pluginId.to_owned(),
                 pluginId: ctx.pluginId.to_owned(),
@@ -588,11 +625,17 @@ impl BuiltinToolPlugin for BrowserPlugin {
                 restricted: ctx.trusted.restricted,
                 mobile: ctx.trusted.mobile,
             };
-            let raw = ctx.services.browser.call(&browserCtx, input).await?;
-            if ctx.cancel.is_cancelled() {
-                return Err(hostFailure(499, "CANCELLED", "浏览器操作已取消"));
-            }
-            normalizeHostResult(raw)
+            callBrowser(
+                BrowserTurnCall {
+                    bridge: ctx.services.browser.as_ref(),
+                    context: &browserCtx,
+                    turnGuard: ctx.turnGuard.as_ref(),
+                    asker: asker.as_ref(),
+                    cancel: &ctx.cancel,
+                },
+                args,
+            )
+            .await
         })
     }
 }

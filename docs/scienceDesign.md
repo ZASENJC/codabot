@@ -229,7 +229,7 @@ flowchart LR
 
 ### 5.3 科研绘图版本留痕（零 IDE 化可复现账本）
 
-1. **受审执行与环境隔离**：Agent 根据工作区数据文件生成绘图脚本（如 Python `matplotlib`/`seaborn` 或 R `ggplot2`）后，调用 `runScienceFigure` 工具。该工具等同代码执行风险级别，必须先通过 `reviewToolCall()` 审查；执行时仅从过滤掉工作区内部路径后的系统 `PATH` 解析 Python / Rscript（严禁执行工作区内 `.venv` 等不可信二进制或 `uv run`），Python 启用 `PYTHONSAFEPATH=1`、R 强制携带 `--no-init-file`/`--no-site-file` 禁用 `.Rprofile` 启动自动执行，临时目录与缓存（`TMPDIR`/`MPLCONFIGDIR`/`XDG_CACHE_HOME`/`PYTHONPYCACHEPREFIX`）全部隔离至独立 `TempDir` 且保留用户级包库加载，并在宿主受监督进程组 / Windows Job Object 中运行（带超时与输出截断保护）。
+1. **受审执行与环境隔离**：Agent 根据工作区数据文件生成绘图脚本（如 Python `matplotlib`/`seaborn` 或 R `ggplot2`）后，调用 `runScienceFigure` 工具。该工具等同代码执行风险级别，必须先通过 `reviewToolCall()` 审查；执行时从系统 `PATH` 与各平台常见安装位置按序查找 Python 3 / Rscript（Windows 补 python.org 安装目录、conda / Miniforge 根目录与 CRAN R 各版本 `bin`、`bin\x64`，最后兜底 `py -3` 启动器——这些安装包默认都不加 `PATH`；macOS 补 conda / Miniforge、python.org 框架、Homebrew、R 框架与 `~/.local/bin`，Linux 补 conda / Miniforge 与 `~/.local/bin`，Unix 上插在系统目录之前以贴近终端登录 shell 的顺序，因为从 Dock / Finder 启动的进程 `PATH` 只有系统目录），全部候选排除工作区内部路径（严禁执行工作区内 `.venv` 等不可信二进制或 `uv run`），逐个以 `--version` 实测、取第一个能运行的（跳过 Microsoft Store 占位程序、坏掉的 shim 与 Python 2），找不到时报错列出已查找的位置类别与安装建议；pyenv / asdf 等 shim 管理器、conda 非 base 环境与自定义安装目录暂需自行加入系统 `PATH`（后续可加设置项指定解释器路径）。所选解释器所在目录置于子进程 `PATH` 最前，Python 启用 `PYTHONSAFEPATH=1`、R 强制携带 `--no-init-file`/`--no-site-file` 禁用 `.Rprofile` 启动自动执行，临时目录与缓存（`TMPDIR`/`MPLCONFIGDIR`/`XDG_CACHE_HOME`/`PYTHONPYCACHEPREFIX`）全部隔离至独立 `TempDir` 且保留用户级包库加载（Windows 透传定位用户包库的 `APPDATA`/`LOCALAPPDATA`），并在宿主受监督进程组 / Windows Job Object 中运行（带超时与输出截断保护）。
 2. **四位一体快照落盘**：每次成功产出图像后，分配递增版本号 `v001`、`v002`…：
    - **数据锁定**：计算所有声明输入数据文件的 SHA-256 与字节大小（≤ `5 MiB` 的清洗后表格可选复制快照，大体积原始数据只记录工作区内相对路径与 SHA-256；前端打开图表时实时复核原文件哈希，不一致时显式标黄提示「源数据自该版本生成后已发生变更」）。
    - **源码只读归档**：将当次执行的脚本原样锁入 `figures/<figId>/vNNN/`。
@@ -276,6 +276,8 @@ flowchart LR
 | `runScienceFigure` | 执行工作区绘图脚本并写入 `figures/<figId>/` 四元组留痕版本，或回滚激活版本 | —（仅在论文工作区内使用） | 常驻可用 | 可用 | 等同本机脚本执行（严格走进程审查与授权卡，受限设备硬性禁用） |
 | `scienceOcrWorkflow` | 执行或查看可编排三阶段系统 OCR / 多模态标黄标红校对 / 三审三校工作流（`status` / `list` / `read` / `run` / `export`） | 可用（`!= Missing`） | 常驻可用 | 可用 | `status`/`list`/`read` 只读；`run` 启用视觉审校或三审三校时按消耗模型额度审查，纯系统 OCR 与 `export` 按写工作区规则审查 |
 | `openInScience` | 在对话流展示跳转卡片并让前端切入 `/science` 打开目标论文工作区 | 可用（仅 `Enabled` 且有页面时） | — | 对应 `openScienceProject` | 界面导航操作（仅对本机/同账号接力主人开放） |
+
+Science 工作区内的单模型研讨（`/api/science/chat/stream`）另开放两项宿主工具：论文工作区垂直隔离的 `memory`（见 §3「记忆」Tab），以及宿主内置的受控浏览器 `browser`。`browser` 只在桌面本机主人回合、原生浏览器桥已装配且内置 `browser` 未在设置里停用或卸载时出现，接力与配对设备不出现；描述、参数与操作规范复用内置工具，执行与 Coda 回合共用同一份实现（含外传闸门，主人卡走研讨会话的内联授权卡），审查沿用 `reviewToolCall()` 的 `browser` 分级。研讨循环的每次工具结果都经 `ApprovedCall::finish` 记回合护栏并脱敏：调用过 `browser` 的回合带网页污点，之后 `runScienceFigure` 等非污点安全的工具按污点规则逐次确认（完全访问模式除外），`memory` 结果记入本机内容指纹供外传闸门比对。浏览器不下载文件，找到的论文经 `scienceKnowledge`（`importPaper`，DOI / arXiv 编号）导入；画面在全局常驻浏览器胶囊里查看与接管，细节见 [`browserUseDesign.md`](./browserUseDesign.md) §3.5。
 
 ---
 

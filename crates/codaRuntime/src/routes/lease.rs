@@ -34,6 +34,18 @@ fn storage(error: StorageError) -> Fail {
     .into()
 }
 
+// 续约时读写 `.coda/lease.{lock,json}` 出错只说明这一拍没续上，不说明占用已丢：回 503，页面忽略并在下一拍重试。
+// ACT: 服务端不重试（杀软或网盘同步短暂占用 `lease.json` 致 Windows `winRenameAt` 改名失败、睡眠唤醒后网络盘未就绪、取锁失败等都直接回 503）；
+// 连续续不上超过 90 秒有效期后他端可直接领取，本端下一拍按对方占用失去。
+fn renewUnavailable(error: StorageError) -> Fail {
+    TurnError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        message: "暂时无法续约项目占用，稍后自动重试".into(),
+        code: Some(error.code().into()),
+    }
+    .into()
+}
+
 fn label(source: &RequestSource) -> &'static str {
     match source {
         RequestSource::Relay(_) => "线上 Web 接力",
@@ -86,7 +98,7 @@ pub(super) async fn handle(
             let turns = control.turns().cloned();
             tokio::task::spawn_blocking(move || -> Reply {
                 let lease = Leases::openWithLabel(&dir, &client, name).map_err(storage)?;
-                match lease.claimDetailed(force) {
+                match lease.claimDetailed(force).map_err(storage)? {
                     LeaseOutcome::Granted { expiresAt } => {
                         if let Some(turns) = turns.as_ref() {
                             turns.revokeWorkspace(&dir, &client);
@@ -109,10 +121,13 @@ pub(super) async fn handle(
             match Leases::open(&dir, &client)
                 .map_err(storage)?
                 .renewDetailed()
+                .map_err(renewUnavailable)?
             {
                 LeaseOutcome::Granted { expiresAt } => {
                     Ok((json!({"expiresAt": expiresAt}), "成功"))
                 }
+                // `holderLabel` 为空表示没有可显示的持有方：本端被吊销、占用被清除，或被无标签身份领走。
+                // ACT: 未带 `x-coda-lease` 的后台请求以宿主 `sessionClient` 在页面占用过期后静默领取同一目录时也落在这里，不在本次修复范围。
                 LeaseOutcome::Lost { holderLabel } => Err(conflict(
                     "leaseLost",
                     holderLabel.map_or(

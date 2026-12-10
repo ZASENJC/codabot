@@ -58,6 +58,29 @@ function stopTimer() {
   timer = undefined;
 }
 
+function parseValidStart(iso: string | undefined, current: number) {
+  const parsed = iso ? Date.parse(iso) : NaN;
+  return !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : undefined;
+}
+
+function resolveStartTime(current: number) {
+  const activeReply = messages.findLast(item => item.role === "assistant" && item.streaming);
+  if (activeReply?.replyTo) {
+    const targetUser = messages.find(item => item.entryId === activeReply.replyTo);
+    const fromTarget = parseValidStart(targetUser?.at, current);
+    if (fromTarget !== undefined) return fromTarget;
+  }
+  const fromReply = parseValidStart(activeReply?.at, current);
+  if (fromReply !== undefined) return fromReply;
+  // 仅在刚恢复远端运行且消息尾就是尚未回复的用户消息时回溯；编辑/重发旧消息时尾部仍是旧回复，直接按当前时间起算。
+  const tail = messages.at(-1);
+  if (!activeReply && tail?.role === "user") {
+    const fromTail = parseValidStart(tail.at, current);
+    if (fromTail !== undefined) return fromTail;
+  }
+  return current;
+}
+
 watch(() => running, active => {
   stopTimer();
   if (!active) {
@@ -66,11 +89,7 @@ watch(() => running, active => {
     return;
   }
   const current = Date.now();
-  const activeReply = messages.findLast(item => item.role === "assistant" && item.streaming);
-  const lastUser = (activeReply?.replyTo ? messages.find(item => item.entryId === activeReply.replyTo) : undefined)
-    ?? messages.findLast(item => item.role === "user");
-  const parsed = lastUser?.at ? Date.parse(lastUser.at) : NaN;
-  startedAt.value = !Number.isNaN(parsed) && parsed <= current && current - parsed < 12 * 3600_000 ? parsed : current;
+  startedAt.value = resolveStartTime(current);
   now.value = current;
   timer = setInterval(() => { now.value = Date.now(); }, 1000);
 }, { immediate: true });
@@ -162,7 +181,7 @@ const writingTools = new Set<string>([
   "removeMusicUpload",
   botTools.copy,
   botTools.plan,
-  botTools.post,
+  botTools.replyInGroup,
   botTools.routine,
   scienceTools.createScienceProject,
   workspaceTools.docDraft,
@@ -236,11 +255,14 @@ function toolStatus(tool: AgentToolCall): ProgressStatus {
   if (tool.name === botTools.message) {
     try {
       const { bot, status: childTool } = JSON.parse(typeof tool.result === "string" ? tool.result : "") as { bot?: unknown; status?: unknown };
-      const target = typeof bot === "string" && bot ? ` ${bot}` : "";
+      const target = typeof bot === "string" && bot ? bot : "";
       if (typeof childTool === "string" && childTool) {
-        return { kind: classifyToolKind(childTool), text: `正在等${target}：${toolLabel(childTool, "running")}…` };
+        return {
+          kind: classifyToolKind(childTool),
+          text: target ? `正在等 ${target}：${toolLabel(childTool, "running")}…` : `正在等成员：${toolLabel(childTool, "running")}…`,
+        };
       }
-      return { kind: "thinking", text: `正在等${target}回复…` };
+      return { kind: "thinking", text: target ? `正在等 ${target} 回复…` : "正在等成员回复…" };
     } catch {
       return { kind: "thinking", text: "正在等成员回复…" };
     }

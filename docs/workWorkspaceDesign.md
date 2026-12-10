@@ -292,7 +292,7 @@ sequenceDiagram
 
 ### 6.4 团队运维知识库与强制人工审核（`W-D5`）
 
-- **结构化运维元数据**：每条运维词条（`docType = "runbook"`）顶部提供标准化属性条——`所属服务`、`适用环境`、`严重等级/分类`、`维护人`、`最近核验日期（lastVerifiedAt）`、`来源溯源（会话/工单/MCP 客户端）`；超过配置周期未核验的词条自动标黄提示待复核。
+- **结构化运维元数据**：每条运维词条（`docType = "runbook"`）顶部提供标准化属性条——`所属服务`、`适用环境`、`严重等级/分类`、`维护人`、`最近核验日期（lastVerifiedAt）`、`来源溯源（会话/工单/MCP 客户端）`；超过 30 天未核验（含从未核验）的词条自动标黄提示待复核（周期目前固定为 30 天，不可配置；过期巡检联动 `routine` 提醒未落地）。
 - **强制人工审核流水线**：
   1. AI 总结（来自 Coda Bot、Work 浮窗、本机 MCP 或远端 Worker `/mcp`）只能调用 `workspaceKbPropose` 写入 `kbProposals`（状态固定为 `pending`）。
   2. 写入前在 Rust 端与 Worker 端双重执行 **Secret Scanner 脱敏预检**（识别私钥块、常见云厂商与模型 API Key、JWT、Bearer 串、数据库含密连接串等），命中项记录至 `secretScanFlagsJson`。
@@ -357,7 +357,7 @@ sequenceDiagram
 | `crates/codaRuntime/src/workspaceToolkit/` 与 `apps/desktop/web/src/components/builtinTools/workspace/workspaceApprovalStack.vue` | **必须** | 调用方抽象、外部授权收件箱、`coda_wst_` 授权与 ACP 组合注入；桌面根部的外部授权卡（见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §3–§6） |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | **必须** | 以动态 `import()` 按需懒加载登记 `workspace/cfDeployCard.vue` 与 `workspace/openWorkspaceCard.vue` |
 | `crates/codaRuntime/src/routes/workspaceCollab/`（经 `routes/mod.rs` 挂载）、`crates/codaWork/src/lib.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 登记全部 `/api/workspace/*`（单数，与既有本机目录路由 `/api/workspaces/*` 复数严格区分不混用）原生路由至 C4 清单与 `isWorkRoutePath`（确保非 Work 独立 App 按 `--no-default-features` 完整裁剪）；复用 `guard::devicePolicy`、`guard::localClient`（CF 部署与凭据管理路由仅限本机，同步纳入非本机 `403` 守卫）、`guard::appRequest` 与 `{ code, data, message }` 响应信封；Android `mobileLocalApiAllowlist` 一期不开放 |
-| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 53 条业务 + 6 条工具包管理 `/api/workspace/*` 路由（共 59 条）已登记进 C4 `frontendApi.json`（全仓共 477 条，2026-12-09），每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
+| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 53 条业务 + 6 条工具包管理 `/api/workspace/*` 路由（共 59 条）已登记进 C4 `frontendApi.json`（全仓共 492 条，2026-12-10），每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
 | `crates/codaRuntime/readme.md` 与 `crates/codaWork/readme.md` | **必须** | 同步原生内置工具与协作空间模块目录说明 |
 
 ### 7.4 MCP 接入文档与资源规范

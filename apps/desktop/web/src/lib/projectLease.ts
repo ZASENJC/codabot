@@ -105,25 +105,23 @@ async function claim(directory: string, force: boolean) {
   await axios.post("/api/workspaces/lease/claim", { directory, clientId: clientId(), force }, { headers });
 }
 
-function renew(directory: string) {
-  return axios.post("/api/workspaces/lease/heartbeat", { directory, clientId: clientId() }, { headers }).catch(error => {
-    if (conflictCode(error) !== "leaseLost" || active?.directory !== directory) return;
+// 只有 409 leaseLost 才结束占用；503 等暂时性错误忽略，下一拍再续。
+// 按发请求时的占用对象比对：期间已释放并重新领取（哪怕是同一目录）时，迟到的旧结果不结束新占用。
+function renew(lease: ActiveLease) {
+  return axios.post("/api/workspaces/lease/heartbeat", { directory: lease.directory, clientId: clientId() }, { headers }).catch(error => {
+    if (conflictCode(error) !== "leaseLost" || active !== lease) return;
     notifyLeaseLost(conflictMessage(error));
   });
 }
 
-function heartbeat(directory: string) {
-  return window.setInterval(() => void renew(directory), heartbeatMs);
-}
-
 // 写入被服务端以失去占用拒绝时立即确认，不等下一次心跳，避免继续在注定保存不了的页面上编辑。
 export function confirmLeaseAfterRejection(error: unknown) {
-  if (!isWeb && active && conflictCode(error) === "leaseLost") void renew(active.directory);
+  if (!isWeb && active && conflictCode(error) === "leaseLost") void renew(active);
 }
 
 // NDJSON 流收到 leaseLost 终态错误时立即触发一次续约复核，让工作台立刻响应租约丢失。
 export function confirmLeaseLost() {
-  if (!isWeb && active) void renew(active.directory);
+  if (!isWeb && active) void renew(active);
 }
 
 // 打开项目前领取占用；其他端正在编辑时询问是否接管，取消返回 false。
@@ -155,7 +153,11 @@ export async function acquireLease(directory: string, ask = true) {
     if (!takeover) return false;
     await claim(directory, true);
   }
-  active = { directory, timer: heartbeat(directory) };
+  // 并发领取时，等待期间别的调用可能已装上占用与心跳：先停掉，不留孤儿定时器。
+  stopLease();
+  const lease: ActiveLease = { directory };
+  lease.timer = window.setInterval(() => void renew(lease), heartbeatMs);
+  active = lease;
   return true;
 }
 

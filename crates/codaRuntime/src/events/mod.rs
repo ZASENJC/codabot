@@ -3,9 +3,13 @@
 
 mod mapping;
 mod result;
+pub mod snapshotStream;
+pub mod thinkingFilter;
 mod tracker;
 
 pub use mapping::{EventMapper, EventTarget};
+pub use snapshotStream::{SnapshotBus, StampedEvent, openSnapshotStream};
+pub use thinkingFilter::ThinkingStreamFilter;
 pub use tracker::EventTracker;
 
 use axum::body::{Body, Bytes};

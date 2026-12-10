@@ -132,6 +132,12 @@ pub trait ManagementHost: Send + Sync + 'static {
         name: &str,
     ) -> Result<Option<String>, TurnError>;
     fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String>;
+    /// 改写群聊会话文件前（改名、删消息、归档）的检查与写锁释放；群聊正在回复时返回 409。
+    fn beforeMutateGroupFile(&self, _target: &HistoryTarget, _file: &str) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn onSessionRenamed(&self, _target: &HistoryTarget, _file: &str) {}
+    fn onMessagesDeleted(&self, _target: &HistoryTarget, _file: &str, _deletedIds: &[String]) {}
 }
 
 pub fn historyError(err: KernelError) -> TurnError {
@@ -346,10 +352,13 @@ fn execute(
                 .as_deref()
                 .ok_or_else(|| TurnError::bad("会话名称无效"))?;
             if let Some(name) = host.renameActive(target, file, name)? {
+                host.onSessionRenamed(target, file);
                 return Ok(json!({"name":name}));
             }
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.rename(name).map_err(historyError)?;
+            host.onSessionRenamed(target, file);
             Ok(json!({"name":history.work().map_err(historyError)?.summary(file)["name"]}))
         }
         WorkAction::Archive => {
@@ -362,6 +371,7 @@ fn execute(
                     "对话正在进行中，请等待结束后再归档",
                 ));
             }
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.setArchived(archived).map_err(historyError)?;
             // 归档的会话不再出现在列表里，挂在它上面的后台服务一并停掉，不留看不见的进程。
@@ -380,10 +390,26 @@ fn execute(
                 (None, Some(reply)) => DeleteTarget::ReplyTo(reply),
                 _ => return Err(TurnError::bad("请选择要删除的消息")),
             };
+            host.beforeMutateGroupFile(target, file)?;
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            let beforeIds: std::collections::HashSet<String> = history
+                .work()
+                .map_err(historyError)?
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             history.deleteMessages(delete).map_err(historyError)?;
+            let workAfter = history.work().map_err(historyError)?;
+            let afterIds: std::collections::HashSet<String> = workAfter
+                .rows()
+                .iter()
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let actualDeletedIds: Vec<String> = beforeIds.difference(&afterIds).cloned().collect();
+            host.onMessagesDeleted(target, file, &actualDeletedIds);
             detail(
-                &history.work().map_err(historyError)?,
+                &workAfter,
                 file,
                 history.leaf(),
                 false,

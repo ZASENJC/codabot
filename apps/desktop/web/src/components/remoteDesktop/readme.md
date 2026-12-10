@@ -1,10 +1,11 @@
 # `components/remoteDesktop` 远程桌面前端模块
 
-本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/状态提示界面**（当前阶段为 RD1b 仅查看闭环），设计规范与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
+本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/状态提示界面**（当前阶段为 RD1b 仅查看闭环；RD1c-1 查看端虚拟指针叠层已合入 `dev` 并通过 Windows DXGI 单屏实机联调验收，高 DPI/多屏/GDI/跨版本待补验），设计规范与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
 
 ## 文件清单与职责
 
-- [`remoteDesktopViewer.vue`](remoteDesktopViewer.vue)：远程桌面查看器全屏覆盖层（按需异步懒加载）。负责拉取宿主机状态、建立 `RTCPeerConnection` + `<video>` + `control` DataChannel、执行双向 DTLS 指纹与 6 位短码 fail-closed 核验、订阅 NDJSON 信令事件流（控制通道连通后立即关闭 HTTP 事件流）、在网络波动时执行 ICE restart 或控制通道关闭后的干净重建，以及适应窗口 / 1:1 原始像素、全屏与关键帧刷新。
+- [`remoteDesktopViewer.vue`](remoteDesktopViewer.vue)：远程桌面查看器全屏覆盖层（按需异步懒加载）。负责拉取宿主机状态、建立 `RTCPeerConnection` + `<video>` + `control` / `cursor` DataChannel、执行双向 DTLS 指纹与 6 位短码 fail-closed 核验、订阅 NDJSON 信令事件流（控制通道连通后立即关闭 HTTP 事件流）、在网络波动时执行 ICE restart 或控制通道关闭后的干净重建、挂载虚拟指针叠层，以及适应窗口 / 1:1 原始像素、全屏与关键帧刷新。
+- [`remoteCursor.ts`](remoteCursor.ts)：查看端虚拟指针叠层管理器（RD1c-1）。负责 `cursor` 通道 `shape` / `state` 入站校验、PNG Blob 与 Object URL 缓存（上限 64 个并按插入顺序淘汰释放；容量与宿主机 `viewerShapeCacheCapacity` 一致，宿主机据此镜像并重发被淘汰的形状），以及通过 `requestAnimationFrame` 合帧计算 `<video>` 内容区裁切与热点对齐绘制。
 - [`remoteDesktopStats.vue`](remoteDesktopStats.vue)：连接统计浮层，展示媒体路径（局域网 / 直连 / 自建中转）、编码器与硬/软编状态、采集后端、画面分辨率、上屏帧率、宿主机编码帧率、RTT、丢包率、实时码率、编解码耗时与 `abs-capture-time` 参考延迟估算。
 - [`hostConfirmModal.vue`](hostConfirmModal.vue)：宿主机本机桌面专用的远程查看确认弹窗。订阅宿主机管理事件流，展示 6 位核对短码、明确标注「自报」的查看端名称、查看端 DTLS 指纹、60 秒超时倒计时，以及「拒绝 / 仅本次允许 / 允许并信任此设备」决策。
 - [`hostActiveBanner.vue`](hostActiveBanner.vue)：宿主机本机桌面顶部的活跃远程查看提示条，显示查看端名称、模式与媒体路径，并提供一键断开按钮。
@@ -21,5 +22,5 @@
 
 ## 后续分期
 
-- **RD1c**：光标本地绘制、仅查看 / 控制模式切换与键鼠输入回传。
+- **RD1c**：仅查看 / 控制模式切换、键鼠输入回传与无人值守 PIN（RD1c-1 光标分离与虚拟指针叠层已合入 `dev` 并通过 Windows DXGI 单屏实机联调验收，高 DPI/多屏/GDI/跨版本待补验）。
 - **RD4**：快捷键面板与宏、修饰键映射、移动端触控板与额外按键行、剪贴板与文件传输面板。

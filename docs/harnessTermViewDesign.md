@@ -1,6 +1,6 @@
 # Coda Harness 远程终端会话视图立项设计（TV0–TV6）
 
-> 状态（2026-12-08）：**TV0–TV5 已合入 `dev`，待实机验收（TV0.4）**；同日增补直接切换模型与思考强度、提示不进会话、会话历史保留与续接、输入浮岛与 `agy` 统一（`TV-D14`～`TV-D17`），待实机验收；TV6（Codex）未开始；实施记录见 §14。立项分支 `plan/harnessTermView`。TV0.1 的 5 项待决已由维护者拍板并写入 §1.4（`TV-D10`～`TV-D13`），拍板记录见 §10。MVP 为 TV0–TV4：只做 Claude Code、只做由中栏新建的远程会话。本文只写「在中栏以对话形式查看并操作远程终端里的 Claude Code」这一项增量：远程侧边栏、原生 TUI 操控与人机同控以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准；中栏内核切换与行样式以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准；视觉以 [`designSystem.md`](./designSystem.md) §11.11 为准。
+> 状态（2026-12-08）：**TV0–TV5 已合入 `dev`，待实机验收（TV0.4）**；同日增补直接切换模型与思考强度、提示不进会话、会话历史保留与续接、输入浮岛与 `agy` 统一（`TV-D14`～`TV-D17`），待实机验收；TV6（Codex）未开始；实施记录见 §14。立项分支 `plan/harnessTermView` 已随 `336e2a4b` 合入 `dev` 并删除。TV0.1 的 5 项待决已由维护者拍板并写入 §1.4（`TV-D10`～`TV-D13`），拍板记录见 §10。MVP 为 TV0–TV4：只做 Claude Code、只做由中栏新建的远程会话。本文只写「在中栏以对话形式查看并操作远程终端里的 Claude Code」这一项增量：远程侧边栏、原生 TUI 操控与人机同控以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准；中栏内核切换与行样式以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准；视觉以 [`designSystem.md`](./designSystem.md) §11.11 为准。
 
 ## 1. 目标与决策
 

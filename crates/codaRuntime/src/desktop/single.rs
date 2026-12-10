@@ -247,6 +247,7 @@ impl TemporaryDriver for DesktopHost {
             initialGuard: Default::default(),
             goal: None,
             services: None,
+            extraHostTools: Vec::new(),
         };
         let clients = s
             .declarations

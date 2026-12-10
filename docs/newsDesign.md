@@ -170,6 +170,6 @@ flowchart TB
 | **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | **已完成编码与本机编译检查**：`cargo check --workspace --locked`、`cargo clippy --workspace --locked`（及 `-p coda-news -p coda-runtime --locked`）、`validate:inventory` 通过 |
 | **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | **已完成编码与本机静态检查**：TypeScript 校验通过，离线种子/回退链路完备（不部署线上生产） |
 | **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | **已完成编码与本机构建检查**：`@coda/news` 与桌面前端 `typecheck` / `build`（含 `--mode web` 隔离验证）全部通过 |
-| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | **已完成编码与静态构建校验**：前端类型检查、`validate:inventory` 与包/宿主构建通过；真实本地运行时联调（`wrangler dev` + 桌面端 `/api/news/*` 端到端冒烟）与双平台 GUI 点测待后续验证 |
+| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | **已完成编码与静态构建校验**：前端类型检查、`validate:inventory` 与包/宿主构建通过；本地 `apps/news` Worker（Miniflare/workerd + D1）与桌面开发态 `/api/news/*` 端到端联调已在独立临时副本完成（`6eae460a`）；双平台 GUI 点测待后续验证 |
 | **N2** | Ed25519 按需下载签名包（`packNews.ts`、`BundleKind::News`、`lib/newsInstalled.ts`）、设置页三态下载删除、`@coda/bot` `"news"` 折叠工具组与 `routine` 每日早晚报 | 模块可按需下载/关闭/删除，Coda Bot 与对外 MCP 可安全调用 `"news"` 工具 |
 | **N3** | 跨设备同步、Android 轻量阅读、更多频道扩展与独立 App 必要性评估 | 待 N2 稳定后单独立项评估 |

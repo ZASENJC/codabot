@@ -1,6 +1,6 @@
 # Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计
 
-> 状态（2026-12-08）：**G1（Coda Bot 单聊）与 G2（Work / Harness / Science 顶层会话）源码均已在立项分支 `plan/sessionGoal` 实现并完成 Windows 本机静态检查、独立只读审查与后端/桌面界面实机验收，已随 `6b63d369` 合入 `dev`；入口默认开放（原本机预览开关 `localStorage.codaSessionGoalPreview` 已于 2026-12-08 按维护者要求移除），待维护者验证与多平台复验；G3（跨平台验收与收口）待做**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`）；文中的早期源码核查依据第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f`，§10 记录两轮评审意见的处理方式与已拍板事项。
+> 状态（2026-12-08）：**G1（Coda Bot 单聊）与 G2（Work / Harness / Science 顶层会话）源码均已在立项分支 `plan/sessionGoal`（合入后已删除）实现并完成 Windows 本机静态检查、独立只读审查与后端/桌面界面实机验收，已随 `6b63d369` 合入 `dev`；入口默认开放（原本机预览开关 `localStorage.codaSessionGoalPreview` 已于 2026-12-08 按维护者要求移除），待维护者验证与多平台复验；G3（跨平台验收与收口）待做**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`）；文中的早期源码核查依据第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f`，§10 记录两轮评审意见的处理方式与已拍板事项。
 > 权威边界：全仓红线与命名规范服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 契约、写队列与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；Coda Bot 对话回合、权限审查与例行任务服从 [`docs/botMode.md`](./botMode.md)；上下文压缩与记忆服从 [`docs/memoryAndContext.md`](./memoryAndContext.md) 与 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)；前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。本文是**持久化会话目标（`sessionGoal`）状态、自动续跑循环、触发与来源门控、C3 存储与控制面**的唯一立项设计文档。
 
 ---

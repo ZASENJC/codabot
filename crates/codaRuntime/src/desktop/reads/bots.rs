@@ -107,6 +107,17 @@ pub(crate) fn summary(
     let mut first = None;
     let mut last = String::new();
     for r in branch {
+        if let Some((_, groupMsg)) = crate::history::roomMessage::parseGroupMsg(r) {
+            if groupMsg.kind.isVisibleAssistantContent() && !groupMsg.content.trim().is_empty() {
+                let compact = groupMsg
+                    .content
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                last = truncate(&format!("{}：{compact}", groupMsg.speaker.name), 120);
+            }
+            continue;
+        }
         let msg = &r["message"];
         if !matches!(msg["role"].as_str(), Some("user" | "assistant")) {
             continue;
@@ -300,21 +311,11 @@ fn buildListCards(
             }
         };
         let groupRunning = !paired
-            && !reg["bots"][file]["members"].is_array()
-            && (host.groupBus().isMemberInGroupRun(home, file)
-                || reg["bots"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .any(|(group, meta)| {
-                        strings(&meta["members"]).any(|m| m == file)
-                            && host
-                                .active(
-                                    home,
-                                    &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
-                                )
-                                .is_some()
-                    }));
+            && (if reg["bots"][file]["members"].is_array() {
+                host.groupRooms().isGroupActive(file)
+            } else {
+                host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
+            });
         let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
         metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
         bots.push(card);
@@ -390,20 +391,11 @@ pub(crate) fn readBotSummary(
             existingMembers.insert(m);
         }
     }
-    let groupRunning = !meta["members"].is_array()
-        && regVal["bots"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(group, gmeta)| {
-                strings(&gmeta["members"]).any(|m| m == file)
-                    && host
-                        .active(
-                            home,
-                            &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
-                        )
-                        .is_some()
-            });
+    let groupRunning = if meta["members"].is_array() {
+        host.groupRooms().isGroupActive(file)
+    } else {
+        host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
+    };
     let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
     metadata(&mut card, meta, false, workbench, &existingMembers);
     Ok(Some(card))

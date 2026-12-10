@@ -279,22 +279,36 @@ fn isInsideDir(candidate: &Path, root: &Path, canonRoot: &Path) -> bool {
     false
 }
 
-fn filteredSystemPath(workspace: &Path) -> Option<std::ffi::OsString> {
-    let pathEnv = std::env::var_os("PATH")?;
+/// 子进程 `PATH`：所选解释器所在目录放在最前（conda 等解释器要用同目录的 DLL 与辅助程序），
+/// 其余为排除工作区内部目录后的进程 `PATH`。
+fn filteredSystemPath(workspace: &Path, exe: &Path) -> Option<std::ffi::OsString> {
+    let pathEnv = std::env::var_os("PATH").unwrap_or_default();
     let canonRoot =
         coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let safeDirs: Vec<PathBuf> = std::env::split_paths(&pathEnv)
-        .filter(|dir| dir.is_absolute() && !isInsideDir(dir, workspace, &canonRoot))
+    let isSafe = |dir: &Path| dir.is_absolute() && !isInsideDir(dir, workspace, &canonRoot);
+    let head: Vec<PathBuf> = exe
+        .parent()
+        .filter(|dir| isSafe(dir))
+        .map(Path::to_path_buf)
+        .into_iter()
         .collect();
-    std::env::join_paths(safeDirs).ok()
+    let rest = std::env::split_paths(&pathEnv).filter(|dir| isSafe(dir) && !head.contains(dir));
+    std::env::join_paths(head.iter().cloned().chain(rest)).ok()
 }
 
-fn applyIsolatedFigureEnv(cmd: &mut Command, workspace: &Path, scratchDir: &Path) {
+fn applyIsolatedFigureEnv(cmd: &mut Command, workspace: &Path, scratchDir: &Path, exe: &Path) {
     applySanitizedBaseEnv(cmd);
-    if let Some(safePath) = filteredSystemPath(workspace) {
+    if let Some(safePath) = filteredSystemPath(workspace, exe) {
         cmd.env("PATH", safePath);
     } else {
         cmd.env_remove("PATH");
+    }
+    // Windows 的用户级包库由这两个变量定位（Python `pip install --user` 在 %APPDATA%\Python，R 在 %LOCALAPPDATA%\R\win-library）。
+    #[cfg(windows)]
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
     }
     cmd.env("TMPDIR", scratchDir)
         .env("TEMP", scratchDir)
@@ -307,62 +321,285 @@ fn applyIsolatedFigureEnv(cmd: &mut Command, workspace: &Path, scratchDir: &Path
         .env("MPLBACKEND", "Agg");
 }
 
-fn resolveInterpreter(workspace: &Path, lang: FigureLanguage) -> ScienceResult<(PathBuf, Vec<String>)> {
+/// 已用 `--version` 实测能运行的绘图解释器。
+struct Interpreter {
+    exe: PathBuf,
+    /// 脚本路径之前的启动参数：`py` 启动器的 `-3` 与 R 的启动文件隔离参数。
+    prefixArgs: Vec<String>,
+    /// `--version` 输出首行，直接复用为环境指纹。
+    version: String,
+}
+
+const interpreterProbeTimeout: Duration = Duration::from_secs(10);
+const condaRootNames: [&str; 4] = ["miniforge3", "mambaforge", "miniconda3", "anaconda3"];
+
+/// 按序实测候选解释器，取第一个能运行的，跳过 Microsoft Store 占位壳（退出码 9009）、坏掉的 shim 与 Python 2。
+// ACT: 只覆盖进程 `PATH` 与各平台常见安装位置（python.org 安装包与 `py` 启动器、Homebrew、CRAN R、conda / Miniforge
+// 默认根目录、`~/.local/bin`），不展开 pyenv / asdf 等 shim 管理器的 shell 初始化，也不认自定义安装目录与 conda 非 base 环境；
+// macOS 未装命令行工具时探测 `/usr/bin/python3` 会像终端里一样弹出安装提示。以后可加设置项让用户指定解释器路径。
+async fn resolveInterpreter(
+    workspace: &Path,
+    lang: FigureLanguage,
+    scratchDir: &Path,
+    cancel: &CancellationToken,
+) -> ScienceResult<Interpreter> {
+    for (exe, launcherArgs) in interpreterCandidates(workspace, lang) {
+        let mut cmd = Command::new(&exe);
+        applyIsolatedFigureEnv(&mut cmd, workspace, scratchDir, &exe);
+        cmd.args(&launcherArgs).arg("--version");
+        let probe = runSupervisedProcess(cmd, interpreterProbeTimeout, 8192, cancel).await;
+        if cancel.is_cancelled() {
+            return Err(ScienceError::cancelled());
+        }
+        let Ok(out) = probe else { continue };
+        let text = if out.stdout.trim().is_empty() {
+            &out.stderr
+        } else {
+            &out.stdout
+        };
+        let version = text
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("unknown")
+            .trim()
+            .to_owned();
+        if !out.status.success()
+            || (lang == FigureLanguage::Python && !version.starts_with("Python 3"))
+        {
+            continue;
+        }
+        let mut prefixArgs = launcherArgs;
+        if lang == FigureLanguage::R {
+            prefixArgs.extend(
+                [
+                    "--no-save",
+                    "--no-restore",
+                    "--no-init-file",
+                    "--no-site-file",
+                ]
+                .map(str::to_owned),
+            );
+        }
+        return Ok(Interpreter {
+            exe,
+            prefixArgs,
+            version,
+        });
+    }
+    let (what, searched, advice) = interpreterHints(lang);
+    Err(ScienceError::unavailable(format!(
+        "未找到可运行的 {what}。已查找：{searched}。{advice}"
+    )))
+}
+
+/// 候选解释器（可执行文件与启动参数）按优先级排列，已排除不存在的文件与工作区内部路径。
+fn interpreterCandidates(workspace: &Path, lang: FigureLanguage) -> Vec<(PathBuf, Vec<String>)> {
+    let names: &[&str] = match lang {
+        FigureLanguage::Python => &["python3", "python"],
+        FigureLanguage::R => &["Rscript"],
+    };
+    let dirs = searchDirs();
+    let mut list: Vec<(PathBuf, Vec<String>)> = dirs
+        .iter()
+        .flat_map(|dir| {
+            names.iter().map(move |name| {
+                (
+                    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+                    Vec::new(),
+                )
+            })
+        })
+        .collect();
+    // py 启动器按注册表找 python.org 安装（含自定义目录），放在最后兜底。
+    #[cfg(windows)]
+    {
+        if lang == FigureLanguage::Python {
+            let envDir = |key: &str| std::env::var_os(key).map(PathBuf::from);
+            let launcherDirs = dirs.iter().cloned().chain(envDir("WINDIR")).chain(
+                envDir("LOCALAPPDATA")
+                    .map(|dir| dir.join("Programs").join("Python").join("Launcher")),
+            );
+            list.extend(launcherDirs.map(|dir| (dir.join("py.exe"), vec!["-3".to_owned()])));
+        }
+    }
+    let canonRoot =
+        coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut seen = HashSet::new();
+    list.retain(|(exe, args)| {
+        let key = format!("{}\0{}", exe.display(), args.join(" "));
+        exe.is_absolute()
+            && exe.is_file()
+            && !isInsideDir(exe, workspace, &canonRoot)
+            && seen.insert(if cfg!(windows) {
+                key.to_lowercase()
+            } else {
+                key
+            })
+    });
+    list
+}
+
+/// 进程 `PATH` 中的绝对目录，再补上平台常见安装目录：插在第一个系统目录之前，贴近终端登录 shell 的顺序
+/// （从 Dock / Finder 启动的 macOS 进程 `PATH` 只有系统目录）；Windows 没有这类系统目录，补在末尾。
+fn searchDirs() -> Vec<PathBuf> {
+    let pathEnv = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&pathEnv)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    let extras: Vec<PathBuf> = extraSearchDirs()
+        .into_iter()
+        .filter(|dir| !dirs.contains(dir))
+        .collect();
+    let systemDirs = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(Path::new);
+    let at = dirs
+        .iter()
+        .position(|dir| systemDirs.contains(&dir.as_path()))
+        .unwrap_or(dirs.len());
+    dirs.splice(at..at, extras);
+    dirs
+}
+
+#[cfg(unix)]
+fn extraSearchDirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut list = Vec::new();
+    // conda / Miniforge base：终端里由 `conda init` 放在 `PATH` 最前。
+    for base in home.iter().cloned().chain([PathBuf::from("/opt")]) {
+        list.extend(condaRootNames.map(|name| base.join(name).join("bin")));
+    }
+    #[cfg(target_os = "macos")]
+    list.extend(
+        [
+            "/Library/Frameworks/Python.framework/Versions/Current/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/Library/Frameworks/R.framework/Resources/bin",
+        ]
+        .map(PathBuf::from),
+    );
+    list.extend(home.map(|dir| dir.join(".local").join("bin")));
+    list
+}
+
+#[cfg(windows)]
+fn extraSearchDirs() -> Vec<PathBuf> {
+    let envDir = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    let mut list = Vec::new();
+    // python.org 安装包默认不加 `PATH`：每用户与全体用户两处，高版本在前。
+    if let Some(dir) = envDir("LOCALAPPDATA") {
+        list.extend(versionedDirs(
+            &dir.join("Programs").join("Python"),
+            "Python3",
+        ));
+    }
+    if let Some(dir) = envDir("ProgramFiles") {
+        list.extend(versionedDirs(&dir, "Python3"));
+    }
+    // conda / Miniforge base 的 python.exe 在根目录下。
+    for base in [envDir("USERPROFILE"), envDir("ProgramData")]
+        .into_iter()
+        .flatten()
+    {
+        list.extend(condaRootNames.map(|name| base.join(name)));
+    }
+    // CRAN R 安装包从不加 `PATH`：全体用户与每用户两处，各版本的 bin 与 bin\x64，高版本在前。
+    let rBases = [
+        envDir("ProgramFiles"),
+        envDir("LOCALAPPDATA").map(|dir| dir.join("Programs")),
+    ];
+    for base in rBases.into_iter().flatten() {
+        for dir in versionedDirs(&base.join("R"), "R-") {
+            list.push(dir.join("bin"));
+            list.push(dir.join("bin").join("x64"));
+        }
+    }
+    list
+}
+
+#[cfg(not(any(unix, windows)))]
+fn extraSearchDirs() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// `parent` 下以 `prefix` 开头的子目录，按名称里的数字版本从高到低（`Python313` 在 `Python39` 前，`R-4.10.0` 在 `R-4.9.3` 前）。
+#[cfg(windows)]
+fn versionedDirs(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Vec<u64>, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.get(..prefix.len())?.eq_ignore_ascii_case(prefix) {
+                return None;
+            }
+            let version: Vec<u64> = name[prefix.len()..]
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            Some((version, entry.path()))
+        })
+        .collect();
+    found.sort();
+    found.reverse();
+    found.into_iter().map(|(_, dir)| dir).collect()
+}
+
+/// 找不到解释器时的说明：解释器名称、已查找的位置类别与安装建议。
+#[cfg(windows)]
+fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'static str) {
     match lang {
-        FigureLanguage::Python => {
-            if let Some(py3) = findInPath(workspace, "python3") {
-                return Ok((py3, Vec::new()));
-            }
-            if let Some(py) = findInPath(workspace, "python") {
-                return Ok((py, Vec::new()));
-            }
-            Err(ScienceError::unavailable("未找到可用的系统 Python 解释器（python3 / python）"))
-        }
-        FigureLanguage::R => {
-            if let Some(rscript) = findInPath(workspace, "Rscript") {
-                return Ok((
-                    rscript,
-                    vec![
-                        "--no-save".to_owned(),
-                        "--no-restore".to_owned(),
-                        "--no-init-file".to_owned(),
-                        "--no-site-file".to_owned(),
-                    ],
-                ));
-            }
-            Err(ScienceError::unavailable("未找到可用的 Rscript 解释器"))
-        }
+        FigureLanguage::Python => (
+            "Python 3 解释器",
+            "系统 PATH 中的 python3.exe / python.exe（已跳过 Microsoft Store 占位程序等无法运行的候选）、%LOCALAPPDATA%\\Programs\\Python 与 %ProgramFiles% 下的 Python3*、用户目录与 %ProgramData% 下的 Miniforge / Miniconda / Anaconda，以及 py 启动器（py -3）",
+            "可从 python.org 安装 Python 3 或安装 Miniforge，再在同一环境中安装 matplotlib 等绘图库；装在其他位置时请把 python.exe 所在目录加入系统 PATH 后重启 Coda",
+        ),
+        FigureLanguage::R => (
+            "Rscript",
+            "系统 PATH，以及 %ProgramFiles%\\R 与 %LOCALAPPDATA%\\Programs\\R 下各版本的 bin 与 bin\\x64",
+            "可从 CRAN 安装 R，再安装 ggplot2 等绘图包；装在其他位置时请把 Rscript.exe 所在目录加入系统 PATH 后重启 Coda",
+        ),
     }
 }
 
-fn findInPath(workspace: &Path, binName: &str) -> Option<PathBuf> {
-    let pathEnv = std::env::var_os("PATH")?;
-    let canonRoot =
-        coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    for dir in std::env::split_paths(&pathEnv) {
-        if !dir.is_absolute() || isInsideDir(&dir, workspace, &canonRoot) {
-            continue;
-        }
-        let candidate = dir.join(binName);
-        if candidate.is_file() && !isInsideDir(&candidate, workspace, &canonRoot) {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{binName}.exe"));
-            if exe.is_file() && !isInsideDir(&exe, workspace, &canonRoot) {
-                return Some(exe);
-            }
-        }
+#[cfg(target_os = "macos")]
+fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'static str) {
+    match lang {
+        FigureLanguage::Python => (
+            "Python 3 解释器",
+            "系统 PATH、Homebrew（/opt/homebrew/bin、/usr/local/bin）、python.org 安装包（/Library/Frameworks/Python.framework）、用户目录与 /opt 下的 Miniforge / Miniconda / Anaconda，以及 ~/.local/bin",
+            "可用 Homebrew（brew install python）、python.org 安装包或 Miniforge 安装 Python 3，再在同一环境中安装 matplotlib 等绘图库；装在其他位置时可把解释器链接到上述任一目录",
+        ),
+        FigureLanguage::R => (
+            "Rscript",
+            "系统 PATH、Homebrew（/opt/homebrew/bin、/usr/local/bin）、CRAN 安装包（/Library/Frameworks/R.framework）与常见 conda 目录",
+            "可从 CRAN 下载 R 安装包或用 brew install r 安装，再安装 ggplot2 等绘图包",
+        ),
     }
-    None
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn interpreterHints(lang: FigureLanguage) -> (&'static str, &'static str, &'static str) {
+    match lang {
+        FigureLanguage::Python => (
+            "Python 3 解释器",
+            "系统 PATH、~/.local/bin，以及用户目录与 /opt 下的 Miniforge / Miniconda / Anaconda",
+            "可用系统包管理器（如 apt install python3-matplotlib）或 Miniforge 安装 Python 3 与 matplotlib 等绘图库；装在其他位置时请把所在目录加入登录会话的 PATH 后重启 Coda",
+        ),
+        FigureLanguage::R => (
+            "Rscript",
+            "系统 PATH、~/.local/bin 与常见 conda 目录",
+            "可用系统包管理器（如 apt install r-base）安装 R，再安装 ggplot2 等绘图包",
+        ),
+    }
 }
 
 async fn collectEnvFingerprint(
     workspace: &Path,
     lang: FigureLanguage,
-    exe: &Path,
-    prefixArgs: &[String],
+    interpreter: &Interpreter,
     script: &str,
     scratchDir: &Path,
     cancel: &CancellationToken,
@@ -370,25 +607,11 @@ async fn collectEnvFingerprint(
     let uvLockSha256 = readWorkspaceBytes(workspace, "uv.lock", 16 * 1024 * 1024)
         .ok()
         .map(|b| sha256Hex(&b));
-
-    let mut verCmd = Command::new(exe);
-    applyIsolatedFigureEnv(&mut verCmd, workspace, scratchDir);
-    for a in prefixArgs {
-        verCmd.arg(a);
-    }
-    verCmd.arg("--version");
-    let verOut = runSupervisedProcess(verCmd, Duration::from_secs(10), 8192, cancel).await;
-    let interpreterVersion = match verOut {
-        Ok(out) => {
-            let combined = if out.stdout.trim().is_empty() {
-                out.stderr.trim()
-            } else {
-                out.stdout.trim()
-            };
-            combined.lines().next().unwrap_or("unknown").to_owned()
-        }
-        Err(_) => "unknown".to_owned(),
-    };
+    let Interpreter {
+        exe,
+        prefixArgs,
+        version,
+    } = interpreter;
 
     let mut pkgList = Vec::new();
     match lang {
@@ -405,7 +628,7 @@ async fn collectEnvFingerprint(
                     mods
                 );
                 let mut pkgCmd = Command::new(exe);
-                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir);
+                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir, exe);
                 for a in prefixArgs {
                     pkgCmd.arg(a);
                 }
@@ -443,7 +666,7 @@ async fn collectEnvFingerprint(
                         .join(",")
                 );
                 let mut pkgCmd = Command::new(exe);
-                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir);
+                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir, exe);
                 for a in prefixArgs {
                     pkgCmd.arg(a);
                 }
@@ -469,7 +692,7 @@ async fn collectEnvFingerprint(
 
     FigureEnvFingerprint {
         interpreterPath: exe.to_string_lossy().into_owned(),
-        interpreterVersion,
+        interpreterVersion: version.clone(),
         uvLockSha256,
         packages: pkgList,
     }
@@ -592,6 +815,14 @@ pub async fn runScienceFigure(
         });
     }
 
+    // 先解析并实测解释器，找不到时不留下只有脚本的空版本目录
+    let scratchTempDir = tempfile::Builder::new()
+        .prefix("coda-science-fig-")
+        .tempdir()
+        .map_err(|err| ScienceError::internal(format!("创建隔离临时目录失败：{err}")))?;
+    let interpreter =
+        resolveInterpreter(&root, request.language, scratchTempDir.path(), cancel).await?;
+
     // 2. 读取既有 manifest 并分配只增版本号 vNNN
     let manifestRel = format!("figures/{figId}/manifest.json");
     let existingManifest: Option<FigureManifest> =
@@ -627,28 +858,20 @@ pub async fn runScienceFigure(
 
     // 3. 受监管隔离子进程执行绘图脚本
     // ACT: 绘图脚本安全边界由四层共同保障：(1) 宿主 `reviewToolCall()` 授权审查；
-    // (2) 仅从系统 `PATH` 解析可信解释器，拒绝执行工作区内部可执行文件或 `uv run`；
+    // (2) 只从排除工作区内部路径的系统 `PATH` 与平台常见安装位置解析并实测解释器，拒绝执行工作区内部可执行文件或 `uv run`；
     // (3) 受监督进程组 / Windows Job Object 超时强杀（macOS 上 `RLIMIT_AS` 会破坏 dyld/numpy 映射，故不加 `RLIMIT_AS`）；
     // (4) 独立 `TempDir` 隔离临时/缓存目录并启用 `PYTHONSAFEPATH=1` 与 R `--no-init-file`/`--no-site-file` 隔离，同时保留用户级包库路径。
-    let (exe, prefixArgs) = resolveInterpreter(&root, request.language)?;
     let absVersionDir = root.join("figures").join(&figId).join(&versionTag);
     let absScriptPath = absVersionDir.join(request.language.scriptFileName());
-    let scratchTempDir = tempfile::Builder::new()
-        .prefix("coda-science-fig-")
-        .tempdir()
-        .map_err(|err| {
-            let _ = removeWorkspaceDir(&root, clientId, &versionRelDir);
-            ScienceError::internal(format!("创建隔离临时目录失败：{err}"))
-        })?;
 
-    let mut cmd = Command::new(&exe);
-    applyIsolatedFigureEnv(&mut cmd, &root, scratchTempDir.path());
+    let mut cmd = Command::new(&interpreter.exe);
+    applyIsolatedFigureEnv(&mut cmd, &root, scratchTempDir.path(), &interpreter.exe);
     cmd.current_dir(&root)
         .env("CODA_SCIENCE_WORKSPACE", &root)
         .env("CODA_SCIENCE_OUTPUT_DIR", &absVersionDir)
         .env("CODA_SCIENCE_FIGURE_ID", &figId)
         .env("CODA_SCIENCE_FIGURE_VERSION", &versionTag);
-    for arg in &prefixArgs {
+    for arg in &interpreter.prefixArgs {
         cmd.arg(arg);
     }
     cmd.arg(&absScriptPath);
@@ -692,8 +915,7 @@ pub async fn runScienceFigure(
     let environment = collectEnvFingerprint(
         &root,
         request.language,
-        &exe,
-        &prefixArgs,
+        &interpreter,
         &request.script,
         scratchTempDir.path(),
         cancel,

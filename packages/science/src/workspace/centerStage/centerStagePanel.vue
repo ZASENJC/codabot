@@ -277,7 +277,7 @@
                     <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
                     <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
                     <icon-tool v-else :size="13" aria-hidden="true" />
-                    <span class="toolName">{{ tool.name }}</span>
+                    <span class="toolName">{{ toolDisplayName(tool) }}</span>
                     <span class="toolState">{{ toolStateLabel(tool.status) }}</span>
                   </summary>
                   <div class="toolDetailBox">
@@ -1741,6 +1741,13 @@ async function copyContent(text: string) {
   } catch {
     toast.error("复制失败");
   }
+}
+
+// 受控浏览器来自宿主内置工具，卡片上给出可读名称与动作；科研工具沿用工具名。
+function toolDisplayName(tool: ScienceToolCall): string {
+  if (tool.name !== "browser") return tool.name;
+  const action = readScienceToolString(tool.args, "action");
+  return action ? `网页浏览器 · ${action}` : "网页浏览器";
 }
 
 function toolStateLabel(status: ScienceToolCall["status"]): string {
