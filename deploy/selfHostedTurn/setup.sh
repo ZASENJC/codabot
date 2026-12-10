@@ -186,6 +186,9 @@ if [[ -n "${tlsDomain}" ]]; then
   extraLines="${extraLines}tls-listening-port=${tlsPort}"$'\n'
   extraLines="${extraLines}cert=${certPath}"$'\n'
   extraLines="${extraLines}pkey=${pkeyPath}"$'\n'
+else
+  extraLines="${extraLines}no-tls"$'\n'
+  extraLines="${extraLines}no-dtls"$'\n'
 fi
 
 content="$(cat "${templateFile}")"
@@ -196,7 +199,11 @@ content="${content//__TURN_SECRET__/${secretHex}}"
 content="${content//__EXTRA_OPTIONS__/${extraLines}}"
 
 printf '%s\n' "${content}" > "${configFile}"
-chmod 600 "${configFile}"
+if chown 0:65534 "${configFile}" 2>/dev/null; then
+  chmod 640 "${configFile}"
+else
+  chmod 644 "${configFile}"
+fi
 
 cd "${scriptDir}"
 if docker compose version >/dev/null 2>&1; then

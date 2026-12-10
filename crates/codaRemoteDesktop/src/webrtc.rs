@@ -197,6 +197,23 @@ impl WebRtcSession {
             return Err("未能收集到任何可用的本地 UDP 候选地址".to_owned());
         }
 
+        // 先驱动一次 Timeout，激活 str0m 内部 ICE 与统计时钟；否则首包到达前 poll_timeout() 会返回未来百年导致不主动发起出站 STUN 连通性检查。
+        let initNow = Instant::now();
+        rtc.handle_input(Input::Timeout(initNow))
+            .map_err(|e| format!("初始化 WebRTC 定时器状态失败：{e}"))?;
+        let initialNextTimeout = loop {
+            match rtc.poll_output() {
+                Ok(Output::Timeout(t)) => break t,
+                Ok(Output::Transmit(transmit)) => {
+                    let _ = socket.send_to(&transmit.contents, transmit.destination);
+                }
+                Ok(Output::Event(_)) => {}
+                Err(e) => {
+                    return Err(format!("排空 WebRTC 初始输出失败：{e}"));
+                }
+            }
+        };
+
         let stunGatherer = StunGatherer::new(stunServers, localPort);
 
         Ok(Self {
@@ -227,7 +244,7 @@ impl WebRtcSession {
             lastReportedMediaPath: None,
             lastPliAt: None,
             lastRtpTicks90k: None,
-            nextTimeout: now,
+            nextTimeout: initialNextTimeout,
             recvBuf: vec![0u8; udpRecvBufferBytes],
         })
     }
@@ -474,6 +491,7 @@ impl WebRtcSession {
                         let localUfrag = self.rtc.direct_api().local_ice_credentials().ufrag;
                         let wire = candidateToWire(&addedCand, &localUfrag, &self.primarySdpMid);
                         events.push(WebRtcEvent::LocalCandidate(wire));
+                        self.drainOutputs(&mut events)?;
                     }
                     continue;
                 }
