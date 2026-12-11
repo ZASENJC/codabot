@@ -1182,6 +1182,7 @@ dependencies = [
  "block2",
  "coda-contracts",
  "coda-core",
+ "coda-docs",
  "coda-mobile",
  "coda-remote-desktop",
  "coda-runtime",
@@ -1207,6 +1208,27 @@ dependencies = [
  "uuid",
  "webview2-com",
  "winreg",
+]
+
+[[package]]
+name = "coda-docs"
+version = "0.1.0"
+dependencies = [
+ "anydoc",
+ "coda-core",
+ "encoding_rs",
+ "libc",
+ "lopdf",
+ "parking_lot",
+ "pdf-inspector",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1388,7 +1410,6 @@ dependencies = [
 name = "coda-runtime"
 version = "0.1.0"
 dependencies = [
- "anydoc",
  "anyhow",
  "async-trait",
  "axum",
@@ -1398,6 +1419,7 @@ dependencies = [
  "coda-bundler",
  "coda-contracts",
  "coda-core",
+ "coda-docs",
  "coda-harness",
  "coda-host",
  "coda-kernel",

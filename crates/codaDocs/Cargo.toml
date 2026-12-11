@@ -1,0 +1,34 @@
+[package]
+name = "coda-docs"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["read"]
+read = []
+desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
+
+[dependencies]
+coda-core = { path = "../codaCore", default-features = false }
+encoding_rs = "0.8"
+parking_lot = "0.12"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+anydoc = { version = "0.2.5", optional = true }
+lopdf = { version = "0.45", optional = true }
+pdf-inspector = { version = "1.27", optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_System_Threading"] }

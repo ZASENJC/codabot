@@ -11,7 +11,6 @@ pub mod context;
 pub mod delegation;
 pub mod desktop;
 pub mod dispatch;
-pub mod docExtract;
 pub mod driver;
 pub mod management;
 pub mod mcpServer;
