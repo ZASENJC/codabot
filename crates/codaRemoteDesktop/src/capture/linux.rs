@@ -1,6 +1,10 @@
 use super::*;
 use crate::cursor::{CursorShape, maxCursorSide};
-use std::{sync::Arc, thread};
+use crate::wayland;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    thread,
+};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -21,12 +25,6 @@ struct Desktop {
 }
 
 fn desktop() -> Result<Desktop, String> {
-    // XWayland 只暴露部分窗口，不能将其报告为完整桌面。
-    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.eq_ignore_ascii_case("wayland"))
-        || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    {
-        return Err("当前为 Wayland 会话。请在登录界面选择 X11 / Xorg 后再启用远程控制。".into());
-    }
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return Err("未检测到活动 X11 桌面，请先登录图形会话。".into());
     }
@@ -85,6 +83,11 @@ fn id(m: &randr::MonitorInfo) -> String {
 }
 
 pub fn probeDisplays() -> Result<Vec<DisplayDescriptor>, String> {
+    if wayland::active() {
+        // 系统选择器只在已认证的会话内展示物理屏，探测绝不借用 XWayland。
+        wayland::probe()?;
+        return Ok(Vec::new());
+    }
     Ok(desktop()?
         .monitors
         .iter()
@@ -106,7 +109,17 @@ pub fn listDisplays() -> Vec<DisplayDescriptor> {
     probeDisplays().unwrap_or_default()
 }
 
-pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, String> {
+pub fn openCapturer(
+    displayId: Option<&str>,
+    controlAllowed: bool,
+    stop: &AtomicBool,
+) -> Result<Box<dyn ScreenCapturer>, String> {
+    if wayland::active() {
+        if displayId.is_some() {
+            return Err("Wayland 仅允许宿主机在系统弹窗中选择共享屏幕。".into());
+        }
+        return wayland::open(controlAllowed, stop);
+    }
     let Desktop {
         conn,
         root,

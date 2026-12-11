@@ -3418,6 +3418,7 @@ impl RemoteDesktopManager {
             }
             WorkerToHost::ModeChanged {
                 mode,
+                controlAllowed,
                 hostPausedControl,
             } => {
                 let summaryOpt = {
@@ -3428,6 +3429,7 @@ impl RemoteDesktopManager {
                     if session.isClosed() || session.workerGeneration != generation {
                         return true;
                     }
+                    session.controlAllowed &= controlAllowed;
                     session.mode = mode;
                     if session.pinVerified {
                         session.desiredMode = mode;

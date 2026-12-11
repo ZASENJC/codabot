@@ -148,7 +148,9 @@ pub fn runProbeWorker() -> i32 {
     let controlSupported = supported && controlIssue.is_none();
     let encProbe = encode::probeHardwareH264();
     let platformNote = captureIssue.or(controlIssue).or_else(|| {
-        if displays.is_empty() {
+        if isPortal() {
+            Some("连接时需在本机 Wayland 授权窗口选择共享屏幕，控制权限由系统确认。".to_owned())
+        } else if displays.is_empty() {
             Some("当前未检测到可用的桌面显示器输出".to_owned())
         } else if !encProbe.hardwareH264 {
             Some("当前使用软件 H.264 编码，较高分辨率下可能影响帧率。".to_owned())
@@ -236,6 +238,7 @@ type SharedPlan = Arc<std::sync::Mutex<StreamPlan>>;
 
 struct CapturePipelineConfig {
     plan: SharedPlan,
+    controlAllowed: bool,
     #[cfg(target_os = "macos")]
     encodeWatch: EncodeWatch,
     displayId: Option<String>,
@@ -365,8 +368,43 @@ impl Drop for CapturePipeline {
     }
 }
 
+fn isPortal() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::wayland::active()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 fn displayList() -> Vec<DisplayWire> {
-    capture::listDisplays().into_iter().take(32).map(DisplayWire::from).collect()
+    if isPortal() {
+        Vec::new()
+    } else {
+        capture::listDisplays()
+            .into_iter()
+            .take(32)
+            .map(DisplayWire::from)
+            .collect()
+    }
+}
+
+fn openSource(
+    id: Option<&str>,
+    control: bool,
+    stop: &AtomicBool,
+) -> Result<Box<dyn ScreenCapturer>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        capture::openCapturer(id, control, stop)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (control, stop);
+        capture::openCapturer(id)
+    }
 }
 
 fn openEncoder(
@@ -488,7 +526,11 @@ fn runCaptureEncodeLoop(
     let mut target = *config.target.lock().unwrap_or_else(|e| e.into_inner());
     let mut appliedBps = target.bitrateBps;
 
-    let mut capturer = match capture::openCapturer(config.displayId.as_deref()) {
+    let mut capturer = match openSource(
+        config.displayId.as_deref(),
+        config.controlAllowed,
+        &stopFlag,
+    ) {
         Ok(c) => c,
         Err(err) => return captureFailure(&eventTx, "capture_init_failed", err),
     };
@@ -617,9 +659,9 @@ fn runCaptureEncodeLoop(
                         return;
                     }
                     attempts += 1;
-                    match capture::openCapturer(id) {
+                    match openSource(id, config.controlAllowed, &stopFlag) {
                         Ok(source) => break source,
-                        Err(_) if attempts < captureReinitMaxAttempts => {
+                        Err(_) if attempts < captureReinitMaxAttempts && !isPortal() => {
                             thread::sleep(captureReinitRetryDelay)
                         }
                         Err(err) => return captureFailure(&eventTx, "display_reinit_failed", err),
@@ -747,7 +789,7 @@ fn runCaptureEncodeLoop(
                     *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 consecutiveCaptureErrors += 1;
-                if consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
+                if isPortal() || consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
                     return captureFailure(
                         &eventTx,
                         "capture_failed",
@@ -1003,6 +1045,8 @@ struct MediaRuntimeInfo {
     codec: VideoCodec,
     displayId: Option<String>,
     gpuInput: AtomicBool,
+    #[cfg(target_os = "linux")]
+    portalInput: Option<crate::wayland::PortalInput>,
     active: AtomicBool,
     bitrateApplied: AtomicBool,
     fpsLimit: AtomicUsize,
@@ -1016,6 +1060,10 @@ struct MediaRuntimeInfo {
 
 impl MediaRuntimeInfo {
     fn isActive(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.portalInput.as_ref().is_some_and(|input| !input.live()) {
+            return false;
+        }
         self.active.load(Ordering::Acquire)
     }
     fn new(
@@ -1029,6 +1077,8 @@ impl MediaRuntimeInfo {
             displayId: capturer.displayId(),
             displays: displayList(),
             gpuInput: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portalInput: capturer.portalInput(),
             active: AtomicBool::new(true),
             bitrateApplied: AtomicBool::new(true),
             fpsLimit: AtomicUsize::new(0),
@@ -1190,6 +1240,7 @@ impl WorkerState {
             #[cfg(target_os = "macos")]
             encodeWatch: Default::default(),
             plan: Arc::clone(&self.plan),
+            controlAllowed: self.controlAllowed && !self.hostPausedControl,
             displayId: self.displayId.clone(),
             limits: self.session.videoLimits(),
             target: Arc::clone(&self.quality.target),
@@ -1638,7 +1689,7 @@ impl WorkerState {
             ControlInbound::ListDisplays => {
                 if self.pinVerified
                     && self.controlReadySent
-
+                    && !isPortal()
                     && self
                         .lastDisplayRequest
                         .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
@@ -1657,7 +1708,7 @@ impl WorkerState {
                     return;
                 }
                 if !self.requireFrameAck
-
+                    || isPortal()
                     || displayId.len() > 256
                     || displayId.is_empty()
                     || (displayId == "virtual"
@@ -2128,6 +2179,9 @@ impl WorkerState {
                         self.releaseInput();
                         self.streamId = self.streamId.wrapping_add(1).max(1);
                         self.inputInjector.setDisplayRect(frame.info.rect);
+                        #[cfg(target_os = "linux")]
+                        self.inputInjector
+                            .bindPortal(frame.info.portalInput.clone());
                         if self.controlAllowed && self.inputInjector.controlIssue().is_some() {
                             self.controlAllowed = false;
                             self.sessionMode = SessionMode::ViewOnly;

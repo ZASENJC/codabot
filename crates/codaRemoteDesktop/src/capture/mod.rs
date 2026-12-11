@@ -58,6 +58,10 @@ pub trait ScreenCapturer {
     fn displayId(&self) -> Option<String> {
         None
     }
+    #[cfg(target_os = "linux")]
+    fn portalInput(&self) -> Option<crate::wayland::PortalInput> {
+        None
+    }
     #[cfg(target_os = "macos")]
     fn setOutputSize(&mut self, width: u32, height: u32) -> Result<(), String>;
     fn backendName(&self) -> &'static str;

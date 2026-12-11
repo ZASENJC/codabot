@@ -61,6 +61,8 @@ const allowedEnvKeys: &[&str] = &[
     "XAUTHORITY",
     "XDG_SESSION_TYPE",
     "WAYLAND_DISPLAY",
+    #[cfg(target_os = "linux")]
+    "DBUS_SESSION_BUS_ADDRESS",
 ];
 
 /// 宿主发往媒体工作进程的 stdio NDJSON 指令（与 `crates/codaRemoteDesktop` 字节级一致）。
@@ -239,6 +241,7 @@ pub enum WorkerToHost {
     },
     ModeChanged {
         mode: SessionMode,
+        controlAllowed: bool,
         #[serde(default)]
         hostPausedControl: bool,
     },

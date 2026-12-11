@@ -65,6 +65,8 @@ pub(crate) struct ScancodeSpec {
 pub struct InputInjector {
     #[cfg(target_os = "linux")]
     platform: Option<linux::XInput>,
+    #[cfg(target_os = "linux")]
+    portal: Option<crate::wayland::PortalInput>,
     #[cfg(target_os = "macos")]
     platform: macos::MacInput,
     displayRect: DisplayRect,
@@ -79,6 +81,8 @@ impl InputInjector {
         Self {
             #[cfg(target_os = "linux")]
             platform: linux::XInput::open(),
+            #[cfg(target_os = "linux")]
+            portal: None,
             #[cfg(target_os = "macos")]
             platform: macos::MacInput::default(),
             displayRect,
@@ -90,6 +94,18 @@ impl InputInjector {
     }
 
     pub fn controlIssue(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if crate::wayland::active() {
+            // 探测只反映系统能力，首帧后必须服从本次会话实授的设备。
+            return match &self.portal {
+                Some(input) => (!input.allowed()).then(|| {
+                    "Wayland 未提供本次共享所需的键盘、指针和坐标权限，当前仅可查看。".into()
+                }),
+                None => (!crate::wayland::probe().unwrap_or(false)).then(|| {
+                    "当前 Wayland 门户仅支持查看，连接时需在宿主机授权窗口选择共享屏幕。".into()
+                }),
+            };
+        }
         #[cfg(target_os = "linux")]
         if self.platform.is_none() {
             return Some("X11 未提供 XTEST 输入扩展，当前仅可查看。".into());

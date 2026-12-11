@@ -1,4 +1,5 @@
 use super::*;
+use crate::wayland::{self, PortalInput};
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, xtest},
@@ -12,6 +13,9 @@ pub(super) struct XInput {
 
 impl XInput {
     pub(super) fn open() -> Option<Self> {
+        if wayland::active() {
+            return None;
+        }
         let (conn, screen) = x11rb::connect(None).ok()?;
         xtest::get_version(&conn, 2, 2).ok()?.reply().ok()?;
         let root = conn.setup().roots[screen].root;
@@ -30,7 +34,7 @@ impl XInput {
 }
 
 // Xorg evdev 键码 = Linux input-event-codes + 8。扩展键与 Set 1 不同。
-fn keycode(spec: ScancodeSpec) -> Option<u8> {
+fn evdevCode(spec: ScancodeSpec) -> Option<u8> {
     let evdev = match (spec.extended, spec.scan) {
         (false, 0x01..=0x58) => spec.scan as u8,
         (false, 0x59) => 117,
@@ -59,11 +63,19 @@ fn keycode(spec: ScancodeSpec) -> Option<u8> {
         (true, 0x6a) => 158,
         _ => return None,
     };
-    Some(evdev + 8)
+    Some(evdev)
 }
 
 impl InputInjector {
+    pub(crate) fn bindPortal(&mut self, input: Option<PortalInput>) {
+        self.portal = input;
+    }
+
     pub(super) fn pointer(&self, x: f64, y: f64) {
+        if let Some(portal) = &self.portal {
+            portal.pointer(x, y);
+            return;
+        }
         if let Some(input) = &self.platform {
             input.send(
                 MOTION_NOTIFY_EVENT,
@@ -75,6 +87,13 @@ impl InputInjector {
     }
 
     pub(super) fn button(&self, button: MouseButtonKind, pressed: bool, pos: Option<(f64, f64)>) {
+        if let Some(portal) = &self.portal {
+            if let Some((x, y)) = pos {
+                portal.pointer(x, y);
+            }
+            portal.button(button, pressed);
+            return;
+        }
         let Some(input) = &self.platform else { return };
         if let Some((x, y)) = pos {
             input.send(
@@ -103,6 +122,11 @@ impl InputInjector {
     }
 
     pub(super) fn scroll(&self, dx: i32, dy: i32, x: f64, y: f64) {
+        if let Some(portal) = &self.portal {
+            portal.pointer(x, y);
+            portal.scroll(dx, -dy);
+            return;
+        }
         let Some(input) = &self.platform else { return };
         input.send(
             MOTION_NOTIFY_EVENT,
@@ -122,14 +146,19 @@ impl InputInjector {
     }
 
     pub(super) fn key(&self, spec: ScancodeSpec, pressed: bool) {
-        if let (Some(input), Some(code)) = (&self.platform, keycode(spec)) {
+        let Some(evdev) = evdevCode(spec) else { return };
+        if let Some(portal) = &self.portal {
+            portal.key(evdev, pressed);
+            return;
+        }
+        if let Some(input) = &self.platform {
             input.send(
                 if pressed {
                     KEY_PRESS_EVENT
                 } else {
                     KEY_RELEASE_EVENT
                 },
-                code,
+                evdev + 8,
                 None,
             );
             input.flush();
@@ -138,10 +167,14 @@ impl InputInjector {
 
     pub(super) fn text(&self, text: &str) {
         // 仅使用当前布局已有字符，不改全局键盘映射、剪贴板或输入法。
-        let Some(input) = &self.platform else { return };
         if !self.pressedKeys.is_empty() {
             return;
         }
+        if let Some(portal) = &self.portal {
+            portal.text(text);
+            return;
+        }
+        let Some(input) = &self.platform else { return };
         let setup = input.conn.setup();
         let first = setup.min_keycode;
         let Ok(cookie) = get_keyboard_mapping(&input.conn, first, setup.max_keycode - first + 1)
