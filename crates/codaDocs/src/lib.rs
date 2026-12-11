@@ -13,3 +13,5 @@ pub mod error;
 #[cfg(feature = "read")]
 pub mod extract;
 pub mod format;
+#[cfg(feature = "ooxml")]
+pub mod ooxml;
