@@ -187,6 +187,8 @@ watch([() => outputFile.value?.url, previewReady], async ([url, ready], _previou
   }
 }, { immediate: true });
 
+const thumbPreviewExts = new Set(["pdf", "pptx", "pptm", "ppsx", "ppsm", "potx", "ppt", "pps", "pot", "odp"]);
+
 watch(
   [() => outputFile.value?.url, fileExtension, previewReady, missingFile],
   async ([url, ext, ready, missing], _previous, onCleanup) => {
@@ -194,7 +196,7 @@ watch(
       URL.revokeObjectURL(pdfThumbUrl.value);
       pdfThumbUrl.value = "";
     }
-    if (!url || !ready || missing || ext !== "pdf") return;
+    if (!url || !ready || missing || !thumbPreviewExts.has(ext)) return;
     const directory = workspaceDirectory?.();
     if (!directory) return;
 
@@ -243,7 +245,7 @@ watch(
       if (cancelled || blob.size === 0) return;
       pdfThumbUrl.value = URL.createObjectURL(blob);
     } catch {
-      // 加密 PDF 或非原生环境静默回退到 PDF 格式图标
+      // 加密 PDF / 异常 PPT 或非原生环境静默回退到对应格式图标
     } finally {
       if (sessionId) {
         void fetch("/api/docs/close", {

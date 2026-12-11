@@ -21,6 +21,15 @@
     :source="source"
     :title="title"
   />
+  <pptViewer
+    v-else-if="resolvedKind === 'ppt'"
+    ref="pptRef"
+    :source="source"
+    :title="title"
+    :initialPage="initialPage"
+    @pageChange="(p, total) => emit('pageChange', p, total)"
+    @loaded="count => emit('loaded', count)"
+  />
   <docPropsPanel v-else :source="source" :title="title" :readOnly="true" />
 </template>
 
@@ -31,6 +40,7 @@ import type { DocSource } from "../types";
 import { pdfViewer } from "./pdf/index";
 import { wordViewer } from "./word/index";
 import { excelViewer } from "./excel/index";
+import { pptViewer } from "./ppt/index";
 
 const props = withDefaults(
   defineProps<{
@@ -58,6 +68,7 @@ const emit = defineEmits<{
 }>();
 
 const pdfRef = ref<InstanceType<typeof pdfViewer> | null>(null);
+const pptRef = ref<InstanceType<typeof pptViewer> | null>(null);
 
 const resolvedKind = computed(() => {
   if (props.source.kind === "sciencePaper") return "pdf";
@@ -72,12 +83,19 @@ const resolvedKind = computed(() => {
   ) {
     return "excel";
   }
+  if (
+    /\.(pptx|pptm|ppsx|ppsm|potx|ppt|pps|pot|odp)$/.test(hint) ||
+    ["pptx", "pptm", "ppsx", "ppsm", "potx", "ppt", "pps", "pot", "odp"].includes(hint)
+  ) {
+    return "ppt";
+  }
   return "other";
 });
 
 defineExpose({
   scrollToPage(page: number) {
     pdfRef.value?.scrollToPage(page);
+    pptRef.value?.scrollToPage(page);
   },
 });
 </script>

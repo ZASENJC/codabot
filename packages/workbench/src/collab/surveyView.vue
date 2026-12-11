@@ -703,7 +703,8 @@ function extractAttachmentAnswer(val: unknown): { attachmentId: string; fileName
   return null;
 }
 
-const previewableAttachmentExtRe = /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv)$/i;
+const previewableAttachmentExtRe =
+  /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv|pptx|pptm|ppsx|ppsm|potx|ppt|pps|pot|odp)$/i;
 
 function openAttachmentPreview(target: { attachmentId: string; fileName: string }) {
   if (isDesktop && previewableAttachmentExtRe.test(target.fileName)) {

@@ -283,6 +283,23 @@
         "vue": "^3.5.42",
       },
     },
+    "packages/ext/ppt": {
+      "name": "@coda/ext-ppt",
+      "version": "0.1.0",
+      "dependencies": {
+        "@coda/ext-scaffold": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/doc-editors": "workspace:*",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/ext/txt": {
       "name": "@coda/ext-txt",
       "version": "0.0.1",
@@ -1031,6 +1048,8 @@
     "@coda/ext-media": ["@coda/ext-media@workspace:packages/ext/media"],
 
     "@coda/ext-pdf": ["@coda/ext-pdf@workspace:packages/ext/pdf"],
+
+    "@coda/ext-ppt": ["@coda/ext-ppt@workspace:packages/ext/ppt"],
 
     "@coda/ext-scaffold": ["@coda/ext-scaffold@workspace:packages/extScaffold"],
 
@@ -2471,6 +2490,8 @@
     "@coda/ext-media/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-pdf/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/ext-ppt/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-scaffold/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

@@ -453,7 +453,8 @@ export type DocOp =
       author?: string;
     }
   | ({ op: `excel.${string}` } & Record<string, unknown>)
-  | ({ op: `pdf.${string}` } & Record<string, unknown>);
+  | ({ op: `pdf.${string}` } & Record<string, unknown>)
+  | ({ op: `ppt.${string}` } & Record<string, unknown>);
 
 export interface DocPatchRequest {
   sessionId: string;
@@ -573,6 +574,280 @@ export interface ExcelSearchHit {
   cellRef: string;
   snippet: string;
   formula?: string | null;
+}
+
+export interface PptThemePalette {
+  name: string;
+  dk1: string;
+  lt1: string;
+  dk2: string;
+  lt2: string;
+  accent1: string;
+  accent2: string;
+  accent3: string;
+  accent4: string;
+  accent5: string;
+  accent6: string;
+  hlink: string;
+  folHlink: string;
+  majorFontLatin: string;
+  majorFontEa: string;
+  minorFontLatin: string;
+  minorFontEa: string;
+}
+
+export interface PptLayoutSummary {
+  id: string;
+  name: string;
+  kind: string;
+}
+
+export interface PptSlideSummary {
+  slideId: number;
+  index: number;
+  titlePreview: string;
+  hasNotes: boolean;
+  layoutName: string;
+  hasPreservedAnimations: boolean;
+  preservedObjectCount: number;
+}
+
+export interface PptPresentationIr {
+  slideWidthEmu: number;
+  slideHeightEmu: number;
+  themePalette: PptThemePalette;
+  layouts: PptLayoutSummary[];
+  slides: PptSlideSummary[];
+  isTemplate: boolean;
+  isLegacyReadOnly: boolean;
+  format: string;
+}
+
+export interface PptGradientStop {
+  position: number;
+  color: string;
+  alpha: number;
+}
+
+export type PptSlideBackground =
+  | { kind: "solid"; color: string; alpha: number }
+  | { kind: "linearGradient"; angleDeg: number; stops: PptGradientStop[] }
+  | { kind: "radialGradient"; stops: PptGradientStop[] }
+  | { kind: "image"; assetId: string; alpha: number };
+
+export interface PptElementKey {
+  shapeId: number;
+  order: number;
+}
+
+export interface PptTransformEmu {
+  x: number;
+  y: number;
+  cx: number;
+  cy: number;
+  rotDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+}
+
+export interface PptChildTransformSpace {
+  chX: number;
+  chY: number;
+  chCx: number;
+  chCy: number;
+}
+
+export type PptPathFillMode = "norm" | "none" | "lighten" | "lightenLess" | "darken" | "darkenLess";
+
+export interface PptComputedSubPath {
+  d: string;
+  fillMode: PptPathFillMode;
+  stroke: boolean;
+}
+
+export interface PptNormalizedRectBox {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+export interface PptShapeGeometry {
+  preset: string;
+  adjustValues: Record<string, number>;
+  paths: PptComputedSubPath[];
+  viewBoxW: number;
+  viewBoxH: number;
+  textRect: PptNormalizedRectBox;
+  isCustom: boolean;
+}
+
+export type PptFillStyle =
+  | { kind: "none" }
+  | { kind: "solid"; color: string; alpha: number }
+  | { kind: "linearGradient"; angleDeg: number; stops: PptGradientStop[] }
+  | { kind: "radialGradient"; stops: PptGradientStop[] }
+  | { kind: "picture"; assetId: string; alpha: number };
+
+export interface PptStrokeStyle {
+  color: string;
+  alpha: number;
+  widthEmu: number;
+  dash: string;
+}
+
+export type PptTextAlign = "left" | "center" | "right" | "justify";
+export type PptTextAnchor = "top" | "middle" | "bottom";
+export type PptTextAutofit =
+  | "none"
+  | "shapeAutofit"
+  | { normAutofit: { fontScalePct: number } };
+
+export type PptBulletStyle =
+  | { kind: "none" }
+  | { kind: "char"; ch: string; font?: string | null; color?: string | null }
+  | { kind: "autoNum"; scheme: string; startAt: number };
+
+export interface PptTextRunIr {
+  text: string;
+  fontFamily?: string | null;
+  fontFamilyEa?: string | null;
+  fontSizePt?: number | null;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  color?: string | null;
+  alpha: number;
+}
+
+export interface PptTextParagraphIr {
+  level: number;
+  align: PptTextAlign;
+  bullet?: PptBulletStyle | null;
+  spaceBeforePt: number;
+  spaceAfterPt: number;
+  lineSpacingPct?: number | null;
+  marLEmu: number;
+  indentEmu: number;
+  runs: PptTextRunIr[];
+}
+
+export interface PptTextBodyIr {
+  anchor: PptTextAnchor;
+  autofit: PptTextAutofit;
+  insetLeftEmu: number;
+  insetRightEmu: number;
+  insetTopEmu: number;
+  insetBottomEmu: number;
+  wrap: boolean;
+  paragraphs: PptTextParagraphIr[];
+}
+
+export interface PptCropRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PptTableCell {
+  textBody: PptTextBodyIr;
+  fill?: PptFillStyle | null;
+  gridSpan: number;
+  rowSpan: number;
+  hMerge: boolean;
+  vMerge: boolean;
+  borderColor?: string | null;
+}
+
+export interface PptTableRow {
+  heightEmu: number;
+  cells: PptTableCell[];
+}
+
+export interface PptPlaceholderRef {
+  phType?: string | null;
+  phIdx?: number | null;
+}
+
+export type PptSlideElement =
+  | {
+      kind: "shape";
+      key: PptElementKey;
+      name: string;
+      placeholder?: PptPlaceholderRef | null;
+      transform: PptTransformEmu;
+      geometry: PptShapeGeometry;
+      fill?: PptFillStyle | null;
+      stroke?: PptStrokeStyle | null;
+      textBody?: PptTextBodyIr | null;
+      isTextBox: boolean;
+    }
+  | {
+      kind: "image";
+      key: PptElementKey;
+      name: string;
+      transform: PptTransformEmu;
+      assetId: string;
+      cropRect?: PptCropRect | null;
+      alt: string;
+    }
+  | {
+      kind: "table";
+      key: PptElementKey;
+      name: string;
+      transform: PptTransformEmu;
+      colWidthsEmu: number[];
+      rows: PptTableRow[];
+    }
+  | {
+      kind: "group";
+      key: PptElementKey;
+      name: string;
+      transform: PptTransformEmu;
+      childSpace: PptChildTransformSpace;
+      children: PptSlideElement[];
+    }
+  | {
+      kind: "smartArt";
+      key: PptElementKey;
+      name: string;
+      transform: PptTransformEmu;
+      drawing?: PptSlideElement[] | null;
+    }
+  | {
+      kind: "preservedObject";
+      key: PptElementKey;
+      name: string;
+      transform: PptTransformEmu;
+      kindLabel: string;
+      fallbackAssetId?: string | null;
+    };
+
+export interface PptSlideIr {
+  slideId: number;
+  index: number;
+  layoutName: string;
+  background: PptSlideBackground;
+  elements: PptSlideElement[];
+  notesText: string;
+  hasPreservedAnimations: boolean;
+  hasDuplicateShapeIds: boolean;
+}
+
+export interface PptSearchHit {
+  slideId: number;
+  slideIndex: number;
+  source: string;
+  key?: PptElementKey | null;
+  snippet: string;
+  matchText: string;
+}
+
+export interface PptPresetsCatalog {
+  count: number;
+  names: string[];
 }
 
 export interface DocPatchResult {

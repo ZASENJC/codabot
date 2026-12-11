@@ -104,6 +104,16 @@
               <icon-file-type-pdf :size="16" aria-hidden="true" />
             </button>
             <button
+              v-if="isDesktop"
+              type="button"
+              class="ghostToolBtn"
+              :disabled="docxBusy"
+              aria-label="导出为 PPT 演示文稿"
+              title="导出 PPT (.pptx)"
+              @click="exportCurrentAsPptx">
+              <icon-presentation :size="16" aria-hidden="true" />
+            </button>
+            <button
               type="button"
               class="ghostToolBtn"
               aria-label="公开分享"
@@ -479,6 +489,7 @@ import {
   IconLock,
   IconPhotoPlus,
   IconPlus,
+  IconPresentation,
   IconQuote,
   IconRefresh,
   IconRestore,
@@ -499,6 +510,7 @@ import {
   deleteDoc,
   exportMarkdownAsDocx,
   exportMarkdownAsPdf,
+  exportMarkdownAsPptx,
   fileToBase64,
   formatWorkspaceError,
   getDoc,
@@ -1147,6 +1159,23 @@ async function exportCurrentAsPdf() {
   }
 }
 
+async function exportCurrentAsPptx() {
+  if (!isDesktop || !doc.value || docxBusy.value) return;
+  docxBusy.value = true;
+  try {
+    const title = (isEditing.value ? draftTitle.value : doc.value.title).trim() || "未命名演示";
+    const markdown = isEditing.value ? draftMd.value : doc.value.contentMd;
+    const blob = await exportMarkdownAsPptx({ title, markdown });
+    const safeName = title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "presentation";
+    const saved = await saveFile(blob, `${safeName}.pptx`);
+    if (saved) toast.success(`已导出 ${safeName}.pptx`);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出 PPT 演示文稿失败"));
+  } finally {
+    docxBusy.value = false;
+  }
+}
+
 function insertTodoMention(item: WorkspaceTodo) {
   todoPickerVisible.value = false;
   const linkMd = `[TODO: ${item.title}](#todo:${item.id})`;
@@ -1203,7 +1232,12 @@ function onReadArticleClick(event: MouseEvent) {
       const attachmentId = parsed.searchParams.get("attachmentId")?.trim() || "";
       const targetWsId = parsed.searchParams.get("workspaceId")?.trim() || props.workspaceId;
       const label = anchor.textContent?.trim() || "附件文档";
-      if (attachmentId && /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv)$/i.test(label)) {
+      if (
+        attachmentId &&
+        /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv|pptx|pptm|ppsx|ppsm|potx|ppt|pps|pot|odp)$/i.test(
+          label,
+        )
+      ) {
         event.preventDefault();
         attachmentPreviewTarget.value = { workspaceId: targetWsId, attachmentId, fileName: label };
         attachmentPreviewVisible.value = true;

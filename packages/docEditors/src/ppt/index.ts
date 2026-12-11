@@ -1,6 +1,8 @@
 /**
- * `@coda/doc-editors/ppt`：PPT（`.pptx`）编辑画布与放映子入口（随 Work 模块按需加载，D5 落地）。
- * D0c 阶段先复用 `docPropsPanel` 打通端到端文档属性会话读写。
+ * `@coda/doc-editors/ppt`：原生 PPT（`.pptx` 等）矢量交互画布、属性编辑与全屏放映子入口（D5）。
  */
 export { docShell, docPropsPanel } from "../core/index";
-export const pptEditorStage = "D0c" as const;
+export { pptSlideshow } from "../viewer/ppt/index";
+export { default as slideCanvas } from "./slideCanvas.vue";
+export { default as pptEditor } from "./pptEditor.vue";
+export const pptEditorStage = "D5" as const;

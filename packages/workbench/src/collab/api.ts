@@ -843,6 +843,15 @@ export async function exportMarkdownAsPdf(input: { title: string; markdown: stri
   return res.data;
 }
 
+export async function exportMarkdownAsPptx(input: { title: string; markdown: string; theme?: string }): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "pptx", title: input.title, markdown: input.markdown, theme: input.theme },
+    { headers: requestHeaders, responseType: "blob" },
+  );
+  return res.data;
+}
+
 // ---- 协作空间调研 Excel（.xlsx）导入导出（复用桌面宿主 /api/docs/export）----
 
 export interface SurveyFieldExportSpec {
