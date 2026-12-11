@@ -23,6 +23,8 @@ pub mod formula;
 pub mod ooxml;
 #[cfg(feature = "pdf")]
 pub mod pdf;
+#[cfg(feature = "ppt")]
+pub mod ppt;
 #[cfg(feature = "render")]
 pub mod render;
 pub mod sandbox;

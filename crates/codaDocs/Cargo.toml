@@ -35,8 +35,9 @@ pdf = [
 ]
 word = ["ooxml", "session"]
 excel = ["ooxml", "session", "dep:calamine", "dep:rust_xlsxwriter", "dep:chrono"]
+ppt = ["ooxml", "session", "render"]
 desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
-full = ["read", "ooxml", "session", "render", "pdf", "word", "excel"]
+full = ["read", "ooxml", "session", "render", "pdf", "word", "excel", "ppt"]
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
