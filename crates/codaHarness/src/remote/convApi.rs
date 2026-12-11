@@ -375,7 +375,8 @@ pub struct CcSession {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// 会话里 `/clear` 换过文件后最新的 CC 会话 id（续接与读历史用它；缺省即 `sessionId`）。
+    /// 实际会话 id 与 `sessionId` 不同时的实际 id（续接与读历史用它；缺省即 `sessionId`）：`agy` 新建后首条消息生成的真实 UUID，
+    /// 或旧版本 `/clear` 后记下的最新 id。现在 CLI 换会话时索引拆成两条（`RemoteHub::ccFollowTranscript`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lastSessionId: Option<String>,
     /// 是否已确认存在可读对话历史（新建尚未发消息时为 `Some(false)`，旧索引缺省为 `None`）。
@@ -424,7 +425,7 @@ pub struct CcCreate {
 pub struct CcPatch {
     #[serde(default)]
     pub title: Option<String>,
-    /// `/clear` 换文件后的最新 CC 会话 id。
+    /// 实际会话 id（兼容旧前端；现由后端在定位会话记录时自行维护）。
     #[serde(default)]
     pub lastSessionId: Option<String>,
     /// 受管 tmux 会话已不在远端（接回时 `SESSION_NOT_FOUND`）：清掉会话名，之后不再尝试接回，会话照常留在历史里。

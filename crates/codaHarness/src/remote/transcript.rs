@@ -938,6 +938,37 @@ pub(crate) async fn claudeSessionOfPid(hub: &RemoteHub, hostId: &str, pid: u32) 
     validSessionId(&sid).then_some(sid)
 }
 
+/// 进程登记的当前会话与它的会话记录，一次往返：没登记（或读不到登记）返回 `None`；登记了但会话记录尚未落盘时路径为 `None`。
+pub(crate) async fn claudeCurrentOfPid(hub: &RemoteHub, hostId: &str, pid: u32, cwd: Option<&str>) -> Option<(String, Option<TranscriptRef>)> {
+    let exact = cwd
+        .filter(|c| c.starts_with('/'))
+        .map(|c| {
+            let dir = shellQuote(&claudeProjectDir(c));
+            format!("[ -f \"$H/projects/\"{dir}\"/$sid.jsonl\" ] && {{ echo \"$H/projects/\"{dir}\"/$sid.jsonl\"; exit 0; }}\n")
+        })
+        .unwrap_or_default();
+    let script = format!(
+        "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
+sid=$(head -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -oE '\"sessionId\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | head -n 1 | sed -E 's/^\"sessionId\"[[:space:]]*:[[:space:]]*\"//;s/\"$//')\n\
+case \"$sid\" in ''|*[!0-9a-fA-F-]*) exit 0 ;; esac\n\
+echo \"$sid\"\n\
+{exact}for f in \"$H\"/projects/*/\"$sid\".jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; break; }}; done\n\
+exit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let text = out.stdoutText();
+    let mut lines = text.lines();
+    let sid = lines.next()?.trim().to_owned();
+    if !validSessionId(&sid) {
+        return None;
+    }
+    let found = lines.next().and_then(validPath).filter(|path| path.ends_with(&format!("/{sid}.jsonl"))).map(|path| {
+        hub.rememberTranscriptPath(hostId, &sid, &path);
+        TranscriptRef { path, format: Format::Claude }
+    });
+    Some((sid, found))
+}
+
 /// 工作目录在 Claude Code 项目目录名里的写法：非字母数字一律换成 `-`。
 fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()

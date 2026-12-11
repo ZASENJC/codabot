@@ -1726,7 +1726,10 @@ watch(draftSlotKey, (next, previous) => {
   conflict.value = null;
   dismissedSuggestion.value = "";
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
-  if (previous && props.store.replacements.get(previous) === next) return;
+  if (previous && props.store.replacements.get(previous) === next) {
+    props.store.replacements.delete(previous);
+    return;
+  }
   const leaving = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
   // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
   if (pending && !leaving.text && !leaving.files.length && !leaving.quotes.length) {
