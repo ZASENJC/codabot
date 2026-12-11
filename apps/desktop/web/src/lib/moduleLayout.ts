@@ -83,6 +83,8 @@ export const paneModules = computed<PaneModule[]>(() => collectModules(splitLayo
 // 正在加入的分区：导航到新模块完成时在 target 所在分区的 side 一侧切出新分区；导航失败或取消时清除。
 export type PendingPane = { module: PaneModule; target: PaneModule; side: PaneSide };
 export const pendingPane = shallowRef<PendingPane | undefined>();
+// 正在关闭的分区：从它导航离开完成时才去掉，导航期间布局不变，避免画布等后台页面的保留条件在守卫跑完前就翻转。
+export const pendingClose = shallowRef<PaneModule | undefined>();
 
 export function collectModules(node: LayoutNode | null | undefined): PaneModule[] {
   if (!node) return [];
@@ -101,9 +103,30 @@ export function isOnPane(module: PaneModule) {
 // 两边都不算离开，模块的离开守卫与后台卸载规则一律跳过。
 export function sharesScreen(from: PaneModule | undefined, to: PaneModule | undefined) {
   if (!from || !to || from === to) return false;
+  return screenAfter(from, to).has(from);
+}
+
+// 从 from 导航到 to 完成后屏上有哪些模块：单屏时只有 to；加入新分区时在原布局上加 to；关闭 from 分区时去掉 from；
+// 切到不在屏上的模块时 to 替换 from 所在分区。路由守卫按这个结果决定页面留在屏上、留在后台还是卸下。
+export function screenAfter(from: PaneModule | undefined, to: PaneModule | undefined): Set<PaneModule> {
+  const result = new Set<PaneModule>();
+  if (!to) return result;
   const pending = pendingPane.value;
-  if (pending && pending.module === to && (pending.target === from || isOnPane(from))) return true;
-  return isOnPane(from) && isOnPane(to);
+  const current = collectModules(splitLayout.value);
+  if (pending && pending.module === to) {
+    for (const module of current.length ? current : [pending.target]) result.add(module);
+    result.add(to);
+    return result;
+  }
+  if (!isSplit.value) return result.add(to);
+  for (const module of current) result.add(module);
+  if (from && pendingClose.value === from) {
+    result.delete(from);
+    if (result.size <= 1) return new Set([to]);
+  } else if (!result.has(to)) {
+    if (from) result.delete(from);
+  }
+  return result.add(to);
 }
 
 function sideDirection(side: PaneSide): SplitDirection {

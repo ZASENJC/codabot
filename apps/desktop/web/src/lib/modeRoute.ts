@@ -12,7 +12,7 @@ import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
-import { collectModules, isOnPane, removePane, sharesScreen, siblingModule, splitLayout } from "@/lib/moduleLayout";
+import { collectModules, isOnPane, pendingClose, screenAfter, sharesScreen, siblingModule, splitLayout } from "@/lib/moduleLayout";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
@@ -56,6 +56,15 @@ export function staysOnScreen(to: { path: string }, from: { path: string } = rou
   return sharesScreen(modeOfPath(from.path), modeOfPath(to.path));
 }
 
+// 导航完成后画布工作台是否还挂着：Work 分区留在屏上且这次不是 Work 自己换页（画布仍在分区里），或 Coda / Harness 在屏上（画布留在后台）。
+// 单屏时等价于原来的「去 Coda 或 Harness」。
+function canvasKeptAfter(to: { path: string }, from: { path: string }) {
+  const toMode = modeOfPath(to.path);
+  const after = screenAfter(modeOfPath(from.path), toMode);
+  if (after.has("work") && toMode !== "work") return { onPane: true, inBackground: false };
+  return { onPane: false, inBackground: after.has("bot") || after.has("harness") };
+}
+
 // 页面记忆：切到其他一级入口时，各模块最后停留的页面留在后台（隐藏但保留布局与状态），切回时原样继续、不重新进入。
 // 画布工作台另按 workspaceInBackground 保留；设置引导的预览页不保留。
 const keepable = (saved: RouteLocationNormalizedLoaded | undefined) => (saved && !saved.query.guidePreview ? saved : undefined);
@@ -71,10 +80,12 @@ export const keptNewsRoute = computed(() => keepable(newsRoute.value));
 // 首页与协作空间切到任何其他一级入口都保留。关闭工作台、画布或协作空间显示时照常走离开守卫。
 export function workPageStaysInBackground(to: RouteLocationNormalized) {
   const from = router.currentRoute.value;
-  if (staysOnScreen(to, from)) return true;
   if (from.path === "/workbench") {
-    return (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible;
+    const kept = canvasKeptAfter(to, from);
+    if (kept.onPane) return true;
+    return kept.inBackground && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible;
   }
+  if (staysOnScreen(to, from)) return true;
   return !isWorkPath(to.path) && !from.query.guidePreview && workbenchAvailable.value;
 }
 // 自动更新检查：Coda Bot 需回到 /coda 且无后台工作台；独立 Work App 需在 /work 且无后台工作台；独立 Harness / Science App 在自身主路由即可。
@@ -120,12 +131,11 @@ router.onError((_error, to) => {
 
 // 从 Coda 或 Harness 直接去 Work 的其他页面（如 /work、/workspace）或切到 Science 时，后台画布工作区随之卸下：先保存并释放占用；保存失败时回到画布工作区，由它的离开守卫处理。
 // 切到 Science 时（与画布共用同一份项目占用）仍记着这个工程，回到 Coda、Harness 或 Work 时画布重新挂载并领取占用，不必回首页重新打开。
+// 分屏时按导航完成后的布局判断：画布仍在分区里，或 Coda / Harness 仍在屏上，工作台照常保留。
 router.beforeEach(async (to, from) => {
-  const inBackgroundOrigin = from.path === "/coda" || from.path === "/harness";
-  const keepsBackground = to.path === "/workbench" || to.path === "/coda" || to.path === "/harness";
-  // 分屏时画布在分区里，或只是切换活动分区（Coda / Harness 仍在屏上），工作台照常保留。
-  const keepsOnScreen = canvasOnPane.value || staysOnScreen(to, from);
-  if (!inBackgroundOrigin || !hostCapabilities.agent || workRoute.value?.path !== "/workbench" || keepsBackground || keepsOnScreen) return;
+  if (from.path === "/workbench" || !hostCapabilities.agent || workRoute.value?.path !== "/workbench" || !canvasMounted.value) return;
+  const kept = canvasKeptAfter(to, from);
+  if (to.path === "/workbench" || kept.onPane || kept.inBackground) return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workbench"; }
   currentWorkspaceControl()?.stopAgents?.();
   await releaseLease();
@@ -161,20 +171,19 @@ export function enterMode(mode: AppMode) {
   return promise;
 }
 
-// 关闭分屏里 module 所在的分区：先把它设为活动分区，再去掉分区并切到 next（缺省为兄弟分区），这一步按单屏切换入口的规则走离开守卫
-// （画布保存并释放占用、Science 停流并释放、Harness 留在后台）；主人在守卫里取消时恢复原布局并返回 false。不在分区里时直接返回 true。
+// 关闭分屏里 module 所在的分区：先把它设为活动分区，再切到 next（缺省为兄弟分区），这一步按单屏切换入口的规则走离开守卫
+// （画布保存并释放占用、Science 停流并释放、Harness 留在后台）；分区在导航完成时才去掉（moduleSplit.ts），主人在守卫里取消时布局不变并返回 false。
+// 不在分区里时直接返回 true。
 export async function closePane(module: AppMode, next?: AppMode): Promise<boolean> {
   if (!isOnPane(module)) return true;
   if (modeOfPath(router.currentRoute.value.path) !== module && isNavigationFailure(await enterMode(module))) return false;
-  const before = splitLayout.value;
-  const fallback = next ?? siblingModule(before, module) ?? "bot";
-  splitLayout.value = removePane(before, module);
-  const failure = await enterMode(fallback);
-  if (isNavigationFailure(failure)) {
-    if (modeOfPath(router.currentRoute.value.path) === module) splitLayout.value = before;
-    return false;
+  const fallback = next && isOnPane(next) ? next : siblingModule(splitLayout.value, module) ?? "bot";
+  pendingClose.value = module;
+  try {
+    return !isNavigationFailure(await enterMode(fallback));
+  } finally {
+    if (pendingClose.value === module) pendingClose.value = undefined;
   }
-  return true;
 }
 
 // 退出分屏：只留下当前活动分区，其余分区逐个按 closePane 离开；任何一步被取消就停在那里。

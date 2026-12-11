@@ -12,6 +12,7 @@ import {
   maxPanes,
   paneCount,
   paneModules,
+  pendingClose,
   pendingPane,
   removePane,
   replacePane,
@@ -64,6 +65,11 @@ router.afterEach((to, from, failure) => {
   if (failure) return;
   const toModule = modeOfPath(to.path);
   const fromModule = modeOfPath(from.path);
+  if (fromModule && pendingClose.value === fromModule) {
+    pendingClose.value = undefined;
+    splitLayout.value = removePane(splitLayout.value, fromModule);
+    return;
+  }
   const pending = pendingPane.value;
   if (pending && toModule === pending.module) {
     pendingPane.value = undefined;
@@ -77,6 +83,7 @@ router.afterEach((to, from, failure) => {
 
 router.onError(() => {
   pendingPane.value = undefined;
+  pendingClose.value = undefined;
 });
 
 // 画布工作台在分区里时仍算「正在编辑」（中转工程的站点绑定依赖它），切到其他分区不清掉；路由守卫按目标页面重设后在这里补回。

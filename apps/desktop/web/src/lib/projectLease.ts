@@ -51,14 +51,16 @@ function conflictMessage(error: unknown) {
   return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "项目占用失败";
 }
 
-// 失去占用：服务端占用按目录记录，同一目录的槽位一起结束；事件带上目录与持有方，各页面只处理自己的项目。
+// 失去占用：服务端占用按目录记录，同一目录的槽位一起结束，只派发一次事件；事件带上目录，各页面只处理自己的项目。
 function notifyLeaseLost(lease: ActiveLease, message: string) {
   if (actives.get(lease.owner) !== lease) return;
+  const owners: LeaseOwner[] = [];
   for (const other of [...actives.values()]) {
     if (other.directory !== lease.directory) continue;
     stopLease(other.owner);
-    window.dispatchEvent(new CustomEvent("coda:lease-lost", { detail: { message, directory: other.directory, owner: other.owner } }));
+    owners.push(other.owner);
   }
+  window.dispatchEvent(new CustomEvent("coda:lease-lost", { detail: { message, directory: lease.directory, owners } }));
 }
 
 function sharesServerLease(lease: ActiveLease) {
@@ -140,6 +142,7 @@ export function confirmLeaseLost() {
 }
 
 // 打开项目前领取占用；其他端正在编辑时询问是否接管，取消返回 false。owner 缺省为画布工作台。
+// 线上 Web 没有 Science（scienceInstalled 排除 Web），Web Locks 分支实际只有 work 一个槽位，不处理两个槽位抢同一把锁。
 export async function acquireLease(directory: string, ask = true, owner: LeaseOwner = "work") {
   if (isWeb) {
     const lockName = webLockName(directory);
