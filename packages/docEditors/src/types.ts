@@ -891,10 +891,10 @@ export interface DocSearchRequest {
   maxHits?: number;
 }
 
-export interface DocSearchResult {
+export interface DocSearchResult<THit = PdfSearchHit> {
   query?: string;
   totalHits?: number;
-  hits?: PdfSearchHit[];
+  hits?: THit[];
   matches?: Array<Record<string, unknown>>;
   truncated: boolean;
 }

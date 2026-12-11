@@ -265,6 +265,8 @@ const thumbUrls = reactive<Record<number, string>>({});
 let sessionAbort: AbortController | null = null;
 let renderAbort: AbortController | null = null;
 let thumbAbort: AbortController | null = null;
+let openSeq = 0;
+let unmounted = false;
 
 const slides = computed(() => presentation.value?.slides ?? []);
 const totalSlides = computed(() => slides.value.length);
@@ -320,14 +322,16 @@ async function closeCurrentSession() {
 }
 
 async function openAndLoad() {
+  const seq = ++openSeq;
   sessionAbort?.abort();
   renderAbort?.abort();
   thumbAbort?.abort();
-  revokeAllThumbs();
-  await closeCurrentSession();
-
   const controller = new AbortController();
   sessionAbort = controller;
+  revokeAllThumbs();
+  await closeCurrentSession();
+  if (unmounted || seq !== openSeq || controller.signal.aborted) return;
+
   loading.value = true;
   loadError.value = "";
   presentation.value = null;
@@ -335,7 +339,7 @@ async function openAndLoad() {
 
   try {
     const opened = await host.transport.open(props.source, controller.signal);
-    if (controller.signal.aborted) {
+    if (unmounted || seq !== openSeq || controller.signal.aborted) {
       await host.transport.close(opened.sessionId).catch(() => {});
       return;
     }
@@ -347,22 +351,23 @@ async function openAndLoad() {
       { sessionId: opened.sessionId, range: { section: "meta" } },
       controller.signal,
     )) as PptPresentationIr;
-    if (controller.signal.aborted) return;
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
 
     presentation.value = meta;
     emit("loaded", meta.slides.length);
 
     const startPage = Math.min(Math.max(1, props.initialPage), Math.max(1, meta.slides.length));
     await nextTick();
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
     if (meta.slides.length > 0) {
       await goToSlide(startPage);
       void loadThumbnails(opened.sessionId, meta);
     }
   } catch (err) {
-    if (controller.signal.aborted) return;
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
     loadError.value = err instanceof Error ? err.message : "打开演示文稿失败";
   } finally {
-    if (!controller.signal.aborted) loading.value = false;
+    if (!unmounted && seq === openSeq && !controller.signal.aborted) loading.value = false;
   }
 }
 
@@ -496,7 +501,7 @@ async function runSearch() {
       query: q,
       maxHits: 200,
     });
-    const list = (res.matches ?? []) as unknown as PptSearchHit[];
+    const list = (res.hits ?? res.matches ?? []) as unknown as PptSearchHit[];
     searchHits.value = list;
     activeHitIndex.value = 0;
     if (list.length > 0 && list[0]) {
@@ -553,14 +558,16 @@ function openExternal() {
 }
 
 watch(
-  () => props.source,
+  () => JSON.stringify(props.source),
   () => {
     void openAndLoad();
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 );
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  openSeq += 1;
   sessionAbort?.abort();
   renderAbort?.abort();
   thumbAbort?.abort();
@@ -638,47 +645,53 @@ defineExpose({
     }
   }
 
-  .pvBtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    padding: 0 8px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--uiTextSecondary);
-    font-size: 12px;
-    cursor: pointer;
+    .pvBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font-size: 12px;
+      cursor: pointer;
+      outline: none;
 
-    &.iconOnly {
-      padding: 0 5px;
-    }
+      &.iconOnly {
+        padding: 0 5px;
+      }
 
-    &.miniBtn {
-      height: 20px;
-      padding: 0 4px;
-    }
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-
-    &.accentBtn {
-      background: var(--uiInkFill);
-      color: var(--uiTextOnInk);
+      &.miniBtn {
+        height: 20px;
+        padding: 0 4px;
+      }
 
       &:hover:not(:disabled) {
-        background: var(--uiInkFillPressed);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible:not(:disabled) {
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      &.accentBtn {
+        background: var(--uiInkFill);
+        color: var(--uiTextOnInk);
+
+        &:hover:not(:disabled) {
+          background: var(--uiInkFillPressed);
+        }
       }
     }
-  }
 }
 
 .thumbRail {
@@ -708,10 +721,15 @@ defineExpose({
       background: var(--uiBgElevated);
       text-align: left;
       cursor: pointer;
+      outline: none;
       transition: background-color 0.14s ease, border-color 0.14s ease;
 
       &:hover {
         background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
       }
 
       &.active {
@@ -742,7 +760,7 @@ defineExpose({
 
         .thumbPlaceholder {
           font-size: 13px;
-          color: var(--uiTextTertiary);
+          color: #64748b;
         }
       }
 
@@ -832,7 +850,7 @@ defineExpose({
       border-radius: 6px;
       overflow: hidden;
       border: 1px solid var(--uiBorderSubtle);
-      box-shadow: var(--uiShadowCard);
+      box-shadow: var(--uiShadowFloat);
 
       .stageCanvas {
         display: block;
@@ -846,8 +864,9 @@ defineExpose({
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(255, 255, 255, 0.72);
-        color: var(--uiTextSecondary);
+        background: var(--uiBgElevated);
+        opacity: 0.92;
+        color: var(--uiTextPrimary);
         font-size: 13px;
       }
     }
@@ -869,9 +888,15 @@ defineExpose({
       color: var(--uiTextSecondary);
       font-size: 12px;
       cursor: pointer;
+      outline: none;
 
       &:hover {
         background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 

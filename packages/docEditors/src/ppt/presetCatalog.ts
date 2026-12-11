@@ -77,26 +77,61 @@ export function buildUpdatedTextBody(existing: PptTextBodyIr | null | undefined,
   };
 }
 
+const hexColorRe = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+export function sanitizeHexColor(raw?: string | null, fallback = "#14171D"): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  const normalized = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (!hexColorRe.test(normalized)) return fallback;
+  if (normalized.length === 4) {
+    const c = normalized.slice(1);
+    return `#${c[0]}${c[0]}${c[1]}${c[1]}${c[2]}${c[2]}`;
+  }
+  return normalized;
+}
+
+export function sanitizeFontFamily(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/["'\\;{}<>()\r\n\t]/g, "").trim();
+  if (!cleaned) return null;
+  return `"${cleaned.slice(0, 80)}"`;
+}
+
+export function safeBlobUrl(assetUrls: Record<string, string>, assetId?: string | null): string | null {
+  if (!assetId || !Object.hasOwn(assetUrls, assetId)) return null;
+  const url = assetUrls[assetId];
+  if (typeof url !== "string" || !url.startsWith("blob:")) return null;
+  if (/["'()\r\n\\]/.test(url)) return null;
+  return url;
+}
+
+export function isLightHexColor(raw?: string | null): boolean {
+  const hex = sanitizeHexColor(raw, "#14171D").slice(1);
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.68;
+}
+
 export function hexToRgba(hex: string, alpha = 1): string {
-  const clean = hex.trim().replace(/^#/, "");
-  const full = clean.length === 3 ? clean.split("").map(c => c + c).join("") : clean;
-  if (full.length !== 6) return hex;
+  const safe = sanitizeHexColor(hex, "#14171D");
+  const full = safe.slice(1);
   const r = parseInt(full.slice(0, 2), 16);
   const g = parseInt(full.slice(2, 4), 16);
   const b = parseInt(full.slice(4, 6), 16);
-  if ([r, g, b].some(Number.isNaN)) return hex;
   if (alpha >= 0.999) return `rgb(${r}, ${g}, ${b})`;
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 }
 
 export function applyPathFillShade(hex: string, mode: PptPathFillMode): string {
-  if (mode === "norm" || mode === "none") return hex;
-  const clean = hex.trim().replace(/^#/, "");
-  if (clean.length !== 6) return hex;
+  const safe = sanitizeHexColor(hex, "#14171D");
+  if (mode === "norm" || mode === "none") return safe;
+  const clean = safe.slice(1);
   let r = parseInt(clean.slice(0, 2), 16);
   let g = parseInt(clean.slice(2, 4), 16);
   let b = parseInt(clean.slice(4, 6), 16);
-  if ([r, g, b].some(Number.isNaN)) return hex;
   const mix = (v: number, target: number, ratio: number) => Math.round(v + (target - v) * ratio);
   if (mode === "lighten") {
     r = mix(r, 255, 0.4);
@@ -135,12 +170,15 @@ export function backgroundToCss(bg: PptSlideBackground, assetUrls: Record<string
       .join(", ");
     return { background: `radial-gradient(circle, ${stops})` };
   }
-  if (bg.kind === "image" && assetUrls[bg.assetId]) {
-    return {
-      backgroundImage: `url("${assetUrls[bg.assetId]}")`,
-      backgroundSize: "cover",
-      backgroundPosition: "center",
-    };
+  if (bg.kind === "image") {
+    const url = safeBlobUrl(assetUrls, bg.assetId);
+    if (url) {
+      return {
+        backgroundImage: `url("${url}")`,
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+      };
+    }
   }
   return { backgroundColor: "#FFFFFF" };
 }

@@ -538,17 +538,27 @@ pub fn buildPptxFromSpec(
         spec.slides.clone()
     };
 
+    const maxGeneratedSlides: usize = 200;
+    const maxTotalMediaBytes: usize = 64 * 1024 * 1024;
+    if rawSlides.len() > maxGeneratedSlides {
+        return Err(DocError::bad("单份演示文稿生成页数超过上限（200 页）"));
+    }
+
     // 展开溢出拆页并计算自适应字号
     let mut expandedSlides: Vec<(CreateSlideSpec, f32)> = Vec::new();
     let mut shrunkSlides = Vec::new();
     let mut splitSlides = Vec::new();
 
-    for slide in rawSlides {
+    for mut slide in rawSlides {
         let layout = slide
             .layout
             .as_deref()
             .unwrap_or("bullets")
             .to_ascii_lowercase();
+        // 非 imageLeftTextRight 版式不嵌入图片，避免续页拆分放大 imageBase64 内存占用
+        if layout != "imagelefttextright" {
+            slide.imageBase64 = None;
+        }
         if matches!(layout.as_str(), "bullets" | "toc" | "summary") && !slide.bullets.is_empty() {
             // 可用正文框：840 pt × 345 pt
             let boxW = 820.0f32;
@@ -567,6 +577,9 @@ pub fn buildPptxFromSpec(
             );
             let isSplit = chunks.len() > 1;
             for (cIdx, chunk) in chunks.into_iter().enumerate() {
+                if expandedSlides.len() >= maxGeneratedSlides {
+                    return Err(DocError::bad("单份演示文稿生成页数超过上限（200 页）"));
+                }
                 let pageNum = expandedSlides.len() + 1;
                 if chosenSize < baseSize - 0.1 {
                     shrunkSlides.push(pageNum);
@@ -578,20 +591,21 @@ pub fn buildPptxFromSpec(
                 if cIdx > 0 {
                     cloned.title = format!("{}（续）", slide.title);
                     cloned.notes = None;
+                    cloned.imageBase64 = None;
                 }
                 cloned.bullets = chunk;
                 expandedSlides.push((cloned, chosenSize));
             }
         } else {
+            if expandedSlides.len() >= maxGeneratedSlides {
+                return Err(DocError::bad("单份演示文稿生成页数超过上限（200 页）"));
+            }
             expandedSlides.push((slide, 18.0));
         }
     }
 
-    if expandedSlides.len() > 200 {
-        return Err(DocError::bad("单份演示文稿生成页数超过上限（200 页）"));
-    }
-
     let mut mediaParts: Vec<(String, Vec<u8>, &'static str)> = Vec::new();
+    let mut totalMediaBytes = 0usize;
     let mut slideFiles: Vec<(String, Vec<u8>, String, Option<String>)> = Vec::new();
     let mut notesCount = 0usize;
 
@@ -605,13 +619,25 @@ pub fn buildPptxFromSpec(
             "../slideLayouts/slideLayout1.xml".to_owned(),
         )];
 
-        // 可选嵌入图片（imageLeftTextRight）
+        // 可选嵌入图片（仅 imageLeftTextRight 版式生效，非法 Base64 或非安全位图直接报错并受累计 64 MiB 上限约束）
         let mut imgRelId: Option<String> = None;
-        if let Some(ref b64) = slideSpec.imageBase64
+        let isImgLayout = slideSpec
+            .layout
+            .as_deref()
+            .unwrap_or("")
+            .eq_ignore_ascii_case("imageLeftTextRight");
+        if isImgLayout
+            && let Some(ref b64) = slideSpec.imageBase64
             && !b64.trim().is_empty()
-            && let Ok(bytes) = base64Std.decode(b64.trim())
-            && let Ok((ext, ct)) = detectSafeImageMagic(&bytes)
         {
+            let bytes = base64Std
+                .decode(b64.trim())
+                .map_err(|_| DocError::bad(format!("第 {slideNum} 页图片 Base64 编码无效")))?;
+            let (ext, ct) = detectSafeImageMagic(&bytes)?;
+            totalMediaBytes = totalMediaBytes.saturating_add(bytes.len());
+            if totalMediaBytes > maxTotalMediaBytes {
+                return Err(DocError::tooLarge("单份演示文稿累计嵌入图片超过 64 MiB 上限"));
+            }
             let mIdx = mediaParts.len() + 1;
             let mediaName = format!("image{mIdx}.{ext}");
             let mediaPath = format!("ppt/media/{mediaName}");
@@ -1465,7 +1491,8 @@ fn tableFrameXml(
         .clamp(1, 12);
     let totalW = 10_820_400i64;
     let totalH = 4_400_000i64;
-    let totalRows = (usize::from(!headers.is_empty()) + rows.len()).max(1);
+    let renderedDataRows = rows.len().min(20);
+    let totalRows = (usize::from(!headers.is_empty()) + renderedDataRows).max(1);
     let colW = totalW / colCount as i64;
     let rowH = (totalH / totalRows as i64).clamp(360_000, 700_000);
 
@@ -1506,6 +1533,14 @@ fn tableFrameXml(
         for c in 0..colCount {
             let txt = row.get(c).map(String::as_str).unwrap_or("");
             rowsXml.push_str(&buildCell(txt, fill, theme.bodyHex, false));
+        }
+        rowsXml.push_str("</a:tr>");
+    }
+
+    if rowsXml.is_empty() {
+        rowsXml.push_str(&format!(r#"<a:tr h="{rowH}">"#));
+        for _ in 0..colCount {
+            rowsXml.push_str(&buildCell("", theme.surfaceHex, theme.bodyHex, false));
         }
         rowsXml.push_str("</a:tr>");
     }

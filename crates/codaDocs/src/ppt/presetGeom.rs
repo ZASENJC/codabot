@@ -400,10 +400,10 @@ fn parseCustomGeomXml(xml: &[u8]) -> Result<GeomDef, DocError> {
                     "path" if section == "pathLst" => {
                         let w = readAttr(e, "w")
                             .and_then(|s| s.parse::<f64>().ok())
-                            .filter(|v| *v > 0.0);
+                            .filter(|v| v.is_finite() && *v > 0.0);
                         let h = readAttr(e, "h")
                             .and_then(|s| s.parse::<f64>().ok())
-                            .filter(|v| *v > 0.0);
+                            .filter(|v| v.is_finite() && *v > 0.0);
                         let fillMode = readAttr(e, "fill")
                             .map(|s| parseFillMode(&s))
                             .unwrap_or(PathFillMode::Norm);
@@ -577,11 +577,18 @@ fn evaluateGeomDef(
         env.insert(gd.name.clone(), val);
     }
 
-    // 3. 文本矩形
-    let rl = (resolveVal(&def.rect[0], &env) / evalW).clamp(0.0, 1.0) as f32;
-    let rt = (resolveVal(&def.rect[1], &env) / evalH).clamp(0.0, 1.0) as f32;
-    let rr = (resolveVal(&def.rect[2], &env) / evalW).clamp(rl as f64, 1.0) as f32;
-    let rb = (resolveVal(&def.rect[3], &env) / evalH).clamp(rt as f64, 1.0) as f32;
+    // 3. 文本矩形（所有浮点经 finite 防护，杜绝 NaN/inf 触发 clamp panic）
+    let safeUnit = |v: f64, lo: f64, hi: f64| -> f32 {
+        if v.is_finite() {
+            v.clamp(lo, hi) as f32
+        } else {
+            lo as f32
+        }
+    };
+    let rl = safeUnit(resolveVal(&def.rect[0], &env) / evalW, 0.0, 1.0);
+    let rt = safeUnit(resolveVal(&def.rect[1], &env) / evalH, 0.0, 1.0);
+    let rr = safeUnit(resolveVal(&def.rect[2], &env) / evalW, rl as f64, 1.0);
+    let rb = safeUnit(resolveVal(&def.rect[3], &env) / evalH, rt as f64, 1.0);
     let textRect = NormalizedRectBox {
         l: rl,
         t: rt,
@@ -593,13 +600,16 @@ fn evaluateGeomDef(
     let mut evaluatedPaths = Vec::with_capacity(def.paths.len());
     for pDef in &def.paths {
         let sx = match pDef.w {
-            Some(pw) if pw > 0.0 => width / pw,
+            Some(pw) if pw.is_finite() && pw > 0.0 => width / pw,
             _ => width / evalW,
         };
         let sy = match pDef.h {
-            Some(ph) if ph > 0.0 => height / ph,
+            Some(ph) if ph.is_finite() && ph > 0.0 => height / ph,
             _ => height / evalH,
         };
+        if !sx.is_finite() || !sy.is_finite() {
+            continue;
+        }
 
         let mut bez = BezPath::new();
         let mut svg = String::new();
@@ -834,9 +844,13 @@ fn initBuiltinEnv(w: f64, h: f64) -> HashMap<String, f64> {
 
 fn resolveVal(token: &str, env: &HashMap<String, f64>) -> f64 {
     if let Some(&v) = env.get(token) {
-        return v;
+        return if v.is_finite() { v } else { 0.0 };
     }
-    token.parse::<f64>().unwrap_or(0.0)
+    token
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// 按 ECMA-376 §20.1.9.11 求值全部 17 种 DrawingML 引导公式。

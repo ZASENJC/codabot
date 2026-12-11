@@ -4,6 +4,7 @@
     <svg
       v-if="hasVisibleVector"
       class="shapeSvg"
+      :style="flipOnlyStyle"
       :viewBox="`0 0 ${vbW} ${vbH}`"
       preserveAspectRatio="none"
       aria-hidden="true"
@@ -32,14 +33,14 @@
           />
         </radialGradient>
         <pattern
-          v-else-if="element.fill?.kind === 'picture' && assetUrls[element.fill.assetId]"
+          v-else-if="element.fill?.kind === 'picture' && pictureFillUrl"
           :id="gradId"
           patternUnits="objectBoundingBox"
           width="1"
           height="1"
         >
           <image
-            :href="assetUrls[element.fill.assetId]"
+            :href="pictureFillUrl"
             :width="vbW"
             :height="vbH"
             preserveAspectRatio="xMidYMid slice"
@@ -106,11 +107,11 @@
   <!-- 图片 -->
   <div v-else-if="element.kind === 'image'" class="elImageBox">
     <img
-      v-if="assetUrls[element.assetId]"
-      :src="assetUrls[element.assetId]"
+      v-if="imageSrcUrl"
+      :src="imageSrcUrl"
       :alt="element.alt || element.name || '图片'"
       class="slideImg"
-      :style="imageCropStyle"
+      :style="imageStyle"
       draggable="false"
     />
     <div v-else class="assetFallback">
@@ -148,7 +149,7 @@
               :colspan="cell.gridSpan > 1 ? cell.gridSpan : undefined"
               :rowspan="cell.rowSpan > 1 ? cell.rowSpan : undefined"
               :style="cellStyle(cell)"
-              @mousedown.stop="emit('selectTableCell', ri, ci)"
+              @pointerdown="emit('selectTableCell', ri, ci)"
               @dblclick.stop="emit('editTableCell', ri, ci)"
             >
               <textarea
@@ -157,6 +158,9 @@
                 :value="editingCellDraft"
                 class="cellInlineInput"
                 aria-label="编辑表格单元格"
+                @pointerdown.stop
+                @mousedown.stop
+                @dblclick.stop
                 @input="emit('updateCellDraft', ($event.target as HTMLTextAreaElement).value)"
                 @keydown="onCellKeydown"
                 @blur="emit('commitCellEdit')"
@@ -228,8 +232,8 @@
   <!-- 原生保留对象（图表、OLE、3D、媒体等） -->
   <div v-else class="elPreservedBox">
     <img
-      v-if="element.fallbackAssetId && assetUrls[element.fallbackAssetId]"
-      :src="assetUrls[element.fallbackAssetId]"
+      v-if="preservedFallbackUrl"
+      :src="preservedFallbackUrl"
       :alt="element.kindLabel"
       class="preservedFallbackImg"
       draggable="false"
@@ -261,6 +265,9 @@ import {
   applyPathFillShade,
   emuPerPt,
   fillToCss,
+  safeBlobUrl,
+  sanitizeFontFamily,
+  sanitizeHexColor,
   strokeDashArray,
 } from "./presetCatalog";
 
@@ -338,6 +345,29 @@ const gradId = computed(
   () => `${props.uidPrefix}grad_${props.element.key.shapeId}_${props.element.key.order}`,
 );
 
+const flipOnlyStyle = computed<Record<string, string>>(() => {
+  const tf: string[] = [];
+  if (props.element.transform.flipH) tf.push("scaleX(-1)");
+  if (props.element.transform.flipV) tf.push("scaleY(-1)");
+  const out: Record<string, string> = {};
+  if (tf.length) out.transform = tf.join(" ");
+  return out;
+});
+
+const pictureFillUrl = computed(() =>
+  props.element.kind === "shape" && props.element.fill?.kind === "picture"
+    ? safeBlobUrl(props.assetUrls, props.element.fill.assetId)
+    : null,
+);
+
+const imageSrcUrl = computed(() =>
+  props.element.kind === "image" ? safeBlobUrl(props.assetUrls, props.element.assetId) : null,
+);
+
+const preservedFallbackUrl = computed(() =>
+  props.element.kind === "preservedObject" ? safeBlobUrl(props.assetUrls, props.element.fallbackAssetId) : null,
+);
+
 const vbW = computed(() =>
   props.element.kind === "shape" ? Math.max(1, props.element.geometry.viewBoxW || 100) : 100,
 );
@@ -403,7 +433,10 @@ const textBoxContainerStyle = computed(() => {
 function autofitScale(tb?: PptTextBodyIr | null): number {
   if (!tb) return 1;
   if (typeof tb.autofit === "object" && tb.autofit !== null && "normAutofit" in tb.autofit) {
-    return Math.max(0.4, Math.min(1.5, tb.autofit.normAutofit.fontScalePct / 100_000));
+    // Rust pptxReader 已将 OOXML 万分比转为百分数（25..=100），此处按 /100 换算
+    const raw = tb.autofit.normAutofit.fontScalePct;
+    const ratio = raw > 500 ? raw / 100_000 : raw / 100;
+    return Math.max(0.25, Math.min(1.5, ratio));
   }
   return 1;
 }
@@ -412,7 +445,12 @@ function paragraphStyle(para: PptTextParagraphIr): Record<string, string> {
   const indentPx = Math.max(0, Math.round((para.marLEmu || 0) * props.scale));
   const mt = Math.round((para.spaceBeforePt || 0) * emuPerPt * props.scale);
   const mb = Math.round((para.spaceAfterPt || 0) * emuPerPt * props.scale);
-  const lh = para.lineSpacingPct ? `${Math.max(100, para.lineSpacingPct)}%` : "1.28";
+  // Rust pptxReader 将 lineSpacingPct 存为行高倍率（如 1.2 / 1.5）；若上游传百分数（>10）则折算为倍率
+  let lh = "1.28";
+  if (typeof para.lineSpacingPct === "number" && Number.isFinite(para.lineSpacingPct) && para.lineSpacingPct > 0) {
+    const ratio = para.lineSpacingPct > 10 ? para.lineSpacingPct / 100 : para.lineSpacingPct;
+    lh = String(Math.max(0.9, Math.min(3, ratio)).toFixed(2));
+  }
   return {
     textAlign: para.align || "left",
     paddingLeft: `${indentPx}px`,
@@ -425,7 +463,12 @@ function paragraphStyle(para: PptTextParagraphIr): Record<string, string> {
 function runStyle(run: PptTextRunIr, tb?: PptTextBodyIr | null): Record<string, string> {
   const pt = (run.fontSizePt ?? 16) * autofitScale(tb);
   const px = Math.max(7, pt * emuPerPt * props.scale);
-  const families = [run.fontFamily, run.fontFamilyEa, "system-ui", "sans-serif"].filter(Boolean);
+  const families = [
+    sanitizeFontFamily(run.fontFamily),
+    sanitizeFontFamily(run.fontFamilyEa),
+    "system-ui",
+    "sans-serif",
+  ].filter(Boolean);
   const deco: string[] = [];
   if (run.underline) deco.push("underline");
   if (run.strike) deco.push("line-through");
@@ -435,8 +478,8 @@ function runStyle(run: PptTextRunIr, tb?: PptTextBodyIr | null): Record<string, 
     fontWeight: run.bold ? "700" : "400",
     fontStyle: run.italic ? "italic" : "normal",
     textDecoration: deco.length ? deco.join(" ") : "none",
-    color: run.color || "#14171D",
-    opacity: String(run.alpha ?? 1),
+    color: sanitizeHexColor(run.color, "#14171D"),
+    opacity: String(Math.max(0, Math.min(1, run.alpha ?? 1))),
   };
 }
 
@@ -451,18 +494,23 @@ function bulletText(para: PptTextParagraphIr, index: number): string {
 function bulletColorStyle(para: PptTextParagraphIr): Record<string, string> {
   const b = para.bullet;
   if (b && b.kind === "char" && b.color) {
-    return { color: b.color };
+    return { color: sanitizeHexColor(b.color, "#14171D") };
   }
   const firstColor = para.runs[0]?.color;
-  return firstColor ? { color: firstColor } : {};
+  return firstColor ? { color: sanitizeHexColor(firstColor, "#14171D") } : {};
 }
 
-const imageCropStyle = computed(() => {
-  if (props.element.kind !== "image" || !props.element.cropRect) return {};
-  const { left, top, right, bottom } = props.element.cropRect;
-  return {
-    clipPath: `inset(${(top * 100).toFixed(1)}% ${(right * 100).toFixed(1)}% ${(bottom * 100).toFixed(1)}% ${(left * 100).toFixed(1)}%)`,
-  };
+const imageStyle = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {};
+  const tf: string[] = [];
+  if (props.element.transform.flipH) tf.push("scaleX(-1)");
+  if (props.element.transform.flipV) tf.push("scaleY(-1)");
+  if (tf.length) out.transform = tf.join(" ");
+  if (props.element.kind === "image" && props.element.cropRect) {
+    const { left, top, right, bottom } = props.element.cropRect;
+    out.clipPath = `inset(${(top * 100).toFixed(1)}% ${(right * 100).toFixed(1)}% ${(bottom * 100).toFixed(1)}% ${(left * 100).toFixed(1)}%)`;
+  }
+  return out;
 });
 
 const colWidthPcts = computed(() => {
@@ -512,15 +560,29 @@ function groupChildStyle(
 function smartArtChildStyle(child: PptSlideElement, parentT: PptTransformEmu): Record<string, string> {
   const pw = Math.max(1, parentT.cx);
   const ph = Math.max(1, parentT.cy);
-  const leftPct = ((child.transform.x - parentT.x) / pw) * 100;
-  const topPct = ((child.transform.y - parentT.y) / ph) * 100;
+  // 对齐 Rust pptxRender：若子元素坐标已落在容器局部区间 [0..pw, 0..ph] 则按局部坐标处理，否则按全局幻灯片坐标平移
+  const looksLocal =
+    child.transform.x >= 0 &&
+    child.transform.y >= 0 &&
+    child.transform.x + child.transform.cx <= pw + 91_440 &&
+    child.transform.y + child.transform.cy <= ph + 91_440 &&
+    (parentT.x > 91_440 || parentT.y > 91_440);
+  const ox = looksLocal ? child.transform.x : child.transform.x - parentT.x;
+  const oy = looksLocal ? child.transform.y : child.transform.y - parentT.y;
+  const leftPct = (ox / pw) * 100;
+  const topPct = (oy / ph) * 100;
   const wPct = (child.transform.cx / pw) * 100;
   const hPct = (child.transform.cy / ph) * 100;
+  const tf: string[] = [];
+  if (child.transform.rotDeg) tf.push(`rotate(${child.transform.rotDeg}deg)`);
+  if (child.transform.flipH) tf.push("scaleX(-1)");
+  if (child.transform.flipV) tf.push("scaleY(-1)");
   return {
     left: `${leftPct.toFixed(2)}%`,
     top: `${topPct.toFixed(2)}%`,
     width: `${Math.max(1, wPct).toFixed(2)}%`,
     height: `${Math.max(1, hPct).toFixed(2)}%`,
+    transform: tf.length ? tf.join(" ") : "none",
   };
 }
 </script>
@@ -630,9 +692,11 @@ function smartArtChildStyle(child: PptSlideElement, parentT: PptTransformEmu): R
         border: none;
         outline: none;
         resize: none;
-        padding: 0;
-        background: var(--uiFocusPlate);
-        color: #14171d;
+        padding: 2px 4px;
+        box-sizing: border-box;
+        border-radius: 3px;
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
         font-size: 12px;
         line-height: 1.3;
       }

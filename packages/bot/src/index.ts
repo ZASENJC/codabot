@@ -1679,6 +1679,13 @@ function reviewDocumentWriteHardConfirmation(
           requireConfirmation: true,
         };
       }
+      if (opObj.op === "ppt.slideManage" && opObj.action === "delete") {
+        return {
+          allow: false,
+          reason: "演示文稿将整页删除指定幻灯片（可能含动画、SmartArt 或复杂对象），需要主人确认",
+          requireConfirmation: true,
+        };
+      }
     }
   }
   return undefined;
@@ -1709,13 +1716,6 @@ function reviewDocumentWriteTool(
         return {
           allow: false,
           reason: "表格编辑将删除整个工作表，需要主人确认",
-          requireConfirmation: true,
-        };
-      }
-      if (opObj.op === "ppt.slideManage" && opObj.action === "delete") {
-        return {
-          allow: false,
-          reason: "演示文稿编辑将删除指定幻灯片，需要主人确认",
           requireConfirmation: true,
         };
       }

@@ -213,7 +213,10 @@ pub fn readOdpOutline(path: &Path) -> Result<LegacyPresentation, DocError> {
                 let qn = e.name();
                 let local = localName(qn.as_ref());
                 match local {
-                    "page" if qn.as_ref().starts_with("draw:") || local == "page" => {
+                    "page" if qn.as_ref() == "draw:page" || !qn.as_ref().contains(':') => {
+                        if slides.len() >= 500 {
+                            break;
+                        }
                         let pageName = readAttr(e, "name").unwrap_or_default();
                         currentSlide = Some(LegacySlideOutline {
                             title: String::new(),
@@ -269,15 +272,17 @@ pub fn readOdpOutline(path: &Path) -> Result<LegacyPresentation, DocError> {
                         && let Some(slide) = currentSlide.as_mut()
                     {
                         if inNotes {
-                            if !slide.notesText.is_empty() {
-                                slide.notesText.push('\n');
+                            if slide.notesText.len() < 32_768 {
+                                if !slide.notesText.is_empty() {
+                                    slide.notesText.push('\n');
+                                }
+                                slide.notesText.push_str(&trimmed);
                             }
-                            slide.notesText.push_str(&trimmed);
                         } else if slide.title.is_empty()
                             && (inTitleFrame || slide.bodyLines.is_empty())
                         {
                             slide.title = trimmed;
-                        } else {
+                        } else if slide.bodyLines.len() < maxLegacyLinesPerSlide {
                             slide.bodyLines.push(trimmed);
                         }
                     }
@@ -287,7 +292,8 @@ pub fn readOdpOutline(path: &Path) -> Result<LegacyPresentation, DocError> {
                     inTitleFrame = false;
                 } else if local == "notes" && depth == notesDepth {
                     inNotes = false;
-                } else if local == "page"
+                } else if (qn.as_ref() == "draw:page" || !qn.as_ref().contains(':'))
+                    && local == "page"
                     && let Some(s) = currentSlide.take()
                 {
                     slides.push(s);
@@ -370,8 +376,13 @@ pub fn readLegacyPptOutline(path: &Path, formatTag: &str) -> Result<LegacyPresen
     })
 }
 
+const maxLegacySlides: usize = 500;
+const maxLegacyLinesPerSlide: usize = 500;
+const maxLegacyTotalChars: usize = 2_000_000;
+
 fn parsePptRecordStream(data: &[u8]) -> Vec<LegacySlideOutline> {
     let mut slides: Vec<LegacySlideOutline> = Vec::new();
+    let mut totalChars = 0usize;
     let mut current = LegacySlideOutline {
         title: String::new(),
         bodyLines: Vec::new(),
@@ -382,6 +393,9 @@ fn parsePptRecordStream(data: &[u8]) -> Vec<LegacySlideOutline> {
 
     let mut pos = 0usize;
     while pos + 8 <= data.len() {
+        if slides.len() >= maxLegacySlides || totalChars >= maxLegacyTotalChars {
+            break;
+        }
         let verInst = u16::from_le_bytes([data[pos], data[pos + 1]]);
         let recType = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
         let recLen = u32::from_le_bytes([
@@ -406,6 +420,9 @@ fn parsePptRecordStream(data: &[u8]) -> Vec<LegacySlideOutline> {
                             notesText: String::new(),
                         },
                     ));
+                    if slides.len() >= maxLegacySlides {
+                        break;
+                    }
                 }
                 inNotes = false;
             } else if recType == 0x03F0 {
@@ -437,21 +454,28 @@ fn parsePptRecordStream(data: &[u8]) -> Vec<LegacySlideOutline> {
                     .map(|c| u16::from_le_bytes(*c))
                     .collect();
                 let text = String::from_utf16_lossy(&units);
-                pushLegacyText(&mut current, &text, lastTextType, inNotes);
+                totalChars = totalChars.saturating_add(text.len());
+                if current.bodyLines.len() < maxLegacyLinesPerSlide {
+                    pushLegacyText(&mut current, &text, lastTextType, inNotes);
+                }
             }
             0x0FA8 => {
                 // TextBytesAtom (single-byte)
                 let text: String = payload.iter().map(|&b| char::from(b)).collect();
-                pushLegacyText(&mut current, &text, lastTextType, inNotes);
+                totalChars = totalChars.saturating_add(text.len());
+                if current.bodyLines.len() < maxLegacyLinesPerSlide {
+                    pushLegacyText(&mut current, &text, lastTextType, inNotes);
+                }
             }
             _ => {}
         }
         pos = payloadEnd;
     }
 
-    if !current.title.is_empty()
-        || !current.bodyLines.is_empty()
-        || !current.notesText.is_empty()
+    if slides.len() < maxLegacySlides
+        && (!current.title.is_empty()
+            || !current.bodyLines.is_empty()
+            || !current.notesText.is_empty())
     {
         slides.push(current);
     }

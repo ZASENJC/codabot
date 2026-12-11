@@ -38,6 +38,10 @@ pub const slideContentType: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 pub const notesSlideContentType: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+pub const presentationMainContentType: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
+const vbaProjectRelType: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
 
 const maxEmbeddedImageBytes: usize = 16 * 1024 * 1024;
 
@@ -77,6 +81,7 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
     pendingRawParts: &BTreeMap<String, Vec<u8>>,
     docProps: Option<&DocProps>,
     docPropsPatch: Option<&DocPropsPatch>,
+    stripToStandardPptx: bool,
 ) -> Result<PatchPlan, DocError> {
     let mut plan = PatchPlan::default();
 
@@ -91,6 +96,42 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
     for part in removedParts {
         plan.removePart(part)?;
         if contentTypes.removeOverride(part) {
+            ctChanged = true;
+        }
+    }
+
+    // 1b. 若目标为标准 .pptx 且源为 .pptm/.ppsm/.potx/.ppsx：剥离 VBA 宏并修正主文档 ContentType
+    let mut presRelsForWrite = shell.presentationRels.clone();
+    let mut presRelsChanged = presentationDirty;
+    if stripToStandardPptx {
+        let mut vbaParts: Vec<String> = Vec::new();
+        presRelsForWrite.items.retain(|rel| {
+            let isVba = rel.relType.eq_ignore_ascii_case(vbaProjectRelType)
+                || rel.target.to_ascii_lowercase().contains("vbaproject");
+            if isVba {
+                if !rel.external
+                    && let Ok(resolved) = resolveOpcTarget(&shell.presentationPart, &rel.target)
+                {
+                    vbaParts.push(resolved);
+                }
+                presRelsChanged = true;
+                false
+            } else {
+                true
+            }
+        });
+        for entry in zip.entries() {
+            if entry.normalizedKey.ends_with("vbaproject.bin") {
+                vbaParts.push(entry.originalName.clone());
+            }
+        }
+        for vp in vbaParts {
+            let _ = plan.removePart(&vp);
+            if contentTypes.removeOverride(&vp) {
+                ctChanged = true;
+            }
+        }
+        if contentTypes.ensureOverride(&shell.presentationPart, presentationMainContentType)? {
             ctChanged = true;
         }
     }
@@ -133,6 +174,7 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
     }
 
     // 4. 对每张脏幻灯片执行字节区间局部写回（未脏幻灯片不入 plan，原样 raw_copy_file！）
+    let mut allocatedInPlan: HashSet<String> = HashSet::new();
     for slot in &shell.slideSlots {
         let Some(loaded) = shell.loadedSlides.get(&slot.slideId) else {
             continue;
@@ -143,7 +185,7 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
             || loaded.fullRebuildRequired;
 
         if hasXmlChanges {
-            let patchedXml = patchSlideXmlBytes(loaded)?;
+            let patchedXml = patchSlideXmlBytes(loaded, &slot.partPath)?;
             plan.setPart(&slot.partPath, patchedXml)?;
             if contentTypes.ensureOverride(&slot.partPath, slideContentType)? {
                 ctChanged = true;
@@ -156,10 +198,17 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
         }
 
         if loaded.notesDirty {
-            let notesPart = slot
-                .notesPart
-                .clone()
-                .unwrap_or_else(|| allocatePartName(zip, pendingRawParts, "ppt/notesSlides/notesSlide", ".xml"));
+            let notesPart = slot.notesPart.clone().unwrap_or_else(|| {
+                let picked = allocatePartNameUnique(
+                    zip,
+                    pendingRawParts,
+                    &allocatedInPlan,
+                    "ppt/notesSlides/notesSlide",
+                    ".xml",
+                );
+                allocatedInPlan.insert(picked.to_ascii_lowercase());
+                picked
+            });
             let existingNotes = pendingRawParts
                 .get(&notesPart)
                 .cloned()
@@ -194,12 +243,14 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
         }
     }
 
-    // 5. 若幻灯片列表变更（增删/复制/重排），局部修补 presentation.xml 的 <p:sldIdLst> 与 presentation.xml.rels
+    // 5. 若幻灯片列表变更（增删/复制/重排）或剥离宏关系，修补 presentation.xml / presentation.xml.rels
     if presentationDirty {
         let patchedPres = patchPresentationSldIdLst(&shell.presentationXml, &shell.slideSlots)?;
         plan.setPart(&shell.presentationPart, patchedPres)?;
+    }
+    if presRelsChanged {
         let presRelsPart = relsPathForPart(&shell.presentationPart);
-        plan.setPart(&presRelsPart, shell.presentationRels.toXmlBytes())?;
+        plan.setPart(&presRelsPart, presRelsForWrite.toXmlBytes())?;
     }
 
     // 6. 可选文档属性修补
@@ -215,7 +266,7 @@ pub fn buildPptPatchPlan<R: Read + Seek>(
 }
 
 /// 在原 `slideN.xml` 字节串上只替换脏元素 / 删除元素，并在 `</p:spTree>` 前插入新增元素。
-fn patchSlideXmlBytes(loaded: &LoadedSlide) -> Result<Vec<u8>, DocError> {
+pub(crate) fn patchSlideXmlBytes(loaded: &LoadedSlide, slidePart: &str) -> Result<Vec<u8>, DocError> {
     let raw = &loaded.rawXml;
     let mut replacements: Vec<ByteReplacement> = Vec::new();
 
@@ -225,6 +276,9 @@ fn patchSlideXmlBytes(loaded: &LoadedSlide) -> Result<Vec<u8>, DocError> {
     }
 
     for span in &loaded.elementSpans {
+        if span.byteEnd > raw.len() || span.byteStart > span.byteEnd {
+            continue;
+        }
         if loaded.deletedElementKeys.contains(&span.key) {
             replacements.push(ByteReplacement {
                 start: span.byteStart,
@@ -235,7 +289,7 @@ fn patchSlideXmlBytes(loaded: &LoadedSlide) -> Result<Vec<u8>, DocError> {
             && let Some(el) = elementByKey.get(&span.key)
         {
             let origSlice = &raw[span.byteStart..span.byteEnd];
-            let patchedEl = patchElementXmlInPlace(origSlice, el, &loaded.rels);
+            let patchedEl = patchElementXmlInPlace(origSlice, el, &loaded.rels, slidePart);
             replacements.push(ByteReplacement {
                 start: span.byteStart,
                 end: span.byteEnd,
@@ -253,7 +307,7 @@ fn patchSlideXmlBytes(loaded: &LoadedSlide) -> Result<Vec<u8>, DocError> {
             }
             // 使用 ir.elements 中最新的状态（新增元素后续可能被修改过文本/位置）
             let current = elementByKey.get(&el.key()).copied().unwrap_or(el);
-            addedXml.extend_from_slice(&serializeNewElementXml(current, &loaded.rels));
+            addedXml.extend_from_slice(&serializeNewElementXml(current, &loaded.rels, slidePart));
         }
         if !addedXml.is_empty() {
             replacements.push(ByteReplacement {
@@ -268,7 +322,12 @@ fn patchSlideXmlBytes(loaded: &LoadedSlide) -> Result<Vec<u8>, DocError> {
 }
 
 /// 对原元素的 XML 片段做局部修补，保留未触碰的 `p:nvSpPr`、`p:style`、`a:effectLst`、`a:extLst` 等扩展标签。
-fn patchElementXmlInPlace(origSlice: &[u8], el: &SlideElement, rels: &Relationships) -> Vec<u8> {
+fn patchElementXmlInPlace(
+    origSlice: &[u8],
+    el: &SlideElement,
+    rels: &Relationships,
+    slidePart: &str,
+) -> Vec<u8> {
     match el {
         SlideElement::Shape {
             transform,
@@ -354,33 +413,55 @@ fn patchElementXmlInPlace(origSlice: &[u8], el: &SlideElement, rels: &Relationsh
                     buf = next;
                 }
             }
-            // 2. 更新 blip r:embed（按 assetId 查 rels）
-            if let Some(relId) = findRelIdForAsset(rels, assetId)
+            // 2. 更新 blip r:embed（按真实 slidePart + assetId 查 rels）
+            if let Some(relId) = findRelIdForAsset(rels, slidePart, assetId)
                 && let Some(patched) = replaceBlipEmbedAttr(&buf, &relId)
             {
                 buf = patched;
             }
-            // 3. 更新裁剪 a:srcRect（如有）
+            // 3. 更新、新增或移除裁剪 a:srcRect
             if let Some(crop) = cropRect {
                 let cropXml = format!(
                     r#"<a:srcRect l="{}" t="{}" r="{}" b="{}"/>"#,
-                    (crop.left * 100_000.0).round() as i64,
-                    (crop.top * 100_000.0).round() as i64,
-                    (crop.right * 100_000.0).round() as i64,
-                    (crop.bottom * 100_000.0).round() as i64,
+                    (crop.left.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                    (crop.top.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                    (crop.right.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                    (crop.bottom.clamp(0.0, 0.95) * 100_000.0).round() as i64,
                 );
-                if let Some((sStart, sEnd)) = findAnyTagSpan(&buf, "srcRect")
-                    && let Ok(next) = applyBytePatches(
+                if let Some((sStart, sEnd)) = findAnyTagSpan(&buf, "srcRect") {
+                    if let Ok(next) = applyBytePatches(
                         &buf,
                         &[ByteReplacement {
                             start: sStart,
                             end: sEnd,
                             replacement: cropXml.into_bytes(),
                         }],
+                    ) {
+                        buf = next;
+                    }
+                } else if let Some((_, blipEnd)) = findAnyTagSpan(&buf, "blip")
+                    && let Ok(next) = applyBytePatches(
+                        &buf,
+                        &[ByteReplacement {
+                            start: blipEnd,
+                            end: blipEnd,
+                            replacement: cropXml.into_bytes(),
+                        }],
                     )
                 {
                     buf = next;
                 }
+            } else if let Some((sStart, sEnd)) = findAnyTagSpan(&buf, "srcRect")
+                && let Ok(next) = applyBytePatches(
+                    &buf,
+                    &[ByteReplacement {
+                        start: sStart,
+                        end: sEnd,
+                        replacement: Vec::new(),
+                    }],
+                )
+            {
+                buf = next;
             }
             buf
         }
@@ -457,15 +538,26 @@ fn patchSpPrXml(
     fill: Option<&FillStyle>,
     stroke: Option<&StrokeStyle>,
 ) -> Vec<u8> {
-    // 保留 spPr 里的未知子元素（例如 a:effectLst / a:scene3d / a:sp3d / a:extLst），只替换已知核心块
+    // 保留 spPr 里的未知子元素（例如 a:effectLst / a:scene3d / a:sp3d / a:extLst）及原图片/图案/组填充
     let mut extras = Vec::new();
+    let mut preservedBlipFill: Option<Vec<u8>> = None;
+    let mut preservedOtherFill: Option<Vec<u8>> = None;
     let mut reader = Reader::from_reader(spPrSlice);
     let mut depth = 0usize;
-    let mut extraCap: Option<(usize, usize)> = None;
+    let mut capKind: Option<(&'static str, usize, usize)> = None;
     let isManaged = |local: &str| {
         matches!(
             local,
-            "xfrm" | "prstGeom" | "custGeom" | "noFill" | "solidFill" | "gradFill" | "blipFill" | "ln"
+            "xfrm"
+                | "prstGeom"
+                | "custGeom"
+                | "noFill"
+                | "solidFill"
+                | "gradFill"
+                | "blipFill"
+                | "pattFill"
+                | "grpFill"
+                | "ln"
         )
     };
 
@@ -474,28 +566,50 @@ fn patchSpPrXml(
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 depth += 1;
-                if depth == 2 && !isManaged(localName(e.name().as_ref())) {
-                    extraCap = Some((depth, findTagStart(spPrSlice, posBefore)));
+                if depth == 2 {
+                    let qn = e.name();
+                    let loc = localName(qn.as_ref());
+                    if loc == "blipFill" {
+                        capKind = Some(("blip", depth, findTagStart(spPrSlice, posBefore)));
+                    } else if loc == "pattFill" || loc == "grpFill" {
+                        capKind = Some(("otherFill", depth, findTagStart(spPrSlice, posBefore)));
+                    } else if !isManaged(loc) {
+                        capKind = Some(("extra", depth, findTagStart(spPrSlice, posBefore)));
+                    }
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if depth == 1 && !isManaged(localName(e.name().as_ref())) {
+                if depth == 1 {
+                    let qn = e.name();
+                    let loc = localName(qn.as_ref());
                     let start = findTagStart(spPrSlice, posBefore);
                     let end = reader.buffer_position() as usize;
                     if start < end && end <= spPrSlice.len() {
-                        extras.extend_from_slice(&spPrSlice[start..end]);
+                        if loc == "blipFill" {
+                            preservedBlipFill = Some(spPrSlice[start..end].to_vec());
+                        } else if loc == "pattFill" || loc == "grpFill" {
+                            preservedOtherFill = Some(spPrSlice[start..end].to_vec());
+                        } else if !isManaged(loc) {
+                            extras.extend_from_slice(&spPrSlice[start..end]);
+                        }
                     }
                 }
             }
             Ok(Event::End(_)) => {
                 let posAfter = reader.buffer_position() as usize;
-                if let Some((d, start)) = extraCap
+                if let Some((kind, d, start)) = capKind
                     && depth == d
                 {
                     if start < posAfter && posAfter <= spPrSlice.len() {
-                        extras.extend_from_slice(&spPrSlice[start..posAfter]);
+                        match kind {
+                            "blip" => preservedBlipFill = Some(spPrSlice[start..posAfter].to_vec()),
+                            "otherFill" => {
+                                preservedOtherFill = Some(spPrSlice[start..posAfter].to_vec())
+                            }
+                            _ => extras.extend_from_slice(&spPrSlice[start..posAfter]),
+                        }
                     }
-                    extraCap = None;
+                    capKind = None;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -514,7 +628,21 @@ fn patchSpPrXml(
         xml.push_str(&serializePrstGeomXml(&geometry.preset, &geometry.adjustValues));
     }
     match fill {
-        None | Some(FillStyle::None) => xml.push_str("<a:noFill/>"),
+        Some(FillStyle::Picture { .. }) => {
+            if let Some(rawBlip) = preservedBlipFill {
+                xml.push_str(&String::from_utf8_lossy(&rawBlip));
+            } else {
+                xml.push_str("<a:noFill/>");
+            }
+        }
+        None => {
+            if let Some(rawOther) = preservedOtherFill {
+                xml.push_str(&String::from_utf8_lossy(&rawOther));
+            } else {
+                xml.push_str("<a:noFill/>");
+            }
+        }
+        Some(FillStyle::None) => xml.push_str("<a:noFill/>"),
         Some(f) => xml.push_str(&serializeFillXml(f)),
     }
     if let Some(st) = stroke {
@@ -577,6 +705,31 @@ fn patchTableXml(origTbl: &[u8], colWidthsEmu: &[i64], rows: &[PptTableRow]) -> 
 
 fn patchGroupXfrmOffExt(origXfrm: &[u8], t: TransformEmu) -> Vec<u8> {
     let mut buf = origXfrm.to_vec();
+    // 同步更新外层 <a:xfrm rot/flipH/flipV> 属性，保留内部 a:chOff / a:chExt
+    if let Some(gtPos) = buf.iter().position(|&b| b == b'>') {
+        let mut openTag = String::from("<a:xfrm");
+        if t.rotDeg.is_finite() && t.rotDeg.abs() > 0.001 {
+            openTag.push_str(&format!(r#" rot="{}""#, (t.rotDeg * 60_000.0).round() as i64));
+        }
+        if t.flipH {
+            openTag.push_str(r#" flipH="1""#);
+        }
+        if t.flipV {
+            openTag.push_str(r#" flipV="1""#);
+        }
+        let isSelfClose = gtPos > 0 && buf[gtPos - 1] == b'/';
+        openTag.push_str(if isSelfClose { "/>" } else { ">" });
+        if let Ok(next) = applyBytePatches(
+            &buf,
+            &[ByteReplacement {
+                start: 0,
+                end: gtPos + 1,
+                replacement: openTag.into_bytes(),
+            }],
+        ) {
+            buf = next;
+        }
+    }
     let offXml = format!(r#"<a:off x="{}" y="{}"/>"#, t.x, t.y);
     let extXml = format!(r#"<a:ext cx="{}" cy="{}"/>"#, t.cx.max(1), t.cy.max(1));
     if let Some((s, e)) = findDirectChildTagSpan(&buf, "off")
@@ -607,23 +760,61 @@ fn patchGroupXfrmOffExt(origXfrm: &[u8], t: TransformEmu) -> Vec<u8> {
 }
 
 fn replaceBlipEmbedAttr(slice: &[u8], newRelId: &str) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(slice).ok()?;
-    let blipPos = text.find("blip")?;
-    let tail = &text[blipPos..];
-    let embedKey = "r:embed=\"";
-    let relStart = tail.find(embedKey)? + embedKey.len();
-    let relEnd = tail[relStart..].find('"')?;
-    let absStart = blipPos + relStart;
-    let absEnd = absStart + relEnd;
-    let mut out = String::with_capacity(text.len() + 8);
-    out.push_str(&text[..absStart]);
-    out.push_str(&escapeXmlAttr(newRelId));
-    out.push_str(&text[absEnd..]);
-    Some(out.into_bytes())
+    let (bStart, bEnd) = findAnyTagSpan(slice, "blip")?;
+    let blipTag = std::str::from_utf8(&slice[bStart..bEnd]).ok()?;
+    let gtPos = blipTag.find('>')?;
+    let openPart = &blipTag[..gtPos];
+    let isSelfClose = openPart.ends_with('/');
+    let head = openPart.trim_end_matches('/');
+
+    // 解析已有属性：替换 embed/link 关系属性为 r:embed="{newRelId}"，其余属性原样保留
+    let mut reader = Reader::from_str(blipTag);
+    let mut keptAttrs = String::new();
+    let mut tagName = "a:blip".to_owned();
+    let mut found = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                tagName = e.name().as_ref().to_owned();
+                for attr in e.attributes().flatten() {
+                    let k = attr.key.as_ref();
+                    let loc = localName(k);
+                    if loc == "embed" || loc == "link" {
+                        continue;
+                    }
+                    if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
+                        keptAttrs.push_str(&format!(r#" {k}="{}""#, escapeXmlAttr(&v)));
+                    }
+                }
+                found = true;
+                break;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    if !found && head.is_empty() {
+        return None;
+    }
+    let newOpen = format!(
+        r#"<{tagName} r:embed="{}"{}{}"#,
+        escapeXmlAttr(newRelId),
+        keptAttrs,
+        if isSelfClose { "/>" } else { ">" }
+    );
+    let mut out = Vec::with_capacity(slice.len() + 16);
+    out.extend_from_slice(&slice[..bStart]);
+    out.extend_from_slice(newOpen.as_bytes());
+    out.extend_from_slice(&slice[bStart + gtPos + 1..]);
+    Some(out)
 }
 
 /// 序列化新增的幻灯片元素（文本框、形状、图片、表格）为合法 DrawingML / PresentationML XML。
-pub fn serializeNewElementXml(el: &SlideElement, rels: &Relationships) -> Vec<u8> {
+pub fn serializeNewElementXml(
+    el: &SlideElement,
+    rels: &Relationships,
+    slidePart: &str,
+) -> Vec<u8> {
     match el {
         SlideElement::Shape {
             key,
@@ -676,15 +867,16 @@ pub fn serializeNewElementXml(el: &SlideElement, rels: &Relationships) -> Vec<u8
             } else {
                 name.clone()
             };
-            let relId = findRelIdForAsset(rels, assetId).unwrap_or_else(|| "rId1".to_owned());
+            let relId =
+                findRelIdForAsset(rels, slidePart, assetId).unwrap_or_else(|| "rId1".to_owned());
             let srcRect = cropRect
                 .map(|c| {
                     format!(
                         r#"<a:srcRect l="{}" t="{}" r="{}" b="{}"/>"#,
-                        (c.left * 100_000.0).round() as i64,
-                        (c.top * 100_000.0).round() as i64,
-                        (c.right * 100_000.0).round() as i64,
-                        (c.bottom * 100_000.0).round() as i64,
+                        (c.left.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                        (c.top.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                        (c.right.clamp(0.0, 0.95) * 100_000.0).round() as i64,
+                        (c.bottom.clamp(0.0, 0.95) * 100_000.0).round() as i64,
                     )
                 })
                 .unwrap_or_default();
@@ -782,10 +974,11 @@ fn serializeFillXml(fill: &FillStyle) -> String {
         FillStyle::None => "<a:noFill/>".to_owned(),
         FillStyle::Solid { color, alpha } => {
             let hex = cleanHex6(color);
-            if *alpha < 0.999 {
+            let a = alpha.clamp(0.0, 1.0);
+            if a < 0.999 {
                 format!(
                     r#"<a:solidFill><a:srgbClr val="{hex}"><a:alpha val="{}"/></a:srgbClr></a:solidFill>"#,
-                    (*alpha * 100_000.0).round() as i64
+                    (a * 100_000.0).round() as i64
                 )
             } else {
                 format!(r#"<a:solidFill><a:srgbClr val="{hex}"/></a:solidFill>"#)
@@ -827,10 +1020,11 @@ fn serializeFillXml(fill: &FillStyle) -> String {
 
 fn serializeStrokeXml(stroke: &StrokeStyle) -> String {
     let hex = cleanHex6(&stroke.color);
-    let alphaXml = if stroke.alpha < 0.999 {
+    let a = stroke.alpha.clamp(0.0, 1.0);
+    let alphaXml = if a < 0.999 {
         format!(
             r#"<a:alpha val="{}"/>"#,
-            (stroke.alpha * 100_000.0).round() as i64
+            (a * 100_000.0).round() as i64
         )
     } else {
         String::new()
@@ -856,7 +1050,10 @@ fn serializeBodyPrXml(tb: &TextBodyIr) -> String {
     let fitXml = match tb.autofit {
         TextAutofit::None => "<a:noAutofit/>".to_owned(),
         TextAutofit::NormAutofit { fontScalePct } => {
-            format!(r#"<a:normAutofit fontScale="{}"/>"#, fontScalePct * 1_000)
+            format!(
+                r#"<a:normAutofit fontScale="{}"/>"#,
+                fontScalePct.clamp(10, 100).saturating_mul(1_000)
+            )
         }
         TextAutofit::ShapeAutofit => "<a:spAutoFit/>".to_owned(),
     };
@@ -943,7 +1140,12 @@ fn serializeParagraphXml(p: &crate::ppt::ir::TextParagraphIr) -> String {
         }
         let mut rPrAttrs = String::from(r#" lang="zh-CN""#);
         if let Some(sz) = run.fontSizePt {
-            rPrAttrs.push_str(&format!(r#" sz="{}""#, (sz * 100.0).round() as i64));
+            let clamped = if sz.is_finite() {
+                sz.clamp(1.0, 400.0)
+            } else {
+                16.0
+            };
+            rPrAttrs.push_str(&format!(r#" sz="{}""#, (clamped * 100.0).round() as i64));
         }
         if run.bold {
             rPrAttrs.push_str(r#" b="1""#);
@@ -1089,12 +1291,19 @@ fn patchNotesXmlBytes(origNotes: &[u8], notesText: &str) -> Vec<u8> {
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if inSp
-                    && localName(e.name().as_ref()) == "ph"
-                    && let Some(ty) = readAttrRaw(e, "type")
-                    && matches!(ty.as_str(), "sldImg" | "sldNum" | "hdr" | "ftr" | "dt")
-                {
-                    skipSp = true;
+                let qn = e.name();
+                let loc = localName(qn.as_ref());
+                if inSp && loc == "ph" {
+                    if let Some(ty) = readAttrRaw(e, "type")
+                        && matches!(ty.as_str(), "sldImg" | "sldNum" | "hdr" | "ftr" | "dt")
+                    {
+                        skipSp = true;
+                    }
+                } else if inSp && !skipSp && loc == "txBody" && txStart.is_none() {
+                    let start = findTagStart(origNotes, posBefore);
+                    let end = reader.buffer_position() as usize;
+                    txSpan = Some((start, end));
+                    break;
                 }
             }
             Ok(Event::End(_)) => {
@@ -1168,10 +1377,22 @@ pub fn allocatePartName<R: Read + Seek>(
     prefix: &str,
     suffix: &str,
 ) -> String {
+    let empty = HashSet::new();
+    allocatePartNameUnique(zip, pending, &empty, prefix, suffix)
+}
+
+fn allocatePartNameUnique<R: Read + Seek>(
+    zip: &ZipPackage<R>,
+    pending: &BTreeMap<String, Vec<u8>>,
+    alreadyAllocated: &HashSet<String>,
+    prefix: &str,
+    suffix: &str,
+) -> String {
     let mut n = 1u32;
     loop {
         let candidate = format!("{prefix}{n}{suffix}");
         let taken = zip.entryInfo(&candidate).is_some()
+            || alreadyAllocated.contains(&candidate.to_ascii_lowercase())
             || pending
                 .keys()
                 .any(|k| k.eq_ignore_ascii_case(&candidate));
@@ -1426,13 +1647,13 @@ pub fn ensureSlideLayoutRel(rels: &mut Relationships, slidePart: &str, layoutPar
     }
 }
 
-fn findRelIdForAsset(rels: &Relationships, assetId: &str) -> Option<String> {
+fn findRelIdForAsset(rels: &Relationships, slidePart: &str, assetId: &str) -> Option<String> {
     let normAsset = normalizeOpcPartName(assetId).ok()?;
     for item in &rels.items {
         if item.external {
             continue;
         }
-        if let Ok(resolved) = resolveOpcTarget("ppt/slides/slide1.xml", &item.target)
+        if let Ok(resolved) = resolveOpcTarget(slidePart, &item.target)
             && let Ok(norm) = normalizeOpcPartName(&resolved)
             && norm == normAsset
         {
@@ -1444,7 +1665,9 @@ fn findRelIdForAsset(rels: &Relationships, assetId: &str) -> Option<String> {
 
 fn cleanHex6(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('#');
-    if trimmed.len() >= 6 && trimmed.is_ascii() {
+    if (trimmed.len() == 6 || trimmed.len() == 8)
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         trimmed[0..6].to_ascii_uppercase()
     } else {
         "14171D".to_owned()

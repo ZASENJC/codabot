@@ -898,7 +898,7 @@ fn handleWorkerRequest(
             }
             #[cfg(not(feature = "pdf"))]
             let _ = (&saveMode, acceptLossy);
-            #[cfg(not(any(feature = "word", feature = "excel")))]
+            #[cfg(not(any(feature = "word", feature = "excel", feature = "ppt")))]
             let _ = &targetFormat;
 
             #[cfg(feature = "word")]
@@ -979,7 +979,7 @@ fn handleWorkerRequest(
 
             #[cfg(feature = "ppt")]
             if let Some(ppt) = doc.pptSession.as_mut() {
-                let mut finished = ppt.serializeToWriter(writer)?;
+                let mut finished = ppt.serializeToWriterForTarget(targetFormat.as_deref(), writer)?;
                 finished.finishRemaining()?;
                 if finished.cancelled {
                     return Err(DocError::cancelled());
@@ -2579,13 +2579,17 @@ fn readAssetFromState(
                 "出于安全限制，不允许直接读取内嵌 SVG、HTML 或脚本类资源",
             ));
         }
-        let (mime, bytes) = ppt.readAsset(assetId)?;
+        let (_hintMime, bytes) = ppt.readAsset(assetId)?;
+        if bytes.len() > maxAssetReadBytes {
+            return Err(DocError::tooLarge("文档内嵌资源超过 32 MiB 读取上限"));
+        }
         if containsDangerousMarkupPrefix(&bytes) {
             return Err(DocError::forbidden(
                 "检测到受限的内嵌标记语言资源（SVG / HTML / XML），已拒绝返回",
             ));
         }
-        return Ok((mime, bytes));
+        let contentType = safeAssetContentType(&normalized, &bytes).to_owned();
+        return Ok((contentType, bytes));
     }
 
     let normalized = normalizeOpcPartName(assetId)?;

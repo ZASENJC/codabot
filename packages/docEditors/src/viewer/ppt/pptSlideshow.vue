@@ -167,8 +167,10 @@ const hudVisible = ref(true);
 const isFullscreen = ref(false);
 
 const bitmapCache = new Map<string, ImageBitmap>();
-const notesCache = new Map<number, string>();
+const notesCache = new Map<string, string>();
 let activeAbort: AbortController | null = null;
+let notesAbort: AbortController | null = null;
+let unmounted = false;
 let hudHideTimer: ReturnType<typeof setTimeout> | undefined;
 const maxCachedSlides = 8;
 
@@ -232,7 +234,7 @@ function drawBitmapToCanvas(bmp: ImageBitmap) {
   ctx.drawImage(bmp, 0, 0);
 }
 
-async function fetchSlideBitmap(page: number, signal?: AbortSignal): Promise<ImageBitmap> {
+async function fetchSlideBitmap(page: number, signal?: AbortSignal): Promise<ImageBitmap | null> {
   const key = cacheKeyFor(page);
   const cached = bitmapCache.get(key);
   if (cached) return cached;
@@ -250,12 +252,21 @@ async function fetchSlideBitmap(page: number, signal?: AbortSignal): Promise<Ima
     },
     signal,
   );
+  // createImageBitmap 无法被 AbortSignal 中断，返回后必须再次校验活性并立即释放过期位图
+  if (unmounted || signal?.aborted || !props.open || key !== cacheKeyFor(page)) {
+    try {
+      res.bitmap.close();
+    } catch {
+      // 忽略
+    }
+    return null;
+  }
   putCachedBitmap(key, res.bitmap);
   return res.bitmap;
 }
 
 async function renderPage(page: number) {
-  if (!props.open || !props.sessionId || props.totalSlides <= 0) return;
+  if (unmounted || !props.open || !props.sessionId || props.totalSlides <= 0) return;
   const clamped = Math.min(Math.max(1, page), props.totalSlides);
   currentPage.value = clamped;
   emit("pageChange", clamped);
@@ -267,20 +278,20 @@ async function renderPage(page: number) {
   const key = cacheKeyFor(clamped);
   const cached = bitmapCache.get(key);
   renderError.value = "";
-  if (cached) {
-    hasRenderedCurrent.value = true;
-    await nextTick();
-    drawBitmapToCanvas(cached);
-  } else {
+  if (!cached) {
     hasRenderedCurrent.value = false;
     loading.value = true;
   }
 
   try {
     const bmp = cached ?? (await fetchSlideBitmap(clamped, controller.signal));
-    if (controller.signal.aborted || !props.open) return;
+    if (unmounted || controller.signal.aborted || !props.open || !bmp) return;
     await nextTick();
-    drawBitmapToCanvas(bmp);
+    if (unmounted || controller.signal.aborted || !props.open) return;
+    // 复核缓存内是否仍持有该位图（防止 nextTick 期间 clearBitmaps 已关闭）
+    const liveBmp = bitmapCache.get(key);
+    if (!liveBmp) return;
+    drawBitmapToCanvas(liveBmp);
     hasRenderedCurrent.value = true;
     // 预取相邻页提升翻页顺滑度
     if (clamped < props.totalSlides) {
@@ -290,7 +301,7 @@ async function renderPage(page: number) {
       void fetchSlideBitmap(clamped - 1, controller.signal).catch(() => {});
     }
   } catch (err) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || unmounted) return;
     renderError.value = err instanceof Error ? err.message : "渲染幻灯片失败";
   } finally {
     if (!controller.signal.aborted) loading.value = false;
@@ -302,21 +313,29 @@ async function renderPage(page: number) {
 }
 
 async function loadNotesForPage(page: number) {
-  const cached = notesCache.get(page);
+  const key = cacheKeyFor(page);
+  const cached = notesCache.get(key);
   if (cached !== undefined) {
     currentNotes.value = cached;
     return;
   }
+  notesAbort?.abort();
+  const controller = new AbortController();
+  notesAbort = controller;
   try {
-    const ir = (await host.transport.readRange<PptSlideIr>({
-      sessionId: props.sessionId,
-      range: { section: "slide", page },
-    })) as PptSlideIr;
+    const ir = (await host.transport.readRange<PptSlideIr>(
+      {
+        sessionId: props.sessionId,
+        range: { section: "slide", page },
+      },
+      controller.signal,
+    )) as PptSlideIr;
+    if (unmounted || controller.signal.aborted || !props.open || key !== cacheKeyFor(page)) return;
     const text = ir?.notesText ?? "";
-    notesCache.set(page, text);
+    notesCache.set(key, text);
     if (currentPage.value === page) currentNotes.value = text;
   } catch {
-    if (currentPage.value === page) currentNotes.value = "";
+    if (!controller.signal.aborted && currentPage.value === page) currentNotes.value = "";
   }
 }
 
@@ -450,6 +469,8 @@ watch(
     } else {
       activeAbort?.abort();
       activeAbort = null;
+      notesAbort?.abort();
+      notesAbort = null;
       if (hudHideTimer) {
         clearTimeout(hudHideTimer);
         hudHideTimer = undefined;
@@ -472,7 +493,9 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  unmounted = true;
   activeAbort?.abort();
+  notesAbort?.abort();
   if (hudHideTimer) clearTimeout(hudHideTimer);
   window.removeEventListener("keydown", onKeydownCapture, { capture: true });
   document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -484,7 +507,7 @@ onBeforeUnmount(() => {
 .pptSlideshowOverlay {
   position: fixed;
   inset: 0;
-  z-index: 4200;
+  z-index: var(--uiZTransitionMask);
   display: flex;
   flex-direction: column;
   background: #0a0c10;
@@ -605,9 +628,11 @@ onBeforeUnmount(() => {
       background: transparent;
       color: rgba(244, 246, 250, 0.75);
       cursor: pointer;
+      outline: none;
 
-      &:hover {
-        background: rgba(255, 255, 255, 0.12);
+      &:hover,
+      &:focus-visible {
+        background: rgba(255, 255, 255, 0.14);
         color: #ffffff;
       }
     }
@@ -662,9 +687,11 @@ onBeforeUnmount(() => {
       color: rgba(244, 246, 250, 0.85);
       font-size: 12px;
       cursor: pointer;
+      outline: none;
 
-      &:hover:not(:disabled) {
-        background: rgba(255, 255, 255, 0.14);
+      &:hover:not(:disabled),
+      &:focus-visible:not(:disabled) {
+        background: rgba(255, 255, 255, 0.16);
         color: #ffffff;
       }
 
@@ -674,8 +701,8 @@ onBeforeUnmount(() => {
       }
 
       &.active {
-        background: rgba(239, 68, 68, 0.28);
-        color: #fecaca;
+        background: rgba(59, 130, 246, 0.32);
+        color: #dbeafe;
       }
 
       &.exitBtn {

@@ -8,7 +8,7 @@
 
 use crate::{
     container::ZipPackage,
-    ooxml::opc::{Relationships, resolveOpcTarget},
+    ooxml::opc::{Relationships, resolveOpcTarget, validateSafeXml},
     ppt::{cascade::SlideResolveContext, ir::SlideElement, pptxReader::parseShapeTreeXml},
 };
 
@@ -59,6 +59,7 @@ pub fn loadSmartArtDrawingElements<R: Read + Seek>(
 
     let drawingPart = candidateDrawingPart?;
     let drawingXml = zip.readEntry(&drawingPart).ok().flatten()?;
+    validateSafeXml(&drawingXml).ok()?;
     let drawingRelsPart = crate::ooxml::opc::relsPathForPart(&drawingPart);
     let drawingRels = zip
         .readEntry(&drawingRelsPart)

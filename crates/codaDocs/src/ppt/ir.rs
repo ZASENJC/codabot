@@ -672,7 +672,11 @@ impl SlideElement {
     }
 
     pub fn isProtectedNative(&self) -> bool {
-        matches!(self, Self::SmartArt { .. } | Self::PreservedObject { .. })
+        match self {
+            Self::SmartArt { .. } | Self::PreservedObject { .. } => true,
+            Self::Group { children, .. } => children.iter().any(Self::isProtectedNative),
+            _ => false,
+        }
     }
 }
 

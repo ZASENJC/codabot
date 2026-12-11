@@ -25,7 +25,7 @@
         :element="el"
         :scale="scale"
         :assetUrls="assetUrls"
-        :uidPrefix="`s${slide.slideId}_`"
+        :uidPrefix="`${canvasUid}_s${slide.slideId}_`"
         :isSelected="selectedIdSet.has(elementKeyId(el.key))"
         :isEditingThis="editingShapeId === elementKeyId(el.key)"
         :activeTableCell="activeTableCellFor(el)"
@@ -57,7 +57,7 @@
           v-for="dir in resizeDirections"
           :key="dir"
           class="resizeHandle"
-          :class="`handle-${dir}`"
+          :data-dir="dir"
           @pointerdown.stop="startResize($event, el, dir)"
         />
         <div class="rotateStem" aria-hidden="true" />
@@ -86,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, watch } from "vue";
 import { createImeGuard } from "../core/imeGuard";
 import type {
   PptElementKey,
@@ -99,6 +99,8 @@ import {
   buildUpdatedTextBody,
   elementKeyId,
   emuPerPt,
+  isLightHexColor,
+  sanitizeHexColor,
   textBodyPlainText,
 } from "./presetCatalog";
 import slideElementView from "./slideElementView.vue";
@@ -139,8 +141,10 @@ const emit = defineEmits<{
     },
   ];
   requestDeleteSelected: [];
+  pendingDraftChange: [hasDraft: boolean];
 }>();
 
+const canvasUid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 const canvasRef = ref<HTMLElement | null>(null);
 const shapeTextInputRef = ref<HTMLTextAreaElement | HTMLTextAreaElement[] | null>(null);
 
@@ -213,16 +217,13 @@ function elementFrameStyle(el: PptSlideElement): Record<string, string> {
   const top = t.y * scale.value;
   const width = Math.max(4, t.cx * scale.value);
   const height = Math.max(4, t.cy * scale.value);
-  const transforms: string[] = [];
-  if (t.rotDeg) transforms.push(`rotate(${t.rotDeg}deg)`);
-  if (t.flipH) transforms.push("scaleX(-1)");
-  if (t.flipV) transforms.push("scaleY(-1)");
+  // 外层容器仅应用旋转，flipH/flipV 交给 slideElementView 视觉层，确保文字与就地编辑器正向可读、旋转手柄始终在上方
   return {
     left: `${left.toFixed(2)}px`,
     top: `${top.toFixed(2)}px`,
     width: `${width.toFixed(2)}px`,
     height: `${height.toFixed(2)}px`,
-    transform: transforms.length ? transforms.join(" ") : "none",
+    transform: t.rotDeg ? `rotate(${t.rotDeg}deg)` : "none",
   };
 }
 
@@ -232,6 +233,8 @@ function inlineTextEditStyle(el: PptSlideElement): Record<string, string> {
   const firstPara = el.textBody?.paragraphs[0];
   const firstRun = firstPara?.runs[0];
   const fontPx = Math.max(10, (firstRun?.fontSizePt ?? 16) * emuPerPt * scale.value);
+  const textColor = sanitizeHexColor(firstRun?.color, "#14171D");
+  const lightInk = isLightHexColor(textColor);
   return {
     left: `${(tr.l * 100).toFixed(2)}%`,
     top: `${(tr.t * 100).toFixed(2)}%`,
@@ -239,7 +242,8 @@ function inlineTextEditStyle(el: PptSlideElement): Record<string, string> {
     height: `${Math.max(12, (tr.b - tr.t) * 100).toFixed(2)}%`,
     fontSize: `${fontPx.toFixed(1)}px`,
     textAlign: firstPara?.align ?? "left",
-    color: firstRun?.color ?? "#14171D",
+    color: textColor,
+    backgroundColor: lightInk ? "rgba(18, 22, 30, 0.88)" : "rgba(255, 255, 255, 0.92)",
     fontWeight: firstRun?.bold ? "700" : "400",
     fontStyle: firstRun?.italic ? "italic" : "normal",
   };
@@ -273,6 +277,7 @@ function cleanupActiveDrag() {
 
 function onBackgroundPointerDown(event: PointerEvent) {
   if (event.button !== 0) return;
+  cleanupActiveDrag();
   commitShapeTextEdit();
   commitTableCellEdit();
   canvasRef.value?.focus();
@@ -300,11 +305,15 @@ function onBackgroundPointerDown(event: PointerEvent) {
     marqueeBox.value = { x0: startX, y0: startY, x1: cx, y1: cy };
   };
 
-  const onUp = () => {
+  const onCancel = () => {
     cleanupActiveDrag();
-    if (!moved || !marqueeBox.value) return;
+  };
+
+  const onUp = () => {
+    // 先取框选矩形再清理拖拽态，避免 cleanupActiveDrag 清空 marqueeBox 导致框选恒空
     const m = marqueeBox.value;
-    marqueeBox.value = null;
+    cleanupActiveDrag();
+    if (!moved || !m) return;
     const minX = Math.min(m.x0, m.x1);
     const maxX = Math.max(m.x0, m.x1);
     const minY = Math.min(m.y0, m.y1);
@@ -324,9 +333,13 @@ function onBackgroundPointerDown(event: PointerEvent) {
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp, { once: true });
+  window.addEventListener("pointercancel", onCancel, { once: true });
+  window.addEventListener("blur", onCancel, { once: true });
   activeDragCleanup = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
   };
 }
 
@@ -334,6 +347,8 @@ function onElementPointerDown(event: PointerEvent, el: PptSlideElement) {
   if (event.button !== 0) return;
   const id = elementKeyId(el.key);
   if (editingShapeId.value === id) return;
+  if (editingCellTarget.value && elementKeyId(editingCellTarget.value.key) === id) return;
+  cleanupActiveDrag();
   commitShapeTextEdit();
   if (editingCellTarget.value && elementKeyId(editingCellTarget.value.key) !== id) {
     commitTableCellEdit();
@@ -466,65 +481,92 @@ function onElementPointerDown(event: PointerEvent, el: PptSlideElement) {
     if (updates.length > 0) emit("transformElements", updates);
   };
 
+  const onCancel = () => {
+    cleanupActiveDrag();
+    clearDraftTransforms();
+  };
+
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp, { once: true });
+  window.addEventListener("pointercancel", onCancel, { once: true });
+  window.addEventListener("blur", onCancel, { once: true });
   activeDragCleanup = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
   };
 }
 
 function startResize(event: PointerEvent, el: PptSlideElement, dir: ResizeDir) {
   if (props.readOnly || event.button !== 0) return;
+  cleanupActiveDrag();
   const id = elementKeyId(el.key);
   const orig = { ...el.transform };
   const startClientX = event.clientX;
   const startClientY = event.clientY;
   const minEmu = Math.round(minSizePx / scale.value);
+  const rad = ((orig.rotDeg || 0) * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
   let moved = false;
 
   const onMove = (ev: PointerEvent) => {
-    const dxEmu = Math.round((ev.clientX - startClientX) / scale.value);
-    const dyEmu = Math.round((ev.clientY - startClientY) / scale.value);
+    const screenDxEmu = (ev.clientX - startClientX) / scale.value;
+    const screenDyEmu = (ev.clientY - startClientY) / scale.value;
     if (!moved && Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < 2) return;
     moved = true;
 
-    let x = orig.x;
-    let y = orig.y;
-    let cx = orig.cx;
-    let cy = orig.cy;
+    // 旋转至元素局部轴（-rotDeg）计算新尺寸与局部中心偏移，再旋回世界坐标系保持对边固定不漂移
+    const localDx = screenDxEmu * cosA + screenDyEmu * sinA;
+    const localDy = -screenDxEmu * sinA + screenDyEmu * cosA;
+
+    let nextCx = orig.cx;
+    let nextCy = orig.cy;
+    let deltaCenterLocalX = 0;
+    let deltaCenterLocalY = 0;
 
     if (dir.includes("e")) {
-      cx = Math.max(minEmu, orig.cx + dxEmu);
+      nextCx = Math.max(minEmu, Math.round(orig.cx + localDx));
+      deltaCenterLocalX = (nextCx - orig.cx) * 0.5;
+    } else if (dir.includes("w")) {
+      nextCx = Math.max(minEmu, Math.round(orig.cx - localDx));
+      deltaCenterLocalX = -(nextCx - orig.cx) * 0.5;
     }
-    if (dir.includes("w")) {
-      const nextCx = Math.max(minEmu, orig.cx - dxEmu);
-      x = orig.x + (orig.cx - nextCx);
-      cx = nextCx;
-    }
+
     if (dir.includes("s")) {
-      cy = Math.max(minEmu, orig.cy + dyEmu);
-    }
-    if (dir.includes("n")) {
-      const nextCy = Math.max(minEmu, orig.cy - dyEmu);
-      y = orig.y + (orig.cy - nextCy);
-      cy = nextCy;
+      nextCy = Math.max(minEmu, Math.round(orig.cy + localDy));
+      deltaCenterLocalY = (nextCy - orig.cy) * 0.5;
+    } else if (dir.includes("n")) {
+      nextCy = Math.max(minEmu, Math.round(orig.cy - localDy));
+      deltaCenterLocalY = -(nextCy - orig.cy) * 0.5;
     }
 
     // 按住 Shift 保持纵横比（四角手柄）
     if (ev.shiftKey && dir.length === 2 && orig.cx > 0 && orig.cy > 0) {
       const ratio = orig.cx / orig.cy;
-      const adjustedCy = Math.max(minEmu, Math.round(cx / ratio));
-      if (dir.includes("n")) y = orig.y + (orig.cy - adjustedCy);
-      cy = adjustedCy;
+      nextCy = Math.max(minEmu, Math.round(nextCx / ratio));
+      deltaCenterLocalY = dir.includes("n") ? -(nextCy - orig.cy) * 0.5 : (nextCy - orig.cy) * 0.5;
     }
 
-    draftTransforms[id] = { ...orig, x, y, cx, cy };
+    const origCenterX = orig.x + orig.cx * 0.5;
+    const origCenterY = orig.y + orig.cy * 0.5;
+    const nextCenterX = origCenterX + deltaCenterLocalX * cosA - deltaCenterLocalY * sinA;
+    const nextCenterY = origCenterY + deltaCenterLocalX * sinA + deltaCenterLocalY * cosA;
+    const x = Math.round(nextCenterX - nextCx * 0.5);
+    const y = Math.round(nextCenterY - nextCy * 0.5);
+
+    draftTransforms[id] = { ...orig, x, y, cx: nextCx, cy: nextCy };
+  };
+
+  const onCancel = () => {
+    cleanupActiveDrag();
+    clearDraftTransforms();
   };
 
   const onUp = () => {
-    cleanupActiveDrag();
     const tf = draftTransforms[id];
+    cleanupActiveDrag();
     clearDraftTransforms();
     if (moved && tf) {
       emit("transformElements", [{ key: el.key, transform: tf }]);
@@ -533,14 +575,19 @@ function startResize(event: PointerEvent, el: PptSlideElement, dir: ResizeDir) {
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp, { once: true });
+  window.addEventListener("pointercancel", onCancel, { once: true });
+  window.addEventListener("blur", onCancel, { once: true });
   activeDragCleanup = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
   };
 }
 
 function startRotate(event: PointerEvent, el: PptSlideElement) {
   if (props.readOnly || event.button !== 0) return;
+  cleanupActiveDrag();
   const rootRect = canvasRef.value?.getBoundingClientRect();
   if (!rootRect) return;
   const id = elementKeyId(el.key);
@@ -562,9 +609,14 @@ function startRotate(event: PointerEvent, el: PptSlideElement) {
     draftTransforms[id] = { ...orig, rotDeg: deg };
   };
 
-  const onUp = () => {
+  const onCancel = () => {
     cleanupActiveDrag();
+    clearDraftTransforms();
+  };
+
+  const onUp = () => {
     const tf = draftTransforms[id];
+    cleanupActiveDrag();
     clearDraftTransforms();
     if (moved && tf) {
       emit("transformElements", [{ key: el.key, transform: tf }]);
@@ -573,9 +625,13 @@ function startRotate(event: PointerEvent, el: PptSlideElement) {
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp, { once: true });
+  window.addEventListener("pointercancel", onCancel, { once: true });
+  window.addEventListener("blur", onCancel, { once: true });
   activeDragCleanup = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
   };
 }
 
@@ -717,6 +773,11 @@ function onCanvasKeydown(event: KeyboardEvent) {
 }
 
 watch(
+  () => Boolean(editingShapeId.value || editingCellTarget.value),
+  hasDraft => emit("pendingDraftChange", hasDraft),
+);
+
+watch(
   () => props.slide.slideId,
   () => {
     cancelShapeTextEdit();
@@ -730,6 +791,17 @@ onBeforeUnmount(() => {
   detachShapeIme?.();
   cleanupActiveDrag();
 });
+
+defineExpose({
+  flushPendingEdits() {
+    commitShapeTextEdit();
+    commitTableCellEdit();
+  },
+  cancelPendingEdits() {
+    cancelShapeTextEdit();
+    cancelTableCellEdit();
+  },
+});
 </script>
 
 <style scoped lang="scss">
@@ -739,7 +811,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border-radius: 4px;
   border: 1px solid var(--uiBorderSubtle);
-  box-shadow: var(--uiShadowCard);
+  box-shadow: var(--uiShadowFloat);
   user-select: none;
   outline: none;
 
@@ -794,42 +866,42 @@ onBeforeUnmount(() => {
       border-radius: 2px;
       z-index: 30;
 
-      &.handle-nw {
+      &[data-dir="nw"] {
         top: -5px;
         left: -5px;
         cursor: nwse-resize;
       }
-      &.handle-n {
+      &[data-dir="n"] {
         top: -5px;
         left: calc(50% - 4px);
         cursor: ns-resize;
       }
-      &.handle-ne {
+      &[data-dir="ne"] {
         top: -5px;
         right: -5px;
         cursor: nesw-resize;
       }
-      &.handle-e {
+      &[data-dir="e"] {
         top: calc(50% - 4px);
         right: -5px;
         cursor: ew-resize;
       }
-      &.handle-se {
+      &[data-dir="se"] {
         bottom: -5px;
         right: -5px;
         cursor: nwse-resize;
       }
-      &.handle-s {
+      &[data-dir="s"] {
         bottom: -5px;
         left: calc(50% - 4px);
         cursor: ns-resize;
       }
-      &.handle-sw {
+      &[data-dir="sw"] {
         bottom: -5px;
         left: -5px;
         cursor: nesw-resize;
       }
-      &.handle-w {
+      &[data-dir="w"] {
         top: calc(50% - 4px);
         left: -5px;
         cursor: ew-resize;

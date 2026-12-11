@@ -218,9 +218,37 @@ pub fn parsePresentationShell<R: Read + Seek>(
         })
         .collect();
 
-    // 3. 构建幻灯片槽位列表
+    // 3. 构建幻灯片槽位列表（对异常 presentation.xml 中重复的 slideId 去重重分配，避免 loadedSlides 键碰撞）
     let mut slideSlots = Vec::with_capacity(presInfo.slideEntries.len());
-    for (slideId, relId) in presInfo.slideEntries {
+    let mut usedSlideIds: HashSet<u32> = HashSet::new();
+    let mut nextFallbackSlideId: u32 = presInfo
+        .slideEntries
+        .iter()
+        .map(|(id, _)| *id)
+        .max()
+        .unwrap_or(255)
+        .checked_add(1)
+        .unwrap_or(256)
+        .max(256);
+    for (rawSlideId, relId) in presInfo.slideEntries {
+        let slideId = if usedSlideIds.insert(rawSlideId) {
+            rawSlideId
+        } else {
+            while !usedSlideIds.insert(nextFallbackSlideId) {
+                nextFallbackSlideId = if nextFallbackSlideId == u32::MAX {
+                    256
+                } else {
+                    nextFallbackSlideId + 1
+                };
+            }
+            let assigned = nextFallbackSlideId;
+            nextFallbackSlideId = if nextFallbackSlideId == u32::MAX {
+                256
+            } else {
+                nextFallbackSlideId + 1
+            };
+            assigned
+        };
         if let Some(rel) = presentationRels.findById(&relId)
             && !rel.external
             && let Ok(partPath) = resolveOpcTarget(&presentationPart, &rel.target)
@@ -483,8 +511,8 @@ fn parsePresentationXml(xml: &[u8]) -> Result<ParsedPresentationMeta, DocError> 
                     }
                     "sldId" => {
                         if let (Some(id), Some(rid)) = (
-                            readAttr(e, "id").and_then(|s| s.parse::<u32>().ok()),
-                            readAttr(e, "id_rel").or_else(|| readRelIdAttr(e)),
+                            readExactAttr(e, "id").and_then(|s| s.parse::<u32>().ok()),
+                            readRelIdAttr(e),
                         ) {
                             slideEntries.push((id, rid));
                         }
@@ -520,7 +548,7 @@ fn parsePresentationXml(xml: &[u8]) -> Result<ParsedPresentationMeta, DocError> 
                     }
                     "sldId" => {
                         if let (Some(id), Some(rid)) = (
-                            readAttr(e, "id").and_then(|s| s.parse::<u32>().ok()),
+                            readExactAttr(e, "id").and_then(|s| s.parse::<u32>().ok()),
                             readRelIdAttr(e),
                         ) {
                             slideEntries.push((id, rid));
@@ -884,6 +912,7 @@ pub fn parseShapeTreeXml<R: Read + Seek>(
             zip,
             ctx,
             isSmartArtDrawing,
+            0,
         ) {
             let key = el.key();
             if !seenShapeIds.insert(key.shapeId) {
@@ -909,6 +938,8 @@ fn isDrawableTreeTag(local: &str) -> bool {
     )
 }
 
+const maxGroupNestingDepth: usize = 32;
+
 #[allow(clippy::too_many_arguments)]
 fn parseSingleElementSlice<R: Read + Seek>(
     localTag: &str,
@@ -919,14 +950,27 @@ fn parseSingleElementSlice<R: Read + Seek>(
     zip: &mut ZipPackage<R>,
     ctx: &SlideResolveContext<'_>,
     isSmartArtDrawing: bool,
+    groupDepth: usize,
 ) -> Option<SlideElement> {
+    if groupDepth > maxGroupNestingDepth {
+        return None;
+    }
     match localTag {
         "sp" | "cxnSp" => parseShapeElement(slice, order, partPath, rels, ctx, localTag == "cxnSp"),
         "pic" => parsePicElement(slice, order, partPath, rels),
         "graphicFrame" => {
             parseGraphicFrameElement(slice, order, partPath, rels, zip, ctx, isSmartArtDrawing)
         }
-        "grpSp" => parseGroupElement(slice, order, partPath, rels, zip, ctx, isSmartArtDrawing),
+        "grpSp" => parseGroupElement(
+            slice,
+            order,
+            partPath,
+            rels,
+            zip,
+            ctx,
+            isSmartArtDrawing,
+            groupDepth + 1,
+        ),
         "AlternateContent" => {
             parseAlternateContentElement(slice, order, partPath, rels, zip, ctx, isSmartArtDrawing)
         }
@@ -1425,6 +1469,7 @@ fn parseGraphicFrameElement<R: Read + Seek>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parseGroupElement<R: Read + Seek>(
     slice: &[u8],
     order: u32,
@@ -1433,7 +1478,11 @@ fn parseGroupElement<R: Read + Seek>(
     zip: &mut ZipPackage<R>,
     ctx: &SlideResolveContext<'_>,
     isSmartArtDrawing: bool,
+    groupDepth: usize,
 ) -> Option<SlideElement> {
+    if groupDepth > maxGroupNestingDepth {
+        return None;
+    }
     let mut reader = Reader::from_reader(slice);
     let mut shapeId = order + 1;
     let mut name = String::new();
@@ -1525,6 +1574,7 @@ fn parseGroupElement<R: Read + Seek>(
                 zip,
                 ctx,
                 isSmartArtDrawing,
+                groupDepth,
             )
         {
             children.push(el);
@@ -1613,11 +1663,11 @@ fn parseAlternateContentElement<R: Read + Seek>(
                 if let Some((tag, cd, start)) = fallbackChild.clone()
                     && depth == cd
                 {
-                    // 若 mc:Fallback 是普通 graphicFrame（例如 SmartArt），允许尝试读取其图形
+                    // 仅当 mc:Fallback 解析出只读的 SmartArt 时透传；表格等可编辑元素必须保持 PreservedObject，避免误删或写坏 mc:Choice
                     if localName(&tag) == "graphicFrame"
                         && start < posAfter
                         && posAfter <= slice.len()
-                        && let Some(el) = parseGraphicFrameElement(
+                        && let Some(el @ SlideElement::SmartArt { .. }) = parseGraphicFrameElement(
                             &slice[start..posAfter],
                             order,
                             partPath,
@@ -3621,6 +3671,17 @@ pub fn resolveSafeMediaAsset(
         return None;
     }
     Some(resolved)
+}
+
+fn readExactAttr(e: &BytesStart<'_>, exactKey: &str) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if attr.key.as_ref() == exactKey
+            && let Ok(val) = attr.normalized_value(XmlVersion::Implicit1_0)
+        {
+            return Some(val.into_owned());
+        }
+    }
+    None
 }
 
 fn readAttr(e: &BytesStart<'_>, target: &str) -> Option<String> {

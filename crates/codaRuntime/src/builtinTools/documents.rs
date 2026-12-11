@@ -798,9 +798,9 @@ async fn executeDocRead(
                 .get("endSlide")
                 .or_else(|| args.get("endPage"))
                 .and_then(Value::as_u64)
-                .unwrap_or(sStart + 4)
+                .unwrap_or(sStart.saturating_add(4))
                 .max(sStart)
-                .min(sStart + 9);
+                .min(sStart.saturating_add(9));
             json!({
                 "section": "slides",
                 "startSlide": sStart,
@@ -2109,6 +2109,16 @@ async fn hydratePptWorkspaceImagesForAgent(
     filePolicy: &crate::files::FilePolicy<'_>,
     rawOps: &mut [Value],
 ) -> Result<(), HostFailure> {
+    const maxOpsPerEdit: usize = 100;
+    const maxHydratedImages: usize = 16;
+    const maxHydratedTotalBytes: usize = 32 * 1024 * 1024;
+
+    if rawOps.len() > maxOpsPerEdit {
+        return Err(hostFailure(400, "BAD_REQUEST", "单次 docEdit 操作条数超过上限（100 条）"));
+    }
+    let mut hydratedCount = 0usize;
+    let mut hydratedTotalBytes = 0usize;
+
     for rawOp in rawOps.iter_mut() {
         let Some(obj) = rawOp.as_object_mut() else {
             continue;
@@ -2135,6 +2145,14 @@ async fn hydratePptWorkspaceImagesForAgent(
         else {
             continue;
         };
+        hydratedCount += 1;
+        if hydratedCount > maxHydratedImages {
+            return Err(hostFailure(
+                400,
+                "BAD_REQUEST",
+                "单次 docEdit 最多按路径嵌入 16 张工作区图片",
+            ));
+        }
 
         let (root, rel, _) = workspaceFiles
             .resolveDocumentTarget(&wsPath, false, filePolicy, false)
@@ -2148,6 +2166,18 @@ async fn hydratePptWorkspaceImagesForAgent(
         })
         .await
         .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "读取待嵌入图片异常中断"))??;
+
+        hydratedTotalBytes = hydratedTotalBytes.saturating_add(bytes.len());
+        if hydratedTotalBytes > maxHydratedTotalBytes {
+            return Err(hostFailure(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                "单次 docEdit 累计嵌入图片超过 32 MiB 上限",
+            ));
+        }
+        #[cfg(feature = "docsPpt")]
+        coda_docs::ppt::pptxPatcher::detectSafeImageMagic(&bytes)
+            .map_err(|e| hostFailure(i64::from(e.status), &e.code, e.message))?;
 
         target.remove("workspacePath");
         target.insert(

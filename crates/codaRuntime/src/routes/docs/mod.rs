@@ -1231,10 +1231,19 @@ async fn hydratePptWorkspaceImagesInOps(
     ownerKey: &str,
     opsVal: &mut Value,
 ) -> Result<(), Fail> {
+    const maxOpsPerPatch: usize = 100;
+    const maxHydratedImages: usize = 16;
+    const maxHydratedTotalBytes: usize = 32 * 1024 * 1024;
+
     let Some(arr) = opsVal.as_array_mut() else {
         return Ok(());
     };
+    if arr.len() > maxOpsPerPatch {
+        return Err(docFail(DocError::bad("单次文档编辑操作条数超过上限（100 条）")));
+    }
     let mut cachedWsRoot: Option<std::path::PathBuf> = None;
+    let mut hydratedCount = 0usize;
+    let mut hydratedTotalBytes = 0usize;
 
     for rawOp in arr.iter_mut() {
         let Some(obj) = rawOp.as_object_mut() else {
@@ -1264,6 +1273,10 @@ async fn hydratePptWorkspaceImagesInOps(
         };
         if wsPath.len() > maxRelPathLen {
             return Err(invalidField("workspacePath"));
+        }
+        hydratedCount += 1;
+        if hydratedCount > maxHydratedImages {
+            return Err(docFail(DocError::bad("单次请求最多按路径嵌入 16 张工作区图片")));
         }
 
         let wsRoot = if let Some(ref r) = cachedWsRoot {
@@ -1297,6 +1310,15 @@ async fn hydratePptWorkspaceImagesInOps(
         .await
         .map_err(|_| super::unavailable())?
         .map_err(docFail)?;
+
+        hydratedTotalBytes = hydratedTotalBytes.saturating_add(bytes.len());
+        if hydratedTotalBytes > maxHydratedTotalBytes {
+            return Err(docFail(DocError::tooLarge(
+                "单次请求累计嵌入图片超过 32 MiB 上限",
+            )));
+        }
+        #[cfg(feature = "docsPpt")]
+        coda_docs::ppt::pptxPatcher::detectSafeImageMagic(&bytes).map_err(docFail)?;
 
         use base64::{Engine as _, engine::general_purpose::STANDARD as b64Std};
         target.remove("workspacePath");

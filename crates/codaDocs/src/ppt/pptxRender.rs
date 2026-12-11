@@ -338,7 +338,7 @@ fn renderElement<F>(
                 // 若子元素包围盒全部落在 0..wPt/0..hPt 以外，直接以 parentTransform 渲染；否则叠加 xf。
                 let maxChildX = items
                     .iter()
-                    .map(|c| emuToPt(c.transform().x + c.transform().cx))
+                    .map(|c| emuToPt(c.transform().x.saturating_add(c.transform().cx)))
                     .fold(0.0f64, f64::max);
                 let inSlideSpace = maxChildX > wPt * 1.15
                     || items
@@ -468,7 +468,7 @@ fn renderTextBody(
                     autoNumCounter = *startAt;
                 }
                 prefix.push_str(&format!("{autoNumCounter}. "));
-                autoNumCounter += 1;
+                autoNumCounter = autoNumCounter.saturating_add(1);
             }
             _ => {}
         }
@@ -1043,9 +1043,22 @@ fn pushDecodedImage(
     cropRect: Option<CropRect>,
     opacity: f32,
 ) {
-    let Ok(dynImg) = image::load_from_memory(bytes) else {
+    let Ok(mut reader) =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+    else {
         return;
     };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let Ok(mut dynImg) = reader.decode() else {
+        return;
+    };
+    if dynImg.width() > 2048 || dynImg.height() > 2048 {
+        dynImg = dynImg.resize(2048, 2048, image::imageops::FilterType::Triangle);
+    }
     let rgbaImg = dynImg.to_rgba8();
     let (imgW, imgH) = rgbaImg.dimensions();
     if imgW == 0 || imgH == 0 {

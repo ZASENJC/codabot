@@ -1,7 +1,7 @@
 <template>
   <docShell
     :title="displayTitle"
-    :dirty="dirty"
+    :dirty="effectiveDirty"
     :saving="saving"
     :readOnly="isReadOnly"
     :canUndo="canUndo"
@@ -888,6 +888,7 @@
 
       <div v-else-if="presentation && currentSlide" class="canvasScrollArea">
         <slideCanvas
+          ref="slideCanvasRef"
           :slide="currentSlide"
           :slideWidthEmu="presentation.slideWidthEmu"
           :slideHeightEmu="presentation.slideHeightEmu"
@@ -902,6 +903,7 @@
           @updateText="handleUpdateText"
           @updateTableCell="handleUpdateTableCellText"
           @requestDeleteSelected="requestDeleteSelected"
+          @pendingDraftChange="v => (hasPendingCanvasDraft = v)"
         />
       </div>
 
@@ -927,7 +929,8 @@
           :readonly="isReadOnly"
           placeholder="在此记录本页演讲者备注（放映时可按 N 键查看）…"
           aria-label="演讲者备注"
-          @input="scheduleNotesCommit"
+          @input="scheduleNotesCommit(false)"
+          @compositionend="scheduleNotesCommit(true)"
           @blur="flushNotesCommit"
         />
       </section>
@@ -948,27 +951,32 @@
         @change="onReplaceImagePicked"
       />
 
-      <!-- 删除受保护原生对象（SmartArt / 图表 / OLE）显式确认弹窗 -->
+      <!-- 删除受保护原生对象（SmartArt / 图表 / OLE）或含保留内容的幻灯片显式确认弹窗 -->
       <teleport to="body">
         <div
-          v-if="pendingProtectedDelete.length > 0"
+          v-if="pendingProtectedDelete.length > 0 || pendingProtectedSlideDelete !== null"
           class="confirmBackdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="确认删除原生保留对象"
-          @mousedown.self="pendingProtectedDelete = []"
+          aria-label="确认删除受保护内容"
+          @mousedown.self="cancelProtectedDelete"
         >
           <div class="confirmCard">
             <div class="confirmHeader">
               <icon-alert-triangle :size="18" class="warnIcon" />
-              <h3>确认删除受保护的原生对象？</h3>
+              <h3>{{ pendingProtectedSlideDelete !== null ? "确认删除含原生对象的幻灯片？" : "确认删除受保护的原生对象？" }}</h3>
             </div>
             <p class="confirmBody">
-              所选元素包含 {{ pendingProtectedDelete.length }} 个 SmartArt 或原生复杂对象（图表 / OLE / 3D）。
-              删除后其原始 XML 与关联资源将无法恢复，确定继续删除吗？
+              <template v-if="pendingProtectedSlideDelete !== null">
+                该幻灯片包含 SmartArt、原生复杂对象（图表 / OLE / 3D）或原生动画/切换。整页删除后这些原生内容将无法恢复，确定继续删除吗？
+              </template>
+              <template v-else>
+                所选元素包含 {{ pendingProtectedDelete.length }} 个 SmartArt 或原生复杂对象（图表 / OLE / 3D）。
+                删除后其原始 XML 与关联资源将无法恢复，确定继续删除吗？
+              </template>
             </p>
             <div class="confirmFooter">
-              <button type="button" class="secondaryBtn" @click="pendingProtectedDelete = []">取消</button>
+              <button type="button" class="secondaryBtn" @click="cancelProtectedDelete">取消</button>
               <button type="button" class="dangerSoftBtn" @click="confirmDeleteProtected">
                 <icon-trash :size="14" />
                 <span>确认删除</span>
@@ -1115,14 +1123,27 @@ const conflictBanner = ref("");
 const workerLostBanner = ref("");
 
 // 选择与界面弹层状态
+const slideCanvasRef = ref<InstanceType<typeof slideCanvas> | null>(null);
+const hasPendingCanvasDraft = ref(false);
 const selectedKeys = ref<PptElementKey[]>([]);
 const activeTableCell = ref<{ key: PptElementKey; row: number; col: number } | null>(null);
 const pendingProtectedDelete = ref<PptElementKey[]>([]);
+const pendingProtectedSlideDelete = ref<number | null>(null);
 const shapePickerOpen = ref(false);
 const shapeSearch = ref("");
 const tablePickerOpen = ref(false);
 const layoutPickerOpen = ref(false);
 const slideshowOpen = ref(false);
+
+const hasAnyPopoverOpen = computed(() => shapePickerOpen.value || tablePickerOpen.value || layoutPickerOpen.value);
+const hasPendingNotesDraft = computed(
+  () =>
+    !isReadOnly.value &&
+    Boolean(currentSlide.value) &&
+    notesSlideId === currentSlide.value?.slideId &&
+    notesDraft.value !== (currentSlide.value?.notesText ?? ""),
+);
+const effectiveDirty = computed(() => dirty.value || hasPendingCanvasDraft.value || hasPendingNotesDraft.value);
 
 // 搜索状态
 const searchOpen = ref(false);
@@ -1160,6 +1181,12 @@ let slideAbort: AbortController | null = null;
 let thumbAbort: AbortController | null = null;
 let autoSaveTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeEvents: (() => void) | undefined;
+let openSeq = 0;
+let unmounted = false;
+let patchQueue: Promise<unknown> = Promise.resolve();
+let flushingNotes = false;
+const maxImageBytes = 16 * 1024 * 1024;
+const allowedAssetMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
 
 const slides = computed(() => presentation.value?.slides ?? []);
 const layouts = computed(() => presentation.value?.layouts ?? []);
@@ -1304,13 +1331,17 @@ function collectSlideAssetIds(slide: PptSlideIr): string[] {
 }
 
 async function hydrateSlideAssets(sid: string, slide: PptSlideIr, signal?: AbortSignal) {
-  const needed = collectSlideAssetIds(slide).filter(id => !assetUrls[id]);
+  const needed = collectSlideAssetIds(slide).filter(id => !Object.hasOwn(assetUrls, id));
   await Promise.all(
     needed.map(async id => {
       try {
         const blob = await host.transport.fetchAsset(sid, id, signal);
-        if (signal?.aborted || sessionId.value !== sid) return;
+        if (unmounted || signal?.aborted || sessionId.value !== sid) return;
+        const mime = (blob.type || "").split(";")[0]?.trim().toLowerCase() || "";
+        if (mime && !allowedAssetMimes.has(mime)) return;
+        const prev = Object.hasOwn(assetUrls, id) ? assetUrls[id] : undefined;
         assetUrls[id] = URL.createObjectURL(blob);
+        if (prev) URL.revokeObjectURL(prev);
       } catch {
         // 忽略受阻或缺失资源
       }
@@ -1354,15 +1385,23 @@ async function renderSingleThumbnail(sid: string, slideId: number, page1Based: n
   }
 }
 
-async function loadAllThumbnails(sid: string, meta: PptPresentationIr) {
+async function loadAllThumbnails(sid: string, meta: PptPresentationIr, force = false) {
   thumbAbort?.abort();
   const controller = new AbortController();
   thumbAbort = controller;
+  const activeIds = new Set(meta.slides.map(s => s.slideId));
+  for (const key of Object.keys(thumbUrls)) {
+    const id = Number(key);
+    if (!activeIds.has(id)) {
+      if (thumbUrls[id]) URL.revokeObjectURL(thumbUrls[id]);
+      delete thumbUrls[id];
+    }
+  }
   const maxInitial = Math.min(meta.slides.length, 48);
   for (let i = 0; i < maxInitial; i += 1) {
-    if (controller.signal.aborted || sessionId.value !== sid) return;
+    if (unmounted || controller.signal.aborted || sessionId.value !== sid) return;
     const s = meta.slides[i];
-    if (!s || thumbUrls[s.slideId]) continue;
+    if (!s || (!force && thumbUrls[s.slideId])) continue;
     await renderSingleThumbnail(sid, s.slideId, i + 1, controller.signal);
   }
 }
@@ -1387,15 +1426,18 @@ function syncDocPropsDrafts(propsObj: DocProps) {
 }
 
 async function openAndLoad() {
+  const seq = ++openSeq;
   openAbort?.abort();
   slideAbort?.abort();
   thumbAbort?.abort();
+  const controller = new AbortController();
+  openAbort = controller;
+  slideCanvasRef.value?.cancelPendingEdits();
   revokeAllThumbs();
   revokeAllAssets();
   await closeCurrentSession();
+  if (unmounted || seq !== openSeq || controller.signal.aborted) return;
 
-  const controller = new AbortController();
-  openAbort = controller;
   loading.value = true;
   loadError.value = "";
   conflictBanner.value = "";
@@ -1407,7 +1449,7 @@ async function openAndLoad() {
 
   try {
     const opened = await host.transport.open(props.source, controller.signal);
-    if (controller.signal.aborted) {
+    if (unmounted || seq !== openSeq || controller.signal.aborted) {
       await host.transport.close(opened.sessionId).catch(() => {});
       return;
     }
@@ -1434,20 +1476,22 @@ async function openAndLoad() {
         )
         .catch(() => ({ count: 0, names: [] })) as Promise<PptPresetsCatalog>,
     ]);
-    if (controller.signal.aborted) return;
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
 
     presentation.value = meta;
     presetNames.value = Array.isArray(presets?.names) ? presets.names : [];
 
     if (meta.slides.length > 0) {
-      await goToSlide(1);
-      void loadAllThumbnails(opened.sessionId, meta);
+      await loadSlideByPage(1, false);
+      if (!unmounted && seq === openSeq && sessionId.value === opened.sessionId) {
+        void loadAllThumbnails(opened.sessionId, meta, true);
+      }
     }
   } catch (err) {
-    if (controller.signal.aborted) return;
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
     loadError.value = err instanceof Error ? err.message : "打开演示文稿失败";
   } finally {
-    if (!controller.signal.aborted) loading.value = false;
+    if (!unmounted && seq === openSeq && !controller.signal.aborted) loading.value = false;
   }
 }
 
@@ -1483,23 +1527,32 @@ async function loadSlideByPage(page: number, preserveSelection = false) {
   }
 }
 
-async function goToSlide(page: number) {
+async function flushAllPendingEdits() {
+  slideCanvasRef.value?.flushPendingEdits();
   await flushNotesCommit();
+  await patchQueue;
+}
+
+async function goToSlide(page: number) {
+  await flushAllPendingEdits();
   await loadSlideByPage(page, false);
 }
 
 async function refreshMetaAndCurrentSlide(preserveSelection = true, targetPage?: number) {
-  if (!sessionId.value) return;
-  const meta = (await host.transport.readRange<PptPresentationIr>({
-    sessionId: sessionId.value,
-    range: { section: "meta" },
-  })) as PptPresentationIr;
+  const sid = sessionId.value;
+  if (!sid) return;
+  const meta = (await host.transport.readRange<PptPresentationIr>(
+    { sessionId: sid, range: { section: "meta" } },
+    openAbort?.signal,
+  )) as PptPresentationIr;
+  if (unmounted || sessionId.value !== sid) return;
   presentation.value = meta;
   const page = Math.min(Math.max(1, targetPage ?? currentPage.value), Math.max(1, meta.slides.length));
   await loadSlideByPage(page, preserveSelection);
+  if (unmounted || sessionId.value !== sid) return;
   const sum = meta.slides[page - 1];
   if (sum) {
-    void renderSingleThumbnail(sessionId.value, sum.slideId, page);
+    void renderSingleThumbnail(sid, sum.slideId, page);
   }
 }
 
@@ -1514,14 +1567,19 @@ function scheduleAutoSave() {
   }, 2000);
 }
 
-async function applyOps(ops: DocOp[], opts?: { targetPage?: number; preserveSelection?: boolean; refreshAllThumbs?: boolean }) {
-  if (!sessionId.value || isReadOnly.value) return false;
+async function applyOpsNow(
+  ops: DocOp[],
+  opts?: { targetPage?: number; preserveSelection?: boolean; refreshAllThumbs?: boolean },
+): Promise<boolean> {
+  const sid = sessionId.value;
+  if (!sid || isReadOnly.value || unmounted) return false;
   try {
     const res = await host.transport.patch({
-      sessionId: sessionId.value,
+      sessionId: sid,
       sessionVersion: sessionVersion.value,
       ops,
     });
+    if (unmounted || sessionId.value !== sid) return false;
     sessionVersion.value = res.sessionVersion;
     dirty.value = res.dirty;
     canUndo.value = res.canUndo;
@@ -1529,15 +1587,21 @@ async function applyOps(ops: DocOp[], opts?: { targetPage?: number; preserveSele
     syncDocPropsDrafts(res.docProps ?? docProps.value);
 
     await refreshMetaAndCurrentSlide(opts?.preserveSelection ?? true, opts?.targetPage);
-    if (opts?.refreshAllThumbs && presentation.value) {
-      void loadAllThumbnails(sessionId.value, presentation.value);
+    if (opts?.refreshAllThumbs && presentation.value && sessionId.value === sid) {
+      void loadAllThumbnails(sid, presentation.value, true);
     }
     scheduleAutoSave();
     return true;
   } catch (err) {
     if (err instanceof DocApiError && err.code === "SESSION_VERSION") {
-      host.notify("文档会话版本已由其他操作更新，正在同步最新状态…", "warning");
-      await openAndLoad();
+      // 仅同步活会话版本号并刷新视图，严禁关闭重开会话丢弃未保存内存改动
+      const latestVer = err.data?.currentSessionVersion;
+      if (typeof latestVer === "number" && Number.isFinite(latestVer)) {
+        sessionVersion.value = latestVer;
+      }
+      slideCanvasRef.value?.cancelPendingEdits();
+      host.notify("文档会话版本已更新，已同步最新状态", "warning");
+      await refreshMetaAndCurrentSlide(false);
       return false;
     }
     if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
@@ -1549,15 +1613,29 @@ async function applyOps(ops: DocOp[], opts?: { targetPage?: number; preserveSele
   }
 }
 
+function applyOps(
+  ops: DocOp[],
+  opts?: { targetPage?: number; preserveSelection?: boolean; refreshAllThumbs?: boolean },
+): Promise<boolean> {
+  const task = patchQueue.then(() => applyOpsNow(ops, opts));
+  patchQueue = task.catch(() => false);
+  return task;
+}
+
 async function runUndoRedo(op: "undo" | "redo") {
   if (!sessionId.value || isReadOnly.value) return;
+  slideCanvasRef.value?.cancelPendingEdits();
   await flushNotesCommit();
   await applyOps([{ op }], { preserveSelection: false, refreshAllThumbs: true });
 }
 
 async function saveInPlace() {
   if (!sessionId.value || isReadOnly.value || saving.value) return;
-  await flushNotesCommit();
+  if (isTemplate.value) {
+    host.notify("模板文件（.potx）默认不原位覆写，请点击顶栏「按模板新建」导出 .pptx 副本", "info");
+    return;
+  }
+  await flushAllPendingEdits();
   if (!dirty.value) return;
   if (autoSaveTimer) {
     clearTimeout(autoSaveTimer);
@@ -1650,15 +1728,24 @@ function triggerReplaceImage() {
   replaceImageInputRef.value?.click();
 }
 
-async function readFileAsBase64(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+function readFileAsBase64(file: File): Promise<string> {
+  if (file.size <= 0 || file.size > maxImageBytes) {
+    return Promise.reject(new Error("图片不能为空且不能超过 16 MB"));
   }
-  return btoa(bin);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      if (commaIdx < 0) {
+        reject(new Error("图片编码失败"));
+        return;
+      }
+      resolve(result.slice(commaIdx + 1));
+    };
+    reader.onerror = () => reject(new Error("读取图片文件失败"));
+    reader.readAsDataURL(file);
+  });
 }
 
 async function onInsertImagePicked(event: Event) {
@@ -1999,7 +2086,18 @@ function requestDeleteSelected() {
   void executeDeleteElements(normalKeys, false);
 }
 
+function cancelProtectedDelete() {
+  pendingProtectedDelete.value = [];
+  pendingProtectedSlideDelete.value = null;
+}
+
 async function confirmDeleteProtected() {
+  if (pendingProtectedSlideDelete.value !== null) {
+    const sid = pendingProtectedSlideDelete.value;
+    pendingProtectedSlideDelete.value = null;
+    await executeDeleteSlide(sid, true);
+    return;
+  }
   const keys = [...pendingProtectedDelete.value];
   pendingProtectedDelete.value = [];
   await executeDeleteElements(keys, true);
@@ -2039,6 +2137,7 @@ async function commitDocProps() {
 
 async function addSlideWithLayout(layout?: string) {
   closePopovers();
+  await flushAllPendingEdits();
   const targetIdx = currentPage.value; // 在当前页之后插入
   await applyOps(
     [
@@ -2054,6 +2153,7 @@ async function addSlideWithLayout(layout?: string) {
 }
 
 async function duplicateSlide(slideId: number) {
+  await flushAllPendingEdits();
   const idx = slides.value.findIndex(s => s.slideId === slideId);
   await applyOps(
     [{ op: "ppt.slideManage", action: "duplicate", slideId }],
@@ -2063,10 +2163,21 @@ async function duplicateSlide(slideId: number) {
 
 async function deleteSlide(slideId: number) {
   if (totalSlides.value <= 1) return;
+  const summary = slides.value.find(s => s.slideId === slideId);
+  if (summary && (summary.hasPreservedAnimations || summary.preservedObjectCount > 0)) {
+    pendingProtectedSlideDelete.value = slideId;
+    return;
+  }
+  await executeDeleteSlide(slideId, false);
+}
+
+async function executeDeleteSlide(slideId: number, confirmPreserved: boolean) {
+  if (totalSlides.value <= 1) return;
+  await flushAllPendingEdits();
   const idx = slides.value.findIndex(s => s.slideId === slideId);
   const nextPage = Math.max(1, Math.min(currentPage.value, totalSlides.value - 1));
   await applyOps(
-    [{ op: "ppt.slideManage", action: "delete", slideId }],
+    [{ op: "ppt.slideManage", action: "delete", slideId, confirmPreserved }],
     { targetPage: idx >= 0 && idx + 1 < currentPage.value ? currentPage.value - 1 : nextPage, preserveSelection: false, refreshAllThumbs: true },
   );
 }
@@ -2096,6 +2207,7 @@ async function onSlideDrop(targetIdx: number) {
   draggingFromIdx.value = null;
   dragOverIndex.value = null;
   if (slideId === null || fromIdx === null || fromIdx === targetIdx) return;
+  await flushAllPendingEdits();
   await applyOps(
     [{ op: "ppt.slideManage", action: "reorder", slideId, targetIndex: targetIdx }],
     { targetPage: targetIdx + 1, preserveSelection: false },
@@ -2110,8 +2222,8 @@ function onSlideDragEnd() {
 
 // ---- 演讲者备注防抖提交（IME 安全） ----
 
-function scheduleNotesCommit() {
-  if (isReadOnly.value || notesIme.active) return;
+function scheduleNotesCommit(force = false) {
+  if (isReadOnly.value || (!force && notesIme.active)) return;
   if (notesCommitTimer) clearTimeout(notesCommitTimer);
   notesCommitTimer = setTimeout(() => {
     notesCommitTimer = undefined;
@@ -2124,26 +2236,37 @@ async function flushNotesCommit() {
     clearTimeout(notesCommitTimer);
     notesCommitTimer = undefined;
   }
-  if (isReadOnly.value || !currentSlide.value || notesSlideId !== currentSlide.value.slideId) return;
-  if (notesDraft.value === (currentSlide.value.notesText ?? "")) return;
-  await applyOps([
-    {
-      op: "ppt.updateNotes",
-      slideId: currentSlide.value.slideId,
-      notesText: notesDraft.value,
-    },
-  ]);
+  if (flushingNotes || isReadOnly.value || !currentSlide.value || notesSlideId !== currentSlide.value.slideId) return;
+  const nextNotes = notesDraft.value;
+  if (nextNotes === (currentSlide.value.notesText ?? "")) return;
+  flushingNotes = true;
+  try {
+    await applyOps([
+      {
+        op: "ppt.updateNotes",
+        slideId: currentSlide.value.slideId,
+        notesText: nextNotes,
+      },
+    ]);
+  } finally {
+    flushingNotes = false;
+  }
 }
 
-watch(notesExpanded, async expanded => {
-  detachNotesIme?.();
-  detachNotesIme = undefined;
-  if (!expanded) return;
-  await nextTick();
-  if (notesTextareaRef.value) {
-    detachNotesIme = notesIme.attach(notesTextareaRef.value);
-  }
-});
+watch(
+  notesTextareaRef,
+  (el, _prev, onCleanup) => {
+    detachNotesIme?.();
+    detachNotesIme = undefined;
+    if (!el) return;
+    detachNotesIme = notesIme.attach(el);
+    onCleanup(() => {
+      detachNotesIme?.();
+      detachNotesIme = undefined;
+    });
+  },
+  { flush: "post" },
+);
 
 // ---- 搜索、缩放与导出 ----
 
@@ -2179,7 +2302,7 @@ async function runSearch() {
       query: q,
       maxHits: 200,
     });
-    const list = (res.matches ?? []) as unknown as PptSearchHit[];
+    const list = (res.hits ?? res.matches ?? []) as unknown as PptSearchHit[];
     searchHits.value = list;
     activeHitIndex.value = 0;
     if (list[0]) {
@@ -2213,7 +2336,7 @@ async function exportAs(fmt: "pdf" | "pptx") {
   if (!sessionId.value || exporting.value) return;
   exporting.value = true;
   try {
-    await flushNotesCommit();
+    await flushAllPendingEdits();
     const res = await host.transport.exportDoc({
       sessionId: sessionId.value,
       format: fmt,
@@ -2248,6 +2371,7 @@ function openExternal() {
 function onDocEvent(ev: DocEvent) {
   if (!sessionId.value || ev.sessionId !== sessionId.value) return;
   if (ev.type === "changed" && ev.origin === "agent") {
+    slideCanvasRef.value?.cancelPendingEdits();
     sessionVersion.value = ev.sessionVersion;
     dirty.value = true;
     void refreshMetaAndCurrentSlide(true);
@@ -2264,17 +2388,44 @@ function onDocEvent(ev: DocEvent) {
   }
 }
 
+function onGlobalPopoverPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".popoverAnchor")) return;
+  closePopovers();
+}
+
+function onGlobalPopoverKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    closePopovers();
+  }
+}
+
+watch(hasAnyPopoverOpen, open => {
+  if (open) {
+    window.addEventListener("pointerdown", onGlobalPopoverPointerDown);
+    window.addEventListener("keydown", onGlobalPopoverKeydown);
+  } else {
+    window.removeEventListener("pointerdown", onGlobalPopoverPointerDown);
+    window.removeEventListener("keydown", onGlobalPopoverKeydown);
+  }
+});
+
 unsubscribeEvents = host.transport.subscribe(onDocEvent);
 
 watch(
-  () => props.source,
+  () => JSON.stringify(props.source),
   () => {
     void openAndLoad();
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 );
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  openSeq += 1;
+  window.removeEventListener("pointerdown", onGlobalPopoverPointerDown);
+  window.removeEventListener("keydown", onGlobalPopoverKeydown);
   detachNotesIme?.();
   if (notesCommitTimer) clearTimeout(notesCommitTimer);
   if (autoSaveTimer) clearTimeout(autoSaveTimer);
@@ -2323,6 +2474,7 @@ onBeforeUnmount(() => {
     font-size: 12px;
     cursor: pointer;
     white-space: nowrap;
+    outline: none;
 
     &.iconOnly {
       padding: 0 6px;
@@ -2330,6 +2482,11 @@ onBeforeUnmount(() => {
 
     &:hover:not(:disabled) {
       background: var(--uiFillSubtle);
+      color: var(--uiTextPrimary);
+    }
+
+    &:focus-visible:not(:disabled) {
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -2437,8 +2594,10 @@ onBeforeUnmount(() => {
             white-space: nowrap;
             cursor: pointer;
             text-align: left;
+            outline: none;
 
-            &:hover {
+            &:hover,
+            &:focus-visible {
               background: var(--uiBrandTint);
               border-color: var(--uiBrand);
               color: var(--uiBrandText);
@@ -2474,8 +2633,10 @@ onBeforeUnmount(() => {
         font-size: 12px;
         text-align: left;
         cursor: pointer;
+        outline: none;
 
-        &:hover {
+        &:hover,
+        &:focus-visible {
           background: var(--uiBrandTint);
           border-color: var(--uiBrand);
           color: var(--uiBrandText);
@@ -2502,9 +2663,14 @@ onBeforeUnmount(() => {
       font-size: 12px;
       text-align: left;
       cursor: pointer;
+      outline: none;
 
       &:hover {
         background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
       }
     }
   }
@@ -2539,9 +2705,14 @@ onBeforeUnmount(() => {
       color: var(--uiTextPrimary);
       font-size: 11px;
       cursor: pointer;
+      outline: none;
 
       &:hover {
         background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
       }
     }
   }
@@ -2598,7 +2769,7 @@ onBeforeUnmount(() => {
 
         .railThumbFallback {
           font-size: 13px;
-          color: var(--uiTextTertiary);
+          color: #64748b;
         }
       }
 
@@ -2642,9 +2813,15 @@ onBeforeUnmount(() => {
             background: transparent;
             color: var(--uiTextTertiary);
             cursor: pointer;
+            outline: none;
 
             &:hover:not(:disabled) {
               background: var(--uiFillDefault);
+              color: var(--uiTextPrimary);
+            }
+
+            &:focus-visible:not(:disabled) {
+              background: var(--uiFocusPlate);
               color: var(--uiTextPrimary);
             }
 
@@ -2780,7 +2957,7 @@ onBeforeUnmount(() => {
         outline: none;
 
         &:focus {
-          background: var(--uiFocusPlate);
+          background: var(--uiInputFocusBg);
           border-color: var(--uiBrand);
         }
       }
@@ -2806,9 +2983,12 @@ onBeforeUnmount(() => {
         border-radius: 4px;
         border: 1px solid var(--uiBorderDefault);
         cursor: pointer;
+        outline: none;
 
-        &:hover {
+        &:hover,
+        &:focus-visible {
           transform: scale(1.06);
+          border-color: var(--uiBrand);
         }
       }
     }
@@ -2830,9 +3010,15 @@ onBeforeUnmount(() => {
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
       cursor: pointer;
+      outline: none;
 
       &:hover:not(:disabled) {
         background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible:not(:disabled) {
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -2863,9 +3049,14 @@ onBeforeUnmount(() => {
   color: var(--uiTextPrimary);
   font-size: 12px;
   cursor: pointer;
+  outline: none;
 
   &:hover {
     background: var(--uiFillSubtle);
+  }
+
+  &:focus-visible {
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -2883,9 +3074,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  outline: none;
 
-  &:hover {
-    filter: brightness(0.96);
+  &:hover,
+  &:focus-visible {
+    background: var(--uiDangerTintHover);
   }
 }
 
@@ -2940,6 +3133,7 @@ onBeforeUnmount(() => {
       color: var(--uiTextPrimary);
       font-size: 12px;
       cursor: pointer;
+      outline: none;
 
       &.iconOnly {
         width: 26px;
@@ -2950,6 +3144,10 @@ onBeforeUnmount(() => {
 
       &:hover {
         background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
       }
     }
   }
@@ -2988,6 +3186,12 @@ onBeforeUnmount(() => {
       color: inherit;
       font-size: 11px;
       cursor: pointer;
+      outline: none;
+
+      &:hover,
+      &:focus-visible {
+        background: var(--uiFocusPlate);
+      }
     }
   }
 
@@ -3029,9 +3233,15 @@ onBeforeUnmount(() => {
       color: var(--uiTextSecondary);
       font-size: 12px;
       cursor: pointer;
+      outline: none;
 
       &:hover {
         background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -3067,7 +3277,7 @@ onBeforeUnmount(() => {
       font-family: inherit;
 
       &:focus {
-        background: var(--uiFocusPlate);
+        background: var(--uiInputFocusBg);
       }
     }
   }
@@ -3080,7 +3290,7 @@ onBeforeUnmount(() => {
 .confirmBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 4100;
+  z-index: var(--uiZTransitionMask);
   display: flex;
   align-items: center;
   justify-content: center;

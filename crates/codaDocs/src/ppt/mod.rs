@@ -388,32 +388,64 @@ impl PptSession {
         }
     }
 
-    /// 读取内嵌媒体字节（拒绝 SVG/HTML）。
+    /// 读取内嵌媒体字节（拒绝 SVG/HTML/XML/脚本类资源，且受 32 MiB 有界读取约束）。
     pub fn readAsset(&self, assetId: &str) -> Result<(String, Vec<u8>), DocError> {
+        const maxPptAssetBytes: usize = 32 * 1024 * 1024;
         let norm = normalizeOpcPartName(assetId)?;
         if norm.ends_with(".svg")
             || norm.ends_with(".svgz")
             || norm.ends_with(".html")
             || norm.ends_with(".htm")
+            || norm.ends_with(".xhtml")
+            || norm.ends_with(".xml")
+            || norm.ends_with(".js")
+            || norm.ends_with(".mjs")
+            || norm.ends_with(".css")
+            || norm.ends_with(".swf")
         {
-            return Err(DocError::forbidden("已禁止直接读取 SVG / HTML 媒体资源"));
+            return Err(DocError::forbidden(
+                "已禁止直接读取 SVG / HTML / XML / 脚本类内嵌资源",
+            ));
         }
 
-        if let PptBackendState::Native { pendingMedia, .. } = &self.state {
-            for (k, bytes) in pendingMedia {
-                if normalizeOpcPartName(k).is_ok_and(|nk| nk == norm) {
-                    return Ok((guessMediaContentType(&norm), bytes.clone()));
-                }
+        let bytes = if let PptBackendState::Native { pendingMedia, .. } = &self.state
+            && let Some((_, v)) = pendingMedia
+                .iter()
+                .find(|(k, _)| normalizeOpcPartName(k).is_ok_and(|nk| nk == norm))
+        {
+            if v.len() > maxPptAssetBytes {
+                return Err(DocError::tooLarge("内嵌资源超过 32 MiB 读取上限"));
             }
+            v.clone()
+        } else {
+            let file = File::open(&self.sourcePath)
+                .map_err(|_| DocError::new(404, "NOT_FOUND", "无法读取源 PPT 文件"))?;
+            let mut zip = ZipPackage::open(file)?;
+            zip.readEntryBounded(&norm, maxPptAssetBytes)?
+                .ok_or_else(|| DocError::new(404, "NOT_FOUND", "内嵌媒体资源不存在"))?
+        };
+
+        let probeLen = bytes.len().min(512);
+        let head = String::from_utf8_lossy(&bytes[..probeLen])
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .to_ascii_lowercase();
+        if head.starts_with("<svg")
+            || head.starts_with("<html")
+            || head.starts_with("<!doctype")
+            || head.starts_with("<?xml")
+            || head.starts_with("<script")
+        {
+            return Err(DocError::forbidden(
+                "检测到受限标记语言资源（SVG / HTML / XML），已拒绝返回",
+            ));
         }
 
-        let file = File::open(&self.sourcePath)
-            .map_err(|_| DocError::new(404, "NOT_FOUND", "无法读取源 PPT 文件"))?;
-        let mut zip = ZipPackage::open(file)?;
-        let bytes = zip
-            .readEntry(assetId)?
-            .ok_or_else(|| DocError::new(404, "NOT_FOUND", "内嵌媒体资源不存在"))?;
-        Ok((guessMediaContentType(&norm), bytes))
+        let ct = if let Ok((_, safeCt)) = detectSafeImageMagic(&bytes) {
+            safeCt.to_owned()
+        } else {
+            guessMediaContentType(&norm)
+        };
+        Ok((ct, bytes))
     }
 
     /// 渲染单页 Tile 或缩略图（带 128 MiB LRU Tile 缓存）。
@@ -609,12 +641,36 @@ impl PptSession {
 
     /// 局部写回保存至流式输出（仅压缩脏部件，未改幻灯片与媒体原样 `raw_copy_file`，不整包驻留内存）。
     pub fn serializeToWriter<W: Write>(&mut self, writer: W) -> Result<W, DocError> {
+        self.serializeToWriterForTarget(None, writer)
+    }
+
+    /// 按目标格式流式写回：支持 `.ppt`/`.odp` 另存升级为 `.pptx`，以及 `.pptm`/`.ppsm`/`.potx`/`.ppsx` 转 `.pptx` 时剥离 VBA 宏并修正主文档 ContentType。
+    pub fn serializeToWriterForTarget<W: Write>(
+        &mut self,
+        targetFormat: Option<&str>,
+        mut writer: W,
+    ) -> Result<W, DocError> {
+        let normTarget = targetFormat
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let targetIsPptx = normTarget.as_deref() == Some("pptx");
+
         match &self.state {
-            PptBackendState::LegacyReadOnly { .. } => Err(DocError::new(
-                409,
-                "LOSSY_ROUNDTRIP_BLOCKED",
-                "旧版只读格式不支持原位覆写，请使用导出功能生成 .pptx 副本",
-            )),
+            PptBackendState::LegacyReadOnly { legacy, .. } => {
+                if targetIsPptx {
+                    let (bytes, _) = upgradeLegacyPresentationToPptx(legacy, None)?;
+                    writer
+                        .write_all(&bytes)
+                        .map_err(|_| DocError::bad("流式输出升级后的 .pptx 失败"))?;
+                    Ok(writer)
+                } else {
+                    Err(DocError::new(
+                        409,
+                        "LOSSY_ROUNDTRIP_BLOCKED",
+                        "旧版只读格式不支持原位覆写，请使用另存为或导出功能生成 .pptx 副本",
+                    ))
+                }
+            }
             PptBackendState::Native {
                 shell,
                 presentationDirty,
@@ -622,6 +678,11 @@ impl PptSession {
                 pendingMedia,
                 pendingRawParts,
             } => {
+                let stripToStandardPptx = targetIsPptx
+                    && matches!(
+                        self.formatTag.as_str(),
+                        "pptm" | "ppsm" | "potx" | "ppsx"
+                    );
                 let file = File::open(&self.sourcePath)
                     .map_err(|_| DocError::new(404, "NOT_FOUND", "无法读取源 PPT 文件以保存"))?;
                 let mut zip = ZipPackage::open(file)?;
@@ -634,35 +695,26 @@ impl PptSession {
                     pendingRawParts,
                     Some(&self.docProps),
                     self.docPropsPatch.as_ref(),
+                    stripToStandardPptx,
                 )?;
                 zip.writePatchedToStream(&plan, writer)
             }
         }
     }
 
-    /// 导出为 `.pptx`（含旧版升级或模板另存）或 `.pdf`（经 `krilla`）。
+    /// 导出为 `.pptx`（含旧版升级、`.potx` 按模板新建与 `.pptm`/`.ppsm` 剥离宏）或 `.pdf`（经 `krilla`）。
     pub fn export(&mut self, targetFormat: &str) -> Result<(String, Vec<u8>), DocError> {
         let fmt = targetFormat.trim().trim_start_matches('.').to_ascii_lowercase();
         match fmt.as_str() {
-            "pptx" => match &self.state {
-                PptBackendState::LegacyReadOnly { legacy, .. } => {
-                    let (bytes, _) = upgradeLegacyPresentationToPptx(legacy, None)?;
-                    Ok((
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                            .to_owned(),
-                        bytes,
-                    ))
-                }
-                PptBackendState::Native { .. } => {
-                    let mut buf = std::io::Cursor::new(Vec::new());
-                    self.serializeToWriter(&mut buf)?;
-                    Ok((
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                            .to_owned(),
-                        buf.into_inner(),
-                    ))
-                }
-            },
+            "pptx" => {
+                let mut buf = std::io::Cursor::new(Vec::new());
+                self.serializeToWriterForTarget(Some("pptx"), &mut buf)?;
+                Ok((
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                        .to_owned(),
+                    buf.into_inner(),
+                ))
+            }
             #[cfg(feature = "pdf")]
             "pdf" => {
                 let total = self.slideCount() as usize;
@@ -1014,23 +1066,33 @@ impl PptSession {
             .get_mut(&slideId)
             .ok_or_else(|| DocError::new(404, "NOT_FOUND", "目标幻灯片不存在"))?;
 
-        let nextShapeId = loaded
-            .ir
-            .elements
-            .iter()
-            .map(|e| e.key().shapeId)
-            .max()
-            .unwrap_or(1)
-            .saturating_add(1)
-            .max(2);
-        let nextOrder = loaded
-            .ir
-            .elements
-            .iter()
-            .map(|e| e.key().order)
-            .max()
-            .map(|m| m.saturating_add(1))
-            .unwrap_or(0);
+        // 取全部存活元素（递归含 Group/SmartArt 子树）、原 span 记录与已删除键的最大 ID/order + 1，防止删后再加碰撞导致保存静默丢弃
+        let mut maxShapeId = 1u32;
+        for el in &loaded.ir.elements {
+            maxShapeId = maxShapeId.max(maxShapeIdInElement(el));
+        }
+        for sp in &loaded.elementSpans {
+            maxShapeId = maxShapeId.max(sp.key.shapeId);
+        }
+        for dk in &loaded.deletedElementKeys {
+            maxShapeId = maxShapeId.max(dk.shapeId);
+        }
+        let nextShapeId = maxShapeId.saturating_add(1).max(2);
+
+        let mut maxOrder: Option<u32> = None;
+        for el in &loaded.ir.elements {
+            let o = el.key().order;
+            maxOrder = Some(maxOrder.map_or(o, |m| m.max(o)));
+        }
+        for sp in &loaded.elementSpans {
+            let o = sp.key.order;
+            maxOrder = Some(maxOrder.map_or(o, |m| m.max(o)));
+        }
+        for dk in &loaded.deletedElementKeys {
+            let o = dk.order;
+            maxOrder = Some(maxOrder.map_or(o, |m| m.max(o)));
+        }
+        let nextOrder = maxOrder.map(|m| m.saturating_add(1)).unwrap_or(0);
 
         let (el, relsChanged) = buildElementFromAddSpec(
             spec,
@@ -1324,6 +1386,24 @@ impl PptSession {
                     .cloned()
                     .ok_or_else(|| DocError::new(404, "NOT_FOUND", "源幻灯片不存在"))?;
 
+                // 阻止浅拷贝不可跨页共享的专有部件（图表 / SmartArt / OLE / VML / 批注），避免写坏 OPC 包
+                let hasExclusivePartRel = srcLoaded.rels.items.iter().any(|r| {
+                    let t = r.relType.to_ascii_lowercase();
+                    t.ends_with("/chart")
+                        || t.ends_with("/chartex")
+                        || t.contains("/diagram")
+                        || t.ends_with("/oleobject")
+                        || t.ends_with("/vmldrawing")
+                        || t.ends_with("/comments")
+                });
+                if hasExclusivePartRel {
+                    return Err(DocError::new(
+                        409,
+                        "LOSSY_ROUNDTRIP_BLOCKED",
+                        "该幻灯片包含图表、SmartArt、OLE 或批注等不可跨页共享的专有部件，暂不支持直接复制页面",
+                    ));
+                }
+
                 let file = File::open(&sourcePath)
                     .map_err(|_| DocError::new(404, "NOT_FOUND", "无法打开源 PPT 文件"))?;
                 let zip = ZipPackage::open(file)?;
@@ -1363,35 +1443,35 @@ impl PptSession {
                     clonedNotesPart = Some(np);
                 }
 
-                // 若源页存在未保存的脏改动，先物化其 XML 再复制，确保复制结果反映当前实时状态
-                let clonedXml = if !srcLoaded.dirtyElementKeys.is_empty()
+                // 若源页存在未保存的脏改动，直接按单页局部写回物化 XML，并在副本上重算 elementSpans 与清空脏集合
+                let hasSourceDirty = !srcLoaded.dirtyElementKeys.is_empty()
                     || !srcLoaded.deletedElementKeys.is_empty()
-                    || !srcLoaded.addedElements.is_empty()
-                {
-                    let mut tmp = srcLoaded.clone();
-                    tmp.rels = clonedRels.clone();
-                    // 借助临时写回路径物化 XML
-                    buildPptPatchPlan(
-                        &mut ZipPackage::open(
-                            File::open(&sourcePath).map_err(|_| DocError::bad("打开源文件失败"))?,
-                        )?,
-                        shell,
-                        false,
-                        &HashSet::new(),
-                        &BTreeMap::new(),
-                        pendingRawParts,
-                        None,
-                        None,
-                    )
-                    .ok()
-                    .and_then(|p| {
-                        let normKey = normalizeOpcPartName(&srcSlot.partPath).ok()?;
-                        p.parts.get(&normKey).map(|(_, bytes)| bytes.clone())
-                    })
-                    .unwrap_or_else(|| srcLoaded.rawXml.clone())
+                    || !srcLoaded.addedElements.is_empty();
+                let clonedXml = if hasSourceDirty {
+                    pptxPatcher::patchSlideXmlBytes(&srcLoaded, &srcSlot.partPath)?
                 } else {
                     srcLoaded.rawXml.clone()
                 };
+
+                let mut zipForReparse = ZipPackage::open(
+                    File::open(&sourcePath)
+                        .map_err(|_| DocError::new(404, "NOT_FOUND", "无法打开源 PPT 文件"))?,
+                )?;
+                let ctx = shell
+                    .cascade
+                    .resolveContext(srcSlot.layoutPart.as_deref(), None);
+                let (reparsedElements, reparsedSpans, reparsedDup) = pptxReader::parseShapeTreeXml(
+                    &clonedXml,
+                    &newPart,
+                    &clonedRels,
+                    &mut zipForReparse,
+                    &ctx,
+                    false,
+                )?;
+                let reparsedSpTreeEnd = clonedXml
+                    .windows(11)
+                    .position(|w| w == b"</p:spTree>")
+                    .unwrap_or(clonedXml.len());
 
                 let relTarget = relativeSlideTargetFromPres(&shell.presentationPart, &newPart);
                 let relId = addInternalRelAlways(&mut shell.presentationRels, slideRelType, &relTarget);
@@ -1400,8 +1480,16 @@ impl PptSession {
                 let mut newLoaded = srcLoaded;
                 newLoaded.ir.slideId = newSlideId;
                 newLoaded.ir.index = insertIdx;
+                newLoaded.ir.elements = reparsedElements;
+                newLoaded.ir.hasDuplicateShapeIds = reparsedDup;
                 newLoaded.rawXml = clonedXml.clone();
                 newLoaded.rels = clonedRels.clone();
+                newLoaded.elementSpans = reparsedSpans;
+                newLoaded.spTreeEndOffset = reparsedSpTreeEnd;
+                newLoaded.dirtyElementKeys.clear();
+                newLoaded.deletedElementKeys.clear();
+                newLoaded.addedElements.clear();
+                newLoaded.notesDirty = false;
                 newLoaded.relsDirty = true;
                 newLoaded.fullRebuildRequired = true;
 
@@ -1426,6 +1514,12 @@ impl PptSession {
             }
             "delete" => {
                 let slideId = reqU32(val, "slideId")?;
+                let confirmPreserved = val
+                    .get("confirmPreserved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                // 先加载目标页以检测是否包含 SmartArt / 原生复杂对象 / 原生动画（CDT-D5 保护）
+                let _ = self.ensureSlideByIdLoaded(slideId)?;
                 let PptBackendState::Native {
                     shell,
                     presentationDirty,
@@ -1438,6 +1532,17 @@ impl PptSession {
                 };
                 if shell.slideSlots.len() <= 1 {
                     return Err(DocError::bad("演示文稿至少需要保留 1 张幻灯片"));
+                }
+                if !confirmPreserved
+                    && let Some(loaded) = shell.loadedSlides.get(&slideId)
+                    && (loaded.ir.hasPreservedAnimations
+                        || loaded.ir.elements.iter().any(SlideElement::isProtectedNative))
+                {
+                    return Err(DocError::new(
+                        409,
+                        "LOSSY_ROUNDTRIP_BLOCKED",
+                        "该幻灯片包含 SmartArt、原生复杂对象或动画/切换，整页删除不可恢复，需显式确认（confirmPreserved: true）",
+                    ));
                 }
                 let pos = shell
                     .slideSlots
@@ -1508,8 +1613,10 @@ impl DocSession for PptSession {
             "docProps" => Ok(serde_json::to_value(&self.docProps).unwrap_or(Value::Null)),
             "meta" => Ok(serde_json::to_value(self.presentationIr()).unwrap_or(Value::Null)),
             "slide" => {
-                let slide = if let Some(sid) = range.get("slideId").and_then(Value::as_u64) {
-                    let idx = self.ensureSlideByIdLoaded(sid as u32)?;
+                let slide = if let Some(sidRaw) = range.get("slideId").and_then(Value::as_u64) {
+                    let sid = u32::try_from(sidRaw)
+                        .map_err(|_| DocError::bad("slideId 超出有效范围"))?;
+                    let idx = self.ensureSlideByIdLoaded(sid)?;
                     self.getSlideIr(idx)?
                 } else {
                     let page = range
@@ -1535,7 +1642,7 @@ impl DocSession for PptSession {
                     .or_else(|| range.get("endPage"))
                     .and_then(Value::as_u64)
                     .map(|v| (v as usize).min(total))
-                    .unwrap_or_else(|| (start + 10).min(total));
+                    .unwrap_or_else(|| start.saturating_add(10).min(total));
                 let mut out = Vec::new();
                 for i in start..end.min(total) {
                     out.push(self.getSlideIr(i)?);
@@ -1661,6 +1768,27 @@ fn refreshSummary(shell: &mut ParsedPresentationShell, slideId: u32, slideIdx: u
             *slotSum = sum;
         }
     }
+}
+
+fn maxShapeIdInElement(el: &SlideElement) -> u32 {
+    let mut m = el.key().shapeId;
+    match el {
+        SlideElement::Group { children, .. } => {
+            for c in children {
+                m = m.max(maxShapeIdInElement(c));
+            }
+        }
+        SlideElement::SmartArt {
+            drawing: Some(children),
+            ..
+        } => {
+            for c in children {
+                m = m.max(maxShapeIdInElement(c));
+            }
+        }
+        _ => {}
+    }
+    m
 }
 
 fn findElementPos(
