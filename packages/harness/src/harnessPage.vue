@@ -88,7 +88,8 @@
               @renameProjectSession="onRenameProjectSession"
               @archiveProjectSession="onArchiveProjectSession"
               @removeProjectSession="onRemoveProjectSession"
-              @openSessionTerminal="onOpenSessionTerminal" />
+              @openSessionTerminal="onOpenSessionTerminal"
+              @closeSessionTerminal="onCloseSessionTerminal" />
           </div>
         </div>
         <div
@@ -162,7 +163,8 @@
                 @renameProjectSession="onRenameProjectSession"
                 @archiveProjectSession="onArchiveProjectSession"
                 @removeProjectSession="onRemoveProjectSession"
-                @openSessionTerminal="onOpenSessionTerminalFromDrawer" />
+                @openSessionTerminal="onOpenSessionTerminalFromDrawer"
+                @closeSessionTerminal="onCloseSessionTerminal" />
             </div>
           </div>
         </transition>
@@ -845,6 +847,7 @@ import { availableSlashActions, type HarnessCommandId } from "./slashActions";
 import { installScrollReveal } from "./scrollReveal";
 import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
+import { closeTerminal, errorMessage as remoteErrorMessage } from "./remote/remoteApi";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
@@ -2247,6 +2250,32 @@ async function onOpenSessionTerminal(directory: string, file: string) {
 function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
   leftDrawerOpen.value = false;
   void onOpenSessionTerminal(directory, file);
+}
+
+// 左栏「仅结束终端」：只结束远程 TUI 会话所在的终端（受管 tmux 连同远端会话一起结束，CLI 随之退出），
+// 会话留在左栏、记录由后端在终端结束后补同步进本机缓存，之后可「打开终端」在原目录续接（与 `TV-D18` 空闲自动结束同一效果）。
+async function onCloseSessionTerminal(_directory: string, file: string) {
+  const tui = parseTuiFileKey(file);
+  const session = tui ? ccStore.sessionById(tui.sessionId) : undefined;
+  const terminal = session ? ccStore.terminalOf(session) : undefined;
+  if (!session || !terminal || !ccStore.isOpen(session)) {
+    toast.warning("这个会话的终端已经结束");
+    return;
+  }
+  const cliName = sessionAdapter(session) === "agy" ? "Antigravity" : "Claude Code";
+  const working = terminal.agent.state === "working";
+  const message = `${working ? `${cliName} 正在工作中，结束会中断当前回合。` : ""}结束后远端终端里的 ${cliName} 会退出，左栏照常保留这个会话，之后可用「打开终端」在原目录续接。`;
+  try {
+    await confirmDialog.confirm(message, "结束终端", { type: "warning", confirmButtonText: "结束终端" });
+  } catch {
+    return;
+  }
+  try {
+    await closeTerminal(terminal.terminalId, "kill");
+  } catch (error) {
+    toast.error(remoteErrorMessage(error, "结束终端失败"));
+  }
+  await remoteSession.refresh();
 }
 
 // CC 草稿态还没有主机：打开右栏远程面添加主机。

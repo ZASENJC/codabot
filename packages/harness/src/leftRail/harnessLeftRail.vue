@@ -589,6 +589,12 @@
             打开终端
           </dropdownItem>
           <dropdownItem
+            v-if="isTuiMenuSession && menuTarget.session.remoteConnected && !props.isGuidePreview"
+            command="closeTerminal"
+            :icon="IconPlayerStop">
+            仅结束终端
+          </dropdownItem>
+          <dropdownItem
             v-if="!isAcpKernel(menuTarget.session.kernel) && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
@@ -645,6 +651,7 @@ import {
   IconPencil,
   IconPinned,
   IconPinnedOff,
+  IconPlayerStop,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -726,6 +733,8 @@ const emit = defineEmits<{
   removeProjectSession: [directory: string, file: string];
   /** 远程 TUI 会话（Claude Code / Antigravity）在右栏打开终端：终端已结束时先在原目录续接（`TV-D19`）。 */
   openSessionTerminal: [directory: string, file: string];
+  /** 远程 TUI 会话只结束远端终端（CLI 随之退出），左栏照常保留会话、可再「打开终端」续接。 */
+  closeSessionTerminal: [directory: string, file: string];
 }>();
 
 type DropdownMenuHandle = {
@@ -1284,6 +1293,8 @@ function onItemMenuCommand(command: unknown) {
     void confirmRemoveSession(target.session, target.directory);
   } else if (command === "openTerminal") {
     emit("openSessionTerminal", target.directory, target.session.file);
+  } else if (command === "closeTerminal") {
+    emit("closeSessionTerminal", target.directory, target.session.file);
   }
 }
 
