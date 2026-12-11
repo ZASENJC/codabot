@@ -1,6 +1,6 @@
 # 模块分屏与独立窗口（`moduleSplit`）立项设计
 
-> 状态（2026-12-11）：立项设计定稿（同日用户审核：§8 Q1–Q5 均按推荐；项目占用改为按模块分槽、放开画布与 Science 同屏）。MS0 已在立项分支 `plan/moduleSplit` 实现（含占用分槽），未合入 `dev`、待实机验收；MS1–MS3 未开始。
+> 状态（2026-12-11）：立项设计定稿（同日用户审核：§8 Q1–Q5 均按推荐；项目占用改为按模块分槽、放开画布与 Science 同屏）。MS0–MS3 已在立项分支 `plan/moduleSplit` 全部实现（记录见 §4.4–§4.6），未合入 `dev`、待三端实机验收（本机无桌面环境，只做了类型检查、Rust 编译检查与布局纯函数脚本验证）。
 > 权威边界：全仓红线服从 [`AGENTS.md`](../AGENTS.md)；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)（一级入口导航轨 D56、Harness 排版 D70、无描边 / 无控件阴影）；模块包宿主接口版本规则服从 [`packages/contracts/src/desktop.ts`](../packages/contracts/src/desktop.ts)。
 
 ---
@@ -147,6 +147,61 @@
 - `modeRoute.ts`：`staysOnScreen`（画布 `workPageStaysInBackground`、Science 宿主新增可选 `staysOnScreen` 据此跳过离开守卫）、`closePane` / `exitSplit`（先把分区设为活动分区，再按单屏规则离开）、各 `leave*` 先关闭对应分区；`workspaceInBackground` 把「Coda / Harness 在分区里」也算作在 Coda / Harness，新增 `canvasOnPane`、`canvasMounted`。
 - `projectLease.ts`：`work` / `science` 两个槽位；失去占用事件带 `directory` 与 `owner`，画布与 Science 只处理自己目录的事件。
 - 激活分区目前只靠在分区内按下指针（焦点进入、分区间切换焦点的快捷键留到 MS1）；窄分区内的视口假设（`innerWidth`、视口媒体查询）未改，留到 MS1 审计。
+- 同日补：分屏时导航轨单独占左侧一列（与单屏一致，不再叠在分区上）。分区从导航轨右缘 + 12px 起排，左下角用户按钮由 `App.vue` 在导航轨列单独挂一份，分区里的那份隐藏。
+
+### 4.5 MS1 实现记录（2026-12-11）
+
+- **拖动**（`lib/moduleDrag.ts`、`components/layout/dropOverlay.vue`）：导航轨入口与分区把手按住移动超过 6px 起拖，拖动胶囊（玻璃材质 + 模块 Mark + 说明文字）跟随指针。
+  - 落点按 §2.2 计算：在导航轨列上松手取消；指针离开窗口时，非 Coda 模块在新窗口打开。
+  - 拖动结束后 400ms 内的 click 被吞掉，不会误触发切换。拖动期间各分区与 iframe 不接收指针，`Esc` 取消。
+- **与设计不同的一处**：已在分区里的模块拖到另一分区的「中」落点时**交换两个分区**，而不是关闭原分区。拖到「左 / 右 / 上 / 下」落点才按 §2.2 移动。
+- **分区把手**（`components/layout/paneGrips.vue`）：分区顶部中央悬停浮出。拖动把手移动分区，单击激活分区，「⋯」菜单提供最大化 / 恢复、交换位置（与兄弟分区）、在新窗口打开、关闭分区。
+  - 最大化只改几何：其余分区仍在布局树里，切换入口或该模块离开布局时自动恢复。
+- **最小尺寸**（`paneMinSize`）：
+
+  | 模块 | 最小宽 × 高 |
+  | --- | --- |
+  | Coda | 360 × 400 |
+  | Work | 520 × 400 |
+  | Harness | 400 × 360 |
+  | Science | 400 × 420 |
+  | News | 360 × 320 |
+
+  放不下新分区时提示「窗口太小，放不下新的分区」。窗口缩小到放不下时，逐个收起最后加入的非活动分区，提示「窗口太小，已收起部分分区」或「已退出分屏」。
+- **活动分区**：分区内按下指针，或用键盘（Tab）把焦点移进分区时激活；页面脚本自己聚焦不算。
+  - 新增全局快捷键 `F6` / `Shift+F6`（在分区间移动焦点）与「关闭当前分区」（默认不绑定），只在分屏时匹配按键。
+- **分区上下文**（`@coda/contracts/pane` 的 `PaneContext`）：四个宿主接口新增可选 `pane`（`isActive` / `isVisible` / `size` / `origin` / `narrow`），接口版本 Work 9、Harness 7、Science 6、News 2。
+- **模块审计**（单屏时行为不变）：
+  - 分区为 `container: codaPane / size`：`vw` / `vh` 改为 `cqw` / `cqh`（无容器时回落到视口）。视口媒体查询改为单屏时仍用媒体查询（`:where(:root:not(.moduleSplit))`）、分屏时用 `@container codaPane`。
+  - 按 `innerWidth` 判断的窄屏布局（Harness 三栏、News、Work 浮动 Agent、任务日志等）改按分区尺寸与原点计算。
+  - 渲染、轮询、媒体播放与已读标记按「在屏上」（`isVisible`）判断。页面快捷键与菜单命令只在活动分区（`isActive`）响应。
+  - 已知遗留：News 的 Agent 脉冲条按 `host.appMode === "harness"` 隐藏正在运行的条目，分屏且 Harness 在非活动分区时不会隐藏（News 宿主接口暂无「Harness 在屏上」字段）。
+
+### 4.6 MS2 / MS3 实现记录（2026-12-11）
+
+- **外壳**（`apps/desktop/shell/src/window.rs`、`native.rs`、`macMenu.rs`、`fileDrag.rs`）：
+  - 模块窗口标签为 `module-<id>`，每个模块最多一个，加载 `/?desktop=1&window=<id>#<路由>`。与主窗口共用导航策略、自绘外观、文件拖入转发与 WebView 数据目录。
+  - 关闭请求先派发 `coda:window-close-requested` 交页面确认；3 秒内再次请求直接关闭。
+  - 窗口关闭 / 聚焦向主窗口派发 `coda:module-window`（`closed` 带最后的普通位置尺寸）。主窗口重新导航或切换连接设备时关闭全部模块窗口。macOS 菜单命令与拖出文件发给当前聚焦的窗口。
+- **本机服务**：`POST /api/desktop/window/{open,focus,close,post}` 与 `GET /api/desktop/window/list`，只接受本机桌面页面。
+  - 远程连接模式下这几条路由仍在本机执行（`codaCore` 网关白名单），但前端在远程连接模式下不开放独立窗口。
+- **跨窗口通道**（`lib/windowBus.ts`）：`postWindowMessage` 经外壳投递 `coda:window-message`；`callWindow` / `handleWindowCall` 在其上实现带取消的请求 / 应答。
+- **单模块窗口形态**：`window=<id>` 时 `appProduct` 运行时取该模块，按独立 App 形态只挂这个模块。
+  - 不挂 MCP 控制、更新检查、协议链接、桌面就绪与协作空间审批。窗口标题为模块名。
+- **迁移与转交**（`lib/moduleWindows.ts`、`lib/windowHandoff.ts`）：
+  - 打开独立窗口时，先走该模块的离开流程，再把 `pending*` 交接数据与当前路由（画布时带工程目录）发给新窗口。
+  - 主窗口导航到已在独立窗口里的模块（含 Coda 的「在 Harness 打开」等），会带着交接数据转交给那个窗口并把它带到前台。
+  - 模块的 `leave*` 在模块处于独立窗口时改为收回：先请窗口走离开流程，再关窗。
+  - 设置保存后广播 `settingsChanged`，其他窗口重新拉取设置。
+  - 已打开窗口的模块与位置尺寸记在主窗口本页 `coda.moduleWindows`，重启后按此恢复。自动更新前先请各窗口走离开流程并关窗，重启后再恢复。
+- **MS3 Work 窗口**（`lib/workWindowControl.ts`、`mcpControl.ts`、`modeRoute.ts`）：
+  - Work 窗口把自己工作台的控制状态推给主窗口。
+  - 主窗口 Coda 的工作台调用（`runWorkbenchCall`）与 MCP 的读状态 / 打开工程 / 工作台调用，在 Work 处于独立窗口时经跨窗口调用交给窗口执行。
+  - 窗口按与主窗口相同的规则执行：目标工程已开着就直接调用；主人正在编辑别的工程时拒绝；否则在窗口里领取占用、打开工程并进入画布。
+- **限制**：
+  - 远程连接模式、线上 Web、移动端与独立 App 不开放独立窗口。
+  - Linux WebKitGTK 上拖出窗口的指针捕获待实测；右键菜单「在新窗口打开」始终可用。
+  - 开发版与启动检查模式下，各窗口的本地存储不保证互通。
 
 ## 5. 分期
 

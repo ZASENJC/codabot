@@ -1,6 +1,6 @@
 # Coda Harness（`@coda/harness`）
 
-`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供三栏式独立编程 Agent 工作台（`/harness`）：内置 `codacli` 内核，另可经官方 ACP v1 切换本机 Antigravity（`acp:agy`）与 DeepSeek Harness（`acp:dsh`），或在中栏操作远端受管 tmux 里的 Claude Code / Antigravity TUI（`tui:claudeCode` / `tui:agy`）。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 6`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）、远程 VPS 路由（`/api/harness/remote/*`）与外部 ACP 路由（`/api/harness/acp/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。视觉规格（栏宽、圆角、输入浮岛尺寸、行样式）以 [设计规范 §11.11](../../docs/designSystem.md) 为准，本文只写文件职责与行为。
+`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供三栏式独立编程 Agent 工作台（`/harness`）：内置 `codacli` 内核，另可经官方 ACP v1 切换本机 Antigravity（`acp:agy`）与 DeepSeek Harness（`acp:dsh`），或在中栏操作远端受管 tmux 里的 Claude Code / Antigravity TUI（`tui:claudeCode` / `tui:agy`）。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 7`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）、远程 VPS 路由（`/api/harness/remote/*`）与外部 ACP 路由（`/api/harness/acp/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。视觉规格（栏宽、圆角、输入浮岛尺寸、行样式）以 [设计规范 §11.11](../../docs/designSystem.md) 为准，本文只写文件职责与行为。
 
 ## 公开入口与页面结构
 
@@ -29,7 +29,7 @@
 
 ## 宿主契约
 
-`src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 6`）列出 Coda Harness 对宿主的全部依赖：
+`src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 7`）列出 Coda Harness 对宿主的全部依赖：
 
 - 工程与文件：`workspace`（由宿主独立 Pinia store `useHarnessWorkspaceStore` 提供，持久化键 `coda.harness.projectList`，仅走 `/api/workspaces/check` 校验目录而不生成 `.coda.json`，与 Work 的 `coda.projectList` 完全隔离）、可选 `pendingDirectory`（供 Science 等其他模块转接目标目录）、可选 `pendingPulseTarget`（供 Coda News Agent 脉搏条直达目标本地工程会话或远程终端/审批页）、可选 `pendingNewsDraft`（供 Coda News 预填带不可信引用边界的调研草稿，只预填不自动发送）、`useWorkspaceFiles`、`isMediaFile`、可选 `leaseClientId`、`agentScopeKey`。
 - 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`useMenuCommand`（宿主统一识别的应用快捷键与原生菜单命令，目录见 `@coda/contracts/appShortcuts`；页面在前台且已有工程时响应 `settings`、`new`、`toggleSidebar` 与 `harness.*` 命令）、可选 `appShortcutHint(command)`（提示文字与搜索面板命令行显示当前键位）与 `isAppShortcut(event)`（终端把应用快捷键放行给宿主，不发往远端）、`exitHarness`、可选 `staysInBackground()`（离开 `/harness` 时页面是否留在后台：留在后台时对话照常推进，不弹暂停确认）与 `registerLeaveGuard(guard)`（页面留在后台、独立 App 更新重启或关闭、删除 Harness 前，宿主经它确认右栏未保存修改及暂停进行中的对话）。
@@ -92,7 +92,7 @@
   - `jumpPath.ts` 与 `hostDialog.vue`：默认远端目录在主机已连接时可「浏览…」；多跳 `ProxyJump` 的路径显示（「连接路径：经 A → B → 本主机」）与只列不成环、不超过 4 跳的跳板候选；`connectFlow.ts` 连接经跳板的主机时，按连接结果带回的 `hostId` 就地确认途经跳板的指纹或作答，该跳连上后自动接着连目标；途经跳板指纹变化时按失败信封的 `data.hostId` 就地「忘记旧指纹并重新连接」。
 - `link/`：远程联调（设计 [`docs/harnessRemoteLinkDesign.md`](../../docs/harnessRemoteLinkDesign.md)）。`linkStore.ts` 由 `GET /link` 与事件流的 `link.*` 驱动，并代办投递远端来信：联调空闲、未暂停且联调会话就是左侧当前会话时，经宿主 `AgentHandle.sendLink` 带上 `linkMessageId` 发起回合，投不出去时状态签提示「来信待投递」；`linkDialog.vue` 开启与设置（联调会话、持续接管、追加排除、风险确认）；`linkPanel.vue` 列出本机命令（可停止）、排队来信（可删除）、审计与「继续联调」；入口在同步状态条「⋯」菜单与联调状态签。`selfHostWarning.ts` 在保存主机与连接成功后查 `selfCheck`，看起来是本机时提醒一次，可按主机「不再提示」。
 - `toolkit/`：远程工具包对外开放（设计 [`docs/harnessRemoteToolkitDesign.md`](../../docs/harnessRemoteToolkitDesign.md)）。`approvalStack.vue` 是外部授权收件箱：agy 会话与对外 MCP 授权需要主人授权时，卡片经远程事件流的 `toolkit.approval` 到达、经 `Teleport` 挂到 `body` 在窗口右下角堆叠（最多显示 3 张；Harness 页面退到后台时只要仍挂载就照样可见），作答经 `POST /toolkit/approvals/:approvalId`，`toolkit.approvalResolved` 撤卡；同时有多份挂载时只显示后挂载的一份。`toolkitStore.ts` 持有待批列表（`hello` 时清空，由后端补发），`toolkitApi.ts` 封装收件箱与授权管理路由。agy 在线且开启注入、或已有对外授权时，`harnessPage.vue` 常驻远程事件流，否则外部调用会因无人接卡被拒。
-- 宿主契约版本 `harnessHostVersion = 6` 与 `crates/codaHarness` 的 `expectedHostVersion` 同步（v3 加通用 `remote` 桥，v4 在 `components` 加 `checkBox`，v5 融合三栏工作台新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 及会话控制方法，v6 新增 `acp` 桥与 `HarnessAgentHistory.kernel`）。同版宿主的可选成员不升版本：`pendingPulseTarget`、`pendingNewsDraft`、`AgentHandle.fillPrompt`（Coda News 跳转与只预填）、`AgentHandle.addQuote`（划词引用挂入 `codacli` 输入框，缺省时退回 `fillPrompt`）、`AgentHandle.send(text)`（向左侧当前对话代发，对话正忙或有未发草稿时拒绝，供「同步并在本地构建」与「发到 Harness 对话」）、`AgentHandle.sendLink`、`onFileDrop` 与 `startFileDrag`（缺省时对应能力自动关闭）。
+- 宿主契约版本 `harnessHostVersion = 7` 与 `crates/codaHarness` 的 `expectedHostVersion` 同步（v3 加通用 `remote` 桥，v4 在 `components` 加 `checkBox`，v5 融合三栏工作台新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 及会话控制方法，v6 新增 `acp` 桥与 `HarnessAgentHistory.kernel`，v7 新增分区上下文 `pane`（`@coda/contracts/pane`，模块分屏）)。同版宿主的可选成员不升版本：`pendingPulseTarget`、`pendingNewsDraft`、`AgentHandle.fillPrompt`（Coda News 跳转与只预填）、`AgentHandle.addQuote`（划词引用挂入 `codacli` 输入框，缺省时退回 `fillPrompt`）、`AgentHandle.send(text)`（向左侧当前对话代发，对话正忙或有未发草稿时拒绝，供「同步并在本地构建」与「发到 Harness 对话」）、`AgentHandle.sendLink`、`onFileDrop` 与 `startFileDrag`（缺省时对应能力自动关闭）。
 
 ## 构建与签名包
 

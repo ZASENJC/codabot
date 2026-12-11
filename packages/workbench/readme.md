@@ -15,7 +15,7 @@
 
 ## 宿主契约
 
-`src/host.ts` 的 `WorkbenchHost`（当前宿主接口版本 `workbenchHostVersion = 8`）列出工作台对宿主的全部依赖，字段与宿主原导出同名，实现就是宿主那一份：
+`src/host.ts` 的 `WorkbenchHost`（当前宿主接口版本 `workbenchHostVersion = 9`）列出工作台对宿主的全部依赖，字段与宿主原导出同名，实现就是宿主那一份：
 
 - 文件与工程：`useWorkspaceFiles`（含库接口 `listLibrary`、`renameLibraryItem`、`recordLibraryImports`、`exportLibraryItems`）、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
 - 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
