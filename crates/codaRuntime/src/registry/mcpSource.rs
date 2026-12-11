@@ -1280,7 +1280,7 @@ impl ToolSource for NativeMcpSource {
                 ));
             };
 
-            // 参数校验失败返回 `isError: true`，与 `packages/mcp/src/index.ts::callMcpTool` 一致。
+            // 参数校验失败返回 `isError: true`。
             let argsValue = Value::Object(arguments.clone());
             if let Ok(validator) = jsonschema::draft7::new(&tool.inputSchema)
                 && let Err(err) = validator.validate(&argsValue)
@@ -1439,7 +1439,7 @@ fn runTeamMcpDescriptor(teams: &[Value]) -> Value {
     })
 }
 
-/// 将任意工具结果映射为 MCP `CallToolResult`（对齐 `packages/mcp/src/index.ts::toToolResult`）。
+/// 将任意工具结果映射为 MCP `CallToolResult`。
 pub(crate) fn toMcpCallToolResult(value: Value) -> CallToolResult {
     if let Some(obj) = value.as_object()
         && let Some(contentArr) = obj.get("content").and_then(Value::as_array)

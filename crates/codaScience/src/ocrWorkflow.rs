@@ -1115,7 +1115,7 @@ pub async fn runOcrWorkflow(
             record.updatedAt = nowIsoUtc();
             saveWorkflowRecord(&root, clientId, &record)?;
         } else {
-            let msg = "尚未配置多模态审校模型，已保留系统级快速识别底本；请在「设置 → 扩展 → OCR」或下方工作流编排栏选择支持视觉的模型后运行中文标黄标红审校。".to_owned();
+            let msg = "尚未配置多模态审校模型，已保留系统级快速识别底本；请在「设置 → 设备与工具 → OCR」或下方工作流编排栏选择支持视觉的模型后运行中文标黄标红审校。".to_owned();
             record.proofreadStatus = "skippedNoModel".to_owned();
             record.warnings.push(OcrWorkflowWarning {
                 stage: "proofread".to_owned(),

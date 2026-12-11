@@ -11,6 +11,7 @@ use super::hosts::{readJson, writeBytes};
 use super::hubConversation::sessionIdOf;
 use super::procTree::runSh;
 use super::remoteShell::shellQuote;
+use super::terminal::Terminal;
 use super::transcript::validSessionId;
 use super::transcriptTail::conversationRef;
 use super::transcriptView::agyTitleFromContent;
@@ -777,6 +778,64 @@ impl RemoteHub {
         }
     }
 
+    /// 终端里的 CLI 定位到会话 `sid` 的会话记录时核对索引（设计 harnessTermViewDesign §6.2）：认领这个终端的条目原本是
+    /// 别的会话（`/clear`、`/new`、`/resume` 换了会话）时拆开——终端与受管 tmux 会话交给 `sid` 的条目（索引里已有就沿用，
+    /// 否则新起一条），原条目留作已结束的历史（没有对话的由左栏按 `hasHistory` 隐藏）。`agy` 新建后首条消息生成的真实 UUID 只是补上
+    /// `lastSessionId`，不算换会话。拆分先于 [`Terminal::setAgentSession`]，前端据此重读索引时已是新状态。
+    pub(crate) fn ccFollowTranscript(&self, term: &Terminal, sid: &str) {
+        if !validSessionId(sid) || !matches!(term.agentView().adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return;
+        }
+        // `agy` 新建（启动时没有会话 id）且这个终端还没采纳过任何会话：索引号是本机生成的，首条消息定位到的真实 UUID 只是补上；
+        // 接回与续接带着已知会话 id，那时定位到别的会话就是换了会话
+        let firstAdopt = term.agentSession().is_none() && term.ctx().sessionId.is_none();
+        let switched = self.ccIndex.with(|list| {
+            self.claimTerminals(list);
+            let Some(at) = list.iter().position(|s| s.terminalId.as_deref() == Some(term.terminalId())) else { return false };
+            let owner = &mut list[at];
+            if owner.lastSessionId.as_deref().unwrap_or(&owner.sessionId) == sid {
+                return false;
+            }
+            if owner.adapter == Adapter::Agy && owner.lastSessionId.is_none() && firstAdopt {
+                owner.lastSessionId = Some(sid.to_owned());
+                return false;
+            }
+            let now = nowMs();
+            let terminalId = owner.terminalId.take();
+            let tmuxSession = owner.tmuxSession.take();
+            let template = owner.clone();
+            match list.iter_mut().find(|s| s.sessionId == sid || s.lastSessionId.as_deref() == Some(sid)) {
+                // ACT: 那个会话还接着别的终端（两个 CLI 开着同一会话）时不抢它的终端，这个终端只从索引放开，可在草稿态重新接入
+                Some(existing) if existing.terminalId.is_some() => {}
+                // 换回索引里已有的会话（`/resume`，含旧版本把它记成 `lastSessionId` 的原条目）：沿用那一条，只接上终端
+                Some(existing) => {
+                    if existing.sessionId == sid {
+                        existing.lastSessionId = None;
+                    }
+                    existing.terminalId = terminalId;
+                    existing.tmuxSession = tmuxSession;
+                    existing.updatedAt = now;
+                }
+                None => list.push(CcSession {
+                    sessionId: sid.to_owned(),
+                    tmuxSession,
+                    terminalId,
+                    title: String::new(),
+                    lastSessionId: None,
+                    hasHistory: None,
+                    createdAt: now,
+                    updatedAt: now,
+                    ..template
+                }),
+            }
+            true
+        });
+        if matches!(switched, Ok(true)) {
+            term.clearSessionTitle();
+        }
+        term.setAgentSession(sid);
+    }
+
     /// `GET /cc/sessions`：全部中栏 CC 会话（新的在前）；标题跟随会话记录的 `ai-title` 由前端回写。
     pub fn ccSessions(&self) -> Result<CcSessionList, RemoteError> {
         let sessions = self.ccIndex.with(|list| {
@@ -812,7 +871,7 @@ impl RemoteHub {
     }
 
     /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id` / `--resume`）或 `agy`（新建 / `--conversation`，可带 `--model` / `--effort`），登记索引。
-    /// 续接索引里已有的会话（含它 `/clear` 或 `/new` 后的最新 id）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
+    /// 续接索引里已有的会话（含它的 `lastSessionId`）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
     pub async fn ccCreate(self: &Arc<Self>, request: CcCreate) -> Result<CcSession, RemoteError> {
         let adapter = request.adapter;
         let launch = match adapter {

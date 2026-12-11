@@ -1,4 +1,4 @@
-//! 原生团队目录读取、校验、私有资料读写与管理（迁移自 `apps/desktop/server/src/utils/teams/{index,files,install}.ts`）。
+//! 原生团队目录读取、校验、私有资料读写与管理。
 //!
 //! 同时服务 N3-C（`runTeam`/`subAgent` 描述符、本地团队打开与 `teamResources`）与 N4-G3（`/api/agents/*` 路由），
 //! 保证团队目录校验、锁串行化与原子写入只有这一份实现。

@@ -23,7 +23,7 @@ Coda Bot 宿主机桌面远程控制的独立媒体面工作进程 crate（Cargo
 
 ## RD1b / RD1c-1 范围与构建档门控（RD-D16）
 
-- **当前阶段范围（RD1b + RD1c-1 光标分离）**：Windows 宿主机仅查看（`viewOnly`）+ 局域网/本机直连；在查看端开启 `cursor` DataChannel 且 DTLS 指纹校验通过后启用 Windows 光标分离（DXGI 与 GDI 路径均通过 `cursor` 通道下发内容寻址 PNG 形状与坐标状态，关闭时自动回退桌面合成；非 Windows 平台返回明确的不支持提示）。不含键鼠输入注入、音频、剪贴板、文件传输与自建 TURN 客户端。
+- **当前阶段范围（RD1b + RD1c-1 光标分离）**：Windows 宿主机仅查看（`viewOnly`）+ 局域网/本机直连；在查看端开启 `cursor` DataChannel 且 DTLS 指纹校验通过后启用 Windows 光标分离（DXGI 与 GDI 路径均通过 `cursor` 通道下发内容寻址 PNG 形状与坐标状态，关闭时自动回退桌面合成；非 Windows 平台返回明确的不支持提示）。`cursor` 通道契约见设计 §10.2.2。不含键鼠输入注入（RD1c 新建 `input/`）、音频、剪贴板、文件传输与自建 TURN 客户端，分期见设计 §10。
 - **构建档裁剪**：仅桌面 Coda Bot 构建档（`product-bot`，排除 Android / iOS）通过 `target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies` 链接本 crate；独立 App（`product-work` / `product-harness` / `product-science`）与移动端不引入本 crate。
 
 ## 常用检查命令

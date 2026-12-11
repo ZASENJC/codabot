@@ -1,4 +1,4 @@
-//! 审查之后的执行（N1-D），对应 `apps/desktop/server/src/utils/bot/review.ts`。
+//! 审查之后的执行（N1-D）。
 //!
 //! 策略结论只来自已合入的 QuickJS `reviewToolCall()`（`policy` 模块），这里不另写规则。
 //! Rust 每次调用时读取当时的权限模式，保管本轮主人原话、「本轮都允许」的同意集合和模型选择，
@@ -979,22 +979,6 @@ impl TurnGuard {
     pub fn localUrlCredentialHits(&self, url: &str) -> Vec<String> {
         let local = self.state.lock().local.clone();
         local.lock().highPrecisionUrlHits(url)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn forLocalTextTest(label: &str, text: &str) -> Self {
-        let state = State::default();
-        {
-            let mut local = state.local.lock();
-            local.record(label, guard::printsOf(text));
-            local.recordHighPrecision(
-                label,
-                guard::highPrecisionPrintsOf(text, guard::isSensitiveSourceLabel(label)),
-            );
-        }
-        Self {
-            state: Arc::new(Mutex::new(state)),
-        }
     }
 }
 

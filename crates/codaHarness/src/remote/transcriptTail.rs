@@ -566,7 +566,7 @@ impl Follow<'_> {
                     self.needRelocate = false;
                     lastRelocate = Instant::now();
                     if let Some(found) = self.relocate().await {
-                        self.term.ctx().setTranscript(Some(found));
+                        tracker::adoptTranscript(self.hub, self.term, Some(found));
                         self.term.resetSessionTitle();
                         return;
                     }

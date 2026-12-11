@@ -1,6 +1,6 @@
 # Coda News 立项与架构设计
 
-> 状态（2026-12-09）：N0 立项定稿（`N-D1`～`N-D12` 已拍板），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`（`575d6940`；线上 Worker 部署与多平台正式安装包验收边界见第 6 节）。
+> 状态（2026-12-10）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`；双平台桌面 GUI 点测待做，N2（签名包按需下载、`"news"` 折叠工具组与 `routine` 早晚报）未开工。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 
 ---
@@ -160,6 +160,8 @@ flowchart TB
 
 由 `apps/desktop/web/src/lib/news.ts` 注入 `@coda/news`：包含设置与模型列表、深浅主题、窗口状态与断点（`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`locale`）、模块可用状态与工程列表（`harnessAvailable`、`harnessProjects`、`activeHarnessDirectory`）、`setHasUnread`、`openExternal`、跨模块动作（`askCoda`、`sendToHarness`、`jumpToAgentTarget`、`openFullPage`、`closeDrawer`）、提示与确认对话（`toast`、`confirmDialog`）和共享 UI 原语（`messageMarkdown`、`actionButton`、`modalDialog`、`popoverPanel`、`dropdownMenu`、`dropdownItem`、`selectBox`、`selectOption`、`textInput`、`toggleSwitch`、`spinnerIcon`、`glowField`、`thinkingOrb`、`newsMark`）。
 
+锐评与译文的默认模型（`defaultModelId`）沿用 Coda 上次所选模型，旧的 `<模型>@<uuid>` 分组模型 ID 经 `resolveModelChoice` 解析到当前条目，解析不到时回落到列表第一项。宿主模型桥 `crates/codaRuntime/src/routes/news/modelBridge.rs` 把内核与网关错误映射为 News 错误：模型已下线返回 `404 MODEL_OFFLINE`、协议不支持返回 `400 ENDPOINT_NOT_SUPPORTED`，网关失败沿用账号网关的统一提示文案并按状态码给出 `UNAUTHORIZED` / `PAYMENT_REQUIRED` / `RATE_LIMITED` 等错误码，未扣费时注明「本次未扣费，可重试」。
+
 ---
 
 ## 6. 分期实施路线（N0 → N1 → N2 → N3）
@@ -167,9 +169,9 @@ flowchart TB
 | 阶段 | 内容 | 完成标准 |
 | --- | --- | --- |
 | **N0** | 立项定稿：本文档与文档索引同步（`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`） | 决策 `N-D1`～`N-D12` 固化并独立提交 |
-| **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | **已完成编码与本机编译检查**：`cargo check --workspace --locked`、`cargo clippy --workspace --locked`（及 `-p coda-news -p coda-runtime --locked`）、`validate:inventory` 通过 |
-| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | **已完成编码与本机静态检查**：TypeScript 校验通过，离线种子/回退链路完备（不部署线上生产） |
-| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | **已完成编码与本机构建检查**：`@coda/news` 与桌面前端 `typecheck` / `build`（含 `--mode web` 隔离验证）全部通过 |
-| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | **已完成编码与静态构建校验**：前端类型检查、`validate:inventory` 与包/宿主构建通过；本地 `apps/news` Worker（Miniflare/workerd + D1）与桌面开发态 `/api/news/*` 端到端联调已在独立临时副本完成（`6eae460a`）；双平台 GUI 点测待后续验证 |
+| **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | 已合入（`v0.2.1`） |
+| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | 已合入（`v0.2.1`），部署与运维见 [`apps/news/readme.md`](../apps/news/readme.md) |
+| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | 已合入（`v0.2.1`），`--mode web` 不打包 `@coda/news` |
+| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | 已合入（`v0.2.1`），本地 Worker 与桌面开发态 `/api/news/*` 端到端已联调；双平台 GUI 点测待做 |
 | **N2** | Ed25519 按需下载签名包（`packNews.ts`、`BundleKind::News`、`lib/newsInstalled.ts`）、设置页三态下载删除、`@coda/bot` `"news"` 折叠工具组与 `routine` 每日早晚报 | 模块可按需下载/关闭/删除，Coda Bot 与对外 MCP 可安全调用 `"news"` 工具 |
 | **N3** | 跨设备同步、Android 轻量阅读、更多频道扩展与独立 App 必要性评估 | 待 N2 稳定后单独立项评估 |

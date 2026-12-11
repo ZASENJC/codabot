@@ -7,7 +7,7 @@
 | 文件 | 说明 |
 | --- | --- |
 | `src/generated.rs` | 由 [`packages/contracts/scripts/exportContracts.ts`](../../packages/contracts/scripts/exportContracts.ts) 导出 Draft-07 JSON Schema 后经 `cargo typify --no-builder` 生成，**严禁手改** |
-| `src/lib.rs` | 公开导出 `HostCall`、`HostReply`、`KernelEvent`、`KernelContent`、`SessionHeader`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV2`、`ApiInventory` 等核心契约类型 |
+| `src/lib.rs` | `pub use generated::*` 重新导出全部生成类型（如 `HostCall`、`HostReply`、`KernelEvent`、`KernelContent`、`SessionHeader`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV2`、`ApiInventory`），另含可选 `metadata` 的反序列化辅助 |
 
 ## 使用与同步边界
 

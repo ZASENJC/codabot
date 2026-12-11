@@ -1,5 +1,4 @@
 //! 配对密码学原语：随机令牌/配对码、常量时间比较、RFC 7914 scrypt + HMAC-SHA256 手工配对验证。
-//! 参数与推导完全对照 `apps/desktop/server/src/utils/mobileLink/directTls.ts` 与 `index.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};

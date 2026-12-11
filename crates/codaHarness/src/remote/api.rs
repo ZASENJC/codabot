@@ -302,6 +302,10 @@ pub struct TerminalView {
     /// 与 `workDir` 同一条记录里的 git 分支（Codex 只在会话开头记录，可能缺省）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workBranch: Option<String>,
+    /// CLI Agent 当前所在的会话 id（Claude Code / `agy` 已定位到的会话记录）：`/clear`、`/new`、`/resume` 换会话后随之变化，
+    /// 前端据此重读中栏会话索引（设计 harnessTermViewDesign §6.2）；尚未定位时缺省。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agentSessionId: Option<String>,
     pub agent: AgentView,
     pub control: ControlView,
     pub openedBy: OpenedBy,

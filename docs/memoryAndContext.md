@@ -13,7 +13,7 @@
 | 层 | 做法 | 触发 | 是否调用模型 |
 |---|---|---|---|
 | 0 入口限流 | 单次工具输出设上限：bot 与 Harness 的 `bash`（含 `bashOutput`）只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
-| 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/projection.rs`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
+| 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/{projection.rs,pruning.rs}`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
 | 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
 
 - 窗口减去预留 16,384 token 的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主 `shouldCompactEarly()` 判断后调用内核 `compact`。
@@ -40,23 +40,24 @@
 | Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶与 S 级锁定条目进它的提示词，其余按需检索（可跨会话/跨工作区检索） |
 | Harness 工程工作区 | `workspace:<wsId>` | 该工程内的对话 | L0 摘要与 S 级锁定条目注入 `<workspace_memory>`，档案存 `<工程>/.memory/MEMORY.md`（Git 仓库自动写入公共 `$GIT_COMMON_DIR/info/exclude` 不追踪），可与 Coda Bot 双向跨工作区/跨会话检索 |
 | Science 论文工作区 | `science:workspace`（独立库 `<论文工作区>/.coda/science/memories/`） | 仅该论文工作区自身 | L0 摘要与 S 级结论注入单聊与圆桌 `<science_workspace_memory>`，档案与技能隔离存 `<论文工作区>/.coda/science/memories/{MEMORY.md,skill/}`；本机磁盘用 WAL，位于 Windows 网络共享 / WSL 时两库经 `coda_core::storage::UncSqliteShare` 换用对应 VFS + `DELETE` 日志并由 `MemoryStore::lock()` 串行；打不开时将原因写入提示而非静默移除 `memory` 工具；**与 Harness `.memory/`、个人记忆库及其他论文工作区物理隔离** |
-| 群聊 | `room:<群聊会话文件>` | 群里的主持与成员 | 群内按需检索；成员单聊时也能查自己所在的群 |
+| 群聊 | `room:<群聊会话文件>` | 群成员（含群聊例行任务回合） | 群成员回合带本群置顶快照，其余群内按需检索；成员单聊时也能查自己所在的群 |
 | 人设 | `persona.md` + 名字 | 主人在设置里改 | 所有会话，只读 |
 
-- 写入作用域由宿主按场景决定（`packages/bot`，与 `toolsForSender()` 同一种做法），模型只能在允许的范围里选：主人单聊可写 `owner` 与自己；群聊主持可写 `owner` 与本群；成员在群里的回合可写本群与自己；其他 Coda 转达、例行任务只能写自己。
+- 写入作用域由宿主按场景决定（`packages/bot`，与 `toolsForSender()` 同一种做法），模型只能在允许的范围里选：主人单聊可写 `owner` 与自己；成员在群里的回合（含群聊例行任务）可写本群与自己；其他 Coda 转达、例行任务只能写自己；外部连接器回合一律不写主记忆库。
 - 每条记忆记下说话人、写入者、来源会话与生效时间。矛盾的事实必须按 id 更新或标记失效，不按相似度自动覆盖；失效的条目保留，可追溯。
 - 检索默认查 `owner ∪ 自己 ∪ 所在的群`，每次最多 8 条、合计 2000 字，通过 `memory` 工具按需调用，不每轮自动注入（不打乱缓存，也不额外花钱）。
 
 ## APP 内群聊不串台
 
-- 成员在群里发言的那一回合，跑在“（成员，群）”专属的线程会话里（`.agent/sessions/groups/<群>/<成员>`，不出现在卡牌栏），上下文只有它在这个群里的往来、主持交来的消息和它自己的记忆，不带它和主人的单聊。
-- 回合结束后，成员的单聊里插入一条报告：在哪个群被叫到、请求要点、回复要点。单聊正忙时在内存里排队，空闲后写入。
-- 主人在单聊里让它看群里的内容时，它用 `readBotChat` 读这个群（含成员回复），可以翻页。
-- 删除群聊或成员时，一并删除对应的线程会话。
+群聊没有主持，群主文件 `<group>.jsonl` 是唯一事实源，机制详见 [`botGroupChatDesign.md`](./botGroupChatDesign.md) §4.3。
+
+- 成员在群里发言的那一回合是纯内存回合（`History::newMemory`，不另建成员私有线程会话），上下文只有群主文件最近 20–30 条锚定窗口、滚动群纪要（`codaGroupSummary`）、`owner` 与 `room` 置顶快照和它自己的记忆，不带它和主人的单聊；工具执行后的下一步实时注入新的群消息。
+- 群里的发言不再向成员单聊写报告；主人在单聊里让它看群里的内容时，它用 `readBotChat` 读这个群（含成员回复），可以翻页。
+- 旧版 `.agent/sessions/groups/<群>/<成员>` 线程与 `codaGroupReport` 只读展示；删除群聊或成员时一并清理。旁路提取跳过带 `tainted` 的群消息与旧线程。
 
 ## 工具按组展开
 
-- 常用工具常驻；媒体生成、音乐、FFmpeg、浏览器、科研（`science`）、协作空间（`workspace`）、远程 VPS（`harnessRemote`）这 7 组按组折叠，模型用 `loadTools` 展开（原「素材」组已随全局素材库移除）。展开记在会话里，本会话之后一直保留，保证缓存稳定。
+- 常用工具常驻；媒体生成、音乐、FFmpeg、浏览器、科研（`science`）、协作空间（`workspace`）、远程 VPS（`harnessRemote`）这 7 组按组折叠，模型用 `loadTools` 展开。展开记在会话里，本会话之后一直保留，保证缓存稳定。
 - 系统提示词与工具集合无关；展开只改变请求里的工具定义，但工具定义位于请求开头，变化一次仍会让那次请求的缓存失效，所以每组只展开一次、不收起。
 
 ## 自动整理记忆
@@ -79,10 +80,10 @@
 
 ## 向量检索
 
-- 默认关闭：主人在「设置 → 记忆」选了专用向量检索模型才启用（应用设置 `settings.memory.embeddingModelId`，向后兼容 `personalization.embeddingModelId`），选项是当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。未选模型时高低熵分层、周期整理与跨会话检索均以 SQLite FTS5 完整运行。
+- 默认关闭：主人在「设置 → 记忆」选了专用向量检索模型才启用（应用设置 `settings.memory.embeddingModelId`，向后兼容 `personalization.embeddingModelId`），选项来自自定义供应商里类型为“向量”的模型（线上网关 MVP 暂未开放账号向量模型，设置页只列离线自定义向量模型）。未选模型时高低熵分层、周期整理与跨会话检索均以 SQLite FTS5 完整运行。
 - 向量模型按名称识别（`@coda/providers/compat` 的 `isEmbeddingModelId`：含 `embed`，或 `bge-`、`gte-`、`e5-`、`voyage-` 开头，不含 `rerank`），不进聊天模型列表；自定义供应商获取模型列表时自动标成“向量”类型，也可以手动改。在线模型目录未单独标注向量类型时按名称识别，返回显式类型时优先使用目录字段。
-- 在线网关 `POST /v1/embeddings`：客户端经该接口（鉴权同其他 `/v1`）发送文本输入与 `float` 编码，并在本机校验返回条数、下标与维度。
-- 客户端（桌面与 Android 统一在 `crates/codaRuntime/src/memory/`）：账号模型经网关调用（带 `request_id`），自定义供应商直接请求它的 `/v1/embeddings`（不带 `request_id`），都禁止重定向；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
+- 在线网关 `POST /v1/embeddings`：MVP 暂未开放；旧设置里残留的账号向量模型在宿主固定返回不可用（`501`），检索降级为关键词并在 `degraded` 说明原因，开放后恢复经该接口调用。
+- 客户端（桌面与 Android 统一在 `crates/codaRuntime/src/memory/`，模型绑定在 `src/model/embedding.rs`）：自定义供应商直接请求它的 `/v1/embeddings`（仅本机主人可用，禁止重定向）；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
 - 后台补齐：新增或更新记忆、检索、打开设置页时触发，每批 32 条、单次最多 20 批，同一时间只跑一个；失败后一分钟内不再请求。条目在请求向量期间被删除或失效时跳过。
 - 检索：`memory` 工具的 `search` 有查询词且选了模型时，查询词先生成向量（最多等 8 秒），与记忆库里同一模型的向量逐条算余弦（低于 0.2 的不算），关键词与向量各取前 20 名按 RRF（k = 60）融合，再按条数与字数上限返回，结果带 `retrieval: "hybrid"`。没选模型、模型不可用或超时时只用关键词（`retrieval: "keyword"`），并在 `degraded` 里说明原因，不阻塞对话。`add` 返回的相近旧条目、压缩时整理的候选仍只用关键词。
 - 模型的语言能力决定效果：实测本机 LM Studio 的 `nomic-embed-text-v1.5`（英文模型）对英文的近义查询有效（“pet” 找到养狗的记忆、“package manager” 找到 bun），中文与跨语言查询基本无效；中文记忆建议选 bge-m3 这类多语言模型。
@@ -92,11 +93,11 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | 1 | 压缩：入口限流、旧工具输出裁剪、摘要触发 | 已实现 |
-| 2 | 群聊回合隔离与单聊报告 | 已实现 |
+| 2 | 群聊成员回合隔离（无主持实时共享房间） | 已实现 |
 | 3 | 记忆库与 `memory` 工具升级、置顶上限 | 已实现（「设置 → 记忆 → 记忆库总览」与会话详情「记忆」Tab 支持查看、星标锁定、编辑与删除） |
 | 4 | 工具按组展开 | 已实现（仅 Coda 会话；Work 以工作台与生成为主，保持全部工具常驻） |
 | 5 | 压缩时自动整理记忆 | 已实现（支持 S/A/B 四档分流） |
-| 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
+| 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 目前只接本机离线自定义向量供应商，线上账号向量模型待网关开放） |
 | 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
 | 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已合入 `dev`（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
 | 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已合入 `dev`（`extractionCursors`、`memory/{secret.rs,slice.rs,sidecar/}`、`desktop/execution/sidecar.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 与污点/远程联调过滤均已落地） |
@@ -104,7 +105,7 @@
 ### 实现位置
 
 - 压缩与回合上下文：`crates/codaRuntime/src/context/` 与 `crates/codaRuntime/src/turn/`（旧工具输出裁剪、窗口阈值判断与回合内 `codacli` 压缩回调；裁剪边界与工具组展开状态记在会话分支上）。
-- 群聊线程：`crates/codaRuntime/src/desktop/direct.rs`、`turn/background.rs` 与 `registry/groupBus.rs`，群聊主持交来的回合使用独立线程会话。
+- 群聊成员回合：`crates/codaRuntime/src/groupRoom/`（`worker.rs` 纯内存成员回合、`writer.rs` 单写者、锚定窗口与滚动群纪要）与 `history/roomMessage.rs`。
 - 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
-- 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
+- 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/tools.rs` 与 `src/tools/groups.rs`（`loadTools`）。
 - 自动整理与旁路提取：`packages/bot/src/memory.ts`（提示词与解析）、`crates/codaRuntime/src/memory/{extraction.rs,secret.rs,slice.rs,sidecar/}` 与 `crates/codaRuntime/src/desktop/{memory.rs,execution/sidecar.rs}`（压缩成功后后台提炼 + 旁路空闲/回合阈值提取，记忆关闭/清空或目标 Coda 已删除时放弃写入并失效待执行旁路槽位）。

@@ -6,11 +6,11 @@
 
 | 入口 | 职责 |
 | --- | --- |
-| `@coda/identity/types` | 通用身份、租户标识、在线权益目录元数据与会话存储接口类型 |
+| `@coda/identity/types` | 通用身份、租户标识、在线权益目录元数据（含文本线协议 `TextWireProtocol`：OpenAI 系列、`anthropic-messages`、`google-generative-ai`，以及 `isPrimary`、`endpointConstrained`）与会话存储接口类型 |
 | `@coda/identity/service` | 本站会话令牌摘要核验（`identityTokenHash`） |
 | `@coda/identity/express` | Express 的 HttpOnly Cookie、固定 Origin 校验与鉴权中间件；普通鉴权失败只返回 401，清 Cookie 仅发生在显式退出 |
 | `@coda/identity/client` | 读取当前身份与退出的浏览器客户端，不依赖 Vue，不保存令牌 |
-| `@coda/identity/oidc` | OIDC 客户端、`ES256` JWT 验签、PKCE、JWKS 读取与禁重定向/防私网 SSRF 的 `createSafeOutboundFetch` |
+| `@coda/identity/oidc` | OIDC 客户端、`ES256` JWT 验签、PKCE、JWKS 读取与禁重定向/防私网 SSRF 的 `createSafeOutboundFetch`；用户资料的 `email`、`email_verified`、`preferred_username`、`name` 均可缺省或为 `null`（站点账号可无邮箱） |
 
 ## 边界说明
 

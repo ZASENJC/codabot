@@ -51,6 +51,8 @@ export function registerExternalLinks(): () => void {
     if (event.defaultPrevented || event.button !== 0 || event.altKey) return;
     const hit = findExternalLink(event);
     if (!hit) return;
+    // 可编辑区（TipTap 等编辑器）里单击链接是为了放光标改文字，只有 ⌘/Ctrl 点击才外开。
+    if (hit.anchor.isContentEditable && !event.metaKey && !event.ctrlKey) return;
     event.preventDefault();
     if (event.detail > 0 && selectionIntersects(hit.anchor)) return;
     openExternalUrl(hit.url.href);

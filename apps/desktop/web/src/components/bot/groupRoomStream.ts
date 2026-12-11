@@ -315,7 +315,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         const tool = event.tool as AgentToolCall | undefined;
         if (tool?.id) {
           const existingIdx = m.tools.findIndex(t => t.id === tool.id);
-          if (existingIdx >= 0) m.tools.splice(existingIdx, 1, tool);
+          if (existingIdx >= 0) m.tools.splice(existingIdx, 1, { ...m.tools[existingIdx]!, ...tool });
           else m.tools.push(tool);
         }
         syncDockActivity();

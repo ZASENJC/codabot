@@ -1502,7 +1502,6 @@ dependencies = [
  "coda-contracts",
  "coda-core",
  "crc32fast",
- "dunce",
  "flate2",
  "icu_normalizer",
  "jsonschema",

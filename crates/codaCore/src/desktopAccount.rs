@@ -1251,7 +1251,7 @@ impl DesktopAccountAuthority {
         })
     }
 
-    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the 3 fixed tenants.
+    /// Fetch public SSO sites list with 60s cache and 15s failure cooldown, falling back to the `coda` tenant only.
     pub async fn resolveSsoSites(&self) -> Vec<DesktopSiteEntry> {
         let now = nowMillis();
         {
@@ -4324,9 +4324,6 @@ struct RawSsoMetaSite {
     tenant: Tenant,
     #[serde(default)]
     label: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4341,9 +4338,6 @@ struct RawSsoMeta {
     #[serde(default)]
     issuer: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    gatewayOrigin: Option<String>,
-    #[serde(default)]
     sites: Vec<RawSsoMetaSite>,
     #[serde(default)]
     relay: Option<RawSsoMetaRelay>,
@@ -4351,9 +4345,6 @@ struct RawSsoMeta {
 
 #[derive(Deserialize)]
 struct RawCodaModelExtension {
-    #[serde(default)]
-    #[allow(dead_code)]
-    id: Option<String>,
     #[serde(default)]
     upstreamModelId: Option<String>,
     #[serde(default)]

@@ -1648,6 +1648,7 @@ async function submitToolApproval(tool: ScienceToolCall, choice: string) {
   const approval = tool.approval;
   if (!approval || approval.submitting || !activeSessionId.value) return;
   approval.submitting = choice;
+  // 同一工具调用可能紧接着推来第二张卡（如浏览器外传确认，toolCallId 相同），只清掉本次作答的这张。
   try {
     await answerScienceChatApproval({
       directory: props.directory,
@@ -1655,14 +1656,14 @@ async function submitToolApproval(tool: ScienceToolCall, choice: string) {
       toolCallId: approval.toolCallId,
       answer: choice,
     });
-    if (tool.approval?.toolCallId === approval.toolCallId) {
+    if (tool.approval === approval) {
       tool.approval = undefined;
       tool.status = choice === "拒绝" ? "error" : "running";
       singleStreamPhase.value = choice === "拒绝" ? "thinking" : "tool";
     }
   } catch (error) {
     toast.error(scienceErrorMessage(error, "提交工具授权失败"));
-    if (tool.approval?.toolCallId === approval.toolCallId) {
+    if (tool.approval === approval) {
       tool.approval = undefined;
       tool.status = "error";
     }

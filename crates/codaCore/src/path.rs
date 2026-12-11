@@ -2,9 +2,11 @@
 
 use std::{
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Component;
 #[cfg(windows)]
 use std::path::Prefix;
 

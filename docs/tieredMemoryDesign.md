@@ -1,17 +1,15 @@
-# Coda Bot 分层记忆、周期整理与遗忘系统立项设计
+# Coda Bot 分层记忆、周期整理与遗忘系统设计
 
-> 状态（2026-12-09）：
-> - **M0–M3（已落地）**：M0 立项定稿（决策 `M-D1`～`M-D9`）；M1–M3 全链路代码已在 `dev` 落地，落地时（2026-12-04）通过全仓 `typecheck`、`frontendApi.json`（当时 326 条路由）校验、Web 构建、`cargo check --workspace`、`cargo clippy` 及本机原生宿主端到端链路实测；连接真实在线网关向量模型与线上大模型长周期睡眠整理效果随日常使用持续观察。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
-> - **M4（M4a 与 M4b 均已合入 `dev` · 2026-12-08）**：在保留 M1–M3 双库分层、混合检索、遗忘曲线与每周大模型 `Memory → SKILL.md` 蒸馏的基础上，新增 **「主对话 / 旁路提取 / 周期整理」三脑分工** 设计（决策 `M-D10`～`M-D14`，见 §4.4、§6.1 与 §7 `M4a–M4b`）；第一轮独立评审与第二轮源码复核的处理记录、维护者拍板结论见 §8。设计已于 2026-12-07 合入 `dev`（`d1f0fe94`）；M4a 与 M4b 已随 `6b63d369`（`merge(core4)`）合入 `dev` 并完成后续旁路密钥/事务/污点加固。
-> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、旁路轻量决策提取、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一立项设计文档。
+> 状态：M1–M3 与 M4（M4a 压缩提取分流与降级、M4b 旁路提取 `SidecarExtractor`）均已合入 `dev`；真实在线网关向量模型、长周期睡眠整理与旁路提取效果随日常使用观察（§7）。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
+> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、旁路轻量决策提取、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一设计文档。
 
 ---
 
-## 1. 立项背景与已拍板决策（M0）
+## 1. 背景与关键决策
 
-### 1.1 立项前记忆体系的痛点（M1–M3 已解决）
+### 1.1 改造前的短板（M1–M3 已解决）
 
-立项前的记忆系统（`crates/codaRuntime/src/memory/`）虽已完成单库 SQLite FTS5、基础向量混合检索与上下文压缩顺带提取，但在长期重度使用下存在五处明显短板：
+改造前的记忆系统（`crates/codaRuntime/src/memory/`）虽已完成单库 SQLite FTS5、基础向量混合检索与上下文压缩顺带提取，但在长期重度使用下存在五处明显短板：
 
 1. **高低熵不分流、条目完全平权**：缺少量化的信息价值定级与时间衰减，几个月前随口提过一次的边缘情境与反复依赖的核心约束在检索时同权竞争，随时间推移产生上下文干扰（Context Pollution）。
 2. **黑盒不可见、缺少独立配置入口**：记忆开关与向量模型挤在「设置 → 个性化」中，无专用记忆整理模型选择，也无法在界面查看、编辑或锁定 SQLite 中的记忆条目。
@@ -27,7 +25,7 @@
 - **Magpie（`yetone/magpie` 记忆模块）**：借鉴其按认知性质划分记忆 `kind`（陈述性 `rule / preference / fact`、程序性 `procedure`、情景性 `episode`）、强制记录证据锚点 `why`（用户何时、如何表达），以及后台静默蒸馏合并（Dream / Distill Sweep）。
 - **MemoryBank / Letta（Sleep-Time Compute）**：借鉴艾宾浩斯指数遗忘曲线与检索命中强化机制（越用半衰期越长，长期未用自然淡出，高频命中的低熵记忆逆向晋升为长期记忆）。
 
-### 1.3 M0 已拍板关键决策（2026-12-04）
+### 1.3 关键决策
 
 | 编号 | 议题 | 已定方案 | 落实章节 |
 | --- | --- | --- | --- |
@@ -220,14 +218,14 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 
 ---
 
-### 4.4 旁路提取器（`SidecarExtractor` · M4 立项设计，已按评审修订）
+### 4.4 旁路提取器（`SidecarExtractor`，M4）
 
-**要解决的问题（已对照源码核实）**：
+**要解决的问题**：
 
 - 主模型 `memory` 工具指引（`crates/codaRuntime/src/memory/toolDescriptor.json` 的 `promptGuidelines`）只要求按需 `search`、写入前先查重，不要求主动记录对话中自然流露的隐式偏好与事实；
-- 隐式提取目前只有一条路径：`desktop/execution/output.rs` 在 `CompactEvent::Saved`（压缩摘要**保存之后**）调用 `desktop/memory.rs` 的 `afterCompaction`，用主会话模型对摘要提取一次（超时 60 s、输出上限 `min(模型上限, 1200)` Token）。短会话从不压缩，也就从不提取。
+- M4 之前隐式提取只有压缩提取一条路径：`desktop/execution/output.rs` 在 `CompactEvent::Saved`（压缩摘要**保存之后**）调用 `desktop/memory.rs` 的 `afterCompaction`，对摘要提取一次（超时 60 s、输出上限 `min(模型上限, 1200)` Token）。短会话从不压缩，也就从不提取。
 
-M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或攒满回合后，用独立的提取模型对游标之后的原文切片做一次提取。旁路**复用**现有 `buildMemoryExtraction`（`packages/bot/src/memory.ts`）→ `prepareExtraction` → `applyExtraction`（`crates/codaRuntime/src/memory/extraction.rs`）链路，只把输入从压缩摘要换成原文切片，并给 `applyExtraction` 加模式参数（现行 / 降级 / 旁路，见 §4.4.3）与区分 `Applied` / `Skipped` 的返回值，不新建平行实现。
+M4 不改 M1–M3 的已有语义，只补一条旁路（`crates/codaRuntime/src/memory/sidecar/`）：会话空闲或攒满回合后，用独立的提取模型对游标之后的原文切片做一次提取。旁路复用 `buildMemoryExtraction`（`packages/bot/src/memory.ts`）→ `prepareExtraction` → `applyExtraction`（`crates/codaRuntime/src/memory/extraction.rs`）链路，只把输入从压缩摘要换成原文切片（`memory/slice.rs`），`applyExtraction` 带模式参数（现行 / 降级 / 旁路，见 §4.4.3）并返回区分 `Applied` / `Skipped` 的结果，不另建平行实现。
 
 #### 4.4.1 权限矩阵
 
@@ -243,26 +241,26 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 
 降级只看本次实际绑定的模型：压缩提取按 `extractorModelId` 绑定时降级；`extractorModelId` 留空、或按 §4.4.4 回退主会话模型时保持现行语义（降级的理由是较弱的提取模型不应产生 S 级，回退到主会话模型时该理由不成立）。
 
-回归红线：压缩提取以现行模式调用时，行为必须与现有代码一致（S 级语义、条数与字数上限、`shown` 白名单、租约与 `generation` 校验、60 s / 1200 Token 都不变）；以降级模式调用时只多出 §4.4.3 第 3、4 道校验，其余同上。`applyExtraction` 返回值改为 `ExtractionOutcome` 后，压缩提取调用方只记录 `Skipped` 原因，不改行为。
+回归红线：压缩提取以现行模式调用时，行为与 M1–M3 一致（S 级语义、条数与字数上限、`shown` 白名单、租约与 `generation` 校验、60 s / 1200 Token 都不变）；以降级模式调用时只多出 §4.4.3 第 3、4 道校验，其余同上。压缩提取调用方对 `Skipped` 只记录原因，不改行为。
 
 #### 4.4.2 触发、游标与防双写
 
 1. **显式同步 + 隐式异步双通道（`M-D11`）**：
    - 用户当面提出「记住 / 别再犯 / 忘掉 / 改称呼」时，仍由主对话模型同步调用 `memory` 工具，落盘后再回复确认；
    - 日常对话中自然流露的偏好、项目事实、近期背景与改口信息，交给旁路在后台提取，主回复不受影响。
-2. **登记**：只有 `OutputHost.extraction` 已装配（`desktop/execution.rs` 中 `resource.memory` 有值）的主人交互回合，在回合结束时登记为待提取；不满足 §4.4.4 启用范围的回合不登记。回合中出现过污点（`approval` 回合状态 `tainted`，见 `approval/guard.rs` 的污点来源；含由 `InitialTurnGuard::remoteOrigin()` 从第一步起带污点的远程联调来信回合，登记时以审批护栏状态与分支内工具结果扫描取或）时，该回合不进旁路，并把游标直接推到该回合末尾（该回合之前尚未提取的回合随之放弃，由压缩提取兜底；已拍板接受）。登记之外，切片构建时按分支内工具结果行再判一次污点（与审批护栏同一判定 `approval::remoteTaintedRow`），读过污点来源的回合整轮丢弃、不进切片也不作前文锚点，覆盖功能关闭期间未登记、或污点推进因失效未执行的回合。会话目标续跑轮（`sessionGoal`）与分叉子回合（`subagentFork`）按各自立项不装配 `OutputHost.extraction`，自然不登记、不计入回合阈值。
+2. **登记**：只有 `OutputHost.extraction` 已装配（`desktop/execution.rs` 中 `resource.memory` 有值）的主人交互回合，在回合结束时登记为待提取；不满足 §4.4.4 启用范围的回合不登记。回合中出现过污点（`approval` 回合状态 `tainted`，见 `approval/guard.rs` 的污点来源；含由 `InitialTurnGuard::remoteOrigin()` 从第一步起带污点的远程联调来信回合，登记时以审批护栏状态与分支内工具结果扫描取或）时，该回合不进旁路，并把游标直接推到该回合末尾（该回合之前尚未提取的回合随之放弃，由压缩提取兜底）。登记之外，切片构建时按分支内工具结果行再判一次污点（与审批护栏同一判定 `approval::remoteTaintedRow`），读过污点来源的回合整轮丢弃、不进切片也不作前文锚点，覆盖功能关闭期间未登记、或污点推进因失效未执行的回合。会话目标续跑轮（`sessionGoal`）与分叉子回合（`subagentFork`）按各自设计不装配 `OutputHost.extraction`，自然不登记、不计入回合阈值。
 3. **单一触发（`M-D12`）**：回合结束后若未提取回合数达到 6 立即触发；否则为该会话（重新）设一个 3 分钟空闲延时，期间有新回合开始即取消，到点触发。两项参数首期固定，不开放设置项。同一会话单飞，运行中到达的新回合留给下一批。**不设**「切换会话」与「关闭窗口前收尾」触发：页面断开后回复照常继续，进程退出时未执行的批次直接丢弃，游标未推进，下次触发时自然补上（受切片上限约束只取最近内容）。
 4. **游标（`extractionCursors`，见 §3.3）**：
    - 不放在 `sessionDigests`：该表虽以 `botFile` 为主键，实际按作用域成行（`store.rs` 的 `markDirtyForScope` 把 `workspace:*` 整个工作区写成一行，`owner` 与 `science:workspace` 分别写成 `__shared__` 与 `__science__`），Harness 同一工作区多个会话共用一行必然串位；
    - 每次只读当前分支 `(leafId, 当前叶子]` 的消息；`leafId` 不在当前分支祖先链上（切分支、重发）时重置为当前叶子，本次不提取；删消息只把消息与关联行改写为占位（`history/work/delete.rs`），不影响游标，占位行不进切片；首次启用（无行）从启用后的第一个回合开始，不回扫历史；
-   - **推进条件**：只有 `applyExtraction` 返回 `Applied(n)`（含 `n = 0`：模型判为噪音输出空数组、各条均被校验丢弃）或本地预过滤直接跳过时，才推进到本批末尾叶子；模型调用失败（超时、非法 JSON、模型报错）、按 §4.4.4 跳过、以及 `applyExtraction` 返回 `Skipped(reason)`（存储实例已切换、记忆已关闭、`generation` 变化、工作区写租约失效、库未打开）都不推进，只记录最近一次失败或跳过原因，等下一次触发。现行 `applyExtraction` 在这些情况下返回 `Ok(0)`，与「成功但无变更」无法区分，据此推进会把未落盘的批次误判为已提取，因此返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`（M4a 随降级模式一并改签名）；旁路批次的游标经 `applyExtractionWithVectors` 的 `cursor` 参数与本批记忆写入在同一 `memory.db` 事务内提交（零条变更同样提交游标），提交前在状态锁内核对会话 epoch（与 `invalidateAll` / `invalidateScopes` 同一把锁），删会话、清库、关闭旁路或有污点回合登记导致会话已失效时整批回滚、记忆与游标都不写（返回 `Skipped(GenerationChanged)`，本批静默结束），返回 `Applied` 即游标已推进，不存在记忆已写而游标未动、下批重复提取同一切片的窗口；
+   - **推进条件**：只有 `applyExtraction` 返回 `Applied(n)`（含 `n = 0`：模型判为噪音输出空数组、各条均被校验丢弃）或本地预过滤直接跳过时，才推进到本批末尾叶子；模型调用失败（超时、非法 JSON、模型报错）、按 §4.4.4 跳过、以及 `applyExtraction` 返回 `Skipped(reason)`（存储实例已切换、记忆已关闭、`generation` 变化、工作区写租约失效、库未打开）都不推进，只记录最近一次失败或跳过原因，等下一次触发（这些情况若与「成功但无变更」混为一谈，会把未落盘的批次误判为已提取，所以返回值是 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`）；旁路批次的游标经 `applyExtractionWithVectors` 的 `cursor` 参数与本批记忆写入在同一 `memory.db` 事务内提交（零条变更同样提交游标），提交前在状态锁内核对会话 epoch（与 `invalidateAll` / `invalidateScopes` 同一把锁），删会话、清库、关闭旁路或有污点回合登记导致会话已失效时整批回滚、记忆与游标都不写（返回 `Skipped(GenerationChanged)`，本批静默结束），返回 `Applied` 即游标已推进，不存在记忆已写而游标未动、下批重复提取同一切片的窗口；
    - **清理**：Bot 会话删除时，`DELETE /api/bot/remove` 经 `store.rs` 的 `removeBotScopesOnly` 在删除 `sessionDigests` 行的同一事务内删除对应游标行；Harness 没有删除会话的路由（`management/mod.rs` 的 `/api/agent/*` 只有 `archive` 归档标记，会话文件保留），不在路由里清游标；清空记忆库时整表清空；会话文件已不存在的孤儿行（磁盘上被删的 Harness 会话、工程移动后的旧路径等）由 `MemoryConsolidator` 每次运行时顺带清理。
 5. **本地预过滤**：切片只取用户原话与助手最终正文，丢弃思维链、工具调用参数与**全部工具结果**（网页、命令、远端终端输出都不进切片）、图片与长代码块；读过污点来源工具结果的回合，其用户原话与助手正文一并丢弃；并过滤 `codaGoalRound` 标注的续跑用户消息（宿主生成的续跑提示）及标注行本身，续跑轮的助手正文同样不进切片（续跑轮由工具驱动、旁路不登记，拿不到其污点状态）；转达（`codaRelay`）与远程联调来信（`codaLinkMessage`）标注的用户消息连同该轮助手正文同样整轮过滤，也不作前文锚点；被过滤内容不占 2500 字预算；整批只剩极短确认词（如“好 / 嗯 / 收到”）时不调模型，直接推进游标。
 6. **防双写**：
    - **切片标记（主防线）**：某回合含主模型成功执行的 `memory`（`add` / `update` / `invalidate` / `save` / `nickname`）结果时，在切片中附注 `[该回合已由主模型同步写入记忆：<摘要>]`，要求跳过已覆盖事项；
-   - **向量新颖度拦截（M4b 新增，现行提取路径没有）**：现行 `≥ 0.92` 拦截只存在于工具 `add`（`memory/tool.rs` 约 376–381 行），依赖锁外先算好的探测向量；`applyExtraction` 的 `add` 直接调 `store::addWithMeta`，没有新颖度检查。旁路在解析出 `operations` 后、调用 `applyExtraction` 前，于锁外为每条 `add` 内容算向量，`applyExtraction` 加锁后用 `search::maxSimilarityInScope` 在同作用域比对，`≥ 0.92` 即丢弃该条（不强化旧条，避免误判推高命中）；未配置向量模型或向量模型与当前设置不一致时跳过这一道；
-   - **无向量时**：只有 `store::addWithMeta` 现有的同作用域原文完全相同去重，不存在「FTS5 高重叠检测」，M4 也不新增。
-7. **并发与丢失更新**：沿用两段式锁（`prepareExtraction` 在同一临界区取候选与 `generation` → 释放锁发请求 → `applyExtraction` 重新加锁校验 `generation`、`shown` 与工作区租约）。`generation` 只在改设置、清库时递增，防不住同一条目被并发修改，因此旁路模式下候选快照额外记录每条的 `updatedAt`，`update` / `invalidate` 落盘前比对，不一致即丢弃该条。已核实：高熵 `update` 本就写时复制（`store::updateWithMeta` 新建行，旧行写 `invalidAt` 与 `supersededBy`），主模型改过的旧 ID 已失效，旁路再改会因查不到有效行被跳过；需要这道比对的是原地修改的路径——`.memory/MEMORY.md` 双向同步与界面编辑（`memory/archive.rs` 原地 `update memories set content`）以及临时库 `ephemeral::updateContent`。检索命中也会刷新临时条目的 `updatedAt`，少数批次会因此保守丢弃，可以接受。
+   - **向量新颖度拦截（仅旁路）**：工具 `add`（`memory/tool.rs`）本有锁外探测向量的 `≥ 0.92` 拦截，压缩提取的 `add` 直接调 `store::addWithMeta`、没有这道检查。旁路在解析出 `operations` 后、调用 `applyExtraction` 前，于锁外为每条 `add` 内容算向量，`applyExtraction` 加锁后用 `search::maxSimilarityInScope` 在同作用域比对，`≥ 0.92` 即丢弃该条（不强化旧条，避免误判推高命中）；未配置向量模型或向量模型与当前设置不一致时跳过这一道；
+   - **无向量时**：只有 `store::addWithMeta` 的同作用域原文完全相同去重，不做「FTS5 高重叠检测」。
+7. **并发与丢失更新**：沿用两段式锁（`prepareExtraction` 在同一临界区取候选与 `generation` → 释放锁发请求 → `applyExtraction` 重新加锁校验 `generation`、`shown` 与工作区租约）。`generation` 只在改设置、清库时递增，防不住同一条目被并发修改，因此旁路模式下候选快照额外记录每条的 `updatedAt`，`update` / `invalidate` 落盘前比对，不一致即丢弃该条。高熵 `update` 本就写时复制（`store::updateWithMeta` 新建行，旧行写 `invalidAt` 与 `supersededBy`），主模型改过的旧 ID 已失效，旁路再改会因查不到有效行被跳过；需要这道比对的是原地修改的路径——`.memory/MEMORY.md` 双向同步与界面编辑（`memory/archive.rs` 原地 `update memories set content`）以及临时库 `ephemeral::updateContent`。检索命中也会刷新临时条目的 `updatedAt`，少数批次会因此保守丢弃，可以接受。
 8. **超时与上限**：旁路单次超时由压缩提取的 60 s 改为 **25 s**，输出上限由 `min(模型上限, 1200)` 改为 **`min(模型上限, 512)`** Token；压缩提取保持 60 s / 1200 不变。25 s 只覆盖提取模型推理与锁外向量探测，落盘（不可取消的阻塞写入）在超时之外完成，避免写入已提交却按超时处理。
 
 #### 4.4.3 输入输出契约与 Rust 校验
@@ -279,7 +277,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
   4. 指向 S 条目的 `update` / `invalidate` 丢弃——新增（`Restricted`、`Sidecar`）；
   5. 候选 `updatedAt` 不一致的 `update` / `invalidate` 丢弃——新增（`Sidecar`）；
   6. 向量新颖度 `≥ 0.92` 的 `add` 丢弃——新增（`Sidecar`）；
-  7. 密钥拦截——新增（`Sidecar`）。现有 `approval/redact.rs` 的 `redactSecrets` 只按 JSON 键名脱敏，不能当内容拦截；也**不复用** `approval/guard.rs` 的 `secretLike`：其 `tokenChar` 把 `/ . - _ +` 都算作词内字符，只判「长度 ≥ 20、含字母与数字、不同字符 ≥ 10 种」，在外传闸门里只是指纹提取器（同一 token 须既出现在已读本机内容中、又出现在外传请求中才触发），单独用作拦截会误杀带数字的路径、模型 ID（如 `claude-sonnet-4-5-20250929`）、URL、UUID 与带日期的分支名。M4b 在 `memory` 模块内单独实现面向真实密钥的判定，对 `content` / `why` 与 `invalidate` 的 `reason` 生效，命中只丢弃该条（同批其他条目照常处理，游标照常推进）：
+  7. 密钥拦截——新增（`Sidecar`），实现在 `memory/secret.rs`。不复用 `approval/redact.rs` 的 `redactSecrets`（只按 JSON 键名脱敏）与 `approval/guard.rs` 的 `secretLike`（外传闸门的指纹提取器，只判长度、字符种类，单独用作拦截会误杀带数字的路径、模型 ID 如 `claude-sonnet-4-5-20250929`、URL、UUID 与带日期的分支名）。面向真实密钥的判定对 `content` / `why` 与 `invalidate` 的 `reason` 生效，命中只丢弃该条（同批其他条目照常处理，游标照常推进）：
      - 已知前缀：`sk-`、`ghp_` / `github_pat_`、`AIza`、`xoxb-` / `xoxp-`、`AKIA`、`Bearer ` 后接 token、PEM `-----BEGIN … PRIVATE KEY-----`；
      - JWT：`eyJ` 起头、三段 base64url 组成的 token；
      - 网址内嵌口令：`scheme://user:password@host`，口令为空、`password` 等占位词、全 `*` / `x` 或以 `<` `$` `{` 起头的模板变量不拦；
@@ -287,7 +285,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
        - 口令类（末词 `password` / `passwd` / `passphrase` / `pwd`，或中文「密码 / 口令」）：值为长度 ≥ 8、无空白的可见 ASCII，含大写、小写、数字、符号（`-` `_` `.` 不计）中至少三类即拦（如 `Xk9#mP2$vL8@qR5!`、`P@ssw0rd`，以及 `GuestNetwork2024Spring` 这类好记口令）；占位（`<…>`、`${…}`、`{{…}}`、全 `*` / `x`、含 `your` / `example` / `placeholder` / `changeme` 等）、环境变量引用、路径（含 `C:\` / `D:/` 盘符）与网址、代码写法（`body.password`、`getPassword()`，以及字母起头的标识符后紧跟 `<`、`[`、`|`、`::` 的类型写法，如 `Option<String>`、`Optional[str]`、`string|null`、`Self::Password`）不拦；
        - 强凭据类（末词 `secret` / `token` / `credential` / `apikey` 等，`api` / `access` / `secret` / `private` / `hmac` / `signing` / `webhook` 等后接 `key`，或中文「密钥 / 令牌 / 凭据」）：值为 ≥ 32 位十六进制（`0x` 前缀除外）、≥ 20 位字母数字混合的随机值（纯小写加数字时取不含 `-` `_` 的最长一段判定数字散布），或含 `/` 的大小写混合 base64（如 AWS 私密访问密钥）即拦，随机值判定排除驼峰标识符；
        - 弱键名（末词单独的 `key` / `pass` / `auth` / `cookie` 等，如 `bundle key`、`CI pass`）：只按随机值判定（同样排除驼峰标识符），不拦十六进制；
-     - 高熵长 token：只在不含 `/`、`.` 的连续 token 上判定（路径、URL、域名、文件名与版本号由此排除），并排除 UUID、日期与时间戳、纯十六进制哈希（如提交 SHA）与驼峰标识符（至少两个大写字母，且成词片段覆盖 ≥ 70% 的字母；成词片段指含元音的「大写后接至少两个小写」或「至少三个连续小写」，连写缩写整段计入（`HTTPResponse`、`OAuth`），两侧为 `_` `-` 或边界的全大写缩写（`_JSON_`）也计入；如 `applyExtractionWithVectors2024Version3`、`K8sClusterProdEuWest1Node3`、`getHTTPResponseCodeFromURLParser2024v3XYZ`）等常见非密钥形态；长度、字符种类与熵的具体阈值由实现确定，以实测核对上述误杀样例（不拦）与各前缀正例（拦）为准（按 `AGENTS.md` 不新增测试模块，样例只作验收清单）；
+     - 高熵长 token：只在不含 `/`、`.` 的连续 token 上判定（路径、URL、域名、文件名与版本号由此排除），并排除 UUID、日期与时间戳、纯十六进制哈希（如提交 SHA）与驼峰标识符（至少两个大写字母，且成词片段覆盖 ≥ 70% 的字母；成词片段指含元音的「大写后接至少两个小写」或「至少三个连续小写」，连写缩写整段计入（`HTTPResponse`、`OAuth`），两侧为 `_` `-` 或边界的全大写缩写（`_JSON_`）也计入；如 `applyExtractionWithVectors2024Version3`、`K8sClusterProdEuWest1Node3`、`getHTTPResponseCodeFromURLParser2024v3XYZ`）等常见非密钥形态；长度、字符种类与熵的具体阈值以实现为准，上述误杀样例（不拦）与各前缀正例（拦）作验收清单；
      - 已知限制：键名只看去掉环境限定词后的末词，凭据词在中间的写法（如 `token for prod`）不判，`DB_PASS` 归弱键名，短口令不拦；弱键名后的长十六进制（如 `key: <64 位十六进制>`）不拦；口令类要求三类字符，只含两类的口令不拦，如纯小写加数字（`correcthorsebatterystaple42x`）、只有大小写（`CorrectHorseBattery`）、小写加符号（`p@ssword`）；口令类键名后的 UNC / WSL 路径（`\\NAS\Backup2024`）、相对路径（`Projects/Coda2024`）与带 `*` 的说明（`Required*`）满足三类字符时会被当作口令丢弃；少于 8 位的口令、不带键名的口令与纯小写或含 `/` 的随机值仍会漏判；口令里字母数字后紧跟 `<` `[` `|` `::` 或写成成员访问形式（`Pass.word1`）时按代码写法放过；三类字符的标识符或产品名（`Uint8Array`、`1Password`、`OWASP-ASVS-v4`、`NSString*`）写在口令类键名后会被当作口令丢弃；少数缩写密集、元音少的型号或日志串（如 `DDR5RDIMM4800MTs64GBx8ECCRegistered`），以及由无元音缩写（`Http`、`Tls`、`Grpc`、`Ctx`、`Cfg`、`Btn` 等）拼成的驼峰标识符（如 `GrpcHttp2TransportTls13ConfigBuilder`），带数字的占位值（如 `YOUR_API_KEY_1234567890`）以及公钥、主机密钥指纹这类公开的高熵串仍会被当作密钥丢弃；
   8. 落盘后的标脏、档案同步与向量补齐沿用 `applyExtraction` 现行逻辑；旁路写入的来源标注由现行「（压缩时整理）」改为「（旁路提取）」。
 
@@ -296,7 +294,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 - **启用范围**：首期只在桌面 Coda Bot 与 Coda Harness 的主人交互回合（本机主人与同账号接力）启用，作用域按现行 `memoryAccess()`。
 - **不启用**：
   - 群聊（`room:*` 与外部连接器群）：服从 `M-D1`，群聊不在本次改造范围；
-  - Coda for Science：研讨走 `routes/science/chat.rs` 的独立链路，不经 `OutputHost` 的压缩提取，现在也没有隐式提取；是否接入及其游标载体后续单议，不在 M4 范围；
+  - Coda for Science：研讨走 `routes/science/chat.rs` 的独立链路，不经 `OutputHost` 的压缩提取，也没有隐式提取；是否接入及其游标载体后续单议；
   - 例行任务与转达（无主人在场）、受限配对设备（本就没有记忆写入）、Android。
 - **离线自定义模型**：
   - 设置保存：`extractorModelId` 加入 `routes/settings/mod.rs` 中「远端连接不能新选择本机离线自定义模型」的字段清单（与 `memory.embeddingModelId`、`memory.consolidationModelId` 同列），接力保存新选 `custom:` 时返回 `403`；
@@ -324,7 +322,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 ### 5.1 打通自定义向量供应商与多粒度向量化
 
 1. **修复 `BoundModel::embedding` 自定义模型断点（`M-D9`）**：
-   - 在 `crates/codaCore/src/offlineProviders.rs` 中新增 `OfflineProviderStore::requestEmbeddings`（沿用凭据不出 Rust、目标 Origin 修订校验与禁止重定向约束），并在 `crates/codaRuntime/src/model/embedding.rs` 中抽取统一的 `buildCustomEmbedder` 直接调用该原生出站接口。
+   - `crates/codaCore/src/offlineProviders.rs` 的 `OfflineProviderStore::requestEmbeddings`（沿用凭据不出 Rust、目标 Origin 修订校验与禁止重定向约束）由 `crates/codaRuntime/src/model/embedding.rs` 的 `customEmbedder()` 统一调用。
    - 本机主人回合（`DeviceAccess::LocalOwner`）调用 `memory` 工具检索、写入补齐、压缩提炼与周期整理全部无缝走通本地/自定义向量模型；远端配对受限设备仍按安全红线拒绝直调本机自定义供应商，自动退回关键词检索。
 2. **三类向量化对象（共用同一向量模型与维度校验）**：
    - 高熵记忆单条记录（`memory.db` 的 `memories.embedding`）；
@@ -350,7 +348,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
    - **长期记忆总开关**：关闭后停用自动注入、对话 `memory` 工具、周期整理与跨会话检索（保留已有磁盘数据不误删）。
    - **日常记忆提取模型（M4 新增，`settings.memory.extractorModelId`）**：下拉选择 `不启用旁路提取（默认，沿用主模型工具 + 压缩提取）`、在线账号文本模型或本机自定义供应商文本模型（同账号接力不能新选本机自定义模型，见 §4.4.4）；下拉旁只展示最近一次失败或跳过原因，并提示“离线模型会话不做旁路提取”与“选定后压缩提取也改用此模型，且不再产生 S 级记忆”。触发参数（3 分钟 / 6 回合）首期不开放设置项；批数、噪音数与增删改统计面板不在 M4 范围内。
    - **专用记忆整理模型（`settings.memory.consolidationModelId`）**：下拉选择 `跟随当前会话模型（默认）`、在线账号文本模型或已启用的自定义供应商文本模型（负责每周深度归并、L0/L1 重绘与 `Memory → SKILL.md` 蒸馏，与日常提取模型独立选模）。
-   - **专用向量检索模型**：下拉选择 `不启用（仅关键词检索）`、在线账号向量模型或自定义供应商“向量”类型模型；实时展示 `高熵库 X/Y · 临时库 M/N 已生成向量` 与异常诊断提示。
+   - **专用向量检索模型**：下拉选择 `不启用（仅关键词检索）` 或自定义供应商“向量”类型模型（线上账号向量模型在新后端暂未开放，`GET /api/settings/memory/status` 只列离线自定义向量模型；旧配置里选过的在线向量模型提示「线上暂未开放」并自动回退关键词检索）；实时展示 `高熵库 X/Y · 临时库 M/N 已生成向量` 与异常诊断提示。
    - **整理与遗忘周期**：
      - 高熵档案整理周期：`每天` / `每 3 天` / `每周（默认）` / `每两周` / `仅手动`，旁附上次整理时间与 **「立即整理」** 按钮（运行中展示进度状态）。
      - 低熵临时记忆遗忘周期：`14 天` / `30 天（默认，按月度渐进清理）` / `90 天`。
@@ -388,90 +386,32 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 | `DELETE /api/bot/remove`（扩展参数） | 新增可选 `retainMemoryIds` 与 `retainSkills`，在单次删除事务内完成遗产归并与目录清理 | 本机主人与同账号接力 |
 
 - **对话与对外 MCP 工具对齐（`AGENTS.md`「工具化与 MCP」）**：
-  - 升级内置 `memory` 工具参数（保持向后兼容）：`add` 新增可选 `tier`（`"explicit" | "durable" | "ephemeral"`，缺省按规则归 `durable`）、`kind` 与 `why`；`search` 新增可选 `includeCrossSession`（默认 `true`）与 `includeEphemeral`（默认 `true`）。**M4 不改 `toolDescriptor.json`**：现行指引本就不要求主模型主动记录隐式琐事；M4b 实测后若主模型仍频繁写入隐式琐事，再单独评估是否收紧。旁路不是工具，不经对外 MCP 暴露，也不新增工具登记；M4 因此不涉及 `AGENTS.md`「工具化与 MCP」中会话内控制与编排原语的统一例外条文（由新增此类工具的立项负责补入）。
+  - 升级内置 `memory` 工具参数（保持向后兼容）：`add` 新增可选 `tier`（`"explicit" | "durable" | "ephemeral"`，缺省按规则归 `durable`）、`kind` 与 `why`；`search` 新增可选 `includeCrossSession`（默认 `true`）与 `includeEphemeral`（默认 `true`）。**M4 不改 `toolDescriptor.json`**：指引本就不要求主模型主动记录隐式琐事；若实测主模型仍频繁写入隐式琐事，再单独评估是否收紧。旁路不是工具，不经对外 MCP 暴露，也不新增工具登记。
   - 在 `packages/bot` 的 `reviewToolCall()` 中保持现有风险边界：`search` / `read` 为只读；写入与整理仅开放给有可写作用域的主人会话，受限配对设备与访客回合严禁读写主人记忆。
 
 ---
 
-## 7. 分阶段实施与验证路线（M1–M4）
+## 7. 阶段与待验收
 
-| 阶段 | 范围 | 交付与验收标准 |
+| 阶段 | 范围 | 状态 |
 | --- | --- | --- |
-| **M1：存储底座、4 档熵定级与自定义向量打通**（已落地） | 1. 修复 `BoundModel::embedding` 自定义供应商向量调用；<br/>2. 落地 `memory.db` 扩列（`tier / kind / why / hitCount`、`sessionDigests`）与独立 `ephemeral.db`（含 $R(t)$ 衰减计算、检索命中强化与过期清理）；<br/>3. 升级 `memory` 工具与上下文压缩提取提示词支持 S/A/B/0 四档分流及无向量 FTS5 完整降级 | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；在临时副本验证本机自定义向量模型（如 Ollama / LM Studio）对话检索返回 `retrieval: "hybrid"`，无向量模型时正常分流并按 FTS5 召回 |
-| **M2：`.memory/MEMORY.md` 双向同步与周期整理器**（已落地） | 1. 实现 `~/.coda/cd-<uuid>/.memory/MEMORY.md` 及 `shared/.memory/MEMORY.md` 的解析、生成、`WriteQueue` CAS 双向同步与内部路径保护；<br/>2. 实现 `MemoryConsolidator` 后台空闲调度、专用整理模型路由、跨会话 L0/L1 向量检索与 `procedure → SKILL.md` 自动沉淀；<br/>3. 实现删会话遗产归并后端（`removePreview` + 扩展 `remove`） | 临时副本实测：修改 `.memory/MEMORY.md` 与库内状态双向一致；手动与到期触发整理可合并同义项、产出符合契约的会话档案与 `SKILL.md`；删会话原子保留勾选的 S 级记忆进入全局共享层 |
-| **M3：「设置 → 记忆」独立菜单与会话详情前端闭环**（已落地） | 1. 新增设置一级菜单「记忆」（配置调度 + 记忆库总览）并精简「个性化」面板，平滑迁移旧 `settings.personalization` 字段；<br/>2. 在 `botDetailBody.vue` 新增「记忆」Tab（档案查看编辑、星标切换、沉淀技能展示与立即整理）；<br/>3. 落地单弹窗 `botRemoveDialog.vue` 删除确认与遗产勾选；<br/>4. 同步重生成 `frontendApi.json` 并更新 `memoryAndContext.md`、`botMode.md`、`projectMap.md` | 前端类型检查与构建通过；桌面端实机副本走通设置配置、会话详情编辑星标、单弹窗删会话保留记忆及旧配置升级兼容 |
-| **M4a：日常提取模型配置、压缩提取分流与降级**（已合入 `dev`） | 1. `crates/codaRuntime/src/memory/mod.rs` 的 `MemoryConfig` 与 `parseSettingsConfig` 新增 `extractorModel: Option<String>`（`settings.memory.extractorModelId`）；<br/>2. `memory/extraction.rs`：`applyExtraction` 增加 `ExtractionMode`（本阶段实现 `Current` 与 `Restricted`，即 §4.4.3 第 3、4 道），返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`；`prepareExtraction` 在 `Restricted` 下给 S 候选加只读标注；<br/>3. `packages/bot/src/memory.ts` 的 `buildMemoryExtraction` 增加 `restricted` 标志，同步 `PolicyInput::BuildMemoryExtraction`；<br/>4. `crates/codaRuntime/src/desktop/memory.rs` 的 `afterCompaction` 优先按 `extractorModelId` 绑定模型并以 `Restricted` 调用；留空、接力回合遇 `custom:`、主会话为 `custom:` 而提取模型在线时回退主会话模型并以 `Current` 调用；60 s 超时与 1200 Token 上限不变，`Skipped` 只记录；<br/>5. `routes/settings/mod.rs` 把 `("memory", "extractorModelId")` 加入远端连接不能新选 `custom:` 的字段清单（返回 `403`）；<br/>6. `routes/settings/memory.rs` 的 `status` 返回该字段，`apps/desktop/web/src/components/settings/panels/memory/config.vue` 新增「日常记忆提取模型」下拉项（默认留空，与周期整理模型独立，附 §6.1 提示） | `cargo check --workspace --locked`、`cargo clippy --locked` 与 `bun run typecheck` 通过；`applyExtraction` 实测核对（不新增测试模块）：`Restricted` 下 `explicit` 的 `add` / `update` 降为 `A`、指向 S 的 `update` / `invalidate` 被丢弃，租约失效与 `generation` 变化返回 `Skipped`；实测：配置后压缩提取走指定模型且不产生 S 级；留空或回退主会话模型时行为与现状一致；接力保存新选 `custom:` 返回 `403` |
-| **M4b：旁路提取调度器 `SidecarExtractor`**（已合入 `dev`） | 1. `memory/store.rs` 新建 `extractionCursors` 表；`removeBotScopesOnly`（`DELETE /api/bot/remove`）在删除 `sessionDigests` 行的同一事务内删游标行，清空记忆库时整表清空，`MemoryConsolidator` 每次运行时清理会话文件已不存在的孤儿行（Harness 无删除会话路由，不在路由里清）；<br/>2. `memory/extraction.rs`：实现 `Sidecar` 模式（§4.4.3 第 5–7 道），`prepareExtraction` 接受切片文本并在候选中记录 `updatedAt`；<br/>3. `memory` 模块内新增面向真实密钥的判定（已知前缀、JWT、网址内嵌口令、按口令 / 强 / 弱三档键名的赋值语境 + 不含 `/` `.` 的高熵长 token，排除 UUID、日期、纯十六进制哈希与驼峰标识符），不复用 `approval/guard.rs` 的 `secretLike`；<br/>4. `buildMemoryExtraction` 增加 `slice` 标志（不新建 `buildTurnMemoryExtraction`）；<br/>5. 在 `desktop/` 回合结束处登记待提取回合，接入「空闲满 3 分钟或未提取回合数达 6」单一触发、同会话单飞、25 s 超时与 512 Token 上限、污点回合推过游标、锁外新颖度向量计算；切片过滤工具结果、占位行与 `codaGoalRound` 续跑轮；只有 `Applied` 推进游标；<br/>6. `GET /api/settings/memory/status` 与设置页展示最近一次失败或跳过原因；<br/>7. 同步更新 `docs/memoryAndContext.md`、`crates/codaRuntime/readme.md` 与 `frontendApi.json`（若路由字段有变） | `cargo check --workspace --locked`、`cargo clippy --locked` 与 `bun run typecheck` 通过；实测核对密钥判定（不新增测试模块）（`claude-sonnet-4-5-20250929`、带数字的路径、URL、UUID、日期分支名、提交 SHA 不拦；各已知前缀与 PEM 私钥头拦截）与游标推进（`Skipped` 不推进）；手工实测：① 连续 3 次“把这段翻译一下”后双库 `+0` 条；② “喜欢西瓜 → 也喜欢胡萝卜 → 戒糖不吃西瓜”完成合并与失效，检索不出旧条；③ 显式“记住…”同步写 S 级后旁路不双写；④ 旁路输出 `explicit` 的 `add` 与 `update` 均被降为 `A`；⑤ 旁路对 S 条目的 `update` / `invalidate` 被丢弃；⑥ 同账号接力回合配 `custom:` 提取模型时跳过且不发出在线请求；⑦ 留空 `extractorModelId` 时压缩提取行为与现状一致；⑧ 提取请求在途时改设置或切换工程占用，本批不落盘、游标不动，下次触发补提；⑨ `sessionGoal` 已落地时续跑提示不进切片 |
+| **M1** 存储底座、4 档熵定级与自定义向量打通 | `memory.db` 扩列与 `sessionDigests`、独立 `ephemeral.db` 与 $R(t)$ 衰减、自定义供应商向量调用、四档分流与无向量 FTS5 降级 | 已落地 |
+| **M2** 档案双向同步与周期整理器 | `.memory/MEMORY.md` 解析生成与 CAS 双向同步、`MemoryConsolidator` 空闲调度、`procedure → SKILL.md` 沉淀、删会话遗产归并后端 | 已落地 |
+| **M3** 「设置 → 记忆」与会话详情前端 | 设置一级菜单「记忆」、`botDetailBody.vue` 记忆 Tab、单弹窗 `botRemoveDialog.vue` | 已落地 |
+| **M4a** 日常提取模型与压缩提取降级 | `settings.memory.extractorModelId`、`ExtractionMode::{Current, Restricted}` 与 `ExtractionOutcome`、`buildMemoryExtraction` 的 `restricted` 标志、接力新选 `custom:` 返回 `403`、设置页下拉 | 已合入 `dev` |
+| **M4b** 旁路提取 `SidecarExtractor` | `extractionCursors` 表与清理、`Sidecar` 模式（§4.4.3 第 5–7 道）、`memory/secret.rs` 密钥判定、`slice` 标志与切片过滤、单一触发与游标推进、状态接口展示最近一次失败或跳过原因 | 已合入 `dev` |
 
-原草案的 M4c（按 `extractorModelId` 动态收紧主工具描述、旁路统计面板）已取消（维护者 2026-12-07 拍板）：工具描述不改（理由见 §6.3），可观测性只保留最近一次失败或跳过原因并并入 M4b；统计面板延后，需要时另行立项。
+原草案的 M4c（动态收紧主工具描述、旁路统计面板）已取消：工具描述不改（§6.3），可观测性只保留最近一次失败或跳过原因，统计面板需要时另行立项。
 
-### 7.1 落地顺序与其他立项的交叉
+待实测（不新增测试模块，按场景手工核对）：
 
-- **跨立项落地状态（均已合入 `dev`）**：原规划的三批落地（第一批 M4a + RD1a、第二批 `subagentFork` F1 → `sessionGoal` G1、第三批 M4b + RD1b）现均已合入 `dev`。
-- **`sessionGoal`**：续跑轮不装配 `OutputHost.extraction`，旁路不登记；M4b 切片已按 §4.4.2 第 5 条过滤 `codaGoalRound` 续跑轮。
+1. 连接真实在线网关的长周期睡眠整理效果；本机自定义向量模型对话检索返回 `retrieval: "hybrid"`。
+2. 旁路典型场景（§4.4.5）：重复噪音双库 `+0`；叠加偏好合并、反转后旧条失效；显式「记住」同步写 S 级后旁路不双写；旁路输出的 `explicit` 被降为 `A`、对 S 条目的 `update` / `invalidate` 被丢弃。
+3. 同账号接力回合配 `custom:` 提取模型时跳过且不发出在线请求；`extractorModelId` 留空时压缩提取与 M1–M3 一致；提取请求在途时改设置或切换工程占用，本批不落盘、游标不动。
+4. 密钥判定样例：`claude-sonnet-4-5-20250929`、带数字的路径、URL、UUID、日期分支名、提交 SHA 不拦；各已知前缀与 PEM 私钥头拦截。
+
+### 7.1 与其他设计的交叉
+
+- **`sessionGoal`**：续跑轮不装配 `OutputHost.extraction`，旁路不登记；切片按 §4.4.2 第 5 条过滤 `codaGoalRound` 续跑轮。
 - **`subagentFork`**：分叉子回合不装配 `OutputHost.extraction`，也不是主人交互回合，旁路无需额外处理。
-- **对外 MCP**：M4 不新增模型工具，不涉及 `AGENTS.md`「工具化与 MCP」的会话内原语例外条文（§6.3）。
-- **共用热文件**：`desktop/execution.rs` 与 `desktop/execution/output.rs`（G1 的续跑循环与 `codaGoalRound` 写入、M4b 的回合登记）、`desktop/memory.rs`、`memory/extraction.rs`、`routes/settings/mod.rs`、`packages/bot/src/memory.ts` 与 `PolicyInput`；每段合入前先同步最新 `dev`。
-
----
-
-## 8. M4 评审意见处理记录（2026-12-07）
-
-独立只读评审对照 dev `69df553b` 源码给出的结论为**需较大修改**：要解决的问题真实存在（主模型工具指引不要求主动记隐式信息，隐式提取只在压缩成功后跑一次，短会话从不压缩也就从不提取），但原 §4.4 有几处实现前提不成立、触发机制偏重。本次修订前已在立项分支（记忆相关源码与该提交一致）逐条复核了评审引用的文件、函数与行号，下表记录每条意见的处理方式；原草案中被取代的表述已从正文删除。
-
-### 8.1 逐条处理
-
-| # | 级别 | 评审意见 | 处理 | 正文落点 |
-| --- | --- | --- | --- | --- |
-| 1 | P1 | 提取路径上不存在「沿用 0.92 硬去重」，`applyExtraction` 的 `add` 无新颖度检查，「无向量走 FTS5 高重叠检测」也不存在 | 采纳。复核属实（`memory/tool.rs` 约 376–381 行，`extraction.rs` 直接调 `store::addWithMeta`）。改为 M4b **新增**：锁外算向量、加锁后比对 `≥ 0.92`；无向量时只写现行同作用域原文完全相同去重，删除 FTS5 高重叠表述 | `M-D11`、§4.4.2 第 6 条、§4.4.3 |
-| 2 | P1 | 游标放 `sessionDigests` 粒度不对，Harness 同工作区多会话串位，Science 游标落库未写清 | 采纳。复核属实（`store.rs:313` `markDirtyForScope` 按作用域成行）。游标改为 `memory.db` 独立表 `extractionCursors`，以会话文件为键，写明删会话、删消息（游标失效即重置）、清库与孤儿行清理；Science 首期不启用旁路，不再需要其游标（Harness 删会话与删消息两处第二轮更正，见 §8.5） | `M-D12`、§3.3 第 3 项、§4.4.2 第 4 条 |
-| 3 | P1 | 只禁「打 S 级」保护不住 S 级，`update` 也会升 S，候选含 S、`invalidate` 可作废 S | 采纳。复核属实（`applyExtraction` 的 `add` 与 `update` 都按 `explicit` + `why` 升 S）。旁路模式下 `add`、`update`（含临时转高熵）都降级，S 条目只读，指向 S 的 `update` / `invalidate` 丢弃 | `M-D10`、§4.4.1、§4.4.3 |
-| 4 | P1 | 接力时「改走在线账号模型」是静默改路由；离线会话的原文切片更敏感 | 采纳。复核属实（`consolidate.rs:240` 对远端连接遇 `custom:` 返回 `403`）。改为只跳过；主会话为离线模型而提取模型在线时旁路跳过、压缩提取仍用主会话模型，并在设置页提示；设置保存补 `403` | `M-D13`、`M-D14`、§4.4.4、M4a |
-| 5 | P2 | 写作「压缩前」，实际挂在 `CompactEvent::Saved` 之后；M4a 换模型后压缩提取是否降级 S 级，矩阵与 M4a 矛盾 | 采纳。复核属实（`output.rs:93–96`）。旁路不再挂压缩时机；矩阵单列「压缩提取」一栏。S 级语义经维护者拍板改为：按 `extractorModelId` 绑定时降级，留空或回退主会话模型时保持现行（见 §8.4 第 3 项） | §4.4 引言、§4.4.1、M4a |
-| 6 | P2 | 成本估算偏乐观，45 s 防抖实际近乎每轮触发 | 采纳。触发改为空闲 N 分钟或攒满回合；按触发上限重估并注明「估算未实测」 | §4.4.4 |
-| 7 | P2 | 并发丢更新：`generation` 防不住同条目被主模型并发修改 | 采纳并细化。复核发现高熵 `update` 本就写时复制（`updateWithMeta` 旧行写 `invalidAt` 与 `supersededBy`），主模型改过的旧 ID 会自然被跳过；真正需要防护的是原地修改路径（`archive.rs` 档案同步与界面编辑、`ephemeral::updateContent`）。旁路模式比对候选 `updatedAt`，不一致即丢弃 | §4.4.2 第 7 条 |
-| 8 | P2 | 群聊、网页与工具输出会注入记忆，旁路读原文暴露面更大；Harness 污点回合待核实 | 采纳。工具结果一律不进切片；带污点（`approval` 回合状态 `tainted`）的回合不进旁路；群聊不启用（原草案「群聊低频写 `room:*`」与 `M-D1` 冲突，一并删除） | `M-D14`、§4.4.2 第 2、5 条，§4.4.4 |
-| 9 | P2 | 超时与输出上限改为 25 s / 512 属新设定 | 采纳。写明由 60 s / `min(模型上限, 1200)` 改为 25 s / `min(模型上限, 512)`，仅旁路适用，压缩提取不变 | §4.4.2 第 8 条 |
-
-### 8.2 收窄建议的处理
-
-| 建议 | 处理 |
-| --- | --- |
-| M4a 可单独先做，补上「`custom:` 且非本机连接返回 `403`」 | 采纳。`403` 落在 `routes/settings/mod.rs` 现有字段清单（与 `embeddingModelId`、`consolidationModelId` 同列）；维护者已拍板 M4a 先于 M4b 单独合入 `dev` |
-| 四种触发合并为一种，去掉「切会话」与「关窗口前收尾」 | 采纳（§4.4.2 第 3 条） |
-| 不新建 `buildTurnMemoryExtraction`，复用 `buildMemoryExtraction` 与 `prepareExtraction`，加旁路模式标志 | 采纳（§4.4 引言、§4.4.3、M4b）；原 `prepareTurnExtraction` 同样不新建 |
-| 砍掉「分支回滚取最近 4 轮」与「连续失败 3 次跳过整批」，只保留游标失效时重置到当前叶子 | 采纳；失败只记录原因不推进游标，切片上限保证重试不会无限增长（§4.4.2 第 4 条） |
-| M4c 统计面板延后、只保留最近失败原因；动态收紧主工具描述必要性存疑 | 采纳。M4c 取消，最近失败或跳过原因并入 M4b，工具描述不改（§6.1、§6.3、§7） |
-| 回归风险：降级标志不得改变压缩提取现有 S 级语义 | 写入 §4.4.1 回归红线与 M4b 验收第 ⑦ 项；维护者拍板后改为「`extractorModelId` 留空或回退主会话模型时不改现有 S 级语义」 |
-
-### 8.3 引用复核补充
-
-评审已确认准确的引用（`MemoryConfig.consolidationModel`、两段式锁校验 `generation` 与 `shown`、单批最多 5 条、B 级命中 ≥ 3 次晋升 `consolidate.rs:503`、`memoryAccess()` 与 `buildMemoryExtraction`、`redactSecrets`）复核无误。本次另发现并更正：
-
-- `memoryAccess()` 位于 `packages/bot/src/index.ts`，`buildMemoryExtraction` 位于 `packages/bot/src/memory.ts`；
-- `redactSecrets`（`approval/redact.rs`）只按 JSON 键名脱敏，不能识别自由文本里的密钥，原草案「经 `redactSecrets` 检测含凭据条目直接拦截」不成立（第一轮曾改为复用 `approval/guard.rs` 的 `secretLike`，第二轮复核后改为 M4b 专用密钥规则，见 §8.5）；
-- Science 研讨走 `routes/science/chat.rs` 独立链路，不经 `OutputHost` 压缩提取，原草案「Science 按 `science:workspace` 启用旁路」缺少落点，首期改为不启用。
-
-### 8.4 已拍板（维护者 2026-12-07）
-
-1. **触发参数**：空闲 3 分钟 / 未提取回合数 6，首期固定，不开放设置项（`M-D12`、§4.4.2 第 3 条、§6.1）。
-2. **离线会话与在线提取模型**：主会话用离线自定义模型而提取模型在线时，旁路默认跳过，不加放行开关（`M-D13`、§4.4.4）。
-3. **压缩提取换模型后的 S 级语义**：配置 `extractorModelId` 后压缩提取也降级（不产 S、S 条目只读，即 `Restricted` 模式）；降级按实际绑定的模型判定，留空或回退主会话模型时保持现行语义（`M-D10`、`M-D13`、§4.4.1、§4.4.3、M4a）。
-4. **污点回合的处理**：污点回合结束即把游标推过该回合，接受（§4.4.2 第 2 条）。
-5. **游标载体**：`memory.db` 独立表 `extractionCursors`、以会话文件规范化路径为键，接受（§3.3、§4.4.2 第 4 条）。
-6. **启用范围**：首期只做桌面 Coda Bot 与 Harness；Science 后续单议（`M-D14`、§4.4.4）。
-7. **阶段与合入**：取消 M4c、统计面板延后；M4a 先于 M4b 单独合入 `dev`（§7、§7.1）。
-8. **设计合入 `dev`**：本轮修订后设计即可按立项分支流程合入 `dev`（状态标注「规划中」）；已于 2026-12-07 合入（`d1f0fe94`）。
-
-### 8.5 第二轮评审（源码复核，2026-12-07）处理记录
-
-本轮对照 `origin/dev` 源码逐条复核后落笔，结论均成立，已写入正文；第一轮记录中被取代的表述在 §8.1–§8.3 原位注明。
-
-| # | 评审结论 | 复核依据 | 处理 | 正文落点 |
-| --- | --- | --- | --- | --- |
-| 1 | 不得复用 `approval/guard.rs` 的 `secretLike` 作独立拦截器 | 属实：`tokenChar` 含 `_ - + / .`，`secretLike` 只判长度 ≥ 20、含字母与数字、不同字符 ≥ 10 种；外传闸门只用它为已读内容提取指纹，命中须同时出现在外传请求中 | 改为 M4b 在 `memory` 模块单独实现：已知前缀 + 不含 `/` `.` 的高熵长 token，排除 UUID、日期、纯十六进制哈希，阈值由实现定（落在 `memory/secret.rs`；按 `AGENTS.md` 不新增测试模块，误杀样例未写单测）；命中只丢弃该条 | `M-D14`、§4.4.3 第 7 道、M4b |
-| 2 | 租约失效或 `generation` 变化会误推进游标 | 属实：`applyExtraction` 在存储实例不符、记忆关闭、`generation` 变化、写租约失效、库未打开时均返回 `Ok(0)`，与成功无变更不可区分；唯一调用方 `desktop/memory.rs` 忽略返回值 | 返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`，随 M4a 改签名，压缩提取调用方只记录；只有 `Applied` 推进游标 | `M-D12`、§4.4.1、§4.4.2 第 4 条、§4.4.3、M4a、M4b |
-| 3 | Harness 无删除会话路由 | 属实：`management/mod.rs` 的 `/api/agent/*` 只有 `list / get / create / rename / archive / message / answer / canvasResult`，`archive` 只是标记；Bot 删除经 `store.rs` 的 `removeBotScopesOnly` 在同一事务内删 `sessionDigests` | 删去「删除 Harness 会话时删游标」；Bot 保留同事务删除；孤儿行由 `MemoryConsolidator` 每次运行时清理。另更正「删消息使游标失效」：`history/work/delete.rs` 只把消息改写为占位，游标不受影响，占位行不进切片 | §3.3、§4.4.2 第 4 条、M4b |
-| 4 | 与 `sessionGoal` 交叉 | 属实：`sessionGoal` 立项设计规定续跑轮由宿主模板文本启动、经 `codaGoalRound` 标注、不装配 `OutputHost.extraction` | 切片过滤续跑提示与标注行，不占 2500 字预算；续跑轮助手正文一并不进切片（续跑轮由工具驱动、旁路不登记、拿不到其污点状态） | `M-D14`、§4.4.2 第 2、5 条、§7.1 |
-| 5 | §8.4 八项拍板 | — | 逐项写入正文并改写 §8.4 | §8.4 及所列各节 |
-| 6 | 跨立项落地顺序 | — | M4a 第一批、M4b 第三批（在 F1 → G1 之后）；对外 MCP 只在交叉处一句话说明 M4 不新增模型工具 | §6.3、§7、§7.1 |
+- **对外 MCP**：M4 不新增模型工具（§6.3）。

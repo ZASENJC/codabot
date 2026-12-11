@@ -1,5 +1,4 @@
 //! FFmpeg 二进制探测、已校验 HTTPS 下载、取消与状态管理。
-//! 对照 `apps/desktop/server/src/utils/ffmpeg/index.ts` 与 `packages/ffmpeg/src/index.ts`。
 use super::catalog::{
     self, AssetSpec, BuildSpec, DownloadSource, currentArch, currentBuild, currentPlatform,
     currentTarget, downloadSources, executableName, findOnPath, findSource,

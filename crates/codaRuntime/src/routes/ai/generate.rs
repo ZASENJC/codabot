@@ -1,6 +1,6 @@
 //! `POST /api/ai/generate`：文本模型流式生成（SSE），经 N1 `ModelAuthority` 逐次授权与代理转发。
 //!
-//! 对照 `apps/desktop/server/src/routes/ai/generate.ts` 与 `utils/desktop/ai.ts`：
+//! 规则：
 //! - 校验 `projectId`、`requestId`、`modelId`、`context`（≤8 MiB）、`directory`、`references`（≤32）；
 //!   `projectId` 与 `directory` 成对省略时为不在工程内的纯文本生成（仅主人页面、不带参考文件），
 //!   按未绑定账号的新建桌面工程授权；

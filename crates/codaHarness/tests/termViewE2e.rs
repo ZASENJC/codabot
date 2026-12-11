@@ -222,6 +222,11 @@ async fn ccConversationEndToEnd() {
     let page = hub.conversationPage(&terminalId, None, None).await.unwrap();
     assert_eq!(page.path, newPath);
     assert_eq!(page.meta.title.as_deref(), Some("Fake after clear"));
+    // 换会话后索引拆成两条：终端交给新会话，原会话留作已结束的历史（§6.2）
+    let newId = newPath.rsplit('/').next().unwrap().trim_end_matches(".jsonl").to_owned();
+    let split = hub.ccSessions().unwrap();
+    assert!(split.sessions.iter().any(|s| s.sessionId == newId && s.terminalId.as_deref() == Some(terminalId.as_str())), "换会话后终端应归新会话");
+    assert!(split.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.is_none() && s.tmuxSession.is_none()), "原会话应留作已结束的历史");
 
     // TV5 权限模式：Shift+Tab 循环到目标并核对页脚，实时层带页脚模式；转一圈没有的模式拒绝并转回原来的
     step("mode");
@@ -329,10 +334,10 @@ async fn ccConversationEndToEnd() {
     // 索引：列出并认领终端
     step("index");
     let list = hub.ccSessions().unwrap();
-    assert!(list.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(terminalId.as_str())));
+    assert!(list.sessions.iter().any(|s| s.sessionId == newId && s.terminalId.as_deref() == Some(terminalId.as_str())));
 
-    // 原会话还在跑时不另开 `--resume`（两个 CC 会写同一份会话记录，原 tmux 会话成孤儿）
-    let resumeRequest = || serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "resume": created.sessionId})).unwrap();
+    // 会话还在跑时不另开 `--resume`（两个 CC 会写同一份会话记录，原 tmux 会话成孤儿）
+    let resumeRequest = || serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "resume": newId})).unwrap();
     assert_eq!(hub.ccCreate(resumeRequest()).await.unwrap_err().code, Some("CC_SESSION_OPEN"));
 
     // 「重启」：同一数据目录新起一个中枢，按索引里的受管 tmux 会话名接回后认领，并能读到换文件后的会话记录
@@ -352,7 +357,7 @@ async fn ccConversationEndToEnd() {
     assert_eq!(second.unwrap().terminalId, attached.terminalId, "同一个 tmux 会话接回成了两个终端");
     assert_eq!(hub2.listTerminals().await.terminals.len(), 1);
     let claimed = hub2.ccSessions().unwrap();
-    assert!(claimed.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(attached.terminalId.as_str())), "接回后没有认领");
+    assert!(claimed.sessions.iter().any(|s| s.sessionId == newId && s.terminalId.as_deref() == Some(attached.terminalId.as_str())), "接回后没有认领");
     let deadline = Instant::now() + Duration::from_secs(20);
     let page = loop {
         match hub2.conversationPage(&attached.terminalId, None, None).await {
@@ -387,13 +392,13 @@ async fn ccConversationEndToEnd() {
     assert!(hub.ccSessions().unwrap().sessions.iter().any(|s| s.sessionId == manualCc.sessionId && s.terminalId.as_deref() == Some(manual.terminalId.as_str())));
     hub.ccDelete(&manualCc.sessionId, Some(CloseMode::Kill)).await.unwrap();
 
-    // 删除时结束远端会话
+    // 删除时结束远端会话（终端归换会话后的新条目；原会话只是历史，删除只移出索引）
+    hub.ccDelete(&newId, Some(CloseMode::Kill)).await.unwrap();
     hub.ccDelete(&created.sessionId, Some(CloseMode::Kill)).await.unwrap();
     assert!(hub.ccSessions().unwrap().sessions.is_empty());
 
     // TV5 远端历史与续接：`/clear` 之后的那个文件在历史里，续接后读到原来的记录
     step("history");
-    let newId = newPath.rsplit('/').next().unwrap().trim_end_matches(".jsonl").to_owned();
     let history = hub.ccHistory(&hostId, "/home/coda/proj").await.unwrap();
     let item = history.items.iter().find(|i| i.sessionId == newId).expect("历史里有换文件后的会话");
     assert!(item.title.starts_with("Fake "), "{}", item.title);

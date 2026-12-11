@@ -5,6 +5,6 @@
 | 子目录 | 包名 | 职责与当前边界 | 说明文档 |
 | --- | --- | --- | --- |
 | `shell/` | `@coda/desktop`（`coda-desktop`） | Tauri 2 桌面外壳与单 Rust 宿主组合根、平台构建打包与更新发布脚本 | [shell/readme.md](./shell/readme.md) |
-| `web/` | `@coda/web` | 桌面、Android、设备互联与线上 Web 共用的 Vue 3 前端（Work 工作台经 `@coda/workbench` 按需加载） | [web/readme.md](./web/readme.md) |
+| `web/` | `@coda/web` | 桌面、Android、设备互联与线上 Web 共用的 Vue 3 前端（Work、Harness、Science 前端包按需下载加载，News 在桌面内置打包） | [web/readme.md](./web/readme.md) |
 | `mobile/` | `@coda/mobile` | Android ARM64 客户端（Kotlin 前台服务 + 进程内单 Rust 宿主，Android Keystore AES-256-GCM 凭据密封） | [mobile/readme.md](./mobile/readme.md) |
-| `updateServer/` | `@coda/update-server` | 本机隔离验证更新链路用的独立静态更新服务器 | [updateServer/readme.md](./updateServer/readme.md) |
+| `updateServer/` | `@coda/updateServer` | 本机隔离验证更新链路用的独立静态更新服务器 | [updateServer/readme.md](./updateServer/readme.md) |

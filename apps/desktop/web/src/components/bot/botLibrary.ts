@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@/components/agent/types";
 import { parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { findBot } from "./botState";
 
 // 资料库：对话里出现过的文件。主人上传的附件，Coda 用文件工具成功读过、写过、改过的文件，以及它生成的图片、视频、音频。
 export type LibraryAction = "attachment" | "write" | "edit" | "read" | "generate";
@@ -23,26 +24,32 @@ const markdownLinkPattern = /!?\[[^\]]*\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
 // 同一文件只列一次，写明最近一次对它做了什么；最近用到的排在前面。
 export function libraryOf(messages: AgentMessage[], directory?: string, storeId?: string, workspace?: string): LibraryFile[] {
   const files = new Map<string, LibraryFile>();
-  const add = (rawPath: unknown, action: LibraryAction, name?: string, forceHome = false) => {
-    if (typeof rawPath !== "string" || !rawPath.trim()) return;
-    const resolved = resolveDialogFile(rawPath, {
-      directory,
-      workspace: forceHome ? undefined : workspace,
-      storeId: forceHome ? undefined : storeId,
-    });
-    const key = resolved ? resolved.absolutePath : rawPath.replaceAll("\\", "/");
-    if (files.has(key)) return;
-    const relPath = resolved ? resolved.path : rawPath.replaceAll("\\", "/");
-    files.set(key, {
-      key,
-      path: relPath,
-      displayPath: resolved && workspace && resolved.directory === workspace ? relPath : (resolved?.path ?? relPath),
-      name: name || relPath.split(/[\\/]/).pop() || relPath,
-      action,
-      resolved,
-    });
-  };
   for (const message of [...messages].reverse()) {
+    const speaker = message.memberSpeaker;
+    const speakerBot = speaker ? findBot(speaker.file) : undefined;
+    const messageStoreId = speaker ? (speakerBot?.storeId ?? speaker.storeId ?? storeId) : storeId;
+    const messageWorkspace = speaker ? speakerBot?.workspace : workspace;
+    const add = (rawPath: unknown, action: LibraryAction, name?: string, forceHome = false) => {
+      if (typeof rawPath !== "string" || !rawPath.trim()) return;
+      const effectiveWorkspace = forceHome ? undefined : messageWorkspace;
+      const effectiveStoreId = forceHome ? undefined : messageStoreId;
+      const resolved = resolveDialogFile(rawPath, {
+        directory,
+        workspace: effectiveWorkspace,
+        storeId: effectiveStoreId,
+      });
+      const key = resolved ? resolved.absolutePath : rawPath.replaceAll("\\", "/");
+      if (files.has(key)) return;
+      const relPath = resolved ? resolved.path : rawPath.replaceAll("\\", "/");
+      files.set(key, {
+        key,
+        path: relPath,
+        displayPath: resolved && effectiveWorkspace && resolved.directory === effectiveWorkspace ? relPath : (resolved?.path ?? relPath),
+        name: name || relPath.split(/[\\/]/).pop() || relPath,
+        action,
+        resolved,
+      });
+    };
     if (message.role === "assistant") {
       const textChunks = message.parts?.length
         ? message.parts

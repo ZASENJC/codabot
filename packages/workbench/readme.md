@@ -1,8 +1,8 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板。原全局素材库（首页弹窗、画布菜单里的素材面板与节点「添加到素材库」）已于 2026-12-08 移除，由按工程的「库」取代（见下文「库」）。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、53 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板；媒体管理用按工程的「库」（见下文），不再有全局素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、53 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
-本包属于产品系列中的 **Coda for Work**。原暂留本包的编程 Agent 与 DSH 兼容代码已拆出/移除，Coda Harness 已独立为 [`@coda/harness`](../harness/readme.md)；画布工作台不再内嵌 Harness，工作台内的 Agent 入口只有右上角的 Coda Bot 浮窗。
+本包属于产品系列中的 **Coda for Work**。编程 Agent 在独立的 [`@coda/harness`](../harness/readme.md)，画布工作台不内嵌 Harness，工作台内的 Agent 入口只有右上角的 Coda Bot 浮窗。
 
 ## 公开入口
 
@@ -31,7 +31,7 @@
 
 画布接收系统文件拖放：桌面外壳接管系统拖放后页面的 HTML5 放置区收不到本机文件，外壳改以 `coda:file-drop` 事件转发阶段、本机路径与物理像素坐标，宿主经 `onFileDrop` 交给画布；画布按 `devicePixelRatio` 换算坐标，只接受落在当前画布空白处（`.vue-flow__pane`）的拖放并显示淡蓝提示，松开后经工作区文件 `importLocal`（`POST /api/workspaces/files/importLocal`，仅本机桌面页面）由本机服务把文件流式复制进 `assets/<节点 ID>/`，再按图片、音频、视频、文本建节点；文本与网页拖入一致，读出内容存进节点后删除临时副本（上限 20 MB），文件夹与无扩展名文件提示不支持，单个文件上限 4 GiB。
 
-「库」绑定当前工程（2026-12-08）：画布左上菜单的「库」按钮打开 `panels/canvas/components/libraryPanel.vue`，列出工程 `assets/` 下生成（`assets/generated/`）与导入（`assets/<节点 ID>/` 第一层）的图片、视频、音频。库是虚拟视图，不另存副本、也不用软链接（工作区文件接口拒绝软链接）：库里的文件就是画布节点引用的那份，路径随工程目录走。显示名依次取用户在库里起的名字、导入时的原始文件名、生成歌曲的歌名、磁盘文件名；改名只改显示名，记在工程 `.coda/library.json`（不放进严格校验的 `.coda.json`），生成提示词与模型取自 `.coda/tasks.json`。面板支持搜索、按类型与来源（生成 / 导入）筛选、⌘ / Ctrl / Shift 多选、双击预览、右键菜单；拖到画布时 `canvasDrop.ts` 的 `startLibraryDrag` 只带工程内路径，新节点直接引用原文件；导出在本机桌面由 `/api/workspaces/files/library/export` 直接复制到所选文件夹（同名自动编号、不覆盖），其他环境逐个另存；「在访达中显示」复用 `reveal`。从系统、网页拖入或选择上传的媒体在导入成功后经 `recordLibraryImports` 记下原始文件名。删除工作台时不再被其他工作台引用的节点目录照旧清理，库里随之消失；`assets/generated/` 不随工作台删除。旧全局素材库 `<data>/assets` 里的文件原样留在磁盘，不迁移。
+「库」绑定当前工程：画布左上菜单的「库」按钮打开 `panels/canvas/components/libraryPanel.vue`，列出工程 `assets/` 下生成（`assets/generated/`）与导入（`assets/<节点 ID>/` 第一层）的图片、视频、音频。库是虚拟视图，不另存副本、也不用软链接（工作区文件接口拒绝软链接）：库里的文件就是画布节点引用的那份，路径随工程目录走。显示名依次取用户在库里起的名字、导入时的原始文件名、生成歌曲的歌名、磁盘文件名；改名只改显示名，记在工程 `.coda/library.json`（不放进严格校验的 `.coda.json`），生成提示词与模型取自 `.coda/tasks.json`。面板支持搜索、按类型与来源（生成 / 导入）筛选、⌘ / Ctrl / Shift 多选、双击预览、右键菜单；拖到画布时 `canvasDrop.ts` 的 `startLibraryDrag` 只带工程内路径，新节点直接引用原文件；导出在本机桌面由 `/api/workspaces/files/library/export` 直接复制到所选文件夹（同名自动编号、不覆盖），其他环境逐个另存；「在访达中显示」复用 `reveal`。从系统、网页拖入或选择上传的媒体在导入成功后经 `recordLibraryImports` 记下原始文件名。删除工作台时不再被其他工作台引用的节点目录照旧清理，库里随之消失；`assets/generated/` 不随工作台删除。已移除的旧全局素材库 `<data>/assets` 里的文件原样留在磁盘，不迁移。
 
 `vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明，画布上下文与操作 Schema 统一从 `@coda/contracts/canvas` 导入。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
 
@@ -56,7 +56,7 @@
 
 `bun run build` 把本包打成一个 IIFE 脚本（全局名 `codaWorkbench`）和一份样式，输出到 `build/workbench/`。`vite.config.ts` 的 `sharedModules`（`vue`、`vue-router`、`element-plus`、`axios`、`@coda/i18n/vue`、`@coda/model-icons` 等）不打进包，运行时从宿主设置的 `window.codaWorkbenchHost` 取用，名单改动时两边同改。独立构建没有宿主的组件自动注册：本包模板用到的宿主组件都要经 `useHost().components` 显式取用，否则按需下载模式下会解析不到（构建后可在 `workbench.js` 中搜 `resolveComponent` 核对）。宿主注入接口（`WorkbenchHost`）有不兼容变化时，把 `@coda/contracts/desktop` 的 `workbenchHostVersion` 加一，旧包不会被新客户端加载。
 
-在本目录执行 `bun run typecheck` 做独立类型检查；宿主侧执行 `bun run --cwd apps/desktop/web typecheck`、`build`、`build:web`，以及 `CODA_WEB_WORKBENCH=installed CODA_WEB_HARNESS=installed bun run --cwd apps/desktop/web build` 确认桌面产物不含工作台与 Harness。
+在本目录执行 `bun run typecheck` 做独立类型检查；宿主侧执行 `bun run --cwd apps/desktop/web typecheck`、`build`、`build:web`，以及 `CODA_WEB_WORKBENCH=installed CODA_WEB_HARNESS=installed CODA_WEB_SCIENCE=installed bun run --cwd apps/desktop/web build` 确认桌面产物不含这三个按需下载的模块包。
 
 ## 签名包、下载与删除
 

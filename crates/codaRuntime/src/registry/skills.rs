@@ -1,4 +1,4 @@
-//! 原生全局技能资源读取（迁移自 `apps/desktop/server/src/utils/mcp/resources.ts` 与 `utils/skills/{catalog,files}.ts`）。
+//! 原生全局技能资源读取。
 //!
 //! 供对外 MCP 的 `resources/list` 与 `resources/read` 暴露 `coda://skills/<name>/<path>`。
 use base64::{Engine as _, engine::general_purpose::STANDARD};

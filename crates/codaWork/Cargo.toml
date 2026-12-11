@@ -15,7 +15,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["credentials", "storage"] }
 crc32fast = "1"
-dunce = "1"
 flate2 = "1"
 icu_normalizer = "2"
 jsonschema = { version = "0.62", default-features = false }

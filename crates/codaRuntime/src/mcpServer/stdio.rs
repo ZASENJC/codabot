@@ -1,6 +1,6 @@
 //! 原生对外 MCP stdio 入口（桌面隐藏工作模式 `--coda-mcp-stdio`）。
 //!
-//! 对齐旧 Bun 版 `packages/mcp/src/stdio.ts`：
+//! 规则：
 //! - 只连接正在运行的 Coda Bot 或远端 Streamable HTTP MCP 服务，不另起应用进程；
 //! - 支持 `--runtime <运行信息文件>` 与 `--url <URL> [--token-env <变量名>]` 两种模式；
 //! - 桥接工具列表/调用与资源列表/读取/模板列表，透传并传播取消信号（`notifications/cancelled`），

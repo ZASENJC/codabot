@@ -1,6 +1,6 @@
 # 更新服务器
 
-这是独立的 Bun + Express 项目，可将整个 `updateServer` 文件夹复制到服务器安装依赖后运行。仅负责更新文件的发布与静态下载，不依赖桌面应用或业务 Server。
+独立的 Bun + Express 项目（`@coda/updateServer`），只负责更新文件的发布与静态下载，不依赖桌面应用或业务 Server。源码依赖工作区包 `@coda/file`，需在仓库内安装依赖后运行；部署到其他机器时用下文的 `bun run build` 产出已内联依赖的单文件。
 
 ```powershell
 cd apps/desktop/updateServer
@@ -24,7 +24,7 @@ bun run start
 bun run publish <桌面构建产物目录>
 ```
 
-参数必须是包含且仅包含一个 `stable-<平台>-<架构>-tauri-update.json` 的目录，并已用 `bun run sign:update <目录>` 生成同前缀的 `*-update.sig.json`；客户端只安装签名有效的更新。清单的 `platform`、`arch` 必须与文件名前缀一致，并由 `artifact.file` 指定同前缀 `.tar.zst` 归档。
+参数必须是包含且仅包含一个 `stable-<平台>-<架构>-tauri-update.json` 的目录，并已在仓库根目录用 `bun run sign:update <目录>` 生成同前缀的 `*-update.sig.json`；客户端只安装签名有效的更新。清单的 `platform`、`arch` 必须与文件名前缀一致，并由 `artifact.file` 指定同前缀 `.tar.zst` 归档。
 
 发布器同时复制同平台、渠道前缀的 `.patch`，保留旧补丁，先替换文件，再替换签名，最后原子替换清单。`public/` 是所有平台共用的静态目录，文件名前缀区分平台和架构。Windows 保持 `releases/<version>/` 快照；Apple Silicon 保存到 `releases/macArm64/<version>/`。Linux x64 保存到 `releases/linuxX64/<version>/`。不同目标可以发布相同版本号，同一目标的同版本禁止重复发布。静态下载只开放平铺 ASCII 文件名的 GET/HEAD，并禁止缓存。
 
@@ -32,4 +32,4 @@ bun run publish <桌面构建产物目录>
 
 首次发布基线后保持服务运行，再构建下一版本，让 Tauri 发布脚本从该地址读取同平台基线并生成补丁，然后再次发布。此服务不构建桌面程序，不提供 HTTP 上传接口；一次只运行一个发布命令。
 
-类型检查：`bun run typecheck`。构建：`bun run build`，输出到本项目的 `build/index.js`，可使用 `bun build/index.js` 启动，仍读取项目根目录的 `public/`。构建不会安装依赖。
+类型检查：`bun run typecheck`。构建：`bun run build`，输出到本项目的 `build/index.js`（内联全部依赖），可使用 `bun build/index.js` 启动，仍读取项目根目录的 `public/`。构建不会安装依赖；发布脚本 `scripts/publish.ts` 不在构建产物里，仍需在仓库内运行。

@@ -56,8 +56,10 @@ bun run migrate     # 将 migrations/ 应用到远端 D1
 bun run deploy      # 应用远端迁移并部署 Worker
 ```
 
-`migrate` / `deploy` 只适用于按本目录 `wrangler.jsonc` 独立建的空间。桌面端一键部署的空间由 `POST /api/bootstrap` 幂等建表、没有 `d1_migrations` 记录，用 wrangler 更新它时不要跑这两个脚本：沿用一键部署的 Worker 名、D1 / R2 绑定、`compatibility_date` 与 `workers.dev` / 预览地址开关，`no_bundle` 上传 `coda_work` 内嵌的同一份 bundle，只执行 `wrangler deploy`（见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md) §11 验证记录）。
+`migrate` / `deploy` 只适用于按本目录 `wrangler.jsonc` 独立建的空间；桌面端一键部署的空间没有 `d1_migrations` 记录，更新时不要跑这两个脚本，做法见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md) §10。
 
 ## 相关文档
 
 - [Coda for Work 协作空间（Workspace）立项与架构设计](../../docs/workWorkspaceDesign.md)
+- [协作空间工具包设计](../../docs/workWorkspaceToolkitDesign.md)
+- [协作空间 MCP 接入指南](../../docs/workspaceMcpGuide.md)
