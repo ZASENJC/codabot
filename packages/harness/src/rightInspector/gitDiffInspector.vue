@@ -16,6 +16,7 @@
           variant="inspector"
           placement="bottom-start"
           :isGuidePreview="isGuidePreview"
+          :beforeCheckout="beforeCheckout"
           @switched="onBranchSwitched" />
         <span v-else class="branchPill muted">
           <icon-git-branch :size="13" aria-hidden="true" />
@@ -130,7 +131,18 @@
                 <span class="headStatusBadge" :data-tone="gitEntryBadge(selectedEntry, scope).tone">
                   {{ gitEntryBadge(selectedEntry, scope).code }}
                 </span>
-                <span class="diffHeadName" :title="selectedEntry.path">{{ splitFilePath(selectedEntry.path).name }}</span>
+                <span
+                  v-if="selectedEntry.oldPath"
+                  class="diffHeadOld"
+                  dir="ltr"
+                  :title="`${selectedEntry.oldPath} → ${selectedEntry.path}`">
+                  {{ selectedEntry.oldPath }} →
+                </span>
+                <span
+                  class="diffHeadName"
+                  :title="selectedEntry.oldPath ? `${selectedEntry.oldPath} → ${selectedEntry.path}` : selectedEntry.path">
+                  {{ splitFilePath(selectedEntry.path).name }}
+                </span>
                 <span
                   v-if="splitFilePath(selectedEntry.path).dir"
                   class="diffHeadDir"
@@ -177,7 +189,7 @@
             <span>二进制文件变更，暂不展示文本行级差异。</span>
           </div>
           <div v-else-if="!displayItems.length" class="diffNotice">
-            <span>当前筛选范围下该文件无文本差异。</span>
+            <span>{{ emptyDiffNotice }}</span>
           </div>
           <div v-else class="diffScroll" tabindex="0" :aria-label="`${selectedEntry.path} 代码变更`">
             <template v-for="item in displayItems" :key="item.key">
@@ -310,7 +322,9 @@ import { useDirDock } from "./useDirDock";
 export type GitSummary = {
   isRepo: boolean;
   branch: string;
-  changedCount: number;
+  changedCount?: number;
+  prefix?: string;
+  repoRoot?: string;
 };
 
 const scopeOptions: readonly { id: GitDiffScope; label: string }[] = [
@@ -383,6 +397,7 @@ const props = defineProps<{
   maximized?: boolean;
   wideSplit?: boolean;
   isGuidePreview?: boolean;
+  beforeCheckout?: () => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -564,11 +579,21 @@ const emptyEntriesTitle = computed(() => {
   return "工作区干净，暂无未提交改动";
 });
 
+const emptyDiffNotice = computed(() => {
+  const entry = selectedEntry.value;
+  if (entry?.oldPath && scope.value !== "unstaged") {
+    return `已重命名（${entry.oldPath} → ${entry.path}），文件内容无文本差异。`;
+  }
+  return "当前筛选范围下该文件无文本差异。";
+});
+
 function emitSummary(payload: GitStatusPayload | null) {
   emit("statusSummary", {
     isRepo: Boolean(payload?.isRepo),
     branch: payload?.branch || "",
-    changedCount: payload?.entries.length ?? 0,
+    changedCount: payload ? (payload.summaryOnly ? undefined : payload.entries.length) : 0,
+    prefix: payload?.prefix,
+    repoRoot: payload?.repoRoot,
   });
 }
 
@@ -613,13 +638,15 @@ async function loadDiffFor(path: string | null) {
   }
   const dir = props.directory;
   const currentScope = scope.value;
+  const entry = filteredEntries.value.find(item => item.path === path);
+  const oldPath = currentScope !== "unstaged" ? (entry?.oldPath || undefined) : undefined;
   const controller = new AbortController();
   diffAbort = controller;
   const seq = ++diffSeq;
   loadingDiff.value = true;
   try {
     const [data, fileLines] = await Promise.all([
-      fetchGitDiff(dir, path, currentScope, controller.signal),
+      fetchGitDiff(dir, path, currentScope, controller.signal, oldPath),
       loadSourceLines(dir, path, controller.signal),
     ]);
     if (seq !== diffSeq || dir !== props.directory || path !== selectedPath.value) return;
@@ -731,13 +758,23 @@ async function copyCurrentDiff() {
 watch(
   () => props.directory,
   () => {
+    statusAbort?.abort();
+    diffAbort?.abort();
+    statusSeq++;
+    diffSeq++;
+    loadingStatus.value = false;
+    loadingDiff.value = false;
+    statusError.value = "";
+    diffError.value = "";
     filePickerOpen.value = false;
     selectedPath.value = null;
     diffPayload.value = null;
     sourceLines.value = null;
     gapExpansions.value = {};
     status.value = null;
-    void loadStatus(true);
+    if (props.active || props.isGuidePreview) {
+      void loadStatus(true);
+    }
   },
   { immediate: true },
 );
@@ -1136,6 +1173,7 @@ defineExpose({
             white-space: nowrap;
           }
 
+          .diffHeadOld,
           .diffHeadDir {
             min-width: 0;
             overflow: hidden;
@@ -1144,6 +1182,10 @@ defineExpose({
             font-size: var(--uiFontCaption);
             text-overflow: ellipsis;
             white-space: nowrap;
+          }
+
+          .diffHeadOld {
+            max-width: 32%;
           }
         }
 

@@ -357,17 +357,21 @@ impl EventMapper {
         });
         if self.target == EventTarget::Single {
             let lastText = self.lastText.take();
-            let message = if cancelled {
-                Some("本次回复已停止".into())
-            } else if let Some((_, message)) = error {
-                Some(message)
+            let errorFrame = if cancelled {
+                Some(json!({"type":"error", "message":"本次回复已停止"}))
+            } else if let Some((code, message)) = error {
+                let mut frame = json!({"type":"error", "message":message});
+                if !code.is_empty() {
+                    frame["code"] = code.into();
+                }
+                Some(frame)
             } else if lastText.is_none() {
-                Some("模型未返回回复".into())
+                Some(json!({"type":"error", "message":"模型未返回回复"}))
             } else {
                 None
             };
-            frames.push(match message {
-                Some(message) => json!({"type":"error", "message":message}),
+            frames.push(match errorFrame {
+                Some(frame) => frame,
                 None => json!({"type":"complete", "text":lastText, "toolResults":std::mem::take(&mut self.toolResults)}),
             });
             frames.push(json!({"type":"status", "status":"idle"}));

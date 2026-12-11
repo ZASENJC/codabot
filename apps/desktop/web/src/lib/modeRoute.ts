@@ -191,10 +191,12 @@ export function registerHarnessLeaveGuard(guard: (() => Promise<boolean>) | null
   harnessLeaveGuard = guard;
 }
 
-// 关闭 Harness 前离开 /harness 回到 Coda（不再留在后台，由页面离开守卫确认暂停进行中的对话）；页面留在后台时直接经同一确认后卸下。
+// 关闭 Harness 前离开 /harness 回到 Coda（不再留在后台，由页面离开守卫确认未保存修改与暂停进行中的对话）；页面留在后台或独立 App 重启前直接经同一守卫确认。
 // 主人取消时保留页面记忆并返回 false。
 export async function leaveHarness() {
-  if (appProduct === "harness") return true;
+  if (appProduct === "harness") {
+    return harnessLeaveGuard ? await harnessLeaveGuard() : true;
+  }
   if (router.currentRoute.value.path === "/") {
     harnessRoute.value = undefined;
     return true;

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const maxStderrBytes: usize = 32 * 1024;
+const shutdownGraceTimeout: Duration = Duration::from_secs(2);
 
 #[cfg(all(unix, any(target_os = "macos", target_os = "linux")))]
 struct OwnedChild(coda_core::supervisor::processGroup::ShellChild);
@@ -285,10 +286,18 @@ impl ManagedAcpProcess {
     }
 
     pub fn shutdown(&self) {
-        // 先关闭 stdin，让子进程优雅收到 EOF，随后终止整个进程组 / Job Object。
+        // 先关闭 stdin，让子进程优雅收到 EOF 并留出短暂宽限期，随后无条件清理整个进程组 / Job Object。
         self.stdinTx.lock().take();
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        if let Some(child) = self.child.lock().take() {
+        if let Some(mut child) = self.child.lock().take() {
+            let deadline = Instant::now() + shutdownGraceTimeout;
+            loop {
+                match child.exited() {
+                    Ok(true) | Err(_) => break,
+                    Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                    Ok(false) => break,
+                }
+            }
             child.terminate();
         }
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *self.threads.lock());

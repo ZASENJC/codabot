@@ -19,7 +19,7 @@ use coda_harness::remote::{
         SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncSide,
         SyncStatus, SyncWorktreeProjectRequest, SyncWorktreeProjectSource, SyncWorktreeSwitchRequest,
     },
-    syncTools::{plainName, shortDiff},
+    syncTools::{ApprovedPush, plainName, shortDiff},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -45,7 +45,7 @@ pub(super) fn specs() -> Vec<BuiltinToolSpec> {
             jsonSpec(
                 "vpsSyncHandoff",
                 "同步交接",
-                "Sync now (bindingId or directory); nothing syncs on its own. to=local pulls remote changes & hash-verifies; to=remote (default, asks owner) also pushes local changes. Conflicts are never overwritten. Errors: OWNER_DENIED, SYNC_PAUSED, SYNC_BUSY, NOT_CONNECTED.",
+                "Sync now (bindingId or directory); nothing syncs on its own. to=local pulls remote changes & hash-verifies; to=remote (default, asks owner) also pushes local changes. Conflicts are never overwritten. Errors: OWNER_DENIED, SYNC_PAUSED, SYNC_BUSY, SYNC_PENDING_CHANGED, NOT_CONNECTED.",
                 json!({
                     "bindingId": bindingId.clone(),
                     "directory": directory.clone(),
@@ -197,18 +197,34 @@ async fn syncHandoff(
     let request: HandoffArgs = parseArgs(args)?;
     let bindingId = selectBinding(c, request.bindingId.as_deref(), request.directory.as_deref()).await?.binding.bindingId;
     let to = request.to.unwrap_or(SyncSide::Remote);
-    // 推回总是弹卡：本机内容将离开本机，不看回合是否带污点或内容是否命中本机密钥。
-    if to == SyncSide::Remote
-        && let Some(preview) = c.raced(c.hub.pushPreview(&bindingId)).await?
-    {
-        let toolArgs = json!({ "bindingId": bindingId, "to": "remote", "files": preview.pathSet() });
-        if !cards::pushCard(c, &preview, toolArgs).await? {
-            return ownerDenied("把本机待推回改动推到远端");
-        }
-        c.raced(c.hub.ensurePushUnchanged(&preview)).await?;
-    }
     let started = SyncHandoffRequest { to: Some(to), timeoutMs: request.timeoutMs };
-    let result = c.raced(c.hub.handoff(&bindingId, started)).await?;
+    let result = if to == SyncSide::Local {
+        c.raced(c.hub.handoff(&bindingId, started)).await?
+    } else {
+        // 推回总是弹卡并在屏障内核对完整指纹清单；预览为空时传空清单，拦截对账后新出现的待推回改动，不一致时最多重弹一次。
+        let mut out = None;
+        for attempt in 0..2 {
+            let approved = match c.raced(c.hub.pushPreview(&bindingId)).await? {
+                Some(preview) => {
+                    let toolArgs = json!({ "bindingId": bindingId, "to": "remote", "files": preview.pathSet() });
+                    if !cards::pushCard(c, &preview, toolArgs).await? {
+                        return ownerDenied("把本机待推回改动推到远端");
+                    }
+                    preview.approved
+                }
+                None => ApprovedPush::default(),
+            };
+            match c.raced(c.hub.handoffApproved(&bindingId, started.clone(), approved)).await {
+                Ok(res) => {
+                    out = Some(res);
+                    break;
+                }
+                Err(error) if attempt == 0 && error.code.as_str() == "SYNC_PENDING_CHANGED" => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        out.ok_or_else(|| hostFailure(409, "SYNC_PENDING_CHANGED", "授权期间待推回清单变化，请重新确认"))?
+    };
     handoffOutput(&bindingId, to, &result)
 }
 

@@ -1,5 +1,6 @@
 import type {
   HarnessSyncApproveRequest,
+  HarnessSyncApproveResult,
   HarnessSyncArchiveRequest,
   HarnessSyncArchiveResult,
   HarnessSyncBindingInput,
@@ -45,7 +46,7 @@ export const resumeBinding = (bindingId: string) => bridge().request<HarnessSync
 export const handoff = (bindingId: string, body: HarnessSyncHandoffRequest) => bridge().request<HarnessSyncHandoffResult>("POST", `${base(bindingId)}/handoff`, body);
 export const resolvePause = (bindingId: string, body: HarnessSyncResolvePauseRequest) => bridge().request<HarnessSyncStatus>("POST", `${base(bindingId)}/resolvePause`, body);
 export const resolveConflict = (bindingId: string, body: HarnessSyncResolveConflictRequest) => bridge().request<HarnessSyncStatus>("POST", `${base(bindingId)}/resolveConflict`, body);
-export const approveReview = (bindingId: string, body: HarnessSyncApproveRequest) => bridge().request<HarnessSyncStatus>("POST", `${base(bindingId)}/approveReview`, body);
+export const approveReview = (bindingId: string, body: HarnessSyncApproveRequest) => bridge().request<HarnessSyncApproveResult>("POST", `${base(bindingId)}/approveReview`, body);
 export const restoreTrash = (bindingId: string, body: HarnessSyncRestoreRequest) => bridge().request<HarnessSyncRestoreResult>("POST", `${base(bindingId)}/restore`, body);
 export const listConflicts = (bindingId: string) => bridge().request<HarnessSyncConflict[]>("GET", `${base(bindingId)}/conflicts`);
 export const listTrash = (bindingId: string) => bridge().request<HarnessSyncTrashBatch[]>("GET", `${base(bindingId)}/trash`);

@@ -6,7 +6,7 @@ use super::super::execStream::{StreamClass, StreamItem};
 use super::super::remoteShell::shellQuote;
 use super::super::{RemoteError, RemoteHub};
 use super::db::FileRow;
-use super::landing::{LandCtx, Outcome};
+use super::landing::{LandCtx, Outcome, StagedFile};
 use super::model::{Entry, EntryKind};
 use super::names::{linkTargetInside, validRelPath};
 use super::remoteWatch::Tools;
@@ -74,31 +74,37 @@ impl Read for ChanReader {
     }
 }
 
-/// 逐条目校验并落盘；`expected` 为请求清单。返回各路径结果与被拒绝的条目名。
-pub(crate) fn unpackArchive(ctx: &LandCtx, expected: &HashMap<String, PullItem>, comp: Compression, reader: impl Read) -> (HashMap<String, Outcome>, Vec<String>) {
+enum StagedEntry {
+    File(StagedFile),
+    Link { row: Option<FileRow>, target: String, force: bool },
+}
+
+/// 逐条目校验并写入暂存；`expected` 为请求清单。返回即刻结果（冲突/跳过/失败）、待提交暂存条目与被拒绝的条目名。
+fn unpackArchive(ctx: &LandCtx, expected: &HashMap<String, PullItem>, comp: Compression, reader: impl Read) -> (HashMap<String, Outcome>, HashMap<String, StagedEntry>, Vec<String>) {
     let mut outcomes = HashMap::new();
+    let mut staged = HashMap::new();
     let mut rejected = Vec::new();
     let boxed: Box<dyn Read> = match comp {
         Compression::Zstd => match zstd::stream::read::Decoder::new(reader) {
             Ok(d) => Box::new(d),
-            Err(_) => return (outcomes, vec!["解压失败".to_owned()]),
+            Err(_) => return (outcomes, staged, vec!["解压失败".to_owned()]),
         },
         Compression::Gzip => Box::new(flate2::read::GzDecoder::new(reader)),
         Compression::None => Box::new(reader),
     };
     let mut archive = tar::Archive::new(boxed);
-    let Ok(entries) = archive.entries() else { return (outcomes, vec!["归档无法读取".to_owned()]) };
+    let Ok(entries) = archive.entries() else { return (outcomes, staged, vec!["归档无法读取".to_owned()]) };
     for entry in entries {
         let Ok(mut entry) = entry else {
             rejected.push("归档损坏".to_owned());
             break;
         };
-        handleEntry(ctx, expected, &mut entry, &mut outcomes, &mut rejected);
+        handleEntry(ctx, expected, &mut entry, &mut outcomes, &mut staged, &mut rejected);
     }
-    (outcomes, rejected)
+    (outcomes, staged, rejected)
 }
 
-fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, entry: &mut tar::Entry<'_, R>, outcomes: &mut HashMap<String, Outcome>, rejected: &mut Vec<String>) {
+fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, entry: &mut tar::Entry<'_, R>, outcomes: &mut HashMap<String, Outcome>, staged: &mut HashMap<String, StagedEntry>, rejected: &mut Vec<String>) {
     let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
     let kind = entry.header().entry_type();
     if kind.is_dir() {
@@ -114,18 +120,32 @@ fn handleEntry<R: Read>(ctx: &LandCtx, expected: &HashMap<String, PullItem>, ent
         return;
     };
     if kind.is_file() || kind.is_contiguous() {
-        if item.entry.kind != EntryKind::File {
+        if item.entry.kind != EntryKind::File || entry.size() != item.entry.size {
             rejected.push(raw);
             return;
         }
-        outcomes.insert(rel.clone(), ctx.landFile(&rel, item.row.as_ref(), item.entry.mode, item.force, entry));
+        match ctx.stageFileWithSize(&rel, item.row.as_ref(), item.entry.mode, item.force, Some(item.entry.size), entry) {
+            Ok(file) => {
+                outcomes.remove(&rel);
+                staged.insert(rel, StagedEntry::File(file));
+            }
+            Err(outcome) => {
+                staged.remove(&rel);
+                outcomes.insert(rel, outcome);
+            }
+        }
     } else if kind.is_symlink() {
+        if item.entry.kind != EntryKind::Link {
+            rejected.push(raw);
+            return;
+        }
         let target = entry.link_name_bytes().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if !linkTargetInside(&rel, &target) {
             rejected.push(raw);
             return;
         }
-        outcomes.insert(rel.clone(), ctx.landLink(&rel, item.row.as_ref(), &target, item.force));
+        outcomes.remove(&rel);
+        staged.insert(rel, StagedEntry::Link { row: item.row.clone(), target, force: item.force });
     } else {
         // 硬链接、设备、管道等一律拒绝
         rejected.push(raw);
@@ -176,11 +196,16 @@ async fn waitForeground(env: &PullEnv<'_>) {
 
 fn packScript(root: &str, comp: Compression) -> String {
     let pipe = match comp {
-        Compression::Zstd => " | zstd -3 -q -c",
-        Compression::Gzip => " | gzip -1 -c",
-        Compression::None => "",
+        Compression::Zstd => "zstd -3 -q -c",
+        Compression::Gzip => "gzip -1 -c",
+        Compression::None => {
+            return format!("cd -- {} || exit 3\ntar --null --no-recursion -T - -cf - 2>/dev/null\n", shellQuote(root));
+        }
     };
-    format!("cd -- {} || exit 3\ntar --null --no-recursion -T - -cf - 2>/dev/null{pipe}\n", shellQuote(root))
+    format!(
+        "cd -- {} || exit 3\nexec 3>&1\nt=1\nc=1\neval \"$(exec 4>&1\n  {{ tar --null --no-recursion -T - -cf - 2>/dev/null 3>&- 4>&-; printf 't=%d\\n' $? >&4; }} | {{ {pipe} >&3 3>&- 4>&-; printf 'c=%d\\n' $? >&4; }}\n)\"\nexec 3>&-\ncase \"$t\" in 126|127) exit \"$t\";; esac\ncase \"$c\" in 126|127) exit \"$c\";; esac\n[ \"$t\" -ne 0 ] && exit \"$t\"\nexit \"$c\"\n",
+        shellQuote(root)
+    )
 }
 
 fn nulNames(items: &[PullItem]) -> Bytes {
@@ -220,11 +245,78 @@ async fn packSegment(env: &PullEnv<'_>, comp: Compression, items: Vec<PullItem>)
         }
     }
     drop(tx);
-    let result = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
+    let (mut outcomes, mut staged, rejected) = worker.await.map_err(|_| RemoteError::new(500, None, "解包任务异常"))?;
     if exit.is_some_and(|c| c == 127 || c == 126) {
         return Err(RemoteError::new(502, None, "远端缺少 tar 或压缩工具"));
     }
-    Ok(result)
+    if outcomes.is_empty() && staged.is_empty() && !items.is_empty() {
+        return Err(RemoteError::new(502, None, "远端打包未产出有效文件，回退 SFTP"));
+    }
+    // 仅在远端正常退出（或非零退出但经过远端摘要核对通过）后才把暂存条目提交落盘，绝不在未知退出码前覆写工作树。
+    let toCommit: Vec<(String, StagedEntry)> = if exit == Some(0) {
+        staged.drain().collect()
+    } else {
+        let verifyPaths: Vec<String> = staged.iter().filter(|(_, entry)| matches!(entry, StagedEntry::File(_))).map(|(rel, _)| rel.clone()).collect();
+        if verifyPaths.is_empty() {
+            for (rel, entry) in staged.drain() {
+                if let StagedEntry::File(file) = entry {
+                    file.discard();
+                }
+                outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对条目".to_owned()));
+            }
+            Vec::new()
+        } else {
+            match super::remoteScan::hashPaths(env.hub, env.hostId, env.root, &verifyPaths).await {
+                Ok(hashes) => {
+                    let mut verified = Vec::new();
+                    for (rel, entry) in staged.drain() {
+                        match entry {
+                            StagedEntry::File(file) => {
+                                if hashes.get(&rel).is_some_and(|h| h == file.sha()) {
+                                    verified.push((rel, StagedEntry::File(file)));
+                                } else {
+                                    file.discard();
+                                    outcomes.insert(rel, Outcome::Failed("打包传输非零退出且内容核对不符".to_owned()));
+                                }
+                            }
+                            StagedEntry::Link { .. } => {
+                                outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对符号链接".to_owned()));
+                            }
+                        }
+                    }
+                    verified
+                }
+                Err(_) => {
+                    for (rel, entry) in staged.drain() {
+                        if let StagedEntry::File(file) = entry {
+                            file.discard();
+                        }
+                        outcomes.insert(rel, Outcome::Failed("打包传输非零退出且无法核对远端摘要".to_owned()));
+                    }
+                    Vec::new()
+                }
+            }
+        }
+    };
+    if !toCommit.is_empty() {
+        let ctx = env.ctx.clone();
+        let committed = tokio::task::spawn_blocking(move || {
+            toCommit
+                .into_iter()
+                .map(|(rel, entry)| {
+                    let outcome = match entry {
+                        StagedEntry::File(file) => ctx.commitStaged(file),
+                        StagedEntry::Link { row, target, force } => ctx.landLink(&rel, row.as_ref(), &target, force),
+                    };
+                    (rel, outcome)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|_| RemoteError::new(500, None, "落盘提交任务异常"))?;
+        outcomes.extend(committed);
+    }
+    Ok((outcomes, rejected))
 }
 
 /// 拉取一批文件并落盘；返回每个路径的结果。缺失的路径（远端在打包期间变化）不在结果里，由下一轮重试。
@@ -266,7 +358,9 @@ pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMa
         match packSegment(env, comp, segment.clone()).await {
             Ok((outcomes, _rejected)) => {
                 for (rel, outcome) in outcomes {
-                    env.progress.doneBytes.fetch_add(sizes.get(&rel).copied().unwrap_or(0), Ordering::Relaxed);
+                    if !matches!(outcome, Outcome::Failed(_)) {
+                        env.progress.doneBytes.fetch_add(sizes.get(&rel).copied().unwrap_or(0), Ordering::Relaxed);
+                    }
                     results.insert(rel, outcome);
                 }
             }
@@ -410,7 +504,7 @@ async fn pullOne(link: Arc<SftpLink>, path: String, item: PullItem, ctx: Arc<Lan
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(8);
     let size = item.entry.size;
     let (rel, row, mode, force) = (item.rel.clone(), item.row.clone(), item.entry.mode, item.force);
-    let writer = tokio::task::spawn_blocking(move || ctx.landFile(&rel, row.as_ref(), mode, force, &mut StreamReader { rx, cur: Bytes::new(), left: size }));
+    let writer = tokio::task::spawn_blocking(move || ctx.landFileWithSize(&rel, row.as_ref(), mode, force, Some(size), &mut StreamReader { rx, cur: Bytes::new(), left: size }));
     let mut governor = Governor::new(move || foreground.load(Ordering::Relaxed));
     let read = super::super::sftp::readFile(&link, &path, size, &mut governor, &tx, |_| {}).await;
     drop(tx);

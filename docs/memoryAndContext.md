@@ -13,8 +13,8 @@
 | 层 | 做法 | 触发 | 是否调用模型 |
 |---|---|---|---|
 | 0 入口限流 | 单次工具输出设上限：bot 与 Harness 的 `bash`（含 `bashOutput`）只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
-| 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/{projection.rs,pruning.rs}`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
-| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
+| 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/{projection.rs,pruning.rs}`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。第 2 层压缩请求（`RequestPurpose::Compaction`）在预检与发送前同样复用该裁剪（仅作用于请求副本，不写 `codaPrune`/进度提示/图片卸载等生成副作用）。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
+| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求在本地预检或上游返回上下文超限错误时均触发溢出压缩并重试一次 | 是 |
 
 - 窗口减去预留 16,384 token 的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主 `shouldCompactEarly()` 判断后调用内核 `compact`。
 - 提前压缩与会话用量显示共用 `crates/codaRuntime/src/context/estimate.rs` 的 `assistantUsage()`：优先使用上游非零的 `totalTokens`，为零或缺省时加总 input、output、cacheRead、cacheWrite。不改计费与缺少实际用量时的估算。
@@ -27,8 +27,9 @@
 - **工具规则进工具定义**：各工具的 `promptGuidelines` 由 `withToolRules()` 写进工具描述末尾的 `Rules:`，插件清单的 `prompt` 只挂在该插件的第一个工具上；系统提示词不再重复列出工具。
 - **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 会话记忆（白名单里的群聊、私聊各一份，`crates/codaRuntime/src/qqChatMemory.rs`；`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
 - **按需取时间**：日期、时区与平台不再写进提示词，由 `runtimeInfo` 工具按需返回。
+- **缓存标记**：离线自定义供应商直连时，OpenAI Responses 请求补同一会话的 `prompt_cache_key`，Anthropic Messages 请求在系统提示与最新消息上加块级 `cache_control`（规则见 [`crates/codaKernel/readme.md`](../crates/codaKernel/readme.md)）；在线网关按 `x-coda-session-id` 自行处理，客户端不重复添加。DeepSeek 等自动前缀缓存的供应商不需要标记。
 - **请求头**：客户端 codacli 传输层（`crates/codaKernel/src/transport.rs`）的模型请求同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。云端 `@coda/server-kit/ai` 的模型请求另统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识）。
-- **压缩提示词**：第 2 层压缩把 Coda 的英文压缩提示词（检查点格式参照 DSH）作为指令交给 codacli 的压缩请求；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
+- **压缩提示词**：第 2 层压缩把 Coda 的英文压缩提示词（检查点格式参照 DSH）作为指令交给 codacli 的压缩请求；预检与发送前均对 `RequestPurpose::Compaction` 复用旧工具输出裁剪（不写 `codaPrune`/进度提示/图片卸载等生成副作用），若裁剪后仍超出上下文窗口或请求体积上限，则按从旧到新顺序继续截短工具输出直至通过模型预检；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
 
 ## 记忆分层与作用域
 

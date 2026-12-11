@@ -73,10 +73,11 @@
         v-show="activeTab === 'git'"
         ref="gitRef"
         :directory="directory"
-        :active="activeTab === 'git'"
+        :active="activeTab === 'git' && panelOpen !== false"
         :maximized="maximized"
         :wideSplit="isWide"
         :isGuidePreview="isGuidePreview"
+        :beforeCheckout="beforeCheckout"
         @openFile="onOpenFileFromGit"
         @statusSummary="onGitStatusSummary"
         @branchSwitched="fileRef?.refreshQuietly()" />
@@ -171,6 +172,8 @@ const props = defineProps<{
   reserveRight?: boolean;
   isGuidePreview?: boolean;
   closable?: boolean;
+  panelOpen?: boolean;
+  beforeCheckout?: () => Promise<boolean>;
   // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
   windowDrag?: boolean;
 }>();
@@ -218,7 +221,9 @@ let refreshCounter = 0;
 let panelObserver: ResizeObserver | undefined;
 
 function onGitStatusSummary(summary: GitSummary) {
-  gitChangedCount.value = summary.changedCount;
+  if (summary.changedCount !== undefined) {
+    gitChangedCount.value = summary.changedCount;
+  }
   emit("gitSummary", summary);
 }
 
@@ -228,13 +233,21 @@ function onOpenFileFromGit(path: string) {
 }
 
 function refreshAfterTurn() {
-  void gitRef.value?.refresh();
-  if (props.activeTab === "files") {
+  if (props.activeTab === "git" && props.panelOpen !== false) {
+    void gitRef.value?.refresh();
+  } else if (props.activeTab === "files") {
     void fileRef.value?.refreshQuietly();
   } else if (props.activeTab === "memory") {
     memoryRefreshKey.value = String(++refreshCounter);
   }
 }
+
+watch(
+  () => props.directory,
+  () => {
+    gitChangedCount.value = 0;
+  },
+);
 
 watch(
   () => props.activeTab,

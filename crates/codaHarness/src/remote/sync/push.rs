@@ -15,7 +15,7 @@ use super::trash::reasonText;
 use bytes::Bytes;
 use russh_sftp::protocol::OpenFlags;
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -99,6 +99,133 @@ async fn stageAbsolute(env: &PushEnv<'_>, batch: &str) -> Result<String, RemoteE
     Ok(format!("{root}/sync/{}/stage/{batch}", env.bindingId))
 }
 
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+fn isReparsePoint(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn isRealDir(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_dir() && !isReparsePoint(meta)
+}
+
+fn isRealFile(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_file() && !isReparsePoint(meta)
+}
+
+#[cfg(unix)]
+fn unixOpenFlags() -> i32 {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        // BSD/macOS：`O_NONBLOCK | O_NOFOLLOW`
+        0x4 | 0x100
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let nonblock: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64", target_arch = "mips32r6", target_arch = "mips64r6")) {
+            0o200
+        } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+            0x4000
+        } else {
+            0o4000
+        };
+        let nofollow: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "m68k")) {
+            0o100000
+        } else {
+            0o400000
+        };
+        nonblock | nofollow
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        0
+    }
+}
+
+/// 逐段校验 `localRoot` 内部路径分量并原子防跟随打开普通文件（不限制 `localRoot` 祖先目录软链）。
+pub(in crate::remote) fn openRegularNoFollow(localRoot: &std::path::Path, rel: &str) -> std::io::Result<std::fs::File> {
+    if !super::names::validRelPath(rel) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法相对路径"));
+    }
+    let mut parts = rel.split('/').peekable();
+    let mut cur = localRoot.to_path_buf();
+    while let Some(part) = parts.next() {
+        let mut comps = std::path::Path::new(part).components();
+        if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法路径分量"));
+        }
+        cur.push(part);
+        if parts.peek().is_some() {
+            let dirMeta = std::fs::symlink_metadata(&cur)?;
+            if !isRealDir(&dirMeta) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "路径包含符号链接或非目录"));
+            }
+        }
+    }
+    let before = std::fs::symlink_metadata(&cur)?;
+    if !isRealFile(&before) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非普通文件"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = unixOpenFlags();
+        if flags != 0 {
+            opts.custom_flags(flags);
+        }
+    }
+    let file = opts.open(&cur)?;
+    let after = file.metadata()?;
+    if !isRealFile(&after) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非普通文件"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "文件在读取前被替换"));
+        }
+    }
+    Ok(file)
+}
+
+/// 读取普通文件且绝不跟随符号链接或目录联接。
+fn readRegularNoFollow(localRoot: &std::path::Path, rel: &str) -> std::io::Result<Vec<u8>> {
+    let mut file = openRegularNoFollow(localRoot, rel)?;
+    let cap = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 async fn uploadSftp(env: &PushEnv<'_>, batch: &str, files: &[PushItem]) -> Result<(), RemoteError> {
     let link = env.hub.sftpLink(env.hostId).await?;
     let stage = stageAbsolute(env, batch).await?;
@@ -107,13 +234,14 @@ async fn uploadSftp(env: &PushEnv<'_>, batch: &str, files: &[PushItem]) -> Resul
     let mut set = tokio::task::JoinSet::new();
     for f in files {
         let (link, gate) = (link.clone(), gate.clone());
-        let local = env.localRoot.join(&f.rel);
+        let localRoot = env.localRoot.clone();
+        let rel = f.rel.clone();
         let path = format!("{stage}/{}", f.rel);
         let foreground = foreground.clone();
         let progress = f.entry.size;
         set.spawn(async move {
             let _p = gate.acquire_owned().await;
-            let data = tokio::task::spawn_blocking(move || std::fs::read(local)).await.map_err(|_| RemoteError::bad("读取本机文件失败"))?.map_err(|_| RemoteError::bad("读取本机文件失败"))?;
+            let data = tokio::task::spawn_blocking(move || readRegularNoFollow(&localRoot, &rel)).await.map_err(|_| RemoteError::bad("读取本机文件失败"))?.map_err(|_| RemoteError::bad("读取本机文件失败"))?;
             let (tx, mut rx) = mpsc::channel(2);
             let sha = super::localScan::sha256Bytes(&data);
             let size = data.len() as u64;
@@ -174,10 +302,11 @@ fn buildTar(localRoot: PathBuf, files: Vec<PushItem>, comp: Compression, tx: mps
 }
 
 fn appendAll<W: Write>(builder: &mut tar::Builder<W>, root: &std::path::Path, files: &[PushItem]) -> std::io::Result<()> {
-    // 不跟随符号链接：扫描后被换成链接的路径只按链接本身打包，绝不把同步根外的文件内容带到远端
+    // 不跟随符号链接：逐段校验内部路径并经已核验句柄写入归档，避免打开前被替换为链接或指向根外文件
     builder.follow_symlinks(false);
     for f in files {
-        builder.append_path_with_name(root.join(&f.rel), &f.rel)?;
+        let mut file = openRegularNoFollow(root, &f.rel)?;
+        builder.append_file(&f.rel, &mut file)?;
     }
     Ok(())
 }

@@ -242,6 +242,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
   const loadingMoreByDirectory = reactive<Record<string, boolean>>({});
   const directoryLoadSeq = new Map<string, number>();
+  // 刚经显式刷新/展开从 unknown 建连并拉完列表的目录：短时一次性跳过紧随其后的 authState watch 自动重拉。
+  const justLoadedUnknownDirs = new Map<string, number>();
+  const unknownListDedupMs = 5_000;
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
   // 回合已结束，但 agy 还有后台命令在跑或自己在接着输出的会话。
@@ -828,13 +831,27 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
   }
 
-  async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
+  async function loadDirectorySessions(
+    directory: string,
+    options: { limit?: number; expand?: boolean; force?: boolean; allowUnknown?: boolean } = {},
+  ) {
     if (!directory) return;
-    if (!status.value?.available || status.value.authState !== "authenticated" || versionBlocked.value) return;
+    if (!status.value?.available || versionBlocked.value || status.value.authState === "authRequired") return;
+    if (status.value.authState !== "authenticated" && !options.allowUnknown) return;
+    if (options.allowUnknown) {
+      justLoadedUnknownDirs.delete(directory);
+    } else {
+      const loadedAt = justLoadedUnknownDirs.get(directory);
+      if (loadedAt !== undefined) {
+        justLoadedUnknownDirs.delete(directory);
+        if (Date.now() - loadedAt < unknownListDedupMs) return;
+      }
+    }
     const limit = options.expand
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
     if (options.expand && !options.force && (loadedLimitByDirectory[directory] ?? 0) >= limit) return;
+    const wasUnknown = status.value.authState === "unknown";
     const seq = (directoryLoadSeq.get(directory) ?? 0) + 1;
     directoryLoadSeq.set(directory, seq);
     const beforeSeq = stateEventSeq;
@@ -874,9 +891,22 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       sessionsByDirectory[directory] = liveExtras.length ? [...liveExtras, ...res.sessions] : res.sessions;
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
-      if (res.sessions.some(item => item.running || item.background)) start();
+      if (wasUnknown || status.value?.authState === "unknown") {
+        justLoadedUnknownDirs.set(directory, Date.now());
+        if (status.value && status.value.authState === "unknown") {
+          status.value = { ...status.value, authState: "authenticated", connected: true };
+        }
+        start();
+        void refreshStatus(false);
+      } else if (res.sessions.some(item => item.running || item.background)) {
+        start();
+      }
     } catch (error) {
       // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
+      if ((error as { code?: string } | null)?.code === "ACP_AUTH_REQUIRED" && status.value) {
+        status.value = { ...status.value, authState: "authRequired" };
+        void refreshStatus(true);
+      }
       void handleVersionRejected(error);
       if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
         sessionsByDirectory[directory] = [];

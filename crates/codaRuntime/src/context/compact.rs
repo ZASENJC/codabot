@@ -168,6 +168,7 @@ impl<H: PromptHost + 'static> PromptContext<H> {
             super::projection::checkUserImageHistory(&snapshot.history.branch)?;
             let tokens = compactTokensBefore(snapshot.history.view(), snapshot.live());
             let op = self.boundary();
+            op.seedCompaction(&snapshot.history.branch);
             let KernelOutcome::Settled(result) = self
                 .host
                 .compact(op.clone(), summaryInstructions, tokens)

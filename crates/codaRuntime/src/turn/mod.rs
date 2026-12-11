@@ -205,6 +205,7 @@ pub struct TurnOutput {
     publicBot: Option<String>,
     signals: TurnSignals,
     terminal: Option<Result<Value, TurnError>>,
+    terminalNoCharge: bool,
     historyCursor: Option<String>,
     admission: Option<Arc<tokio::sync::Mutex<()>>>,
     ending: Option<CancellationToken>,
@@ -243,6 +244,9 @@ impl TurnOutput {
         if matches!(event["type"].as_str(), Some("done" | "error")) {
             if let Some(ending) = &self.ending {
                 ending.cancel();
+            }
+            if event["type"] == "error" && event["noCharge"].as_bool() == Some(true) {
+                self.terminalNoCharge = true;
             }
             self.terminal = Some(if event["type"] == "error" {
                 Err(TurnError {
@@ -472,12 +476,7 @@ impl Turns {
         }
         error.map_or(Ok(()), Err)
     }
-    fn register(
-        &self,
-        key: Key,
-        context: &RequestContext,
-        signals: &TurnSignals,
-    ) -> Registration {
+    fn register(&self, key: Key, context: &RequestContext, signals: &TurnSignals) -> Registration {
         let id = Uuid::new_v4();
         self.pending.lock().unwrap().insert(
             id,
@@ -809,6 +808,7 @@ impl Turns {
             },
             signals: signals.clone(),
             terminal: None,
+            terminalNoCharge: false,
             historyCursor: None,
             admission: if let Slot::New(lease) = &slot {
                 Some(lease.active.admission.clone())
@@ -831,9 +831,7 @@ impl Turns {
                 Slot::Existing(_) if request.background.is_some() || execution.relayedMessage() => {
                     Err(crate::steering::relayBusy())
                 }
-                Slot::Existing(_) if request.input.linkMessageId.is_some() => {
-                    Err(Self::linkBusy())
-                }
+                Slot::Existing(_) if request.input.linkMessageId.is_some() => Err(Self::linkBusy()),
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
                 Slot::New(lease) => {
                     lease
@@ -866,6 +864,7 @@ impl Turns {
             }
         }
         // 正常中止由执行器完成清理后返回 Ok；补写或落盘失败必须保留为 error。
+        let noCharge = output.terminalNoCharge;
         let completion = outcome.and(
             output
                 .terminal
@@ -876,6 +875,9 @@ impl Turns {
             Ok(_) if signals.cancelled.is_cancelled() => json!({"type":"done","cancelled":true}),
             Ok(done) => done.clone(),
         };
+        if terminal["type"] == "error" && noCharge && !terminal["noCharge"].is_boolean() {
+            terminal["noCharge"] = json!(true);
+        }
         let mut failure = completion.err();
         if let Err(err) = output.execution.record(&terminal, None).await {
             terminal = errorEvent(request.entry, &err);
@@ -906,7 +908,9 @@ impl Turns {
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
         if req.input.goal.is_some() {
-            return Err(crate::goal::goalRunningError("对话正在进行中，请先停止当前回复"));
+            return Err(crate::goal::goalRunningError(
+                "对话正在进行中，请先停止当前回复",
+            ));
         }
         if active.source != req.context.source || active.localOwner != req.context.localOwner {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
@@ -942,7 +946,17 @@ fn errorEvent(entry: Entry, err: &TurnError) -> Value {
         && (entry == Entry::Bot
             || matches!(
                 code.as_str(),
-                "leaseLost" | "GOAL_ALREADY_EXISTS" | "GOAL_CONFLICT" | "GOAL_RUNNING"
+                "leaseLost"
+                    | "GOAL_ALREADY_EXISTS"
+                    | "GOAL_CONFLICT"
+                    | "GOAL_RUNNING"
+                    | "REQUEST_LIMIT"
+                    | "MODEL_COMPLETE"
+                    | "MODEL_CONTEXT_LIMIT"
+                    | "MODEL_OUTPUT_TRUNCATED"
+                    | "MODEL_STREAM_TIMEOUT"
+                    | "MODEL_CONTENT_REFUSED"
+                    | "MODEL_INVALID_RESPONSE"
             ))
     {
         event["code"] = json!(code);

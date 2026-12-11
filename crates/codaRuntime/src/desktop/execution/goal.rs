@@ -69,6 +69,29 @@ fn isLeaseLostError(err: &anyhow::Error) -> bool {
         || text.contains("WORKSPACE_LEASE_LOST")
 }
 
+fn isRequestLimitError(err: &anyhow::Error) -> bool {
+    if err
+        .downcast_ref::<crate::driver::KernelFailure>()
+        .is_some_and(|e| e.code == "REQUEST_LIMIT")
+    {
+        return true;
+    }
+    if err
+        .downcast_ref::<KernelError>()
+        .is_some_and(|e| e.0 == "REQUEST_LIMIT")
+    {
+        return true;
+    }
+    if err
+        .downcast_ref::<TurnError>()
+        .and_then(|e| e.code.as_deref())
+        == Some("REQUEST_LIMIT")
+    {
+        return true;
+    }
+    err.to_string().starts_with("REQUEST_LIMIT")
+}
+
 fn pauseDecisionFromSignals(
     entry: Entry,
     signals: &TurnSignals,
@@ -299,10 +322,7 @@ impl Execution {
             cancelled && request.entry == Entry::Work && signals.detached.is_cancelled();
         let isRequestLimit = !leaseLost
             && (roundRequestLimitError.is_some()
-                || roundRes
-                    .as_ref()
-                    .err()
-                    .is_some_and(|e| e.to_string().starts_with("REQUEST_LIMIT")));
+                || roundRes.as_ref().err().is_some_and(isRequestLimitError));
 
         let (turnErrorMsg, fatalErrorFrame) = if leaseLost {
             (
@@ -312,9 +332,16 @@ impl Execution {
         } else if cancelled || isRequestLimit {
             (None, None)
         } else if let Err(err) = roundRes {
+            let noCharge = roundFatalError
+                .as_ref()
+                .is_some_and(|frame| frame["noCharge"].as_bool() == Some(true))
+                || coda_kernel::transport::proxyFailureDetail(&err).is_some_and(|d| d.noCharge);
             let te = turnError(err);
             let msg = te.message.clone();
-            let frame = errorFrameFromTurnError(&te);
+            let mut frame = errorFrameFromTurnError(&te);
+            if noCharge {
+                frame["noCharge"] = json!(true);
+            }
             (Some(msg), Some(frame))
         } else if let Some(frame) = roundFatalError {
             let msg = frame["message"]
@@ -445,8 +472,7 @@ impl Execution {
         let mut pendingDone: Option<Value> = None;
         let mut fatalErrorFrame: Option<Value> = None;
 
-        let hasRoundZero =
-            !request.input.text().is_empty() || request.input.hasReferences();
+        let hasRoundZero = !request.input.text().is_empty() || request.input.hasReferences();
         let mut decision = if let Some(paused) =
             pauseDecisionFromSignals(request.entry, signals, &mut fatalErrorFrame)
         {
@@ -499,9 +525,7 @@ impl Execution {
             match decision {
                 RoundDecision::Terminal => {
                     let terminal = if signals.leaseLost.is_cancelled() {
-                        fatalErrorFrame
-                            .take()
-                            .unwrap_or_else(leaseLostErrorFrame)
+                        fatalErrorFrame.take().unwrap_or_else(leaseLostErrorFrame)
                     } else if signals.cancelled.is_cancelled() {
                         json!({"type": "done", "cancelled": true})
                     } else if let Some(errFrame) = fatalErrorFrame.take() {
@@ -545,9 +569,9 @@ impl Execution {
                         .emit(goalEventFrame(GoalEventKind::Paused, &emittedGoal))
                         .await?;
                     let terminal = if reason == PauseReason::TurnError {
-                        fatalErrorFrame.take().unwrap_or_else(|| {
-                            json!({"type": "error", "message": "服务暂时不可用，请稍后再试"})
-                        })
+                        fatalErrorFrame.take().unwrap_or_else(
+                            || json!({"type": "error", "message": "服务暂时不可用，请稍后再试"}),
+                        )
                     } else if signals.cancelled.is_cancelled() {
                         json!({"type": "done", "cancelled": true})
                     } else {
@@ -603,8 +627,8 @@ impl Execution {
                         roundIndex,
                         maxGoalRounds: nextGoal.maxGoalRounds,
                     };
-                    let limit = NonZeroU16::new(maxRequests)
-                        .unwrap_or_else(|| NonZeroU16::new(1).unwrap());
+                    let limit =
+                        NonZeroU16::new(maxRequests).unwrap_or_else(|| NonZeroU16::new(1).unwrap());
                     let initialGuard =
                         crate::approval::InitialTurnGuard::fromTainted(runner.segmentTainted());
                     let step = self

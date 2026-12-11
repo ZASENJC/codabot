@@ -373,6 +373,7 @@ export function createCcStore(remote: RemoteSession) {
   const sessions = ref<HarnessCcSession[]>([]);
   const loaded = ref(false);
   const activeSessionId = ref("");
+  let selectionSeq = 0;
   const conversations = reactive<Record<string, CcConversation>>({});
   // 新建与续接的启动阶段按会话分开记：启动要等 CC 就绪（最长 `startWaitMs`），期间左栏可以切到别的会话，
   // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
@@ -384,8 +385,8 @@ export function createCcStore(remote: RemoteSession) {
   const drafts = new Map<string, { text: string; files: File[]; quotes?: HarnessQuoteItem[] }>();
   // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
   const replacements = new Map<string, string>();
-  // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
-  const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
+  // 新建会话发出的第一条消息：按会话记录，等 CC / agy 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
+  const pendingFirst = reactive(new Map<string, string>());
   // 从已连接远程主机自动发现的未入索引可读主会话（按本机工程目录分桶，仅存内存）。
   const remoteHistoryByProject = reactive<Record<string, HarnessCcSession[]>>({});
   // 工程是否仍有更多未展开的远端主会话（后端精确返回 `hasMore`）。
@@ -716,7 +717,7 @@ export function createCcStore(remote: RemoteSession) {
         const phase = startPhases[item.sessionId];
         if (phase && phase !== "blocked") return true;
         if (sendingKeys.has(item.sessionId)) return true;
-        if (pendingFirst.value?.sessionId === item.sessionId && phase !== "blocked") return true;
+        if (pendingFirst.has(item.sessionId) && phase !== "blocked") return true;
         return isOpen(item) && terminalOf(item)?.agent.state === "working";
       })
       .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
@@ -760,6 +761,7 @@ export function createCcStore(remote: RemoteSession) {
       }
       if (activeSessionId.value === before.sessionId) {
         replacements.set(before.sessionId, successor.sessionId);
+        selectionSeq += 1;
         activeSessionId.value = successor.sessionId;
       }
     }
@@ -790,31 +792,110 @@ export function createCcStore(remote: RemoteSession) {
     },
   );
 
-  // 重启 Coda 后受管 tmux 会话还在远端：主机连上时按索引里的会话名自动接回（每个会话本次运行只试一次；
-  // 本次运行里接入过的不再自动接回，主人在右栏手动断开的不会弹回来），接回后由后端认领（§6.2）。
+  // 重启 Coda 后受管 tmux 会话还在远端：主机连上时按索引里的会话名自动接回（成功或远端会话已不在时记为已处理，
+  // 手动断开的不弹回；其余临时失败有限次指数退避重试，最终失败提示一次，断线重连后复位重试配额），接回后由后端认领（§6.2）。
   // 只接回索引里没有认领到终端的会话：刚新建的会话已带终端号，但终端列表可能还没刷新到，不能当成要接回（否则同一个
-  // tmux 会话会被接成两个一模一样的标签）。远端会话已不在时记下，之后不再尝试，会话照常留在历史里。
+  // tmux 会话会被接成两个一模一样的标签）。
+  const maxReattachRetries = 3;
+  const reattachBaseDelayMs = 1000;
+  let disposed = false;
   const reattachSeen = new Set<string>();
+  const reattachInFlight = new Set<string>();
+  const reattachAttempts = new Map<string, number>();
+  const reattachExhausted = new Set<string>();
+  const reattachTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearReattachRetry(sessionId: string) {
+    const timer = reattachTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      reattachTimers.delete(sessionId);
+    }
+    reattachAttempts.delete(sessionId);
+    reattachExhausted.delete(sessionId);
+  }
+
+  function isReattachClaimed(sessionId: string): boolean {
+    return reattachSeen.has(sessionId) || reattachInFlight.has(sessionId) || reattachTimers.has(sessionId) || reattachExhausted.has(sessionId);
+  }
+
+  function attemptReattach(sessionId: string) {
+    if (disposed || !remote.loaded.value) return;
+    const current = sessions.value.find(item => item.sessionId === sessionId);
+    if (!current || !current.tmuxSession || isReattachClaimed(sessionId)) return;
+    if (current.terminalId || terminalOf(current)) {
+      reattachSeen.add(sessionId);
+      clearReattachRetry(sessionId);
+      return;
+    }
+    if (remote.hostStates.value[current.hostId]?.status !== "connected") {
+      clearReattachRetry(sessionId);
+      return;
+    }
+    if (remote.terminals.value.some(t => t.hostId === current.hostId && t.sessionName === current.tmuxSession)) return;
+    if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
+    reattachInFlight.add(sessionId);
+    void api
+      .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
+      .then(terminal => {
+        reattachInFlight.delete(sessionId);
+        if (disposed) return;
+        reattachSeen.add(sessionId);
+        clearReattachRetry(sessionId);
+        remote.upsertTerminal(terminal);
+        void load();
+      })
+      .catch(error => {
+        reattachInFlight.delete(sessionId);
+        if (disposed) return;
+        if (api.errorCode(error) === "SESSION_NOT_FOUND") {
+          reattachSeen.add(sessionId);
+          clearReattachRetry(sessionId);
+          current.tmuxSession = undefined;
+          void api.patchCcSession(sessionId, { ended: true }).catch(() => undefined);
+          return;
+        }
+        const latest = sessions.value.find(item => item.sessionId === sessionId);
+        if (!latest || !latest.tmuxSession || latest.terminalId || terminalOf(latest)) {
+          clearReattachRetry(sessionId);
+          return;
+        }
+        if (remote.hostStates.value[latest.hostId]?.status !== "connected") {
+          clearReattachRetry(sessionId);
+          return;
+        }
+        const retries = (reattachAttempts.get(sessionId) ?? 0) + 1;
+        if (retries <= maxReattachRetries) {
+          reattachAttempts.set(sessionId, retries);
+          const delay = reattachBaseDelayMs * 2 ** (retries - 1);
+          const timer = setTimeout(() => {
+            reattachTimers.delete(sessionId);
+            attemptReattach(sessionId);
+          }, delay);
+          reattachTimers.set(sessionId, timer);
+        } else {
+          clearReattachRetry(sessionId);
+          reattachExhausted.add(sessionId);
+          toast.warning(`自动接回「${title(latest)}」失败：${api.errorMessage(error, "请在右栏手动接入")}`);
+        }
+      });
+  }
+
   watch(
     () => [sessions.value, remote.hostStates.value, remote.terminals.value, remote.loaded.value] as const,
     () => {
-      if (!remote.loaded.value) return;
+      if (disposed || !remote.loaded.value) return;
       for (const item of sessions.value) {
-        if (item.terminalId || terminalOf(item)) reattachSeen.add(item.sessionId);
-        if (!item.tmuxSession || reattachSeen.has(item.sessionId)) continue;
+        if (item.terminalId || terminalOf(item)) {
+          reattachSeen.add(item.sessionId);
+          clearReattachRetry(item.sessionId);
+          continue;
+        }
+        if (!item.tmuxSession || isReattachClaimed(item.sessionId)) continue;
         if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
         if (remote.terminals.value.some(t => t.hostId === item.hostId && t.sessionName === item.tmuxSession)) continue;
-        if (sessions.value.some(other => reattachSeen.has(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
-        reattachSeen.add(item.sessionId);
-        void api
-          .openTerminal({ hostId: item.hostId, launch: sessionAdapter(item) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
-          .then(terminal => {
-            remote.upsertTerminal(terminal);
-            void load();
-          })
-          .catch(error => {
-            if (api.errorCode(error) === "SESSION_NOT_FOUND") void api.patchCcSession(item.sessionId, { ended: true }).catch(() => undefined);
-          });
+        if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === item.hostId && other.tmuxSession === item.tmuxSession)) continue;
+        attemptReattach(item.sessionId);
       }
     },
   );
@@ -958,6 +1039,11 @@ export function createCcStore(remote: RemoteSession) {
           hostConnectEpoch.set(hostId, (hostConnectEpoch.get(hostId) ?? 0) + 1);
         } else {
           scheduler.cancelHost(hostId);
+          for (const item of sessions.value) {
+            if (item.hostId === hostId && !reattachSeen.has(item.sessionId)) {
+              clearReattachRetry(item.sessionId);
+            }
+          }
           for (const key of Array.from(fetchedLimitByTarget.keys())) {
             if (key.startsWith(`${hostId}|`)) fetchedLimitByTarget.delete(key);
           }
@@ -1115,6 +1201,10 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function dispose() {
+    disposed = true;
+    for (const timer of reattachTimers.values()) clearTimeout(timer);
+    reattachTimers.clear();
+    reattachInFlight.clear();
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = undefined;
@@ -1129,7 +1219,7 @@ export function createCcStore(remote: RemoteSession) {
     const open = isOpen(session);
     const activeRun =
       Boolean(startPhases[session.sessionId]) ||
-      pendingFirst.value?.sessionId === session.sessionId ||
+      pendingFirst.has(session.sessionId) ||
       sendingKeys.has(session.sessionId) ||
       (open && (terminalOf(session)?.agent.state === "working" || terminalOf(session)?.agent.state === "awaitingHuman"));
     if (activeRun) return true;
@@ -1692,11 +1782,12 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
+    const mine = ++selectionSeq;
     try {
       const session = await api.attachCcSession({ terminalId, project });
       loadSeq += 1;
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
-      activeSessionId.value = session.sessionId;
+      if (mine === selectionSeq) activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
       warnStartFailure(api.errorMessage(error, "接入这个终端失败"), api.errorCode(error));
@@ -1711,15 +1802,19 @@ export function createCcStore(remote: RemoteSession) {
 
   // —— 新建 ——
 
-  function waitForStart(sessionId: string): Promise<"idle" | "gone" | "timeout"> {
+  function waitForStart(sessionId: string): Promise<"idle" | "gone" | "timeout" | "removed"> {
     return new Promise(resolve => {
       const deadline = setTimeout(() => finish("timeout"), startWaitMs);
       const stopWatch = watch(
         () => {
           const session = sessions.value.find(item => item.sessionId === sessionId);
-          return session ? terminalOf(session) : undefined;
+          return { exists: Boolean(session), terminal: session ? terminalOf(session) : undefined };
         },
-        terminal => {
+        ({ exists, terminal }) => {
+          if (!exists) {
+            finish("removed");
+            return;
+          }
           if (!terminal) return;
           if (terminal.status === "ended" || terminal.agent.state === "ended") finish("gone");
           else if (terminal.agent.state === "idle") finish("idle");
@@ -1728,7 +1823,7 @@ export function createCcStore(remote: RemoteSession) {
         },
         { immediate: true },
       );
-      function finish(result: "idle" | "gone" | "timeout") {
+      function finish(result: "idle" | "gone" | "timeout" | "removed") {
         clearTimeout(deadline);
         queueMicrotask(() => stopWatch());
         resolve(result);
@@ -1759,7 +1854,8 @@ export function createCcStore(remote: RemoteSession) {
   }): Promise<string | undefined> {
     const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
     const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
-    const openingKey = activeSessionId.value;
+    const mine = ++selectionSeq;
+    const openingKey = input.replaces ?? activeSessionId.value;
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
@@ -1797,39 +1893,39 @@ export function createCcStore(remote: RemoteSession) {
     }
     loadSeq += 1;
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
-    activeSessionId.value = session.sessionId;
+    if (mine === selectionSeq) activeSessionId.value = session.sessionId;
     void remote.refresh();
     if (!input.text.trim() && !input.upload) return session.sessionId;
-    pendingFirst.value = { sessionId: key, text: input.text };
+    pendingFirst.set(key, input.text);
     setStartPhase(key, "waiting");
-    const started = await waitForStart(key);
-    const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
-    if (started !== "idle" || !terminalId) {
-      setStartPhase(key, "");
-      pendingFirst.value = null;
-      warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
-      input.onUnsent?.(key);
-      return key;
-    }
-    setStartPhase(key, "sending");
-    let uploaded: string[] = [];
     try {
-      uploaded = input.upload ? await input.upload(terminalId) : [];
-    } catch (error) {
-      setStartPhase(key, "");
-      pendingFirst.value = null;
-      warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
-      input.onUnsent?.(key);
+      const started = await waitForStart(key);
+      if (started === "removed") return key;
+      const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
+      if (started !== "idle" || !terminalId) {
+        warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
+        input.onUnsent?.(key);
+        return key;
+      }
+      setStartPhase(key, "sending");
+      let uploaded: string[] = [];
+      try {
+        uploaded = input.upload ? await input.upload(terminalId) : [];
+      } catch (error) {
+        warnStartFailure(api.errorMessage(error, "上传附件失败"), api.errorCode(error));
+        input.onUnsent?.(key);
+        return key;
+      }
+      const result = await send(input.text, { terminalId, uploaded });
+      if (!result.ok) {
+        warnStartFailure(result.message, result.code);
+        input.onUnsent?.(key);
+      }
       return key;
+    } finally {
+      setStartPhase(key, "");
+      pendingFirst.delete(key);
     }
-    const result = await send(input.text, { terminalId, uploaded });
-    setStartPhase(key, "");
-    pendingFirst.value = null;
-    if (!result.ok) {
-      warnStartFailure(result.message, result.code);
-      input.onUnsent?.(key);
-    }
-    return key;
   }
 
   /** 正在「打开终端」的会话（同一会话同时只续接一次）。 */
@@ -1882,11 +1978,17 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function select(sessionId: string) {
+    selectionSeq += 1;
     activeSessionId.value = sessionId;
   }
 
   function clearActive() {
+    selectionSeq += 1;
     activeSessionId.value = "";
+  }
+
+  function cancelPendingSelect() {
+    selectionSeq += 1;
   }
 
   async function remove(sessionId: string, kill: boolean) {
@@ -1905,6 +2007,12 @@ export function createCcStore(remote: RemoteSession) {
     }
     removeDiscovered(sessionId);
     dropTps(sessionId);
+    clearReattachRetry(sessionId);
+    reattachInFlight.delete(sessionId);
+    reattachSeen.delete(sessionId);
+    pendingFirst.delete(sessionId);
+    delete startPhases[sessionId];
+    sendingKeys.delete(sessionId);
     delete conversations[sessionId];
     drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
@@ -1914,7 +2022,7 @@ export function createCcStore(remote: RemoteSession) {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
-    select, clearActive, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
+    select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,
     terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };

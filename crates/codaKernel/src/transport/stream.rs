@@ -1,10 +1,31 @@
 //! 将两种协议的 SSE 转成完整内核消息。
-use super::{DesktopModelTransport, Emit};
+use super::{
+    DesktopModelTransport, Emit, StreamTransientError, TransportFailure, TransportFailureKind,
+    isContextLengthExceeded, isTransientStreamCode, nextFrameWithIdle,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{Block, ModelDelta, ModelReply, ToolCall, Usage};
 use coda_core::model::{Finish, ProxyModelFrames};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+struct CompletionChoice {
+    index: u16,
+    delta: Option<coda_core::model::Delta>,
+    message: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "finish_reason")]
+    finish: Option<Finish>,
+}
+
+#[derive(Deserialize)]
+struct CompletionEnvelope {
+    #[serde(default)]
+    choices: Vec<CompletionChoice>,
+    usage: Option<coda_core::model::Usage>,
+    error: Option<Value>,
+}
 
 #[derive(Default)]
 struct CallParts {
@@ -86,8 +107,63 @@ pub(super) async fn completionsReply(
     let mut calls: BTreeMap<u16, CallParts> = BTreeMap::new();
     let mut finish = None;
     let mut usage = None;
-    while let Some(chunk) = frames.nextCompletion().await? {
-        if let Some(u) = chunk.usage {
+    let mut finished = false;
+    loop {
+        let data = nextFrameWithIdle(&mut frames).await?;
+        if data == b"[DONE]" {
+            if !finished {
+                return Err(TransportFailure::new(
+                    TransportFailureKind::InvalidStreamResponse,
+                    "模型流结束状态无效",
+                )
+                .into());
+            }
+            break;
+        }
+        let envelope: CompletionEnvelope = serde_json::from_slice(&data).map_err(|_| {
+            TransportFailure::new(
+                TransportFailureKind::InvalidStreamResponse,
+                "模型流 JSON 无效",
+            )
+        })?;
+        if let Some(errVal) = envelope.error {
+            let errObj = errVal.as_object();
+            let errCode = errObj
+                .and_then(|o| o.get("code").or_else(|| o.get("type")))
+                .or_else(|| errVal.get("code").or_else(|| errVal.get("type")))
+                .and_then(Value::as_str);
+            let errMsg = errObj
+                .and_then(|o| o.get("message"))
+                .or_else(|| errVal.get("message"))
+                .and_then(Value::as_str);
+            if isContextLengthExceeded(errCode, errMsg) {
+                return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+            }
+            if errCode.is_some_and(isTransientStreamCode) {
+                return Err(StreamTransientError {
+                    code: errCode.unwrap_or_default().to_owned(),
+                    message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                    retryAfterSecs: None,
+                }
+                .into());
+            }
+            return Err(TransportFailure::new(
+                TransportFailureKind::InvalidStreamResponse,
+                "上游模型流返回错误",
+            )
+            .into());
+        }
+        ensure!(
+            envelope.choices.len() <= 1
+                && (!envelope.choices.is_empty() || envelope.usage.is_some())
+                && envelope.usage.as_ref().is_none_or(|u| {
+                    [u.input, u.output, u.cacheRead(), u.cacheWrite()]
+                        .into_iter()
+                        .all(|n| n <= i32::MAX as u64)
+                }),
+            "模型流响应格式无效"
+        );
+        if let Some(u) = envelope.usage {
             let (read, write) = (u.cacheRead(), u.cacheWrite());
             usage = Some(Usage {
                 input: u.input.saturating_sub(read).saturating_sub(write),
@@ -96,11 +172,20 @@ pub(super) async fn completionsReply(
                 cache_write: write,
             });
         }
-        for choice in chunk.choices {
+        for choice in envelope.choices {
+            ensure!(
+                choice.index == 0 && !finished && choice.message.is_none(),
+                "模型流响应格式无效"
+            );
             if choice.finish.is_some() {
+                finished = true;
                 finish = choice.finish;
             }
             if let Some(delta) = choice.delta {
+                ensure!(
+                    delta.calls.len() <= 128 && delta.calls.iter().all(|t| t.index < 128),
+                    "工具调用片段过多"
+                );
                 for (thinking, s) in [(true, delta.reasoning), (false, delta.content)] {
                     if let Some(s) = s.filter(|v| !v.is_empty()) {
                         appendText(&mut blocks, thinking, s, false, emit)?;
@@ -131,11 +216,35 @@ pub(super) async fn completionsReply(
                 blocks.push(call.finish()?);
             }
         }
-        Some(Finish::Length) => bail!("模型输出被截断"),
-        Some(Finish::ContentFilter) => bail!("模型输出被过滤"),
-        _ => bail!("模型流结束状态无效"),
+        Some(Finish::Length) => {
+            return Err(TransportFailure::new(
+                TransportFailureKind::OutputTruncated,
+                "模型输出被截断",
+            )
+            .into());
+        }
+        Some(Finish::ContentFilter) => {
+            return Err(TransportFailure::new(
+                TransportFailureKind::ContentRefused,
+                "模型输出被过滤",
+            )
+            .into());
+        }
+        _ => {
+            return Err(TransportFailure::new(
+                TransportFailureKind::InvalidStreamResponse,
+                "模型流结束状态无效",
+            )
+            .into());
+        }
     }
-    ensure!(!blocks.is_empty(), "模型没有返回内容");
+    if blocks.is_empty() {
+        return Err(TransportFailure::new(
+            TransportFailureKind::InvalidStreamResponse,
+            "模型没有返回内容",
+        )
+        .into());
+    }
     Ok(ModelReply { blocks, usage })
 }
 
@@ -171,6 +280,18 @@ fn nativeUsage(v: &Value, previous: &mut Option<Usage>) -> Result<()> {
     Ok(())
 }
 
+fn signedReplayIndex(blocks: &[Block], signedCount: usize) -> usize {
+    // 编码时会跳过 Thinking 与空文本块，记录签名块位置时须同步扣除它们以免插入错位。
+    blocks
+        .iter()
+        .filter(|b| {
+            !matches!(b, Block::Thinking { .. })
+                && !matches!(b, Block::Text { text } if text.is_empty())
+        })
+        .count()
+        + signedCount
+}
+
 impl DesktopModelTransport {
     pub(super) async fn messagesReply(
         &self,
@@ -185,9 +306,13 @@ impl DesktopModelTransport {
         let mut finish = None;
         let mut usage = None;
         loop {
-            let data = frames.nextData().await?;
-            let e = crate::schema::args(std::str::from_utf8(&data)?)
-                .map_err(|_| anyhow!("模型流 JSON 无效"))?;
+            let data = nextFrameWithIdle(&mut frames).await?;
+            let e = crate::schema::args(std::str::from_utf8(&data)?).map_err(|_| {
+                TransportFailure::new(
+                    TransportFailureKind::InvalidStreamResponse,
+                    "模型流 JSON 无效",
+                )
+            })?;
             let index = e["index"].as_u64();
             match field(&e, "type")? {
                 "ping" => (),
@@ -217,8 +342,9 @@ impl DesktopModelTransport {
                             )
                         }
                         "redacted_thinking" => {
+                            let replayIndex = signedReplayIndex(&blocks, signed.len());
                             signed.push((
-                                position as usize,
+                                replayIndex,
                                 json!({"type":"redacted_thinking","data":field(b,"data")?}),
                             ));
                             NativeBlock::Redacted
@@ -272,8 +398,9 @@ impl DesktopModelTransport {
                             let Some(Block::Thinking { text }) = blocks.last() else {
                                 bail!("思考块缺失")
                             };
+                            let replayIndex = signedReplayIndex(&blocks, signed.len());
                             signed.push((
-                                position as usize,
+                                replayIndex,
                                 json!({"type":"thinking","thinking":text,"signature":signature}),
                             ));
                         }
@@ -286,8 +413,40 @@ impl DesktopModelTransport {
                     nativeUsage(&e["usage"], &mut usage)?;
                 }
                 "message_stop" if finish.is_some() && active.is_none() => break,
-                "error" => bail!("上游模型流返回错误"),
-                _ => bail!("模型流顺序或类型无效"),
+                "error" => {
+                    let errObj = e.get("error").and_then(Value::as_object);
+                    let errCode = errObj
+                        .and_then(|o| o.get("type").or_else(|| o.get("code")))
+                        .or_else(|| e.get("code"))
+                        .and_then(Value::as_str);
+                    let errMsg = errObj
+                        .and_then(|o| o.get("message"))
+                        .or_else(|| e.get("message"))
+                        .and_then(Value::as_str);
+                    if isContextLengthExceeded(errCode, errMsg) {
+                        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+                    }
+                    if errCode.is_some_and(isTransientStreamCode) {
+                        return Err(StreamTransientError {
+                            code: errCode.unwrap_or_default().to_owned(),
+                            message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                            retryAfterSecs: None,
+                        }
+                        .into());
+                    }
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "上游模型流返回错误",
+                    )
+                    .into());
+                }
+                _ => {
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "模型流顺序或类型无效",
+                    )
+                    .into());
+                }
             }
         }
         let firstCall = blocks.iter().find_map(|block| {
@@ -304,9 +463,27 @@ impl DesktopModelTransport {
                     self.signed.lock().insert(call.id.clone(), signed);
                 }
             }
-            (Some("max_tokens" | "model_context_window_exceeded"), _) => bail!("模型输出被截断"),
-            (Some("refusal"), _) => bail!("模型拒绝生成"),
-            _ => bail!("模型流结束状态无效"),
+            (Some("max_tokens" | "model_context_window_exceeded"), _) => {
+                return Err(TransportFailure::new(
+                    TransportFailureKind::OutputTruncated,
+                    "模型输出被截断",
+                )
+                .into());
+            }
+            (Some("refusal"), _) => {
+                return Err(TransportFailure::new(
+                    TransportFailureKind::ContentRefused,
+                    "模型拒绝生成",
+                )
+                .into());
+            }
+            _ => {
+                return Err(TransportFailure::new(
+                    TransportFailureKind::InvalidStreamResponse,
+                    "模型流结束状态无效",
+                )
+                .into());
+            }
         }
         Ok(ModelReply { blocks, usage })
     }

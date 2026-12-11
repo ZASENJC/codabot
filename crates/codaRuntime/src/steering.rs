@@ -29,6 +29,7 @@ struct Bound {
 }
 #[derive(Default)]
 struct State {
+    driverRunId: Option<String>,
     bound: Option<Bound>,
     uncertain: Option<UnconfirmedInput>,
     local: VecDeque<SteeringMessage>,
@@ -173,6 +174,7 @@ impl Steering {
                 break;
             }
         }
+        state.driverRunId.get_or_insert_with(|| id.clone());
         state.bound = Some(Bound { id, input });
         Ok(frames)
     }
@@ -258,7 +260,11 @@ impl Steering {
         if state.ended {
             return Err(TurnError::ended());
         }
-        if state.bound.as_ref().is_none_or(|b| b.id != runId) {
+        if state
+            .bound
+            .as_ref()
+            .is_none_or(|b| b.id != runId && state.driverRunId.as_deref() != Some(runId))
+        {
             return Err(stale());
         }
         Ok(publish())

@@ -1,5 +1,8 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
-use super::{DesktopModelTransport, Emit, blockText, plain};
+use super::{
+    DesktopModelTransport, Emit, StreamTransientError, TransportFailure, TransportFailureKind,
+    blockText, isContextLengthExceeded, isTransientStreamCode, nextFrameWithIdle, plain,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
     Block, Content, Message, ModelDelta, ModelReply, ModelRequest, ToolCall, Usage,
@@ -33,7 +36,10 @@ impl DesktopModelTransport {
         for block in blocks {
             match block {
                 Block::Text { text } => {
-                    items.push(json!({"role":"assistant","content":self.scrub(text)}))
+                    let t = self.scrub(text);
+                    if !t.is_empty() {
+                        items.push(json!({"role":"assistant","content":t}));
+                    }
                 }
                 Block::Thinking { .. } => (),
                 Block::ToolCall { call } => {
@@ -58,6 +64,9 @@ impl DesktopModelTransport {
                 ensure!(index <= items.len(), "思考项与工具历史不匹配");
                 items.insert(index, item);
             }
+        }
+        if items.is_empty() {
+            items.push(json!({"role":"assistant","content":"（无正文）"}));
         }
         Ok(items)
     }
@@ -132,10 +141,14 @@ impl DesktopModelTransport {
     ) -> Result<ModelReply> {
         let mut stream = Output::default();
         loop {
-            let data = frames.nextData().await?;
+            let data = nextFrameWithIdle(&mut frames).await?;
             // 终态可能回显深层工具声明，C3 参数深度限制只在取出真正要执行的参数时应用。
-            let e: Value =
-                serde_json::from_slice(&data).map_err(|_| anyhow!("Responses 流 JSON 无效"))?;
+            let e: Value = serde_json::from_slice(&data).map_err(|_| {
+                TransportFailure::new(
+                    TransportFailureKind::InvalidStreamResponse,
+                    "Responses 流 JSON 无效",
+                )
+            })?;
             match string(&e, "type")? {
                 "response.output_text.delta" | "response.refusal.delta" => {
                     stream.delta(&e, false, emit)?
@@ -156,8 +169,60 @@ impl DesktopModelTransport {
                     );
                 }
                 "response.completed" => return stream.finish(self, &e["response"], emit),
-                "response.incomplete" => bail!("模型回复未完成"),
-                "error" | "response.failed" | "response.cancelled" => bail!("模型生成失败或已取消"),
+                "response.incomplete" => {
+                    return Err(
+                        match e["response"]["incomplete_details"]["reason"].as_str() {
+                            Some("max_output_tokens") => TransportFailure::new(
+                                TransportFailureKind::OutputTruncated,
+                                "模型输出被截断",
+                            ),
+                            Some("content_filter") => TransportFailure::new(
+                                TransportFailureKind::ContentRefused,
+                                "模型输出被过滤",
+                            ),
+                            _ => TransportFailure::new(
+                                TransportFailureKind::InvalidStreamResponse,
+                                "模型回复未完成",
+                            ),
+                        }
+                        .into(),
+                    );
+                }
+                "error" | "response.failed" => {
+                    let errCode = e["code"]
+                        .as_str()
+                        .or_else(|| e["error"]["code"].as_str())
+                        .or_else(|| e["error"]["type"].as_str())
+                        .or_else(|| e["response"]["error"]["code"].as_str())
+                        .or_else(|| e["response"]["error"]["type"].as_str());
+                    let errMsg = e["message"]
+                        .as_str()
+                        .or_else(|| e["error"]["message"].as_str())
+                        .or_else(|| e["response"]["error"]["message"].as_str());
+                    if isContextLengthExceeded(errCode, errMsg) {
+                        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+                    }
+                    if errCode.is_some_and(isTransientStreamCode) {
+                        return Err(StreamTransientError {
+                            code: errCode.unwrap_or_default().to_owned(),
+                            message: errMsg.unwrap_or("上游模型流暂时过载或限流").to_owned(),
+                            retryAfterSecs: None,
+                        }
+                        .into());
+                    }
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "模型生成失败或已取消",
+                    )
+                    .into());
+                }
+                "response.cancelled" => {
+                    return Err(TransportFailure::new(
+                        TransportFailureKind::InvalidStreamResponse,
+                        "模型生成失败或已取消",
+                    )
+                    .into());
+                }
                 // 工具只取完整终态中的参数；增量、心跳和生命周期通知不触发工具。
                 _ => (),
             }
@@ -235,13 +300,18 @@ impl Output {
         };
         let mut blocks = vec![];
         let mut signed = vec![];
+        // 仅统计实际会进入后续回放的项，避免无 encrypted_content 的推理项造成插入下标错位。
+        let mut replayIndex = 0usize;
         for (i, item) in items.iter().enumerate() {
             ensure!(
                 item.get("status").is_none_or(|v| v == "completed"),
                 "模型输出项未完成"
             );
             match string(item, "type")? {
-                "function_call" => blocks.push(functionCall(item)?),
+                "function_call" => {
+                    blocks.push(functionCall(item)?);
+                    replayIndex += 1;
+                }
                 "reasoning" | "message" => {
                     let thinking = item["type"] == "reasoning";
                     let mut text = outputText(item, thinking)?;
@@ -254,9 +324,15 @@ impl Output {
                         .ok_or_else(|| anyhow!("模型输出与增量不一致"))?;
                     emitText(i, thinking, suffix, emit)?;
                     if thinking {
-                        signed.push((i, reasoningItem(item)?));
+                        if let Some(replay) = reasoningItem(item)? {
+                            signed.push((replayIndex, replay));
+                            replayIndex += 1;
+                        }
                         blocks.push(Block::Thinking { text });
                     } else {
+                        if !text.is_empty() {
+                            replayIndex += 1;
+                        }
                         blocks.push(Block::Text { text });
                     }
                 }
@@ -306,13 +382,14 @@ fn outputText(item: &Value, thinking: bool) -> Result<String> {
     Ok(text)
 }
 
-fn reasoningItem(item: &Value) -> Result<Value> {
-    let mut replay = json!({"type":"reasoning","summary":[]});
+fn reasoningItem(item: &Value) -> Result<Option<Value>> {
+    // store: false 下只有携带非空加密内容的推理项才能回放，否则上游会报 Item not found。
+    let Some(encrypted) = item["encrypted_content"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut replay = json!({"type":"reasoning","encrypted_content":encrypted,"summary":[]});
     if let Some(id) = item["id"].as_str() {
         replay["id"] = json!(id);
-    }
-    if let Some(encrypted) = item["encrypted_content"].as_str() {
-        replay["encrypted_content"] = json!(encrypted);
     }
     if let Some(summary) = item["summary"].as_array() {
         let summaries = summary
@@ -321,7 +398,7 @@ fn reasoningItem(item: &Value) -> Result<Value> {
             .collect::<Result<Vec<_>>>()?;
         replay["summary"] = Value::Array(summaries);
     }
-    Ok(replay)
+    Ok(Some(replay))
 }
 
 fn functionCall(item: &Value) -> Result<Block> {

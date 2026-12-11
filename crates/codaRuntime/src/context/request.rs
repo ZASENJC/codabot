@@ -4,7 +4,10 @@ use super::{
     compactTokensBefore,
     estimate::imageChars,
     exceedsCompactionThreshold,
-    projection::{ProjectionHost, ProjectionOptions, projectRequest},
+    projection::{
+        ProjectionHost, ProjectionOptions, collapseOldestTools, projectRequest,
+        pruneCompactionMessages, shortenOldestTools,
+    },
 };
 use crate::model::BoundModel;
 use anyhow::{Result, ensure};
@@ -62,11 +65,14 @@ pub struct RequestBoundary {
     cancel: CancellationToken,
     enabled: bool,
     first: AtomicBool,
+    firstRequest: AtomicBool,
     initialPreflight: AtomicBool,
+    hasModelOutput: AtomicBool,
     stoppedAtTurn: AtomicBool,
     summaryFailure: Mutex<Option<anyhow::Error>>,
     overflow: AtomicBool,
     pending: watch::Sender<Option<PendingSummary>>,
+    compactionSeed: Mutex<Option<String>>,
     failure: Mutex<Option<anyhow::Error>>,
 }
 
@@ -83,19 +89,37 @@ impl RequestBoundary {
             cancel,
             enabled,
             first: AtomicBool::new(true),
+            firstRequest: AtomicBool::new(true),
             initialPreflight: AtomicBool::new(false),
+            hasModelOutput: AtomicBool::new(false),
             stoppedAtTurn: AtomicBool::new(false),
             summaryFailure: Mutex::new(None),
             overflow: AtomicBool::new(false),
             pending: watch::channel(None).0,
+            compactionSeed: Mutex::new(None),
             failure: Mutex::new(None),
         }
+    }
+    pub(super) fn seedCompaction(&self, branch: &[Value]) {
+        let boundaryId = branch
+            .iter()
+            .rev()
+            .find(|r| r["type"] == "custom" && r["customType"] == "codaPrune")
+            .and_then(|r| r["data"]["toolCallId"].as_str())
+            .map(str::to_owned);
+        *self.compactionSeed.lock() = boundaryId;
     }
     pub(super) fn initialOverflow(&self) -> bool {
         self.overflow.load(Ordering::Acquire)
     }
+    pub(crate) fn retryableOverflow(&self) -> bool {
+        self.enabled && self.overflow.load(Ordering::Acquire)
+    }
     pub(super) fn takeFailure(&self) -> Option<anyhow::Error> {
         self.failure.lock().take()
+    }
+    pub(crate) fn withFailure<R>(&self, f: impl FnOnce(&anyhow::Error) -> R) -> Option<R> {
+        self.failure.lock().as_ref().map(f)
     }
     pub(super) fn takeSummaryFailure(&self) -> Option<anyhow::Error> {
         self.summaryFailure.lock().take()
@@ -122,11 +146,30 @@ impl RequestBoundary {
                 _ => (),
             }
         }
+        if let RunFrame::Event(KernelEvent::Error { code, message }) = frame
+            && code.as_str() == "MODEL_COMPLETE"
+            && (self.overflow.load(Ordering::Acquire)
+                || self
+                    .failure
+                    .lock()
+                    .as_ref()
+                    .and_then(|e| e.downcast_ref::<KernelError>())
+                    == Some(&KernelError("MODEL_CONTEXT_LIMIT")))
+        {
+            *code = "MODEL_CONTEXT_LIMIT".try_into().expect("static error code");
+            *message =
+                "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。"
+                    .to_owned();
+        }
         match frame {
             RunFrame::Event(
                 KernelEvent::Start { .. } | KernelEvent::Error { .. } | KernelEvent::Done { .. },
-            ) => return Ok(true),
-            _ => self.overflow.store(false, Ordering::Release),
+            )
+            | RunFrame::InputDelivered(_) => return Ok(true),
+            _ => {
+                self.hasModelOutput.store(true, Ordering::Release);
+                self.overflow.store(false, Ordering::Release);
+            }
         }
         match frame {
             RunFrame::Event(KernelEvent::Compaction { active: true }) => {
@@ -231,6 +274,7 @@ impl RequestBoundary {
             .find(|r| r["type"] == "compaction")
             .and_then(|r| r["id"].as_str())
             .map(str::to_owned);
+        self.seedCompaction(&state.history.branch);
         self.pending
             .send_replace(Some(PendingSummary { previous, tokens }));
         Ok(e::CompactionDecision::Compact {
@@ -280,6 +324,44 @@ impl RequestBoundary {
         })
         .await?
     }
+    fn prepareCompaction(
+        &self,
+        request: &e::ModelRequest,
+        cancel: &CancellationToken,
+    ) -> Result<e::ModelRequest> {
+        running(cancel)?;
+        let mut projected = request.clone();
+        let savedBoundaryId = self.compactionSeed.lock().clone();
+        pruneCompactionMessages(&mut projected.messages, savedBoundaryId.as_deref());
+        let mut preflight = self.model.preflight(&projected);
+        while let Err(err) = &preflight
+            && isCompactionBudgetError(err)
+        {
+            running(cancel)?;
+            if shortenOldestTools(&mut projected.messages, 8_000)
+                || collapseOldestTools(&mut projected.messages, 8_000, false)
+                || collapseOldestTools(&mut projected.messages, 4_800, true)
+            {
+                preflight = self.model.preflight(&projected);
+            } else {
+                break;
+            }
+        }
+        preflight?;
+        Ok(projected)
+    }
+}
+
+fn isCompactionBudgetError(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<KernelError>().is_some_and(|e| {
+        matches!(
+            e.0,
+            "MODEL_CONTEXT_LIMIT"
+                | "MODEL_RESPONSES_MIN_OUTPUT"
+                | "MODEL_THINKING_BUDGET"
+                | "MODEL_IMAGES_TOO_LARGE"
+        )
+    }) || error.to_string().contains("请求超过模型代理限制")
 }
 
 pub fn pendingTokens(messages: &[e::Message]) -> u64 {
@@ -325,6 +407,9 @@ impl ModelTransport for RequestBoundary {
     }
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         running(&self.cancel)?;
+        if request.purpose == e::RequestPurpose::Compaction {
+            return self.prepareCompaction(request, &self.cancel).map(drop);
+        }
         let result = self.model.preflight(request);
         if request.purpose == e::RequestPurpose::Generation
             && self.initialPreflight.swap(false, Ordering::AcqRel)
@@ -348,24 +433,46 @@ impl ModelTransport for RequestBoundary {
     ) -> BoxFuture<'a, Result<e::ModelReply>> {
         Box::pin(async move {
             let child = cancel.child_token();
+            let initialRequest = request.purpose == e::RequestPurpose::Generation
+                && self.firstRequest.swap(false, Ordering::AcqRel);
             let call = async {
                 running(&child)?;
-                let projected = if request.purpose == e::RequestPurpose::Generation {
-                    let result = self.beforeModel(request, &child).await;
-                    let projected = if self.stoppedAtTurn.load(Ordering::Acquire) {
-                        result?
-                    } else {
-                        self.retain(result)?
-                    };
-                    self.retain(self.model.preflight(&projected))?;
-                    Some(projected)
-                } else {
-                    None
+                let projected = match request.purpose {
+                    e::RequestPurpose::Generation => {
+                        let result = self.beforeModel(request, &child).await;
+                        let projected = if self.stoppedAtTurn.load(Ordering::Acquire) {
+                            result?
+                        } else {
+                            self.retain(result)?
+                        };
+                        Some(projected)
+                    }
+                    e::RequestPurpose::Compaction => None,
                 };
-                let result = self
-                    .model
-                    .complete(projected.as_ref().unwrap_or(request), emit, child.clone())
-                    .await;
+                let result = async {
+                    let request = match &projected {
+                        Some(projected) => {
+                            self.model.preflight(projected)?;
+                            projected
+                        }
+                        None if request.purpose == e::RequestPurpose::Compaction => {
+                            &self.prepareCompaction(request, &child)?
+                        }
+                        None => request,
+                    };
+                    self.model.complete(request, emit, child.clone()).await
+                }
+                .await;
+                if initialRequest
+                    && !self.hasModelOutput.load(Ordering::Acquire)
+                    && result
+                        .as_ref()
+                        .err()
+                        .and_then(|e| e.downcast_ref::<KernelError>())
+                        == Some(&KernelError("MODEL_CONTEXT_LIMIT"))
+                {
+                    self.overflow.store(true, Ordering::Release);
+                }
                 // 普通显式摘要失败由内核区分阈值/手动/溢出。换权始终是本轮的终态。
                 if request.run_id.is_some()
                     || result

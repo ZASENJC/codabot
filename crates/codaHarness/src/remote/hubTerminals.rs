@@ -303,7 +303,9 @@ impl RemoteHub {
             return Err(RemoteError::bad("中栏会话订阅过多"));
         }
         let conversation = request.conversation.clone();
-        self.terminals.subscribe(streamId, request)?;
+        if !self.terminals.subscribe(streamId, request)? {
+            return Ok(());
+        }
         for id in conversation.iter().filter(|id| self.terminals.find(id).is_some()) {
             self.convTails.ensure(self, id);
         }

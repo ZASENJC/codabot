@@ -625,7 +625,48 @@ impl Drop for ConnectingGuard {
     }
 }
 
+/// 启动守卫：确保 `spawnConnected` 在 `initialize` 握手完成前失败或所属 Future 被取消时，
+/// 同步清理覆盖层与模型桥登记，并经阻塞池异步关闭可能已启动的子进程。
+struct SpawnGuard {
+    hub: Arc<AcpHub>,
+    spec: Option<LaunchSpec>,
+    conn: Option<Arc<AcpConnection>>,
+}
+
+impl SpawnGuard {
+    fn new(hub: Arc<AcpHub>, spec: LaunchSpec) -> Self {
+        Self {
+            hub,
+            spec: Some(spec),
+            conn: None,
+        }
+    }
+
+    fn setConn(&mut self, conn: Arc<AcpConnection>) {
+        self.conn = Some(conn);
+    }
+
+    fn disarm(&mut self) -> Option<LaunchSpec> {
+        self.conn = None;
+        self.spec.take()
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            spawnShutdown(conn);
+        }
+        if let Some(spec) = self.spec.take() {
+            self.hub.releaseSpec(&spec);
+        }
+    }
+}
+
 const maxHistoryProbes: usize = 512;
+const maxSessionLoadLocks: usize = 256;
+const maxEarlyUpdates: usize = 64;
+const earlyUpdateTtl: Duration = Duration::from_secs(60);
 /// `dsh` 的 `session/list` 每页约 100 条，列会话最多翻这么多页。
 const maxListPages: usize = 20;
 const maxHiddenSessions: usize = 512;
@@ -661,6 +702,103 @@ impl Drop for ProbeGuard {
     }
 }
 
+struct EarlySessionUpdates {
+    connPtr: usize,
+    updatedAt: Instant,
+    configOptions: Option<Vec<AcpConfigOption>>,
+    currentModeId: Option<String>,
+    commands: Option<Vec<AcpSlashCommand>>,
+    contextUsage: Option<AcpContextUsage>,
+    plan: Option<Vec<AcpPlanEntry>>,
+    title: Option<String>,
+}
+
+impl EarlySessionUpdates {
+    fn new(connPtr: usize) -> Self {
+        Self {
+            connPtr,
+            updatedAt: Instant::now(),
+            configOptions: None,
+            currentModeId: None,
+            commands: None,
+            contextUsage: None,
+            plan: None,
+            title: None,
+        }
+    }
+}
+
+fn applyEarlyUpdates(state: &mut SessionState, early: EarlySessionUpdates) {
+    if let Some(options) = early.configOptions
+        && !options.is_empty()
+    {
+        let hasMode = options.iter().any(isModeOption);
+        state.replaceConfigOptions(options);
+        if hasMode {
+            state.legacyModes = false;
+        }
+    }
+    if let Some(modeId) = early.currentModeId
+        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
+    {
+        option.currentValue = modeId;
+    }
+    if let Some(commands) = early.commands {
+        state.commands = commands;
+    }
+    if let Some(contextUsage) = early.contextUsage {
+        state.contextUsage = Some(contextUsage);
+    }
+    if let Some(plan) = early.plan {
+        state.plan = plan;
+    }
+    if state.title.is_empty()
+        && let Some(title) = early.title
+        && !title.is_empty()
+    {
+        state.title = title;
+    }
+}
+
+/// 在途新建/分叉会话守卫：标记该连接正在等待 `session/new` 或 `session/fork` 返回，
+/// 允许 `handleSessionUpdate` 暂存先于结果帧到达的初始化与配置通知；全部在途创建结束后清理该连接残留暂存。
+struct PendingCreationGuard {
+    hub: Arc<AcpHub>,
+    connPtr: usize,
+}
+
+impl PendingCreationGuard {
+    fn new(hub: Arc<AcpHub>, conn: &Arc<AcpConnection>) -> Self {
+        let connPtr = Arc::as_ptr(conn) as usize;
+        {
+            let mut creating = hub.creatingConns.lock();
+            *creating.entry(connPtr).or_insert(0) += 1;
+        }
+        Self { hub, connPtr }
+    }
+}
+
+impl Drop for PendingCreationGuard {
+    fn drop(&mut self) {
+        let mut early = self.hub.earlyUpdates.lock();
+        let mut creating = self.hub.creatingConns.lock();
+        let empty = match creating.get_mut(&self.connPtr) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                creating.remove(&self.connPtr);
+                true
+            }
+            None => true,
+        };
+        if empty {
+            early.retain(|_, item| item.connPtr != self.connPtr);
+        }
+    }
+}
+
 pub struct AcpHub {
     vendor: Arc<dyn AcpVendor>,
     /// 供应商能力声明（构造时取一次，之后不变）。
@@ -692,6 +830,12 @@ pub struct AcpHub {
     usageCache: Mutex<Option<AccountQuota>>,
     /// 串行化额度刷新请求，避免连点同时拉起多个 `agy usage` 子进程。
     usageLock: tokio::sync::Mutex<()>,
+    /// 按 `sessionId` 串行化打开、就绪检查与关闭操作，防止并发重复回放、授权覆盖与 `dsh` 误关在途会话。
+    sessionLoadLocks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// `session/new` / `session/fork` 在途创建计数（`connPtr -> count`）；锁序为 `liveOrder -> sessions -> earlyUpdates -> creatingConns`。
+    creatingConns: Mutex<HashMap<usize, usize>>,
+    /// `session/new` / `session/fork` 返回前到达的未知会话初始化/配置类通知暂存（上限 `maxEarlyUpdates`、TTL `earlyUpdateTtl`）。
+    earlyUpdates: Mutex<HashMap<String, EarlySessionUpdates>>,
     /// `dsh` 模型路由插件的进程级状态：模型桥登记号 -> 该进程（工程目录连接）。只在锁内读写、不跨锁持有，
     /// 且持有它时不再去拿 `sessions`（先拷出快照再动会话表）。
     routers: Mutex<HashMap<String, RouterEntry>>,
@@ -735,6 +879,9 @@ impl AcpHub {
             injector: Mutex::new(None),
             usageCache: Mutex::new(None),
             usageLock: tokio::sync::Mutex::new(()),
+            sessionLoadLocks: Mutex::new(HashMap::new()),
+            creatingConns: Mutex::new(HashMap::new()),
+            earlyUpdates: Mutex::new(HashMap::new()),
             routers: Mutex::new(HashMap::new()),
             routerWake: Notify::new(),
         });
@@ -1168,26 +1315,62 @@ impl AcpHub {
             .await;
         }
         self.cancelAllPending();
-        let backgroundIds: Vec<String> = {
+        let (liveIds, runningIds, backgroundIds): (Vec<String>, Vec<String>, Vec<String>) = {
             let mut sessions = self.sessions.lock();
-            let mut ids = Vec::new();
+            let mut liveIds = Vec::new();
+            let mut runningIds = Vec::new();
+            let mut backgroundIds = Vec::new();
             for (id, state) in sessions.iter_mut() {
+                if state.conn.is_some() || state.running || state.activePrompts > 0 {
+                    liveIds.push(id.clone());
+                }
+                if state.running || state.activePrompts > 0 {
+                    runningIds.push(id.clone());
+                }
                 state.running = false;
                 state.activePrompts = 0;
                 state.startedAtMs = None;
+                state.focus = None;
                 state.replaying = false;
                 state.loaded = false;
                 state.conn = None;
                 state.clearBackground();
                 if std::mem::take(&mut state.background) {
-                    ids.push(id.clone());
+                    backgroundIds.push(id.clone());
                 }
             }
-            ids
+            (liveIds, runningIds, backgroundIds)
         };
         self.revokeAllGrants();
+        self.earlyUpdates.lock().clear();
+        self.creatingConns.lock().clear();
+        self.finishLive(&liveIds);
         for sid in backgroundIds {
             self.broadcast(backgroundEvent(sid, false));
+        }
+        if !runningIds.is_empty() {
+            let message = format!("{} 连接已断开", self.vendor.id().processLabel());
+            for sid in runningIds {
+                self.broadcast(AcpStreamEvent::TurnError {
+                    sessionId: sid.clone(),
+                    message: message.clone(),
+                    code: Some("ACP_EXITED".to_owned()),
+                });
+                self.broadcast(AcpStreamEvent::SessionUpdated {
+                    sessionId: sid,
+                    title: None,
+                    configOptions: None,
+                    commands: None,
+                    running: Some(false),
+                    usage: None,
+                    contextUsage: None,
+                    plan: None,
+                    focus: Some(String::new()),
+                    background: None,
+                    router: None,
+                    browserSessionId: None,
+                });
+            }
         }
     }
 
@@ -1258,20 +1441,18 @@ impl AcpHub {
 
         let label = self.vendor.id().processLabel();
         let spec = self.vendor.launch(&probe, &settings, cwd).await?;
+        let mut guard = SpawnGuard::new(self.clone(), spec.clone());
         // 带模型路由插件的进程先登记状态（插件事件可能在 `initialize` 前就到）；连接建好后补上。
         if let Some(ticket) = &spec.ticket {
             self.routers.lock().insert(ticket.clone(), RouterEntry::new());
         }
-        let (conn, inboundRx) = match AcpConnection::spawn(&spec, cwd.map(Path::new), label) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.releaseSpec(&spec);
-                return Err(AcpError::unavailable(
-                    "ACP_SPAWN_FAILED",
-                    format!("启动官方 {label} 进程失败：{err}"),
-                ));
-            }
-        };
+        let (conn, inboundRx) = AcpConnection::spawn(&spec, cwd.map(Path::new), label).map_err(|err| {
+            AcpError::unavailable(
+                "ACP_SPAWN_FAILED",
+                format!("启动官方 {label} 进程失败：{err}"),
+            )
+        })?;
+        guard.setConn(conn.clone());
 
         if let Some(ticket) = &spec.ticket
             && let Some(entry) = self.routers.lock().get_mut(ticket)
@@ -1302,13 +1483,12 @@ impl AcpHub {
                 Some(initTimeout),
             )
             .await
-            .map_err(|err| {
-                spawnShutdown(conn.clone());
-                self.rpcError("ACP_INIT_FAILED", err)
-            })?;
+            .map_err(|err| self.rpcError("ACP_INIT_FAILED", err))?;
 
-        // 进程已就绪，临时文件（覆盖层等）不再需要。
-        removeCleanupFiles(&spec);
+        // 进程已就绪，解除守卫并删除临时文件（覆盖层等）。
+        if let Some(doneSpec) = guard.disarm() {
+            removeCleanupFiles(&doneSpec);
+        }
 
         let parsed = parseInitializeResult(&initRes);
         {
@@ -2191,6 +2371,7 @@ impl AcpHub {
         let dir = validateCodingDirectory(&request.directory).map_err(mapDirError)?;
         let dirStr = dir.to_string_lossy().into_owned();
         let conn = self.ensureWorkspaceConnected(&dirStr).await?;
+        let createGuard = PendingCreationGuard::new(self.clone(), &conn);
 
         // 只注入 Harness 远程工具包（`A-D11`），不注入其他 Coda 内部工具。
         let (mcpServers, grant) = self.injectFor(&dirStr);
@@ -2251,26 +2432,16 @@ impl AcpHub {
         state.toolkitGrant = grant;
         let replaced = {
             let mut guard = self.sessions.lock();
-            let replaced = guard.get_mut(&sessionId).and_then(|existing| {
-                // `session/new` 返回前 agy 会先推送 `available_commands_update` 与 `usage_update` 等初始化通知，必须保留。
-                state.commands = existing.commands.clone();
-                if state.contextUsage.is_none() {
-                    state.contextUsage = existing.contextUsage.clone();
-                }
-                if state.plan.is_empty() && !existing.plan.is_empty() {
-                    state.plan = existing.plan.clone();
-                }
-                if state.focus.is_none() {
-                    state.focus = existing.focus.clone();
-                }
-                if state.title.is_empty() && !existing.title.is_empty() {
-                    state.title = existing.title.clone();
-                }
-                existing.toolkitGrant.take()
-            });
+            if let Some(early) = self.earlyUpdates.lock().remove(&sessionId) {
+                applyEarlyUpdates(&mut state, early);
+            }
+            let replaced = guard
+                .get_mut(&sessionId)
+                .and_then(|existing| existing.toolkitGrant.take());
             guard.insert(sessionId.clone(), state.clone());
             replaced
         };
+        drop(createGuard);
         self.revokeGrant(replaced);
 
         self.applyRememberedMode(&conn, &sessionId).await;
@@ -2291,6 +2462,8 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
 
+        let loadLock = self.sessionLoadLock(&sessionId);
+        let _loadGuard = loadLock.lock().await;
         let conn = self.ensureWorkspaceConnected(&dirStr).await?;
 
         // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
@@ -2403,6 +2576,7 @@ impl AcpHub {
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), dirStr.to_owned()));
             let preserved = turnsFromMessages(&entry.messages);
             entry.directory = dirStr.to_owned();
+            entry.loaded = false;
             // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
             entry.clearBackground();
             entry.background = false;
@@ -2523,6 +2697,19 @@ impl AcpHub {
         Ok(self.buildSessionDetail(&snapshot))
     }
 
+    fn sessionLoadLock(&self, sessionId: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.sessionLoadLocks.lock();
+        if let Some(existing) = locks.get(sessionId).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        if locks.len() >= maxSessionLoadLocks {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(sessionId.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
     /// 确保目标会话已在所属工程的活跃 `agy acp` 进程中就绪：
     /// 若该工程进程曾重启或工具包开关变化导致 `loaded == false`，先自动补做 `session/load` 与工具包注入，
     /// 避免向未载入该会话的新进程直发 `session/prompt` 或 `session/set_config_option`。
@@ -2530,6 +2717,8 @@ impl AcpHub {
         self: &Arc<Self>,
         sessionId: &str,
     ) -> Result<Arc<AcpConnection>, AcpError> {
+        let loadLock = self.sessionLoadLock(sessionId);
+        let _loadGuard = loadLock.lock().await;
         let (directory, boundConn, ready) = {
             let guard = self.sessions.lock();
             let Some(state) = guard.get(sessionId) else {
@@ -2572,8 +2761,11 @@ impl AcpHub {
         if sessionId.is_empty() {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
+        let loadLock = self.sessionLoadLock(sessionId);
+        let _loadGuard = loadLock.lock().await;
         self.cancelPendingForSession(sessionId);
         let removed = self.sessions.lock().remove(sessionId);
+        self.earlyUpdates.lock().remove(sessionId);
         let grant = removed.as_ref().and_then(|s| s.toolkitGrant.clone());
         let boundConn = removed.as_ref().and_then(|s| s.conn.clone());
         let sessionDir = removed
@@ -2722,6 +2914,7 @@ impl AcpHub {
             )
         };
         let conn = self.ensureSessionReady(sessionId).await?;
+        let createGuard = PendingCreationGuard::new(self.clone(), &conn);
         let (mcpServers, grant) = self.injectFor(&directory);
         let mut forkParams = json!({
             "sessionId": sessionId,
@@ -2769,18 +2962,16 @@ impl AcpHub {
         state.toolkitGrant = grant;
         let replaced = {
             let mut guard = self.sessions.lock();
-            let replaced = guard.get_mut(&newSessionId).and_then(|existing| {
-                if state.commands.is_empty() {
-                    state.commands = existing.commands.clone();
-                }
-                if state.contextUsage.is_none() {
-                    state.contextUsage = existing.contextUsage.clone();
-                }
-                existing.toolkitGrant.take()
-            });
+            if let Some(early) = self.earlyUpdates.lock().remove(&newSessionId) {
+                applyEarlyUpdates(&mut state, early);
+            }
+            let replaced = guard
+                .get_mut(&newSessionId)
+                .and_then(|existing| existing.toolkitGrant.take());
             guard.insert(newSessionId.clone(), state.clone());
             replaced
         };
+        drop(createGuard);
         self.revokeGrant(replaced);
         self.unhideSession(&newSessionId);
         self.recordSessionDir(&newSessionId, &directory);
@@ -3012,8 +3203,9 @@ impl AcpHub {
     }
 
     /// 新建或续接 `dsh` 会话后，等插件上报预设，把「权限」项合成进会话，并按设置对齐一次（§4.6）：
-    /// 开着完全访问则切到 `danger-full-access`；否则有记住的预设就切到它；没有记住的预设时只把误留在完全访问上的会话
-    /// 切回 `workspace-write`。会话里没有可插入系统提示的机制，对齐的结果只经配置项（盾牌）广播给页面。
+    /// 有记住的预设就切到它；没有记住的预设时只把误留在完全访问上的会话切回 `workspace-write`
+    /// （预设表无此项则回退插件上报的非完全访问默认预设），从不自动切到完全访问（DS-C6）。
+    /// 会话里没有可插入系统提示的机制，对齐的结果只经配置项（盾牌）广播给页面。
     async fn alignPreset(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
         if self.vendor.id() != AcpVendorId::Dsh {
             return;
@@ -3804,7 +3996,7 @@ impl AcpHub {
                 match msg {
                     InboundMessage::Notification { method, params } => {
                         if method == "session/update" {
-                            hub.handleSessionUpdate(&params);
+                            hub.handleSessionUpdate(&conn, &params);
                         }
                     }
                     InboundMessage::Request { id, method, params } => {
@@ -3992,7 +4184,95 @@ impl AcpHub {
         }
     }
 
-    fn handleSessionUpdate(self: &Arc<Self>, params: &Value) {
+    fn bufferEarlyUpdate(
+        &self,
+        conn: &Arc<AcpConnection>,
+        sessionId: &str,
+        kind: &str,
+        update: &serde_json::Map<String, Value>,
+    ) {
+        if !matches!(
+            kind,
+            "config_option_update"
+                | "current_mode_update"
+                | "available_commands_update"
+                | "usage_update"
+                | "plan"
+                | "plan_update"
+                | "plan_removed"
+                | "session_info_update"
+        ) {
+            return;
+        }
+        let connPtr = Arc::as_ptr(conn) as usize;
+        let mut early = self.earlyUpdates.lock();
+        let creating = self.creatingConns.lock();
+        if creating.get(&connPtr).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        drop(creating);
+
+        let now = Instant::now();
+        early.retain(|_, item| now.saturating_duration_since(item.updatedAt) < earlyUpdateTtl);
+        if !early.contains_key(sessionId)
+            && early.len() >= maxEarlyUpdates
+            && let Some(oldestKey) = early
+                .iter()
+                .min_by_key(|(_, item)| item.updatedAt)
+                .map(|(k, _)| k.clone())
+        {
+            early.remove(&oldestKey);
+        }
+        let entry = early
+            .entry(sessionId.to_owned())
+            .or_insert_with(|| EarlySessionUpdates::new(connPtr));
+        entry.connPtr = connPtr;
+        entry.updatedAt = now;
+        match kind {
+            "config_option_update" => {
+                if let Some(raw) = update.get("configOptions") {
+                    let opts = parseConfigOptions(raw);
+                    if !opts.is_empty() {
+                        if opts.iter().any(isModeOption) {
+                            entry.currentModeId = None;
+                        }
+                        entry.configOptions = Some(opts);
+                    }
+                }
+            }
+            "current_mode_update" => {
+                if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str) {
+                    entry.currentModeId = Some(modeId.to_owned());
+                }
+            }
+            "available_commands_update" => {
+                if let Some(raw) = update.get("availableCommands") {
+                    entry.commands = Some(parseCommands(raw));
+                }
+            }
+            "usage_update" => {
+                if let Some(ctxUsage) = parseContextUsage(update) {
+                    entry.contextUsage = Some(ctxUsage);
+                }
+            }
+            "plan" | "plan_update" => {
+                if let Some(plan) = parsePlanUpdate(update) {
+                    entry.plan = Some(plan);
+                }
+            }
+            "plan_removed" => {
+                entry.plan = Some(Vec::new());
+            }
+            "session_info_update" => {
+                if let Some(title) = update.get("title").and_then(Value::as_str) {
+                    entry.title = Some(title.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handleSessionUpdate(self: &Arc<Self>, conn: &Arc<AcpConnection>, params: &Value) {
         let Some(obj) = params.as_object() else {
             return;
         };
@@ -4022,9 +4302,11 @@ impl AcpHub {
         let mut settle = false;
         {
             let mut guard = self.sessions.lock();
-            let state = guard
-                .entry(sessionId.to_owned())
-                .or_insert_with(|| SessionState::new(sessionId.to_owned(), String::new()));
+            let Some(state) = guard.get_mut(sessionId) else {
+                // 不为未知或已关闭会话在 `self.sessions` 新建条目；仅在当前连接存在在途创建时暂存初始化/配置类通知。
+                self.bufferEarlyUpdate(conn, sessionId, kind, update);
+                return;
+            };
             let replaying = state.replaying;
             let eventTime = extractUpdateTimestamp(update)
                 .unwrap_or_else(|| if replaying { 0 } else { nowMs() });

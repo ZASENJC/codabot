@@ -215,6 +215,7 @@ impl Kernel {
                 id: runId.clone(),
                 finished: finished.clone(),
                 inputError: None,
+                started: false,
             };
             source
         };
@@ -252,6 +253,11 @@ impl Kernel {
                             "MODEL_IMAGES_TOO_LARGE" => "本轮图片超过请求大小上限，请减少图片或新建对话。",
                             "MODEL_IMAGE_ROLE" => "仅支持用户消息或工具结果中的图片。",
                             "INVALID_MEDIA_PATH" => "会话中的媒体引用路径无效或越出工作区，已拒绝读取。请保留原会话并新建对话。",
+                            "SESSION_TOO_LARGE" => "会话文件已达 128 MiB 上限，无法补写中断工具结果或继续追加，请新建对话。",
+                            "LEASE_LOST" | "leaseLost" => "工作区占用已被其他客户端接管，无法继续加载会话。",
+                            "ESTALE" => "会话状态已变更，请重试或重新打开会话。",
+                            "ENOSPC" => "磁盘空间不足，无法写入会话文件。",
+                            "SESSION_WRITE" | "EIO" => "写入会话文件失败，请检查磁盘状态后重试。",
                             _ => error.0,
                         }.to_owned();
                     }

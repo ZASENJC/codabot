@@ -77,6 +77,26 @@ fn invalid() -> SingleError {
 fn internal() -> SingleError {
     SingleError::new(StatusCode::INTERNAL_SERVER_ERROR, "临时对话执行失败")
 }
+fn singleErrorFromAnyhow(err: anyhow::Error) -> SingleError {
+    let noCharge = err
+        .downcast_ref::<crate::driver::KernelFailure>()
+        .is_some_and(|e| e.noCharge)
+        || coda_kernel::transport::proxyFailureDetail(&err).is_some_and(|d| d.noCharge);
+    let te = crate::desktop::turnError(err);
+    let mut out = SingleError::new(te.status, te.message);
+    let mut data = serde_json::Map::new();
+    if let Some(code) = te.code.filter(|c| !c.is_empty()) {
+        data.insert("code".into(), Value::String(code));
+    }
+    if noCharge {
+        data.insert("noCharge".into(), Value::Bool(true));
+    }
+    if !data.is_empty() {
+        out.data = Value::Object(data);
+    }
+    out
+}
+
 fn stopped() -> SingleError {
     SingleError::new(StatusCode::CONFLICT, "本次回复已停止")
 }
@@ -217,10 +237,35 @@ impl DriverHost for Output {
                 )
             }
             Some("error") => {
-                *self.result.lock() = Some(Err(SingleError::new(
-                    StatusCode::BAD_GATEWAY,
-                    event["message"].as_str().unwrap_or("模型请求失败"),
-                )))
+                let message = event["message"].as_str().unwrap_or("模型请求失败");
+                let code = event["code"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let noCharge = event["noCharge"].as_bool() == Some(true);
+                let status = code
+                    .map(|c| {
+                        crate::desktop::turnError(crate::driver::KernelFailure {
+                            code: c.to_owned(),
+                            message: message.to_owned(),
+                            status: None,
+                            noCharge,
+                        })
+                        .status
+                    })
+                    .unwrap_or(StatusCode::BAD_GATEWAY);
+                let mut err = SingleError::new(status, message);
+                let mut data = serde_json::Map::new();
+                if let Some(code) = code {
+                    data.insert("code".into(), Value::String(code.to_owned()));
+                }
+                if noCharge {
+                    data.insert("noCharge".into(), Value::Bool(true));
+                }
+                if !data.is_empty() {
+                    err.data = Value::Object(data);
+                }
+                *self.result.lock() = Some(Err(err));
             }
             Some("done" | "status") => {}
             _ => self
@@ -307,11 +352,46 @@ impl SingleResource for Resource {
             }
         };
         let outcome = driver.run(options).await;
-        *self.history.lock() = Some(driver.finish().await.map_err(|_| internal())?);
+        *self.history.lock() = Some(driver.finish().await.map_err(singleErrorFromAnyhow)?);
         let terminal = output.result.lock().take();
-        match terminal {
-            Some(Err(error)) => Err(error),
-            Some(Ok(text)) if outcome.is_ok() => Ok(text),
+        match (terminal, outcome) {
+            (Some(Err(emitErr)), Err(runErr)) => {
+                let mut mapped = singleErrorFromAnyhow(runErr);
+                // 保留映射器产生的更具体非空提示与字段（如 COMPACTION_*），同时确保精确 HTTP 状态、code 与 noCharge。
+                if let Some(code) = emitErr.data.get("code").and_then(Value::as_str)
+                    && (mapped.data.get("code").is_none()
+                        || matches!(
+                            code,
+                            "COMPACTION_MODEL"
+                                | "COMPACTION_SUMMARY"
+                                | "COMPACTION_PREFLIGHT"
+                                | "C3_INVALID_JSON"
+                                | "C3_INVALID_CONTENT"
+                                | "C3_INVALID_IDENTIFIER"
+                                | "UNSUPPORTED_SYSTEM_HISTORY"
+                                | "UNSUPPORTED_HOST_PROJECTION"
+                                | "UNSUPPORTED_IMAGE_REFERENCE"
+                        ))
+                {
+                    if !mapped.data.is_object() {
+                        mapped.data = json!({});
+                    }
+                    mapped.data["code"] = json!(code);
+                    if !emitErr.message.trim().is_empty() {
+                        mapped.message = emitErr.message;
+                    }
+                }
+                if emitErr.data.get("noCharge").and_then(Value::as_bool) == Some(true) {
+                    if !mapped.data.is_object() {
+                        mapped.data = json!({});
+                    }
+                    mapped.data["noCharge"] = json!(true);
+                }
+                Err(mapped)
+            }
+            (Some(Err(error)), Ok(())) => Err(error),
+            (Some(Ok(text)), Ok(())) => Ok(text),
+            (None, Err(err)) => Err(singleErrorFromAnyhow(err)),
             _ => Err(internal()),
         }
     }

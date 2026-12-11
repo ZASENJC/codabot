@@ -135,6 +135,7 @@ pub(crate) enum Operation {
         id: String,
         finished: crate::embedded::CancellationToken,
         inputError: Option<KernelError>,
+        started: bool,
     },
     Compact(u64),
 }

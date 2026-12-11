@@ -25,13 +25,172 @@ use coda_core::{
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use stream::completionsReply;
 use tower::ServiceExt;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 type Emit<'a> = dyn Fn(ModelDelta) -> Result<()> + Send + Sync + 'a;
+
+const streamIdleTimeout: Duration = Duration::from_secs(300);
+const streamTotalTimeout: Duration = Duration::from_secs(3600);
+const maxTransientRetries: usize = 3;
+const retryBaseDelaysMs: [u64; 3] = [1000, 2000, 4000];
+const maxRetryAfterSecs: u64 = 30;
+
+#[derive(Debug)]
+pub(super) struct StreamTransientError {
+    pub(super) code: String,
+    pub(super) message: String,
+    pub(super) retryAfterSecs: Option<u64>,
+}
+
+impl std::fmt::Display for StreamTransientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.message.is_empty() {
+            f.write_str(&self.code)
+        } else {
+            f.write_str(&self.message)
+        }
+    }
+}
+
+impl std::error::Error for StreamTransientError {}
+
+pub(super) fn isTransientStreamCode(code: &str) -> bool {
+    let lower = code.trim().to_ascii_lowercase();
+    lower == "overloaded_error" || lower.starts_with("rate_limit")
+}
+
+pub(super) fn isContextLengthExceeded(code: Option<&str>, message: Option<&str>) -> bool {
+    if code.is_some_and(|c| {
+        matches!(
+            c.trim().to_ascii_lowercase().as_str(),
+            "context_length_exceeded"
+                | "prompt_too_long"
+                | "model_context_window_exceeded"
+                | "context_window_exceeded"
+        )
+    }) {
+        return true;
+    }
+    message.is_some_and(|m| {
+        let lower = m.to_ascii_lowercase();
+        [
+            "prompt is too long",
+            "prompt too long",
+            "context_length_exceeded",
+            "maximum context length",
+            "exceeds the context window",
+            "context window exceeded",
+            "exceed context limit",
+            "input is too long for requested model",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    })
+}
+
+fn retryAfterForError(error: &anyhow::Error) -> Option<Option<u64>> {
+    if let Some(failure) = error.downcast_ref::<ProxyFailure>() {
+        if matches!(failure.status.as_u16(), 429 | 500 | 502 | 503 | 504 | 529)
+            && !matches!(
+                failure.code.as_deref(),
+                Some(
+                    "MODEL_PROTOCOL"
+                        | "PROVIDER_URL_INVALID"
+                        | "CREDENTIAL_INVALID"
+                        | "VAULT_UNAVAILABLE"
+                        | "ORIGIN_INVALID"
+                        | "FORBIDDEN_ORIGIN"
+                )
+            )
+        {
+            return Some(failure.retryAfterSecs);
+        }
+        return None;
+    }
+    if let Some(streamErr) = error.downcast_ref::<StreamTransientError>() {
+        return Some(streamErr.retryAfterSecs);
+    }
+    if let Some(modelErr) = error.downcast_ref::<coda_core::model::ModelError>()
+        && matches!(
+            modelErr,
+            coda_core::model::ModelError::Vault(
+                coda_core::credentials::VaultError::Timeout
+                    | coda_core::credentials::VaultError::Unavailable
+            ) | coda_core::model::ModelError::Protocol
+        )
+    {
+        return Some(None);
+    }
+    if matches!(
+        transportFailureKind(error),
+        Some(TransportFailureKind::StreamIdleTimeout)
+    ) {
+        return Some(None);
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportFailureKind {
+    OutputTruncated,
+    StreamTimeout,
+    StreamIdleTimeout,
+    ContentRefused,
+    InvalidStreamResponse,
+}
+
+#[derive(Debug)]
+pub(super) struct TransportFailure {
+    pub(super) kind: TransportFailureKind,
+    pub(super) message: &'static str,
+}
+
+impl TransportFailure {
+    pub(super) fn new(kind: TransportFailureKind, message: &'static str) -> Self {
+        Self { kind, message }
+    }
+}
+
+impl std::fmt::Display for TransportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for TransportFailure {}
+
+/// 识别模型传输层的结构化失败类型，保持既有 `.to_string()` 文案不变。
+pub fn transportFailureKind(error: &anyhow::Error) -> Option<TransportFailureKind> {
+    error
+        .downcast_ref::<TransportFailure>()
+        .map(|failure| failure.kind)
+}
+
+pub(super) async fn nextFrameWithIdle(frames: &mut ProxyModelFrames) -> Result<Vec<u8>> {
+    match tokio::time::timeout(streamIdleTimeout, frames.nextData()).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err(coda_core::model::ModelError::Vault(
+            coda_core::credentials::VaultError::Timeout,
+        )))
+        | Err(_) => Err(TransportFailure::new(
+            TransportFailureKind::StreamIdleTimeout,
+            "模型流超时（超过 300 秒未收到新数据）",
+        )
+        .into()),
+        Ok(Err(err)) => Err(err.into()),
+    }
+}
 
 /// 只能由已核验工程、目录和接力上下文的宿主构造。协议和模型能力均来自该目录项。
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -279,18 +438,22 @@ async fn checkedResponse(response: Response) -> Result<Response> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(128).collect::<String>());
-    let mut noCharge = ["x-coda-no-charge", "x-coda-model-no-charge", "x-partner-no-charge"]
-        .iter()
-        .any(|name| {
-            response
-                .headers()
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    let t = v.trim();
-                    t == "1" || t.eq_ignore_ascii_case("true")
-                })
-        });
+    let mut noCharge = [
+        "x-coda-no-charge",
+        "x-coda-model-no-charge",
+        "x-partner-no-charge",
+    ]
+    .iter()
+    .any(|name| {
+        response
+            .headers()
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true")
+            })
+    });
     let retryAfterSecs = response
         .headers()
         .get(header::RETRY_AFTER)
@@ -299,11 +462,18 @@ async fn checkedResponse(response: Response) -> Result<Response> {
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&secs| secs > 0);
     let mut code = None;
+    let mut errType = None;
     let mut message = None;
     if let Ok(bytes) = to_bytes(response.into_body(), 8192).await
         && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
     {
         let errObj = parsed.get("error").and_then(Value::as_object);
+        errType = errObj
+            .and_then(|e| e.get("type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
         code = errObj
             .and_then(|e| e.get("code"))
             .or_else(|| parsed.get("code"))
@@ -311,7 +481,10 @@ async fn checkedResponse(response: Response) -> Result<Response> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(128).collect());
-        if let Some(details) = errObj.and_then(|e| e.get("details")).and_then(Value::as_array) {
+        if let Some(details) = errObj
+            .and_then(|e| e.get("details"))
+            .and_then(Value::as_array)
+        {
             for item in details {
                 if code.is_none()
                     && let Some(reason) = item.get("reason").and_then(Value::as_str)
@@ -349,14 +522,72 @@ async fn checkedResponse(response: Response) -> Result<Response> {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(200).collect());
     }
+    let resolvedCode = code.or(headerCode).or(errType);
+    if status.is_client_error()
+        && isContextLengthExceeded(resolvedCode.as_deref(), message.as_deref())
+    {
+        return Err(crate::KernelError("MODEL_CONTEXT_LIMIT").into());
+    }
     Err(ProxyFailure {
         status,
-        code: code.or(headerCode),
+        code: resolvedCode,
         message,
         noCharge,
         retryAfterSecs,
     }
     .into())
+}
+
+struct PreparedRequest {
+    bytes: Vec<u8>,
+    sessionId: String,
+    offlineResponses: bool,
+    compaction: bool,
+    interleavedThinking: bool,
+    usesTools: bool,
+    thinking: Option<String>,
+    window: usize,
+    output: usize,
+}
+
+impl PreparedRequest {
+    fn buildRequest(&self, transport: &DesktopModelTransport) -> Result<Request<Body>> {
+        let id = Uuid::new_v4().to_string();
+        let mut builder = transport
+            .post(&transport.path)
+            .header(header::ACCEPT, "text/event-stream")
+            .header("x-coda-model-id", &transport.upstream)
+            .header("x-coda-model-request-id", &id)
+            .header("idempotency-key", id)
+            .header("x-coda-session-id", &self.sessionId);
+        if self.offlineResponses {
+            // 带下划线的 session_id 会被 Nginx 等入口丢弃，要求会话跟踪的上游读 X-Session-ID。
+            builder = builder.header("x-session-id", &self.sessionId);
+        }
+        if self.compaction {
+            builder = builder.header("x-coda-compact", "1");
+        }
+        if self.interleavedThinking {
+            builder = builder.header("anthropic-beta", "interleaved-thinking-2025-05-14");
+        }
+        builder = match &transport.grant.target {
+            Target::Online { tenant, epoch } => builder
+                .header("x-coda-account-tenant", tenant)
+                .header("x-coda-account-epoch", epoch),
+            Target::Custom { deviceAccess, .. } | Target::Magpie { deviceAccess, .. } => {
+                builder.header("x-coda-device-access", deviceAccess)
+            }
+        };
+        let mut request = builder.body(Body::from(self.bytes.clone()))?;
+        transport.addSelection(
+            &mut request,
+            self.usesTools,
+            self.thinking.clone(),
+            Some(self.window),
+            Some(self.output),
+        );
+        Ok(request)
+    }
 }
 
 /// 每个运行独占一个实例。Messages 的签名思考块只供本轮工具续调使用。
@@ -401,7 +632,7 @@ impl DesktopModelTransport {
         self.grant.protocol == ModelProtocol::AnthropicMessages
     }
 
-    fn prepare(&self, req: &ModelRequest) -> Result<Request<Body>> {
+    fn preparePayload(&self, req: &ModelRequest) -> Result<PreparedRequest> {
         let provider = match &self.grant.target {
             Target::Online { .. } => None,
             Target::Custom { providerId, .. } | Target::Magpie { providerId, .. } => {
@@ -448,7 +679,11 @@ impl DesktopModelTransport {
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
         // 在线网关按 x-coda-session-id 自己补缓存键；离线自定义供应商直连上游，由这里补齐。
-        let offlineResponses = responses && !matches!(self.grant.target, Target::Online { .. });
+        let offline = !matches!(self.grant.target, Target::Online { .. });
+        let offlineResponses = responses && offline;
+        if self.anthropic() && offline {
+            addCacheBreakpoints(&mut payload);
+        }
         if responses {
             ensure!(
                 output >= 16,
@@ -463,15 +698,32 @@ impl DesktopModelTransport {
         }
         if self.anthropic() {
             if let Some(level) = level.filter(|v| *v != "off") {
-                let target = match level {
-                    "minimal" => 1024,
-                    "low" => 2048,
-                    "medium" => 8192,
-                    _ => 16384,
-                };
-                let budget = output.saturating_sub(1024).min(target);
-                ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
-                payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                if let Some(claude46) = adaptiveClaude(&self.upstream) {
+                    let effort = match level {
+                        "minimal" | "low" => "low",
+                        "medium" => "medium",
+                        "high" => "high",
+                        "xhigh" if !claude46 => "xhigh",
+                        _ => "max",
+                    };
+                    // 4.7 起思考内容默认不返回，显式要摘要，思考区才有内容。
+                    payload["thinking"] = if claude46 {
+                        json!({"type":"adaptive"})
+                    } else {
+                        json!({"type":"adaptive","display":"summarized"})
+                    };
+                    payload["output_config"] = json!({"effort": effort});
+                } else {
+                    let target = match level {
+                        "minimal" => 1024,
+                        "low" => 2048,
+                        "medium" => 8192,
+                        _ => 16384,
+                    };
+                    let budget = output.saturating_sub(1024).min(target);
+                    ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
+                    payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                }
             }
         } else if responses {
             match level {
@@ -487,41 +739,17 @@ impl DesktopModelTransport {
         }
         let bytes = serde_json::to_vec(&payload)?;
         ensure!(bytes.len() <= maxModelBodyBytes, "请求超过模型代理限制");
-        let id = Uuid::new_v4().to_string();
-        let mut builder = self
-            .post(&self.path)
-            .header(header::ACCEPT, "text/event-stream")
-            .header("x-coda-model-id", &self.upstream)
-            .header("x-coda-model-request-id", &id)
-            .header("idempotency-key", id)
-            .header("x-coda-session-id", &req.session_id);
-        if offlineResponses {
-            // 带下划线的 session_id 会被 Nginx 等入口丢弃，要求会话跟踪的上游读 X-Session-ID。
-            builder = builder.header("x-session-id", &req.session_id);
-        }
-        if req.purpose == coda::embedded::RequestPurpose::Compaction {
-            builder = builder.header("x-coda-compact", "1");
-        }
-        if self.anthropic() && payload.get("thinking").is_some() {
-            builder = builder.header("anthropic-beta", "interleaved-thinking-2025-05-14");
-        }
-        builder = match &self.grant.target {
-            Target::Online { tenant, epoch } => builder
-                .header("x-coda-account-tenant", tenant)
-                .header("x-coda-account-epoch", epoch),
-            Target::Custom { deviceAccess, .. } | Target::Magpie { deviceAccess, .. } => {
-                builder.header("x-coda-device-access", deviceAccess)
-            }
-        };
-        let mut request = builder.body(Body::from(bytes))?;
-        self.addSelection(
-            &mut request,
+        Ok(PreparedRequest {
+            bytes,
+            sessionId: req.session_id.clone(),
+            offlineResponses,
+            compaction: req.purpose == coda::embedded::RequestPurpose::Compaction,
+            interleavedThinking: self.anthropic() && payload["thinking"]["type"] == "enabled",
             usesTools,
-            level.map(str::to_owned),
-            Some(window),
-            Some(output),
-        );
-        Ok(request)
+            thinking: level.map(str::to_owned),
+            window,
+            output,
+        })
     }
 
     fn scrub(&self, s: &str) -> String {
@@ -722,10 +950,12 @@ impl DesktopModelTransport {
             match block {
                 Block::Text { text: raw } => {
                     let t = self.scrub(raw);
-                    if self.anthropic() {
-                        parts.push(json!({"type":"text","text":t}));
-                    } else {
-                        text.push_str(&t);
+                    if !t.is_empty() {
+                        if self.anthropic() {
+                            parts.push(json!({"type":"text","text":t}));
+                        } else {
+                            text.push_str(&t);
+                        }
                     }
                 }
                 Block::ToolCall { call } => {
@@ -763,13 +993,93 @@ impl DesktopModelTransport {
                     parts.insert(index, block);
                 }
             }
+            if parts.is_empty() {
+                parts.push(json!({"type":"text","text":"（无正文）"}));
+            }
             return Ok(json!({"role":"assistant","content":parts}));
+        }
+        if text.is_empty() && calls.is_empty() {
+            text.push_str("（无正文）");
         }
         let mut msg = json!({"role":"assistant","content":text});
         if !calls.is_empty() {
             msg["tool_calls"] = Value::Array(calls);
         }
         Ok(msg)
+    }
+}
+
+/// Claude 4.6 及以后（含 5.x、Fable、Mythos）只接受 `adaptive` 思考加 `output_config.effort`，
+/// 4.7 起发 `budget_tokens` 直接 400。返回值表示是否为 4.6（没有 xhigh，思考摘要默认返回）。
+/// 更早的 Claude 与走 Anthropic 协议的第三方模型返回 `None`，沿用 `budget_tokens`。
+/// 模型名可带供应商前缀与日期、版本后缀，如 `us.anthropic.claude-opus-4-7-v1:0`。
+fn adaptiveClaude(model: &str) -> Option<bool> {
+    let model = model.to_ascii_lowercase();
+    let rest = &model[model.rfind("claude-")? + "claude-".len()..];
+    let parts: Vec<&str> = rest
+        .split(['-', '.', '_', '@', ':', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let small = |i: usize| {
+        parts
+            .get(i)
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|n| *n < 100)
+    };
+    let (major, minor) = match small(0) {
+        Some(major) => (major, small(1).unwrap_or(0)),
+        None if matches!(
+            parts.first(),
+            Some(&("opus" | "sonnet" | "haiku" | "fable" | "mythos"))
+        ) =>
+        {
+            (small(1)?, small(2).unwrap_or(0))
+        }
+        None => return None,
+    };
+    match (major, minor) {
+        (5.., _) | (4, 7..) => Some(false),
+        (4, 6) => Some(true),
+        _ => None,
+    }
+}
+
+/// 直连 Anthropic Messages 的提示词缓存（块级 `cache_control`，5 分钟）：系统提示（没有时为最后一个工具）
+/// 带一个标记，连同工具声明一起缓存；请求带工具或已有助手回合时，再在最新一条消息的最后一个可缓存块上加一个，
+/// 下一次请求读取整段历史，共不超过两个标记。不带工具的单轮请求（如压缩摘要）只标系统提示，不为一次性内容付写入加价。
+fn addCacheBreakpoints(body: &mut Value) {
+    let marker = json!({"type": "ephemeral"});
+    let hasTools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    if let Some(system) = body["system"].as_str().map(str::to_owned) {
+        body["system"] = json!([{"type": "text", "text": system, "cache_control": marker}]);
+    } else if let Some(tool) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+        tool["cache_control"] = marker.clone();
+    }
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    if !hasTools && !messages.iter().any(|m| m["role"] == "assistant") {
+        return;
+    }
+    let Some(blocks) = messages
+        .last_mut()
+        .and_then(|m| m["content"].as_array_mut())
+    else {
+        return;
+    };
+    // 思考块与空文本不能带标记。
+    let cacheable = |block: &Value| match block["type"].as_str() {
+        Some("text") => block["text"].as_str().is_some_and(|t| !t.is_empty()),
+        Some("tool_result") => match &block["content"] {
+            Value::String(text) => !text.is_empty(),
+            Value::Array(parts) => !parts.is_empty(),
+            _ => false,
+        },
+        Some("image" | "tool_use" | "document") => true,
+        _ => false,
+    };
+    if let Some(block) = blocks.iter_mut().rev().find(|b| cacheable(b)) {
+        block["cache_control"] = marker;
     }
 }
 
@@ -814,7 +1124,7 @@ fn plain(content: &[Content]) -> Result<String> {
 
 impl ModelTransport for DesktopModelTransport {
     fn preflight(&self, request: &ModelRequest) -> Result<()> {
-        self.prepare(request).map(drop)
+        self.preparePayload(request).map(drop)
     }
     fn complete<'a>(
         &'a self,
@@ -823,40 +1133,103 @@ impl ModelTransport for DesktopModelTransport {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<ModelReply>> {
         Box::pin(async move {
-            let request = self.prepare(req)?;
-            let mut response = tokio::select! { biased; _ = cancel.cancelled() => bail!("已取消"), r = self.proxy.router.clone().oneshot(request) => checkedResponse(r?).await? };
-            let finished = response.extensions_mut().remove::<ModelStreamFinished>();
-            let read = async move {
-                ensure!(
-                    response
-                        .headers()
-                        .get(header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.split(';').next())
-                        .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream")),
-                    "模型未返回 SSE"
-                );
-                let frames = ProxyModelFrames::new(response.into_body());
-                let requestId = Uuid::new_v4().simple().to_string();
-                let send = |mut delta| {
-                    let (ModelDelta::Thinking { block_id, .. } | ModelDelta::Text { block_id, .. }) =
-                        &mut delta;
-                    block_id.insert_str(0, &requestId);
-                    emit(delta)
-                };
-                match self.grant.protocol {
-                    ModelProtocol::AnthropicMessages => self.messagesReply(frames, &send).await,
-                    ModelProtocol::OpenAiResponses => self.responsesReply(frames, &send).await,
-                    ModelProtocol::OpenAiCompletions => completionsReply(frames, &send).await,
-                    _ => bail!("不支持的模型协议"),
+            let prepared = self.preparePayload(req)?;
+            let mut attempt = 0usize;
+            loop {
+                if cancel.is_cancelled() {
+                    bail!("已取消");
                 }
-            };
-            // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。
-            let result = tokio::select! { biased; _ = cancel.cancelled() => Err(anyhow!("已取消")), r = tokio::time::timeout(Duration::from_secs(600),read) => r.map_err(|_| anyhow!("模型流超时")).and_then(|r|r) };
-            if let Some(done) = finished {
-                done.0.cancelled().await;
+                let request = prepared.buildRequest(self)?;
+                let emitted = AtomicBool::new(false);
+                let emittedRef = &emitted;
+                let mut finished = None;
+                let attemptResult = match tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(anyhow!("已取消")),
+                    r = self.proxy.router.clone().oneshot(request) => checkedResponse(r?).await,
+                } {
+                    Ok(mut response) => {
+                        finished = response.extensions_mut().remove::<ModelStreamFinished>();
+                        let read = async move {
+                            ensure!(
+                                response
+                                    .headers()
+                                    .get(header::CONTENT_TYPE)
+                                    .and_then(|v| v.to_str().ok())
+                                    .and_then(|s| s.split(';').next())
+                                    .is_some_and(|s| s
+                                        .trim()
+                                        .eq_ignore_ascii_case("text/event-stream")),
+                                "模型未返回 SSE"
+                            );
+                            let frames = ProxyModelFrames::new(response.into_body());
+                            let requestId = Uuid::new_v4().simple().to_string();
+                            let send = |mut delta| {
+                                // ACT: 已向调用方输出任何增量后中断不再重试，避免流式展示重复内容。
+                                emittedRef.store(true, Ordering::Release);
+                                let (ModelDelta::Thinking { block_id, .. }
+                                | ModelDelta::Text { block_id, .. }) = &mut delta;
+                                block_id.insert_str(0, &requestId);
+                                emit(delta)
+                            };
+                            match self.grant.protocol {
+                                ModelProtocol::AnthropicMessages => {
+                                    self.messagesReply(frames, &send).await
+                                }
+                                ModelProtocol::OpenAiResponses => {
+                                    self.responsesReply(frames, &send).await
+                                }
+                                ModelProtocol::OpenAiCompletions => {
+                                    completionsReply(frames, &send).await
+                                }
+                                _ => bail!("不支持的模型协议"),
+                            }
+                        };
+                        // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => Err(anyhow!("已取消")),
+                            r = tokio::time::timeout(streamTotalTimeout, read) => r.unwrap_or_else(|_| {
+                                Err(TransportFailure::new(
+                                    TransportFailureKind::StreamTimeout,
+                                    "模型流超时（总时长超过 60 分钟）",
+                                )
+                                .into())
+                            }),
+                        }
+                    }
+                    Err(err) => Err(err),
+                };
+                if let Some(done) = finished {
+                    done.0.cancelled().await;
+                }
+                match attemptResult {
+                    Ok(reply) => return Ok(reply),
+                    Err(err) => {
+                        if !emitted.load(Ordering::Acquire)
+                            && !cancel.is_cancelled()
+                            && attempt < maxTransientRetries
+                            && let Some(retryAfter) = retryAfterForError(&err)
+                        {
+                            let baseMs = retryBaseDelaysMs[attempt];
+                            let jitterMs = (Uuid::new_v4().as_u128() % 500) as u64;
+                            let mut delay = Duration::from_millis(baseMs + jitterMs);
+                            if let Some(secs) = retryAfter {
+                                delay = delay.max(Duration::from_secs(secs.min(maxRetryAfterSecs)));
+                            }
+                            delay = delay.min(Duration::from_secs(maxRetryAfterSecs));
+                            attempt += 1;
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => bail!("已取消"),
+                                _ = tokio::time::sleep(delay) => {}
+                            }
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                }
             }
-            result
         })
     }
 }

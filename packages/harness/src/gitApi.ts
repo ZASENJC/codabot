@@ -17,6 +17,7 @@ export type GitStatusEntry = {
 export type GitStatusPayload = {
   isRepo: boolean;
   gitAvailable: boolean;
+  summaryOnly?: boolean;
   reason?: string;
   branch?: string;
   upstream?: string | null;
@@ -25,6 +26,7 @@ export type GitStatusPayload = {
   detached?: boolean;
   unborn?: boolean;
   prefix?: string;
+  repoRoot?: string;
   truncated?: boolean;
   totalAdded: number;
   totalRemoved: number;
@@ -56,6 +58,7 @@ export type GitBranchesPayload = {
   isRepo: boolean;
   current: string;
   detached: boolean;
+  remoteTruncated?: boolean;
   branches: GitBranchEntry[];
 };
 
@@ -96,11 +99,17 @@ export function isAbortError(error: unknown): boolean {
   return axios.isCancel(error) || (error instanceof Error && error.name === "AbortError");
 }
 
-export async function fetchGitStatus(directory: string, signal?: AbortSignal): Promise<GitStatusPayload> {
+export async function fetchGitStatus(
+  directory: string,
+  signal?: AbortSignal,
+  options?: { summaryOnly?: boolean },
+): Promise<GitStatusPayload> {
   try {
+    const params: Record<string, string> = { directory };
+    if (options?.summaryOnly) params.summaryOnly = "true";
     const { data } = await axios.get<{ code: number; data: GitStatusPayload; message?: string }>(
       "/api/harness/git/status",
-      { params: { directory }, headers, signal },
+      { params, headers, signal },
     );
     if (data.code !== 200) throw new Error(data.message || "读取 Git 状态失败");
     return data.data;
@@ -115,11 +124,14 @@ export async function fetchGitDiff(
   path: string,
   scope: GitDiffScope,
   signal?: AbortSignal,
+  oldPath?: string,
 ): Promise<GitDiffPayload> {
   try {
+    const params: Record<string, string> = { directory, path, scope };
+    if (oldPath && scope !== "unstaged") params.oldPath = oldPath;
     const { data } = await axios.get<{ code: number; data: GitDiffPayload; message?: string }>(
       "/api/harness/git/diff",
-      { params: { directory, path, scope }, headers, signal },
+      { params, headers, signal },
     );
     if (data.code !== 200) throw new Error(data.message || "读取 Git Diff 失败");
     return data.data;

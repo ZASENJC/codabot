@@ -59,6 +59,37 @@ pub(crate) enum Outcome {
     Failed(String),
 }
 
+/// 已写入临时文件并核对预期字节数的待提交条目；提交前绝不改动本机工作树，析构时自动清理残留临时文件。
+pub(crate) struct StagedFile {
+    rel: String,
+    row: Option<FileRow>,
+    mode: u32,
+    force: bool,
+    sha: String,
+    size: u64,
+    temp: Option<PathBuf>,
+}
+
+impl StagedFile {
+    pub(crate) fn sha(&self) -> &str {
+        &self.sha
+    }
+
+    pub(crate) fn discard(mut self) {
+        if let Some(temp) = self.temp.take() {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(temp) = self.temp.take() {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+}
+
 fn failed(error: impl std::fmt::Display) -> Outcome {
     Outcome::Failed(error.to_string())
 }
@@ -138,62 +169,81 @@ impl LandCtx {
         Ok(Some(LocalState { sha, entry }))
     }
 
-    /// 把一个远端文件的内容流落盘；`expectSha` 为已知的内容摘要（可空），`reader` 提供内容。
+    /// 把一个远端文件的内容流落盘；`reader` 提供内容。
     pub(crate) fn landFile(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, reader: &mut dyn Read) -> Outcome {
+        self.landFileWithSize(rel, row, mode, force, None, reader)
+    }
+
+    /// 把一个远端文件的内容流落盘，并在加目标写锁前核对预期字节数（不符时删临时文件并记为失败留待重试）。
+    pub(crate) fn landFileWithSize(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, expectedSize: Option<u64>, reader: &mut dyn Read) -> Outcome {
+        match self.stageFileWithSize(rel, row, mode, force, expectedSize, reader) {
+            Ok(staged) => self.commitStaged(staged),
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// 阶段一（暂存）：将远端内容流写入同目录临时文件并校验预期字节数，不加目标写锁也不修改工作树。
+    pub(crate) fn stageFileWithSize(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, expectedSize: Option<u64>, reader: &mut dyn Read) -> Result<StagedFile, Outcome> {
         if localInvalid(rel, self.windows) {
-            return Outcome::Conflict(SyncConflictReason::InvalidName);
+            return Err(Outcome::Conflict(SyncConflictReason::InvalidName));
         }
-        if let Err(outcome) = ensureParents(&self.root, rel) {
-            return outcome;
-        }
+        ensureParents(&self.root, rel)?;
         let abs = self.root.join(rel);
         let temp = abs.with_file_name(format!("{tempPrefix}{}", uuid::Uuid::new_v4().simple()));
         let (sha, size) = match writeTemp(&temp, reader, mode) {
             Ok(v) => v,
             Err(e) => {
                 let _ = std::fs::remove_file(&temp);
-                return failed(e);
+                return Err(failed(e));
             }
         };
+        if expectedSize.is_some_and(|expected| size != expected) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(failed(format!("传输字节数与预期不符（收到 {size}）")));
+        }
+        Ok(StagedFile { rel: rel.to_owned(), row: row.cloned(), mode, force, sha, size, temp: Some(temp) })
+    }
+
+    /// 阶段二（提交）：持有目标写锁完成前检/合并/旧版入回收/原子改名就位；任一步骤未改名时由 `Drop` 自动清理临时文件。
+    pub(crate) fn commitStaged(&self, mut staged: StagedFile) -> Outcome {
+        let Some(temp) = staged.temp.clone() else {
+            return failed("暂存文件已失效");
+        };
+        let rel = &staged.rel;
+        let abs = self.root.join(rel);
         let _guard = match self.lockTarget(&abs) {
             Ok(guard) => guard,
-            Err(outcome) => {
-                let _ = std::fs::remove_file(&temp);
-                return outcome;
-            }
+            Err(outcome) => return outcome,
         };
-        let state = match self.precheck(rel, row, Some(&sha), force) {
+        let state = match self.precheck(rel, staged.row.as_ref(), Some(&staged.sha), staged.force) {
             Ok(s) => s,
             Err(outcome) => {
                 if matches!(outcome, Outcome::Conflict(SyncConflictReason::BothModified)) {
-                    if let Some(merged) = self.mergeStagedLocked(rel, row, &temp, mode) {
-                        let _ = std::fs::remove_file(&temp);
+                    if let Some(merged) = self.mergeStagedLocked(rel, staged.row.as_ref(), &temp, staged.mode) {
                         return merged;
                     }
                     self.saveConflict(rel, &temp);
                 }
-                let _ = std::fs::remove_file(&temp);
                 return outcome;
             }
         };
-        let landed = |mtimeMs: i64| Landed { sha: sha.clone(), size, mtimeMs };
+        let landed = |mtimeMs: i64| Landed { sha: staged.sha.clone(), size: staged.size, mtimeMs };
         if let Some(state) = &state {
-            if state.sha.as_deref() == Some(sha.as_str()) {
-                self.base.capture(&temp, &sha);
-                let _ = std::fs::remove_file(&temp);
+            if state.sha.as_deref() == Some(staged.sha.as_str()) {
+                self.base.capture(&temp, &staged.sha);
                 return Outcome::Same(landed(state.entry.mtimeMs));
             }
             if let Err(e) = self.trash.keep(rel, &abs) {
-                let _ = std::fs::remove_file(&temp);
                 return failed(e);
             }
-        } else {
-            self.trash.noteAdded(rel);
         }
-        self.base.capture(&temp, &sha);
+        self.base.capture(&temp, &staged.sha);
         if let Err(e) = std::fs::rename(&temp, &abs) {
-            let _ = std::fs::remove_file(&temp);
             return failed(e);
+        }
+        staged.temp = None;
+        if state.is_none() {
+            self.trash.noteAdded(rel);
         }
         let mtimeMs = std::fs::symlink_metadata(&abs).ok().and_then(|m| entryOf(&m, &abs, rel).ok()).map(|e| e.mtimeMs).unwrap_or_else(super::model::nowMs);
         Outcome::Landed(landed(mtimeMs))

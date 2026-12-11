@@ -27,6 +27,7 @@ export type RemotePanelView = "terminal" | "files";
 const reconnectMaxMs = 10_000;
 const verifyDebounceMs = 800;
 const uploadDoneKeepMs = 4000;
+const subRetryDelaysMs = [250, 750, 2000];
 
 /** 单个终端的一次上传进度（`percent` 为 0–100）。 */
 export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
@@ -56,6 +57,7 @@ export function createRemoteSession() {
   const terminals = ref<HarnessRemoteTerminal[]>([]);
   const selectedHostId = ref("");
   const activeTerminalId = ref("");
+  const explicitTerminalId = ref("");
   const loaded = ref(false);
   const loadError = ref("");
   const streamOnline = ref(false);
@@ -80,24 +82,28 @@ export function createRemoteSession() {
   const selectedState = computed(() => hostStates.value[selectedHostId.value]);
   const connectedCount = computed(() => Object.values(hostStates.value).filter(item => item.status === "connected").length);
   const hostTerminals = computed(() => terminals.value.filter(item => item.hostId === selectedHostId.value));
-  const activeTerminal = computed(() => terminals.value.find(item => item.terminalId === activeTerminalId.value));
+  const activeTerminal = computed(() => hostTerminals.value.find(item => item.terminalId === activeTerminalId.value));
 
   const feeds = new Map<string, TerminalFeed>();
   const wanted = new Set<string>();
+  const pendingResync = new Set<string>();
   // 中栏 CC 会话订阅（设计 harnessTermViewDesign §4.3）：与终端画面订阅分开，中栏看会话不必挂终端视图。
   const conversations = new Map<string, ConversationFeed>();
   let streamId = "";
   let lastSubKey = "";
+  let subSeq = 0;
+  let latestIntentId = 0;
   let hasConnected = false;
   let refreshing: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let pushTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let backoff = 500;
 
   function applyHostList(list: { hosts: HarnessRemoteHost[]; states: HarnessRemoteHostState[] }) {
     hosts.value = list.hosts;
     hostStates.value = Object.fromEntries(list.states.map(item => [item.hostId, item]));
-    if (!hosts.value.some(item => item.hostId === selectedHostId.value)) selectedHostId.value = hosts.value[0]?.hostId ?? "";
+    if (!hosts.value.some(item => item.hostId === selectedHostId.value)) selectHost(hosts.value[0]?.hostId ?? "");
   }
 
   function applyTerminals(list: HarnessRemoteTerminal[]) {
@@ -123,7 +129,7 @@ export function createRemoteSession() {
     const became = after.agent.state;
     if (became !== "awaitingHuman" && !(became === "idle" && before.agent.state === "working")) return;
     const message = became === "idle" ? `${after.title}：${agentName(after)} 已回到空闲` : `${after.title}：${agentName(after)} 正在等待你处理`;
-    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { activeTerminalId.value = after.terminalId; } });
+    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { selectTerminal(after.terminalId); } });
   }
 
   // 空闲超时被后端自动结束的终端：提示一次；中栏会话留在左栏，可读记录、可续接。
@@ -134,6 +140,36 @@ export function createRemoteSession() {
     const where = host ? `（${host}）` : "";
     const tail = event.sessionId ? "，会话记录仍在左栏，可随时续接" : "";
     toast.info({ message: `「${event.title}」${where}空闲超过 ${span}，已自动结束${tail}`, duration: 8000, showClose: true });
+  }
+
+  type ControlGateHandle = { readonly busy: boolean; reclaimNow(): Promise<boolean> };
+  const controlGates = new Map<string, ControlGateHandle>();
+
+  function registerControlGate(terminalId: string, gate: ControlGateHandle) {
+    controlGates.set(terminalId, gate);
+    return () => {
+      if (controlGates.get(terminalId) === gate) controlGates.delete(terminalId);
+    };
+  }
+
+  function isControlBusy(terminalId: string) {
+    return controlGates.get(terminalId)?.busy ?? false;
+  }
+
+  // 拖入文件前优先复用当前终端视图的收回闸门（与键盘输入共用串行队列），视图未挂载时直接向后端收回。
+  async function ensureHumanControl(terminalId: string): Promise<boolean> {
+    const gate = controlGates.get(terminalId);
+    if (gate) return gate.reclaimNow();
+    const terminal = terminals.value.find(item => item.terminalId === terminalId);
+    if (!terminal) return false;
+    if (terminal.control.kind !== "harness") return true;
+    try {
+      const updated = await reclaimTerminal(terminalId);
+      return updated.control.kind !== "harness";
+    } catch (error) {
+      toast.error(api.errorMessage(error, "收回控制权失败"));
+      return false;
+    }
   }
 
   async function reclaimTerminal(terminalId: string) {
@@ -167,8 +203,20 @@ export function createRemoteSession() {
   // 换主机时重新选标签；仍是同一台主机（如切换左侧工程时的左右对齐）保留正在看的终端。
   function selectHost(hostId: string) {
     if (hostId !== selectedHostId.value) activeTerminalId.value = "";
+    explicitTerminalId.value = "";
     selectedHostId.value = hostId;
     ensureActiveTerminal();
+  }
+
+  // 选中指定终端并同步切换到它所属的主机；仅在终端存在（或调用方显式给出兜底主机，如列表刷新完成前跳转）时生效。
+  function selectTerminal(terminalId: string, fallbackHostId?: string) {
+    const terminal = terminals.value.find(item => item.terminalId === terminalId);
+    const targetHostId = terminal?.hostId ?? fallbackHostId;
+    if (!targetHostId) return;
+    if (loaded.value && !hosts.value.some(item => item.hostId === targetHostId)) return;
+    if (targetHostId !== selectedHostId.value) selectedHostId.value = targetHostId;
+    explicitTerminalId.value = terminalId;
+    activeTerminalId.value = terminalId;
   }
 
   // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
@@ -249,6 +297,7 @@ export function createRemoteSession() {
   }
 
   function forgetTerminal(terminalId: string) {
+    controlGates.delete(terminalId);
     dismissedOpenedBars.delete(terminalId);
     histories.delete(terminalId);
     pendingCommands.delete(terminalId);
@@ -394,10 +443,23 @@ export function createRemoteSession() {
       }
       streamId = "";
       lastSubKey = "";
+      latestIntentId += 1;
+      clearSubTimers();
       streamOnline.value = false;
       if (signal.aborted) return;
       await sleep(backoff, signal);
       backoff = Math.min(backoff * 2, reconnectMaxMs);
+    }
+  }
+
+  function clearSubTimers() {
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = undefined;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
     }
   }
 
@@ -415,7 +477,8 @@ export function createRemoteSession() {
     controller = undefined;
     window.removeEventListener("online", verifyConnections);
     document.removeEventListener("visibilitychange", onVisibility);
-    if (pushTimer) clearTimeout(pushTimer);
+    latestIntentId += 1;
+    clearSubTimers();
     if (verifyTimer) clearTimeout(verifyTimer);
     streamId = "";
     lastSubKey = "";
@@ -423,28 +486,55 @@ export function createRemoteSession() {
     streamOnline.value = false;
   }
 
-  // 合并同一时刻的多次订阅变化，按同流去重后下发当前终端与中栏订阅集合。
+  // 合并同一时刻的多次订阅变化，按同流去重并附带单调序号后下发当前终端与中栏订阅集合。
   function pushSubscription(force = false) {
     if (force) lastSubKey = "";
-    if (pushTimer) clearTimeout(pushTimer);
-    pushTimer = setTimeout(async () => {
+    clearSubTimers();
+    const intentId = ++latestIntentId;
+    pushTimer = setTimeout(() => {
       pushTimer = undefined;
-      if (!streamId) return;
-      const terminalIds = [...wanted];
-      const conversationIds = [...conversations.keys()];
-      const key = `${streamId}|${terminalIds.join(",")}|${conversationIds.join(",")}`;
-      if (key === lastSubKey) return;
-      lastSubKey = key;
-      try {
-        await api.subscribeEvents(streamId, { terminals: terminalIds, conversation: conversationIds, sync: true });
-      } catch {
-        // 发送失败时清掉缓存键，下次变化或重连后会重新下发。
-        if (lastSubKey === key) lastSubKey = "";
-      }
+      void flushSubscription(intentId, 0);
     }, 0);
   }
 
-  function resubscribe() {
+  async function flushSubscription(intentId: number, attempt: number) {
+    const activeStreamId = streamId;
+    if (intentId !== latestIntentId || !activeStreamId) return;
+    const terminalIds = [...wanted];
+    const conversationIds = [...conversations.keys()];
+    const resyncIds = [...pendingResync].filter(id => wanted.has(id));
+    const key = `${activeStreamId}|${terminalIds.join(",")}|${conversationIds.join(",")}`;
+    if (key === lastSubKey && !resyncIds.length) return;
+    const seq = ++subSeq;
+    try {
+      await api.subscribeEvents(activeStreamId, {
+        terminals: terminalIds,
+        conversation: conversationIds,
+        sync: true,
+        resync: resyncIds.length ? resyncIds : undefined,
+        seq,
+      });
+      if (intentId !== latestIntentId || streamId !== activeStreamId) return;
+      lastSubKey = key;
+      for (const id of resyncIds) pendingResync.delete(id);
+    } catch (error) {
+      if (intentId !== latestIntentId || streamId !== activeStreamId) return;
+      if (lastSubKey === key) lastSubKey = "";
+      if (api.errorCode(error) === "STREAM_NOT_FOUND" || attempt >= subRetryDelaysMs.length) return;
+      const delay = subRetryDelaysMs[attempt]!;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        void flushSubscription(intentId, attempt + 1);
+      }, delay);
+    }
+  }
+
+  function resubscribe(terminalId?: string) {
+    if (terminalId) {
+      if (wanted.has(terminalId)) pendingResync.add(terminalId);
+    } else {
+      for (const id of wanted) pendingResync.add(id);
+    }
     pushSubscription(true);
   }
 
@@ -452,11 +542,13 @@ export function createRemoteSession() {
   function attachTerminal(terminalId: string, feed: TerminalFeed) {
     feeds.set(terminalId, feed);
     wanted.add(terminalId);
+    pendingResync.add(terminalId);
     pushSubscription();
     return () => {
       if (feeds.get(terminalId) !== feed) return;
       feeds.delete(terminalId);
       wanted.delete(terminalId);
+      pendingResync.delete(terminalId);
       pushSubscription();
     };
   }
@@ -473,11 +565,11 @@ export function createRemoteSession() {
   }
 
   return {
-    hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
+    hosts, hostStates, terminals, selectedHostId, activeTerminalId, explicitTerminalId, loaded, loadError, streamOnline, pendingAddHost,
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
+    refresh, reclaimTerminal, registerControlGate, isControlBusy, ensureHumanControl, setHostState, selectHost, selectTerminal, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

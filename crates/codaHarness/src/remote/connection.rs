@@ -35,6 +35,8 @@ const reconnectMax: Duration = Duration::from_secs(60);
 const rttInterval: Duration = Duration::from_secs(30);
 /// `verify` 探活的等待上限：睡眠唤醒或切换网络后，半死连接须在此时间内被识别并重连。
 const verifyTimeout: Duration = Duration::from_secs(3);
+/// 打开会话通道的等待上限：服务端不回应时及时超时并归还信号量许可或辅助通道配额。
+const channelOpenTimeout: Duration = Duration::from_secs(20);
 /// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用，并发上限 4，通道紧张时退让重试）。
 const shortCommandsMax: usize = 4;
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
@@ -950,12 +952,16 @@ impl ConnectionPool {
         let mut retries = 0usize;
         let channel = loop {
             let (handle, epoch) = Self::liveHandle(&conn)?;
-            match handle.channel_open_session().await {
-                Ok(ch) => {
+            let remaining = options.timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(execTimeout());
+            }
+            match tokio::time::timeout(channelOpenTimeout.min(remaining), handle.channel_open_session()).await {
+                Ok(Ok(ch)) => {
                     self.noteChannelOpened(&conn, epoch);
                     break ch;
                 }
-                Err(russh::Error::ChannelOpenFailure(_))
+                Ok(Err(russh::Error::ChannelOpenFailure(_)))
                     if retries < channelRetryMax
                         && conn.shortCommands.available_permits() + 1 < shortCommandsMax
                         && started.elapsed() + channelRetryDelay < options.timeout =>
@@ -963,11 +969,12 @@ impl ConnectionPool {
                     retries += 1;
                     tokio::time::sleep(channelRetryDelay).await;
                 }
-                Err(russh::Error::ChannelOpenFailure(_)) => {
+                Ok(Err(russh::Error::ChannelOpenFailure(_))) => {
                     self.noteChannelRefused(&conn, epoch, 1);
                     return Err(channelExhausted());
                 }
-                Err(_) => return Err(connectFailed("打开远端会话通道失败")),
+                Ok(Err(_)) => return Err(connectFailed("打开远端会话通道失败")),
+                Err(_) => return Err(execTimeout()),
             }
         };
         let remaining = options.timeout.saturating_sub(started.elapsed());
@@ -987,13 +994,15 @@ impl ConnectionPool {
             (handle, epoch)
         };
         let guard = AuxGuard { conn: conn.clone(), epoch };
-        let channel = handle.channel_open_session().await.map_err(|e| match e {
-            russh::Error::ChannelOpenFailure(_) => {
+        let channel = match tokio::time::timeout(channelOpenTimeout, handle.channel_open_session()).await {
+            Ok(Ok(ch)) => ch,
+            Ok(Err(russh::Error::ChannelOpenFailure(_))) => {
                 self.noteChannelRefused(&conn, epoch, 1);
-                channelExhausted()
+                return Err(channelExhausted());
             }
-            _ => connectFailed("打开远端会话通道失败"),
-        })?;
+            Ok(Err(_)) => return Err(connectFailed("打开远端会话通道失败")),
+            Err(_) => return Err(RemoteError::new(504, None, "打开远端会话通道超时")),
+        };
         self.noteChannelOpened(&conn, epoch);
         Ok(AuxChannel { channel, epoch, _guard: guard })
     }
@@ -1012,13 +1021,15 @@ impl ConnectionPool {
             _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),
         };
         let (handle, epoch) = Self::liveHandle(&conn)?;
-        let channel = handle.channel_open_session().await.map_err(|e| match e {
-            russh::Error::ChannelOpenFailure(_) => {
+        let channel = match tokio::time::timeout(channelOpenTimeout, handle.channel_open_session()).await {
+            Ok(Ok(ch)) => ch,
+            Ok(Err(russh::Error::ChannelOpenFailure(_))) => {
                 self.noteChannelRefused(&conn, epoch, 1);
-                channelExhausted()
+                return Err(channelExhausted());
             }
-            _ => connectFailed("打开远端会话通道失败"),
-        })?;
+            Ok(Err(_)) => return Err(connectFailed("打开远端会话通道失败")),
+            Err(_) => return Err(RemoteError::new(504, None, "打开远端会话通道超时")),
+        };
         self.noteChannelOpened(&conn, epoch);
         Ok(ExecStream::start(channel, permit, format!("/bin/sh -c {}", super::remoteShell::shellQuote(script))))
     }

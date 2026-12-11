@@ -40,7 +40,7 @@
 
 ### 2.1 原有 11 个（不改语义）
 
-`vpsListSessions`、`vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsTerminalSnapshot`、`vpsTerminalSend`、`vpsTerminalWait`、`vpsAgentTranscript`、`vpsExec`、`vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`（契约见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2）。
+`vpsListSessions`、`vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsTerminalSnapshot`、`vpsTerminalSend`、`vpsTerminalWait`、`vpsAgentTranscript`、`vpsExec`、`vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`（契约见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2；`vpsSyncHandoff` 推回时把主人确认时的完整未截断待推回指纹清单带入同步屏障核对，预览为空时传空清单防对账后偷跑外传，不符返回 `SYNC_PENDING_CHANGED` 并最多重弹一次）。
 
 ### 2.2 新增 13 个
 

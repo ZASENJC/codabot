@@ -91,6 +91,11 @@ impl ModelTransport for Store {
                 (Arc::new(request.tools.clone()), Arc::new(validators))
             }
         };
+        if let Operation::Run { id, started, .. } = &mut *self.operation.lock()
+            && request.run_id.as_ref() == Some(id)
+        {
+            *started = true;
+        }
         if let Err(error) = self.model.preflight(request) {
             if let Some(typed) = error.downcast_ref::<KernelError>()
                 && let Operation::Run { id, inputError, .. } = &mut *self.operation.lock()
@@ -129,33 +134,125 @@ impl ModelTransport for Store {
             let audit = self.audit.lock();
             let audit = audit.as_ref().ok_or(KernelError("MISSING_MODEL_AUDIT"))?;
             for block in &reply.blocks {
-                if let Block::ToolCall { call } = block {
-                    let validator = audit
-                        .validators
-                        .get(&call.name)
-                        .ok_or(KernelError("UNDECLARED_TOOL"))?;
-                    if !validator.is_valid(&Value::Object(call.args.clone())) {
-                        return Err(KernelError("INVALID_TOOL_ARGUMENTS").into());
-                    }
+                if let Block::ToolCall { call } = block
+                    && !audit.validators.contains_key(&call.name)
+                {
+                    return Err(KernelError("UNDECLARED_TOOL").into());
                 }
             }
             Ok(reply)
         })
     }
 }
+struct UnfinishedTail {
+    pending: Vec<(String, String)>,
+    trailingCtx: Option<crate::embedded::CustomMessage>,
+}
+
+fn unfinishedTailCalls(messages: &[Message]) -> Option<UnfinishedTail> {
+    let mut pending: Vec<(String, String)> = Vec::new();
+    let mut trailingCtx = None;
+    for message in messages {
+        match message {
+            Message::Assistant { blocks } => {
+                if !pending.is_empty() {
+                    return None;
+                }
+                trailingCtx = None;
+                for block in blocks {
+                    if let Block::ToolCall { call } = block {
+                        pending.push((call.id.clone(), call.name.clone()));
+                    }
+                }
+            }
+            Message::Tool { call_id, name, .. } => {
+                if trailingCtx.is_some() {
+                    return None;
+                }
+                let pos = pending
+                    .iter()
+                    .position(|(id, n)| id == call_id && n == name)?;
+                pending.remove(pos);
+            }
+            Message::Custom(custom)
+                if !pending.is_empty() && custom.custom_type == "codaRuntimeContext" =>
+            {
+                trailingCtx = Some(custom.clone());
+            }
+            _ => {
+                if !pending.is_empty() {
+                    return None;
+                }
+                trailingCtx = None;
+            }
+        }
+    }
+    (!pending.is_empty()).then_some(UnfinishedTail {
+        pending,
+        trailingCtx,
+    })
+}
+
 impl SessionStore for Store {
     fn load<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Snapshot>> {
         Box::pin(async move {
             self.checkSession(id)?;
             let record = self.record.clone();
             let workspace = self.workspace.clone();
-            let compact = matches!(*self.operation.lock(), Operation::Compact(_));
+            // 仅在初始加载/独立压缩/空闲态允许补全末尾未闭环工具调用；回合内二次 load（如回合内压缩）绝不写盘。
+            let (compact, canRepair) = {
+                let mut op = self.operation.lock();
+                match &mut *op {
+                    Operation::Idle => (false, true),
+                    Operation::Compact(_) => (true, true),
+                    Operation::Run { started, .. } => {
+                        let firstLoad = !*started;
+                        *started = true;
+                        (false, firstLoad)
+                    }
+                }
+            };
             let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
-                let rec = record.lock();
-                let messages = history::messages(&rec, compact)?;
-                // 来源五：读回的会话历史。
+                let mut rec = record.lock();
+                let mut messages = history::messages(&rec, compact)?;
+                // 来源五：读回的会话历史。写盘补全前先校验既有媒体路径，避免掩盖损坏历史。
                 for message in &messages {
                     media::checkMessage(&workspace, message)?;
+                }
+                if canRepair {
+                    let scanMessages = if compact {
+                        history::messages(&rec, false).ok()
+                    } else {
+                        None
+                    };
+                    if let Some(UnfinishedTail {
+                        pending,
+                        trailingCtx,
+                    }) = unfinishedTailCalls(scanMessages.as_deref().unwrap_or(&messages))
+                    {
+                        let mut repairRows =
+                            Vec::with_capacity(pending.len() + usize::from(trailingCtx.is_some()));
+                        for (callId, name) in pending {
+                            let toolMsg = Message::Tool {
+                                call_id: callId,
+                                name,
+                                result: coda_protocol::embedded::ToolResult {
+                                    content: vec![Content::Text {
+                                        text: "工具执行被中断（应用异常退出），结果未知".into(),
+                                    }],
+                                    details: Value::Null,
+                                    is_error: true,
+                                },
+                            };
+                            repairRows.push(messageRow(&toolMsg)?);
+                        }
+                        if let Some(ctx) = trailingCtx {
+                            repairRows.push(messageRow(&Message::Custom(ctx))?);
+                        }
+                        let expected = rec.revision().to_owned();
+                        rec.save(&expected, repairRows)?;
+                        messages = history::messages(&rec, compact)?;
+                    }
                 }
                 Ok(Snapshot {
                     revision: rec.revision().to_owned(),
@@ -164,9 +261,22 @@ impl SessionStore for Store {
             })
             .await?;
             // EmbeddedEngine 的运行流只回 SESSION_LOAD。沿用当轮的错误槽保留这项可操作诊断。
-            if let Err(error @ (KernelError("UNSUPPORTED_SYSTEM_HISTORY") | media::invalidPath)) =
-                &snapshot
+            if let Err(error) = &snapshot
                 && let Operation::Run { inputError, .. } = &mut *self.operation.lock()
+                && matches!(
+                    error.0,
+                    "UNSUPPORTED_SYSTEM_HISTORY"
+                        | "INVALID_MEDIA_PATH"
+                        | "SESSION_TOO_LARGE"
+                        | "ESTALE"
+                        | "LEASE_LOST"
+                        | "leaseLost"
+                        | "EACCES"
+                        | "EPERM"
+                        | "EIO"
+                        | "ENOSPC"
+                        | "SESSION_WRITE"
+                )
             {
                 *inputError = Some(*error);
             }

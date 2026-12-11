@@ -316,6 +316,9 @@ impl RemoteHub {
         if view.status == TerminalStatus::Ended {
             return Err(RemoteError::conflict("TERMINAL_ENDED", "终端已结束"));
         }
+        if view.status == TerminalStatus::Reconnecting {
+            return Err(RemoteError::conflict("NOT_CONNECTED", "终端正在重连中，请稍后再试"));
+        }
         let request_paste = request.paste != Some(false);
         let keep = request.keep;
         let items = tokio::task::spawn_blocking(move || planItems(&request)).await.map_err(|_| RemoteError::new(500, None, "整理上传请求失败"))??;
@@ -323,13 +326,17 @@ impl RemoteHub {
         if total > keyQuotaBytes {
             return Err(RemoteError::new(413, Some("UPLOAD_TOO_LARGE"), "单次上传总量超过 1 GiB 的单终端配额"));
         }
+        if request_paste {
+            // 真人粘贴图片或拖入文件前先收回控制权，防止 SFTP 传输期间 Harness 继续写入。
+            let _ = term.reclaim();
+        }
         let gate = self.files.gate(&view.hostId);
         let _turn = gate.lock().await;
         let target = self.prepareTarget(&view, keep, total).await?;
         let files = self.sendAll(&target, items).await?;
         if request_paste {
             let words: Vec<String> = files.iter().map(|f| pasteWord(&f.remotePath)).collect();
-            let _ = term.pasteText(&words.join(" ")).await;
+            term.pasteText(&words.join(" ")).await?;
         }
         Ok(UploadResult { files })
     }
