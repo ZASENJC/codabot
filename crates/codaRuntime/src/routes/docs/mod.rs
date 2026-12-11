@@ -1,0 +1,507 @@
+//! 通用文档引擎会话路由族 `/api/docs/*`（D0c 最小集：7 条路由）。
+//!
+//! 受 `#[cfg(feature = "docsSession")]` 门控（`product-bot` / `product-work` / `product-science` 启用，
+//! `product-harness` 与移动端精简构建不链接）。
+//! 路由与守卫遵循 `docs/codaDocsDesign.md` §4.1 与 `docs/codaDocsCoreDesign.md` §6：
+//! - `POST /api/docs/open`：`devicePolicy` + `resolveWorkspace` + `pairedGuard` + `LockKind::Read`；
+//! - `POST /api/docs/close`：会话归属校验；
+//! - `POST /api/docs/readRange`：会话归属校验；
+//! - `GET  /api/docs/asset`：会话归属校验 + 二进制直出 + `nosniff` + 拒绝 SVG/HTML；
+//! - `POST /api/docs/patch`：会话归属校验 + 单一写者队列 + `sessionVersion` 乐观校验；
+//! - `POST /api/docs/save`：会话归属校验 + `Leases::assertWrite` + `WriteQueue(LockKind::Write)` CAS + 首次原件备份；
+//! - `GET  /api/docs/events`：会话归属过滤的多路复用 NDJSON 事件流 + 2 秒外部改盘检测。
+
+use super::{
+    Caller, Control, Fail, Out, files, guard, input as parseJsonInput, invalidField, queryMap,
+    workspace,
+};
+use crate::{
+    dispatch::RequestSource,
+    events::{self, StreamKind},
+    turn::TurnError,
+};
+use axum::{
+    body::Body,
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
+    response::Response,
+};
+use bytes::Bytes;
+use coda_docs::{
+    error::DocError,
+    session::{
+        DocEvent, DocOp, DocSaveMode, DocSource, OpOrigin, OpenWorkspaceInput, PatchSessionInput,
+        SaveSessionInput,
+    },
+};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+const maxSessionIdLen: usize = 128;
+const maxRelPathLen: usize = 4096;
+const maxAssetIdLen: usize = 1024;
+const externalChangePollInterval: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Op {
+    Open,
+    Close,
+    ReadRange,
+    Asset,
+    Patch,
+    Save,
+    Events,
+}
+
+impl Op {
+    /// `path` 已由 `Route::lookup` 去掉末尾斜杠并转为小写。
+    pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        let get = matches!(*method, Method::GET | Method::HEAD);
+        let post = *method == Method::POST;
+        Some(match path {
+            "/api/docs/open" if post => Self::Open,
+            "/api/docs/close" if post => Self::Close,
+            "/api/docs/readrange" if post => Self::ReadRange,
+            "/api/docs/asset" if get => Self::Asset,
+            "/api/docs/patch" if post => Self::Patch,
+            "/api/docs/save" if post => Self::Save,
+            "/api/docs/events" if get => Self::Events,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn noStore(self) -> bool {
+        !matches!(self, Self::Events | Self::Asset)
+    }
+}
+
+/// 根据已认证 `RequestSource` 派生会话归属键，绝不采信请求头或请求体里的声明身份。
+fn callerOwnerKey(caller: &Caller) -> String {
+    match &caller.source {
+        RequestSource::Local => "local".to_owned(),
+        RequestSource::Relay(id) => format!("relay:{id}"),
+        RequestSource::Paired(id) => format!("paired:{id}"),
+    }
+}
+
+fn docFail(err: DocError) -> Fail {
+    let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let data = match err.data {
+        Some(Value::Object(mut obj)) => {
+            if !err.code.is_empty() {
+                obj.entry("code")
+                    .or_insert_with(|| Value::String(err.code.clone()));
+            }
+            Some(Box::new(Value::Object(obj)))
+        }
+        Some(other) => Some(Box::new(other)),
+        None => None,
+    };
+    Fail {
+        error: TurnError {
+            status,
+            message: err.message,
+            code: (!err.code.is_empty()).then_some(err.code),
+        },
+        data,
+    }
+}
+
+fn reqString<'a>(map: &'a Map<String, Value>, key: &str, maxLen: usize) -> Result<&'a str, Fail> {
+    let Some(Value::String(raw)) = map.get(key) else {
+        return Err(invalidField(key));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > maxLen {
+        return Err(invalidField(key));
+    }
+    Ok(trimmed)
+}
+
+fn validateSessionId(id: &str) -> Result<&str, Fail> {
+    if (1..=maxSessionIdLen).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Ok(id)
+    } else {
+        Err(invalidField("sessionId"))
+    }
+}
+
+fn extractLeaseHeader(parts: &Parts) -> Option<String> {
+    parts
+        .headers
+        .get("x-coda-lease")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// 若目标工作区正好是 `~/.coda`，允许回退使用宿主级 `sessionClient`（与 `routes/files` 对齐）。
+fn effectiveLeaseClient(
+    control: &Control,
+    workspaceRoot: Option<&Path>,
+    headerLease: Option<String>,
+) -> Option<String> {
+    if let Some(lease) = headerLease {
+        return Some(lease);
+    }
+    let root = workspaceRoot?;
+    if coda_core::path::canonicalizePath(control.botsDir())
+        .ok()
+        .is_some_and(|home| {
+            coda_core::path::isSameOrWithinPath(&home, root)
+                && coda_core::path::isSameOrWithinPath(root, &home)
+        })
+    {
+        Some(control.desktopHost.sessionClient().to_owned())
+    } else {
+        None
+    }
+}
+
+fn toOut(value: &impl serde::Serialize) -> Result<Out, Fail> {
+    serde_json::to_value(value)
+        .map(Out::Data)
+        .map_err(|_| super::unavailable())
+}
+
+pub(super) async fn handle(
+    op: Op,
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    if matches!(op, Op::Asset | Op::Events) {
+        guard::pageRequest(caller)?;
+    } else {
+        guard::appRequest(caller)?;
+    }
+    if control.desktopHost.isMobile() {
+        return Err(docFail(DocError::new(
+            400,
+            "UNSUPPORTED_PLATFORM",
+            "当前平台不支持原生文档会话",
+        )));
+    }
+
+    let ownerKey = callerOwnerKey(caller);
+    let manager = control.docsManager();
+
+    match op {
+        Op::Open => {
+            let input = parseJsonInput(parts, body).await?;
+            let sourceVal = input.get("source").cloned().ok_or_else(|| invalidField("source"))?;
+            let source: DocSource =
+                serde_json::from_value(sourceVal).map_err(|_| invalidField("source"))?;
+            match source {
+                DocSource::WorkspaceFile { directory, path } => {
+                    let relPath = path.trim();
+                    if relPath.is_empty() || relPath.len() > maxRelPathLen {
+                        return Err(invalidField("source.path"));
+                    }
+                    let root: PathBuf = workspace::resolveWorkspace(
+                        control.dataDir(),
+                        control.botsDir(),
+                        caller,
+                        &directory,
+                    )?;
+                    workspace::avatarDirectoryGuard(control.botsDir(), caller, &directory)?;
+                    files::pairedGuard::checkDocPath(
+                        control.botsDir(),
+                        control.dataDir(),
+                        caller,
+                        &directory,
+                        relPath,
+                        false,
+                    )?;
+                    let opened = manager
+                        .openWorkspaceFile(
+                            OpenWorkspaceInput {
+                                ownerKey,
+                                workspaceRoot: root,
+                                relPath: relPath.to_owned(),
+                                readOnly: false,
+                                readOnlyReason: None,
+                            },
+                            None,
+                        )
+                        .await
+                        .map_err(docFail)?;
+                    toOut(&opened)
+                }
+                DocSource::WorkspaceAttachment {
+                    workspaceId,
+                    attachmentId,
+                } => openWorkspaceAttachment(control, &manager, ownerKey, &workspaceId, &attachmentId)
+                    .await,
+            }
+        }
+        Op::Close => {
+            let input = parseJsonInput(parts, body).await?;
+            let sid = validateSessionId(reqString(&input, "sessionId", maxSessionIdLen)?)?;
+            let force = input
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let closed = manager
+                .closeSession(&ownerKey, sid, force)
+                .await
+                .map_err(docFail)?;
+            toOut(&closed)
+        }
+        Op::ReadRange => {
+            let input = parseJsonInput(parts, body).await?;
+            let sid = validateSessionId(reqString(&input, "sessionId", maxSessionIdLen)?)?;
+            let range = input
+                .get("range")
+                .cloned()
+                .unwrap_or_else(|| json!({ "section": "docProps" }));
+            let data = manager
+                .readRange(&ownerKey, sid, range, None)
+                .await
+                .map_err(docFail)?;
+            Ok(Out::Data(data))
+        }
+        Op::Asset => {
+            let query = queryMap(parts);
+            let sid = validateSessionId(reqString(&query, "sessionId", maxSessionIdLen)?)?;
+            let assetId = reqString(&query, "assetId", maxAssetIdLen)?;
+            let asset = manager
+                .readAsset(&ownerKey, sid, assetId, None)
+                .await
+                .map_err(docFail)?;
+
+            let mut resp = Response::new(Body::from(asset.bytes));
+            *resp.status_mut() = StatusCode::OK;
+            let contentType = HeaderValue::from_str(&asset.contentType)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            resp.headers_mut().insert(header::CONTENT_TYPE, contentType);
+            resp.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            Ok(Out::Raw(resp))
+        }
+        Op::Patch => {
+            let input = parseJsonInput(parts, body).await?;
+            let sid = validateSessionId(reqString(&input, "sessionId", maxSessionIdLen)?)?;
+            let sessionVersion = input
+                .get("sessionVersion")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| invalidField("sessionVersion"))?;
+            let transaction = match input.get("transaction") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if s.len() <= 128 => Some(s.clone()),
+                _ => return Err(invalidField("transaction")),
+            };
+            let opsVal = input.get("ops").cloned().ok_or_else(|| invalidField("ops"))?;
+            let ops: Vec<DocOp> =
+                serde_json::from_value(opsVal).map_err(|_| invalidField("ops"))?;
+            let patched = manager
+                .patchSession(
+                    PatchSessionInput {
+                        ownerKey,
+                        sessionId: sid.to_owned(),
+                        sessionVersion,
+                        transaction,
+                        origin: OpOrigin::Human,
+                        ops,
+                    },
+                    None,
+                )
+                .await
+                .map_err(docFail)?;
+            toOut(&patched)
+        }
+        Op::Save => {
+            let input = parseJsonInput(parts, body).await?;
+            let sid = validateSessionId(reqString(&input, "sessionId", maxSessionIdLen)?)?;
+            let modeVal = input
+                .get("mode")
+                .cloned()
+                .unwrap_or_else(|| Value::String("inPlace".to_owned()));
+            let mode: DocSaveMode =
+                serde_json::from_value(modeVal).map_err(|_| invalidField("mode"))?;
+            let targetPath = match input.get("targetPath") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() && s.len() <= maxRelPathLen => {
+                    Some(s.trim().to_owned())
+                }
+                _ => return Err(invalidField("targetPath")),
+            };
+            let overwriteSaveAs = input
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let acceptLossy = input
+                .get("acceptLossy")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let headerLease = extractLeaseHeader(parts);
+            let wsRoot = manager.workspaceRootForSession(sid, &ownerKey);
+            if let (Some(root), Some(target)) = (wsRoot.as_ref(), targetPath.as_deref()) {
+                let rootStr = root.to_string_lossy();
+                files::pairedGuard::checkDocPath(
+                    control.botsDir(),
+                    control.dataDir(),
+                    caller,
+                    &rootStr,
+                    target,
+                    true,
+                )?;
+            } else if let Some(root) = wsRoot.as_ref()
+                && matches!(mode, DocSaveMode::InPlace)
+                && let Some(rel) = manager.relPathForSession(sid, &ownerKey)
+            {
+                let rootStr = root.to_string_lossy();
+                files::pairedGuard::checkDocPath(
+                    control.botsDir(),
+                    control.dataDir(),
+                    caller,
+                    &rootStr,
+                    &rel,
+                    true,
+                )?;
+            }
+            let leaseClient = effectiveLeaseClient(control, wsRoot.as_deref(), headerLease);
+            let saved = manager
+                .saveSession(
+                    SaveSessionInput {
+                        ownerKey,
+                        sessionId: sid.to_owned(),
+                        mode,
+                        targetPath,
+                        overwriteSaveAs,
+                        acceptLossy,
+                        leaseClient,
+                    },
+                    None,
+                )
+                .await
+                .map_err(docFail)?;
+            toOut(&saved)
+        }
+        Op::Events => {
+            let (tx, rx) = mpsc::channel::<Bytes>(64);
+            let mut sub = manager.eventBus().subscribe();
+            let mgrForTask = Arc::clone(&manager);
+            let ownerForTask = ownerKey;
+            tokio::spawn(async move {
+                let mut knownOwned: HashSet<String> = HashSet::new();
+                let mut ticker = tokio::time::interval(externalChangePollInterval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = ticker.tick() => {
+                            if tx.is_closed() {
+                                break;
+                            }
+                            mgrForTask.pollExternalChanges().await;
+                        }
+                        recv = sub.recv() => match recv {
+                            Ok(event) => {
+                                let sid = event.sessionId().to_owned();
+                                let ownedNow = mgrForTask.isSessionOwnedBy(&sid, &ownerForTask);
+                                if ownedNow {
+                                    knownOwned.insert(sid.clone());
+                                }
+                                let allow = ownedNow
+                                    || (matches!(event, DocEvent::Closed { .. })
+                                        && knownOwned.remove(&sid));
+                                if !allow {
+                                    continue;
+                                }
+                                let Ok(mut line) = serde_json::to_string(&event) else {
+                                    continue;
+                                };
+                                line.push('\n');
+                                if tx.send(Bytes::from(line)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            });
+            let response = events::pipe(StreamKind::Persistent, rx, || {});
+            Ok(Out::Raw(response))
+        }
+    }
+}
+
+#[cfg(feature = "work")]
+async fn openWorkspaceAttachment(
+    control: &Arc<Control>,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+    workspaceId: &str,
+    attachmentId: &str,
+) -> Result<Out, Fail> {
+    if workspaceId.trim().is_empty() || workspaceId.len() > 128 {
+        return Err(invalidField("source.workspaceId"));
+    }
+    if attachmentId.trim().is_empty() || attachmentId.len() > 128 {
+        return Err(invalidField("source.attachmentId"));
+    }
+    let hub = control
+        .desktopHost
+        .workspaceHub()
+        .map_err(|_| super::unavailable())?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let bytes = hub
+        .adapter()
+        .readAttachment(workspaceId.trim(), attachmentId.trim(), &cancel)
+        .await
+        .map_err(|err| {
+            let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST);
+            Fail::from(TurnError {
+                status,
+                message: err.message,
+                code: Some(err.code.to_owned()),
+            })
+        })?;
+    let opened = manager
+        .openReadOnlyAttachment(
+            coda_docs::session::OpenAttachmentInput {
+                ownerKey,
+                attachmentKey: format!("{}:{}", workspaceId.trim(), attachmentId.trim()),
+                fileName: attachmentId.trim().to_owned(),
+                bytes,
+            },
+            None,
+        )
+        .await
+        .map_err(docFail)?;
+    toOut(&opened)
+}
+
+#[cfg(not(feature = "work"))]
+async fn openWorkspaceAttachment(
+    _control: &Arc<Control>,
+    _manager: &Arc<coda_docs::session::DocSessionManager>,
+    _ownerKey: String,
+    _workspaceId: &str,
+    _attachmentId: &str,
+) -> Result<Out, Fail> {
+    Err(docFail(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "当前构建未启用协作空间附件会话",
+    )))
+}

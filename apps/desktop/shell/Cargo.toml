@@ -39,7 +39,7 @@ tauri-plugin-opener = "2"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false }
 coda-core = { path = "../../../crates/codaCore", features = ["gateway", "supervisor", "storage", "offlineProviders", "desktopAccount", "lanTls"] }
-coda-docs = { path = "../../../crates/codaDocs", features = ["read", "desktopWorker"] }
+coda-docs = { path = "../../../crates/codaDocs", default-features = false, features = ["read", "desktopWorker"] }
 coda-remote-desktop = { path = "../../../crates/codaRemoteDesktop", optional = true }
 coda-runtime = { path = "../../../crates/codaRuntime", default-features = false }
 coda-contracts = { path = "../../../crates/codaContracts" }

@@ -24,6 +24,10 @@ fn main() {
         std::process::exit(code);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(code) = coda_docs::sandbox::tryRunDocSessionWorker() {
+        std::process::exit(code);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(code) = coda_runtime::mcpServer::tryRunStdioWorker() {
         std::process::exit(code);
     }

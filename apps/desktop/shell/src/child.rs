@@ -139,6 +139,7 @@ impl Backend {
                 native.control.control().shutdownA2a();
                 self.stopStep.store(5, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownHarness());
+                runtime.block_on(native.control.control().shutdownDocs());
                 self.stopStep.store(6, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownRemoteDesktop());
                 self.stopStep.store(7, Ordering::Release);

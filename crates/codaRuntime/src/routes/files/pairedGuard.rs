@@ -313,3 +313,46 @@ pub(in crate::routes) fn checkAiOrMedia(
     }
     Ok(())
 }
+
+/// 文档会话 `/api/docs/*` 专用的配对设备路径守卫：拦截 Coda 内部文件（`.agent` / `.memory` / `.coda.json` / `bots.json` / `skill`）、
+/// 未共享目录与头像目录写入。
+#[cfg(feature = "docsSession")]
+pub(in crate::routes) fn checkDocPath(
+    bots: &Path,
+    data: &Path,
+    caller: &super::super::Caller,
+    directory: &str,
+    relPath: &str,
+    isWrite: bool,
+) -> Result<(), Fail> {
+    if !matches!(caller.source, RequestSource::Paired(_)) {
+        return Ok(());
+    }
+    let home = match coda_core::path::canonicalizePath(bots) {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ioFail(error)),
+    };
+    let root = folded(&home);
+    let avatars = root.join("assets").join("avatars");
+    if isWrite && Path::new(directory).is_absolute() {
+        match coda_core::path::canonicalizePath(Path::new(directory)) {
+            Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(ioFail(error)),
+        }
+    }
+    let dir = fsPath::workspaceRoot(data, bots, caller, directory)?;
+    let resolved = fsPath::resolve(&dir, relPath, true)?;
+    let target = folded(&resolved);
+    deviceBotFile(&root, &target)?;
+    if isWrite && target.starts_with(&avatars) {
+        return Err(forbidden(avatarDenied));
+    }
+    Ok(())
+}

@@ -191,11 +191,15 @@ impl DesktopHost {
     }
     pub(crate) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
         let pageControl = self.pageControl.clone();
+        let operationRouter = self.operationRouter.clone();
         Arc::new(move || {
-            let docs: HashSet<PathBuf> = pageControl
+            let mut docs: HashSet<PathBuf> = pageControl
                 .as_ref()
                 .map(|control| control.openDocuments().into_iter().collect())
                 .unwrap_or_default();
+            if let Some(router) = operationRouter.get() {
+                docs.extend(router.control().control().openDocSessionPaths());
+            }
             Ok(docs.into_iter().collect())
         })
     }

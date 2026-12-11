@@ -112,6 +112,8 @@ struct SessionMetaState {
     hasResidentWorker: bool,
     dirty: bool,
     canonicalWorkspacePath: Option<PathBuf>,
+    workspaceRoot: Option<PathBuf>,
+    relPath: Option<String>,
 }
 
 struct SessionInner {
@@ -257,6 +259,24 @@ impl DocSessionManager {
     pub fn isSessionOwnedBy(&self, sessionId: &str, ownerKey: &str) -> bool {
         let handle = self.registry.lock().byId.get(sessionId).cloned();
         handle.is_some_and(|h| h.isOwnedBy(ownerKey))
+    }
+
+    /// 查询工作区会话的根目录（需归属指定调用方）。
+    pub fn workspaceRootForSession(&self, sessionId: &str, ownerKey: &str) -> Option<PathBuf> {
+        let handle = self.registry.lock().byId.get(sessionId).cloned()?;
+        let meta = handle.meta.lock();
+        (meta.owners.get(ownerKey).copied().unwrap_or(0) > 0)
+            .then(|| meta.workspaceRoot.clone())
+            .flatten()
+    }
+
+    /// 查询工作区会话的相对路径（需归属指定调用方）。
+    pub fn relPathForSession(&self, sessionId: &str, ownerKey: &str) -> Option<String> {
+        let handle = self.registry.lock().byId.get(sessionId).cloned()?;
+        let meta = handle.meta.lock();
+        (meta.owners.get(ownerKey).copied().unwrap_or(0) > 0)
+            .then(|| meta.relPath.clone())
+            .flatten()
     }
 
     /// 返回当前所有已打开工作区文档的规范路径（接入 `DesktopHost::openDocuments()` 写保护）。
@@ -465,6 +485,8 @@ impl DocSessionManager {
                 roundtripBlockers: opened.roundtripBlockers,
             };
 
+            let wsRootForMeta = input.workspaceRoot.clone();
+            let relPathForMeta = input.relPath.clone();
             let inner = SessionInner {
                 sessionId: sessionId.clone(),
                 sessionTempDir,
@@ -503,6 +525,8 @@ impl DocSessionManager {
                     hasResidentWorker: true,
                     dirty: false,
                     canonicalWorkspacePath: Some(canonicalPath.clone()),
+                    workspaceRoot: Some(wsRootForMeta),
+                    relPath: Some(relPathForMeta),
                 }),
                 inner: AsyncMutex::new(inner),
             });
@@ -665,6 +689,8 @@ impl DocSessionManager {
                     hasResidentWorker: true,
                     dirty: false,
                     canonicalWorkspacePath: None,
+                    workspaceRoot: None,
+                    relPath: None,
                 }),
                 inner: AsyncMutex::new(inner),
             });
