@@ -1,4 +1,4 @@
-//! Coda for Work 协作空间原生路由（52 条业务路由 + 6 条工具包管理路由，受 `#[cfg(feature = "work")]` 门控）：
+//! Coda for Work 协作空间原生路由（57 条业务路由 + 6 条工具包管理路由，受 `#[cfg(feature = "work")]` 门控）：
 //! - 空间注册/连接、Cloudflare 预检与一键部署（强制 `localClient` 守卫，Token 仅存内存并在部署/中止后立即清零）；
 //! - 概览/分区、在线文档与软锁/CAS 乐观锁（409 返回 `{ conflict: true, latest }`）、全文与知识库审稿箱；
 //! - TODO 便签、用户调研与 CSV 导入导出、成员/邀请/Agent Token、附件流与离线只读缓存同步；
@@ -12,6 +12,7 @@
 mod docs;
 mod kbTodos;
 mod membersArchive;
+mod notion;
 mod spaces;
 mod surveys;
 mod toolkit;
@@ -85,6 +86,10 @@ pub(in crate::routes) enum Op {
     ArchiveExport,
     ArchiveImport,
     CacheSync,
+    NotionApiConnect,
+    NotionZipInspect,
+    NotionImport,
+    NotionAbort,
     ToolkitEvents,
     ToolkitApprovalsList,
     ToolkitApprovalsAnswer,
@@ -148,6 +153,10 @@ const routeTable: &[(&str, &str, Op)] = &[
     ("POST", "/api/workspace/archive/export", Op::ArchiveExport),
     ("POST", "/api/workspace/archive/import", Op::ArchiveImport),
     ("POST", "/api/workspace/cache/sync", Op::CacheSync),
+    ("POST", "/api/workspace/notion/api/connect", Op::NotionApiConnect),
+    ("POST", "/api/workspace/notion/zip/inspect", Op::NotionZipInspect),
+    ("POST", "/api/workspace/notion/import", Op::NotionImport),
+    ("POST", "/api/workspace/notion/abort", Op::NotionAbort),
     ("GET", "/api/workspace/toolkit/events", Op::ToolkitEvents),
     ("POST", "/api/workspace/toolkit/approvals/list", Op::ToolkitApprovalsList),
     ("POST", "/api/workspace/toolkit/approvals/answer", Op::ToolkitApprovalsAnswer),
@@ -233,6 +242,10 @@ impl Op {
             Op::ArchiveExport => HumanOnly("整空间归档导出会带出全部数据与原始 IP，只给真人"),
             Op::ArchiveImport => HumanOnly("整空间归档导入会覆盖团队数据，只给真人"),
             Op::CacheSync => Tools(&["workspaceCacheSync"]),
+            Op::NotionApiConnect => HumanOnly("连接 Notion API 需要提交个人 Integration Token，凭据只走本机真人界面"),
+            Op::NotionZipInspect => HumanOnly("解析本机 Notion 导出 ZIP 需要真人选定本地文件"),
+            Op::NotionImport => HumanOnly("从 Notion 批量导入文档、知识库、TODO 与附件属于批量写入操作，只给本机真人"),
+            Op::NotionAbort => HumanOnly("中止 Notion 导入会话并擦除内存令牌只由本机真人界面触发"),
             Op::ToolkitEvents => HumanOnly("外部授权收件箱只在 Coda 桌面给主人看"),
             Op::ToolkitApprovalsList => HumanOnly("外部授权收件箱只在 Coda 桌面给主人看"),
             Op::ToolkitApprovalsAnswer => HumanOnly("主人授权卡只能由主人作答，外部客户端不能自批"),
@@ -265,6 +278,10 @@ impl Op {
                 | Self::AgentTokensRevoke
                 | Self::ArchiveExport
                 | Self::ArchiveImport
+                | Self::NotionApiConnect
+                | Self::NotionZipInspect
+                | Self::NotionImport
+                | Self::NotionAbort
                 | Self::ToolkitEvents
                 | Self::ToolkitApprovalsList
                 | Self::ToolkitApprovalsAnswer
@@ -578,6 +595,11 @@ pub(in crate::routes) async fn handle(
         | Op::ArchiveExport
         | Op::ArchiveImport
         | Op::CacheSync => membersArchive::handle(op, control, caller, &hub, &input, &cancel).await,
+
+        Op::NotionApiConnect
+        | Op::NotionZipInspect
+        | Op::NotionImport
+        | Op::NotionAbort => notion::handle(op, control, caller, &hub, &mut input, &cancel).await,
 
         Op::ToolkitEvents
         | Op::ToolkitApprovalsList

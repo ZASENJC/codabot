@@ -167,6 +167,14 @@
     </section>
 
     <footer class="sidebarFooter">
+      <button
+        v-if="canWrite && notionImportEnabled"
+        type="button"
+        class="navRow"
+        @click="emit('openNotionImport')">
+        <icon-file-import :size="16" class="navIcon" aria-hidden="true" />
+        <span class="navLabel">从 Notion 导入</span>
+      </button>
       <button type="button" class="navRow settingsRow" @click="emit('openSettings')">
         <icon-settings :size="16" class="navIcon" aria-hidden="true" />
         <span class="navLabel">空间设置</span>
@@ -187,6 +195,7 @@ import {
   IconClipboardList,
   IconCloud,
   IconDeviceDesktop,
+  IconFileImport,
   IconFilePlus,
   IconFileText,
   IconFolderPlus,
@@ -217,6 +226,7 @@ const props = defineProps<{
   pendingKbCount: number;
   readOnly: boolean;
   standalone?: boolean;
+  notionImportEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -230,6 +240,7 @@ const emit = defineEmits<{
   selectTodo: [todoId: string];
   createSpace: [];
   createDoc: [spaceId: string, parentId?: string];
+  openNotionImport: [];
   openSettings: [];
 }>();
 

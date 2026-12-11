@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板；媒体管理用按工程的「库」（见下文），不再有全局素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、53 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板；媒体管理用按工程的「库」（见下文），不再有全局素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、57 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。编程 Agent 在独立的 [`@coda/harness`](../harness/readme.md)，画布工作台不内嵌 Harness，工作台内的 Agent 入口只有右上角的 Coda Bot 浮窗。
 
@@ -41,7 +41,7 @@
 | --- | --- |
 | `src/home/` | Work 首页：`index.vue`（双轨切换「画布工程」与「Workspace 协作空间」、最近工程、新建与打开工程）、`homeHero`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover`、协作空间新建/连接弹窗 `collabSetupDialog`（本地空间、Cloudflare 一键建云空间、连接在线空间） |
 | `src/workspace/` | 画布工作台页面：`index.vue`（顶栏、工作台/文件切换、Coda Bot 浮窗入口、页面控制登记、离开守卫）、`panels/canvas/`（画布、节点加载、任务日志）、`panels/document/`（文件树、编辑器与文件扩展）、`components/`（工作台菜单、浮动 Agent 外框） |
-| `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`workspaceSettingsModal.vue`（成员与邀请码、远端 Agent Token，以及本机协作空间工具包「外部 Agent 授权」`coda_wst_` 的签发、接入片段、吊销与只给真人的接口清单，见 `docs/workWorkspaceToolkitDesign.md` §5）、`api.ts` |
+| `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`notionImportModal.vue`（从 Notion API 直连 / Markdown & CSV ZIP 双轨三步导入向导，受 Coda for Work 内置插件 `notionImport` 开关门控，关闭时同步隐藏侧栏与设置页入口）、`workspaceSettingsModal.vue`（成员与邀请码、远端 Agent Token，以及本机协作空间工具包「外部 Agent 授权」`coda_wst_` 的签发、接入片段、吊销与只给真人的接口清单，见 `docs/workWorkspaceToolkitDesign.md` §5）、`api.ts` |
 | `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 `collab/collabModal.vue` 与宿主下拉原语） |
 | `src/audioTranscription.ts` | 节点与工作台工具共用的本机音频转写入口 |
 | `src/tiptapHost.ts` | 节点与文件扩展需要时加载的 Tiptap 宿主全局 |

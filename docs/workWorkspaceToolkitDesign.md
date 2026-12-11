@@ -6,7 +6,7 @@
 
 ### 1.1 目标
 
-- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 53 条业务路由（另有 6 条工具包自身管理路由，共 59 条）（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
+- **补齐**：`crates/codaRuntime/src/routes/workspaceCollab/` 的 57 条业务路由（另有 6 条工具包自身管理路由，共 63 条）（Work 界面 `packages/workbench/src/collab/` 能做的事）逐条归入「对应工具」或「只给真人」，不留未归类路由；工具从 12 个补齐到 35 个，覆盖空间概览与分区、在线文档全生命周期（列表 / 读 / 建 / CAS 保存 / 删除 / 软锁 / 历史版本 / 覆盖恢复 / 核验 / 公开分享）、FTS5 检索、运维知识库检索 / 待审提案 / 提交提案、TODO、调研全流程（列表 / 详情 / 9 种字段类型的建改与发布参数 / 去 IP 样本 / 有效性 / 统计 / CSV 导入与去标识导出）、附件读写与离线只读缓存，并保留本机主人的 CF 预检 / 部署与页面跳转。
 - **开放**：同一份执行器（`crates/codaWork/src/tools.rs::executeWorkspaceTool`）经三个出口服务不同的 Agent：
   1. **内嵌 codacli**：Coda Bot、Work 浮窗 Agent 与 Harness 回合（折叠组 `workspace`）。
   2. **外部 ACP 内核**：agy 等 ACP 会话按需注入（`mcpServers`），随会话签发与吊销。
@@ -102,12 +102,13 @@
 | `/api/workspace/invites/list`、`/api/workspace/invites/create`、`/api/workspace/invites/revoke` | 邀请码属于成员准入凭据，签发、查看与吊销只给真人 |
 | `/api/workspace/agentTokens/list`、`/api/workspace/agentTokens/create`、`/api/workspace/agentTokens/revoke` | Agent Token 管理只给真人 |
 | `/api/workspace/archive/export`、`/api/workspace/archive/import` | 整空间归档会带出全部数据与原始 IP / 覆盖团队数据 |
+| `/api/workspace/notion/api/connect`、`/api/workspace/notion/zip/inspect`、`/api/workspace/notion/import`、`/api/workspace/notion/abort` | 从 Notion 导入（API 直连提交个人 Integration Token，或选定本机导出 ZIP 批量写入文档 / 知识库 / TODO 与附件）涉及凭据与大批量写入，凭据只驻留本机 Rust 内存、绝不入模，只给本机真人 |
 | `/api/workspace/toolkit/events`、`/api/workspace/toolkit/approvals/list`、`/api/workspace/toolkit/approvals/answer` | 外部授权收件箱只在 Coda 桌面给主人看与作答，外部客户端不能自批 |
 | `/api/workspace/toolkit/grants/list`、`/api/workspace/toolkit/grants/create`、`/api/workspace/toolkit/grants/revoke` | 协作空间工具包授权管理只给真人 |
 | 调研原始 IP | `surveys/exportCsv` 的 `ipMode: raw` 只在 Work 界面给真人；工具执行器只接受 `hash` / `none`，`workspaceSurveyResponses` 与远端同名工具在查询层不读 IP 列 |
 | CF 凭据明文 | API Token 与 `ADMIN_SECRET` 只经 `cfDeployCard.vue` 安全交互卡直交 Rust 内存，任何工具参数都不接收凭据 |
 
-这 23 条路由不被任何工具调用，且全部 `isLocalClientOnly` 或另有主人角色校验；新增路由必须在 `Op::binding()` 中归类，否则编译失败。
+这 27 条路由不被任何工具调用，且全部 `isLocalClientOnly` 或另有主人角色校验；新增路由必须在 `Op::binding()` 中归类，否则编译失败。
 
 ## 3. 调用方抽象 `WorkspaceCaller`（`WT-D2`）
 

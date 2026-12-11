@@ -31,6 +31,24 @@
       </div>
     </div>
 
+    <template v-if="generalSettings.workCollabVisible && canManageNotionPlugin">
+      <div class="settingSubTitle">协作空间插件</div>
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span id="workNotionPluginTitle" class="settingRowTitle">Notion 导入插件</span>
+          <span class="settingRowDesc">开启后可在协作空间通过 Notion API 直连或 Markdown &amp; CSV 导出包一键导入文档、知识库与 TODO（与插件市场开关同步）。</span>
+        </div>
+        <div class="settingRowControl">
+          <toggleSwitch
+            :modelValue="notionPluginEnabled"
+            :loading="notionPluginBusy"
+            :disabled="notionPluginLoading || !notionPluginAvailable"
+            aria-labelledby="workNotionPluginTitle"
+            @change="toggleNotionPlugin" />
+        </div>
+      </div>
+    </template>
+
     <template v-if="generalSettings.workCanvasVisible">
       <div class="settingSubTitle">画布与连线</div>
       <div class="settingRow">
@@ -102,10 +120,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, useId } from "vue";
+import axios from "axios";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId } from "vue";
 import { IconChevronDown } from "@tabler/icons-vue";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
+import { hostCapabilities } from "@/lib/host";
 import { setWorkCanvasVisible, setWorkCollabVisible } from "@/lib/modeRoute";
+import { isRemoteConnection } from "@/lib/platform";
 import { toast } from "@/components/ui/toast";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
@@ -127,6 +148,71 @@ const switchingCanvas = ref(false);
 const switchingCollab = ref(false);
 const onlyCanvasEnabled = computed(() => generalSettings.value.workCanvasVisible && !generalSettings.value.workCollabVisible);
 const onlyCollabEnabled = computed(() => generalSettings.value.workCollabVisible && !generalSettings.value.workCanvasVisible);
+
+const requestHeaders = { "x-coda-workspace": "1" };
+const canManageNotionPlugin = computed(() => hostCapabilities.pluginManage && !isRemoteConnection);
+const notionPluginAvailable = ref(false);
+const notionPluginEnabled = ref(false);
+const notionPluginLoading = ref(false);
+const notionPluginBusy = ref(false);
+
+async function loadNotionPluginState() {
+  if (!canManageNotionPlugin.value) return;
+  notionPluginLoading.value = true;
+  try {
+    const { data } = await axios.get<{
+      code?: number;
+      data?: { canManage?: boolean; tools?: Array<{ name?: string; enabled?: boolean; installed?: boolean }> };
+    }>("/api/tools/get", {
+      headers: { ...requestHeaders, "Cache-Control": "no-cache" },
+    });
+    const entry = data?.code === 200 && Array.isArray(data.data?.tools)
+      ? data.data.tools.find(item => item?.name === "notionImport")
+      : undefined;
+    notionPluginAvailable.value = Boolean(entry && entry.installed !== false && data?.data?.canManage === true);
+    notionPluginEnabled.value = Boolean(entry && entry.installed !== false && entry.enabled !== false);
+  } catch {
+    notionPluginAvailable.value = false;
+  } finally {
+    notionPluginLoading.value = false;
+  }
+}
+
+async function toggleNotionPlugin(value: boolean) {
+  if (notionPluginBusy.value || !notionPluginAvailable.value) return;
+  notionPluginBusy.value = true;
+  try {
+    const { data } = await axios.put<{ code?: number; message?: string }>(
+      "/api/tools/setEnabled",
+      { name: "notionImport", enabled: value },
+      { headers: requestHeaders },
+    );
+    if (data?.code !== 200) throw new Error(data?.message || "更新 Notion 导入插件状态失败");
+    notionPluginEnabled.value = value;
+    window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: "tool", name: "notionImport" } }));
+    toast.success(value ? "Notion 导入插件已启用" : "Notion 导入插件已停用");
+  } catch (err) {
+    toast.error(axios.isAxiosError(err) ? err.response?.data?.message || "更新 Notion 导入插件状态失败" : err instanceof Error ? err.message : "更新 Notion 导入插件状态失败");
+  } finally {
+    notionPluginBusy.value = false;
+  }
+}
+
+function onPluginChanged(event: Event) {
+  const detail = (event as CustomEvent<{ type?: string; name?: string }>).detail;
+  if (!detail?.type || (detail.type === "tool" && (!detail.name || detail.name === "notionImport"))) {
+    void loadNotionPluginState();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("coda:plugin-installed", onPluginChanged);
+  void loadNotionPluginState();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("coda:plugin-installed", onPluginChanged);
+});
 
 async function toggleCanvasVisible(value: boolean) {
   if (switchingCanvas.value || switchingCollab.value) return;

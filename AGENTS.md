@@ -119,7 +119,7 @@
   - 工程文件夹始终留在桌面本机，不上传、不在云端保存副本；不得恢复云端工程副本、R2 工作区或另建云端工程存储。
   - 接力由独立中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web（Web 可随时独立下线）。Tauri 桌面登录后由 `coda_core::desktopAccount::RelayAgent` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），在内存中直接交本机路由转发。中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO `/api/auth/me` 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继；中继地址取自 SSO 公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）。
   - 浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。
-  - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销与归档）。离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
+  - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销、归档与 Notion 导入）。离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
   - 同一项目同一时刻只在一个客户端编辑（占用记录在 `coda_core::lease::Leases`，他端接管须用户确认）。
 - **模型请求**：只使用 `modelId`；旧的 `[providerId, modelId]` 只读第二项，`providerId` 与 `newApi` 仅作审计。在线任务统一以 SSO Access Token 调用 `/v1`，后台任务以刷新令牌续期；离线或自定义供应商模型由客户端 Rust 宿主（`coda_core::offlineProviders` 与 `coda_runtime::model`）按显式 `customProviderId` 路由。历史伙伴音乐任务只查不重发；伙伴专用的来源上传与作品引用不能用登录凭证冒充，继续不对新任务开放。音乐改编续写与分轨提取的直连来源统一经在线模型网关 `/v1/music/sources*`（`aud="codaGateway"`）上传。
 

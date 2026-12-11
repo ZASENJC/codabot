@@ -225,8 +225,8 @@ impl NativeMcpSource {
                     nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
-                // 远程 VPS 原生工具不对外 MCP 暴露。
-                if id == "harnessRemote" {
+                // 远程 VPS 原生工具与纯界面 Notion 导入插件不对外 MCP 暴露。
+                if matches!(id, "harnessRemote" | "notionImport") {
                     continue;
                 }
                 match crate::builtinTools::isRemoved(&self.data, id) {

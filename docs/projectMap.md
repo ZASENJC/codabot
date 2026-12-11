@@ -188,7 +188,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 509 条前端登记路由（`packages/contracts/frontendApi.json`，下表按其 `source` 统计）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 513 条前端登记路由（`packages/contracts/frontendApi.json`，下表按其 `source` 统计）。
 
 | 位置 | 条数 | 前缀 |
 | --- | --- | --- |
@@ -210,7 +210,7 @@ flowchart BT
 | `harnessAcp/`（仅 `harness` feature） | 17 | `/api/harness/acp/*`（`?vendor=` 区分 `agy` / `dsh`：状态探测、非机密设置、官方 ACP 认证委派、会话列表/创建/打开/关闭/分叉、模型与档位配置、Prompt/Steering、中止、权限与提问回执、单条多路复用事件流；全部经 `strictLocal`） |
 | `harnessGit.rs`（仅 `harness` feature） | 4 | `/api/harness/git/{status,diff,branches,checkout}` |
 | `update.rs`、`workbench.rs` | 4 + 12 | `/api/desktop/update*`、`/api/{workbench,harness,science}/{state,install,remove,files}` |
-| `workspaceCollab/` | 59 | `/api/workspace/*`（53 条业务 + 6 条工具包管理路由：协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研与归档、工具包授权） |
+| `workspaceCollab/` | 63 | `/api/workspace/*`（57 条业务 + 6 条工具包管理路由：协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研、归档、Notion 双轨导入与工具包授权） |
 | `science/` | 52 | `/api/science/*`（论文工作区、学术文献、Zotero、OCR 审校、多模型圆桌与科研绘图；另 4 条签名包管理在 `workbench.rs`） |
 | `news/`（仅 `news` feature） | 17 | `/api/news/*`（bootstrap、早晚报、快讯、刷新、正文抽取、已读收藏、流式三口吻锐评与双语译文、记忆沉淀、RSS/OPML 源管理与只读 `agentPulse`；`/pulse*`、`/sources*` 写操作与 `/items/:id/remember` 经 `strictLocalWith`） |
 | `remoteDesktop.rs`（仅桌面 `remoteDesktop` feature） | 14 | `/api/remoteDesktop/*`（宿主机桌面远程控制状态、信任设备、会话信令与 20 s 心跳事件流） |

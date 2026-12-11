@@ -391,8 +391,21 @@
             </section>
           </div>
 
-          <!-- 4. 便携归档包与只读离线缓存 -->
+          <!-- 4. 便携归档包、Notion 导入与只读离线缓存 -->
           <div v-else class="paneStack">
+            <section v-if="notionImportEnabled" class="blockCard">
+              <h3>从 Notion 一键导入（API 直连 / ZIP 归档）</h3>
+              <p class="subMeta">支持连接 Notion Integration Token 在线拉取，或直接导入 Notion 导出的 Markdown &amp; CSV (.zip)，自动保留页面树、转存图片附件并将任务数据库映射为 TODO 便签。</p>
+              <actionButton
+                variant="ink"
+                size="medium"
+                :disabled="readOnly || workspace.role === 'viewer'"
+                @click="openNotionWizard">
+                <icon-file-import :size="15" aria-hidden="true" />
+                <span>打开 Notion 导入向导</span>
+              </actionButton>
+            </section>
+
             <section class="blockCard">
               <h3>导出便携归档包 (.codaWorkspace.zip)</h3>
               <p class="subMeta">打包当前空间全部文档 Markdown、TODO 便签、运维知识库、调研问卷与附件资源，支持本地与在线 Worker 无损迁移。</p>
@@ -459,6 +472,7 @@ import {
   IconCopy,
   IconDeviceDesktop,
   IconDownload,
+  IconFileImport,
   IconFileUpload,
   IconFolder,
   IconKey,
@@ -506,6 +520,7 @@ const props = defineProps<{
   modelValue: boolean;
   workspace: WorkspaceSummary;
   readOnly: boolean;
+  notionImportEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -513,6 +528,7 @@ const emit = defineEmits<{
   workspaceUpdated: [workspace: WorkspaceSummary];
   removed: [workspaceId: string];
   imported: [];
+  openNotionImport: [];
 }>();
 
 const { confirmDialog, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
@@ -937,6 +953,11 @@ async function copyText(text: string, msg: string) {
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+}
+
+function openNotionWizard() {
+  emit("update:modelValue", false);
+  emit("openNotionImport");
 }
 </script>
 

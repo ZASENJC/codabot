@@ -487,6 +487,7 @@ const emit = defineEmits<{
   created: [doc: WorkspaceDocument];
   deleted: [docId: string];
   openTodo: [todoId: string];
+  openDoc: [docId: string];
   createFirstDoc: [];
   dirtyChange: [dirty: boolean];
 }>();
@@ -1010,6 +1011,17 @@ function onReadArticleClick(event: MouseEvent) {
   if (href.startsWith("#todo:")) {
     event.preventDefault();
     emit("openTodo", href.slice("#todo:".length));
+    return;
+  }
+  if (href.startsWith("#/workspace/")) {
+    const [pathPart, queryPart = ""] = href.slice("#/workspace/".length).split("?");
+    const linkedWsId = decodeURIComponent(pathPart || "");
+    const params = new URLSearchParams(queryPart);
+    const linkedDocId = params.get("docId")?.trim();
+    if (linkedDocId && (!linkedWsId || linkedWsId === props.workspaceId)) {
+      event.preventDefault();
+      emit("openDoc", linkedDocId);
+    }
   }
 }
 

@@ -694,6 +694,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   qqOfficial: ["qqOfficial"],
   permissionConnector: ["permissionConnector"],
   workspace: Object.values(workspaceTools),
+  notionImport: [],
   harnessRemote: Object.values(vpsTools),
 };
 

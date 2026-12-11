@@ -160,6 +160,10 @@ MVP 明确区分「本地空间」与「在线空间」，不做复杂双向离�
 
 1. **标准便携归档包（`.codaWorkspace.zip`）**：包含 `manifest.json`、规范化 Markdown 文档目录（带 Frontmatter）、`data.json`（空间、TODO、审稿记录、调研表与样本）及 `assets/`。支持从本地空间导出后一键导入新部署的在线 Worker，也支持从在线空间全量导出备份回本地。
 2. **在线空间只读离线缓存**：桌面端可在 `<数据目录>/workspaceCache/<workspaceId>/` 拉取所连在线空间的只读 SQLite 镜像（含已发布运维知识库与文档正文），断网时自动切为只读离线查阅态，不产生待合并脏写。
+3. **从 Notion 双轨一键导入（Coda for Work 内置插件 `notionImport`，支持自由开关）**：以原生内置插件 `notionImport`（`crates/codaRuntime/src/builtinTools/notionImport.rs`，受 `work` feature 门控，状态落盘于 `<data>/tools/notionImport.disabled`，0 大模型工具）形式提供，用户可在「设置 → 插件与 MCP → 插件市场」或「Coda for Work 设置」随时开关；停用时立即清空内存中全部导入会话与令牌、后端硬拦截导入路由并同步隐藏协作空间界面入口。启用后在协作空间侧栏与「空间设置 → 归档与离线」提供三步导入向导（`notionImportModal.vue`），后端由 `crates/codaWork/src/notionImport/` 原生 Rust 引擎执行，同时兼容离线本地空间与在线 Cloudflare Worker（无 R2 自动降级为纯文本与外链）。
+   - **轨道 A（Notion API 直连，`Notion-Version: 2025-09-03`）**：支持现代多数据源数据库（`data_source`）与旧版数据库；Integration Token 沿用凭据零入模铁律，仅经本机 `/api/workspace/notion/api/connect` 传入 Rust `Zeroizing<String>` 内存会话（15 分钟自动过期、导入完成或关闭窗口立即擦除），不落盘、不进入 AI 上下文；所有出站请求与附件下载经 `RemoteWorkspaceClient` 公网固定 IP + 禁重定向防 SSRF，内置 `429 Retry-After` 退避重试。
+   - **轨道 B（Notion 导出 `.zip`）**：支持外层嵌套 `Export-*.zip` 自动递归展开、ZIP64、NFC 路径归一化、剥离 32 位 Notion ID、优先选取 `_all.csv`、配对数据库行页面、提取图片/附件并重写相对内链。
+   - 双轨统一支持预览树逐项映射落点（在线文档 / 运维知识库 / TODO 便签 / 跳过）、新建或指定分区、按 `meta.notion.notionId` 执行去重（跳过已有 / CAS 同步更新 / 始终新建），全部 4 条 `/api/workspace/notion/*` 路由仅限本机桌面真人（`isLocalClientOnly` + `relayLocalOnly` + `pairedLocalOnly` + `HumanOnly`）。
 
 ---
 
@@ -359,7 +363,7 @@ Worker 另有限频专用表 `rateLimits`（不进本地库与归档）。
 | `crates/codaRuntime/src/workspaceToolkit/` 与 `apps/desktop/web/src/components/builtinTools/workspace/workspaceApprovalStack.vue` | **必须** | 调用方抽象、外部授权收件箱、`coda_wst_` 授权与 ACP 组合注入；桌面根部的外部授权卡（见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §3–§6） |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | **必须** | 以动态 `import()` 按需懒加载登记 `workspace/cfDeployCard.vue` 与 `workspace/openWorkspaceCard.vue` |
 | `crates/codaRuntime/src/routes/workspaceCollab/`（经 `routes/mod.rs` 挂载）、`crates/codaWork/src/lib.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 登记全部 `/api/workspace/*`（单数，与既有本机目录路由 `/api/workspaces/*` 复数严格区分不混用）原生路由至 C4 清单与 `isWorkRoutePath`（确保非 Work 独立 App 按 `--no-default-features` 完整裁剪）；复用 `guard::devicePolicy`、`guard::localClient`（CF 部署与凭据管理路由仅限本机，同步纳入非本机 `403` 守卫）、`guard::appRequest` 与 `{ code, data, message }` 响应信封；Android `mobileLocalApiAllowlist` 一期不开放 |
-| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 53 条业务 + 6 条工具包管理 `/api/workspace/*` 路由（共 59 条）已登记进 C4 `frontendApi.json`，每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
+| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 57 条业务 + 6 条工具包管理 `/api/workspace/*` 路由（共 63 条）已登记进 C4 `frontendApi.json`，每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
 | `crates/codaRuntime/readme.md` 与 `crates/codaWork/readme.md` | **必须** | 同步原生内置工具与协作空间模块目录说明 |
 
 ### 7.4 MCP 接入文档与资源规范

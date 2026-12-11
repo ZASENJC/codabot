@@ -153,7 +153,7 @@ impl RemoteWorkspaceClient {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn sendRaw(
+    pub async fn sendRawDetailed(
         &self,
         method: Method,
         urlStr: &str,
@@ -164,7 +164,7 @@ impl RemoteWorkspaceClient {
         timeout: Duration,
         maxBytes: usize,
         cancel: &CancellationToken,
-    ) -> WorkResult<(u16, Vec<u8>)> {
+    ) -> WorkResult<(u16, Vec<u8>, Option<u64>, Option<String>)> {
         if cancel.is_cancelled() {
             return Err(WorkError::cancelled());
         }
@@ -202,6 +202,17 @@ impl RemoteWorkspaceClient {
             return Err(WorkError::forbidden("远端连接校验失败或尝试重定向，已拦截"));
         }
         let status = response.status().as_u16();
+        let retryAfterSecs = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let respContentType = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         let bytes = readBoundedBody(response, maxBytes, cancel).await?;
         if let Some(secret) = bearerSecret
             && !secret.is_empty()
@@ -211,6 +222,35 @@ impl RemoteWorkspaceClient {
         {
             return Err(WorkError::forbidden("上游响应疑似回显凭据，已安全拦截"));
         }
+        Ok((status, bytes, retryAfterSecs, respContentType))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sendRaw(
+        &self,
+        method: Method,
+        urlStr: &str,
+        bearerSecret: Option<&Zeroizing<String>>,
+        contentType: Option<&str>,
+        body: Option<Vec<u8>>,
+        extraHeaders: &[(&str, &str)],
+        timeout: Duration,
+        maxBytes: usize,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(u16, Vec<u8>)> {
+        let (status, bytes, _, _) = self
+            .sendRawDetailed(
+                method,
+                urlStr,
+                bearerSecret,
+                contentType,
+                body,
+                extraHeaders,
+                timeout,
+                maxBytes,
+                cancel,
+            )
+            .await?;
         Ok((status, bytes))
     }
 
