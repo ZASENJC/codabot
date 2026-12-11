@@ -114,6 +114,7 @@ import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, 
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { installAppShortcuts } from "@/lib/appShortcuts";
+import { initNotificationAudio } from "@/lib/notifications";
 import { dispatchMenuCommand, useMenuCommand } from "@/lib/menuCommand";
 import { requestSettingsReveal, revealInOpenSettings } from "@/lib/settingsReveal";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
@@ -410,6 +411,7 @@ function handleOpenRemoteDesktopEvent(event: Event) {
   openRemoteDesktopViewer(detail);
 }
 
+initNotificationAudio();
 if (!isStandaloneApp) {
   checkRemoteDesktopLaunchTrigger();
   watch(

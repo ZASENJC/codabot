@@ -3,6 +3,7 @@ import type { AgentQuestion, AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage, GroupMessageReplyTo } from "@/components/agent/types";
 import { clientId } from "@/lib/projectLease";
 import { isRemoteConnection } from "@/lib/platform";
+import { notifyAttention } from "@/lib/notifications";
 import { botRequest, setLiveBotActivity } from "./botState";
 
 export type GroupMemberPhase =
@@ -325,6 +326,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         const memberFile = String(event.memberFile ?? "");
         const m = members.value.find(x => x.memberFile === memberFile);
         if (m && (!event.runId || m.runId === event.runId)) {
+          const wasBusy = m.phase === "streaming" || m.phase === "runningTool" || m.phase === "thinking";
           m.phase = m.queueLen > 0 ? "queued" : "idle";
           m.streamText = "";
           m.stepDraftText = "";
@@ -332,6 +334,13 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
           m.runId = undefined;
           m.segmentId = undefined;
           syncDockActivity();
+          if (wasBusy && !members.value.some(x => x.phase === "streaming" || x.phase === "runningTool" || x.phase === "thinking")) {
+            notifyAttention({
+              kind: "done",
+              title: `${m.name} 已完成回复`,
+              dedupeKey: `groupDone:${groupFile()}:${String(event.runId ?? m.memberFile)}`,
+            });
+          }
         }
         break;
       }
@@ -376,7 +385,15 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         };
         const idx = pendingCards.value.findIndex(c => c.callId === callId);
         if (idx >= 0) pendingCards.value.splice(idx, 1, card);
-        else pendingCards.value.push(card);
+        else {
+          pendingCards.value.push(card);
+          notifyAttention({
+            kind: event.permission ? "approval" : "ask",
+            title: event.permission ? `${card.memberName} 请求授权` : `${card.memberName} 向你提问`,
+            body: card.question.question || card.question.title,
+            dedupeKey: `q:${callId}`,
+          });
+        }
         break;
       }
       case "questionSettled": {

@@ -13,7 +13,7 @@ import type {
   AcpVendorFeatures,
   HarnessKernelId,
 } from "@coda/contracts/harnessAcp";
-import { useHost, type HarnessAgentHistory } from "../host";
+import { tryUseHost, useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import { createAcpApi } from "./acpApi";
@@ -658,6 +658,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         }
         markRunning(event.sessionId, false);
         if (!backgroundIds.value.has(event.sessionId)) clearMeter(event.sessionId);
+        if (event.stopReason !== "cancelled") {
+          tryUseHost()?.notifyAttention?.({
+            kind: "done",
+            title: `${label} 已完成回复`,
+            body: detail?.title,
+            dedupeKey: `acpDone:${vendor}:${event.sessionId}`,
+          });
+        }
         options.onTurnSettled?.(event.sessionId);
         afterTurn(event.sessionId);
         autoSent.delete(event.sessionId);
@@ -697,6 +705,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail && !detail.pendingPermissions.some(p => p.requestId === event.permission.requestId)) {
           detail.pendingPermissions.push(event.permission);
         }
+        tryUseHost()?.notifyAttention?.({
+          kind: "approval",
+          title: `${label} 请求授权`,
+          body: event.permission.title,
+          dedupeKey: `acpPerm:${vendor}:${event.permission.requestId}`,
+        });
         return;
       }
       case "acp.permission.resolved": {
@@ -713,6 +727,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail && !detail.pendingElicitations.some(e => e.requestId === event.elicit.requestId)) {
           detail.pendingElicitations.push(event.elicit);
         }
+        tryUseHost()?.notifyAttention?.({
+          kind: "ask",
+          title: `${label} 向你提问`,
+          body: event.elicit.message,
+          dedupeKey: `acpElicit:${vendor}:${event.elicit.requestId}`,
+        });
         return;
       }
       case "acp.elicit.resolved": {

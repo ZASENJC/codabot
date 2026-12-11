@@ -4,6 +4,7 @@ import { toast } from "@/components/ui/toast";
 import type { BotPresetId } from "@coda/bot";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieDefaultModel, saveSettings, settings } from "@/stores/settings";
+import { notifyAttention } from "@/lib/notifications";
 import { avatarFaces } from "./avatarFaces";
 
 // 与服务端 utils/bot/registry 与 bots 的返回保持一致。
@@ -54,10 +55,31 @@ export async function botRequest<T>(method: "get" | "post" | "patch" | "delete",
 }
 
 let generation = 0;
+let initializedRunningSnapshot = false;
+const knownRunningSingleBots = new Set<string>();
+
 export async function loadBots() {
   const current = ++generation;
   const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", "/api/bot/list");
   if (current === generation) {
+    if (initializedRunningSnapshot) {
+      for (const bot of list.bots) {
+        if (bot.members) continue;
+        if (!bot.running && knownRunningSingleBots.has(bot.file)) {
+          notifyAttention({
+            kind: "done",
+            title: `${bot.name} 已完成回复`,
+            body: bot.preview || undefined,
+            dedupeKey: `done:${bot.file}`,
+          });
+        }
+      }
+    }
+    knownRunningSingleBots.clear();
+    for (const bot of list.bots) {
+      if (!bot.members && bot.running) knownRunningSingleBots.add(bot.file);
+    }
+    initializedRunningSnapshot = true;
     bots.value = list.bots;
     folders.value = list.folders;
     dockOrder.value = list.dockOrder ?? [];

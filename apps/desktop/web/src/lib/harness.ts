@@ -17,6 +17,7 @@ import {
 } from "@/components/builtinTools/browser/browserState";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { onFileDrop } from "@/lib/fileDrop";
+import { notifyAttention } from "@/lib/notifications";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
@@ -245,6 +246,7 @@ function createHarnessHost(): HarnessHost {
     agentScopeKey,
     toast,
     confirmDialog,
+    notifyAttention,
     exitHarness: () => router.push("/coda"),
     // 切到其他一级入口时 Harness 页面留在后台；关闭或删除 Harness 时先清掉保留的路由，照常走离开确认。
     staysInBackground: () => Boolean(keptHarnessRoute.value),

@@ -298,6 +298,8 @@ export type HarnessHost = {
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;
+  /** 宿主通知与提示音入口（任务完成、提问、授权）；未提供时静默忽略。 */
+  notifyAttention?(notice: { kind: "done" | "ask" | "approval"; title?: string; body?: string; dedupeKey?: string }): void;
   exitHarness(): Promise<unknown> | unknown;
   /** 离开 /harness 时页面是否留在后台（切到其他一级入口，对话照常进行、不必暂停）；不提供时按离开即卸载处理。 */
   staysInBackground?(): boolean;
@@ -353,5 +355,9 @@ export function installHarness(host: HarnessHost) {
 
 export function useHost(): HarnessHost {
   if (!installed) throw new Error("Harness 宿主尚未安装");
+  return installed;
+}
+
+export function tryUseHost(): HarnessHost | undefined {
   return installed;
 }
