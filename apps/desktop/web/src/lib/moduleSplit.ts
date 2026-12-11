@@ -8,6 +8,12 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import {
   insertPane,
   isOnPane,
+  layoutMinExtent,
+  maximizedPane,
+  movePane,
+  railInset,
+  swapPanes,
+  viewportSize,
   isSplit,
   maxPanes,
   paneCount,
@@ -19,6 +25,7 @@ import {
   savedLayout,
   splitLayout,
   collectModules,
+  type LayoutNode,
   type PaneModule,
   type PaneSide,
 } from "@/lib/moduleLayout";
@@ -33,13 +40,17 @@ function moduleAvailable(module: PaneModule) {
   return module === "bot" || isModuleAvailable(module);
 }
 
-// 把 module 放到当前活动分区的 side 一侧。已在某个分区时只激活它；分区已满时提示。
-export async function splitWith(module: PaneModule, side: PaneSide) {
-  const target = currentModule();
+// 把 module 放到 target 分区（默认活动分区）的 side 一侧。已在某个分区时只激活它；分区已满时提示。
+export async function splitWith(module: PaneModule, side: PaneSide, target = currentModule()) {
   if (!target || target === module || !moduleAvailable(module)) return false;
+  if (target !== currentModule() && !isOnPane(target)) return false;
   if (isOnPane(module)) return !isNavigationFailure(await enterMode(module));
   if (paneCount(splitLayout.value) >= maxPanes) {
     toast.warning(`最多同时分屏 ${maxPanes} 个模块`);
+    return false;
+  }
+  if (!layoutFits(insertPane(splitLayout.value, target, module, side))) {
+    toast.warning("窗口太小，放不下新的分区");
     return false;
   }
   const request = { module, target, side };
@@ -60,6 +71,91 @@ export function activatePane(module: PaneModule) {
   if (!isSplit.value || module === appMode.value || !isOnPane(module)) return;
   void enterMode(module);
 }
+
+export type DropZone = "left" | "right" | "top" | "bottom" | "center";
+
+// 拖动落点（docs/moduleSplitDesign.md §2.2）：module 拖到 target 分区的某个落点。
+// 不在屏上的模块：四边切出新分区，中间替换 target（被换下的模块按单屏切换规则回到后台）；
+// 已在分区里的模块：四边是移动（原分区去掉、兄弟补满），中间与 target 交换位置，谁也不离开屏幕。
+export async function dropModule(module: PaneModule, target: PaneModule, zone: DropZone) {
+  if (!moduleAvailable(module)) return false;
+  if (module === target) return activatePaneNow(module);
+  const onScreen = isOnPane(module);
+  if (onScreen) {
+    if (!isOnPane(target)) return false;
+    const next = zone === "center" ? swapPanes(splitLayout.value, module, target) : movePane(splitLayout.value, module, target, zone);
+    if (!layoutFits(next)) {
+      toast.warning("窗口太小，放不下这样的分区");
+      return false;
+    }
+    splitLayout.value = next;
+    return activatePaneNow(module);
+  }
+  if (zone !== "center") return splitWith(module, zone, target);
+  // 中间落点：先让 target 成为活动分区，再按单屏切换的规则切到 module，afterEach 用 module 替换 target 所在分区。
+  if (target !== currentModule()) {
+    if (isNavigationFailure(await enterMode(target))) return false;
+  }
+  return !isNavigationFailure(await enterMode(module));
+}
+
+async function activatePaneNow(module: PaneModule) {
+  if (module === currentModule()) return true;
+  return !isNavigationFailure(await enterMode(module));
+}
+
+// 最大化 / 还原分区：最大化时只显示该分区，其余分区隐藏但照常保活。
+export async function toggleMaximize(module: PaneModule) {
+  if (maximizedPane.value === module) {
+    maximizedPane.value = undefined;
+    return;
+  }
+  if (!isOnPane(module)) return;
+  if (!(await activatePaneNow(module))) return;
+  maximizedPane.value = module;
+}
+
+export function swapWith(module: PaneModule, other: PaneModule) {
+  if (!isOnPane(module) || !isOnPane(other)) return;
+  splitLayout.value = swapPanes(splitLayout.value, module, other);
+}
+
+// 最大化只在该分区仍是活动分区、布局里还有它时保持：切到别的分区或分区被关闭即还原。
+watch([appMode, paneModules], ([mode, modules]) => {
+  const maximized = maximizedPane.value;
+  if (maximized && (mode !== maximized || !modules.includes(maximized))) maximizedPane.value = undefined;
+});
+
+// 分区加入的先后，窗口太小时先收起最后加入的分区；重启恢复的布局按树里的顺序算。
+let paneOrder: PaneModule[] = [];
+watch(paneModules, modules => {
+  paneOrder = [...paneOrder.filter(module => modules.includes(module)), ...modules.filter(module => !paneOrder.includes(module))];
+}, { immediate: true });
+
+// 布局在当前窗口里放得下所有分区的最小尺寸。
+export function layoutFits(root: LayoutNode | null) {
+  if (root?.kind !== "split") return true;
+  const { width, height } = viewportSize.value;
+  return layoutMinExtent(root, "row") <= width - railInset.value && layoutMinExtent(root, "column") <= height;
+}
+
+// 窗口缩小到放不下所有分区的最小尺寸时，收起最后加入的非活动分区（它回到后台保活），直到放得下或退出分屏。
+// 窗口最小化时部分平台会报很小的视口，忽略这种尺寸，避免把布局收没。
+watch([viewportSize, railInset, splitLayout], () => {
+  const { width, height } = viewportSize.value;
+  if (width < 200 || height < 200) return;
+  let root = splitLayout.value;
+  let collapsed = false;
+  while (root?.kind === "split" && !layoutFits(root)) {
+    const victim = [...paneOrder].reverse().find(module => module !== currentModule() && collectModules(root).includes(module));
+    if (!victim) break;
+    root = removePane(root, victim);
+    collapsed = true;
+  }
+  if (!collapsed) return;
+  splitLayout.value = root;
+  toast.info(root ? "窗口太小，已收起部分分区" : "窗口太小，已退出分屏");
+});
 
 router.afterEach((to, from, failure) => {
   if (failure) return;

@@ -6,12 +6,13 @@
       :key="entry.id"
       type="button"
       class="entryButton"
-      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id, onPane: isSplit && paneModules.includes(entry.id) }"
+      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id, onPane: isSplit && paneModules.includes(entry.id), inWindow: windowModules.includes(entry.id as WindowModule) }"
       :aria-current="appMode === entry.id ? 'page' : undefined"
       :aria-busy="loadingMode === entry.id ? 'true' : undefined"
       :aria-label="entryAriaLabel(entry.id, entry.label)"
       aria-haspopup="menu"
-      @click="switchTo(entry.id, $event.currentTarget as HTMLElement)"
+      @pointerdown="beginModuleDrag($event, entry.id, 'rail')"
+      @click="!consumeDragClick() && switchTo(entry.id, $event.currentTarget as HTMLElement)"
       @contextmenu.prevent="openEntryMenu(entry.id, $event.currentTarget as HTMLElement)">
       <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
       <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
@@ -19,6 +20,7 @@
       <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
       <scienceMark v-else-if="entry.id === 'science'" :size="20" />
       <newsMark v-else :size="20" />
+      <span v-if="windowModules.includes(entry.id as WindowModule)" class="windowDot" aria-hidden="true" />
       <span class="entryTooltip" aria-hidden="true">
         <span class="entryTooltipLabel">{{ loadingMode === entry.id ? `正在加载 ${entry.label}…` : entry.label }}</span>
         <kbd v-if="loadingMode !== entry.id && entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
@@ -38,11 +40,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
-import { IconLayoutBottombar, IconLayoutSidebarRight, IconSquare, IconX } from "@tabler/icons-vue";
+import { IconAppWindow, IconArrowBackUp, IconLayoutBottombar, IconLayoutSidebarRight, IconSquare, IconX } from "@tabler/icons-vue";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
 import { closePane, enterMode, exitSplit, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
 import { isSplit, maxPanes, paneCount, paneModules, railInset, splitLayout } from "@/lib/moduleLayout";
 import { splitWith } from "@/lib/moduleSplit";
+import { beginModuleDrag, consumeDragClick } from "@/lib/moduleDrag";
+import { moduleWindowsSupported, openInWindow, recallToMain } from "@/lib/moduleWindows";
+import { windowModules, type WindowModule } from "@/lib/windowHandoff";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
@@ -83,6 +88,7 @@ function entryAriaLabel(id: AppMode, label: string) {
   if (loadingMode.value === id) return `正在加载 ${label}…`;
   if (appMode.value === id) return `${label}（当前）`;
   if (isSplit.value && paneModules.value.includes(id)) return `切换到 ${label}（在分区中）`;
+  if (windowModules.value.includes(id as WindowModule)) return `切换到 ${label}（在独立窗口中）`;
   const hint = entryHint(id);
   return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
 }
@@ -118,8 +124,9 @@ function toggle() {
   void switchTo(target, targetButton ?? navElement.value);
 }
 
-// 入口右键菜单：不在屏上的模块可向右 / 向下分屏；在分区里的模块可关闭其分区；分屏时都可退出分屏（只留当前活动分区）。
-type EntryCommand = "splitRight" | "splitDown" | "closePane" | "exitSplit";
+// 入口右键菜单：不在屏上的模块可向右 / 向下分屏；在分区里的模块可关闭其分区；分屏时都可退出分屏（只留当前活动分区）；
+// Coda 以外的模块可在新窗口打开，已在独立窗口的可收回到主窗口（docs/moduleSplitDesign.md §2.1、§2.6）。
+type EntryCommand = "splitRight" | "splitDown" | "closePane" | "exitSplit" | "openWindow" | "recall";
 type EntryMenuItem = { command: EntryCommand; label: string; icon: Component; disabled?: boolean; divided?: boolean };
 type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const entryMenu = ref<DropdownMenuHandle>();
@@ -130,6 +137,9 @@ const entryMenuLabel = computed(() => (menuEntry.value ? modeLabel(menuEntry.val
 function entryMenuItemsFor(id: AppMode | undefined): EntryMenuItem[] {
   if (!id) return [];
   const items: EntryMenuItem[] = [];
+  if (id !== "bot" && windowModules.value.includes(id)) {
+    return [{ command: "recall", label: "收回到主窗口", icon: IconArrowBackUp }];
+  }
   const onScreen = id === appMode.value || (isSplit.value && paneModules.value.includes(id));
   if (!onScreen) {
     const full = paneCount(splitLayout.value) >= maxPanes;
@@ -140,6 +150,9 @@ function entryMenuItemsFor(id: AppMode | undefined): EntryMenuItem[] {
     );
   } else if (isSplit.value) {
     items.push({ command: "closePane", label: "关闭此分区", icon: IconX });
+  }
+  if (id !== "bot" && moduleWindowsSupported) {
+    items.push({ command: "openWindow", label: "在新窗口打开", icon: IconAppWindow, disabled: Boolean(loadingMode.value), divided: items.length > 0 });
   }
   if (isSplit.value) items.push({ command: "exitSplit", label: "退出分屏", icon: IconSquare, divided: items.length > 0 });
   return items;
@@ -162,6 +175,8 @@ async function runEntryCommand(command: EntryCommand) {
     if (command === "splitRight") await splitWith(id, "right");
     else if (command === "splitDown") await splitWith(id, "bottom");
     else if (command === "closePane") await closePane(id);
+    else if (command === "openWindow") { if (id !== "bot") await openInWindow(id); }
+    else if (command === "recall") { if (id !== "bot" && await recallToMain(id)) await enterMode(id); }
     else await exitSplit();
   } catch (error) {
     if (!isNavigationFailure(error, NavigationFailureType.cancelled) && !isNavigationFailure(error, NavigationFailureType.aborted)) {
@@ -349,6 +364,18 @@ useMenuCommand("new", () => {
       line-height: var(--uiLineCaption);
     }
   }
+}
+
+// 模块在独立窗口中：入口右下角一个小点（品牌色），点入口把那个窗口带到前台。
+.modeSwitch .entryButton .windowDot {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrand);
+  pointer-events: none;
 }
 
 @media (max-width: 640px), (hover: none) and (pointer: coarse) {

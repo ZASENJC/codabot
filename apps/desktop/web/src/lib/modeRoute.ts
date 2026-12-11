@@ -4,6 +4,8 @@ import { productModules } from "@coda/contracts/productModules";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { appProduct } from "@/lib/appProduct";
+import { inWindow, recallWindow } from "@/lib/windowHandoff";
+import { callWindow } from "@/lib/windowBus";
 import { harnessAvailable, harnessRoute, newsAvailable, newsDrawerOpen, newsRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { generalSettings, saveSettings } from "@/stores/settings";
 import { deleteHarness } from "@/lib/harnessState";
@@ -213,6 +215,8 @@ export function registerCollabLeaveGuard(guard: (() => Promise<boolean>) | null)
 // 关闭工作台前离开 Work：前台画布工作台按它的离开守卫保存并释放占用（主人可在确认里取消），协作空间先过协作离开守卫确认，再回到 /work 或 /coda；
 // 后台画布工作台先保存再释放占用后关闭，保存失败原样抛出。返回 false 表示主人留在了 Work。
 export async function leaveWork() {
+  // 在独立窗口里：请那个窗口走完离开流程后关闭。
+  if (inWindow("work")) return recallWindow("work");
   // 首次导航前（设置刚加载）不导航，由路由守卫直接进入目标页面。
   if (router.currentRoute.value.path === "/") return true;
   if (!await closePane("work")) return false;
@@ -244,6 +248,7 @@ export function registerHarnessLeaveGuard(guard: (() => Promise<boolean>) | null
 // 关闭 Harness 前离开 /harness 回到 Coda（不再留在后台，由页面离开守卫确认未保存修改与暂停进行中的对话）；页面留在后台或独立 App 重启前直接经同一守卫确认。
 // 主人取消时保留页面记忆并返回 false。
 export async function leaveHarness() {
+  if (inWindow("harness")) return recallWindow("harness");
   if (appProduct === "harness") {
     return harnessLeaveGuard ? await harnessLeaveGuard() : true;
   }
@@ -271,6 +276,7 @@ export function registerScienceLeaveGuard(guard: (() => Promise<boolean>) | null
 
 // 关闭或删除 Science 前离开 /science 回到 Coda（由 scienceApp.vue 的离开守卫确认停流、保存并释放占用）；导航被取消时返回 false。
 export async function leaveScience() {
+  if (inWindow("science")) return recallWindow("science");
   if (appProduct === "science") {
     return scienceLeaveGuard ? await scienceLeaveGuard() : true;
   }
@@ -291,6 +297,7 @@ export async function leaveScience() {
 
 // 关闭 News 前收起伴随抽屉并离开 /news 回到 Coda；导航被取消时返回 false。
 export async function leaveNews() {
+  if (inWindow("news")) return recallWindow("news");
   if (router.currentRoute.value.path !== "/" && !await closePane("news")) return false;
   newsDrawerOpen.value = false;
   newsRoute.value = undefined;
@@ -501,6 +508,8 @@ async function workbenchFor(directory: string, signal: AbortSignal) {
 
 // 执行 Coda 本轮对话发来的工作台调用；工作区切换或页面关闭时停止。
 export async function runWorkbenchCall(request: { directory: string; name: string; args: Record<string, unknown> }, signal: AbortSignal) {
+  // Work 在独立窗口里（docs/moduleSplitDesign.md MS3）：交给窗口按同样的规则取得工作台并执行。
+  if (inWindow("work")) return callWindow("work", "workbench.run", { request }, signal);
   const control = await workbenchFor(request.directory, signal);
   return control.call({ type: "call", callId: crypto.randomUUID(), name: request.name, args: request.args, directory: request.directory }, signal);
 }

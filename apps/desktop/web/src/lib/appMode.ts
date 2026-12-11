@@ -90,7 +90,7 @@ export const scienceAvailable = computed(() => scienceEnabled.value && scienceIn
 export const newsInstalled = computed(() =>
   !isMobile && !isWeb && !newsDisabled && hostCapabilities.agent && (!newsDownloadable || newsBundleInstalled.value),
 );
-export const newsEnabled = computed(() => !isStandaloneApp && isModuleEnabled("news"));
+export const newsEnabled = computed(() => isStandaloneApp ? appProduct === "news" : isModuleEnabled("news"));
 export const newsAvailable = computed(() => newsEnabled.value && newsInstalled.value);
 
 export function isModuleInstalled(id: ProductModuleId): boolean {

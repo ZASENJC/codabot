@@ -14,7 +14,7 @@ import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerExternalLinks } from "@/lib/externalLinks";
 import { registerDownloads } from "@/lib/saveFile";
-import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
+import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar, isModuleWindow } from "@/lib/platform";
 import "@/lib/mobile";
 import "@/lib/haptics";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
@@ -73,19 +73,22 @@ const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)
 const requiresMobileWebViewUpdate = isMobile && getMissingBrowserFeatures().length > 0;
 let isMounted = false;
 
-// 僅屬於目前頂層文件。原生宿主讀取這個頁面的結果，不向頁面提供交易或安裝能力。
+// 僅屬於目前頂層文件。原生宿主讀取這個頁面的結果，不向頁面提供交易或安裝能力。模块独立窗口不参与（外壳只读主窗口）。
 let stopLeaveWatch: (() => void) | undefined;
-const desktopPage = isDesktop && window.top === window ? {
+const desktopPage = isDesktop && !isModuleWindow && window.top === window ? {
   id: crypto.randomUUID(), ready: "loading", leave: "", approved: false as boolean | null,
   async requestLeave(id: string) {
     stopLeaveWatch?.();
     this.leave = id;
     this.approved = null;
+    const { cancelWindowsUpdate, prepareWindowsForUpdate } = await import("@/lib/moduleWindows");
     try {
       const { canAutoUpdateLeave, leaveHarness, leaveNews, leaveScience, leaveWork } = await import("@/lib/modeRoute");
-      const allowed = (await leaveWork()) && (await leaveHarness()) && (await leaveScience()) && (await leaveNews());
+      // 模块独立窗口先各自走离开流程（不关闭，随应用重启关闭，重启后按记录恢复）。
+      const allowed = (await prepareWindowsForUpdate()) && (await leaveWork()) && (await leaveHarness()) && (await leaveScience()) && (await leaveNews());
       if (this.leave !== id) return;
       this.approved = allowed && canAutoUpdateLeave.value;
+      if (!this.approved) cancelWindowsUpdate();
       if (this.approved) {
         stopLeaveWatch = watch(canAutoUpdateLeave, safeToLeave => {
           if (!safeToLeave) {
@@ -95,6 +98,7 @@ const desktopPage = isDesktop && window.top === window ? {
         }, { flush: "sync" });
       }
     } catch {
+      cancelWindowsUpdate();
       if (this.leave === id) this.approved = false;
     }
   },
@@ -102,7 +106,7 @@ const desktopPage = isDesktop && window.top === window ? {
 if (desktopPage) Object.defineProperty(window, "__codaDesktopPage", { value: desktopPage });
 
 async function notifyDesktopReady(failed = false) {
-  if (!isDesktop) return;
+  if (!isDesktop || isModuleWindow) return;
   if (desktopPage) desktopPage.ready = failed ? "failed" : "ready";
   const response = await fetch("/api/desktop/ready", {
     method: "POST",
@@ -226,13 +230,15 @@ function mountMobileStartupError(error: unknown) {
   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
   if (!isWeb) void refreshAiModels().catch(() => {});
   app.use(router);
+  // 模块独立窗口的主控与窗口侧逻辑（docs/moduleSplitDesign.md MS2）：须在首次导航完成前注册转交与恢复。
+  if (isDesktop) await import("@/lib/moduleWindows");
   await router.isReady();
   app.onUnmount(registerAnonymousData());
   app.mount("#app");
   isMounted = true;
   app.onUnmount(registerDownloads());
   if (!isDesktop) return;
-  if (!isRemoteConnection) app.onUnmount(registerDesktopProtocol());
+  if (!isRemoteConnection && !isModuleWindow) app.onUnmount(registerDesktopProtocol());
   await waitInitialBotReady();
   await nextTick();
   // ACT: 隐藏的 WebView 不依赖 requestAnimationFrame；等待首页挂载和页面资源就绪。
@@ -243,7 +249,7 @@ function mountMobileStartupError(error: unknown) {
   if (isMacSplashHolding()) armLaunchMosaic();
   await notifyDesktopReady();
   // ACT: 桌面启动后静默检查并开启运行期定时与聚焦复查；失败留待后续自动或手动重试，不阻塞启动或自动下载。
-  if (!isRemoteConnection) app.onUnmount(startDesktopUpdateAutoCheck());
+  if (!isRemoteConnection && !isModuleWindow) app.onUnmount(startDesktopUpdateAutoCheck());
 }).catch(async (error) => {
   cancelLaunchMosaic();
   console.error("页面初始化失败：", error);

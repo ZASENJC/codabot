@@ -13,6 +13,12 @@ export const isMacWindow = isDesktop && /mac/i.test(navigator.platform);
 export const isWindowsWindow = isDesktop && /win/i.test(navigator.platform);
 export const isLinuxDesktop = isTauriShell && isDesktop && /linux/i.test(navigator.platform || navigator.userAgent);
 export const hasInsetTitlebar = isMacWindow || isWindowsWindow;
+// 模块独立窗口（docs/moduleSplitDesign.md §2.6、MS-D8）：外壳以 `window=<模块>` 打开，只显示这一个模块。
+const windowParameter = isDesktop ? parameters.get("window") : null;
+export const moduleWindowId = windowParameter === "work" || windowParameter === "harness" || windowParameter === "science" || windowParameter === "news"
+  ? windowParameter
+  : undefined;
+export const isModuleWindow = moduleWindowId !== undefined;
 
 type MacBridgeWindow = Window & {
   __codaMacGlass?: boolean;

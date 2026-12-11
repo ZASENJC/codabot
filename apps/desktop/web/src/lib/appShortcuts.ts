@@ -13,6 +13,7 @@ import {
 import { getShortcutBindings } from "@coda/contracts/canvasShortcuts";
 import { appMode, hasAvailableModules, isModuleAvailable, primaryEntries } from "@/lib/appMode";
 import { dispatchMenuCommand } from "@/lib/menuCommand";
+import { isSplit } from "@/lib/moduleLayout";
 import { isDesktop, isMobile, isWindowsWindow } from "@/lib/platform";
 import { settings } from "@/stores/settings";
 
@@ -34,6 +35,8 @@ export function isAppShortcutSupported(spec: Pick<AppShortcutSpec, "id" | "scope
 export function isAppShortcutAvailable(spec: Pick<AppShortcutSpec, "id" | "scope" | "anywhere">, foreground = true) {
   if (!isAppShortcutSupported(spec)) return false;
   if (spec.scope === "global") {
+    // 分区命令只在分屏时匹配按键，不分屏时 F6 等照常交给页面。
+    if (spec.id === "focusNextPane" || spec.id === "focusPrevPane" || spec.id === "closePane") return !foreground || isSplit.value;
     const entry = /^switchEntry(\d)$/.exec(spec.id);
     if (entry) return Number(entry[1]) <= primaryEntries.value.length;
     return spec.id !== "toggleRecentModule" || hasAvailableModules.value;

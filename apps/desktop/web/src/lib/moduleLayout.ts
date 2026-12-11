@@ -19,9 +19,19 @@ export type DividerFrame = { id: string; direction: SplitDirection; rect: PaneRe
 export const maxPanes = 4;
 // 分区之间露出窗口底色的间隙，间隙本身就是分隔条（不画线）。
 export const paneGap = 6;
-// 分区最小尺寸（MS1 按模块审计后细分）。
+// 分区最小尺寸：默认 360×280，按 MS1 模块审计细分（Work 含画布工作台、Science 与 Harness 三栏收成单栏加抽屉后的下限）。
 export const paneMinWidth = 360;
 export const paneMinHeight = 280;
+const paneMinSizes: Record<PaneModule, { width: number; height: number }> = {
+  bot: { width: 360, height: 400 },
+  work: { width: 520, height: 400 },
+  harness: { width: 400, height: 360 },
+  science: { width: 400, height: 420 },
+  news: { width: 360, height: 320 },
+};
+export function paneMinSize(module: PaneModule) {
+  return paneMinSizes[module] ?? { width: paneMinWidth, height: paneMinHeight };
+}
 
 const storageKey = "coda.moduleLayout";
 const storageVersion = 1;
@@ -181,6 +191,37 @@ export function setSplitRatio(root: LayoutNode | null, id: string, ratio: number
   return visit(root);
 }
 
+// 把已在分区里的 module 移到 target 分区的 side 一侧（拖动分区把手或入口到另一个落点）：原分区去掉、兄弟补满，再在 target 旁切出。
+export function movePane(root: LayoutNode | null, module: PaneModule, target: PaneModule, side: PaneSide): LayoutNode | null {
+  if (!root || module === target) return root;
+  const rest = removePane(root, module);
+  return insertPane(rest, target, module, side);
+}
+
+// 交换两个分区的模块（拖到另一个分区的中间落点，或分区菜单「交换位置」）：两边都还在屏上，谁也不离开。
+export function swapPanes(root: LayoutNode | null, a: PaneModule, b: PaneModule): LayoutNode | null {
+  if (!root || a === b) return root;
+  const visit = (node: LayoutNode): LayoutNode => {
+    if (node.kind === "pane") {
+      if (node.module === a) return { kind: "pane", module: b };
+      if (node.module === b) return { kind: "pane", module: a };
+      return node;
+    }
+    return { ...node, first: visit(node.first), second: visit(node.second) };
+  };
+  return visit(root);
+}
+
+// 与 module 相邻、交换位置时的默认对象：兄弟子树里的第一个分区。
+export function swapPartner(root: LayoutNode | null, module: PaneModule) {
+  return siblingModule(root, module);
+}
+
+// 整棵树在 direction 方向上至少需要的像素；窗口放不下时自动收起分区。
+export function layoutMinExtent(root: LayoutNode, direction: SplitDirection) {
+  return minExtent(root, direction);
+}
+
 // 关闭 module 分区后接手活动分区的模块：取兄弟子树里的第一个分区。
 export function siblingModule(root: LayoutNode | null, module: PaneModule): PaneModule | undefined {
   if (!root || root.kind === "pane") return undefined;
@@ -195,8 +236,7 @@ export function siblingModule(root: LayoutNode | null, module: PaneModule): Pane
 
 // 子树在某个方向上至少需要的像素（按分区最小尺寸累加，含间隙）。
 function minExtent(node: LayoutNode, direction: SplitDirection): number {
-  const own = direction === "row" ? paneMinWidth : paneMinHeight;
-  if (node.kind === "pane") return own;
+  if (node.kind === "pane") return direction === "row" ? paneMinSize(node.module).width : paneMinSize(node.module).height;
   const first = minExtent(node.first, direction);
   const second = minExtent(node.second, direction);
   return node.direction === direction ? first + second + paneGap : Math.max(first, second);
@@ -256,6 +296,9 @@ window.addEventListener("resize", () => {
   viewportSize.value = { width: window.innerWidth, height: window.innerHeight };
 });
 
+// 最大化的分区：暂时只显示它（铺满分屏区域），其余分区隐藏但仍在布局里、页面照常保活；再点「还原」或切到别的分区即恢复。不持久化。
+export const maximizedPane = shallowRef<PaneModule | undefined>();
+
 // 一级入口导航轨占的左侧列宽（导航轨右缘 + 12，与单屏时页面让出的 --modeSwitchRailOffset 一致）；没有导航轨时为 0。
 // 分屏时分区从这一列右边开始排，导航轨单独占一竖列，不压在分区上（modeSwitch.vue 测量后写入）。
 export const railInset = ref(0);
@@ -267,5 +310,17 @@ export const layoutGeometry = computed(() => {
   if (root?.kind !== "split") return undefined;
   const { width, height } = viewportSize.value;
   const left = Math.min(railInset.value, Math.max(0, width - paneMinWidth));
-  return layoutFrames(root, { left, top: 0, width: width - left, height });
+  const bounds = { left, top: 0, width: width - left, height };
+  const maximized = maximizedPane.value;
+  if (maximized && collectModules(root).includes(maximized)) {
+    return { panes: new Map<PaneModule, PaneFrame>([[maximized, { ...bounds, edges: { left: true, top: true, right: true, bottom: true } }]]), dividers: [] as DividerFrame[] };
+  }
+  return layoutFrames(root, bounds);
+});
+
+// 分屏可用区域（导航轨列右侧到窗口右下角）：拖动落点预览在不分屏时用它当作唯一的分区。
+export const splitBounds = computed<PaneRect>(() => {
+  const { width, height } = viewportSize.value;
+  const left = Math.min(railInset.value, Math.max(0, width - paneMinWidth));
+  return { left, top: 0, width: width - left, height };
 });

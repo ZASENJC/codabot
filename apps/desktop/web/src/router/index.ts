@@ -5,6 +5,7 @@ import { appMode, harnessAvailable, harnessRoute, lastModule, newsAvailable, new
 import { generalSettings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
+import { forwardNavigation, forwardTarget, inWindow } from "@/lib/windowHandoff";
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -16,7 +17,10 @@ const router = createRouter({
         if (appProduct === "work") return "/work";
         if (appProduct === "harness") return "/harness";
         if (appProduct === "science") return "/science";
+        if (appProduct === "news") return "/news";
         if (isMobile || isWeb) return "/coda";
+        // 上次停留的模块已在独立窗口里：主窗口回到 Coda。
+        if (inWindow(appMode.value)) return "/coda";
         if (appMode.value === "work" && workbenchAvailable.value) return "/work";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
         if (appMode.value === "science" && scienceAvailable.value) return "/science";
@@ -78,6 +82,14 @@ const router = createRouter({
 
 const isCollabPath = (path: string) => path === "/workspace" || path.startsWith("/workspace/");
 
+// 模块独立窗口（docs/moduleSplitDesign.md §2.6）：主窗口去已在独立窗口的模块、或独立窗口去别的模块时，转交目标窗口打开并带到前台，本窗口不动。
+router.beforeEach(to => {
+  const target = forwardTarget(to.path);
+  if (!target) return;
+  forwardNavigation(target, to.fullPath);
+  return false;
+});
+
 // 按模块可用性放行路由：独立 App 只允许本产品路由；手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable 且受画布/协作空间显示开关约束；Harness 路由需 harnessAvailable；Science 路由需 scienceAvailable。
 router.beforeEach(to => {
   if (to.path === "/") return;
@@ -101,6 +113,11 @@ router.beforeEach(to => {
   }
   if (appProduct === "science") {
     if (to.path !== "/science") return { path: "/science", replace: true };
+    useWorkspaceStore().setEditing(false);
+    return;
+  }
+  if (appProduct === "news") {
+    if (to.path !== "/news") return { path: "/news", replace: true };
     useWorkspaceStore().setEditing(false);
     return;
   }
