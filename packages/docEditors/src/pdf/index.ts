@@ -1,5 +1,9 @@
 /**
- * `@coda/doc-editors/pdf`：PDF 批注、表单与页面管理子入口（随 Work 模块按需加载，D1 查看、D4 编辑与生成）。
+ * `@coda/doc-editors/pdf`：原生 PDF 批注、表单、页面组织、水印与增量编辑子入口（D4）。
  */
 export { docShell, docPropsPanel } from "../core/index";
-export const pdfEditorStage = "D0c" as const;
+export { default as pdfEditor } from "./pdfEditor.vue";
+export { default as pdfAnnotOverlay } from "./pdfAnnotOverlay.vue";
+export { default as pdfPageOrganizer } from "./pdfPageOrganizer.vue";
+export { default as pdfWatermarkDialog } from "./pdfWatermarkDialog.vue";
+export const pdfEditorStage = "D4" as const;

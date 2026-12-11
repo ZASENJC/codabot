@@ -1,24 +1,24 @@
 <template>
   <div class="extPdfRoot">
     <component
-      :is="viewerComponent"
-      v-if="viewerComponent"
+      :is="editorComponent"
+      v-if="editorComponent"
       :source="docSource"
       :title="context.resource.label"
-      :defaultSidebarOpen="Boolean(context.config.defaultSidebarOpen)"
+      :defaultSidebarOpen="context.config.defaultSidebarOpen !== false"
     />
     <div v-else-if="loadError" class="extPdfState" role="alert">{{ loadError }}</div>
-    <div v-else class="extPdfState">正在加载原生 PDF 阅读器…</div>
+    <div v-else class="extPdfState">正在加载原生 PDF 编辑器…</div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, type Component } from "vue";
-import { loadDocViewer, type DocSource } from "@coda/doc-editors";
+import { loadDocPdf, loadDocViewer, type DocSource } from "@coda/doc-editors";
 import type { ExtContext } from "@coda/ext-scaffold/runtime";
 
 const props = defineProps<{ context: ExtContext }>();
-const viewerComponent = shallowRef<Component | null>(null);
+const editorComponent = shallowRef<Component | null>(null);
 const loadError = ref("");
 
 const docSource = computed<DocSource>(() => ({
@@ -29,10 +29,15 @@ const docSource = computed<DocSource>(() => ({
 
 onMounted(async () => {
   try {
-    const mod = await loadDocViewer();
-    viewerComponent.value = mod.pdfViewer;
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : "加载 PDF 阅读器失败";
+    const mod = await loadDocPdf();
+    editorComponent.value = mod.pdfEditor;
+  } catch {
+    try {
+      const fallback = await loadDocViewer();
+      editorComponent.value = fallback.pdfViewer;
+    } catch (err) {
+      loadError.value = err instanceof Error ? err.message : "加载原生 PDF 编辑器失败";
+    }
   }
 });
 </script>

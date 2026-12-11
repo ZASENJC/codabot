@@ -17,7 +17,7 @@
       />
     </div>
 
-    <div v-if="overlay && (overlay.annotations.length || overlay.formFields.length)" class="pdfAnnotLayer">
+    <div v-if="!hideDefaultOverlay && overlay && (overlay.annotations.length || overlay.formFields.length)" class="pdfAnnotLayer">
       <template v-for="annot in overlay.annotations" :key="annot.id">
         <template v-if="annot.quadRects.length">
           <div
@@ -74,6 +74,14 @@
       />
     </div>
 
+    <slot
+      name="pageOverlay"
+      :textLayer="textLayer"
+      :overlay="overlay"
+      :displayWidth="displayWidth"
+      :displayHeight="displayHeight"
+    />
+
     <div v-if="loading && !renderedAny" class="pdfPageLoading">
       <span>第 {{ pageMeta.label || pageMeta.page }} 页渲染中…</span>
     </div>
@@ -98,20 +106,27 @@ export interface PageHighlightBox {
   active: boolean;
 }
 
-const props = defineProps<{
-  sessionId: string;
-  revision: string;
-  pageMeta: PdfPageMeta;
-  zoom: number;
-  tileSize: number;
-  visible: boolean;
-  tileCache: TileCache;
-  canceller: PageRequestCanceller;
-  highlights: PageHighlightBox[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    sessionId: string;
+    revision: string;
+    pageMeta: PdfPageMeta;
+    zoom: number;
+    tileSize: number;
+    visible: boolean;
+    tileCache: TileCache;
+    canceller: PageRequestCanceller;
+    highlights: PageHighlightBox[];
+    hideDefaultOverlay?: boolean;
+  }>(),
+  {
+    hideDefaultOverlay: false,
+  },
+);
 
 const emit = defineEmits<{
   gotoPage: [page: number];
+  overlayLoaded: [page: number, overlay: PdfPageOverlay];
 }>();
 
 const host = useDocHost();
@@ -299,6 +314,7 @@ async function renderPageContent() {
           .then(res => {
             if (seq === renderSeq && !signal.aborted && res && !(res instanceof ArrayBuffer)) {
               overlay.value = res;
+              emit("overlayLoaded", props.pageMeta.page, res);
             }
           })
           .catch(() => {}),
@@ -317,11 +333,13 @@ async function renderPageContent() {
 
 watch(
   () => [props.sessionId, props.revision, props.pageMeta.page, props.zoom, props.visible, dpr.value] as const,
-  ([sid, _rev, page, zoomVal, vis], prev) => {
-    if (prev && prev[0] !== sid) {
+  ([sid, rev, page, zoomVal, vis], prev) => {
+    if (prev && (prev[0] !== sid || prev[1] !== rev || prev[2] !== page)) {
       textLayer.value = null;
       overlay.value = null;
-      renderedAny.value = false;
+      if (prev[0] !== sid || prev[2] !== page) {
+        renderedAny.value = false;
+      }
     }
     if (prev && prev[3] !== zoomVal) {
       props.canceller.abortPage(page);

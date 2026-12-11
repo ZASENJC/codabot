@@ -94,6 +94,16 @@
               <icon-download :size="16" aria-hidden="true" />
             </button>
             <button
+              v-if="isDesktop"
+              type="button"
+              class="ghostToolBtn"
+              :disabled="docxBusy"
+              aria-label="导出为 PDF 文档"
+              title="导出 PDF (.pdf)"
+              @click="exportCurrentAsPdf">
+              <icon-file-type-pdf :size="16" aria-hidden="true" />
+            </button>
+            <button
               type="button"
               class="ghostToolBtn"
               aria-label="公开分享"
@@ -457,6 +467,7 @@ import {
   IconDownload,
   IconEdit,
   IconFileText,
+  IconFileTypePdf,
   IconGitFork,
   IconHighlight,
   IconHistory,
@@ -487,6 +498,7 @@ import {
   createDoc,
   deleteDoc,
   exportMarkdownAsDocx,
+  exportMarkdownAsPdf,
   fileToBase64,
   formatWorkspaceError,
   getDoc,
@@ -1113,6 +1125,23 @@ async function exportCurrentAsDocx() {
     if (saved) toast.success(`已导出 ${safeName}.docx`);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "导出 Word 文档失败"));
+  } finally {
+    docxBusy.value = false;
+  }
+}
+
+async function exportCurrentAsPdf() {
+  if (!isDesktop || !doc.value || docxBusy.value) return;
+  docxBusy.value = true;
+  try {
+    const title = (isEditing.value ? draftTitle.value : doc.value.title).trim() || "未命名文档";
+    const markdown = isEditing.value ? draftMd.value : doc.value.contentMd;
+    const blob = await exportMarkdownAsPdf({ title, markdown });
+    const safeName = title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "document";
+    const saved = await saveFile(blob, `${safeName}.pdf`);
+    if (saved) toast.success(`已导出 ${safeName}.pdf`);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出 PDF 文档失败"));
   } finally {
     docxBusy.value = false;
   }

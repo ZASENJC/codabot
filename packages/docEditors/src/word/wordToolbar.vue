@@ -49,6 +49,7 @@
         {{ viewMode === "paper" ? "纸张宽度" : "连续流式" }}
       </button>
       <button type="button" class="tbBtn" title="导出为 .docx 文件" @click="emit('exportDocx')">导出 .docx</button>
+      <button type="button" class="tbBtn" title="导出为原生排版 PDF 文件" @click="emit('exportPdf')">导出 PDF</button>
       <button
         v-if="!readOnly"
         type="button"
@@ -94,6 +95,7 @@ const emit = defineEmits<{
   toggleTrackChanges: [];
   toggleViewMode: [];
   exportDocx: [];
+  exportPdf: [];
   save: [];
 }>();
 

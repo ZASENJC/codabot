@@ -251,7 +251,7 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
             makeSpec(
                 "docEdit",
                 Some("结构化编辑文档"),
-                "Apply structured lossless patch operations (same schema as /api/docs/patch: word.* / excel.* / pdf.* / setDocProps, e.g. word.replaceBlock, excel.setCells, pdf.annotAdd, pdf.annotUpdate, pdf.annotDelete, pdf.formFill, pdf.pageRotate, pdf.pageReorder, pdf.pageDelete, pdf.watermarkAdd, pdf.outlineUpdate, pdf.metaUpdate, plus cross-file pdf.pageExtract / pdf.pageMerge / pdf.pageSplit) to a workspace document. Always pass expectedRevision from docRead/docInspect. NOTE: PDF watermarks and shape/rectangle overlays are visual overlays only and DO NOT redact or remove underlying PDF content (仅视觉遮盖，不删除原内容). If open in Work, in-place edits enter the live session immediately as an undoable agent step.",
+                "Apply structured lossless patch operations (same schema as /api/docs/patch: word.* / excel.* / pdf.* / setDocProps, e.g. word.replaceBlock, excel.setCells, pdf.annotAdd, pdf.annotUpdate, pdf.annotDelete, pdf.formFill, pdf.pageRotate, pdf.pageReorder, pdf.pageDelete, pdf.watermark, pdf.outlineUpdate, pdf.metaUpdate, plus cross-file pdf.pageExtract / pdf.pageMerge / pdf.pageSplit) to a workspace document. Always pass expectedRevision from docRead/docInspect. NOTE: PDF watermarks and shape/rectangle overlays are visual overlays only and DO NOT redact or remove underlying PDF content (仅视觉遮盖，不删除原内容). If open in Work, in-place edits enter the live session immediately as an undoable agent step.",
                 json!({
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",

@@ -49,6 +49,7 @@
         </button>
         <button type="button" class="toolBtn" @click="exportWorkbook('xlsx')">导出 .xlsx</button>
         <button type="button" class="toolBtn" @click="exportWorkbook('csv')">导出 .csv</button>
+        <button type="button" class="toolBtn" title="导出为打印排版 PDF" @click="exportWorkbook('pdf')">导出 PDF</button>
         <button
           v-if="!readOnly"
           type="button"
@@ -1525,7 +1526,7 @@ async function commitCsvRawText() {
   await fetchViewport();
 }
 
-async function exportWorkbook(fmt: "xlsx" | "csv") {
+async function exportWorkbook(fmt: "xlsx" | "csv" | "pdf") {
   if (!sessionId.value) return;
   try {
     const res = await host.transport.exportDoc({ sessionId: sessionId.value, format: fmt });

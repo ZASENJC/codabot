@@ -29,7 +29,8 @@
         @insertImage="insertImageFile"
         @toggleTrackChanges="toggleTrackChanges"
         @toggleViewMode="viewMode = viewMode === 'paper' ? 'flow' : 'paper'"
-        @exportDocx="exportAsDocx"
+        @exportDocx="exportAsFormat('docx')"
+        @exportPdf="exportAsFormat('pdf')"
         @save="saveInPlace()"
       />
     </template>
@@ -826,7 +827,11 @@ async function saveInPlace(acceptLossy = false) {
   }
 }
 
-async function exportAsDocx() {
+function exportAsDocx() {
+  return exportAsFormat("docx");
+}
+
+async function exportAsFormat(format: "docx" | "pdf") {
   if (!sessionId.value) return;
   if (patchTimer) {
     clearTimeout(patchTimer);
@@ -834,21 +839,21 @@ async function exportAsDocx() {
     await flushEditorDiff();
   }
   try {
-    const res = await host.transport.exportDoc({ sessionId: sessionId.value, format: "docx" });
+    const res = await host.transport.exportDoc({ sessionId: sessionId.value, format });
     if (res.blob) {
       const url = URL.createObjectURL(res.blob);
       const a = document.createElement("a");
       a.href = url;
       const stem = displayTitle.value.replace(/\.[^.]+$/, "") || "document";
-      a.download = `${stem}.docx`;
+      a.download = `${stem}.${format}`;
       document.body.append(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      host.notify("已导出 .docx 文件", "info");
+      host.notify(`已导出 .${format} 文件`, "info");
     }
   } catch (err) {
-    host.notify(err instanceof Error ? err.message : "导出 .docx 失败", "danger");
+    host.notify(err instanceof Error ? err.message : `导出 .${format} 失败`, "danger");
   }
 }
 

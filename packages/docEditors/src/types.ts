@@ -106,6 +106,39 @@ export interface PdfSearchHit {
   rects: NormalizedRect[];
 }
 
+export interface PdfSignatureSummary {
+  hasSignatures: boolean;
+  signatureCount: number;
+  docMdpPermission?: number | null;
+  fieldNames: string[];
+  warning?: string | null;
+}
+
+export type PdfAnnotKind =
+  | "highlight"
+  | "underline"
+  | "strikeout"
+  | "ink"
+  | "freeText"
+  | "rect"
+  | "ellipse"
+  | "line"
+  | "stamp"
+  | "note";
+
+export type PdfEditorTool = "select" | PdfAnnotKind;
+
+export interface PdfWatermarkDraft {
+  text?: string;
+  imageBase64?: string;
+  imageMime?: string;
+  opacity: number;
+  angleDeg: number;
+  fontSizePt: number;
+  color: [number, number, number];
+  pages: number[];
+}
+
 export interface DocCapabilities {
   canPreview: boolean;
   canEditInPlace: boolean;
@@ -419,7 +452,8 @@ export type DocOp =
       rationale?: string;
       author?: string;
     }
-  | ({ op: `excel.${string}` } & Record<string, unknown>);
+  | ({ op: `excel.${string}` } & Record<string, unknown>)
+  | ({ op: `pdf.${string}` } & Record<string, unknown>);
 
 export interface DocPatchRequest {
   sessionId: string;
@@ -591,13 +625,37 @@ export interface DocSearchResult {
 }
 
 export interface DocExportRequest {
-  sessionId: string;
+  sessionId?: string;
   format: string;
   targetPath?: string;
+  overwrite?: boolean;
+  directory?: string;
+  path?: string;
+  password?: string;
+  pages?: number[];
+  ranges?: number[][];
+  targetPaths?: string[];
+  sources?: Array<{
+    path?: string;
+    sessionId?: string;
+    password?: string;
+    pages?: number[];
+  }>;
 }
 
 export interface DocExportResult {
   path?: string;
+  format?: string;
+  sizeBytes?: number;
+  revision?: string;
+  pageCount?: number;
+  sourceCount?: number;
+  outputs?: Array<{
+    path: string;
+    sizeBytes: number;
+    revision: string;
+    pageCount: number;
+  }>;
   blob?: Blob;
 }
 
