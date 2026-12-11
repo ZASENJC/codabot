@@ -60,7 +60,7 @@ import { ElFocusTrap } from "element-plus/es/components/focus-trap/index";
 import { useHost } from "../../host";
 
 // 面板挂在 body 上，不在工作区层里；切到 Coda 时隐藏但保持挂载，进行中的对话继续接收。
-const { settingsStorage, isWindowsWindow, narrowScreen, appMode, components: { agent } } = useHost();
+const { settingsStorage, isWindowsWindow, narrowScreen, appMode, pane, components: { agent } } = useHost();
 
 const layoutKey = "coda:agentLayout";
 let savedLayout: { docked?: unknown; width?: unknown; height?: unknown; right?: unknown; bottom?: unknown } = {};
@@ -74,7 +74,8 @@ function validSize(value: unknown): value is number {
 
 const { active = true } = defineProps<{ active?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
-const shown = computed(() => visible.value && active && appMode.value === "work");
+// 分屏时 Work 在任一可见分区里就显示（不论是否活动分区），单屏时等同于 Work 在前台。
+const shown = computed(() => visible.value && active && (pane?.isVisible() ?? appMode.value === "work"));
 const emit = defineEmits<{ resize: [width: number] }>();
 const agentView = ref<{ isBusy(): boolean; stopAll?(): void }>();
 const panelElement = ref<HTMLElement>();
@@ -83,9 +84,17 @@ defineExpose({
   stopAll: () => agentView.value?.stopAll?.(),
 });
 const docked = ref(savedLayout.docked === true);
-const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
+// 面板虽传送到 body，停靠时却会挤窄画布，属于 Work 所在分区：按分区尺寸夹边、按分区左上角偏移（单屏时分区就是视口，与 innerWidth / innerHeight 一致）。
+function readArea() {
+  const { width, height } = pane?.size() ?? { width: window.innerWidth, height: window.innerHeight };
+  return { width, height };
+}
+const viewport = reactive(readArea());
+const origin = computed(() => pane?.origin() ?? { left: 0, top: 0 });
+// 分区不贴窗口顶边时上方没有交通灯 / 窗口按钮，不必再为它们留高度（与宿主给分区重设 --windowControlsTop 的规则一致）。
+const belowWindowTop = computed(() => origin.value.top > 0);
 const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));
-const topGap = computed(() => Math.max(gap.value, isWindowsWindow ? 40 : 0));
+const topGap = computed(() => Math.max(gap.value, isWindowsWindow && !belowWindowTop.value ? 40 : 0));
 const maxWidth = computed(() => Math.max(0, docked.value ? viewport.width * 0.45 : viewport.width - gap.value * 2));
 const preferredWidth = ref(validSize(savedLayout.width) && savedLayout.width > 0 ? savedLayout.width : 420);
 const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
@@ -110,10 +119,11 @@ const bottom = ref(validSize(savedLayout.bottom) ? savedLayout.bottom : 15);
 const left = computed(() => Math.max(gap.value, Math.min(viewport.width - width.value - right.value, viewport.width - gap.value - width.value)));
 const top = computed(() => Math.max(topGap.value, Math.min(viewport.height - height.value - bottom.value, viewport.height - gap.value - height.value)));
 const panelStyle = computed(() => ({
-  left: `${docked.value ? viewport.width - width.value : left.value}px`,
-  top: `${docked.value ? 0 : top.value}px`,
+  left: `${origin.value.left + (docked.value ? viewport.width - width.value : left.value)}px`,
+  top: `${origin.value.top + (docked.value ? 0 : top.value)}px`,
   width: `${width.value}px`,
   height: `${height.value}px`,
+  ...(belowWindowTop.value ? { "--windowControlsTop": "0px" } : {}),
 }));
 const interaction = shallowRef<{
   mode: "move" | ResizeEdge;
@@ -214,8 +224,7 @@ function stopInteraction(event?: PointerEvent) {
 let resizeFrame = 0;
 function syncViewport() {
   resizeFrame = 0;
-  viewport.width = window.innerWidth;
-  viewport.height = window.innerHeight;
+  Object.assign(viewport, readArea());
 }
 
 function resizeViewport() {
@@ -239,6 +248,8 @@ watch(
   { immediate: true }
 );
 window.addEventListener("resize", resizeViewport, { passive: true });
+// 拖动分隔条、进出分屏只改分区尺寸，不触发 window resize。
+if (pane) watch(() => { const { width, height } = pane.size(); return `${width}x${height}`; }, resizeViewport);
 onBeforeUnmount(() => {
   if (resizeFrame) cancelAnimationFrame(resizeFrame);
   stopInteraction();

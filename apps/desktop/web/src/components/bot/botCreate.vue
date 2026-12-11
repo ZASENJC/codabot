@@ -39,7 +39,7 @@
       <form class="nameForm" @submit.prevent="submit" @keydown.esc.prevent="cancel">
         <div class="nameField">
           <div v-if="!isGroup" class="modelSlot" @keydown.esc.stop>
-            <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="appMode === 'bot'" :disabled="saving" :fallback="botLastModel" @picked="rememberBotModel" />
+            <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" compact :active="codaPane.isVisible()" :disabled="saving" :fallback="botLastModel" @picked="rememberBotModel" />
           </div>
           <input
             ref="nameInput"
@@ -137,6 +137,7 @@ import { IconArrowUp, IconCamera, IconFileImport, IconFolder } from "@tabler/ico
 import { toast } from "@/components/ui/toast";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode, isModuleAvailable } from "@/lib/appMode";
+import { paneContext } from "@/lib/paneContext";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
@@ -150,6 +151,8 @@ import { botLastModel, botRequest, bots, byCreation, canPickMember, errorMessage
 
 // 首次打开和添加新的 bot 都是这一页：正中是头像和名称框，输入角色后回车就建好；也可选内置预设（如养鱼）、导入角色卡、自选或上传头像、绑定默认文件夹工作区，或选两位以上已有的 bot 创建群聊。Esc 取消。
 const emit = defineEmits<{ created: [bot: BotSummary]; cancel: [] }>();
+// Coda 页不在屏上时收起模型弹层；分屏时非活动分区也算在屏上。
+const codaPane = paneContext("bot");
 const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const name = ref("");
 const selectedPreset = ref<BotPresetId>();
@@ -484,7 +487,7 @@ async function submit() {
     flex-direction: column;
     align-items: center;
     gap: var(--uiSpace16);
-    width: min(440px, 86vw);
+    width: min(440px, 86cqw);
     transform: translateX(-50%);
   }
 

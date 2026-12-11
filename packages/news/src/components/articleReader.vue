@@ -322,17 +322,23 @@ function placeSelectionMenu() {
   const height = menu.offsetHeight || 36;
   const margin = 8;
   const gap = 10;
+  // 菜单未传送到 body：分屏时它的 position: fixed 相对所在分区（宿主给分区元素标了 data-pane，带 contain 包含块）定位，
+  // 先在分区范围内夹边，再换成分区内坐标。按菜单实际所在的分区取，伴随抽屉开在别的模块分区里时同样对得上。
+  const pane = zone.closest<HTMLElement>("[data-pane]")?.getBoundingClientRect();
+  const origin = pane ? { left: pane.left, top: pane.top } : { left: 0, top: 0 };
+  const area = pane ? { width: pane.width, height: pane.height } : { width: window.innerWidth, height: window.innerHeight };
   const anchorTop = Math.max(rect.top, zoneRect.top);
   const anchorBottom = Math.min(rect.bottom, zoneRect.bottom);
   let top = anchorTop - height - gap;
   selectionPlacement.value = "top";
-  if (top < margin) {
-    top = Math.min(anchorBottom + gap, window.innerHeight - height - margin);
+  if (top < origin.top + margin) {
+    top = Math.min(anchorBottom + gap, origin.top + area.height - height - margin);
     selectionPlacement.value = "bottom";
   }
   const centered = rect.left + rect.width / 2 - width / 2;
-  selectionPos.left = Math.round(Math.min(Math.max(centered, margin), window.innerWidth - width - margin));
-  selectionPos.top = Math.round(top);
+  const left = Math.min(Math.max(centered, origin.left + margin), origin.left + area.width - width - margin);
+  selectionPos.left = Math.round(left - origin.left);
+  selectionPos.top = Math.round(top - origin.top);
 }
 
 function scheduleSelectionPlace() {
@@ -419,6 +425,9 @@ watch(
     if (scrollAreaRef.value) scrollAreaRef.value.scrollTop = 0;
   },
 );
+
+// 拖动分隔条改变分区位置或尺寸时不触发 window resize，选区菜单随之重新定位。
+watch(() => host.pane && [host.pane.origin(), host.pane.size()], scheduleSelectionPlace);
 
 let zoneObserver: ResizeObserver | undefined;
 

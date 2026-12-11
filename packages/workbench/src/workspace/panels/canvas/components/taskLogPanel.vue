@@ -215,7 +215,7 @@ import { modelIcon } from "@coda/model-icons";
 import { displayModelId } from "@coda/contracts/customModel";
 import { useHost } from "../../../../host";
 
-const { modelChoices, settingsStorage } = useHost();
+const { modelChoices, settingsStorage, pane } = useHost();
 
 const props = defineProps<{ directory?: string; polling?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
@@ -232,7 +232,13 @@ function validSize(value: unknown): value is number {
 }
 
 const docked = ref(savedLayout.docked === true);
-const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
+// 面板传送到 body，但属于画布所在分区：按分区尺寸夹边、按分区左上角偏移（单屏时分区就是视口，与 innerWidth / innerHeight 一致）。
+function readArea() {
+  const { width, height } = pane?.size() ?? { width: window.innerWidth, height: window.innerHeight };
+  return { width, height };
+}
+const viewport = reactive(readArea());
+const origin = computed(() => pane?.origin() ?? { left: 0, top: 0 });
 const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));
 const maxWidth = computed(() => Math.max(0, docked.value ? viewport.width * 0.5 : viewport.width - gap.value * 2));
 const preferredWidth = ref(validSize(savedLayout.width) && savedLayout.width > 0 ? savedLayout.width : 560);
@@ -256,8 +262,8 @@ const resizeHandles = computed(
     ] as { edge: ResizeEdge; label: string }[],
 );
 
-const defaultRight = Math.max(15, window.innerWidth - 76 - 560);
-const defaultBottom = Math.max(15, window.innerHeight - 62 - Math.round(window.innerHeight * 0.78));
+const defaultRight = Math.max(15, viewport.width - 76 - 560);
+const defaultBottom = Math.max(15, viewport.height - 62 - Math.round(viewport.height * 0.78));
 const right = ref(validSize(savedLayout.right) ? savedLayout.right : defaultRight);
 const bottom = ref(validSize(savedLayout.bottom) ? savedLayout.bottom : defaultBottom);
 const left = computed(() =>
@@ -267,8 +273,8 @@ const top = computed(() =>
   Math.max(gap.value, Math.min(viewport.height - height.value - bottom.value, viewport.height - gap.value - height.value)),
 );
 const panelStyle = computed(() => ({
-  left: `${docked.value ? viewport.width - width.value : left.value}px`,
-  top: `${docked.value ? 0 : top.value}px`,
+  left: `${origin.value.left + (docked.value ? viewport.width - width.value : left.value)}px`,
+  top: `${origin.value.top + (docked.value ? 0 : top.value)}px`,
   width: `${width.value}px`,
   height: `${height.value}px`,
 }));
@@ -385,8 +391,7 @@ function stopInteraction(event?: PointerEvent) {
 let resizeFrame = 0;
 function syncViewport() {
   resizeFrame = 0;
-  viewport.width = window.innerWidth;
-  viewport.height = window.innerHeight;
+  Object.assign(viewport, readArea());
 }
 
 function resizeViewport() {
@@ -405,6 +410,8 @@ watch(visible, active => {
 watch([visible, docked], () => stopInteraction());
 watch(docked, saveLayout, { flush: "sync" });
 window.addEventListener("resize", resizeViewport, { passive: true });
+// 拖动分隔条、进出分屏只改分区尺寸，不触发 window resize。
+if (pane) watch(() => { const { width, height } = pane.size(); return `${width}x${height}`; }, resizeViewport);
 
 const { nodes, findNode, fitView, addSelectedNodes, removeSelectedElements } = useVueFlow();
 const { tasks: localTasks, clearFinishedTasks } = useCanvasTasks();

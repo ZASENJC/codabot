@@ -1087,7 +1087,7 @@ defineExpose({
   to { transform: rotate(360deg); }
 }
 
-@container paperInspector (max-width: 560px) {
+@mixin readerStacked {
   .paperInspector .readerContent[data-mode="split"] {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
@@ -1099,16 +1099,19 @@ defineExpose({
   }
 }
 
-@media (max-width: 900px) {
-  .paperInspector .readerContent[data-mode="split"] {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+@container paperInspector (max-width: 560px) {
+  @include readerStacked;
+}
 
-    .pdfPane {
-      border-right: 0;
-      border-bottom: 1px solid var(--uiBorderDefault);
-    }
+// 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
+@media (max-width: 900px) {
+  :where(:root:not(.moduleSplit)) {
+    @include readerStacked;
   }
+}
+
+@container codaPane (max-width: 900px) {
+  @include readerStacked;
 }
 
 @media (prefers-reduced-motion: reduce) {

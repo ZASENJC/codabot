@@ -175,7 +175,7 @@ function handleWheel(event: WheelEvent) {
 
 <style lang="scss" scoped>
 .projectCarousel {
-  --cardWidth: clamp(220px, 24vw, 300px);
+  --cardWidth: clamp(220px, 24cqw, 300px);
   --cardStride: calc(var(--cardWidth) * 0.92);
   --rowMargin: 24px;
   --createSpace: 52px;

@@ -1,10 +1,11 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
+import type { PaneContext } from "@coda/contracts/pane";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 
-// Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
+// Coda Harness 对宿主的全部依赖（harnessHostVersion = 7）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
 
 export type HarnessProject = {
@@ -288,6 +289,8 @@ export type HarnessHost = {
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
+  /** 模块分区上下文（docs/moduleSplitDesign.md MS-D7）：活动分区与可用区域尺寸；取代 window.innerWidth / 视口媒体查询，window 级快捷键只在活动时响应。不提供时按整个视口、始终活动处理。 */
+  pane?: PaneContext;
   appMode: Readonly<Ref<PrimaryEntryId>>;
   /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）；页面只在前台时响应。 */
   useMenuCommand(command: AppShortcutId, handler: () => void): void;

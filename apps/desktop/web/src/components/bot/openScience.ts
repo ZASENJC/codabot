@@ -3,6 +3,7 @@ import { isNavigationFailure } from "vue-router";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
 import { pendingScienceDirectory, scienceAvailable } from "@/lib/appMode";
+import { forwardsElsewhere } from "@/lib/windowHandoff";
 
 // 从 Coda 或对外 MCP 切到 Science：经 pendingScienceDirectory 传入目标论文工作区目录，由 scienceApp.vue 打开并领取占用。
 export async function openScience(
@@ -20,7 +21,8 @@ export async function openScience(
     pendingScienceDirectory.value = target.directory;
     if (router.currentRoute.value.path !== "/science") {
       const failure = await router.push("/science");
-      if (isNavigationFailure(failure)) {
+      // Science 在独立窗口里时导航转交给那个窗口（交接数据随之带走），本窗口的导航被中止不算失败。
+      if (isNavigationFailure(failure) && !forwardsElsewhere("/science")) {
         if (pendingScienceDirectory.value === target.directory) pendingScienceDirectory.value = undefined;
         if (options?.throwOnError) throw new Error("打开 Coda for Science 被取消");
         return false;

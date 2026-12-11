@@ -1,12 +1,18 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::navigation::{NavigationPolicy, loopback_url};
-use serde_json::Value;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
+use coda_runtime::routes::{ModuleWindowInfo, ModuleWindowOpen, WindowBounds, isModuleWindowId};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use tauri::{
-    AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     webview::NewWindowResponse,
@@ -48,6 +54,25 @@ pub mod splash {
     }
 }
 
+/// 模块独立窗口的标签前缀：每个模块最多一个窗口，标签为 `module-<模块 ID>`（`docs/moduleSplitDesign.md` MS-D8）。
+const moduleLabelPrefix: &str = "module-";
+const moduleDefaultSize: (f64, f64) = (1100.0, 780.0);
+const moduleMinSize: (f64, f64) = (480.0, 360.0);
+/// 页面没有接住关闭请求时，同一窗口在这段时间内再次请求关闭就直接关闭。
+const moduleCloseRetry: Duration = Duration::from_secs(3);
+/// 页面接手关闭请求（走离开确认）后，这段时间内重复的关闭请求只交给页面，不强制关闭；超时视为页面卡住，恢复兜底规则。
+const moduleCloseHold: Duration = Duration::from_secs(120);
+
+/// 模块窗口最近一次记录的位置尺寸与上次关闭请求时间。
+#[derive(Default)]
+struct ModuleWindowState {
+    bounds: Option<WindowBounds>,
+    /// 每次移动 / 缩放加一；停下 `moduleBoundsSettle` 后仍未变才把位置转告主窗口（拖动过程中不连发）。
+    boundsRevision: u64,
+    closeRequestedAt: Option<Instant>,
+    closeHeldAt: Option<Instant>,
+}
+
 struct CreatingWindowGuard<'a>(&'a AtomicBool);
 impl Drop for CreatingWindowGuard<'_> {
     fn drop(&mut self) {
@@ -64,6 +89,8 @@ pub struct Navigation {
     deferredTarget: Mutex<Option<(u16, bool)>>,
     creatingWindow: AtomicBool,
     pendingActivate: AtomicBool,
+    moduleWindows: Mutex<HashMap<String, ModuleWindowState>>,
+    creatingModules: Mutex<HashSet<String>>,
 }
 impl Default for Navigation {
     fn default() -> Self {
@@ -76,6 +103,8 @@ impl Default for Navigation {
             deferredTarget: Mutex::new(None),
             creatingWindow: AtomicBool::new(false),
             pendingActivate: AtomicBool::new(false),
+            moduleWindows: Mutex::new(HashMap::new()),
+            creatingModules: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -345,20 +374,19 @@ fn navigateUrl(port: u16, remote: bool) -> std::io::Result<tauri::Url> {
     loopback_url(port, path)
 }
 
-fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()> {
-    let url = navigateUrl(port, remote)?;
+/// 主窗口与模块窗口共用的构建部分：导航策略、外链交给系统打开、macOS / Windows 自绘外观注入。
+fn pageWindowBuilder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: tauri::Url,
+    title: &str,
+) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
     let handle = app.clone();
     let opener = app.clone();
-    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title(crate::native::currentAppName())
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .title(title)
         .incognito(cfg!(debug_assertions) || crate::desktop::isSmoke())
-        .on_page_load(|window, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                let nav = window.state::<Navigation>();
-                nav.protocolReady.store(false, Ordering::Release);
-                nav.policy.mark_loading();
-            }
-        })
         .on_navigation(move |url| {
             handle.state::<Navigation>().policy.allows_navigation(url)
         })
@@ -401,6 +429,7 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
         } else {
             layout.install
         };
+        // 模块窗口与主窗口共用同一 WebView2 数据目录，页面本地存储与登录态一致。
         builder = builder
             .decorations(false)
             .transparent(true)
@@ -408,6 +437,20 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
             .data_directory(profile.join("WebView2"))
             .effects(EffectsBuilder::new().effect(Effect::Mica).build());
     }
+    Ok(builder)
+}
+
+fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()> {
+    let url = navigateUrl(port, remote)?;
+    // 只有主窗口的页面加载会重置协议就绪与页面世代状态；模块窗口不碰这两项。
+    let mut builder = pageWindowBuilder(app, "main", url, crate::native::currentAppName())?
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                let nav = window.state::<Navigation>();
+                nav.protocolReady.store(false, Ordering::Release);
+                nav.policy.mark_loading();
+            }
+        });
     if let Some(monitor) = app.primary_monitor()? {
         let area = monitor.work_area();
         let size = area.size.to_logical::<f64>(monitor.scale_factor());
@@ -446,6 +489,403 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
     Ok(())
 }
 
+fn moduleLabel(module: &str) -> String {
+    format!("{moduleLabelPrefix}{module}")
+}
+
+fn moduleOfLabel(label: &str) -> Option<&str> {
+    label
+        .strip_prefix(moduleLabelPrefix)
+        .filter(|module| isModuleWindowId(module))
+}
+
+fn focusWindow(window: &WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// 嵌入脚本的 JSON：另行转义 U+2028 / U+2029，避免旧引擎把它们当作换行。
+fn scriptJson(value: &Value) -> String {
+    value
+        .to_string()
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn dispatchPageEvent(window: &WebviewWindow, name: &str, detail: &Value) -> tauri::Result<()> {
+    window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('{name}',{{detail:{}}}))",
+        scriptJson(detail)
+    ))
+}
+
+/// 在主窗口派发 `coda:module-window`（`closed` / `focused`）。
+fn notifyMainWindow(app: &AppHandle, detail: &Value) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = dispatchPageEvent(&main, "coda:module-window", detail);
+    }
+}
+
+/// 当前聚焦的页面窗口：模块窗口聚焦时返回它，否则返回主窗口（供 macOS 原生菜单与系统文件拖出使用）。
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn focusedPageWindow(app: &AppHandle) -> Option<WebviewWindow> {
+    app.webview_windows()
+        .into_iter()
+        .find(|(label, window)| {
+            moduleOfLabel(label).is_some() && window.is_focused().unwrap_or(false)
+        })
+        .map(|(_, window)| window)
+        .or_else(|| app.get_webview_window("main"))
+}
+
+/// 窗口当前的位置尺寸（逻辑像素）；最小化、最大化或全屏时不记录，保留上一次的普通位置。
+/// 位置取外框左上角，尺寸取内容区（与打开时的 `inner_size` 对应；macOS 叠加标题栏与 Windows 无边框窗口两者相同）。
+fn normalBounds(window: &WebviewWindow) -> Option<WindowBounds> {
+    if window.is_minimized().unwrap_or(true)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return None;
+    }
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    (size.width > 0.0 && size.height > 0.0).then_some(WindowBounds {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+const moduleBoundsSettle: Duration = Duration::from_millis(600);
+
+/// 记下模块窗口的普通位置尺寸，停下后转告主窗口保存：应用直接退出时收不到 `closed`，重启只能靠这份记录恢复位置。
+fn recordModuleBounds(window: &WebviewWindow, module: &str) {
+    let Some(bounds) = normalBounds(window) else {
+        return;
+    };
+    let revision = {
+        let nav = window.state::<Navigation>();
+        let mut windows = nav.moduleWindows.lock().unwrap();
+        let state = windows.entry(module.to_owned()).or_default();
+        if state.bounds == Some(bounds) {
+            return;
+        }
+        state.bounds = Some(bounds);
+        state.boundsRevision += 1;
+        state.boundsRevision
+    };
+    let app = window.app_handle().clone();
+    let module = module.to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(moduleBoundsSettle).await;
+        let settled = app
+            .state::<Navigation>()
+            .moduleWindows
+            .lock()
+            .unwrap()
+            .get(&module)
+            .filter(|state| state.boundsRevision == revision)
+            .and_then(|state| state.bounds);
+        if let Some(bounds) = settled {
+            notifyMainWindow(
+                &app,
+                &json!({ "type": "moved", "module": module, "bounds": bounds }),
+            );
+        }
+    });
+}
+
+/// 关闭请求是否交给页面确认：页面已接手（正在走离开确认）时总是交给页面；否则 3 秒内第二次请求时放行，直接关闭。
+fn deferModuleClose(window: &WebviewWindow, module: &str) -> bool {
+    let nav = window.state::<Navigation>();
+    let mut windows = nav.moduleWindows.lock().unwrap();
+    let state = windows.entry(module.to_owned()).or_default();
+    let now = Instant::now();
+    if state
+        .closeHeldAt
+        .is_some_and(|at| now.duration_since(at) < moduleCloseHold)
+    {
+        return true;
+    }
+    if state
+        .closeRequestedAt
+        .is_some_and(|at| now.duration_since(at) < moduleCloseRetry)
+    {
+        return false;
+    }
+    state.closeRequestedAt = Some(now);
+    true
+}
+
+#[derive(Clone, Copy)]
+struct LogicalArea {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn workAreas(app: &AppHandle) -> (Vec<LogicalArea>, Option<LogicalArea>) {
+    let logical = |monitor: &tauri::Monitor| {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let origin = area.position.to_logical::<f64>(scale);
+        let size = area.size.to_logical::<f64>(scale);
+        LogicalArea {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        }
+    };
+    let all = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(logical)
+        .collect::<Vec<_>>();
+    let primary = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| logical(&monitor))
+        .or_else(|| all.first().copied());
+    (all, primary)
+}
+
+/// 新模块窗口的位置尺寸：页面给的位置能落在某个显示器工作区内（标题栏可见、横向至少露出 120 像素）就用它，
+/// 否则在主显示器工作区居中；没有位置时默认 1100×780 居中。
+fn moduleWindowPlacement(app: &AppHandle, requested: Option<WindowBounds>) -> Option<WindowBounds> {
+    const titleStrip: f64 = 32.0;
+    let (areas, primary) = workAreas(app);
+    if let Some(bounds) = requested {
+        let width = bounds.width.max(moduleMinSize.0);
+        let height = bounds.height.max(moduleMinSize.1);
+        let visible = areas.iter().find(|area| {
+            let overlap = (bounds.x + width).min(area.x + area.width) - bounds.x.max(area.x);
+            overlap >= width.min(120.0)
+                && bounds.y >= area.y
+                && bounds.y + titleStrip <= area.y + area.height
+        });
+        if let Some(area) = visible {
+            return Some(WindowBounds {
+                x: bounds.x,
+                y: bounds.y,
+                width: width.min(area.width.max(moduleMinSize.0)),
+                height: height.min(area.height.max(moduleMinSize.1)),
+            });
+        }
+    }
+    let area = primary?;
+    let (preferredWidth, preferredHeight) = requested
+        .map(|bounds| (bounds.width, bounds.height))
+        .unwrap_or(moduleDefaultSize);
+    let width = preferredWidth
+        .min(area.width - 32.0)
+        .max(moduleMinSize.0.min(area.width));
+    let height = preferredHeight
+        .min(area.height - 32.0)
+        .max(moduleMinSize.1.min(area.height));
+    Some(WindowBounds {
+        x: area.x + (area.width - width) / 2.0,
+        y: area.y + (area.height - height) / 2.0,
+        width,
+        height,
+    })
+}
+
+struct CreatingModuleGuard<'a> {
+    nav: &'a Navigation,
+    module: String,
+}
+impl Drop for CreatingModuleGuard<'_> {
+    fn drop(&mut self) {
+        self.nav.creatingModules.lock().unwrap().remove(&self.module);
+    }
+}
+
+/// 打开模块独立窗口（已开则带到前台）。会阻塞到窗口建好，须在后台线程调用。
+pub fn openModuleWindow(app: &AppHandle, request: &ModuleWindowOpen) -> Result<(), String> {
+    let module = request.module.as_str();
+    if !isModuleWindowId(module) {
+        return Err("该模块不能在独立窗口中打开".to_owned());
+    }
+    let label = moduleLabel(module);
+    if let Some(window) = app.get_webview_window(&label) {
+        focusWindow(&window);
+        return Ok(());
+    }
+    let nav = app.state::<Navigation>();
+    if !nav.creatingModules.lock().unwrap().insert(module.to_owned()) {
+        // 同一模块的窗口正在建立，建好后会自行获得焦点。
+        return Ok(());
+    }
+    let _creating = CreatingModuleGuard {
+        nav: &nav,
+        module: module.to_owned(),
+    };
+    if let Some(window) = app.get_webview_window(&label) {
+        focusWindow(&window);
+        return Ok(());
+    }
+    let port = nav.port();
+    if port == 0 {
+        return Err("本机服务尚未就绪".to_owned());
+    }
+    let remote = if nav.remote() { "&remote=1" } else { "" };
+    let mut url = loopback_url(port, &format!("/?desktop=1&window={module}{remote}"))
+        .map_err(|err| err.to_string())?;
+    url.set_fragment(Some(&request.route));
+    nav.moduleWindows.lock().unwrap().remove(module);
+    let window = buildModuleWindow(app, &label, url, request).map_err(|err| {
+        tracing::warn!(module, "建立模块独立窗口失败：{err}");
+        "无法打开独立窗口".to_owned()
+    })?;
+    tracing::info!(module, "已打开模块独立窗口");
+    focusWindow(&window);
+    Ok(())
+}
+
+fn buildModuleWindow(
+    app: &AppHandle,
+    label: &str,
+    url: tauri::Url,
+    request: &ModuleWindowOpen,
+) -> tauri::Result<WebviewWindow> {
+    let mut builder = pageWindowBuilder(app, label, url, &request.title)?
+        .min_inner_size(moduleMinSize.0, moduleMinSize.1);
+    builder = match moduleWindowPlacement(app, request.bounds) {
+        Some(bounds) => builder
+            .inner_size(bounds.width, bounds.height)
+            .position(bounds.x, bounds.y),
+        None => builder.inner_size(moduleDefaultSize.0, moduleDefaultSize.1),
+    };
+    let window = builder.build()?;
+    let module = request.module.clone();
+    let handle = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            if deferModuleClose(&handle, &module) {
+                api.prevent_close();
+                let _ = handle
+                    .eval("window.dispatchEvent(new CustomEvent('coda:window-close-requested'))");
+            }
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => recordModuleBounds(&handle, &module),
+        WindowEvent::Focused(true) => notifyMainWindow(
+            handle.app_handle(),
+            &json!({ "type": "focused", "module": module }),
+        ),
+        WindowEvent::DragDrop(drop) => forwardFileDrop(&handle, drop),
+        WindowEvent::Destroyed => {
+            let bounds = handle
+                .state::<Navigation>()
+                .moduleWindows
+                .lock()
+                .unwrap()
+                .remove(&module)
+                .and_then(|state| state.bounds);
+            tracing::info!(module, "模块独立窗口已关闭");
+            notifyMainWindow(
+                handle.app_handle(),
+                &json!({ "type": "closed", "module": module, "bounds": bounds }),
+            );
+        }
+        _ => (),
+    });
+    recordModuleBounds(&window, &request.module);
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Err(err) = chrome::attach(&window) {
+        let _ = window.destroy();
+        return Err(err);
+    }
+    Ok(window)
+}
+
+/// 聚焦模块独立窗口；`"main"` 聚焦（必要时建立）主窗口。
+pub fn focusModuleWindow(app: &AppHandle, module: &str) -> Result<(), String> {
+    if module == "main" {
+        activate(app);
+        return Ok(());
+    }
+    let window = app
+        .get_webview_window(&moduleLabel(module))
+        .ok_or_else(|| "独立窗口不存在".to_owned())?;
+    focusWindow(&window);
+    Ok(())
+}
+
+/// 页面接手 / 放弃关闭请求；放弃时同时清掉上次请求时间，下一次关闭重新交给页面确认。
+pub fn holdModuleWindowClose(app: &AppHandle, module: &str, hold: bool) {
+    let nav = app.state::<Navigation>();
+    let mut windows = nav.moduleWindows.lock().unwrap();
+    let state = windows.entry(module.to_owned()).or_default();
+    state.closeHeldAt = hold.then(Instant::now);
+    if !hold {
+        state.closeRequestedAt = None;
+    }
+}
+
+/// 直接关闭模块独立窗口（页面已完成离开确认）；窗口已不存在视为成功。
+pub fn closeModuleWindow(app: &AppHandle, module: &str) -> Result<(), String> {
+    match app.get_webview_window(&moduleLabel(module)) {
+        Some(window) => window.destroy().map_err(|err| err.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// 关闭全部模块独立窗口（主窗口重新导航或切换连接设备时，旧页面已不对应当前服务）。
+pub fn closeModuleWindows(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if moduleOfLabel(&label).is_some()
+            && let Err(err) = window.destroy()
+        {
+            tracing::warn!(label, "关闭模块独立窗口失败：{err}");
+        }
+    }
+}
+
+pub fn listModuleWindows(app: &AppHandle) -> Vec<ModuleWindowInfo> {
+    let nav = app.state::<Navigation>();
+    let mut list = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(label, window)| {
+            let module = moduleOfLabel(&label)?.to_owned();
+            let bounds = normalBounds(&window).or_else(|| {
+                nav.moduleWindows
+                    .lock()
+                    .unwrap()
+                    .get(&module)
+                    .and_then(|state| state.bounds)
+            });
+            Some(ModuleWindowInfo {
+                focused: window.is_focused().unwrap_or(false),
+                module,
+                bounds,
+            })
+        })
+        .collect::<Vec<_>>();
+    list.sort_by(|a, b| a.module.cmp(&b.module));
+    list
+}
+
+/// 把消息投递到目标窗口（`"main"` 或模块 ID），页面收到 `coda:window-message` 事件。
+pub fn postWindowMessage(app: &AppHandle, target: &str, message: &Value) -> Result<(), String> {
+    let label = if target == "main" {
+        "main".to_owned()
+    } else {
+        moduleLabel(target)
+    };
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "目标窗口不存在".to_owned())?;
+    dispatchPageEvent(&window, "coda:window-message", message).map_err(|err| err.to_string())
+}
+
 pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
     let state = app.state::<Navigation>();
     match event {
@@ -456,6 +896,8 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             quit,
             startHidden,
         } if port != 0 => {
+            // 服务换了端口或连接设备，旧模块窗口里的页面已不对应当前服务。
+            closeModuleWindows(app);
             let url = navigateUrl(port, remote)?;
             state.protocolReady.store(false, Ordering::Release);
             state.remote.store(remote, Ordering::Release);

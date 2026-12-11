@@ -149,6 +149,7 @@ import { MiniMap } from "@vue-flow/minimap";
 import { IconAdjustmentsHorizontal, IconArrowGuide, IconFocusCentered, IconMagnet, IconMap, IconMinus, IconPlus, IconSitemap, IconX } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { arrangeCanvas } from "../arrangeCanvas";
+import { useHost } from "../../../../host";
 
 const props = defineProps<{
   canvasId: string;
@@ -162,7 +163,9 @@ const zoomMenuVisible = ref(false);
 const flow = useVueFlow();
 const { viewport, dimensions, zoomTo, zoomIn, zoomOut, fitView, getNodes, updateNode } = flow;
 // 画布实际宽度（含窗口缩窄或右侧停靠 Agent 挤压）≤940px 时，不往上挤，直接在原位折叠成一颗圆钮（兼容独立应用 68px 左边距不与居中底部胶囊碰撞）。
-const collapsible = computed(() => (dimensions.value.width || window.innerWidth) <= 940);
+// 画布尚未测出尺寸时按可用区域（分屏时是所在分区）估计。
+const { pane } = useHost();
+const collapsible = computed(() => (dimensions.value.width || (pane?.size().width ?? window.innerWidth)) <= 940);
 const toolsExpanded = ref(false);
 const floatingUp = ref(false);
 function onCapsulesHidden() {

@@ -680,7 +680,7 @@ async function createProject(name?: string) {
 
   .homeStage {
     position: absolute;
-    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) max(clamp(12px, 3vw, 40px), var(--modeSwitchRailOffset, 0px)) var(--uiSpace64);
+    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) max(clamp(12px, 3cqw, 40px), var(--modeSwitchRailOffset, 0px)) var(--uiSpace64);
     z-index: 1;
     display: grid;
     place-items: center;
@@ -739,9 +739,9 @@ async function createProject(name?: string) {
     overflow-y: auto;
     padding:
       calc(var(--uiSpace64) + var(--uiSpace16) + var(--windowInsetTop))
-      clamp(20px, 5vw, 64px)
+      clamp(20px, 5cqw, 64px)
       calc(var(--uiSpace64) + var(--uiSpace32))
-      max(clamp(20px, 5vw, 64px), var(--modeSwitchRailOffset, 0px));
+      max(clamp(20px, 5cqw, 64px), var(--modeSwitchRailOffset, 0px));
 
     &.singleTrack {
       padding-top: calc(var(--uiSpace32) + var(--windowInsetTop));
@@ -1074,7 +1074,14 @@ async function createProject(name?: string) {
     animation: homeSpin 1s linear infinite;
   }
 
+  // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
   @media (max-width: 640px) {
+    :where(:root:not(.moduleSplit)) & .trackSwitch {
+      left: var(--uiSpace12);
+      transform: none;
+    }
+  }
+  @container codaPane (max-width: 640px) {
     .trackSwitch {
       left: var(--uiSpace12);
       transform: none;

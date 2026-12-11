@@ -1,6 +1,7 @@
 import axios from "axios";
 import { isNavigationFailure } from "vue-router";
 import router from "@/router";
+import { forwardsElsewhere } from "@/lib/windowHandoff";
 import { toast } from "@/components/ui/toast";
 import { pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
 import { hostCapabilities } from "@/lib/host";
@@ -42,7 +43,8 @@ export async function openWorkspacePage(
     const hasQuery = Object.keys(query).length > 0;
     if (router.currentRoute.value.path !== path || hasQuery) {
       const failure = await router.push(hasQuery ? { path, query } : path);
-      if (isNavigationFailure(failure)) {
+      // Work 在独立窗口里时导航转交给那个窗口（交接数据随之带走），本窗口的导航被中止不算失败。
+      if (isNavigationFailure(failure) && !forwardsElsewhere(path)) {
         if (pendingWorkspaceId.value === id) pendingWorkspaceId.value = undefined;
         if (options?.throwOnError) throw new Error("打开协作空间被取消");
         return false;

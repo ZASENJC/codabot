@@ -142,7 +142,17 @@ const label = computed(() => {
   -webkit-touch-callout: none;
   transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationBase) var(--uiEaseStandard);
 
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）。
   @media (max-width: 760px) {
+    :where(:root:not(.moduleSplit)) & {
+      --cardW: 62px;
+      --cardH: 80px;
+      --cardAvatar: 32px;
+      --folderAvatar: 16px;
+    }
+  }
+
+  @container codaPane (max-width: 760px) {
     --cardW: 62px;
     --cardH: 80px;
     --cardAvatar: 32px;

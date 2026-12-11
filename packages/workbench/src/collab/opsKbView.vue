@@ -1520,7 +1520,22 @@ function formatTime(ts: number): string {
   font-variant-numeric: tabular-nums;
 }
 
+// 页面布局：不分屏时按视口，分屏时按所在分区宽度（容器查询，docs/moduleSplitDesign.md §4.3）；传送到 body 的弹窗仍按视口。
 @media (max-width: 900px) {
+  :where(:root:not(.moduleSplit)) {
+    .kbSplit,
+    .advancedFilterRow {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  // 弹窗里也有一份 .polishMetaGrid，保持按视口。
+  .polishMetaGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container codaPane (max-width: 900px) {
   .kbSplit,
   .polishMetaGrid,
   .advancedFilterRow {

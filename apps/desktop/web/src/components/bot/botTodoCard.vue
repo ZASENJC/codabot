@@ -166,7 +166,16 @@ function statusLabel(status: TodoPlanStatus): string {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-    @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+    // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）；触屏照旧。
+    @media (max-width: 640px) {
+      :where(:root:not(.moduleSplit)) & { min-height: 44px; }
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      min-height: 44px;
+    }
+
+    @container codaPane (max-width: 640px) {
       min-height: 44px;
     }
 

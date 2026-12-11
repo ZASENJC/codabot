@@ -419,6 +419,7 @@ const {
   hostCapabilities,
   isStandaloneWorkApp,
   narrowScreen,
+  pane,
   pendingWorkspaceId,
   registerCollabLeaveGuard,
   staysInBackground,
@@ -556,7 +557,8 @@ function onResizerKeydown(event: KeyboardEvent) {
   }
 }
 
-const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
+// 分屏时按所在分区宽度判断（视口媒体查询只反映整个窗口）；单屏时分区就是视口，与媒体查询一致。
+const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || (pane ? pane.size().width <= 960 : mediaNarrow.value));
 const showExpandSidebarBtn = computed(() => effectiveNarrow.value || sidebarCollapsed.value);
 
 function expandSidebar() {
@@ -1362,6 +1364,7 @@ function onNotionImported(payload: { workspace: WorkspaceSummary; spaces: Worksp
   }
 }
 
+// 抽屉未传送到 body：分屏时相对所在分区铺开，宽度按分区算（cqw，不分屏时回落到视口）。
 .drawerBackdrop {
   position: fixed;
   inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
@@ -1370,7 +1373,7 @@ function onNotionImported(payload: { workspace: WorkspaceSummary; spaces: Worksp
   background: var(--uiScrim);
 
   .drawerSheet {
-    width: min(280px, calc(100vw - var(--uiSpace32)));
+    width: min(280px, calc(100cqw - var(--uiSpace32)));
     height: 100%;
     background: var(--uiBgSurface);
     box-shadow: var(--uiShadowModal);

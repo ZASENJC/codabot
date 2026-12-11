@@ -203,7 +203,7 @@ import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 import { useHost, type TextSnapshot, type WorkbenchFileDropEvent } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop, components: { imageEditor } } = useHost();
+const { isMobile, isDesktop, touchInput, isWeb, pane, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop, components: { imageEditor } } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -1009,7 +1009,8 @@ function cancelCanvasSave() {
 }
 function canUseCanvasClipboard(event: Event) {
   const target = event.target;
-  return props.active && !event.defaultPrevented && !props.settingsVisible && !!canvasId.value && !!project.value?.directory
+  // 分屏时只有活动分区接管落在 body 上的复制粘贴。
+  return props.active && (!pane || pane.isActive()) && !event.defaultPrevented && !props.settingsVisible && !!canvasId.value && !!project.value?.directory
     && target instanceof Element
     && !target.closest("input, textarea, select, button, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='slider'], [role='dialog'], #agentPanel, #taskLogPanel")
     && (target === document.body || target === document.documentElement || canvasElement.value?.contains(target));
@@ -1249,8 +1250,8 @@ function updateCanvasKeys(event: KeyboardEvent) {
   if (event.type === "keydown") {
     pressedCodes.add(event.code);
   } else pressedCodes.delete(event.code);
-  // 工作台留在后台（所在层 inert）时焦点落在 body 上，不能把其他页面的按键当成画布操作。
-  if (!props.active || props.settingsVisible || canvasElement.value?.closest("[inert]")) return resetCanvasKeys();
+  // 工作台留在后台（所在层 inert）或分屏时不是活动分区，焦点落在 body 上，不能把其他页面的按键当成画布操作。
+  if (!props.active || props.settingsVisible || canvasElement.value?.closest("[inert]") || (pane && !pane.isActive())) return resetCanvasKeys();
   const target = event.target;
   const shortcuts = generalSettings.value.canvasShortcuts;
   const inCanvas =

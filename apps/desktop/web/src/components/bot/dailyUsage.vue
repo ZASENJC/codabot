@@ -84,7 +84,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconReceipt, IconShare, IconX } from "@tabler/icons-vue";
 import type { DailyUsage } from "@coda/contracts/desktop";
-import { appMode } from "@/lib/appMode";
+import { paneContext } from "@/lib/paneContext";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
 import saveFile from "@/lib/saveFile";
@@ -159,11 +159,13 @@ async function refresh() {
   }
 }
 
-watch(() => appMode.value === "bot", active => {
+// Coda 页在屏上（分屏时非活动分区也算）就刷新与打印用量。
+const codaPane = paneContext("bot");
+watch(() => codaPane.isVisible(), active => {
   if (active) void refresh();
   else pendingToday = 0;
 }, { immediate: true });
-const onVisible = () => { if (document.visibilityState === "visible" && appMode.value === "bot") void refresh(); };
+const onVisible = () => { if (document.visibilityState === "visible" && codaPane.isVisible()) void refresh(); };
 document.addEventListener("visibilitychange", onVisible);
 
 function dismiss() {
@@ -187,7 +189,7 @@ function runCommand(prompt: string) {
   const request = ++todaySeq;
   pendingToday = request;
   botRequest<DailyUsage>("get", "/api/usage/daily", { date: dateKey(new Date()) })
-    .then(data => { if (pendingToday === request && appMode.value === "bot") startPrint(data, "今日用量小票"); })
+    .then(data => { if (pendingToday === request && codaPane.isVisible()) startPrint(data, "今日用量小票"); })
     .catch(error => { if (pendingToday === request) toast.error(errorMessage(error, "读取今天的用量失败，请重试")); })
     .finally(() => { if (pendingToday === request) pendingToday = 0; });
   return true;
@@ -531,6 +533,18 @@ onBeforeUnmount(() => {
 
   // 窄窗口让开左下角的悬浮用户按钮（44px + 间距 8）；手机没有悬浮按钮，让位为 0。
   @media (max-width: 760px) {
+    :where(:root:not(.moduleSplit)) & {
+      right: max(var(--uiSpace16), env(safe-area-inset-right));
+      left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(44px + var(--uiSpace8))));
+      width: auto;
+      margin: 0;
+
+      .receiptFeed { right: var(--uiSpace8); left: var(--uiSpace8); padding-inline: var(--uiSpace4); }
+    }
+  }
+
+  // 分屏时按分区宽度判断（打印口相对分区定位）。
+  @container codaPane (max-width: 760px) {
     right: max(var(--uiSpace16), env(safe-area-inset-right));
     left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(44px + var(--uiSpace8))));
     width: auto;

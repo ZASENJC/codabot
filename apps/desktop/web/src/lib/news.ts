@@ -28,7 +28,7 @@ import { isStandaloneApp } from "@/lib/appProduct";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { hasInsetTitlebar } from "@/lib/platform";
-import { narrowScreen } from "@/lib/viewport";
+import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import {
   appMode,
   harnessAvailable,
@@ -249,7 +249,8 @@ function createNewsHost(): NewsHost {
     darkTheme: computed(() => document.documentElement.classList.contains("dark")),
     hasInsetTitlebar,
     isStandaloneApp,
-    narrowScreen,
+    narrowScreen: paneNarrowScreen("news"),
+    pane: paneContext("news"),
     appMode,
     useMenuCommand,
     appShortcutHint: appShortcutHintFor,

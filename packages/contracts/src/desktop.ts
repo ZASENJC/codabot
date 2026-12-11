@@ -53,25 +53,25 @@ export type desktopReleasePayload = {
 // 模块签名声明 `<kind>-<版本>.sig.json`：与桌面更新同格式、同一把密钥签名；payload 带 kind，
 // 桌面更新与各前端模块包的声明不能互相冒用。文件按 `<kind>-<版本>.js` / `.css` 发布在同一更新源目录。
 // workbenchHostVersion 是工作台宿主注入接口（packages/workbench/src/host.ts 的 WorkbenchHost）的版本，接口变化时加一。
-export const workbenchHostVersion = 8;
+export const workbenchHostVersion = 9;
 export const workbenchFileNames = ["workbench.js", "workbench.css"] as const;
 export type workbenchFileName = typeof workbenchFileNames[number];
 export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
 
 // harnessHostVersion 是 Coda Harness 宿主注入接口（packages/harness/src/host.ts 的 HarnessHost）的版本，接口变化时加一。
-export const harnessHostVersion = 6;
+export const harnessHostVersion = 7;
 export const harnessFileNames = ["harness.js", "harness.css"] as const;
 export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };
 
 // scienceHostVersion 是 Coda for Science 宿主注入接口（packages/science/src/host.ts 的 ScienceHost）的版本，接口变化时加一。
-export const scienceHostVersion = 5;
+export const scienceHostVersion = 6;
 export const scienceFileNames = ["science.js", "science.css"] as const;
 export type scienceFileName = typeof scienceFileNames[number];
 export const scienceFileLimits: Record<scienceFileName, number> = { "science.js": 32 * 1024 * 1024, "science.css": 8 * 1024 * 1024 };
 
 // newsHostVersion 是 Coda News 宿主注入接口（packages/news/src/host.ts 的 NewsHost）的版本，接口变化时加一。
-export const newsHostVersion = 1;
+export const newsHostVersion = 2;
 export const newsFileNames = ["news.js", "news.css"] as const;
 export type newsFileName = typeof newsFileNames[number];
 export const newsFileLimits: Record<newsFileName, number> = { "news.js": 32 * 1024 * 1024, "news.css": 8 * 1024 * 1024 };

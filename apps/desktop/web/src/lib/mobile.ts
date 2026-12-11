@@ -200,6 +200,12 @@ export async function syncPrimaryWorkspace(force = false, forceRelay = false): P
     const conn = await refreshMobileConnection().catch(() => mobileConnection.value);
     if (!force && conn.manualDisconnect) return false;
     if (!forceRelay && conn.mode === "remote" && conn.online !== false) return false;
+    // 主人主动切到另一台电脑时，本机桌面开着的模块独立窗口先按离开流程收回（保存、释放占用、确认放弃），主人取消则这次不切换。
+    // 启动时的自动同步不收回：窗口刚恢复、没有未保存内容，同步失败时也不该白白关掉它们。
+    if (force && isDesktop && !isRemoteConnection) {
+      const { recallAllWindows } = await import("@/lib/moduleWindows");
+      if (!(await recallAllWindows())) return false;
+    }
     const requestBody = {
       ...(force ? { force: true } : {}),
       ...(forceRelay ? { forceRelay: true } : {}),
