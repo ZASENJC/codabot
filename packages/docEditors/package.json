@@ -1,0 +1,33 @@
+{
+  "name": "@coda/doc-editors",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core/index.ts",
+    "./viewer": "./src/viewer/index.ts",
+    "./word": "./src/word/index.ts",
+    "./excel": "./src/excel/index.ts",
+    "./pdf": "./src/pdf/index.ts",
+    "./ppt": "./src/ppt/index.ts"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@coda/i18n": "workspace:*",
+    "@coda/tokens": "workspace:*",
+    "@tabler/icons-vue": "^3.46.0",
+    "vue": "^3.5.42"
+  },
+  "devDependencies": {
+    "@coda/i18n": "workspace:*",
+    "@coda/tokens": "workspace:*",
+    "@tabler/icons-vue": "^3.46.0",
+    "sass": "^1.104.0",
+    "typescript": "~6.0.3",
+    "vue": "^3.5.42",
+    "vue-tsc": "^3.3.11"
+  }
+}

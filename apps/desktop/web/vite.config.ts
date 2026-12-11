@@ -98,6 +98,9 @@ export default defineConfig(({ mode }) => {
         ...(disabledNews
           ? [{ find: /^@\/lib\/newsSource$/, replacement: fileURLToPath(new URL("./src/lib/newsUnavailable.ts", import.meta.url)) }]
           : []),
+        ...(isWebBuild
+          ? [{ find: /^@\/lib\/docEditorsSource$/, replacement: fileURLToPath(new URL("./src/lib/docEditorsUnavailable.ts", import.meta.url)) }]
+          : []),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
         { find: /^katex\/dist\/katex\.min\.css$/, replacement: katexCssPath },

@@ -46,6 +46,7 @@
         "@coda/asr": "workspace:*",
         "@coda/bot": "workspace:*",
         "@coda/contracts": "workspace:*",
+        "@coda/doc-editors": "workspace:*",
         "@coda/harness": "workspace:*",
         "@coda/i18n": "workspace:*",
         "@coda/identity": "workspace:*",
@@ -146,6 +147,25 @@
       },
       "devDependencies": {
         "@coda/file": "workspace:*",
+      },
+    },
+    "packages/docEditors": {
+      "name": "@coda/doc-editors",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@coda/i18n": "workspace:*",
+        "@coda/tokens": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
+        "sass": "^1.104.0",
+        "typescript": "~6.0.3",
+        "vue": "^3.5.42",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@coda/i18n": "workspace:*",
+        "@coda/tokens": "workspace:*",
+        "@tabler/icons-vue": "^3.46.0",
+        "vue": "^3.5.42",
       },
     },
     "packages/ext/canvasNode": {
@@ -944,6 +964,8 @@
     "@coda/contracts": ["@coda/contracts@workspace:packages/contracts"],
 
     "@coda/desktop": ["@coda/desktop@workspace:apps/desktop/shell"],
+
+    "@coda/doc-editors": ["@coda/doc-editors@workspace:packages/docEditors"],
 
     "@coda/ext-canvas-node": ["@coda/ext-canvas-node@workspace:packages/ext/canvasNode"],
 
@@ -2376,6 +2398,8 @@
     "zwitch": ["zwitch@2.0.4", "https://registry.npmmirror.com/zwitch/-/zwitch-2.0.4.tgz", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
 
     "@aws-sdk/credential-provider-sso/@aws-sdk/token-providers": ["@aws-sdk/token-providers@3.1129.0", "https://registry.npmmirror.com/@aws-sdk/token-providers/-/token-providers-3.1129.0.tgz", { "dependencies": { "@aws-sdk/core": "^3.978.0", "@aws-sdk/nested-clients": "^3.997.45", "@aws-sdk/types": "^3.974.5", "@smithy/core": "^3.33.3", "@smithy/types": "^4.17.2", "tslib": "^2.6.2" } }, "sha512-Sbl3rpzQdsG4ZK2zh0JWUYyZPKKorJlVOddA2T0DVbKJFrsW8J6wgnslxxUH04+WaBMr4A1HzJZvZX0xUvkniA=="],
+
+    "@coda/doc-editors/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-canvas-node/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
