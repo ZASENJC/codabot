@@ -974,6 +974,7 @@ impl Execution {
             tx.clone(),
         );
         host.route = Some(delegated);
+        host.goal = opts.goalHandle;
         host.extraction = if isForkChild || opts.skipExtraction {
             None
         } else if let Some(qq) = resource.qqChat {

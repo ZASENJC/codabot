@@ -146,6 +146,7 @@ impl e::ModelTransport for Transport {
                     .upgrade()
                     .ok_or_else(|| anyhow!("RUN_ENDED"))?;
                 op.delivered().await?;
+                self.host.reserveGeneration().await?;
             }
             *self.lastModelFailure.lock() = None;
             let boundary = self.get()?;
@@ -410,7 +411,7 @@ impl PromptHost for Operation {
             let mut rx = self
                 .handles
                 .steering
-                .startRun(options, self.max)
+                .startRun(options, self.host.requestLimit(self.max)?)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
             let mut sawInputDelivered = false;

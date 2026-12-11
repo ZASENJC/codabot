@@ -73,6 +73,12 @@ impl std::error::Error for ToolStopped {}
 
 #[async_trait]
 pub trait DriverHost: Send + Sync {
+    fn requestLimit(&self, max: NonZeroU16) -> Result<NonZeroU16> {
+        Ok(max)
+    }
+    async fn reserveGeneration(&self) -> Result<()> {
+        Ok(())
+    }
     async fn emit(&self, event: Value) -> Result<()>;
     fn projection(
         &self,

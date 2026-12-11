@@ -21,7 +21,7 @@
 
 1. **目标由主人建、续跑由主人触发**：建立目标只能经主人在界面上显式确认；每一段自动续跑都由主人的一次显式操作（建目标并发送，或点「继续」）拉起，宿主不会因为磁盘上残留的目标状态、重发或普通消息而自行续跑。
 2. **宿主权威驱动、模型权限最小**：续跑循环、预算与状态迁移全部在 Rust 宿主（`crates/codaRuntime`）执行；模型只能经一个 `updateGoal` 工具报告 `complete` 或 `blocked`，不能建目标、改目标、改预算或续命。
-3. **每段续跑成本有硬上限**：每次显式触发授权的续跑轮数与模型请求总数都有上限，超出即停，不存在跨多次触发累计放大的情况。
+3. **每段运行都有次数上限**：每次显式触发授权的续跑轮数与主会话生成尝试总数都有上限，超出即停。请求次数不能用作金额上限。
 
 ### 1.2 关键立项决策（`G-D1`～`G-D13`）
 
@@ -33,7 +33,7 @@
 | `G-D4` | 模型工具面最小化 | 只新增一个宿主工具 `updateGoal`，`action` 仅 `complete` / `blocked`，只在续跑模式的回合内可见；不提供 `createGoal`、`getGoal`，目标当前内容经运行时上下文与续跑提示给出 | §3.2、§5.3 |
 | `G-D5` | 状态与分支一致性 | 目标变更以只追加的 C3 v2 自定义行 `codaSessionGoal` 写入会话文件，按当前分支归约；同一 `goalId` 只要全文件任一分支出现终态行即视为终态，重发切分支不能让已完成或已终止的目标复活 | §3.3、§3.4 |
 | `G-D6` | 运行时上下文只放稳定内容 | `codaRuntimeContext` 里只放 `goalId` 与 `objective`（只在建立或终结时变化）；轮次、剩余预算等每轮都变的进度写进当轮续跑提示，不进运行时上下文，避免每轮追加新的上下文行 | §3.4、§4.3 |
-| `G-D7` | 每段续跑的成本上限 | 每次显式触发授权一段续跑：轮数上限 `maxGoalRounds`（缺省 `8`，可选 `1–30`）与模型请求总数上限 `maxGoalRequests`（缺省 `128`）；每轮的 `maxRequests` 取 `min(64, 剩余请求预算)`。另有空转熔断：连续 `3` 轮没有任何非只读工具成功执行即停，只读判定用 `packages/bot` 导出的显式白名单 `readOnlyTools`（`bash` 一律算非只读）。G1 不加按 token 计的上限 | §4.2 |
+| `G-D7` | 每段运行的次数上限 | 每次显式触发授权一段运行，续跑轮数上限 `maxGoalRounds`（缺省 `8`，可选 `1–30`），含首轮的主会话生成尝试上限 `maxGoalRequests` 为 `128`。每轮的 `maxRequests` 取 `min(64, 剩余请求预算)`。连续 `3` 轮没有任何非只读工具成功执行即停，只读判定用 `packages/bot` 导出的显式白名单 `readOnlyTools`（`bash` 一律算非只读）。G1 不加按 token 计的上限 | §4.2 |
 | `G-D8` | 运行中不接受控制写入 | 续跑进行中（含轮间窗口）对目标的 HTTP 写入一律返回 `409 GOAL_RUNNING`；暂停就是停止当前回复（Bot 与 Work 手动点「停止」均发 `stop: true` 记 `userStopped`，Work 断页/离开则中止流记 `pageDetached`），循环退出时由执行器自己写 `paused`。Bot 轮间窗口的插话沿用现有 409，作为已知限制，前端不自动重试 | §4.4、§7.1 |
 | `G-D9` | 权限审查与污点 | 每轮新建 `TurnApproval`，不继承上一轮「本轮都允许」；续跑提示不写入 `ownerWords`，只有主人在当轮的实时插话按现有 `pushOwnerWords` 记入；一段续跑内某轮带污点后，后续各轮的 `TurnApproval` 以带污点状态开始，直到这段续跑结束；初始污点经 `ApprovalOptions.initialGuard`（`InitialTurnGuard`，与 `subagentFork` 分叉子回合共用）传入，不另写一份 | §5.2 |
 | `G-D10` | 断页、停止与重启 | Bot 单聊断页沿用现行规则在后台继续；Work / Harness / Science 断页即中止（`TurnSignals::detach`）并暂停。主人停止一律暂停。应用退出或崩溃后不自动续跑：磁盘上残留的 `active` 在读取时投影为「已中断」，只能由主人点「继续」或「终止」 | §4.5 |
@@ -95,7 +95,7 @@ flowchart TB
 
 ### 3.1 建立目标（只经主人界面）
 
-- 主人在输入框打开「设为目标」，可选填续跑轮数上限（`1–30`，缺省 `8`），发送前弹确认框，写明「确认后 Coda 会在本会话自动连续推进，最多 N 轮、最多 M 次模型请求，可随时停止」。确认后前端发送常规回合请求，附带：
+- 主人在输入框打开「设为目标」，可选填续跑轮数上限（`1–30`，缺省 `8`），发送前弹确认框，说明本段含首轮的主会话生成尝试上限、计数范围与停止方式。确认后前端发送常规回合请求，附带：
 
 ```json
 { "goal": { "action": "start", "maxGoalRounds": 8 } }
@@ -192,7 +192,7 @@ stateDiagram-v2
 ```
 
    - `revision` 每写一行加 1，只用于界面防旧（`resume` / `cancel` 时核对）。`segment*` 是本段已用的轮数与请求数，每次 `resume` 归零；`totalRounds` 只作展示。
-   - **归约**：沿当前分支 `branch(leaf)` 反向找到最后一条合法 `codaSessionGoal` 行；再检查全文件是否有同 `goalId` 的终态行，有则以终态为准（`G-D5`；从更早消息重发后只能新建目标）。
+   - **归约**：沿当前分支 `branch(leaf)` 反向找到最后一条合法 `codaSessionGoal` 行，再检查全文件是否有同 `goalId` 的终态行，有则以最高 `revision` 的终态为准（`G-D5`，从更早消息重发后只能新建目标）。`updateGoal` 立即写入终态。此后本轮若仍有收尾生成，宿主在每次生成前追加同一终态的用量快照，保留原结论和摘要。轮末只推送一次包含最终用量的终态 `goalEvent`。
    - **分支**：`resendFrom` 切出的新分支只含分叉点之前的目标行；按上一条规则，已在其他分支终结的目标不会复活，未终结的目标在新分支上只是 `paused`（规则 1），不会因重发而续跑。
    - **删除消息**：`deleteMessages` 只把消息与关联行改写为占位，`codaSessionGoal` 行保留，删消息不改变目标状态；要放弃目标用「终止」。
 2. **续跑轮标注行 `codaGoalRound`**：每个续跑轮由宿主文本启动，`OutputHost::emit` 收到该轮 `userMessage` 时按 `messageId` 追加（与 `codaRelay` 同一写入点）：
@@ -279,8 +279,9 @@ sequenceDiagram
 | **主人拒绝授权** | 立即 | 当轮主人在授权卡上拒绝过 | 本轮照常收尾，`paused`（`ownerDenied`） |
 | **停止 / 断页** | 立即 | `signals.cancelled`（宿主停服除外，见 §4.5） | `paused`（`userStopped`；Work 断页为 `pageDetached`） |
 
-- 每段续跑的最坏成本是 `maxGoalRequests` 次模型请求（加上 Round 0 自身的单轮上限），与轮数上限无乘积关系；多段续跑需要主人每次显式点「继续」。
-- 本段请求数按每轮新增的 `assistant` 消息条数累计。
+- 本段上限 `maxGoalRequests` 含 Round 0，轮数上限只计后续自动轮。只有主人显式点「继续」才重置目标的本段计数。
+- 进入主会话 `Generation` 的 `complete` 时预扣一次，失败不退回。超窗重跑沿用同一轮余额，插话触发的新生成和终态收尾也占用该余额。尚未进入生成的本地预检、压缩摘要、工具内部调用、子代理与传输层内部重试均不计入。
+- 活动目标在轮界、暂停和进入终态时保存计数。宿主在活动轮中途异常退出时，只能恢复最后一次已写入的快照，按「已中断」展示。旧记录保留原值，不按助手消息数推算历史尝试。
 - 不设按 token 计的上限。
 - **只读白名单**：`autoTools` 含 `write`、`edit`、`downloadImage`、`memory` 等写工具，`reviewToolCall()` 也只返回放行结论、不返回风险类别，都不能拿来判定只读。`packages/bot/src/index.ts` 导出显式白名单 `readOnlyTools`，由 `policyAdapter.js` 的 `botToolPolicy` 操作随其他静态名单一起返回，Rust 侧 `tools.rs` 的 `BotToolPolicy` 带对应字段；宿主按工具名判定本轮成功执行的工具是否全部在白名单内。取舍：沿用 `botToolPolicy` 一次性取回静态名单，比逐调用新增 QuickJS 操作更简单，也避免在 Rust 镜像第二份名单。规则：
   - 白名单只收只读取、不改工作区与全局状态、不产生外部副作用的工具：`read`、`ls`、`glob`、`grep`、`runtimeInfo`、`getDocument`、`web_search`、`web_fetch`、`ffprobe`、媒体与音乐状态查询、`listAppOperations`、`bashOutput`、各工具组（画布、协作空间、Science、`harnessRemote` 等）的列表 / 检索 / 读取类工具，以及只与主人对话或只动会话自身的 `askUser`、`loadTools`、`todoPlan`；以 `packages/bot` 源码登记为准；

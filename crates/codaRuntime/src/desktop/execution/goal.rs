@@ -211,8 +211,7 @@ impl Execution {
             .map_err(turnError)?;
         let (tx, mut rx) = mpsc::channel(256);
         self.setSink(tx.clone());
-        let roundHandle =
-            ActiveGoalRound::new(goalState.clone(), tx.clone(), isRoundZero, startBranchLen);
+        let roundHandle = ActiveGoalRound::new(goalState.clone(), maxRequests);
         let mut roundDone = None;
         let mut roundRequestLimitError = None;
         let mut roundFatalError = None;
@@ -296,7 +295,7 @@ impl Execution {
         runner.setGoal(roundHandle.snapshot());
         runner.noteTainted(tainted);
 
-        let (requestsUsed, hadNonReadOnlySuccess) = self
+        let hadNonReadOnlySuccess = self
             .withDirectHistory(|history| {
                 let work = history.work()?;
                 let branch = work.branch(history.leaf())?;
@@ -306,7 +305,7 @@ impl Execution {
                     runner.readOnlyTools(),
                 ))
             })
-            .unwrap_or((0, false));
+            .unwrap_or(false);
 
         let frameLeaseLost = roundFatalError.as_ref().is_some_and(|frame| {
             matches!(
@@ -356,7 +355,6 @@ impl Execution {
 
         Ok(GoalRoundStep {
             outcome: RoundOutcome {
-                requestsUsed,
                 hadNonReadOnlySuccess,
                 turnError: turnErrorMsg,
                 ownerDenied,
@@ -524,6 +522,13 @@ impl Execution {
         loop {
             match decision {
                 RoundDecision::Terminal => {
+                    // 工具先写终态，待本轮全部收尾请求完成后只推送一次最终快照。
+                    let goal = runner.goal();
+                    if let Some(event) = goal.status.terminalEvent() {
+                        output
+                            .emit(goalEventFrame(event, &projectGoal(goal, false)))
+                            .await?;
+                    }
                     let terminal = if signals.leaseLost.is_cancelled() {
                         fatalErrorFrame.take().unwrap_or_else(leaseLostErrorFrame)
                     } else if signals.cancelled.is_cancelled() {

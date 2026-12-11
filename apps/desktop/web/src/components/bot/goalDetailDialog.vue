@@ -19,7 +19,7 @@
           <span class="metricValue">{{ goal.segmentRounds }} / {{ goal.maxGoalRounds }}</span>
         </div>
         <div class="metricItem">
-          <span class="metricLabel">本段请求</span>
+          <span class="metricLabel">本段主会话生成尝试</span>
           <span class="metricValue">{{ goal.segmentRequests }} / {{ goal.maxGoalRequests }}</span>
         </div>
         <div class="metricItem">
@@ -38,7 +38,7 @@
         <div class="resumeRow">
           <div class="resumeText">
             <span class="resumeTitle">继续本段最多轮数</span>
-            <span class="resumeDesc">每次继续重新计算本段预算，最多 {{ goal.maxGoalRequests }} 次模型请求</span>
+            <span class="resumeDesc">每次继续重新计算本段预算，最多 {{ goal.maxGoalRequests }} 次主会话生成尝试</span>
           </div>
           <numberInput
             v-model="resumeRounds"

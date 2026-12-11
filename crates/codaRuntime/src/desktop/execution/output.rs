@@ -17,6 +17,7 @@ pub(super) struct OutputHost {
     started: Instant,
     progress: Mutex<crate::policy::ProgressTrackerState>,
     pub(super) route: Option<Delegation>,
+    pub(super) goal: Option<Arc<crate::goal::ActiveGoalRound>>,
     pub(super) history: OnceLock<DriverHistory>,
     pub(super) original: Mutex<Option<Original>>,
     pub(super) extraction: Option<(
@@ -42,6 +43,7 @@ impl OutputHost {
             started: Instant::now(),
             progress: Default::default(),
             route: None,
+            goal: None,
             history: OnceLock::new(),
             original: Default::default(),
             extraction: None,
@@ -62,6 +64,17 @@ impl OutputHost {
 }
 #[async_trait]
 impl DriverHost for OutputHost {
+    fn requestLimit(&self, max: NonZeroU16) -> Result<NonZeroU16> {
+        self.goal.as_ref().map_or(Ok(max), |goal| goal.remaining())
+    }
+
+    async fn reserveGeneration(&self) -> Result<()> {
+        if let Some(goal) = &self.goal {
+            goal.reserveGeneration().await?;
+        }
+        Ok(())
+    }
+
     async fn emit(&self, mut v: Value) -> Result<()> {
         if v["type"] == "userMessage"
             && let Some(original) = self.original.lock().take()

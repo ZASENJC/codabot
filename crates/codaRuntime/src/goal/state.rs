@@ -33,7 +33,16 @@ pub enum GoalStatus {
 
 impl GoalStatus {
     pub fn isTerminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Blocked | Self::Cancelled)
+        self.terminalEvent().is_some()
+    }
+
+    pub(crate) fn terminalEvent(self) -> Option<GoalEventKind> {
+        match self {
+            Self::Completed => Some(GoalEventKind::Completed),
+            Self::Blocked => Some(GoalEventKind::Blocked),
+            Self::Cancelled => Some(GoalEventKind::Cancelled),
+            Self::Active | Self::Paused => None,
+        }
     }
 }
 
