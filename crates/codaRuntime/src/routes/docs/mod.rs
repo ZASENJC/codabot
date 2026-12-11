@@ -30,7 +30,7 @@ use coda_docs::{
     error::DocError,
     session::{
         DocEvent, DocOp, DocSaveMode, DocSource, OpOrigin, OpenWorkspaceInput, PatchSessionInput,
-        SaveSessionInput,
+        RenderTileInput, SaveSessionInput, SearchSessionInput,
     },
 };
 use serde_json::{Map, Value, json};
@@ -45,6 +45,8 @@ use tokio::sync::mpsc;
 const maxSessionIdLen: usize = 128;
 const maxRelPathLen: usize = 4096;
 const maxAssetIdLen: usize = 1024;
+const maxPasswordLen: usize = 256;
+const maxSearchQueryLen: usize = 512;
 const externalChangePollInterval: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,9 +54,11 @@ pub(super) enum Op {
     Open,
     Close,
     ReadRange,
+    Tile,
     Asset,
     Patch,
     Save,
+    Search,
     Events,
 }
 
@@ -67,16 +71,18 @@ impl Op {
             "/api/docs/open" if post => Self::Open,
             "/api/docs/close" if post => Self::Close,
             "/api/docs/readrange" if post => Self::ReadRange,
+            "/api/docs/tile" if get => Self::Tile,
             "/api/docs/asset" if get => Self::Asset,
             "/api/docs/patch" if post => Self::Patch,
             "/api/docs/save" if post => Self::Save,
+            "/api/docs/search" if post => Self::Search,
             "/api/docs/events" if get => Self::Events,
             _ => return None,
         })
     }
 
     pub(super) fn noStore(self) -> bool {
-        !matches!(self, Self::Events | Self::Asset)
+        !matches!(self, Self::Events | Self::Asset | Self::Tile)
     }
 }
 
@@ -181,7 +187,7 @@ pub(super) async fn handle(
     parts: &Parts,
     body: Body,
 ) -> Result<Out, Fail> {
-    if matches!(op, Op::Asset | Op::Events) {
+    if matches!(op, Op::Asset | Op::Tile | Op::Events) {
         guard::pageRequest(caller)?;
     } else {
         guard::appRequest(caller)?;
@@ -200,7 +206,15 @@ pub(super) async fn handle(
     match op {
         Op::Open => {
             let input = parseJsonInput(parts, body).await?;
-            let sourceVal = input.get("source").cloned().ok_or_else(|| invalidField("source"))?;
+            let password = match input.get("password") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if s.len() <= maxPasswordLen => Some(s.clone()),
+                _ => return Err(invalidField("password")),
+            };
+            let sourceVal = input
+                .get("source")
+                .cloned()
+                .ok_or_else(|| invalidField("source"))?;
             let source: DocSource =
                 serde_json::from_value(sourceVal).map_err(|_| invalidField("source"))?;
             match source {
@@ -232,7 +246,7 @@ pub(super) async fn handle(
                                 relPath: relPath.to_owned(),
                                 readOnly: false,
                                 readOnlyReason: None,
-                                password: None,
+                                password,
                             },
                             None,
                         )
@@ -243,13 +257,21 @@ pub(super) async fn handle(
                 DocSource::WorkspaceAttachment {
                     workspaceId,
                     attachmentId,
-                } => openWorkspaceAttachment(control, &manager, ownerKey, &workspaceId, &attachmentId)
-                    .await,
-                DocSource::SciencePaper { .. } => Err(docFail(DocError::new(
-                    400,
-                    "UNSUPPORTED",
-                    "科研论文 PDF 会话将在下一步路由接线启用",
-                ))),
+                } => {
+                    openWorkspaceAttachment(
+                        control,
+                        &manager,
+                        ownerKey,
+                        &workspaceId,
+                        &attachmentId,
+                        password,
+                    )
+                    .await
+                }
+                DocSource::SciencePaper { directory, slug } => {
+                    openSciencePaper(control, caller, &manager, ownerKey, &directory, &slug, password)
+                        .await
+                }
             }
         }
         Op::Close => {
@@ -277,6 +299,107 @@ pub(super) async fn handle(
                 .await
                 .map_err(docFail)?;
             Ok(Out::Data(data))
+        }
+        Op::Tile => {
+            let query = queryMap(parts);
+            let sid = validateSessionId(reqString(&query, "sessionId", maxSessionIdLen)?)?;
+            let page = query
+                .get("page")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&p| p >= 1)
+                .ok_or_else(|| invalidField("page"))?;
+            let zoom = query
+                .get("zoom")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|z| z.is_finite() && *z > 0.0)
+                .unwrap_or(1.0);
+            let dpr = query
+                .get("dpr")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(1)
+                .clamp(1, 3);
+            let tileX = query
+                .get("tileX")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let tileY = query
+                .get("tileY")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let preview = query
+                .get("preview")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let format = query
+                .get("format")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if let Some(ref fmt) = format
+                && !matches!(
+                    fmt.to_ascii_lowercase().as_str(),
+                    "rgba" | "png" | "jpeg" | "jpg"
+                )
+            {
+                return Err(invalidField("format"));
+            }
+
+            let tile = manager
+                .renderTile(
+                    RenderTileInput {
+                        ownerKey,
+                        sessionId: sid.to_owned(),
+                        page,
+                        zoom,
+                        dpr,
+                        tileX,
+                        tileY,
+                        preview,
+                        format,
+                    },
+                    None,
+                )
+                .await
+                .map_err(docFail)?;
+
+            let mut resp = Response::new(Body::from(tile.bytes));
+            *resp.status_mut() = StatusCode::OK;
+            let contentType = HeaderValue::from_str(&tile.contentType)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            resp.headers_mut().insert(header::CONTENT_TYPE, contentType);
+            if let Ok(revVal) = HeaderValue::from_str(&tile.revision) {
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("x-doc-revision"),
+                    revVal,
+                );
+            }
+            if let Ok(wVal) = HeaderValue::from_str(&tile.width.to_string()) {
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("x-tile-width"),
+                    wVal,
+                );
+            }
+            if let Ok(hVal) = HeaderValue::from_str(&tile.height.to_string()) {
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("x-tile-height"),
+                    hVal,
+                );
+            }
+            resp.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            Ok(Out::Raw(resp))
         }
         Op::Asset => {
             let query = queryMap(parts);
@@ -397,6 +520,39 @@ pub(super) async fn handle(
                 .map_err(docFail)?;
             toOut(&saved)
         }
+        Op::Search => {
+            let input = parseJsonInput(parts, body).await?;
+            let sid = validateSessionId(reqString(&input, "sessionId", maxSessionIdLen)?)?;
+            let query = reqString(&input, "query", maxSearchQueryLen)?.to_owned();
+            let regex = input
+                .get("regex")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let caseSensitive = input
+                .get("caseSensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let maxHits = input
+                .get("maxHits")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 500))
+                .unwrap_or(200);
+            let res = manager
+                .searchSession(
+                    SearchSessionInput {
+                        ownerKey,
+                        sessionId: sid.to_owned(),
+                        query,
+                        regex,
+                        caseSensitive,
+                        maxHits,
+                    },
+                    None,
+                )
+                .await
+                .map_err(docFail)?;
+            Ok(Out::Data(res))
+        }
         Op::Events => {
             let (tx, rx) = mpsc::channel::<Bytes>(64);
             let mut sub = manager.eventBus().subscribe();
@@ -457,6 +613,7 @@ async fn openWorkspaceAttachment(
     ownerKey: String,
     workspaceId: &str,
     attachmentId: &str,
+    password: Option<String>,
 ) -> Result<Out, Fail> {
     if workspaceId.trim().is_empty() || workspaceId.len() > 128 {
         return Err(invalidField("source.workspaceId"));
@@ -489,7 +646,7 @@ async fn openWorkspaceAttachment(
                 attachmentKey: format!("{}:{}", workspaceId.trim(), attachmentId.trim()),
                 fileName,
                 bytes,
-                password: None,
+                password,
             },
             None,
         )
@@ -559,10 +716,120 @@ async fn openWorkspaceAttachment(
     _ownerKey: String,
     _workspaceId: &str,
     _attachmentId: &str,
+    _password: Option<String>,
 ) -> Result<Out, Fail> {
     Err(docFail(DocError::new(
         400,
         "UNSUPPORTED",
         "当前构建未启用协作空间附件会话",
+    )))
+}
+
+#[cfg(feature = "science")]
+async fn openSciencePaper(
+    control: &Arc<Control>,
+    caller: &Caller,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+    directory: &str,
+    slug: &str,
+    password: Option<String>,
+) -> Result<Out, Fail> {
+    let cleanSlug = slug.trim();
+    if cleanSlug.is_empty() || cleanSlug.len() > 96 {
+        return Err(invalidField("source.slug"));
+    }
+    coda_science::workspace::validateSlug(cleanSlug, "slug")
+        .map_err(|err| docFail(DocError::bad(err.to_string())))?;
+    let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
+    let rootForMeta = root.clone();
+    let slugOwned = cleanSlug.to_owned();
+    let meta = tokio::task::spawn_blocking(move || {
+        coda_science::workspace::readPaperMeta(&rootForMeta, &slugOwned)
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(|err| docFail(DocError::notFound(err.to_string())))?;
+
+    if let Some(rel) = meta.pdfRelPath.as_deref() {
+        files::pairedGuard::checkDocPath(
+            control.botsDir(),
+            control.dataDir(),
+            caller,
+            directory,
+            rel,
+            false,
+        )?;
+        let opened = manager
+            .openWorkspaceFile(
+                OpenWorkspaceInput {
+                    ownerKey,
+                    workspaceRoot: root,
+                    relPath: rel.to_owned(),
+                    readOnly: true,
+                    readOnlyReason: Some("科研文献 PDF 预览为只读模式".to_owned()),
+                    password,
+                },
+                None,
+            )
+            .await
+            .map_err(docFail)?;
+        return toOut(&opened);
+    }
+
+    if let Some(extPath) = meta.externalPdfPath.as_deref() {
+        if !(caller.localOwner && matches!(caller.source, RequestSource::Local)) {
+            return Err(docFail(DocError::forbidden(
+                "外部 PDF 附件仅限桌面本机访问",
+            )));
+        }
+        let pathBuf = PathBuf::from(extPath.trim());
+        if !pathBuf.is_absolute()
+            || pathBuf
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_none_or(|e| !e.eq_ignore_ascii_case("pdf"))
+        {
+            return Err(docFail(DocError::forbidden("外部 PDF 附件路径无效")));
+        }
+        let fileName = pathBuf
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("paper.pdf")
+            .to_owned();
+        let opened = manager
+            .openReadOnlyPath(
+                coda_docs::session::OpenReadOnlyPathInput {
+                    ownerKey,
+                    sourceKey: format!("science:{}:{cleanSlug}", root.to_string_lossy()),
+                    filePath: pathBuf,
+                    fileName,
+                    readOnlyReason: Some("外部文献 PDF 为只读模式".to_owned()),
+                    password,
+                },
+                None,
+            )
+            .await
+            .map_err(docFail)?;
+        return toOut(&opened);
+    }
+
+    Err(docFail(DocError::notFound("该文献暂无可用的 PDF 文件")))
+}
+
+#[cfg(not(feature = "science"))]
+async fn openSciencePaper(
+    _control: &Arc<Control>,
+    _caller: &Caller,
+    _manager: &Arc<coda_docs::session::DocSessionManager>,
+    _ownerKey: String,
+    _directory: &str,
+    _slug: &str,
+    _password: Option<String>,
+) -> Result<Out, Fail> {
+    Err(docFail(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "当前构建未启用科研文献 PDF 会话",
     )))
 }

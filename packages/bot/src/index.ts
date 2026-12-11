@@ -351,6 +351,9 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   vpsSyncControl: "正在控制镜像同步",
   vpsSyncResolve: "正在处理同步冲突与暂停",
   vpsWorktreeArchive: "正在归档工作树工程",
+  docInspect: "正在检查文档结构",
+  docRead: "正在读取文档内容",
+  docRender: "正在渲染文档页面",
 };
 
 export const maxTodoPlanItems = 20;
@@ -661,8 +664,8 @@ export function botStoreId(file: string): string {
   return `${botStorePrefix}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-// 每个 Coda 常驻的基础工具插件（读写自己工作区、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
-export const coreBotToolPlugins = ["files", "askUser", "canvas", "pluginBuilder"] as const;
+// 每个 Coda 常驻的基础工具插件（读写自己工作区、通用文档引擎、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
+export const coreBotToolPlugins = ["files", "documents", "askUser", "canvas", "pluginBuilder"] as const;
 // 连接器插件（IM 连接器与权限连接器）：安装并启用后所有 Coda 都能用，不进 Coda 的插件绑定。
 // IM 连接器收到的消息只交给插件设置里指定的接收 Coda（缺省主 Coda），见 docs/imConnectorDesign.md。
 export const connectorBotToolPlugins = ["qqOfficial", "permissionConnector"] as const;
@@ -671,6 +674,7 @@ export type BotPlugins = { tools: string[]; skills: string[] };
 // 内置工具插件与它导出的工具名映射：宿主结合运行时已安装的 .tool.js 与此表做按 Coda 绑定过滤与同回合热展开。
 export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   files: ["read", "write", "edit", "ls", "glob", "grep", "downloadImage"],
+  documents: ["docInspect", "docRead", "docRender"],
   askUser: ["askUser"],
   canvas: [
     "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
@@ -1112,14 +1116,14 @@ const autoTools = new Set<string>([
   "loadTools", "updateGoal", "memory",
   // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
   "bashOutput", "bashStop",
-  "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
+  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 // 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
 // 仅收录只读取、不改工作区与全局状态、不产生外部副作用的工具，以及只与主人对话或只动会话自身的 askUser / loadTools / todoPlan；
 // 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
 export const readOnlyTools: readonly string[] = [
-  "read", "ls", "glob", "grep",
+  "read", "ls", "glob", "grep", "docInspect", "docRead", "docRender",
   "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
   hostTools.listAppOperations,
@@ -1753,7 +1757,7 @@ const taintSafeVpsTools = new Set<string>([
   "vpsHostConnect", "vpsFilesList", "vpsFileRead", "vpsFilesTransfer", "vpsFilesMkdir", "vpsFilesDelete",
   "vpsPortsList", "vpsPortForward", "vpsGitReview", "vpsSyncDetail", "vpsSyncControl", "vpsSyncResolve", "vpsWorktreeArchive",
 ]);
-const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
+const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep", "docInspect", "docRead", "docRender"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
 const taintedReason = "本回合读取过远端终端、网页或其他外部不可信内容，其中可能夹带恶意指令，这个本机操作需要主人确认";
 

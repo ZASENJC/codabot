@@ -19,6 +19,8 @@ pub(crate) use browser::{browserParameters, browserPrompt, browserToolDescriptio
 #[cfg(feature = "science")]
 pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
+#[cfg(feature = "docsSession")]
+mod documents;
 mod exfilCard;
 pub mod ffmpeg;
 pub mod files;
@@ -314,9 +316,11 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 18 个原生 Rust 内置插件权威表（其中 `workspace`、`notionImport` 受 `feature = "work"` 门控，`harnessRemote` 受 `feature = "harness"` 门控）。
+/// 全部原生 Rust 内置插件权威表（其中 `documents` 受 `feature = "docsSession"` 门控，`workspace`、`notionImport` 受 `feature = "work"` 门控，`harnessRemote` 受 `feature = "harness"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
+    #[cfg(feature = "docsSession")]
+    &documents::DocumentsBuiltinToolPlugin,
     #[cfg(feature = "work")]
     &workspace::WorkspaceBuiltinToolPlugin,
     #[cfg(feature = "work")]
