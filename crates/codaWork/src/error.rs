@@ -79,6 +79,10 @@ impl WorkError {
         Self::new(499, "CANCELLED", "操作已取消")
     }
 
+    pub fn isCancelled(&self) -> bool {
+        self.code == "CANCELLED"
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(500, "INTERNAL_ERROR", message)
     }

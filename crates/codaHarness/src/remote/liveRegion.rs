@@ -992,8 +992,19 @@ fn commonPrefixChars(a: &str, b: &str) -> usize {
     a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
 }
 
+fn isClippedContinuation(prev: &str, next: &str) -> bool {
+    let Some(rest) = next.strip_prefix('…') else {
+        return false;
+    };
+    let anchor: String = rest.chars().take(64).collect();
+    anchor.trim().chars().count() >= 16 && prev.contains(anchor.as_str())
+}
+
 fn isSameTextBlock(prev: &str, next: &str) -> bool {
     if prev == next || next.starts_with(prev) || prev.starts_with(next) {
+        return true;
+    }
+    if isClippedContinuation(prev, next) {
         return true;
     }
     let fpPrev = textFingerprint(prev);
@@ -1026,11 +1037,25 @@ fn stitchScrolled(prev: &str, next: &str) -> Option<String> {
             continue;
         }
         for i in (searchStart..prevLines.len()).rev() {
+            if win == 1 {
+                let atPrevEnd = i + 1 == prevLines.len();
+                let splitPrevEnd = nextSlice.len() >= 2
+                    && i + 2 == prevLines.len()
+                    && !prevLines[i + 1].trim().is_empty()
+                    && nextSlice[1].starts_with(prevLines[i + 1]);
+                if !atPrevEnd && !splitPrevEnd {
+                    continue;
+                }
+            }
             if i + win <= prevLines.len() && &prevLines[i..i + win] == needle {
                 let mut combined = Vec::with_capacity(i + nextSlice.len());
                 combined.extend_from_slice(&prevLines[..i]);
                 combined.extend_from_slice(nextSlice);
-                return Some(clipTail(combined.join("\n")));
+                let joined = combined.join("\n");
+                if joined.len() < prev.len() {
+                    continue;
+                }
+                return Some(clipTail(joined));
             }
         }
     }
@@ -1046,7 +1071,11 @@ fn stitchScrolled(prev: &str, next: &str) -> Option<String> {
                 let mut combined = Vec::with_capacity(i + nextSlice.len());
                 combined.extend_from_slice(&prevLines[..=i]);
                 combined.extend_from_slice(&nextSlice[1..]);
-                return Some(clipTail(combined.join("\n")));
+                let joined = combined.join("\n");
+                if joined.len() < prev.len() {
+                    continue;
+                }
+                return Some(clipTail(joined));
             }
         }
     }
@@ -1203,14 +1232,18 @@ impl LiveStabilizer {
                     }
                 }
                 Some(prev) => {
-                    let candidate = if extracted.scrolledTop {
-                        stitchScrolled(&prev, &rawText).unwrap_or(rawText)
+                    let (candidate, stitched) = if extracted.scrolledTop {
+                        match stitchScrolled(&prev, &rawText) {
+                            Some(s) => (s, true),
+                            None => (rawText, false),
+                        }
                     } else {
-                        rawText
+                        (rawText, false)
                     };
-                    let sameBlock = isSameTextBlock(&prev, &candidate);
+                    let clippedGrowth = isClippedContinuation(&prev, &candidate);
+                    let sameBlock = stitched || clippedGrowth || isSameTextBlock(&prev, &candidate);
                     let minorShrink = prev.len().saturating_sub(candidate.len()) <= 4;
-                    if sameBlock && (candidate.len() >= prev.len() || minorShrink) {
+                    if sameBlock && (stitched || clippedGrowth || candidate.len() >= prev.len() || minorShrink) {
                         self.stableText = Some(candidate.clone());
                         self.pending = None;
                         if let Some(slot) = live.as_mut() {

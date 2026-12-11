@@ -217,9 +217,21 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
+struct ActiveCancelGuard<'a> {
+    activeCancels: &'a Mutex<HashMap<String, CancellationToken>>,
+    key: String,
+}
+
+impl Drop for ActiveCancelGuard<'_> {
+    fn drop(&mut self) {
+        self.activeCancels.lock().remove(&self.key);
+    }
+}
+
 pub struct NotionImporter {
     remote: RemoteWorkspaceClient,
     sessions: Mutex<HashMap<String, NotionSessionEntry>>,
+    activeCancels: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl NotionImporter {
@@ -227,6 +239,7 @@ impl NotionImporter {
         Self {
             remote,
             sessions: Mutex::new(HashMap::new()),
+            activeCancels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -258,12 +271,24 @@ impl NotionImporter {
 
     pub fn abortSession(&self, sessionId: &str) -> bool {
         self.purgeAndEnforceCap();
-        self.sessions.lock().remove(sessionId).is_some()
+        let removedIdle = self.sessions.lock().remove(sessionId).is_some();
+        let cancelledActive = if let Some(tok) = self.activeCancels.lock().remove(sessionId) {
+            tok.cancel();
+            true
+        } else {
+            false
+        };
+        removedIdle || cancelledActive
     }
 
-    /// 停用插件时立即清空并擦除全部内存导入会话与 Notion 令牌。
+    /// 停用插件时立即清空并擦除全部内存导入会话与 Notion 令牌，并中止所有在途导入/连接任务。
     pub fn clearAllSessions(&self) {
         self.sessions.lock().clear();
+        let active: Vec<CancellationToken> =
+            self.activeCancels.lock().drain().map(|(_, t)| t).collect();
+        for tok in active {
+            tok.cancel();
+        }
     }
 
     /// 轨道 A：验证 Notion Integration Token 并扫描可访问的页面与数据库，返回预览树（凭据仅驻留本机内存）。
@@ -285,9 +310,21 @@ impl NotionImporter {
         }
         let cleanToken = Zeroizing::new(trimmed.to_owned());
         let apiBase = resolveNotionApiBase();
+        let connectKey = format!("connect:{}", Self::generateSessionId()?);
+        let runCancel = cancel.child_token();
+        self.activeCancels
+            .lock()
+            .insert(connectKey.clone(), runCancel.clone());
+        let _cancelGuard = ActiveCancelGuard {
+            activeCancels: &self.activeCancels,
+            key: connectKey,
+        };
 
         let discovery =
-            discoverNotionApiWorkspace(&self.remote, &apiBase, &cleanToken, cancel).await?;
+            discoverNotionApiWorkspace(&self.remote, &apiBase, &cleanToken, &runCancel).await?;
+        if runCancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         let previewItems = buildApiPreviewItems(&discovery.items);
         let sessionId = Self::generateSessionId()?;
         let now = Instant::now();
@@ -384,9 +421,17 @@ impl NotionImporter {
             sessionId: req.sessionId.clone(),
             active: true,
         };
+        let runCancel = cancel.child_token();
+        self.activeCancels
+            .lock()
+            .insert(req.sessionId.clone(), runCancel.clone());
+        let _cancelGuard = ActiveCancelGuard {
+            activeCancels: &self.activeCancels,
+            key: req.sessionId.clone(),
+        };
 
         // 前置校验（失败时不销毁会话，前端可修改分区/选项后直接重试）
-        let overview = adapter.getOverview(&req.workspaceId, cancel).await?;
+        let overview = adapter.getOverview(&req.workspaceId, &runCancel).await?;
         if overview.workspace.offlineReadOnly {
             return Err(WorkError::unavailable(
                 "当前在线空间处于离线只读缓存模式，网络恢复后才可导入",
@@ -425,13 +470,13 @@ impl NotionImporter {
             req.spaceId.as_deref(),
             req.newSpaceName.as_deref(),
             req.newSpaceKind.as_deref(),
-            cancel,
+            &runCancel,
         )
         .await?;
 
         // 严格按目标分区读取现有文档与 TODO 建立去重索引，避免跨分区覆盖或跨分区父子挂载
         let existingDocs = adapter
-            .listDocs(&req.workspaceId, Some(&targetSpaceId), None, cancel)
+            .listDocs(&req.workspaceId, Some(&targetSpaceId), None, &runCancel)
             .await?;
         let existingTodos = adapter
             .listTodos(
@@ -440,7 +485,7 @@ impl NotionImporter {
                 None,
                 None,
                 None,
-                cancel,
+                &runCancel,
             )
             .await?;
 
@@ -467,6 +512,9 @@ impl NotionImporter {
         }
 
         // 所有前置校验通过，正式取出并消费会话（结束后凭据/缓存字节立即释放并清零）
+        if runCancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         let session = self
             .sessions
             .lock()
@@ -514,10 +562,10 @@ impl NotionImporter {
 
         match session.payload {
             NotionSessionPayload::Api(apiState) => {
-                runApiImport(&self.remote, &apiState, &selectionMap, &mut ctx, cancel).await?;
+                runApiImport(&self.remote, &apiState, &selectionMap, &mut ctx, &runCancel).await?;
             }
             NotionSessionPayload::Zip(parsedZip) => {
-                runZipImport(&parsedZip, &selectionMap, &mut ctx, cancel).await?;
+                runZipImport(&parsedZip, &selectionMap, &mut ctx, &runCancel).await?;
             }
         }
 
@@ -693,7 +741,7 @@ impl<'a> ImportRunContext<'a> {
         meta: serde_json::Value,
         changeSummary: &str,
         cancel: &CancellationToken,
-    ) {
+    ) -> WorkResult<()> {
         match self
             .adapter
             .updateDoc(
@@ -725,8 +773,12 @@ impl<'a> ImportRunContext<'a> {
                 }
                 self.recordFirstDoc(&saved.id);
                 self.recordDocStat(docType, isCreated);
+                Ok(())
             }
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 if isCreated {
                     self.cleanupFailedPlaceholder(docId, expectedRev, cancel)
                         .await;
@@ -735,6 +787,7 @@ impl<'a> ImportRunContext<'a> {
                     "写入文档「{title}」失败（{}），已跳过此篇并继续其余导入",
                     err.message
                 ));
+                Ok(())
             }
         }
     }
@@ -776,8 +829,11 @@ async fn uploadPendingRemoteAttachments(
     mut markdown: String,
     pendingUploads: Vec<PendingRemoteAttachment>,
     cancel: &CancellationToken,
-) -> String {
+) -> WorkResult<String> {
     for att in pendingUploads {
+        if cancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         match ctx
             .adapter
             .saveAttachment(
@@ -798,6 +854,9 @@ async fn uploadPendingRemoteAttachments(
                 ctx.result.attachmentsUploaded += 1;
             }
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 ctx.result.warnings.push(format!(
                     "保存页面「{title}」附件「{}」失败：{}",
                     att.fileName, err.message
@@ -812,7 +871,7 @@ async fn uploadPendingRemoteAttachments(
             }
         }
     }
-    markdown
+    Ok(markdown)
 }
 
 // ============================================================================
@@ -831,6 +890,9 @@ async fn runApiImport(
     let mut pageLinkMap: HashMap<String, (String, String)> = HashMap::new();
 
     for item in &state.items {
+        if cancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         let defaultTarget = if item.isDatabase && item.suggestedTodo {
             NotionImportTarget::Todo
         } else {
@@ -910,6 +972,9 @@ async fn runApiImport(
                 );
             }
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 ctx.result.warnings.push(format!(
                     "创建文档「{}」失败（{}），已跳过",
                     item.title, err.message
@@ -948,6 +1013,9 @@ async fn runApiImport(
         {
             Ok(pair) => pair,
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 ctx.result.warnings.push(format!(
                     "读取 Notion 数据库「{}」失败：{}",
                     item.title, err.message
@@ -961,6 +1029,9 @@ async fn runApiImport(
 
         if target == NotionImportTarget::Todo {
             for row in rows {
+                if cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 let key = row.title.trim().to_ascii_lowercase();
                 let matchedExisting = if !key.is_empty()
                     && !ctx.consumedExistingTodoKeys.contains(&key)
@@ -993,9 +1064,13 @@ async fn runApiImport(
                         warnings: &mut ctx.result.warnings,
                         visitedBlocks: HashSet::new(),
                     };
-                    renderBlocksToMarkdown(&mut renderCtx, &row.pageId, 0, cancel)
-                        .await
-                        .unwrap_or_default()
+                    match renderBlocksToMarkdown(&mut renderCtx, &row.pageId, 0, cancel).await {
+                        Ok(md) => md,
+                        Err(err) if err.isCancelled() || cancel.is_cancelled() => {
+                            return Err(WorkError::cancelled());
+                        }
+                        Err(_) => String::new(),
+                    }
                 };
                 let bodyMd = truncateTodoBodyMd(&rawBody, &mut ctx.result.warnings, &row.title);
 
@@ -1049,6 +1124,9 @@ async fn runApiImport(
                         }
                     }
                     Err(err) => {
+                        if err.isCancelled() || cancel.is_cancelled() {
+                            return Err(WorkError::cancelled());
+                        }
                         ctx.result.warnings.push(format!(
                             "写入 TODO「{}」失败：{}",
                             row.title, err.message
@@ -1108,6 +1186,9 @@ async fn runApiImport(
                 match renderBlocksToMarkdown(&mut renderCtx, &row.pageId, 0, cancel).await {
                     Ok(md) => md,
                     Err(err) => {
+                        if err.isCancelled() || cancel.is_cancelled() {
+                            return Err(WorkError::cancelled());
+                        }
                         ctx.result.warnings.push(format!(
                             "拉取数据库行页面「{}」正文失败：{}",
                             row.title, err.message
@@ -1139,7 +1220,7 @@ async fn runApiImport(
                     pendingUploads,
                     cancel,
                 )
-                .await;
+                .await?;
                 let bounded = truncateContentMd(&finalMd, &mut ctx.result.warnings, &row.title);
                 let link = buildDocDeepLink(ctx.workspaceId, &existing.id, &existing.docType);
                 pageLinkMap.insert(row.notionId.clone(), (row.title.clone(), link.clone()));
@@ -1155,7 +1236,7 @@ async fn runApiImport(
                     "Notion API 同步更新",
                     cancel,
                 )
-                .await;
+                .await?;
             } else {
                 let pendingMeta = buildPendingNotionDocMeta("api", Some(&row.notionId));
                 match ctx
@@ -1185,7 +1266,7 @@ async fn runApiImport(
                             pendingUploads,
                             cancel,
                         )
-                        .await;
+                        .await?;
                         let bounded =
                             truncateContentMd(&finalMd, &mut ctx.result.warnings, &row.title);
                         let link =
@@ -1204,9 +1285,12 @@ async fn runApiImport(
                             "Notion API 导入",
                             cancel,
                         )
-                        .await;
+                        .await?;
                     }
                     Err(err) => {
+                        if err.isCancelled() || cancel.is_cancelled() {
+                            return Err(WorkError::cancelled());
+                        }
                         ctx.result.warnings.push(format!(
                             "创建数据库行子文档「{}」失败：{}",
                             row.title, err.message
@@ -1258,7 +1342,7 @@ async fn runApiImport(
             if isCreated { "Notion API 导入" } else { "Notion API 同步更新" },
             cancel,
         )
-        .await;
+        .await?;
     }
 
     // 阶段 3：拉取普通页面正文、上传附件并写入最终 Markdown
@@ -1300,6 +1384,9 @@ async fn runApiImport(
             match renderBlocksToMarkdown(&mut renderCtx, &item.rawObjectId, 0, cancel).await {
                 Ok(md) => md,
                 Err(err) => {
+                    if err.isCancelled() || cancel.is_cancelled() {
+                        return Err(WorkError::cancelled());
+                    }
                     ctx.result.warnings.push(format!(
                         "拉取页面「{}」正文块失败：{}",
                         item.title, err.message
@@ -1320,7 +1407,7 @@ async fn runApiImport(
             pendingUploads,
             cancel,
         )
-        .await;
+        .await?;
         let boundedMd = truncateContentMd(&finalMd, &mut ctx.result.warnings, &item.title);
         let meta = buildNotionDocMeta(
             "api",
@@ -1340,7 +1427,7 @@ async fn runApiImport(
             if isCreated { "Notion API 导入" } else { "Notion API 同步更新" },
             cancel,
         )
-        .await;
+        .await?;
     }
 
     Ok(())
@@ -1361,6 +1448,9 @@ async fn runZipImport(
     let mut zipPathToLink: HashMap<String, (String, String)> = HashMap::new();
 
     for item in &parsed.items {
+        if cancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         let defaultTarget = if item.isDatabase && item.suggestedTodo {
             NotionImportTarget::Todo
         } else {
@@ -1441,6 +1531,9 @@ async fn runZipImport(
                 );
             }
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 ctx.result.warnings.push(format!(
                     "创建文档「{}」失败（{}），已跳过",
                     item.title, err.message
@@ -1488,6 +1581,9 @@ async fn runZipImport(
         // 处理数据库行子文档（同样遵守 duplicatePolicy，避免重复导入复制全部行页面）
         let mut rowDocLinks: HashMap<String, String> = HashMap::new();
         for rowPage in &item.rowPages {
+            if cancel.is_cancelled() {
+                return Err(WorkError::cancelled());
+            }
             if rowPage.bodyMd.trim().is_empty() {
                 continue;
             }
@@ -1536,7 +1632,7 @@ async fn runZipImport(
                     "Notion ZIP 同步更新",
                     cancel,
                 )
-                .await;
+                .await?;
             } else {
                 let pendingMeta = buildPendingNotionDocMeta("zip", rowPage.notionId.as_deref());
                 match ctx
@@ -1586,9 +1682,12 @@ async fn runZipImport(
                             "Notion ZIP 导入",
                             cancel,
                         )
-                        .await;
+                        .await?;
                     }
                     Err(err) => {
+                        if err.isCancelled() || cancel.is_cancelled() {
+                            return Err(WorkError::cancelled());
+                        }
                         ctx.result.warnings.push(format!(
                             "创建数据库行子文档「{}」失败：{}",
                             rowPage.title, err.message
@@ -1624,7 +1723,7 @@ async fn runZipImport(
             if isCreated { "Notion ZIP 导入" } else { "Notion ZIP 同步更新" },
             cancel,
         )
-        .await;
+        .await?;
     }
 
     // 阶段 3：写入普通 Markdown 页面正文并提取图片/附件
@@ -1674,7 +1773,7 @@ async fn runZipImport(
             if isCreated { "Notion ZIP 导入" } else { "Notion ZIP 同步更新" },
             cancel,
         )
-        .await;
+        .await?;
     }
 
     Ok(())
@@ -1695,6 +1794,9 @@ async fn importZipDatabaseAsTodos(
     }
 
     for row in &item.csvRows {
+        if cancel.is_cancelled() {
+            return Err(WorkError::cancelled());
+        }
         let rawTitle = row
             .get(cols.titleIdx)
             .map(String::as_str)
@@ -1809,6 +1911,9 @@ async fn importZipDatabaseAsTodos(
                 }
             }
             Err(err) => {
+                if err.isCancelled() || cancel.is_cancelled() {
+                    return Err(WorkError::cancelled());
+                }
                 ctx.result.warnings.push(format!(
                     "写入 TODO「{title}」失败：{}",
                     err.message
@@ -2016,6 +2121,9 @@ async fn rewriteMarkdownLine(
                             continue;
                         }
                         Err(err) => {
+                            if err.isCancelled() || cancel.is_cancelled() {
+                                return Err(WorkError::cancelled());
+                            }
                             ctx.result.warnings.push(format!(
                                 "上传 ZIP 附件「{safeName}」失败：{}",
                                 err.message

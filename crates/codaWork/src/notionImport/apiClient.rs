@@ -1128,6 +1128,9 @@ pub fn renderBlocksToMarkdown<'a, 'b>(
         let mut numberedIndex = 0usize;
 
         for block in blocks {
+            if cancel.is_cancelled() {
+                return Err(WorkError::cancelled());
+            }
             if isTrashed(&block) {
                 continue;
             }
@@ -1370,20 +1373,15 @@ pub fn renderBlocksToMarkdown<'a, 'b>(
                             let fetchLimit = maxNotionAttachmentBytes.min(remainingPageBudget);
                             match ctx
                                 .remote
-                                .sendRawDetailed(
-                                    Method::GET,
+                                .downloadPublicResource(
                                     url,
-                                    None,
-                                    None,
-                                    None,
-                                    &[],
                                     apiRequestTimeout,
                                     fetchLimit,
                                     cancel,
                                 )
                                 .await
                             {
-                                Ok((status, bytes, _, ct)) if (200..300).contains(&status) => {
+                                Ok((status, bytes, ct)) if (200..300).contains(&status) => {
                                     if let Some((safeName, safeMime)) =
                                         classifySafeAttachment(&fileNameHint, ct.as_deref(), &bytes)
                                     {
@@ -1415,12 +1413,15 @@ pub fn renderBlocksToMarkdown<'a, 'b>(
                                         ));
                                     }
                                 }
-                                Ok((status, _, _, _)) => {
+                                Ok((status, _, _)) => {
                                     ctx.warnings.push(format!(
                                         "下载 Notion 附件「{label}」失败（HTTP {status}），已保留链接降级"
                                     ));
                                 }
                                 Err(err) => {
+                                    if err.isCancelled() || cancel.is_cancelled() {
+                                        return Err(WorkError::cancelled());
+                                    }
                                     ctx.warnings.push(format!(
                                         "下载 Notion 附件「{label}」失败（{}），已保留链接降级",
                                         err.message
@@ -1519,12 +1520,15 @@ pub fn renderBlocksToMarkdown<'a, 'b>(
                         .and_then(|s| s.get("block_id"))
                         .and_then(Value::as_str)
                         .unwrap_or(bId);
-                    if !sourceId.is_empty()
-                        && let Ok(sub) =
-                            renderBlocksToMarkdown(ctx, sourceId, depth + 1, cancel).await
-                        && !sub.is_empty()
-                    {
-                        out.push(sub);
+                    if !sourceId.is_empty() {
+                        match renderBlocksToMarkdown(ctx, sourceId, depth + 1, cancel).await {
+                            Ok(sub) if !sub.is_empty() => out.push(sub),
+                            Ok(_) => {}
+                            Err(err) if err.isCancelled() || cancel.is_cancelled() => {
+                                return Err(WorkError::cancelled());
+                            }
+                            Err(_) => {}
+                        }
                     }
                 }
                 "table_of_contents" | "breadcrumb" | "unsupported" => {}

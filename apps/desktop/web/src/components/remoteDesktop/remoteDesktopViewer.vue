@@ -2087,6 +2087,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     pc.oniceconnectionstatechange = () => {
       if (generation !== runGeneration || peerConnection !== pc) return;
       stats.iceState = pc.iceConnectionState;
+      if (iceRestartInFlight && !remoteDescriptionSet) return;
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
         if (!remoteDescriptionSet) return;
         clearIceRestartTimer();

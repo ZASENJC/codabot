@@ -663,8 +663,10 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
 
 /** 比较用的规范化文本：剥离 Markdown 链接目标、列表/表格装饰符与空白（实时块与会话记录对齐，§5.3）。 */
 export function normalizeText(value: string): string {
-  return value
-    .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+  const unlinked = value.includes("](")
+    ? value.replace(/\[([^[\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    : value;
+  return unlinked
     .replace(/[`*_#>~|[\]()\-•◦▪▫●⏺◆◇▸▹‣⁃─━│┃┌┐└┘├┤┬┴┼╭╮╰╯╌┄═]/g, "")
     .replace(/\s+/g, "");
 }
@@ -693,6 +695,48 @@ function toolCommandOf(args: unknown): string {
   return text(obj.command) || text(obj.CommandLine) || text(obj.commandLine) || text(obj.cmd) || text(obj.script);
 }
 
+function toolTargetHint(args: unknown): string {
+  const obj = record(args);
+  return (
+    text(obj.command)
+    || text(obj.CommandLine)
+    || text(obj.commandLine)
+    || text(obj.cmd)
+    || text(obj.script)
+    || text(obj.file_path)
+    || text(obj.filePath)
+    || text(obj.path)
+    || text(obj.pattern)
+    || text(obj.url)
+    || text(obj.query)
+  );
+}
+
+function toolFamilyMatches(prefix: string, itemName: string): boolean {
+  return (
+    !prefix
+    || !itemName
+    || prefix === itemName
+    || (prefix === "update" && itemName === "edit")
+    || (prefix === "search" && (itemName === "grep" || itemName === "glob"))
+  );
+}
+
+function matchesToolHint(itemHint: string, probe: string): boolean {
+  if (itemHint.length < 4 || probe.length < 4) return false;
+  if (itemHint === probe || itemHint.endsWith(`/${probe}`) || itemHint.endsWith(`\\${probe}`)) {
+    return true;
+  }
+  const hasLeadingEllipsis = probe.startsWith("…") || probe.startsWith("...");
+  const hasTrailingEllipsis = probe.endsWith("…") || probe.endsWith("...");
+  if (!hasLeadingEllipsis && !hasTrailingEllipsis) return false;
+  const core = probe.replace(/^(?:…|\.\.\.)+/, "").replace(/(?:…|\.\.\.)+$/, "").trim();
+  if (core.length < 6) return false;
+  if (hasLeadingEllipsis && hasTrailingEllipsis) return itemHint.includes(core);
+  if (hasLeadingEllipsis) return itemHint.endsWith(core);
+  return itemHint.startsWith(core) || itemHint.includes(core);
+}
+
 /** 当前回合的会话记录里已有同源已完成工具时，不再因终端屏幕残留的 `⎿` 伪造运行中 `live:tool`，避免步骤数来回跳闪。 */
 export function isLiveToolSettled(
   tool: { title: string; lines: readonly string[] },
@@ -714,22 +758,27 @@ export function isLiveToolSettled(
   const titleNorm = normalizeToolSnippet(tool.title);
   const firstLineNorm = tool.lines.map(normalizeToolSnippet).find(Boolean) ?? "";
   if (!titleNorm && !firstLineNorm) return true;
+  const parenMatch = titleNorm.match(/^([a-z0-9_.-]+)\((.+)\)$/);
+  const toolPrefix = parenMatch?.[1] ?? "";
+  const innerArg = parenMatch?.[2]?.trim() ?? "";
   return settled.some(item => {
     const itemTitle = normalizeToolSnippet(item.title || "");
     const itemName = normalizeToolSnippet(item.name || "");
+    const hasSpecificTitle = Boolean(itemTitle && itemTitle !== itemName);
     const itemCmd = normalizeToolSnippet(toolCommandOf(item.args));
+    const itemHint = normalizeToolSnippet(toolTargetHint(item.args));
     const itemOutput = normalizeToolSnippet(item.output || "");
-    if (titleNorm.length >= 4 && (
-      itemTitle === titleNorm
-      || itemName === titleNorm
-      || (itemTitle && (itemTitle.includes(titleNorm) || titleNorm.includes(itemTitle)))
-      || (itemCmd && (itemCmd.includes(titleNorm) || titleNorm.includes(itemCmd)))
-    )) {
+    if (
+      (hasSpecificTitle && titleNorm.length >= 4 && itemTitle === titleNorm)
+      || (hasSpecificTitle && itemTitle.length >= 8 && titleNorm.length >= 6 && (itemTitle.includes(titleNorm) || titleNorm.includes(itemTitle)))
+      || (innerArg && toolFamilyMatches(toolPrefix, itemName) && matchesToolHint(itemHint, innerArg))
+      || (!innerArg && titleNorm.length >= 8 && itemCmd.length >= 8 && matchesToolHint(itemCmd, titleNorm))
+    ) {
       return true;
     }
-    if (firstLineNorm.length >= 6 && (
-      (itemCmd && (itemCmd.includes(firstLineNorm) || firstLineNorm.includes(itemCmd)))
-      || (itemOutput && itemOutput.includes(firstLineNorm))
+    if (firstLineNorm.length >= 12 && (
+      (itemCmd.length >= 12 && matchesToolHint(itemCmd, firstLineNorm))
+      || (toolFamilyMatches(toolPrefix, itemName) && itemOutput.length >= 12 && itemOutput.includes(firstLineNorm))
     )) {
       return true;
     }
