@@ -1,218 +1,203 @@
-# Coda 通用文档引擎底座与全仓读取统一（D0）设计
+# Coda 通用文档引擎底座设计（D0a–D0c 与文字渲染底座）
 
-> 状态（2026-12-11）：立项设计定稿，尚未开始实施（D0 规划中）。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责定义 `crates/codaDocs` 六大纯 Rust 公共底座、全仓读取断层修复、统一 `/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
-> 权威边界：全局架构、五端矩阵、自研与许可红线服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；视觉与触控交互服从 [`docs/designSystem.md`](./designSystem.md)。
+> 状态（2026-12-11）：立项设计定稿（同日审核修订：依赖改为白名单 crate + 内部接口隔离，测试移出仓库，D0 拆为 D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，文字与渲染底座改随 D1 建立，移动端后续适配），尚未开始实施。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责 `crates/codaDocs` 的公共底座、全仓读取修复、`/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
+> 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---
 
-## 1. D0 目标定位与核心决策
+## 1. 范围与核心决策
 
-D0 是整个 `codaDocs` 系列的基建阶段，完成后即便尚未进入具体格式编辑器（D1–D4），全仓立刻获得三项高价值收益：
+### 1.1 阶段划分
 
-1. 建立独立纯 Rust crate `crates/codaDocs` 与五端可交叉编译的六大公共引擎底座；
-2. 一次性修补当前全仓 Office/PDF 读取断层（`files.read`、协作空间 `workspaceAttachmentRead`、`/api/ai/generate`、`codaScience` 统一共用）；
-3. 跑通 `/api/docs/*` 会话/二进制 Tile 传输协议与 `@coda/doc-editors` 五端前端底座（手势视口核 + `DocTransport`）。
+| 阶段 | 交付 | 本文章节 |
+| --- | --- | --- |
+| **D0a 读取修复** | `docExtract.rs` 下沉为 `crates/codaDocs`（`read` feature）；接 `files.read` 与 `workspaceAttachmentRead`；改正附件提示词与工具说明；Science 进程内的 PDF / `.doc` 解析改走抽取子进程 | §4 |
+| **D0b 画布 `fileNode` 基础版** | 画布接受四类文档拖放，生成带图标、文件名、大小与 `FILE` 输出的节点 | §5 |
+| **D0c 会话与写回骨架** | `container` / `ooxml` / `session` / `sandbox`、`coda-core` 流式原子写入、会话子进程协议、`/api/docs/*` 最小集与事件流、`@coda/doc-editors` 的 `core` 与注入契约；以「改 OOXML 文档属性」打通端到端 | §3、§6、§7 |
+| **随 D1 建立** | `text` 与 `render` 底座（字体发现、整形、断行、光栅化、Tile 调度） | §8 |
 
-### 1.1 D0 关键决策（`CDC-D1` ～ `CDC-D10`）
+D0a 与 D0b 互不依赖，可并行；D0a 不依赖会话骨架，合入即修复线上读取缺陷。
+
+### 1.2 关键决策（`CDC-D1` ～ `CDC-D12`）
 
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
-| `CDC-D1` | ZIP 读写零重压缩策略 | 自研流式 ZIP/ZIP64 中央目录索引器与直通写出器（Passthrough Writer）：读取时按需定位并解压单一目标条目；写回时仅重新压缩已修改条目，未改条目直接按原压缩字节与 CRC32 拷贝进新包 |
-| `CDC-D2` | OOXML 壳层增量补丁 | Word / Excel / PPT 共用 `ooxml::patch` 节点级补丁管线：以原始 XML 字节区间 + 节点路径/ID 定位脏节点，未触碰的命名空间声明、扩展标记（`mc:AlternateContent`）、SmartArt、VBA 宏与未知元素原样保留 |
-| `CDC-D3` | 五端统一字体与整形 | 定义 `FontProvider` trait，Win / macOS / Linux / Android / iOS 五端分别实现只读系统字体表发现；叠加文档内嵌字体与轻量兜底策略；字形整形与断行全纯 Rust 实现，确保五端排版一致 |
-| `CDC-D4` | 纯 Rust SIMD 2D 光栅化 | `codaDocs::render` 以统一 `DisplayList` 为输入，采用纯 Rust SIMD CPU 软件光栅化 + 多线程 Tile（256×256 或 512×512）分块渲染与多级内存预算 LRU 缓存；不依赖 GPU 驱动或平台原生 PDF/图形库 |
-| `CDC-D5` | 桌面与移动双执行器 | 抽象 `DocExecutor`：桌面三端经受监督独立子进程 `--coda-doc-worker`（`BoundedWorkerAlloc` 512 MiB 硬熔断 + 30s 超时强杀）；Android / iOS 走进程内有界执行器（单并发、64–96 MiB 内存预算、`CancellationToken` 协作取消） |
-| `CDC-D6` | `files.read` 补齐与分页缓存 | `crates/codaRuntime/src/files/mod.rs` 的 `read` 遇到 21 种文档格式时走 `codaDocs::extract`，输出带页码/Sheet/幻灯片标记的结构化 Markdown 并支持 `offset`/`limit` 分页；按 `(canonicalPath, mtime, size)` 维护有界磁盘/内存短缓存（≤ 32 MiB），避免模型多次翻页重复解析 |
-| `CDC-D7` | 协作空间附件提取与污点 | `codaWork` 的 `workspaceAttachmentRead` 对 PDF 与 Office 二进制附件支持经 `codaDocs::extract` 按需返回正文片段（上限可控、带 `truncated` 与 `untrusted: true`），保持既有污点传播与外传保护 |
-| `CDC-D8` | 会话内存与并发上限 | 宿主维护全局 `DocSessionManager`：桌面最多 12 个活跃文档会话、总内存预算受限；移动端最多 2 个活跃会话（iOS 保守档 1 个）、切后台主动释放 Tile 缓存 |
-| `CDC-D9` | 二进制帧替代大 Base64 JSON | `/api/docs/tile` 与 `/api/docs/asset` 恒返原始二进制流（`image/webp` / `image/png` / 紧凑 RGBA 帧）；`/api/docs/readRange` 支持按 `Accept: application/octet-stream` 返回列式紧凑二进制帧 |
-| `CDC-D10` | `@coda/doc-editors` 宿主无关原则 | `packages/docEditors` 不导入任何 `apps/*`、不依赖特定路由或 Store；全部后端通信经 `DocTransport` 接口注入，视觉样式全部使用 `@coda/tokens` 变量，遵循 `docs/designSystem.md` 浅深双模式与 `narrowScreen`/`touchInput` 规范 |
+| `CDC-D1` | ZIP 读取与原样拷贝写回 | 基于 `zip` crate 读写，自研安全预检；未改条目用 `raw_copy_file` 原样拷贝压缩字节与 CRC32，只重新压缩改过的部件；大部件分块并行压缩 |
+| `CDC-D2` | OOXML 局部写回 | Word / Excel / PPT 共用 `ooxml::xmlPatch`：按原字节区间替换脏块，未触碰的字节原样保留；格式模块登记跨块结构并做配对检查，脏块内按属性三方合并，不能安全合并时整块降级为只读原样保留 |
+| `CDC-D3` | 会话与编辑模型 | 同一文件同一时刻一个会话；编辑操作只改内存会话，`sessionVersion` 单调递增；撤销重做以 Rust 会话操作日志为准；保存时才对磁盘版本做 CAS |
+| `CDC-D4` | 单一写者与 Agent 协同 | 人与 Agent 的改动都经 `DocSessionManager` 进入同一会话、串行执行并标明来源；会话文件并入现有「正在打开的文档」写保护；会话变化经 `/api/docs/events` 推送 |
+| `CDC-D5` | 隔离执行 | 一次性抽取沿用现有抽取子进程；可编辑或查看的会话一个会话一个子进程（常驻 ≤ 4，合计堆用量超过 1 GiB 挂起最久未用的会话）；按请求心跳看门狗；子进程崩溃后自动重开并重放操作日志 |
+| `CDC-D6` | 安全写回与原件备份 | `coda-core` 新增流式原子写入；首次覆写前按路径哈希备份原件，不自动淘汰；普通文件夹不建 `.coda/`，备份放应用数据目录 |
+| `CDC-D7` | `files.read` 读取文档 | 工具在 `spawn_blocking` 之前识别文档格式并等待抽取子进程，结果沿用现有行分页；抽取结果按 `(规范路径, 大小, mtime)` 进程内缓存（合计 ≤ 32 MiB，不落盘） |
+| `CDC-D8` | 协作空间附件读取 | `workspaceAttachmentRead` 对 PDF / Office 附件按需抽取正文，带 `truncated` 与 `untrusted: true`，保持既有污点传播 |
+| `CDC-D9` | Science 收口 | Science 在宿主进程内直接调用 `lopdf` / `pdf-inspector` / `anydoc` 的地方改为向抽取子进程发请求，`coda-science` 不再直接依赖这三个 crate |
+| `CDC-D10` | 二进制传输 | Tile 与媒体只走二进制流（RGBA / PNG / JPEG，不用有损 WebP）；`readRange` 可按 `Accept: application/octet-stream` 返回紧凑帧 |
+| `CDC-D11` | 前端包边界 | `@coda/doc-editors` 拆为宿主自带的 `viewer` 与随 Work 模块的编辑器子入口；不导入 `apps/*`；传输、视口信号、TipTap 与提示经 `DocHost` 注入；组合输入期间不触发跳格与提交 |
+| `CDC-D12` | 文字与渲染底座 | 随 D1 建立：`Rasterizer`（`vello_cpu`，备选 `tiny-skia`）、`Shaper`（`harfrust` + `skrifa`）、桌面三端 `FontProvider`；Tile 512×512，渲染与 Tile 缓存都在会话子进程内 |
 
 ---
 
-## 2. `crates/codaDocs` 目录结构与公开入口
+## 2. `crates/codaDocs` 目录结构与 feature
 
-目录与文件名严格遵循全仓小驼峰规则（单单词优先，多词小驼峰）：
+目录与文件名遵循全仓小驼峰规则；方括号为所属 feature 与首个阶段：
 
 ```text
 crates/codaDocs/
-├── Cargo.toml                   # 包名 coda-docs，登记于根 workspace
-├── readme.md                    # 职责、feature、常用检查命令
-├── benches/                     # criterion 性能基准（zip/xml/render/extract）
+├── Cargo.toml                 # 包名 coda-docs，登记于根 workspace
+├── readme.md                  # 职责、feature、依赖与 fork 说明、常用检查命令
 └── src/
-    ├── lib.rs                   # 公开入口、Format 枚举、Feature 门控导出
-    ├── error.rs                 # DocError（错误码、用户友好中文文案、HTTP 状态映射）
-    ├── format.rs                # 21+ 文档格式魔数与扩展名分类（对齐 documentFormats.ts）
-    ├── container/
+    ├── lib.rs                 # 公开入口与 feature 门控导出
+    ├── error.rs               # DocError（错误码、中文文案、HTTP 状态映射）
+    ├── format.rs              # 格式魔数与扩展名分类（对齐 documentFormats.ts）
+    ├── extract/               # [read · D0a] 由 docExtract.rs 迁入
+    │   ├── mod.rs             # 抽取入口、上限、并发信号量与进程内短缓存
+    │   ├── worker.rs          # --coda-doc-extract-worker 请求与应答
+    │   └── pdfProbe.rs        # Science 用的 PDF 检测、逐页文本层、DOI 线索
+    ├── container/             # [ooxml · D0c]
     │   ├── mod.rs
-    │   ├── zipReader.rs         # 流式 ZIP/ZIP64 中央目录索引、炸弹预检、按需单条目解压
-    │   ├── zipWriter.rs         # 增量直通拷贝写回器（未改条目零重压缩直通复制）
-    │   └── cfbf.rs              # OLE2/CFBF 复合文档只读解析（兼容 .doc/.xls/.ppt 嗅探与读取）
-    ├── ooxml/
+    │   ├── zipPackage.rs      # 安全预检、按需读取、原样拷贝写回、分块并行压缩
+    │   └── cfbf.rs            # OLE2 / CFBF 只读（基于 cfb），加密包探测
+    ├── ooxml/                 # [ooxml · D0c]
     │   ├── mod.rs
-    │   ├── opc.rs               # [Content_Types].xml、*.rels 关系解析与路径规范化（防路径穿越）
-    │   ├── xmlPatch.rs          # 流式 XML 扫描与字节区间级壳层增量补丁引擎
-    │   └── theme.rs             # DrawingML 主题色板（clrScheme）、tint/shade/lumMod 与 EMU 换算
-    ├── text/
+    │   ├── opc.rs             # [Content_Types].xml、*.rels、部件名规范化
+    │   ├── xmlPatch.rs        # 字节区间局部写回、跨块结构登记、属性三方合并
+    │   ├── docProps.rs        # docProps/core.xml 与 app.xml（D0c 端到端操作）
+    │   └── theme.rs           # DrawingML 主题色、字体方案与单位换算
+    ├── session/               # [session · D0c]
+    │   ├── mod.rs             # DocSession trait、会话状态
+    │   ├── manager.rs         # DocSessionManager：会话表、写者、挂起与恢复
+    │   ├── opLog.rs           # 操作日志、来源标记、撤销重做
+    │   ├── events.rs          # 会话事件
+    │   ├── safeWrite.rs       # 保存：租约、写锁、CAS、流式原子写入
+    │   └── backup.rs          # 原件备份
+    ├── sandbox/               # [desktopWorker · D0c]
     │   ├── mod.rs
-    │   ├── fontProvider.rs      # 五端统一系统字体发现、内嵌字体注册与字形缓存
-    │   ├── shaping.rs           # 纯 Rust 字形整形、回退链与度量计算
-    │   └── layout.rs            # Unicode 断行、Bidi 重排与 CJK 避头尾排版原语
-    ├── render/
-    │   ├── mod.rs
-    │   ├── displayList.rs       # 平台无关矢量绘制指令集（路径/文本/图像/裁剪/混合）
-    │   ├── rasterizer.rs        # 纯 Rust SIMD CPU 2D 光栅化器（支持抗锯齿与常见 BlendMode）
-    │   └── tileCache.rs         # 多线程 Tile 调度池与按字节预算淘汰的 LRU 缓存
-    ├── sandbox/
-    │   ├── mod.rs
-    │   ├── executor.rs          # DocExecutor trait：桌面 worker 子进程 vs 移动有界执行器
-    │   ├── worker.rs            # --coda-doc-worker 协议、BoundedWorkerAlloc、进程组超时强杀
-    │   └── safeWrite.rs         # 基于 ScopedFiles/WriteQueue 的 CAS + 首次备份写回封装
-    ├── extract/
-    │   ├── mod.rs               # 统一纯文本/结构化 Markdown 抽取、分页切片与短缓存
-    │   └── legacyBridge.rs      # 过渡期对照/兜底适配（各格式自研达标后移除）
-    ├── session.rs               # 跨格式统一 DocSession trait 与会话管理器
-    ├── word/                    # D1 落地（见 codaDocsWordDesign.md）
-    ├── excel/                   # D2 落地（见 codaDocsExcelDesign.md）
-    ├── formula/                 # D2 落地（见 codaDocsExcelDesign.md）
-    ├── pdf/                     # D3 落地（见 codaDocsPdfDesign.md）
-    └── ppt/                     # D4 落地（见 codaDocsPptDesign.md）
+    │   └── sessionWorker.rs   # --coda-doc-session-worker 帧协议、心跳、堆用量上报
+    ├── text/                  # [render · D1] 字体发现、整形、断行
+    ├── render/                # [render · D1] Rasterizer、DisplayList、Tile 调度与缓存
+    ├── pdf/                   # [pdf · D1 / D4]
+    ├── word/                  # [word · D2]
+    ├── excel/                 # [excel · D3]
+    ├── formula/               # [excel · D3]
+    └── ppt/                   # [ppt · D5]
 ```
 
----
-
-## 3. 六大纯 Rust 核心底座细化设计
-
-### 3.1 `container`：高性能流式容器与直通写回
-
-#### A. ZIP / ZIP64 按需读取与安全预检（`zipReader.rs`）
-- **中央目录一次扫描建索引**：打开文件时只 `Seek` 到尾部窗口（末尾 22 B + 最多 64 KiB 注释）解析 EOCD 与 ZIP64 定位器，将全部条目元信息（规范化名称、压缩方法、压缩/未压长度、CRC32、本地头偏移、加密位）存入 `HashMap<CompactString, ZipEntryMeta>`。打开 100 MB 的 PPTX 只需读取尾部几十 KB，耗时 < 2 ms。
-- **继承并强化安全预检**（对齐现 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 逻辑）：
-  - 拒绝条目数 > `10_000`；
-  - 拒绝单条目解压后 > `64 MiB`、总解压 > `256 MiB`（移动端收紧为单条目 `16 MiB`、总解压 `48 MiB`）；
-  - 拒绝 ZIP 加密位（返回明确中文提示「文档已加密，请先解除密码保护后重试」）；
-  - 拒绝含 `..`、前导 `/`、反斜杠穿越或 NUL 字节的畸形条目名；
-  - 实际流式解压时强制用 `Read::take(limit + 1)` 二次计数，防御声明长度造假的压缩炸弹。
-- **按需条目解压**：支持 `readEntry(name)` 流式读取单个条目（支持 `Stored` 与 `Deflate`），未访问的媒体图片和未打开的幻灯片永不解压、不占内存。
-
-#### B. 增量直通写回器（`zipWriter.rs`）
-传统库修改 OOXML 时往往全量解压再全量重压缩，修改 50 MB 含高清图片的 DOCX/PPTX 的 1 个错别字耗时数秒且占百兆内存。自研 `ZipPassthroughWriter` 采用：
-- `PatchPlan`：记录 `replace(name, newBytes)`、`insert(name, newBytes)`、`remove(name)` 三类变更；
-- 遍历源 ZIP 条目：
-  - 被 `remove` 的跳过；
-  - 被 `replace` 的重算 CRC32 并按 Deflate 写入新流（对已知不可再压的 PNG/JPEG/MP4 使用 `Stored` 零压缩加速）；
-  - **未改动的条目**：直接从源文件按 `localHeaderOffset` 复制已压缩原始字节流与原 CRC32 到输出流（保留精确压缩形态，仅更新目标偏移并重写中央目录）。
-- 结果：修改 50 MB 含图 PPTX/DOCX 文本，实际 CPU 压缩量仅几十 KB，桌面端写盘 **< 50 ms**。
-
-#### C. OLE2 / CFBF 只读解析（`cfbf.rs`）
-- 纯 Rust 解析 512/4096 字节扇区、FAT、MiniFAT 与目录流，支持探测加密流（`EncryptedPackage` / `EncryptionInfo`）及提取旧版 `.doc`（`WordDocument`/`1Table`）、`.xls`（`Workbook`）、`.ppt`（`PowerPoint Document`）数据流供只读预览与一键升级现代 OOXML 格式。
+仓库内不建 `benches/`、`tests/` 或样本目录（总纲 §10）。路由在 `crates/codaRuntime/src/routes/docs/`，子进程入口仍在 `apps/desktop/shell/src/main.rs`（与 `BoundedWorkerAlloc` 一起安装）。
 
 ---
 
-### 3.2 `ooxml`：统一 OPC 与节点级壳层增量补丁
+## 3. 会话、写回与隔离底座（D0c）
 
-- **OPC 关系图（`opc.rs`）**：解析 `[Content_Types].xml`、根 `_rels/.rels` 与各部件 `.rels`，提供安全的相对目标路径解析（`resolveTarget(partPath, target)`，拒绝越出包根与 `TargetMode="External"` 自动出网访问）。
-- **流式 XML 安全扫描与壳层补丁（`xmlPatch.rs`）**：
-  - 基于 `quick-xml` 流式事件扫描，禁止 DTD 展开，硬限制嵌套深度（≤ 256）与单元素属性数（≤ 512）；
-  - 扫描目标部件时，为每个顶层可编辑块（如 Word 的 `w:p`/`w:tbl`、PPT 的 `p:sp`/`p:pic`/`p:graphicFrame`）记录精确的**原字节范围 `Range<usize>`** 与稳定逻辑 ID；
-  - 写回时，仅对 `dirty` 集合中的节点序列化新 XML 并按字节范围拼接替换，**未修改的节点、注释、命名空间前缀、扩展块与未知属性逐字节原样保留**；
-  - 若文件结构发生整体重写（如新建文档或批量增删节点），自动维护对应的 `[Content_Types].xml` 与 `.rels` 一致性。
-- **DrawingML 主题与单位（`theme.rs`）**：统一解析 `theme1.xml` 的 `a:clrScheme`（12 组主题色）、`a:fontScheme`（主/副字体及 EA/CS 东亚与复杂脚本字体）和色彩变换管线（`tint`/`shade`/`lumMod`/`lumOff`/`satMod`/`alpha`），统一提供 EMU（1 inch = 914,400 EMU）、Twip（1 pt = 20 twips）、Pt、Px 的精确换算。
+### 3.1 `container`：ZIP 安全读取与原样拷贝写回
 
----
+**读取与安全预检**（继承并强化 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 的上限）：
+- 打开时只读尾部窗口解析 EOCD / ZIP64 定位器，中央目录条目按 OPC 规范化名称（ASCII 不区分大小写、统一 `/`、去掉开头的 `/`）建索引；
+- 拒绝：条目数 > 10,000；单条目声明或实际解压 > 64 MiB、合计 > 256 MiB（解压时用 `Read::take(limit + 1)` 二次计数）；加密位（提示「文档已加密，请先解除密码保护后重试」）；含 `..`、反斜杠穿越或 NUL 的条目名；
+- **拒绝规范化后重名的条目**：OPC 部件名不区分大小写，同名两份时查看器与写出器可能各取一份；
+- **拒绝本地头与中央目录不一致的条目**（名称、压缩方法、压缩长度、CRC32），防止预览看到的与写回拷贝的不是同一份字节；
+- 按需读取单个条目，未打开的幻灯片与媒体不解压。
 
-### 3.3 `text`：五端统一字体发现、整形与排版
+**写回**：
+- `PatchPlan` 记录 `replace` / `insert` / `remove`；未改条目经 `zip` 的 `raw_copy_file` 原样拷贝压缩字节、CRC32 与条目元数据，改过的条目重新压缩（PNG / JPEG / 音视频等已压缩媒体用 `Stored`）；
+- 大于 4 MiB 的改动部件按 1 MiB 分块并行 Deflate，块间同步刷新后拼接为单个 Deflate 流，CRC32 分块计算后合并（pigz 做法）；
+- 输出为流，经 §3.5 的流式原子写入落盘，不在内存拼出整包。
 
-跨五端最容易翻车的是「字体缺失导致的方块字（Tofu）与行宽跑版」。设计要点：
+**OLE2 / CFBF**：基于 `cfb` 只读，探测 `EncryptedPackage` / `EncryptionInfo`（加密的 OOXML 包也是 CFBF 外壳），供旧格式只读预览与加密提示。
 
-1. **五端 `FontProvider` 适配表**：
-   | 平台 | 系统字体发现策略 | 约束 |
-   | --- | --- | --- |
-   | **Windows** | 扫描 `%WINDIR%\Fonts` 与 `%LOCALAPPDATA%\Microsoft\Windows\Fonts`（只读 mmap/文件头扫描，不整文件加载进内存） | 启动后台建轻量索引缓存（family/weight/italic/script → path + faceIndex） |
-   | **macOS** | 扫描 `/System/Library/Fonts`、`/Library/Fonts`、`~/Library/Fonts` | 支持 `.ttc` 集合索引与中文常见别名（苹方 / 宋体 / 黑体 ↔ SimSun / SimHei / Microsoft YaHei 映射表） |
-   | **Linux** | 扫描 `/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`、`~/.fonts`（可选读 `fonts.conf` 别名） | 零 `libfontconfig.so` C 绑定，纯 Rust 路径扫描 |
-   | **Android** | 扫描 `/system/fonts`、`/product/fonts`、`/system_ext/fonts`（优先识别 `NotoSansCJK`、`Roboto`） | 仅保留索引表，按需单面加载 + 字体句柄 LRU 淘汰（≤ 16 MiB） |
-   | **iOS** | 扫描只读可读系统字体路径，并经 `coda-mobile` 极薄系统字体查询桥（`CTFontDescriptor` 获取系统字体的只读数据引用） | 不引入第三方 C 库，遵守 iOS 沙箱与低内存限制 |
-2. **字体匹配与回退链**：
-   - 优先级：**文档内嵌字体（PDF Embedded / OOXML Embedded） → 精确字体名匹配 → 跨平台度量等价别名表（如微软雅黑/宋体/黑体/Calibri/Arial/Times New Roman 在 macOS/Linux/Android/iOS 的等宽等价映射） → 按 Unicode Script 的系统 CJK/Latin/Emoji 回退字体**。
-   - 字体元数据解析基于 `ttf-parser`（零拷贝只读解析 TrueType / OpenType / CFF 表，不复制整份字体文件）。
-3. **纯 Rust 文本整形与排版（`shaping.rs` + `layout.rs`）**：
-   - 解析 `cmap`、`hmtx`、`kern` / 基础 `GPOS`/`GSUB` 连字与字距，支持拉丁/CJK/标点挤压与常见脚本；
-   - 基于 UAX #9（`unicode-bidi`）与 UAX #14（`unicode-linebreak`）实现混合双向文本与中英文混排断行，并叠加中文避头尾标点规则；
-   - 维护进程/会话级 `GlyphCache`（key: `(fontId, glyphId, quantizedSizePx, subpixelBin)` → 栅格化 Alpha Mask），受严格内存上限控制。
+### 3.2 `ooxml`：OPC 与字节区间局部写回
 
----
+- **OPC**（`opc.rs`）：解析 `[Content_Types].xml`、根与各部件 `.rels`；`resolveTarget(partPath, target)` 拒绝越出包根；`TargetMode="External"` 只记录不访问。
+- **XML 安全扫描**：基于 `quick-xml`，不展开 DTD、拒绝外部实体，嵌套深度 ≤ 256、单元素属性 ≤ 512。
+- **字节区间局部写回**（`xmlPatch.rs`）：
+  1. 扫描目标部件时为每个顶层可编辑块（Word 的 `w:p` / `w:tbl`，PPT 的 `p:sp` / `p:pic` / `p:graphicFrame`，Excel 的 `<row>`）记录原字节区间与块 ID；
+  2. 写回时只替换脏块的字节区间，未改块、注释、命名空间前缀、`mc:AlternateContent` 与未知元素逐字节保留；
+  3. **跨块结构**：格式模块登记跨越多个块的结构（Word 的书签、批注范围、权限范围、多段域代码、块级 `w:sdt`、`moveFrom` / `moveTo` 等，见 [`codaDocsWordDesign.md`](./codaDocsWordDesign.md) §3.3）；写回前检查起止标记配对，删除或拆分块会破坏配对时，按格式规则同步修正，或把相关块降级为只读原样保留并在 `roundtripBlockers` 中说明；
+  4. **属性三方合并**：脏块不整块重新序列化，而是以「原 XML、由原 XML 解析出的 IR、编辑后的 IR」三方对比，只改变化的属性与子元素，IR 不认识的属性与子元素原样保留；
+  5. 新增或删除部件时同步维护 `[Content_Types].xml` 与 `.rels`。
+- **文档属性**（`docProps.rs`）：读写 `docProps/core.xml` 与 `app.xml`（标题、作者、主题、关键词），是 D0c 打通「打开 → 编辑 → 保存 → 原样拷贝核对」的第一个真实操作，三种 OOXML 格式通用。
+- **主题与单位**（`theme.rs`）：`a:clrScheme`、`a:fontScheme`（含东亚与复杂脚本字体）与 `tint` / `shade` / `lumMod` / `lumOff` / `satMod` / `alpha` 色彩变换；EMU、Twip、Pt、Px 换算。
 
-### 3.4 `render`：纯 Rust SIMD 2D 光栅化与 Tile 缓存
+### 3.3 会话管理、单一写者与 Agent 协同
 
-- **统一绘制指令（`DisplayList`）**：PDF 内容流、PPT SlideIR、Word 分页引擎均翻译为同一套不可变 `DisplayList`（命令紧凑连续存储，支持区域裁剪 Bounding Box 剔除）：
-  - `FillPath` / `StrokePath`（非零与奇偶填充规则、线帽/连接/虚线、线性与径向渐变）；
-  - `DrawGlyphRun`（走 `GlyphCache` 高速位图混合，超大字号走轮廓路径填充）；
-  - `DrawImage`（双线性/Lanczos 缩放、支持 Alpha/SoftMask、色彩空间转换至 sRGB premultiplied RGBA8）；
-  - `PushClip` / `PopClip`、`PushLayer(opacity, blendMode)` / `PopLayer`（支持 Normal / Multiply / Screen / Overlay / Darken / Lighten 等高频 PDF/DrawingML 混合模式）。
-- **纯 Rust SIMD CPU 光栅化器（`rasterizer.rs`）**：
-  - 扫描线解析抗锯齿（Analytic AA）+ 透明预乘 Porter-Duff 混合；
-  - 在 `x86_64`（AVX2/SSE2）与 `aarch64`（NEON，覆盖 Apple Silicon、Android、iOS）提供 SIMD 像素混合快路径，纯 Rust 标量实现作为通用后备，全平台结果完全一致。
-- **多线程 Tile 渲染池与缓存（`tileCache.rs`）**：
-  - 页面按逻辑 Tile 网格切分（桌面默认 `512×512` 物理像素，移动端默认 `256×256` 物理像素）；
-  - 桌面端按并发上限（如 `min(cores / 2, 4)`）并行光栅化可视区内 Tile，优先级队列支持**滚动时即时取消已滚出视口的旧 Tile 任务**（`CancellationToken`）；
-  - 编码输出：纯色/线稿为主的页面快速编码无损 PNG，照片密集 Tile 支持高速压缩；本机高帧率场景可选直接返回紧凑 RGBA 帧省去编解码耗时；
-  - 多级内存预算 LRU：桌面 Tile 缓存上限 128 MiB，Android 上限 32 MiB，iOS 上限 24 MiB。
+- **会话表**：`DocSessionManager` 在宿主内按规范路径维护会话；同一文件重复打开（多个面板、聊天预览、Agent 工具）复用同一会话并计数引用；协作空间附件会话只读。
+- **编辑**：`/api/docs/patch` 与 Agent `docEdit` 的操作进入同一会话的操作队列串行执行，每条记录来源（`human` 或 `agent` + 工具调用 ID）；请求带客户端最后见到的 `sessionVersion`，不一致返回 `409 SESSION_VERSION`，前端按事件流补齐后重新提交。
+- **撤销重做**：以会话操作日志为准，前端编辑器不另维护撤销栈（Word 编辑器关闭 TipTap 自带历史，见 [`codaDocsWordDesign.md`](./codaDocsWordDesign.md) §5）；前端把连续输入合并为一个事务，Agent 的一次工具调用是一个事务，可被主人一键撤销。
+- **写保护**：现有 `files.write` / `edit` 对「正在打开的文档」的拒绝（[`files/paths.rs`](../crates/codaRuntime/src/files/paths.rs)）取自页面控制上报的打开文档（`desktop/resources.rs` 的 `openDocuments`）；会话持有的文件并入这份列表，文本工具不能绕过会话改写二进制文档。
+- **外部修改**：保存时 CAS 必检；会话持有期间另按 `(大小, mtime)` 定时比对（面板可见时每 2 秒），发现变化经事件通知前端，由主人选择重新载入或另存。
+- **事件流**：`GET /api/docs/events` 为单连接多路复用全部会话的 NDJSON 事件流（与 `/api/harness/acp/events` 同一形态），事件类型见 §6.5。
 
----
+### 3.4 隔离执行：抽取子进程与会话子进程
 
-### 3.5 `sandbox`：双模隔离执行器与统一防损写回
+| | 抽取子进程（D0a，沿用现状） | 会话子进程（D0c 新增） |
+| --- | --- | --- |
+| 入口 | `--coda-doc-extract-worker` | `--coda-doc-session-worker` |
+| 生命周期 | 一次请求一个进程，用完即退 | 一个会话一个进程，会话挂起或关闭时退出 |
+| 并发 | 最多 2 个（现有信号量） | 常驻 ≤ 4；合计堆用量超过 1 GiB 时挂起最久未用的会话 |
+| 超时 | 30 秒总时限 | 按请求心跳：长任务每 2 秒报一次进度与堆用量，30 秒无心跳即强杀 |
+| 共同约束 | 清空环境变量、无宿主凭据、`BoundedWorkerAlloc` 512 MiB 硬上限（超限退出码 74）、`coda_core::supervisor` 独占进程组 / Job Object | 同左 |
 
-#### A. 执行调度器（`executor.rs` + `worker.rs`）
-- **桌面模式（`#[cfg(feature = "desktopWorker")]`）**：
-  - 将现 `apps/desktop/shell/src/main.rs` 中的 `--coda-doc-extract-worker` 演进为统一的 `--coda-doc-worker`，保留并复用已验证的 `BoundedWorkerAlloc`（512 MiB 硬堆限，超限 `_exit(74)` / `ExitProcess(74)`）、清空宿主环境变量、`coda_core::supervisor::processGroup` 独占进程组 / Job Object 与 30s 超时强杀；
-  - 并发信号量：最多 2 个重型解析/渲染 worker 常驻复用（短空闲 60s 自动退出释放内存），最坏峰值严格 ≤ 1 GiB；
-  - 通信协议：基于 stdin/stdout 长度前缀二进制帧（支持单 worker 多请求复用与请求级取消帧）。
-- **移动端模式（Android / iOS）**：
-  - 进程内单并发/低并发 `BoundedInProcessExecutor`；
-  - 每次解析与渲染前显式核对输入文件大小上限（如默认单文件 ≤ 32 MiB，超限时进入只读流式分页降级模式）、累计解压字节计数器与 Tile 预算计数器；
-  - 全链路穿插 `CancellationToken` 检查点，页面切换或 App 退后台时毫秒级中止并释放缓冲。
+- **协议**：stdin / stdout 长度前缀帧，帧头为 JSON（请求号、类型、参数），可带二进制负载（Tile、部件字节、保存输出流）；宿主可发取消帧。
+- **会话快照**：会话收到第一个编辑操作时，宿主把当前磁盘版本复制到应用临时目录下的会话目录，子进程此后只从快照解析与原样拷贝；外部程序在保存过程中改动原文件不会混入输出；保存成功后输出流同时写成新快照；会话关闭即删除，宿主启动时清理残留。
+- **挂起与恢复**：挂起即结束子进程，宿主保留会话元信息、快照与未保存的操作日志；再次访问时新起子进程从快照打开并重放日志。子进程意外退出时同样自动恢复，前端收到 `workerLost` / `workerRecovered` 事件；同一操作连续两次导致子进程退出时丢弃该操作并告知主人。
+- **非桌面平台**：v1 不提供会话子进程，接口返回「当前平台不支持」；移动端执行器后续另行设计（总纲 §9）。
 
-#### B. 统一防损写回封装（`safeWrite.rs`）
-所有原位写回统一经过 `SafeDocWriter`：
-1. 校验调用方已持有工作区写租约（`Leases::assertWrite`，协作空间文档则走协作空间 CAS）；
-2. 在 `WriteQueue`（`LockKind::Write`）临界区内读取当前磁盘字节并计算 SHA-256，与入参 `expectedRevision` 比对；不一致立即返回 `409 Conflict`（`ESTALE`），绝不盲写；
-3. **首次原位覆写备份**：检查工作区 `.coda/docBackups/<sha256前12位>-<安全文件名>` 是否存在；若无则先原子写入原件备份（总备份目录超过 200 MiB 时按最旧访问时间清理非活跃备份）；
-4. 调用 `ScopedFiles::write(..., WriteMode::Atomic, Some(&expectedSha256))` 原子替换落盘，并返回新 `revision`。
+### 3.5 安全写回与原件备份
 
----
+**保存流程**（`safeWrite.rs`）：
+1. 校验工作区写租约（`Leases::assertWrite`）；协作空间文档走协作空间自己的 CAS；
+2. 进入 `WriteQueue`（`LockKind::Write`）临界区，对磁盘当前内容做 SHA-256，与会话的 `baseRevision` 比对，不一致返回 `409 ESTALE`，不盲写；
+3. 首次原位覆写前写原件备份（见下）；
+4. 调用 `coda-core` 新增的**流式原子写入**：同目录临时文件 → 子进程输出流边写边算新 SHA-256 → fsync → 原子替换，返回新 `revision`；现有 `ScopedFiles::write(&[u8])` 不变；
+5. 更新会话 `baseRevision`、清空已保存的操作日志段，发 `saved` 事件。
 
-## 4. 全仓读取断层修复与既有模块迁移（D0 立即交付）
+PDF 增量保存走现有 `WriteMode::Append`（CAS 同样适用于追加），只追加新对象与 xref 段（[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md) §4）。
 
-D0 结束时，必须完成以下 4 处既有代码的无缝接入与去重：
-
-1. **修复原生 `files.read` 断层**（[`crates/codaRuntime/src/files/mod.rs`](../crates/codaRuntime/src/files/mod.rs) 与 [`catalog.json`](../crates/codaRuntime/src/files/catalog.json)）：
-   - 在 `image::read` 判断之后、`output::page` 之前，调用 `codaDocs::format::classifyFile(path, "")`；
-   - 若命中 21 种文档格式，调用 `codaDocs::extract::extractToMarkdownPaged(path, bytes, offset, limit)`（带 `(path, mtime, size)` 有界缓存），返回带 `<!-- page: N -->` / `## Sheet: ...` / `## Slide N` 结构标记的 Markdown 分页文本；
-   - 同步更新 `crates/codaRuntime/src/files/catalog.json` 中 `read` 的工具说明，使提示词、工具声明与实际实现三者完全一致；
-   - 若遇到加密文档或需 OCR 的扫描版 PDF，返回清晰结构化中文提示（不吐二进制乱码）。
-2. **迁移 `docExtract.rs` 并接入 `/api/ai/generate`**：
-   - 将 [`crates/codaRuntime/src/docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 迁入 `crates/codaDocs/src/sandbox/` 与 `extract/`；
-   - `crates/codaRuntime/src/routes/ai/generate.rs` 直接调用 `coda_docs::extract`，保持 100 MB 输入 / 4 MiB 单文件输出 / 8 MiB 累计输出契约完全兼容。
-3. **升级协作空间 `workspaceAttachmentRead`**（[`crates/codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)）：
-   - 新增可选参数 `extractText: boolean`（默认 `true`）与 `offset`/`limit`；
-   - 对 PDF / Word / Excel / PPT 附件，除返回 `mime` 与 `sizeBytes` 元数据外，经 `codaDocs::extract` 抽取安全长度上限内的文本正文并保持 `untrusted: true`（继续触发污点标记）。
-4. **为 `codaScience` 腾挪共用接口**：
-   - D0 先在 `codaDocs` 暴露统一 `extract` 与 `container` 接口，`codaScience` 移除对 `anydoc` 的直接重复调用；D1/D3 再把 `manuscriptFormat.rs` 的通用 DOCX 引擎与 PDF 文本/光栅化彻底下沉进 `codaDocs`。
+**原件备份**（`backup.rs`）：
+- 位置：含 `.coda.json` 的工程放 `.coda/docs/backups/`；普通文件夹不创建 `.coda/`（白皮书 §2.4 的原则），放应用数据目录的 `docBackups/`；
+- 命名：`<sha256(规范化相对路径或绝对路径) 前 16 位>-<安全文件名 ≤ 48 字符>.orig`，与 Science `backupRelPathFor` 同一规则；已存在则保留最初原件（`WriteMode::Exclusive`）；D2 起 Science 文稿备份改用此模块，读取时兼容旧的 `.coda/science/backups/`；
+- 不自动淘汰：总量超过 1 GiB 时提示，文档面板「⋯」菜单可查看与恢复原件，设置页可查看占用并清理；
+- 备份目录内写 `.gitignore`（内容 `*`），避免被提交进 git；Harness 同步已硬排除 `.coda/`。
 
 ---
 
-## 5. `/api/docs/*` 统一会话协议规范
+## 4. D0a 读取修复（先行交付）
 
-### 5.1 会话打开与能力矩阵（`POST /api/docs/open`）
+1. **新建 `crates/codaDocs`（只开 `read`）**：把 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 迁入 `extract/`，上限与语义不变（100 MB 输入、单文件 4 MiB 与累计 8 MiB 输出、ZIP 上限、30 秒、并发 2、512 MiB、退出码 74、非桌面平台返回「当前平台不支持原生二进制文档解析」）；`apps/desktop/shell/src/main.rs` 的子进程入口改调 `coda_docs::extract`；`/api/ai/generate` 与 Science 文稿路由改调新位置。
+2. **`files.read`**（[`files/mod.rs`](../crates/codaRuntime/src/files/mod.rs)、[`builtinTools/files.rs`](../crates/codaRuntime/src/builtinTools/files.rs)）：
+   - `execute` 是在 `spawn_blocking` 里调用的同步函数，抽取要等子进程；因此在 `builtinTools/files.rs` 进入 `spawn_blocking` 之前按扩展名与魔数识别文档格式，命中则异步抽取，再交给现有 `output::page` 按行分页；
+   - 输出保留 `anydoc` 给出的页 / Sheet / 幻灯片分隔，缺失的结构标记从 D1 起由各格式后端补齐；
+   - 抽取结果按 `(规范路径, 大小, mtime)` 进程内缓存，合计 ≤ 32 MiB，翻页不重复抽取；
+   - 加密文档、超出上限与疑似扫描件（抽取不到文字的 PDF）返回明确中文提示，不再输出乱码。
+3. **改正说明**：[`catalog.json`](../crates/codaRuntime/src/files/catalog.json) 中 `read` 的工具说明加上文档格式；[`desktop/inputs.rs`](../crates/codaRuntime/src/desktop/inputs.rs) 的附件提示词与实际行为一致。
+4. **`workspaceAttachmentRead`**（[`codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)、`toolCatalog.rs`）：`coda-work` 新增对 `coda-docs`（`read`）的依赖；对 PDF / Office 附件抽取正文，新增可选参数 `offset` / `limit`，结果带 `truncated` 与 `untrusted: true`；工具说明同步。
+5. **Science 收口**：抽取子进程增加三种请求——PDF 检测（页数、是否扫描件、需 OCR 的页）、逐页文本层 Markdown、元数据与前几页文本（DOI 线索）——替换 [`ocr.rs`](../crates/codaScience/src/ocr.rs) 的 `inspectPdfBytes` / `extractPdfTextLayerMarkdown`、[`sources/openalex.rs`](../crates/codaScience/src/sources/openalex.rs) 的 `extractDoiFromPdfBytes` 与 [`manuscriptFormat.rs`](../crates/codaScience/src/manuscriptFormat.rs) 的 `.doc` 抽取中对 `lopdf` / `pdf-inspector` / `anydoc` 的进程内调用；`coda-science` 改依赖 `coda-docs`。
+6. **格式清单**：[`documentFormats.ts`](../packages/contracts/src/documentFormats.ts) 与 Rust `format.rs` 同步增加 OOXML 模板 `.dotx` / `.xltx` / `.potx`。
+7. **同步文档**：新建 `crates/codaDocs/readme.md`，更新 `crates/readme.md`、白皮书 §2.1（workspace 成员数）与 §2.2（依赖表）、[`docs/productFamily.md`](./productFamily.md) §5 代码归属。
 
-请求体（工作区文件与协作空间附件共用统一 `source` 联合类型）：
+---
+
+## 5. D0b 画布 `fileNode` 基础版
+
+- **节点**：新增内置节点 `packages/nodes/fileNode`（类型 `remote-fileNode`，包名 `@coda/node-file`，`environments: ["desktop"]`），遵循白皮书第 4–6 章与 [`packages/nodeScaffold/readme.md`](../packages/nodeScaffold/readme.md)：
+  - 输出端口 `out`（`source`，`dataType: "FILE"`，见 [`nodeScaffold/src/values.ts`](../packages/nodeScaffold/src/values.ts)），值为 `{ url: "assets/<nodeId>/<file>", mimeType }`，可连到 [`textNode`](../packages/nodes/textNode/src/index.vue) 的 `in` 端口与接受 `FILE` 参考的 AI 生成节点（经 `/api/ai/generate` 抽取正文）；
+  - 卡片显示格式图标（Word / Excel / PDF / PPT）、文件名、大小与修改时间；双击在 Work 文件面板打开（对应格式的查看器尚未落地时用系统默认应用打开）。
+- **拖放**：[`canvasDrop.ts`](../packages/workbench/src/workspace/panels/canvas/canvasDrop.ts) 的 `CanvasFileKind` 增加 `"file"`，`resolveCanvasFile` 接受 [`documentFormats.ts`](../packages/contracts/src/documentFormats.ts) 列出的格式；系统拖放沿用 `importLocalCanvasFiles`，经 `files.importLocal` 复制进 `assets/<节点 ID>/` 后创建 `fileNode`；应用内拖入沿用现有处理；保持现有边界（单文件体积校验、拒绝无扩展名与目录、删除节点后清理不再引用的资产目录）。
+- **缩略图**：PDF 首页随 D1、PPT 首张幻灯片随 D5 补齐（由 `render` 生成并缓存）；Word 与 Excel 保持格式图标。
+- 不依赖 D0a 与 D0c。
+
+---
+
+## 6. `/api/docs/*` 会话协议（D0c）
+
+路由一览、守卫与错误码以总纲 §4.1 为准，本节给出请求与响应形态。
+
+### 6.1 打开（`POST /api/docs/open`）
+
+请求体（工作区文件与协作空间附件共用 `source` 联合类型）：
 ```json
-{
-  "source": { "kind": "workspaceFile", "directory": "<cwd>", "path": "reports/q4.xlsx" }
-}
+{ "source": { "kind": "workspaceFile", "directory": "<cwd>", "path": "reports/q4.xlsx" } }
 ```
-（也支持 `{ "kind": "workspaceAttachment", "workspaceId": "...", "attachmentId": "..." }`，只读预览；移动端本地离线打开走同构参数经 `DocTransport` 直调本地引擎。）
+协作空间附件为 `{ "kind": "workspaceAttachment", "workspaceId": "...", "attachmentId": "..." }`，只读。
 
 响应体：
 ```json
@@ -223,11 +208,13 @@ D0 结束时，必须完成以下 4 处既有代码的无缝接入与去重：
     "format": "xlsx",
     "kind": "excel",
     "revision": "sha256:...",
+    "sessionVersion": 0,
     "sizeBytes": 1248000,
+    "tileSize": 512,
     "capabilities": {
       "canPreview": true,
       "canEditInPlace": true,
-      "canExport": ["xlsx", "csv", "pdf"],
+      "canExport": ["xlsx", "csv"],
       "canSearch": true,
       "readOnlyReason": null,
       "roundtripBlockers": []
@@ -241,75 +228,135 @@ D0 结束时，必须完成以下 4 处既有代码的无缝接入与去重：
   "message": "ok"
 }
 ```
+`canExport` 随阶段增长（D4 起表格与 Word 可导出 `pdf`）；`roundtripBlockers` 列出不可无损的特性与所在位置。
 
-### 5.2 二进制 Tile 与紧凑帧约定
+### 6.2 视口切片（`POST /api/docs/readRange`）
 
-- **`GET /api/docs/tile`**：
-  - 查询参数：`sessionId`、`page`（1-based）、`zoom`（0.25–4.0 离散化分档防缓存击穿）、`dpr`（1/2/3）、`x`、`y`、`w`、`h`、`format`（`webp` | `png` | `rgba`）；
-  - 响应头：`Content-Type`、`X-Doc-Revision`、`X-Tile-Width`、`X-Tile-Height`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；
-  - 跨端接力模式下自动协商压缩格式（优先 WebP / 压缩 PNG），本机直连大缩放图可选 `rgba` 零编码直传。
-- **错误码规范**：对齐 `docs/developerWhitepaper.md` §2.5（`400` 损坏或不支持格式、`403` 越权或加密受限、`404` 文件/会话不存在、`409` `ESTALE` 版本冲突或租约冲突、`413` 超大小上限、`422` 存在不可无损特性需确认另存、`503` worker 不可用）。
+请求带 `sessionId` 与格式相关的范围（Word 段落块区间、Excel 行列视口、PDF 页文本层、PPT 幻灯片编号），具体形态见各格式文档；`Accept: application/octet-stream` 时返回紧凑二进制帧（Excel 网格见 [`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md) §4）。
+
+### 6.3 编辑（`POST /api/docs/patch`）
+
+```json
+{ "sessionId": "ds_01J...", "sessionVersion": 41, "transaction": "t_88", "ops": [ { "op": "setDocProps", "title": "Q4 经营数据（修订）" } ] }
+```
+返回新 `sessionVersion` 与受影响区域；同一 `transaction` 的多次提交在撤销时合并为一步；撤销与重做是 `{ "op": "undo" }` / `{ "op": "redo" }`。各格式的操作集见各格式文档。
+
+### 6.4 保存（`POST /api/docs/save`）
+
+`{ "sessionId": "...", "mode": "inPlace" | "saveAs", "targetPath": "..." }`；流程见 §3.5。返回新 `revision`；冲突返回 `409 ESTALE`；存在不可无损特性且未确认时返回 `409 LOSSY_ROUNDTRIP_BLOCKED`（`data.blockers` 列出特性，确认后带 `acceptLossy: true` 或改为 `saveAs`）。
+
+### 6.5 事件流（`GET /api/docs/events`）
+
+NDJSON，每行一个事件，带 `sessionId`：
+
+| 事件 | 字段 | 说明 |
+| --- | --- | --- |
+| `changed` | `sessionVersion`、`origin`（`human` / `agent`）、`toolCallId`、`affected` | 会话内容变化 |
+| `saved` | `revision` | 保存完成 |
+| `externalChange` | `sizeBytes`、`mtime` | 磁盘文件被外部修改 |
+| `recalculated` | `ranges` | Excel 重算结果（D3） |
+| `workerLost` / `workerRecovered` | `reason` | 子进程退出与恢复 |
+| `closed` | `reason` | 会话被关闭（如文件被删除） |
+
+### 6.6 Tile（`GET /api/docs/tile`，D1 起）
+
+- 参数：`sessionId`、`page`（从 1 开始）、`zoom`（0.25–4.0 离散分档，避免缓存击穿）、`dpr`（1 / 2 / 3）、`tileX`、`tileY`（Tile 网格坐标，尺寸见 `open` 返回的 `tileSize`）、`format`（`rgba` | `png` | `jpeg`，省略时由服务端按内容选择）；
+- 响应头：`Content-Type`、`X-Doc-Revision`、`X-Tile-Width`、`X-Tile-Height`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；
+- 本机直连默认返回 RGBA（`Content-Type: application/octet-stream`），线稿类 Tile 可用 PNG，照片密集 Tile 用 JPEG。
 
 ---
 
-## 6. 共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础架构
+## 7. 共享前端包 `@coda/doc-editors` 基础（D0c）
 
-### 6.1 职责与依赖边界
+### 7.1 依赖边界与打包
 
-- **目录**：`packages/docEditors/`（`package.json` 名称 `@coda/doc-editors`）；
-- **对等依赖**：与宿主及 `@coda/workbench` 共用 `vue`、`@coda/i18n/vue`、`@coda/tokens`、`@tabler/icons-vue`（编辑 Word 时按需复用宿主已加载的 `codaTiptapHost`）；
-- **严禁直接导入**：不导入 `apps/*`、不导入 `@coda/workbench` / `@coda/science` / `@coda/harness` 内部源码；
-- **按需拆包**：提供 4 个独立子入口（`@coda/doc-editors/word`、`excel`、`pdf`、`ppt`）及统一按格式动态路由组件 `<docViewerHost />`，未打开对应文档时零脚本加载。
+- **目录**：`packages/docEditors/`（`package.json` 名称 `@coda/doc-editors`）。
+- **对等依赖**：`vue`、`@coda/i18n/vue`、`@coda/tokens`、`@tabler/icons-vue`；TipTap 经 `DocHost.loadTiptap()` 取得，不依赖 `@coda/workbench` 设置的全局 `codaTiptapHost`。
+- **禁止导入**：`apps/*`，以及 `@coda/workbench` / `@coda/science` / `@coda/harness` 内部源码。
+- **子入口**：`@coda/doc-editors`（类型、契约与按需加载函数）、`/viewer`（只读查看，由宿主 `apps/desktop/web` 懒加载）、`/word`、`/excel`、`/pdf`、`/ppt`（编辑器，随 Work 模块包）。Work 与 Science 模块包经 `moduleBundleInstalled.ts` 的全局桥共享宿主那份 `@coda/doc-editors`，不重复打包。
 
-### 6.2 `DocTransport` 五端传输抽象
+### 7.2 `DocTransport` 与 `DocHost`
 
 ```ts
 export interface DocTransport {
-  readonly platform: "desktop" | "android" | "ios" | "relay";
   open(source: DocSource, signal?: AbortSignal): Promise<DocOpenResult>;
   close(sessionId: string): Promise<void>;
   readRange<T = unknown>(req: DocRangeRequest, signal?: AbortSignal): Promise<T | ArrayBuffer>;
   fetchTile(req: DocTileRequest, signal?: AbortSignal): Promise<{ bitmap: ImageBitmap; revision: string }>;
   fetchAsset(sessionId: string, assetId: string, signal?: AbortSignal): Promise<Blob>;
   patch(req: DocPatchRequest, signal?: AbortSignal): Promise<DocPatchResult>;
+  save(req: DocSaveRequest, signal?: AbortSignal): Promise<DocSaveResult>;
   search(req: DocSearchRequest, signal?: AbortSignal): Promise<DocSearchResult>;
   exportDoc(req: DocExportRequest, signal?: AbortSignal): Promise<DocExportResult>;
+  subscribe(onEvent: (event: DocEvent) => void): () => void;
+}
+
+export interface DocHost {
+  transport: DocTransport;
+  viewport: { narrowScreen: Ref<boolean>; touchInput: Ref<boolean>; keyboardOpen: Ref<boolean> };
+  loadTiptap(): Promise<DocTiptapModules>;
+  openExternally(path: string): Promise<void>;
+  notify(message: string, tone?: "info" | "warning" | "danger"): void;
 }
 ```
 
-三种标准实现由宿主层提供（`@coda/doc-editors` 只消费接口）：
-- `createHttpDocTransport`：桌面本机、Android 本机与跨端接力（接力自动启用带宽友好 Tile 格式）；
-- `createNativeBridgeDocTransport`：iOS 离线本机模式直连 `coda-mobile` Tauri Command。
+只有一种传输实现 `createHttpDocTransport`（本机回环 HTTP），由宿主创建并注入；视口信号来自宿主 [`lib/viewport.ts`](../apps/desktop/web/src/lib/viewport.ts)。
 
-### 6.3 五端统一手势视口核（`packages/docEditors/src/core/`）
+### 7.3 视口手势核（`src/core/`）
 
-为 PDF、PPT 与 Excel Canvas 提供同一套 60/120fps 交互底层：
-- **Pointer Events 统一手势状态机**：单指平移 + 惯性衰减、双指捏合围绕焦点缩放（Pinch-to-Zoom，同步避免触发布局重排，先 CSS transform 实时跟手再防抖拉取高清 Tile）、双击智能适配页宽/100%、桌面 Ctrl/Cmd+滚轮无级缩放与触控板捏合；
-- **虚拟视口与取消调度**：仅保留可视页 + 上下各 1 页预取，快速滑动时立即 `AbortController.abort()` 取消已滑出视口的 Tile 请求；
-- **辉光设计系统双端自适应**：
-  - 桌面宽屏：顶部紧凑工具条 + 可折叠左/右侧栏 + 完整快捷键（`Cmd/Ctrl+S`、`Z`、`Shift+Z`、`F`、`+/-`）；
-  - 移动窄屏（`narrowScreen` / `touchInput`）：底部浮动主工具条 + 底部抽屉属性/大纲/Sheet 切换器 + ≥ 44px 触控热区 + 虚拟键盘弹出自动调整视口底部安全区。
+- **手势**：Pointer Events 统一状态机：拖动平移与惯性、触控板捏合与 Ctrl / Cmd + 滚轮围绕焦点缩放（先 CSS transform 跟手，停下后再取清晰 Tile）、双击适配页宽 / 100%；触控分支保留但 v1 不专门调校。
+- **虚拟视口**：只保留可视页及上下各 1 页预取；滚出视口的 Tile 请求立即 `AbortController.abort()`，服务端对应任务随之取消。
+- **布局**：桌面顶部紧凑工具条、可折叠左右侧栏、常用快捷键（`Ctrl/Cmd+S`、`Z`、`Shift+Z`、`F`、`+` / `-`）；按注入的 `narrowScreen` 收起侧栏，不写死桌面尺寸。
+- **输入法**：组合输入期间（`isComposing` 或 `compositionstart` 至 `compositionend` 之间）方向键、Tab 与回车不触发跳格或提交；宿主全局 `imeEnter` 守卫只拦回车，编辑器还要自行处理其余按键。
 
 ---
 
-## 7. D0 验收清单与后续专项优化方向
+## 8. 文字与渲染底座（随 D1 建立）
 
-### 7.1 D0 验收标准
+### 8.1 光栅化与 Tile
 
-1. **五端编译全绿**：
-   - `cargo check --workspace --locked`（含 `coda-docs` 全 feature、`product-bot`、`product-work`、`product-science`、`product-harness` 裁剪组合）；
-   - `cargo check --locked -p coda-desktop --lib --target aarch64-linux-android`；
-   - `cargo check --locked -p coda-mobile --features docs`（含 iOS 目标校验配置）。
-2. **单元测试与安全测试**：
-   - ZIP 炸弹（高压缩比、超条目数、伪造未压长度、`..` 路径穿越）、加密 ZIP、畸形 XML（XXE / 超深嵌套）全部被拒绝且宿主进程不崩溃、内存不泄漏；
-   - `ZipPassthroughWriter` 修改 50 MB 含图测试包中单个 XML 节点：保存耗时 < 100 ms、未改图片条目字节与 CRC32 逐位一致；
-   - `files.read` 对真实 `.docx`/`.xlsx`/`.pdf`/`.pptx` 返回清晰结构化 Markdown 并支持 `offset`/`limit` 分页；`workspaceAttachmentRead` 正确抽取正文且保留 `untrusted: true`。
-3. **前端骨架验证**：
-   - `@coda/doc-editors` 独立 `typecheck` 与构建通过，不引入 `apps/*` 依赖；
-   - 桌面与移动视口（393×852）验证统一手势视口核缩放、平移、取消调度与浅深双模式样式。
+- **`Rasterizer` trait**：首选 `vello_cpu`（SIMD、可选多线程），备选 `tiny-skia`；D1 前 spike 比较样本页的速度、抗锯齿质量、体积与 API 稳定性。
+- **绘制来源**：PDF 由 `hayro` 解释内容流后经 `Rasterizer` 出图；PPT（以及将来的 Word 分页视图）由自研排版生成 `DisplayList`（路径填充 / 描边、渐变、字形串、图像、裁剪、图层不透明度与常见混合模式），再交给 `Rasterizer`。
+- **Tile 调度**：桌面 512×512 物理像素；会话子进程内按 `min(核数 / 2, 4)` 并行渲染可视区 Tile，滚出视口的任务即时取消；子进程内 Tile 缓存 ≤ 128 MiB，前端 `ImageBitmap` 缓存按字节预算 LRU 淘汰。
+- **编码**：本机直连默认 RGBA；线稿类 PNG；照片面积占比高的 Tile 用 JPEG（`image` crate 纯 Rust 编码器）。
 
-### 7.2 D0 后续可独立执行的专项优化项
+### 8.2 字体发现与回退
 
-- **SIMD 光栅化深度加速**：针对 `aarch64` NEON 与 `x86_64` AVX2 编写专门的扫描线填充与 Porter-Duff Alpha 合成微基准与优化；
-- **零拷贝共享内存 Tile 通道**：桌面端评估以本地共享内存/自定义 Tauri 协议替代回环 HTTP 传递 Raw RGBA Tile，进一步压低高刷屏（120Hz）4K 缩放延迟；
-- **字体索引冷启动持久化**：将系统字体索引持久化至数据目录缓存并按目录 `mtime` 增量更新，冷启动字体发现降至 < 5 ms。
+| 平台 | 系统字体目录 |
+| --- | --- |
+| Windows | `%WINDIR%\Fonts`、`%LOCALAPPDATA%\Microsoft\Windows\Fonts` |
+| macOS | `/System/Library/Fonts`、`/Library/Fonts`、`~/Library/Fonts` |
+| Linux | `/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`、`~/.fonts`（不链接 fontconfig） |
+
+- 扫描只读字体表头，索引（家族 / 字重 / 斜体 / 覆盖脚本 → 路径 + 集合内序号）持久化到数据目录缓存，按目录 mtime 增量更新；先评估 `fontdb`，不满足再自研扫描。
+- **回退链**：文档内嵌字体 → 精确名称匹配 → 度量等价别名表（Calibri ↔ Carlito、Cambria ↔ Caladea、Arial / Times New Roman / Courier New ↔ Liberation 系列；宋体 / 黑体 / 微软雅黑 ↔ 各平台 CJK 字体）→ 按 Unicode 脚本选系统字体。度量等价字体与 Noto CJK 均为 OFL-1.1，不随安装包分发，系统缺失时提示按需下载。
+
+### 8.3 整形与断行
+
+- `harfrust`（HarfBuzz 官方 Rust 移植）整形，`skrifa` 读字体表与轮廓；D1 前 spike 核对与 `ttf-parser`（已在依赖树）的取舍。
+- 断行用 `unicode-linebreak`（UAX #14），双向文本用 `unicode-bidi`（UAX #9），中文避头尾与标点挤压规则自研。
+- 字形缓存在会话子进程内，键为 `(字体, 字形, 量化字号, 亚像素位置)`，计入子进程内存预算。
+
+---
+
+## 9. 验证与验收
+
+### 9.1 仓库内检查（各阶段通用）
+
+- `cargo check --workspace --locked`，以及 `apps/desktop/shell` 的 `product-bot` / `product-work` / `product-science` / `product-harness` 构建档组合；
+- 受影响 crate 的 `cargo clippy --locked`，`cargo tree -p coda-docs -e normal,build` 核对无新增 C 构建路径（总纲 §3.2）；
+- 受影响前端包的 `typecheck`，`@coda/doc-editors` 不出现 `apps/*` 导入；
+- 不新增测试模块、测试依赖、基准与样本（总纲 §10）。
+
+### 9.2 仓库外验证（维护者受控环境）
+
+| 阶段 | 验证内容 |
+| --- | --- |
+| D0a | 真实 `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.doc` / `.odt` / `.epub` 经 `files.read` 返回结构化文本且分页正确；加密件与扫描件给出提示；`workspaceAttachmentRead` 抽取正文并带 `untrusted: true`；Science 导入 PDF 的检测、文本层与 DOI 结果与改动前一致 |
+| D0b | 四类文档拖入画布生成 `fileNode`，`FILE` 端口可连接，双击打开 |
+| D0c | ZIP 炸弹（高压缩比、超条目数、伪造长度）、重名条目、本地头与中央目录不一致、加密包、XXE、超深嵌套全部被拒且宿主不受影响；改文档属性后保存，未改条目逐字节一致；外部修改触发 `409 ESTALE`；强杀会话子进程后自动恢复且未保存改动不丢；原件备份只写一次；保存时限满足总纲 §7.3 |
+
+### 9.3 后续优化方向
+
+- 桌面评估自定义协议或共享内存传递 RGBA Tile，进一步降低 4K 高刷缩放延迟；
+- 会话子进程预热：桌面空闲时预起一个空闲子进程，缩短首次打开的进程启动时间。

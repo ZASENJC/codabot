@@ -233,6 +233,7 @@ flowchart TB
 | A0–A3 | Coda Harness 外部 ACP 内核接入（`agy`） | 用户拍板 `A-D1`～`A-D10` | 已合入并默认开放（含 `A-D12` 完全访问与按工程目录隔离 `ConnPool`）；macOS 界面点测与 Windows 专项待实机复验（7.12） |
 | DS0–DS4 | Coda Harness 本机 DeepSeek Harness 内核接入 | 用户拍板 Q1–Q8 | DS1–DS3 已合入（支持版本 `0.2.2-rc.5`、`0.2.2-rc.4`）；DS4 macOS / Windows 实机与真实账号模型验收待做（7.14） |
 | N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入（本地 Worker / 桌面联调通过，线上 Worker 部署与多平台安装包验收待做）；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
+| D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | 立项设计定稿（2026-12-11 审核修订），未开工；首期 D0a 读取修复（7.15） |
 
 ### 7.1 M1：入口与命名（已完成）
 
@@ -324,6 +325,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### 7.14 DS0：Coda Harness 本机 DeepSeek Harness 内核接入立项摘要
 
 唯一以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准。要点（`DS-C1`～`DS-C7`）：仅桌面端 Harness 会话面板；只启动用户自行安装、未修改且在支持版本表内的 `dsh --profile acp`，凭据零接触、不写用户配置，只读 `sessions/` 会话日志；ACP 接入按供应商各建一个中枢，同一组 `/api/harness/acp/*` 路由以 `?vendor=` 区分，能力差异由 `vendorFeatures` 下发；内嵌「Coda 模型路由」插件经覆盖层随本次启动加载，生成请求经回环模型桥转给宿主模型路由；完全访问是 `dsh` 自己的权限预设，须主人亲手选择并确认，Coda 不代答授权。
+
+### 7.15 CD0：Coda 通用原生文档引擎（`codaDocs`）立项摘要
+
+唯一以 [`codaDocsDesign.md`](./codaDocsDesign.md) 为准。要点（`CD-D1`～`CD-D13`）：基础能力层新建 `crates/codaDocs`（`coda-docs`，只依赖 `coda-core`），能力入口归 Coda for Work，Coda Bot、Science、Harness 按 feature 复用；依赖边界为纯 Rust + 许可白名单 crate + 内部接口隔离，自研集中在 OOXML 局部写回、会话与协议、隔离执行、编辑器与 Agent 工具；按「读 → 看 → 改 → 生成」分期：D0a 修 `files.read` 与协作空间附件读取、D0b 画布 `fileNode`、D0c 会话与写回骨架、D1 PDF 查看、D2 Word、D3 Excel、D4 PDF 编辑与生成、D5 PPT；v1 只交付桌面三端，移动端待移动端开发推进后另行适配；测试、样本与基准放仓库外。
 
 ## 8. 已定决策
 

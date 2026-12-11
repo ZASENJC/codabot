@@ -1,186 +1,180 @@
-# Coda 原生纯 Rust PDF 渲染、编辑与生成引擎（D3：`codaDocs::pdf`）设计
+# Coda 原生 PDF 查看、编辑与生成（D1 / D4：`codaDocs::pdf`）设计
 
-> 状态（2026-12-11）：立项设计定稿，尚未开始实施（D3 规划中，前置依赖 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) D0）。本文档定义零 `pdf.js`、零 C++ PDFium 的纯 Rust PDF 解析、多线程 SIMD Tile 光栅化、精确文本层与 OCR 融合、增量保存（Incremental Save）页面/批注/表单编辑、纯 Rust PDF 生成与五端前端交互方案。
-> 权威边界：全局架构、自研与许可红线服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；通用底座（字体与整形、纯 Rust 2D 光栅化与 Tile 缓存、隔离执行器与二进制流）服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
+> 状态（2026-12-11）：立项设计定稿（同日审核修订：解析与渲染改用白名单 crate `hayro` 并隔离在 `PdfBackend` 之后，增量写回优先 `lopdf`，生成改用 `krilla`；拆为 D1 查看与 D4 编辑生成两期；明确不做脱敏；样本回归移出仓库；移动端后续适配），尚未开始实施。D1 前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c，并在 D1 建立该文 §8 的文字与渲染底座；D4 前置 D1。
+> 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、写回、隔离与 Tile 协议服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
 
-## 1. D3 目标范围与核心决策
+## 1. 范围与核心决策
 
-PDF 是四类格式中规范长尾最深、但同时也是**跨平台痛点最重**的格式。纯 Rust 自研 `codaDocs::pdf` 一旦打通，不仅赋能 Work 的 PDF 预览与批注，也将同步解决 **Coda for Science** 在 Windows/Linux 缺少 macOS PDFKit 级离线渲染的问题，实现 Win / macOS / Linux / Android / iOS 五端像素一致的 PDF 体验。
+PDF 是四类格式里跨平台缺口最大的一类：Science 阅读器依赖 WebView 自带查看器（Linux 没有），OCR 栅格化依赖外部 CLI 或 macOS PDFKit。D1 先把「看」做全，Agent 同时获得按页渲染给多模态模型的能力；D4 再做编辑与生成。
 
-### 1.1 v1.0 真实世界兼容边界
+### 1.1 范围
 
-- **明确要做（覆盖 95%+ 日常办公、合同、发票、学术论文与技术手册）**：
-  - 高保真页面光栅化预览（含 CJK 中日韩嵌入字体与 CIDFont、透明混合、矢量图形、多图、表单外观）；
-  - 精确字符/词/行包围盒文本层（自由框选复制、全文搜索高亮、多栏阅读顺序还原）；
-  - 扫描版/图片型 PDF 自动识别并与 OCR 融合；
-  - 实用高频编辑：**页面级编辑**（合并、拆分、提取、旋转、重排、删除、水印、书签大纲、元数据、加解密）、**标准 PDF 批注**（高亮、下划线、删除线、手绘墨迹、矩形/圆形/箭头、便签、文本框、图片签章）与 **AcroForm 表单填写**，全部经增量保存无损写回；
-  - 纯 Rust PDF 生成器（支持 Markdown / 协作文档 / Word DocIR / 表格导出为高质量 PDF，含 CJK 字体子集嵌入）。
-- **明确不做（避免陷入无底洞）**：
-  - 不做“把任意 PDF 当 Word 一样自由流式重排改字”（如需重排编辑正文，可由 `codaDocs::extract` + Word 导出转为 `.docx` 后再编辑）；
-  - 不执行 PDF 内嵌 JavaScript（`/JS`、`/JavaScript` 动作一律物理忽略，防安全风险）；
-  - 不实现冷门 XFA 动态脚本表单与 3D/Flash/U3D 多媒体注解。
+- **D1 查看**：高保真页面渲染（CJK 嵌入字体与 CIDFont、透明混合、矢量图形、JPEG 2000 / JBIG2 / CCITT 扫描图、表单与批注外观）；字符 / 词 / 行包围盒文本层（框选复制、全文搜索高亮、多栏阅读顺序）；大纲、链接、缩略图；扫描页识别；已有批注与表单只读展示；加密 PDF 输入密码后查看。
+- **D4 编辑与生成**：页面旋转、重排、删除、提取、合并、拆分；标准批注（高亮、下划线、删除线、墨迹、矩形 / 椭圆 / 线条、便签、文本框、图片印章）；AcroForm 填写与拍平；文字 / 图片水印；书签与元数据；以上默认增量保存。PDF 生成：Markdown、协作空间文档、Word DocIR、表格导出为 PDF（CJK 字体子集嵌入）。
+- **不做**：
+  - 不把任意 PDF 当流式文档改字（需要时经抽取或 Word 导出转为 `.docx` 后编辑）；
+  - 不执行 PDF JavaScript（`/JS`、`/JavaScript` 动作一律忽略），不支持 XFA 动态表单与 3D / 多媒体批注；
+  - **不提供脱敏（Redaction）**：矩形遮盖、白色方块与水印都不会删除下面的文字和图像，原内容仍可被选中、复制或抽取；界面与 Agent 工具说明都要写明这一点；
+  - 不做数字签名的签署与验签，只检测签名是否存在并在保存前提示（§4.3）。
 
-### 1.2 D3 关键决策（`CDP-D1` ～ `CDP-D9`）
+### 1.2 关键决策（`CDP-D1` ～ `CDP-D10`）
 
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
-| `CDP-D1` | 全栈纯 Rust 零外部 PDF 依赖 | 渲染与读写 100% 由 `codaDocs::pdf` + `codaDocs::render` 完成，**不引入 `pdf.js`、不绑定 C++ PDFium / Poppler / MuPDF**；渲染参考 ISO 32000 与 MIT/Apache-2.0 架构思路（`hayro`/`lopdf`/`pdf-rs`/`krilla`），完全重写 |
-| `CDP-D2` | 随机访问懒解析 | 打开大 PDF（如 300 页 80 MB 论文/图纸）只解析尾部 XRef、Trailer、Catalog 与 PageTree 骨架，单页对象与内容流按视口翻页按需解析并缓存 |
-| `CDP-D3` | 多线程分块 Tile 光栅化 | 渲染管线先将页面内容流翻译为可缓存的 `DisplayList`，再由 `codaDocs::render` 按可视区域 Tile 并行光栅化；缩放平移时复用已解析的 `DisplayList`，无需重复解释内容流 |
-| `CDP-D4` | Incremental Save 优先写回 | 批注、填表、页面旋转、书签与元数据修改默认走 **PDF 增量更新（文件尾追加修改对象 + 新 XRef）**：毫秒级落盘、零重编码原页面图像、保留既有数字签名历史版本；仅在页面物理删除/拆分/瘦身导出时执行对象重写（Full Rewrite） |
-| `CDP-D5` | 批注外观流（`/AP`）自动生成 | 所有新增/修改的批注与表单值均由 Rust 生成标准外观流（Normal Appearance `/AP /N`），保证保存后的 PDF 在 Apple Preview、Adobe Reader、Chrome、WPS 中打开样式完全一致 |
-| `CDP-D6` | 扫描版检测与 OCR 统一融合 | 复用并下沉 `codaScience` 已有 OCR 能力：当页面无文本流或有效字符极少且被大图覆盖时，前端提示「扫描版 PDF」并支持一键触发 OCR（系统离线 OCR 或多模态分页 OCR），结果可叠加为可选中透明文本层或导出 Markdown |
-| `CDP-D7` | 纯 Rust PDF 生成 + 字体子集化 | 自研 `pdf::writer`，支持从 `DisplayList` 写出标准 PDF 1.7（含对象流压缩与 TrueType/CFF **CJK 字体子集化**），使单篇含中文字体的导出 PDF 体积控制在数百 KB 级而非几十 MB |
-| `CDP-D8` | 严防恶意 PDF 攻击 | 限制对象间接引用深度（≤ 64 防环）、单流解压上限（64 MiB）与单页操作符上限（防指令炸弹）、禁止执行 `/JS`、`/Launch` 与外部 URI 自动拉取；桌面所有解析渲染强制运行在 `--coda-doc-worker` 512 MiB 硬限隔离进程内 |
-| `CDP-D9` | Golden 真实文档视觉回归库驱动开发 | 立项即建真实中文/英文 PDF 样本库（电子合同、税票、双栏论文、财报、扫描件、表单、加密件），用结构化断言与像素对比指标驱动长尾解码器迭代 |
+| `CDP-D1` | 解析与渲染后端 | 首选 `hayro`（纯 Rust，MIT / Apache-2.0，含 JPEG 2000 与 JBIG2 解码 crate），隔离在 `PdfBackend` trait 之后；D1 前 spike 验证样本通过率、Tile 区域出图、懒加载与体积；有缺口时按固定提交 fork 补齐，不引入 C 库，也不引入 `pdf.js`、PDFium、Poppler、MuPDF |
+| `CDP-D2` | 随机访问懒解析 | 打开大文件只解析 xref、trailer、Catalog 与页树骨架，页面对象与内容流随视口按需解析并缓存；损坏的 xref 由后端按对象扫描重建 |
+| `CDP-D3` | Tile 渲染 | 按总纲 Tile 协议（512×512、离散缩放分档）只渲染可视区域；先发 0.5 倍整页低清图防白屏，再补可视区高清 Tile；同一页的解析结果在会话子进程内复用 |
+| `CDP-D4` | 增量保存优先（D4） | 批注、填表、旋转、水印、书签与元数据默认追加新对象与新 xref 段（`WriteMode::Append`），不改原文件前段字节；优先用 `lopdf` 的 `IncrementalDocument`，整文档加载开销不可接受时用自研追加写出器；保存时限见总纲 §7.3 |
+| `CDP-D5` | 删除页面默认整份重写 | 删除页面默认 Full Rewrite，彻底去掉页面内容；主人选择快速增量删除时明确提示「删除的页面内容仍留在文件中」 |
+| `CDP-D6` | 加密与签名 | 加密 PDF 的增量保存必须用原加密参数加密新对象与新字符串，做不到时只允许确认后另存为未加密副本；含签名的 PDF 保存前按 DocMDP 权限提示改动是否会使签名显示为已更改，由主人确认或另存副本 |
+| `CDP-D7` | 外观流（D4） | 新增或修改的批注与表单值由 Rust 生成标准外观流（`/AP /N`），在常见阅读器中显示一致 |
+| `CDP-D8` | 扫描件与 OCR | `codaDocs` 提供扫描页判定与页面渲染；OCR 编排仍归 Science（[`ocr.rs`](../crates/codaScience/src/ocr.rs)），D1 起其栅格化改用 `codaDocs` 渲染，不再依赖 `pdftoppm` / `mutool` / PDFKit 辅助程序；把 OCR 结果写成不可见文本层属于后续优化 |
+| `CDP-D9` | PDF 生成（D4） | 排版由 `codaDocs` 的 `text` 底座完成，`krilla` 负责写出 PDF 对象、字体子集化与 `ToUnicode`；D4 前 spike |
+| `CDP-D10` | 恶意 PDF 防御与验证 | 间接引用深度 ≤ 64、单流解压 ≤ 64 MiB、单页操作符上限；忽略 `/JS`、`/Launch`，不自动访问外部 URI；全部解析与渲染在会话子进程内；样本库与视觉回归放仓库外（§6） |
 
 ---
 
-## 2. 纯 Rust `codaDocs::pdf` 核心模块架构
+## 2. `codaDocs::pdf` 模块结构
 
-### 2.1 目录划分
+### 2.1 目录
 
 ```text
 crates/codaDocs/src/pdf/
-├── mod.rs              # PdfSession 实现 DocSession、页面缓存与统一入口
-├── syntax.rs           # PDF 词法与对象模型（Null/Bool/Int/Real/Name/String/Array/Dict/Stream/Ref）
-├── xref.rs             # 传统 XRef、XRef Stream、Hybrid XRef、ObjStm 与损坏文件线性容错重建
-├── security.rs         # 标准加密算法（RC4-40/128、AES-128、AES-256 R5/R6）与用户/所有者权限解密
-├── filter.rs           # 流解码管线（Flate + PNG/TIFF Predictor、ASCII85、ASCIIHex、LZW、RunLength、DCT、CCITT、JPX）
-├── font.rs             # Type1/TrueType/CFF/Type0 CIDFont、CMap、ToUnicode、标准 14 字体映射
-├── color.rs            # DeviceGray/RGB/CMYK、Indexed、Separation、DeviceN、ICCBased 色彩转换
-├── content.rs          # Content Stream 解释器 → 输出 DisplayList + 原始 GlyphPosition 流
-├── textLayer.rs        # 字形坐标聚类、阅读顺序排序、空格/断行推断、多栏还原与包围盒索引
-├── annot.rs            # 标准 PDF 批注解析、创建、编辑与标准外观流（/AP）构造
-├── form.rs             # AcroForm 字段树解析（Text/Checkbox/Radio/Choice/Signature 占位）与值写回
-├── pageOps.rs          # 页面合并、拆分、提取、旋转、重排、删除、水印、书签大纲修改
-├── incremental.rs      # Incremental Save 增量更新写出器与 Full Rewrite 压缩写出器
-├── writer.rs           # 纯 Rust PDF 1.7 生成器（DisplayList → PDF）与 TrueType/CFF 字体子集化
-└── ocrBridge.rs        # 扫描页判定与外部/系统 OCR 文本层注入接口
+├── mod.rs           # PdfSession（实现 DocSession）、PdfBackend trait、页面缓存
+├── backend.rs       # hayro 适配：打开、密码、页树、按 Tile 出图、字形位置输出（D1）
+├── textLayer.rs     # 字形位置 → 词 / 行包围盒、阅读顺序、多栏还原、搜索索引（D1）
+├── outline.rs       # 书签大纲、链接、页标签（D1 只读，D4 可写）
+├── scanDetect.rs    # 扫描页判定（D1）
+├── annot.rs         # 批注读取（D1）与创建、编辑、外观流（D4）
+├── form.rs          # AcroForm 字段树读取（D1）与填写、拍平（D4）
+├── pageOps.rs       # 旋转、重排、删除、提取、合并、拆分、水印（D4）
+├── incremental.rs   # 增量保存（D4）
+├── rewrite.rs       # 整份重写：删除页面、合并、拆分、瘦身导出（D4）
+├── signature.rs     # 签名与 DocMDP 检测（D4，只检测与提示）
+└── writer.rs        # PDF 生成（D4，基于 krilla）
 ```
 
-### 2.2 渲染与文本抽取双输出流水线
-
-PDF 最核心的性能技巧是 **「单次解析，双轨复用」**：
+### 2.2 渲染与文本层共用一次解析
 
 ```mermaid
 flowchart LR
-  raw["PDF 文件 (Seek 随机访问)"] --> xref["xref + filter 按需解单页流"]
-  xref --> interp["content.rs 内容流解释器"]
-  interp --> dl["页面 DisplayList（缓存）"]
-  interp --> glyphs["精确 GlyphPosition 流（缓存）"]
-  dl --> tile["codaDocs::render<br/>多线程 SIMD Tile 光栅化"]
-  glyphs --> tlayer["textLayer.rs<br/>词/行包围盒 + 全文搜索索引"]
-  tile --> img["二进制 Tile 流 → 前端 Canvas"]
-  tlayer --> dom["轻量透明选中层 + 搜索高亮"]
+  raw["PDF 文件（随机访问）"] --> backend["PdfBackend（hayro）<br/>xref · 过滤器 · 字体 · 色彩"]
+  backend --> page["页面解析结果（会话子进程内缓存）"]
+  page --> tile["按 Tile 区域出图<br/>（render 底座）"]
+  page --> glyphs["字形位置流"]
+  tile --> img["二进制 Tile → 前端 Canvas"]
+  glyphs --> tlayer["textLayer.rs<br/>词 / 行包围盒 · 搜索索引"]
+  tlayer --> dom["透明选中层 + 搜索高亮"]
 ```
 
-- **缩放零重解析**：用户双指捏合从 100% 缩放到 250% 时，直接复用内存缓存中的页面 `DisplayList` 重新光栅化可见 Tile，耗时降低 70%+；
-- **流解码分期策略**：
-  - D3 必达：`FlateDecode`（含 PNG Up/Sub/Average/Paeth 与 TIFF Predictor）、`ASCII85Decode`、`ASCIIHexDecode`、`LZWDecode`、`RunLengthDecode`、`DCTDecode`（JPEG）与基础 `CCITTFaxDecode`（Group 3/4 黑白传真扫描图）；
-  - D3.1 补齐：`JPXDecode`（JPEG2000）与 `JBIG2Decode`（黑白高压缩扫描图，均坚持纯 Rust 自研，参考公开 ITU/ISO 标准与 MIT/Apache-2.0 思路）。
-- **CJK 字体与编码全覆盖**：
-  - 优先解析内嵌字体子集（`FontFile`/`FontFile2`/`FontFile3`）与 `ToUnicode` CMap；
-  - 对未嵌入字体的常见中文 PDF（依赖 `Adobe-GB1` / `Adobe-CNS1` / `Adobe-Japan1` / `Adobe-Korea1` 预定义 CMap），内置紧凑压缩的 CID 映射表并路由到 `codaDocs::text::FontProvider` 的系统 CJK 字体，杜绝中文发票/合同乱码或空白。
-
-### 2.3 增量保存（Incremental Save）与页面编辑
-
-- **批注/填表/旋转/书签（默认增量写回）**：
-  1. 读取原文件字节（不修改原文件前段一个字节），分配递增 `objNum`；
-  2. 为修改过的页面字典写入更新的 `/Annots` 数组，为每条新增/修改的批注对象生成字典与 `/AP` 外观流，为填写的 AcroForm 字段更新 `/V` 与 `/AP`；
-  3. 依据原文件类型追加新的 XRef 表或 XRef 流（带 `/Prev` 指向旧 XRef）及新 `%%EOF`；
-  4. 经 `SafeDocWriter`（SHA-256 CAS + 首次备份 + `WriteMode::Atomic`）落盘。
-- **页面合并、拆分、重排与物理删除（`pageOps.rs`）**：
-  - 跨文件合并时执行对象编号重映射（Remap）与资源字典防冲突合并，丢弃未引用的孤儿对象（垃圾回收），支持按页码范围拆分为多个新 PDF（强制 `WriteMode::Exclusive`）。
-
-### 2.4 纯 Rust PDF 生成器与字体子集化（`writer.rs`）
-
-- 接收统一 `DisplayList` 序列（可由 Word `pageLayout`、Excel 打印分页、PPT `SlideIR` 或 Markdown/协作空间文档渲染管线生成）；
-- **字体子集化**：统计文档实际用到的 `GlyphId` 集合，对 TrueType（`glyf`/`loca`/`hmtx`/`cmap`/`head`/`hhea`/`maxp`/`post`/`OS/2`）或 CFF 字体裁剪为最小子集并生成 `ToUnicode` CMap，内嵌进输出 PDF，实现跨平台 100% 精准复现且体积极小。
+- **字体与编码**：优先用内嵌字体子集与 `ToUnicode`；未嵌入字体的中文 PDF（预定义 CMap `Adobe-GB1` / `Adobe-CNS1` / `Adobe-Japan1` / `Adobe-Korea1`）按 `FontProvider` 路由到系统 CJK 字体（[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) §8.2），后端缺的部分经字体回调补齐。
+- **文本层**：没有 `ToUnicode` 的字体按字形名与编码推断；推断不出的字符在文本层标为未知，不臆造。
 
 ---
 
-## 3. PDF 协议扩展与增量 Patch 清单
+## 3. D1 查看
 
-### 3.1 读取接口（`POST /api/docs/readRange` & `GET /api/docs/tile`）
+### 3.1 读取接口
 
-- `pdfPageMeta`：返回各页物理尺寸（pt）、旋转角度、是否为疑似扫描页、书签大纲树与表单字段列表；
-- `pdfTextLayer`：返回指定页的字符/词/行归一化坐标框（0–1 相对坐标，缩放无关）、文本内容与链接区域（内跳页码 / 外链 URI）；
-- `pdfAnnotations`：返回指定页已有批注列表（用于高亮与点选编辑）；
-- `GET /api/docs/tile`：先返回 0.5x 低清整页预览图（毫秒出图防白屏），再并行下发当前视口 1x–4x 高清分块 Tile。
+- `readRange` 的 PDF 范围类型：
+  - `pdfPageMeta`：各页尺寸（pt）、旋转角、是否疑似扫描页；
+  - `pdfTextLayer`：指定页的字符 / 词 / 行归一化坐标框（0–1，与缩放无关）、文本与链接区域（页内跳转 / 外部 URI，外部链接只在主人点击时用系统浏览器打开）；
+  - `pdfOutline`：书签大纲树与页标签；
+  - `pdfAnnotations`：已有批注与表单字段（只读展示）。
+- `GET /api/docs/tile`：先取 0.5 倍整页低清图，再并行取可视区高清 Tile。
+- `POST /api/docs/search`：全文 / 正则检索，返回页码与高亮框。
 
-### 3.2 PDF Patch 操作清单（`POST /api/docs/patch`）
+### 3.2 前端查看器（`packages/docEditors/src/viewer/pdf/`）
 
-| `op` 类型 | 参数 | 写回策略 |
+- `pdfViewer.vue`：接入 `core` 视口手势核；单页 / 连续滚动、适应宽度、缩放、搜索。
+- `pdfPageCanvas.vue`：底层 Canvas 先画低清整页图，高清 Tile 到达后覆盖；透明文本层按归一化坐标放置，支持划词复制、跨行选择与搜索高亮；只读批注层显示已有批注。
+- `pdfSidebar.vue`：缩略图与大纲。
+- 加密文档：打开时提示输入密码，密码只在本次会话内存中使用，不持久化。
+
+### 3.3 全仓集成（D1）
+
+1. **Coda for Science**：阅读器把 `<iframe>`（[`paperInspector.vue`](../packages/science/src/workspace/rightInspector/paperInspector.vue)）换为 `viewer`，保留划词「插入文稿并附 `[@citeKey, p. N]`」回调；Linux 从此可在应用内看 PDF；OCR 栅格化改用 `codaDocs` 渲染，去掉对 `pdftoppm` / `mutool` / PDFKit 辅助程序的依赖。
+2. **Coda Bot 对话**：对话中的 `.pdf` 链接与附件可在内联抽屉预览。
+3. **Work 文件面板**：`packages/ext/pdf`（扩展 ID `ext-pdf`，后缀 `["pdf"]`）挂载查看器；协作空间 PDF 附件弹窗内联阅读。
+4. **画布**：`fileNode` 显示 PDF 首页缩略图。
+5. **Agent 工具**：`docInspect`（页数、尺寸、大纲、加密、扫描页、表单字段）、`docRead`（按页区间读文本层，扫描页给出提示）、`docRender`（指定页渲染为图片，供多模态模型审阅）。
+
+---
+
+## 4. D4 编辑与生成
+
+### 4.1 增量保存
+
+1. 原文件前段字节不变，新对象从原最大对象号之后编号；
+2. 修改过的页面字典写入新的 `/Annots`、`/Contents` 或 `/Rotate`；新增或修改的批注与表单字段带生成的外观流；
+3. 按原文件的 xref 形态追加 xref 表或 xref 流（`/Prev` 指向上一段）与新的 `%%EOF`；
+4. 经 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) §3.5 保存流程以 `WriteMode::Append` 落盘（锁内 CAS 校验后追加）。
+
+### 4.2 编辑操作（`POST /api/docs/patch`）
+
+| `op` | 参数 | 写回方式 |
 | --- | --- | --- |
-| `pdf.annotAdd` | `page`、`kind`（`highlight`/`underline`/`strikeout`/`ink`/`freeText`/`rect`/`ellipse`/`line`/`stamp`/`note`）、`quads`/`points`/`rect`、`color`、`opacity`、`content`、`imageAsset?` | Incremental Save + 自动生成 `/AP` |
-| `pdf.annotUpdate` / `annotDelete` | `page`、`annotId`、`patch?` | Incremental Save |
-| `pdf.formFill` | `fields: [{ fieldId, value }]`、`flatten?: boolean` | Incremental Save（`flatten` 时重绘为静态内容流） |
-| `pdf.pageRotate` | `pages: [u32]`、`deltaDegrees`（90/180/270） | Incremental Save |
-| `pdf.pageReorder` / `pageDelete` | `newOrder: [u32]` / `pages: [u32]` | Incremental Save（逻辑移除）或 Full Rewrite（彻底清理字节） |
-| `pdf.pageMerge` / `pageSplit` | 源文件路径数组与页码区间、输出路径 | Full Rewrite（`WriteMode::Exclusive` 新建目标文件） |
-| `pdf.watermark` | `text` 或图片、`opacity`、`angle`、`pages` | Incremental Save |
-| `pdf.outlineUpdate` / `metaUpdate` | 书签树或标题/作者/关键词 | Incremental Save |
+| `pdf.annotAdd` | `page`、`kind`（`highlight` / `underline` / `strikeout` / `ink` / `freeText` / `rect` / `ellipse` / `line` / `stamp` / `note`）、`quads` / `points` / `rect`、`color`、`opacity`、`content`、`imageAsset?` | 增量 + 外观流 |
+| `pdf.annotUpdate` / `pdf.annotDelete` | `page`、`annotId`、`patch?` | 增量 |
+| `pdf.formFill` | `fields: [{ fieldId, value }]`、`flatten?` | 增量（`flatten` 时把外观流画进页面内容并移除控件） |
+| `pdf.pageRotate` | `pages`、`deltaDegrees`（90 / 180 / 270） | 增量 |
+| `pdf.pageReorder` | `newOrder` | 增量（只改页树） |
+| `pdf.pageDelete` | `pages`、`mode`（`rewrite` 默认 / `fast`） | 默认整份重写；`fast` 为增量逻辑移除并提示内容仍在文件中 |
+| `pdf.pageExtract` / `pdf.pageMerge` / `pdf.pageSplit` | 源文件与页码区间、输出路径 | 整份重写到新文件（`WriteMode::Exclusive`），对象重新编号、资源去冲突、丢弃未引用对象 |
+| `pdf.watermark` | 文字或图片、`opacity`、`angle`、`pages` | 增量（追加页面内容流）；不是脱敏 |
+| `pdf.outlineUpdate` / `pdf.metaUpdate` | 书签树 / 标题、作者、关键词 | 增量 |
+
+### 4.3 加密与签名
+
+- **加密**：标准安全处理器的增量保存，用原文档的加密参数加密新对象中的字符串与流；后端或写出器做不到时，保存返回 `409 LOSSY_ROUNDTRIP_BLOCKED`，只允许确认后另存为未加密副本。
+- **签名**：检测签名字段与 DocMDP 权限（`P` = 1 不允许任何改动；2 允许填表与签名；3 另允许批注）；本次改动超出许可时，保存前提示「保存后签名将显示为文档已更改」，由主人确认或另存副本；只做增量追加，已签名的字节区间永不改写。
+
+### 4.4 PDF 生成与导出
+
+- 输入：Markdown、协作空间在线文档、Word DocIR、表格打印区域；排版由 `text` 底座完成（中文断行与避头尾、表格、图片、页眉页脚、页码），`krilla` 写出对象、子集化字体（TrueType / CFF）并生成 `ToUnicode`，中文文档导出体积控制在字体子集大小量级。
+- 入口：`/api/docs/create` 与 `/api/docs/export`（`.pdf`）、协作空间在线文档「导出为 PDF」、Agent `docCreate`。
+
+### 4.5 前端编辑（`packages/docEditors/src/pdf/`）
+
+- 批注与表单交互层（SVG / DOM 叠加）：划词高亮 / 下划线 / 删除线、墨迹（平滑贝塞尔拟合）、矩形 / 椭圆 / 线条、便签、文本框、图片印章、直接填写表单控件；
+- 侧栏缩略图支持拖拽重排、旋转、多选删除与提取；批注审阅列表；
+- 遮盖类工具旁固定提示「仅视觉遮盖，不删除原内容」。
+
+### 4.6 Agent 工具（D4）
+
+`docEdit` 增加 PDF 操作集（与 §4.2 同构）；`docCreate` 支持生成 PDF；工具说明写明水印与遮盖不是脱敏。
 
 ---
 
-## 4. 共享前端 PDF 阅读与批注编辑器（五端统一）
+## 5. 安全与资源上限
 
-### 4.1 组件架构（`packages/docEditors/src/pdf/`）
-
-- `pdfViewer.vue`：主容器，接入 `@coda/doc-editors/core` 统一手势视口核；
-- `pdfPageCanvas.vue`：单页双层渲染组件：
-  - 底层 Canvas：先画低清整页缓存占位，高清 Tile 到达后无闪烁覆盖合成；
-  - 透明文本层：按 `pdfTextLayer` 归一化坐标定位透明 `<span>`，支持原生划词选中复制、跨行选择与全文搜索命中黄/橙色高亮；
-  - 交互批注与表单层：SVG/DOM 叠加层，支持直接划词高亮/下划线、自由手绘墨迹（平滑贝塞尔拟合）、点击插入便签/文本框/图片电子签章、直接填写 AcroForm 表单控件；
-- `pdfSidebar.vue`：缩略图（支持拖拽重排、旋转、多选删除/提取拆分）、目录大纲树、批注审阅列表；
-- **五端自适应**：
-  - 桌面端：顶栏缩放/适应宽/双页对开/搜索/批注工具组 + 左侧缩略图/大纲抽屉；
-  - 移动端（Android / iOS）：全屏沉浸阅读 + 双指流畅捏合缩放 + 单击呼出/隐藏底栏（大纲、搜索、批注模式、页面管理）+ Apple Pencil / 手指压感流畅墨迹书写。
-
-### 4.2 薄扩展注册（`packages/ext/pdf/`）
-
-- 扩展 ID：`ext-pdf`，声明支持后缀：`["pdf"]`；懒加载 `@coda/doc-editors/pdf`。
+- 全部解析与渲染在会话子进程内（512 MiB 硬上限、心跳看门狗，见 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) §3.4）；
+- 间接引用深度 ≤ 64（防环）、单流解压 ≤ 64 MiB、单页操作符数与嵌套 XObject 深度设上限；
+- 忽略 `/JS`、`/JavaScript`、`/Launch`、`/SubmitForm`、`/ImportData` 动作；外部 URI 只在主人点击时交给系统浏览器；
+- 文件附件（`/EmbeddedFiles`）只列出名称与大小，导出到磁盘需主人确认，不自动打开。
 
 ---
 
-## 5. 全仓集成清单
+## 6. 验证与性能
 
-1. **Work 文件面板（`/workbench`）**：双击 `.pdf` 原生高速预览、搜索、批注、填表、页面重排/拆分/合并并自动保存；
-2. **Work 协作空间（`/workspace`）**：
-   - 在线文档新增「导出为 PDF」（走纯 Rust `codaDocs::pdf::writer`）；
-   - 协作空间 PDF 附件直接弹窗内联阅读（替代原本下载后再切外部软件）；
-3. **Coda for Science（`/science`）**：
-   - 文献阅读器直接复用 `@coda/doc-editors/pdf`（保留划词「插入文稿并附 `[@citeKey, p. N]`」与批注回调）；
-   - 文献入库文本层读取与分页无头转图全面切入 `codaDocs::pdf` + `codaDocs::render`，彻底统一 Win/Mac/Linux 三端体验并消除外部栅格化工具依赖；
-4. **Coda Bot 对话（桌面 + 移动）**：点击对话中的 `.pdf` 链接或附件直开内联预览抽屉；
-5. **原生 Agent 工具（`documents` 工具组）**：
-   - `docPdfInspect`（页数、尺寸、书签目录、加密与扫描页检测、表单字段列表）；
-   - `docPdfRead`（按页码区间读取文本层；对扫描页可触发提示或协同 OCR）；
-   - `docPdfRenderPage`（输出指定页 PNG 供多模态模型直接看图审阅）；
-   - `docPdfEdit`（页面合并/拆分/旋转/提取、写入标准批注/高亮、填写表单、加水印）；
-   - `docPdfCreate`（从 Markdown / Word / 表格直接生成标准 PDF）。
+### 6.1 仓库外样本库与视觉回归
 
----
+样本与驱动放在维护者受控环境（总纲 §10），不进仓库：
+- **覆盖**：中文电子合同与公章图、未嵌入 CID 字体的电子发票、双栏论文与公式、财报（复杂表格与图表）、AcroForm 表单、灰度与黑白扫描件（CCITT / JBIG2 / JPEG 2000）、多次增量修改的文件、xref 损坏文件、RC4 / AES 加密件、含签名与 DocMDP 的文件；
+- **指标**：解析崩溃率 0%（畸形文件只返回结构化错误，不 panic、不越过内存上限）；文本抽取完整率 ≥ 98%；电子版核心样本与参考渲染的 SSIM ≥ 0.98；增量保存后在常见阅读器中打开无警告、外观一致、原内容无偏移；
+- spike 结论（`hayro` / `lopdf` / `krilla` 的通过率、时延、体积增量）写回本节。
 
-## 6. Golden 视觉回归测试库、性能基准与演进路线
+### 6.2 PDF 专项指标（桌面，补充总纲 §7.3）
 
-### 6.1 Golden 回归测试库建设（D3 首要质量保障）
+- 单个 512×512 Tile 光栅化 ≤ 15 ms（多线程，电子版常见页面）；
+- 0.5 倍整页低清图 ≤ 80 ms；
+- 首屏、增量保存时限以总纲 §7.3 为准。
 
-建立 `crates/codaDocs/tests/pdfCorpus/` 自动化回归框架（仓库内放合成最小标准用例 + 维护者私有真实样本集经环境变量路径加载，遵守公开仓边界）：
-- **覆盖维度（≥ 100 份真实样本）**：中文电子合同与公章图、增值税电子发票（非嵌入 CID 字体）、arXiv/IEEE 双栏数学公式论文、上市公司财报（复杂表格与图表）、政府/企业 AcroForm 填报表、扫描版灰度/黑白传真件、增量修改多版本 PDF、轻微损坏 XRef 的“脏”PDF、RC4/AES 加密 PDF；
-- **回归指标**：
-  - 解析崩溃率 = **0%**（任何畸形文件只能返回结构化 `DocError`，绝不 panic 或 OOM）；
-  - 文本抽取完整率 ≥ **98%**；
-  - 像素 SSIM 相似度（与参考渲染基准对比）电子版核心样本 ≥ **0.98**；
-  - 批注与填表增量保存后，在 Adobe Reader / Apple Preview / Chrome 核验零警告、外观流一致、原内容零偏移。
+### 6.3 后续优化
 
-### 6.2 性能基准与后续专项优化
-
-- **D3 达标基准**：10 MB 100 页 PDF 首屏可见 ≤ 300 ms（桌面）/ ≤ 600 ms（移动）；单页 1080p Tile 光栅化 ≤ 40 ms（桌面多线程）/ ≤ 90 ms（移动）；批注增量保存 ≤ 30 ms；
-- **后续专项优化方向**：
-  - 补全 `JPXDecode`（JPEG2000）与 `JBIG2Decode` 纯 Rust 解码器覆盖全部老旧扫描归档件；
-  - 补齐高级 PDF Shading（Type 4–7 网格渐变）、Overprint 叠印与 ICC 色彩配置文件（CMS）精确映射；
-  - PDF/A 归档合规导出与电子数字签名（PAdES / PKCS#7）验签展示支持。
+- OCR 结果写成不可见文本层（渲染模式 3）增量保存，使扫描件可搜索；
+- 真正的脱敏：删除区域内的文字、图像与矢量内容并整份重写（单独立项）；
+- PDF/A 归档导出；签名验签展示；
+- 高级着色（Type 4–7 网格渐变）、叠印与 ICC 色彩管理的覆盖率提升（视后端支持）。
