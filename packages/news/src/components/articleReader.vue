@@ -322,9 +322,11 @@ function placeSelectionMenu() {
   const height = menu.offsetHeight || 36;
   const margin = 8;
   const gap = 10;
-  // 菜单未传送到 body：分屏时它的 position: fixed 相对分区定位，先在分区范围内夹边，再换成分区内坐标。
-  const origin = host.pane?.origin() ?? { left: 0, top: 0 };
-  const area = host.pane?.size() ?? { width: window.innerWidth, height: window.innerHeight };
+  // 菜单未传送到 body：分屏时它的 position: fixed 相对所在分区（宿主给分区元素标了 data-pane，带 contain 包含块）定位，
+  // 先在分区范围内夹边，再换成分区内坐标。按菜单实际所在的分区取，伴随抽屉开在别的模块分区里时同样对得上。
+  const pane = zone.closest<HTMLElement>("[data-pane]")?.getBoundingClientRect();
+  const origin = pane ? { left: pane.left, top: pane.top } : { left: 0, top: 0 };
+  const area = pane ? { width: pane.width, height: pane.height } : { width: window.innerWidth, height: window.innerHeight };
   const anchorTop = Math.max(rect.top, zoneRect.top);
   const anchorBottom = Math.min(rect.bottom, zoneRect.bottom);
   let top = anchorTop - height - gap;

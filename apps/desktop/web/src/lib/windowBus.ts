@@ -57,8 +57,10 @@ export function onWindowMessage(type: string, handler: (message: WindowMessage) 
   return () => window.removeEventListener("coda:window-message", listener);
 }
 
-// 跨窗口调用：请求带 id，对方经 handleWindowCall 注册的处理函数执行后回 rpcResult；本地 signal 取消时通知对方取消。
-type Pending = { resolve(value: unknown): void; reject(reason: unknown): void; target: WindowName };
+// 跨窗口调用：请求带 id，对方收到后先回 rpcAccepted，再经 handleWindowCall 注册的处理函数执行后回 rpcResult；本地 signal 取消时通知对方取消。
+// 对方窗口正在加载或刷新时消息会丢：acceptTimeout 内没收到 rpcAccepted 就判定对方没响应。已收到的调用不限时（可能在等主人确认）。
+type Pending = { resolve(value: unknown): void; reject(reason: unknown): void; accepted(): void; target: WindowName };
+const acceptTimeout = 8_000;
 const pendingCalls = new Map<string, Pending>();
 const callHandlers = new Map<string, (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown> | unknown>();
 const runningCalls = new Map<string, AbortController>();
@@ -68,15 +70,31 @@ export function callWindow<T = unknown>(target: WindowName, method: string, args
   const id = crypto.randomUUID();
   return new Promise<T>((resolve, reject) => {
     const cancel = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
       pendingCalls.delete(id);
       void postWindowMessage(target, { type: "rpcCancel", id }).catch(() => {});
       reject(signal?.reason);
     };
     signal?.addEventListener("abort", cancel, { once: true });
+    let timer: number | undefined = window.setTimeout(() => {
+      const call = pendingCalls.get(id);
+      if (!call) return;
+      pendingCalls.delete(id);
+      call.reject(new Error("对方窗口没有响应"));
+    }, acceptTimeout);
+    const settle = () => {
+      signal?.removeEventListener("abort", cancel);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+    };
     pendingCalls.set(id, {
       target,
-      resolve: value => { signal?.removeEventListener("abort", cancel); resolve(value as T); },
-      reject: reason => { signal?.removeEventListener("abort", cancel); reject(reason); },
+      resolve: value => { settle(); resolve(value as T); },
+      reject: reason => { settle(); reject(reason); },
+      accepted: () => {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+      },
     });
     postWindowMessage(target, { type: "rpc", id, method, args }).catch(error => {
       pendingCalls.get(id)?.reject(error);
@@ -105,6 +123,7 @@ if (isDesktop) {
     const handler = callHandlers.get(String(message.method ?? ""));
     const reply = (body: Record<string, unknown>) => postWindowMessage(message.from, { type: "rpcResult", id, ...body }).catch(() => {});
     if (!id) return;
+    void postWindowMessage(message.from, { type: "rpcAccepted", id }).catch(() => {});
     if (!handler) {
       void reply({ error: "对方窗口不支持这个操作" });
       return;
@@ -118,6 +137,9 @@ if (isDesktop) {
   });
   onWindowMessage("rpcCancel", message => {
     runningCalls.get(String(message.id ?? ""))?.abort(new Error("调用已取消"));
+  });
+  onWindowMessage("rpcAccepted", message => {
+    pendingCalls.get(String(message.id ?? ""))?.accepted();
   });
   onWindowMessage("rpcResult", message => {
     const id = String(message.id ?? "");
