@@ -181,6 +181,9 @@ const displayTitle = computed(() => {
   if (props.source.kind === "workspaceFile") {
     return props.source.path.split("/").pop() || props.source.path;
   }
+  if (props.source.kind === "sciencePaper") {
+    return props.source.slug;
+  }
   return props.source.attachmentId;
 });
 

@@ -35,6 +35,7 @@ pub(super) const staticBuiltinExts: &[&str] = &[
     "ext-image",
     "ext-md",
     "ext-media",
+    "ext-pdf",
     "ext-txt",
 ];
 

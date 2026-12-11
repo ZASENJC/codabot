@@ -373,6 +373,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "ext-image",
             "ext-md",
             "ext-media",
+            "ext-pdf",
             "ext-txt",
         ],
         BuiltinKind::Skill => &["canvas", "episodeWorkflow", "memoryImport", "workflow"],

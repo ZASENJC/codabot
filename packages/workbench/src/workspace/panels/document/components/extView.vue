@@ -1,5 +1,5 @@
 <template>
-  <section class="extView" :aria-label="context.resource.label" @keydown.ctrl.s.capture.prevent="save" @keydown.meta.s.capture.prevent="save">
+  <section class="extView" :aria-label="context.resource.label" @keydown.ctrl.s.capture="onSaveShortcut" @keydown.meta.s.capture="onSaveShortcut">
     <div v-if="context.error || runtimeError" class="extError" role="alert">
       <span>{{ context.error || runtimeError }}</span>
       <span class="errorActions">
@@ -38,6 +38,12 @@ const context = computed(() => new Proxy(session.value.context, {
 const runtimeError = ref("");
 onErrorCaptured(error => { runtimeError.value = error instanceof Error ? error.message : String(error); return false; });
 function save() { void context.value.flushSave().catch(() => {}); }
+function onSaveShortcut(event: KeyboardEvent) {
+  // 二进制文档扩展（如 PDF / Word / Excel）自行管理会话保存，不拦截其 Ctrl/Cmd+S
+  if (!session.value.extension.text) return;
+  event.preventDefault();
+  save();
+}
 function retry() {
   if (runtimeError.value) { runtimeError.value = ""; return; }
   if (context.value.dirty) save();

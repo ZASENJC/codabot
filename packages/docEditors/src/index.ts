@@ -10,6 +10,7 @@ export {
   type DocHost,
   type DocMeta,
   type DocOp,
+  type DocOpenOptions,
   type DocOpenResult,
   type DocPatchRequest,
   type DocPatchResult,
@@ -25,6 +26,19 @@ export {
   type DocTiptapModules,
   type DocTransport,
   type DocViewportSignals,
+  type NormalizedRect,
+  type PdfAnnotation,
+  type PdfFormField,
+  type PdfLinkRegion,
+  type PdfLinkTarget,
+  type PdfOutlineNode,
+  type PdfOutlineResult,
+  type PdfPageMeta,
+  type PdfPageOverlay,
+  type PdfSearchHit,
+  type PdfTextLayer,
+  type PdfTextLine,
+  type PdfTextWord,
 } from "./types";
 
 export function loadDocCore() {

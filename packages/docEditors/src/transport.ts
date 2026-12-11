@@ -4,6 +4,7 @@ import {
   type DocEvent,
   type DocExportRequest,
   type DocExportResult,
+  type DocOpenOptions,
   type DocOpenResult,
   type DocPatchRequest,
   type DocPatchResult,
@@ -202,8 +203,15 @@ export function createHttpDocTransport(options: HttpDocTransportOptions = {}): D
   };
 
   return {
-    open(source: DocSource, signal?: AbortSignal): Promise<DocOpenResult> {
-      return postJson<DocOpenResult>("/api/docs/open", { source }, signal);
+    open(source: DocSource, options?: AbortSignal | DocOpenOptions): Promise<DocOpenResult> {
+      const isSignal = options instanceof AbortSignal;
+      const signal = isSignal ? options : options?.signal;
+      const password = isSignal ? undefined : options?.password;
+      return postJson<DocOpenResult>(
+        "/api/docs/open",
+        password ? { source, password } : { source },
+        signal,
+      );
     },
 
     close(sessionId: string, opts?: { force?: boolean }): Promise<DocCloseResult> {
@@ -244,6 +252,7 @@ export function createHttpDocTransport(options: HttpDocTransportOptions = {}): D
         tileX: String(req.tileX),
         tileY: String(req.tileY),
       });
+      if (req.preview) params.set("preview", "1");
       if (req.format) params.set("format", req.format);
       const res = await fetch(`${baseUrl}/api/docs/tile?${params.toString()}`, {
         method: "GET",

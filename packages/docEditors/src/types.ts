@@ -2,7 +2,109 @@ import type { Ref } from "vue";
 
 export type DocSource =
   | { kind: "workspaceFile"; directory: string; path: string }
-  | { kind: "workspaceAttachment"; workspaceId: string; attachmentId: string };
+  | { kind: "workspaceAttachment"; workspaceId: string; attachmentId: string }
+  | { kind: "sciencePaper"; directory: string; slug: string };
+
+export interface DocOpenOptions {
+  signal?: AbortSignal;
+  password?: string;
+}
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PdfPageMeta {
+  page: number;
+  widthPt: number;
+  heightPt: number;
+  rotation: number;
+  label?: string | null;
+  suspectedScan: boolean;
+}
+
+export interface PdfTextWord {
+  text: string;
+  rect: NormalizedRect;
+  charStart: number;
+  charEnd: number;
+}
+
+export interface PdfTextLine {
+  text: string;
+  rect: NormalizedRect;
+  column: number;
+  words: PdfTextWord[];
+}
+
+export type PdfLinkTarget =
+  | { kind: "internalPage"; page: number }
+  | { kind: "externalUri"; uri: string };
+
+export interface PdfLinkRegion {
+  rect: NormalizedRect;
+  target: PdfLinkTarget;
+}
+
+export interface PdfTextLayer {
+  page: number;
+  widthPt: number;
+  heightPt: number;
+  suspectedScan: boolean;
+  plainText: string;
+  lines: PdfTextLine[];
+  links: PdfLinkRegion[];
+}
+
+export interface PdfOutlineNode {
+  title: string;
+  page?: number | null;
+  children: PdfOutlineNode[];
+}
+
+export interface PdfOutlineResult {
+  items: PdfOutlineNode[];
+  pageLabels: string[];
+}
+
+export interface PdfAnnotation {
+  id: string;
+  subtype: string;
+  rect: NormalizedRect;
+  quadRects: NormalizedRect[];
+  contents?: string | null;
+  author?: string | null;
+  color?: [number, number, number] | null;
+  opacity: number;
+}
+
+export interface PdfFormField {
+  fieldId: string;
+  name: string;
+  kind: "text" | "checkbox" | "radio" | "choice" | "signature" | "button" | "unknown";
+  value?: string | null;
+  options: string[];
+  readOnly: boolean;
+  required: boolean;
+  page?: number | null;
+  rect?: NormalizedRect | null;
+}
+
+export interface PdfPageOverlay {
+  page: number;
+  annotations: PdfAnnotation[];
+  formFields: PdfFormField[];
+}
+
+export interface PdfSearchHit {
+  page: number;
+  lineIndex: number;
+  snippet: string;
+  rects: NormalizedRect[];
+}
 
 export interface DocCapabilities {
   canPreview: boolean;
@@ -87,6 +189,7 @@ export interface DocTileRequest {
   dpr: 1 | 2 | 3;
   tileX: number;
   tileY: number;
+  preview?: boolean;
   format?: "rgba" | "png" | "jpeg";
 }
 
@@ -134,10 +237,14 @@ export interface DocSearchRequest {
   query: string;
   regex?: boolean;
   caseSensitive?: boolean;
+  maxHits?: number;
 }
 
 export interface DocSearchResult {
-  matches: Array<Record<string, unknown>>;
+  query?: string;
+  totalHits?: number;
+  hits?: PdfSearchHit[];
+  matches?: Array<Record<string, unknown>>;
   truncated: boolean;
 }
 
@@ -207,7 +314,7 @@ export interface DocTiptapModules {
 }
 
 export interface DocTransport {
-  open(source: DocSource, signal?: AbortSignal): Promise<DocOpenResult>;
+  open(source: DocSource, options?: AbortSignal | DocOpenOptions): Promise<DocOpenResult>;
   close(sessionId: string, options?: { force?: boolean }): Promise<DocCloseResult>;
   readRange<T = unknown>(req: DocRangeRequest, signal?: AbortSignal): Promise<T | ArrayBuffer>;
   fetchTile(req: DocTileRequest, signal?: AbortSignal): Promise<{ bitmap: ImageBitmap; revision: string }>;
