@@ -135,17 +135,18 @@ impl ConvMeta {
     }
 }
 
-/// 截到最后 `limit` 条，切点对齐到行首（同一行的条目不拆开）。
-pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
-    if entries.len() <= limit {
-        return entries;
-    }
-    let mut cut = entries.len() - limit;
-    let offset = entries[cut].offset;
-    while cut > 0 && entries[cut - 1].offset == offset {
+/// 最后一页的起点对齐到行首，同一条 JSONL 记录映射出的条目不拆开。
+pub(super) fn pageCut(entries: &[ConvEntry], limit: usize) -> usize {
+    let mut cut = entries.len().saturating_sub(limit);
+    while cut > 0 && cut < entries.len() && entries[cut - 1].offset == entries[cut].offset {
         cut -= 1;
     }
-    entries.split_off(cut)
+    cut
+}
+
+pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
+    let cut = pageCut(&entries, limit);
+    if cut == 0 { entries } else { entries.split_off(cut) }
 }
 
 pub(super) fn sessionIdOf(path: &str) -> String {
