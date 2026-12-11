@@ -102,6 +102,8 @@ export function beginModuleDrag(event: PointerEvent, module: PaneModule, source:
       dragging = true;
       try { element.setPointerCapture(pointerId); } catch { /* 指针已抬起 */ }
       root.classList.add("moduleDragging");
+      // 起拖后让出焦点：按 Esc 取消属于键盘输入，入口若仍有焦点会以 :focus-visible 亮出提示胶囊。
+      if (element.contains(document.activeElement)) (document.activeElement as HTMLElement | null)?.blur();
     }
     move.preventDefault();
     moduleDrag.value = { module, source, x: move.clientX, y: move.clientY, drop: dropAt(module, move.clientX, move.clientY) };

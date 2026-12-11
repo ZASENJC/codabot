@@ -366,6 +366,12 @@ useMenuCommand("new", () => {
   }
 }
 
+// 拖动入口时（指针捕获让被拖的入口一直处于 :hover）不显示提示胶囊，免得它挂在导航轨旁边。
+// 祖先选择器直接写：scoped 只给最后一段加属性；写成 :global(html.x) .y 时 Vue 会丢掉后半段，规则落到整个 html 上。
+html.moduleDragging .modeSwitch .entryButton .entryTooltip {
+  opacity: 0;
+}
+
 // 模块在独立窗口中：入口右下角一个小点（品牌色），点入口把那个窗口带到前台。
 .modeSwitch .entryButton .windowDot {
   position: absolute;

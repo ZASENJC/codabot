@@ -121,8 +121,9 @@ async function runCommand(module: PaneModule, command: GripCommand) {
     }
   }
 
+  // 键盘聚焦时保持浮出；鼠标点过按钮后留下的普通焦点不算，否则菜单关掉后把手一直挂着。
   &:hover,
-  &:focus-within,
+  &:has(:focus-visible),
   &.open {
     height: 40px;
 
@@ -160,8 +161,9 @@ async function runCommand(module: PaneModule, command: GripCommand) {
 }
 
 // 拖动或调节分隔条时不浮出把手。
-:global(html.moduleDragging) .paneGripZone,
-:global(html.paneResizing) .paneGripZone {
+// 祖先选择器直接写（不用 :global(...)，否则 Vue 只留下 html.x，整页失去指针事件）。
+html.moduleDragging .paneGripZone,
+html.paneResizing .paneGripZone {
   pointer-events: none;
 }
 
