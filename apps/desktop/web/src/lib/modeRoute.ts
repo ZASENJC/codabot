@@ -62,7 +62,8 @@ function canvasKeptAfter(to: { path: string }, from: { path: string }) {
   const toMode = modeOfPath(to.path);
   const after = screenAfter(modeOfPath(from.path), toMode);
   if (after.has("work") && toMode !== "work") return { onPane: true, inBackground: false };
-  return { onPane: false, inBackground: after.has("bot") || after.has("harness") };
+  // 去 Work 的其他页面（首页、协作空间）会换掉 Work 的页面，画布必然卸下，不算留在后台。
+  return { onPane: false, inBackground: toMode !== "work" && (after.has("bot") || after.has("harness")) };
 }
 
 // 页面记忆：切到其他一级入口时，各模块最后停留的页面留在后台（隐藏但保留布局与状态），切回时原样继续、不重新进入。
