@@ -354,6 +354,9 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   docInspect: "正在检查文档结构",
   docRead: "正在读取文档内容",
   docRender: "正在渲染文档页面",
+  docEdit: "正在编辑文档",
+  docCreate: "正在新建文档",
+  docProposeChanges: "正在写入文档修订建议",
 };
 
 export const maxTodoPlanItems = 20;
@@ -674,7 +677,7 @@ export type BotPlugins = { tools: string[]; skills: string[] };
 // 内置工具插件与它导出的工具名映射：宿主结合运行时已安装的 .tool.js 与此表做按 Coda 绑定过滤与同回合热展开。
 export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   files: ["read", "write", "edit", "ls", "glob", "grep", "downloadImage"],
-  documents: ["docInspect", "docRead", "docRender"],
+  documents: ["docInspect", "docRead", "docRender", "docEdit", "docCreate", "docProposeChanges"],
   askUser: ["askUser"],
   canvas: [
     "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
@@ -1601,6 +1604,45 @@ function reviewSubAgent(args: Record<string, unknown>): ToolReview {
 }
 
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
+function reviewDocumentWriteTool(
+  name: string,
+  args: ToolArgs & Record<string, unknown>,
+  strict: boolean,
+  options?: ReviewToolOptions,
+): ToolReview | undefined {
+  if (name !== "docEdit" && name !== "docCreate" && name !== "docProposeChanges") return undefined;
+  const insideWorkspace = isInsideWorkspace(args.path, options);
+  if (!insideWorkspace) {
+    return { allow: false, reason: "目标文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+  }
+  if (name === "docEdit" && Array.isArray(args.ops)) {
+    for (const rawOp of args.ops) {
+      if (!rawOp || typeof rawOp !== "object") continue;
+      const opObj = rawOp as Record<string, unknown>;
+      if (opObj.allowOpaque === true || opObj.allowSectionBreakDelete === true) {
+        return {
+          allow: false,
+          reason: "文档编辑将删除受保护的复杂对象（如公式/图表/分节符），需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "word.deleteBlocks" && Array.isArray(opObj.blockIds) && opObj.blockIds.length >= 5) {
+        return {
+          allow: false,
+          reason: `文档编辑将批量删除 ${opObj.blockIds.length} 个块，需要主人确认`,
+          requireConfirmation: true,
+        };
+      }
+    }
+  }
+  if (strict) {
+    if (name === "docCreate") return { allow: false, reason: "会在工作区中新建文档文件" };
+    if (name === "docProposeChanges") return { allow: false, reason: "会在文档中写入原生修订追踪与批注建议" };
+    return { allow: false, reason: "会修改工作区中的文档文件" };
+  }
+  return { allow: true };
+}
+
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
@@ -1618,6 +1660,8 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   if (name === "transcribeAudio") return { allow: false, reason: "会调用音频转写引擎识别工作区音频" };
   if (name === "openDocument" || name === "switchPanel") return { allow: false, reason: "会切换或打开 Work 页面中的文档面板" };
   if (name === "writeDocument") return { allow: false, reason: "会修改 Work 页面中打开的文档" };
+  const docWriteReview = reviewDocumentWriteTool(name, args, true, options);
+  if (docWriteReview) return docWriteReview;
   if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (name === "teamResources") return action === "write" ? { allow: false, reason: "会修改全局团队的私有资料" } : { allow: true };
   if (name === hostTools.appOperation) {
@@ -1667,6 +1711,8 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   // 浏览器 task 会另调模型连续执行多步操作（消耗算力），自动模式下也要主人确认一次。
   if (name === "browser" && action === "task") return { allow: false, reason: browserTaskReason };
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
+  const docWriteReview = reviewDocumentWriteTool(name, args, false, options);
+  if (docWriteReview) return docWriteReview;
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;
   const workspaceReview = reviewWorkspaceTool(name, false, args);

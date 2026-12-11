@@ -476,6 +476,17 @@ impl DocSessionManager {
         }
     }
 
+    /// 检查指定规范路径是否已在文档会话池中处于打开状态（用于 Agent `docEdit` 判断是否进入活会话）。
+    pub fn hasOpenSessionForPath(&self, canonicalPath: &Path) -> bool {
+        let reg = self.registry.lock();
+        if let Some(id) = reg.byCanonicalPath.get(canonicalPath)
+            && let Some(handle) = reg.byId.get(id)
+        {
+            return handle.meta.lock().totalRefs > 0;
+        }
+        false
+    }
+
     /// 轮询检查所有打开的工作区文档是否在磁盘上被外部程序修改（按 `(size, mtime)` 比对）。
     pub async fn pollExternalChanges(&self) {
         let handles: Vec<Arc<SessionHandle>> =
