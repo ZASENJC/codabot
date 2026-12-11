@@ -1,6 +1,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::{EncodedFrame, EncoderConfig, EncoderProbeInfo, VideoEncoder};
+#[path = "windowsGpu.rs"]
+mod windowsGpu;
+use super::windowsCodecs::{Bitstream, profile, subtype};
+use super::{EncodedFrame, EncoderConfig, EncoderProbeInfo, VideoCodec, VideoEncoder};
+use crate::capture::{CapturedFrame, DesktopReadback, ScreenCapturer};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::{ManuallyDrop, size_of};
@@ -12,12 +16,9 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIAdapter1,
     IDXGIFactory1,
@@ -25,33 +26,32 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
     CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
-    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncNumWorkerThreads,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
-    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator,
-    IMFMediaType, IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncNumWorkerThreads, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
-    MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
     MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_H264,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_LowDelayVBR,
-    eAVEncH264VProfile_Base,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+    eAVEncCommonRateControlMode_LowDelayVBR,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::Variant::{VT_BOOL, VT_UI4};
 use windows::core::{GUID, HRESULT, Interface};
+use windowsGpu::SurfacePool;
 
-const nv12TexturePoolSize: usize = 6;
 const asyncNeedInputFirstTimeout: Duration = Duration::from_millis(500);
 const asyncNeedInputTimeout: Duration = Duration::from_millis(200);
 const asyncOutputFirstTimeout: Duration = Duration::from_millis(500);
@@ -325,6 +325,7 @@ fn readFriendlyName(activate: &IMFActivate, fallback: &str) -> String {
 }
 
 fn enumMftActivates(
+    codec: VideoCodec,
     flags: MFT_ENUM_FLAG,
     adapterLuid: Option<LUID>,
 ) -> Result<Vec<IMFActivate>, String> {
@@ -348,7 +349,7 @@ fn enumMftActivates(
 
         let outputType = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_H264,
+            guidSubtype: subtype(codec),
         };
 
         let mut ppActivate: *mut Option<IMFActivate> = std::ptr::null_mut();
@@ -377,112 +378,37 @@ fn enumMftActivates(
     }
 }
 
-fn createD3d11VideoDevice(
-    adapter: &IDXGIAdapter1,
-) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+fn createD3d11VideoDevice(adapter: &IDXGIAdapter1) -> Option<ID3D11Device> {
     let featureLevels = [
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1,
         D3D_FEATURE_LEVEL_10_0,
     ];
-    let flagCandidates = [
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    ];
-
+    let mut device = None;
     unsafe {
-        let mut lastErr = String::new();
-        for flags in flagCandidates {
-            let mut deviceOpt: Option<ID3D11Device> = None;
-            let mut contextOpt: Option<ID3D11DeviceContext> = None;
-            match D3D11CreateDevice(
-                adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                flags,
-                Some(&featureLevels),
-                D3D11_SDK_VERSION,
-                Some(&mut deviceOpt),
-                None,
-                Some(&mut contextOpt),
-            ) {
-                Ok(()) => {
-                    if let (Some(device), Some(context)) = (deviceOpt, contextOpt) {
-                        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-                            let _ = mt.SetMultithreadProtected(true);
-                        }
-                        return Ok((device, context));
-                    }
-                }
-                Err(e) => {
-                    lastErr = format!("{e}");
-                }
-            }
-        }
-        Err(format!("创建 D3D11 视频设备失败：{lastErr}"))
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            Some(&featureLevels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+        .ok()?;
     }
+    device
 }
 
-fn createNv12TexturePool(
-    device: &ID3D11Device,
-    width: u32,
-    height: u32,
-) -> Result<Vec<ID3D11Texture2D>, String> {
-    let bindCandidates = [D3D11_BIND_SHADER_RESOURCE.0 as u32, 0u32];
-    unsafe {
-        let mut lastErr = String::new();
-        for bindFlags in bindCandidates {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: bindFlags,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-            };
-
-            let mut pool = Vec::with_capacity(nv12TexturePoolSize);
-            let mut ok = true;
-            for _ in 0..nv12TexturePoolSize {
-                let mut texOpt: Option<ID3D11Texture2D> = None;
-                match device.CreateTexture2D(&desc, None, Some(&mut texOpt)) {
-                    Ok(()) => {
-                        if let Some(tex) = texOpt {
-                            pool.push(tex);
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        lastErr = format!("{e}");
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok && pool.len() == nv12TexturePoolSize {
-                return Ok(pool);
-            }
-        }
-        Err(format!("创建 NV12 D3D11 纹理失败：{lastErr}"))
-    }
-}
-
-fn buildH264OutputType(
+fn buildOutputType(
+    codec: VideoCodec,
     width: u32,
     height: u32,
     fps: u32,
     bitrateBps: u32,
-    profile: u32,
 ) -> Result<IMFMediaType, String> {
     unsafe {
         let mediaType = MFCreateMediaType().map_err(|e| format!("创建输出媒体类型失败：{e}"))?;
@@ -490,8 +416,8 @@ fn buildH264OutputType(
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
             .map_err(|e| format!("设置输出主类型失败：{e}"))?;
         mediaType
-            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-            .map_err(|e| format!("设置输出子类型 H.264 失败：{e}"))?;
+            .SetGUID(&MF_MT_SUBTYPE, &subtype(codec))
+            .map_err(|e| format!("设置编码输出子类型失败：{e}"))?;
         mediaType
             .SetUINT32(&MF_MT_AVG_BITRATE, bitrateBps)
             .map_err(|e| format!("设置输出码率失败：{e}"))?;
@@ -507,7 +433,9 @@ fn buildH264OutputType(
         mediaType
             .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packU32Pair(1, 1))
             .map_err(|e| format!("设置像素宽高比失败：{e}"))?;
-        let _ = mediaType.SetUINT32(&MF_MT_MPEG2_PROFILE, profile);
+        mediaType
+            .SetUINT32(&MF_MT_MPEG2_PROFILE, profile(codec))
+            .map_err(|e| format!("设置编码 profile 失败：{e}"))?;
         Ok(mediaType)
     }
 }
@@ -569,6 +497,54 @@ fn configureNv12InputType(
         }
     }
     Err("编码器不接受 NV12 输入格式".to_owned())
+}
+
+fn cpuNv12(
+    frame: &CapturedFrame,
+    (width, height): (usize, usize),
+    readback: &mut DesktopReadback,
+    scaled: &mut Vec<u8>,
+    output: &mut [u8],
+) -> Result<(), String> {
+    let mut convert = |bgra: &[u8], stride: usize| {
+        let (srcW, srcH) = (frame.width as usize, frame.height as usize);
+        if (srcW, srcH) == (width, height) {
+            return convertBgraToNv12(bgra, stride, width, height, output);
+        }
+        if srcW < width
+            || srcH < height
+            || stride < srcW * 4
+            || bgra.len() < (srcH - 1) * stride + srcW * 4
+        {
+            return Err("缩放输入尺寸或纹理步长无效".into());
+        }
+        // 以目标像素中心映射整个源桌面，不能直接截取左上角。双线性权重用 8 位定点。
+        let sample = |n: usize, src: usize, dst: usize| {
+            let pos = ((2 * n + 1) * src * 128 / dst).saturating_sub(128);
+            let first = pos >> 8;
+            (first, (first + 1).min(src - 1), (pos & 255) as u32)
+        };
+        let columns: Vec<_> = (0..width).map(|x| sample(x, srcW, width)).collect();
+        scaled.resize(width * height * 4, 0);
+        for (y, row) in scaled.chunks_exact_mut(width * 4).enumerate() {
+            let (y0, y1, wy) = sample(y, srcH, height);
+            let top = &bgra[y0 * stride..][..srcW * 4];
+            let bottom = &bgra[y1 * stride..][..srcW * 4];
+            for (pixel, &(x0, x1, wx)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+                for (i, channel) in pixel[..3].iter_mut().enumerate() {
+                    let blend = |line: &[u8]| {
+                        u32::from(line[x0 * 4 + i]) * (256 - wx) + u32::from(line[x1 * 4 + i]) * wx
+                    };
+                    *channel = ((blend(top) * (256 - wy) + blend(bottom) * wy + 32768) >> 16) as u8;
+                }
+            }
+        }
+        convertBgraToNv12(scaled, width * 4, width, height, output)
+    };
+    match frame.desktopTexture.as_ref() {
+        Some(source) => readback.read(source, convert),
+        None => convert(&frame.bgra, frame.stride as usize),
+    }
 }
 
 fn convertBgraToNv12(
@@ -651,117 +627,19 @@ fn convertBgraToNv12(
     Ok(())
 }
 
-// ============================================================================
-// Annex-B NAL 解析与 SPS / PPS 缓存（兼容 3 字节与 4 字节起始码）
-// ============================================================================
-
-struct ParsedAnnexB {
-    hasSps: bool,
-    hasPps: bool,
-    hasIdr: bool,
-}
-
-fn findNextStartCode(data: &[u8], from: usize) -> Option<(usize, usize)> {
-    let len = data.len();
-    let mut i = from;
-    while i + 2 < len {
-        if data[i] == 0 && data[i + 1] == 0 {
-            if i + 3 < len && data[i + 2] == 0 && data[i + 3] == 1 {
-                return Some((i, i + 4));
+fn readSequenceHeader(media: &IMFMediaType, codec: VideoCodec, stream: &mut Bitstream) {
+    unsafe {
+        if let Ok(len @ 1..=65536) = media.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+            let mut bytes = vec![0; len as usize];
+            if media
+                .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut bytes, None)
+                .is_ok()
+            {
+                stream.sequenceHeader(codec, &bytes);
             }
-            if data[i + 2] == 1 {
-                return Some((i, i + 3));
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-fn inspectAndCacheAnnexB(
-    data: &[u8],
-    cachedSps: &mut Vec<u8>,
-    cachedPps: &mut Vec<u8>,
-) -> ParsedAnnexB {
-    let mut info = ParsedAnnexB {
-        hasSps: false,
-        hasPps: false,
-        hasIdr: false,
-    };
-
-    let Some(mut current) = findNextStartCode(data, 0) else {
-        return info;
-    };
-
-    loop {
-        let (_, payloadStart) = current;
-        let next = findNextStartCode(data, payloadStart);
-        let nalEnd = next.map(|(scPos, _)| scPos).unwrap_or(data.len());
-
-        if payloadStart < nalEnd {
-            let nalType = data[payloadStart] & 0x1F;
-            match nalType {
-                7 => {
-                    info.hasSps = true;
-                    cachedSps.clear();
-                    cachedSps.extend_from_slice(&[0, 0, 0, 1]);
-                    cachedSps.extend_from_slice(&data[payloadStart..nalEnd]);
-                }
-                8 => {
-                    info.hasPps = true;
-                    cachedPps.clear();
-                    cachedPps.extend_from_slice(&[0, 0, 0, 1]);
-                    cachedPps.extend_from_slice(&data[payloadStart..nalEnd]);
-                }
-                5 => {
-                    info.hasIdr = true;
-                }
-                _ => {}
-            }
-        }
-
-        match next {
-            Some(n) => current = n,
-            None => break,
         }
     }
-
-    info
 }
-
-fn finalizeAnnexBOutput(
-    rawData: Vec<u8>,
-    cleanPoint: bool,
-    cachedSps: &mut Vec<u8>,
-    cachedPps: &mut Vec<u8>,
-) -> (Vec<u8>, bool) {
-    let parsed = inspectAndCacheAnnexB(&rawData, cachedSps, cachedPps);
-    let isKeyframe = parsed.hasIdr || (cleanPoint && parsed.hasSps && parsed.hasPps);
-
-    if parsed.hasIdr && !(parsed.hasSps && parsed.hasPps) {
-        let needSps = !parsed.hasSps && !cachedSps.is_empty();
-        let needPps = !parsed.hasPps && !cachedPps.is_empty();
-        if needSps || needPps {
-            let extraLen = (if needSps { cachedSps.len() } else { 0 })
-                + (if needPps { cachedPps.len() } else { 0 });
-            let mut patched = Vec::with_capacity(extraLen + rawData.len());
-            if needSps {
-                patched.extend_from_slice(cachedSps);
-            }
-            if needPps {
-                patched.extend_from_slice(cachedPps);
-            }
-            patched.extend_from_slice(&rawData);
-            return (patched, true);
-        }
-    }
-
-    (rawData, isKeyframe)
-}
-
-// ============================================================================
-// Media Foundation H.264 编码器实现
-// ============================================================================
 
 enum OutputPoll {
     Frame(EncodedFrame),
@@ -770,7 +648,7 @@ enum OutputPoll {
     Empty,
 }
 
-struct MfH264Encoder {
+struct MfVideoEncoder {
     name: String,
     isHardware: bool,
     isAsync: bool,
@@ -786,25 +664,24 @@ struct MfH264Encoder {
     encodedFrames: u64,
     inFlightFrames: usize,
     nv12Buf: Vec<u8>,
-    nv12TextureSlot: usize,
+    readback: DesktopReadback,
+    scaledBgra: Vec<u8>,
+    gpuInput: bool,
     reusableOutputBuffer: Option<IMFMediaBuffer>,
     reusableOutputCapacity: u32,
-    cachedSps: Vec<u8>,
-    cachedPps: Vec<u8>,
+    codec: VideoCodec,
+    stream: Bitstream,
     pendingOutputs: VecDeque<EncodedFrame>,
     // 以下 COM 字段采用 Option，在 Drop 中按严格依赖逆序释放，最后释放 mfGuard
     eventGen: Option<IMFMediaEventGenerator>,
     codecApi: Option<ICodecAPI>,
     transform: Option<IMFTransform>,
     activate: Option<IMFActivate>,
-    d3dManager: Option<IMFDXGIDeviceManager>,
-    nv12Textures: Vec<ID3D11Texture2D>,
-    d3dContext: Option<ID3D11DeviceContext>,
-    d3dDevice: Option<ID3D11Device>,
+    surfaces: Option<SurfacePool>,
     mfGuard: Option<MfRuntimeGuard>,
 }
 
-impl Drop for MfH264Encoder {
+impl Drop for MfVideoEncoder {
     fn drop(&mut self) {
         if let Some(transform) = self.transform.as_ref() {
             unsafe {
@@ -821,21 +698,18 @@ impl Drop for MfH264Encoder {
             }
         }
         self.reusableOutputBuffer.take();
-        self.d3dManager.take();
-        self.nv12Textures.clear();
-        self.d3dContext.take();
-        self.d3dDevice.take();
+        self.surfaces.take();
         self.mfGuard.take();
     }
 }
 
-impl MfH264Encoder {
+impl MfVideoEncoder {
     fn createFromActivate(
         activate: IMFActivate,
         friendlyName: String,
         isHardware: bool,
         config: &EncoderConfig,
-        d3dPair: Option<(ID3D11Device, ID3D11DeviceContext)>,
+        device: Option<&ID3D11Device>,
         mfGuard: MfRuntimeGuard,
     ) -> Result<Self, (String, MfRuntimeGuard)> {
         let width = (config.width & !1).max(64);
@@ -852,17 +726,18 @@ impl MfH264Encoder {
             fps,
             bitrateBps,
             config.lowLatency,
-            d3dPair,
+            config.codec,
+            device,
         );
 
         match result {
             Ok(inner) => {
-                let needNv12Scratch = inner.d3dManager.is_some() && !inner.nv12Textures.is_empty();
-                let nv12Len = if needNv12Scratch {
-                    (width as usize) * (height as usize) * 3 / 2
-                } else {
-                    0
-                };
+                let mut stream = Bitstream::default();
+                if let Ok(media) =
+                    unsafe { inner.transform.GetOutputCurrentType(inner.outputStreamId) }
+                {
+                    readSequenceHeader(&media, config.codec, &mut stream);
+                }
                 Ok(Self {
                     name: friendlyName,
                     isHardware,
@@ -878,21 +753,20 @@ impl MfH264Encoder {
                     pendingKeyframe: true,
                     encodedFrames: 0,
                     inFlightFrames: 0,
-                    nv12Buf: vec![0u8; nv12Len],
-                    nv12TextureSlot: 0,
+                    nv12Buf: Vec::new(),
+                    readback: DesktopReadback::default(),
+                    scaledBgra: Vec::new(),
+                    gpuInput: false,
                     reusableOutputBuffer: None,
                     reusableOutputCapacity: 0,
-                    cachedSps: Vec::new(),
-                    cachedPps: Vec::new(),
+                    codec: config.codec,
+                    stream,
                     pendingOutputs: VecDeque::new(),
                     eventGen: inner.eventGen,
                     codecApi: inner.codecApi,
                     transform: Some(inner.transform),
                     activate: Some(activate),
-                    d3dManager: inner.d3dManager,
-                    nv12Textures: inner.nv12Textures,
-                    d3dContext: inner.d3dContext,
-                    d3dDevice: inner.d3dDevice,
+                    surfaces: inner.surfaces,
                     mfGuard: Some(mfGuard),
                 })
             }
@@ -914,7 +788,8 @@ impl MfH264Encoder {
         fps: u32,
         bitrateBps: u32,
         lowLatency: bool,
-        d3dPair: Option<(ID3D11Device, ID3D11DeviceContext)>,
+        codec: VideoCodec,
+        device: Option<&ID3D11Device>,
     ) -> Result<ActivatedMft, String> {
         unsafe {
             let transform: IMFTransform = activate
@@ -931,31 +806,8 @@ impl MfH264Encoder {
                 isAsync = true;
             }
 
-            let mut d3dDevice: Option<ID3D11Device> = None;
-            let mut d3dContext: Option<ID3D11DeviceContext> = None;
-            let mut d3dManager: Option<IMFDXGIDeviceManager> = None;
-            let mut nv12Textures: Vec<ID3D11Texture2D> = Vec::new();
-
-            if isHardware && let Some((dev, ctx)) = d3dPair {
-                // 严格先成功创建 NV12 纹理池与 DXGI 设备管理器，最后再向 MFT 绑定 D3D 管理器，
-                // 避免纹理池创建失败时 MFT 已进入 D3D 状态却回退 CPU 内存缓冲的不一致。
-                if let Ok(pool) = createNv12TexturePool(&dev, width, height) {
-                    let mut resetToken: u32 = 0;
-                    let mut mgrOpt: Option<IMFDXGIDeviceManager> = None;
-                    if MFCreateDXGIDeviceManager(&mut resetToken, &mut mgrOpt).is_ok()
-                        && let Some(mgr) = mgrOpt
-                        && mgr.ResetDevice(&dev, resetToken).is_ok()
-                        && transform
-                            .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize)
-                            .is_ok()
-                    {
-                        nv12Textures = pool;
-                        d3dManager = Some(mgr);
-                        d3dDevice = Some(dev);
-                        d3dContext = Some(ctx);
-                    }
-                }
-            }
+            let surfaces = device
+                .and_then(|device| SurfacePool::new(&transform, device, width, height, fps).ok());
 
             let codecApi = transform.cast::<ICodecAPI>().ok();
             if let Some(ref api) = codecApi {
@@ -971,13 +823,10 @@ impl MfH264Encoder {
                     Err(_) => (0, 0),
                 };
 
-            // 与 SDP 一致；只支持 Main 的 MFT 交由外层切换下一个硬编或软件编码器。
-            let baseOut = buildH264OutputType(
-                width, height, fps, bitrateBps, eAVEncH264VProfile_Base.0 as u32,
-            )?;
+            let baseOut = buildOutputType(codec, width, height, fps, bitrateBps)?;
             transform
                 .SetOutputType(outputStreamId, &baseOut, 0)
-                .map_err(|e| format!("设置 H.264 Baseline 输出类型失败：{e}"))?;
+                .map_err(|e| format!("设置 {} 输出类型失败：{e}", codec.asStr()))?;
 
             configureNv12InputType(&transform, inputStreamId, width, height, fps)?;
 
@@ -1016,96 +865,87 @@ impl MfH264Encoder {
                 outputStreamId,
                 outputProvidesSamples,
                 outputMinBufferSize,
-                d3dManager,
-                nv12Textures,
-                d3dContext,
-                d3dDevice,
+                surfaces,
             })
         }
     }
 
-    fn buildInputSample(&mut self, bgra: &[u8], stride: u32, timestampUs: u64) -> Result<IMFSample, String> {
-        let buffer = self.buildInputMediaBufferFromBgra(bgra, stride as usize)?;
-        unsafe {
-            let sample = MFCreateSample().map_err(|e| format!("MFCreateSample 失败：{e}"))?;
-            sample
-                .AddBuffer(&buffer)
-                .map_err(|e| format!("输入样本附加缓冲失败：{e}"))?;
-
-            let sampleTimeHns = (timestampUs.min((i64::MAX / 10) as u64) as i64) * 10;
-            let _ = sample.SetSampleTime(sampleTimeHns);
-            let _ = sample.SetSampleDuration(self.frameDurationHns);
-            Ok(sample)
-        }
-    }
-
-    fn buildInputMediaBufferFromBgra(
+    fn buildInputSample(
         &mut self,
-        bgra: &[u8],
-        stride: usize,
-    ) -> Result<IMFMediaBuffer, String> {
-        let widthUsz = self.width as usize;
-        let heightUsz = self.height as usize;
-        let nv12Bytes = widthUsz * heightUsz * 3 / 2;
-
-        unsafe {
-            if self.d3dManager.is_some()
-                && !self.nv12Textures.is_empty()
-                && self.inFlightFrames < self.nv12Textures.len()
-                && let Some(ctx) = self.d3dContext.as_ref()
-            {
-                if self.nv12Buf.len() < nv12Bytes {
-                    self.nv12Buf.resize(nv12Bytes, 0);
+        frame: &CapturedFrame,
+        timestampUs: u64,
+    ) -> Result<IMFSample, String> {
+        self.gpuInput = false;
+        let len = self.width as usize * self.height as usize * 3 / 2;
+        let size = (self.width as usize, self.height as usize);
+        let sample = if let Some(pool) = self.surfaces.as_mut() {
+            let (sample, target) = pool
+                .allocate()
+                .map_err(|e| format!("申请 NV12 纹理失败：{e}"))?;
+            self.gpuInput = frame
+                .desktopTexture
+                .as_ref()
+                .is_some_and(|source| pool.convert(source, &target));
+            if !self.gpuInput {
+                self.nv12Buf.resize(len, 0);
+                cpuNv12(
+                    frame,
+                    size,
+                    &mut self.readback,
+                    &mut self.scaledBgra,
+                    &mut self.nv12Buf,
+                )?;
+                unsafe {
+                    pool.context.UpdateSubresource(
+                        &target,
+                        0,
+                        None,
+                        self.nv12Buf.as_ptr().cast(),
+                        self.width,
+                        len as u32,
+                    );
                 }
-                convertBgraToNv12(bgra, stride, widthUsz, heightUsz, &mut self.nv12Buf)?;
-
-                let slot = self.nv12TextureSlot % self.nv12Textures.len();
-                self.nv12TextureSlot = self.nv12TextureSlot.wrapping_add(1);
-                let texture = &self.nv12Textures[slot];
-
-                ctx.UpdateSubresource(
-                    texture,
-                    0,
-                    None,
-                    self.nv12Buf.as_ptr().cast::<c_void>(),
-                    self.width,
-                    nv12Bytes as u32,
-                );
-
-                if let Ok(dxgiBuffer) =
-                    MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+            }
+            sample
+        } else {
+            unsafe {
+                let buffer = MFCreateMemoryBuffer(len as u32).map_err(|e| e.to_string())?;
+                let mut ptr = std::ptr::null_mut();
+                let mut capacity = 0;
+                buffer
+                    .Lock(&mut ptr, Some(&mut capacity), None)
+                    .map_err(|e| e.to_string())?;
                 {
-                    let contiguousLen = dxgiBuffer
-                        .cast::<IMF2DBuffer>()
-                        .ok()
-                        .and_then(|b2d| b2d.GetContiguousLength().ok())
-                        .unwrap_or(nv12Bytes as u32);
-                    let _ = dxgiBuffer.SetCurrentLength(contiguousLen);
-                    return Ok(dxgiBuffer);
+                    let _lock = BufferLockGuard { buffer: &buffer };
+                    if ptr.is_null() || (capacity as usize) < len {
+                        return Err("输入内存缓冲锁定指针或容量异常".into());
+                    }
+                    cpuNv12(
+                        frame,
+                        size,
+                        &mut self.readback,
+                        &mut self.scaledBgra,
+                        std::slice::from_raw_parts_mut(ptr, len),
+                    )?;
                 }
+                buffer
+                    .SetCurrentLength(len as u32)
+                    .map_err(|e| e.to_string())?;
+                let sample = MFCreateSample().map_err(|e| e.to_string())?;
+                sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
+                sample
             }
-
-            let lenU32 = nv12Bytes as u32;
-            let memBuffer = MFCreateMemoryBuffer(lenU32)
-                .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?;
-            let mut dstPtr: *mut u8 = std::ptr::null_mut();
-            let mut maxLen: u32 = 0;
-            memBuffer
-                .Lock(&mut dstPtr, Some(&mut maxLen), None)
-                .map_err(|e| format!("锁定输入内存缓冲失败：{e}"))?;
-            {
-                let _lockGuard = BufferLockGuard { buffer: &memBuffer };
-                if dstPtr.is_null() || (maxLen as usize) < nv12Bytes {
-                    return Err("输入内存缓冲锁定指针或容量异常".to_owned());
-                }
-                let dstSlice = std::slice::from_raw_parts_mut(dstPtr, nv12Bytes);
-                convertBgraToNv12(bgra, stride, widthUsz, heightUsz, dstSlice)?;
-            }
-            memBuffer
-                .SetCurrentLength(lenU32)
-                .map_err(|e| format!("设置输入内存缓冲长度失败：{e}"))?;
-            Ok(memBuffer)
+        };
+        unsafe {
+            let sampleTimeHns = (timestampUs.min((i64::MAX / 10) as u64) as i64) * 10;
+            sample
+                .SetSampleTime(sampleTimeHns)
+                .map_err(|e| e.to_string())?;
+            sample
+                .SetSampleDuration(self.frameDurationHns)
+                .map_err(|e| e.to_string())?;
         }
+        Ok(sample)
     }
 
     fn applyKeyframeIfRequested(&mut self, forceKeyframe: bool) {
@@ -1198,14 +1038,9 @@ impl MfH264Encoder {
                         return Ok(OutputPoll::Empty);
                     }
 
-                    let (data, isKeyframe) = finalizeAnnexBOutput(
-                        rawData,
-                        cleanPoint,
-                        &mut self.cachedSps,
-                        &mut self.cachedPps,
-                    );
-                    self.encodedFrames += 1;
                     self.inFlightFrames = self.inFlightFrames.saturating_sub(1);
+                    let (data, isKeyframe) = self.stream.finish(self.codec, rawData, cleanPoint)?;
+                    self.encodedFrames += 1;
 
                     Ok(OutputPoll::Frame(EncodedFrame {
                         data,
@@ -1220,9 +1055,19 @@ impl MfH264Encoder {
                     let newOutType = transform
                         .GetOutputAvailableType(self.outputStreamId, 0)
                         .map_err(|err| format!("流变更后获取输出类型失败：{err}"))?;
+                    if newOutType.GetGUID(&MF_MT_SUBTYPE).ok() != Some(subtype(self.codec))
+                        || newOutType.GetUINT64(&MF_MT_FRAME_SIZE).ok()
+                            != Some(packU32Pair(self.width, self.height))
+                        || newOutType
+                            .GetUINT32(&MF_MT_MPEG2_PROFILE)
+                            .is_ok_and(|value| value != profile(self.codec))
+                    {
+                        return Err("编码器请求改变已协商的格式或分辨率".into());
+                    }
                     transform
                         .SetOutputType(self.outputStreamId, &newOutType, 0)
                         .map_err(|err| format!("流变更后设置输出类型失败：{err}"))?;
+                    readSequenceHeader(&newOutType, self.codec, &mut self.stream);
                     if let Ok(info) = transform.GetOutputStreamInfo(self.outputStreamId) {
                         let provideMask = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
                             | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
@@ -1449,15 +1294,16 @@ struct ActivatedMft {
     outputStreamId: u32,
     outputProvidesSamples: bool,
     outputMinBufferSize: u32,
-    d3dManager: Option<IMFDXGIDeviceManager>,
-    nv12Textures: Vec<ID3D11Texture2D>,
-    d3dContext: Option<ID3D11DeviceContext>,
-    d3dDevice: Option<ID3D11Device>,
+    surfaces: Option<SurfacePool>,
 }
 
-impl VideoEncoder for MfH264Encoder {
+impl VideoEncoder for MfVideoEncoder {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn gpuInput(&self) -> bool {
+        self.gpuInput
     }
 
     fn isHardware(&self) -> bool {
@@ -1493,12 +1339,16 @@ impl VideoEncoder for MfH264Encoder {
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String> {
         let encodeStart = Instant::now();
-        let sample = self.buildInputSample(&frame.bgra, frame.stride, timestampUs)?;
-        if self.isAsync {
+        let sample = self.buildInputSample(frame, timestampUs)?;
+        let result = if self.isAsync {
             self.encodeAsync(&sample, timestampUs, forceKeyframe, encodeStart)
         } else {
             self.encodeSync(&sample, timestampUs, forceKeyframe, encodeStart)
+        };
+        if result.is_err() {
+            self.gpuInput = false;
         }
+        result
     }
 
     fn pollPendingOutput(&mut self) -> Result<Option<EncodedFrame>, String> {
@@ -1558,20 +1408,32 @@ impl VideoEncoder for MfH264Encoder {
 }
 
 // ============================================================================
-// 硬件与软件 H.264 编码器打开与能力探测入口
+// 硬件编码与软件 H.264 编码器打开与能力探测入口
 // ============================================================================
 
 fn tryOpenHardwareEncoder(
     config: &EncoderConfig,
+    captureDevice: Option<&ID3D11Device>,
     mut mfGuard: MfRuntimeGuard,
-) -> Result<MfH264Encoder, (String, MfRuntimeGuard)> {
+) -> Result<MfVideoEncoder, (String, MfRuntimeGuard)> {
     let factory = match unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
         Ok(f) => f,
         Err(e) => return Err((format!("创建 DXGI Factory 失败：{e}"), mfGuard)),
     };
 
     let hwFlags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
-    let mut lastErr = String::from("未找到可用的硬件 H.264 MFT");
+    let mut lastErr = format!("未找到可用的硬件 {} MFT", config.codec.asStr());
+    let preferred = captureDevice.and_then(|device| unsafe {
+        device
+            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>()
+            .ok()?
+            .GetAdapter()
+            .ok()?
+            .GetDesc()
+            .ok()
+            .map(|desc| desc.AdapterLuid)
+    });
+    let mut adapters = Vec::new();
     let mut adapterIdx: u32 = 0;
 
     loop {
@@ -1589,7 +1451,11 @@ fn tryOpenHardwareEncoder(
             continue;
         }
 
-        let Ok(activates) = enumMftActivates(hwFlags, Some(desc.AdapterLuid)) else {
+        adapters.push((adapter, desc.AdapterLuid));
+    }
+    adapters.sort_by_key(|(_, luid)| Some(*luid) != preferred);
+    for (adapter, luid) in adapters {
+        let Ok(activates) = enumMftActivates(config.codec, hwFlags, Some(luid)) else {
             continue;
         };
         if activates.is_empty() {
@@ -1597,15 +1463,18 @@ fn tryOpenHardwareEncoder(
         }
 
         for activate in activates {
-            let friendlyName = readFriendlyName(&activate, "Hardware H.264 Encoder MFT");
-            let d3dPair = createD3d11VideoDevice(&adapter).ok();
+            let friendlyName = readFriendlyName(&activate, "Hardware Video Encoder MFT");
+            let device = captureDevice
+                .filter(|_| preferred == Some(luid))
+                .cloned()
+                .or_else(|| createD3d11VideoDevice(&adapter));
 
-            match MfH264Encoder::createFromActivate(
+            match MfVideoEncoder::createFromActivate(
                 activate,
                 friendlyName,
                 true,
                 config,
-                d3dPair,
+                device.as_ref(),
                 mfGuard,
             ) {
                 Ok(encoder) => return Ok(encoder),
@@ -1624,9 +1493,9 @@ fn tryOpenHardwareEncoder(
 fn tryOpenSoftwareEncoder(
     config: &EncoderConfig,
     mut mfGuard: MfRuntimeGuard,
-) -> Result<MfH264Encoder, (String, MfRuntimeGuard)> {
+) -> Result<MfVideoEncoder, (String, MfRuntimeGuard)> {
     let swFlags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
-    let activates = match enumMftActivates(swFlags, None) {
+    let activates = match enumMftActivates(config.codec, swFlags, None) {
         Ok(list) => list,
         Err(e) => return Err((e, mfGuard)),
     };
@@ -1634,7 +1503,7 @@ fn tryOpenSoftwareEncoder(
     let mut lastErr = String::from("未找到可用的同步软件 H.264 MFT");
     for activate in activates {
         let friendlyName = readFriendlyName(&activate, "Microsoft H264 Video Encoder MFT");
-        match MfH264Encoder::createFromActivate(
+        match MfVideoEncoder::createFromActivate(
             activate,
             friendlyName,
             false,
@@ -1662,6 +1531,7 @@ pub fn probeHardwareH264() -> EncoderProbeInfo {
     };
 
     let probeConfig = EncoderConfig {
+        codec: VideoCodec::H264,
         width: 640,
         height: 360,
         fps: 30,
@@ -1669,7 +1539,7 @@ pub fn probeHardwareH264() -> EncoderProbeInfo {
         lowLatency: true,
     };
 
-    match tryOpenHardwareEncoder(&probeConfig, mfGuard) {
+    match tryOpenHardwareEncoder(&probeConfig, None, mfGuard) {
         Ok(encoder) => {
             let name = encoder.name().to_owned();
             drop(encoder);
@@ -1685,11 +1555,43 @@ pub fn probeHardwareH264() -> EncoderProbeInfo {
     }
 }
 
-pub fn openH264Encoder(config: EncoderConfig) -> Result<Box<dyn VideoEncoder>, String> {
+pub fn probeHardwareCodecs() -> Vec<VideoCodec> {
+    [VideoCodec::Hevc, VideoCodec::Av1]
+        .into_iter()
+        .filter(|&codec| {
+            let Ok(guard) = MfRuntimeGuard::init() else {
+                return false;
+            };
+            let config = EncoderConfig {
+                codec,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                bitrateBps: 2_000_000,
+                lowLatency: true,
+            };
+            tryOpenHardwareEncoder(&config, None, guard).is_ok()
+        })
+        .collect()
+}
+
+pub fn openSoftwareEncoder(config: EncoderConfig) -> Result<Box<dyn VideoEncoder>, String> {
+    if config.codec != VideoCodec::H264 {
+        return Err("软件编码仅支持 H.264".into());
+    }
+    let encoder = tryOpenSoftwareEncoder(&config, MfRuntimeGuard::init()?).map_err(|(e, _)| e)?;
+    Ok(Box::new(encoder))
+}
+
+pub fn openH264Encoder(
+    config: EncoderConfig,
+    capturer: &dyn ScreenCapturer,
+) -> Result<Box<dyn VideoEncoder>, String> {
     let mfGuard = MfRuntimeGuard::init()?;
 
-    match tryOpenHardwareEncoder(&config, mfGuard) {
+    match tryOpenHardwareEncoder(&config, capturer.d3dDevice(), mfGuard) {
         Ok(hwEncoder) => Ok(Box::new(hwEncoder)),
+        Err((hwErr, _)) if config.codec != VideoCodec::H264 => Err(hwErr),
         Err((hwErr, returnedGuard)) => match tryOpenSoftwareEncoder(&config, returnedGuard) {
             Ok(swEncoder) => Ok(Box::new(swEncoder)),
             Err((swErr, _guard)) => Err(format!(

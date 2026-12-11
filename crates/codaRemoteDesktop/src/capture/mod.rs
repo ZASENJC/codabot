@@ -28,6 +28,8 @@ pub struct CapturedFrame {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
+    #[cfg(windows)]
+    pub desktopTexture: Option<::windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     #[cfg(not(target_os = "macos"))]
     pub bgra: Vec<u8>,
     #[cfg(target_os = "macos")]
@@ -44,6 +46,10 @@ pub enum CapturePoll {
 }
 
 pub trait ScreenCapturer {
+    #[cfg(windows)]
+    fn d3dDevice(&self) -> Option<&::windows::Win32::Graphics::Direct3D11::ID3D11Device> {
+        None
+    }
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     /// 返回当前采集显示器在系统输入坐标系下的矩形（macOS 使用逻辑点） `(left, top, width, height)`。
@@ -68,6 +74,8 @@ pub fn initProcessDpiAwareness() {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use windows::DesktopReadback;
 #[cfg(windows)]
 pub use windows::{listDisplays, openCapturer};
 

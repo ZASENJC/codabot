@@ -6,6 +6,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_media::{
     CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
 };
 use objc2_core_video::{
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_sRGB,
@@ -20,11 +21,11 @@ use std::{
 };
 
 const h264: u32 = u32::from_be_bytes(*b"avc1");
+const hevc: u32 = u32::from_be_bytes(*b"hvc1");
 
-pub fn probeHardwareH264() -> EncoderProbeInfo {
+fn hasHardwareEncoder(codecType: u32) -> bool {
     // 只枚举编码器，不在身份核验前启动会话。
     let mut raw = ptr::null();
-    let mut hardwareH264 = false;
     unsafe {
         if VTCopyVideoEncoderList(None, NonNull::from(&mut raw)) == 0
             && let Some(ptr) = NonNull::new(raw.cast_mut())
@@ -42,17 +43,28 @@ pub fn probeHardwareH264() -> EncoderProbeInfo {
                     .value(ptr::from_ref(kVTVideoEncoderList_IsHardwareAccelerated).cast())
                     .cast::<CFBoolean>()
                     .as_ref();
-                if codec.and_then(CFNumber::as_i32) == Some(h264 as i32)
+                if codec.and_then(CFNumber::as_i32) == Some(codecType as i32)
                     && hardware.is_some_and(CFBoolean::as_bool)
                 {
-                    hardwareH264 = true;
-                    break;
+                    return true;
                 }
             }
         }
     }
+    false
+}
+
+pub fn probeHardwareCodecs() -> Vec<VideoCodec> {
+    if hasHardwareEncoder(hevc) {
+        vec![VideoCodec::Hevc]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn probeHardwareH264() -> EncoderProbeInfo {
     EncoderProbeInfo {
-        hardwareH264,
+        hardwareH264: hasHardwareEncoder(h264),
         encoderName: Some("VideoToolbox".into()),
     }
 }
@@ -96,6 +108,11 @@ fn updateBurstLimit(session: &VTCompressionSession, bitrateBps: u32) {
 
 fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String> {
     unsafe {
+        let (codec, profile) = match config.codec {
+            VideoCodec::H264 => (h264, kVTProfileLevel_H264_Baseline_AutoLevel),
+            VideoCodec::Hevc => (hevc, kVTProfileLevel_HEVC_Main_AutoLevel),
+            VideoCodec::Av1 => return Err("当前 VideoToolbox 路径不支持 AV1 编码".into()),
+        };
         let spec = CFDictionary::from_slices(
             &[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder],
             &[CFBoolean::new(true)],
@@ -105,7 +122,7 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
             None,
             config.width as i32,
             config.height as i32,
-            h264,
+            codec,
             hardware.then(|| spec.cast_unchecked()),
             None,
             None,
@@ -136,10 +153,7 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
             kVTCompressionPropertyKey_AllowFrameReordering,
             CFBoolean::new(false),
         )?;
-        set(
-            kVTCompressionPropertyKey_ProfileLevel,
-            kVTProfileLevel_H264_Baseline_AutoLevel,
-        )?;
+        set(kVTCompressionPropertyKey_ProfileLevel, profile)?;
         set(
             kVTCompressionPropertyKey_AverageBitRate,
             &CFNumber::new_i64(config.bitrateBps.into()),
@@ -177,20 +191,27 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
 }
 
 pub fn openH264Encoder(config: EncoderConfig) -> Result<Box<dyn VideoEncoder>, String> {
-    Ok(Box::new(
-        create(&config, true).or_else(|_| create(&config, false))?,
-    ))
+    let encoder = match create(&config, true) {
+        Err(_) if config.codec == VideoCodec::H264 => create(&config, false)?,
+        result => result?,
+    };
+    Ok(Box::new(encoder))
 }
 
-// VT 输出长度前缀的 AVCC，WebRTC 使用 Annex-B。每个 IDR 都附带该帧对应的参数集。
-fn annexB(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
+// VT 使用长度前缀。WebRTC 需要 Annex-B，每个随机访问帧都携带对应参数集。
+fn annexB(sample: &CMSampleBuffer, codec: VideoCodec) -> Option<(Vec<u8>, bool)> {
     const startCode: [u8; 4] = [0, 0, 0, 1];
     unsafe {
+        let getParameterSet = match codec {
+            VideoCodec::H264 => CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
+            VideoCodec::Hevc => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
+            VideoCodec::Av1 => return None,
+        };
         let desc = sample.format_description()?;
         let buffer = sample.data_buffer()?;
         let mut count = 0;
         let mut prefix = 0;
-        if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+        if getParameterSet(
             &desc,
             0,
             ptr::null_mut(),
@@ -199,7 +220,7 @@ fn annexB(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
             &mut prefix,
         ) != 0
             || !(1..=4).contains(&prefix)
-            || count < 2
+            || !(2..=256).contains(&count)
         {
             return None;
         }
@@ -209,18 +230,22 @@ fn annexB(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
         }
         let mut input = bytes.as_slice();
         let mut output = Vec::with_capacity(input.len() + 128);
-        let mut idr = false;
+        let mut key = false;
+        let mut picture = false;
         while !input.is_empty() {
             let (size, tail) = input.split_at_checked(prefix as usize)?;
             let len = size.iter().fold(0usize, |n, b| (n << 8) | usize::from(*b));
             let (nal, rest) = tail.split_at_checked(len)?;
             input = rest;
-            if nal.first()? & 31 == 5 && !idr {
-                idr = true;
+            let kind = codec.nalKind(nal)?;
+            picture |= codec.isPicture(kind);
+            if codec.isRandomAccess(kind) && !key {
+                key = true;
+                let mut headers = 0;
                 for i in 0..count {
                     let mut data = ptr::null();
                     let mut length = 0;
-                    if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    if getParameterSet(
                         &desc,
                         i,
                         &mut data,
@@ -229,17 +254,26 @@ fn annexB(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
                         ptr::null_mut(),
                     ) != 0
                         || data.is_null()
+                        || length == 0
+                        || length > 65535
                     {
                         return None;
                     }
+                    let parameter = std::slice::from_raw_parts(data, length);
+                    if let Some(index) = codec.parameterIndex(codec.nalKind(parameter)?) {
+                        headers |= 1 << index;
+                    }
                     output.extend(startCode);
-                    output.extend_from_slice(std::slice::from_raw_parts(data, length));
+                    output.extend_from_slice(parameter);
+                }
+                if headers != (1 << codec.parameterCount()) - 1 {
+                    return None;
                 }
             }
             output.extend(startCode);
             output.extend_from_slice(nal);
         }
-        (!output.is_empty()).then_some((output, idr))
+        picture.then_some((output, key))
     }
 }
 
@@ -248,6 +282,9 @@ impl VideoEncoder for VideoToolbox {
         "VideoToolbox"
     }
     fn isHardware(&self) -> bool {
+        self.hardware
+    }
+    fn gpuInput(&self) -> bool {
         self.hardware
     }
     fn width(&self) -> u32 {
@@ -329,6 +366,7 @@ impl VideoEncoder for VideoToolbox {
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String> {
         let started = Instant::now();
+        let codec = self.config.codec;
         let (tx, rx) = mpsc::sync_channel(1);
         let handler = RcBlock::new(
             move |status: i32, flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
@@ -338,7 +376,7 @@ impl VideoEncoder for VideoToolbox {
                     Ok(None)
                 } else {
                     unsafe { sample.as_ref() }
-                        .and_then(annexB)
+                        .and_then(|sample| annexB(sample, codec))
                         .map(|(data, isKeyframe)| {
                             Some(EncodedFrame {
                                 data,
@@ -347,7 +385,7 @@ impl VideoEncoder for VideoToolbox {
                                 encodeDurationUs: started.elapsed().as_micros() as u64,
                             })
                         })
-                        .ok_or_else(|| "VideoToolbox 未返回有效 H.264 视频帧".into())
+                        .ok_or_else(|| format!("VideoToolbox 未返回有效 {} 视频帧", codec.asStr()))
                 };
                 let _ = tx.try_send(result);
             },

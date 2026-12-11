@@ -352,13 +352,18 @@ fn openCaptureAndEncoder(
     let encWidth = alignEvenDim(capturer.width());
     let encHeight = alignEvenDim(capturer.height());
     let encConfig = EncoderConfig {
+        codec: encode::VideoCodec::H264,
         width: encWidth,
         height: encHeight,
         fps: fps.clamp(1, 120),
         bitrateBps: bitrateBps.max(200_000),
         lowLatency: true,
     };
-    let mut encoder = encode::openH264Encoder(encConfig).map_err(|e| ("encode_init_failed", e))?;
+    #[cfg(windows)]
+    let opened = encode::openH264Encoder(encConfig, capturer.as_ref());
+    #[cfg(not(windows))]
+    let opened = encode::openH264Encoder(encConfig);
+    let mut encoder = opened.map_err(|e| ("encode_init_failed", e))?;
     encoder.requestKeyframe();
     Ok((capturer, encoder))
 }
