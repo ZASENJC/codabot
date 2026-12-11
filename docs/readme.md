@@ -35,6 +35,7 @@
 - [内置工具原生 Rust 化与客户端构建链去 Bun](./nativeToolsAndRustBuildDesign.md)：内置工具原生化与 `build.rs` 去 Bun（已完成），`cargo xtask` 构建发版编排（规划中）。
 - [Coda for Science](./scienceDesign.md)：双安装形态、嵌入 Coda Bot、论文工作区、学术信源、多模型圆桌与绘图留痕。
 - [Coda for Work 协作空间](./workWorkspaceDesign.md)、[协作空间工具包](./workWorkspaceToolkitDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：离线本地与自建 `apps/workspace` 双形态、协作空间原生工具及三个 MCP 出口。
+- [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0 通用底座](./codaDocsCoreDesign.md)、[D1 Word](./codaDocsWordDesign.md)、[D2 Excel](./codaDocsExcelDesign.md)、[D3 PDF](./codaDocsPdfDesign.md)、[D4 PPT 与画布打通](./codaDocsPptDesign.md)）：面向桌面 + 移动五端的纯 Rust 自研 Word/Excel/PDF/PPT 预览、编辑与生成底层独立模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，产品入口合并到 Coda for Work 并服务全仓各模块（D0–D4 规划中）。
 - [Coda Harness 远程 VPS 侧边栏](./harnessRemoteDesign.md)：真实 TUI 操控、文件与端口、工作树镜像同步。
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。
