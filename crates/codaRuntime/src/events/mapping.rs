@@ -4,7 +4,10 @@ use coda_contracts::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-use super::result::{publicErrorMessage, resultText, singleResult};
+use super::{
+    lane::{nowEpochMs, toolTrajectoryLane},
+    result::{publicErrorMessage, resultText, singleResult},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventTarget {
@@ -14,7 +17,11 @@ pub enum EventTarget {
 }
 
 enum Block {
-    Prose { kind: &'static str, content: String },
+    Prose {
+        kind: &'static str,
+        content: String,
+        startedAtMs: u64,
+    },
     Tool(String),
 }
 
@@ -22,13 +29,20 @@ struct Tool {
     blockId: String,
     name: String,
     args: Value,
+    lane: &'static str,
+    startedAtMs: u64,
     finished: bool,
 }
 
 impl Tool {
     fn running(&self, id: &str) -> Value {
         json!({"type":"tool", "blockId": self.blockId, "tool": {
-            "id": id, "name": self.name, "args": self.args, "status":"running"
+            "id": id,
+            "name": self.name,
+            "args": self.args,
+            "status": "running",
+            "lane": self.lane,
+            "startedAt": self.startedAtMs
         }})
     }
 }
@@ -124,11 +138,23 @@ impl EventMapper {
         let mut texts = Vec::new();
         for (index, part) in self.blocks.drain(..).enumerate() {
             match part {
-                Block::Prose { kind, content } => {
-                    frames.push(
-                        json!({"type":kind, "blockId":format!("{}:{index}", self.messageIndex),
-                        "content":content, "done":true}),
-                    );
+                Block::Prose {
+                    kind,
+                    content,
+                    startedAtMs,
+                } => {
+                    let mut frame = json!({
+                        "type": kind,
+                        "blockId": format!("{}:{index}", self.messageIndex),
+                        "content": content,
+                        "done": true
+                    });
+                    if kind == "thinking" {
+                        let durationMs = nowEpochMs().saturating_sub(startedAtMs);
+                        frame["startedAt"] = json!(startedAtMs);
+                        frame["durationMs"] = json!(durationMs);
+                    }
+                    frames.push(frame);
                     if self.target == EventTarget::Single && kind == "text" {
                         texts.push(content);
                     }
@@ -252,18 +278,29 @@ impl EventMapper {
             *index
         } else {
             let index = self.blocks.len();
+            let startedAtMs = nowEpochMs();
             self.blocks.push(Block::Prose {
                 kind,
                 content: String::new(),
+                startedAtMs,
             });
             self.blockIndices.insert(id.into(), index);
-            frames.push(json!({"type":kind, "blockId":format!("{}:{index}", self.messageIndex), "content":""}));
+            let mut open = json!({
+                "type": kind,
+                "blockId": format!("{}:{index}", self.messageIndex),
+                "content": ""
+            });
+            if kind == "thinking" {
+                open["startedAt"] = json!(startedAtMs);
+            }
+            frames.push(open);
             index
         };
         match &mut self.blocks[index] {
             Block::Prose {
                 kind: previous,
                 content,
+                ..
             } if *previous == kind => content.push_str(delta),
             _ => return Err("内核内容块类型不一致"),
         }
@@ -283,10 +320,15 @@ impl EventMapper {
             return Err("内核重复发送工具调用");
         }
         self.message();
+        let argsVal = json!(args);
+        let lane = toolTrajectoryLane(name, &argsVal);
+        let startedAtMs = nowEpochMs();
         let tool = Tool {
             blockId: format!("{}:{}", self.messageIndex, self.blocks.len()),
             name: name.into(),
-            args: json!(args),
+            args: argsVal,
+            lane,
+            startedAtMs,
             finished: false,
         };
         let frame = tool.running(id);
@@ -317,9 +359,18 @@ impl EventMapper {
             (true, _, Some(true)) => "error",
             _ => "success",
         };
-        let mut frames = vec![json!({"type":"tool", "blockId":tool.blockId, "tool":{
-            "id":id, "name":tool.name, "status":status, "result":resultText(result)
-        }})];
+        let mut toolBody = json!({
+            "id": id,
+            "name": tool.name,
+            "status": status,
+            "result": resultText(result),
+            "lane": tool.lane,
+            "startedAt": tool.startedAtMs
+        });
+        if end {
+            toolBody["durationMs"] = json!(nowEpochMs().saturating_sub(tool.startedAtMs));
+        }
+        let mut frames = vec![json!({"type":"tool", "blockId":tool.blockId, "tool":toolBody})];
         if end {
             self.toolFinished = true;
             if self.target == EventTarget::Single {

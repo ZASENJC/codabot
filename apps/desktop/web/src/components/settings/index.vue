@@ -107,7 +107,7 @@ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { appProduct } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
-import { isMobile } from "@/lib/platform";
+import { isDesktop, isMobile, isRemoteConnection } from "@/lib/platform";
 import { takeSettingsReveal } from "@/lib/settingsReveal";
 import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -155,6 +155,7 @@ const settingsTabs: SettingsTab[] = ([
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
+      ...(!isWeb && isDesktop && !isRemoteConnection ? [part("startup", "启动", () => import("./panels/startup.vue"), true)] : []),
       ...(isMobile ? [] : [part("shortcuts", "快捷键", () => import("./panels/shortcuts.vue"))]),
       ...(showWorkInGeneral ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),

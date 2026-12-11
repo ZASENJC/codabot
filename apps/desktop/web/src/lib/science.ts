@@ -16,6 +16,7 @@ import glowField from "@/components/ui/glowField.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import trajectoryGraph from "@/components/ui/trajectoryGraph/trajectoryGraph.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectGroup from "@/components/ui/selectGroup.vue";
@@ -159,6 +160,7 @@ function createScienceHost(): ScienceHost {
       imageEditor: defineAsyncComponent(() => import("@/components/ui/imageEditor/index.vue")),
       spinnerIcon,
       scienceMark,
+      trajectoryGraph,
     },
   };
 }

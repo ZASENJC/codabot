@@ -7,7 +7,7 @@
       :status="imageGenLabel"
       :aspectRatio="imageGenRatio" />
     <template v-else>
-      <button type="button" class="stepRow" data-quote-skip="1" :aria-expanded="open" @click="emit('toggle')">
+      <button v-if="!bodyOnly" type="button" class="stepRow" data-quote-skip="1" :aria-expanded="open" @click="emit('toggle')">
         <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
         <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
         <span class="rowName">{{ label }}</span>
@@ -23,7 +23,7 @@
         </span>
       </button>
 
-      <div v-if="open" class="stepBody" :class="{ railed: !inTimeline }">
+      <div v-if="open || bodyOnly" class="stepBody" :class="{ railed: !inTimeline && !bodyOnly, bare: bodyOnly }">
         <!-- 涉及文件位置（可点击打开右栏文件检视） -->
         <div v-if="locations.length" class="locationChips" data-quote-skip="1">
           <button
@@ -196,6 +196,8 @@ const props = defineProps<{
   open: boolean;
   directory?: string;
   inTimeline?: boolean;
+  /** 仅渲染展开详情体（嵌在多轨轨迹图步骤内时，行头已由轨迹图渲染）。 */
+  bodyOnly?: boolean;
 }>();
 const emit = defineEmits<{
   toggle: [];
@@ -264,6 +266,10 @@ function openResourceLink(link: AcpResourceLink) {
   &.railed {
     @include rail;
     padding: var(--uiSpace2) 0 var(--uiSpace6) var(--uiSpace12);
+  }
+
+  &.bare {
+    padding: 0;
   }
 }
 

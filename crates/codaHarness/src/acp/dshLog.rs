@@ -8,6 +8,7 @@
 //! - 列表信息按（日志路径、修改时间、大小）缓存，不重复解压。
 
 use super::api::{AcpDiffBlock, AcpMessage, AcpMessagePart, AcpToolCall};
+use super::mapper::acpToolLane;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -406,7 +407,7 @@ fn approxSize(message: &AcpMessage) -> usize {
             .parts
             .iter()
             .map(|part| match part {
-                AcpMessagePart::Text { text } | AcpMessagePart::Thinking { text } => text.len(),
+                AcpMessagePart::Text { text } | AcpMessagePart::Thinking { text, .. } => text.len(),
                 AcpMessagePart::Tool { tool } => {
                     tool.output.as_ref().map_or(0, String::len)
                         + tool.args.to_string().len()
@@ -536,6 +537,8 @@ impl Projector {
                         added += text.len();
                         target.parts.push(AcpMessagePart::Thinking {
                             text: text.to_owned(),
+                            startedAt: (createdAt > 0).then_some(createdAt),
+                            endedAt: None,
                         });
                     }
                 }
@@ -572,6 +575,7 @@ impl Projector {
                         None => json!({}),
                     };
                     added += args.to_string().len() + name.len();
+                    let lane = acpToolLane("other", &name, &args, false).to_owned();
                     target.parts.push(AcpMessagePart::Tool {
                         tool: Box::new(AcpToolCall {
                             toolCallId: callId.to_owned(),
@@ -587,6 +591,9 @@ impl Projector {
                             media: Vec::new(),
                             resourceLinks: Vec::new(),
                             terminalIds: Vec::new(),
+                            lane: Some(lane),
+                            startedAt: (createdAt > 0).then_some(createdAt),
+                            endedAt: None,
                         }),
                     });
                 }
@@ -603,7 +610,7 @@ impl Projector {
         self.enforceBudget();
     }
 
-    fn onToolResult(&mut self, data: &Value) {
+    fn onToolResult(&mut self, data: &Value, createdAt: u64) {
         let Some(message) = data.get("message") else {
             return;
         };
@@ -666,6 +673,12 @@ impl Projector {
         tool.status = if isError { "failed" } else { "completed" }.to_owned();
         tool.output = (!output.is_empty()).then(|| truncateOutput(output));
         tool.diffs = diffs;
+        if !tool.diffs.is_empty() {
+            tool.lane = Some(acpToolLane(&tool.kind, &tool.name, &tool.args, true).to_owned());
+        }
+        if createdAt > 0 {
+            tool.endedAt = Some(createdAt);
+        }
         self.retained += added;
         self.enforceBudget();
     }
@@ -739,7 +752,7 @@ pub fn project(sessionId: &str) -> Option<DshProjection> {
                 }
             }
             Some("assistant/message") => projector.onAssistant(data, timeMs),
-            Some("tool/result") => projector.onToolResult(data),
+            Some("tool/result") => projector.onToolResult(data, timeMs),
             Some("turn/end") => projector.onTurnEnd(data, timeMs),
             Some("session/title") => {
                 if let Some(text) = data

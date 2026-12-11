@@ -4,9 +4,13 @@
   <imageGenCard v-if="activeImageGen" class="toolImageGen" :status="imageGenStatus" :aspectRatio="imageGenAspectRatio" />
   <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
   <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name) && !activeImageGen">
-    <div v-if="harnessDiff" class="harnessDiffCard" :data-status="tool.status">
+    <div v-if="harnessDiff" class="harnessDiffCard" :class="{ inTimeline }" :data-status="tool.status">
       <div class="diffHeader" data-quote-skip="1">
+        <div v-if="inTimeline" class="diffHeaderStatic">
+          <span class="diffPath" :title="harnessDiff.path">{{ harnessDiff.path }}</span>
+        </div>
         <button
+          v-else
           type="button"
           class="diffHeaderToggle"
           :aria-expanded="!diffCollapsed"
@@ -16,29 +20,34 @@
           <span class="diffPath" :title="harnessDiff.path">{{ harnessDiff.path }}</span>
         </button>
         <div class="diffMeta">
-          <span class="diffCounts" :aria-label="`新增 ${harnessDiff.added} 行，删除 ${harnessDiff.removed} 行`">
+          <span v-if="!inTimeline" class="diffCounts" :aria-label="`新增 ${harnessDiff.added} 行，删除 ${harnessDiff.removed} 行`">
             <span v-if="harnessDiff.added > 0 || harnessDiff.removed === 0" class="diffAdded">+{{ harnessDiff.added }}</span>
             <span v-if="harnessDiff.removed > 0" class="diffRemoved">-{{ harnessDiff.removed }}</span>
           </span>
           <span v-if="formattedDuration && !inTimeline" class="toolDuration">{{ formattedDuration }}</span>
-          <span v-if="tool.status !== 'success'" class="cardStatus" :data-status="tool.status">{{ toolStatusLabels[tool.status] }}</span>
+          <span v-if="!inTimeline && tool.status !== 'success'" class="cardStatus" :data-status="tool.status">{{ toolStatusLabels[tool.status] }}</span>
           <actionButton iconOnly compactTouch aria-label="复制代码变更" title="复制代码变更" @click="emit('copy', harnessDiff.copyText)">
             <icon-copy :size="14" aria-hidden="true" />
           </actionButton>
         </div>
       </div>
-      <div v-if="!diffCollapsed" class="diffBody" tabindex="0" :aria-label="`${harnessDiff.path} 代码变更`">
+      <div v-if="inTimeline || !diffCollapsed" class="diffBody" tabindex="0" :aria-label="`${harnessDiff.path} 代码变更`">
         <div v-for="(line, lineIndex) in harnessDiff.lines" :key="lineIndex" class="diffLine" :class="line.kind">
           <span class="diffPrefix" aria-hidden="true">{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }}</span>
           <span class="diffCode"><template v-for="(seg, segIndex) in line.segments" :key="segIndex"><mark v-if="seg.strong" :class="line.kind === 'add' ? 'diffMarkAdd' : 'diffMarkDel'">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="!line.segments.length || (line.segments.length === 1 && line.segments[0]!.text === '')">&#8203;</template></span>
         </div>
         <div v-if="harnessDiff.truncated" class="diffTruncated" data-quote-skip="1">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
       </div>
-      <div v-if="!diffCollapsed && tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
+      <div v-if="(inTimeline || !diffCollapsed) && tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
     </div>
-    <div v-else-if="harnessTerminal" class="harnessTerminalCard" :data-status="tool.status">
+    <div v-else-if="harnessTerminal" class="harnessTerminalCard" :class="{ inTimeline }" :data-status="tool.status">
       <div class="terminalHeader" data-quote-skip="1">
+        <div v-if="inTimeline" class="terminalHeaderStatic">
+          <span class="terminalPrompt" aria-hidden="true">$</span>
+          <span class="terminalCommand" :title="harnessTerminal.command">{{ harnessTerminal.command || tool.name }}</span>
+        </div>
         <button
+          v-else
           type="button"
           class="terminalHeaderToggle"
           :aria-expanded="!terminalCollapsed"
@@ -55,7 +64,7 @@
             :class="harnessTerminal.exitCode === 0 ? 'success' : 'error'">
             exit {{ harnessTerminal.exitCode }}
           </span>
-          <span v-else-if="tool.status === 'running'" class="cardStatus" data-status="running">{{ toolStatusLabels.running }}</span>
+          <span v-else-if="!inTimeline && tool.status === 'running'" class="cardStatus" data-status="running">{{ toolStatusLabels.running }}</span>
           <span v-if="formattedDuration && !inTimeline" class="toolDuration">{{ formattedDuration }}</span>
           <actionButton
             v-if="harnessTerminal.output || harnessTerminal.command"
@@ -68,7 +77,7 @@
           </actionButton>
         </div>
       </div>
-      <pre v-if="!terminalCollapsed" class="terminalOutput" tabindex="0" aria-label="终端输出">{{ harnessTerminal.output || (tool.status === 'running' ? '正在执行…' : '(无输出)') }}</pre>
+      <pre v-if="inTimeline || !terminalCollapsed" class="terminalOutput" tabindex="0" aria-label="终端输出">{{ harnessTerminal.output || (tool.status === 'running' ? '正在执行…' : '(无输出)') }}</pre>
     </div>
     <div v-else-if="inTimeline" class="messageReasoning toolCall inTimeline">
       <div class="toolDetails">
@@ -309,6 +318,11 @@ function formatToolData(value: unknown) {
   background: var(--uiFillSubtle);
   box-shadow: none;
 
+  &.inTimeline .diffHeader {
+    min-height: 30px;
+    padding: var(--uiSpace2) var(--uiSpace6) var(--uiSpace2) var(--uiSpace10);
+  }
+
   .diffHeader {
     display: flex;
     align-items: center;
@@ -317,6 +331,25 @@ function formatToolData(value: unknown) {
     min-height: 36px;
     padding: var(--uiSpace4) var(--uiSpace8);
     background: var(--uiFillSubtle);
+
+    .diffHeaderStatic {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      min-width: 0;
+      padding: var(--uiSpace2) 0;
+
+      .diffPath {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextSecondary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
 
     .diffHeaderToggle {
       display: flex;
@@ -466,6 +499,11 @@ function formatToolData(value: unknown) {
   background: var(--uiTerminalBg);
   box-shadow: none;
 
+  &.inTimeline .terminalHeader {
+    min-height: 30px;
+    padding: var(--uiSpace2) var(--uiSpace6) var(--uiSpace2) var(--uiSpace10);
+  }
+
   .terminalHeader {
     display: flex;
     align-items: center;
@@ -474,6 +512,34 @@ function formatToolData(value: unknown) {
     min-height: 36px;
     padding: var(--uiSpace4) var(--uiSpace8);
     background: var(--uiFillSubtle);
+
+    .terminalHeaderStatic {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      padding: var(--uiSpace2) 0;
+
+      .terminalPrompt {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineMono);
+      }
+
+      .terminalCommand {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextSecondary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
 
     .terminalHeaderToggle {
       display: flex;
