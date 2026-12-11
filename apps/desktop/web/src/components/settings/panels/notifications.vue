@@ -5,13 +5,12 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="doneNoticeTitle" class="settingRowTitle">任务完成通知</span>
-        <span class="settingRowDesc">设置 Coda 完成回复后何时弹出系统通知。</span>
+        <span class="settingRowDesc">Coda 完成回复后何时弹出系统通知并播放提示音。</span>
       </div>
       <div class="settingRowControl">
         <selectBox
           class="noticeSelect"
           :modelValue="notificationSettings.doneMode"
-          :disabled="!supported"
           aria-labelledby="doneNoticeTitle"
           @change="value => onChangeDoneMode(value as NotificationDeliveryMode)">
           <selectOption
@@ -26,12 +25,11 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="approvalNoticeTitle" class="settingRowTitle">请求授权通知</span>
-        <span class="settingRowDesc">需要你批准工具调用或敏感操作时显示提醒。</span>
+        <span class="settingRowDesc">窗口在后台时，需要你批准工具调用或敏感操作会弹出通知并播放提示音。</span>
       </div>
       <div class="settingRowControl">
         <toggleSwitch
           :modelValue="notificationSettings.approvalEnabled"
-          :disabled="!supported"
           aria-labelledby="approvalNoticeTitle"
           @change="value => onToggleSystemNotice('approvalEnabled', value === true)" />
       </div>
@@ -40,12 +38,11 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="askNoticeTitle" class="settingRowTitle">向你提问通知</span>
-        <span class="settingRowDesc">对话中等待你回答问题时显示提醒。</span>
+        <span class="settingRowDesc">窗口在后台时，对话等待你回答问题会弹出通知并播放提示音。</span>
       </div>
       <div class="settingRowControl">
         <toggleSwitch
           :modelValue="notificationSettings.askEnabled"
-          :disabled="!supported"
           aria-labelledby="askNoticeTitle"
           @change="value => onToggleSystemNotice('askEnabled', value === true)" />
       </div>
@@ -54,7 +51,7 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="soundStyleTitle" class="settingRowTitle">通知提示音</span>
-        <span class="settingRowDesc">任务完成、请求授权和向你提问时的提示音。</span>
+        <span class="settingRowDesc">随上方开启的通知一起播放。</span>
       </div>
       <div class="settingRowControl soundControl">
         <tooltipHint
@@ -122,6 +119,7 @@ import {
   requestSystemNotificationPermission,
   systemNotificationPermission,
   systemNotificationSupported,
+  type SystemNotificationPermission,
 } from "@/lib/notifications";
 import {
   notificationSettings,
@@ -131,15 +129,15 @@ import {
 } from "@/stores/settings";
 
 const supported = systemNotificationSupported();
-const permission = ref<NotificationPermission | "unsupported">(systemNotificationPermission());
+const permission = ref<SystemNotificationPermission>("default");
 const anySystemEnabled = computed(() =>
   notificationSettings.value.doneMode !== "off"
   || notificationSettings.value.approvalEnabled
   || notificationSettings.value.askEnabled,
 );
 
-function refreshPermission() {
-  permission.value = systemNotificationPermission();
+async function refreshPermission() {
+  permission.value = await systemNotificationPermission();
 }
 
 async function ensurePermission() {
@@ -166,7 +164,7 @@ function onChangeSoundStyle(style: NotificationSoundStyle) {
 
 async function previewCurrent() {
   const result = await previewNotificationSound(notificationSettings.value.soundStyle);
-  refreshPermission();
+  await refreshPermission();
   if (result === "denied") {
     toast.warning("系统通知权限未开启，无法试听系统默认提示音");
   } else if (result === "unsupported") {
@@ -175,7 +173,7 @@ async function previewCurrent() {
 }
 
 onMounted(() => {
-  refreshPermission();
+  void refreshPermission();
 });
 </script>
 

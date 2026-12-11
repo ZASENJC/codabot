@@ -4,7 +4,7 @@ import type { AgentMessage, GroupMessageReplyTo } from "@/components/agent/types
 import { clientId } from "@/lib/projectLease";
 import { isRemoteConnection } from "@/lib/platform";
 import { notifyAttention } from "@/lib/notifications";
-import { botRequest, setLiveBotActivity } from "./botState";
+import { botRequest, markGroupDoneNotified, setLiveBotActivity, trackLiveGroupRoom } from "./botState";
 
 export type GroupMemberPhase =
   | "idle"
@@ -335,6 +335,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
           m.segmentId = undefined;
           syncDockActivity();
           if (wasBusy && !members.value.some(x => x.phase === "streaming" || x.phase === "runningTool" || x.phase === "thinking")) {
+            markGroupDoneNotified(groupFile());
             notifyAttention({
               kind: "done",
               title: `${m.name} 已完成回复`,
@@ -455,6 +456,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
     // 以后由服务端在 roomSync 里下发删除记录，再改回按 latestSeq 增量追平。
     const url = `/api/bot/group/events?file=${encodeURIComponent(groupFile())}&sinceSeq=0`;
     let retry = true;
+    let trackedRoom: string | undefined;
     try {
       const response = await fetch(url, {
         headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() },
@@ -472,6 +474,9 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         throw new Error(`HTTP ${response.status}`);
       }
       connected.value = true;
+      // 只在房间流连着时由它发群聊完成提醒；断开、重连或被拒期间交回 loadBots 按群卡补发。
+      trackedRoom = groupFile();
+      trackLiveGroupRoom(trackedRoom, true);
       streamError.value = null;
       reconnectDelayMs = reconnectBaseMs;
       const reader = response.body.getReader();
@@ -497,6 +502,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
       // 服务端错误或网络中断：按退避自动重连，重连时整量同步。
     } finally {
       connected.value = false;
+      if (trackedRoom) trackLiveGroupRoom(trackedRoom, false);
       if (retry && !disposed && streamController === controller) {
         reconnectTimer = setTimeout(() => { void connect(); }, reconnectDelayMs);
         reconnectDelayMs = Math.min(reconnectMaxMs, reconnectDelayMs * 2);

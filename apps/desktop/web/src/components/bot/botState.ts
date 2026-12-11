@@ -57,14 +57,42 @@ export async function botRequest<T>(method: "get" | "post" | "patch" | "delete",
 let generation = 0;
 let initializedRunningSnapshot = false;
 const knownRunningSingleBots = new Set<string>();
+const knownRunningGroups = new Set<string>();
+// 上次列表里正在群聊的成员：成员卡的 running 也会因群聊而亮起，群聊的完成提醒按群发，不再逐个成员重复。
+let knownGroupBusyMembers = new Set<string>();
+// 已打开房间流的群聊：完成提醒由 groupRoomStream 按成员回复发；没打开的群聊由 loadBots 按群卡 running 由真变假补发。
+const liveGroupRooms = new Map<string, number>();
+
+export function trackLiveGroupRoom(file: string, live: boolean) {
+  const count = (liveGroupRooms.get(file) ?? 0) + (live ? 1 : -1);
+  if (count > 0) liveGroupRooms.set(file, count);
+  else liveGroupRooms.delete(file);
+}
+
+// 房间流已为这一轮发过完成提醒：之后列表刷新看到群卡停下也不再补发。
+export function markGroupDoneNotified(file: string) {
+  knownRunningGroups.delete(file);
+}
 
 export async function loadBots() {
   const current = ++generation;
   const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", "/api/bot/list");
   if (current === generation) {
+    const groupBusyMembers = new Set(list.bots.flatMap(bot => bot.members && bot.running ? bot.members : []));
     if (initializedRunningSnapshot) {
       for (const bot of list.bots) {
-        if (bot.members) continue;
+        if (bot.members) {
+          if (!bot.running && knownRunningGroups.has(bot.file) && !liveGroupRooms.has(bot.file)) {
+            notifyAttention({
+              kind: "done",
+              title: `${bot.name} 已完成回复`,
+              body: bot.preview || undefined,
+              dedupeKey: `groupDone:${bot.file}`,
+            });
+          }
+          continue;
+        }
+        if (knownGroupBusyMembers.has(bot.file) || groupBusyMembers.has(bot.file)) continue;
         if (!bot.running && knownRunningSingleBots.has(bot.file)) {
           notifyAttention({
             kind: "done",
@@ -76,9 +104,11 @@ export async function loadBots() {
       }
     }
     knownRunningSingleBots.clear();
+    knownRunningGroups.clear();
     for (const bot of list.bots) {
-      if (!bot.members && bot.running) knownRunningSingleBots.add(bot.file);
+      if (bot.running) (bot.members ? knownRunningGroups : knownRunningSingleBots).add(bot.file);
     }
+    knownGroupBusyMembers = groupBusyMembers;
     initializedRunningSnapshot = true;
     bots.value = list.bots;
     folders.value = list.folders;

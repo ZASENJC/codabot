@@ -1,3 +1,5 @@
+import axios from "axios";
+import { isMacWindow, isTauriShell } from "@/lib/platform";
 import { notificationSettings, type NotificationDeliveryMode, type NotificationSoundStyle } from "@/stores/settings";
 
 export type AttentionEventKind = "done" | "ask" | "approval";
@@ -292,18 +294,40 @@ export function playSynthesizedSound(style: Exclude<NotificationSoundStyle, "off
   }
 }
 
+export type SystemNotificationPermission = NotificationPermission | "unsupported";
+
+// macOS 的 WKWebView 不提供网页通知接口，改经外壳走系统通知中心（UNUserNotificationCenter）；
+// Windows（WebView2）与 Linux（WebKitGTK，外壳放行通知权限）用网页通知接口。
+const nativeNotifications = isMacWindow && isTauriShell;
+const desktopHeaders = { "x-coda-desktop": "1" };
+
 export function systemNotificationSupported(): boolean {
-  return typeof window !== "undefined" && typeof Notification !== "undefined";
+  return nativeNotifications || (typeof window !== "undefined" && typeof Notification !== "undefined");
 }
 
-export function systemNotificationPermission(): NotificationPermission | "unsupported" {
+async function nativePermission(request: boolean): Promise<SystemNotificationPermission> {
+  try {
+    const { data } = await axios.post<{ data?: { permission?: string } }>("/api/desktop/notification/permission", { request }, { headers: desktopHeaders });
+    const permission = data?.data?.permission;
+    return permission === "granted" || permission === "denied" || permission === "default" ? permission : "unsupported";
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function systemNotificationPermission(): Promise<SystemNotificationPermission> {
+  if (nativeNotifications) return nativePermission(false);
   return systemNotificationSupported() ? Notification.permission : "unsupported";
 }
 
-let permissionRequest: Promise<NotificationPermission | "unsupported"> | undefined;
+let permissionRequest: Promise<SystemNotificationPermission> | undefined;
 
-export async function requestSystemNotificationPermission(): Promise<NotificationPermission | "unsupported"> {
+export async function requestSystemNotificationPermission(): Promise<SystemNotificationPermission> {
   if (!systemNotificationSupported()) return "unsupported";
+  if (nativeNotifications) {
+    permissionRequest ??= nativePermission(true).finally(() => { permissionRequest = undefined; });
+    return permissionRequest;
+  }
   if (Notification.permission !== "default") return Notification.permission;
   if (!permissionRequest) {
     permissionRequest = Notification.requestPermission()
@@ -326,6 +350,11 @@ function compactBody(text?: string): string | undefined {
 
 function dispatchSystemNotification(title: string, body: string | undefined, silent: boolean) {
   if (!systemNotificationSupported()) return;
+  if (nativeNotifications) {
+    // 外壳按需申请授权；点按通知由外壳把窗口带到前台。
+    void axios.post("/api/desktop/notification/show", { title, body: body ?? null, silent }, { headers: desktopHeaders }).catch(() => {});
+    return;
+  }
   const emit = () => {
     try {
       const notice = new Notification(title, {
@@ -364,13 +393,13 @@ export async function previewNotificationSound(style: NotificationSoundStyle): P
 
 export function notifyAttention(notice: AttentionNotice) {
   const { doneMode, approvalEnabled, askEnabled, soundStyle } = notificationSettings.value;
-  const wantSystem = notice.kind === "done"
+  // 各事件的开关同时决定横幅与提示音：关闭即完全不打扰；「仅在未聚焦时」与授权、提问提醒在窗口位于前台时都不发声。
+  const wanted = notice.kind === "done"
     ? (doneMode === "always" || (doneMode === "unfocused" && isWindowBackground()))
     : notice.kind === "approval"
       ? (approvalEnabled && isWindowBackground())
       : (askEnabled && isWindowBackground());
-  const wantSynthSound = soundStyle !== "off" && soundStyle !== "system";
-  if (!wantSystem && !wantSynthSound) return;
+  if (!wanted) return;
 
   const now = Date.now();
   if (notice.dedupeKey) {
@@ -384,17 +413,10 @@ export function notifyAttention(notice: AttentionNotice) {
   if (now - lastNotifiedAt < throttleWindowMs) return;
   lastNotifiedAt = now;
 
-  const title = notice.title?.trim() || defaultTitles[notice.kind];
+  const title = compactBody(notice.title) || defaultTitles[notice.kind];
   const body = compactBody(notice.body);
 
-  // 选用合成音或关闭提示音时系统通知一律传 silent: true，避免与 Coda 提示音叠音冲突。
-  if (wantSystem) {
-    const useSystemSound = soundStyle === "system";
-    dispatchSystemNotification(title, body, !useSystemSound);
-  }
-
-  // 合成提示音前后台均生效；选「系统默认」时声音交给系统通知，不再叠加合成音。
-  if (wantSynthSound) {
-    playSynthesizedSound(soundStyle);
-  }
+  // 选用合成音或关闭提示音时系统通知一律传 silent: true，避免与 Coda 提示音叠音冲突；选「系统默认」时声音交给系统通知。
+  dispatchSystemNotification(title, body, soundStyle !== "system");
+  if (soundStyle !== "off" && soundStyle !== "system") playSynthesizedSound(soundStyle);
 }

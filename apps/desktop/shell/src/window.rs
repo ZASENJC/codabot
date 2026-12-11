@@ -30,6 +30,9 @@ mod chrome;
 #[cfg(target_os = "macos")]
 #[path = "macMenu.rs"]
 pub mod menu;
+#[cfg(target_os = "macos")]
+#[path = "macNotify.rs"]
+pub mod notify;
 
 #[cfg(target_os = "macos")]
 #[path = "macSplash.rs"]
@@ -482,11 +485,32 @@ fn buildMainWindow(app: &AppHandle, port: u16, remote: bool) -> tauri::Result<()
     });
     #[cfg(any(windows, target_os = "macos"))]
     chrome::attach(&main)?;
+    #[cfg(target_os = "linux")]
+    allowWebNotifications(&main);
     if holding_splash {
         app.state::<splash::Splash>()
             .ensure_visible_if_revealed(app);
     }
     Ok(())
+}
+
+/// WebKitGTK 不处理授权请求时默认拒绝，页面的网页通知（任务完成、提问与授权提醒）永远弹不出来；
+/// 这里只放行通知授权，其余请求照旧交给默认处理。
+#[cfg(target_os = "linux")]
+fn allowWebNotifications(window: &WebviewWindow) {
+    let _ = window.with_webview(|view| {
+        use webkit2gtk::{
+            NotificationPermissionRequest, PermissionRequestExt, WebViewExt, glib::prelude::*,
+        };
+        view.inner().connect_permission_request(|_, request| {
+            if request.is::<NotificationPermissionRequest>() {
+                request.allow();
+                true
+            } else {
+                false
+            }
+        });
+    });
 }
 
 fn moduleLabel(module: &str) -> String {
@@ -797,6 +821,8 @@ fn buildModuleWindow(
         _ => (),
     });
     recordModuleBounds(&window, &request.module);
+    #[cfg(target_os = "linux")]
+    allowWebNotifications(&window);
     #[cfg(any(windows, target_os = "macos"))]
     if let Err(err) = chrome::attach(&window) {
         let _ = window.destroy();
