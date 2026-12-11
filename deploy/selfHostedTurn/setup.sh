@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -u patsub_replacement 2>/dev/null || true
 
 scriptDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 templateFile="${scriptDir}/turnserverTemplate.conf"
 configFile="${scriptDir}/turnserver.conf"
+tlsOverrideFile="${scriptDir}/compose.override.yaml"
+tlsDir="${scriptDir}/tls"
+tmpConfig=""
+
+cleanupTmp() {
+  if [[ -n "${tmpConfig}" && -f "${tmpConfig}" ]]; then
+    rm -f "${tmpConfig}"
+  fi
+}
+trap cleanupTmp EXIT
 
 publicIp=""
 localIp=""
@@ -31,34 +42,49 @@ usage() {
 EOF
 }
 
+requireArgValue() {
+  if [[ "$1" -lt 2 || -z "${3:-}" ]]; then
+    echo "选项 $2 缺少参数值" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --public-ip)
-      publicIp="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      publicIp="$2"
       shift 2
       ;;
     --local-ip)
-      localIp="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      localIp="$2"
       shift 2
       ;;
     --port)
-      port="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      port="$2"
       shift 2
       ;;
     --tls-domain)
-      tlsDomain="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      tlsDomain="$2"
       shift 2
       ;;
     --tls-port)
-      tlsPort="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      tlsPort="$2"
       shift 2
       ;;
     --cert)
-      certPath="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      certPath="$2"
       shift 2
       ;;
     --pkey)
-      pkeyPath="${2:-}"
+      requireArgValue "$#" "$1" "${2:-}"
+      pkeyPath="$2"
       shift 2
       ;;
     --no-tcp)
@@ -88,15 +114,30 @@ isValidIpv4() {
   local o1 o2 o3 o4
   IFS='.' read -r o1 o2 o3 o4 <<<"${ip}"
   for octet in "${o1}" "${o2}" "${o3}" "${o4}"; do
-    (( octet >= 0 && octet <= 255 )) || return 1
+    [[ "${octet}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+    (( 10#${octet} <= 255 )) || return 1
   done
   return 0
 }
 
 isValidPort() {
   local p="$1"
-  [[ "${p}" =~ ^[0-9]+$ ]] || return 1
-  (( p >= 1 && p <= 65535 ))
+  [[ "${p}" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  (( 10#${p} <= 65535 ))
+}
+
+isValidDomain() {
+  local d="$1"
+  [[ "${#d}" -ge 1 && "${#d}" -le 253 ]] || return 1
+  [[ ! "${d}" =~ [[:cntrl:][:space:]] ]] || return 1
+  [[ "${d}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+isSafeFilePath() {
+  local p="$1"
+  [[ "${p}" == /* ]] || return 1
+  [[ ! "${p}" =~ [[:cntrl:]] ]] || return 1
+  [[ -f "${p}" ]]
 }
 
 generateSecretHex() {
@@ -151,12 +192,24 @@ if ! isValidPort "${port}"; then
 fi
 
 if [[ -n "${tlsDomain}" ]]; then
+  if ! isValidDomain "${tlsDomain}"; then
+    echo "TLS 域名格式无效：${tlsDomain}" >&2
+    exit 1
+  fi
   if ! isValidPort "${tlsPort}"; then
     echo "TLS 端口无效：${tlsPort}" >&2
     exit 1
   fi
   if [[ -z "${certPath}" || -z "${pkeyPath}" ]]; then
     echo "启用 --tls-domain 时必须同时指定 --cert 与 --pkey" >&2
+    exit 1
+  fi
+  if ! isSafeFilePath "${certPath}"; then
+    echo "TLS 证书文件不存在或路径无效（须为绝对路径）：${certPath}" >&2
+    exit 1
+  fi
+  if ! isSafeFilePath "${pkeyPath}"; then
+    echo "TLS 私钥文件不存在或路径无效（须为绝对路径）：${pkeyPath}" >&2
     exit 1
   fi
 fi
@@ -188,10 +241,36 @@ if [[ "${noTcp}" == "1" ]]; then
   extraLines="${extraLines}no-tcp"$'\n'
 fi
 if [[ -n "${tlsDomain}" ]]; then
+  if [[ -L "${tlsDir}" ]]; then
+    echo "TLS 目录路径不安全（不可为符号链接）：${tlsDir}" >&2
+    exit 1
+  fi
+  (umask 077 && mkdir -p "${tlsDir}")
+  if ! chown 0:65534 "${tlsDir}"; then
+    echo "无法设置 ${tlsDir} 属主，已中止。" >&2
+    exit 1
+  fi
+  chmod 750 "${tlsDir}"
+  (umask 077 && cp -L "${certPath}" "${tlsDir}/cert.pem" && cp -L "${pkeyPath}" "${tlsDir}/pkey.pem")
+  if ! chown 0:65534 "${tlsDir}/cert.pem" "${tlsDir}/pkey.pem"; then
+    echo "无法设置 TLS 证书文件属主，已中止。" >&2
+    exit 1
+  fi
+  chmod 640 "${tlsDir}/cert.pem" "${tlsDir}/pkey.pem"
+
+  cat > "${tlsOverrideFile}" <<'EOF'
+services:
+  coturn:
+    volumes:
+      - ./tls:/etc/coturn/tls:ro
+EOF
+  chmod 644 "${tlsOverrideFile}"
+
   extraLines="${extraLines}tls-listening-port=${tlsPort}"$'\n'
-  extraLines="${extraLines}cert=${certPath}"$'\n'
-  extraLines="${extraLines}pkey=${pkeyPath}"$'\n'
+  extraLines="${extraLines}cert=/etc/coturn/tls/cert.pem"$'\n'
+  extraLines="${extraLines}pkey=/etc/coturn/tls/pkey.pem"$'\n'
 else
+  rm -f "${tlsOverrideFile}"
   extraLines="${extraLines}no-tls"$'\n'
   extraLines="${extraLines}no-dtls"$'\n'
 fi
@@ -203,21 +282,29 @@ content="${content//__LOCAL_IP__/${localIp}}"
 content="${content//__TURN_SECRET__/${secretHex}}"
 content="${content//__EXTRA_OPTIONS__/${extraLines}}"
 
-# 配置文件含共享密钥：新建时以 600 写入，再交给 root 与容器内 coturn 运行用户 nobody 所在组（65534）只读，其他用户不可读。
-(umask 077 && printf '%s\n' "${content}" > "${configFile}")
-if ! chown 0:65534 "${configFile}"; then
+if [[ -L "${configFile}" ]]; then
+  echo "配置文件路径不安全（不可为符号链接）：${configFile}" >&2
+  exit 1
+fi
+
+# 配置文件含共享密钥：新建临时文件以 600 写入，交给 root 与容器内 coturn 运行用户 nobody 所在组（65534）只读后再原子替换，其他用户不可读。
+tmpConfig="$(umask 077 && mktemp "${scriptDir}/.turnserver.conf.XXXXXX")"
+printf '%s\n' "${content}" > "${tmpConfig}"
+if ! chown 0:65534 "${tmpConfig}"; then
   echo "无法设置 ${configFile} 的属主，已中止（文件含共享密钥，不放宽为所有用户可读）。" >&2
   exit 1
 fi
-chmod 640 "${configFile}"
+chmod 640 "${tmpConfig}"
+mv -f "${tmpConfig}" "${configFile}"
+tmpConfig=""
 
 cd "${scriptDir}"
 if docker compose version >/dev/null 2>&1; then
-  docker compose up -d
+  docker compose up -d --force-recreate
 elif command -v docker-compose >/dev/null 2>&1; then
-  docker-compose up -d
+  docker-compose up -d --force-recreate
 else
-  echo "未检测到 docker compose / docker-compose，请先安装 Docker Compose 后在 ${scriptDir} 执行 docker compose up -d" >&2
+  echo "未检测到 docker compose / docker-compose，请先安装 Docker Compose 后在 ${scriptDir} 执行 docker compose up -d --force-recreate" >&2
   exit 1
 fi
 

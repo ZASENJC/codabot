@@ -468,5 +468,5 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 | 产品系列路线 | 各阶段状态见 [`productFamily.md`](./productFamily.md) 第 7 节；独立 App 发布与首次 npm 发布须经用户同意后开始 |
 | Harness | 远程 VPS 侧边栏、远程工具包、远程联调、远程终端会话视图、会话指令、对话回退与分支、外部 ACP 内核 `agy` 与本机 `dsh`（DS1–DS3）均已合入并默认开放；双平台实机复验与 `dsh` 的 DS4 验收待做 |
 | 设计规范 v3.0「辉光」 | W1–W4 代码层已完成，待实机浅深双模式验收（[`designSystem.md`](./designSystem.md) §17–§18） |
-| 后续分期 / 未创建 | `crates/codaTask`（R4–R5）未创建；各已合入立项的后续阶段待推进：宿主机桌面远控 RD1c（键鼠/无人值守）与 RD2a（自建 TURN）已在 `plan/remoteDesktop` 完成代码实现待合入与 Windows 跨网/多缩放实机验收、RD2c（官方有限中转）待 §11 B10 拍板后开工、Coda News N2（签名包/工具组）、远程终端视图 TV6（Codex）、分叉子代理 F2–F3、会话目标 G3 |
+| 后续分期 / 未创建 | `crates/codaTask`（R4–R5）未创建；各已合入立项的后续阶段待推进：宿主机桌面远控 RD1c（键鼠/无人值守）与 RD2a（自建 TURN）已合入 `dev`，Windows 跨网/多缩放实机验收待补齐、RD2c（官方有限中转）待 §11 B10 拍板后开工、Coda News N2（签名包/工具组）、远程终端视图 TV6（Codex）、分叉子代理 F2–F3、会话目标 G3 |
 | 发版前待办 | 最新安装版手测结论与正式发版流程（维护者私有运维文档） |

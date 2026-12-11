@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 pub const defaultPublicStunUrl: &str = "stun:stun.cloudflare.com:3478";
 pub const defaultTurnPort: u16 = 3478;
 pub const defaultTurnTlsPort: u16 = 5349;
+pub const turnBootstrapCredentialTtlSecs: u64 = 180;
 pub const turnCredentialTtlSecs: u64 = 12 * 3_600;
 pub const turnCredentialRefreshLeadSecs: u64 = 600;
 pub const turnTestCredentialTtlSecs: u64 = 300;

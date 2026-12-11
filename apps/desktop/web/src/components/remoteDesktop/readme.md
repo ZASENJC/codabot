@@ -1,6 +1,6 @@
 # `components/remoteDesktop` 远程桌面前端模块
 
-本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/控制/状态提示界面**（当前已在 `plan/remoteDesktop` 分支完成 RD1b、RD1c-1 虚拟指针、RD1c 键鼠控制与无人值守 PIN、RD2a 自建 TURN 中转前端代码实现；虚拟指针已通过 Windows DXGI 单屏实机联调，RD1c 与 RD2a 及高 DPI/多屏/GDI 回退/新旧版本互通待 Windows 实机与跨网验收），设计规范、阶段状态与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
+本目录承载宿主机桌面远程控制的**查看端查看器**与**宿主机本机确认/控制/状态提示界面**（当前已在 `dev` 分支合入 RD1b、RD1c-1 虚拟指针、RD1c 键鼠控制与无人值守 PIN、RD2a 自建 TURN 中转前端代码实现及审查修复；虚拟指针已通过 Windows DXGI 单屏实机联调，RD1c 与 RD2a 及高 DPI/多屏/GDI 回退/新旧版本互通待 Windows 实机与跨网验收），设计规范、阶段状态与后续分期见 [`docs/remoteDesktopDesign.md`](../../../../../../docs/remoteDesktopDesign.md)，视觉原语与语义 token 遵循 [`docs/designSystem.md`](../../../../../../docs/designSystem.md)。
 
 ## 文件清单与职责
 

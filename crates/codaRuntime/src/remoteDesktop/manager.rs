@@ -17,8 +17,8 @@ use crate::{
             ManualTurnConfigInput, RemoteDesktopSettingsPatch,
             SettingsHandle, buildInitialStunIceServers, buildSessionTurnIceServers,
             collectWorkerStunServers, issueTurnCredential, maxRelayAcquiresPerSession,
-            parseManualTurnConfig, parseTurnConnectionString, turnCredentialRefreshLeadSecs,
-            turnCredentialTtlSecs, turnTestCredentialTtlSecs,
+            parseManualTurnConfig, parseTurnConnectionString, turnBootstrapCredentialTtlSecs,
+            turnCredentialRefreshLeadSecs, turnCredentialTtlSecs, turnTestCredentialTtlSecs,
         },
         workerClient::{
             HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
@@ -46,7 +46,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -210,6 +210,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub mode: SessionMode,
     #[serde(default)]
+    pub requireHostConfirm: bool,
+    #[serde(default)]
     pub viewport: Option<ViewportSpec>,
     #[serde(default)]
     pub displayId: Option<String>,
@@ -368,6 +370,7 @@ struct SessionRecord {
     shortCode: String,
     selfReportedDeviceName: String,
     mode: SessionMode,
+    desiredMode: SessionMode,
     controlAllowed: bool,
     hostPausedControl: bool,
     pinVerified: bool,
@@ -387,8 +390,9 @@ struct SessionRecord {
     relaySource: Option<RelaySource>,
     relayAcquireCount: u32,
     relayBytes: Option<u64>,
+    relayUpgradedToFull: bool,
     relayRefreshStarted: bool,
-    closeNotify: Arc<Notify>,
+    closeTx: watch::Sender<bool>,
     encoder: Option<String>,
     hardwareEncode: Option<bool>,
     captureBackend: Option<String>,
@@ -419,7 +423,7 @@ impl SessionRecord {
     }
 
     fn notifyClosed(&self) {
-        self.closeNotify.notify_waiters();
+        let _ = self.closeTx.send(true);
     }
 
     fn pendingSummary(&self) -> PendingSessionSummary {
@@ -772,8 +776,11 @@ impl RemoteDesktopManager {
         let securityForTrust = Arc::clone(&self.security);
         let acctForTrust = accountKey.clone();
         let viewerFpForTrust = viewerFingerprint.clone();
+        let hostFpForTrust = hostFingerprint.clone();
+        let requireHostConfirm = request.requireHostConfirm;
         let (isTrustedDevice, pinGateResult) = tokio::task::spawn_blocking(move || {
-            let trusted = securityForTrust.isTrusted(&acctForTrust, &viewerFpForTrust);
+            let trusted = !requireHostConfirm
+                && securityForTrust.isTrusted(&acctForTrust, &viewerFpForTrust, &hostFpForTrust);
             let gate = if trusted {
                 securityForTrust.checkUnattendedPinGate()
             } else {
@@ -846,7 +853,8 @@ impl RemoteDesktopManager {
         }
 
         let controlAllowedAuto = pinRequired && request.mode == SessionMode::Control;
-        let canAutoApproveWithoutPending = isTrustedDevice
+        let canAutoApproveWithoutPending = !request.requireHostConfirm
+            && isTrustedDevice
             && !hardLockedFallback
             && (pinRequired || request.mode == SessionMode::ViewOnly);
 
@@ -897,6 +905,7 @@ impl RemoteDesktopManager {
                     shortCode: shortCode.clone(),
                     selfReportedDeviceName: selfReportedDeviceName.clone(),
                     mode: effectiveMode,
+                    desiredMode: effectiveMode,
                     controlAllowed: controlAllowedAuto,
                     hostPausedControl: false,
                     pinVerified: !pinRequired,
@@ -916,8 +925,9 @@ impl RemoteDesktopManager {
                     relaySource: None,
                     relayAcquireCount: 0,
                     relayBytes: None,
+                    relayUpgradedToFull: false,
                     relayRefreshStarted: false,
-                    closeNotify: Arc::new(Notify::new()),
+                    closeTx: watch::channel(false).0,
                     encoder: None,
                     hardwareEncode: None,
                     captureBackend: None,
@@ -969,6 +979,7 @@ impl RemoteDesktopManager {
                     shortCode: shortCode.clone(),
                     selfReportedDeviceName: selfReportedDeviceName.clone(),
                     mode: request.mode,
+                    desiredMode: request.mode,
                     controlAllowed: false,
                     hostPausedControl: false,
                     pinVerified: true,
@@ -988,8 +999,9 @@ impl RemoteDesktopManager {
                     relaySource: None,
                     relayAcquireCount: 0,
                     relayBytes: None,
+                    relayUpgradedToFull: false,
                     relayRefreshStarted: false,
-                    closeNotify: Arc::new(Notify::new()),
+                    closeTx: watch::channel(false).0,
                     encoder: None,
                     hardwareEncode: None,
                     captureBackend: None,
@@ -1099,11 +1111,6 @@ impl RemoteDesktopManager {
                 controlAllowed,
                 pinChallenge,
             } => {
-                let secTouch = Arc::clone(&self.security);
-                let acctTouch = accountKey;
-                let fpTouch = viewerFingerprint.clone();
-                tokio::task::spawn_blocking(move || secTouch.touchTrusted(&acctTouch, &fpTouch));
-
                 self.broadcastHostEvent(&json!({
                     "type": "sessionUpdated",
                     "activeSession": activeSummary,
@@ -1447,7 +1454,7 @@ impl RemoteDesktopManager {
             ));
         }
 
-        {
+        let initialIsFullyVerified = {
             let state = self.state.lock();
             let Some(session) = state.sessions.get(sessionId) else {
                 return Err(ManagerError::notFound("远控会话不存在"));
@@ -1471,7 +1478,8 @@ impl RemoteDesktopManager {
             if session.relayAcquireCount >= maxRelayAcquiresPerSession {
                 return Err(ManagerError::tooMany("当前会话申请中转次数已达上限，请重新发起连接"));
             }
-        }
+            session.phase == SessionPhase::Connected && session.pinVerified
+        };
 
         let securityForSecret = Arc::clone(&self.security);
         let secretOpt = tokio::task::spawn_blocking(move || securityForSecret.loadTurnSecret())
@@ -1496,17 +1504,15 @@ impl RemoteDesktopManager {
             ));
         }
 
-        let cred = issueTurnCredential(&secret, &randomTag, nowUnixSecs(), turnCredentialTtlSecs);
-        let iceServers = buildSessionTurnIceServers(&freshSettings, &cred);
-        if iceServers.is_empty() {
-            return Err(ManagerError::withCode(
-                StatusCode::NOT_FOUND,
-                "RELAY_NOT_CONFIGURED",
-                "宿主机尚未配置自建中转服务器",
-            ));
-        }
+        let nowSecs = nowUnixSecs();
+        let initialTtl = if initialIsFullyVerified {
+            turnCredentialTtlSecs
+        } else {
+            turnBootstrapCredentialTtlSecs
+        };
+        let mut cred = issueTurnCredential(&secret, &randomTag, nowSecs, initialTtl);
 
-        let (workerOpt, shouldStartRefresh, closeNotify) = {
+        let (workerOpt, closeRxToStart) = {
             let mut state = self.state.lock();
             let Some(session) = state.sessions.get_mut(sessionId) else {
                 return Err(ManagerError::notFound("远控会话不存在"));
@@ -1524,18 +1530,34 @@ impl RemoteDesktopManager {
             if session.relayAcquireCount >= maxRelayAcquiresPerSession {
                 return Err(ManagerError::tooMany("当前会话申请中转次数已达上限，请重新发起连接"));
             }
+            let isFullyVerified = session.phase == SessionPhase::Connected && session.pinVerified;
+            if isFullyVerified && !initialIsFullyVerified {
+                cred = issueTurnCredential(&secret, &randomTag, nowSecs, turnCredentialTtlSecs);
+            }
             session.relayAcquireCount += 1;
             session.relaySource = Some(RelaySource::SelfHosted);
-            let startRefresh = !session.relayRefreshStarted;
-            if startRefresh {
-                session.relayRefreshStarted = true;
-            }
-            (
-                session.worker.clone(),
-                startRefresh,
-                Arc::clone(&session.closeNotify),
-            )
+            let closeRx = if isFullyVerified {
+                session.relayUpgradedToFull = true;
+                if !session.relayRefreshStarted {
+                    session.relayRefreshStarted = true;
+                    Some(session.closeTx.subscribe())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (session.worker.clone(), closeRx)
         };
+
+        let iceServers = buildSessionTurnIceServers(&freshSettings, &cred);
+        if iceServers.is_empty() {
+            return Err(ManagerError::withCode(
+                StatusCode::NOT_FOUND,
+                "RELAY_NOT_CONFIGURED",
+                "宿主机尚未配置自建中转服务器",
+            ));
+        }
 
         if let Some(worker) = workerOpt {
             let _ = worker.send(HostToWorker::SetRelaySource {
@@ -1543,11 +1565,11 @@ impl RemoteDesktopManager {
             });
         }
 
-        if shouldStartRefresh {
+        if let Some(closeRx) = closeRxToStart {
             let manager = Arc::clone(self);
             let sid = sessionId.to_owned();
             tokio::spawn(async move {
-                manager.runRelayCredentialRefreshLoop(sid, closeNotify).await;
+                manager.runRelayCredentialRefreshLoop(sid, closeRx).await;
             });
         }
 
@@ -1558,13 +1580,56 @@ impl RemoteDesktopManager {
         })
     }
 
-    async fn runRelayCredentialRefreshLoop(self: Arc<Self>, sessionId: String, closeNotify: Arc<Notify>) {
+    async fn upgradeBootstrapRelayAndStartRefresh(
+        self: Arc<Self>,
+        sessionId: String,
+        worker: Arc<WorkerSession>,
+        closeRx: watch::Receiver<bool>,
+    ) {
+        if *closeRx.borrow() || self.shuttingDown.load(Ordering::Acquire) {
+            return;
+        }
+        let currentSettings = self.settings.get();
+        if currentSettings.selfHostedServer.is_none()
+            || currentSettings.routePolicy == RoutePolicy::DirectOnly
+        {
+            return;
+        }
+        let security = Arc::clone(&self.security);
+        let secretOpt = match tokio::task::spawn_blocking(move || security.loadTurnSecret()).await {
+            Ok(Ok(Some(s))) => Some(s),
+            _ => None,
+        };
+        if let Some(secret) = secretOpt
+            && let Ok(tag) = generateRandomHex16()
+        {
+            let cred = issueTurnCredential(&secret, &tag, nowUnixSecs(), turnCredentialTtlSecs);
+            let iceServers = buildSessionTurnIceServers(&currentSettings, &cred);
+            if !iceServers.is_empty() {
+                let _ = worker.send(HostToWorker::RefreshIceServers { iceServers });
+            }
+        }
+        self.runRelayCredentialRefreshLoop(sessionId, closeRx).await;
+    }
+
+    async fn runRelayCredentialRefreshLoop(
+        self: Arc<Self>,
+        sessionId: String,
+        mut closeRx: watch::Receiver<bool>,
+    ) {
         let sleepSecs = turnCredentialTtlSecs
             .saturating_sub(turnCredentialRefreshLeadSecs)
             .max(60);
         loop {
+            if *closeRx.borrow() || self.shuttingDown.load(Ordering::Acquire) {
+                break;
+            }
             tokio::select! {
-                _ = closeNotify.notified() => break,
+                res = closeRx.changed() => {
+                    if res.is_err() || *closeRx.borrow() {
+                        break;
+                    }
+                }
                 _ = tokio::time::sleep(Duration::from_secs(sleepSecs)) => {}
             }
             if self.shuttingDown.load(Ordering::Acquire) {
@@ -1960,6 +2025,7 @@ impl RemoteDesktopManager {
                 };
                 let controlAllowed = approvedMode == SessionMode::Control;
                 session.mode = approvedMode;
+                session.desiredMode = approvedMode;
                 session.controlAllowed = controlAllowed;
                 session.hostPausedControl = false;
                 session.pinVerified = true;
@@ -1999,160 +2065,163 @@ impl RemoteDesktopManager {
             }
         };
 
-        self.broadcastHostEvent(&json!({
-            "type": "pendingCleared",
-            "sessionId": targetId,
-            "reason": "approved",
-        }));
-
-        // 清理被取代的旧会话（审计、通知、强杀旧 worker）。
-        if let Some(old) = transition.replaced {
-            self.finishAuditAsync(
-                &old.sessionId,
-                old.startedAt,
-                old.endedAt,
-                "replaced",
-                old.mediaPath,
-                old.relayBytes,
-            );
-            self.broadcastHostEvent(&json!({
-                "type": "sessionClosed",
-                "sessionId": old.sessionId,
-                "reason": "replaced_by_new_session",
+        let (respTx, respRx) = oneshot::channel::<ConfirmSessionResponse>();
+        let manager = Arc::clone(self);
+        let sid = targetId.to_owned();
+        tokio::spawn(async move {
+            manager.broadcastHostEvent(&json!({
+                "type": "pendingCleared",
+                "sessionId": sid,
+                "reason": "approved",
             }));
-            if let Some(worker) = old.worker {
-                stopWorkerAsync(worker, "replaced_by_new_session").await;
-            }
-        }
 
-        // 批准状态已原子提交后，若勾选记住此设备，此时再持久化信任记录；落盘失败绝不静默忽略。
-        let mut effectiveTrusted = false;
-        let mut trustWarning: Option<String> = None;
-        if trustDevice {
-            let trustDays = self.settings.get().trustDays;
-            let security = Arc::clone(&self.security);
-            let acct = accountKey.clone();
-            let fp = viewerFingerprint.clone();
-            let devName = selfReportedDeviceName.clone();
-            let trustResult = tokio::task::spawn_blocking(move || {
-                security.trustDevice(&acct, &fp, &devName, trustDays)
-            })
-            .await;
-            match trustResult {
-                Ok(Ok(_)) => {
-                    effectiveTrusted = true;
-                }
-                Ok(Err(err)) => {
-                    let warnMsg = format!("已允许本次连接，但保存已信任设备失败：{err}");
-                    tracing::warn!("[remoteDesktop] {warnMsg}");
-                    self.broadcastHostEvent(&json!({
-                        "type": "warning",
-                        "code": "trust_save_failed",
-                        "sessionId": targetId,
-                        "message": warnMsg,
-                    }));
-                    trustWarning = Some(warnMsg);
-                }
-                Err(_) => {
-                    let warnMsg = "已允许本次连接，但保存已信任设备任务异常".to_owned();
-                    tracing::warn!("[remoteDesktop] {warnMsg}");
-                    self.broadcastHostEvent(&json!({
-                        "type": "warning",
-                        "code": "trust_save_failed",
-                        "sessionId": targetId,
-                        "message": warnMsg,
-                    }));
-                    trustWarning = Some(warnMsg);
-                }
-            }
-        }
-
-        // 核对会话未在收尾阶段被主动断开后，写入最终信任标记、推送 confirmed 并拉起媒体工作进程。
-        let activeSummaryOpt = {
-            let mut state = self.state.lock();
-            if state.activeSessionId.as_deref() == Some(targetId)
-                && let Some(session) = state.sessions.get_mut(targetId)
-                && !session.isClosed()
-            {
-                session.trusted = effectiveTrusted;
-                session.pushEvent(
-                    &json!({
-                        "type": "confirmed",
-                        "sessionId": targetId,
-                        "trusted": effectiveTrusted,
-                        "mode": transition.approvedMode,
-                    }),
-                    false,
+            // 清理被取代的旧会话（审计、通知、强杀旧 worker）。
+            if let Some(old) = transition.replaced {
+                manager.finishAuditAsync(
+                    &old.sessionId,
+                    old.startedAt,
+                    old.endedAt,
+                    "replaced",
+                    old.mediaPath,
+                    old.relayBytes,
                 );
-                Some(session.activeSummary())
-            } else {
-                None
+                manager.broadcastHostEvent(&json!({
+                    "type": "sessionClosed",
+                    "sessionId": old.sessionId,
+                    "reason": "replaced_by_new_session",
+                }));
+                if let Some(worker) = old.worker {
+                    stopWorkerAsync(worker, "replaced_by_new_session").await;
+                }
             }
-        };
 
-        let Some(activeSummary) = activeSummaryOpt else {
-            drop(hostMaterial);
-            return Ok(ConfirmSessionResponse {
+            // 批准状态已原子提交后，若勾选记住此设备，此时再持久化信任记录；落盘失败绝不静默忽略。
+            let mut effectiveTrusted = false;
+            let mut trustWarning: Option<String> = None;
+            if trustDevice {
+                let trustDays = manager.settings.get().trustDays;
+                let security = Arc::clone(&manager.security);
+                let acct = accountKey.clone();
+                let fp = viewerFingerprint.clone();
+                let hostFp = expectedHostFingerprint.clone();
+                let devName = selfReportedDeviceName.clone();
+                let trustResult = tokio::task::spawn_blocking(move || {
+                    security.trustDevice(&acct, &fp, &hostFp, &devName, trustDays)
+                })
+                .await;
+                match trustResult {
+                    Ok(Ok(_)) => {
+                        effectiveTrusted = true;
+                    }
+                    Ok(Err(err)) => {
+                        let warnMsg = format!("已允许本次连接，但保存已信任设备失败：{err}");
+                        tracing::warn!("[remoteDesktop] {warnMsg}");
+                        manager.broadcastHostEvent(&json!({
+                            "type": "warning",
+                            "code": "trust_save_failed",
+                            "sessionId": sid,
+                            "message": warnMsg,
+                        }));
+                        trustWarning = Some(warnMsg);
+                    }
+                    Err(_) => {
+                        let warnMsg = "已允许本次连接，但保存已信任设备任务异常".to_owned();
+                        tracing::warn!("[remoteDesktop] {warnMsg}");
+                        manager.broadcastHostEvent(&json!({
+                            "type": "warning",
+                            "code": "trust_save_failed",
+                            "sessionId": sid,
+                            "message": warnMsg,
+                        }));
+                        trustWarning = Some(warnMsg);
+                    }
+                }
+            }
+
+            // 核对会话未在收尾阶段被主动断开后，写入最终信任标记、推送 confirmed 并拉起媒体工作进程。
+            let activeSummaryOpt = {
+                let mut state = manager.state.lock();
+                if state.activeSessionId.as_deref() == Some(sid.as_str())
+                    && let Some(session) = state.sessions.get_mut(&sid)
+                    && !session.isClosed()
+                {
+                    session.trusted = effectiveTrusted;
+                    session.pushEvent(
+                        &json!({
+                            "type": "confirmed",
+                            "sessionId": sid,
+                            "trusted": effectiveTrusted,
+                            "mode": transition.approvedMode,
+                        }),
+                        false,
+                    );
+                    Some(session.activeSummary())
+                } else {
+                    None
+                }
+            };
+
+            let Some(activeSummary) = activeSummaryOpt else {
+                drop(hostMaterial);
+                let _ = respTx.send(ConfirmSessionResponse {
+                    ok: true,
+                    sessionId: sid,
+                    allowed: true,
+                    trusted: effectiveTrusted,
+                    warning: trustWarning,
+                });
+                return;
+            };
+
+            let secAudit = Arc::clone(&manager.security);
+            let auditId = sid.clone();
+            let auditOutcome = if effectiveTrusted {
+                "approved_and_trusted"
+            } else if trustDevice {
+                "approved_trust_save_failed"
+            } else {
+                "approved"
+            };
+            tokio::task::spawn_blocking(move || {
+                let _ = secAudit.updateAudit(&auditId, |entry| {
+                    entry.mode = transition.approvedMode;
+                    entry.outcome = auditOutcome.to_owned();
+                });
+            });
+
+            manager.broadcastHostEvent(&json!({
+                "type": "sessionUpdated",
+                "activeSession": activeSummary,
+            }));
+
+            let _ = respTx.send(ConfirmSessionResponse {
                 ok: true,
-                sessionId: targetId.to_owned(),
+                sessionId: sid.clone(),
                 allowed: true,
                 trusted: effectiveTrusted,
                 warning: trustWarning,
             });
-        };
 
-        let secAudit = Arc::clone(&self.security);
-        let auditId = targetId.to_owned();
-        let auditOutcome = if effectiveTrusted {
-            "approved_and_trusted"
-        } else if trustDevice {
-            "approved_trust_save_failed"
-        } else {
-            "approved"
-        };
-        tokio::task::spawn_blocking(move || {
-            let _ = secAudit.updateAudit(&auditId, |entry| {
-                entry.mode = transition.approvedMode;
-                entry.outcome = auditOutcome.to_owned();
-            });
-        });
-
-        self.broadcastHostEvent(&json!({
-            "type": "sessionUpdated",
-            "activeSession": activeSummary,
-        }));
-
-        // 后台拉起媒体工作进程并立即转发 Init + 暂存候选。
-        let manager = Arc::clone(self);
-        let sid = targetId.to_owned();
-        let expectedViewerFp = viewerFingerprint;
-        let offerSdp = transition.offerSdp;
-        let initialMode = transition.approvedMode;
-        let controlAllowed = transition.controlAllowed;
-        tokio::spawn(async move {
+            // 后台拉起媒体工作进程并立即转发 Init + 暂存候选。
             manager
                 .launchWorker(
                     sid,
                     hostMaterial,
-                    expectedViewerFp,
-                    offerSdp,
+                    viewerFingerprint,
+                    transition.offerSdp,
                     displayId,
                     viewportWidth,
                     viewportHeight,
-                    initialMode,
-                    controlAllowed,
+                    transition.approvedMode,
+                    transition.controlAllowed,
                     None,
                 )
                 .await;
         });
 
-        Ok(ConfirmSessionResponse {
-            ok: true,
-            sessionId: targetId.to_owned(),
-            allowed: true,
-            trusted: effectiveTrusted,
-            warning: trustWarning,
-        })
+        respRx
+            .await
+            .map_err(|_| ManagerError::unavailable("确认流程任务异常中断"))
     }
 
     /// 宿主机一键断开指定或当前全部会话（`POST /api/remoteDesktop/settings/disconnect`）。
@@ -2527,8 +2596,13 @@ impl RemoteDesktopManager {
             if mode == SessionMode::Control && !session.controlAllowed {
                 return Err(ManagerError::conflict("当前会话仅申请了只读查看，未授予远程控制权限"));
             }
+            session.desiredMode = mode;
             session.hostPausedControl = hostPausedControl;
-            session.mode = mode;
+            session.mode = if session.pinVerified {
+                mode
+            } else {
+                SessionMode::ViewOnly
+            };
             let summary = session.activeSummary();
             (session.worker.clone(), summary)
         };
@@ -2659,7 +2733,7 @@ impl RemoteDesktopManager {
             }
         };
 
-        // 绑定到会话记录并立即取出期间暂存的全部查看端 ICE 候选与中转来源。
+        // 绑定到会话记录并立即取出期间暂存的全部查看端 ICE 候选、中转来源与最新控制状态。
         let attachResult = {
             let mut state = self.state.lock();
             let generation = state.nextGeneration();
@@ -2672,13 +2746,27 @@ impl RemoteDesktopManager {
                 session.workerGeneration = generation;
                 let pendingCandidates = std::mem::take(&mut session.bufferedViewerCandidates);
                 let pendingRelaySource = session.relaySource;
-                Some((generation, pendingCandidates, pendingRelaySource))
+                let currentMode = session.desiredMode;
+                let currentPaused = session.hostPausedControl;
+                Some((
+                    generation,
+                    pendingCandidates,
+                    pendingRelaySource,
+                    currentMode,
+                    currentPaused,
+                ))
             } else {
                 None
             }
         };
 
-        let Some((generation, pendingCandidates, pendingRelaySource)) = attachResult else {
+        let Some((
+            generation,
+            pendingCandidates,
+            pendingRelaySource,
+            currentMode,
+            currentPaused,
+        )) = attachResult else {
             // 会话在 worker 启动期间已被关闭或替换，立刻回收该 worker。
             stopWorkerAsync(worker, "session_closed_during_spawn").await;
             return;
@@ -2691,6 +2779,12 @@ impl RemoteDesktopManager {
         }
         if let Some(source) = pendingRelaySource {
             let _ = worker.send(HostToWorker::SetRelaySource { source });
+        }
+        if currentPaused || currentMode != initialMode {
+            let _ = worker.send(HostToWorker::SetMode {
+                mode: currentMode,
+                hostPausedControl: currentPaused,
+            });
         }
 
         self.superviseWorkerEvents(sessionId, generation, eventRx)
@@ -2727,7 +2821,7 @@ impl RemoteDesktopManager {
 
     /// 处理单条 worker NDJSON 消息；返回 `true` 表示会话已终止可退出监听循环。
     async fn handleWorkerMessage(
-        &self,
+        self: &Arc<Self>,
         sessionId: &str,
         generation: u64,
         msg: WorkerToHost,
@@ -2847,7 +2941,11 @@ impl RemoteDesktopManager {
                 captureBackend,
             } => {
                 enum ConnectedAction {
-                    Matched(ActiveSessionSummary),
+                    Matched {
+                        summary: ActiveSessionSummary,
+                        trustedTouch: Option<(String, String, String)>,
+                        relayUpgrade: Option<(Arc<WorkerSession>, watch::Receiver<bool>)>,
+                    },
                     Mismatch {
                         worker: Option<Arc<WorkerSession>>,
                         startedAt: i64,
@@ -2918,7 +3016,31 @@ impl RemoteDesktopManager {
                             }),
                             false,
                         );
-                        ConnectedAction::Matched(session.activeSummary())
+                        let trustedTouch = if session.trusted && session.pinVerified {
+                            Some((
+                                session.accountKey.clone(),
+                                session.viewerFingerprint.clone(),
+                                session.hostFingerprint.clone(),
+                            ))
+                        } else {
+                            None
+                        };
+                        let relayUpgrade = if session.pinVerified
+                            && session.relaySource == Some(RelaySource::SelfHosted)
+                            && !session.relayUpgradedToFull
+                            && let Some(worker) = session.worker.clone()
+                        {
+                            session.relayUpgradedToFull = true;
+                            session.relayRefreshStarted = true;
+                            Some((worker, session.closeTx.subscribe()))
+                        } else {
+                            None
+                        };
+                        ConnectedAction::Matched {
+                            summary: session.activeSummary(),
+                            trustedTouch,
+                            relayUpgrade,
+                        }
                     }
                 };
 
@@ -2948,7 +3070,26 @@ impl RemoteDesktopManager {
                         }
                         true
                     }
-                    ConnectedAction::Matched(summary) => {
+                    ConnectedAction::Matched {
+                        summary,
+                        trustedTouch,
+                        relayUpgrade,
+                    } => {
+                        if let Some((acct, vfp, hfp)) = trustedTouch {
+                            let secTouch = Arc::clone(&self.security);
+                            tokio::task::spawn_blocking(move || {
+                                secTouch.touchTrusted(&acct, &vfp, &hfp);
+                            });
+                        }
+                        if let Some((worker, closeRx)) = relayUpgrade {
+                            let manager = Arc::clone(self);
+                            let sid = sessionId.to_owned();
+                            tokio::spawn(async move {
+                                manager
+                                    .upgradeBootstrapRelayAndStartRefresh(sid, worker, closeRx)
+                                    .await;
+                            });
+                        }
                         let sec = Arc::clone(&self.security);
                         let sid = sessionId.to_owned();
                         tokio::task::spawn_blocking(move || {
@@ -3012,8 +3153,8 @@ impl RemoteDesktopManager {
             }
             WorkerToHost::PinProof { proof } => {
                 let ctx = {
-                    let state = self.state.lock();
-                    let Some(session) = state.sessions.get(sessionId) else {
+                    let mut state = self.state.lock();
+                    let Some(session) = state.sessions.get_mut(sessionId) else {
                         return true;
                     };
                     if session.isClosed() || session.workerGeneration != generation {
@@ -3022,20 +3163,18 @@ impl RemoteDesktopManager {
                     if session.pinVerified {
                         return false;
                     }
-                    let Some(challenge) = session.pinChallengeActive.clone() else {
+                    let Some(challenge) = session.pinChallengeActive.take() else {
                         return false;
                     };
                     (
                         challenge,
                         session.viewerFingerprint.clone(),
                         session.hostFingerprint.clone(),
-                        session.mode,
-                        session.controlAllowed,
                         session.worker.clone(),
                     )
                 };
 
-                let (challenge, viewerFp, hostFp, requestedMode, controlAllowed, workerOpt) = ctx;
+                let (challenge, viewerFp, hostFp, workerOpt) = ctx;
                 let sec = Arc::clone(&self.security);
                 let outcome = tokio::task::spawn_blocking(move || {
                     sec.verifyUnattendedPinProof(&challenge, &viewerFp, &hostFp, &proof)
@@ -3045,35 +3184,108 @@ impl RemoteDesktopManager {
 
                 match outcome {
                     Ok(PinVerifyOutcome::Verified) => {
-                        let summaryOpt = {
+                        enum PinVerifiedEffect {
+                            Closed,
+                            Verified {
+                                summary: ActiveSessionSummary,
+                                requestedMode: SessionMode,
+                                controlAllowed: bool,
+                                workerOpt: Option<Arc<WorkerSession>>,
+                                trustedTouch: Option<(String, String, String)>,
+                                relayUpgrade: Option<(Arc<WorkerSession>, watch::Receiver<bool>)>,
+                            },
+                        }
+                        let effect = {
                             let mut state = self.state.lock();
                             let Some(session) = state.sessions.get_mut(sessionId) else {
                                 return true;
                             };
                             if session.isClosed() || session.workerGeneration != generation {
-                                return true;
+                                PinVerifiedEffect::Closed
+                            } else {
+                                let requestedMode =
+                                    if session.controlAllowed && !session.hostPausedControl {
+                                        session.desiredMode
+                                    } else {
+                                        SessionMode::ViewOnly
+                                    };
+                                session.pinVerified = true;
+                                session.pinChallengeActive = None;
+                                session.mode = requestedMode;
+                                let trustedTouch = if session.phase == SessionPhase::Connected
+                                    && session.trusted
+                                {
+                                    Some((
+                                        session.accountKey.clone(),
+                                        session.viewerFingerprint.clone(),
+                                        session.hostFingerprint.clone(),
+                                    ))
+                                } else {
+                                    None
+                                };
+                                let relayUpgrade = if session.phase == SessionPhase::Connected
+                                    && session.relaySource == Some(RelaySource::SelfHosted)
+                                    && !session.relayUpgradedToFull
+                                    && let Some(worker) = session.worker.clone()
+                                {
+                                    session.relayUpgradedToFull = true;
+                                    session.relayRefreshStarted = true;
+                                    Some((worker, session.closeTx.subscribe()))
+                                } else {
+                                    None
+                                };
+                                PinVerifiedEffect::Verified {
+                                    summary: session.activeSummary(),
+                                    requestedMode,
+                                    controlAllowed: session.controlAllowed,
+                                    workerOpt: session.worker.clone(),
+                                    trustedTouch,
+                                    relayUpgrade,
+                                }
                             }
-                            session.pinVerified = true;
-                            session.pinChallengeActive = None;
-                            Some(session.activeSummary())
                         };
-                        if let Some(worker) = workerOpt {
-                            let _ = worker.send(HostToWorker::PinAuthResult {
-                                ok: true,
-                                mode: requestedMode,
+                        match effect {
+                            PinVerifiedEffect::Closed => return true,
+                            PinVerifiedEffect::Verified {
+                                summary,
+                                requestedMode,
                                 controlAllowed,
-                                message: None,
-                                nextChallenge: None,
-                                retryAfterSecs: None,
-                                remainingAttempts: None,
-                                closeSession: false,
-                            });
-                        }
-                        if let Some(summary) = summaryOpt {
-                            self.broadcastHostEvent(&json!({
-                                "type": "sessionUpdated",
-                                "activeSession": summary,
-                            }));
+                                workerOpt,
+                                trustedTouch,
+                                relayUpgrade,
+                            } => {
+                                if let Some((acct, vfp, hfp)) = trustedTouch {
+                                    let secTouch = Arc::clone(&self.security);
+                                    tokio::task::spawn_blocking(move || {
+                                        secTouch.touchTrusted(&acct, &vfp, &hfp);
+                                    });
+                                }
+                                if let Some((worker, closeRx)) = relayUpgrade {
+                                    let manager = Arc::clone(self);
+                                    let sid = sessionId.to_owned();
+                                    tokio::spawn(async move {
+                                        manager
+                                            .upgradeBootstrapRelayAndStartRefresh(sid, worker, closeRx)
+                                            .await;
+                                    });
+                                }
+                                if let Some(worker) = workerOpt {
+                                    let _ = worker.send(HostToWorker::PinAuthResult {
+                                        ok: true,
+                                        mode: requestedMode,
+                                        controlAllowed,
+                                        message: None,
+                                        nextChallenge: None,
+                                        retryAfterSecs: None,
+                                        remainingAttempts: None,
+                                        closeSession: false,
+                                    });
+                                }
+                                self.broadcastHostEvent(&json!({
+                                    "type": "sessionUpdated",
+                                    "activeSession": summary,
+                                }));
+                            }
                         }
                     }
                     Ok(PinVerifyOutcome::Mismatch {
@@ -3217,6 +3429,9 @@ impl RemoteDesktopManager {
                         return true;
                     }
                     session.mode = mode;
+                    if session.pinVerified {
+                        session.desiredMode = mode;
+                    }
                     session.hostPausedControl = hostPausedControl;
                     Some(session.activeSummary())
                 };

@@ -7,6 +7,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use sha2::{Digest, Sha256};
+use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -66,15 +67,18 @@ impl StunGatherer {
         }
     }
 
-    /// Reoffer 时若尚无公网反射候选，则重置发送计数重新探测一次。
+    /// Reoffer 时若尚无公网反射候选，则轮换 Transaction ID 并重置发送计数重新探测一次。
     pub fn restartIfNeeded(&mut self, now: Instant) {
         if !self.reportedAddrs.is_empty() {
             return;
         }
-        for target in &mut self.targets {
-            target.attempts = 0;
-            target.done = false;
-            target.nextSendAt = now;
+        for i in 0..self.targets.len() {
+            let addr = self.targets[i].addr;
+            let nextId = self.nextTxId(addr);
+            self.targets[i].txId = nextId;
+            self.targets[i].attempts = 0;
+            self.targets[i].done = false;
+            self.targets[i].nextSendAt = now;
         }
     }
 
@@ -114,8 +118,8 @@ impl StunGatherer {
         }
     }
 
-    /// 尝试消费一个入站 STUN 响应包；若非本探测器发出的 Pending Transaction ID 则返回 `NotOurs`。
-    pub fn tryHandlePacket(&mut self, data: &[u8]) -> StunPacketOutcome {
+    /// 尝试消费一个入站 STUN 响应包；必须匹配目标源地址与 Pending Transaction ID。
+    pub fn tryHandlePacket(&mut self, source: SocketAddr, data: &[u8]) -> StunPacketOutcome {
         if data.len() < stunHeaderBytes || data[4..8] != stunMagicCookieBytes {
             return StunPacketOutcome::NotOurs;
         }
@@ -124,14 +128,13 @@ impl StunGatherer {
             return StunPacketOutcome::NotOurs;
         };
 
-        let Some(target) = self
+        let Some(targetIdx) = self
             .targets
-            .iter_mut()
-            .find(|t| !t.done && t.txId == txId)
+            .iter()
+            .position(|t| t.addr == source && !t.done && t.txId == txId)
         else {
             return StunPacketOutcome::NotOurs;
         };
-        target.done = true;
 
         if msgType != stunBindingResponse {
             return StunPacketOutcome::Ignored;
@@ -139,9 +142,10 @@ impl StunGatherer {
         let Some(mapped) = parseBindingResponseAddr(data, &txId) else {
             return StunPacketOutcome::Ignored;
         };
-        if mapped.port() == 0 || isInvalidMappedIp(mapped.ip()) {
+        if !mapped.is_ipv4() || mapped.port() == 0 || isInvalidMappedIp(mapped.ip()) {
             return StunPacketOutcome::Ignored;
         }
+        self.targets[targetIdx].done = true;
         if self.reportedAddrs.contains(&mapped) {
             return StunPacketOutcome::Ignored;
         }
@@ -169,7 +173,9 @@ impl StunGatherer {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let mut hasher = Sha256::new();
-        hasher.update(b"coda-stun-tx-v1");
+        hasher.update(b"coda-stun-tx-v2");
+        hasher.update(RandomState::new().hash_one(seq).to_le_bytes());
+        hasher.update(RandomState::new().hash_one(nowNs).to_le_bytes());
         hasher.update(seq.to_le_bytes());
         hasher.update(self.localPort.to_le_bytes());
         hasher.update(nowNs.to_le_bytes());
@@ -219,7 +225,13 @@ fn buildBindingRequest(txId: &[u8; 12]) -> [u8; stunHeaderBytes] {
 
 fn parseBindingResponseAddr(data: &[u8], txId: &[u8; 12]) -> Option<SocketAddr> {
     let declaredLen = u16::from_be_bytes([data[2], data[3]]) as usize;
-    let bodyEnd = stunHeaderBytes.saturating_add(declaredLen).min(data.len());
+    if declaredLen % 4 != 0 {
+        return None;
+    }
+    let bodyEnd = stunHeaderBytes.checked_add(declaredLen)?;
+    if bodyEnd > data.len() {
+        return None;
+    }
     let mut offset = stunHeaderBytes;
     let mut fallbackMapped: Option<SocketAddr> = None;
 

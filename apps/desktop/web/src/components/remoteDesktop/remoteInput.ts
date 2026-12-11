@@ -28,6 +28,14 @@ function mapDomButton(button: number): MouseButtonName | null {
   return null;
 }
 
+function buttonBitMask(button: MouseButtonName): number {
+  if (button === "left") return 1;
+  if (button === "right") return 2;
+  if (button === "middle") return 4;
+  if (button === "back") return 8;
+  return 16;
+}
+
 export function createRemoteInput(options: RemoteInputOptions): RemoteInputController {
   let enabled = false;
   let attachedStage: HTMLElement | null = null;
@@ -96,11 +104,24 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
     options.sendInput({ type: "releaseAll" });
   }
 
+  function reconcileButtonsFromMask(buttonsMask: number, pt: { x: number; y: number }) {
+    if (pressedButtons.size === 0) return;
+    for (const button of Array.from(pressedButtons)) {
+      if ((buttonsMask & buttonBitMask(button)) === 0) {
+        pressedButtons.delete(button);
+        options.sendInput({ type: "mouseButton", button, pressed: false, x: pt.x, y: pt.y });
+      }
+    }
+  }
+
   function onPointerMove(e: PointerEvent) {
     if (!enabled || !e.isPrimary) return;
     if (e.pointerType === "touch" && pressedButtons.size === 0) return;
     const pt = mapClientToNormalized(e.clientX, e.clientY, pressedButtons.size > 0);
     if (!pt) return;
+    if (e.pointerType !== "touch" && typeof e.buttons === "number") {
+      reconcileButtonsFromMask(e.buttons, pt);
+    }
     lastNormalizedPos = pt;
     options.onLocalPointerMove?.(pt.x, pt.y);
     schedulePointerMove(pt.x, pt.y);
@@ -130,18 +151,8 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
 
   function onPointerUp(e: PointerEvent) {
     if (!enabled || !e.isPrimary) return;
-    try {
-      if (attachedStage?.hasPointerCapture?.(e.pointerId)) {
-        attachedStage.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // 忽略释放异常
-    }
     const button = mapDomButton(e.button);
-    if (!button) return;
-    if (!pressedButtons.has(button) && !mapClientToNormalized(e.clientX, e.clientY, false)) {
-      return;
-    }
+    if (!button || !pressedButtons.has(button)) return;
 
     e.preventDefault();
     cancelPendingMove();
@@ -149,6 +160,28 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
     lastNormalizedPos = pt;
     pressedButtons.delete(button);
     options.sendInput({ type: "mouseButton", button, pressed: false, x: pt.x, y: pt.y });
+    if (e.pointerType !== "touch" && typeof e.buttons === "number") {
+      reconcileButtonsFromMask(e.buttons, pt);
+    }
+
+    if (pressedButtons.size === 0) {
+      try {
+        if (attachedStage?.hasPointerCapture?.(e.pointerId)) {
+          attachedStage.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // 忽略释放异常
+      }
+    }
+  }
+
+  function onLostPointerCapture(e: PointerEvent) {
+    if (!enabled || !e.isPrimary || pressedButtons.size === 0) return;
+    const pt = lastNormalizedPos ?? { x: 0.5, y: 0.5 };
+    for (const button of Array.from(pressedButtons)) {
+      pressedButtons.delete(button);
+      options.sendInput({ type: "mouseButton", button, pressed: false, x: pt.x, y: pt.y });
+    }
   }
 
   function onPointerCancel(e: PointerEvent) {
@@ -194,13 +227,15 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
 
   function onKeyEvent(e: KeyboardEvent) {
     if (!enabled) return;
-    if (e.isComposing || e.keyCode === 229) return;
+    const pressed = e.type === "keydown";
+    if (e.isComposing || e.keyCode === 229) {
+      if (pressed || !e.code || !pressedKeys.has(e.code)) return;
+    }
     if (options.shouldIgnoreKeyTarget?.(e.target)) return;
     if (!e.code) return;
 
     e.preventDefault();
     e.stopPropagation();
-    const pressed = e.type === "keydown";
     if (pressed) {
       if (e.repeat) return;
       pressedKeys.add(e.code);
@@ -224,6 +259,7 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
       attachedStage.removeEventListener("pointerdown", onPointerDown);
       attachedStage.removeEventListener("pointerup", onPointerUp);
       attachedStage.removeEventListener("pointercancel", onPointerCancel);
+      attachedStage.removeEventListener("lostpointercapture", onLostPointerCapture);
       attachedStage.removeEventListener("contextmenu", onContextMenu);
       attachedStage.removeEventListener("wheel", onWheel);
       attachedStage = null;
@@ -244,6 +280,7 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
     stage.addEventListener("pointerdown", onPointerDown);
     stage.addEventListener("pointerup", onPointerUp);
     stage.addEventListener("pointercancel", onPointerCancel);
+    stage.addEventListener("lostpointercapture", onLostPointerCapture);
     stage.addEventListener("contextmenu", onContextMenu);
     stage.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("keydown", onKeyEvent, true);

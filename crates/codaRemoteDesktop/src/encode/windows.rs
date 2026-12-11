@@ -51,8 +51,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VT_BOOL, VT_UI4};
 use windows::core::{GUID, HRESULT, Interface};
 
-const nv12TexturePoolSize: usize = 3;
-const cpuBufferPoolSize: usize = 4;
+const nv12TexturePoolSize: usize = 6;
 const asyncNeedInputFirstTimeout: Duration = Duration::from_millis(500);
 const asyncNeedInputTimeout: Duration = Duration::from_millis(200);
 const asyncOutputFirstTimeout: Duration = Duration::from_millis(500);
@@ -785,10 +784,9 @@ struct MfH264Encoder {
     pendingNeedInput: u32,
     pendingKeyframe: bool,
     encodedFrames: u64,
+    inFlightFrames: usize,
     nv12Buf: Vec<u8>,
     nv12TextureSlot: usize,
-    cpuInputBuffers: Vec<IMFMediaBuffer>,
-    cpuInputSlot: usize,
     reusableOutputBuffer: Option<IMFMediaBuffer>,
     reusableOutputCapacity: u32,
     cachedSps: Vec<u8>,
@@ -827,7 +825,6 @@ impl Drop for MfH264Encoder {
             }
         }
         self.reusableOutputBuffer.take();
-        self.cpuInputBuffers.clear();
         self.d3dManager.take();
         self.nv12Textures.clear();
         self.d3dContext.take();
@@ -884,10 +881,9 @@ impl MfH264Encoder {
                     pendingNeedInput: 0,
                     pendingKeyframe: true,
                     encodedFrames: 0,
+                    inFlightFrames: 0,
                     nv12Buf: vec![0u8; nv12Len],
                     nv12TextureSlot: 0,
-                    cpuInputBuffers: Vec::with_capacity(cpuBufferPoolSize),
-                    cpuInputSlot: 0,
                     reusableOutputBuffer: None,
                     reusableOutputCapacity: 0,
                     cachedSps: Vec::new(),
@@ -1072,6 +1068,7 @@ impl MfH264Encoder {
         unsafe {
             if self.d3dManager.is_some()
                 && !self.nv12Textures.is_empty()
+                && self.inFlightFrames < self.nv12Textures.len()
                 && let Some(ctx) = self.d3dContext.as_ref()
             {
                 if self.nv12Buf.len() < nv12Bytes {
@@ -1106,19 +1103,8 @@ impl MfH264Encoder {
             }
 
             let lenU32 = nv12Bytes as u32;
-            let memBuffer = if !self.isAsync {
-                let slot = self.cpuInputSlot % cpuBufferPoolSize;
-                self.cpuInputSlot = self.cpuInputSlot.wrapping_add(1);
-                while self.cpuInputBuffers.len() <= slot {
-                    let created = MFCreateMemoryBuffer(lenU32)
-                        .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?;
-                    self.cpuInputBuffers.push(created);
-                }
-                self.cpuInputBuffers[slot].clone()
-            } else {
-                MFCreateMemoryBuffer(lenU32)
-                    .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?
-            };
+            let memBuffer = MFCreateMemoryBuffer(lenU32)
+                .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?;
             let mut dstPtr: *mut u8 = std::ptr::null_mut();
             let mut maxLen: u32 = 0;
             memBuffer
@@ -1236,6 +1222,7 @@ impl MfH264Encoder {
                         &mut self.cachedPps,
                     );
                     self.encodedFrames += 1;
+                    self.inFlightFrames = self.inFlightFrames.saturating_sub(1);
 
                     Ok(OutputPoll::Frame(EncodedFrame {
                         data,
@@ -1349,6 +1336,7 @@ impl MfH264Encoder {
                 .map_err(|e| format!("异步 ProcessInput 失败：{e}"))?;
         }
         self.pendingNeedInput = self.pendingNeedInput.saturating_sub(1);
+        self.inFlightFrames = self.inFlightFrames.saturating_add(1);
 
         if let Some(frame) = self.pendingOutputs.pop_front() {
             return Ok(Some(frame));
@@ -1432,8 +1420,15 @@ impl MfH264Encoder {
         let inputRes = unsafe { transform.ProcessInput(self.inputStreamId, sample, 0) };
         if let Err(e) = inputRes {
             if e.code() == MF_E_NOTACCEPTING {
-                if let OutputPoll::Frame(frame) = self.processOneOutput(timestampUs, encodeStart)? {
-                    self.pendingOutputs.push_back(frame);
+                for _ in 0..4 {
+                    match self.processOneOutput(timestampUs, encodeStart)? {
+                        OutputPoll::Frame(frame) => {
+                            self.pendingOutputs.push_back(frame);
+                            break;
+                        }
+                        OutputPoll::StreamChange => continue,
+                        OutputPoll::NeedMoreInput | OutputPoll::Empty => break,
+                    }
                 }
                 unsafe {
                     transform
@@ -1444,6 +1439,7 @@ impl MfH264Encoder {
                 return Err(format!("同步 ProcessInput 失败：{e}"));
             }
         }
+        self.inFlightFrames = self.inFlightFrames.saturating_add(1);
 
         if let Some(frame) = self.pendingOutputs.pop_front() {
             return Ok(Some(frame));
@@ -1507,6 +1503,57 @@ impl VideoEncoder for MfH264Encoder {
         } else {
             self.encodeSync(&sample, timestampUs, forceKeyframe, encodeStart)
         }
+    }
+
+    fn pollPendingOutput(&mut self) -> Result<Option<EncodedFrame>, String> {
+        if let Some(frame) = self.pendingOutputs.pop_front() {
+            return Ok(Some(frame));
+        }
+        if self.isAsync {
+            let Some(eventGen) = self.eventGen.as_ref().cloned() else {
+                return Ok(None);
+            };
+            let needInputType = METransformNeedInput.0 as u32;
+            let haveOutputType = METransformHaveOutput.0 as u32;
+            let errorType = MEError.0 as u32;
+            let now = Instant::now();
+            for _ in 0..8 {
+                match unsafe { eventGen.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                    Ok(event) => {
+                        let evType = unsafe {
+                            event
+                                .GetType()
+                                .map_err(|e| format!("读取 MFT 事件类型失败：{e}"))?
+                        };
+                        if evType == haveOutputType {
+                            if let OutputPoll::Frame(frame) = self.processOneOutput(0, now)? {
+                                return Ok(Some(frame));
+                            }
+                        } else if evType == needInputType {
+                            self.pendingNeedInput += 1;
+                        } else if evType == errorType {
+                            let status = unsafe { event.GetStatus().unwrap_or(HRESULT(0)) };
+                            return Err(format!("异步 MFT 报告错误事件：{status:?}"));
+                        }
+                    }
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                    Err(e) => return Err(format!("读取异步 MFT 输出事件失败：{e}")),
+                }
+            }
+            return Ok(None);
+        }
+        if self.inFlightFrames == 0 {
+            return Ok(None);
+        }
+        let now = Instant::now();
+        for _ in 0..4 {
+            match self.processOneOutput(0, now)? {
+                OutputPoll::Frame(frame) => return Ok(Some(frame)),
+                OutputPoll::StreamChange => continue,
+                OutputPoll::NeedMoreInput | OutputPoll::Empty => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     fn requestKeyframe(&mut self) {

@@ -52,6 +52,8 @@ pub struct TrustedDevice {
     pub id: String,
     pub accountKey: String,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostFingerprint: Option<String>,
     pub selfReportedName: String,
     pub createdAt: i64,
     pub expiresAt: i64,
@@ -211,62 +213,70 @@ impl SecurityStore {
     }
 
     pub fn ensureHostDtls(&self) -> Result<HostDtlsMaterial, String> {
-        let _guard = self.identityLock.lock();
-        let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
-        let path = self.hostIdentityPath();
+        let mut regeneratedOnMissingKey = false;
+        let result = (|| -> Result<HostDtlsMaterial, String> {
+            let _guard = self.identityLock.lock();
+            let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
+            let path = self.hostIdentityPath();
 
-        if let Some(raw) = readRegularFile(&path)? {
-            let meta: StoredHostIdentity = serde_json::from_slice(&raw)
-                .map_err(|_| "宿主机远程控制证书元数据已损坏".to_owned())?;
-            let certBase64 = meta.certDerBase64.trim();
-            let certDer = base64Std
-                .decode(certBase64)
-                .map_err(|_| "宿主机远程控制证书编码无效".to_owned())?;
-            if certDer.is_empty() {
-                return Err("宿主机远程控制证书内容为空".to_owned());
-            }
-            let (actualBytes, actualFingerprint) = sha256FingerprintOfBytes(&certDer);
-            let storedBytes = parseFingerprintBytes(&meta.fingerprint)
-                .map_err(|_| "宿主机远程控制证书指纹格式无效".to_owned())?;
-            if !bool::from(actualBytes.ct_eq(&storedBytes)) {
-                return Err("宿主机远程控制证书指纹与本地元数据不一致".to_owned());
-            }
-            let effectiveNotAfterMs = meta
-                .notAfterMs
-                .unwrap_or_else(|| meta.createdAt.saturating_add(hostDtlsLifetimeMs));
-            if nowMillis() >= effectiveNotAfterMs {
-                return Err(hostDtlsExpiredMessage.to_owned());
-            }
+            if let Some(raw) = readRegularFile(&path)? {
+                let meta: StoredHostIdentity = serde_json::from_slice(&raw)
+                    .map_err(|_| "宿主机远程控制证书元数据已损坏".to_owned())?;
+                let certBase64 = meta.certDerBase64.trim();
+                let certDer = base64Std
+                    .decode(certBase64)
+                    .map_err(|_| "宿主机远程控制证书编码无效".to_owned())?;
+                if certDer.is_empty() {
+                    return Err("宿主机远程控制证书内容为空".to_owned());
+                }
+                let (actualBytes, actualFingerprint) = sha256FingerprintOfBytes(&certDer);
+                let storedBytes = parseFingerprintBytes(&meta.fingerprint)
+                    .map_err(|_| "宿主机远程控制证书指纹格式无效".to_owned())?;
+                if !bool::from(actualBytes.ct_eq(&storedBytes)) {
+                    return Err("宿主机远程控制证书指纹与本地元数据不一致".to_owned());
+                }
+                let effectiveNotAfterMs = meta
+                    .notAfterMs
+                    .unwrap_or_else(|| meta.createdAt.saturating_add(hostDtlsLifetimeMs));
+                if nowMillis() >= effectiveNotAfterMs {
+                    return Err(hostDtlsExpiredMessage.to_owned());
+                }
 
-            let handle = CredentialHandle::fromWire(&meta.keyHandle)
-                .map_err(|_| "宿主机远程控制证书凭据句柄无效".to_owned())?;
-            match vault.loadRemoteDesktopDtlsKey(&handle) {
-                Ok(keyDerBase64) => {
-                    let decodedKey = Zeroizing::new(
-                        base64Std
-                            .decode(keyDerBase64.trim())
-                            .map_err(|_| "系统钥匙串中的宿主机远程控制证书私钥格式无效".to_owned())?,
-                    );
-                    if decodedKey.is_empty() {
-                        return Err("系统钥匙串中的宿主机远程控制证书私钥为空".to_owned());
+                let handle = CredentialHandle::fromWire(&meta.keyHandle)
+                    .map_err(|_| "宿主机远程控制证书凭据句柄无效".to_owned())?;
+                match vault.loadRemoteDesktopDtlsKey(&handle) {
+                    Ok(keyDerBase64) => {
+                        let decodedKey = Zeroizing::new(
+                            base64Std
+                                .decode(keyDerBase64.trim())
+                                .map_err(|_| "系统钥匙串中的宿主机远程控制证书私钥格式无效".to_owned())?,
+                        );
+                        if decodedKey.is_empty() {
+                            return Err("系统钥匙串中的宿主机远程控制证书私钥为空".to_owned());
+                        }
+                        drop(decodedKey);
+                        return Ok(HostDtlsMaterial {
+                            certDerBase64: certBase64.to_owned(),
+                            keyDerBase64,
+                            fingerprint: actualFingerprint,
+                            createdAt: meta.createdAt,
+                            notAfterMs: effectiveNotAfterMs,
+                        });
                     }
-                    drop(decodedKey);
-                    return Ok(HostDtlsMaterial {
-                        certDerBase64: certBase64.to_owned(),
-                        keyDerBase64,
-                        fingerprint: actualFingerprint,
-                        createdAt: meta.createdAt,
-                        notAfterMs: effectiveNotAfterMs,
-                    });
+                    Err(VaultError::Missing) => {
+                        regeneratedOnMissingKey = true;
+                        return self.generateAndStoreHostDtls(&vault);
+                    }
+                    Err(err) => return Err(mapVaultError(err)),
                 }
-                Err(VaultError::Missing) => {
-                    return self.generateAndStoreHostDtls(&vault);
-                }
-                Err(err) => return Err(mapVaultError(err)),
             }
-        }
 
-        self.generateAndStoreHostDtls(&vault)
+            self.generateAndStoreHostDtls(&vault)
+        })();
+        if regeneratedOnMissingKey && result.is_ok() {
+            let _ = self.clearAllTrusted();
+        }
+        result
     }
 
     pub fn hostFingerprint(&self) -> Result<String, String> {
@@ -274,18 +284,22 @@ impl SecurityStore {
     }
 
     pub fn rotateHostDtls(&self) -> Result<String, String> {
-        let _guard = self.identityLock.lock();
-        let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
-        let oldHandle = readRegularFile(&self.hostIdentityPath())
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_slice::<StoredHostIdentity>(&raw).ok())
-            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+        let material = {
+            let _guard = self.identityLock.lock();
+            let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
+            let oldHandle = readRegularFile(&self.hostIdentityPath())
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_slice::<StoredHostIdentity>(&raw).ok())
+                .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
 
-        let material = self.generateAndStoreHostDtls(&vault)?;
-        if let Some(previous) = oldHandle {
-            let _ = vault.removeRemoteDesktopDtlsKey(&previous);
-        }
+            let material = self.generateAndStoreHostDtls(&vault)?;
+            if let Some(previous) = oldHandle {
+                let _ = vault.removeRemoteDesktopDtlsKey(&previous);
+            }
+            material
+        };
+        let _ = self.clearAllTrusted();
         Ok(material.fingerprint)
     }
 
@@ -327,9 +341,17 @@ impl SecurityStore {
         })
     }
 
-    pub fn isTrusted(&self, accountKey: &str, viewerFingerprint: &str) -> bool {
+    pub fn isTrusted(
+        &self,
+        accountKey: &str,
+        viewerFingerprint: &str,
+        hostFingerprint: &str,
+    ) -> bool {
         let accountKey = accountKey.trim();
-        if accountKey.is_empty() || parseFingerprintBytes(viewerFingerprint).is_err() {
+        if accountKey.is_empty()
+            || parseFingerprintBytes(viewerFingerprint).is_err()
+            || parseFingerprintBytes(hostFingerprint).is_err()
+        {
             return false;
         }
         let _guard = self.trustedLock.lock();
@@ -342,6 +364,10 @@ impl SecurityStore {
         let matched = list.iter().any(|entry| {
             entry.accountKey == accountKey
                 && fingerprintsMatch(&entry.fingerprint, viewerFingerprint)
+                && entry
+                    .hostFingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fingerprintsMatch(fp, hostFingerprint))
         });
         if list.len() != beforeLen {
             let _ = self.saveTrustedList(&list);
@@ -349,9 +375,17 @@ impl SecurityStore {
         matched
     }
 
-    pub fn touchTrusted(&self, accountKey: &str, viewerFingerprint: &str) {
+    pub fn touchTrusted(
+        &self,
+        accountKey: &str,
+        viewerFingerprint: &str,
+        hostFingerprint: &str,
+    ) {
         let accountKey = accountKey.trim();
-        if accountKey.is_empty() || parseFingerprintBytes(viewerFingerprint).is_err() {
+        if accountKey.is_empty()
+            || parseFingerprintBytes(viewerFingerprint).is_err()
+            || parseFingerprintBytes(hostFingerprint).is_err()
+        {
             return;
         }
         let _guard = self.trustedLock.lock();
@@ -365,6 +399,10 @@ impl SecurityStore {
         for entry in &mut list {
             if entry.accountKey == accountKey
                 && fingerprintsMatch(&entry.fingerprint, viewerFingerprint)
+                && entry
+                    .hostFingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fingerprintsMatch(fp, hostFingerprint))
             {
                 entry.lastUsedAt = Some(now);
                 changed = true;
@@ -379,6 +417,7 @@ impl SecurityStore {
         &self,
         accountKey: &str,
         viewerFingerprint: &str,
+        hostFingerprint: &str,
         selfReportedName: &str,
         trustDays: u32,
     ) -> Result<TrustedDevice, String> {
@@ -387,6 +426,7 @@ impl SecurityStore {
             return Err("账号标识不能为空".to_owned());
         }
         let fingerprint = normalizeFingerprint(viewerFingerprint)?;
+        let hostFp = normalizeFingerprint(hostFingerprint)?;
         let cleanName = sanitizeDeviceName(selfReportedName);
         let days = if trustDays == 0 {
             defaultTrustDays
@@ -404,6 +444,7 @@ impl SecurityStore {
             entry.accountKey == accountKey && fingerprintsMatch(&entry.fingerprint, &fingerprint)
         }) {
             existing.fingerprint = fingerprint;
+            existing.hostFingerprint = Some(hostFp);
             existing.selfReportedName = cleanName;
             existing.createdAt = now;
             existing.expiresAt = expiresAt;
@@ -413,6 +454,7 @@ impl SecurityStore {
                 id: Uuid::new_v4().to_string(),
                 accountKey: accountKey.to_owned(),
                 fingerprint,
+                hostFingerprint: Some(hostFp),
                 selfReportedName: cleanName,
                 createdAt: now,
                 expiresAt,
@@ -424,6 +466,11 @@ impl SecurityStore {
 
         self.saveTrustedList(&list)?;
         Ok(record)
+    }
+
+    pub fn clearAllTrusted(&self) -> Result<(), String> {
+        let _guard = self.trustedLock.lock();
+        self.saveTrustedList(&[])
     }
 
     pub fn listTrusted(&self) -> Vec<TrustedDevice> {
@@ -645,14 +692,6 @@ impl SecurityStore {
         };
         let meta: StoredUnattendedPinMeta = serde_json::from_slice(&raw)
             .map_err(|_| "无人值守密码元数据已损坏，请在本机重新设置".to_owned())?;
-        let handle = CredentialHandle::fromWire(&meta.keyHandle)
-            .map_err(|_| "无人值守密码凭据句柄无效，请在本机重新设置".to_owned())?;
-        let vault = Vault::remoteDesktopPin(&self.vaultProfile).map_err(mapPinVaultError)?;
-        match vault.loadRemoteDesktopPinVerifier(&handle) {
-            Ok(_) => {}
-            Err(VaultError::Missing) => return Ok(UnattendedGateState::NotConfigured),
-            Err(err) => return Err(mapPinVaultError(err)),
-        }
         if meta.hardLocked {
             return Ok(UnattendedGateState::HardLocked);
         }
@@ -666,6 +705,12 @@ impl SecurityStore {
                 .max(1);
             return Ok(UnattendedGateState::SoftLocked { retryAfterSecs });
         }
+        let handle = CredentialHandle::fromWire(&meta.keyHandle)
+            .map_err(|_| "无人值守密码凭据句柄无效，请在本机重新设置".to_owned())?;
+        let vault = Vault::remoteDesktopPin(&self.vaultProfile).map_err(mapPinVaultError)?;
+        let _ = vault
+            .loadRemoteDesktopPinVerifier(&handle)
+            .map_err(mapPinVaultError)?;
         let challenge = generateRandomHex32()?;
         Ok(UnattendedGateState::Ready {
             challenge,

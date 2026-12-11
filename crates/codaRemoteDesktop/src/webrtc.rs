@@ -377,7 +377,6 @@ impl WebRtcSession {
             return Err("Reoffer SDP 证书指纹与初始会话查看端指纹不一致".to_owned());
         }
 
-        self.remoteRelayAddrs.clear();
         self.recordRemoteRelayCandidatesFromSdp(offerSdp);
 
         let parsedOffer = SdpOffer::from_sdp_string(offerSdp)
@@ -429,7 +428,7 @@ impl WebRtcSession {
         let Ok(candidate) = Candidate::from_sdp_string(cleaned) else {
             return Ok(Vec::new());
         };
-        if candidate.kind() == CandidateKind::Relayed {
+        if candidate.kind() == CandidateKind::Relayed && self.remoteRelayAddrs.len() < 128 {
             self.remoteRelayAddrs.insert(candidate.addr());
         }
         if candidate.proto() != Protocol::Udp {
@@ -480,7 +479,7 @@ impl WebRtcSession {
                 continue;
             }
 
-            match self.stunGatherer.tryHandlePacket(&self.recvBuf[..len]) {
+            match self.stunGatherer.tryHandlePacket(source, &self.recvBuf[..len]) {
                 StunPacketOutcome::Discovered(mappedAddr) => {
                     let base = self.lanAddrs.first().copied().unwrap_or(self.loopbackAddr);
                     if let Ok(srflx) = Candidate::server_reflexive(mappedAddr, base, "udp")
@@ -661,13 +660,14 @@ impl WebRtcSession {
             let normalized = if line.to_ascii_lowercase().starts_with("a=") {
                 &line[2..]
             } else {
-                candLine
+                line
             };
             if containsMdnsLocal(normalized) {
                 continue;
             }
             if let Ok(cand) = Candidate::from_sdp_string(normalized)
                 && cand.kind() == CandidateKind::Relayed
+                && self.remoteRelayAddrs.len() < 128
             {
                 self.remoteRelayAddrs.insert(cand.addr());
             }

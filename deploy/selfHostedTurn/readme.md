@@ -34,8 +34,8 @@ sudo bash setup.sh --public-ip 203.0.113.10
 
 1. 生成 32 字节（64 位十六进制）随机共享密钥。
 2. 生成启用 `external-ip=<公网IP>/<内网IP>` 与内网/云元数据防护规则（含 `169.254.0.0/16`）的 `turnserver.conf`：只在内网 IP 上监听与分配中转端口（`listening-ip` / `relay-ip`），未传 `--tls-domain` 时关闭 TLS 与 DTLS 监听（`no-tls` / `no-dtls`）。
-3. 把 `turnserver.conf` 设为属主 root、属组 `65534`（容器内 coturn 运行用户 nobody 的组）、权限 `640`；设置失败即中止，不放宽为所有用户可读。
-4. 通过 Docker Compose 拉起官方 `coturn/coturn:4.6`（`network_mode: host`，日志输出到标准输出，用 `docker compose logs` 查看）。
+3. 把 `turnserver.conf` 设为属主 root、属组 `65534`（容器内 coturn 运行用户 nobody 的组）、权限 `640`；设置失败即中止，不放宽为所有用户可读。若传入 `--tls-domain`、`--cert` 与 `--pkey`，脚本会把证书与私钥复制到同目录 `tls/`（同样 `640` 权限归属 `0:65534`）并生成 `compose.override.yaml` 只读挂载进容器。
+4. 通过 Docker Compose 拉起或重建（`--force-recreate`）官方 `coturn/coturn:4.6`（`network_mode: host`，日志输出到标准输出，用 `docker compose logs` 查看），确保重跑更换密钥或配置后立即生效。
 5. 在终端打印一行 `coda-turn://...` 连接串。
 
 ## 第三步：粘贴到被控端并测试

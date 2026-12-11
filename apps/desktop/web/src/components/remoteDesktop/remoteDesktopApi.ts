@@ -97,6 +97,7 @@ export type CreateSessionPayload = {
   viewport: { width: number; height: number; dpr: number };
   displayId?: string | null;
   viewerName: string;
+  requireHostConfirm?: boolean;
 };
 
 export type CreateSessionResult = {

@@ -293,7 +293,11 @@
               </div>
               <inlineAlert
                 v-if="pinErrorMessage"
-                :title="pinRemainingAttempts !== null ? `${pinErrorMessage}（还可尝试 ${pinRemainingAttempts} 次）` : pinErrorMessage"
+                :title="
+                  pinRemainingAttempts !== null && !pinErrorMessage.includes('还可尝试')
+                    ? `${pinErrorMessage}（还可尝试 ${pinRemainingAttempts} 次）`
+                    : pinErrorMessage
+                "
                 type="error"
                 showIcon
               />
@@ -595,7 +599,8 @@ const remoteCursor = createRemoteCursor(
         inputChannelOpen.value &&
         sessionMode.value === "control" &&
         !hostPausedControl.value &&
-        !textPopoverOpen.value;
+        !textPopoverOpen.value &&
+        !quickMenuOpen.value;
       if (!canControl) return 0;
       const rtt = stats.rttMs ?? lastPongRttMs ?? 120;
       return Math.min(1600, Math.max(220, Math.round(rtt * 1.6 + 120)));
@@ -604,9 +609,23 @@ const remoteCursor = createRemoteCursor(
 );
 
 function shouldIgnoreRemoteKeyTarget(targetEl: EventTarget | null): boolean {
-  if (!(targetEl instanceof HTMLElement)) return false;
-  const tag = targetEl.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || targetEl.isContentEditable;
+  if (!(targetEl instanceof Element)) return false;
+  if (targetEl instanceof HTMLElement && targetEl.isContentEditable) return true;
+  const tag = targetEl.tagName.toUpperCase();
+  if (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON" ||
+    tag === "A"
+  ) {
+    return true;
+  }
+  return Boolean(
+    targetEl.closest(
+      ".toolbarDock, .statsDock, .stateBackdrop, [role='menu'], [role='menuitem'], [role='toolbar']",
+    ),
+  );
 }
 
 const remoteInput = createRemoteInput({
@@ -680,6 +699,8 @@ let remoteDescriptionSet = false;
 let hasConnectedOnce = false;
 let expectedHostPinnedBeforeSession = false;
 let wasHostPinnedAtSessionStart = false;
+let enteredPendingConfirm = false;
+let sawPendingShortCodeConfirm = false;
 let pinPendingVerification = false;
 let iceRestartCount = 0;
 let iceRestartInFlight = false;
@@ -734,6 +755,7 @@ const hideNativeCursor = computed(
     sessionMode.value === "control" &&
     !hostPausedControl.value &&
     !textPopoverOpen.value &&
+    !quickMenuOpen.value &&
     virtualCursorRendered.value,
 );
 
@@ -963,13 +985,17 @@ watch([phase, hasVideoTrack], ([nextPhase, hasTrack]) => {
 });
 
 watch(
-  [phase, hasVideoTrack, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen],
-  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen]) => {
-    const activeControl =
-      nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused && !textOpen;
+  [phase, hasVideoTrack, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen, quickMenuOpen],
+  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen, quickOpen]) => {
+    const controlCapable =
+      nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused;
+    const activeControl = controlCapable && !textOpen && !quickOpen;
     remoteInput.setEnabled(activeControl);
-    if (!activeControl) {
+    if (!controlCapable) {
       quickMenuOpen.value = false;
+      textPopoverOpen.value = false;
+    }
+    if (!activeControl) {
       remoteCursor.clearLocalPositionHold();
     }
   },
@@ -983,15 +1009,19 @@ watch(
   { flush: "post" },
 );
 
+function clearCandidateFlushTimer() {
+  if (candidateFlushTimer !== undefined) {
+    clearTimeout(candidateFlushTimer);
+    candidateFlushTimer = undefined;
+  }
+}
+
 function stopRuntimeTimers() {
   stopCountdownTimer();
   stopVideoFrameMetrics();
   clearIceRestartTimer();
   clearRelayFallbackTimer();
-  if (candidateFlushTimer !== undefined) {
-    clearTimeout(candidateFlushTimer);
-    candidateFlushTimer = undefined;
-  }
+  clearCandidateFlushTimer();
   if (statsTimer !== undefined) {
     clearInterval(statsTimer);
     statsTimer = undefined;
@@ -1113,6 +1143,8 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
   hasConnectedOnce = false;
   expectedHostPinnedBeforeSession = false;
   wasHostPinnedAtSessionStart = false;
+  enteredPendingConfirm = false;
+  sawPendingShortCodeConfirm = false;
   pinPendingVerification = false;
   sessionMode.value = "viewOnly";
   controlAllowed.value = false;
@@ -1193,12 +1225,22 @@ async function triggerRelayFallbackUpgrade(generation: number, fromFailure = fal
     if (generation !== runGeneration) return;
     const errCode = cause instanceof RemoteDesktopApiError ? cause.errorCode : undefined;
     if (errCode === "RELAY_NOT_CONFIGURED" || errCode === "RELAY_DISABLED") {
-      if (fromFailure || currentRoutePolicy === "relayOnly" || pc.iceConnectionState === "failed") {
+      if (
+        fromFailure ||
+        currentRoutePolicy === "relayOnly" ||
+        pc.iceConnectionState === "failed" ||
+        pc.connectionState === "failed"
+      ) {
         failWithNetworkGuidance("当前网络无法直连");
       }
       return;
     }
-    if (fromFailure || currentRoutePolicy === "relayOnly") {
+    if (
+      fromFailure ||
+      currentRoutePolicy === "relayOnly" ||
+      pc.iceConnectionState === "failed" ||
+      pc.connectionState === "failed"
+    ) {
       failSession("获取中转凭据失败", getApiErrorMessage(cause, "无法向宿主机申请中转凭据，请重试"), true);
     }
   } finally {
@@ -1556,11 +1598,13 @@ function handleControlMessage(raw: string, generation: number) {
       }
       if (
         !iceRestartInFlight &&
+        remoteDescriptionSet &&
+        pc.signalingState === "stable" &&
         (stats.mediaPath === "selfHostedRelay" ||
           stats.mediaPath === "officialRelay" ||
           currentRoutePolicy === "relayOnly")
       ) {
-        void performIceRestart(generation);
+        void performIceRestart(generation, { proactiveRefresh: true });
       }
     }
     return;
@@ -1671,9 +1715,13 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
 
   if (event.type === "state") {
     if (event.state === "pending" && phase.value !== "connected") {
+      enteredPendingConfirm = true;
       phase.value = "awaitingConfirm";
     } else if ((event.state === "approved" || event.state === "connecting") && phase.value === "awaitingConfirm") {
       stopCountdownTimer();
+      if (enteredPendingConfirm) {
+        sawPendingShortCodeConfirm = true;
+      }
       phase.value = "connecting";
       armPostConfirmRelayPolicy(generation);
     } else if (event.state === "closed") {
@@ -1687,6 +1735,9 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
 
   if (event.type === "confirmed") {
     stopCountdownTimer();
+    if (enteredPendingConfirm || phase.value === "awaitingConfirm") {
+      sawPendingShortCodeConfirm = true;
+    }
     if (event.mode) {
       sessionMode.value = event.mode;
       controlAllowed.value = event.mode === "control";
@@ -1798,7 +1849,7 @@ function handleUnexpectedChannelClosed(generation: number) {
   failSession("控制通道已断开", "远程桌面控制通道意外关闭，自动重连未能恢复，请手动重新连接。", true);
 }
 
-async function performIceRestart(generation: number) {
+async function performIceRestart(generation: number, options?: { proactiveRefresh?: boolean }) {
   if (generation !== runGeneration || !peerConnection || !activeSessionId || iceRestartInFlight) return;
   if (hasConnectedOnce && (!controlChannel || controlChannel.readyState !== "open")) {
     handleUnexpectedChannelClosed(generation);
@@ -1808,16 +1859,22 @@ async function performIceRestart(generation: number) {
     failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
     return;
   }
-  if (iceRestartCount >= maxIceRestarts) {
+  const proactiveRefresh = Boolean(options?.proactiveRefresh);
+  if (!proactiveRefresh && iceRestartCount >= maxIceRestarts) {
     closeEventStream();
     failWithNetworkGuidance("当前网络无法直连");
     return;
   }
   iceRestartInFlight = true;
-  iceRestartCount += 1;
-  if (hasConnectedOnce) {
+  if (!proactiveRefresh) {
+    iceRestartCount += 1;
+  }
+  if (hasConnectedOnce && !proactiveRefresh) {
     phase.value = "reconnecting";
   }
+  clearCandidateFlushTimer();
+  pendingLocalCandidates = [];
+  pendingRemoteCandidates = [];
   remoteDescriptionSet = false;
 
   const sessionId = activeSessionId;
@@ -1837,7 +1894,22 @@ async function performIceRestart(generation: number) {
       failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
       return;
     }
-    if (iceRestartCount < maxIceRestarts) {
+    if (
+      remoteDescriptionSet &&
+      (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") &&
+      controlChannel?.readyState === "open"
+    ) {
+      iceRestartCount = 0;
+      if (pinPendingVerification) {
+        phase.value = activePinChallenge.value ? "awaitingPin" : "connecting";
+      } else {
+        phase.value = "connected";
+        hasConnectedOnce = true;
+        if (!lastConnectedAt) lastConnectedAt = Date.now();
+      }
+      return;
+    }
+    if (proactiveRefresh || iceRestartCount < maxIceRestarts) {
       void performIceRestart(generation);
       return;
     }
@@ -1918,6 +1990,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     const authoritativeHostKey = resolveAuthoritativeHostKey(statusHostDeviceId, target.value.hostKey);
     lockedHostKey.value = authoritativeHostKey;
     updateRemoteDesktopViewerHostKey(authoritativeHostKey);
+    const initialPinned = getPinnedHostFingerprint(authoritativeHostKey);
 
     // 2. 载入持久查看端证书
     phase.value = "preparing";
@@ -2015,6 +2088,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       if (generation !== runGeneration || peerConnection !== pc) return;
       stats.iceState = pc.iceConnectionState;
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        if (!remoteDescriptionSet) return;
         clearIceRestartTimer();
         clearRelayFallbackTimer();
         iceRestartInFlight = false;
@@ -2043,8 +2117,14 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
           void performIceRestart(generation);
         }
       } else if (pc.iceConnectionState === "failed" && !hasConnectedOnce) {
-        if (currentRoutePolicy === "auto" && relayFallbackArmed && !relayAcquiredForSession) {
-          void triggerRelayFallbackUpgrade(generation, true);
+        if (
+          (currentRoutePolicy === "auto" || currentRoutePolicy === "relayOnly") &&
+          relayFallbackArmed &&
+          !relayAcquiredForSession
+        ) {
+          if (!relayAcquireInFlight) {
+            void triggerRelayFallbackUpgrade(generation, true);
+          }
         } else {
           failWithNetworkGuidance("当前网络无法直连");
         }
@@ -2059,6 +2139,16 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
         !relayAcquireInFlight &&
         (pc.connectionState === "failed" || pc.connectionState === "closed")
       ) {
+        if (
+          pc.connectionState === "failed" &&
+          !hasConnectedOnce &&
+          (currentRoutePolicy === "auto" || currentRoutePolicy === "relayOnly") &&
+          relayFallbackArmed &&
+          !relayAcquiredForSession
+        ) {
+          void triggerRelayFallbackUpgrade(generation, true);
+          return;
+        }
         failWithNetworkGuidance("当前网络无法直连");
       }
     };
@@ -2075,7 +2165,15 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
 
       // 首次短码确认通过并成功完成 DTLS 握手后，按权威宿主机键固定指纹。
       const pinKey = lockedHostKey.value || target.value.hostKey;
-      if (!pinPendingVerification && !expectedHostPinnedBeforeSession && lockedHostFingerprint.value) {
+      if (!expectedHostPinnedBeforeSession && !sawPendingShortCodeConfirm) {
+        failSession(
+          "首次连接需宿主机本机确认",
+          "本次会话未完成首次 6 位短码确认流程，已安全中止连接。",
+          true,
+        );
+        return;
+      }
+      if (!pinPendingVerification && !expectedHostPinnedBeforeSession && sawPendingShortCodeConfirm && lockedHostFingerprint.value) {
         pinHostFingerprint(pinKey, lockedHostFingerprint.value, target.value.hostName);
         expectedHostPinnedBeforeSession = true;
       }
@@ -2137,6 +2235,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
         viewport: getCurrentViewport(),
         displayId: null,
         viewerName: buildDefaultViewerName(),
+        requireHostConfirm: !initialPinned,
       },
       setupController.signal,
     );
@@ -2192,7 +2291,17 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     }
     localShortCode.value = derivedCode;
 
+    if (!wasHostPinnedAtSessionStart && created.state !== "pending") {
+      failSession(
+        "首次连接需宿主机本机确认",
+        "本地尚未固定该宿主机的证书指纹，但服务端未进入首次短码确认流程，已安全中止连接。",
+        true,
+      );
+      return;
+    }
+
     if (created.state === "pending") {
+      enteredPendingConfirm = true;
       phase.value = "awaitingConfirm";
       startCountdownTimer(created.expiresAt);
     } else {
@@ -2282,6 +2391,7 @@ function toggleQuickMenu() {
   quickMenuOpen.value = !quickMenuOpen.value;
   if (quickMenuOpen.value) {
     textPopoverOpen.value = false;
+    remoteInput.sendReleaseAll();
   }
 }
 

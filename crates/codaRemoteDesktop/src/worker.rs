@@ -432,13 +432,18 @@ fn runCaptureEncodeLoop(
     let mut consecutiveEncodeErrors: usize = 0;
     let mut lastFrame: Option<CachedFrame> = None;
     let mut hasPendingRawFrame = false;
+    let mut delayedPollRemaining: u8 = 0;
     let mut pendingCapturedAt = sessionStart;
     let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
         let pollTimeout = if !hasPendingRawFrame {
-            capturePollTimeout
+            if delayedPollRemaining > 0 {
+                Duration::from_millis(4)
+            } else {
+                capturePollTimeout
+            }
         } else if pendingFrames.load(Ordering::Acquire) >= 1 {
             Duration::from_millis(2)
         } else if let Some(prevAt) = lastEncodeAt {
@@ -483,6 +488,7 @@ fn runCaptureEncodeLoop(
                         capturer = newCapturer;
                         encoder = newEncoder;
                         consecutiveEncodeErrors = 0;
+                        delayedPollRemaining = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
                         let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
@@ -525,6 +531,7 @@ fn runCaptureEncodeLoop(
                             capturer = newCapturer;
                             encoder = newEncoder;
                             consecutiveEncodeErrors = 0;
+                            delayedPollRemaining = 0;
                             sentFirstFrame = false;
                             forceKeyframe.store(true, Ordering::Release);
                             let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
@@ -591,6 +598,7 @@ fn runCaptureEncodeLoop(
                         capturer = newCapturer;
                         encoder = newEncoder;
                         consecutiveEncodeErrors = 0;
+                        delayedPollRemaining = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
                         let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
@@ -620,6 +628,58 @@ fn runCaptureEncodeLoop(
 
         if stopFlag.load(Ordering::Acquire) {
             break;
+        }
+
+        if delayedPollRemaining > 0 {
+            let mut stopLoop = false;
+            for _ in 0..2 {
+                match encoder.pollPendingOutput() {
+                    Ok(Some(encoded)) => {
+                        consecutiveEncodeErrors = 0;
+                        sentFirstFrame = true;
+                        delayedPollRemaining = delayedPollRemaining.min(4);
+                        let item = OutgoingVideoFrame {
+                            encoded,
+                            capturedAt: Instant::now(),
+                            capturedSystemTime: SystemTime::now(),
+                            width: encoder.width(),
+                            height: encoder.height(),
+                        };
+                        if !sendFrameLowLatency(
+                            &frameTx,
+                            &pendingFrames,
+                            item,
+                            &stopFlag,
+                            &forceKeyframe,
+                            encoder.as_mut(),
+                        ) {
+                            stopLoop = true;
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        delayedPollRemaining = delayedPollRemaining.saturating_sub(1);
+                        break;
+                    }
+                    Err(err) => {
+                        delayedPollRemaining = 0;
+                        consecutiveEncodeErrors += 1;
+                        encoder.requestKeyframe();
+                        forceKeyframe.store(true, Ordering::Release);
+                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
+                            let _ = eventTx.send(CaptureEvent::FatalError {
+                                code: "encode_failed".to_owned(),
+                                message: err,
+                            });
+                            stopLoop = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if stopLoop {
+                break;
+            }
         }
 
         let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (!sentFirstFrame && hasPendingRawFrame);
@@ -659,12 +719,16 @@ fn runCaptureEncodeLoop(
         let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
         let consumingPendingRaw = hasPendingRawFrame;
         hasPendingRawFrame = false;
+        let encodeStart = Instant::now();
 
         match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, encodeKeyframe) {
             Ok(Some(encoded)) => {
                 consecutiveEncodeErrors = 0;
                 sentFirstFrame = true;
-                lastEncodeAt = Some(Instant::now());
+                lastEncodeAt = Some(encodeStart);
+                if delayedPollRemaining > 0 {
+                    delayedPollRemaining = 4;
+                }
                 let item = OutgoingVideoFrame {
                     encoded,
                     capturedAt,
@@ -684,7 +748,8 @@ fn runCaptureEncodeLoop(
                 }
             }
             Ok(None) => {
-                lastEncodeAt = Some(Instant::now());
+                lastEncodeAt = Some(encodeStart);
+                delayedPollRemaining = 15;
                 if encodeKeyframe {
                     forceKeyframe.store(true, Ordering::Release);
                 }
@@ -827,6 +892,7 @@ struct WorkerState {
 impl WorkerState {
     fn canAcceptInput(&self) -> bool {
         self.pinVerified
+            && self.mediaInfo.is_some()
             && self.session.isConnected()
             && self.sessionMode == SessionMode::Control
             && self.controlAllowed
