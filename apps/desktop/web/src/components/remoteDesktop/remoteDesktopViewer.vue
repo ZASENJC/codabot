@@ -501,7 +501,7 @@ import {
   type SessionMode,
   type SessionStreamEvent,
 } from "./remoteDesktopApi";
-import { supportsDesktopVideo, videoWindow, type VideoCounters } from "./videoFeedback";
+import { desktopVideoCodecs, supportsDesktopVideo, videoWindow, type VideoCounters } from "./videoFeedback";
 import { createRemoteInput } from "./remoteInput";
 import {
   closeRemoteDesktopViewer,
@@ -2452,6 +2452,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
         mode: requestedMode,
         viewport: getCurrentViewport(),
         displayId: null,
+        videoCodecs: desktopVideoCodecs(offer.sdp, status.capabilities.codecs),
         viewerName: buildDefaultViewerName(),
         requireHostConfirm: !initialPinned,
       },

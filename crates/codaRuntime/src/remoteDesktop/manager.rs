@@ -216,6 +216,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub displayId: Option<String>,
     #[serde(default)]
+    pub videoCodecs: Vec<super::VideoCodec>,
+    #[serde(default)]
     pub viewerName: Option<String>,
     #[serde(default)]
     pub deviceName: Option<String>,
@@ -296,6 +298,8 @@ pub struct HostSettingsView {
     pub hostFingerprint: Option<String>,
     pub hostIdentityError: Option<String>,
     pub missingPermission: Option<String>,
+    pub virtualDisplayAvailable: bool,
+    pub allowVirtualDisplay: bool,
     pub capabilities: HostCapabilities,
     pub platformNote: Option<String>,
     pub pending: Option<PendingSessionSummary>,
@@ -377,6 +381,7 @@ struct SessionRecord {
     pinVerified: bool,
     pinChallengeActive: Option<String>,
     displayId: Option<String>,
+    videoCodecs: Vec<String>,
     viewportWidth: u32,
     viewportHeight: u32,
     offerSdp: Option<String>,
@@ -756,8 +761,20 @@ impl RemoteDesktopManager {
         }
 
         // 在限频之后复核可变的系统权限，不让过期的探测结果放行新会话。
-        if !cfg!(windows) {
-            let probe = self.getProbe(true).await;
+        if request.videoCodecs.len() > 4 || displayId.as_deref() == Some("virtual") {
+            return Err(ManagerError::bad("会话媒体参数无效"));
+        }
+        let mut videoCodecs = Vec::new();
+        if !cfg!(windows) || !request.videoCodecs.is_empty() || displayId.is_some() {
+            let probe = self.getProbe(!cfg!(windows) || displayId.is_some()).await;
+            if displayId.as_ref().is_some_and(|id| !probe.displays.iter().any(|d| d.id == *id)) {
+                return Err(ManagerError::bad("所选显示器已不可用"));
+            }
+            for (codec, name) in [(super::VideoCodec::Av1, "av1"), (super::VideoCodec::Hevc, "hevc")] {
+                if request.videoCodecs.contains(&codec) && probe.videoCodecs.contains(&codec) {
+                    videoCodecs.push(name.to_owned());
+                }
+            }
             if !probe.supported || (request.mode == SessionMode::Control && !probe.controlSupported) {
                 return Err(ManagerError::unavailable(
                     probe.platformNote.unwrap_or_else(|| "当前桌面不支持请求的远控模式".into()),
@@ -914,6 +931,7 @@ impl RemoteDesktopManager {
                     pinVerified: !pinRequired,
                     pinChallengeActive,
                     displayId: displayId.clone(),
+                    videoCodecs: videoCodecs.clone(),
                     viewportWidth,
                     viewportHeight,
                     offerSdp: None,
@@ -988,6 +1006,7 @@ impl RemoteDesktopManager {
                     pinVerified: true,
                     pinChallengeActive: None,
                     displayId: displayId.clone(),
+                    videoCodecs: videoCodecs.clone(),
                     viewportWidth,
                     viewportHeight,
                     offerSdp: Some(offerSdp.clone()),
@@ -2361,6 +2380,8 @@ impl RemoteDesktopManager {
             hostFingerprint,
             hostIdentityError,
             capabilities: probe.toCapabilities(),
+            virtualDisplayAvailable: probe.virtualDisplay,
+            allowVirtualDisplay: false,
             missingPermission: probe.missingPermission,
             platformNote,
             pending,
@@ -2693,7 +2714,15 @@ impl RemoteDesktopManager {
         } = hostMaterial;
 
         let currentSettings = self.settings.get();
+        let videoCodecs = {
+            let state = self.state.lock();
+            let Some(session) = state.sessions.get(&sessionId) else { return };
+            if session.isClosed() { return; }
+            session.videoCodecs.clone()
+        };
         let initCmd = HostToWorker::Init {
+            videoCodecs,
+            allowVirtualDisplay: false,
             sessionId: sessionId.clone(),
             hostCertDerBase64: certDerBase64,
             hostKeyDerBase64: keyDerBase64,

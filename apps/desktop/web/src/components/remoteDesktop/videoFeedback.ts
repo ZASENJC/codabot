@@ -52,17 +52,61 @@ export function videoWindow(current: VideoCounters, previous: VideoCounters | un
   };
 }
 
-// 只检查浏览器自己生成的视频 Offer，不改写 SDP。缺省 profile-level-id 按约束基线处理。
-export function supportsDesktopVideo(sdp: string) {
+// 只读取本机 Offer 的同一条接收视频轨，不合并不同 m= 行或借用其他 PT 的 fmtp。
+function desktopOfferCodecs(sdp: string) {
+  const codecs = new Set<string>();
   for (const section of sdp.split(/^m=/im)) {
-    if (!/^video\s+[1-9]/i.test(section)) continue;
-    const payloads = new Set(Array.from(section.matchAll(/^a=rtpmap:(\d+)[ \t]+H264\/90000\b/gim), m => m[1]));
+    if (!/^video[ \t]+[1-9]/i.test(section) || /^a=(inactive|sendonly)\b/im.test(section)) continue;
+    const payloads = new Set(section.split(/[\r\n]/, 1)[0].trim().split(/\s+/).slice(3));
+    const parameters = new Map<string, URLSearchParams>();
     for (const match of section.matchAll(/^a=fmtp:(\d+)[ \t]+([^\r\n]+)/gim)) {
-      if (!payloads.has(match[1])) continue;
-      const fields = new URLSearchParams(match[2]!.toLowerCase().replace(/\s/g, "").replaceAll(";", "&"));
-      const profile = fields.get("profile-level-id") ?? "42e01f";
-      if (fields.get("packetization-mode") === "1" && /^(42[0-9a-f]{4}|4d[89ab][0-9a-f]{3}|58[89abcdef][0-9a-f]{3})$/.test(profile)) return true;
+      const fields = new URLSearchParams(match[2].toLowerCase().replace(/\s/g, "").replaceAll(";", "&"));
+      parameters.set(match[1], fields);
     }
+    for (const [, pt, name] of section.matchAll(/^a=rtpmap:(\d+)[ \t]+(H264|H265|AV1)\/90000[ \t]*$/gim)) {
+      if (!payloads.has(pt) || Number(pt) > 127) continue;
+      const fields = parameters.get(pt);
+      // 与 str0m 的 Baseline / Constrained Baseline、Main profile 和 Main tier 对齐。
+      switch (name.toLowerCase()) {
+        case "h264": {
+          const profile = fields?.get("profile-level-id") ?? "42001f";
+          if (fields?.get("packetization-mode") === "1" &&
+              /^(42[\da-f]|(?:4d|58)[89a-f])0[\da-f]{2}$/.test(profile) &&
+              [0, 10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52].includes(parseInt(profile.slice(4), 16))) {
+            codecs.add("h264");
+          }
+          break;
+        }
+        case "av1":
+          if ((fields?.get("profile") ?? "0") === "0" &&
+              (fields?.get("tier") ?? "0") === "0" &&
+              ["5", "8", "9", "12", "13", "14", "16"].includes(fields?.get("level-idx") ?? "5")) {
+            codecs.add("av1");
+          }
+          break;
+        case "h265":
+          if ((fields?.get("profile-id") ?? "1") === "1" &&
+              (fields?.get("tier-flag") ?? "0") === "0" &&
+              (fields?.get("tx-mode") ?? "srst") === "srst" &&
+              ["30", "60", "63", "90", "93", "120", "123", "150", "153", "156", "180", "183", "186"]
+                .includes(fields?.get("level-id") ?? "93")) {
+            codecs.add("hevc");
+          }
+          break;
+      }
+    }
+    break;
   }
-  return false;
+  return codecs;
+}
+
+export function supportsDesktopVideo(sdp: string) {
+  return desktopOfferCodecs(sdp).has("h264");
+}
+
+// H.264 始终作为回退路径。未声明高级硬编的旧宿主不启用新格式。
+export function desktopVideoCodecs(sdp: string, hostCodecs: string[]): string[] {
+  const offered = desktopOfferCodecs(sdp);
+  if (!offered.has("h264")) return [];
+  return ["av1", "hevc"].filter(codec => offered.has(codec) && hostCodecs.includes(codec));
 }

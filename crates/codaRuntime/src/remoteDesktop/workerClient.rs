@@ -76,6 +76,8 @@ pub enum HostToWorker {
         expectedViewerFingerprint: String,
         offerSdp: String,
         displayId: Option<String>,
+        videoCodecs: Vec<String>,
+        allowVirtualDisplay: bool,
         viewportWidth: u32,
         viewportHeight: u32,
         maxFps: u32,
@@ -273,6 +275,10 @@ pub struct ProbeResult {
     pub missingPermission: Option<String>,
     pub supported: bool,
     pub controlSupported: bool,
+    #[serde(default)]
+    pub videoCodecs: Vec<VideoCodec>,
+    #[serde(default)]
+    pub virtualDisplay: bool,
     pub hardwareH264: bool,
     #[serde(default)]
     pub encoderName: Option<String>,
@@ -284,11 +290,13 @@ pub struct ProbeResult {
 
 impl ProbeResult {
     pub fn toCapabilities(&self) -> HostCapabilities {
-        let codecs = if self.supported {
-            vec![VideoCodec::H264]
-        } else {
-            Vec::new()
-        };
+        let mut codecs = Vec::new();
+        if self.supported {
+            for codec in [VideoCodec::Av1, VideoCodec::Hevc] {
+                if self.videoCodecs.contains(&codec) { codecs.push(codec); }
+            }
+            codecs.push(VideoCodec::H264);
+        }
         HostCapabilities {
             codecs,
             hardwareEncode: self.hardwareH264,
@@ -419,6 +427,8 @@ pub fn fallbackProbeResult() -> ProbeResult {
         missingPermission: None,
         supported: cfg!(windows),
         controlSupported: cfg!(windows),
+        videoCodecs: Vec::new(),
+        virtualDisplay: false,
         hardwareH264: false,
         encoderName: None,
         displays: Vec::new(),
