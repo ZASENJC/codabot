@@ -237,12 +237,14 @@ pub struct Control {
     /// 远程 VPS 中枢：首次使用时创建（钥匙串 profile 由启动期注入），应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
-    /// 外部 ACP 内核中枢，一个供应商一个：官方 `agy acp` 与 DeepSeek Harness `dsh`。首次使用时创建，应用退出时由
-    /// `shutdownHarness` 关闭。
+    /// 外部内核中枢，一个供应商一个：官方 `agy acp`、DeepSeek Harness `dsh` 与本机 Codex `codex app-server`。
+    /// 首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
     #[cfg(feature = "harness")]
     harnessDsh: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
+    #[cfg(feature = "harness")]
+    harnessCodex: std::sync::OnceLock<Arc<coda_harness::codex::CodexHub>>,
     /// 本机模型桥（回环 HTTP，`dsh` 的「Coda 模型路由」插件经它用账号与自定义供应商模型生成）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     modelBridge: std::sync::OnceLock<Arc<crate::modelBridge::ModelBridge>>,
@@ -349,6 +351,8 @@ impl Control {
             harnessAcp: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
             harnessDsh: std::sync::OnceLock::new(),
+            #[cfg(feature = "harness")]
+            harnessCodex: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             science: Default::default(),
             #[cfg(feature = "science")]
@@ -457,35 +461,66 @@ impl Control {
             .clone()
     }
 
-    /// 取指定供应商的 ACP 中枢（首次使用时创建）。
+    /// 取指定供应商的外部内核中枢（首次使用时创建）。
     #[cfg(feature = "harness")]
-    pub(crate) fn acpHub(&self, vendor: coda_harness::acp::AcpVendorId) -> Arc<coda_harness::acp::AcpHub> {
-        use coda_harness::acp::AcpVendorId;
+    pub(crate) fn acpHub(&self, vendor: coda_harness::acp::AcpVendorId) -> coda_harness::acp::KernelHub {
+        use coda_harness::acp::{AcpVendorId, KernelHub};
         match vendor {
-            AcpVendorId::Agy => self
-                .harnessAcp
-                .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
-                .clone(),
-            AcpVendorId::Dsh => self
-                .harnessDsh
-                .get_or_init(|| {
-                    let vendor = coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"));
-                    // 模型桥作为宿主：启动 `dsh` 前登记、装「Coda 模型路由」插件，权限预设与目录刷新也走它。
-                    vendor.setModelHost(self.modelBridge());
-                    self.newAcpHub(Arc::new(vendor))
-                })
-                .clone(),
+            AcpVendorId::Agy => KernelHub::Acp(
+                self.harnessAcp
+                    .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
+                    .clone(),
+            ),
+            AcpVendorId::Dsh => KernelHub::Acp(
+                self.harnessDsh
+                    .get_or_init(|| {
+                        let vendor = coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"));
+                        // 模型桥作为宿主：启动 `dsh` 前登记、装「Coda 模型路由」插件，权限预设与目录刷新也走它。
+                        vendor.setModelHost(self.modelBridge());
+                        self.newAcpHub(Arc::new(vendor))
+                    })
+                    .clone(),
+            ),
+            AcpVendorId::Codex => KernelHub::Codex(
+                self.harnessCodex
+                    .get_or_init(|| self.newCodexHub())
+                    .clone(),
+            ),
         }
     }
 
-    /// 已创建的全部 ACP 中枢（停服关闭与脉搏汇总用）。
+    /// 已创建的全部外部内核中枢（停服关闭与脉搏汇总用）。
     #[cfg(feature = "harness")]
-    pub(crate) fn acpHubs(&self) -> Vec<Arc<coda_harness::acp::AcpHub>> {
-        [self.harnessAcp.get(), self.harnessDsh.get()]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect()
+    pub(crate) fn acpHubs(&self) -> Vec<coda_harness::acp::KernelHub> {
+        use coda_harness::acp::KernelHub;
+        let mut list = Vec::new();
+        if let Some(h) = self.harnessAcp.get() {
+            list.push(KernelHub::Acp(h.clone()));
+        }
+        if let Some(h) = self.harnessDsh.get() {
+            list.push(KernelHub::Acp(h.clone()));
+        }
+        if let Some(h) = self.harnessCodex.get() {
+            list.push(KernelHub::Codex(h.clone()));
+        }
+        list
+    }
+
+    #[cfg(feature = "harness")]
+    fn newCodexHub(&self) -> Arc<coda_harness::codex::CodexHub> {
+        let hub = coda_harness::codex::CodexHub::new(
+            self.data.join("harness"),
+            env!("CARGO_PKG_VERSION"),
+        );
+        hub.setModelHost(self.modelBridge());
+        hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
+            self.harnessToolkit(),
+            #[cfg(feature = "work")]
+            self.workspaceToolkit(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            self.browserToolkit(),
+        ));
+        hub
     }
 
     #[cfg(feature = "harness")]

@@ -9,8 +9,9 @@ use super::vendor::{
 use crate::quota::{AccountQuota, classifyAgyUsageError, parseAgyUsageJson};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
+const probeCacheTtl: Duration = Duration::from_secs(15);
 const probeTimeout: Duration = Duration::from_secs(6);
 const usageTimeout: Duration = Duration::from_secs(15);
 
@@ -141,6 +142,19 @@ pub fn resolveAgyBinary(configuredPath: &str) -> Result<PathBuf, AcpError> {
 
 /// 运行 `agy --version` 与 `agy acp --help` 验证官方二进制与 ACP 子命令可用性。
 pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
+    // 只在阻塞池中执行。探测指令与工程、账号无关，各工程建连共用最近一次成功结果。
+    static cache: parking_lot::Mutex<Option<(Instant, SystemTime, AgyProbe)>> =
+        parking_lot::Mutex::new(None);
+    let mut cached = cache.lock();
+    let modified = binary.metadata().and_then(|m| m.modified()).ok();
+    if let Some((at, stamp, probe)) = cached.as_ref()
+        && probe.binary == binary
+        && Some(*stamp) == modified
+        && at.elapsed() < probeCacheTtl
+    {
+        return Ok(probe.clone());
+    }
+    *cached = None;
     let versionOut = runQuickCommand(binary, &["--version"], probeTimeout).map_err(|err| {
         AcpError::unavailable(
             "AGY_PROBE_FAILED",
@@ -177,11 +191,15 @@ pub fn probeAgy(binary: &Path) -> Result<AgyProbe, AcpError> {
     let supportsProcessPerSession = helpOut.stdout.contains("--process-per-session")
         || helpOut.stderr.contains("--process-per-session");
 
-    Ok(AgyProbe {
+    let probe = AgyProbe {
         binary: binary.to_path_buf(),
         version,
         supportsProcessPerSession,
-    })
+    };
+    if let Some(stamp) = modified {
+        *cached = Some((Instant::now(), stamp, probe.clone()));
+    }
+    Ok(probe)
 }
 
 /// 运行公开子命令 `agy usage --json` 读取当前官方账号的配额余量（`C-1` 公开参数白名单、`C-3` 凭据零接触）。
