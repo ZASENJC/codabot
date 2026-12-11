@@ -40,6 +40,10 @@
 
 根 `bun run dev:web` 单独启动 Vite；开发完整桌面端使用 `bun run dev`，同时启动 Tauri Rust 宿主与 Vite。只构建桌面前端用 `bun run --cwd apps/desktop/web build`。线上工作台沿用 `bun run dev:webWorkbench` 与 `bun run build:webWorkbench`。
 
+## 远程桌面
+
+[查看器与本机确认](./src/components/remoteDesktop/readme.md)使用宿主机能力选择查看方式和快捷键，画面可播放后启用输入。查看器支持按视口缩放、选择可用显示器和 H.264 回退，统计显示实际编码与三端自适应目标。Linux 桌面通过系统浏览器打开线上 Web 首页登录并选择接力设备，构建时使用 `CODA_DESKTOP_WORKBENCH_ORIGIN` 指向线上 Web。
+
 ## 关键约定
 
 - **小驼峰与 SFC 顺序**：新建文件与文件夹、自有变量与函数、自有组件标签及组件属性（含第三方组件属性）一律用小驼峰；`.vue` 顶层区块顺序固定为 `<template>` → `<script>` → `<style>`；不手改自动生成的声明文件（见 [AGENTS.md §命名与代码风格](../../../AGENTS.md)）。

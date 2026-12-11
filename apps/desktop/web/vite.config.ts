@@ -56,6 +56,9 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.appVersion": JSON.stringify(appVersion),
       "import.meta.env.VITE_CODA_HOST": JSON.stringify(isWebBuild ? "web" : ""),
       "import.meta.env.VITE_CODA_PRODUCT": JSON.stringify(appProduct),
+      "import.meta.env.VITE_CODA_RELAY_WEB_ORIGIN": JSON.stringify(
+        isWebBuild ? "" : new URL(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN?.trim() || "https://web.codabot.app").origin,
+      ),
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(workbenchMode),
       "import.meta.env.VITE_CODA_HARNESS": JSON.stringify(harnessMode),
       "import.meta.env.VITE_CODA_SCIENCE": JSON.stringify(scienceMode),

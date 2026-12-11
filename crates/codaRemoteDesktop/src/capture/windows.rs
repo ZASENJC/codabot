@@ -2,6 +2,7 @@
 
 use super::{CapturePoll, CapturedFrame, DisplayDescriptor, ScreenCapturer};
 use crate::cursor::{self, CursorShape, CursorSnapshot};
+use sha2::{Digest, Sha256};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Arc;
@@ -12,11 +13,15 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+    ID3D11Multithread, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+    DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_MORE_DATA,
     DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
@@ -26,23 +31,23 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
-    GetDIBits, GetDeviceCaps, GetMonitorInfoW, GetObjectW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
-    LOGPIXELSX, MONITORINFO, MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
+    CreateDIBSection, DIB_RGB_COLORS, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, DeleteDC,
+    DeleteObject, EnumDisplayDevicesW, EnumDisplayMonitors, GetDC, GetDIBits, GetDeviceCaps,
+    GetMonitorInfoW, GetObjectW, HBITMAP, HDC, HGDIOBJ, HMONITOR, LOGPIXELSX, MONITORINFO,
+    MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
-    GetSystemMetrics, HCURSOR, HICON, ICONINFO, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
+    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, EDD_GET_DEVICE_INTERFACE_NAME,
+    GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO, MONITORINFOF_PRIMARY,
 };
-use windows::core::{BOOL, Interface};
+use windows::core::{BOOL, Interface, PCWSTR};
 
 struct DisplayTarget {
     descriptor: DisplayDescriptor,
-    rect: RECT,
     monitor: HMONITOR,
     adapterIndex: Option<u32>,
     outputIndex: Option<u32>,
@@ -55,6 +60,39 @@ fn luidToU64(luid: LUID) -> u64 {
 fn utf16ToString(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+// 输出序号会随热拔插重排。只暴露设备接口的摘要；没有接口的虚拟输出退到本次会话的句柄。
+fn monitorId(name: &str, monitor: HMONITOR) -> String {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut device = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let mut key = format!("{name}-{:x}", monitor.0 as usize);
+    for index in 0..32 {
+        if !unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(wide.as_ptr()),
+                index,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        }
+        .as_bool()
+        {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) && device.DeviceID[0] != 0 {
+            key = utf16ToString(&device.DeviceID);
+            break;
+        }
+    }
+    let digest = Sha256::digest(key.as_bytes());
+    format!(
+        "win-{:032x}",
+        u128::from_le_bytes(digest[..16].try_into().unwrap())
+    )
 }
 
 fn formatDisplayName(rawDeviceName: &str, index: usize) -> String {
@@ -139,7 +177,7 @@ unsafe extern "system" fn enumMonitorProc(
             let idx = targets.len();
             targets.push(DisplayTarget {
                 descriptor: DisplayDescriptor {
-                    id: format!("gdi-{idx}"),
+                    id: monitorId(&deviceName, monitor),
                     name: formatDisplayName(&deviceName, idx),
                     width,
                     height,
@@ -148,7 +186,6 @@ unsafe extern "system" fn enumMonitorProc(
                     adapterLuid: 0,
                     outputIndex: idx as u32,
                 },
-                rect: rc,
                 monitor,
                 adapterIndex: None,
                 outputIndex: None,
@@ -213,7 +250,7 @@ fn enumerateDisplayTargets() -> Vec<DisplayTarget> {
                                     let idx = targets.len();
                                     targets.push(DisplayTarget {
                                         descriptor: DisplayDescriptor {
-                                            id: format!("dxgi-{adapterIdx}-{outputIdx}"),
+                                            id: monitorId(&rawName, outputDesc.Monitor),
                                             name: formatDisplayName(&rawName, idx),
                                             width,
                                             height,
@@ -222,7 +259,6 @@ fn enumerateDisplayTargets() -> Vec<DisplayTarget> {
                                             adapterLuid,
                                             outputIndex: outputIdx,
                                         },
-                                        rect,
                                         monitor: outputDesc.Monitor,
                                         adapterIndex: Some(adapterIdx),
                                         outputIndex: Some(outputIdx),
@@ -247,6 +283,8 @@ fn enumerateDisplayTargets() -> Vec<DisplayTarget> {
         }
     }
 
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|target| seen.insert(target.descriptor.id.clone()));
     targets
 }
 
@@ -262,42 +300,30 @@ pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, 
     let selected = match displayId {
         Some(reqId) => targets
             .into_iter()
-            .find(|t| t.descriptor.id == reqId)
-            .ok_or_else(|| format!("未找到指定的显示器：{reqId}"))?,
-        None => {
-            if let Some(primary) = targets.iter().position(|t| t.descriptor.primary) {
-                targets.into_iter().nth(primary).unwrap()
-            } else if let Some(first) = targets.into_iter().next() {
-                first
-            } else {
-                // 无法枚举输出时兜底使用主屏系统度量打开 GDI 采集器
-                let (w, h) = unsafe {
-                    (
-                        GetSystemMetrics(SM_CXSCREEN).max(0),
-                        GetSystemMetrics(SM_CYSCREEN).max(0),
-                    )
-                };
-                if w == 0 || h == 0 {
-                    return Err("未检测到可用的显示器".to_owned());
+            .find(|t| {
+                if t.descriptor.id == reqId {
+                    return true;
                 }
-                let rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: w,
-                    bottom: h,
-                };
-                return Ok(Box::new(GdiCapturer::open(rect, HMONITOR::default())?));
-            }
-        }
+                // 兼容旧查看器的当前枚举序号。重建采集时始终使用采集对象报告的稳定标识。
+                match (t.adapterIndex, t.outputIndex) {
+                    (Some(a), Some(o)) => reqId == format!("dxgi-{a}-{o}"),
+                    _ => reqId == format!("gdi-{}", t.descriptor.outputIndex),
+                }
+            })
+            .ok_or_else(|| format!("未找到指定的显示器：{reqId}"))?,
+        None => targets
+            .into_iter()
+            .max_by_key(|t| t.descriptor.primary)
+            .ok_or_else(|| "未检测到可用的显示器".to_owned())?,
     };
 
     if let (Some(adapterIdx), Some(outputIdx)) = (selected.adapterIndex, selected.outputIndex)
-        && let Ok(dxgi) = DxgiCapturer::open(adapterIdx, outputIdx, selected.rect)
+        && let Ok(dxgi) = DxgiCapturer::open(adapterIdx, outputIdx, &selected)
     {
         return Ok(Box::new(dxgi));
     }
 
-    Ok(Box::new(GdiCapturer::open(selected.rect, selected.monitor)?))
+    Ok(Box::new(GdiCapturer::open(selected)?))
 }
 
 // ============================================================================
@@ -512,13 +538,75 @@ impl Drop for TempDcGuard {
     }
 }
 
+/// 仅合成光标或 GPU 路径不可用时分配 staging。禁止把 Map 返回的指针带出作用域。
+#[derive(Default)]
+pub(crate) struct DesktopReadback {
+    staging: Option<ID3D11Texture2D>,
+}
+
+impl DesktopReadback {
+    pub(crate) fn read<T>(
+        &mut self,
+        source: &ID3D11Texture2D,
+        read: impl FnOnce(&[u8], usize) -> Result<T, String>,
+    ) -> Result<T, String> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            source.GetDesc(&mut desc);
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.Width == 0 || desc.Height == 0 {
+                return Err("无法读取桌面纹理格式".into());
+            }
+            let device = source.GetDevice().map_err(|e| e.to_string())?;
+            let context = device.GetImmediateContext().map_err(|e| e.to_string())?;
+            if let Some(staging) = &self.staging {
+                let mut previous = D3D11_TEXTURE2D_DESC::default();
+                staging.GetDesc(&mut previous);
+                if previous.Width != desc.Width
+                    || previous.Height != desc.Height
+                    || staging.GetDevice().map_err(|e| e.to_string())? != device
+                {
+                    self.staging = None;
+                }
+            }
+            if self.staging.is_none() {
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                desc.MiscFlags = 0;
+                device
+                    .CreateTexture2D(&desc, None, Some(&mut self.staging))
+                    .map_err(|e| format!("创建 D3D11 staging 纹理失败：{e}"))?;
+            }
+            let staging = self.staging.as_ref().ok_or("缺少 D3D11 staging 纹理")?;
+            context.CopyResource(staging, source);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| format!("回读桌面纹理失败：{e}"))?;
+            let stride = mapped.RowPitch as usize;
+            let bytes = desc.Width as usize * 4;
+            let result = if mapped.pData.is_null() || stride < bytes {
+                Err("D3D11 staging 纹理映射指针或步长异常".to_owned())
+            } else {
+                let len = (desc.Height as usize - 1) * stride + bytes;
+                read(
+                    std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len),
+                    stride,
+                )
+            };
+            context.Unmap(staging, 0);
+            result
+        }
+    }
+}
+
 struct DxgiCapturer {
+    displayId: String,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
-    staging: Option<ID3D11Texture2D>,
-    stagingWidth: u32,
-    stagingHeight: u32,
+    desktop: Option<ID3D11Texture2D>,
+    readback: DesktopReadback,
     width: u32,
     height: u32,
     desktopLeft: i32,
@@ -540,7 +628,7 @@ struct DxgiCapturer {
 }
 
 impl DxgiCapturer {
-    fn open(adapterIdx: u32, outputIdx: u32, desktopRect: RECT) -> Result<Self, String> {
+    fn open(adapterIdx: u32, outputIdx: u32, target: &DisplayTarget) -> Result<Self, String> {
         unsafe {
             let factory = CreateDXGIFactory1::<IDXGIFactory1>()
                 .map_err(|e| format!("创建 DXGI Factory 失败：{e}"))?;
@@ -550,6 +638,20 @@ impl DxgiCapturer {
             let output = adapter
                 .EnumOutputs(outputIdx)
                 .map_err(|e| format!("枚举 DXGI 输出 {outputIdx} 失败：{e}"))?;
+            let current = output.GetDesc().map_err(|e| e.to_string())?;
+            let desktopRect = current.DesktopCoordinates;
+            if !current.AttachedToDesktop.as_bool()
+                || current.Monitor != target.monitor
+                || monitorId(&utf16ToString(&current.DeviceName), current.Monitor)
+                    != target.descriptor.id
+                || !matches!(
+                    current.Rotation,
+                    DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED
+                )
+            {
+                // Duplication 的旋转表面未应用系统旋转，交给 GDI 采集所选屏的最终画面。
+                return Err("显示器已变化或需要旋转".into());
+            }
             let output1: IDXGIOutput1 = output
                 .cast()
                 .map_err(|e| format!("获取 IDXGIOutput1 接口失败：{e}"))?;
@@ -562,22 +664,39 @@ impl DxgiCapturer {
             ];
             let mut deviceOpt: Option<ID3D11Device> = None;
             let mut contextOpt: Option<ID3D11DeviceContext> = None;
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&featureLevels),
-                D3D11_SDK_VERSION,
-                Some(&mut deviceOpt),
-                None,
-                Some(&mut contextOpt),
+            let createDevice = |flags, device: &mut Option<_>, context: &mut Option<_>| {
+                D3D11CreateDevice(
+                    &adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    flags,
+                    Some(&featureLevels),
+                    D3D11_SDK_VERSION,
+                    Some(device),
+                    None,
+                    Some(context),
+                )
+            };
+            createDevice(
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                &mut deviceOpt,
+                &mut contextOpt,
             )
+            .or_else(|_| {
+                createDevice(
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    &mut deviceOpt,
+                    &mut contextOpt,
+                )
+            })
             .map_err(|e| format!("创建 D3D11 设备失败：{e}"))?;
 
             let device = deviceOpt.ok_or_else(|| "D3D11 设备句柄为空".to_owned())?;
             let context = contextOpt.ok_or_else(|| "D3D11 上下文句柄为空".to_owned())?;
 
+            if let Ok(mt) = context.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
             let duplication = output1
                 .DuplicateOutput(&device)
                 .map_err(|e| format!("DXGI DuplicateOutput 失败：{e}"))?;
@@ -598,13 +717,30 @@ impl DxgiCapturer {
                 return Err("DXGI 输出分辨率无效".to_owned());
             }
 
+            // 仅在 ReleaseFrame 前拷贝一次到自有 DEFAULT 纹理。采集与视频处理在同一
+            // immediate context 上顺序执行，下一次覆盖时 MFT 持有的是单独的 NV12 样本。
+            let mut desktop = None;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                ..Default::default()
+            };
+            let _ = device.CreateTexture2D(&desc, None, Some(&mut desktop));
             Ok(Self {
+                displayId: target.descriptor.id.clone(),
                 device,
                 context,
                 duplication,
-                staging: None,
-                stagingWidth: 0,
-                stagingHeight: 0,
+                desktop,
+                readback: DesktopReadback::default(),
                 width,
                 height,
                 desktopLeft: desktopRect.left,
@@ -625,38 +761,6 @@ impl DxgiCapturer {
                 win32Cursor: Win32CursorCache::new(),
             })
         }
-    }
-
-    fn ensureStaging(&mut self, width: u32, height: u32) -> Result<&ID3D11Texture2D, String> {
-        if self.staging.is_none() || self.stagingWidth != width || self.stagingHeight != height {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut texOpt: Option<ID3D11Texture2D> = None;
-            unsafe {
-                self.device
-                    .CreateTexture2D(&desc, None, Some(&mut texOpt))
-                    .map_err(|e| format!("创建 D3D11 staging 纹理失败：{e}"))?;
-            }
-            self.staging = texOpt;
-            self.stagingWidth = width;
-            self.stagingHeight = height;
-        }
-        self.staging
-            .as_ref()
-            .ok_or_else(|| "D3D11 staging 纹理为空".to_owned())
     }
 
     fn updatePointerState(&mut self, frameInfo: &DXGI_OUTDUPL_FRAME_INFO) {
@@ -709,64 +813,34 @@ impl DxgiCapturer {
         }
     }
 
-    fn readTextureIntoDesktopBuffer(&mut self, resource: IDXGIResource) -> Result<(u32, u32), String> {
-        let texture: ID3D11Texture2D = resource
-            .cast()
-            .map_err(|e| format!("转换桌面资源为 ID3D11Texture2D 失败：{e}"))?;
-        // 已 cast 出 ID3D11Texture2D，先释放外层 IDXGIResource 引用
-        drop(resource);
-
-        let mut srcDesc = D3D11_TEXTURE2D_DESC::default();
-        unsafe {
-            texture.GetDesc(&mut srcDesc);
+    fn saveDesktop(&mut self, resource: IDXGIResource) -> Result<(u32, u32), String> {
+        let texture: ID3D11Texture2D = resource.cast().map_err(|e| e.to_string())?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return Err("不支持的桌面纹理格式".into());
         }
-        let width = srcDesc.Width;
-        let height = srcDesc.Height;
-        if width == 0 || height == 0 {
-            drop(texture);
-            return Err("采集到的桌面纹理尺寸为 0".to_owned());
-        }
-        if width != self.width || height != self.height {
-            drop(texture);
-            return Ok((width, height));
-        }
-
-        let staging = self.ensureStaging(width, height)?.clone();
-        unsafe {
-            self.context.CopyResource(&staging, &texture);
-        }
-        // CopyResource 完成后立即释放 DXGI 帧纹理，严格确保早于 ReleaseFrame()
-        drop(texture);
-
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(|e| format!("映射 D3D11 staging 纹理失败：{e}"))?;
-
-            let rowBytes = (width as usize) * 4;
-            let totalBytes = rowBytes * (height as usize);
-            let rowPitch = mapped.RowPitch as usize;
-
-            if mapped.pData.is_null() || rowPitch < rowBytes {
-                self.context.Unmap(&staging, 0);
-                return Err("D3D11 staging 纹理映射指针或步长异常".to_owned());
-            }
-
-            self.lastDesktopBgra.resize(totalBytes, 0);
-            let srcBase = mapped.pData.cast::<u8>();
-            if rowPitch == rowBytes {
-                std::ptr::copy_nonoverlapping(srcBase, self.lastDesktopBgra.as_mut_ptr(), totalBytes);
+        if (desc.Width, desc.Height) == (self.width, self.height) {
+            self.lastDesktopBgra.clear();
+            if let Some(desktop) = &self.desktop {
+                unsafe { self.context.CopyResource(desktop, &texture) };
             } else {
-                for y in 0..height as usize {
-                    let srcRow = srcBase.add(y * rowPitch);
-                    let dstRow = self.lastDesktopBgra.as_mut_ptr().add(y * rowBytes);
-                    std::ptr::copy_nonoverlapping(srcRow, dstRow, rowBytes);
-                }
+                self.readDesktop(&texture)?;
             }
-            self.context.Unmap(&staging, 0);
         }
-        Ok((width, height))
+        Ok((desc.Width, desc.Height))
+    }
+
+    fn readDesktop(&mut self, texture: &ID3D11Texture2D) -> Result<(), String> {
+        let bytes = self.width as usize * 4;
+        let output = &mut self.lastDesktopBgra;
+        self.readback.read(texture, |pixels, stride| {
+            output.reserve(bytes * self.height as usize);
+            for row in pixels.chunks(stride) {
+                output.extend_from_slice(&row[..bytes]);
+            }
+            Ok(())
+        })
     }
 
     fn compositeCursor(&self, frameBgra: &mut [u8]) {
@@ -801,24 +875,36 @@ impl DxgiCapturer {
         );
     }
 
-    fn emitFromLastDesktop(&mut self) -> CapturedFrame {
+    fn emitFromLastDesktop(&mut self) -> Result<CapturePoll, String> {
+        let mut bgra = Vec::new();
+        let desktopTexture = if self.cursorSeparated {
+            self.desktop.clone()
+        } else {
+            None
+        };
+        if desktopTexture.is_none() {
+            if self.lastDesktopBgra.is_empty() {
+                let texture = self.desktop.clone().ok_or("尚未采集到桌面")?;
+                self.readDesktop(&texture)?;
+            }
+            bgra.clone_from(&self.lastDesktopBgra);
+            if !self.cursorSeparated {
+                self.compositeCursor(&mut bgra);
+            }
+        }
         self.forceFirstFrame = false;
         self.recomposePending = false;
-        let mut outputBgra = self.lastDesktopBgra.clone();
-        if !self.cursorSeparated {
-            self.compositeCursor(&mut outputBgra);
-        }
-
         self.seq += 1;
-        CapturedFrame {
+        Ok(CapturePoll::Frame(CapturedFrame {
             width: self.width,
             height: self.height,
             stride: self.width * 4,
-            bgra: outputBgra,
+            bgra,
+            desktopTexture,
             capturedAt: Instant::now(),
             seq: self.seq,
             isDxgi: true,
-        }
+        }))
     }
 }
 
@@ -875,6 +961,14 @@ fn convertDxgiPointerShape(shape: &CachedPointerShape) -> Option<CursorShape> {
 }
 
 impl ScreenCapturer for DxgiCapturer {
+    fn displayId(&self) -> Option<String> {
+        Some(self.displayId.clone())
+    }
+
+    fn d3dDevice(&self) -> Option<&ID3D11Device> {
+        Some(&self.device)
+    }
+
     fn width(&self) -> u32 {
         self.width
     }
@@ -958,8 +1052,8 @@ impl ScreenCapturer for DxgiCapturer {
             {
                 let code = e.code();
                 if code == DXGI_ERROR_WAIT_TIMEOUT {
-                    if self.recomposePending && !self.lastDesktopBgra.is_empty() {
-                        return Ok(CapturePoll::Frame(self.emitFromLastDesktop()));
+                    if self.recomposePending && !self.forceFirstFrame {
+                        return self.emitFromLastDesktop();
                     }
                     return Ok(CapturePoll::Unchanged);
                 }
@@ -992,23 +1086,22 @@ impl ScreenCapturer for DxgiCapturer {
             && !desktopUpdated
             && !self.forceFirstFrame
             && !self.recomposePending
-            && !self.lastDesktopBgra.is_empty()
         {
             return Ok(CapturePoll::Unchanged);
         }
 
-        if desktopUpdated || self.lastDesktopBgra.is_empty() || self.forceFirstFrame {
+        if desktopUpdated || self.forceFirstFrame {
             if let Some(resource) = acquiredResource.take() {
                 let prevW = self.width;
                 let prevH = self.height;
-                let (actualW, actualH) = self.readTextureIntoDesktopBuffer(resource)?;
+                let (actualW, actualH) = self.saveDesktop(resource)?;
                 if actualW != prevW || actualH != prevH {
                     return Ok(CapturePoll::ModeChanged {
                         width: actualW,
                         height: actualH,
                     });
                 }
-            } else if self.lastDesktopBgra.is_empty() {
+            } else {
                 return Ok(CapturePoll::Unchanged);
             }
         }
@@ -1017,7 +1110,7 @@ impl ScreenCapturer for DxgiCapturer {
         drop(acquiredResource);
         drop(releaseGuard);
 
-        Ok(CapturePoll::Frame(self.emitFromLastDesktop()))
+        self.emitFromLastDesktop()
     }
 }
 
@@ -1358,6 +1451,8 @@ fn compositeWin32CursorIntoBgra(
 // ============================================================================
 
 struct GdiCapturer {
+    displayId: String,
+    deviceName: String,
     screenDc: HDC,
     memDc: HDC,
     bitmap: HBITMAP,
@@ -1377,9 +1472,6 @@ struct GdiCapturer {
     lastReportedCursor: Option<CursorSnapshot>,
     win32Cursor: Win32CursorCache,
 }
-
-// GdiCapturer 独占内部 GDI 句柄与 DIB 缓冲，仅由持有者在采集线程顺序访问
-unsafe impl Send for GdiCapturer {}
 
 impl Drop for GdiCapturer {
     fn drop(&mut self) {
@@ -1401,15 +1493,12 @@ impl Drop for GdiCapturer {
 }
 
 impl GdiCapturer {
-    fn open(fallbackRect: RECT, monitor: HMONITOR) -> Result<Self, String> {
-        // 以当前进程 DPI 上下文下的 GDI 显示器坐标为准，确保与 GetDC(None)/BitBlt 坐标系一致
-        let rect = queryMonitorInfo(monitor)
-            .map(|(rc, _, _)| rc)
-            .filter(|rc| {
-                let (w, h) = rectSize(*rc);
-                w > 0 && h > 0
-            })
-            .unwrap_or(fallbackRect);
+    fn open(target: DisplayTarget) -> Result<Self, String> {
+        let monitor = target.monitor;
+        let (rect, _, deviceName) = queryMonitorInfo(monitor).ok_or("指定显示器已断开")?;
+        if monitorId(&deviceName, monitor) != target.descriptor.id {
+            return Err("指定显示器已变化，请重新选择".into());
+        }
         let (width, height) = rectSize(rect);
         if width == 0 || height == 0 {
             return Err("GDI 采集目标显示器尺寸无效".to_owned());
@@ -1470,6 +1559,8 @@ impl GdiCapturer {
 
             let byteLen = (width as usize) * (height as usize) * 4;
             Ok(Self {
+                displayId: target.descriptor.id,
+                deviceName,
                 screenDc,
                 memDc,
                 bitmap,
@@ -1542,6 +1633,10 @@ impl GdiCapturer {
 }
 
 impl ScreenCapturer for GdiCapturer {
+    fn displayId(&self) -> Option<String> {
+        Some(self.displayId.clone())
+    }
+
     fn width(&self) -> u32 {
         self.width
     }
@@ -1586,16 +1681,6 @@ impl ScreenCapturer for GdiCapturer {
     }
 
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
-        if let Some((rc, _, _)) = queryMonitorInfo(self.monitor) {
-            let (newW, newH) = rectSize(rc);
-            if newW > 0 && newH > 0 && (newW != self.width || newH != self.height) {
-                return Ok(CapturePoll::ModeChanged {
-                    width: newW,
-                    height: newH,
-                });
-            }
-        }
-
         let deadline = Instant::now() + timeout;
         let pollSlice = Duration::from_millis(16);
         let cursorPollSlice = Duration::from_millis(4);
@@ -1609,6 +1694,20 @@ impl ScreenCapturer for GdiCapturer {
             let grabDue =
                 !self.hasSentFirstFrame || nextGrabAt.is_none_or(|at| Instant::now() >= at);
             if grabDue {
+                // 在每次 BitBlt 前重新核对，避免热拔插后继续抓取已交给其他屏幕的旧坐标。
+                let (rc, _, name) = queryMonitorInfo(self.monitor).ok_or("指定显示器已断开")?;
+                let (newW, newH) = rectSize(rc);
+                if name != self.deviceName
+                    || rc.left != self.originX
+                    || rc.top != self.originY
+                    || newW != self.width
+                    || newH != self.height
+                {
+                    return Ok(CapturePoll::ModeChanged {
+                        width: newW,
+                        height: newH,
+                    });
+                }
                 self.grabIntoDib()?;
                 let grabbedAt = Instant::now();
                 self.lastGrabAt = Some(grabbedAt);
@@ -1630,6 +1729,7 @@ impl ScreenCapturer for GdiCapturer {
                         height: self.height,
                         stride: self.width * 4,
                         bgra: self.lastBgra.clone(),
+                        desktopTexture: None,
                         capturedAt: Instant::now(),
                         seq: self.seq,
                         isDxgi: false,

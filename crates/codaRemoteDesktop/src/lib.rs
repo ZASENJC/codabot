@@ -11,9 +11,15 @@ pub mod cursor;
 pub mod encode;
 pub mod input;
 pub mod protocol;
+mod quality;
+mod resolution;
+#[cfg(target_os = "macos")]
+mod virtualDisplay;
 pub mod stun;
 pub mod webrtc;
 pub mod worker;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 /// 启动媒体工作进程的隐藏命令行参数。
 pub const workerArg: &str = "--coda-remote-desktop-worker";
