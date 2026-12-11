@@ -160,7 +160,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | --- | --- |
 | 公共状态 | `GET /status` |
 | 登录（OIDC BFF） | `GET /auth/login`、`GET /auth/callback`、`POST /auth/commit`、`GET /auth/me`、`POST /auth/logout` |
-| 权益 | `GET /account/entitlement`，经同一会话锁以刷新令牌换取 `aud=codaGateway` 访问令牌（遇旧会话 `400 invalid_target` 转重新登录）并调用网关 `GET /v1/models` 返回当前租户可用模型及 `coda` 扩展元数据投影 |
+| 权益 | `GET /account/entitlement`，经同一会话锁以刷新令牌换取 `aud=codaGateway` 访问令牌（遇旧会话 `400 invalid_target` 转重新登录）并调用网关 `GET /v1/models` 返回当前租户可用模型及 `coda` 扩展元数据投影（`spec.label` 缺省时取 `upstreamModelId` 作显示名，`coda.groupLabel` 映射为展示分类 `category` 与 `groups`，保留 `group` 为分组键） |
 | 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`POST /relay/toggle`（按 SSO `/api/meta` 的 `relay.mode` 支持 `worker` 与 `server` 两种模式）；断开接力的 `/api/cloud/relay/exit` 由中继服务 `apps/relay` 处理（详见[跨端接力](./crossDeviceHandoff.md)） |
 | 用户设置 | `GET /api/settings/get`、`PUT /api/settings/save`（由 `apps/lite/server` 复用同源身份中间件提供） |
 | 素材读取 | `GET /assets/read`（Coda Cloud 生成产物预览签名或转发下载） |

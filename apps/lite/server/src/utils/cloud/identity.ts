@@ -33,6 +33,7 @@ const rawGatewayModelsSchema = z.object({
       id: z.string().optional(),
       upstreamModelId: z.string().optional(),
       group: z.string().optional(),
+      groupLabel: z.string().optional(),
       isPrimary: z.boolean().optional(),
       mediaType: z.string().optional(),
       supportedEndpoints: z.array(z.string()).optional(),
@@ -190,8 +191,26 @@ function projectCodaPricing(rawPricing: Record<string, unknown> | null | undefin
   return undefined;
 }
 
-function synthesizeCatalogSpec(entryId: string, mediaType: string, rawSpec?: Record<string, unknown> | null) {
-  const label = typeof rawSpec?.label === "string" && rawSpec.label.trim() ? rawSpec.label.trim() : entryId;
+function fallbackModelLabel(entryId: string, upstreamModelId?: string): string {
+  const upstream = upstreamModelId?.trim();
+  if (upstream) return upstream;
+  const at = entryId.lastIndexOf("@");
+  if (at > 0) {
+    const head = entryId.slice(0, at).trim();
+    if (head) return head;
+  }
+  return entryId;
+}
+
+function synthesizeCatalogSpec(
+  entryId: string,
+  mediaType: string,
+  rawSpec?: Record<string, unknown> | null,
+  upstreamModelId?: string,
+) {
+  const label = typeof rawSpec?.label === "string" && rawSpec.label.trim()
+    ? rawSpec.label.trim()
+    : fallbackModelLabel(entryId, upstreamModelId);
   const pick = (keys: readonly string[]) => {
     const out: Record<string, unknown> = {};
     if (!rawSpec) return out;
@@ -906,7 +925,8 @@ export function createCloudIdentity(
         const mediaType = item.coda.mediaType?.trim() || "text";
         // ACT: Rust 网关 MVP 仅开放文本模型，过滤暂不可用的媒体与向量条目。
         if (mediaType !== "text" || isEmbeddingModelId(id)) continue;
-        const modelSpec = synthesizeCatalogSpec(id, mediaType, item.coda.spec);
+        const upstreamModelId = item.coda.upstreamModelId?.trim() || undefined;
+        const modelSpec = synthesizeCatalogSpec(id, mediaType, item.coda.spec, upstreamModelId);
         if (!modelSpec) continue;
         const supportedProtocols = [...new Set(
           (item.coda.supportedEndpoints ?? [])
@@ -916,11 +936,14 @@ export function createCloudIdentity(
         const preferredProtocol = item.coda.preferredEndpoint ? mapTextEndpoint(item.coda.preferredEndpoint) : undefined;
         const pricing = projectCodaPricing(item.coda.pricing, item.coda.groupRatio);
         const group = item.coda.group?.trim() || undefined;
-        const upstreamModelId = item.coda.upstreamModelId?.trim() || undefined;
+        const groupLabel = item.coda.groupLabel?.trim() || undefined;
+        const displayGroup = groupLabel ?? group;
         const vendor = item.coda.vendor?.trim() || undefined;
         rawModelIds.push(id);
         rawModelMetadata[id] = {
-          ...(group ? { group, groups: [group] } : {}),
+          ...(groupLabel ? { category: groupLabel } : {}),
+          ...(group ? { group } : {}),
+          ...(displayGroup ? { groups: [displayGroup] } : {}),
           ...(vendor ? { vendor } : {}),
           ...(upstreamModelId ? { upstreamModelId } : {}),
           ...(item.coda.isPrimary !== undefined ? { isPrimary: item.coda.isPrimary } : {}),
