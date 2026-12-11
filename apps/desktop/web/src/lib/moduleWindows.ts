@@ -150,6 +150,14 @@ function forgetWindow(module: WindowModule, bounds?: ModuleWindowBounds | null) 
   windowModules.value = windowModules.value.filter(item => item !== module);
 }
 
+// 切到另一台电脑前（lib/mobile.ts）：外壳切换时会直接销毁模块窗口，先逐个按离开流程收回；主人在某个窗口取消就不切换。
+export async function recallAllWindows() {
+  for (const module of [...windowModules.value]) {
+    if (!(await recall(module))) return false;
+  }
+  return true;
+}
+
 // 收回后在主窗口显示：拖回主窗口的分区或点「收回到主窗口」时用。
 export async function recallToMain(module: WindowModule) {
   return recall(module);
