@@ -211,7 +211,7 @@
 - **外壳**（`apps/desktop/shell/src/window.rs`、`native.rs`、`macMenu.rs`、`fileDrag.rs`）：
   - 模块窗口标签为 `module-<id>`，每个模块最多一个，加载 `/?desktop=1&window=<id>#<路由>`。与主窗口共用导航策略、自绘外观、文件拖入转发与 WebView 数据目录。
   - 关闭请求先派发 `coda:window-close-requested` 交页面确认；3 秒内再次请求直接关闭。
-  - 窗口关闭 / 聚焦向主窗口派发 `coda:module-window`（`closed` 带最后的普通位置尺寸）。主窗口重新导航或切换连接设备时关闭全部模块窗口。macOS 菜单命令与拖出文件发给当前聚焦的窗口。
+  - 窗口关闭 / 聚焦向主窗口派发 `coda:module-window`（`closed` 带最后的普通位置尺寸）；移动或缩放停下约 0.6 秒后再派发 `moved` 带新位置，主窗口随即保存，应用直接退出后重启也按原位置恢复。主窗口重新导航或切换连接设备时关闭全部模块窗口。macOS 菜单命令与拖出文件发给当前聚焦的窗口。
 - **本机服务**：`POST /api/desktop/window/{open,focus,close,post}` 与 `GET /api/desktop/window/list`，只接受本机桌面页面。
   - 远程连接模式下这几条路由仍在本机执行（`codaCore` 网关白名单），但前端在远程连接模式下不开放独立窗口。
 - **跨窗口通道**（`lib/windowBus.ts`）：`postWindowMessage` 经外壳投递 `coda:window-message`；`callWindow` / `handleWindowCall` 在其上实现带取消的请求 / 应答。

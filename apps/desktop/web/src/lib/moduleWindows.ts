@@ -136,11 +136,15 @@ async function recall(module: WindowModule) {
   return true;
 }
 
-function forgetWindow(module: WindowModule, bounds?: ModuleWindowBounds | null) {
-  initialNavigations.delete(module);
+function rememberBounds(module: WindowModule, bounds?: ModuleWindowBounds | null) {
   if (bounds && [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) && bounds.width > 0 && bounds.height > 0) {
     windowBounds.value = { ...windowBounds.value, [module]: bounds };
   }
+}
+
+function forgetWindow(module: WindowModule, bounds?: ModuleWindowBounds | null) {
+  initialNavigations.delete(module);
+  rememberBounds(module, bounds);
   failCallsTo(module, `${modeLabel(module)} 窗口已关闭`);
   // 更新重启期间窗口随应用关闭：先不改登记（重启后按它恢复），更新没走完时由 cancelWindowsUpdate 补上。
   if (updating) {
@@ -215,6 +219,8 @@ if (moduleWindowsSupported) {
     const detail: ModuleWindowEvent | undefined = event.detail;
     if (!detail || !isWindowModule(detail.module)) return;
     if (detail.type === "closed") forgetWindow(detail.module, detail.bounds);
+    // 移动 / 缩放停下后外壳转告的位置：随时保存，应用直接退出后重启也能按原位置恢复。
+    else if (detail.type === "moved" && windowModules.value.includes(detail.module)) rememberBounds(detail.module, detail.bounds);
   });
 
   // 窗口就绪：发去第一次导航（原页面、交接数据、画布工程）。

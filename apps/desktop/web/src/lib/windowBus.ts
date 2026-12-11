@@ -9,7 +9,7 @@ export type WindowName = "main" | "work" | "harness" | "science" | "news";
 export type WindowMessage = { type: string; from: WindowName } & Record<string, unknown>;
 export type ModuleWindowBounds = { x: number; y: number; width: number; height: number };
 export type ModuleWindowInfo = { module: string; bounds?: ModuleWindowBounds | null; focused: boolean };
-export type ModuleWindowEvent = { type: "closed" | "focused"; module: string; bounds?: ModuleWindowBounds | null };
+export type ModuleWindowEvent = { type: "closed" | "focused" | "moved"; module: string; bounds?: ModuleWindowBounds | null };
 
 declare global {
   interface WindowEventMap {

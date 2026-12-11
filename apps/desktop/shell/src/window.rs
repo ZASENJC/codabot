@@ -67,6 +67,8 @@ const moduleCloseHold: Duration = Duration::from_secs(120);
 #[derive(Default)]
 struct ModuleWindowState {
     bounds: Option<WindowBounds>,
+    /// 每次移动 / 缩放加一；停下 `moduleBoundsSettle` 后仍未变才把位置转告主窗口（拖动过程中不连发）。
+    boundsRevision: u64,
     closeRequestedAt: Option<Instant>,
     closeHeldAt: Option<Instant>,
 }
@@ -557,17 +559,43 @@ fn normalBounds(window: &WebviewWindow) -> Option<WindowBounds> {
     })
 }
 
+const moduleBoundsSettle: Duration = Duration::from_millis(600);
+
+/// 记下模块窗口的普通位置尺寸，停下后转告主窗口保存：应用直接退出时收不到 `closed`，重启只能靠这份记录恢复位置。
 fn recordModuleBounds(window: &WebviewWindow, module: &str) {
     let Some(bounds) = normalBounds(window) else {
         return;
     };
-    let nav = window.state::<Navigation>();
-    nav.moduleWindows
-        .lock()
-        .unwrap()
-        .entry(module.to_owned())
-        .or_default()
-        .bounds = Some(bounds);
+    let revision = {
+        let nav = window.state::<Navigation>();
+        let mut windows = nav.moduleWindows.lock().unwrap();
+        let state = windows.entry(module.to_owned()).or_default();
+        if state.bounds == Some(bounds) {
+            return;
+        }
+        state.bounds = Some(bounds);
+        state.boundsRevision += 1;
+        state.boundsRevision
+    };
+    let app = window.app_handle().clone();
+    let module = module.to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(moduleBoundsSettle).await;
+        let settled = app
+            .state::<Navigation>()
+            .moduleWindows
+            .lock()
+            .unwrap()
+            .get(&module)
+            .filter(|state| state.boundsRevision == revision)
+            .and_then(|state| state.bounds);
+        if let Some(bounds) = settled {
+            notifyMainWindow(
+                &app,
+                &json!({ "type": "moved", "module": module, "bounds": bounds }),
+            );
+        }
+    });
 }
 
 /// 关闭请求是否交给页面确认：页面已接手（正在走离开确认）时总是交给页面；否则 3 秒内第二次请求时放行，直接关闭。
