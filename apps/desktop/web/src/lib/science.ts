@@ -27,7 +27,7 @@ import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, resolveMode
 import { hostCapabilities } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
-import { narrowScreen } from "@/lib/viewport";
+import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, harnessAvailable, pendingHarnessDirectory, pendingScienceDirectory } from "@/lib/appMode";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
@@ -124,7 +124,8 @@ function createScienceHost(): ScienceHost {
     hostCapabilities,
     isStandaloneApp,
     harnessAvailable,
-    narrowScreen,
+    narrowScreen: paneNarrowScreen("science"),
+    pane: paneContext("science"),
     appMode,
     useMenuCommand,
     appShortcutHint: appShortcutHintFor,

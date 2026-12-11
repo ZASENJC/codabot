@@ -590,6 +590,12 @@ watchEffect(() => {
   contain: layout paint;
 }
 
+// 分区是尺寸容器（codaPane）：模块里的 cqw / cqh 与 @container codaPane 查询按分区尺寸计算；不分屏时没有容器，cq 单位回落到视口。
+.harnessLayer.paned,
+.botPaneHost.paned {
+  container: codaPane / size;
+}
+
 // 导航轨单独占列时左下角用户按钮只留导航轨那一列的一份，分区里各模块自带的用户 / 更新按钮隐藏。
 html.moduleSplitRail .paned {
   .userButton,

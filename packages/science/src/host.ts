@@ -1,4 +1,5 @@
 import type { Component, Ref, VNode } from "vue";
+import type { PaneContext } from "@coda/contracts/pane";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 
@@ -119,6 +120,8 @@ export type ScienceHost = {
   isStandaloneApp?: boolean;
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
+  /** 模块分区上下文（docs/moduleSplitDesign.md MS-D7）：活动分区与可用区域尺寸；取代 window.innerWidth / 视口媒体查询，window 级快捷键只在活动时响应。不提供时按整个视口、始终活动处理。 */
+  pane?: PaneContext;
   appMode?: Readonly<Ref<string>>;
   /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）。 */
   useMenuCommand?: (command: AppShortcutId, handler: () => void) => void;

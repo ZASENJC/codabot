@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Coda Harness 前端模块包规格（与 `@coda/contracts/desktop` 的 `harnessHostVersion = 6` 同步）。
 pub const harnessSpec: ModuleSpec<'static> = ModuleSpec {
     kind: "harness",
-    expectedHostVersion: 6,
+    expectedHostVersion: 7,
     jsName: "harness.js",
     cssName: "harness.css",
 };

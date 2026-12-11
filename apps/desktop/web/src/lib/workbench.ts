@@ -23,7 +23,8 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { appProduct } from "@/lib/appProduct";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
 import { requireLogin, sessionUser } from "@/lib/webSession";
-import { narrowScreen, touchInput } from "@/lib/viewport";
+import { touchInput } from "@/lib/viewport";
+import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingCfDeployPrompt, pendingWorkspaceId } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
@@ -58,7 +59,7 @@ function createWorkbenchHost(): WorkbenchHost {
     ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection,
     isStandaloneWorkApp: appProduct === "work",
-    narrowScreen, touchInput, appMode, useMenuCommand, anonymousData,
+    narrowScreen: paneNarrowScreen("work"), pane: paneContext("work"), touchInput, appMode, useMenuCommand, anonymousData,
     requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile, onFileDrop,
