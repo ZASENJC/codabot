@@ -16,6 +16,7 @@ const maxSeconds = 100_000_000;
 const maxDurationMs = 1_000_000_000_000;
 const earliestSession = Date.UTC(2025, 0, 1);
 const dayMs = 86_400_000;
+const offsetMs = 8 * 3_600_000;
 
 const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const versionPattern = /^[\w.+-]{1,40}$/;
@@ -27,7 +28,7 @@ const clients = ["desktop", "mobile", "web", "relay", "browser"];
 const eventNames = ["page.coda", "page.home", "page.workspace", "workspace.canvas", "workspace.document"];
 const nodeTypes = ["textNode", "imageNode", "videoNode", "audioNode", "imageGenerationNode", "videoGenerationNode", "audioGenerationNode", "director3dNode", "canvasGroup", "other"];
 const agentScopes = ["coda", "work"];
-const outcomes = ["success", "failed", "cancelled"];
+const outcomes = ["success", "failed", "cancelled", "paused", "blocked"];
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 
@@ -74,13 +75,18 @@ function agentStats(value: unknown, field: string) {
   const source = record(value, field);
   const durations = record(source.durationMs, `${field}.durationMs`);
   const started = integer(source.started, maxCount, `${field}.started`);
-  const finished = Object.fromEntries(outcomes.map(outcome => [outcome, integer(source[outcome], maxCount, `${field}.${outcome}`)]));
+  // 旧 v3 没有暂停与受阻这两项。仅在缺省时补零，显式传 null 等非法值仍拒绝。
+  const readOutcomes = (values: Record<string, unknown>, max: number, path: string) => Object.fromEntries(outcomes.map(key => {
+    const missing = values[key] === undefined && (key === "paused" || key === "blocked");
+    return [key, missing ? 0 : integer(values[key], max, `${path}.${key}`)] as const;
+  }));
+  const finished = readOutcomes(source, maxCount, field);
   // 已结束的次数不会多于发起次数；进行中的请求只计入 started。
   if (Object.values(finished).reduce((sum, count) => sum + count, 0) > started) fail(field);
   return {
     started,
     ...finished,
-    durationMs: Object.fromEntries(outcomes.map(outcome => [outcome, integer(durations[outcome], maxDurationMs, `${field}.durationMs.${outcome}`)])),
+    durationMs: readOutcomes(durations, maxDurationMs, `${field}.durationMs`),
   };
 }
 
@@ -88,6 +94,10 @@ function parseReport(body: unknown, now: number) {
   const report = record(body, "body");
   integer(report.schemaVersion, 3, "schemaVersion", 3);
   const sessionStartedAt = integer(report.sessionStartedAt, now + dayMs, "sessionStartedAt", earliestSession);
+  if (report.settled !== undefined && typeof report.settled !== "boolean") fail("settled");
+  // 首次收到的恰好是跨日结算时，只允许回溯至北京时间昨天，绝不改写实际收件时间。
+  const midnight = Math.floor((now + offsetMs) / dayMs) * dayMs - offsetMs;
+  const yesterday = sessionStartedAt >= midnight - dayMs && sessionStartedAt < midnight;
   const durationSeconds = integer(report.durationSeconds, maxSeconds, "durationSeconds");
   const visibleDurationSeconds = integer(report.visibleDurationSeconds, durationSeconds, "visibleDurationSeconds");
   const app = record(report.app, "app");
@@ -108,6 +118,7 @@ function parseReport(body: unknown, now: number) {
     anonymousId: text(report.anonymousId, uuidPattern, "anonymousId").toLowerCase(),
     sessionId: text(report.sessionId, uuidPattern, "sessionId").toLowerCase(),
     sessionStartedAt,
+    settledSessionAt: report.settled ? (yesterday ? sessionStartedAt : now) : null,
     sequence: integer(report.sequence, maxCount, "sequence", 1),
     durationSeconds,
     visibleDurationSeconds,
@@ -122,7 +133,10 @@ function parseReport(body: unknown, now: number) {
     projectOpen: typeof usage.projectOpen === "boolean" ? usage.projectOpen : fail("usage.projectOpen"),
     canvas,
     events: counters(report.events, eventNames, "events"),
-    agent: Object.fromEntries(agentScopes.map(scope => [scope, agentStats(agent[scope], `agent.${scope}`)])),
+    agent: {
+      ...Object.fromEntries(agentScopes.map(scope => [scope, agentStats(agent[scope], `agent.${scope}`)])),
+      ...(report.harnessAgent === undefined ? {} : { harness: agentStats(report.harnessAgent, "harnessAgent") }),
+    },
   };
 }
 
@@ -131,10 +145,11 @@ const upsertSession = `
 INSERT INTO sessions (
   sessionId, anonymousId, sessionStartedAt, firstReceivedAt, lastReceivedAt, sequence,
   durationSeconds, visibleDurationSeconds, activeDurationSeconds, activitySamples,
-  appVersion, client, platform, browser, language, projectCount, projectOpen, canvas, events, agent
-) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+  appVersion, client, platform, browser, language, projectCount, projectOpen, canvas, events, agent, settledSessionAt
+) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
 ON CONFLICT (sessionId) DO UPDATE SET
   lastReceivedAt = excluded.lastReceivedAt, sequence = excluded.sequence,
+  settledSessionAt = coalesce(sessions.settledSessionAt, min(sessions.firstReceivedAt, excluded.settledSessionAt)),
   durationSeconds = excluded.durationSeconds, visibleDurationSeconds = excluded.visibleDurationSeconds,
   activeDurationSeconds = excluded.activeDurationSeconds, activitySamples = excluded.activitySamples,
   appVersion = excluded.appVersion, client = excluded.client, platform = excluded.platform,
@@ -186,7 +201,7 @@ async function handleReport(request: Request, env: Env): Promise<Response> {
     report.durationSeconds, report.visibleDurationSeconds, report.activeDurationSeconds, report.activitySamples,
     report.appVersion, report.client, report.platform, report.browser, report.language,
     report.projectCount, report.projectOpen ? 1 : 0, report.canvas && JSON.stringify(report.canvas),
-    JSON.stringify(report.events), JSON.stringify(report.agent),
+    JSON.stringify(report.events), JSON.stringify(report.agent), report.settledSessionAt,
   ).run();
   return respond(204);
 }
