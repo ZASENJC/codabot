@@ -59,6 +59,8 @@ pub(super) enum Op {
     Patch,
     Save,
     Search,
+    Create,
+    Export,
     Events,
 }
 
@@ -76,6 +78,8 @@ impl Op {
             "/api/docs/patch" if post => Self::Patch,
             "/api/docs/save" if post => Self::Save,
             "/api/docs/search" if post => Self::Search,
+            "/api/docs/create" if post => Self::Create,
+            "/api/docs/export" if post => Self::Export,
             "/api/docs/events" if get => Self::Events,
             _ => return None,
         })
@@ -553,6 +557,8 @@ pub(super) async fn handle(
                 .map_err(docFail)?;
             Ok(Out::Data(res))
         }
+        Op::Create => handleCreate(control, caller, parts, body).await,
+        Op::Export => handleExport(control, caller, parts, body, &manager, ownerKey).await,
         Op::Events => {
             let (tx, rx) = mpsc::channel::<Bytes>(64);
             let mut sub = manager.eventBus().subscribe();
@@ -832,4 +838,319 @@ async fn openSciencePaper(
         "UNSUPPORTED",
         "当前构建未启用科研文献 PDF 会话",
     )))
+}
+
+async fn handleCreate(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    let input = parseJsonInput(parts, body).await?;
+    let directory = reqString(&input, "directory", maxRelPathLen)?;
+    let relPath = reqString(&input, "path", maxRelPathLen)?;
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            Path::new(relPath)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+        })
+        .ok_or_else(|| invalidField("format"))?;
+    let title = input
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let markdown = input
+        .get("markdown")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let irValue = input.get("ir").cloned();
+
+    let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
+    workspace::avatarDirectoryGuard(control.botsDir(), caller, directory)?;
+    files::pairedGuard::checkDocPath(
+        control.botsDir(),
+        control.dataDir(),
+        caller,
+        directory,
+        relPath,
+        true,
+    )?;
+
+    let leaseClient = effectiveLeaseClient(control, Some(&root), extractLeaseHeader(parts));
+    let bytes = buildDocumentBytesForCreate(&format, title.as_deref(), &markdown, irValue.as_ref())
+        .map_err(docFail)?;
+
+    let written = writeNewWorkspaceDocExclusive(
+        control,
+        &root,
+        relPath,
+        &bytes,
+        leaseClient.as_deref(),
+        false,
+    )
+    .await
+    .map_err(docFail)?;
+
+    Ok(Out::Data(json!({
+        "path": written.0,
+        "format": format,
+        "sizeBytes": bytes.len(),
+        "revision": written.1,
+    })))
+}
+
+async fn handleExport(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    body: Body,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+) -> Result<Out, Fail> {
+    let input = parseJsonInput(parts, body).await?;
+    let format = reqString(&input, "format", 32)?
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+
+    // 模式 C：协作空间无状态 .docx → Markdown + 安全图片附件导入
+    if format == "markdownwithassets" {
+        return handleStatelessDocxImport(&input);
+    }
+
+    // 模式 A：导出当前打开的活会话（含未保存编辑）
+    if let Some(sidRaw) = input.get("sessionId").and_then(Value::as_str)
+        && !sidRaw.trim().is_empty()
+    {
+        let sid = validateSessionId(sidRaw.trim())?;
+        let (contentType, bytes) = manager
+            .exportSession(&ownerKey, sid, &format, None)
+            .await
+            .map_err(docFail)?;
+
+        if let Some(targetPath) = input
+            .get("targetPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if targetPath.len() > maxRelPathLen {
+                return Err(invalidField("targetPath"));
+            }
+            let wsRoot = manager
+                .workspaceRootForSession(sid, &ownerKey)
+                .ok_or_else(|| docFail(DocError::bad("该会话未关联工作区，不能直接写入路径")))?;
+            let rootStr = wsRoot.to_string_lossy();
+            files::pairedGuard::checkDocPath(
+                control.botsDir(),
+                control.dataDir(),
+                caller,
+                &rootStr,
+                targetPath,
+                true,
+            )?;
+            let overwrite = input
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let leaseClient =
+                effectiveLeaseClient(control, Some(&wsRoot), extractLeaseHeader(parts));
+            let written = writeNewWorkspaceDocExclusive(
+                control,
+                &wsRoot,
+                targetPath,
+                &bytes,
+                leaseClient.as_deref(),
+                overwrite,
+            )
+            .await
+            .map_err(docFail)?;
+            return Ok(Out::Data(json!({
+                "path": written.0,
+                "format": format,
+                "sizeBytes": bytes.len(),
+                "revision": written.1,
+            })));
+        }
+
+        return buildBinaryExportResponse(&contentType, bytes);
+    }
+
+    // 模式 B：无状态 Markdown / DocIR 导出为 .docx（供协作空间导出与独立导出使用）
+    let markdown = input
+        .get("markdown")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let title = input.get("title").and_then(Value::as_str);
+    let irValue = input.get("ir");
+    let bytes = buildDocumentBytesForCreate(&format, title, markdown, irValue).map_err(docFail)?;
+    let contentType = match format.as_str() {
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "rtf" => "application/rtf",
+        "md" | "markdown" => "text/markdown; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    buildBinaryExportResponse(contentType, bytes)
+}
+
+fn buildDocumentBytesForCreate(
+    format: &str,
+    title: Option<&str>,
+    markdown: &str,
+    irValue: Option<&Value>,
+) -> Result<Vec<u8>, DocError> {
+    if format == "docx" {
+        if let Some(irJson) = irValue
+            && !irJson.is_null()
+        {
+            let ir: coda_docs::word::ir::WordDocumentIr = serde_json::from_value(irJson.clone())
+                .map_err(|e| DocError::bad(format!("Word DocIR 格式无效：{e}")))?;
+            return coda_docs::word::docxWriter::buildDocxFromIr(
+                &ir,
+                title,
+                &std::collections::BTreeMap::new(),
+            );
+        }
+        let (bytes, _, _) =
+            coda_docs::word::docxWriter::buildDocxFromMarkdown(markdown, title, &[])?;
+        return Ok(bytes);
+    }
+    if format == "rtf" {
+        let ir = coda_docs::word::docxWriter::markdownToWordIr(markdown);
+        return Ok(coda_docs::word::compat::buildRtfFromIr(&ir).into_bytes());
+    }
+    Err(DocError::new(
+        400,
+        "UNSUPPORTED",
+        format!("暂不支持创建或导出 .{format} 文档"),
+    ))
+}
+
+fn handleStatelessDocxImport(input: &Map<String, Value>) -> Result<Out, Fail> {
+    use base64::Engine as _;
+    let rawB64 = reqString(input, "docxBase64", 60 * 1024 * 1024)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(rawB64.as_bytes())
+        .map_err(|_| invalidField("docxBase64"))?;
+    if bytes.len() > 40 * 1024 * 1024 {
+        return Err(docFail(DocError::tooLarge("导入的 Word 文件不能超过 40 MB")));
+    }
+    let parsed = coda_docs::word::docxReader::parseDocxBytes(&bytes).map_err(docFail)?;
+    let mut placeholderMap = std::collections::BTreeMap::new();
+    let mut assetsOut = Vec::new();
+    for (assetId, (partPath, mimeType, data)) in &parsed.mediaByAssetId {
+        let fileName = Path::new(partPath)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image.png")
+            .to_owned();
+        placeholderMap.insert(assetId.clone(), format!("coda-asset://{assetId}"));
+        assetsOut.push(json!({
+            "assetId": assetId,
+            "fileName": fileName,
+            "mimeType": mimeType,
+            "dataBase64": base64::engine::general_purpose::STANDARD.encode(data),
+        }));
+    }
+    let markdown = coda_docs::word::ir::docIrToMarkdown(&parsed.ir, &placeholderMap);
+    Ok(Out::Data(json!({
+        "markdown": markdown,
+        "assets": assetsOut,
+        "blockCount": parsed.ir.blocks.len(),
+        "roundtripBlockers": parsed.ir.roundtripBlockers,
+    })))
+}
+
+fn buildBinaryExportResponse(contentType: &str, bytes: Vec<u8>) -> Result<Out, Fail> {
+    let mut resp = Response::new(Body::from(Bytes::from(bytes)));
+    *resp.status_mut() = StatusCode::OK;
+    if let Ok(ct) = HeaderValue::from_str(contentType) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    Ok(Out::Raw(resp))
+}
+
+async fn writeNewWorkspaceDocExclusive(
+    _control: &Arc<Control>,
+    workspaceRoot: &Path,
+    relPath: &str,
+    bytes: &[u8],
+    leaseClient: Option<&str>,
+    overwrite: bool,
+) -> Result<(String, String), DocError> {
+    use coda_core::{
+        lease::Leases,
+        storage::{ScopedFiles, WriteMode},
+    };
+    use sha2::{Digest, Sha256};
+
+    let cleanRel = relPath
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_owned();
+    if cleanRel.is_empty()
+        || cleanRel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(DocError::bad("目标相对路径非法"));
+    }
+
+    // 校验工程写租约
+    Leases::assertWrite(workspaceRoot, leaseClient)
+        .map_err(|_| DocError::new(409, "leaseLost", "当前窗口未持有该工程的写占用，请重新获取占用"))?;
+
+    let rootOwned = workspaceRoot.to_path_buf();
+    let relOwned = cleanRel.clone();
+    let data = bytes.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<(), DocError> {
+        let scope = ScopedFiles::openUnleased(&rootOwned)
+            .map_err(|_| DocError::bad("无法打开目标工作区目录"))?;
+        if let Some(parent) = Path::new(&relOwned).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let parentStr = parent.to_string_lossy();
+            match scope.mkdir(&parentStr, true) {
+                Ok(()) => {}
+                Err(ref e) if e.code() == "EEXIST" => {}
+                Err(_) => return Err(DocError::forbidden("创建目标父目录失败或存在符号链接")),
+            }
+        }
+        let mode = if overwrite {
+            WriteMode::Atomic
+        } else {
+            WriteMode::Exclusive
+        };
+        scope.write(&relOwned, &data, mode, None).map_err(|e| {
+            if e.code() == "EEXIST" {
+                DocError::new(409, "EEXIST", "目标文件已存在，请更换路径或显式确认覆盖")
+            } else if e.code() == "EBUSY" {
+                DocError::new(409, "EBUSY", "目标文件正在被其他写入操作占用，请稍后重试")
+            } else {
+                DocError::forbidden(format!("写入文档文件失败：{e}"))
+            }
+        })
+    })
+    .await
+    .map_err(|_| DocError::unavailable())??;
+
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok((cleanRel, format!("sha256:{hex}")))
 }
