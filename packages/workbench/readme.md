@@ -29,7 +29,7 @@
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
-画布接收系统文件拖放：桌面外壳接管系统拖放后页面的 HTML5 放置区收不到本机文件，外壳改以 `coda:file-drop` 事件转发阶段、本机路径与物理像素坐标，宿主经 `onFileDrop` 交给画布；画布按 `devicePixelRatio` 换算坐标，只接受落在当前画布空白处（`.vue-flow__pane`）的拖放并显示淡蓝提示，松开后经工作区文件 `importLocal`（`POST /api/workspaces/files/importLocal`，仅本机桌面页面）由本机服务把文件流式复制进 `assets/<节点 ID>/`，再按图片、音频、视频、文本建节点；文本与网页拖入一致，读出内容存进节点后删除临时副本（上限 20 MB），文件夹与无扩展名文件提示不支持，单个文件上限 4 GiB。
+画布接收系统文件拖放：桌面外壳接管系统拖放后页面的 HTML5 放置区收不到本机文件，外壳改以 `coda:file-drop` 事件转发阶段、本机路径与物理像素坐标，宿主经 `onFileDrop` 交给画布；画布按 `devicePixelRatio` 换算坐标，只接受落在当前画布空白处（`.vue-flow__pane`）的拖放并显示淡蓝提示，松开后经工作区文件 `importLocal`（`POST /api/workspaces/files/importLocal`，仅本机桌面页面）由本机服务把文件流式复制进 `assets/<节点 ID>/`，再按图片、音频、视频、文档（`documentFormats.ts` 全量 24 种格式建 `fileNode`，非空且上限 100 MB）、文本建节点；文本与网页拖入一致，读出内容存进节点后删除临时副本（上限 20 MB），文件夹与无扩展名文件提示不支持，音视频单个文件上限 4 GiB。
 
 「库」绑定当前工程：画布左上菜单的「库」按钮打开 `panels/canvas/components/libraryPanel.vue`，列出工程 `assets/` 下生成（`assets/generated/`）与导入（`assets/<节点 ID>/` 第一层）的图片、视频、音频。库是虚拟视图，不另存副本、也不用软链接（工作区文件接口拒绝软链接）：库里的文件就是画布节点引用的那份，路径随工程目录走。显示名依次取用户在库里起的名字、导入时的原始文件名、生成歌曲的歌名、磁盘文件名；改名只改显示名，记在工程 `.coda/library.json`（不放进严格校验的 `.coda.json`），生成提示词与模型取自 `.coda/tasks.json`。面板支持搜索、按类型与来源（生成 / 导入）筛选、⌘ / Ctrl / Shift 多选、双击预览、右键菜单；拖到画布时 `canvasDrop.ts` 的 `startLibraryDrag` 只带工程内路径，新节点直接引用原文件；导出在本机桌面由 `/api/workspaces/files/library/export` 直接复制到所选文件夹（同名自动编号、不覆盖），其他环境逐个另存；「在访达中显示」复用 `reveal`。从系统、网页拖入或选择上传的媒体在导入成功后经 `recordLibraryImports` 记下原始文件名。删除工作台时不再被其他工作台引用的节点目录照旧清理，库里随之消失；`assets/generated/` 不随工作台删除。已移除的旧全局素材库 `<data>/assets` 里的文件原样留在磁盘，不迁移。
 

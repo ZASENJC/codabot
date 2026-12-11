@@ -1,6 +1,6 @@
 //! `POST /api/workspaces/files/importLocal`：把桌面外壳转发的系统拖放文件（本机绝对路径）复制进工作区。
 //! 只给本机桌面客户端页面（`guard::desktopPost`），配对设备与接力在设备限权处整体拒绝；
-//! 来源只收画布能导入的图片、音视频与文本扩展名，目标须同扩展名、不存在且父目录已建好。
+//! 来源只收画布能导入的图片、音视频、文本及 `coda_docs::format::allDocumentExtensions` 文档扩展名，目标须同扩展名、不存在且父目录已建好。
 use super::{
     super::{Fail, guard, strictObject, text},
     Out, Scope, blocking,
@@ -13,7 +13,7 @@ use std::{fs, path::Path};
 // ACT: 服务端流式复制不占页面内存，上限只防误拖整盘素材；更大的单个文件请用文件管理器放进工程。
 const maxImportBytes: u64 = 4 * 1024 * 1024 * 1024;
 
-/// 与工作台 `canvasDrop.ts` 的 `fileMimeTypes` 一致：画布能建节点的扩展名。
+/// 与工作台 `canvasDrop.ts` 的 `fileMimeTypes` 及 `coda_docs::format::allDocumentExtensions` 一致：画布能建节点的扩展名。
 const importableExtensions: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "avif", "apng", "bmp", "svg", "ico", "mp4", "m4v", "webm",
     "mov", "mkv", "avi", "flv", "ts", "mts", "m2ts", "wmv", "mpg", "mpeg", "3gp", "ogv", "mp3",
@@ -25,7 +25,10 @@ fn extension(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
-        .filter(|value| importableExtensions.contains(&value.as_str()))
+        .filter(|value| {
+            importableExtensions.contains(&value.as_str())
+                || coda_docs::format::allDocumentExtensions.contains(&value.as_str())
+        })
 }
 
 /// 校验来源是本机绝对路径上的可导入普通文件，且目标扩展名与之一致；返回文件大小。
@@ -46,7 +49,18 @@ fn checkSource(source: &Path, target: &str, limit: u64) -> Result<u64, Fail> {
     if !info.is_file() {
         return Err(badRequest("只能导入普通文件"));
     }
-    if info.len() > limit {
+    if coda_docs::format::allDocumentExtensions.contains(&sourceExtension.as_str()) {
+        if info.len() == 0 {
+            return Err(badRequest("文档文件不能为空"));
+        }
+        let docLimit = limit.min(coda_docs::format::maxInputBytes as u64);
+        if info.len() > docLimit {
+            return Err(fail(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "单个文档文件超过 100 MB，请用文件管理器直接放进工程目录",
+            ));
+        }
+    } else if info.len() > limit {
         return Err(fail(
             StatusCode::PAYLOAD_TOO_LARGE,
             "单个文件超过 4 GiB，请用文件管理器直接放进工程目录",
