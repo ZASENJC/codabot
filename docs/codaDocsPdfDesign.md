@@ -1,6 +1,6 @@
 # Coda 原生 PDF 查看、编辑与生成（D1 / D4：`codaDocs::pdf`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：解析与渲染改用白名单 crate `hayro` 并隔离在 `PdfBackend` 之后，增量写回优先 `lopdf`，生成改用 `krilla`；拆为 D1 查看与 D4 编辑生成两期；明确不做脱敏；样本回归移出仓库；移动端后续适配），尚未开始实施。D1 前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c，并在 D1 建立该文 §8 的文字与渲染底座；D4 前置 D1。
+> 状态（2026-12-12）：**D1 原生 PDF 查看已实施**（基于纯 Rust `hayro 0.10` + `vello_cpu 0.4` + `harfrust`/`skrifa`/`fontdb` 文字渲染底座，`PdfBackend`/`HayroPdfBackend`、Tile 与 0.5× 预渲染、多列文本层与正则检索、大纲/只读批注/AcroForm/安全链接过滤、扫描页判定、Science 零外部 CLI OCR 栅格化与 `paperInspector.vue` 替换 `<iframe>`、`/api/docs/{tile,search}`、Agent `docInspect`/`docRead`/`docRender`、`@coda/doc-editors/viewer/pdf`、`ext-pdf`、Bot 预览抽屉、协作空间附件预览与画布 `fileNode` PDF 缩略图；待三端实机 GUI 验收）；**D4 PDF 编辑与生成尚未开工**。D1 前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c，D4 前置 D1。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、写回、隔离与 Tile 协议服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---

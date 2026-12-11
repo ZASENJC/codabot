@@ -447,7 +447,7 @@ pub fn buildSurveyXlsxExport(spec: &SurveyExportSpec) -> Result<Vec<u8>, DocErro
     let mut headers = vec![
         "样本 ID".to_owned(),
         "提交时间".to_owned(),
-        "提交人".to_owned(),
+        "地区 / 状态".to_owned(),
     ];
     if spec.includeIpColumn {
         headers.push("来源 IP".to_owned());
@@ -497,7 +497,7 @@ pub fn buildSurveyXlsxExport(spec: &SurveyExportSpec) -> Result<Vec<u8>, DocErro
     let _ = wsSum.set_column_width(3, 16.0);
 
     let _ = wsSum.write_string_with_format(0, 0, format!("调研统计概览：{}", spec.title), &sectionFmt);
-    let _ = wsSum.write_string_with_format(2, 0, "有效样本总数", &headerFmt);
+    let _ = wsSum.write_string_with_format(2, 0, "样本总数", &headerFmt);
     let lastDataRow = (1 + dataRowCount).max(2);
     let totalRange = format!("'{rawSheetName}'!A2:A{lastDataRow}");
     let _ = wsSum.write_formula(

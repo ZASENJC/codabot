@@ -833,3 +833,46 @@ export async function exportMarkdownAsDocx(input: { title: string; markdown: str
   );
   return res.data;
 }
+
+// ---- 协作空间调研 Excel（.xlsx）导入导出（复用桌面宿主 /api/docs/export）----
+
+export interface SurveyFieldExportSpec {
+  id: string;
+  label: string;
+  fieldType: string;
+  options?: string[];
+}
+
+export interface SurveyXlsxExportSpec {
+  title: string;
+  includeIpColumn: boolean;
+  fields: SurveyFieldExportSpec[];
+  rows: Array<Array<string | number | boolean | null>>;
+}
+
+export async function exportSurveyAsXlsx(spec: SurveyXlsxExportSpec): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "surveyXlsx", ...spec },
+    { headers: { "x-coda-docs": "1" }, responseType: "blob" },
+  );
+  return res.data;
+}
+
+export async function importSurveyXlsx(input: {
+  xlsxBase64: string;
+  fileName?: string;
+}): Promise<{
+  sheetName: string;
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+}> {
+  return unwrap(
+    axios.post(
+      "/api/docs/export",
+      { format: "surveyXlsxImport", xlsxBase64: input.xlsxBase64, fileName: input.fileName },
+      { headers: { "x-coda-docs": "1" } },
+    ),
+  );
+}

@@ -9,7 +9,7 @@
 | `codaBundler/` | `coda-bundler` | — | 编译期纯 Rust `oxc` TS 转译、浏览器预检函数提取与 `@coda/bot` 白名单 ESM 打包（供 `build.rs` 消除对 Bun 的调用） | [codaBundler/readme.md](./codaBundler/readme.md) |
 | `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言契约生成类型（`generated.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
 | `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
-| `codaDocs/` | `coda-docs` | `coda-core` | 通用原生文档引擎（基础能力层，D0a+D0c 已落地 `read` / `ooxml` / `session` / `desktopWorker` / `full`：24 种文档格式识别与抽取子进程 `--coda-doc-extract-worker`、ZIP/CFBF 安全容器与原样拷贝写回、安全 XML/OPC 局部修补与 `docProps`/DrawingML 主题、常驻会话子进程 `--coda-doc-session-worker`、单会话管理、操作日志、安全写回与原件备份） | [codaDocs/readme.md](./codaDocs/readme.md) |
+| `codaDocs/` | `coda-docs` | `coda-core` | 通用原生文档引擎（基础能力层，D0a–D3 已实现 `read` / `ooxml` / `session` / `render` / `pdf` / `word` / `excel` / `desktopWorker` / `full`：24 种文档格式识别与抽取/光栅化子进程 `--coda-doc-extract-worker`、ZIP/CFBF 安全容器与原样拷贝写回、文字整形与 2D 光栅化、原生 PDF 查看、原生 Word DocIR 局部写回与修订批注、原生 Excel 紧凑网格与 100 函数增量公式引擎、常驻会话子进程 `--coda-doc-session-worker` 与安全流式写回） | [codaDocs/readme.md](./codaDocs/readme.md) |
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |
 | `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `NoHumanCode`（`codacli`）引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
 | `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）自定义 v2 工具插件沙箱，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
@@ -19,7 +19,7 @@
 | `codaNews/` | `coda-news` | `coda-core` | Coda News 原生资讯引擎（`<data>/news/news.db` SQLite 离线镜像与状态持久化、`NewsOutbound` SSRF 安全出站、云端同步、本地 RSS/Atom/JSON Feed 与 OPML 导入导出、HTML 转 Clean Markdown 正文清洗与三口吻/双语伴读提示词及缓存，由 `coda-runtime` `news` feature 可选链接） | [codaNews/readme.md](./codaNews/readme.md) |
 | `codaMobile/` | `coda-mobile` | `coda-core`（可选） | 移动端协议校验、Android Keystore 凭据存储与前台服务 JNI 桥、iOS 登录/接力适配 | [codaMobile/readme.md](./codaMobile/readme.md) |
 | `codaRemoteDesktop/` | `coda-remote-desktop` | — | 宿主机桌面远程控制独立媒体工作进程（`--coda-remote-desktop-worker` / `--coda-remote-desktop-probe`）：Windows DXGI/GDI 采集、Media Foundation H.264 编解码、`str0m` WebRTC 推流及 `control` 数据通道（仅桌面 `product-bot` 可选链接，Android/iOS 与独立 App 档不链接） | [codaRemoteDesktop/readme.md](./codaRemoteDesktop/readme.md) |
-| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选）、`news`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science`/`news`/`docsSession`/`remoteDesktop` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、通用文档会话、手机回环网关、宿主机远控控制面及全部原生路由（默认链接全部桌面产品，共 525 条前端登记路由，按 feature 的分布见其 readme） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
+| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选）、`news`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science`/`news`/`docsSession`/`remoteDesktop` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、通用文档会话、手机回环网关、宿主机远控控制面及全部原生路由（默认链接全部桌面产品，共 529 条前端登记路由，按 feature 的分布见其 readme） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
 
 ## 开发硬性要求摘要
 

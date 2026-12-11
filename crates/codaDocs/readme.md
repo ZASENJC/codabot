@@ -12,8 +12,9 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `render` | 否 | 启用 `vello_cpu`、`kurbo`、`harfrust`、`skrifa`、`fontdb`（仅 `std`/`fs`，不链 fontconfig）、`unicode-linebreak`、`unicode-bidi`、`image`（仅 `png`/`jpeg`）：纯 Rust 文字整形与排版（`text`）及 2D 矢量光栅化与分片缓存（`render`） |
 | `pdf` | 否 | 启用 `session` + `render` + `hayro` / `hayro-interpret` / `hayro-syntax` / `hayro-cmap`：原生只读 PDF 查看后端（`pdf`）、Tile 与整页预览光栅化、多列文本层、大纲/批注/只读表单、密码解密与扫描页探测 |
 | `word` | 否 | 启用 `ooxml` + `session`（零新增 crate）：原生 Word 引擎（`word`），含结构化 DocIR、稳定块 ID、ECMA-376 样式级联、DOCX/DOCM/DOTX 安全读取、跨块结构配对修正、字节区间局部写回与属性三方合并、原生修订/嵌套批注、从零生成以及 `.doc`/`.rtf`/`.odt`/HTML 兼容读取与升级 |
+| `excel` | 否 | 启用 `ooxml` + `session` + `calamine 0.40` + `rust_xlsxwriter 0.105`（`constant_memory`）+ `chrono`（纯 Rust 零 C 依赖）：原生 Excel 16 字节 NaN-boxed 紧凑网格、自适应分块与 100 个 P0 函数增量依赖图公式引擎（`excel`、`formula`），含按行局部写回、`inlineStr`、`calcChain.xml` 删除与 `fullCalcOnLoad="1"`、`EXVP` 视口二进制帧、`.xls`/`.xlsb`/`.ods` 只读预览、CSV/TSV 编码与分隔符嗅探及调研双表 `.xlsx` 导出 |
 | `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取/光栅化子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测/栅格化；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
-| `full` | 否 | `read` + `ooxml` + `session` + `render` + `pdf` + `word`（随 D3–D5 继续并入 `excel`/`ppt`） |
+| `full` | 否 | `read` + `ooxml` + `session` + `render` + `pdf` + `word` + `excel`（随 D5 继续并入 `ppt`） |
 
 ## 模块结构与公开入口
 
@@ -25,6 +26,8 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `render` | `render` | `Rasterizer` trait / `DisplayList` / `VelloRasterizer`（基于 `vello_cpu 0.4`）、RGBA/PNG/JPEG 编码器、`TileCache`（128 MiB LRU）与受控并发瓦片渲染（`min(CPU/2, 4)`） |
 | `pdf` | `pdf` | `PdfBackend` trait / `HayroPdfBackend`（`hayro 0.10`，密码解密与 403 ENCRYPTED、CJK CMap 字体解析、0.5× 预渲染与 512×512 仿射 Tile、500k 操作符上限、0..1 归一化文本层与多列阅读顺序、正则检索、安全链接过滤 `/JS`/`/Launch`/`/SubmitForm`/`/ImportData`、大纲/页码标签/只读批注与 AcroForm、扫描页探测） |
 | `word` | `word` | `WordSession` 与 `ir`/`ids`/`styles`/`docxReader`/`crossBlock`/`docxPatcher`/`trackChanges`/`docxWriter`/`compat`：`w14:paraId` 稳定块 ID、ECMA-376 样式与编号级联、`PreservedOpaque` 复杂块与格式/表格修订分档保护、跨块结构配对与 `sectPr` 修正、字节区间局部写回与属性三方合并、原生 `w:ins`/`w:del` 修订与 `comments*` 嵌套批注、DocIR/Markdown 从零生成 `.docx`、`.docm → .docx` 宏剥离及 `.doc`/`.rtf`/`.odt`/HTML 兼容读取 |
+| `excel` | `excel` | `WorkbookSession` 与 `grid`/`style`/`numFmt`/`xlsxReader`/`legacyReader`/`csv`/`xlsxPatcher`/`xlsxWriter`/`wireFrame`：16 字节 `PackedCell`、自适应分块、`StringPool`、`MergeIndex`、ECMA-376 样式与 1900/1904/中文数字格式（`[DBNum1..3]`、`[$-804]`、`aaa`/`aaaa`）、按 Sheet 懒加载流式解析与 `<row>` 字节区间定位、按行局部写回（`inlineStr`、删 `calcChain.xml` + `fullCalcOnLoad="1"`、原样保留图表/透视表/条件格式/VBA/未重算 `<v>`）、`calamine` 旧格式只读、`rust_xlsxwriter` 流式写出与调研双表导出、CSV/TSV 嗅探与防公式注入转义及 `EXVP` 视口二进制帧 |
+| `formula` | `excel` | `FormulaBackend` trait 与自研 `NativeFormulaEngine`（`lexer`/`parser`/`graph`/`eval`/`functions/{math,stat,logic,lookup,text,date}`）：O(公式数) 直接+区域依赖图、易变函数集合、Kahn 拓扑层与循环引用/迭代计算、100 个 P0 Excel 函数、`_xlfn.` 往返、`CDE-D5` 未支持缓存值保护与 `possiblyStale` 传播、增删行列公式与合并区引用重写 |
 | `extract` | `read` / `desktopWorker` | 桌面受监督一次性抽取与光栅化子进程（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`rasterizePdfPages`）、进程内 LRU 短缓存（`32 MiB`，不落盘）与 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
 | `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
 | `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |
