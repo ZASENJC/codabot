@@ -23,11 +23,13 @@ block2 = "0.6"
 core-graphics = { version = "0.25", features = ["highsierra"] }
 dispatch2 = "0.3"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDisplayStream"] }
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-media = "0.3"
 objc2-core-video = "0.3"
-objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCStream", "SCShareableContent", "block2", "dispatch2", "objc2-core-graphics", "objc2-core-media"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCStream", "SCShareableContent", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 objc2-video-toolbox = { version = "0.3", default-features = false, features = ["std", "VTCompressionSession", "VTCompressionProperties", "VTSession", "VTVideoEncoderList", "objc2", "VTErrors", "block2", "objc2-core-media", "objc2-core-video"] }
 
 [target.'cfg(windows)'.dependencies]

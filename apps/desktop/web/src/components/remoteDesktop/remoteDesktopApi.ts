@@ -214,6 +214,7 @@ export type RemoteDesktopSettingsView = {
   supported: boolean;
   hostFingerprint: string | null;
   hostIdentityError?: string | null;
+  missingPermission?: "screenRecording" | "accessibility" | null;
   capabilities: HostCapabilities;
   trustedDevices: TrustedDevice[];
   audit: AuditEntry[];
@@ -725,6 +726,14 @@ export function fetchRemoteDesktopSettings(signal?: AbortSignal, refresh = false
     method: "GET",
     headers: hostHeaders(false),
     signal,
+  });
+}
+
+export function openRemoteDesktopPrivacy(pane: "screenRecording" | "accessibility") {
+  return requestJson<{ ok: boolean }>(`/api/remoteDesktop/settings?openPrivacy=${pane}`, {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: "{}",
   });
 }
 

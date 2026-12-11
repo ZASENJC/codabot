@@ -6,7 +6,8 @@ use objc2::{
     AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained};
-use objc2_core_media::CMSampleBuffer;
+use objc2_core_graphics::{kCGColorSpaceSRGB, kCGDisplayStreamYCbCrMatrix_ITU_R_709_2};
+use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
 };
@@ -188,7 +189,11 @@ pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, 
         config.setWidth(info.width as usize);
         config.setHeight(info.height as usize);
         config.setPixelFormat(u32::from_be_bytes(*b"420v"));
-        config.setQueueDepth(4);
+        config.setMinimumFrameInterval(CMTime::new(1, 60));
+        config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+        config.setColorSpaceName(kCGColorSpaceSRGB);
+        // 预留编码中的两帧、待处理帧和静止画面缓存，回调仍只保留最新一帧。
+        config.setQueueDepth(5);
         config.setShowsCursor(true);
         let stream = SCStream::initWithFilter_configuration_delegate(
             SCStream::alloc(),

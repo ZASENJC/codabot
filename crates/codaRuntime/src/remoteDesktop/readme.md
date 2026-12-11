@@ -22,7 +22,7 @@
 
 ## 平台探测
 
-状态与本机设置共用 `getProbe()`。查看器读取 `capabilities.platform` 和 `controlSupported`。工作进程沿用环境变量白名单，Unix 额外保留 `XAUTHORITY`、`XDG_SESSION_TYPE` 用于连接 X11 和识别 Wayland。接口语义和权限见[设计 §8](../../../../docs/remoteDesktopDesign.md)。
+状态与本机设置共用 `getProbe()`。本机管理视图的 `missingPermission` 标明下一项待授予的权限。本机设置 POST 的 `openPrivacy` 分支仅在 macOS 上打开固定的屏幕录制或辅助功能设置页，不修改远控配置。查看器读取 `capabilities.platform` 和 `controlSupported`。工作进程沿用环境变量白名单，Unix 额外保留 `XAUTHORITY`、`XDG_SESSION_TYPE` 用于连接 X11 和识别 Wayland。接口语义和权限见[设计 §8](../../../../docs/remoteDesktopDesign.md)。
 
 ## 与媒体面的边界
 

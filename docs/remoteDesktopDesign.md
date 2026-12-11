@@ -439,7 +439,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
 ### 5.5 屏幕内容特化（核心优化）
 
-1. **变化驱动**：采集层只在画面有变化时出帧，无变化就不编码、不发送，静止桌面的带宽接近 0。
+1. **变化驱动**：画面停止变化并结束有限补帧后，除关键帧请求外停止编码，静止桌面的带宽接近 0。
 2. **静止补清晰**：画面运动时允许较粗的量化以保住帧率；运动停止约 150–300 ms 后，补发一帧低量化的高质量刷新帧，让文字恢复锐利。这样滚动流畅和静止清晰可以兼得。
 3. **光标分离**：光标形状（位图 + 热点，按哈希缓存，只传一次）与位置经数据通道发送，由查看端本地绘制。控制时查看端光标即时跟手，不受视频延迟影响，宿主机再回传实际位置做校正。
 4. **按视口编码**：查看端上报窗口的实际像素尺寸与 DPR，宿主机在 GPU 上缩放后再编码，不会向手机推 4K。查看端窗口大小改变时平滑切换分辨率。
@@ -604,10 +604,12 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 **被控端接入与验收（2026-12-12）**
 
 - `GET /api/remoteDesktop/status` 与本机设置视图的 `supported` 取自工作进程探测。`capabilities.platform` 取 `windows`、`macos` 或 `linux`，用于选择被控端快捷键。`capabilities.controlSupported` 表示系统是否具备键鼠输入能力，授权仍须经过指纹、本机确认或适用的 PIN 门禁。新查看器遇到缺少输入权限的宿主机只申请 `viewOnly`。旧 Windows 宿主机未提供新增字段时保留原行为。macOS 和 Linux 探测缓存 15 秒，打开本机设置、显式刷新及创建会话时重新检查。
-- macOS 按桌面应用最低版本 13.0 适配。在“系统设置 → 隐私与安全性”中为 Coda Bot 授予屏幕录制权限，重启应用。需要控制时再授予辅助功能权限。探测不弹出授权框。ScreenCaptureKit 合成光标，原生像素缓冲交给 VideoToolbox，编码忙时只保留最新一帧。Retina 画面用像素，鼠标位置用显示器逻辑点。
+- macOS 按桌面应用最低版本 13.0 适配。进入「设备互联 → 远程控制」，点击「打开系统设置」为 Coda Bot 授予屏幕录制权限，按系统提示重启。需要键鼠控制时再授予辅助功能权限。探测不触发系统弹窗。仅当本机管理视图的 `missingPermission` 为 `screenRecording` 或 `accessibility` 时显示对应入口。返回设置面板时复核授权并保留表单草稿。仅本机主人可通过 `POST /api/remoteDesktop/settings?openPrivacy=screenRecording` 或 `openPrivacy=accessibility` 打开固定面板，请求体为 `{}`，此操作不写入设置。
+- macOS 媒体和输入参考 [PinnaceHost 的 ScreenStreamer](https://github.com/hiouttime/PinnaceHost/blob/ded6e24ab5c6773b4ce892bc5d0ae4c13ee2b510/Packages/PinnaceHostKit/Sources/PinnaceHostKit/Capture/ScreenStreamer.swift) 与[键鼠处理](https://github.com/hiouttime/PinnaceHost/tree/ded6e24ab5c6773b4ce892bc5d0ae4c13ee2b510/Packages/PinnaceHostKit/Sources/PinnaceHostKit/Input)的调度思路，在现有 Rust 工作进程内实现。继续共享所选物理显示器，ScreenCaptureKit 合成光标，Retina 画面用像素，鼠标位置用显示器逻辑点。修饰键使用 `flagsChanged`，双击跟随系统时间间隔。
+- ScreenCaptureKit 以最高 60 Hz 采样，使用 sRGB、BT.709 和 420v。编码忙时只保留最新待处理表面，VideoToolbox 最多同时处理两帧，按提交顺序取回输出。首个关键帧返回前暂停提交后续帧。主循环独立监测在途编码，超时一秒即停用输入、释放按键并结束会话。编码器支持时，按目标码率的 2.5 倍限制一秒内的突发流量。为兼容现有 WebRTC H.264 Baseline 协商，使用实时模式、禁用帧重排和限制编码延迟，避开[仅支持 High Profile 的低延迟码控选项](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol)。静止后每隔至少 200 ms 重用原始表面补一帧，最多三次，帧率上限不超过 5 fps 时省略。
 - Linux 需要登录 X11 图形会话，使用 XRandR 1.5、XDamage、XFixes 和 32 位存储的 RGB 真彩色画面。XTEST 缺失时仅能查看。软件编码上限 30 fps，超出 3840 × 2160 或对应竖屏范围按比例缩小。物理按键按 Xorg evdev 映射，文本仅支持当前布局普通层和 Shift 层可表示的字符。Wayland 和 XWayland 不提供被控端，桌面登录时可选择 Xorg。Linux 查看端用系统浏览器打开构建时配置的线上 Web 首页，用同一账号登录，选择接力设备后点击「远程桌面」。
 - 采集线程与 WebRTC 发送端共用本次采集的显示器信息。首个关键帧交给 WebRTC 后再报告就绪，输入还要求控制通道已就绪。重建时立即停用旧帧和输入坐标，释放已按下的键，成功发出新关键帧后恢复。仅有效帧清除连续采集失败计数。
-- 待实机验收：三端互连、仅查看与控制切换、权限撤销、断线释放按键、多屏变更、Retina 和缩放坐标、静止后首帧与光标同步。Linux 还要核对缺少 XTEST 和 Wayland 的提示，以及不同桌面环境的快捷键。macOS 需在签名应用上复测授权保持。
+- 待实机验收：三端互连、仅查看与控制切换、权限撤销、断线释放按键、多屏变更、Retina 和缩放坐标、静止后首帧与光标同步。Linux 还要核对缺少 XTEST 和 Wayland 的提示，以及不同桌面环境的快捷键。macOS 需在签名应用上复测授权保持、系统设置跳转、不同双击速度、组合键、色彩以及快速滚动停止后的尾帧和静止带宽。
 
 **被控端**（单元格为计划落地阶段）：
 

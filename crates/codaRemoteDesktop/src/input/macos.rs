@@ -7,7 +7,8 @@ use core_graphics::{
     event_source::{CGEventSource, CGEventSourceStateID},
     geometry::CGPoint,
 };
-use std::time::{Duration, Instant};
+use objc2_app_kit::NSEvent;
+use std::time::Instant;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -87,6 +88,7 @@ impl InputInjector {
             flags |= match key {
                 54 | 55 => Flags::CGEventFlagCommand,
                 56 | 60 => Flags::CGEventFlagShift,
+                57 => Flags::CGEventFlagAlphaShift,
                 58 | 61 => Flags::CGEventFlagAlternate,
                 59 | 62 => Flags::CGEventFlagControl,
                 _ => Flags::empty(),
@@ -163,9 +165,8 @@ impl InputInjector {
                     .click
                     .filter(|(b, p, t, _)| {
                         *b == button
-                            && t.elapsed() < Duration::from_millis(500)
-                            && (p.x - point.x).abs() < 4.0
-                            && (p.y - point.y).abs() < 4.0
+                            && t.elapsed().as_secs_f64() < NSEvent::doubleClickInterval()
+                            && (p.x - point.x).hypot(p.y - point.y) < 8.0
                     })
                     .map_or(1, |c| c.3 + 1);
                 self.platform.click = Some((button, point, Instant::now(), count));
@@ -191,11 +192,31 @@ impl InputInjector {
         if let (Some(src), Some(code)) = (source(), virtualKey(key))
             && let Ok(event) = CGEvent::new_keyboard_event(src, code, pressed)
         {
+            // macOS 用 flagsChanged 表达左右 Command、Option、Control、Shift 和大写锁定。
+            if (54..=62).contains(&code) {
+                event.set_type(Kind::FlagsChanged);
+            }
             self.post(event);
         }
     }
     pub(super) fn text(&self, text: &str) {
-        for ch in text.chars() {
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if matches!(ch, '\r' | '\n' | '\t') {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                let scan = if ch == '\t' { 0x0f } else { 0x1c };
+                let key = ScancodeSpec {
+                    scan,
+                    extended: false,
+                };
+                if !self.pressedKeys.contains(&key) {
+                    self.key(key, true);
+                    self.key(key, false);
+                }
+                continue;
+            }
             let mut units = [0; 2];
             let value = ch.encode_utf16(&mut units);
             for pressed in [true, false] {

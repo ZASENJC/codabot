@@ -266,6 +266,8 @@ pub enum WorkerToHost {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missingPermission: Option<String>,
     pub supported: bool,
     pub controlSupported: bool,
     pub hardwareH264: bool,
@@ -411,6 +413,7 @@ fn buildIsolatedCommand(arg: &str) -> Result<Command, String> {
 /// Windows 沿用建连时重试策略。其他桌面端必须先确认系统权限和图形会话可用。
 pub fn fallbackProbeResult() -> ProbeResult {
     ProbeResult {
+        missingPermission: None,
         supported: cfg!(windows),
         controlSupported: cfg!(windows),
         hardwareH264: false,

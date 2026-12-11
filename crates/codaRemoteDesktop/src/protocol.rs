@@ -96,6 +96,8 @@ impl From<DisplayDescriptor> for DisplayWire {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missingPermission: Option<String>,
     pub supported: bool,
     pub controlSupported: bool,
     pub hardwareH264: bool,

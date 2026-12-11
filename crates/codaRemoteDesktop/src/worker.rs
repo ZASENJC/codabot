@@ -3,7 +3,7 @@
 //! 线程与安全边界：
 //! - `stdin` 读线程以 `Zeroizing` 缓冲读取指令并立刻清零，私钥解码后即刻销毁；
 //! - DTLS 握手完成且远端证书指纹恒定时间核对通过前，绝不打开桌面采集或视频编码器；
-//! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面严格保持 0 fps；
+//! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面在有限补帧后保持 0 fps；
 //! - 会话活跃期间在 Windows 和 macOS 上申请防息屏，退出时经 `Drop` 守卫自动恢复。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -149,7 +149,18 @@ pub fn runProbeWorker() -> i32 {
         }
     });
 
+    #[cfg(target_os = "macos")]
+    let missingPermission = if !supported && !core_graphics::access::ScreenCaptureAccess.preflight() {
+        Some("screenRecording".to_owned())
+    } else if supported && !controlSupported {
+        Some("accessibility".to_owned())
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let missingPermission = None;
     let result = ProbeResult {
+        missingPermission,
         supported,
         controlSupported,
         hardwareH264: encProbe.hardwareH264,
@@ -192,7 +203,13 @@ struct CursorUpdate {
     shape: Option<Arc<EncodedCursorShape>>,
 }
 
+// 编码回调与排空调用都有可能卡在系统框架内。超时检查由 WebRTC 主线程独立执行。
+#[cfg(target_os = "macos")]
+type EncodeWatch = Arc<std::sync::Mutex<Option<Instant>>>;
+
 struct CapturePipelineConfig {
+    #[cfg(target_os = "macos")]
+    encodeWatch: EncodeWatch,
     displayId: Option<String>,
     maxFps: u32,
     bitrateBps: u32,
@@ -200,6 +217,8 @@ struct CapturePipelineConfig {
 }
 
 struct CapturePipeline {
+    #[cfg(target_os = "macos")]
+    encodeWatch: EncodeWatch,
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
     pendingFrames: Arc<AtomicUsize>,
@@ -218,6 +237,8 @@ impl CapturePipeline {
         let (cursorTx, cursorRx) = mpsc::channel::<CursorUpdate>();
         let (eventTx, eventRx) = mpsc::channel::<CaptureError>();
 
+        #[cfg(target_os = "macos")]
+        let encodeWatch = Arc::clone(&config.encodeWatch);
         let stopThread = Arc::clone(&stopFlag);
         let keyframeThread = Arc::clone(&forceKeyframe);
         let pendingThread = Arc::clone(&pendingFrames);
@@ -248,6 +269,8 @@ impl CapturePipeline {
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            encodeWatch,
             stopFlag,
             forceKeyframe,
             pendingFrames,
@@ -256,6 +279,17 @@ impl CapturePipeline {
             eventRx,
             joinHandle: Some(handle),
         })
+    }
+
+    fn encodeTimedOut(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.encodeWatch.lock().map_or(true, |since| {
+                since.is_some_and(|at| at.elapsed() >= Duration::from_secs(1))
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        { false }
     }
 
     fn requestKeyframe(&self) {
@@ -279,6 +313,17 @@ impl CapturePipeline {
         // 丢弃接收端以立即解除采集线程在发送关键帧时的阻塞等待。
         let _ = self.frameRx.take();
         if let Some(handle) = self.joinHandle.take() {
+            #[cfg(target_os = "macos")]
+            {
+                // 隐藏参数工作进程随后会退出，避免在异常驱动上无限等待 join。
+                let stopping = Instant::now();
+                while !handle.is_finished() {
+                    if self.encodeTimedOut() || stopping.elapsed() >= Duration::from_millis(150) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
             let _ = handle.join();
         }
     }
@@ -430,11 +475,15 @@ fn runCaptureEncodeLoop(
     let mut hasPendingRawFrame = false;
     let mut delayedPollRemaining: u8 = 0;
     let mut pendingCapturedAt = sessionStart;
+    let mut refinements = 0u8;
     let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
-        let pollTimeout = if !hasPendingRawFrame {
+        let pollTimeout = if encoder.queuedFrames() > 0 {
+            // 在途帧已满时仍读取最新表面，避免忙等或积压旧画面。
+            Duration::from_millis(2)
+        } else if !hasPendingRawFrame {
             if delayedPollRemaining > 0 {
                 Duration::from_millis(4)
             } else {
@@ -472,6 +521,9 @@ fn runCaptureEncodeLoop(
             {
                 consecutiveCaptureErrors = 0;
                 // 保留最新原始帧，静止时也可响应关键帧请求。
+                if cfg!(target_os = "macos") && fps > 5 {
+                    refinements = 3;
+                }
                 pendingCapturedAt = frame.capturedAt;
                 lastFrame = Some(frame);
                 hasPendingRawFrame = true;
@@ -479,6 +531,10 @@ fn runCaptureEncodeLoop(
             other => {
                 // 重建前立即停用旧坐标和已排队的旧帧。空轮询不能清除连续失败次数。
                 info.active.store(false, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
                 consecutiveCaptureErrors += 1;
                 if consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
                     let _ = eventTx.send(CaptureError {
@@ -492,6 +548,7 @@ fn runCaptureEncodeLoop(
                 }
                 hasPendingRawFrame = false;
                 lastFrame = None;
+                refinements = 0;
                 drop(encoder);
                 drop(capturer);
                 match reopenCaptureAndEncoder(displayId.as_deref(), fps, config.bitrateBps, &stopFlag) {
@@ -519,7 +576,7 @@ fn runCaptureEncodeLoop(
             break;
         }
 
-        if delayedPollRemaining > 0 {
+        if delayedPollRemaining > 0 || encoder.queuedFrames() > 0 {
             let mut stopLoop = false;
             for _ in 0..2 {
                 match encoder.pollPendingOutput() {
@@ -527,10 +584,18 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = true;
                         delayedPollRemaining = delayedPollRemaining.min(4);
+                        // macOS 的回调带有本会话的原始提交时间，不把排队时间算作采集时间。
+                        let capturedAt = if cfg!(target_os = "macos") {
+                            sessionStart.checked_add(Duration::from_micros(encoded.timestampUs))
+                                .unwrap_or_else(Instant::now)
+                        } else {
+                            Instant::now()
+                        };
                         let item = OutgoingVideoFrame {
                             encoded,
-                            capturedAt: Instant::now(),
-                            capturedSystemTime: SystemTime::now(),
+                            capturedAt,
+                            capturedSystemTime: SystemTime::now().checked_sub(capturedAt.elapsed())
+                                .unwrap_or_else(SystemTime::now),
                             info: Arc::clone(&info),
                         };
                         if !sendFrameLowLatency(
@@ -570,8 +635,21 @@ fn runCaptureEncodeLoop(
             }
         }
 
-        let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (!sentFirstFrame && hasPendingRawFrame);
-        if !hasPendingRawFrame && !wantKeyframe {
+        #[cfg(target_os = "macos")]
+        {
+            *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = encoder.oldestSubmission();
+        }
+        // 首个 IDR 确认前不提交依赖它的普通帧，避免 P 帧清除关键帧失败计数。
+        if encoder.queuedFrames() >= 2 || (!sentFirstFrame && encoder.queuedFrames() > 0) {
+            continue;
+        }
+        let needFirst = !sentFirstFrame && encoder.queuedFrames() == 0;
+        let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (needFirst && hasPendingRawFrame);
+        // 复用缓存的原始表面补普通帧，给滚动停止后的文字一次逐步变清晰的机会。
+        let refine = !hasPendingRawFrame && !wantKeyframe && refinements > 0
+            && encoder.queuedFrames() == 0
+            && lastEncodeAt.is_some_and(|at| at.elapsed() >= Duration::from_millis(200));
+        if !hasPendingRawFrame && !wantKeyframe && !refine {
             continue;
         }
         if !wantKeyframe {
@@ -580,7 +658,9 @@ fn runCaptureEncodeLoop(
             if pendingFrames.load(Ordering::Acquire) >= 1 {
                 continue;
             }
-            if let Some(prevAt) = lastEncodeAt
+            // ScreenCaptureKit 已按 60 Hz 采样，再做同频门控会把轻微抖动放大成掉帧。
+            if !(cfg!(target_os = "macos") && fps >= 60)
+                && let Some(prevAt) = lastEncodeAt
                 && prevAt.elapsed() < minFrameInterval
             {
                 continue;
@@ -595,7 +675,10 @@ fn runCaptureEncodeLoop(
         }
 
         let wasForceKeyframe = forceKeyframe.swap(false, Ordering::AcqRel);
-        let encodeKeyframe = wasForceKeyframe || !sentFirstFrame;
+        let encodeKeyframe = wasForceKeyframe || needFirst;
+        if refine {
+            refinements -= 1;
+        }
         let capturedAt = if hasPendingRawFrame {
             pendingCapturedAt
         } else {
@@ -609,6 +692,11 @@ fn runCaptureEncodeLoop(
         hasPendingRawFrame = false;
         let encodeStart = Instant::now();
 
+        #[cfg(target_os = "macos")]
+        {
+            *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(encoder.oldestSubmission().unwrap_or(encodeStart));
+        }
         match encoder.encodeFrame(cached, timestampUs, encodeKeyframe) {
             Ok(Some(encoded)) => {
                 consecutiveEncodeErrors = 0;
@@ -636,6 +724,10 @@ fn runCaptureEncodeLoop(
             }
             Ok(None) => {
                 lastEncodeAt = Some(encodeStart);
+                if encoder.queuedFrames() > 0 {
+                    // VT 已接收帧，后续在 pollPendingOutput 收取，避免重复请求 IDR。
+                    continue;
+                }
                 if cfg!(target_os = "linux") {
                     // 软件编码器为控制码率跳过本帧；静止后也要在下一帧间隔重试最新画面。
                     hasPendingRawFrame = true;
@@ -803,6 +895,7 @@ impl WorkerState {
     fn canAcceptInput(&self) -> bool {
         self.pinVerified
             && self.controlReadySent
+            && !self.pipeline.as_ref().is_some_and(CapturePipeline::encodeTimedOut)
             && self.mediaInfo.as_ref().is_some_and(|info| info.active.load(Ordering::Acquire))
             && self.session.isConnected()
             && self.sessionMode == SessionMode::Control
@@ -815,6 +908,8 @@ impl WorkerState {
             return;
         }
         match CapturePipeline::start(CapturePipelineConfig {
+            #[cfg(target_os = "macos")]
+            encodeWatch: Default::default(),
             displayId: self.displayId.clone(),
             maxFps: self.maxFps,
             bitrateBps: self.bitrateBps,
@@ -1389,9 +1484,17 @@ impl WorkerState {
             self.inputInjector.releaseAll();
             self.mediaInfo = None;
         }
-        let Some(CaptureError { code, message }) = self.pipeline.as_ref()
-            .and_then(|pipe| pipe.eventRx.try_recv().ok())
-        else {
+        let Some(pipe) = self.pipeline.as_ref() else { return false };
+        let CaptureError { code, message } = if pipe.encodeTimedOut() {
+            self.inputInjector.releaseAll();
+            self.mediaInfo = None;
+            CaptureError {
+                code: "encode_failed".into(),
+                message: "视频编码无响应，已停止远程控制".into(),
+            }
+        } else if let Ok(error) = pipe.eventRx.try_recv() {
+            error
+        } else {
             return false;
         };
         if self.session.isControlOpen() {

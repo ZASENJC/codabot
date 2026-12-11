@@ -7,8 +7,13 @@ use objc2_core_foundation::{
 use objc2_core_media::{
     CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
 };
+use objc2_core_video::{
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_sRGB,
+    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+};
 use objc2_video_toolbox::*;
 use std::{
+    collections::VecDeque,
     ptr::{self, NonNull},
     sync::mpsc,
     time::{Duration, Instant},
@@ -52,7 +57,16 @@ pub fn probeHardwareH264() -> EncoderProbeInfo {
     }
 }
 
+struct Submission {
+    started: Instant,
+    timestampUs: u64,
+    key: bool,
+    flushed: bool,
+    result: mpsc::Receiver<Result<Option<EncodedFrame>, String>>,
+}
+
 struct VideoToolbox {
+    pending: VecDeque<Submission>,
     session: CFRetained<VTCompressionSession>,
     config: EncoderConfig,
     hardware: bool,
@@ -91,6 +105,7 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
         }
         let session = CFRetained::from_raw(NonNull::new(raw).ok_or("未创建 VideoToolbox 会话")?);
         let encoder = VideoToolbox {
+            pending: VecDeque::with_capacity(2),
             session,
             config: config.clone(),
             hardware,
@@ -120,6 +135,30 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
             kVTCompressionPropertyKey_ExpectedFrameRate,
             &CFNumber::new_i32(config.fps as i32),
         )?;
+        // EnableLowLatencyRateControl 限定 High Profile。保留 WebRTC Baseline，通过
+        // 实时模式、禁止重排和限制前瞻降低等待。不同硬件可选属性的支持度不同。
+        if config.lowLatency {
+            let _ = set(
+                kVTCompressionPropertyKey_MaxFrameDelayCount,
+                &CFNumber::new_i32(1),
+            );
+        }
+        let burstBytes = CFNumber::new_i64(i64::from(config.bitrateBps) * 5 / 16);
+        let seconds = CFNumber::new_f64(1.0);
+        let limits = CFArray::<CFNumber>::from_objects(&[&burstBytes, &seconds]);
+        let _ = set(kVTCompressionPropertyKey_DataRateLimits, &limits);
+        let _ = set(
+            kVTCompressionPropertyKey_ColorPrimaries,
+            kCVImageBufferColorPrimaries_ITU_R_709_2,
+        );
+        let _ = set(
+            kVTCompressionPropertyKey_TransferFunction,
+            kCVImageBufferTransferFunction_sRGB,
+        );
+        let _ = set(
+            kVTCompressionPropertyKey_YCbCrMatrix,
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        );
         if encoder.session.prepare_to_encode_frames() != 0 {
             return Err("VideoToolbox 编码器未就绪".into());
         }
@@ -210,6 +249,52 @@ impl VideoEncoder for VideoToolbox {
     fn requestKeyframe(&mut self) {
         self.force = true;
     }
+    fn queuedFrames(&self) -> usize {
+        self.pending.len()
+    }
+
+    fn oldestSubmission(&self) -> Option<Instant> {
+        self.pending.front().map(|frame| frame.started)
+    }
+
+    fn pollPendingOutput(&mut self) -> Result<Option<EncodedFrame>, String> {
+        // 分帧接收，回调即使乱序完成也按提交顺序输出，保留 P 帧参考链。
+        let Some(front) = self.pending.front_mut() else {
+            return Ok(None);
+        };
+        let result = match front.result.try_recv() {
+            Ok(output) => output,
+            Err(mpsc::TryRecvError::Disconnected) => Err("VideoToolbox 回调已断开".into()),
+            Err(mpsc::TryRecvError::Empty) => {
+                // 静止桌面没有下一帧推动 VT 输出，只在尾帧滞留时要求排空。
+                let flushAfter = Duration::from_millis(if front.key { 8 } else { 40 });
+                if !front.flushed && front.started.elapsed() >= flushAfter {
+                    front.flushed = true;
+                    let status = unsafe {
+                        self.session
+                            .complete_frames(CMTime::new(front.timestampUs as i64, 1_000_000))
+                    };
+                    if status != 0 {
+                        self.pending.pop_front();
+                        return Err(format!("VideoToolbox 排空尾帧失败（{status}）"));
+                    }
+                    return Ok(None);
+                }
+                if front.started.elapsed() < Duration::from_secs(1) {
+                    return Ok(None);
+                }
+                Err("VideoToolbox 编码超时".into())
+            }
+        };
+        let key = front.key;
+        self.pending.pop_front();
+        let output = result?;
+        if key && !output.as_ref().is_some_and(|frame| frame.isKeyframe) {
+            return Err("VideoToolbox 未输出请求的关键帧".into());
+        }
+        Ok(output)
+    }
+
     fn encodeFrame(
         &mut self,
         frame: &CapturedFrame,
@@ -219,44 +304,55 @@ impl VideoEncoder for VideoToolbox {
         let started = Instant::now();
         let (tx, rx) = mpsc::sync_channel(1);
         let handler = RcBlock::new(
-            move |status: i32, _flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
-                let result = if status == 0 {
-                    unsafe { sample.as_ref() }.and_then(annexB)
+            move |status: i32, flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
+                let result = if status != 0 {
+                    Err(format!("VideoToolbox 编码失败（{status}）"))
+                } else if flags.contains(VTEncodeInfoFlags::FrameDropped) {
+                    Ok(None)
                 } else {
-                    None
+                    unsafe { sample.as_ref() }
+                        .and_then(annexB)
+                        .map(|(data, isKeyframe)| {
+                            Some(EncodedFrame {
+                                data,
+                                isKeyframe,
+                                timestampUs,
+                                encodeDurationUs: started.elapsed().as_micros() as u64,
+                            })
+                        })
+                        .ok_or_else(|| "VideoToolbox 未返回有效 H.264 视频帧".into())
                 };
                 let _ = tx.try_send(result);
             },
         );
         let key = forceKeyframe || self.force;
         unsafe {
-            let options = CFDictionary::from_slices(
-                &[kVTEncodeFrameOptionKey_ForceKeyFrame],
-                &[CFBoolean::new(true)],
-            );
-            let pts = CMTime::new(timestampUs as i64, 1_000_000);
+            let options = key.then(|| {
+                CFDictionary::from_slices(
+                    &[kVTEncodeFrameOptionKey_ForceKeyFrame],
+                    &[CFBoolean::new(true)],
+                )
+            });
             let status = self.session.encode_frame_with_output_handler(
                 &frame.pixelBuffer,
-                pts,
+                CMTime::new(timestampUs as i64, 1_000_000),
                 CMTime::new(1, self.config.fps as i32),
-                key.then(|| options.cast_unchecked()),
+                options.as_ref().map(|options| options.cast_unchecked()),
                 ptr::null_mut(),
                 RcBlock::as_ptr(&handler),
             );
-            if status != 0 || self.session.complete_frames(pts) != 0 {
-                return Err("VideoToolbox 提交视频帧失败".into());
+            if status != 0 {
+                return Err(format!("VideoToolbox 提交视频帧失败（{status}）"));
             }
         }
-        let (data, isKeyframe) = rx
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(|_| "VideoToolbox 编码超时")?
-            .ok_or("VideoToolbox 未返回有效 H.264 视频帧")?;
         self.force = false;
-        Ok(Some(EncodedFrame {
-            data,
-            isKeyframe,
-            encodeDurationUs: started.elapsed().as_micros() as u64,
+        self.pending.push_back(Submission {
+            started,
             timestampUs,
-        }))
+            key,
+            flushed: false,
+            result: rx,
+        });
+        Ok(None)
     }
 }

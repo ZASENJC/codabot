@@ -44,6 +44,12 @@ pub trait VideoEncoder {
         timestampUs: u64,
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String>;
+    /// 异步提交后仍在等待回调的帧数，采集线程据此限制在途帧并持续收取尾帧。
+    fn queuedFrames(&self) -> usize {
+        0
+    }
+    #[cfg(target_os = "macos")]
+    fn oldestSubmission(&self) -> Option<std::time::Instant>;
     fn pollPendingOutput(&mut self) -> Result<Option<EncodedFrame>, String> {
         Ok(None)
     }
