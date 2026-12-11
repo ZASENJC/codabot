@@ -625,11 +625,13 @@ async fn executeInner(
             let docId = reqArg(args, "docId")?;
             let holderId = ctx.callerActor();
             if argStr(args, "action") == Some("release") {
-                ctx.adapter.releaseDocLock(&wsId, docId, &holderId, cancel).await?;
-                return Ok(json!({ "released": true, "docId": docId }));
+                let acquiredAt = reqI64(args, "acquiredAt")?;
+                let released = ctx.adapter.releaseDocLock(&wsId, docId, &holderId, acquiredAt, cancel).await?;
+                return Ok(json!({ "released": released, "docId": docId }));
             }
             let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(120);
-            let lock = ctx.adapter.acquireDocLock(&wsId, docId, &holderId, &ctx.callerLabel(), ttl, cancel).await?;
+            let acquiredAt = args.get("acquiredAt").map(|_| reqI64(args, "acquiredAt")).transpose()?;
+            let lock = ctx.adapter.acquireDocLock(&wsId, docId, &holderId, &ctx.callerLabel(), ttl, false, acquiredAt, cancel).await?;
             Ok(serde_json::to_value(lock)?)
         }
         "workspaceDocVerify" => {
@@ -693,7 +695,7 @@ async fn executeInner(
                 cancel,
             )
             .await?;
-            Ok(serde_json::to_value(ctx.adapter.restoreDocRevision(&wsId, docId, targetRevision, expectedRevision, cancel).await?)?)
+            Ok(serde_json::to_value(ctx.adapter.restoreDocRevision(&wsId, docId, &json!(targetRevision), expectedRevision, cancel).await?)?)
         }
         "workspaceDocShare" => {
             let wsId = resolveWorkspaceId(ctx, args)?;

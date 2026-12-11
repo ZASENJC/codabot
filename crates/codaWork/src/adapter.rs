@@ -900,10 +900,15 @@ impl WorkspaceAdapter {
         &self,
         workspaceId: &str,
         docId: &str,
-        targetRevision: i64,
+        targetRevision: &Value,
         expectedRevision: i64,
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
+        let targetField = match targetRevision {
+            Value::String(id) if !id.trim().is_empty() => "revisionId",
+            Value::Number(rev) if rev.as_i64().is_some_and(|n| n > 0) => "targetRevision",
+            _ => return Err(WorkError::bad("请提供历史快照 ID 或正整数版本号")),
+        };
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => {
                 local.restoreDocRevision(docId, targetRevision, expectedRevision, None)
@@ -914,7 +919,7 @@ impl WorkspaceAdapter {
                     &self.vault,
                     workspaceId,
                     docId,
-                    &json!({ "targetRevision": targetRevision, "expectedRevision": expectedRevision }),
+                    &json!({ (targetField): targetRevision, "expectedRevision": expectedRevision }),
                     cancel,
                 )
                 .await
@@ -922,6 +927,7 @@ impl WorkspaceAdapter {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn acquireDocLock(
         &self,
         workspaceId: &str,
@@ -929,11 +935,13 @@ impl WorkspaceAdapter {
         holderId: &str,
         holderName: &str,
         ttlSeconds: i64,
+        force: bool,
+        acquiredAt: Option<i64>,
         cancel: &CancellationToken,
     ) -> WorkResult<DocLockRecord> {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => {
-                local.acquireDocLock(docId, holderId, holderName, ttlSeconds)
+                local.acquireDocLock(docId, holderId, holderName, ttlSeconds, force, acquiredAt)
             }
             WorkspaceTarget::Remote(_) => self
                 .remote
@@ -941,7 +949,7 @@ impl WorkspaceAdapter {
                     &self.vault,
                     workspaceId,
                     docId,
-                    &json!({ "ttlSeconds": ttlSeconds }),
+                    &json!({ "ttlSeconds": ttlSeconds, "force": force, "acquiredAt": acquiredAt }),
                     cancel,
                 )
                 .await,
@@ -953,13 +961,14 @@ impl WorkspaceAdapter {
         workspaceId: &str,
         docId: &str,
         holderId: &str,
+        acquiredAt: i64,
         cancel: &CancellationToken,
-    ) -> WorkResult<()> {
+    ) -> WorkResult<bool> {
         match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.releaseDocLock(docId, holderId),
+            WorkspaceTarget::Local(local) => local.releaseDocLock(docId, holderId, acquiredAt),
             WorkspaceTarget::Remote(_) => {
                 self.remote
-                    .releaseDocLock(&self.vault, workspaceId, docId, cancel)
+                    .releaseDocLock(&self.vault, workspaceId, docId, acquiredAt, cancel)
                     .await
             }
         }

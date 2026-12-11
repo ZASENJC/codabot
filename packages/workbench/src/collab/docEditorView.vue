@@ -108,12 +108,12 @@
               <icon-code :size="15" aria-hidden="true" />
               <span>{{ sourceMode ? "富文本" : "Markdown" }}</span>
             </actionButton>
-            <actionButton variant="secondary" size="medium" @click="exitEditMode">退出</actionButton>
+            <actionButton variant="secondary" size="medium" :disabled="saving || restoring" @click="exitEditMode">退出</actionButton>
             <actionButton
               variant="ink"
               size="medium"
               :loading="saving"
-              :disabled="!draftTitle.trim()"
+              :disabled="restoring || !draftTitle.trim()"
               @click="saveCurrent">
               <icon-device-floppy :size="15" aria-hidden="true" />
               <span>保存</span>
@@ -295,6 +295,7 @@
                 variant="ink"
                 size="small"
                 :loading="restoring"
+                :disabled="saving"
                 @click="restoreSelectedRevision">
                 <icon-restore :size="14" aria-hidden="true" />
                 <span>恢复为此版本</span>
@@ -489,7 +490,6 @@ const emit = defineEmits<{
   openTodo: [todoId: string];
   openDoc: [docId: string];
   createFirstDoc: [];
-  dirtyChange: [dirty: boolean];
 }>();
 
 const { confirmDialog, toast, writeClipboardText, pane, components: { actionButton } } = useHost();
@@ -505,7 +505,7 @@ const draftTitle = ref("");
 const draftMd = ref("");
 const saving = ref(false);
 const locking = ref(false);
-const holdingLock = ref(false);
+const heldLock = ref<WorkspaceDocLock | null>(null);
 let lockRenewalTimer: ReturnType<typeof setInterval> | undefined;
 
 const conflictModalVisible = ref(false);
@@ -534,16 +534,22 @@ const imageInputRef = ref<HTMLInputElement>();
 const editor = shallowRef<Editor>();
 
 const canWrite = computed(() => !props.readOnly && props.role !== "viewer");
+let editSeq = 0;
+const richDirty = ref(false);
+watch([draftTitle, draftMd], () => { editSeq++; }, { flush: "sync" });
 const isDirty = computed(() => {
   if (!doc.value || !isEditing.value) return false;
-  return draftTitle.value !== doc.value.title || draftMd.value !== doc.value.contentMd;
+  return richDirty.value || draftTitle.value !== doc.value.title || draftMd.value !== doc.value.contentMd;
 });
 
-watch(isDirty, val => emit("dirtyChange", val), { immediate: true });
+function hasUnsavedChanges() {
+  // 例如发出 V2 后又改回原版，此时与旧基线相同，V2 回执后却仍需再保存。
+  return isDirty.value || saving.value || conflictModalVisible.value;
+}
 
 const foreignLock = computed<WorkspaceDocLock | null>(() => {
   const lock = doc.value?.lock;
-  if (!lock || holdingLock.value) return null;
+  if (!lock || heldLock.value) return null;
   if (lock.expiresAt && lock.expiresAt < Date.now()) return null;
   return lock;
 });
@@ -662,6 +668,9 @@ function rebuildEditor() {
     },
     onUpdate({ editor: current }) {
       if (sourceMode.value) return;
+      // 仅修改富文本格式时，序列化出的 Markdown 也可能完全相同。
+      editSeq++;
+      richDirty.value = true;
       try {
         draftMd.value = current.markdown?.serialize(current.getJSON()) ?? current.getText();
       } catch {
@@ -673,8 +682,10 @@ function rebuildEditor() {
 
 watch([isEditing, sourceMode], () => rebuildEditor());
 
+let disposed = false;
 async function loadDocument(targetDocId?: string) {
   await releaseLockIfHeld();
+  if (disposed) return;
   isEditing.value = false;
   sourceMode.value = false;
   slashOpen.value = false;
@@ -686,6 +697,7 @@ async function loadDocument(targetDocId?: string) {
   loading.value = true;
   try {
     const res = await getDoc({ workspaceId: props.workspaceId, docId: targetDocId });
+    if (disposed) return;
     doc.value = res.doc;
     draftTitle.value = res.doc.title;
     draftMd.value = res.doc.contentMd;
@@ -701,6 +713,8 @@ watch(() => [props.workspaceId, props.docId] as const, ([, id]) => {
 }, { immediate: true });
 
 async function reloadDoc() {
+  if (loading.value || locking.value) return;
+  if (hasUnsavedChanges() || restoring.value) return toast.warning("请先保存当前修改或退出编辑");
   if (doc.value) await loadDocument(doc.value.id);
 }
 
@@ -711,51 +725,57 @@ function stopRenewalTimer() {
   }
 }
 
-async function releaseLockIfHeld() {
+function releaseLockIfHeld() {
   stopRenewalTimer();
-  const currentId = doc.value?.id;
-  if (!holdingLock.value || !currentId) {
-    holdingLock.value = false;
-    return;
-  }
-  holdingLock.value = false;
-  if (props.workspaceMode === "online") {
-    try {
-      await unlockDoc({ workspaceId: props.workspaceId, docId: currentId });
-    } catch {
-      // 锁释放失败不阻断退出流程。
-    }
+  const lock = heldLock.value;
+  heldLock.value = null;
+  if (!lock) return;
+  if (doc.value?.lock?.acquiredAt === lock.acquiredAt) doc.value.lock = null;
+  return releaseLock(lock);
+}
+
+async function releaseLock({ docId, acquiredAt }: WorkspaceDocLock) {
+  try {
+    await unlockDoc({ workspaceId: props.workspaceId, docId, acquiredAt });
+  } catch {
+    // 锁释放失败不阻断退出流程。
   }
 }
 
-function startLockRenewal(docId: string) {
+function startLockRenewal({ docId, acquiredAt }: WorkspaceDocLock) {
   stopRenewalTimer();
-  if (props.workspaceMode !== "online") return;
   lockRenewalTimer = setInterval(() => {
-    if (!holdingLock.value || doc.value?.id !== docId) return;
-    void lockDoc({ workspaceId: props.workspaceId, docId }).catch(() => {});
+    if (heldLock.value?.acquiredAt !== acquiredAt || doc.value?.id !== docId) return;
+    void lockDoc({ workspaceId: props.workspaceId, docId, acquiredAt }).then(({ lock }) => {
+      if (heldLock.value?.acquiredAt === acquiredAt) heldLock.value = lock;
+    }).catch(() => {
+      if (disposed || heldLock.value?.acquiredAt !== acquiredAt) return;
+      stopRenewalTimer();
+      toast.warning("未能续期编辑锁。草稿仍保留，保存时将核对版本。请确认网络与协作服务版本。");
+    });
   }, 25_000);
 }
 
 async function enterEditMode(force = false) {
-  if (!doc.value || !canWrite.value || locking.value) return;
+  if (disposed || !doc.value || !canWrite.value || loading.value || locking.value || isEditing.value || restoring.value) return;
   const targetId = doc.value.id;
   locking.value = true;
   try {
     // 刷新最新文档以避免在旧快照上开始编辑。
     const latestRes = await getDoc({ workspaceId: props.workspaceId, docId: targetId });
+    if (disposed) return;
     doc.value = latestRes.doc;
     draftTitle.value = latestRes.doc.title;
     draftMd.value = latestRes.doc.contentMd;
 
     if (props.workspaceMode === "online") {
       const { lock } = await lockDoc({ workspaceId: props.workspaceId, docId: targetId, ...(force ? { force: true } : {}) });
+      if (disposed) return releaseLock(lock);
       doc.value = { ...doc.value, lock };
-      holdingLock.value = true;
-      startLockRenewal(targetId);
-    } else {
-      holdingLock.value = true;
+      heldLock.value = lock;
+      startLockRenewal(lock);
     }
+    richDirty.value = false;
     isEditing.value = true;
   } catch (err) {
     toast.error(formatWorkspaceError(err, "无法进入编辑状态，可能被其他成员锁定"));
@@ -773,16 +793,22 @@ async function forceTakeoverLock() {
   if (ok) await enterEditMode(true);
 }
 
-async function exitEditMode() {
-  if (isDirty.value) {
-    const leave = await confirmDialog.confirm("当前文档尚有未保存改动，是否放弃改动并退出编辑？", "放弃未保存修改", {
+async function confirmDiscardIfDirty() {
+  const seq = editSeq;
+  if (hasUnsavedChanges()) {
+    const leave = await confirmDialog.confirm("当前文档有未保存的改动，是否放弃修改并继续？", "放弃未保存修改", {
       confirmButtonText: "放弃修改",
       cancelButtonText: "继续编辑",
       type: "warning",
     }).then(() => true, () => false);
-    if (!leave) return;
+    if (!leave) return false;
   }
-  await releaseLockIfHeld();
+  return !disposed && seq === editSeq;
+}
+
+async function exitEditMode() {
+  if (!await confirmDiscardIfDirty() || saving.value || restoring.value) return;
+  void releaseLockIfHeld();
   isEditing.value = false;
   sourceMode.value = false;
   slashOpen.value = false;
@@ -793,8 +819,37 @@ async function exitEditMode() {
   }
 }
 
+// 请求在途时仍允许输入。只推进已保存基线，不用旧回执覆盖后续编辑。
+function captureDraft() {
+  const seq = editSeq;
+  const current = doc.value;
+  return (saved: WorkspaceDocument) => {
+    if (disposed || current !== doc.value || saved.id !== current?.id) return false;
+    const unchanged = seq === editSeq;
+    doc.value = saved;
+    if (unchanged) {
+      richDirty.value = false;
+      draftTitle.value = saved.title;
+      draftMd.value = saved.contentMd;
+    }
+    emit("updated", saved);
+    if (!unchanged) toast.info(`已保存 v${saved.revision}，后续修改仍在草稿中，请再次保存`);
+    return unchanged;
+  };
+}
+
+function latestConflict(err: unknown) {
+  if (!isCasConflictError<WorkspaceDocument>(err)) return null;
+  const latest = err.latest;
+  if (!latest || !doc.value || latest.id !== doc.value.id || latest.spaceId !== doc.value.spaceId
+      || !Number.isSafeInteger(latest.revision) || latest.revision < 1
+      || typeof latest.title !== "string" || typeof latest.contentMd !== "string") return null;
+  return latest;
+}
+
 async function saveCurrent(): Promise<boolean> {
-  if (!doc.value || !canWrite.value || saving.value || !draftTitle.value.trim()) return false;
+  if (!doc.value || !isEditing.value || !canWrite.value || saving.value || restoring.value || conflictModalVisible.value || !draftTitle.value.trim()) return false;
+  const accept = captureDraft();
   saving.value = true;
   try {
     const { doc: saved } = await saveDoc({
@@ -803,17 +858,16 @@ async function saveCurrent(): Promise<boolean> {
       expectedRevision: doc.value.revision,
       title: draftTitle.value.trim(),
       contentMd: draftMd.value,
-      contentJson: editor.value ? (editor.value.getJSON() as Record<string, unknown>) : doc.value.contentJson ?? null,
+      contentJson: editor.value ? (editor.value.getJSON() as Record<string, unknown>) : {},
     });
-    doc.value = saved;
-    draftTitle.value = saved.title;
-    draftMd.value = saved.contentMd;
-    emit("updated", saved);
+    if (!accept(saved)) return false;
     toast.success(`已保存（v${saved.revision}）`);
     return true;
   } catch (err) {
-    if (isCasConflictError<WorkspaceDocument>(err)) {
-      conflictLatest.value = err.latest;
+    if (disposed) return false;
+    const latest = latestConflict(err);
+    if (latest) {
+      conflictLatest.value = latest;
       conflictModalVisible.value = true;
       return false;
     }
@@ -825,8 +879,9 @@ async function saveCurrent(): Promise<boolean> {
 }
 
 async function handleConflictResolve(payload: { action: "merge" | "saveCopy" | "loadRemote"; title?: string; contentMd?: string }) {
-  if (!doc.value || !conflictLatest.value) return;
+  if (!doc.value || !conflictLatest.value || saving.value || restoring.value) return;
   if (payload.action === "loadRemote") {
+    richDirty.value = false;
     doc.value = conflictLatest.value;
     draftTitle.value = conflictLatest.value.title;
     draftMd.value = conflictLatest.value.contentMd;
@@ -848,30 +903,34 @@ async function handleConflictResolve(payload: { action: "merge" | "saveCopy" | "
         title: `${payload.title || draftTitle.value} (冲突副本)`,
         contentMd: payload.contentMd ?? draftMd.value,
       });
+      if (disposed) return;
       conflictModalVisible.value = false;
       conflictLatest.value = null;
+      saving.value = false;
       emit("created", copyDoc);
       toast.success(`已另存为新文档「${copyDoc.title}」`);
       return;
     }
+    const accept = captureDraft();
     const { doc: mergedDoc } = await saveDoc({
       workspaceId: props.workspaceId,
       docId: doc.value.id,
       expectedRevision: conflictLatest.value.revision,
       title: payload.title || draftTitle.value,
       contentMd: payload.contentMd ?? draftMd.value,
+      contentJson: {},
     });
-    doc.value = mergedDoc;
-    draftTitle.value = mergedDoc.title;
-    draftMd.value = mergedDoc.contentMd;
     conflictModalVisible.value = false;
     conflictLatest.value = null;
+    if (!accept(mergedDoc)) return;
     rebuildEditor();
-    emit("updated", mergedDoc);
     toast.success(`已合并保存为 v${mergedDoc.revision}`);
   } catch (err) {
-    if (isCasConflictError<WorkspaceDocument>(err)) {
-      conflictLatest.value = err.latest;
+    if (disposed) return;
+    const latest = latestConflict(err);
+    if (latest) {
+      conflictLatest.value = latest;
+      toast.warning("远端再次更新，已保留合并稿，请核对最新版本后再保存");
     } else {
       toast.error(formatWorkspaceError(err, "冲突处理失败"));
     }
@@ -881,16 +940,17 @@ async function handleConflictResolve(payload: { action: "merge" | "saveCopy" | "
 }
 
 async function confirmDeleteDoc() {
-  if (!doc.value || !canWrite.value) return;
+  if (!doc.value || !canWrite.value || saving.value || restoring.value || locking.value || loading.value) return;
+  if (isEditing.value) return toast.warning("请先退出编辑，再删除文档");
   const target = doc.value;
   const ok = await confirmDialog.confirm(`确定删除文档「${target.title}」吗？`, "删除文档", {
     confirmButtonText: "确认删除",
     cancelButtonText: "取消",
     type: "warning",
   }).then(() => true, () => false);
-  if (!ok) return;
+  if (!ok || disposed || isEditing.value || locking.value || doc.value !== target) return;
+  loading.value = true;
   try {
-    await releaseLockIfHeld();
     await deleteDoc({
       workspaceId: props.workspaceId,
       docId: target.id,
@@ -900,6 +960,8 @@ async function confirmDeleteDoc() {
     emit("deleted", target.id);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "删除文档失败"));
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -950,7 +1012,8 @@ async function onImageFilePicked(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || !doc.value) return;
+  if (!file || !doc.value || !isEditing.value) return;
+  const selectedEditor = editor.value;
   try {
     const dataBase64 = await fileToBase64(file);
     const { attachment } = await uploadAttachment({
@@ -962,6 +1025,7 @@ async function onImageFilePicked(event: Event) {
       mime: file.type || "image/png",
       dataBase64,
     });
+    if (disposed || !isEditing.value || selectedEditor !== editor.value) return;
     const url = attachmentReadUrl(props.workspaceId, attachment.id);
     if (sourceMode.value || !editor.value) {
       draftMd.value = `${draftMd.value.trimEnd()}\n\n![${attachment.fileName}](${url})\n`;
@@ -1053,7 +1117,12 @@ async function openHistory() {
 }
 
 async function restoreSelectedRevision() {
-  if (!doc.value || !selectedRevision.value || restoring.value) return;
+  if (!doc.value || !selectedRevision.value || !canWrite.value || restoring.value || locking.value || loading.value) return;
+  if (hasUnsavedChanges()) {
+    toast.warning("当前文档有未保存的修改。请先保存，或退出编辑放弃修改后再恢复历史版本。");
+    return;
+  }
+  const accept = captureDraft();
   restoring.value = true;
   try {
     const { doc: restored } = await restoreDocRevision({
@@ -1062,12 +1131,9 @@ async function restoreSelectedRevision() {
       revisionId: selectedRevision.value.id,
       expectedRevision: doc.value.revision,
     });
-    doc.value = restored;
-    draftTitle.value = restored.title;
-    draftMd.value = restored.contentMd;
     historyVisible.value = false;
+    if (!accept(restored)) return;
     rebuildEditor();
-    emit("updated", restored);
     toast.success(`已恢复为新版本 v${restored.revision}`);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "恢复版本失败"));
@@ -1104,9 +1170,12 @@ async function saveShareConfig() {
       expiresAt,
       noindex: shareForm.noindex,
     });
-    doc.value = updated;
+    if (disposed || !doc.value) return;
+    // 分享接口返回的全文可能已被其他窗口修改，不能借此跳过当前草稿的版本检查。
+    doc.value.publicConfig = updated.publicConfig;
+    doc.value.publicSlug = updated.publicSlug;
     shareVisible.value = false;
-    emit("updated", updated);
+    emit("updated", doc.value);
     toast.success(shareForm.enabled ? "已更新公开分享设置" : "已关闭公开分享");
   } catch (err) {
     toast.error(formatWorkspaceError(err, "保存分享配置失败"));
@@ -1148,13 +1217,15 @@ function onEditorKeydown(event: KeyboardEvent) {
 
 onMounted(() => window.addEventListener("keydown", onEditorKeydown));
 onBeforeUnmount(() => {
+  disposed = true;
   window.removeEventListener("keydown", onEditorKeydown);
   destroyEditor();
   void releaseLockIfHeld();
 });
 
 defineExpose({
-  hasUnsavedChanges: () => isDirty.value,
+  hasUnsavedChanges,
+  confirmDiscardIfDirty,
   saveCurrent,
 });
 </script>

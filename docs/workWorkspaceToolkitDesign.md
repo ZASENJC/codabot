@@ -67,7 +67,7 @@
 | `workspaceCacheSync` | 刷新在线空间的本机离线只读缓存 | write | read | local | | `/api/workspace/cache/sync` |
 | `workspaceDocDraft` | 新建文档 / 报告草稿（不可建 runbook） | write | docs | everywhere | | `/api/workspace/docs/create` |
 | `workspaceDocSave` | 按 `expectedRevision` CAS 保存；拒绝写 runbook（`W-D5`），变更说明带来源标签 | write | docs | local | | `/api/workspace/docs/save` |
-| `workspaceDocLock` | 获取 / 释放编辑软锁（30–600 秒），持有人为调用方 | write | docs | local | | `/api/workspace/docs/lock`、`/api/workspace/docs/unlock` |
+| `workspaceDocLock` | 获取 / 续期 / 释放编辑软锁（30–600 秒），持有人为调用方，续期和释放须带首次获取返回的 `acquiredAt` | write | docs | local | | `/api/workspace/docs/lock`、`/api/workspace/docs/unlock` |
 | `workspaceDocVerify` | 标记文档已核验 | write | docs | local | | `/api/workspace/docs/verify` |
 | `workspaceSpaceUpsert` | 新建或修改分区 | write | docs | local | | `/api/workspace/spaces/upsert` |
 | `workspaceKbPropose` | 提交运维提案（强制 pending + 密钥扫描；外部来源强制 `localMcp` 来源标注） | write | kb | everywhere | | `/api/workspace/kb/propose` |

@@ -291,10 +291,11 @@ static toolSpecs: LazyLock<Vec<WorkspaceToolSpec>> = LazyLock::new(|| {
                 "changeSummary": { "type": "string", "maxLength": 500 }
             }), &["docId", "expectedRevision"])),
         tool("workspaceDocLock", Write, Docs, Local, false,
-            "Acquire or release the soft edit lock on a document so teammates see it is being edited.",
+            "Acquire the soft edit lock on a document. Pass the returned acquiredAt to renew with acquire or to release.",
             schema(true, json!({
                 "docId": idField(),
                 "action": { "type": "string", "enum": ["acquire", "release"] },
+                "acquiredAt": { "type": "integer", "minimum": 1, "description": "Required to release or renew an existing lock" },
                 "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 600, "default": 120 }
             }), &["docId", "action"])),
         tool("workspaceDocVerify", Write, Docs, Local, false,
