@@ -25,7 +25,18 @@
         </button>
         <p v-if="section.block" class="acpModelBlock">
           <span>{{ section.block.reason }}</span>
-          <button v-if="section.block.action" type="button" class="acpModelLink" @click="emit('openSettings', section.block.action === 'login' ? 'account' : 'providers')">
+          <button
+            v-if="section.block.action === 'loginCodex'"
+            type="button"
+            class="acpModelLink"
+            @click="emit('loginCodex')">
+            使用 ChatGPT 登录
+          </button>
+          <button
+            v-else-if="section.block.action"
+            type="button"
+            class="acpModelLink"
+            @click="emit('openSettings', section.block.action === 'login' ? 'account' : 'providers')">
             {{ section.block.action === "login" ? "登录 Coda 账号" : "去设置添加" }}
           </button>
         </p>
@@ -38,13 +49,16 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { IconCheck } from "@tabler/icons-vue";
-import type { AcpConfigOption, AcpRouterStatus } from "@coda/contracts/harnessAcp";
+import type { AcpConfigOption, AcpRouterStatus, AcpVendor } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import { groupModelChoices, modelIconName, type ModelRow, type ModelSection } from "./acpModelChoices";
 
 const props = defineProps<{
   option: AcpConfigOption;
   router?: AcpRouterStatus;
+  vendor?: AcpVendor;
+  /** Codex 原生账号未登录时显示快捷登录引导。 */
+  codexLoginNeeded?: boolean;
   /** 正在让后端重算模型目录。 */
   refreshing?: boolean;
   ariaLabel: string;
@@ -55,13 +69,16 @@ const emit = defineEmits<{
   pick: [value: string];
   /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
   openSettings: [panel: "account" | "providers"];
+  loginCodex: [];
 }>();
 
 const {
   components: { modelIcon },
 } = useHost();
 
-const sections = computed(() => groupModelChoices(props.option, props.router));
+const sections = computed(() =>
+  groupModelChoices(props.option, props.router, props.vendor ?? "dsh", Boolean(props.codexLoginNeeded)),
+);
 
 // 自带模型按 `dsh` 的分组名分成几个分区，共用一个「DeepSeek Harness 自带」标题，只在第一个分区前显示。
 function showTitle(index: number): boolean {

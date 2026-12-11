@@ -1,13 +1,13 @@
-// Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，按供应商接入：官方 `agy acp` 与 DeepSeek Harness `dsh`）前后端共用契约，
+// Coda Harness 外部内核（`/api/harness/acp/*`，按供应商接入：官方 `agy acp`、DeepSeek Harness `dsh` 与本机 Codex `codex app-server`）前后端共用契约，
 // 与 `crates/codaHarness/src/acp/api.rs` 逐字段对应。
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-/** 外部 ACP 供应商：每个供应商一个后端中枢、一条事件流；所有 `/api/harness/acp/*` 请求用查询参数 `vendor` 选中枢，缺省 `agy`。 */
-export type AcpVendor = "agy" | "dsh";
+/** 外部内核供应商：每个供应商一个后端中枢、一条事件流；所有 `/api/harness/acp/*` 请求用查询参数 `vendor` 选中枢，缺省 `agy`。 */
+export type AcpVendor = "agy" | "dsh" | "codex";
 
-/** 中栏内核：内置 Coda、本机外部 ACP（`agy` / `dsh`，内核标识为 `acp:<供应商>`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "tui:claudeCode" | "tui:agy";
+/** 中栏内核：内置 Coda、本机外部内核（`agy` / `dsh` / `codex`，内核标识为 `acp:<供应商>`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "acp:codex" | "tui:claudeCode" | "tui:agy";
 
 /** 供应商能力：中栏据此显示或隐藏部件（回放、回合中追加输入、模式菜单、计划、提问表单、分叉、额度、认证）。 */
 export type AcpVendorFeatures = {
@@ -196,6 +196,12 @@ export type AcpSettingsUpdateRequest = {
 export type AcpAuthResponse = {
   ok: boolean;
   status: AcpStatusResponse;
+  /** 浏览器 OAuth 登录链接（Codex ChatGPT 登录由前端经宿主打开）。 */
+  authUrl?: string;
+  /** 设备码登录一次性码（Codex Device Code）。 */
+  userCode?: string;
+  /** 设备码登录验证链接（Codex Device Code）。 */
+  verificationUrl?: string;
 };
 
 export type AcpSessionSummary = {
@@ -306,9 +312,9 @@ export type HarnessQuotaGroup = {
   buckets: HarnessQuotaBucket[];
 };
 
-/** 外部账号额度快照（本地 ACP `acp:agy`、远程 `tui:agy` 与远程 `tui:claudeCode` 共用，仅驻留内存不落盘）。 */
+/** 外部账号额度快照（本地 `acp:agy` / `acp:codex`、远程 `tui:agy` 与远程 `tui:claudeCode` 共用，仅驻留内存不落盘）。 */
 export type HarnessAccountQuota = {
-  source: "acp:agy" | "tui:agy" | "tui:claudeCode" | string;
+  source: "acp:agy" | "acp:codex" | "tui:agy" | "tui:claudeCode" | string;
   tier?: string;
   authMethod?: string;
   description?: string;

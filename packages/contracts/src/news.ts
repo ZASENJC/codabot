@@ -290,7 +290,7 @@ export type NewsPulseTarget = {
   approvalId?: string;
   requestId?: string;
   /** ACP 条目所属的供应商；其他来源没有。 */
-  vendor?: "agy" | "dsh";
+  vendor?: "agy" | "dsh" | "codex";
 };
 
 export type NewsPulseItem = {

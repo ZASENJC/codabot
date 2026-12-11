@@ -222,6 +222,14 @@
                             height="14"
                             alt="DeepSeek Harness"
                             title="DeepSeek Harness（本机）">
+                          <img
+                            v-else-if="sess.kernel === 'acp:codex'"
+                            class="kernelLogo monochrome"
+                            :src="codexLogo"
+                            width="14"
+                            height="14"
+                            alt="Codex"
+                            title="Codex（本机）">
                           <span
                             v-else-if="sess.kernel === 'tui:agy'"
                             class="kernelLogoWrap remote"
@@ -442,6 +450,14 @@
                             height="14"
                             alt="DeepSeek Harness"
                             title="DeepSeek Harness（本机）">
+                          <img
+                            v-else-if="sess.kernel === 'acp:codex'"
+                            class="kernelLogo monochrome"
+                            :src="codexLogo"
+                            width="14"
+                            height="14"
+                            alt="Codex"
+                            title="Codex（本机）">
                           <span
                             v-else-if="sess.kernel === 'tui:agy'"
                             class="kernelLogoWrap remote"
@@ -664,6 +680,7 @@ import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
+import codexLogo from "../acp/codexLogo.svg";
 import deepseekLogo from "../acp/deepseekLogo.svg";
 import { isAcpFileKey, isAcpKernel } from "../acp/acpSession";
 import { parseTuiFileKey } from "../cc/ccSession";
@@ -2066,6 +2083,12 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           width: 14px;
           height: 14px;
           margin-right: var(--uiSpace6);
+
+          &.monochrome {
+            .dark & {
+              filter: invert(1);
+            }
+          }
         }
 
         .kernelLogoWrap {

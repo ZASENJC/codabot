@@ -399,15 +399,33 @@
                     title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
                     aria-hidden="true" />
                 </button>
+                <!-- 本机 Codex 段：本机探测到 codex 才出现（探测只读状态，不拉起进程） -->
+                <button
+                  v-if="codexKernelVisible"
+                  ref="codexSwitchBtnRef"
+                  type="button"
+                  class="kernelSwitchBtn logo"
+                  :class="{ active: activeKernel === 'acp:codex' }"
+                  :aria-pressed="activeKernel === 'acp:codex'"
+                  aria-label="Codex"
+                  :title="kernelSwitchTitle('acp:codex')"
+                  @click="selectKernel('acp:codex')">
+                  <img :src="codexLogo" class="kernelLogo monochrome" alt="" aria-hidden="true" />
+                  <span
+                    v-if="codexAuthRequired"
+                    class="kernelWarnDot"
+                    title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
+                    aria-hidden="true" />
+                </button>
               </div>
 
-              <!-- 外部内核账号额度胶囊（本机 ACP、远程 Antigravity、远程 Claude Code） -->
+              <!-- 外部内核账号额度胶囊（本机 Antigravity / Codex、远程 Antigravity、远程 Claude Code） -->
               <accountQuotaPopover
                 v-if="!isGuidePreview && currentDirectory && !agentState.parentFile && activeQuotaKernel"
                 :kernel="activeQuotaKernel"
-                :acpAvailable="acpKernelAvailable"
-                :acpAuthRequired="acpAuthRequired"
-                :acpTier="activeAcpTier"
+                :acpAvailable="activeQuotaAcpAvailable"
+                :acpAuthRequired="activeQuotaAcpAuthRequired"
+                :acpTier="activeQuotaAcpTier"
                 :hostId="activeQuotaHostId"
                 :hostAlias="activeQuotaHostAlias"
                 :hostConnected="activeQuotaHostConnected"
@@ -817,6 +835,7 @@ import {
   type AcpSessionStore,
 } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
+import codexLogo from "./acp/codexLogo.svg";
 import deepseekLogo from "./acp/deepseekLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
 import {
@@ -1101,6 +1120,7 @@ const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
 const ccSwitchBtnRef = ref<HTMLButtonElement>();
 const dshSwitchBtnRef = ref<HTMLButtonElement>();
+const codexSwitchBtnRef = ref<HTMLButtonElement>();
 const kernelThumbLeft = ref(0);
 const kernelThumbWidth = ref(0);
 const kernelThumbReady = ref(false);
@@ -1115,7 +1135,11 @@ function updateKernelThumb() {
     ? agySwitchBtnRef.value
     : activeKernel.value === "tui:claudeCode"
       ? ccSwitchBtnRef.value
-      : activeKernel.value === "acp:dsh" ? dshSwitchBtnRef.value : codaSwitchBtnRef.value;
+      : activeKernel.value === "acp:dsh"
+        ? dshSwitchBtnRef.value
+        : activeKernel.value === "acp:codex"
+          ? codexSwitchBtnRef.value
+          : codaSwitchBtnRef.value;
   if (!btn || btn.offsetWidth <= 0) {
     kernelThumbReady.value = false;
     return;
@@ -1159,10 +1183,11 @@ function onAcpTurnSettled(store: AcpSessionStore, sessionId: string) {
   if (dir) void store.loadDirectorySessions(dir);
 }
 
-// 每个 ACP 供应商一个会话存储（自己的事件流、会话表与左栏历史）；文件键里的供应商决定会话归哪个存储。
+// 每个外部内核供应商一个会话存储（自己的事件流、会话表与左栏历史）；文件键里的供应商决定会话归哪个存储。
 const acpStore = createAcpSessionStore({ vendor: "agy", onTurnSettled: id => onAcpTurnSettled(acpStore, id) });
 const dshStore = createAcpSessionStore({ vendor: "dsh", onTurnSettled: id => onAcpTurnSettled(dshStore, id) });
-const acpStores: Record<AcpVendor, AcpSessionStore> = { agy: acpStore, dsh: dshStore };
+const codexStore = createAcpSessionStore({ vendor: "codex", onTurnSettled: id => onAcpTurnSettled(codexStore, id) });
+const acpStores: Record<AcpVendor, AcpSessionStore> = { agy: acpStore, dsh: dshStore, codex: codexStore };
 const allAcpStores = Object.values(acpStores);
 
 // 当前内核是 ACP 内核时对应的存储（Coda 与远程 TUI 内核时为 null）。
@@ -1178,9 +1203,15 @@ function parseAcpTarget(file: string | undefined) {
   return key ? { store: acpStores[key.vendor], kernel: acpStores[key.vendor].kernel, sessionId: key.sessionId } : null;
 }
 
-// 顶栏 DeepSeek 段：本机探测到 dsh 才显示（已选中它时不隐藏，免得内核段凭空消失）。
+// 顶栏 DeepSeek / Codex 段：本机探测到才显示（已选中它时不隐藏，免得内核段凭空消失）。
 const dshKernelVisible = computed(() =>
   !isGuidePreview.value && (dshStore.detected.value || activeKernel.value === "acp:dsh"),
+);
+const codexKernelVisible = computed(() =>
+  !isGuidePreview.value && (codexStore.detected.value || activeKernel.value === "acp:codex"),
+);
+const codexAuthRequired = computed(() =>
+  Boolean(codexStore.status.value?.available) && codexStore.status.value?.authState === "authRequired",
 );
 
 const acpKernelAvailable = computed(() => Boolean(acpStore.status.value?.available));
@@ -1192,13 +1223,27 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-// 账号额度只有 agy 与远程 TUI 内核有，dsh 没有；本机 ACP 内核还要看状态里的 `vendorFeatures.usage`。
+// 账号额度由 agy、codex 与远程 TUI 内核提供，dsh 没有；本机外部内核还要看状态里的 `vendorFeatures.usage`。
 const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() => {
   const kernel = activeKernel.value;
   if (kernel === "codacli" || kernel === "acp:dsh") return null;
   if (kernel === "acp:agy" && acpStore.features.value.usage === false) return null;
+  if (kernel === "acp:codex" && codexStore.features.value.usage === false) return null;
   return kernel;
 });
+const activeQuotaAcpAvailable = computed(() =>
+  activeKernel.value === "acp:codex" ? Boolean(codexStore.status.value?.available) : acpKernelAvailable.value,
+);
+const activeQuotaAcpAuthRequired = computed(() =>
+  activeKernel.value === "acp:codex"
+    ? Boolean(codexStore.status.value?.available) && !codexStore.status.value?.capabilities?.logout
+    : acpAuthRequired.value,
+);
+const activeQuotaAcpTier = computed(() =>
+  activeKernel.value === "acp:codex"
+    ? (codexStore.activeSession.value?.tier?.name || codexStore.status.value?.tier?.name || "")
+    : activeAcpTier.value,
+);
 const activeQuotaHostId = computed(() => {
   if (!isRemoteTuiKernel(activeKernel.value)) return "";
   if (ccStore.activeSession.value?.hostId) return ccStore.activeSession.value.hostId;
@@ -1223,6 +1268,10 @@ const activeQuotaModel = computed(() => {
     const opt = acpStore.activeSession.value?.configOptions.find(item => item.category === "model" || item.id === "model");
     return opt?.currentValue ?? "";
   }
+  if (activeKernel.value === "acp:codex") {
+    const opt = codexStore.activeSession.value?.configOptions.find(item => item.category === "model" || item.id === "model");
+    return opt?.currentValue ?? "";
+  }
   if (isRemoteTuiKernel(activeKernel.value)) {
     const conv = ccStore.activeConversation.value;
     return conv?.live?.model || conv?.meta.model || ccStore.activeSession.value?.model || "";
@@ -1234,7 +1283,7 @@ const activeAcpTier = computed(() =>
 );
 
 watch(
-  [activeKernel, acpAuthRequired, agySwitchTarget, dshKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef],
+  [activeKernel, acpAuthRequired, codexAuthRequired, agySwitchTarget, dshKernelVisible, codexKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef, codexSwitchBtnRef],
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -2730,7 +2779,7 @@ watch(
   { immediate: true },
 );
 
-// 各供应商就绪（已探测到且已认证）后读取各工程的历史会话。
+// 各供应商就绪（已探测到且已认证）后读取各工程的历史会话；若当前正停在该内核的空态则自动补建草稿。
 for (const store of allAcpStores) {
   watch(
     () => store.status.value?.available && store.status.value.authState === "authenticated",
@@ -2738,6 +2787,9 @@ for (const store of allAcpStores) {
       if (!authenticated || (isGuidePreview.value && !currentDirectory.value)) return;
       for (const project of displayProjects.value) {
         void store.loadDirectorySessions(project.directory);
+      }
+      if (activeKernel.value === store.kernel && currentDirectory.value && !store.activeSessionId.value) {
+        void prepareAcpDraft(currentDirectory.value, store);
       }
     },
   );
@@ -2878,15 +2930,20 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   if (target === "acp:agy" && acpAuthRequired.value) {
     return "本机已检测到 agy，尚未登录官方 Antigravity 账号（点击查看登录引导）";
   }
+  if (target === "acp:codex" && codexAuthRequired.value) {
+    return "本机已检测到 codex，尚未登录 Codex 账号（点击查看登录引导或启用 Coda 模型）";
+  }
   const label = target === "acp:agy"
     ? "官方 Antigravity (本机 ACP)"
     : target === "acp:dsh"
       ? "DeepSeek Harness（本机）"
-      : target === "tui:agy"
-        ? "远程 Antigravity (TUI)"
-        : target === "tui:claudeCode"
-          ? "远程 Claude Code"
-          : "Coda (codacli)";
+      : target === "acp:codex"
+        ? "Codex（本机）"
+        : target === "tui:agy"
+          ? "远程 Antigravity (TUI)"
+          : target === "tui:claudeCode"
+            ? "远程 Claude Code"
+            : "Coda (codacli)";
   if (activeKernel.value === target) return `当前会话使用 ${label} 内核`;
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
@@ -4119,8 +4176,9 @@ onMounted(() => {
       if (list.length) remoteSession.start();
     }, () => undefined);
     void acpStore.refreshStatus(false);
-    // dsh 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示它的内核段。
+    // dsh / codex 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示对应的内核段。
     void dshStore.refreshStatus(false);
+    void codexStore.refreshStatus(false);
   }
   const initialPulse = pendingPulseTarget?.value;
   const initialPulseHasOtherLocalDir = Boolean(
@@ -4767,6 +4825,12 @@ onBeforeUnmount(() => {
                 height: 16px;
                 opacity: 0.72;
                 transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+                &.monochrome {
+                  .dark & {
+                    filter: invert(1);
+                  }
+                }
               }
 
               .kernelWarnDot {
