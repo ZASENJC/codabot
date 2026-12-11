@@ -181,7 +181,7 @@
               </tooltipHint>
 
               <tooltipHint content="收起工具栏" placement="bottom">
-                <actionButton iconOnly size="small" compactTouch aria-label="收起工具栏" @click="toolbarCollapsed = true">
+                <actionButton iconOnly size="small" compactTouch aria-label="收起工具栏" @click="screenMenuOpen = false; toolbarCollapsed = true">
                   <icon-chevron-up :size="16" aria-hidden="true" />
                 </actionButton>
               </tooltipHint>
@@ -490,6 +490,8 @@ import {
   subscribeSessionEvents,
   type ControlIncomingMessage,
   type ControlOutgoingMessage,
+  type DisplayInfo,
+  type StreamInfo,
   type IceServerConfig,
   type InputOutgoingMessage,
   type PointerOutgoingMessage,
@@ -534,7 +536,7 @@ type ViewerPhase =
 
 type VideoFrameCallbackHandle = number;
 type VideoWithFrameCallback = HTMLVideoElement & {
-  requestVideoFrameCallback?: (callback: (now: DOMHighResTimeStamp, metadata: { presentedFrames?: number; width?: number; height?: number }) => void) => VideoFrameCallbackHandle;
+  requestVideoFrameCallback?: (callback: (now: DOMHighResTimeStamp, metadata: { presentedFrames?: number; width?: number; height?: number; rtpTimestamp?: number }) => void) => VideoFrameCallbackHandle;
   cancelVideoFrameCallback?: (handle: VideoFrameCallbackHandle) => void;
 };
 type ReceiverWithJitterBuffer = RTCRtpReceiver & {
@@ -589,6 +591,16 @@ const sessionMode = ref<SessionMode>("viewOnly");
 const controlAllowed = ref(false);
 const hostPausedControl = ref(false);
 const virtualCursorRendered = ref(false);
+const screenMenuOpen = ref(false);
+const selectedScreen = ref<string | null>(null);
+const displayChoices = ref<DisplayInfo[]>([]);
+const virtualAllowed = ref(false);
+const switchingScreen = ref(false);
+const portalPending = ref(false);
+const streamId = ref(0);
+let acknowledgedStream = 0;
+let minRtp: number | null = null;
+let fallbackRequested = false;
 const quickMenuOpen = ref(false);
 const textPopoverOpen = ref(false);
 const textToInject = ref("");
@@ -617,7 +629,7 @@ const remoteCursor = createRemoteCursor(
         sessionMode.value === "control" &&
         !hostPausedControl.value &&
         !textPopoverOpen.value &&
-        !quickMenuOpen.value;
+        !quickMenuOpen.value && !screenMenuOpen.value;
       if (!canControl) return 0;
       const rtt = stats.rttMs ?? lastPongRttMs ?? 120;
       return Math.min(1600, Math.max(220, Math.round(rtt * 1.6 + 120)));
@@ -671,6 +683,8 @@ const nowMs = ref(Date.now());
 const stats = reactive<RemoteDesktopStatsData>({
   mediaPath: null,
   encoder: "",
+  codec: "",
+  gpuInput: null,
   hardwareEncode: null,
   captureBackend: "",
   width: 0,
@@ -794,6 +808,7 @@ const hideNativeCursor = computed(
     !hostPausedControl.value &&
     !textPopoverOpen.value &&
     !quickMenuOpen.value &&
+    !screenMenuOpen.value &&
     virtualCursorRendered.value,
 );
 
@@ -823,6 +838,8 @@ const statusText = computed(() => {
 });
 
 const pendingHeadline = computed(() => {
+  if (phase.value === "connected" && portalPending.value) return "等待宿主机选择共享屏幕";
+  if (switchingScreen.value) return "正在切换显示器";
   if (phase.value === "connected") return "正在等待桌面画面";
   if (phase.value === "checking") return "正在检查宿主机状态";
   if (phase.value === "preparing") return "正在准备安全连接";
@@ -831,6 +848,7 @@ const pendingHeadline = computed(() => {
 });
 
 const pendingSubtext = computed(() => {
+  if (phase.value === "connected" && portalPending.value) return "请在 Linux 宿主机的系统弹窗中选择屏幕，并确认本次共享权限。";
   if (phase.value === "connected") return "收到并显示宿主机画面后才可操作键盘和鼠标。";
   if (phase.value === "reconnecting") return "正在发起 ICE restart 重新协商媒体路径，无需重新确认…";
   if (phase.value === "connecting") return "宿主机已批准连接，正在进行端到端 DTLS 加密握手与直连协商…";
@@ -849,6 +867,18 @@ const videoExactStyle = computed<CSSProperties | undefined>(() => {
 function resetStatsState() {
   stats.mediaPath = null;
   stats.encoder = "";
+  stats.codec = "";
+  stats.gpuInput = null;
+  screenMenuOpen.value = false;
+  switchingScreen.value = false;
+  displayChoices.value = [];
+  selectedScreen.value = null;
+  virtualAllowed.value = false;
+  portalPending.value = false;
+  minRtp = null;
+  streamId.value = 0;
+  acknowledgedStream = 0;
+  fallbackRequested = false;
   stats.hardwareEncode = null;
   stats.captureBackend = "";
   stats.width = 0;
@@ -893,7 +923,7 @@ function getCurrentViewport() {
   const width = Math.max(320, Math.round(stage?.clientWidth || window.innerWidth || 1280));
   const height = Math.max(240, Math.round(stage?.clientHeight || window.innerHeight || 720));
   const dpr = Math.min(4, Math.max(1, Number((window.devicePixelRatio || 1).toFixed(2))));
-  return { width, height, dpr };
+  return { width, height, dpr, original: scaleMode.value === "original" };
 }
 
 function detectAbsCaptureTimeSupport(): boolean {
@@ -920,7 +950,7 @@ function sendInputMessage(message: InputOutgoingMessage): boolean {
   if (message.type !== "releaseAll" && !videoReady.value) return false;
   if (!inputChannel || inputChannel.readyState !== "open") return false;
   try {
-    const fence = message.type === "mouseButton" || message.type === "wheel" || message.type === "releaseAll";
+    const fence = message.type === "framePresented" || message.type === "mouseButton" || message.type === "wheel" || message.type === "releaseAll";
     if (pointerSequence && fence) {
       const seq = ++pointerSeq;
       inputChannel.send(JSON.stringify({ ...message, seq }));
@@ -1022,7 +1052,7 @@ function videoResized() {
 }
 
 function markVideoVisible(fresh = false, width?: number, height?: number) {
-  if (requireNewFrame && !fresh) return;
+  if (switchingScreen.value || (requireNewFrame && !fresh)) return;
   const video = videoRef.value;
   if (video && remoteMediaStream && video.srcObject === remoteMediaStream &&
       video.readyState >= 2 && video.videoWidth > 0 && !video.paused &&
@@ -1039,9 +1069,13 @@ function startVideoFrameMetrics() {
   const video = videoRef.value as VideoWithFrameCallback | null;
   if (!video?.requestVideoFrameCallback) return;
   const epoch = frameEpoch;
-  const onFrame = (now: DOMHighResTimeStamp, metadata: { width?: number; height?: number }) => {
+  const onFrame = (now: DOMHighResTimeStamp, metadata: { width?: number; height?: number; rtpTimestamp?: number }) => {
     if (epoch !== frameEpoch || videoRef.value !== video || !hasVideoTrack.value) return;
-    markVideoVisible(true, metadata.width, metadata.height);
+    // 新屏与旧屏可能尺寸相同，比较可回绕的 90 kHz RTP 时间戳。
+    if (minRtp === null || metadata.rtpTimestamp === undefined || ((metadata.rtpTimestamp - minRtp) | 0) >= 0) {
+      markVideoVisible(true, metadata.width, metadata.height);
+      if (frameVisible.value) minRtp = null;
+    }
     frameTimestamps.push(now);
     const cutoff = now - 1000;
     while (frameTimestamps.length > 0 && frameTimestamps[0]! < cutoff) {
@@ -1075,16 +1109,22 @@ watch(videoRef, () => {
   if (remoteMediaStream) attachStreamToVideo();
 });
 
+function acknowledgeFrame() {
+  if (switchingScreen.value || !videoReady.value || !inputChannelOpen.value || !streamId.value || acknowledgedStream === streamId.value) return;
+  if (sendInputMessage({ type: "framePresented", streamId: streamId.value })) acknowledgedStream = streamId.value;
+}
+
+watch([videoReady, streamId, inputChannelOpen], acknowledgeFrame);
 watch([phase, videoReady], ([nextPhase, hasTrack]) => {
   remoteCursor.setActive(nextPhase === "connected" && hasTrack);
 });
 
 watch(
-  [phase, videoReady, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen, quickMenuOpen],
-  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen, quickOpen]) => {
+  [phase, videoReady, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen, quickMenuOpen, screenMenuOpen],
+  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen, quickOpen, screenOpen]) => {
     const controlCapable =
       nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused;
-    const activeControl = controlCapable && !textOpen && !quickOpen;
+    const activeControl = controlCapable && !textOpen && !quickOpen && !screenOpen;
     remoteInput.setEnabled(activeControl);
     if (!controlCapable) {
       quickMenuOpen.value = false;
@@ -1099,6 +1139,7 @@ watch(
 watch(
   scaleMode,
   () => {
+    sendControlMessage({ type: "viewport", ...getCurrentViewport() });
     remoteCursor.scheduleRender();
   },
   { flush: "post" },
@@ -1456,7 +1497,7 @@ async function sampleWebRtcStats(generation: number) {
         remoteCandidates.set(rec.id, rec);
       } else if (rec.type === "inbound-rtp" && (rec.kind ?? rec.mediaType) === "video") {
         const codec = typeof rec.codecId === "string" ? report.get(rec.codecId) : null;
-        if (!codec?.mimeType || /^video\/h264$/i.test(codec.mimeType)) videos.push(entry as VideoCounters);
+        if (!codec?.mimeType || /^video\/(?:h264|h265|hevc|av1)$/i.test(codec.mimeType)) videos.push(entry as VideoCounters);
       }
     });
 
@@ -1576,16 +1617,18 @@ function startStatsAndPingLoops(generation: number) {
     if (phase.value === "connected" && !videoReady.value && !document.hidden) {
       const now = performance.now();
       if (!waitingForFrameAt) waitingForFrameAt = now;
-      if (now - waitingForFrameAt >= 15_000) {
+      if (!fallbackRequested && stats.codec && stats.codec !== "H.264" && now - waitingForFrameAt >= 5000) useH264();
+      if (now - waitingForFrameAt >= (portalPending.value ? 110_000 : 15_000)) {
         failSession("未能显示远程画面", "请检查宿主机屏幕采集权限、查看端 H.264 解码支持与网络连接。", true);
         return;
       }
-      if (now - waitingForFrameAt >= 1500 && (!lastRecoveryAt || now - lastRecoveryAt >= 5000)) {
+      if (!portalPending.value && now - waitingForFrameAt >= 1500 && (!lastRecoveryAt || now - lastRecoveryAt >= 5000)) {
         if (sendControlMessage({ type: "requestKeyframe" })) lastRecoveryAt = now;
       }
     } else {
       waitingForFrameAt = 0;
     }
+    acknowledgeFrame();
     void sampleWebRtcStats(generation);
   }, 1000);
   pingTimer = setInterval(() => {
@@ -1684,6 +1727,10 @@ function handleControlMessage(raw: string, generation: number) {
     hostReady.value = true;
     feedbackEnabled = message.feedbackVersion === 1;
     pointerSequence = message.pointerSequence === true;
+    portalPending.value = false;
+    waitingForFrameAt = 0;
+    acknowledgedStream = 0;
+    if (message.video) applyStreamInfo(message.video);
     stats.encoder = message.encoder;
     stats.hardwareEncode = message.hardwareEncode;
     stats.captureBackend = message.captureBackend;
@@ -1696,7 +1743,22 @@ function handleControlMessage(raw: string, generation: number) {
     return;
   }
 
+  if (message.type === "displays") {
+    displayChoices.value = message.displays;
+    return;
+  }
+  if (message.type === "displayRejected") {
+    // 切换期间宿主会丢弃在途 ACK。拒绝后保留原流，但要重新看到它的画面再确认。
+    acknowledgedStream = 0;
+    switchingScreen.value = false;
+    awaitFreshFrame();
+    toast.warning(message.message);
+    sendControlMessage({ type: "requestKeyframe" });
+    return;
+  }
   if (message.type === "displayChanged") {
+    switchingScreen.value = false;
+    if (message.video) applyStreamInfo(message.video);
     expectedVideoSize = { width: message.width, height: message.height };
     awaitFreshFrame();
     if (message.width > 0) stats.width = message.width;
@@ -1764,6 +1826,7 @@ function handleControlMessage(raw: string, generation: number) {
   if (message.type === "stats") {
     if (message.policy && Number.isFinite(message.policy.targetBps) && Number.isFinite(message.policy.fpsLimit)) {
       stats.policy = message.policy;
+      if (typeof message.policy.gpuInput === "boolean") stats.gpuInput = message.policy.gpuInput;
     }
     if (Number.isFinite(message.fps)) stats.hostFps = message.fps;
     if (Number.isFinite(message.encodeMs)) stats.encodeMs = message.encodeMs;
@@ -2113,6 +2176,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     }
 
     hostPlatform.value = status.capabilities.platform ?? "windows";
+    portalPending.value = hostPlatform.value === "linux" && status.capabilities.displays.length === 0;
     const statusHostDeviceId = status.hostDeviceId?.trim() || "";
     if (!statusHostDeviceId) {
       failSession(
@@ -2335,6 +2399,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
         type: "ready",
         viewerVersion: String(import.meta.env.appVersion ?? "0.0.0"),
         supportsAbsCaptureTime: viewerSupportsAbsCaptureTime,
+        frameAck: true,
       });
       sendControlMessage({
         type: "viewport",
@@ -2540,7 +2605,26 @@ function toggleSessionMode() {
   }
 }
 
+function applyStreamInfo(video: StreamInfo) {
+  streamId.value = video.streamId;
+  displayChoices.value = video.displays;
+  selectedScreen.value = video.displayId;
+  virtualAllowed.value = video.virtualDisplay;
+  stats.encoder = video.encoder;
+  stats.hardwareEncode = video.hardware;
+  stats.captureBackend = video.backend;
+  stats.codec = video.codec === "h264" ? "H.264" : video.codec.toUpperCase();
+  stats.gpuInput = video.gpuInput;
+  minRtp = video.rtpTimestamp ?? null;
+}
+
+function useH264() {
+  screenMenuOpen.value = false;
+  fallbackRequested = sendControlMessage({ type: "preferH264" });
+}
+
 function toggleQuickMenu() {
+  screenMenuOpen.value = false;
   quickMenuOpen.value = !quickMenuOpen.value;
   if (quickMenuOpen.value) {
     textPopoverOpen.value = false;
@@ -2549,6 +2633,7 @@ function toggleQuickMenu() {
 }
 
 function toggleTextPopover() {
+  screenMenuOpen.value = false;
   textPopoverOpen.value = !textPopoverOpen.value;
   if (textPopoverOpen.value) {
     quickMenuOpen.value = false;
@@ -2798,6 +2883,16 @@ onBeforeUnmount(() => {
 
           .toolbarPopover {
             width: 300px;
+          }
+
+          .screenMenu {
+            max-height: min(50dvh, 380px);
+            overflow-y: auto;
+
+            button:disabled {
+              color: var(--uiTextTertiary);
+              cursor: default;
+            }
           }
 
           .toolbarMenuItem {

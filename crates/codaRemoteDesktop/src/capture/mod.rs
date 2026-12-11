@@ -58,6 +58,8 @@ pub trait ScreenCapturer {
     fn displayId(&self) -> Option<String> {
         None
     }
+    #[cfg(target_os = "macos")]
+    fn setOutputSize(&mut self, width: u32, height: u32) -> Result<(), String>;
     fn backendName(&self) -> &'static str;
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String>;
     /// 切换光标分离；与当前值相同时不做任何事。切换后下一次 nextFrame 必须产出一帧（即使桌面未变），

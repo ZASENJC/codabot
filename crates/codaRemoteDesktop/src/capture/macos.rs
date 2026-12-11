@@ -161,6 +161,22 @@ fn selectDisplay(id: u32) -> Result<Selected, String> {
         .ok_or_else(|| "无法采集指定的显示器，请检查屏幕录制权限".into())
 }
 
+fn configuration(width: u32, height: u32) -> Retained<SCStreamConfiguration> {
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(width as usize);
+        config.setHeight(height as usize);
+        config.setPixelFormat(u32::from_be_bytes(*b"420v"));
+        config.setMinimumFrameInterval(CMTime::new(1, 60));
+        config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+        config.setColorSpaceName(kCGColorSpaceSRGB);
+        // 预留编码中的两帧、待处理帧和静止画面缓存，回调仍只保留最新一帧。
+        config.setQueueDepth(5);
+        config.setShowsCursor(true);
+        config
+    }
+}
+
 pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, String> {
     let info = probeDisplays()?
         .into_iter()
@@ -185,16 +201,7 @@ pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, 
             &display.0,
             &NSArray::new(),
         );
-        let config = SCStreamConfiguration::new();
-        config.setWidth(info.width as usize);
-        config.setHeight(info.height as usize);
-        config.setPixelFormat(u32::from_be_bytes(*b"420v"));
-        config.setMinimumFrameInterval(CMTime::new(1, 60));
-        config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
-        config.setColorSpaceName(kCGColorSpaceSRGB);
-        // 预留编码中的两帧、待处理帧和静止画面缓存，回调仍只保留最新一帧。
-        config.setQueueDepth(5);
-        config.setShowsCursor(true);
+        let config = configuration(info.width, info.height);
         let stream = SCStream::initWithFilter_configuration_delegate(
             SCStream::alloc(),
             &filter,
@@ -214,6 +221,7 @@ pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, 
     let capture = MacCapture {
         stream,
         output,
+        size: (info.width, info.height),
         info,
         bounds,
         seq: 0,
@@ -233,6 +241,7 @@ struct MacCapture {
     stream: Retained<SCStream>,
     output: Retained<Output>,
     info: DisplayDescriptor,
+    size: (u32, u32),
     bounds: core_graphics::geometry::CGRect,
     seq: u64,
     opened: Instant,
@@ -264,6 +273,33 @@ impl ScreenCapturer for MacCapture {
     }
     fn displayId(&self) -> Option<String> {
         Some(self.info.id.clone())
+    }
+    fn setOutputSize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if self.size == (width, height) {
+            return Ok(());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let callback = RcBlock::new(move |error: *mut NSError| {
+            let _ = tx.try_send(error.is_null());
+        });
+        let config = configuration(width, height);
+        self.output
+            .ivars()
+            .latest
+            .lock()
+            .map_err(|_| "无法清空旧画面")?
+            .take();
+        unsafe {
+            self.stream
+                .updateConfiguration_completionHandler(&config, Some(&callback));
+        }
+        if !rx.recv_timeout(waitLimit).unwrap_or(false) {
+            return Err("ScreenCaptureKit 无法切换画面尺寸".into());
+        }
+        self.size = (width, height);
+        self.seq = 0;
+        self.opened = Instant::now();
+        Ok(())
     }
     fn backendName(&self) -> &'static str {
         "ScreenCaptureKit"
@@ -310,8 +346,11 @@ impl ScreenCapturer for MacCapture {
         drop(latest);
         let width = CVPixelBufferGetWidth(&pixelBuffer) as u32;
         let height = CVPixelBufferGetHeight(&pixelBuffer) as u32;
-        if (width, height) != (self.width(), self.height()) {
-            return Err("ScreenCaptureKit 帧尺寸与显示器不一致".into());
+        if (width, height) != self.size {
+            if self.opened.elapsed() < waitLimit {
+                return Ok(CapturePoll::Unchanged);
+            }
+            return Err("ScreenCaptureKit 未返回所请求尺寸".into());
         }
         self.seq += 1;
         Ok(CapturePoll::Frame(CapturedFrame {

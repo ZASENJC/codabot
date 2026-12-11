@@ -12,6 +12,7 @@ pub mod encode;
 pub mod input;
 pub mod protocol;
 mod quality;
+mod resolution;
 pub mod stun;
 pub mod webrtc;
 pub mod worker;

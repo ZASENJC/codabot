@@ -94,6 +94,7 @@ export type RemoteDesktopStatus = {
 };
 
 export type CreateSessionPayload = {
+  videoCodecs?: string[];
   offerSdp: string;
   mode: SessionMode;
   viewport: { width: number; height: number; dpr: number };
@@ -204,6 +205,8 @@ export type SavePinPayload = {
 };
 
 export type RemoteDesktopSettingsView = {
+  virtualDisplayAvailable?: boolean;
+  allowVirtualDisplay?: boolean;
   enabled: boolean;
   publicStunEnabled: boolean;
   routePolicy: RoutePolicy;
@@ -234,6 +237,7 @@ export interface ConfirmSessionResponse {
 }
 
 export type RemoteDesktopSettingsPatch = {
+  allowVirtualDisplay?: boolean;
   enabled?: boolean;
   publicStunEnabled?: boolean;
   routePolicy?: RoutePolicy;
@@ -260,7 +264,21 @@ export type VideoFeedback = {
   rttMs?: number;
 };
 
+export type StreamInfo = {
+  streamId: number;
+  displayId: string | null;
+  displays: DisplayInfo[];
+  virtualDisplay: boolean;
+  codec: string;
+  gpuInput: boolean;
+  encoder: string;
+  hardware: boolean;
+  backend: string;
+  rtpTimestamp?: number | null;
+};
+
 export type VideoPolicy = {
+  gpuInput?: boolean;
   targetBps: number;
   fpsLimit: number;
   bitrateApplied: boolean;
@@ -268,8 +286,11 @@ export type VideoPolicy = {
 };
 
 export type ControlOutgoingMessage =
-  | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean }
-  | { type: "viewport"; width: number; height: number; dpr: number }
+  | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean; frameAck: boolean }
+  | { type: "viewport"; width: number; height: number; dpr: number; original?: boolean }
+  | { type: "listDisplays" }
+  | { type: "selectDisplay"; displayId: string }
+  | { type: "preferH264" }
   | { type: "pinProof"; proof: string }
   | { type: "setMode"; mode: SessionMode }
   | { type: "requestKeyframe" }
@@ -291,6 +312,7 @@ export type ControlIncomingMessage =
     }
   | {
       type: "ready";
+      video?: StreamInfo;
       feedbackVersion?: number;
       pointerSequence?: boolean;
       mode: SessionMode;
@@ -305,7 +327,9 @@ export type ControlIncomingMessage =
       width: number;
       height: number;
     }
-  | { type: "displayChanged"; width: number; height: number }
+  | { type: "displayChanged"; width: number; height: number; video?: StreamInfo }
+  | { type: "displays"; displays: DisplayInfo[] }
+  | { type: "displayRejected"; message: string }
   | { type: "mediaPathChanged"; mediaPath: MediaPath }
   | { type: "iceServersRefresh"; iceServers: IceServerConfig[] }
   | { type: "modeChanged"; mode: SessionMode; hostPausedControl?: boolean; byHost?: boolean }
@@ -317,6 +341,7 @@ export type ControlIncomingMessage =
 export type MouseButtonName = "left" | "right" | "middle" | "back" | "forward";
 
 export type InputOutgoingMessage =
+  | { type: "framePresented"; streamId: number }
   | { type: "key"; code: string; pressed: boolean }
   | { type: "mouseButton"; button: MouseButtonName; pressed: boolean; x: number; y: number }
   | { type: "wheel"; deltaX: number; deltaY: number; x: number; y: number }

@@ -100,6 +100,10 @@ pub struct ProbeResult {
     pub missingPermission: Option<String>,
     pub supported: bool,
     pub controlSupported: bool,
+    #[serde(default)]
+    pub videoCodecs: Vec<String>,
+    #[serde(default)]
+    pub virtualDisplay: bool,
     pub hardwareH264: bool,
     pub encoderName: Option<String>,
     pub displays: Vec<DisplayWire>,
@@ -118,6 +122,10 @@ pub enum HostToWorker {
         offerSdp: String,
         #[serde(default)]
         displayId: Option<String>,
+        #[serde(default)]
+        videoCodecs: Vec<String>,
+        #[serde(default)]
+        allowVirtualDisplay: bool,
         viewportWidth: u32,
         viewportHeight: u32,
         maxFps: u32,
@@ -283,6 +291,7 @@ pub enum WorkerToHost {
     },
     ModeChanged {
         mode: SessionMode,
+        controlAllowed: bool,
         #[serde(default)]
         hostPausedControl: bool,
     },
@@ -327,6 +336,7 @@ pub struct VideoPolicy {
     pub fpsLimit: u32,
     pub reason: String,
     pub bitrateApplied: bool,
+    pub gpuInput: bool,
 }
 
 /// 查看端经 `control` DataChannel 发往宿主机的 JSON 消息。
@@ -337,13 +347,22 @@ pub enum ControlInbound {
         #[serde(default)]
         viewerVersion: Option<String>,
         #[serde(default)]
+        frameAck: bool,
+        #[serde(default)]
         supportsAbsCaptureTime: Option<bool>,
     },
     Viewport {
         width: u32,
         height: u32,
         dpr: f64,
+        #[serde(default)]
+        original: bool,
     },
+    SelectDisplay {
+        displayId: String,
+    },
+    ListDisplays,
+    PreferH264,
     PinProof {
         proof: String,
     },
@@ -364,6 +383,21 @@ pub enum ControlInbound {
         #[serde(default)]
         reason: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    pub streamId: u32,
+    pub displayId: Option<String>,
+    pub displays: Vec<DisplayWire>,
+    pub virtualDisplay: bool,
+    pub codec: String,
+    pub gpuInput: bool,
+    pub encoder: String,
+    pub hardware: bool,
+    pub backend: String,
+    pub rtpTimestamp: Option<u32>,
 }
 
 /// 宿主机经 `control` DataChannel 发往查看端的 JSON 消息。
@@ -389,6 +423,7 @@ pub enum ControlOutbound {
         remainingAttempts: Option<u32>,
     },
     Ready {
+        video: StreamInfo,
         feedbackVersion: u8,
         pointerSequence: bool,
         mode: SessionMode,
@@ -403,7 +438,14 @@ pub enum ControlOutbound {
         width: u32,
         height: u32,
     },
+    Displays {
+        displays: Vec<DisplayWire>,
+    },
+    DisplayRejected {
+        message: String,
+    },
     DisplayChanged {
+        video: StreamInfo,
         width: u32,
         height: u32,
     },
@@ -443,6 +485,10 @@ pub enum ControlOutbound {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum InputInbound {
+    FramePresented {
+        streamId: u32,
+        seq: u64,
+    },
     Key {
         code: String,
         pressed: bool,

@@ -19,6 +19,14 @@
         <dt>视频编码</dt>
         <dd>{{ encoderLabel }}</dd>
       </div>
+      <div v-if="stats.codec" class="statsItem">
+        <dt>视频格式</dt>
+        <dd>{{ stats.codec }}</dd>
+      </div>
+      <div v-if="stats.gpuInput !== null" class="statsItem">
+        <dt>帧传递</dt>
+        <dd>{{ stats.gpuInput ? "原生表面 · 无 CPU 回读" : "CPU 像素缓冲" }}</dd>
+      </div>
       <div class="statsItem">
         <dt>采集方式</dt>
         <dd>{{ stats.captureBackend || "—" }}</dd>
@@ -99,6 +107,8 @@ import { formatMediaPathLabel, formatRelayBytesLabel, type MediaPath, type Video
 export type RemoteDesktopStatsData = {
   mediaPath: MediaPath | null;
   encoder: string;
+  codec: string;
+  gpuInput: boolean | null;
   hardwareEncode: boolean | null;
   captureBackend: string;
   width: number;
