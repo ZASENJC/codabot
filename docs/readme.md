@@ -20,6 +20,7 @@
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
+- [Coda Harness Linux 端测试规范](./harnessLinuxTestSpec.md)与[空白执行记录表](./harnessLinuxTestRecord.md)：桌面安装、本机与远程内核、性能对照和缺陷复测。
 - [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体的模块划分、共享运行时、模块切换与权限边界。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：内核、插件接入、工具调用审查时序与数据边界。
 - [上下文压缩与记忆系统](./memoryAndContext.md)：上下文压缩、长期记忆与向量混合检索现状。
