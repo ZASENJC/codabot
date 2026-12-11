@@ -1,0 +1,1524 @@
+//! 桌面文档会话子进程（`--coda-doc-session-worker`）实现与宿主 IPC 客户端。
+//!
+//! 隔离约束与 `--coda-doc-extract-worker` 一致：
+//! - 清空环境变量（仅保留 `RAYON_NUM_THREADS=2` 与 Windows 系统根目录变量）；
+//! - `BoundedWorkerAlloc` 512 MiB 堆总量硬上限（超限直接 `_exit(74)` / `ExitProcess(74)`）；
+//! - `coda_core::supervisor::processGroup` 独占进程组 / Job Object，退出或超时整组回收；
+//! - 长度前缀帧协议（`CDS1` + JSON 头 + 可选二进制负载），支持取消帧、2 秒心跳与 30 秒看门狗；
+//! - 序列化保存经 stdout 分块帧流式输出，子进程不直接写工作区文件。
+
+use crate::{
+    container::{PatchPlan, ZipPackage, inspectCfbf, normalizeOpcPartName},
+    error::DocError,
+    extract::worker::{
+        currentWorkerHeapBytes, enableWorkerHeapLimit, workerMemoryLimitBytes, workerOomExitCode,
+    },
+    format::{DocFormat, oleMagic},
+    ooxml::{
+        ContentTypes, DocProps, DocPropsPatch, applyDocPropsPatchToPlan, readDocProps,
+        validateSafeXml,
+    },
+    sandbox::docSessionWorkerArg,
+};
+use coda_core::supervisor::processGroup;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+const frameMagic: &[u8; 4] = b"CDS1";
+const maxFrameHeaderBytes: usize = 4 * 1024 * 1024;
+const maxFramePayloadBytes: usize = 64 * 1024 * 1024;
+const maxSessionFileBytes: u64 = 256 * 1024 * 1024;
+const maxAssetReadBytes: usize = 32 * 1024 * 1024;
+const serializeChunkBytes: usize = 256 * 1024;
+const heartbeatInterval: Duration = Duration::from_secs(2);
+const watchdogTimeout: Duration = Duration::from_secs(30);
+const defaultTileSize: u32 = 512;
+
+/// 子进程可重放的编辑操作（D0c 先支持 OOXML 文档属性 `setDocProps`，后续阶段按格式扩展）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum WorkerReplayOp {
+    SetDocProps(DocPropsPatch),
+}
+
+/// 宿主发往会话子进程的请求帧头。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum WorkerRequest {
+    Open {
+        reqId: u64,
+        filePath: String,
+        #[serde(default)]
+        hintName: Option<String>,
+        #[serde(default)]
+        readOnly: bool,
+        #[serde(default)]
+        readOnlyReason: Option<String>,
+    },
+    /// 将底层数据源切换到新路径（例如首次编辑切到会话快照，或保存后切到新快照），可选重置并重放操作日志。
+    RebindSource {
+        reqId: u64,
+        filePath: String,
+        #[serde(default)]
+        resetPlan: bool,
+        #[serde(default)]
+        replayOps: Vec<WorkerReplayOp>,
+    },
+    ReadRange {
+        reqId: u64,
+        #[serde(default)]
+        range: Value,
+    },
+    ReadAsset {
+        reqId: u64,
+        assetId: String,
+    },
+    Patch {
+        reqId: u64,
+        ops: Vec<WorkerReplayOp>,
+    },
+    /// 仅重放给定操作序列（用于撤销 / 重做或从快照重建内存补丁计划）。
+    Replay {
+        reqId: u64,
+        ops: Vec<WorkerReplayOp>,
+    },
+    Serialize {
+        reqId: u64,
+    },
+    Cancel {
+        reqId: u64,
+    },
+    Shutdown {
+        reqId: u64,
+    },
+}
+
+impl WorkerRequest {
+    fn reqId(&self) -> u64 {
+        match self {
+            Self::Open { reqId, .. }
+            | Self::RebindSource { reqId, .. }
+            | Self::ReadRange { reqId, .. }
+            | Self::ReadAsset { reqId, .. }
+            | Self::Patch { reqId, .. }
+            | Self::Replay { reqId, .. }
+            | Self::Serialize { reqId }
+            | Self::Cancel { reqId }
+            | Self::Shutdown { reqId } => *reqId,
+        }
+    }
+}
+
+/// 会话子进程发回宿主的帧头。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum WorkerFrame {
+    Heartbeat {
+        reqId: u64,
+        heapBytes: u64,
+    },
+    Chunk {
+        reqId: u64,
+        seq: u64,
+        heapBytes: u64,
+    },
+    Ok {
+        reqId: u64,
+        data: Value,
+        heapBytes: u64,
+    },
+    Err {
+        reqId: u64,
+        error: DocError,
+        heapBytes: u64,
+    },
+}
+
+/// `Open` 返回给宿主的文档元信息与能力摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerOpenOutput {
+    pub format: String,
+    pub kind: String,
+    pub sizeBytes: u64,
+    pub tileSize: u32,
+    pub canPreview: bool,
+    pub canEditInPlace: bool,
+    pub canExport: Vec<String>,
+    pub canSearch: bool,
+    pub readOnlyReason: Option<String>,
+    pub roundtripBlockers: Vec<String>,
+    pub partCount: usize,
+    pub docProps: DocProps,
+    pub heapBytes: u64,
+}
+
+/// `Patch` / `Replay` 返回给宿主的更新摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerPatchOutput {
+    pub affected: Vec<String>,
+    pub docProps: DocProps,
+    pub heapBytes: u64,
+}
+
+/// `ReadAsset` 返回给宿主的内嵌资源二进制及类型。
+#[derive(Debug, Clone)]
+pub struct WorkerReadAssetOutput {
+    pub contentType: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 宿主调用会话子进程失败原因（区分业务错误、取消与子进程异常退出）。
+#[derive(Debug)]
+pub enum WorkerCallError {
+    Doc(DocError),
+    Crashed { oom: bool, detail: String },
+}
+
+impl WorkerCallError {
+    pub fn intoDocError(self) -> DocError {
+        match self {
+            Self::Doc(err) => err,
+            Self::Crashed { oom: true, .. } => DocError::new(
+                400,
+                "RESOURCE_LIMIT",
+                "文档超出会话子进程 512 MiB 内存上限",
+            ),
+            Self::Crashed { oom: false, .. } => DocError::unavailableRetry(1000),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 长度前缀帧编解码
+// ---------------------------------------------------------------------------
+
+fn writeFrame<T: Serialize>(
+    writer: &mut dyn Write,
+    header: &T,
+    payload: &[u8],
+) -> io::Result<()> {
+    let headerBytes = serde_json::to_vec(header)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    if headerBytes.len() > maxFrameHeaderBytes || payload.len() > maxFramePayloadBytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "帧体积超过协议上限",
+        ));
+    }
+    writer.write_all(frameMagic)?;
+    writer.write_all(&(headerBytes.len() as u32).to_le_bytes())?;
+    writer.write_all(&headerBytes)?;
+    writer.write_all(&(payload.len() as u32).to_le_bytes())?;
+    if !payload.is_empty() {
+        writer.write_all(payload)?;
+    }
+    writer.flush()
+}
+
+fn readFrame<T: DeserializeOwned>(
+    reader: &mut dyn Read,
+    maxPayload: usize,
+) -> io::Result<Option<(T, Vec<u8>)>> {
+    let mut magic = [0u8; 4];
+    if !readExactOrEof(reader, &mut magic)? {
+        return Ok(None);
+    }
+    if &magic != frameMagic {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "无效的文档会话帧魔数",
+        ));
+    }
+    let mut lenBuf = [0u8; 4];
+    reader.read_exact(&mut lenBuf)?;
+    let headerLen = u32::from_le_bytes(lenBuf) as usize;
+    if headerLen == 0 || headerLen > maxFrameHeaderBytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "文档会话帧头长度超限",
+        ));
+    }
+    let mut headerBytes = vec![0u8; headerLen];
+    reader.read_exact(&mut headerBytes)?;
+    let header: T = serde_json::from_slice(&headerBytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+
+    reader.read_exact(&mut lenBuf)?;
+    let payloadLen = u32::from_le_bytes(lenBuf) as usize;
+    if payloadLen > maxPayload.min(maxFramePayloadBytes) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "文档会话帧负载长度超限",
+        ));
+    }
+    let mut payload = vec![0u8; payloadLen];
+    if payloadLen > 0 {
+        reader.read_exact(&mut payload)?;
+    }
+    Ok(Some((header, payload)))
+}
+
+fn readExactOrEof(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<bool> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => {
+                if filled == 0 {
+                    return Ok(false);
+                }
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// 子进程入口（--coda-doc-session-worker）
+// ---------------------------------------------------------------------------
+
+/// 外壳 `main()` 最开头调用：匹配 `--coda-doc-session-worker` 后立即启用 512 MiB 堆总量上限，
+/// 运行常驻会话帧循环直到宿主关闭 stdin 或发送 `Shutdown`，不初始化 Tauri。
+pub fn tryRunDocSessionWorker() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let _exe = args.next();
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(docSessionWorkerArg))
+        || args.next().is_some()
+    {
+        return None;
+    }
+
+    enableWorkerHeapLimit(workerMemoryLimitBytes);
+
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let limit = libc::rlimit {
+            rlim_cur: 1536 * 1024 * 1024,
+            rlim_max: 1536 * 1024 * 1024,
+        };
+        let _ = libc::setrlimit(libc::RLIMIT_AS, &limit);
+    }
+
+    runSessionWorkerLoop();
+    Some(0)
+}
+
+struct ActiveDocState {
+    filePath: PathBuf,
+    hintName: Option<String>,
+    formatTag: String,
+    kind: String,
+    readOnly: bool,
+    readOnlyReason: Option<String>,
+    package: Option<ZipPackage<File>>,
+    contentTypes: Option<ContentTypes>,
+    plan: PatchPlan,
+    docProps: DocProps,
+    roundtripBlockers: Vec<String>,
+    sizeBytes: u64,
+}
+
+fn runSessionWorkerLoop() {
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let activeReqId = Arc::new(AtomicU64::new(0));
+    let cancelledReqId = Arc::new(AtomicU64::new(0));
+    let stopFlag = Arc::new(AtomicBool::new(false));
+
+    // 心跳线程：长请求执行期间每 2 秒发送进度心跳与实时堆用量
+    let hbStdout = Arc::clone(&stdout);
+    let hbActiveReq = Arc::clone(&activeReqId);
+    let hbStop = Arc::clone(&stopFlag);
+    let hbHandle = std::thread::spawn(move || {
+        let mut elapsed = Duration::ZERO;
+        while !hbStop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(200));
+            let reqId = hbActiveReq.load(Ordering::Acquire);
+            if reqId == 0 {
+                elapsed = Duration::ZERO;
+                continue;
+            }
+            elapsed += Duration::from_millis(200);
+            if elapsed >= heartbeatInterval {
+                elapsed = Duration::ZERO;
+                let frame = WorkerFrame::Heartbeat {
+                    reqId,
+                    heapBytes: currentWorkerHeapBytes() as u64,
+                };
+                if let Ok(mut out) = hbStdout.lock() {
+                    let _ = writeFrame(&mut *out, &frame, &[]);
+                }
+            }
+        }
+    });
+
+    // stdin 读帧线程：即时响应 Cancel，其它请求入队顺序执行
+    let (reqTx, reqRx) = mpsc::channel::<WorkerRequest>();
+    let cancelForReader = Arc::clone(&cancelledReqId);
+    std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        while let Ok(Some((req, _payload))) = readFrame::<WorkerRequest>(&mut stdin, 4 * 1024 * 1024)
+        {
+            if let WorkerRequest::Cancel { reqId } = req {
+                cancelForReader.store(reqId, Ordering::Release);
+                continue;
+            }
+            if reqTx.send(req).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut state: Option<ActiveDocState> = None;
+    for req in reqRx {
+        let reqId = req.reqId();
+        let isShutdown = matches!(req, WorkerRequest::Shutdown { .. });
+        activeReqId.store(reqId, Ordering::Release);
+
+        let reply = catch_unwind(AssertUnwindSafe(|| {
+            handleWorkerRequest(&mut state, req, &stdout, &cancelledReqId)
+        }));
+
+        activeReqId.store(0, Ordering::Release);
+        let heapBytes = currentWorkerHeapBytes() as u64;
+
+        let writeRes = match reply {
+            Ok(Ok((data, payload))) => {
+                let frame = WorkerFrame::Ok {
+                    reqId,
+                    data,
+                    heapBytes,
+                };
+                stdout
+                    .lock()
+                    .map_err(|_| io::Error::other("stdout lock poisoned"))
+                    .and_then(|mut out| writeFrame(&mut *out, &frame, &payload))
+            }
+            Ok(Err(error)) => {
+                let frame = WorkerFrame::Err {
+                    reqId,
+                    error,
+                    heapBytes,
+                };
+                stdout
+                    .lock()
+                    .map_err(|_| io::Error::other("stdout lock poisoned"))
+                    .and_then(|mut out| writeFrame(&mut *out, &frame, &[]))
+            }
+            Err(_) => {
+                let frame = WorkerFrame::Err {
+                    reqId,
+                    error: DocError::new(400, "MALFORMED", "文档解析异常终止，文档可能已损坏"),
+                    heapBytes,
+                };
+                stdout
+                    .lock()
+                    .map_err(|_| io::Error::other("stdout lock poisoned"))
+                    .and_then(|mut out| writeFrame(&mut *out, &frame, &[]))
+            }
+        };
+
+        if writeRes.is_err() || isShutdown {
+            break;
+        }
+    }
+
+    stopFlag.store(true, Ordering::Release);
+    let _ = hbHandle.join();
+}
+
+fn handleWorkerRequest(
+    state: &mut Option<ActiveDocState>,
+    req: WorkerRequest,
+    stdout: &Arc<Mutex<io::Stdout>>,
+    cancelledReqId: &Arc<AtomicU64>,
+) -> Result<(Value, Vec<u8>), DocError> {
+    match req {
+        WorkerRequest::Open {
+            filePath,
+            hintName,
+            readOnly,
+            readOnlyReason,
+            ..
+        } => {
+            let (newState, output) =
+                openDocumentState(Path::new(&filePath), hintName, readOnly, readOnlyReason)?;
+            *state = Some(newState);
+            let val = serde_json::to_value(&output)
+                .map_err(|_| DocError::bad("序列化文档打开结果失败"))?;
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::RebindSource {
+            filePath,
+            resetPlan,
+            replayOps,
+            ..
+        } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            rebindDocumentSource(doc, Path::new(&filePath), resetPlan, &replayOps)?;
+            let out = WorkerPatchOutput {
+                affected: vec!["docProps".to_owned()],
+                docProps: doc.docProps.clone(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            let val =
+                serde_json::to_value(&out).map_err(|_| DocError::bad("序列化会话重绑结果失败"))?;
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::ReadRange { range, .. } => {
+            let doc = state
+                .as_ref()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let val = buildReadRangeValue(doc, &range);
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::ReadAsset { assetId, .. } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let (contentType, bytes) = readAssetFromState(doc, &assetId)?;
+            Ok((
+                json!({
+                    "contentType": contentType,
+                    "sizeBytes": bytes.len(),
+                }),
+                bytes,
+            ))
+        }
+        WorkerRequest::Patch { ops, .. } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            if doc.readOnly {
+                return Err(DocError::forbidden(
+                    doc.readOnlyReason
+                        .clone()
+                        .unwrap_or_else(|| "当前文档为只读模式，无法修改".to_owned()),
+                ));
+            }
+            let affected = applyWorkerOps(doc, &ops)?;
+            let out = WorkerPatchOutput {
+                affected,
+                docProps: doc.docProps.clone(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            let val =
+                serde_json::to_value(&out).map_err(|_| DocError::bad("序列化文档修补结果失败"))?;
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::Replay { ops, .. } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            doc.plan = PatchPlan::default();
+            if let Some(pkg) = doc.package.as_mut() {
+                doc.docProps = readDocProps(pkg)?;
+            }
+            let affected = applyWorkerOps(doc, &ops)?;
+            let out = WorkerPatchOutput {
+                affected,
+                docProps: doc.docProps.clone(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            let val =
+                serde_json::to_value(&out).map_err(|_| DocError::bad("序列化日志重放结果失败"))?;
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::Serialize { reqId } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let pkg = doc.package.as_mut().ok_or_else(|| {
+                DocError::new(400, "UNSUPPORTED", "当前文档格式暂不支持原位写回保存")
+            })?;
+            let writer = StdoutChunkWriter {
+                reqId,
+                stdout: Arc::clone(stdout),
+                cancelledReqId: Arc::clone(cancelledReqId),
+                buf: Vec::with_capacity(serializeChunkBytes),
+                seq: 0,
+                totalBytes: 0,
+                cancelled: false,
+            };
+            let mut finished = pkg.writePatchedToStream(&doc.plan, writer)?;
+            finished.finishRemaining()?;
+            if finished.cancelled {
+                return Err(DocError::cancelled());
+            }
+            Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()))
+        }
+        WorkerRequest::Cancel { .. } => Ok((json!({ "cancelled": true }), Vec::new())),
+        WorkerRequest::Shutdown { .. } => Ok((json!({ "shutdown": true }), Vec::new())),
+    }
+}
+
+fn openDocumentState(
+    path: &Path,
+    hintName: Option<String>,
+    forceReadOnly: bool,
+    forceReadOnlyReason: Option<String>,
+) -> Result<(ActiveDocState, WorkerOpenOutput), DocError> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            DocError::notFound("文档不存在或已被移除")
+        } else {
+            DocError::bad("无法读取文档元数据")
+        }
+    })?;
+    if !meta.is_file() {
+        return Err(DocError::bad("目标路径不是普通文件"));
+    }
+    let sizeBytes = meta.len();
+    if sizeBytes == 0 {
+        return Err(DocError::bad("文档为空，无法打开"));
+    }
+    if sizeBytes > maxSessionFileBytes {
+        return Err(DocError::tooLarge("文档体积超过 256 MiB 安全上限"));
+    }
+
+    let mut head = [0u8; 4096];
+    let headLen = {
+        let mut f = File::open(path).map_err(|_| DocError::bad("打开文档文件失败"))?;
+        f.read(&mut head)
+            .map_err(|_| DocError::bad("读取文档头部失败"))?
+    };
+    let headSlice = &head[..headLen];
+
+    let nameForExt = hintName
+        .as_deref()
+        .or_else(|| path.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("");
+    let ext = Path::new(nameForExt)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let docFmt = DocFormat::fromExtension(&ext);
+    let isOle = headSlice.starts_with(&oleMagic);
+    let isZipMagic =
+        headSlice.starts_with(b"PK\x03\x04") || headSlice.starts_with(b"PK\x05\x06");
+    let isPdfMagic = headSlice.starts_with(b"%PDF-");
+
+    let (formatTag, kind) = classifyFormat(&ext, docFmt, isPdfMagic);
+
+    // 1. OLE2 / CFBF（含加密 OOXML 外壳与旧版 doc / xls / ppt）
+    if isOle {
+        let file = File::open(path).map_err(|_| DocError::bad("打开文档失败"))?;
+        let cfbf = inspectCfbf(file)?;
+        if cfbf.isEncryptedOoxml {
+            return Err(DocError::encrypted("文档已加密，请先解除密码保护后重试"));
+        }
+        let reason = forceReadOnlyReason
+            .or_else(|| Some("旧版二进制 Office 格式仅支持只读查看，请先转换为新版格式".to_owned()));
+        let state = ActiveDocState {
+            filePath: path.to_path_buf(),
+            hintName,
+            formatTag: formatTag.clone(),
+            kind: kind.clone(),
+            readOnly: true,
+            readOnlyReason: reason.clone(),
+            package: None,
+            contentTypes: None,
+            plan: PatchPlan::default(),
+            docProps: DocProps::default(),
+            roundtripBlockers: Vec::new(),
+            sizeBytes,
+        };
+        let out = WorkerOpenOutput {
+            format: formatTag,
+            kind,
+            sizeBytes,
+            tileSize: defaultTileSize,
+            canPreview: true,
+            canEditInPlace: false,
+            canExport: Vec::new(),
+            canSearch: false,
+            readOnlyReason: reason,
+            roundtripBlockers: Vec::new(),
+            partCount: cfbf.rootStreams.len(),
+            docProps: DocProps::default(),
+            heapBytes: currentWorkerHeapBytes() as u64,
+        };
+        return Ok((state, out));
+    }
+
+    // 2. ZIP / OOXML / ODF / EPUB 容器
+    let expectsZip = isZipMagic
+        || matches!(
+            ext.as_str(),
+            "docx"
+                | "docm"
+                | "dotx"
+                | "xlsx"
+                | "xlsm"
+                | "xltx"
+                | "xlsb"
+                | "pptx"
+                | "pptm"
+                | "ppsx"
+                | "ppsm"
+                | "potx"
+                | "odt"
+                | "ods"
+                | "odp"
+                | "epub"
+        );
+    if expectsZip {
+        let file = File::open(path).map_err(|_| DocError::bad("打开文档容器失败"))?;
+        let mut pkg = ZipPackage::open(file)?;
+
+        let contentTypes = if let Some(ctXml) = pkg.readEntry("[Content_Types].xml")? {
+            Some(ContentTypes::parse(&ctXml)?)
+        } else {
+            None
+        };
+        if let Some(rootRels) = pkg.readEntry("_rels/.rels")? {
+            validateSafeXml(&rootRels)?;
+        }
+
+        let isEditableOoxml = matches!(
+            ext.as_str(),
+            "docx" | "dotx" | "xlsx" | "xltx" | "pptx" | "potx"
+        );
+        let docProps = if isEditableOoxml
+            || matches!(ext.as_str(), "docm" | "xlsm" | "pptm" | "ppsx" | "ppsm")
+        {
+            readDocProps(&mut pkg)?
+        } else {
+            DocProps::default()
+        };
+
+        let partCount = pkg.entries().len();
+        let (readOnly, readOnlyReason) = if forceReadOnly {
+            (true, forceReadOnlyReason)
+        } else if !isEditableOoxml {
+            (
+                true,
+                Some("当前容器格式在现阶段仅支持只读查看".to_owned()),
+            )
+        } else {
+            (false, None)
+        };
+
+        let state = ActiveDocState {
+            filePath: path.to_path_buf(),
+            hintName,
+            formatTag: formatTag.clone(),
+            kind: kind.clone(),
+            readOnly,
+            readOnlyReason: readOnlyReason.clone(),
+            package: Some(pkg),
+            contentTypes,
+            plan: PatchPlan::default(),
+            docProps: docProps.clone(),
+            roundtripBlockers: Vec::new(),
+            sizeBytes,
+        };
+        let out = WorkerOpenOutput {
+            format: formatTag,
+            kind,
+            sizeBytes,
+            tileSize: defaultTileSize,
+            canPreview: true,
+            canEditInPlace: !readOnly,
+            canExport: Vec::new(),
+            canSearch: false,
+            readOnlyReason,
+            roundtripBlockers: Vec::new(),
+            partCount,
+            docProps,
+            heapBytes: currentWorkerHeapBytes() as u64,
+        };
+        return Ok((state, out));
+    }
+
+    // 3. PDF
+    if isPdfMagic || matches!(docFmt, Some(DocFormat::Pdf)) {
+        if !isPdfMagic {
+            return Err(DocError::new(
+                400,
+                "MALFORMED",
+                "PDF 文件头无效，文档内容可能已损坏",
+            ));
+        }
+        let reason = forceReadOnlyReason.or_else(|| Some("PDF 原生编辑将在后续阶段开放".to_owned()));
+        let state = ActiveDocState {
+            filePath: path.to_path_buf(),
+            hintName,
+            formatTag: "pdf".to_owned(),
+            kind: "pdf".to_owned(),
+            readOnly: true,
+            readOnlyReason: reason.clone(),
+            package: None,
+            contentTypes: None,
+            plan: PatchPlan::default(),
+            docProps: DocProps::default(),
+            roundtripBlockers: Vec::new(),
+            sizeBytes,
+        };
+        let out = WorkerOpenOutput {
+            format: "pdf".to_owned(),
+            kind: "pdf".to_owned(),
+            sizeBytes,
+            tileSize: defaultTileSize,
+            canPreview: true,
+            canEditInPlace: false,
+            canExport: Vec::new(),
+            canSearch: false,
+            readOnlyReason: reason,
+            roundtripBlockers: Vec::new(),
+            partCount: 0,
+            docProps: DocProps::default(),
+            heapBytes: currentWorkerHeapBytes() as u64,
+        };
+        return Ok((state, out));
+    }
+
+    // 4. 其它纯文本类表格/富文本格式（csv / rtf）
+    if matches!(docFmt, Some(DocFormat::Csv | DocFormat::Rtf)) {
+        let reason = forceReadOnlyReason.or_else(|| Some("当前格式仅支持只读查看".to_owned()));
+        let state = ActiveDocState {
+            filePath: path.to_path_buf(),
+            hintName,
+            formatTag: formatTag.clone(),
+            kind: kind.clone(),
+            readOnly: true,
+            readOnlyReason: reason.clone(),
+            package: None,
+            contentTypes: None,
+            plan: PatchPlan::default(),
+            docProps: DocProps::default(),
+            roundtripBlockers: Vec::new(),
+            sizeBytes,
+        };
+        let out = WorkerOpenOutput {
+            format: formatTag,
+            kind,
+            sizeBytes,
+            tileSize: defaultTileSize,
+            canPreview: true,
+            canEditInPlace: false,
+            canExport: Vec::new(),
+            canSearch: false,
+            readOnlyReason: reason,
+            roundtripBlockers: Vec::new(),
+            partCount: 0,
+            docProps: DocProps::default(),
+            heapBytes: currentWorkerHeapBytes() as u64,
+        };
+        return Ok((state, out));
+    }
+
+    Err(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "不支持在文档会话中打开该文件格式",
+    ))
+}
+
+fn classifyFormat(ext: &str, fmt: Option<DocFormat>, isPdfMagic: bool) -> (String, String) {
+    if isPdfMagic {
+        return ("pdf".to_owned(), "pdf".to_owned());
+    }
+    let formatTag = if !ext.is_empty() {
+        ext.to_owned()
+    } else {
+        match fmt {
+            Some(DocFormat::Docx) => "docx".to_owned(),
+            Some(DocFormat::Doc) => "doc".to_owned(),
+            Some(DocFormat::Excel) => "xlsx".to_owned(),
+            Some(DocFormat::Pptx) => "pptx".to_owned(),
+            Some(DocFormat::Ppt) => "ppt".to_owned(),
+            Some(DocFormat::Pdf) => "pdf".to_owned(),
+            Some(DocFormat::Odt) => "odt".to_owned(),
+            Some(DocFormat::Ods) => "ods".to_owned(),
+            Some(DocFormat::Odp) => "odp".to_owned(),
+            Some(DocFormat::Rtf) => "rtf".to_owned(),
+            Some(DocFormat::Epub) => "epub".to_owned(),
+            Some(DocFormat::Csv) => "csv".to_owned(),
+            None => "unknown".to_owned(),
+        }
+    };
+    let kind = match fmt {
+        Some(DocFormat::Doc | DocFormat::Docx | DocFormat::Odt | DocFormat::Rtf) => "word",
+        Some(DocFormat::Excel | DocFormat::Ods | DocFormat::Csv) => "excel",
+        Some(DocFormat::Ppt | DocFormat::Pptx | DocFormat::Odp) => "ppt",
+        Some(DocFormat::Pdf) => "pdf",
+        _ => "other",
+    };
+    (formatTag, kind.to_owned())
+}
+
+fn rebindDocumentSource(
+    doc: &mut ActiveDocState,
+    newPath: &Path,
+    resetPlan: bool,
+    replayOps: &[WorkerReplayOp],
+) -> Result<(), DocError> {
+    if doc.package.is_some() {
+        let file = File::open(newPath).map_err(|_| DocError::bad("打开文档快照失败"))?;
+        let mut pkg = ZipPackage::open(file)?;
+        let contentTypes = if let Some(ctXml) = pkg.readEntry("[Content_Types].xml")? {
+            Some(ContentTypes::parse(&ctXml)?)
+        } else {
+            None
+        };
+        let props = readDocProps(&mut pkg)?;
+        doc.package = Some(pkg);
+        doc.contentTypes = contentTypes;
+        if resetPlan {
+            doc.plan = PatchPlan::default();
+            doc.docProps = props;
+        }
+    }
+    doc.filePath = newPath.to_path_buf();
+    if let Ok(meta) = std::fs::metadata(newPath) {
+        doc.sizeBytes = meta.len();
+    }
+    if !replayOps.is_empty() {
+        let _ = applyWorkerOps(doc, replayOps)?;
+    }
+    Ok(())
+}
+
+fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Vec<String>, DocError> {
+    let mut affected = Vec::new();
+    for op in ops {
+        match op {
+            WorkerReplayOp::SetDocProps(patch) => {
+                let pkg = doc.package.as_mut().ok_or_else(|| {
+                    DocError::new(400, "UNSUPPORTED", "当前文档格式不支持编辑文档属性")
+                })?;
+                let updated = applyDocPropsPatchToPlan(pkg, patch, &mut doc.plan)?;
+                doc.docProps = updated;
+                if !affected.iter().any(|s| s == "docProps") {
+                    affected.push("docProps".to_owned());
+                }
+            }
+        }
+    }
+    Ok(affected)
+}
+
+fn buildReadRangeValue(doc: &ActiveDocState, range: &Value) -> Value {
+    let section = range
+        .get("section")
+        .and_then(Value::as_str)
+        .unwrap_or("docProps");
+    let parts: Vec<Value> = if section == "parts" || section == "summary" {
+        doc.package
+            .as_ref()
+            .map(|pkg| {
+                pkg.entries()
+                    .iter()
+                    .take(256)
+                    .map(|e| {
+                        json!({
+                            "path": e.originalName,
+                            "compressedSize": e.compressedSize,
+                            "uncompressedSize": e.uncompressedSize,
+                            "crc32": e.crc32,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    json!({
+        "kind": doc.kind,
+        "format": doc.formatTag,
+        "section": section,
+        "docProps": doc.docProps,
+        "partCount": doc.package.as_ref().map_or(0, |p| p.entries().len()),
+        "modifiedParts": doc.plan.replace.len() + doc.plan.insert.len() + doc.plan.remove.len(),
+        "parts": parts,
+        "hintName": doc.hintName,
+        "roundtripBlockers": doc.roundtripBlockers,
+    })
+}
+
+fn isBlockedAssetType(path: &str, contentType: &str) -> bool {
+    let lowerPath = path.to_ascii_lowercase();
+    let lowerCt = contentType.to_ascii_lowercase();
+    lowerPath.ends_with(".svg")
+        || lowerPath.ends_with(".svgz")
+        || lowerPath.ends_with(".html")
+        || lowerPath.ends_with(".htm")
+        || lowerPath.ends_with(".xhtml")
+        || lowerPath.ends_with(".mhtml")
+        || lowerPath.ends_with(".js")
+        || lowerCt.contains("svg")
+        || lowerCt.contains("html")
+        || lowerCt.contains("javascript")
+}
+
+fn inferAssetContentType(path: &str, contentTypes: Option<&ContentTypes>) -> String {
+    if let Some(ct) = contentTypes.and_then(|c| c.contentTypeFor(path)) {
+        return ct.to_owned();
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
+        "svg" | "svgz" => "image/svg+xml",
+        "html" | "htm" | "xhtml" => "text/html",
+        "xml" => "application/xml",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+fn readAssetFromState(
+    doc: &mut ActiveDocState,
+    assetId: &str,
+) -> Result<(String, Vec<u8>), DocError> {
+    let normalized = normalizeOpcPartName(assetId)?;
+    let contentType = inferAssetContentType(&normalized, doc.contentTypes.as_ref());
+    if isBlockedAssetType(&normalized, &contentType) {
+        return Err(DocError::forbidden(
+            "出于安全限制，不允许直接读取内嵌 SVG 或 HTML 资源",
+        ));
+    }
+    let pkg = doc
+        .package
+        .as_mut()
+        .ok_or_else(|| DocError::notFound("当前文档不包含可读取的内嵌资源"))?;
+    let bytes = pkg
+        .readEntryBounded(&normalized, maxAssetReadBytes)?
+        .ok_or_else(|| DocError::notFound("指定的文档内嵌资源不存在"))?;
+    // 二次魔数检查，防止伪造扩展名夹带 HTML / SVG
+    let headTrimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(64)
+        .collect::<Vec<u8>>();
+    let headLower = String::from_utf8_lossy(&headTrimmed).to_ascii_lowercase();
+    if headLower.starts_with("<svg")
+        || headLower.starts_with("<!doctype html")
+        || headLower.starts_with("<html")
+        || headLower.starts_with("<script")
+    {
+        return Err(DocError::forbidden(
+            "检测到受限的内嵌标记语言资源（SVG / HTML），已拒绝返回",
+        ));
+    }
+    Ok((contentType, bytes))
+}
+
+/// 将 `ZipPackage::writePatchedToStream` 产出的字节流按 256 KiB 分块经 stdout 帧发回宿主。
+struct StdoutChunkWriter {
+    reqId: u64,
+    stdout: Arc<Mutex<io::Stdout>>,
+    cancelledReqId: Arc<AtomicU64>,
+    buf: Vec<u8>,
+    seq: u64,
+    totalBytes: u64,
+    cancelled: bool,
+}
+
+impl StdoutChunkWriter {
+    fn flushChunk(&mut self) -> io::Result<()> {
+        if self.cancelledReqId.load(Ordering::Acquire) == self.reqId {
+            self.cancelled = true;
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let frame = WorkerFrame::Chunk {
+            reqId: self.reqId,
+            seq: self.seq,
+            heapBytes: currentWorkerHeapBytes() as u64,
+        };
+        let mut out = self
+            .stdout
+            .lock()
+            .map_err(|_| io::Error::other("stdout lock poisoned"))?;
+        writeFrame(&mut *out, &frame, &self.buf)?;
+        self.totalBytes += self.buf.len() as u64;
+        self.seq += 1;
+        self.buf.clear();
+        Ok(())
+    }
+
+    fn finishRemaining(&mut self) -> Result<(), DocError> {
+        self.flushChunk().map_err(|_| {
+            if self.cancelled {
+                DocError::cancelled()
+            } else {
+                DocError::bad("发送文档保存流失败")
+            }
+        })
+    }
+}
+
+impl Write for StdoutChunkWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.cancelledReqId.load(Ordering::Acquire) == self.reqId {
+            self.cancelled = true;
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let room = serializeChunkBytes.saturating_sub(self.buf.len());
+            if room == 0 {
+                self.flushChunk()?;
+                continue;
+            }
+            let take = room.min(data.len() - offset);
+            self.buf.extend_from_slice(&data[offset..offset + take]);
+            offset += take;
+            if self.buf.len() >= serializeChunkBytes {
+                self.flushChunk()?;
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flushChunk()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 宿主侧会话子进程客户端
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+struct SessionChild(processGroup::ShellChild);
+#[cfg(windows)]
+struct SessionChild(std::process::Child, processGroup::Group);
+#[cfg(windows)]
+impl Drop for SessionChild {
+    fn drop(&mut self) {
+        let _ = self.1.terminate();
+        let _ = self.0.wait();
+    }
+}
+
+impl SessionChild {
+    fn id(&self) -> u32 {
+        #[cfg(unix)]
+        {
+            self.0.id()
+        }
+        #[cfg(windows)]
+        {
+            self.0.id()
+        }
+    }
+
+    fn finish(self) -> io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        {
+            self.0.finish()
+        }
+        #[cfg(windows)]
+        {
+            let mut this = self;
+            this.1.terminate()?;
+            this.0.wait()
+        }
+    }
+}
+
+enum WorkerIncoming {
+    Frame(WorkerFrame, Vec<u8>),
+    Closed,
+}
+
+/// 单个文档会话对应的常驻隔离工作进程句柄。
+pub struct SessionWorkerClient {
+    child: Option<SessionChild>,
+    stdin: Mutex<io::PipeWriter>,
+    rx: mpsc::Receiver<WorkerIncoming>,
+    nextReqId: AtomicU64,
+    lastHeapBytes: AtomicU64,
+    pid: u32,
+}
+
+impl SessionWorkerClient {
+    pub fn spawn() -> Result<Self, DocError> {
+        let exe = std::env::current_exe().map_err(|_| DocError::unavailable())?;
+        let (stdinReader, stdinWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
+        let (mut stdoutReader, stdoutWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
+        let (stderrReader, stderrWriter) = io::pipe().map_err(|_| DocError::unavailable())?;
+        coda_core::diagnostics::forwardStderr("docSession", stderrReader);
+
+        let mut command = Command::new(exe);
+        command
+            .arg(docSessionWorkerArg)
+            .env_clear()
+            .env("RAYON_NUM_THREADS", "2")
+            .stdin(stdinReader)
+            .stdout(stdoutWriter)
+            .stderr(stderrWriter);
+        #[cfg(windows)]
+        for key in ["SYSTEMROOT", "SystemRoot", "WINDIR"] {
+            if let Some(val) = std::env::var_os(key) {
+                command.env(key, val);
+            }
+        }
+
+        let child = {
+            #[cfg(unix)]
+            {
+                processGroup::ShellChild::spawn(&mut command)
+                    .map(SessionChild)
+                    .map_err(|_| DocError::unavailable())?
+            }
+            #[cfg(windows)]
+            {
+                processGroup::Group::spawn(&mut command)
+                    .map(|(c, g)| SessionChild(c, g))
+                    .map_err(|_| DocError::unavailable())?
+            }
+        };
+        drop(command);
+        let pid = child.id();
+
+        let (tx, rx) = mpsc::channel::<WorkerIncoming>();
+        std::thread::spawn(move || {
+            loop {
+                match readFrame::<WorkerFrame>(&mut stdoutReader, maxFramePayloadBytes) {
+                    Ok(Some((frame, payload))) => {
+                        if tx.send(WorkerIncoming::Frame(frame, payload)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        let _ = tx.send(WorkerIncoming::Closed);
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            child: Some(child),
+            stdin: Mutex::new(stdinWriter),
+            rx,
+            nextReqId: AtomicU64::new(1),
+            lastHeapBytes: AtomicU64::new(0),
+            pid,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn lastHeapBytes(&self) -> u64 {
+        self.lastHeapBytes.load(Ordering::Relaxed)
+    }
+
+    fn allocReqId(&self) -> u64 {
+        self.nextReqId.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn sendFrame(&self, req: &WorkerRequest) -> Result<(), WorkerCallError> {
+        let mut stdin = self.stdin.lock().map_err(|_| WorkerCallError::Crashed {
+            oom: false,
+            detail: "会话子进程输入通道锁异常".to_owned(),
+        })?;
+        writeFrame(&mut *stdin, req, &[]).map_err(|_| WorkerCallError::Crashed {
+            oom: false,
+            detail: "文档会话子进程已断开连接".to_owned(),
+        })
+    }
+
+    fn executeRequest<F>(
+        &mut self,
+        req: WorkerRequest,
+        cancel: Option<&CancellationToken>,
+        mut onChunk: F,
+    ) -> Result<(Value, Vec<u8>), WorkerCallError>
+    where
+        F: FnMut(&[u8]) -> Result<(), DocError>,
+    {
+        let reqId = req.reqId();
+        self.sendFrame(&req)?;
+
+        let mut lastActivity = Instant::now();
+        loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                return Err(WorkerCallError::Doc(DocError::cancelled()));
+            }
+            if lastActivity.elapsed() >= watchdogTimeout {
+                self.killNow();
+                return Err(WorkerCallError::Crashed {
+                    oom: false,
+                    detail: "文档会话子进程超过 30 秒无心跳响应，已强制回收".to_owned(),
+                });
+            }
+
+            match self.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(WorkerIncoming::Frame(frame, payload)) => match frame {
+                    WorkerFrame::Heartbeat {
+                        reqId: id,
+                        heapBytes,
+                    } if id == reqId => {
+                        self.lastHeapBytes.store(heapBytes, Ordering::Relaxed);
+                        lastActivity = Instant::now();
+                    }
+                    WorkerFrame::Chunk {
+                        reqId: id,
+                        heapBytes,
+                        ..
+                    } if id == reqId => {
+                        self.lastHeapBytes.store(heapBytes, Ordering::Relaxed);
+                        lastActivity = Instant::now();
+                        if let Err(err) = onChunk(&payload) {
+                            let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                            return Err(WorkerCallError::Doc(err));
+                        }
+                    }
+                    WorkerFrame::Ok {
+                        reqId: id,
+                        data,
+                        heapBytes,
+                    } if id == reqId => {
+                        self.lastHeapBytes.store(heapBytes, Ordering::Relaxed);
+                        return Ok((data, payload));
+                    }
+                    WorkerFrame::Err {
+                        reqId: id,
+                        error,
+                        heapBytes,
+                    } if id == reqId => {
+                        self.lastHeapBytes.store(heapBytes, Ordering::Relaxed);
+                        return Err(WorkerCallError::Doc(error));
+                    }
+                    _ => {
+                        // 忽略迟到的旧请求心跳或帧
+                    }
+                },
+                Ok(WorkerIncoming::Closed) => {
+                    let oom = self.reapAndCheckOom();
+                    return Err(WorkerCallError::Crashed {
+                        oom,
+                        detail: if oom {
+                            "文档会话子进程超出 512 MiB 堆上限退出".to_owned()
+                        } else {
+                            "文档会话子进程意外退出".to_owned()
+                        },
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let oom = self.reapAndCheckOom();
+                    return Err(WorkerCallError::Crashed {
+                        oom,
+                        detail: "文档会话子进程输出流中断".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn open(
+        &mut self,
+        filePath: &Path,
+        hintName: Option<String>,
+        readOnly: bool,
+        readOnlyReason: Option<String>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerOpenOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Open {
+                reqId,
+                filePath: filePath.to_string_lossy().into_owned(),
+                hintName,
+                readOnly,
+                readOnlyReason,
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        serde_json::from_value(data)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("解析文档打开结果失败")))
+    }
+
+    pub fn rebindSource(
+        &mut self,
+        filePath: &Path,
+        resetPlan: bool,
+        replayOps: Vec<WorkerReplayOp>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerPatchOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::RebindSource {
+                reqId,
+                filePath: filePath.to_string_lossy().into_owned(),
+                resetPlan,
+                replayOps,
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        serde_json::from_value(data)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("解析会话重绑结果失败")))
+    }
+
+    pub fn readRange(
+        &mut self,
+        range: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::ReadRange { reqId, range },
+            cancel,
+            |_| Ok(()),
+        )?;
+        Ok(data)
+    }
+
+    pub fn readAsset(
+        &mut self,
+        assetId: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerReadAssetOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, bytes) = self.executeRequest(
+            WorkerRequest::ReadAsset {
+                reqId,
+                assetId: assetId.to_owned(),
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        let contentType = data
+            .get("contentType")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        Ok(WorkerReadAssetOutput { contentType, bytes })
+    }
+
+    pub fn patch(
+        &mut self,
+        ops: Vec<WorkerReplayOp>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerPatchOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Patch { reqId, ops },
+            cancel,
+            |_| Ok(()),
+        )?;
+        serde_json::from_value(data)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("解析文档编辑结果失败")))
+    }
+
+    pub fn replay(
+        &mut self,
+        ops: Vec<WorkerReplayOp>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerPatchOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Replay { reqId, ops },
+            cancel,
+            |_| Ok(()),
+        )?;
+        serde_json::from_value(data)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("解析日志重放结果失败")))
+    }
+
+    /// 流式接收子进程写出的完整文档字节流并写入 `output`（不在宿主内存整包缓存）。
+    pub fn serializeToWriter<W: Write>(
+        &mut self,
+        output: &mut W,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u64, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let mut written = 0u64;
+        let (data, _) = self.executeRequest(WorkerRequest::Serialize { reqId }, cancel, |chunk| {
+            output
+                .write_all(chunk)
+                .map_err(|_| DocError::bad("写入保存暂存文件失败"))?;
+            written += chunk.len() as u64;
+            Ok(())
+        })?;
+        output
+            .flush()
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败")))?;
+        let reported = data.get("totalBytes").and_then(Value::as_u64).unwrap_or(written);
+        Ok(reported.max(written))
+    }
+
+    fn reapAndCheckOom(&mut self) -> bool {
+        let Some(child) = self.child.take() else {
+            return false;
+        };
+        match child.finish() {
+            Ok(status) => {
+                if !status.success() {
+                    tracing::warn!(
+                        pid = self.pid,
+                        exitCode = ?status.code(),
+                        "文档会话子进程异常退出"
+                    );
+                }
+                status.code() == Some(workerOomExitCode)
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn killNow(&mut self) {
+        if let Some(child) = self.child.take() {
+            let _ = child.finish();
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        let reqId = self.allocReqId();
+        let _ = self.sendFrame(&WorkerRequest::Shutdown { reqId });
+        self.killNow();
+    }
+}
+
+impl Drop for SessionWorkerClient {
+    fn drop(&mut self) {
+        self.killNow();
+    }
+}

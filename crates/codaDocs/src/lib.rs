@@ -15,3 +15,6 @@ pub mod extract;
 pub mod format;
 #[cfg(feature = "ooxml")]
 pub mod ooxml;
+pub mod sandbox;
+#[cfg(feature = "session")]
+pub mod session;

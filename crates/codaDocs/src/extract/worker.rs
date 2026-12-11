@@ -32,8 +32,8 @@ pub const docExtractWorkerArg: &str = "--coda-doc-extract-worker";
 const extractTimeout: Duration = Duration::from_secs(30);
 /// 2 路并发 × 512 MiB 单子进程上限 = 最坏总内存峰值 ≤ 1 GiB。
 const maxConcurrentExtractions: usize = 2;
-const workerMemoryLimitBytes: usize = 512 * 1024 * 1024;
-const workerOomExitCode: i32 = 74;
+pub(crate) const workerMemoryLimitBytes: usize = 512 * 1024 * 1024;
+pub(crate) const workerOomExitCode: i32 = 74;
 const maxWorkerNameBytes: usize = 16 * 1024;
 
 const workerTagOk: u8 = 0;
@@ -114,9 +114,14 @@ mod boundedAlloc {
         }
     }
 
-    pub(super) fn enableWorkerHeapLimit(limitBytes: usize) {
+    pub(crate) fn enableWorkerHeapLimit(limitBytes: usize) {
         workerHeapUsed.store(0, Ordering::Relaxed);
         workerHeapLimit.store(limitBytes, Ordering::Release);
+    }
+
+    #[cfg(feature = "session")]
+    pub(crate) fn currentWorkerHeapBytes() -> usize {
+        workerHeapUsed.load(Ordering::Relaxed)
     }
 
     #[inline(never)]
@@ -216,6 +221,8 @@ mod boundedAlloc {
 }
 
 pub use boundedAlloc::BoundedWorkerAlloc;
+#[cfg(feature = "session")]
+pub(crate) use boundedAlloc::{currentWorkerHeapBytes, enableWorkerHeapLimit};
 
 // ---------------------------------------------------------------------------
 // ZIP 安全预检与 Worker 内文档抽取

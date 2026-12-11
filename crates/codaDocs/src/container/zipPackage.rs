@@ -348,7 +348,7 @@ impl<R: Read + Seek> ZipPackage<R> {
         Ok(Some(buf))
     }
 
-    /// 应用 `PatchPlan` 并流式写出新 ZIP：
+    /// 应用 `PatchPlan` 并流式写出新 ZIP（目标支持 `Seek`）：
     /// - 未改条目走 `raw_copy_file` 原样拷贝压缩字节、CRC32 与元数据；
     /// - 已压缩媒体走 `Stored`；
     /// - 超过 4 MiB 的改动部件走 1 MiB 并行分块 Deflate + CRC 合并；
@@ -359,6 +359,33 @@ impl<R: Read + Seek> ZipPackage<R> {
         output: W,
     ) -> Result<W, DocError> {
         let mut writer = ZipWriter::new(output);
+        self.writePatchedInto(&mut writer, plan, false)?;
+        writer
+            .finish()
+            .map_err(|_| DocError::bad("封包写回文档失败"))
+    }
+
+    /// 面向不可 `Seek` 输出流（如会话子进程 stdout 分块帧）的流式写出：
+    /// 所有条目均经 `raw_copy_file` 直接写入含精确 CRC32 与长度的本地头，既无需回溯也不产生数据描述符。
+    pub fn writePatchedToStream<W: Write>(
+        &mut self,
+        plan: &PatchPlan,
+        output: W,
+    ) -> Result<W, DocError> {
+        let mut writer = ZipWriter::new_stream(output);
+        self.writePatchedInto(&mut writer, plan, true)?;
+        writer
+            .finish()
+            .map(|sw| sw.into_inner())
+            .map_err(|_| DocError::bad("流式封包写回文档失败"))
+    }
+
+    fn writePatchedInto<W: Write + Seek>(
+        &mut self,
+        writer: &mut ZipWriter<W>,
+        plan: &PatchPlan,
+        streaming: bool,
+    ) -> Result<(), DocError> {
         let mut writtenKeys = BTreeSet::new();
 
         for idx in 0..self.entries.len() {
@@ -368,7 +395,11 @@ impl<R: Read + Seek> ZipPackage<R> {
                 continue;
             }
             if let Some(newBytes) = plan.replace.get(&key) {
-                writeEntryOptimized(&mut writer, &origName, newBytes)?;
+                if streaming {
+                    writeEntryRawCopy(writer, &origName, newBytes)?;
+                } else {
+                    writeEntryOptimized(writer, &origName, newBytes)?;
+                }
                 writtenKeys.insert(key);
             } else {
                 let raw = self
@@ -388,13 +419,15 @@ impl<R: Read + Seek> ZipPackage<R> {
                 continue;
             }
             let cleanName = partPath.trim_start_matches('/');
-            writeEntryOptimized(&mut writer, cleanName, bytes)?;
+            if streaming {
+                writeEntryRawCopy(writer, cleanName, bytes)?;
+            } else {
+                writeEntryOptimized(writer, cleanName, bytes)?;
+            }
             writtenKeys.insert(key);
         }
 
-        writer
-            .finish()
-            .map_err(|_| DocError::bad("封包写回文档失败"))
+        Ok(())
     }
 }
 
@@ -557,9 +590,10 @@ pub fn parallelDeflateBytes(data: &[u8]) -> Result<(Vec<u8>, u32), DocError> {
     Ok((merged, totalHasher.finalize()))
 }
 
-/// 将单条目预压缩的原始 Deflate 流包装成最小 1 条目内存 ZIP，供外层 `ZipWriter::raw_copy_file` 直接写入（零二次解压/重压）。
-fn buildSingleRawDeflateZip(
+/// 将单条目（`method = 0` Stored 或 `8` Deflate）包装成最小 1 条目内存 ZIP，供外层 `ZipWriter::raw_copy_file` 直接写入（零二次解压/重压且无需回溯本地头）。
+fn buildSingleRawZip(
     name: &str,
+    method: u16,
     compressed: &[u8],
     uncompressedLen: usize,
     crc32: u32,
@@ -573,7 +607,6 @@ fn buildSingleRawDeflateZip(
         .map_err(|_| DocError::tooLarge("原始部件超出单条目上限"))?;
     // UTF-8 名称标志位 (bit 11 = 0x0800)
     let flags: u16 = 0x0800;
-    let method: u16 = 8; // Deflate
 
     let totalCap = 30 + nameBytes.len() + compressed.len() + 46 + nameBytes.len() + 22;
     let mut buf = Vec::with_capacity(totalCap);
@@ -631,6 +664,69 @@ fn buildSingleRawDeflateZip(
     Ok(buf)
 }
 
+fn singleThreadDeflateBytes(data: &[u8]) -> Result<(Vec<u8>, u32), DocError> {
+    let crc32 = crc32fast::hash(data);
+    let mut comp = Compress::new(Compression::default(), false);
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    let mut consumed = 0usize;
+    loop {
+        out.reserve(32 * 1024);
+        let beforeIn = comp.total_in();
+        let beforeOut = comp.total_out();
+        let status = comp
+            .compress_vec(&data[consumed..], &mut out, FlushCompress::Finish)
+            .map_err(|_| DocError::bad("压缩文档部件失败"))?;
+        consumed += (comp.total_in() - beforeIn) as usize;
+        let produced = comp.total_out() - beforeOut;
+        if status == Status::StreamEnd {
+            break;
+        }
+        if consumed == data.len() && produced == 0 {
+            return Err(DocError::bad("压缩文档部件未正常结束"));
+        }
+    }
+    Ok((out, crc32))
+}
+
+fn writeRawSingleEntry<W: Write + Seek>(
+    writer: &mut ZipWriter<W>,
+    name: &str,
+    method: u16,
+    payload: &[u8],
+    uncompressedLen: usize,
+    crc32: u32,
+) -> Result<(), DocError> {
+    let singleZip = buildSingleRawZip(name, method, payload, uncompressedLen, crc32)?;
+    let mut tempArchive = ZipArchive::new(Cursor::new(singleZip))
+        .map_err(|_| DocError::bad("封装文档条目失败"))?;
+    let raw = tempArchive
+        .by_index_raw(0)
+        .map_err(|_| DocError::bad("读取文档条目失败"))?;
+    writer
+        .raw_copy_file(raw)
+        .map_err(|_| DocError::bad(format!("写出文档部件失败：{name}")))
+}
+
+fn writeEntryRawCopy<W: Write + Seek>(
+    writer: &mut ZipWriter<W>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), DocError> {
+    if bytes.len() as u64 > maxZipEntryUncompressedBytes {
+        return Err(DocError::tooLarge(format!("写入部件超出 64 MiB 上限：{name}")));
+    }
+    if isPrecompressedEntry(name) {
+        let crc32 = crc32fast::hash(bytes);
+        return writeRawSingleEntry(writer, name, 0, bytes, bytes.len(), crc32);
+    }
+    let (compressed, crc32) = if bytes.len() > parallelDeflateThresholdBytes {
+        parallelDeflateBytes(bytes)?
+    } else {
+        singleThreadDeflateBytes(bytes)?
+    };
+    writeRawSingleEntry(writer, name, 8, &compressed, bytes.len(), crc32)
+}
+
 fn writeEntryOptimized<W: Write + Seek>(
     writer: &mut ZipWriter<W>,
     name: &str,
@@ -651,16 +747,7 @@ fn writeEntryOptimized<W: Write + Seek>(
     }
     if bytes.len() > parallelDeflateThresholdBytes {
         let (compressed, crc32) = parallelDeflateBytes(bytes)?;
-        let singleZip = buildSingleRawDeflateZip(name, &compressed, bytes.len(), crc32)?;
-        let mut tempArchive = ZipArchive::new(Cursor::new(singleZip))
-            .map_err(|_| DocError::bad("封装并行压缩条目失败"))?;
-        let raw = tempArchive
-            .by_index_raw(0)
-            .map_err(|_| DocError::bad("读取并行压缩条目失败"))?;
-        writer
-            .raw_copy_file(raw)
-            .map_err(|_| DocError::bad(format!("写出并行压缩部件失败：{name}")))?;
-        return Ok(());
+        return writeRawSingleEntry(writer, name, 8, &compressed, bytes.len(), crc32);
     }
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     writer

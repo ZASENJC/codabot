@@ -1,0 +1,1716 @@
+//! `DocSessionManager`：单文件单会话表、单一写者串行、会话快照、LRU 挂起恢复与崩溃自动重放。
+#![cfg_attr(
+    not(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    )),
+    allow(dead_code, unused_imports, unused_mut)
+)]
+
+use crate::{
+    error::DocError,
+    ooxml::DocProps,
+    session::{
+        DocAssetResult, DocCapabilities, DocCloseResult, DocMeta, DocOpenResult, DocPatchResult,
+        DocSaveMode, DocSaveResult,
+        events::{DocEvent, DocEventBus},
+        opLog::{CommittedOp, DocOp, DocOpLog, OpOrigin},
+        safeWrite::{
+            SafeWriteParams, copyWorkspaceFileToSnapshot, joinNormalizedPath,
+            readWorkspaceFileState, saveStagedFileToWorkspace, statWorkspaceFile,
+            stripRevisionPrefix,
+        },
+    },
+};
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+use crate::sandbox::{SessionWorkerClient, WorkerCallError, WorkerReplayOp};
+use parking_lot::Mutex as SyncMutex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// 默认桌面光栅 Tile 尺寸（像素）。
+pub const defaultTileSize: u32 = 512;
+/// 最多同时常驻的会话子进程数量。
+pub const maxResidentWorkers: usize = 4;
+/// 常驻会话子进程合计堆用量上限（1 GiB），超出时按 LRU 挂起最久未用会话。
+pub const maxTotalWorkerHeapBytes: u64 = 1024 * 1024 * 1024;
+
+/// 打开工作区文件会话的参数。
+#[derive(Debug, Clone)]
+pub struct OpenWorkspaceInput {
+    pub ownerKey: String,
+    pub workspaceRoot: PathBuf,
+    pub relPath: String,
+    pub readOnly: bool,
+    pub readOnlyReason: Option<String>,
+}
+
+/// 打开协作空间只读附件会话的参数。
+#[derive(Debug, Clone)]
+pub struct OpenAttachmentInput {
+    pub ownerKey: String,
+    pub attachmentKey: String,
+    pub fileName: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 提交编辑操作的参数。
+#[derive(Debug, Clone)]
+pub struct PatchSessionInput {
+    pub ownerKey: String,
+    pub sessionId: String,
+    pub sessionVersion: u64,
+    pub transaction: Option<String>,
+    pub origin: OpOrigin,
+    pub ops: Vec<DocOp>,
+}
+
+/// 保存会话的参数。
+#[derive(Debug, Clone)]
+pub struct SaveSessionInput {
+    pub ownerKey: String,
+    pub sessionId: String,
+    pub mode: DocSaveMode,
+    pub targetPath: Option<String>,
+    pub overwriteSaveAs: bool,
+    pub acceptLossy: bool,
+    pub leaseClient: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum BackingSource {
+    WorkspaceFile {
+        workspaceRoot: PathBuf,
+        relPath: String,
+        canonicalPath: PathBuf,
+    },
+    ReadOnlyAttachment {
+        attachmentKey: String,
+        fileName: String,
+        tempFilePath: PathBuf,
+    },
+}
+
+struct SessionMetaState {
+    owners: HashMap<String, usize>,
+    totalRefs: usize,
+    lastUsedAt: Instant,
+    lastHeapBytes: u64,
+    hasResidentWorker: bool,
+    dirty: bool,
+    canonicalWorkspacePath: Option<PathBuf>,
+}
+
+struct SessionInner {
+    sessionId: String,
+    sessionTempDir: PathBuf,
+    source: BackingSource,
+    /// 首次编辑时从磁盘拷贝出的私有快照路径；子进程此后只读该快照，避免外部改盘混入输出。
+    snapshotPath: Option<PathBuf>,
+    format: String,
+    kind: String,
+    tileSize: u32,
+    sizeBytes: u64,
+    baseRevision: String,
+    lastDiskSize: u64,
+    lastDiskModifiedMs: u64,
+    sessionVersion: u64,
+    capabilities: DocCapabilities,
+    partCount: usize,
+    docProps: DocProps,
+    opLog: DocOpLog,
+    /// 记录上次导致子进程崩溃的操作指纹，同一操作连续两次崩溃则丢弃。
+    lastCrashOpFingerprint: Option<String>,
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    worker: Option<SessionWorkerClient>,
+}
+
+impl SessionInner {
+    fn activeWorkerFilePath(&self) -> &Path {
+        if let Some(ref snap) = self.snapshotPath {
+            snap.as_path()
+        } else {
+            match &self.source {
+                BackingSource::WorkspaceFile { canonicalPath, .. } => canonicalPath.as_path(),
+                BackingSource::ReadOnlyAttachment { tempFilePath, .. } => tempFilePath.as_path(),
+            }
+        }
+    }
+
+    fn hintFileName(&self) -> Option<String> {
+        match &self.source {
+            BackingSource::WorkspaceFile { relPath, .. } => Path::new(relPath)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned),
+            BackingSource::ReadOnlyAttachment { fileName, .. } => Some(fileName.clone()),
+        }
+    }
+
+    fn isReadOnly(&self) -> bool {
+        !self.capabilities.canEditInPlace
+    }
+
+    fn toOpenResult(&self) -> DocOpenResult {
+        DocOpenResult {
+            sessionId: self.sessionId.clone(),
+            format: self.format.clone(),
+            kind: self.kind.clone(),
+            revision: self.baseRevision.clone(),
+            sessionVersion: self.sessionVersion,
+            sizeBytes: self.sizeBytes,
+            tileSize: self.tileSize,
+            capabilities: self.capabilities.clone(),
+            meta: DocMeta::fromDocProps(&self.docProps, self.partCount),
+            docProps: self.docProps.clone(),
+            dirty: self.opLog.isDirty(),
+            canUndo: self.opLog.canUndo(),
+            canRedo: self.opLog.canRedo(),
+        }
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    fn suspendWorker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown();
+        }
+    }
+}
+
+struct SessionHandle {
+    sessionId: String,
+    meta: SyncMutex<SessionMetaState>,
+    inner: AsyncMutex<SessionInner>,
+}
+
+impl SessionHandle {
+    fn isOwnedBy(&self, ownerKey: &str) -> bool {
+        self.meta
+            .lock()
+            .owners
+            .get(ownerKey)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    fn touch(&self) {
+        self.meta.lock().lastUsedAt = Instant::now();
+    }
+}
+
+struct SessionRegistry {
+    byId: HashMap<String, Arc<SessionHandle>>,
+    byCanonicalPath: HashMap<PathBuf, String>,
+    byAttachmentKey: HashMap<String, String>,
+}
+
+/// 宿主内全局唯一的文档会话管理器。
+pub struct DocSessionManager {
+    dataDir: PathBuf,
+    tempRoot: PathBuf,
+    registry: SyncMutex<SessionRegistry>,
+    events: DocEventBus,
+}
+
+impl DocSessionManager {
+    /// 创建文档会话管理器并清理上次异常退出残留的会话临时目录。
+    pub fn new(dataDir: PathBuf) -> Arc<Self> {
+        let tempRoot = dataDir.join("docSessionTemp");
+        cleanupStaleSessionTemps(&tempRoot);
+        Arc::new(Self {
+            dataDir,
+            tempRoot,
+            registry: SyncMutex::new(SessionRegistry {
+                byId: HashMap::new(),
+                byCanonicalPath: HashMap::new(),
+                byAttachmentKey: HashMap::new(),
+            }),
+            events: DocEventBus::new(),
+        })
+    }
+
+    pub fn eventBus(&self) -> DocEventBus {
+        self.events.clone()
+    }
+
+    /// 供调用方校验某 `sessionId` 是否归属指定身份（用于事件流过滤等）。
+    pub fn isSessionOwnedBy(&self, sessionId: &str, ownerKey: &str) -> bool {
+        let handle = self.registry.lock().byId.get(sessionId).cloned();
+        handle.is_some_and(|h| h.isOwnedBy(ownerKey))
+    }
+
+    /// 返回当前所有已打开工作区文档的规范路径（接入 `DesktopHost::openDocuments()` 写保护）。
+    pub fn openFilePaths(&self) -> Vec<PathBuf> {
+        let handles: Vec<Arc<SessionHandle>> =
+            self.registry.lock().byId.values().cloned().collect();
+        let mut out = Vec::new();
+        for h in handles {
+            if let Some(path) = h.meta.lock().canonicalWorkspacePath.clone() {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// 返回当前常驻会话子进程数量（监控与诊断用途）。
+    pub fn residentWorkerCount(&self) -> usize {
+        let handles: Vec<Arc<SessionHandle>> =
+            self.registry.lock().byId.values().cloned().collect();
+        handles
+            .into_iter()
+            .filter(|h| h.meta.lock().hasResidentWorker)
+            .count()
+    }
+
+    /// 查询指定会话当前常驻子进程的 PID（已挂起或无子进程时返回 `None`）。
+    pub async fn workerPid(&self, sessionId: &str) -> Option<u32> {
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.registry.lock().byId.get(sessionId).cloned()?;
+            let inner = handle.inner.lock().await;
+            inner.worker.as_ref().map(SessionWorkerClient::pid)
+        }
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = sessionId;
+            None
+        }
+    }
+
+    /// 主动挂起指定会话子进程（释放内存，保留会话快照与未保存操作日志）。
+    pub async fn suspendSession(&self, sessionId: &str) -> bool {
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let Some(handle) = self.registry.lock().byId.get(sessionId).cloned() else {
+                return false;
+            };
+            let mut inner = handle.inner.lock().await;
+            if inner.worker.is_none() {
+                return false;
+            }
+            inner.suspendWorker();
+            let mut meta = handle.meta.lock();
+            meta.hasResidentWorker = false;
+            meta.lastHeapBytes = 0;
+            true
+        }
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = sessionId;
+            false
+        }
+    }
+
+    /// 轮询检查所有打开的工作区文档是否在磁盘上被外部程序修改（按 `(size, mtime)` 比对）。
+    pub async fn pollExternalChanges(&self) {
+        let handles: Vec<Arc<SessionHandle>> =
+            self.registry.lock().byId.values().cloned().collect();
+        for handle in handles {
+            let Ok(mut inner) = handle.inner.try_lock() else {
+                continue;
+            };
+            let BackingSource::WorkspaceFile {
+                workspaceRoot,
+                relPath,
+                ..
+            } = &inner.source
+            else {
+                continue;
+            };
+            let root = workspaceRoot.clone();
+            let rel = relPath.clone();
+            let statRes =
+                tokio::task::spawn_blocking(move || statWorkspaceFile(&root, &rel)).await;
+            if let Ok(Ok((size, mtime))) = statRes
+                && (size != inner.lastDiskSize || mtime != inner.lastDiskModifiedMs)
+            {
+                inner.lastDiskSize = size;
+                inner.lastDiskModifiedMs = mtime;
+                self.events.emit(DocEvent::ExternalChange {
+                    sessionId: inner.sessionId.clone(),
+                    sizeBytes: size,
+                    mtime,
+                });
+            }
+        }
+    }
+
+    /// 打开工作区文件（同一规范路径复用已有会话并增加引用计数）。
+    pub async fn openWorkspaceFile(
+        &self,
+        input: OpenWorkspaceInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocOpenResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let rootForRead = input.workspaceRoot.clone();
+            let relForRead = input.relPath.clone();
+            let (sha256, diskSize, diskMtime, canonicalPath) =
+                tokio::task::spawn_blocking(move || -> Result<_, DocError> {
+                    let (sha, size, mtime) = readWorkspaceFileState(&rootForRead, &relForRead)?;
+                    let joined = joinNormalizedPath(&rootForRead, &relForRead);
+                    let canon = coda_core::path::canonicalizePath(&joined).unwrap_or(joined);
+                    Ok((sha, size, mtime, canon))
+                })
+                .await
+                .map_err(|_| DocError::unavailable())??;
+
+            // 先检查是否已有同一规范路径的会话，有则直接复用并增加引用计数
+            let existing = {
+                let reg = self.registry.lock();
+                reg.byCanonicalPath
+                    .get(&canonicalPath)
+                    .and_then(|id| reg.byId.get(id).cloned())
+            };
+            if let Some(handle) = existing {
+                let mut inner = handle.inner.lock().await;
+                {
+                    let mut meta = handle.meta.lock();
+                    *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
+                    meta.totalRefs += 1;
+                    meta.lastUsedAt = Instant::now();
+                }
+                // 确保若原会话曾被挂起，返回前保持元信息准确
+                if diskSize != inner.lastDiskSize || diskMtime != inner.lastDiskModifiedMs {
+                    inner.lastDiskSize = diskSize;
+                    inner.lastDiskModifiedMs = diskMtime;
+                    self.events.emit(DocEvent::ExternalChange {
+                        sessionId: inner.sessionId.clone(),
+                        sizeBytes: diskSize,
+                        mtime: diskMtime,
+                    });
+                }
+                return Ok(inner.toOpenResult());
+            }
+
+            // 分配新会话前，先按 LRU 限制常驻子进程数与堆用量
+            self.enforceWorkerBudget(None).await;
+
+            let sessionId = format!("ds_{}", Uuid::new_v4().simple());
+            let sessionTempDir = self.tempRoot.join(&sessionId);
+            let hintName = Path::new(&input.relPath)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned);
+            let openPath = canonicalPath.clone();
+            let ro = input.readOnly;
+            let roReason = input.readOnlyReason.clone();
+            let cancelToken = cancel.cloned();
+
+            let (worker, opened) = tokio::task::spawn_blocking(move || {
+                let mut worker = SessionWorkerClient::spawn()?;
+                let out = worker
+                    .open(&openPath, hintName, ro, roReason, cancelToken.as_ref())
+                    .map_err(WorkerCallError::intoDocError)?;
+                Ok::<_, DocError>((worker, out))
+            })
+            .await
+            .map_err(|_| DocError::unavailable())??;
+
+            let heapBytes = opened.heapBytes;
+            let capabilities = DocCapabilities {
+                canPreview: opened.canPreview,
+                canEditInPlace: opened.canEditInPlace,
+                canExport: opened.canExport,
+                canSearch: opened.canSearch,
+                readOnlyReason: opened.readOnlyReason,
+                roundtripBlockers: opened.roundtripBlockers,
+            };
+
+            let inner = SessionInner {
+                sessionId: sessionId.clone(),
+                sessionTempDir,
+                source: BackingSource::WorkspaceFile {
+                    workspaceRoot: input.workspaceRoot,
+                    relPath: input.relPath,
+                    canonicalPath: canonicalPath.clone(),
+                },
+                snapshotPath: None,
+                format: opened.format,
+                kind: opened.kind,
+                tileSize: opened.tileSize,
+                sizeBytes: opened.sizeBytes,
+                baseRevision: format!("sha256:{sha256}"),
+                lastDiskSize: diskSize,
+                lastDiskModifiedMs: diskMtime,
+                sessionVersion: 0,
+                capabilities,
+                partCount: opened.partCount,
+                docProps: opened.docProps,
+                opLog: DocOpLog::new(),
+                lastCrashOpFingerprint: None,
+                worker: Some(worker),
+            };
+            let openResult = inner.toOpenResult();
+
+            let mut owners = HashMap::new();
+            owners.insert(input.ownerKey.clone(), 1);
+            let handle = Arc::new(SessionHandle {
+                sessionId: sessionId.clone(),
+                meta: SyncMutex::new(SessionMetaState {
+                    owners,
+                    totalRefs: 1,
+                    lastUsedAt: Instant::now(),
+                    lastHeapBytes: heapBytes,
+                    hasResidentWorker: true,
+                    dirty: false,
+                    canonicalWorkspacePath: Some(canonicalPath.clone()),
+                }),
+                inner: AsyncMutex::new(inner),
+            });
+
+            // 二次竞态检查：若并发打开了同一规范路径，直接复用胜出的会话并优雅关闭多出的子进程
+            let raceWinner = {
+                let mut reg = self.registry.lock();
+                if let Some(winnerId) = reg.byCanonicalPath.get(&canonicalPath).cloned()
+                    && let Some(winnerHandle) = reg.byId.get(&winnerId).cloned()
+                {
+                    {
+                        let mut meta = winnerHandle.meta.lock();
+                        *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                    }
+                    Some(winnerHandle)
+                } else {
+                    reg.byCanonicalPath
+                        .insert(canonicalPath, sessionId.clone());
+                    reg.byId.insert(sessionId, Arc::clone(&handle));
+                    None
+                }
+            };
+
+            if let Some(winner) = raceWinner {
+                handle.inner.lock().await.suspendWorker();
+                let res = winner.inner.lock().await.toOpenResult();
+                return Ok(res);
+            }
+
+            Ok(openResult)
+        }
+    }
+
+    /// 打开协作空间只读附件（写入受管私有临时文件，始终只读，关闭即清理）。
+    pub async fn openReadOnlyAttachment(
+        &self,
+        input: OpenAttachmentInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocOpenResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let existing = {
+                let reg = self.registry.lock();
+                reg.byAttachmentKey
+                    .get(&input.attachmentKey)
+                    .and_then(|id| reg.byId.get(id).cloned())
+            };
+            if let Some(handle) = existing {
+                let inner = handle.inner.lock().await;
+                {
+                    let mut meta = handle.meta.lock();
+                    *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
+                    meta.totalRefs += 1;
+                    meta.lastUsedAt = Instant::now();
+                }
+                return Ok(inner.toOpenResult());
+            }
+
+            self.enforceWorkerBudget(None).await;
+
+            let sessionId = format!("ds_{}", Uuid::new_v4().simple());
+            let sessionTempDir = self.tempRoot.join(&sessionId);
+            let tempFilePath = sessionTempDir.join("attachment.bin");
+            let digest = hexDigest(&input.bytes);
+            let byteLen = input.bytes.len() as u64;
+            let bytes = input.bytes;
+            let dirForWrite = sessionTempDir.clone();
+            let pathForWrite = tempFilePath.clone();
+            let hintName = Some(input.fileName.clone());
+            let cancelToken = cancel.cloned();
+
+            let (worker, opened) = tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&dirForWrite)
+                    .map_err(|_| DocError::bad("创建附件临时会话目录失败"))?;
+                std::fs::write(&pathForWrite, &bytes)
+                    .map_err(|_| DocError::bad("写入附件临时文件失败"))?;
+                let mut worker = SessionWorkerClient::spawn()?;
+                let out = worker
+                    .open(
+                        &pathForWrite,
+                        hintName,
+                        true,
+                        Some("协作空间附件会话为只读模式".to_owned()),
+                        cancelToken.as_ref(),
+                    )
+                    .map_err(|err| {
+                        let _ = std::fs::remove_dir_all(&dirForWrite);
+                        err.intoDocError()
+                    })?;
+                Ok::<_, DocError>((worker, out))
+            })
+            .await
+            .map_err(|_| DocError::unavailable())??;
+
+            let heapBytes = opened.heapBytes;
+            let capabilities = DocCapabilities {
+                canPreview: opened.canPreview,
+                canEditInPlace: false,
+                canExport: opened.canExport,
+                canSearch: opened.canSearch,
+                readOnlyReason: opened
+                    .readOnlyReason
+                    .or_else(|| Some("协作空间附件会话为只读模式".to_owned())),
+                roundtripBlockers: opened.roundtripBlockers,
+            };
+
+            let inner = SessionInner {
+                sessionId: sessionId.clone(),
+                sessionTempDir,
+                source: BackingSource::ReadOnlyAttachment {
+                    attachmentKey: input.attachmentKey.clone(),
+                    fileName: input.fileName,
+                    tempFilePath,
+                },
+                snapshotPath: None,
+                format: opened.format,
+                kind: opened.kind,
+                tileSize: opened.tileSize,
+                sizeBytes: byteLen,
+                baseRevision: format!("sha256:{digest}"),
+                lastDiskSize: byteLen,
+                lastDiskModifiedMs: 0,
+                sessionVersion: 0,
+                capabilities,
+                partCount: opened.partCount,
+                docProps: opened.docProps,
+                opLog: DocOpLog::new(),
+                lastCrashOpFingerprint: None,
+                worker: Some(worker),
+            };
+            let openResult = inner.toOpenResult();
+
+            let mut owners = HashMap::new();
+            owners.insert(input.ownerKey, 1);
+            let handle = Arc::new(SessionHandle {
+                sessionId: sessionId.clone(),
+                meta: SyncMutex::new(SessionMetaState {
+                    owners,
+                    totalRefs: 1,
+                    lastUsedAt: Instant::now(),
+                    lastHeapBytes: heapBytes,
+                    hasResidentWorker: true,
+                    dirty: false,
+                    canonicalWorkspacePath: None,
+                }),
+                inner: AsyncMutex::new(inner),
+            });
+
+            {
+                let mut reg = self.registry.lock();
+                reg.byAttachmentKey
+                    .insert(input.attachmentKey, sessionId.clone());
+                reg.byId.insert(sessionId, handle);
+            }
+
+            Ok(openResult)
+        }
+    }
+
+    /// 释放会话引用；若为最后一个引用且存在未保存改动且 `force == false`，返回 `409 UNSAVED_CHANGES`。
+    pub async fn closeSession(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        force: bool,
+    ) -> Result<DocCloseResult, DocError> {
+        let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+        let mut inner = handle.inner.lock().await;
+        let dirty = inner.opLog.isDirty();
+
+        let shouldDestroy = {
+            let mut meta = handle.meta.lock();
+            let count = meta.owners.get(ownerKey).copied().unwrap_or(0);
+            if count == 0 {
+                return Err(DocError::forbidden("当前会话不属于该调用方"));
+            }
+            if meta.totalRefs == 1 && dirty && !force {
+                return Err(DocError::conflict(
+                    "UNSAVED_CHANGES",
+                    "文档有未保存改动，请先保存或确认放弃修改后再关闭",
+                )
+                .withData(json!({ "dirty": true })));
+            }
+            if count == 1 {
+                meta.owners.remove(ownerKey);
+            } else {
+                meta.owners.insert(ownerKey.to_owned(), count - 1);
+            }
+            meta.totalRefs = meta.totalRefs.saturating_sub(1);
+            meta.totalRefs == 0
+        };
+
+        if !shouldDestroy {
+            let remaining = handle.meta.lock().totalRefs;
+            return Ok(DocCloseResult {
+                sessionId: sessionId.to_owned(),
+                closed: false,
+                refCount: remaining,
+                hadUnsavedChanges: dirty,
+            });
+        }
+
+        // 从注册表摘除、关闭子进程并清理会话临时目录
+        {
+            let mut reg = self.registry.lock();
+            reg.byId.remove(sessionId);
+            match &inner.source {
+                BackingSource::WorkspaceFile { canonicalPath, .. } => {
+                    reg.byCanonicalPath.remove(canonicalPath);
+                }
+                BackingSource::ReadOnlyAttachment { attachmentKey, .. } => {
+                    reg.byAttachmentKey.remove(attachmentKey);
+                }
+            }
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        inner.suspendWorker();
+
+        let _ = std::fs::remove_dir_all(&inner.sessionTempDir);
+        self.events.emit(DocEvent::Closed {
+            sessionId: sessionId.to_owned(),
+            reason: "closed".to_owned(),
+        });
+
+        Ok(DocCloseResult {
+            sessionId: sessionId.to_owned(),
+            closed: true,
+            refCount: 0,
+            hadUnsavedChanges: dirty,
+        })
+    }
+
+    /// 读取视口切片或文档元数据（挂起时自动透明恢复，子进程意外退出自动重建并重放操作日志）。
+    pub async fn readRange(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        range: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, range, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let reqRange = range.clone();
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.readRange(reqRange, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(val) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(val);
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Err(err);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 读取内嵌媒体资源（禁止 SVG / HTML，二进制直出）。
+    pub async fn readAsset(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        assetId: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocAssetResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, assetId, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let idOwned = assetId.to_owned();
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.readAsset(&idOwned, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(asset) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(DocAssetResult {
+                            contentType: asset.contentType,
+                            bytes: asset.bytes,
+                        });
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Err(err);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 在单会话单一写者队列中提交编辑操作（支持 `setDocProps` / `undo` / `redo`、事务合并与崩溃重放）。
+    pub async fn patchSession(
+        &self,
+        input: PatchSessionInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocPatchResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            if input.ops.is_empty() {
+                return Err(DocError::bad("编辑操作列表不能为空"));
+            }
+            let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+
+            if inner.isReadOnly() {
+                return Err(DocError::forbidden(
+                    inner
+                        .capabilities
+                        .readOnlyReason
+                        .clone()
+                        .unwrap_or_else(|| "当前文档为只读模式，无法编辑".to_owned()),
+                ));
+            }
+            if input.sessionVersion != inner.sessionVersion {
+                return Err(DocError::conflict(
+                    "SESSION_VERSION",
+                    "会话版本已过期，请同步最新事件后重试",
+                )
+                .withData(json!({ "currentSessionVersion": inner.sessionVersion })));
+            }
+
+            // 首次编辑时建立私有会话快照并令子进程切换到快照读取，防止外部改盘混入写回
+            self.ensureSessionSnapshot(&handle, &mut inner, cancel)
+                .await?;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            // 判断是控制操作（Undo / Redo）还是数据编辑操作
+            let isUndoOnly = input.ops.len() == 1 && matches!(input.ops[0], DocOp::Undo);
+            let isRedoOnly = input.ops.len() == 1 && matches!(input.ops[0], DocOp::Redo);
+            if input.ops.len() > 1
+                && input
+                    .ops
+                    .iter()
+                    .any(|o| matches!(o, DocOp::Undo | DocOp::Redo))
+            {
+                return Err(DocError::bad("undo / redo 操作不可与其它编辑操作混在同一批次提交"));
+            }
+
+            let affected = if isUndoOnly {
+                let Some(targetOps) = inner.opLog.previewUndoOps() else {
+                    return Ok(DocPatchResult {
+                        sessionId: inner.sessionId.clone(),
+                        sessionVersion: inner.sessionVersion,
+                        affected: Vec::new(),
+                        docProps: inner.docProps.clone(),
+                        dirty: inner.opLog.isDirty(),
+                        canUndo: inner.opLog.canUndo(),
+                        canRedo: inner.opLog.canRedo(),
+                    });
+                };
+                let replayOut = self
+                    .runWorkerReplay(&handle, &mut inner, &targetOps, cancel)
+                    .await?;
+                inner.opLog.commitUndo();
+                inner.docProps = replayOut.docProps;
+                replayOut.affected
+            } else if isRedoOnly {
+                let Some(targetOps) = inner.opLog.previewRedoOps() else {
+                    return Ok(DocPatchResult {
+                        sessionId: inner.sessionId.clone(),
+                        sessionVersion: inner.sessionVersion,
+                        affected: Vec::new(),
+                        docProps: inner.docProps.clone(),
+                        dirty: inner.opLog.isDirty(),
+                        canUndo: inner.opLog.canUndo(),
+                        canRedo: inner.opLog.canRedo(),
+                    });
+                };
+                let replayOut = self
+                    .runWorkerReplay(&handle, &mut inner, &targetOps, cancel)
+                    .await?;
+                inner.opLog.commitRedo();
+                inner.docProps = replayOut.docProps;
+                replayOut.affected
+            } else {
+                let committed: Vec<CommittedOp> = input
+                    .ops
+                    .into_iter()
+                    .map(|op| match op {
+                        DocOp::SetDocProps(p) => CommittedOp::SetDocProps(p),
+                        DocOp::Undo | DocOp::Redo => unreachable!("checked above"),
+                    })
+                    .collect();
+                let batchFp = committed
+                    .iter()
+                    .map(CommittedOp::fingerprint)
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let patchOut = self
+                    .runWorkerPatchWithCrashGuard(&handle, &mut inner, &committed, &batchFp, cancel)
+                    .await?;
+                inner.lastCrashOpFingerprint = None;
+                inner.docProps = patchOut.docProps;
+                inner
+                    .opLog
+                    .pushBatch(input.transaction.as_deref(), input.origin.clone(), committed);
+                patchOut.affected
+            };
+
+            inner.sessionVersion += 1;
+            let dirty = inner.opLog.isDirty();
+            handle.meta.lock().dirty = dirty;
+
+            self.events.emit(DocEvent::Changed {
+                sessionId: inner.sessionId.clone(),
+                sessionVersion: inner.sessionVersion,
+                origin: input.origin.eventOrigin(),
+                toolCallId: input.origin.toolCallId(),
+                affected: affected.clone(),
+            });
+
+            Ok(DocPatchResult {
+                sessionId: inner.sessionId.clone(),
+                sessionVersion: inner.sessionVersion,
+                affected,
+                docProps: inner.docProps.clone(),
+                dirty,
+                canUndo: inner.opLog.canUndo(),
+                canRedo: inner.opLog.canRedo(),
+            })
+        }
+    }
+
+    /// 保存文档会话（租约校验 + 首次原件备份 + 写锁内 SHA-256 CAS + 流式原子写入 + 更新新快照）。
+    pub async fn saveSession(
+        &self,
+        input: SaveSessionInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocSaveResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+
+            let (workspaceRoot, sourceRelPath, canonicalSourcePath) = match &inner.source {
+                BackingSource::WorkspaceFile {
+                    workspaceRoot,
+                    relPath,
+                    canonicalPath,
+                } => (workspaceRoot.clone(), relPath.clone(), canonicalPath.clone()),
+                BackingSource::ReadOnlyAttachment { .. } => {
+                    return Err(DocError::forbidden(
+                        "协作空间附件会话为只读，不支持直接保存",
+                    ));
+                }
+            };
+
+            if matches!(input.mode, DocSaveMode::InPlace) {
+                if inner.isReadOnly() {
+                    return Err(DocError::forbidden(
+                        inner
+                            .capabilities
+                            .readOnlyReason
+                            .clone()
+                            .unwrap_or_else(|| "当前文档为只读模式，无法原位保存".to_owned()),
+                    ));
+                }
+                if !input.acceptLossy && !inner.capabilities.roundtripBlockers.is_empty() {
+                    return Err(DocError::conflict(
+                        "LOSSY_ROUNDTRIP_BLOCKED",
+                        "文档包含无法完全无损写回的特性，请确认继续或另存为副本",
+                    )
+                    .withData(json!({ "blockers": inner.capabilities.roundtripBlockers })));
+                }
+            }
+
+            let targetRelPath = match input.mode {
+                DocSaveMode::InPlace => sourceRelPath.clone(),
+                DocSaveMode::SaveAs => {
+                    let target = input
+                        .targetPath
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| DocError::bad("另存为必须提供目标路径 targetPath"))?;
+                    target.to_owned()
+                }
+            };
+
+            // 确保已有当前基线快照（原件备份以快照作为输入，避免锁内再读目标文件）
+            self.ensureSessionSnapshot(&handle, &mut inner, cancel)
+                .await?;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            // 子进程流式写出到私有暂存文件（不在宿主内存拼整包）
+            let stagePath = inner
+                .sessionTempDir
+                .join(format!("stage-{}.tmp", Uuid::new_v4().simple()));
+            self.serializeWorkerToFile(&handle, &mut inner, &stagePath, cancel)
+                .await?;
+
+            // 安全写回工作区（租约校验 → 原件备份 → WriteQueue(Write) CAS + 流式原子替换）
+            let snapshotPath = inner
+                .snapshotPath
+                .clone()
+                .ok_or_else(|| DocError::bad("文档会话快照缺失"))?;
+            let expectedSha = stripRevisionPrefix(&inner.baseRevision).to_owned();
+            let dataDir = self.dataDir.clone();
+            let wsForWrite = workspaceRoot.clone();
+            let relForWrite = targetRelPath.clone();
+            let canonForWrite = canonicalSourcePath.clone();
+            let stageForWrite = stagePath.clone();
+            let snapForWrite = snapshotPath.clone();
+            let leaseClient = input.leaseClient.clone();
+            let mode = input.mode;
+            let overwriteSaveAs = input.overwriteSaveAs;
+
+            let writeRes = tokio::task::spawn_blocking(move || {
+                saveStagedFileToWorkspace(SafeWriteParams {
+                    workspaceRoot: &wsForWrite,
+                    targetRelPath: &relForWrite,
+                    canonicalSourcePath: &canonForWrite,
+                    leaseClient: leaseClient.as_deref(),
+                    mode,
+                    overwriteSaveAs,
+                    expectedBaseSha256: &expectedSha,
+                    snapshotFilePath: &snapForWrite,
+                    stagedFilePath: &stageForWrite,
+                    dataDir: &dataDir,
+                })
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+
+            let outcome = match writeRes {
+                Ok(out) => out,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&stagePath);
+                    return Err(err);
+                }
+            };
+
+            // 原位保存成功：输出流直接替换成新会话快照，清空已保存日志段并通知子进程重绑
+            if matches!(input.mode, DocSaveMode::InPlace) {
+                let _ = std::fs::rename(&stagePath, &snapshotPath);
+                if let Some(worker) = inner.worker.take() {
+                    let snapForRebind = snapshotPath.clone();
+                    let (workerBack, rebindRes) = tokio::task::spawn_blocking(move || {
+                        let mut w = worker;
+                        let res = w.rebindSource(&snapForRebind, true, Vec::new(), None);
+                        (w, res)
+                    })
+                    .await
+                    .map_err(|_| DocError::unavailable())?;
+                    if rebindRes.is_ok() {
+                        handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                    } else {
+                        // 重绑失败时挂起子进程，下次访问自动从新快照干净重建
+                        workerBack.shutdown();
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                    }
+                }
+                inner.baseRevision = outcome.revision.clone();
+                inner.sizeBytes = outcome.sizeBytes;
+                if let Ok((diskSize, diskMtime)) = statWorkspaceFile(&workspaceRoot, &sourceRelPath)
+                {
+                    inner.lastDiskSize = diskSize;
+                    inner.lastDiskModifiedMs = diskMtime;
+                }
+                inner.opLog.clearAfterSave();
+                handle.meta.lock().dirty = false;
+
+                self.events.emit(DocEvent::Saved {
+                    sessionId: inner.sessionId.clone(),
+                    revision: outcome.revision.clone(),
+                });
+            } else {
+                let _ = std::fs::remove_file(&stagePath);
+            }
+
+            Ok(DocSaveResult {
+                sessionId: inner.sessionId.clone(),
+                revision: outcome.revision,
+                sizeBytes: outcome.sizeBytes,
+                savedPath: targetRelPath,
+                backupPath: outcome
+                    .backup
+                    .as_ref()
+                    .map(|b| b.backupPath.to_string_lossy().into_owned()),
+                backupWarning: outcome.backup.and_then(|b| b.warning),
+            })
+        }
+    }
+
+    /// 退出前优雅关闭全部会话子进程并清理临时快照目录。
+    pub async fn shutdown(&self) {
+        let handles: Vec<Arc<SessionHandle>> = {
+            let mut reg = self.registry.lock();
+            reg.byCanonicalPath.clear();
+            reg.byAttachmentKey.clear();
+            reg.byId.drain().map(|(_, v)| v).collect()
+        };
+        for handle in handles {
+            let mut inner = handle.inner.lock().await;
+            #[cfg(all(
+                feature = "desktopWorker",
+                any(target_os = "windows", target_os = "linux", target_os = "macos")
+            ))]
+            inner.suspendWorker();
+            let _ = std::fs::remove_dir_all(&inner.sessionTempDir);
+        }
+    }
+
+    fn requireOwnedSession(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+    ) -> Result<Arc<SessionHandle>, DocError> {
+        let handle = self
+            .registry
+            .lock()
+            .byId
+            .get(sessionId)
+            .cloned()
+            .ok_or_else(|| DocError::notFound("文档会话不存在或已关闭"))?;
+        if !handle.isOwnedBy(ownerKey) {
+            return Err(DocError::forbidden("无权访问其他调用方的文档会话"));
+        }
+        Ok(handle)
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn enforceWorkerBudget(&self, excludeSessionId: Option<&str>) {
+        let mut candidates: Vec<(Arc<SessionHandle>, Instant, u64)> = Vec::new();
+        let mut residentCount = 0usize;
+        let mut totalHeap = 0u64;
+
+        {
+            let reg = self.registry.lock();
+            for handle in reg.byId.values() {
+                let meta = handle.meta.lock();
+                if !meta.hasResidentWorker {
+                    continue;
+                }
+                residentCount += 1;
+                totalHeap = totalHeap.saturating_add(meta.lastHeapBytes);
+                if excludeSessionId != Some(handle.sessionId.as_str()) {
+                    candidates.push((Arc::clone(handle), meta.lastUsedAt, meta.lastHeapBytes));
+                }
+            }
+        }
+
+        if residentCount < maxResidentWorkers && totalHeap <= maxTotalWorkerHeapBytes {
+            return;
+        }
+
+        // 最久未用优先挂起
+        candidates.sort_by_key(|(_, lastUsed, _)| *lastUsed);
+
+        for (candidate, _, heap) in candidates {
+            if residentCount < maxResidentWorkers && totalHeap <= maxTotalWorkerHeapBytes {
+                break;
+            }
+            if let Ok(mut inner) = candidate.inner.try_lock()
+                && inner.worker.is_some()
+            {
+                inner.suspendWorker();
+                let mut meta = candidate.meta.lock();
+                meta.hasResidentWorker = false;
+                meta.lastHeapBytes = 0;
+                residentCount = residentCount.saturating_sub(1);
+                totalHeap = totalHeap.saturating_sub(heap);
+                tracing::info!(
+                    sessionId = %candidate.sessionId,
+                    "会话子进程因达到常驻数量或内存预算已按 LRU 挂起"
+                );
+            }
+        }
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn ensureSessionSnapshot(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), DocError> {
+        if inner.snapshotPath.is_some() {
+            return Ok(());
+        }
+        let BackingSource::WorkspaceFile {
+            workspaceRoot,
+            relPath,
+            ..
+        } = &inner.source
+        else {
+            return Ok(());
+        };
+
+        let snapDir = inner.sessionTempDir.clone();
+        let snapPath = snapDir.join("snapshot.bin");
+        let ws = workspaceRoot.clone();
+        let rel = relPath.clone();
+        let expectedSha = stripRevisionPrefix(&inner.baseRevision).to_owned();
+
+        let snapRes = tokio::task::spawn_blocking(move || -> Result<(), DocError> {
+            std::fs::create_dir_all(&snapDir)
+                .map_err(|_| DocError::bad("创建文档会话快照目录失败"))?;
+            let (actualSha, _) = copyWorkspaceFileToSnapshot(&ws, &rel, &snapPath)?;
+            if actualSha != expectedSha {
+                let _ = std::fs::remove_file(&snapPath);
+                return Err(DocError::conflict(
+                    "ESTALE",
+                    "文件已在外部修改，请重新载入后再编辑",
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| DocError::unavailable())?;
+        snapRes?;
+
+        inner.snapshotPath = Some(inner.sessionTempDir.join("snapshot.bin"));
+
+        // 若子进程正在运行，将其底层读源切换至快照，同时保留已有 PatchPlan
+        if let Some(mut worker) = inner.worker.take() {
+            let snapForRebind = inner.snapshotPath.clone().expect("just set");
+            let cancelTok = cancel.cloned();
+            let (workerBack, rebindRes) = tokio::task::spawn_blocking(move || {
+                let res = worker.rebindSource(&snapForRebind, false, Vec::new(), cancelTok.as_ref());
+                (worker, res)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+            match rebindRes {
+                Ok(_) => {
+                    handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
+                    inner.worker = Some(workerBack);
+                }
+                Err(WorkerCallError::Doc(err)) => {
+                    inner.worker = Some(workerBack);
+                    return Err(err);
+                }
+                Err(WorkerCallError::Crashed { detail, .. }) => {
+                    drop(workerBack);
+                    handle.meta.lock().hasResidentWorker = false;
+                    handle.meta.lock().lastHeapBytes = 0;
+                    self.recoverCrashedWorker(handle, inner, &detail, cancel)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn ensureWorkerResident(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), DocError> {
+        if inner.worker.is_some() {
+            return Ok(());
+        }
+        self.enforceWorkerBudget(Some(&inner.sessionId)).await;
+        self.respawnAndReplayWorker(handle, inner, cancel).await
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn recoverCrashedWorker(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        crashReason: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), DocError> {
+        self.events.emit(DocEvent::WorkerLost {
+            sessionId: inner.sessionId.clone(),
+            reason: crashReason.to_owned(),
+        });
+        self.enforceWorkerBudget(Some(&inner.sessionId)).await;
+        self.respawnAndReplayWorker(handle, inner, cancel).await?;
+        self.events.emit(DocEvent::WorkerRecovered {
+            sessionId: inner.sessionId.clone(),
+            reason: "文档会话子进程已自动重建并重放未保存操作".to_owned(),
+        });
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn respawnAndReplayWorker(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(), DocError> {
+        let activePath = inner.activeWorkerFilePath().to_path_buf();
+        let hintName = inner.hintFileName();
+        let ro = inner.isReadOnly();
+        let roReason = inner.capabilities.readOnlyReason.clone();
+        let replayOps = toWorkerOps(&inner.opLog.activeOps());
+        let cancelTok = cancel.cloned();
+
+        let (worker, docProps, heapBytes) = tokio::task::spawn_blocking(move || {
+            let mut worker = SessionWorkerClient::spawn()?;
+            let opened = worker
+                .open(&activePath, hintName, ro, roReason, cancelTok.as_ref())
+                .map_err(WorkerCallError::intoDocError)?;
+            let mut props = opened.docProps;
+            let mut heap = opened.heapBytes;
+            if !replayOps.is_empty() {
+                let replayed = worker
+                    .replay(replayOps, cancelTok.as_ref())
+                    .map_err(WorkerCallError::intoDocError)?;
+                props = replayed.docProps;
+                heap = replayed.heapBytes;
+            }
+            Ok::<_, DocError>((worker, props, heap))
+        })
+        .await
+        .map_err(|_| DocError::unavailable())??;
+
+        inner.docProps = docProps;
+        inner.worker = Some(worker);
+        let mut meta = handle.meta.lock();
+        meta.hasResidentWorker = true;
+        meta.lastHeapBytes = heapBytes;
+        meta.lastUsedAt = Instant::now();
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn runWorkerReplay(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        ops: &[CommittedOp],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<crate::sandbox::WorkerPatchOutput, DocError> {
+        for attempt in 0..2 {
+            let workerOps = toWorkerOps(ops);
+            let cancelTok = cancel.cloned();
+            let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+            let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                let res = worker.replay(workerOps, cancelTok.as_ref());
+                (worker, res)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+
+            match callRes {
+                Ok(out) => {
+                    handle.meta.lock().lastHeapBytes = out.heapBytes;
+                    inner.worker = Some(workerBack);
+                    return Ok(out);
+                }
+                Err(WorkerCallError::Doc(err)) => {
+                    inner.worker = Some(workerBack);
+                    return Err(err);
+                }
+                Err(WorkerCallError::Crashed { oom, detail }) => {
+                    drop(workerBack);
+                    handle.meta.lock().hasResidentWorker = false;
+                    handle.meta.lock().lastHeapBytes = 0;
+                    if oom || attempt == 1 {
+                        self.events.emit(DocEvent::WorkerLost {
+                            sessionId: inner.sessionId.clone(),
+                            reason: detail.clone(),
+                        });
+                        return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                    }
+                    self.recoverCrashedWorker(handle, inner, &detail, cancel)
+                        .await?;
+                }
+            }
+        }
+        Err(DocError::unavailableRetry(1000))
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn runWorkerPatchWithCrashGuard(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        ops: &[CommittedOp],
+        batchFp: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<crate::sandbox::WorkerPatchOutput, DocError> {
+        for _attempt in 0..2 {
+            let workerOps = toWorkerOps(ops);
+            let cancelTok = cancel.cloned();
+            let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+            let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                let res = worker.patch(workerOps, cancelTok.as_ref());
+                (worker, res)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+
+            match callRes {
+                Ok(out) => {
+                    handle.meta.lock().lastHeapBytes = out.heapBytes;
+                    inner.worker = Some(workerBack);
+                    return Ok(out);
+                }
+                Err(WorkerCallError::Doc(err)) => {
+                    inner.worker = Some(workerBack);
+                    return Err(err);
+                }
+                Err(WorkerCallError::Crashed { oom, detail }) => {
+                    drop(workerBack);
+                    handle.meta.lock().hasResidentWorker = false;
+                    handle.meta.lock().lastHeapBytes = 0;
+
+                    let alreadyCrashedOnce =
+                        inner.lastCrashOpFingerprint.as_deref() == Some(batchFp);
+                    self.recoverCrashedWorker(handle, inner, &detail, cancel)
+                        .await?;
+
+                    if alreadyCrashedOnce {
+                        // 同一操作连续两次导致子进程退出：丢弃该操作并保留先前的安全状态
+                        inner.lastCrashOpFingerprint = None;
+                        return Err(DocError::new(
+                            400,
+                            if oom {
+                                "RESOURCE_LIMIT"
+                            } else {
+                                "OP_DISCARDED_AFTER_CRASH"
+                            },
+                            "同一编辑操作连续两次导致文档子进程异常退出，已丢弃该操作并恢复到之前的安全状态",
+                        ));
+                    }
+                    inner.lastCrashOpFingerprint = Some(batchFp.to_owned());
+                }
+            }
+        }
+        Err(DocError::unavailableRetry(1000))
+    }
+
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn serializeWorkerToFile(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        stagePath: &Path,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u64, DocError> {
+        for attempt in 0..2 {
+            let pathForWrite = stagePath.to_path_buf();
+            let cancelTok = cancel.cloned();
+            let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+            let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                let mut file = match File::create(&pathForWrite) {
+                    Ok(f) => f,
+                    Err(_) => {
+                        return (
+                            worker,
+                            Err(WorkerCallError::Doc(DocError::bad("创建保存暂存文件失败"))),
+                        );
+                    }
+                };
+                let res = worker.serializeToWriter(&mut file, cancelTok.as_ref());
+                (worker, res)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+
+            match callRes {
+                Ok(total) => {
+                    handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
+                    inner.worker = Some(workerBack);
+                    return Ok(total);
+                }
+                Err(WorkerCallError::Doc(err)) => {
+                    let _ = std::fs::remove_file(stagePath);
+                    inner.worker = Some(workerBack);
+                    return Err(err);
+                }
+                Err(WorkerCallError::Crashed { oom, detail }) => {
+                    drop(workerBack);
+                    let _ = std::fs::remove_file(stagePath);
+                    handle.meta.lock().hasResidentWorker = false;
+                    handle.meta.lock().lastHeapBytes = 0;
+                    if oom || attempt == 1 {
+                        self.events.emit(DocEvent::WorkerLost {
+                            sessionId: inner.sessionId.clone(),
+                            reason: detail.clone(),
+                        });
+                        return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                    }
+                    self.recoverCrashedWorker(handle, inner, &detail, cancel)
+                        .await?;
+                }
+            }
+        }
+        Err(DocError::unavailableRetry(1000))
+    }
+}
+
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+fn toWorkerOps(ops: &[CommittedOp]) -> Vec<WorkerReplayOp> {
+    ops.iter()
+        .map(|op| match op {
+            CommittedOp::SetDocProps(p) => WorkerReplayOp::SetDocProps(p.clone()),
+        })
+        .collect()
+}
+
+fn cleanupStaleSessionTemps(tempRoot: &Path) {
+    let Ok(entries) = std::fs::read_dir(tempRoot) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+fn hexDigest(bytes: &[u8]) -> String {
+    const hexChars: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in &digest {
+        out.push(hexChars[(b >> 4) as usize] as char);
+        out.push(hexChars[(b & 0x0f) as usize] as char);
+    }
+    out
+}
