@@ -33,7 +33,7 @@ function buildHeaders(
   extra?: Record<string, string>,
 ): Record<string, string> {
   const headers: Record<string, string> = {
-    "x-coda-app": "1",
+    "x-coda-workspace": "1",
     ...extra,
   };
   const lease = getLeaseClientId?.();
@@ -94,6 +94,112 @@ export function createHttpDocTransport(options: HttpDocTransportOptions = {}): D
     const envelope = (await res.json()) as ApiEnvelope<T>;
     return envelope.data as T;
   }
+
+  // 多路复用共享单一 `/api/docs/events` NDJSON 长连接：首个订阅者建连，最后一个退订时断连
+  const listeners = new Set<(event: DocEvent) => void>();
+  let streamController: AbortController | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let backoffMs = 800;
+  let streamRunning = false;
+  let streamEpoch = 0;
+
+  const dispatchLine = (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    let parsed: DocEvent;
+    try {
+      parsed = JSON.parse(trimmed) as DocEvent;
+    } catch {
+      return;
+    }
+    for (const listener of [...listeners]) {
+      try {
+        listener(parsed);
+      } catch {
+        // 单个监听器异常不中断共享事件流
+      }
+    }
+  };
+
+  const stopSharedStream = () => {
+    streamEpoch += 1;
+    streamRunning = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    streamController?.abort();
+    streamController = null;
+  };
+
+  const startSharedStream = () => {
+    if (streamRunning || listeners.size === 0) return;
+    const epoch = ++streamEpoch;
+    streamRunning = true;
+    backoffMs = 800;
+
+    const connect = async () => {
+      if (epoch !== streamEpoch || !streamRunning || listeners.size === 0) return;
+      const controller = new AbortController();
+      streamController = controller;
+      let terminal = false;
+      try {
+        const res = await fetch(`${baseUrl}/api/docs/events`, {
+          method: "GET",
+          headers: buildHeaders(getLeaseClientId),
+          signal: controller.signal,
+        });
+        if (epoch !== streamEpoch) return;
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
+            terminal = true;
+          }
+          throw new Error(`HTTP ${res.status}`);
+        }
+        if (!res.body) throw new Error("empty stream body");
+        backoffMs = 800;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let carry = "";
+        while (epoch === streamEpoch && streamRunning && listeners.size > 0) {
+          const { value, done } = await reader.read();
+          if (epoch !== streamEpoch) {
+            void reader.cancel().catch(() => {});
+            break;
+          }
+          if (done) {
+            carry += decoder.decode();
+            if (carry) dispatchLine(carry);
+            break;
+          }
+          carry += decoder.decode(value, { stream: true });
+          const lines = carry.split("\n");
+          carry = lines.pop() ?? "";
+          for (const line of lines) {
+            dispatchLine(line);
+          }
+        }
+      } catch {
+        // 断开或取消后按退避重连（终端 4xx 不重试）
+      } finally {
+        if (streamController === controller) streamController = null;
+        if (epoch !== streamEpoch) return;
+        if (terminal) {
+          streamRunning = false;
+        } else if (streamRunning && listeners.size > 0) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = undefined;
+            void connect();
+          }, backoffMs);
+          backoffMs = Math.min(backoffMs * 2, 10_000);
+        } else {
+          streamRunning = false;
+        }
+      }
+    };
+
+    void connect();
+  };
 
   return {
     open(source: DocSource, signal?: AbortSignal): Promise<DocOpenResult> {
@@ -190,58 +296,13 @@ export function createHttpDocTransport(options: HttpDocTransportOptions = {}): D
     },
 
     subscribe(onEvent: (event: DocEvent) => void): () => void {
-      let stopped = false;
-      let controller: AbortController | null = null;
-      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-      let backoffMs = 800;
-
-      const connect = async () => {
-        if (stopped) return;
-        controller = new AbortController();
-        try {
-          const res = await fetch(`${baseUrl}/api/docs/events`, {
-            method: "GET",
-            headers: buildHeaders(getLeaseClientId),
-            signal: controller.signal,
-          });
-          if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-          backoffMs = 800;
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let carry = "";
-          while (!stopped) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            carry += decoder.decode(value, { stream: true });
-            const lines = carry.split("\n");
-            carry = lines.pop() ?? "";
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed) continue;
-              try {
-                onEvent(JSON.parse(trimmed) as DocEvent);
-              } catch {
-                // 忽略心跳空行或无法解析帧
-              }
-            }
-          }
-        } catch {
-          // 断开或取消后按退避重连
-        } finally {
-          controller = null;
-          if (!stopped) {
-            reconnectTimer = setTimeout(connect, backoffMs);
-            backoffMs = Math.min(backoffMs * 2, 10_000);
-          }
-        }
-      };
-
-      void connect();
-
+      listeners.add(onEvent);
+      startSharedStream();
       return () => {
-        stopped = true;
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        controller?.abort();
+        listeners.delete(onEvent);
+        if (listeners.size === 0) {
+          stopSharedStream();
+        }
       };
     },
   };

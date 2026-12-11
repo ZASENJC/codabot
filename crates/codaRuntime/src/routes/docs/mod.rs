@@ -91,7 +91,7 @@ fn callerOwnerKey(caller: &Caller) -> String {
 
 fn docFail(err: DocError) -> Fail {
     let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let data = match err.data {
+    let data = match err.data.map(|b| *b) {
         Some(Value::Object(mut obj)) => {
             if !err.code.is_empty() {
                 obj.entry("code")
@@ -353,7 +353,16 @@ pub(super) async fn handle(
                 .unwrap_or(false);
             let headerLease = extractLeaseHeader(parts);
             let wsRoot = manager.workspaceRootForSession(sid, &ownerKey);
-            if let (Some(root), Some(target)) = (wsRoot.as_ref(), targetPath.as_deref()) {
+            let effectiveTarget = match mode {
+                DocSaveMode::InPlace => manager.relPathForSession(sid, &ownerKey),
+                DocSaveMode::SaveAs => {
+                    if targetPath.is_none() {
+                        return Err(invalidField("targetPath"));
+                    }
+                    targetPath.clone()
+                }
+            };
+            if let (Some(root), Some(target)) = (wsRoot.as_ref(), effectiveTarget.as_deref()) {
                 let rootStr = root.to_string_lossy();
                 files::pairedGuard::checkDocPath(
                     control.botsDir(),
@@ -361,19 +370,6 @@ pub(super) async fn handle(
                     caller,
                     &rootStr,
                     target,
-                    true,
-                )?;
-            } else if let Some(root) = wsRoot.as_ref()
-                && matches!(mode, DocSaveMode::InPlace)
-                && let Some(rel) = manager.relPathForSession(sid, &ownerKey)
-            {
-                let rootStr = root.to_string_lossy();
-                files::pairedGuard::checkDocPath(
-                    control.botsDir(),
-                    control.dataDir(),
-                    caller,
-                    &rootStr,
-                    &rel,
                     true,
                 )?;
             }
@@ -398,14 +394,17 @@ pub(super) async fn handle(
         Op::Events => {
             let (tx, rx) = mpsc::channel::<Bytes>(64);
             let mut sub = manager.eventBus().subscribe();
+            let initialOwned: HashSet<String> =
+                manager.ownedSessionIds(&ownerKey).into_iter().collect();
             let mgrForTask = Arc::clone(&manager);
             let ownerForTask = ownerKey;
             tokio::spawn(async move {
-                let mut knownOwned: HashSet<String> = HashSet::new();
+                let mut knownOwned = initialOwned;
                 let mut ticker = tokio::time::interval(externalChangePollInterval);
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
+                        _ = tx.closed() => break,
                         _ = ticker.tick() => {
                             if tx.is_closed() {
                                 break;
@@ -464,9 +463,9 @@ async fn openWorkspaceAttachment(
         .workspaceHub()
         .map_err(|_| super::unavailable())?;
     let cancel = tokio_util::sync::CancellationToken::new();
-    let bytes = hub
+    let (metaFileName, metaMime, bytes) = hub
         .adapter()
-        .readAttachment(workspaceId.trim(), attachmentId.trim(), &cancel)
+        .readAttachmentWithMeta(workspaceId.trim(), attachmentId.trim(), &cancel)
         .await
         .map_err(|err| {
             let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST);
@@ -476,12 +475,13 @@ async fn openWorkspaceAttachment(
                 code: Some(err.code.to_owned()),
             })
         })?;
+    let fileName = resolveAttachmentFileName(attachmentId.trim(), metaFileName, metaMime);
     let opened = manager
         .openReadOnlyAttachment(
             coda_docs::session::OpenAttachmentInput {
                 ownerKey,
                 attachmentKey: format!("{}:{}", workspaceId.trim(), attachmentId.trim()),
-                fileName: attachmentId.trim().to_owned(),
+                fileName,
                 bytes,
             },
             None,
@@ -489,6 +489,60 @@ async fn openWorkspaceAttachment(
         .await
         .map_err(docFail)?;
     toOut(&opened)
+}
+
+#[cfg(feature = "work")]
+fn resolveAttachmentFileName(
+    attachmentId: &str,
+    fileName: Option<String>,
+    mime: Option<String>,
+) -> String {
+    if let Some(raw) = fileName
+        && let Some(leaf) = Path::new(raw.trim()).file_name().and_then(|s| s.to_str())
+        && !leaf.trim().is_empty()
+    {
+        return leaf.trim().to_owned();
+    }
+    if let Some(mimeRaw) = mime {
+        let norm = coda_docs::format::normalizeMime(&mimeRaw);
+        let ext = match norm.as_str() {
+            "application/msword" => Some("doc"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+                Some("docx")
+            }
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template" => {
+                Some("dotx")
+            }
+            "application/vnd.ms-word.document.macroenabled.12" => Some("docm"),
+            "application/vnd.ms-excel" => Some("xls"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template" => Some("xltx"),
+            "application/vnd.ms-excel.sheet.macroenabled.12" => Some("xlsm"),
+            "application/vnd.ms-excel.sheet.binary.macroenabled.12" => Some("xlsb"),
+            "application/vnd.ms-powerpoint" => Some("ppt"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+                Some("pptx")
+            }
+            "application/vnd.openxmlformats-officedocument.presentationml.template" => Some("potx"),
+            "application/vnd.ms-powerpoint.presentation.macroenabled.12" => Some("pptm"),
+            "application/vnd.openxmlformats-officedocument.presentationml.slideshow" => {
+                Some("ppsx")
+            }
+            "application/vnd.ms-powerpoint.slideshow.macroenabled.12" => Some("ppsm"),
+            "application/vnd.oasis.opendocument.text" => Some("odt"),
+            "application/vnd.oasis.opendocument.spreadsheet" => Some("ods"),
+            "application/vnd.oasis.opendocument.presentation" => Some("odp"),
+            "application/rtf" | "text/rtf" => Some("rtf"),
+            "application/epub+zip" => Some("epub"),
+            "text/csv" | "application/csv" => Some("csv"),
+            "application/pdf" => Some("pdf"),
+            _ => None,
+        };
+        if let Some(ext) = ext {
+            return format!("{attachmentId}.{ext}");
+        }
+    }
+    attachmentId.to_owned()
 }
 
 #[cfg(not(feature = "work"))]

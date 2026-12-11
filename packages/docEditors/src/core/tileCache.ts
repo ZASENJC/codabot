@@ -40,7 +40,7 @@ export class TileCache {
     const existing = this.entries.get(key);
     if (existing) {
       this.currentBytes = Math.max(0, this.currentBytes - existing.byteSize);
-      existing.bitmap.close();
+      if (existing.bitmap !== bitmap) existing.bitmap.close();
       this.entries.delete(key);
     }
 

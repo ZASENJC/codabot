@@ -1,7 +1,7 @@
 <template>
   <docShell
     :title="displayTitle"
-    :dirty="dirty"
+    :dirty="effectiveDirty"
     :saving="saving"
     :readOnly="readOnly"
     :canUndo="canUndo"
@@ -12,7 +12,7 @@
     @redo="runRedo"
     @openExternal="openExternally"
   >
-    <div class="docPropsBody">
+    <div ref="bodyRef" class="docPropsBody">
       <div v-if="statusBanner" class="statusBanner" :class="statusBanner.tone">
         <span>{{ statusBanner.message }}</span>
         <button
@@ -140,6 +140,7 @@ const props = defineProps<{
 
 const host = useDocHost();
 const imeGuard = createImeGuard();
+const bodyRef = ref<HTMLElement | null>(null);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -149,6 +150,15 @@ const dirty = ref(false);
 const canUndo = ref(false);
 const canRedo = ref(false);
 const statusBanner = ref<{ message: string; tone: "info" | "warning" | "danger"; allowReload?: boolean } | null>(null);
+
+const draftFields: readonly (keyof DocPropsPatch)[] = [
+  "title",
+  "creator",
+  "subject",
+  "keywords",
+  "description",
+  "lastModifiedBy",
+];
 
 const draft = reactive<Record<keyof DocPropsPatch, string>>({
   title: "",
@@ -160,6 +170,12 @@ const draft = reactive<Record<keyof DocPropsPatch, string>>({
 });
 
 const readOnly = computed(() => !session.value?.capabilities.canEditInPlace);
+const hasPendingDraft = computed(() => {
+  const current = session.value;
+  if (!current || readOnly.value) return false;
+  return draftFields.some(field => draft[field] !== (current.docProps[field] ?? ""));
+});
+const effectiveDirty = computed(() => dirty.value || hasPendingDraft.value);
 const displayTitle = computed(() => {
   if (props.title) return props.title;
   if (props.source.kind === "workspaceFile") {
@@ -170,6 +186,23 @@ const displayTitle = computed(() => {
 
 let openController: AbortController | null = null;
 let unsubscribe: (() => void) | null = null;
+let detachIme: (() => void) | undefined;
+let openSeq = 0;
+let unmounted = false;
+let inFlightPatch: Promise<boolean> | null = null;
+
+function collectPendingPatch(current: DocOpenResult): DocPropsPatch | null {
+  const patch: DocPropsPatch = {};
+  let changed = false;
+  for (const field of draftFields) {
+    const baseline = current.docProps[field] ?? "";
+    if (draft[field] !== baseline) {
+      patch[field] = draft[field];
+      changed = true;
+    }
+  }
+  return changed ? patch : null;
+}
 
 function syncDraft(docProps: DocProps) {
   draft.title = docProps.title ?? "";
@@ -201,24 +234,32 @@ async function closeCurrent(force = true) {
 }
 
 async function openCurrent() {
+  const seq = ++openSeq;
   openController?.abort();
-  openController = new AbortController();
+  const controller = new AbortController();
+  openController = controller;
   await closeCurrent(true);
+  if (unmounted || seq !== openSeq) return;
   loading.value = true;
   loadError.value = "";
   statusBanner.value = null;
   try {
-    const opened = await host.transport.open(props.source, openController.signal);
+    const opened = await host.transport.open(props.source, controller.signal);
+    if (unmounted || seq !== openSeq) {
+      void host.transport.close(opened.sessionId, { force: true }).catch(() => {});
+      return;
+    }
     session.value = opened;
     dirty.value = opened.dirty;
     canUndo.value = opened.canUndo;
     canRedo.value = opened.canRedo;
     syncDraft(opened.docProps);
   } catch (error) {
+    if (unmounted || seq !== openSeq) return;
     if (error instanceof DOMException && error.name === "AbortError") return;
     loadError.value = error instanceof Error ? error.message : "打开文档失败";
   } finally {
-    loading.value = false;
+    if (seq === openSeq) loading.value = false;
   }
 }
 
@@ -232,78 +273,138 @@ function onFieldKeydown(event: KeyboardEvent) {
   }
 }
 
+function enqueuePatch(run: () => Promise<boolean>): Promise<boolean> {
+  const prev = inFlightPatch;
+  const task = (async () => {
+    if (prev) {
+      const ok = await prev;
+      if (!ok) return false;
+    }
+    return run();
+  })();
+  inFlightPatch = task;
+  void task.finally(() => {
+    if (inFlightPatch === task) inFlightPatch = null;
+  });
+  return task;
+}
+
+function commitPatch(patch: DocPropsPatch): Promise<boolean> {
+  const targetSessionId = session.value?.sessionId;
+  if (!targetSessionId || readOnly.value) return Promise.resolve(false);
+  return enqueuePatch(async () => {
+    const current = session.value;
+    if (!current || current.sessionId !== targetSessionId || readOnly.value) return false;
+    try {
+      const res = await host.transport.patch({
+        sessionId: current.sessionId,
+        sessionVersion: current.sessionVersion,
+        ops: [{ op: "setDocProps", ...patch }],
+      });
+      if (session.value?.sessionId !== targetSessionId) return false;
+      current.sessionVersion = res.sessionVersion;
+      current.docProps = res.docProps;
+      dirty.value = res.dirty;
+      canUndo.value = res.canUndo;
+      canRedo.value = res.canRedo;
+      syncDraft(res.docProps);
+      return true;
+    } catch (error) {
+      handleActionError(error, "更新文档属性失败");
+      return false;
+    }
+  });
+}
+
 async function commitField(field: keyof DocPropsPatch) {
   const current = session.value;
   if (!current || readOnly.value) return;
-  const patch: DocPropsPatch = { [field]: draft[field] };
-  try {
-    const res = await host.transport.patch({
-      sessionId: current.sessionId,
-      sessionVersion: current.sessionVersion,
-      ops: [{ op: "setDocProps", ...patch }],
-    });
-    current.sessionVersion = res.sessionVersion;
-    current.docProps = res.docProps;
-    dirty.value = res.dirty;
-    canUndo.value = res.canUndo;
-    canRedo.value = res.canRedo;
-    syncDraft(res.docProps);
-  } catch (error) {
-    handleActionError(error, "更新文档属性失败");
-  }
+  if (draft[field] === (current.docProps[field] ?? "")) return;
+  await commitPatch({ [field]: draft[field] });
 }
 
 async function runUndo() {
-  const current = session.value;
-  if (!current || readOnly.value || !canUndo.value) return;
-  try {
-    const res = await host.transport.patch({
-      sessionId: current.sessionId,
-      sessionVersion: current.sessionVersion,
-      ops: [{ op: "undo" }],
-    });
-    current.sessionVersion = res.sessionVersion;
-    current.docProps = res.docProps;
-    dirty.value = res.dirty;
-    canUndo.value = res.canUndo;
-    canRedo.value = res.canRedo;
-    syncDraft(res.docProps);
-  } catch (error) {
-    handleActionError(error, "撤销失败");
-  }
+  const targetSessionId = session.value?.sessionId;
+  if (!targetSessionId || readOnly.value) return;
+  await enqueuePatch(async () => {
+    const latest = session.value;
+    if (!latest || latest.sessionId !== targetSessionId || readOnly.value || !canUndo.value) {
+      return false;
+    }
+    try {
+      const res = await host.transport.patch({
+        sessionId: latest.sessionId,
+        sessionVersion: latest.sessionVersion,
+        ops: [{ op: "undo" }],
+      });
+      if (session.value?.sessionId !== targetSessionId) return false;
+      latest.sessionVersion = res.sessionVersion;
+      latest.docProps = res.docProps;
+      dirty.value = res.dirty;
+      canUndo.value = res.canUndo;
+      canRedo.value = res.canRedo;
+      syncDraft(res.docProps);
+      return true;
+    } catch (error) {
+      handleActionError(error, "撤销失败");
+      return false;
+    }
+  });
 }
 
 async function runRedo() {
-  const current = session.value;
-  if (!current || readOnly.value || !canRedo.value) return;
-  try {
-    const res = await host.transport.patch({
-      sessionId: current.sessionId,
-      sessionVersion: current.sessionVersion,
-      ops: [{ op: "redo" }],
-    });
-    current.sessionVersion = res.sessionVersion;
-    current.docProps = res.docProps;
-    dirty.value = res.dirty;
-    canUndo.value = res.canUndo;
-    canRedo.value = res.canRedo;
-    syncDraft(res.docProps);
-  } catch (error) {
-    handleActionError(error, "重做失败");
-  }
+  const targetSessionId = session.value?.sessionId;
+  if (!targetSessionId || readOnly.value) return;
+  await enqueuePatch(async () => {
+    const latest = session.value;
+    if (!latest || latest.sessionId !== targetSessionId || readOnly.value || !canRedo.value) {
+      return false;
+    }
+    try {
+      const res = await host.transport.patch({
+        sessionId: latest.sessionId,
+        sessionVersion: latest.sessionVersion,
+        ops: [{ op: "redo" }],
+      });
+      if (session.value?.sessionId !== targetSessionId) return false;
+      latest.sessionVersion = res.sessionVersion;
+      latest.docProps = res.docProps;
+      dirty.value = res.dirty;
+      canUndo.value = res.canUndo;
+      canRedo.value = res.canRedo;
+      syncDraft(res.docProps);
+      return true;
+    } catch (error) {
+      handleActionError(error, "重做失败");
+      return false;
+    }
+  });
 }
 
 async function saveInPlace() {
-  const current = session.value;
-  if (!current || readOnly.value || saving.value) return;
+  if (!session.value || readOnly.value || saving.value) return;
   saving.value = true;
   try {
+    // 先等待由输入框失焦 `@change` 触发的在途 patch 完成，避免并发同版本提交触发 409 SESSION_VERSION
+    while (inFlightPatch) {
+      const ok = await inFlightPatch;
+      if (!ok) return;
+    }
+    const current = session.value;
+    if (!current || readOnly.value) return;
+    const pending = collectPendingPatch(current);
+    if (pending) {
+      const ok = await commitPatch(pending);
+      if (!ok) return;
+    }
+    const latest = session.value;
+    if (!latest || readOnly.value) return;
     const res = await host.transport.save({
-      sessionId: current.sessionId,
+      sessionId: latest.sessionId,
       mode: "inPlace",
     });
-    current.revision = res.revision;
-    current.sizeBytes = res.sizeBytes;
+    latest.revision = res.revision;
+    latest.sizeBytes = res.sizeBytes;
     dirty.value = false;
     canUndo.value = false;
     canRedo.value = false;
@@ -352,10 +453,45 @@ function handleActionError(error: unknown, fallback: string) {
   host.notify(error instanceof Error ? error.message : fallback, "danger");
 }
 
+async function syncDocPropsFromServer(sessionId: string, expectedVersion: number) {
+  try {
+    const data = await host.transport.readRange<{ docProps?: DocProps }>({
+      sessionId,
+      range: { section: "docProps" },
+    });
+    const current = session.value;
+    if (!current || current.sessionId !== sessionId || current.sessionVersion > expectedVersion) {
+      return;
+    }
+    if (data && typeof data === "object" && !(data instanceof ArrayBuffer) && data.docProps) {
+      current.docProps = data.docProps;
+      syncDraft(data.docProps);
+    }
+  } catch {
+    // 后台刷新失败时保留现有视图，待用户操作或重新载入再同步
+  }
+}
+
 function handleEvent(event: DocEvent) {
   const current = session.value;
   if (!current || event.sessionId !== current.sessionId) return;
-  if (event.type === "externalChange") {
+  if (event.type === "changed") {
+    if (event.sessionVersion > current.sessionVersion) {
+      current.sessionVersion = event.sessionVersion;
+      dirty.value = true;
+      void syncDocPropsFromServer(current.sessionId, event.sessionVersion);
+    }
+  } else if (event.type === "closed") {
+    session.value = null;
+    dirty.value = false;
+    canUndo.value = false;
+    canRedo.value = false;
+    statusBanner.value = {
+      message: "文档会话已关闭，可点击重新载入再次打开",
+      tone: "info",
+      allowReload: true,
+    };
+  } else if (event.type === "externalChange") {
     statusBanner.value = {
       message: "检测到磁盘上的原文件已被外部程序修改，保存前请先确认是否重新载入",
       tone: "warning",
@@ -382,12 +518,16 @@ watch(() => props.source, () => {
 }, { deep: true });
 
 onMounted(() => {
+  if (bodyRef.value) detachIme = imeGuard.attach(bodyRef.value);
   unsubscribe = host.transport.subscribe(handleEvent);
   void openCurrent();
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  openSeq += 1;
   openController?.abort();
+  detachIme?.();
   unsubscribe?.();
   void closeCurrent(true);
 });

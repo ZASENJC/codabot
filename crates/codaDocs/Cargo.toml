@@ -9,7 +9,7 @@ license.workspace = true
 default = ["read"]
 read = []
 ooxml = ["read", "dep:zip", "dep:cfb", "dep:quick-xml", "dep:flate2", "dep:crc32fast", "dep:rayon"]
-session = ["ooxml", "coda-core/storage", "dep:uuid", "dep:tempfile"]
+session = ["ooxml", "coda-core/storage", "dep:uuid"]
 desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
 full = ["read", "ooxml", "session"]
 
@@ -26,7 +26,6 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

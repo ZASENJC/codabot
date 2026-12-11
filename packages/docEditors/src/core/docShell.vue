@@ -10,8 +10,8 @@
           title="切换左侧栏"
           @click="leftOpen = !leftOpen"
         >
-          <IconLayoutSidebarLeftCollapse v-if="leftOpen" :size="16" />
-          <IconLayoutSidebarLeftExpand v-else :size="16" />
+          <icon-layout-sidebar-left-collapse v-if="leftOpen" :size="16" />
+          <icon-layout-sidebar-left-expand v-else :size="16" />
         </button>
         <span class="docTitle" :title="title">{{ title }}</span>
         <span v-if="dirty" class="dirtyDot" title="存在未保存改动" />
@@ -31,7 +31,7 @@
           title="撤销 (Ctrl/Cmd+Z)"
           @click="$emit('undo')"
         >
-          <IconArrowBackUp :size="16" />
+          <icon-arrow-back-up :size="16" />
         </button>
         <button
           v-if="showUndoRedo"
@@ -41,7 +41,7 @@
           title="重做 (Ctrl/Cmd+Shift+Z)"
           @click="$emit('redo')"
         >
-          <IconArrowForwardUp :size="16" />
+          <icon-arrow-forward-up :size="16" />
         </button>
         <button
           v-if="showZoom"
@@ -50,7 +50,7 @@
           title="缩小 (-)"
           @click="$emit('zoomOut')"
         >
-          <IconZoomOut :size="16" />
+          <icon-zoom-out :size="16" />
         </button>
         <span v-if="showZoom" class="zoomLabel">{{ Math.round(zoom * 100) }}%</span>
         <button
@@ -60,7 +60,7 @@
           title="放大 (+)"
           @click="$emit('zoomIn')"
         >
-          <IconZoomIn :size="16" />
+          <icon-zoom-in :size="16" />
         </button>
         <button
           v-if="showSave && !readOnly"
@@ -70,7 +70,7 @@
           title="保存 (Ctrl/Cmd+S)"
           @click="$emit('save')"
         >
-          <IconDeviceFloppy :size="15" />
+          <icon-device-floppy :size="15" />
           <span>{{ saving ? "保存中…" : "保存" }}</span>
         </button>
         <button
@@ -80,7 +80,7 @@
           title="用系统默认应用打开"
           @click="$emit('openExternal')"
         >
-          <IconExternalLink :size="16" />
+          <icon-external-link :size="16" />
         </button>
         <button
           v-if="$slots.rightSidebar"
@@ -90,8 +90,8 @@
           title="切换右侧栏"
           @click="rightOpen = !rightOpen"
         >
-          <IconLayoutSidebarRightCollapse v-if="rightOpen" :size="16" />
-          <IconLayoutSidebarRightExpand v-else :size="16" />
+          <icon-layout-sidebar-right-collapse v-if="rightOpen" :size="16" />
+          <icon-layout-sidebar-right-expand v-else :size="16" />
         </button>
       </div>
     </header>

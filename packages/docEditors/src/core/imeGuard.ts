@@ -28,7 +28,7 @@ export interface ImeGuard {
 export function createImeGuard(): ImeGuard {
   let composing = false;
   // macOS Safari / WKWebView 下 `compositionend` 与确认回车的 `keydown` 可能落在同一事件循环
-  let endedAt = 0;
+  let endedAt = Number.NEGATIVE_INFINITY;
 
   const onCompositionStart = () => {
     composing = true;
@@ -37,6 +37,10 @@ export function createImeGuard(): ImeGuard {
   const onCompositionEnd = () => {
     composing = false;
     endedAt = performance.now();
+  };
+
+  const onBlur = () => {
+    composing = false;
   };
 
   const isComposingEvent = (event: KeyboardEvent): boolean => {
@@ -53,9 +57,12 @@ export function createImeGuard(): ImeGuard {
   const attach = (element: HTMLElement): (() => void) => {
     element.addEventListener("compositionstart", onCompositionStart);
     element.addEventListener("compositionend", onCompositionEnd);
+    element.addEventListener("blur", onBlur, true);
     return () => {
+      composing = false;
       element.removeEventListener("compositionstart", onCompositionStart);
       element.removeEventListener("compositionend", onCompositionEnd);
+      element.removeEventListener("blur", onBlur, true);
     };
   };
 

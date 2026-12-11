@@ -67,9 +67,25 @@ pub fn validateSafeXml(bytes: &[u8]) -> Result<(), DocError> {
                 checkAttrCount(e)?;
             }
             Ok(Event::End(_)) => {
-                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Err(DocError::new(
+                        400,
+                        "MALFORMED",
+                        "文档 XML 标签不匹配，存在多余结束标签",
+                    ));
+                }
+                depth -= 1;
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) => {
+                if depth != 0 {
+                    return Err(DocError::new(
+                        400,
+                        "MALFORMED",
+                        "文档 XML 意外截断，存在未闭合标签",
+                    ));
+                }
+                break;
+            }
             Ok(_) => {}
             Err(_) => {
                 return Err(DocError::new(400, "MALFORMED", "文档 XML 格式损坏或无法解析"));
@@ -248,7 +264,8 @@ impl ContentTypes {
         if let Some((_, ct)) = self.overrides.get(&key) {
             return Some(ct.as_str());
         }
-        let ext = key.rsplit('.').next()?;
+        let fileName = key.rsplit('/').next()?;
+        let (_, ext) = fileName.rsplit_once('.')?;
         self.defaults.get(ext).map(String::as_str)
     }
 

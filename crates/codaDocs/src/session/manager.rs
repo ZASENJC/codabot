@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -104,8 +105,46 @@ enum BackingSource {
     },
 }
 
+#[derive(Debug, Clone, Default)]
+struct OwnerRefState {
+    writableRefs: usize,
+    readOnlyRefs: usize,
+    readOnlyReason: Option<String>,
+}
+
+impl OwnerRefState {
+    fn total(&self) -> usize {
+        self.writableRefs + self.readOnlyRefs
+    }
+
+    fn canWrite(&self) -> bool {
+        self.writableRefs > 0
+    }
+
+    fn recordOpen(&mut self, readOnly: bool, reason: Option<String>) {
+        if readOnly {
+            self.readOnlyRefs += 1;
+            if self.readOnlyReason.is_none() {
+                self.readOnlyReason = reason;
+            }
+        } else {
+            self.writableRefs += 1;
+        }
+    }
+
+    fn recordClose(&mut self) {
+        if self.readOnlyRefs > 0 && self.writableRefs == 0 {
+            self.readOnlyRefs -= 1;
+        } else if self.writableRefs > 0 && self.readOnlyRefs == 0 {
+            self.writableRefs -= 1;
+        } else if self.readOnlyRefs > 0 {
+            self.readOnlyRefs -= 1;
+        }
+    }
+}
+
 struct SessionMetaState {
-    owners: HashMap<String, usize>,
+    owners: HashMap<String, OwnerRefState>,
     totalRefs: usize,
     lastUsedAt: Instant,
     lastHeapBytes: u64,
@@ -169,7 +208,17 @@ impl SessionInner {
         !self.capabilities.canEditInPlace
     }
 
-    fn toOpenResult(&self) -> DocOpenResult {
+    fn toOpenResultFor(&self, ownerState: Option<&OwnerRefState>) -> DocOpenResult {
+        let mut capabilities = self.capabilities.clone();
+        let ownerWritable = ownerState.is_some_and(OwnerRefState::canWrite);
+        if !ownerWritable {
+            capabilities.canEditInPlace = false;
+            if capabilities.readOnlyReason.is_none() {
+                capabilities.readOnlyReason = ownerState
+                    .and_then(|s| s.readOnlyReason.clone())
+                    .or_else(|| Some("当前会话以只读模式打开".to_owned()));
+            }
+        }
         DocOpenResult {
             sessionId: self.sessionId.clone(),
             format: self.format.clone(),
@@ -178,7 +227,7 @@ impl SessionInner {
             sessionVersion: self.sessionVersion,
             sizeBytes: self.sizeBytes,
             tileSize: self.tileSize,
-            capabilities: self.capabilities.clone(),
+            capabilities,
             meta: DocMeta::fromDocProps(&self.docProps, self.partCount),
             docProps: self.docProps.clone(),
             dirty: self.opLog.isDirty(),
@@ -191,10 +240,8 @@ impl SessionInner {
         feature = "desktopWorker",
         any(target_os = "windows", target_os = "linux", target_os = "macos")
     ))]
-    fn suspendWorker(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            worker.shutdown();
-        }
+    fn takeWorker(&mut self) -> Option<SessionWorkerClient> {
+        self.worker.take()
     }
 }
 
@@ -210,9 +257,11 @@ impl SessionHandle {
             .lock()
             .owners
             .get(ownerKey)
-            .copied()
-            .unwrap_or(0)
-            > 0
+            .is_some_and(|s| s.total() > 0)
+    }
+
+    fn ownerState(&self, ownerKey: &str) -> Option<OwnerRefState> {
+        self.meta.lock().owners.get(ownerKey).cloned()
     }
 
     fn touch(&self) {
@@ -261,11 +310,31 @@ impl DocSessionManager {
         handle.is_some_and(|h| h.isOwnedBy(ownerKey))
     }
 
+    /// 列出当前归属指定调用方的全部活跃 `sessionId`（用于事件流订阅初始预填，避免遗漏 `closed`）。
+    pub fn ownedSessionIds(&self, ownerKey: &str) -> Vec<String> {
+        let reg = self.registry.lock();
+        let mut out = Vec::new();
+        for (sid, handle) in &reg.byId {
+            if handle
+                .meta
+                .lock()
+                .owners
+                .get(ownerKey)
+                .is_some_and(|s| s.total() > 0)
+            {
+                out.push(sid.clone());
+            }
+        }
+        out
+    }
+
     /// 查询工作区会话的根目录（需归属指定调用方）。
     pub fn workspaceRootForSession(&self, sessionId: &str, ownerKey: &str) -> Option<PathBuf> {
         let handle = self.registry.lock().byId.get(sessionId).cloned()?;
         let meta = handle.meta.lock();
-        (meta.owners.get(ownerKey).copied().unwrap_or(0) > 0)
+        meta.owners
+            .get(ownerKey)
+            .is_some_and(|s| s.total() > 0)
             .then(|| meta.workspaceRoot.clone())
             .flatten()
     }
@@ -274,7 +343,9 @@ impl DocSessionManager {
     pub fn relPathForSession(&self, sessionId: &str, ownerKey: &str) -> Option<String> {
         let handle = self.registry.lock().byId.get(sessionId).cloned()?;
         let meta = handle.meta.lock();
-        (meta.owners.get(ownerKey).copied().unwrap_or(0) > 0)
+        meta.owners
+            .get(ownerKey)
+            .is_some_and(|s| s.total() > 0)
             .then(|| meta.relPath.clone())
             .flatten()
     }
@@ -334,10 +405,10 @@ impl DocSessionManager {
                 return false;
             };
             let mut inner = handle.inner.lock().await;
-            if inner.worker.is_none() {
+            let Some(worker) = inner.takeWorker() else {
                 return false;
-            }
-            inner.suspendWorker();
+            };
+            let _ = tokio::task::spawn_blocking(move || worker.shutdown()).await;
             let mut meta = handle.meta.lock();
             meta.hasResidentWorker = false;
             meta.lastHeapBytes = 0;
@@ -423,22 +494,30 @@ impl DocSessionManager {
                 .await
                 .map_err(|_| DocError::unavailable())??;
 
-            // 先检查是否已有同一规范路径的会话，有则直接复用并增加引用计数
+            // 在 registry -> meta 锁顺序下原子查找并递增引用计数，杜绝与 closeSession 之间的僵尸会话竞态
             let existing = {
                 let reg = self.registry.lock();
-                reg.byCanonicalPath
-                    .get(&canonicalPath)
-                    .and_then(|id| reg.byId.get(id).cloned())
-            };
-            if let Some(handle) = existing {
-                let mut inner = handle.inner.lock().await;
+                if let Some(id) = reg.byCanonicalPath.get(&canonicalPath)
+                    && let Some(handle) = reg.byId.get(id).cloned()
                 {
                     let mut meta = handle.meta.lock();
-                    *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
-                    meta.totalRefs += 1;
-                    meta.lastUsedAt = Instant::now();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
+                        entry.recordOpen(input.readOnly, input.readOnlyReason.clone());
+                        let ownerSnapshot = entry.clone();
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((handle, ownerSnapshot))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
-                // 确保若原会话曾被挂起，返回前保持元信息准确
+            };
+            if let Some((handle, ownerSnapshot)) = existing {
+                let mut inner = handle.inner.lock().await;
                 if diskSize != inner.lastDiskSize || diskMtime != inner.lastDiskModifiedMs {
                     inner.lastDiskSize = diskSize;
                     inner.lastDiskModifiedMs = diskMtime;
@@ -448,7 +527,7 @@ impl DocSessionManager {
                         mtime: diskMtime,
                     });
                 }
-                return Ok(inner.toOpenResult());
+                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
             }
 
             // 分配新会话前，先按 LRU 限制常驻子进程数与堆用量
@@ -461,14 +540,13 @@ impl DocSessionManager {
                 .and_then(|s| s.to_str())
                 .map(str::to_owned);
             let openPath = canonicalPath.clone();
-            let ro = input.readOnly;
-            let roReason = input.readOnlyReason.clone();
             let cancelToken = cancel.cloned();
 
+            // 工作区文件底层子进程以文件固有能力打开，单调用方只读约束由宿主按 ownerKey 严格执行
             let (worker, opened) = tokio::task::spawn_blocking(move || {
                 let mut worker = SessionWorkerClient::spawn()?;
                 let out = worker
-                    .open(&openPath, hintName, ro, roReason, cancelToken.as_ref())
+                    .open(&openPath, hintName, false, None, cancelToken.as_ref())
                     .map_err(WorkerCallError::intoDocError)?;
                 Ok::<_, DocError>((worker, out))
             })
@@ -484,6 +562,9 @@ impl DocSessionManager {
                 readOnlyReason: opened.readOnlyReason,
                 roundtripBlockers: opened.roundtripBlockers,
             };
+
+            let mut ownerState = OwnerRefState::default();
+            ownerState.recordOpen(input.readOnly, input.readOnlyReason.clone());
 
             let wsRootForMeta = input.workspaceRoot.clone();
             let relPathForMeta = input.relPath.clone();
@@ -511,10 +592,10 @@ impl DocSessionManager {
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
             };
-            let openResult = inner.toOpenResult();
+            let openResult = inner.toOpenResultFor(Some(&ownerState));
 
             let mut owners = HashMap::new();
-            owners.insert(input.ownerKey.clone(), 1);
+            owners.insert(input.ownerKey.clone(), ownerState);
             let handle = Arc::new(SessionHandle {
                 sessionId: sessionId.clone(),
                 meta: SyncMutex::new(SessionMetaState {
@@ -531,19 +612,27 @@ impl DocSessionManager {
                 inner: AsyncMutex::new(inner),
             });
 
-            // 二次竞态检查：若并发打开了同一规范路径，直接复用胜出的会话并优雅关闭多出的子进程
+            // 二次竞态检查：若并发打开了同一规范路径，原子复用胜出会话并在阻塞线程池回收多余子进程
             let raceWinner = {
                 let mut reg = self.registry.lock();
                 if let Some(winnerId) = reg.byCanonicalPath.get(&canonicalPath).cloned()
                     && let Some(winnerHandle) = reg.byId.get(&winnerId).cloned()
                 {
-                    {
-                        let mut meta = winnerHandle.meta.lock();
-                        *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
+                    let mut meta = winnerHandle.meta.lock();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey).or_default();
+                        entry.recordOpen(input.readOnly, input.readOnlyReason);
+                        let ownerSnapshot = entry.clone();
                         meta.totalRefs += 1;
                         meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((winnerHandle, ownerSnapshot))
+                    } else {
+                        reg.byCanonicalPath
+                            .insert(canonicalPath, sessionId.clone());
+                        reg.byId.insert(sessionId, Arc::clone(&handle));
+                        None
                     }
-                    Some(winnerHandle)
                 } else {
                     reg.byCanonicalPath
                         .insert(canonicalPath, sessionId.clone());
@@ -552,9 +641,15 @@ impl DocSessionManager {
                 }
             };
 
-            if let Some(winner) = raceWinner {
-                handle.inner.lock().await.suspendWorker();
-                let res = winner.inner.lock().await.toOpenResult();
+            if let Some((winner, ownerSnapshot)) = raceWinner {
+                if let Some(extraWorker) = handle.inner.lock().await.takeWorker() {
+                    let _ = tokio::task::spawn_blocking(move || extraWorker.shutdown()).await;
+                }
+                let res = winner
+                    .inner
+                    .lock()
+                    .await
+                    .toOpenResultFor(Some(&ownerSnapshot));
                 return Ok(res);
             }
 
@@ -586,21 +681,31 @@ impl DocSessionManager {
             any(target_os = "windows", target_os = "linux", target_os = "macos")
         ))]
         {
+            let roReason = Some("协作空间附件会话为只读模式".to_owned());
             let existing = {
                 let reg = self.registry.lock();
-                reg.byAttachmentKey
-                    .get(&input.attachmentKey)
-                    .and_then(|id| reg.byId.get(id).cloned())
-            };
-            if let Some(handle) = existing {
-                let inner = handle.inner.lock().await;
+                if let Some(id) = reg.byAttachmentKey.get(&input.attachmentKey)
+                    && let Some(handle) = reg.byId.get(id).cloned()
                 {
                     let mut meta = handle.meta.lock();
-                    *meta.owners.entry(input.ownerKey).or_insert(0) += 1;
-                    meta.totalRefs += 1;
-                    meta.lastUsedAt = Instant::now();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
+                        entry.recordOpen(true, roReason.clone());
+                        let ownerSnapshot = entry.clone();
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((handle, ownerSnapshot))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
-                return Ok(inner.toOpenResult());
+            };
+            if let Some((handle, ownerSnapshot)) = existing {
+                let inner = handle.inner.lock().await;
+                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
             }
 
             self.enforceWorkerBudget(None).await;
@@ -645,12 +750,14 @@ impl DocSessionManager {
                 canEditInPlace: false,
                 canExport: opened.canExport,
                 canSearch: opened.canSearch,
-                readOnlyReason: opened
-                    .readOnlyReason
-                    .or_else(|| Some("协作空间附件会话为只读模式".to_owned())),
+                readOnlyReason: opened.readOnlyReason.or_else(|| roReason.clone()),
                 roundtripBlockers: opened.roundtripBlockers,
             };
 
+            let mut ownerState = OwnerRefState::default();
+            ownerState.recordOpen(true, roReason.clone());
+
+            let extraTempDir = sessionTempDir.clone();
             let inner = SessionInner {
                 sessionId: sessionId.clone(),
                 sessionTempDir,
@@ -675,10 +782,10 @@ impl DocSessionManager {
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
             };
-            let openResult = inner.toOpenResult();
+            let openResult = inner.toOpenResultFor(Some(&ownerState));
 
             let mut owners = HashMap::new();
-            owners.insert(input.ownerKey, 1);
+            owners.insert(input.ownerKey.clone(), ownerState);
             let handle = Arc::new(SessionHandle {
                 sessionId: sessionId.clone(),
                 meta: SyncMutex::new(SessionMetaState {
@@ -695,11 +802,50 @@ impl DocSessionManager {
                 inner: AsyncMutex::new(inner),
             });
 
-            {
+            // 附件二次竞态检查：并发打开同一附件时复用胜出会话并清理多余子进程与临时目录
+            let raceWinner = {
                 let mut reg = self.registry.lock();
-                reg.byAttachmentKey
-                    .insert(input.attachmentKey, sessionId.clone());
-                reg.byId.insert(sessionId, handle);
+                if let Some(winnerId) = reg.byAttachmentKey.get(&input.attachmentKey).cloned()
+                    && let Some(winnerHandle) = reg.byId.get(&winnerId).cloned()
+                {
+                    let mut meta = winnerHandle.meta.lock();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey).or_default();
+                        entry.recordOpen(true, roReason);
+                        let ownerSnapshot = entry.clone();
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((winnerHandle, ownerSnapshot))
+                    } else {
+                        reg.byAttachmentKey
+                            .insert(input.attachmentKey, sessionId.clone());
+                        reg.byId.insert(sessionId, Arc::clone(&handle));
+                        None
+                    }
+                } else {
+                    reg.byAttachmentKey
+                        .insert(input.attachmentKey, sessionId.clone());
+                    reg.byId.insert(sessionId, Arc::clone(&handle));
+                    None
+                }
+            };
+
+            if let Some((winner, ownerSnapshot)) = raceWinner {
+                let extraWorker = handle.inner.lock().await.takeWorker();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(w) = extraWorker {
+                        w.shutdown();
+                    }
+                    let _ = std::fs::remove_dir_all(&extraTempDir);
+                })
+                .await;
+                let res = winner
+                    .inner
+                    .lock()
+                    .await
+                    .toOpenResultFor(Some(&ownerSnapshot));
+                return Ok(res);
             }
 
             Ok(openResult)
@@ -717,30 +863,67 @@ impl DocSessionManager {
         let mut inner = handle.inner.lock().await;
         let dirty = inner.opLog.isDirty();
 
-        let shouldDestroy = {
+        // 在 inner -> registry -> meta 锁顺序下原子递减并在归零时摘表，避免并发 open 拿到垂死会话
+        let (shouldDestroy, remaining) = {
+            let mut reg = self.registry.lock();
             let mut meta = handle.meta.lock();
-            let count = meta.owners.get(ownerKey).copied().unwrap_or(0);
-            if count == 0 {
+            let totalRefsNow = meta.totalRefs;
+            let Some(ownerState) = meta.owners.get_mut(ownerKey) else {
+                return Err(DocError::forbidden("当前会话不属于该调用方"));
+            };
+            if ownerState.total() == 0 {
                 return Err(DocError::forbidden("当前会话不属于该调用方"));
             }
-            if meta.totalRefs == 1 && dirty && !force {
+            if totalRefsNow == 1 && dirty && !force {
                 return Err(DocError::conflict(
                     "UNSAVED_CHANGES",
                     "文档有未保存改动，请先保存或确认放弃修改后再关闭",
                 )
                 .withData(json!({ "dirty": true })));
             }
-            if count == 1 {
+            ownerState.recordClose();
+            if ownerState.total() == 0 {
                 meta.owners.remove(ownerKey);
-            } else {
-                meta.owners.insert(ownerKey.to_owned(), count - 1);
             }
             meta.totalRefs = meta.totalRefs.saturating_sub(1);
-            meta.totalRefs == 0
+            let destroy = meta.totalRefs == 0;
+            if destroy {
+                if reg
+                    .byId
+                    .get(sessionId)
+                    .is_some_and(|h| Arc::ptr_eq(h, &handle))
+                {
+                    reg.byId.remove(sessionId);
+                }
+                match &inner.source {
+                    BackingSource::WorkspaceFile { canonicalPath, .. } => {
+                        if reg
+                            .byCanonicalPath
+                            .get(canonicalPath)
+                            .map(String::as_str)
+                            == Some(sessionId)
+                        {
+                            reg.byCanonicalPath.remove(canonicalPath);
+                        }
+                    }
+                    BackingSource::ReadOnlyAttachment { attachmentKey, .. } => {
+                        if reg
+                            .byAttachmentKey
+                            .get(attachmentKey)
+                            .map(String::as_str)
+                            == Some(sessionId)
+                        {
+                            reg.byAttachmentKey.remove(attachmentKey);
+                        }
+                    }
+                }
+                meta.hasResidentWorker = false;
+                meta.lastHeapBytes = 0;
+            }
+            (destroy, meta.totalRefs)
         };
 
         if !shouldDestroy {
-            let remaining = handle.meta.lock().totalRefs;
             return Ok(DocCloseResult {
                 sessionId: sessionId.to_owned(),
                 closed: false,
@@ -749,27 +932,25 @@ impl DocSessionManager {
             });
         }
 
-        // 从注册表摘除、关闭子进程并清理会话临时目录
-        {
-            let mut reg = self.registry.lock();
-            reg.byId.remove(sessionId);
-            match &inner.source {
-                BackingSource::WorkspaceFile { canonicalPath, .. } => {
-                    reg.byCanonicalPath.remove(canonicalPath);
-                }
-                BackingSource::ReadOnlyAttachment { attachmentKey, .. } => {
-                    reg.byAttachmentKey.remove(attachmentKey);
-                }
-            }
-        }
-
+        // 在阻塞线程池中优雅关闭子进程并清理会话临时目录
         #[cfg(all(
             feature = "desktopWorker",
             any(target_os = "windows", target_os = "linux", target_os = "macos")
         ))]
-        inner.suspendWorker();
+        let workerToStop = inner.takeWorker();
+        let tempDirToClean = inner.sessionTempDir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            #[cfg(all(
+                feature = "desktopWorker",
+                any(target_os = "windows", target_os = "linux", target_os = "macos")
+            ))]
+            if let Some(worker) = workerToStop {
+                worker.shutdown();
+            }
+            let _ = std::fs::remove_dir_all(&tempDirToClean);
+        })
+        .await;
 
-        let _ = std::fs::remove_dir_all(&inner.sessionTempDir);
         self.events.emit(DocEvent::Closed {
             sessionId: sessionId.to_owned(),
             reason: "closed".to_owned(),
@@ -834,10 +1015,9 @@ impl DocSessionManager {
                         return Ok(val);
                     }
                     Err(WorkerCallError::Doc(err)) => {
-                        let heap = workerBack.lastHeapBytes();
-                        inner.worker = Some(workerBack);
-                        handle.meta.lock().lastHeapBytes = heap;
-                        return Err(err);
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
                     }
                     Err(WorkerCallError::Crashed { oom, detail }) => {
                         drop(workerBack);
@@ -913,10 +1093,9 @@ impl DocSessionManager {
                         });
                     }
                     Err(WorkerCallError::Doc(err)) => {
-                        let heap = workerBack.lastHeapBytes();
-                        inner.worker = Some(workerBack);
-                        handle.meta.lock().lastHeapBytes = heap;
-                        return Err(err);
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
                     }
                     Err(WorkerCallError::Crashed { oom, detail }) => {
                         drop(workerBack);
@@ -969,6 +1148,7 @@ impl DocSessionManager {
             handle.touch();
             let mut inner = handle.inner.lock().await;
 
+            let ownerState = handle.ownerState(&input.ownerKey);
             if inner.isReadOnly() {
                 return Err(DocError::forbidden(
                     inner
@@ -976,6 +1156,13 @@ impl DocSessionManager {
                         .readOnlyReason
                         .clone()
                         .unwrap_or_else(|| "当前文档为只读模式，无法编辑".to_owned()),
+                ));
+            }
+            if !ownerState.as_ref().is_some_and(OwnerRefState::canWrite) {
+                return Err(DocError::forbidden(
+                    ownerState
+                        .and_then(|s| s.readOnlyReason)
+                        .unwrap_or_else(|| "当前会话以只读模式打开，无法编辑".to_owned()),
                 ));
             }
             if input.sessionVersion != inner.sessionVersion {
@@ -1130,6 +1317,7 @@ impl DocSessionManager {
                 }
             };
 
+            let ownerState = handle.ownerState(&input.ownerKey);
             if matches!(input.mode, DocSaveMode::InPlace) {
                 if inner.isReadOnly() {
                     return Err(DocError::forbidden(
@@ -1138,6 +1326,13 @@ impl DocSessionManager {
                             .readOnlyReason
                             .clone()
                             .unwrap_or_else(|| "当前文档为只读模式，无法原位保存".to_owned()),
+                    ));
+                }
+                if !ownerState.as_ref().is_some_and(OwnerRefState::canWrite) {
+                    return Err(DocError::forbidden(
+                        ownerState
+                            .and_then(|s| s.readOnlyReason)
+                            .unwrap_or_else(|| "当前会话以只读模式打开，无法原位保存".to_owned()),
                     ));
                 }
                 if !input.acceptLossy && !inner.capabilities.roundtripBlockers.is_empty() {
@@ -1211,36 +1406,88 @@ impl DocSessionManager {
             let outcome = match writeRes {
                 Ok(out) => out,
                 Err(err) => {
-                    let _ = std::fs::remove_file(&stagePath);
+                    let stageForDel = stagePath.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = std::fs::remove_file(&stageForDel);
+                    })
+                    .await;
                     return Err(err);
                 }
             };
 
-            // 原位保存成功：输出流直接替换成新会话快照，清空已保存日志段并通知子进程重绑
+            // 原位保存成功：生成全新唯一快照文件名并先令子进程重绑（释放旧句柄），随后再删旧快照（兼容 Windows 文件共享锁）
             if matches!(input.mode, DocSaveMode::InPlace) {
-                let _ = std::fs::rename(&stagePath, &snapshotPath);
-                if let Some(worker) = inner.worker.take() {
-                    let snapForRebind = snapshotPath.clone();
-                    let (workerBack, rebindRes) = tokio::task::spawn_blocking(move || {
-                        let mut w = worker;
-                        let res = w.rebindSource(&snapForRebind, true, Vec::new(), None);
-                        (w, res)
-                    })
-                    .await
-                    .map_err(|_| DocError::unavailable())?;
-                    if rebindRes.is_ok() {
-                        handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
-                        inner.worker = Some(workerBack);
-                    } else {
-                        // 重绑失败时挂起子进程，下次访问自动从新快照干净重建
-                        workerBack.shutdown();
-                        handle.meta.lock().hasResidentWorker = false;
-                        handle.meta.lock().lastHeapBytes = 0;
+                let oldSnapshotPath = inner.snapshotPath.clone();
+                let newSnapshotPath = inner
+                    .sessionTempDir
+                    .join(format!("snapshot-{}.bin", Uuid::new_v4().simple()));
+                let stageForMove = stagePath.clone();
+                let newSnapForMove = newSnapshotPath.clone();
+                let moved = tokio::task::spawn_blocking(move || {
+                    std::fs::rename(&stageForMove, &newSnapForMove)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some();
+
+                if moved {
+                    inner.snapshotPath = Some(newSnapshotPath.clone());
+                    if let Some(worker) = inner.takeWorker() {
+                        let snapForRebind = newSnapshotPath.clone();
+                        let (workerBack, rebindRes) = tokio::task::spawn_blocking(move || {
+                            let mut w = worker;
+                            let res = w.rebindSource(&snapForRebind, true, Vec::new(), None);
+                            (w, res)
+                        })
+                        .await
+                        .map_err(|_| DocError::unavailable())?;
+                        if rebindRes.is_ok() {
+                            handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
+                            inner.worker = Some(workerBack);
+                        } else {
+                            let _ = tokio::task::spawn_blocking(move || workerBack.shutdown()).await;
+                            let mut meta = handle.meta.lock();
+                            meta.hasResidentWorker = false;
+                            meta.lastHeapBytes = 0;
+                        }
                     }
+                    if let Some(oldSnap) = oldSnapshotPath {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = std::fs::remove_file(&oldSnap);
+                        })
+                        .await;
+                    }
+                } else {
+                    tracing::warn!(
+                        sessionId = %inner.sessionId,
+                        "原位保存后轮换会话快照失败，将回收子进程并在下次访问时从磁盘重建快照"
+                    );
+                    inner.snapshotPath = None;
+                    let workerToStop = inner.takeWorker();
+                    let stageForDel = stagePath.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Some(w) = workerToStop {
+                            w.shutdown();
+                        }
+                        let _ = std::fs::remove_file(&stageForDel);
+                        if let Some(oldSnap) = oldSnapshotPath {
+                            let _ = std::fs::remove_file(&oldSnap);
+                        }
+                    })
+                    .await;
+                    let mut meta = handle.meta.lock();
+                    meta.hasResidentWorker = false;
+                    meta.lastHeapBytes = 0;
                 }
+
                 inner.baseRevision = outcome.revision.clone();
                 inner.sizeBytes = outcome.sizeBytes;
-                if let Ok((diskSize, diskMtime)) = statWorkspaceFile(&workspaceRoot, &sourceRelPath)
+                let wsForStat = workspaceRoot.clone();
+                let relForStat = sourceRelPath.clone();
+                if let Ok(Ok((diskSize, diskMtime))) =
+                    tokio::task::spawn_blocking(move || statWorkspaceFile(&wsForStat, &relForStat))
+                        .await
                 {
                     inner.lastDiskSize = diskSize;
                     inner.lastDiskModifiedMs = diskMtime;
@@ -1253,7 +1500,11 @@ impl DocSessionManager {
                     revision: outcome.revision.clone(),
                 });
             } else {
-                let _ = std::fs::remove_file(&stagePath);
+                let stageForDel = stagePath.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_file(&stageForDel);
+                })
+                .await;
             }
 
             Ok(DocSaveResult {
@@ -1284,8 +1535,19 @@ impl DocSessionManager {
                 feature = "desktopWorker",
                 any(target_os = "windows", target_os = "linux", target_os = "macos")
             ))]
-            inner.suspendWorker();
-            let _ = std::fs::remove_dir_all(&inner.sessionTempDir);
+            let workerToStop = inner.takeWorker();
+            let tempDirToClean = inner.sessionTempDir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                #[cfg(all(
+                    feature = "desktopWorker",
+                    any(target_os = "windows", target_os = "linux", target_os = "macos")
+                ))]
+                if let Some(worker) = workerToStop {
+                    worker.shutdown();
+                }
+                let _ = std::fs::remove_dir_all(&tempDirToClean);
+            })
+            .await;
         }
     }
 
@@ -1343,9 +1605,9 @@ impl DocSessionManager {
                 break;
             }
             if let Ok(mut inner) = candidate.inner.try_lock()
-                && inner.worker.is_some()
+                && let Some(worker) = inner.takeWorker()
             {
-                inner.suspendWorker();
+                let _ = tokio::task::spawn_blocking(move || worker.shutdown()).await;
                 let mut meta = candidate.meta.lock();
                 meta.hasResidentWorker = false;
                 meta.lastHeapBytes = 0;
@@ -1382,7 +1644,8 @@ impl DocSessionManager {
         };
 
         let snapDir = inner.sessionTempDir.clone();
-        let snapPath = snapDir.join("snapshot.bin");
+        let snapPath = snapDir.join(format!("snapshot-{}.bin", Uuid::new_v4().simple()));
+        let snapPathForCopy = snapPath.clone();
         let ws = workspaceRoot.clone();
         let rel = relPath.clone();
         let expectedSha = stripRevisionPrefix(&inner.baseRevision).to_owned();
@@ -1390,9 +1653,9 @@ impl DocSessionManager {
         let snapRes = tokio::task::spawn_blocking(move || -> Result<(), DocError> {
             std::fs::create_dir_all(&snapDir)
                 .map_err(|_| DocError::bad("创建文档会话快照目录失败"))?;
-            let (actualSha, _) = copyWorkspaceFileToSnapshot(&ws, &rel, &snapPath)?;
+            let (actualSha, _) = copyWorkspaceFileToSnapshot(&ws, &rel, &snapPathForCopy)?;
             if actualSha != expectedSha {
-                let _ = std::fs::remove_file(&snapPath);
+                let _ = std::fs::remove_file(&snapPathForCopy);
                 return Err(DocError::conflict(
                     "ESTALE",
                     "文件已在外部修改，请重新载入后再编辑",
@@ -1404,11 +1667,9 @@ impl DocSessionManager {
         .map_err(|_| DocError::unavailable())?;
         snapRes?;
 
-        inner.snapshotPath = Some(inner.sessionTempDir.join("snapshot.bin"));
-
-        // 若子进程正在运行，将其底层读源切换至快照，同时保留已有 PatchPlan
-        if let Some(mut worker) = inner.worker.take() {
-            let snapForRebind = inner.snapshotPath.clone().expect("just set");
+        // 若子进程正在运行，仅在重绑成功后才把 snapshotPath 提交到会话状态，防止取消或失败导致读写源分裂
+        if let Some(mut worker) = inner.takeWorker() {
+            let snapForRebind = snapPath.clone();
             let cancelTok = cancel.cloned();
             let (workerBack, rebindRes) = tokio::task::spawn_blocking(move || {
                 let res = worker.rebindSource(&snapForRebind, false, Vec::new(), cancelTok.as_ref());
@@ -1418,21 +1679,31 @@ impl DocSessionManager {
             .map_err(|_| DocError::unavailable())?;
             match rebindRes {
                 Ok(_) => {
+                    inner.snapshotPath = Some(snapPath);
                     handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
                     inner.worker = Some(workerBack);
                 }
                 Err(WorkerCallError::Doc(err)) => {
-                    inner.worker = Some(workerBack);
-                    return Err(err);
+                    let snapForDel = snapPath;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = std::fs::remove_file(&snapForDel);
+                    })
+                    .await;
+                    return Err(self
+                        .finishWorkerDocError(handle, inner, workerBack, err)
+                        .await);
                 }
                 Err(WorkerCallError::Crashed { detail, .. }) => {
-                    drop(workerBack);
+                    inner.snapshotPath = Some(snapPath);
+                    let _ = tokio::task::spawn_blocking(move || workerBack.shutdown()).await;
                     handle.meta.lock().hasResidentWorker = false;
                     handle.meta.lock().lastHeapBytes = 0;
                     self.recoverCrashedWorker(handle, inner, &detail, cancel)
                         .await?;
                 }
             }
+        } else {
+            inner.snapshotPath = Some(snapPath);
         }
         Ok(())
     }
@@ -1552,8 +1823,9 @@ impl DocSessionManager {
                     return Ok(out);
                 }
                 Err(WorkerCallError::Doc(err)) => {
-                    inner.worker = Some(workerBack);
-                    return Err(err);
+                    return Err(self
+                        .finishWorkerDocError(handle, inner, workerBack, err)
+                        .await);
                 }
                 Err(WorkerCallError::Crashed { oom, detail }) => {
                     drop(workerBack);
@@ -1604,8 +1876,9 @@ impl DocSessionManager {
                     return Ok(out);
                 }
                 Err(WorkerCallError::Doc(err)) => {
-                    inner.worker = Some(workerBack);
-                    return Err(err);
+                    return Err(self
+                        .finishWorkerDocError(handle, inner, workerBack, err)
+                        .await);
                 }
                 Err(WorkerCallError::Crashed { oom, detail }) => {
                     drop(workerBack);
@@ -1653,7 +1926,7 @@ impl DocSessionManager {
             let cancelTok = cancel.cloned();
             let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
             let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
-                let mut file = match File::create(&pathForWrite) {
+                let file = match File::create(&pathForWrite) {
                     Ok(f) => f,
                     Err(_) => {
                         return (
@@ -1662,7 +1935,15 @@ impl DocSessionManager {
                         );
                     }
                 };
-                let res = worker.serializeToWriter(&mut file, cancelTok.as_ref());
+                let mut writer = BufWriter::with_capacity(256 * 1024, file);
+                let res = worker.serializeToWriter(&mut writer, cancelTok.as_ref()).and_then(
+                    |total| {
+                        writer.flush().map_err(|_| {
+                            WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败"))
+                        })?;
+                        Ok(total)
+                    },
+                );
                 (worker, res)
             })
             .await
@@ -1675,13 +1956,22 @@ impl DocSessionManager {
                     return Ok(total);
                 }
                 Err(WorkerCallError::Doc(err)) => {
-                    let _ = std::fs::remove_file(stagePath);
-                    inner.worker = Some(workerBack);
-                    return Err(err);
+                    let stageForDel = stagePath.to_path_buf();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = std::fs::remove_file(&stageForDel);
+                    })
+                    .await;
+                    return Err(self
+                        .finishWorkerDocError(handle, inner, workerBack, err)
+                        .await);
                 }
                 Err(WorkerCallError::Crashed { oom, detail }) => {
-                    drop(workerBack);
-                    let _ = std::fs::remove_file(stagePath);
+                    let stageForDel = stagePath.to_path_buf();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        drop(workerBack);
+                        let _ = std::fs::remove_file(&stageForDel);
+                    })
+                    .await;
                     handle.meta.lock().hasResidentWorker = false;
                     handle.meta.lock().lastHeapBytes = 0;
                     if oom || attempt == 1 {
@@ -1697,6 +1987,30 @@ impl DocSessionManager {
             }
         }
         Err(DocError::unavailableRetry(1000))
+    }
+
+    /// 统一处理子进程返回的业务错误：若已被取消或底层子进程已强杀则丢弃而非放回，防止宿主与子进程状态脱节。
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    async fn finishWorkerDocError(
+        &self,
+        handle: &Arc<SessionHandle>,
+        inner: &mut SessionInner,
+        workerBack: SessionWorkerClient,
+        err: DocError,
+    ) -> DocError {
+        if !workerBack.isAlive() || err.code == "CANCELLED" {
+            let _ = tokio::task::spawn_blocking(move || workerBack.shutdown()).await;
+            let mut meta = handle.meta.lock();
+            meta.hasResidentWorker = false;
+            meta.lastHeapBytes = 0;
+        } else {
+            handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
+            inner.worker = Some(workerBack);
+        }
+        err
     }
 }
 

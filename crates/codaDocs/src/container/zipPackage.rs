@@ -31,11 +31,7 @@ const precompressedExtensions: &[&str] = &[
 
 /// 按 OPC 规则规范化部件名（统一 `/`、去前导 `/`、ASCII 小写），拒绝路径穿越、反斜杠、驱动器前缀与 NUL。
 pub fn normalizeOpcPartName(raw: &str) -> Result<String, DocError> {
-    if raw.is_empty()
-        || raw.contains('\0')
-        || raw.contains('\\')
-        || (raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':')
-    {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
         return Err(DocError::new(
             400,
             "MALFORMED",
@@ -43,11 +39,15 @@ pub fn normalizeOpcPartName(raw: &str) -> Result<String, DocError> {
         ));
     }
     let trimmed = raw.trim_start_matches('/');
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':')
+    {
         return Err(DocError::new(
             400,
             "MALFORMED",
-            "文档包含空路径条目，已拒绝解析",
+            "文档包含非法路径条目，已拒绝解析",
         ));
     }
     let mut parts = Vec::new();
@@ -101,11 +101,15 @@ fn validateZipEntryName(rawBytes: &[u8]) -> Result<(String, String), DocError> {
     Ok((raw.to_owned(), key))
 }
 
-fn compressionMethodCode(method: CompressionMethod) -> Option<u16> {
+fn compressionMethodCode(method: CompressionMethod) -> Result<u16, DocError> {
     match method {
-        CompressionMethod::Stored => Some(0),
-        CompressionMethod::Deflated => Some(8),
-        _ => None,
+        CompressionMethod::Stored => Ok(0),
+        CompressionMethod::Deflated => Ok(8),
+        _ => Err(DocError::new(
+            400,
+            "UNSUPPORTED",
+            "文档包含不受支持的 ZIP 压缩算法，已拒绝解析",
+        )),
     }
 }
 
@@ -131,16 +135,16 @@ struct PreflightEntry {
     info: ZipEntryInfo,
     headerStart: u64,
     rawNameBytes: Vec<u8>,
-    methodCode: Option<u16>,
+    methodCode: u16,
+    cdDataDescriptor: bool,
 }
 
 /// 修改计划：指定替换、新增或删除的部件；未在计划中的条目将通过 `raw_copy_file` 逐字节原样拷贝。
 #[derive(Debug, Default, Clone)]
 pub struct PatchPlan {
-    /// 键为规范化 OPC 路径（无前导 `/`、ASCII 小写），值为新字节内容；写回时保留原条目大小写名称。
-    pub replace: BTreeMap<String, Vec<u8>>,
-    /// 新增部件 `(规范路径如 "docProps/core.xml", 字节)`；若包中已存在同名条目则按替换处理。
-    pub insert: Vec<(String, Vec<u8>)>,
+    /// 键为规范化 OPC 路径（无前导 `/`、ASCII 小写），值为 `(展示路径, 字节内容)`；
+    /// 若原包已存在同名条目则保留原条目大小写名称替换，否则作为新增条目写出（单份存储，不重复克隆）。
+    pub parts: BTreeMap<String, (String, Vec<u8>)>,
     /// 删除部件的规范化 OPC 路径集合。
     pub remove: BTreeSet<String>,
 }
@@ -155,32 +159,24 @@ impl PatchPlan {
         let key = normalizeOpcPartName(partPath)?;
         self.remove.remove(&key);
         let canonical = partPath.trim_start_matches('/').to_owned();
-        self.replace.insert(key.clone(), bytes.clone());
-        // 同步记入 insert 队列，若原包中不存在该条目则作为新增写出。
-        if let Some(existing) = self
-            .insert
-            .iter_mut()
-            .find(|(p, _)| p.eq_ignore_ascii_case(&canonical))
-        {
-            existing.1 = bytes;
-        } else {
-            self.insert.push((canonical, bytes));
-        }
+        self.parts.insert(key, (canonical, bytes));
         Ok(())
     }
 
     /// 登记删除部件。
     pub fn removePart(&mut self, partPath: &str) -> Result<(), DocError> {
         let key = normalizeOpcPartName(partPath)?;
-        self.replace.remove(&key);
-        self.insert
-            .retain(|(p, _)| normalizeOpcPartName(p).ok().as_deref() != Some(key.as_str()));
+        self.parts.remove(&key);
         self.remove.insert(key);
         Ok(())
     }
 
+    pub fn modifiedCount(&self) -> usize {
+        self.parts.len() + self.remove.len()
+    }
+
     pub fn isEmpty(&self) -> bool {
-        self.replace.is_empty() && self.insert.is_empty() && self.remove.is_empty()
+        self.parts.is_empty() && self.remove.is_empty()
     }
 }
 
@@ -252,13 +248,15 @@ impl<R: Read + Seek> ZipPackage<R> {
                 isDir,
             };
             let headerStart = raw.header_start();
-            let methodCode = compressionMethodCode(raw.compression());
+            let methodCode = compressionMethodCode(raw.compression())?;
+            let cdDataDescriptor = raw.flags().is_using_data_descriptor();
             indexByKey.insert(normalizedKey, idx);
             preflight.push(PreflightEntry {
                 info,
                 headerStart,
                 rawNameBytes,
                 methodCode,
+                cdDataDescriptor,
             });
         }
 
@@ -321,9 +319,10 @@ impl<R: Read + Seek> ZipPackage<R> {
             .archive
             .by_index(idx)
             .map_err(|_| DocError::new(400, "MALFORMED", "解压文档部件失败"))?;
-        let cap = (expected.uncompressedSize as usize).min(effectiveLimit).min(4 * 1024 * 1024);
+        let readCap = expected.uncompressedSize.min(effectiveLimit as u64);
+        let cap = (readCap as usize).min(4 * 1024 * 1024);
         let mut buf = Vec::with_capacity(cap);
-        file.take((effectiveLimit as u64).saturating_add(1))
+        file.take(readCap.saturating_add(1))
             .read_to_end(&mut buf)
             .map_err(|_| DocError::new(400, "MALFORMED", "解压文档部件失败或校验和不匹配"))?;
 
@@ -366,7 +365,7 @@ impl<R: Read + Seek> ZipPackage<R> {
     }
 
     /// 面向不可 `Seek` 输出流（如会话子进程 stdout 分块帧）的流式写出：
-    /// 所有条目均经 `raw_copy_file` 直接写入含精确 CRC32 与长度的本地头，既无需回溯也不产生数据描述符。
+    /// 未改条目直接经 `raw_copy_file` 原样拷贝压缩字节与 CRC32；流式 `ZipWriter::new_stream` 按 ZIP 规范写出数据描述符且无需回溯。
     pub fn writePatchedToStream<W: Write>(
         &mut self,
         plan: &PatchPlan,
@@ -394,7 +393,7 @@ impl<R: Read + Seek> ZipPackage<R> {
             if plan.remove.contains(&key) {
                 continue;
             }
-            if let Some(newBytes) = plan.replace.get(&key) {
+            if let Some((_, newBytes)) = plan.parts.get(&key) {
                 if streaming {
                     writeEntryRawCopy(writer, &origName, newBytes)?;
                 } else {
@@ -413,9 +412,8 @@ impl<R: Read + Seek> ZipPackage<R> {
             }
         }
 
-        for (partPath, bytes) in &plan.insert {
-            let key = normalizeOpcPartName(partPath)?;
-            if writtenKeys.contains(&key) || plan.remove.contains(&key) {
+        for (key, (partPath, bytes)) in &plan.parts {
+            if writtenKeys.contains(key) || plan.remove.contains(key) {
                 continue;
             }
             let cleanName = partPath.trim_start_matches('/');
@@ -424,7 +422,7 @@ impl<R: Read + Seek> ZipPackage<R> {
             } else {
                 writeEntryOptimized(writer, cleanName, bytes)?;
             }
-            writtenKeys.insert(key);
+            writtenKeys.insert(key.clone());
         }
 
         Ok(())
@@ -463,9 +461,7 @@ fn verifyLocalHeaders<R: Read + Seek>(
             return Err(DocError::encrypted("文档已加密，请先解除密码保护后重试"));
         }
         let localMethod = u16::from_le_bytes([header[8], header[9]]);
-        if let Some(cdMethod) = entry.methodCode
-            && localMethod != cdMethod
-        {
+        if localMethod != entry.methodCode {
             return Err(DocError::new(
                 400,
                 "MALFORMED",
@@ -476,6 +472,7 @@ fn verifyLocalHeaders<R: Read + Seek>(
         let localComp = u32::from_le_bytes([header[18], header[19], header[20], header[21]]);
         let localUncomp = u32::from_le_bytes([header[22], header[23], header[24], header[25]]);
         let localNameLen = usize::from(u16::from_le_bytes([header[26], header[27]]));
+        let localExtraLen = usize::from(u16::from_le_bytes([header[28], header[29]]));
 
         if localNameLen != entry.rawNameBytes.len() {
             return Err(DocError::new(
@@ -496,8 +493,39 @@ fn verifyLocalHeaders<R: Read + Seek>(
             ));
         }
 
-        let hasDataDescriptor = (localFlags & 0x0008) != 0;
-        if !hasDataDescriptor {
+        let localHasDataDescriptor = (localFlags & 0x0008) != 0;
+        if localHasDataDescriptor != entry.cdDataDescriptor {
+            return Err(DocError::new(
+                400,
+                "MALFORMED",
+                "ZIP 本地文件头与中央目录的数据描述符标志不一致",
+            ));
+        }
+
+        if localHasDataDescriptor {
+            // bit 3 置位时本地头内每个 CRC/长度字段必须为 0 或与中央目录一致（部分流式写入器在 raw_copy 时保留已知 CRC 而置长度为 0），
+            // 同时必须严格核验压缩数据末尾的数据描述符与中央目录一致。
+            let crcOk = localCrc == 0 || localCrc == entry.info.crc32;
+            let compOk = localComp == 0 || u64::from(localComp) == entry.info.compressedSize;
+            let uncompOk = localUncomp == 0 || u64::from(localUncomp) == entry.info.uncompressedSize;
+            if !(crcOk && compOk && uncompOk) {
+                return Err(DocError::new(
+                    400,
+                    "MALFORMED",
+                    "ZIP 本地文件头数据描述符字段异常",
+                ));
+            }
+            let dataStart = entry
+                .headerStart
+                .checked_add(30)
+                .and_then(|v| v.checked_add(localNameLen as u64))
+                .and_then(|v| v.checked_add(localExtraLen as u64))
+                .ok_or_else(|| DocError::new(400, "MALFORMED", "ZIP 条目偏移溢出"))?;
+            let ddOffset = dataStart
+                .checked_add(entry.info.compressedSize)
+                .ok_or_else(|| DocError::new(400, "MALFORMED", "ZIP 数据描述符偏移溢出"))?;
+            verifyDataDescriptor(reader, ddOffset, &entry.info)?;
+        } else {
             if localCrc != entry.info.crc32 {
                 return Err(DocError::new(
                     400,
@@ -505,14 +533,24 @@ fn verifyLocalHeaders<R: Read + Seek>(
                     "ZIP 本地文件头与中央目录的 CRC32 不一致",
                 ));
             }
-            if localComp != u32::MAX && u64::from(localComp) != entry.info.compressedSize {
+            let (effectiveComp, effectiveUncomp) =
+                if localComp == u32::MAX || localUncomp == u32::MAX {
+                    let mut extraBuf = vec![0u8; localExtraLen];
+                    reader
+                        .read_exact(&mut extraBuf)
+                        .map_err(|_| DocError::new(400, "MALFORMED", "读取 ZIP64 本地扩展字段失败"))?;
+                    parseLocalZip64Sizes(&extraBuf, localComp, localUncomp)?
+                } else {
+                    (u64::from(localComp), u64::from(localUncomp))
+                };
+            if effectiveComp != entry.info.compressedSize {
                 return Err(DocError::new(
                     400,
                     "MALFORMED",
                     "ZIP 本地文件头与中央目录的压缩长度不一致",
                 ));
             }
-            if localUncomp != u32::MAX && u64::from(localUncomp) != entry.info.uncompressedSize {
+            if effectiveUncomp != entry.info.uncompressedSize {
                 return Err(DocError::new(
                     400,
                     "MALFORMED",
@@ -520,6 +558,111 @@ fn verifyLocalHeaders<R: Read + Seek>(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// 解析本地文件头 ZIP64 扩展块（Header ID `0x0001`）中的 64 位原始长度与压缩长度。
+fn parseLocalZip64Sizes(
+    extra: &[u8],
+    localComp: u32,
+    localUncomp: u32,
+) -> Result<(u64, u64), DocError> {
+    let mut pos = 0usize;
+    while pos + 4 <= extra.len() {
+        let id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
+        pos += 4;
+        if pos + len > extra.len() {
+            break;
+        }
+        if id == 0x0001 {
+            let block = &extra[pos..pos + len];
+            let mut off = 0usize;
+            let uncomp = if localUncomp == u32::MAX {
+                if off + 8 > block.len() {
+                    return Err(DocError::new(
+                        400,
+                        "MALFORMED",
+                        "ZIP64 本地扩展字段缺少原始长度",
+                    ));
+                }
+                let val = u64::from_le_bytes(block[off..off + 8].try_into().expect("8 bytes"));
+                off += 8;
+                val
+            } else {
+                u64::from(localUncomp)
+            };
+            let comp = if localComp == u32::MAX {
+                if off + 8 > block.len() {
+                    return Err(DocError::new(
+                        400,
+                        "MALFORMED",
+                        "ZIP64 本地扩展字段缺少压缩长度",
+                    ));
+                }
+                u64::from_le_bytes(block[off..off + 8].try_into().expect("8 bytes"))
+            } else {
+                u64::from(localComp)
+            };
+            return Ok((comp, uncomp));
+        }
+        pos += len;
+    }
+    Err(DocError::new(
+        400,
+        "MALFORMED",
+        "ZIP 本地文件头声称 ZIP64 长度但缺少 ZIP64 扩展字段",
+    ))
+}
+
+/// 核验压缩数据末尾的数据描述符（兼容带/不带 `0x08074b50` 签名与 ZIP32/ZIP64 描述符）。
+fn verifyDataDescriptor<R: Read + Seek>(
+    reader: &mut R,
+    ddOffset: u64,
+    info: &ZipEntryInfo,
+) -> Result<(), DocError> {
+    reader
+        .seek(SeekFrom::Start(ddOffset))
+        .map_err(|_| DocError::new(400, "MALFORMED", "定位 ZIP 数据描述符失败"))?;
+    let mut buf = [0u8; 24];
+    let mut readTotal = 0usize;
+    while readTotal < buf.len() {
+        match reader.read(&mut buf[readTotal..]) {
+            Ok(0) => break,
+            Ok(n) => readTotal += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                return Err(DocError::new(400, "MALFORMED", "读取 ZIP 数据描述符失败"));
+            }
+        }
+    }
+    let slice = &buf[..readTotal];
+    let body = if slice.len() >= 4
+        && u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) == 0x0807_4b50
+    {
+        &slice[4..]
+    } else {
+        slice
+    };
+    let matches32 = body.len() >= 12 && {
+        let crc = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        let comp = u64::from(u32::from_le_bytes([body[4], body[5], body[6], body[7]]));
+        let uncomp = u64::from(u32::from_le_bytes([body[8], body[9], body[10], body[11]]));
+        crc == info.crc32 && comp == info.compressedSize && uncomp == info.uncompressedSize
+    };
+    let matches64 = body.len() >= 20 && {
+        let crc = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        let comp = u64::from_le_bytes(body[4..12].try_into().expect("8 bytes"));
+        let uncomp = u64::from_le_bytes(body[12..20].try_into().expect("8 bytes"));
+        crc == info.crc32 && comp == info.compressedSize && uncomp == info.uncompressedSize
+    };
+    if !matches32 && !matches64 {
+        return Err(DocError::new(
+            400,
+            "MALFORMED",
+            "ZIP 数据描述符与中央目录的 CRC32 或长度不一致",
+        ));
     }
     Ok(())
 }
@@ -544,35 +687,51 @@ pub fn parallelDeflateBytes(data: &[u8]) -> Result<(Vec<u8>, u32), DocError> {
             hasher.update(chunk);
 
             let isLast = idx == lastIndex;
-            let flush = if isLast {
-                FlushCompress::Finish
-            } else {
-                FlushCompress::Sync
-            };
             let mut comp = Compress::new(Compression::default(), false);
             let mut out = Vec::with_capacity(chunk.len() / 2 + 64);
             let mut consumed = 0usize;
 
-            loop {
-                out.reserve(32 * 1024);
+            // 先用 FlushCompress::None 喂完本块全部输入，避免块中插入多余 sync 标记
+            while consumed < chunk.len() {
+                out.reserve(64 * 1024);
                 let beforeIn = comp.total_in();
                 let beforeOut = comp.total_out();
-                let status = comp
-                    .compress_vec(&chunk[consumed..], &mut out, flush)
+                let _ = comp
+                    .compress_vec(&chunk[consumed..], &mut out, FlushCompress::None)
                     .map_err(|_| DocError::bad("并行压缩文档部件失败"))?;
-                consumed += (comp.total_in() - beforeIn) as usize;
+                let deltaIn = (comp.total_in() - beforeIn) as usize;
                 let produced = comp.total_out() - beforeOut;
+                consumed += deltaIn;
+                if deltaIn == 0 && produced == 0 {
+                    return Err(DocError::bad("并行压缩输入未推进"));
+                }
+            }
 
-                if isLast {
+            if isLast {
+                loop {
+                    out.reserve(64 * 1024);
+                    let beforeOut = comp.total_out();
+                    let status = comp
+                        .compress_vec(&[], &mut out, FlushCompress::Finish)
+                        .map_err(|_| DocError::bad("并行压缩收尾失败"))?;
                     if status == Status::StreamEnd {
                         break;
                     }
-                    if consumed == chunk.len() && produced == 0 {
-                        // 防止极端情况下死循环
+                    if comp.total_out() == beforeOut {
                         return Err(DocError::bad("并行压缩未正常结束"));
                     }
-                } else if consumed == chunk.len() && produced == 0 {
-                    break;
+                }
+            } else {
+                // 非末块发一次 SyncFlush 对齐字节边界；仅当输出缓冲写满时再补刷，兼容 zlib-rs 与 miniz_oxide
+                loop {
+                    out.reserve(64 * 1024);
+                    let capBefore = out.capacity();
+                    let _ = comp
+                        .compress_vec(&[], &mut out, FlushCompress::Sync)
+                        .map_err(|_| DocError::bad("并行压缩块同步刷新失败"))?;
+                    if out.len() < capBefore {
+                        break;
+                    }
                 }
             }
             Ok((out, hasher))

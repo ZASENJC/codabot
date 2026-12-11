@@ -43,7 +43,7 @@ const maxFrameHeaderBytes: usize = 4 * 1024 * 1024;
 const maxFramePayloadBytes: usize = 64 * 1024 * 1024;
 const maxSessionFileBytes: u64 = 256 * 1024 * 1024;
 const maxAssetReadBytes: usize = 32 * 1024 * 1024;
-const serializeChunkBytes: usize = 256 * 1024;
+const serializeChunkBytes: usize = 1024 * 1024;
 const heartbeatInterval: Duration = Duration::from_secs(2);
 const watchdogTimeout: Duration = Duration::from_secs(30);
 const defaultTileSize: u32 = 512;
@@ -953,31 +953,57 @@ fn buildReadRangeValue(doc: &ActiveDocState, range: &Value) -> Value {
         "section": section,
         "docProps": doc.docProps,
         "partCount": doc.package.as_ref().map_or(0, |p| p.entries().len()),
-        "modifiedParts": doc.plan.replace.len() + doc.plan.insert.len() + doc.plan.remove.len(),
+        "modifiedParts": doc.plan.modifiedCount(),
         "parts": parts,
         "hintName": doc.hintName,
         "roundtripBlockers": doc.roundtripBlockers,
     })
 }
 
-fn isBlockedAssetType(path: &str, contentType: &str) -> bool {
+fn isBlockedAssetExtensionOrDeclared(path: &str, declaredCt: Option<&str>) -> bool {
     let lowerPath = path.to_ascii_lowercase();
-    let lowerCt = contentType.to_ascii_lowercase();
-    lowerPath.ends_with(".svg")
-        || lowerPath.ends_with(".svgz")
-        || lowerPath.ends_with(".html")
-        || lowerPath.ends_with(".htm")
-        || lowerPath.ends_with(".xhtml")
-        || lowerPath.ends_with(".mhtml")
-        || lowerPath.ends_with(".js")
-        || lowerCt.contains("svg")
-        || lowerCt.contains("html")
-        || lowerCt.contains("javascript")
+    let blockedExt = [
+        ".svg", ".svgz", ".html", ".htm", ".xhtml", ".mhtml", ".xml", ".xsl", ".xslt", ".js",
+        ".mjs", ".cjs", ".css", ".swf",
+    ]
+    .iter()
+    .any(|ext| lowerPath.ends_with(ext));
+    if blockedExt {
+        return true;
+    }
+    if let Some(ct) = declaredCt {
+        let lowerCt = ct.to_ascii_lowercase();
+        if lowerCt.contains("svg")
+            || lowerCt.contains("html")
+            || lowerCt.contains("xml")
+            || lowerCt.contains("javascript")
+            || lowerCt.contains("ecmascript")
+        {
+            return true;
+        }
+    }
+    false
 }
 
-fn inferAssetContentType(path: &str, contentTypes: Option<&ContentTypes>) -> String {
-    if let Some(ct) = contentTypes.and_then(|c| c.contentTypeFor(path)) {
-        return ct.to_owned();
+/// 严格白名单推断返回给浏览器的安全媒体 `Content-Type`，绝不直接透传文档内自声明的 `[Content_Types].xml`。
+fn safeAssetContentType(path: &str, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"BM") {
+        return "image/bmp";
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return "image/tiff";
     }
     let ext = Path::new(path)
         .extension()
@@ -993,12 +1019,41 @@ fn inferAssetContentType(path: &str, contentTypes: Option<&ContentTypes>) -> Str
         "tif" | "tiff" => "image/tiff",
         "emf" => "image/x-emf",
         "wmf" => "image/x-wmf",
-        "svg" | "svgz" => "image/svg+xml",
-        "html" | "htm" | "xhtml" => "text/html",
-        "xml" => "application/xml",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
-    .to_owned()
+}
+
+fn containsDangerousMarkupPrefix(bytes: &[u8]) -> bool {
+    let withoutBom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let prefix: Vec<u8> = withoutBom
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(512)
+        .collect();
+    let lower = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
+    if lower.starts_with("<?xml")
+        || lower.starts_with("<!doctype")
+        || lower.starts_with("<svg")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.starts_with("<body")
+        || lower.starts_with("<script")
+        || lower.starts_with("<iframe")
+        || lower.starts_with("<!--")
+    {
+        return true;
+    }
+    // 防注释/声明后紧跟 SVG 或 HTML 标记
+    ["<svg", "<html", "<script", "<!doctype html", "<!doctype svg", "<iframe"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn readAssetFromState(
@@ -1006,10 +1061,13 @@ fn readAssetFromState(
     assetId: &str,
 ) -> Result<(String, Vec<u8>), DocError> {
     let normalized = normalizeOpcPartName(assetId)?;
-    let contentType = inferAssetContentType(&normalized, doc.contentTypes.as_ref());
-    if isBlockedAssetType(&normalized, &contentType) {
+    let declaredCt = doc
+        .contentTypes
+        .as_ref()
+        .and_then(|c| c.contentTypeFor(&normalized));
+    if isBlockedAssetExtensionOrDeclared(&normalized, declaredCt) {
         return Err(DocError::forbidden(
-            "出于安全限制，不允许直接读取内嵌 SVG 或 HTML 资源",
+            "出于安全限制，不允许直接读取内嵌 SVG、HTML 或脚本类资源",
         ));
     }
     let pkg = doc
@@ -1019,23 +1077,12 @@ fn readAssetFromState(
     let bytes = pkg
         .readEntryBounded(&normalized, maxAssetReadBytes)?
         .ok_or_else(|| DocError::notFound("指定的文档内嵌资源不存在"))?;
-    // 二次魔数检查，防止伪造扩展名夹带 HTML / SVG
-    let headTrimmed = bytes
-        .iter()
-        .copied()
-        .skip_while(|b| b.is_ascii_whitespace())
-        .take(64)
-        .collect::<Vec<u8>>();
-    let headLower = String::from_utf8_lossy(&headTrimmed).to_ascii_lowercase();
-    if headLower.starts_with("<svg")
-        || headLower.starts_with("<!doctype html")
-        || headLower.starts_with("<html")
-        || headLower.starts_with("<script")
-    {
+    if containsDangerousMarkupPrefix(&bytes) {
         return Err(DocError::forbidden(
-            "检测到受限的内嵌标记语言资源（SVG / HTML），已拒绝返回",
+            "检测到受限的内嵌标记语言资源（SVG / HTML / XML），已拒绝返回",
         ));
     }
+    let contentType = safeAssetContentType(&normalized, &bytes).to_owned();
     Ok((contentType, bytes))
 }
 
@@ -1246,6 +1293,11 @@ impl SessionWorkerClient {
         self.lastHeapBytes.load(Ordering::Relaxed)
     }
 
+    /// 报告底层会话子进程句柄是否仍存活（取消或流错误导致强杀后返回 `false`）。
+    pub fn isAlive(&self) -> bool {
+        self.child.is_some()
+    }
+
     fn allocReqId(&self) -> u64 {
         self.nextReqId.fetch_add(1, Ordering::Relaxed)
     }
@@ -1277,6 +1329,8 @@ impl SessionWorkerClient {
         loop {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                // 取消后立即终结子进程，避免在途写操作导致子进程与宿主 opLog 失步
+                self.killNow();
                 return Err(WorkerCallError::Doc(DocError::cancelled()));
             }
             if lastActivity.elapsed() >= watchdogTimeout {
@@ -1305,6 +1359,7 @@ impl SessionWorkerClient {
                         lastActivity = Instant::now();
                         if let Err(err) = onChunk(&payload) {
                             let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                            self.killNow();
                             return Err(WorkerCallError::Doc(err));
                         }
                     }

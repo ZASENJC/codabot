@@ -1,11 +1,9 @@
-import axios from "axios";
 import type { DocHost, DocTiptapModules } from "@coda/doc-editors";
 import { toast } from "@/components/ui/toast";
-import { isWeb } from "@/lib/host";
-import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { clientId } from "@/lib/projectLease";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
 import { loadDocEditorsModule, loadDocViewerModule } from "@/lib/docEditorsSource";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 type TiptapLoader = () => Promise<DocTiptapModules>;
@@ -19,16 +17,9 @@ export function registerDocTiptapLoader(loader: TiptapLoader): void {
 }
 
 async function openExternally(path: string, directory?: string): Promise<void> {
-  if (isWeb) throw new Error("浏览器无法直接调用系统应用打开文件，请在本地文件夹中查看。");
-  if (isRemoteConnection) throw new Error("远程项目文件无法在本机直接打开，请下载或导出后查看。");
-  if (isMobile) throw new Error("移动端暂不支持直接用外部应用打开项目文件。");
   const dir = directory || useWorkspaceStore().project?.directory || "";
   if (!dir) throw new Error("当前未关联工作区目录，无法调用系统默认应用打开文件。");
-  await axios.post(
-    "/api/workspaces/files/open",
-    { directory: dir, path },
-    { headers: { "x-coda-workspace": "1" } },
-  );
+  await useWorkspaceFiles(dir).openFile(path);
 }
 
 function notify(message: string, tone: "info" | "warning" | "danger" = "info"): void {

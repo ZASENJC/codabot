@@ -216,8 +216,13 @@ export function createViewportGestureController(
     const fit = options.fitWidthZoom?.() ?? 1;
     const isNearOne = Math.abs(state.zoom - 1) < 0.04;
     const next = isNearOne ? fit : 1;
+    const prevOffsetX = state.offsetX;
+    const prevZoom = state.zoom;
     state.offsetX = 0;
     setZoom(next);
+    if (Math.abs(state.zoom - prevZoom) < 0.0005 && prevOffsetX !== 0) {
+      emitChange();
+    }
   };
 
   const reset = () => {
@@ -233,7 +238,11 @@ export function createViewportGestureController(
     if (event.button !== 0 && event.pointerType === "mouse") return;
     stopInertia();
     activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    targetEl?.setPointerCapture?.(event.pointerId);
+    try {
+      targetEl?.setPointerCapture?.(event.pointerId);
+    } catch {
+      // 非活跃或已分离指针捕获失败时忽略
+    }
 
     if (activePointers.size === 1) {
       draggingPointerId = event.pointerId;
@@ -289,6 +298,13 @@ export function createViewportGestureController(
     }
   };
 
+  const onPointerAbort = (event: PointerEvent) => {
+    activePointers.delete(event.pointerId);
+    if (draggingPointerId === event.pointerId) {
+      draggingPointerId = null;
+    }
+  };
+
   const onWheel = (event: WheelEvent) => {
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
@@ -307,15 +323,23 @@ export function createViewportGestureController(
     element.addEventListener("pointerdown", onPointerDown);
     element.addEventListener("pointermove", onPointerMove);
     element.addEventListener("pointerup", onPointerUp);
-    element.addEventListener("pointercancel", onPointerUp);
+    element.addEventListener("pointercancel", onPointerAbort);
+    element.addEventListener("lostpointercapture", onPointerAbort);
     element.addEventListener("wheel", onWheel, { passive: false });
     element.addEventListener("dblclick", onDblClick);
     return () => {
       stopInertia();
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+      }
+      activePointers.clear();
+      draggingPointerId = null;
       element.removeEventListener("pointerdown", onPointerDown);
       element.removeEventListener("pointermove", onPointerMove);
       element.removeEventListener("pointerup", onPointerUp);
-      element.removeEventListener("pointercancel", onPointerUp);
+      element.removeEventListener("pointercancel", onPointerAbort);
+      element.removeEventListener("lostpointercapture", onPointerAbort);
       element.removeEventListener("wheel", onWheel);
       element.removeEventListener("dblclick", onDblClick);
       if (targetEl === element) targetEl = null;

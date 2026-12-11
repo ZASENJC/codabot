@@ -8,7 +8,7 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | --- | --- | --- |
 | `read` | 是 | 格式识别（`format`）、错误映射（`error`）、抽取上限与进程内有界缓存（`extract`）；跨平台可编译（非桌面平台抽取返回明确不支持提示） |
 | `ooxml` | 否 | 启用 `read` + `zip`、`cfb`、`quick-xml`、`flate2`、`crc32fast`、`rayon`：安全 ZIP/CFBF 容器与原样拷贝写回（`container`）、OPC / 安全 XML 扫描 / 字节区间局部写回 / `docProps` / DrawingML 主题与单位换算（`ooxml`） |
-| `session` | 否 | 启用 `ooxml` + `coda-core/storage` + `uuid`、`tempfile`：单文件单会话管理器（`DocSessionManager`）、权威操作日志与撤销重做（`opLog`）、多路复用事件总线（`events`）、原件备份（`backup`）与安全流式写回（`safeWrite`） |
+| `session` | 否 | 启用 `ooxml` + `coda-core/storage` + `uuid`：单文件单会话管理器（`DocSessionManager`）、权威操作日志与撤销重做（`opLog`）、多路复用事件总线（`events`）、原件备份（`backup`）与安全流式写回（`safeWrite`） |
 | `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
 | `full` | 否 | `read` + `ooxml` + `session`（随 D1–D5 逐步并入 `render`/`pdf`/`word`/`excel`/`ppt`） |
 

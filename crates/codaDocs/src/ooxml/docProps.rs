@@ -120,7 +120,7 @@ fn readPartWithOverlay<R: Read + Seek>(
         if p.remove.contains(&key) {
             return Ok(None);
         }
-        if let Some(bytes) = p.replace.get(&key) {
+        if let Some((_, bytes)) = p.parts.get(&key) {
             return Ok(Some(bytes.clone()));
         }
     }
@@ -198,6 +198,9 @@ fn parseCoreXml(xml: &[u8], out: &mut DocProps) -> Result<(), DocError> {
             Ok(Event::Text(ref e)) if activeField.is_some() => {
                 buf.push_str(&e.xml_content(XmlVersion::Implicit1_0));
             }
+            Ok(Event::CData(ref e)) if activeField.is_some() => {
+                buf.push_str(e.as_ref());
+            }
             Ok(Event::GeneralRef(ref e)) if activeField.is_some() => match e.as_ref() {
                 "amp" => buf.push('&'),
                 "lt" => buf.push('<'),
@@ -263,6 +266,9 @@ fn parseAppXml(xml: &[u8], out: &mut DocProps) -> Result<(), DocError> {
             }
             Ok(Event::Text(ref e)) if activeField.is_some() => {
                 buf.push_str(&e.xml_content(XmlVersion::Implicit1_0));
+            }
+            Ok(Event::CData(ref e)) if activeField.is_some() => {
+                buf.push_str(e.as_ref());
             }
             Ok(Event::GeneralRef(ref e)) if activeField.is_some() => match e.as_ref() {
                 "amp" => buf.push('&'),
@@ -337,6 +343,7 @@ pub fn patchCorePropsXml(
     };
 
     validateSafeXml(xml)?;
+    let rootInfo = inspectCoreRoot(xml)?;
     let spans = scanChildBlockSpans(
         xml,
         "coreProperties",
@@ -352,8 +359,10 @@ pub fn patchCorePropsXml(
 
     let mut replacements: Vec<ByteReplacement> = Vec::new();
     let mut toInsert = String::new();
+    let mut needDcXmlns = false;
+    let mut needCpXmlns = false;
 
-    for (local, defaultQname, newValue) in fieldSpecs {
+    for (local, _defaultQname, newValue) in fieldSpecs {
         let Some(val) = newValue else {
             continue;
         };
@@ -373,32 +382,63 @@ pub fn patchCorePropsXml(
                 replacement: body,
             });
         } else if !val.is_empty() {
-            toInsert.push_str(&format!(
-                "<{defaultQname}>{}</{defaultQname}>",
-                escapeXmlText(val)
-            ));
+            let isCpField = matches!(local, "keywords" | "lastModifiedBy");
+            let qname = if isCpField {
+                if let Some(ref p) = rootInfo.cpPrefix {
+                    if p.is_empty() {
+                        local.to_owned()
+                    } else {
+                        format!("{p}:{local}")
+                    }
+                } else {
+                    needCpXmlns = true;
+                    format!("cp:{local}")
+                }
+            } else if let Some(ref p) = rootInfo.dcPrefix {
+                if p.is_empty() {
+                    local.to_owned()
+                } else {
+                    format!("{p}:{local}")
+                }
+            } else {
+                needDcXmlns = true;
+                format!("dc:{local}")
+            };
+            toInsert.push_str(&format!("<{qname}>{}</{qname}>", escapeXmlText(val)));
         }
     }
 
+    let mut extraXmlns = String::new();
+    if needDcXmlns {
+        extraXmlns.push_str(r#" xmlns:dc="http://purl.org/dc/elements/1.1/""#);
+    }
+    if needCpXmlns {
+        extraXmlns.push_str(
+            r#" xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties""#,
+        );
+    }
+
     if !toInsert.is_empty() {
-        let xmlStr = std::str::from_utf8(xml)
-            .map_err(|_| DocError::new(400, "MALFORMED", "docProps/core.xml 不是有效 UTF-8"))?;
-        if let Some(closeIdx) = xmlStr.rfind("</") {
+        if let Some(closeStart) = rootInfo.closeTagStart {
+            if !extraXmlns.is_empty() {
+                replacements.push(ByteReplacement {
+                    start: rootInfo.openTagInsertPos,
+                    end: rootInfo.openTagInsertPos,
+                    replacement: extraXmlns.into_bytes(),
+                });
+            }
             replacements.push(ByteReplacement {
-                start: closeIdx,
-                end: closeIdx,
+                start: closeStart,
+                end: closeStart,
                 replacement: toInsert.into_bytes(),
             });
         } else {
             // 原文件是自闭合 `<cp:coreProperties .../>`：展开为开闭标签
-            let selfClose = xmlStr
-                .rfind("/>")
-                .ok_or_else(|| DocError::new(400, "MALFORMED", "docProps/core.xml 缺少根关闭标签"))?;
-            let rootTag = extractRootTagName(xmlStr).unwrap_or("cp:coreProperties");
             replacements.push(ByteReplacement {
-                start: selfClose,
-                end: selfClose + 2,
-                replacement: format!(">{toInsert}</{rootTag}>").into_bytes(),
+                start: rootInfo.openTagInsertPos,
+                end: rootInfo.openTagInsertPos + 2,
+                replacement: format!("{extraXmlns}>{toInsert}</{}>", rootInfo.rootTagName)
+                    .into_bytes(),
             });
         }
     }
@@ -406,17 +446,105 @@ pub fn patchCorePropsXml(
     applyBytePatches(xml, &replacements)
 }
 
-fn extractRootTagName(xml: &str) -> Option<&str> {
-    let mut reader = Reader::from_reader(xml.as_bytes());
+struct CoreRootInfo {
+    rootTagName: String,
+    /// 若为常规 `<root ...>...</root>`，指向开头标签的 `>` 之前；若为自闭合 `<root .../>`，指向 `/>` 起点。
+    openTagInsertPos: usize,
+    /// 若为常规 `<root ...>...</root>`，指向对应根关闭标签 `</...>` 的起始字节偏移。
+    closeTagStart: Option<usize>,
+    /// `http://purl.org/dc/elements/1.1/` 对应的前缀（`Some("")` 表示默认命名空间，`None` 表示未声明）。
+    dcPrefix: Option<String>,
+    /// `http://schemas.openxmlformats.org/package/2006/metadata/core-properties` 对应的前缀。
+    cpPrefix: Option<String>,
+}
+
+const dcNamespaceUri: &str = "http://purl.org/dc/elements/1.1/";
+const cpNamespaceUri: &str =
+    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+
+fn inspectCoreRoot(xml: &[u8]) -> Result<CoreRootInfo, DocError> {
+    let mut reader = Reader::from_reader(xml);
+    let mut depth = 0usize;
+    let mut rootTagName = String::new();
+    let mut openTagInsertPos = None;
+    let mut closeTagStart = None;
+    let mut dcPrefix = None;
+    let mut cpPrefix = None;
+
     loop {
+        let beforePos = reader.buffer_position() as usize;
         match reader.read_event() {
-            Ok(Event::Start(ref e) | Event::Empty(ref e)) => {
-                let qname = e.name();
-                let name = qname.as_ref();
-                return xml.find(name).map(|idx| &xml[idx..idx + name.len()]);
+            Ok(Event::Start(ref e)) => {
+                if depth == 0 {
+                    rootTagName = e.name().as_ref().to_owned();
+                    let afterPos = reader.buffer_position() as usize;
+                    // `afterPos` 紧跟 `>` 之后，插入新 xmlns 属性位于 `>` 之前
+                    openTagInsertPos = afterPos.checked_sub(1);
+                    extractNsPrefixes(e, &mut dcPrefix, &mut cpPrefix);
+                }
+                depth += 1;
             }
-            Ok(Event::Eof) | Err(_) => return None,
+            Ok(Event::Empty(ref e)) => {
+                if depth == 0 {
+                    rootTagName = e.name().as_ref().to_owned();
+                    let afterPos = reader.buffer_position() as usize;
+                    // `afterPos` 紧跟 `/>` 之后
+                    openTagInsertPos = afterPos.checked_sub(2);
+                    extractNsPrefixes(e, &mut dcPrefix, &mut cpPrefix);
+                    break;
+                }
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    closeTagStart = Some(beforePos);
+                    break;
+                }
+            }
+            Ok(Event::Eof) => break,
             Ok(_) => {}
+            Err(_) => {
+                return Err(DocError::new(
+                    400,
+                    "MALFORMED",
+                    "docProps/core.xml 格式损坏或无法解析",
+                ));
+            }
+        }
+    }
+
+    let insertPos = openTagInsertPos
+        .ok_or_else(|| DocError::new(400, "MALFORMED", "docProps/core.xml 缺少根元素"))?;
+    Ok(CoreRootInfo {
+        rootTagName,
+        openTagInsertPos: insertPos,
+        closeTagStart,
+        dcPrefix,
+        cpPrefix,
+    })
+}
+
+fn extractNsPrefixes(
+    e: &quick_xml::events::BytesStart<'_>,
+    dcPrefix: &mut Option<String>,
+    cpPrefix: &mut Option<String>,
+) {
+    for attr in e.attributes().flatten() {
+        let key = attr.key.as_ref();
+        let Ok(val) = attr.normalized_value(XmlVersion::Implicit1_0) else {
+            continue;
+        };
+        let prefix = if key == "xmlns" {
+            Some(String::new())
+        } else {
+            key.strip_prefix("xmlns:").map(str::to_owned)
+        };
+        if let Some(p) = prefix {
+            if val.as_ref() == dcNamespaceUri {
+                *dcPrefix = Some(p);
+            } else if val.as_ref() == cpNamespaceUri {
+                *cpPrefix = Some(p);
+            }
         }
     }
 }
