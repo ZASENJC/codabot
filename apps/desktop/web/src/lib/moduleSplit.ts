@@ -231,9 +231,9 @@ watch(() => paneModules.value.filter(module => !paneDisplayable(module)), gone =
 }, { flush: "sync" });
 
 // 启动时恢复上次的分屏布局：只保留可用的模块，当前入口必须在其中；其余分区先载入各自的入口页面再启用布局。
-async function restoreLayout() {
-  let root = savedLayout;
+export async function restoreLayout(root: LayoutNode | null = savedLayout) {
   if (!root) return;
+  const before = splitLayout.value;
   const current = currentModule();
   for (const module of collectModules(root)) {
     if (!moduleAvailable(module)) root = removePane(root, module);
@@ -251,8 +251,10 @@ async function restoreLayout() {
     return;
   }
   // 载入期间主人可能已切走或自己分了屏，此时不再覆盖。
-  if (splitLayout.value || currentModule() !== current) return;
+  if (splitLayout.value !== before || currentModule() !== current) return;
   splitLayout.value = root;
 }
 
-void router.isReady().then(restoreLayout).catch(() => {});
+void router.isReady().then(() => {
+  if (!splitLayout.value) return restoreLayout();
+}).catch(() => {});

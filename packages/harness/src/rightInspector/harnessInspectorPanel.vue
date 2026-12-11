@@ -282,6 +282,7 @@ defineExpose({
   refreshGit: () => gitRef.value?.refresh(),
   refreshAfterTurn,
   isDirty: () => fileRef.value?.isDirty() ?? false,
+  dirtyRevision: () => fileRef.value?.dirtyRevision,
 });
 </script>
 
