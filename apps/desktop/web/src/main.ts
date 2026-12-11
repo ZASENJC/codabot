@@ -1,5 +1,6 @@
-// 必须是入口的第一个导入：线上 Web 的会话层在模块求值时接管 fetch 与 axios 默认适配器。
+// 必须是入口的前两个导入：线上 Web 会话层与桌面回环常驻流多路复用须在模块求值时接管 fetch / EventSource。
 import "@/lib/webSession";
+import "@/lib/streamMux";
 import "@/lib/viewport";
 import "@/lib/imeEnter";
 import { createApp, h, nextTick, reactive, ref, watch } from "vue";
