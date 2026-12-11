@@ -34,7 +34,7 @@ import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { leaveWorkspace, registerCollabLeaveGuard, workPageStaysInBackground } from "@/lib/modeRoute";
-import { ensureDocEditors } from "@/lib/docHost";
+import { ensureDocEditors, registerDocTiptapLoader } from "@/lib/docHost";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
@@ -87,5 +87,8 @@ export async function loadWorkbench() {
   ]);
   const workbench = await loadWorkbenchModule();
   workbench.installWorkbench(host ??= createWorkbenchHost());
+  if (!isWeb && typeof workbench.loadDocTiptap === "function") {
+    registerDocTiptapLoader(() => workbench.loadDocTiptap(), { prefer: true });
+  }
   return workbench;
 }

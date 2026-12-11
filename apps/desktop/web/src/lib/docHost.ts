@@ -9,11 +9,14 @@ import { useWorkspaceStore } from "@/stores/workspace";
 type TiptapLoader = () => Promise<DocTiptapModules>;
 
 let tiptapLoader: TiptapLoader | undefined;
+let tiptapLoaderPreferred = false;
 let installedModule: Promise<Awaited<ReturnType<typeof loadDocEditorsModule>>> | undefined;
 
 /** 由 Work 或 Science 在各自加载时登记 TipTap 供应函数，避免依赖 `@coda/workbench` 的全局 `codaTiptapHost`。 */
-export function registerDocTiptapLoader(loader: TiptapLoader): void {
+export function registerDocTiptapLoader(loader: TiptapLoader, options?: { prefer?: boolean }): void {
+  if (tiptapLoader && tiptapLoaderPreferred && !options?.prefer) return;
   tiptapLoader = loader;
+  tiptapLoaderPreferred = Boolean(options?.prefer);
 }
 
 async function openExternally(path: string, directory?: string): Promise<void> {

@@ -800,3 +800,36 @@ export async function selectToolkitDirectory(): Promise<string | null> {
   );
   return raw.native ? raw.directory : null;
 }
+
+// ---- 协作文档 Word（.docx）原生导入导出（复用桌面宿主 /api/docs/export）----
+
+export interface ImportedDocxAsset {
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export async function importDocxAsMarkdown(docxBase64: string): Promise<{
+  markdown: string;
+  assets: ImportedDocxAsset[];
+  blockCount: number;
+  roundtripBlockers: string[];
+}> {
+  return unwrap(
+    axios.post(
+      "/api/docs/export",
+      { format: "markdownWithAssets", docxBase64 },
+      { headers: { "x-coda-docs": "1" } },
+    ),
+  );
+}
+
+export async function exportMarkdownAsDocx(input: { title: string; markdown: string }): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "docx", title: input.title, markdown: input.markdown },
+    { headers: { "x-coda-docs": "1" }, responseType: "blob" },
+  );
+  return res.data;
+}

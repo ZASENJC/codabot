@@ -193,10 +193,233 @@ export interface DocTileRequest {
   format?: "rgba" | "png" | "jpeg";
 }
 
+export interface WordPageSetup {
+  widthTwips: number;
+  heightTwips: number;
+  marginTopTwips: number;
+  marginBottomTwips: number;
+  marginLeftTwips: number;
+  marginRightTwips: number;
+  landscape: boolean;
+}
+
+export interface WordRunStyle {
+  fontFamily?: string | null;
+  fontSizeHalfPt?: number | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+  underline?: boolean | null;
+  strike?: boolean | null;
+  color?: string | null;
+  highlight?: string | null;
+  superscript?: boolean | null;
+  subscript?: boolean | null;
+  code?: boolean | null;
+  charStyleId?: string | null;
+}
+
+export interface WordListBinding {
+  numId: number;
+  ilvl: number;
+  ordered: boolean;
+  format?: string | null;
+}
+
+export interface WordParagraphIndent {
+  leftTwips: number;
+  rightTwips: number;
+  firstLineTwips: number;
+  hangingTwips: number;
+}
+
+export interface WordParagraphSpacing {
+  beforeTwips?: number | null;
+  afterTwips?: number | null;
+  lineTwips?: number | null;
+  lineRule?: string | null;
+}
+
+export type WordInline =
+  | { type: "run"; text: string; style?: WordRunStyle }
+  | {
+      type: "image";
+      assetId: string;
+      relId?: string | null;
+      target?: string | null;
+      widthEmu: number;
+      heightEmu: number;
+      alt?: string;
+    }
+  | { type: "hyperlink"; href: string; relId?: string | null; children: WordInline[] }
+  | { type: "revisionIns"; revId: number; author: string; dateIso: string; children: WordInline[] }
+  | { type: "revisionDel"; revId: number; author: string; dateIso: string; children: WordInline[] }
+  | { type: "anchor"; kind: string; anchorId: number; edge: "start" | "end" | "point"; name?: string | null }
+  | { type: "footnoteRef"; id: number }
+  | { type: "tab" }
+  | { type: "lineBreak" };
+
+export interface WordTableCell {
+  blocks: WordBlock[];
+  gridSpan: number;
+  vMerge: "none" | "restart" | "continue";
+  widthTwips?: number | null;
+  shading?: string | null;
+}
+
+export interface WordTableRow {
+  cells: WordTableCell[];
+  isHeader?: boolean;
+}
+
+export interface WordTableBorders {
+  color?: string | null;
+  sizeEighthPt?: number | null;
+  style?: string | null;
+}
+
+export type WordBlock =
+  | {
+      type: "paragraph";
+      id: string;
+      styleId?: string | null;
+      headingLevel?: number | null;
+      listInfo?: WordListBinding | null;
+      align: "left" | "center" | "right" | "justify";
+      indent: WordParagraphIndent;
+      spacing: WordParagraphSpacing;
+      sectionBreak?: boolean;
+      inlines: WordInline[];
+    }
+  | {
+      type: "table";
+      id: string;
+      colWidthsTwips: number[];
+      rows: WordTableRow[];
+      borders: WordTableBorders;
+    }
+  | {
+      type: "contentControl";
+      id: string;
+      tag?: string | null;
+      alias?: string | null;
+      children: WordBlock[];
+    }
+  | { type: "pageBreak"; id: string }
+  | {
+      type: "preservedOpaque";
+      id: string;
+      reason: string;
+      fallbackText?: string | null;
+      revisionIds?: number[];
+    };
+
+export interface WordCommentEntry {
+  id: number;
+  author: string;
+  initials?: string | null;
+  dateIso: string;
+  text: string;
+  paraId?: string | null;
+  durableId?: string | null;
+}
+
+export interface WordCommentThread {
+  id: number;
+  root: WordCommentEntry;
+  replies: WordCommentEntry[];
+  resolved: boolean;
+  anchorBlockId?: string | null;
+}
+
+export interface WordRevisionMeta {
+  revId: number;
+  kind: "insert" | "delete" | "format" | "table" | "move";
+  author: string;
+  dateIso: string;
+  blockId: string;
+  summary: string;
+}
+
+export interface WordOutlineEntry {
+  blockId: string;
+  blockIndex: number;
+  level: number;
+  title: string;
+}
+
+export interface WordBlocksRangeResult {
+  kind: "wordBlocks";
+  totalBlocks: number;
+  startIndex: number;
+  hasMore: boolean;
+  blocks: WordBlock[];
+  comments: WordCommentThread[];
+  revisions: WordRevisionMeta[];
+  trackChangesEnabled: boolean;
+  pageSetup: WordPageSetup;
+  roundtripBlockers: string[];
+}
+
+export interface WordMetaRangeResult {
+  kind: "wordMeta";
+  blockCount: number;
+  pageSetup: WordPageSetup;
+  comments: WordCommentThread[];
+  revisions: WordRevisionMeta[];
+  trackChangesEnabled: boolean;
+  roundtripBlockers: string[];
+  outline: WordOutlineEntry[];
+  isTemplate: boolean;
+  isMacroEnabled: boolean;
+}
+
 export type DocOp =
   | ({ op: "setDocProps" } & DocPropsPatch)
   | { op: "undo" }
-  | { op: "redo" };
+  | { op: "redo" }
+  | { op: "word.replaceBlock"; blockId: string; block: WordBlock }
+  | { op: "word.insertBlocks"; afterBlockId?: string | null; blocks: WordBlock[] }
+  | { op: "word.deleteBlocks"; blockIds: string[]; allowOpaque?: boolean; allowSectionBreakDelete?: boolean }
+  | {
+      op: "word.updateTableCell";
+      blockId: string;
+      row: number;
+      col: number;
+      inlines: WordInline[];
+      mergeAction?: "mergeRight" | "mergeDown" | "split";
+    }
+  | {
+      op: "word.insertImage";
+      blockId: string;
+      offset?: number;
+      assetBytesBase64: string;
+      widthEmu?: number;
+      heightEmu?: number;
+      alt?: string;
+    }
+  | {
+      op: "word.addComment";
+      startBlockId: string;
+      startOffset?: number;
+      endBlockId?: string;
+      endOffset?: number;
+      text: string;
+      author?: string;
+    }
+  | { op: "word.replyComment"; commentId: number; text: string; author?: string }
+  | { op: "word.resolveComment"; commentId: number; resolved: boolean }
+  | { op: "word.resolveRevision"; revId?: number; all?: boolean; action: "accept" | "reject" }
+  | { op: "word.updatePageSetup"; pageSetup: WordPageSetup }
+  | { op: "word.setTrackChanges"; enabled: boolean; author?: string }
+  | {
+      op: "word.proposeChange";
+      blockId: string;
+      originalText: string;
+      replacement: string;
+      rationale?: string;
+      author?: string;
+    }
+  | ({ op: `excel.${string}` } & Record<string, unknown>);
 
 export interface DocPatchRequest {
   sessionId: string;
@@ -307,6 +530,7 @@ export interface DocTiptapModules {
   markdown?: unknown;
   table?: unknown;
   highlight?: unknown;
+  image?: unknown;
   list?: unknown;
   subscript?: unknown;
   superscript?: unknown;

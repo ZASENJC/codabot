@@ -33,7 +33,7 @@ import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { registerScienceLeaveGuard } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
-import { ensureDocEditors } from "@/lib/docHost";
+import { ensureDocEditors, registerDocTiptapLoader } from "@/lib/docHost";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadScienceModule } from "@/lib/scienceSource";
 
@@ -175,6 +175,9 @@ export function loadScience() {
   ])
     .then(([, , science]) => {
       science.installScience(host ??= createScienceHost());
+      if (!isWeb && typeof science.loadDocTiptap === "function") {
+        registerDocTiptapLoader(() => science.loadDocTiptap());
+      }
       return science;
     })
     .catch(error => {

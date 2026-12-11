@@ -1,0 +1,853 @@
+<template>
+  <docShell
+    :title="displayTitle"
+    :dirty="dirty"
+    :readOnly="readOnly"
+    :showOpenExternal="source.kind === 'workspaceFile'"
+    :defaultSidebarOpen="defaultSidebarOpen"
+    @openExternal="openExternal"
+  >
+    <template #toolbar>
+      <wordToolbar
+        :readOnly="readOnly"
+        :dirty="dirty"
+        :saving="saving"
+        :canUndo="canUndo"
+        :canRedo="canRedo"
+        :trackChanges="trackChanges"
+        :viewMode="viewMode"
+        :activeHeading="activeHeading"
+        :activeMarks="activeMarks"
+        @undo="runUndoRedo('undo')"
+        @redo="runUndoRedo('redo')"
+        @heading="setHeading"
+        @format="toggleFormat"
+        @align="setAlign"
+        @insertTable="insertTable"
+        @insertImage="insertImageFile"
+        @toggleTrackChanges="toggleTrackChanges"
+        @toggleViewMode="viewMode = viewMode === 'paper' ? 'flow' : 'paper'"
+        @exportDocx="exportAsDocx"
+        @save="saveInPlace"
+      />
+    </template>
+
+    <template #sidebar>
+      <wordReviewRail
+        :readOnly="readOnly"
+        :outline="outline"
+        :revisions="revisions"
+        :comments="comments"
+        @jumpToBlock="scrollToBlock"
+        @resolveRevision="resolveRevision"
+        @resolveAllRevisions="resolveAllRevisions"
+        @addComment="addCommentOnActiveBlock"
+        @replyComment="replyComment"
+        @resolveComment="resolveComment"
+      />
+    </template>
+
+    <div ref="stageRef" class="wordEditorStage" :data-mode="viewMode" @keydown="onEditorKeydown">
+      <div v-if="externalChangeBanner" class="wordBanner warning" role="status">
+        <span>磁盘文件已被外部程序修改，建议重新载入或另存为副本。</span>
+        <button type="button" class="bannerBtn" @click="openAndLoad">重新载入</button>
+      </div>
+      <div v-if="isTemplate" class="wordBanner info" role="note">
+        <span>当前打开的是 Word 模板（.dotx），建议导出或另存为 .docx 副本使用。</span>
+        <button type="button" class="bannerBtn" @click="exportAsDocx">导出为 .docx</button>
+      </div>
+      <div v-if="readOnly && format === 'doc'" class="wordBanner info" role="note">
+        <span>旧版二进制 .doc 仅支持只读预览，可导出升级为标准 .docx 后编辑。</span>
+        <button type="button" class="bannerBtn" @click="exportAsDocx">升级导出 .docx</button>
+      </div>
+      <div v-if="roundtripBlockers.length" class="wordBanner subtle" role="note">
+        <span>部分复杂对象（{{ roundtripBlockers.join("、") }}）已以只读保护块原样保留，编辑其余段落不会丢失原格式。</span>
+      </div>
+
+      <div v-if="loadError" class="wordState" role="alert">
+        <p>{{ loadError }}</p>
+        <button type="button" class="bannerBtn" @click="openAndLoad">重试</button>
+      </div>
+      <div v-else-if="loading" class="wordState">正在加载原生 Word 编辑器…</div>
+      <div v-else class="wordPaper" :style="paperWidthStyle">
+        <component :is="editorContentComponent" v-if="editorContentComponent && editorInstance" :editor="editorInstance" class="wordProseHost" />
+        <div v-if="hasMore" class="loadMoreFooter">
+          <button type="button" class="bannerBtn" :disabled="loadingMore" @click="loadMoreBlocks">
+            {{ loadingMore ? "正在加载…" : `继续加载后续段落（已载入 ${blocks.length} / ${totalBlocks} 块）` }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </docShell>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch, type Component } from "vue";
+import { createImeGuard, docShell } from "../core/index";
+import { useDocHost } from "../host";
+import type {
+  DocEvent,
+  DocOp,
+  DocSource,
+  WordBlock,
+  WordBlocksRangeResult,
+  WordCommentThread,
+  WordMetaRangeResult,
+  WordOutlineEntry,
+  WordPageSetup,
+  WordRevisionMeta,
+} from "../types";
+import { blocksToPmDoc, computeWordOpsDiff, pmDocToBlocks, type PmNodeJson } from "./docIrBridge";
+import { buildWordTiptapExtensions } from "./extensions/index";
+import wordReviewRail from "./wordReviewRail.vue";
+import wordToolbar from "./wordToolbar.vue";
+
+const props = withDefaults(
+  defineProps<{
+    source: DocSource;
+    title?: string;
+    defaultPaperMode?: boolean;
+    defaultSidebarOpen?: boolean;
+  }>(),
+  { title: "", defaultPaperMode: true, defaultSidebarOpen: true },
+);
+
+const emit = defineEmits<{
+  dirtyChange: [dirty: boolean];
+}>();
+
+const host = useDocHost();
+const stageRef = ref<HTMLElement | null>(null);
+
+const sessionId = ref("");
+const sessionVersion = ref(0);
+const format = ref("docx");
+const readOnly = ref(false);
+const dirty = ref(false);
+const saving = ref(false);
+const canUndo = ref(false);
+const canRedo = ref(false);
+const trackChanges = ref(false);
+const isTemplate = ref(false);
+const viewMode = ref<"flow" | "paper">(props.defaultPaperMode ? "paper" : "flow");
+const loading = ref(false);
+const loadingMore = ref(false);
+const loadError = ref("");
+const externalChangeBanner = ref(false);
+
+const blocks = ref<WordBlock[]>([]);
+const totalBlocks = ref(0);
+const hasMore = ref(false);
+const outline = ref<WordOutlineEntry[]>([]);
+const revisions = ref<WordRevisionMeta[]>([]);
+const comments = ref<WordCommentThread[]>([]);
+const roundtripBlockers = ref<string[]>([]);
+const pageSetup = ref<WordPageSetup | null>(null);
+
+const activeHeading = ref(0);
+const activeMarks = reactive({
+  bold: false,
+  italic: false,
+  underline: false,
+  strike: false,
+  code: false,
+});
+
+const editorContentComponent = shallowRef<Component | null>(null);
+const editorInstance = shallowRef<any>(null);
+const assetUrls = reactive<Record<string, string>>({});
+
+const imeGuard = createImeGuard();
+let activeAbort: AbortController | null = null;
+let unsubscribeEvents: (() => void) | null = null;
+let detachIme: (() => void) | undefined;
+let syncingFromBackend = false;
+let openSeq = 0;
+let patchTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let activeTxId = "";
+let txSeq = 0;
+
+const displayTitle = computed(() => {
+  if (props.title) return props.title;
+  if (props.source.kind === "workspaceFile") {
+    return props.source.path.split(/[\\/]/).at(-1) || "Word 文档";
+  }
+  return "Word 文档";
+});
+
+const paperWidthStyle = computed(() => {
+  if (viewMode.value !== "paper" || !pageSetup.value) return undefined;
+  const px = Math.round((pageSetup.value.widthTwips / 1440) * 96);
+  return { maxWidth: `${Math.max(560, Math.min(1080, px))}px` };
+});
+
+watch(dirty, val => emit("dirtyChange", val));
+
+function revokeAssets() {
+  for (const k of Object.keys(assetUrls)) {
+    const u = assetUrls[k];
+    if (u) URL.revokeObjectURL(u);
+    delete assetUrls[k];
+  }
+}
+
+async function hydrateAssets(list: WordBlock[], sid: string, signal?: AbortSignal) {
+  const needed = new Set<string>();
+  const scan = (blk: WordBlock) => {
+    if (blk.type === "paragraph") {
+      for (const inl of blk.inlines) {
+        if (inl.type === "image" && !assetUrls[inl.assetId]) needed.add(inl.assetId);
+      }
+    }
+  };
+  list.forEach(scan);
+  for (const aid of needed) {
+    if (signal?.aborted) return;
+    try {
+      const blob = await host.transport.fetchAsset(sid, aid, signal);
+      if (signal?.aborted) return;
+      assetUrls[aid] = URL.createObjectURL(blob);
+    } catch {
+      // 安全拦截资源忽略
+    }
+  }
+}
+
+function updateToolbarState() {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  activeMarks.bold = Boolean(ed.isActive("bold"));
+  activeMarks.italic = Boolean(ed.isActive("italic"));
+  activeMarks.underline = Boolean(ed.isActive("underline"));
+  activeMarks.strike = Boolean(ed.isActive("strike"));
+  activeMarks.code = Boolean(ed.isActive("code"));
+  let h = 0;
+  for (const lvl of [1, 2, 3]) {
+    if (ed.isActive("heading", { level: lvl })) {
+      h = lvl;
+      break;
+    }
+  }
+  activeHeading.value = h;
+}
+
+function activeBlockIdAtSelection(): string | null {
+  const ed = editorInstance.value;
+  if (!ed) return blocks.value[0]?.id ?? null;
+  const { $from } = ed.state.selection;
+  for (let d = $from.depth; d >= 1; d -= 1) {
+    const node = $from.node(d);
+    if (typeof node.attrs?.blockId === "string" && node.attrs.blockId) {
+      return node.attrs.blockId;
+    }
+  }
+  return blocks.value[0]?.id ?? null;
+}
+
+function scheduleDocDiffSync() {
+  if (readOnly.value || syncingFromBackend || imeGuard.active) return;
+  if (patchTimer) clearTimeout(patchTimer);
+  if (!activeTxId) activeTxId = `typing:${++txSeq}`;
+  patchTimer = setTimeout(() => {
+    patchTimer = null;
+    void flushEditorDiff();
+  }, 380);
+}
+
+async function flushEditorDiff() {
+  const ed = editorInstance.value;
+  if (!ed || !sessionId.value || readOnly.value || syncingFromBackend) return;
+  const baselineMap = new Map(blocks.value.map(b => [b.id, b]));
+  const nextBlocks = pmDocToBlocks(ed.getJSON() as PmNodeJson, baselineMap);
+  const ops = computeWordOpsDiff(blocks.value, nextBlocks);
+  if (ops.length === 0) return;
+
+  const tx = activeTxId || `edit:${++txSeq}`;
+  await applyBackendOps(ops, tx, false);
+  scheduleAutoSave();
+}
+
+function scheduleAutoSave() {
+  if (readOnly.value || isTemplate.value) return;
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    if (dirty.value && !saving.value) {
+      void saveInPlace();
+    }
+  }, 2000);
+}
+
+async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter = true) {
+  if (!sessionId.value) return;
+  try {
+    const res = await host.transport.patch({
+      sessionId: sessionId.value,
+      sessionVersion: sessionVersion.value,
+      transaction,
+      ops,
+    });
+    sessionVersion.value = res.sessionVersion;
+    dirty.value = res.dirty;
+    canUndo.value = res.canUndo;
+    canRedo.value = res.canRedo;
+    if (reloadAfter) {
+      await refreshBlocksAndMeta();
+    } else {
+      await refreshBlocksOnly(false);
+    }
+  } catch (err) {
+    host.notify(err instanceof Error ? err.message : "Word 编辑提交失败", "danger");
+    await refreshBlocksAndMeta();
+  }
+}
+
+async function refreshBlocksOnly(syncEditorDom: boolean) {
+  if (!sessionId.value) return;
+  const count = Math.max(120, blocks.value.length);
+  const res = (await host.transport.readRange<WordBlocksRangeResult>({
+    sessionId: sessionId.value,
+    range: { kind: "wordBlocks", startIndex: 0, limit: count },
+  })) as WordBlocksRangeResult;
+  blocks.value = res.blocks ?? [];
+  totalBlocks.value = res.totalBlocks ?? blocks.value.length;
+  hasMore.value = Boolean(res.hasMore);
+  comments.value = res.comments ?? [];
+  revisions.value = res.revisions ?? [];
+  trackChanges.value = Boolean(res.trackChangesEnabled);
+  roundtripBlockers.value = res.roundtripBlockers ?? [];
+  await hydrateAssets(blocks.value, sessionId.value);
+  if (syncEditorDom && editorInstance.value) {
+    syncingFromBackend = true;
+    try {
+      editorInstance.value.commands.setContent(blocksToPmDoc(blocks.value), { emitUpdate: false });
+    } finally {
+      syncingFromBackend = false;
+    }
+  }
+}
+
+async function refreshBlocksAndMeta() {
+  if (!sessionId.value) return;
+  await refreshBlocksOnly(true);
+  const meta = (await host.transport.readRange<WordMetaRangeResult>({
+    sessionId: sessionId.value,
+    range: { kind: "wordMeta" },
+  })) as WordMetaRangeResult;
+  outline.value = meta.outline ?? [];
+  comments.value = meta.comments ?? comments.value;
+  revisions.value = meta.revisions ?? revisions.value;
+  pageSetup.value = meta.pageSetup ?? pageSetup.value;
+  isTemplate.value = Boolean(meta.isTemplate);
+}
+
+async function destroyEditor() {
+  if (patchTimer) {
+    clearTimeout(patchTimer);
+    patchTimer = null;
+  }
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  detachIme?.();
+  detachIme = undefined;
+  unsubscribeEvents?.();
+  unsubscribeEvents = null;
+  if (editorInstance.value) {
+    editorInstance.value.destroy();
+    editorInstance.value = null;
+  }
+  const sid = sessionId.value;
+  sessionId.value = "";
+  activeAbort?.abort();
+  activeAbort = null;
+  revokeAssets();
+  if (sid) {
+    await host.transport.close(sid).catch(() => {});
+  }
+}
+
+async function openAndLoad() {
+  const seq = ++openSeq;
+  await destroyEditor();
+  loading.value = true;
+  loadError.value = "";
+  externalChangeBanner.value = false;
+
+  const controller = new AbortController();
+  activeAbort = controller;
+  try {
+    const [opened, tiptap] = await Promise.all([
+      host.transport.open(props.source, controller.signal),
+      host.loadTiptap(),
+    ]);
+    if (seq !== openSeq || controller.signal.aborted) {
+      await host.transport.close(opened.sessionId).catch(() => {});
+      return;
+    }
+    sessionId.value = opened.sessionId;
+    sessionVersion.value = opened.sessionVersion;
+    format.value = opened.format || "docx";
+    readOnly.value = !opened.capabilities.canEditInPlace;
+    dirty.value = opened.dirty;
+    canUndo.value = opened.canUndo;
+    canRedo.value = opened.canRedo;
+
+    await refreshBlocksAndMeta();
+    if (seq !== openSeq || controller.signal.aborted) return;
+
+    const core = tiptap.core as Record<string, any>;
+    const vue3 = tiptap.vue3 as Record<string, any>;
+    editorContentComponent.value = vue3.EditorContent as Component;
+    const EditorCtor = core.Editor;
+    const extensions = buildWordTiptapExtensions(tiptap, aid => assetUrls[aid] || "");
+
+    const ed = new EditorCtor({
+      editable: !readOnly.value,
+      extensions,
+      content: blocksToPmDoc(blocks.value),
+      onUpdate: () => {
+        if (!syncingFromBackend) {
+          dirty.value = true;
+          scheduleDocDiffSync();
+        }
+      },
+      onSelectionUpdate: () => {
+        activeTxId = "";
+        updateToolbarState();
+      },
+    });
+    editorInstance.value = ed;
+    updateToolbarState();
+
+    unsubscribeEvents = host.transport.subscribe((event: DocEvent) => {
+      if (event.sessionId !== sessionId.value) return;
+      if (event.type === "changed" && event.origin === "agent") {
+        sessionVersion.value = event.sessionVersion;
+        dirty.value = true;
+        canUndo.value = true;
+        void refreshBlocksAndMeta();
+      } else if (event.type === "externalChange") {
+        externalChangeBanner.value = true;
+      } else if (event.type === "saved") {
+        dirty.value = false;
+      }
+    });
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    loadError.value = err instanceof Error ? err.message : "打开 Word 文档失败";
+  } finally {
+    if (seq === openSeq) loading.value = false;
+  }
+}
+
+watch(stageRef, el => {
+  detachIme?.();
+  detachIme = undefined;
+  if (!el) return;
+  const detachGuard = imeGuard.attach(el);
+  const onCompositionEnd = () => {
+    scheduleDocDiffSync();
+  };
+  el.addEventListener("compositionend", onCompositionEnd);
+  detachIme = () => {
+    detachGuard();
+    el.removeEventListener("compositionend", onCompositionEnd);
+  };
+});
+
+function onEditorKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  const mod = event.metaKey || event.ctrlKey;
+  if (!mod) return;
+  const key = event.key.toLowerCase();
+  if (key === "z" && !readOnly.value) {
+    event.preventDefault();
+    void runUndoRedo(event.shiftKey ? "redo" : "undo");
+  } else if (key === "y" && !event.shiftKey && !readOnly.value) {
+    event.preventDefault();
+    void runUndoRedo("redo");
+  } else if (key === "s" && !event.shiftKey && !readOnly.value) {
+    event.preventDefault();
+    void saveInPlace();
+  }
+}
+
+async function runUndoRedo(action: "undo" | "redo") {
+  if (!sessionId.value || readOnly.value) return;
+  if (patchTimer) {
+    clearTimeout(patchTimer);
+    patchTimer = null;
+    await flushEditorDiff();
+  }
+  activeTxId = "";
+  await applyBackendOps([{ op: action }], undefined, true);
+}
+
+function setHeading(level: number) {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  if (level >= 1 && level <= 6) {
+    ed.chain().focus().toggleHeading({ level }).run();
+  } else {
+    ed.chain().focus().setParagraph().run();
+  }
+  updateToolbarState();
+}
+
+function toggleFormat(kind: "bold" | "italic" | "underline" | "strike" | "code") {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  const chain = ed.chain().focus();
+  if (kind === "bold") chain.toggleBold().run();
+  else if (kind === "italic") chain.toggleItalic().run();
+  else if (kind === "underline") chain.toggleUnderline?.().run();
+  else if (kind === "strike") chain.toggleStrike().run();
+  else if (kind === "code") chain.toggleCode().run();
+  updateToolbarState();
+}
+
+function setAlign(align: "left" | "center" | "right" | "justify") {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  ed.chain().focus().setTextAlign?.(align)?.run();
+}
+
+function insertTable() {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  ed.chain().focus().insertTable?.({ rows: 3, cols: 3, withHeaderRow: true })?.run();
+}
+
+async function insertImageFile(file: File) {
+  const bid = activeBlockIdAtSelection();
+  if (!bid || !sessionId.value) return;
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
+  const base64 = btoa(bin);
+  await applyBackendOps(
+    [
+      {
+        op: "word.insertImage",
+        blockId: bid,
+        assetBytesBase64: base64,
+        alt: file.name,
+      },
+    ],
+    `img:${++txSeq}`,
+    true,
+  );
+}
+
+async function toggleTrackChanges() {
+  await applyBackendOps(
+    [{ op: "word.setTrackChanges", enabled: !trackChanges.value }],
+    `tc:${++txSeq}`,
+    true,
+  );
+}
+
+async function resolveRevision(revId: number, action: "accept" | "reject") {
+  await applyBackendOps([{ op: "word.resolveRevision", revId, action }], `rev:${++txSeq}`, true);
+}
+
+async function resolveAllRevisions(action: "accept" | "reject") {
+  await applyBackendOps([{ op: "word.resolveRevision", all: true, action }], `rev:${++txSeq}`, true);
+}
+
+async function addCommentOnActiveBlock(text: string) {
+  const bid = activeBlockIdAtSelection();
+  if (!bid) return;
+  await applyBackendOps(
+    [{ op: "word.addComment", startBlockId: bid, text }],
+    `cmt:${++txSeq}`,
+    true,
+  );
+}
+
+async function replyComment(commentId: number, text: string) {
+  await applyBackendOps(
+    [{ op: "word.replyComment", commentId, text }],
+    `cmt:${++txSeq}`,
+    true,
+  );
+}
+
+async function resolveComment(commentId: number, resolved: boolean) {
+  await applyBackendOps(
+    [{ op: "word.resolveComment", commentId, resolved }],
+    `cmt:${++txSeq}`,
+    true,
+  );
+}
+
+async function loadMoreBlocks() {
+  if (!sessionId.value || loadingMore.value || !hasMore.value) return;
+  loadingMore.value = true;
+  try {
+    const res = (await host.transport.readRange<WordBlocksRangeResult>({
+      sessionId: sessionId.value,
+      range: { kind: "wordBlocks", startIndex: blocks.value.length, limit: 150 },
+    })) as WordBlocksRangeResult;
+    const extra = res.blocks ?? [];
+    blocks.value = [...blocks.value, ...extra];
+    totalBlocks.value = res.totalBlocks ?? blocks.value.length;
+    hasMore.value = Boolean(res.hasMore);
+    await hydrateAssets(extra, sessionId.value);
+    if (editorInstance.value) {
+      syncingFromBackend = true;
+      try {
+        editorInstance.value.commands.setContent(blocksToPmDoc(blocks.value), { emitUpdate: false });
+      } finally {
+        syncingFromBackend = false;
+      }
+    }
+  } finally {
+    loadingMore.value = false;
+  }
+}
+
+async function saveInPlace() {
+  if (!sessionId.value || readOnly.value || saving.value) return;
+  if (patchTimer) {
+    clearTimeout(patchTimer);
+    patchTimer = null;
+    await flushEditorDiff();
+  }
+  saving.value = true;
+  try {
+    const saved = await host.transport.save({ sessionId: sessionId.value, mode: "inPlace" });
+    dirty.value = false;
+    externalChangeBanner.value = false;
+    if (saved.backupWarning) {
+      host.notify(saved.backupWarning, "warning");
+    }
+  } catch (err) {
+    host.notify(err instanceof Error ? err.message : "保存 Word 文档失败", "danger");
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function exportAsDocx() {
+  if (!sessionId.value) return;
+  if (patchTimer) {
+    clearTimeout(patchTimer);
+    patchTimer = null;
+    await flushEditorDiff();
+  }
+  try {
+    const res = await host.transport.exportDoc({ sessionId: sessionId.value, format: "docx" });
+    if (res.blob) {
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const stem = displayTitle.value.replace(/\.[^.]+$/, "") || "document";
+      a.download = `${stem}.docx`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      host.notify("已导出 .docx 文件", "info");
+    }
+  } catch (err) {
+    host.notify(err instanceof Error ? err.message : "导出 .docx 失败", "danger");
+  }
+}
+
+function scrollToBlock(blockId: string) {
+  const el = stageRef.value?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"]`);
+  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function openExternal() {
+  if (props.source.kind === "workspaceFile") {
+    void host.openExternally(props.source.path, props.source.directory);
+  }
+}
+
+watch(
+  () => JSON.stringify(props.source),
+  () => {
+    void openAndLoad();
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  openSeq += 1;
+  void destroyEditor();
+});
+
+defineExpose({
+  save: saveInPlace,
+});
+</script>
+
+<style scoped lang="scss">
+.wordEditorStage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+  background: var(--uiBgBase);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  .wordBanner {
+    max-width: 920px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 8px 12px;
+    border-radius: var(--uiRadiusSm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+
+    &.warning {
+      background: var(--uiWarningTint, rgba(234, 179, 8, 0.16));
+      color: var(--uiTextPrimary);
+    }
+
+    &.info {
+      background: var(--uiBrandTint, rgba(37, 99, 235, 0.1));
+      color: var(--uiTextPrimary);
+    }
+
+    &.subtle {
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .bannerBtn {
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--uiBorderSubtle);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgElevated);
+    color: var(--uiTextPrimary);
+    font-size: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .wordState {
+    margin: 64px auto;
+    text-align: center;
+    font-size: 13px;
+    color: var(--uiTextSecondary);
+  }
+
+  .wordPaper {
+    width: 100%;
+    margin: 0 auto;
+    padding: 36px 44px;
+    box-sizing: border-box;
+    background: var(--uiBgElevated);
+    border: 1px solid var(--uiBorderSubtle);
+    border-radius: var(--uiRadiusMd);
+    min-height: 540px;
+
+    :deep(.ProseMirror) {
+      outline: none;
+      line-height: 1.75;
+      font-size: 14px;
+      color: var(--uiTextPrimary);
+
+      p {
+        margin: 0 0 10px;
+      }
+
+      h1, h2, h3, h4, h5, h6 {
+        margin: 18px 0 8px;
+        line-height: 1.35;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 12px 0;
+
+        td, th {
+          border: 1px solid var(--uiBorderSubtle);
+          padding: 6px 10px;
+          vertical-align: top;
+        }
+
+        th {
+          background: var(--uiFillSubtle);
+          font-weight: 600;
+        }
+      }
+
+      .wordOpaqueNode {
+        margin: 10px 0;
+        padding: 10px 12px;
+        border: 1px solid var(--uiBorderSubtle);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+        user-select: none;
+
+        .wordOpaqueBadge {
+          font-size: 11px;
+          font-weight: 600;
+          color: var(--uiTextSecondary);
+        }
+
+        .wordOpaquePreview {
+          margin: 6px 0 0;
+          font-size: 12px;
+          white-space: pre-wrap;
+        }
+      }
+
+      .wordContentControl {
+        margin: 8px 0;
+        padding: 8px 12px;
+        border: 1px dashed var(--uiBorderSubtle);
+        border-radius: var(--uiRadiusSm);
+      }
+
+      .wordPageBreak {
+        border: 0;
+        border-top: 1px dashed var(--uiBorderSubtle);
+        margin: 18px 0;
+      }
+
+      .wordTrackIns {
+        text-decoration: underline;
+        background: rgba(34, 197, 94, 0.16);
+      }
+
+      .wordTrackDel {
+        text-decoration: line-through;
+        background: rgba(239, 68, 68, 0.16);
+      }
+
+      .wordCommentHighlight {
+        background: rgba(250, 204, 21, 0.22);
+      }
+
+      .wordAnchorAtom {
+        display: inline-block;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+    }
+  }
+
+  .loadMoreFooter {
+    margin-top: 20px;
+    text-align: center;
+  }
+}
+</style>

@@ -711,7 +711,7 @@ export const builtinNodePlugins = [
   "imageGenerationNode", "imageNode", "textNode", "videoGenerationNode", "videoNode",
 ] as const;
 export const builtinExtPlugins = [
-  "ext-canvasNode", "ext-image", "ext-md", "ext-media", "ext-pdf", "ext-txt",
+  "ext-canvasNode", "ext-image", "ext-md", "ext-media", "ext-pdf", "ext-txt", "ext-word",
 ] as const;
 export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "memoryImport", "workflow"] as const;
 export const builtinTeamPlugins = ["storyboardTeam"] as const;

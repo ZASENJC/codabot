@@ -11,8 +11,9 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `session` | 否 | 启用 `ooxml` + `coda-core/storage` + `uuid`：单文件单会话管理器（`DocSessionManager`）、权威操作日志与撤销重做（`opLog`）、多路复用事件总线（`events`）、原件备份（`backup`）与安全流式写回（`safeWrite`） |
 | `render` | 否 | 启用 `vello_cpu`、`kurbo`、`harfrust`、`skrifa`、`fontdb`（仅 `std`/`fs`，不链 fontconfig）、`unicode-linebreak`、`unicode-bidi`、`image`（仅 `png`/`jpeg`）：纯 Rust 文字整形与排版（`text`）及 2D 矢量光栅化与分片缓存（`render`） |
 | `pdf` | 否 | 启用 `session` + `render` + `hayro` / `hayro-interpret` / `hayro-syntax` / `hayro-cmap`：原生只读 PDF 查看后端（`pdf`）、Tile 与整页预览光栅化、多列文本层、大纲/批注/只读表单、密码解密与扫描页探测 |
+| `word` | 否 | 启用 `ooxml` + `session`（零新增 crate）：原生 Word 引擎（`word`），含结构化 DocIR、稳定块 ID、ECMA-376 样式级联、DOCX/DOCM/DOTX 安全读取、跨块结构配对修正、字节区间局部写回与属性三方合并、原生修订/嵌套批注、从零生成以及 `.doc`/`.rtf`/`.odt`/HTML 兼容读取与升级 |
 | `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取/光栅化子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测/栅格化；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
-| `full` | 否 | `read` + `ooxml` + `session` + `render` + `pdf`（随 D2–D5 继续并入 `word`/`excel`/`ppt`） |
+| `full` | 否 | `read` + `ooxml` + `session` + `render` + `pdf` + `word`（随 D3–D5 继续并入 `excel`/`ppt`） |
 
 ## 模块结构与公开入口
 
@@ -23,6 +24,7 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `text` | `render` | `FontProvider` / `SystemFontProvider`（跨平台字体扫描、mtime 索引缓存、精确/度量等价/CJK 别名表与 CID 集合回退）、`Shaper`（`harfrust` + `skrifa` 整形与 16 MiB 字形轮廓缓存）与 `layoutParagraph`（UAX #9 双向、UAX #14 断行、CJK 避头尾与标点挤压） |
 | `render` | `render` | `Rasterizer` trait / `DisplayList` / `VelloRasterizer`（基于 `vello_cpu 0.4`）、RGBA/PNG/JPEG 编码器、`TileCache`（128 MiB LRU）与受控并发瓦片渲染（`min(CPU/2, 4)`） |
 | `pdf` | `pdf` | `PdfBackend` trait / `HayroPdfBackend`（`hayro 0.10`，密码解密与 403 ENCRYPTED、CJK CMap 字体解析、0.5× 预渲染与 512×512 仿射 Tile、500k 操作符上限、0..1 归一化文本层与多列阅读顺序、正则检索、安全链接过滤 `/JS`/`/Launch`/`/SubmitForm`/`/ImportData`、大纲/页码标签/只读批注与 AcroForm、扫描页探测） |
+| `word` | `word` | `WordSession` 与 `ir`/`ids`/`styles`/`docxReader`/`crossBlock`/`docxPatcher`/`trackChanges`/`docxWriter`/`compat`：`w14:paraId` 稳定块 ID、ECMA-376 样式与编号级联、`PreservedOpaque` 复杂块与格式/表格修订分档保护、跨块结构配对与 `sectPr` 修正、字节区间局部写回与属性三方合并、原生 `w:ins`/`w:del` 修订与 `comments*` 嵌套批注、DocIR/Markdown 从零生成 `.docx`、`.docm → .docx` 宏剥离及 `.doc`/`.rtf`/`.odt`/HTML 兼容读取 |
 | `extract` | `read` / `desktopWorker` | 桌面受监督一次性抽取与光栅化子进程（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`rasterizePdfPages`）、进程内 LRU 短缓存（`32 MiB`，不落盘）与 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
 | `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
 | `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |

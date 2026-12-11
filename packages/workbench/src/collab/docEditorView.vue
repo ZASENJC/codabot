@@ -74,6 +74,26 @@
               <icon-history :size="16" aria-hidden="true" />
             </button>
             <button
+              v-if="isDesktop && canWrite"
+              type="button"
+              class="ghostToolBtn"
+              :disabled="docxBusy"
+              aria-label="导入 Word 文档"
+              title="导入 Word (.docx)"
+              @click="triggerDocxImport">
+              <icon-upload :size="16" aria-hidden="true" />
+            </button>
+            <button
+              v-if="isDesktop"
+              type="button"
+              class="ghostToolBtn"
+              :disabled="docxBusy"
+              aria-label="导出为 Word 文档"
+              title="导出 Word (.docx)"
+              @click="exportCurrentAsDocx">
+              <icon-download :size="16" aria-hidden="true" />
+            </button>
+            <button
               type="button"
               class="ghostToolBtn"
               aria-label="公开分享"
@@ -181,13 +201,19 @@
         <button type="button" class="toolBtn" title="重做" @mousedown.prevent @click="runCmd('redo')"><icon-arrow-forward-up :size="15" /></button>
       </div>
 
-      <!-- 隐藏的图片上传输入 -->
+      <!-- 隐藏的图片上传输入与 Word 导入输入 -->
       <input
         ref="imageInputRef"
         type="file"
         accept="image/png,image/jpeg,image/webp,image/gif"
         class="hiddenInput"
         @change="onImageFilePicked" />
+      <input
+        ref="docxInputRef"
+        type="file"
+        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        class="hiddenInput"
+        @change="onDocxFilePicked" />
 
       <div class="docBodyWorkspace" :class="{ withOutline: showOutline }">
         <div class="docMainColumn">
@@ -428,6 +454,7 @@ import {
   IconCode,
   IconCopy,
   IconDeviceFloppy,
+  IconDownload,
   IconEdit,
   IconFileText,
   IconGitFork,
@@ -447,6 +474,7 @@ import {
   IconShare,
   IconTable,
   IconTrash,
+  IconUpload,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import attachmentPreviewModal from "./attachmentPreviewModal.vue";
@@ -458,9 +486,11 @@ import {
   attachmentReadUrl,
   createDoc,
   deleteDoc,
+  exportMarkdownAsDocx,
   fileToBase64,
   formatWorkspaceError,
   getDoc,
+  importDocxAsMarkdown,
   isCasConflictError,
   listDocRevisions,
   lockDoc,
@@ -500,7 +530,7 @@ const emit = defineEmits<{
   dirtyChange: [dirty: boolean];
 }>();
 
-const { confirmDialog, toast, writeClipboardText, components: { actionButton } } = useHost();
+const { confirmDialog, isDesktop, saveFile, toast, writeClipboardText, components: { actionButton } } = useHost();
 
 const doc = ref<WorkspaceDocument | null>(null);
 const loading = ref(false);
@@ -540,6 +570,8 @@ const shareForm = reactive({
 
 const todoPickerVisible = ref(false);
 const imageInputRef = ref<HTMLInputElement>();
+const docxInputRef = ref<HTMLInputElement>();
+const docxBusy = ref(false);
 
 const editor = shallowRef<Editor>();
 
@@ -981,6 +1013,98 @@ async function onImageFilePicked(event: Event) {
     toast.success("图片已上传并插入文档");
   } catch (err) {
     toast.error(formatWorkspaceError(err, "上传图片失败"));
+  }
+}
+
+function triggerDocxImport() {
+  if (!isDesktop || !canWrite.value || docxBusy.value || !doc.value) return;
+  docxInputRef.value?.click();
+}
+
+async function onDocxFilePicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || !doc.value || docxBusy.value) return;
+  if (!file.name.toLowerCase().endsWith(".docx")) {
+    toast.warning("仅支持导入标准 .docx 文件");
+    return;
+  }
+  docxBusy.value = true;
+  try {
+    const base64 = await fileToBase64(file);
+    const imported = await importDocxAsMarkdown(base64);
+    let markdown = imported.markdown || "";
+    const canUploadAssets = props.workspaceMode === "local" || props.r2Enabled;
+    let uploadedCount = 0;
+    let skippedAssets = 0;
+    for (const asset of imported.assets) {
+      const placeholder = `coda-asset://${asset.assetId}`;
+      if (!markdown.includes(placeholder)) continue;
+      if (!canUploadAssets) {
+        skippedAssets += 1;
+        markdown = markdown.replaceAll(placeholder, "");
+        continue;
+      }
+      try {
+        const { attachment } = await uploadAttachment({
+          workspaceId: props.workspaceId,
+          spaceId: doc.value.spaceId,
+          ownerType: "doc",
+          ownerId: doc.value.id,
+          fileName: asset.fileName || "image.png",
+          mime: asset.mimeType || "image/png",
+          dataBase64: asset.dataBase64,
+        });
+        markdown = markdown.replaceAll(placeholder, attachmentReadUrl(props.workspaceId, attachment.id));
+        uploadedCount += 1;
+      } catch {
+        skippedAssets += 1;
+      }
+    }
+
+    if (!isEditing.value) {
+      await enterEditMode(false);
+    }
+    if (!isEditing.value) return;
+
+    const existing = draftMd.value.trim();
+    if (existing) {
+      const ok = await confirmDialog.confirm(
+        "当前文档已有正文内容，确认将导入的 Word 内容追加到文档末尾吗？",
+        "导入 Word 文档",
+        { confirmButtonText: "追加导入", cancelButtonText: "取消", type: "info" },
+      ).then(() => true, () => false);
+      if (!ok) return;
+      draftMd.value = `${draftMd.value.trimEnd()}\n\n${markdown}`;
+    } else {
+      draftMd.value = markdown;
+    }
+    rebuildEditor();
+    const assetTip = uploadedCount > 0 ? `，已同步 ${uploadedCount} 张图片附件` : "";
+    const skipTip = skippedAssets > 0 ? `（跳过 ${skippedAssets} 张未上传图片）` : "";
+    toast.success(`已导入 Word 正文（${imported.blockCount} 块）${assetTip}${skipTip}，请核对后保存`);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导入 Word 文档失败"));
+  } finally {
+    docxBusy.value = false;
+  }
+}
+
+async function exportCurrentAsDocx() {
+  if (!isDesktop || !doc.value || docxBusy.value) return;
+  docxBusy.value = true;
+  try {
+    const title = (isEditing.value ? draftTitle.value : doc.value.title).trim() || "未命名文档";
+    const markdown = isEditing.value ? draftMd.value : doc.value.contentMd;
+    const blob = await exportMarkdownAsDocx({ title, markdown });
+    const safeName = title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80) || "document";
+    const saved = await saveFile(blob, `${safeName}.docx`);
+    if (saved) toast.success(`已导出 ${safeName}.docx`);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出 Word 文档失败"));
+  } finally {
+    docxBusy.value = false;
   }
 }
 

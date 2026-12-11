@@ -10,3 +10,4 @@
 | `media` | `ext-media` | `@coda/ext-media` | `0.0.1` | `["desktop", "web"]` | 支持 MP4、MP3、WAV、Opus 音视频预览，以及原始 PCM 采样参数转换与内存播放 | [readme.md](./media/readme.md) |
 | `pdf` | `ext-pdf` | `@coda/ext-pdf` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/viewer` 的原生 PDF 查看扩展，支持分片光栅化、多列文本层选中复制、全文检索、缩略图与书签大纲 | [readme.md](./pdf/readme.md) |
 | `txt` | `ext-txt` | `@coda/ext-txt` | `0.0.1` | `["desktop", "web"]` | 纯文本文件编辑器，支持查找替换、字号与自动换行设置并复用宿主保存队列 | [readme.md](./txt/readme.md) |
+| `word` | `ext-word` | `@coda/ext-word` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/word` 的原生 Word 编辑器扩展，支持 `.docx`/`.docm` 局部写回、修订追踪、嵌套批注及 `.doc`/`.rtf`/`.odt` 兼容预览与升级导出 | [readme.md](./word/readme.md) |

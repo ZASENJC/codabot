@@ -375,6 +375,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "ext-media",
             "ext-pdf",
             "ext-txt",
+            "ext-word",
         ],
         BuiltinKind::Skill => &["canvas", "episodeWorkflow", "memoryImport", "workflow"],
         BuiltinKind::Agent => &["storyboardTeam"],

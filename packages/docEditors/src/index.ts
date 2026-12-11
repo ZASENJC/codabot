@@ -39,6 +39,22 @@ export {
   type PdfTextLayer,
   type PdfTextLine,
   type PdfTextWord,
+  type WordBlock,
+  type WordBlocksRangeResult,
+  type WordCommentEntry,
+  type WordCommentThread,
+  type WordInline,
+  type WordListBinding,
+  type WordMetaRangeResult,
+  type WordOutlineEntry,
+  type WordPageSetup,
+  type WordParagraphIndent,
+  type WordParagraphSpacing,
+  type WordRevisionMeta,
+  type WordRunStyle,
+  type WordTableBorders,
+  type WordTableCell,
+  type WordTableRow,
 } from "./types";
 
 export function loadDocCore() {

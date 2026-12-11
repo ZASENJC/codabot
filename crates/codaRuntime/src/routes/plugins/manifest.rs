@@ -37,6 +37,7 @@ pub(super) const staticBuiltinExts: &[&str] = &[
     "ext-media",
     "ext-pdf",
     "ext-txt",
+    "ext-word",
 ];
 
 pub(super) const retiredBundledTools: &[&str] = &["qqOnebot"];

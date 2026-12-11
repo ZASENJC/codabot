@@ -8,8 +8,9 @@ Coda 通用原生文档引擎的共享前端包（详见 [`docs/codaDocsDesign.m
 | --- | --- | --- |
 | `@coda/doc-editors` | 公开类型（含 `DocSource::sciencePaper`、`DocOpenOptions` 与 PDF 文本层/大纲/批注/搜索类型）、`DocTransport`（唯一实现 `createHttpDocTransport`，支持 `password` 与 `preview=1`）、全局 `Symbol.for` `DocHost` 注入与按需动态 `import()` 加载函数 | 桌面宿主自带（线上 Web `--mode web` 严格不打包） |
 | `@coda/doc-editors/core` | Pointer Events 视口手势与虚拟页窗口（`viewportGesture.ts`）、IME 组合态键盘守卫（`imeGuard.ts`）、按字节预算 LRU 淘汰的 `ImageBitmap` 缓存（`tileCache.ts`）、通用响应式文档外壳（`docShell.vue`）与 D0c 文档属性面板（`docPropsPanel.vue`） | 同上 |
-| `@coda/doc-editors/viewer` | 统一只读查看器 `docViewer.vue` 与原生 PDF 查看器（`viewer/pdf/{pdfViewer,pdfPageCanvas,pdfSidebar}.vue`：0.5× 低清首绘、512×512 Tile 渐进、透明多列文本层与 Science `data-quote-*`/`data-paper-page` 标注、链接/批注/只读表单叠层、全文正则搜索与大纲/缩略图侧栏）；供 Bot 对话抽屉、协作空间附件弹窗、Science 文献阅读器与 `ext-pdf` 共用 | 桌面宿主按需懒加载 |
-| `@coda/doc-editors/word` / `excel` / `pdf` / `ppt` | 四类文档编辑器子入口（D2–D5 落地，随 Work 模块包按需下发） | Work 模块包（经 `moduleBundleInstalled.ts` 全局桥共享宿主基础包，不重复打包） |
+| `@coda/doc-editors/viewer` | 统一只读查看器 `docViewer.vue`、原生 PDF 查看器（`viewer/pdf/{pdfViewer,pdfPageCanvas,pdfSidebar}.vue`：0.5× 低清首绘、512×512 Tile 渐进、透明多列文本层与 Science `data-quote-*`/`data-paper-page` 标注、链接/批注/只读表单叠层、全文正则搜索与大纲/缩略图侧栏）与轻量只读 Word 查看器（`viewer/word/wordViewer.vue`：不加载 TipTap，支持流式/纸张视图、大纲与批注、分块加载与安全图片水合）；供 Bot 对话抽屉、协作空间附件弹窗、Science 文献阅读器与 `ext-pdf` 共用 | 桌面宿主按需懒加载 |
+| `@coda/doc-editors/word` | 原生 Word 编辑器（`word/{wordEditor,wordToolbar,wordReviewRail}.vue`、`docIrBridge.ts`、`extensions/index.ts`）：经 `DocHost.loadTiptap()` 动态构建 TipTap 3 节点/标记（`preservedOpaque`、`wordAnchor`、`contentControl`、`wordPageBreak`、`wordImage`、`trackChange`、`commentAnchor` 与增强表格），关闭 TipTap 内置历史改走 Rust 权威撤销重做，支持修订追踪/接受拒绝、嵌套批注与 2 秒防抖自动保存；供 `ext-word` 与 Science 使用 | 桌面端按需懒加载（TipTap 由 Work / Science 模块供应） |
+| `@coda/doc-editors/excel` / `pdf` / `ppt` | 其余文档编辑器子入口（D3–D5 落地，随 Work 模块包按需下发） | Work 模块包（经 `moduleBundleInstalled.ts` 全局桥共享宿主基础包，不重复打包） |
 
 ## 依赖与边界约束
 

@@ -1,6 +1,6 @@
 # Coda 原生 Word 引擎（D2：`codaDocs::word`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：阶段号改为 D2；补充跨块结构、属性三方合并、格式修订只读、批注线程部件与稳定 ID 规则；撤销统一到 Rust 会话；样本回归移出仓库；移动端后续适配），尚未开始实施。前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c；导出 PDF 依赖 D4。
+> 状态（2026-12-11）：D2 原生 Word 引擎（`codaDocs::word`、Science 资产下沉、`/api/docs/{create,export}`、Agent `documents` 写工具、`@coda/doc-editors/{viewer/word,word}`、`ext-word` 与协作空间 `.docx` 导入导出）已实施；导出 PDF 分页排版仍留待 D4。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、局部写回、安全写回与前端注入契约服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
