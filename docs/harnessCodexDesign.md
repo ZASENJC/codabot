@@ -1,6 +1,6 @@
 # Coda Harness 本机 Codex CLI 接入与会话性能优化
 
-> 状态：HC1–HC3 已实现，HC4 部分完成，尚未合入 `dev`。立项分支 `plan/harnessCodex`，目标分支 `dev`。本文补录已在立项分支开展的工作，设计提交仅含本文和两个文档索引。阶段进度与验收范围见第 4 节。
+> 状态：HC1–HC3 由 [PR #109](https://github.com/ZASENJC/codabot/pull/109) 交付至 `dev`，HC4 部分完成。立项分支为 `plan/harnessCodex`。阶段进度与验收范围见第 4 节。
 
 ## 1. 目标与范围
 
@@ -56,8 +56,9 @@
 - [x] Windows 隔离 CLI 验证了握手、延迟草稿、历史列表、三路并发打开、跨工程拒绝、分叉和中断。单独核对了模型桥启动配置、同名工具映射与 SSE 帧，未调用线上模型。
 - [x] Windows 运行 `cargo test --offline --locked -p coda-harness --lib`，48 项通过，1 项依赖已登录的官方 agy 环境，默认忽略。
 - [x] `cargo clippy --offline --locked --no-deps -p coda-harness -- -D warnings` 与 `cargo check --offline --locked --workspace --exclude coda-harness-agent` 通过。远端助手依赖 Linux inotify，Windows 不覆盖该包。
+- [x] PR #109 在 Windows 复验运行时禁用默认特性的编译、契约清单（525 条路由）、契约包、Harness、News 与桌面前端的类型检查，以及 Harness 模块生产构建。前端使用与锁文件一致的已有依赖，Vite 通过 `--configLoader runner` 加载配置。
 
-### 合入前实机清单
+### HC4 待补实机验收
 
 - [ ] 在 Windows、macOS、Linux 桌面分别检查未安装、安装、修改路径与退出重启。确认入口正确、原有内核可用，退出后本次启动的进程已清理。
 - [ ] 在隔离账号下完成浏览器登录与设备码登录，验证取消、过期、退出、额度刷新与错误提示。核查日志和子进程环境不包含上游凭据。
@@ -66,6 +67,6 @@
 
 ## 5. 合入与回退
 
-通过指向 `dev` 的草稿 PR 跟踪。设计确认后可先单独合入基于 `dev` 的纯文档提交。实现按阶段核对验收记录，合入前再次同步 `dev`，由维护者使用合并提交保留历史。入口按能力探测默认开放，立项分支不推进版本号。
+PR #109 保留独立设计提交 `387059b5` 和分阶段实现。此次交付范围为 HC1–HC3，HC4 按上面的清单继续跟踪。入口按能力探测默认开放，立项分支不推进版本号。
 
 若回归只涉及已有内核的性能改动，按影响范围回退 HC3 对应提交。若需撤回本机 Codex 接入，先停用本次运行的托管进程并撤销临时授权，再由维护者回退对应合并提交，核对宿主与前端契约一致，保留用户的 CLI 配置、历史和项目数据。
