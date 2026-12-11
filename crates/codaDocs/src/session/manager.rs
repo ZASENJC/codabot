@@ -49,6 +49,16 @@ pub const maxResidentWorkers: usize = 4;
 /// 常驻会话子进程合计堆用量上限（1 GiB），超出时按 LRU 挂起最久未用会话。
 pub const maxTotalWorkerHeapBytes: u64 = 1024 * 1024 * 1024;
 
+/// `POST /api/docs/readRange` 的结构化或紧凑二进制返回（Excel `EXVP` 帧走 `Binary`）。
+#[derive(Debug, Clone)]
+pub enum DocRangeOutput {
+    Json(Value),
+    Binary {
+        contentType: String,
+        bytes: Vec<u8>,
+    },
+}
+
 /// 打开工作区文件会话的参数。
 #[derive(Debug, Clone)]
 pub struct OpenWorkspaceInput {
@@ -1304,12 +1314,30 @@ impl DocSessionManager {
         range: Value,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, DocError> {
+        match self
+            .readRangeWithBinary(ownerKey, sessionId, range, false, cancel)
+            .await?
+        {
+            DocRangeOutput::Json(v) => Ok(v),
+            DocRangeOutput::Binary { bytes, .. } => Ok(json!({ "sizeBytes": bytes.len() })),
+        }
+    }
+
+    /// 读取视口切片（支持二进制 `EXVP` 帧直出）。
+    pub async fn readRangeWithBinary(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        range: Value,
+        binary: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocRangeOutput, DocError> {
         #[cfg(not(all(
             feature = "desktopWorker",
             any(target_os = "windows", target_os = "linux", target_os = "macos")
         )))]
         {
-            let _ = (ownerKey, sessionId, range, cancel);
+            let _ = (ownerKey, sessionId, range, binary, cancel);
             Err(DocError::new(
                 400,
                 "UNSUPPORTED_PLATFORM",
@@ -1333,18 +1361,26 @@ impl DocSessionManager {
                 let cancelTok = cancel.cloned();
                 let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
                 let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
-                    let res = worker.readRange(reqRange, cancelTok.as_ref());
+                    let res = worker.readRangeWithBinary(reqRange, binary, cancelTok.as_ref());
                     (worker, res)
                 })
                 .await
                 .map_err(|_| DocError::unavailable())?;
 
                 match callRes {
-                    Ok(val) => {
+                    Ok((val, bytes)) => {
                         let heap = workerBack.lastHeapBytes();
                         inner.worker = Some(workerBack);
                         handle.meta.lock().lastHeapBytes = heap;
-                        return Ok(val);
+                        if binary && !bytes.is_empty() {
+                            let contentType = val
+                                .get("contentType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("application/octet-stream")
+                                .to_owned();
+                            return Ok(DocRangeOutput::Binary { contentType, bytes });
+                        }
+                        return Ok(DocRangeOutput::Json(val));
                     }
                     Err(WorkerCallError::Doc(err)) => {
                         return Err(self
@@ -1930,7 +1966,7 @@ impl DocSessionManager {
                 return Err(DocError::bad("undo / redo 操作不可与其它编辑操作混在同一批次提交"));
             }
 
-            let affected = if isUndoOnly {
+            let (affected, recalc) = if isUndoOnly {
                 let Some(targetOps) = inner.opLog.previewUndoOps() else {
                     return Ok(DocPatchResult {
                         sessionId: inner.sessionId.clone(),
@@ -1940,6 +1976,7 @@ impl DocSessionManager {
                         dirty: inner.opLog.isDirty(),
                         canUndo: inner.opLog.canUndo(),
                         canRedo: inner.opLog.canRedo(),
+                        recalc: None,
                     });
                 };
                 let replayOut = self
@@ -1947,7 +1984,7 @@ impl DocSessionManager {
                     .await?;
                 inner.opLog.commitUndo();
                 inner.docProps = replayOut.docProps;
-                replayOut.affected
+                (replayOut.affected, replayOut.recalc)
             } else if isRedoOnly {
                 let Some(targetOps) = inner.opLog.previewRedoOps() else {
                     return Ok(DocPatchResult {
@@ -1958,6 +1995,7 @@ impl DocSessionManager {
                         dirty: inner.opLog.isDirty(),
                         canUndo: inner.opLog.canUndo(),
                         canRedo: inner.opLog.canRedo(),
+                        recalc: None,
                     });
                 };
                 let replayOut = self
@@ -1965,7 +2003,7 @@ impl DocSessionManager {
                     .await?;
                 inner.opLog.commitRedo();
                 inner.docProps = replayOut.docProps;
-                replayOut.affected
+                (replayOut.affected, replayOut.recalc)
             } else {
                 let committed: Vec<CommittedOp> = input
                     .ops
@@ -1989,7 +2027,7 @@ impl DocSessionManager {
                 inner
                     .opLog
                     .pushBatch(input.transaction.as_deref(), input.origin.clone(), committed);
-                patchOut.affected
+                (patchOut.affected, patchOut.recalc)
             };
 
             inner.sessionVersion += 1;
@@ -2003,6 +2041,15 @@ impl DocSessionManager {
                 toolCallId: input.origin.toolCallId(),
                 affected: affected.clone(),
             });
+            if let Some(ref rc) = recalc
+                && let Some(arr) = rc.get("recalculated").and_then(Value::as_array)
+                && !arr.is_empty()
+            {
+                self.events.emit(DocEvent::Recalculated {
+                    sessionId: inner.sessionId.clone(),
+                    ranges: arr.clone(),
+                });
+            }
 
             Ok(DocPatchResult {
                 sessionId: inner.sessionId.clone(),
@@ -2012,6 +2059,7 @@ impl DocSessionManager {
                 dirty,
                 canUndo: inner.opLog.canUndo(),
                 canRedo: inner.opLog.canRedo(),
+                recalc,
             })
         }
     }

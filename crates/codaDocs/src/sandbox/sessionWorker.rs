@@ -100,6 +100,8 @@ enum WorkerRequest {
         reqId: u64,
         #[serde(default)]
         range: Value,
+        #[serde(default)]
+        binary: bool,
     },
     ReadAsset {
         reqId: u64,
@@ -246,6 +248,8 @@ pub struct WorkerPatchOutput {
     pub affected: Vec<String>,
     pub docProps: DocProps,
     pub heapBytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalc: Option<Value>,
 }
 
 /// `ReadAsset` 返回给宿主的内嵌资源二进制及类型。
@@ -411,6 +415,8 @@ struct ActiveDocState {
     pdfSession: Option<crate::pdf::PdfSession>,
     #[cfg(feature = "word")]
     wordSession: Option<crate::word::WordSession>,
+    #[cfg(feature = "excel")]
+    excelSession: Option<crate::excel::WorkbookSession>,
 }
 
 fn runSessionWorkerLoop() {
@@ -568,17 +574,17 @@ fn handleWorkerRequest(
                 affected: vec!["docProps".to_owned()],
                 docProps: doc.docProps.clone(),
                 heapBytes: currentWorkerHeapBytes() as u64,
+                recalc: None,
             };
             let val =
                 serde_json::to_value(&out).map_err(|_| DocError::bad("序列化会话重绑结果失败"))?;
             Ok((val, Vec::new()))
         }
-        WorkerRequest::ReadRange { range, .. } => {
+        WorkerRequest::ReadRange { range, binary, .. } => {
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
-            let val = buildReadRangeValue(doc, &range)?;
-            Ok((val, Vec::new()))
+            buildReadRangeValue(doc, &range, binary)
         }
         WorkerRequest::ReadAsset { assetId, .. } => {
             let doc = state
@@ -662,10 +668,12 @@ fn handleWorkerRequest(
                 ));
             }
             let affected = applyWorkerOps(doc, &ops)?;
+            let recalc = extractRecalcSummary(doc);
             let out = WorkerPatchOutput {
                 affected,
                 docProps: doc.docProps.clone(),
                 heapBytes: currentWorkerHeapBytes() as u64,
+                recalc,
             };
             let val =
                 serde_json::to_value(&out).map_err(|_| DocError::bad("序列化文档修补结果失败"))?;
@@ -686,11 +694,21 @@ fn handleWorkerRequest(
                     &doc.formatTag,
                 )?);
             }
+            #[cfg(feature = "excel")]
+            if doc.excelSession.is_some() {
+                doc.excelSession = Some(crate::excel::WorkbookSession::openFromPath(
+                    &doc.filePath,
+                    &doc.formatTag,
+                    doc.hintName.as_deref(),
+                )?);
+            }
             let affected = applyWorkerOps(doc, &ops)?;
+            let recalc = extractRecalcSummary(doc);
             let out = WorkerPatchOutput {
                 affected,
                 docProps: doc.docProps.clone(),
                 heapBytes: currentWorkerHeapBytes() as u64,
+                recalc,
             };
             let val =
                 serde_json::to_value(&out).map_err(|_| DocError::bad("序列化日志重放结果失败"))?;
@@ -744,6 +762,19 @@ fn handleWorkerRequest(
                 }
             }
 
+            #[cfg(feature = "excel")]
+            if let Some(excel) = doc.excelSession.as_mut() {
+                let bytes = excel.serializeInPlace()?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|_| DocError::bad("流式输出电子表格失败"))?;
+                writer.finishRemaining()?;
+                if writer.cancelled {
+                    return Err(DocError::cancelled());
+                }
+                return Ok((json!({ "totalBytes": writer.totalBytes }), Vec::new()));
+            }
+
             let pkg = doc.package.as_mut().ok_or_else(|| {
                 DocError::new(400, "UNSUPPORTED", "当前文档格式暂不支持原位写回保存")
             })?;
@@ -786,6 +817,21 @@ fn handleWorkerRequest(
                     "rtf" => "application/rtf",
                     _ => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 };
+                return Ok((
+                    json!({ "totalBytes": writer.totalBytes, "contentType": mime }),
+                    Vec::new(),
+                ));
+            }
+            #[cfg(feature = "excel")]
+            if let Some(excel) = doc.excelSession.as_mut() {
+                let (mime, bytes) = excel.exportAs(&targetFormat)?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|_| DocError::bad("导出电子表格失败"))?;
+                writer.finishRemaining()?;
+                if writer.cancelled {
+                    return Err(DocError::cancelled());
+                }
                 return Ok((
                     json!({ "totalBytes": writer.totalBytes, "contentType": mime }),
                     Vec::new(),
@@ -866,7 +912,7 @@ fn openDocumentState(
         let reason = forceReadOnlyReason
             .or_else(|| Some("旧版二进制 Office 格式仅支持只读查看，请先转换为新版格式".to_owned()));
         #[cfg(feature = "word")]
-        let (wordSession, canSearch, canExport, blockers) = if kind == "word" {
+        let (wordSession, mut canSearch, mut canExport, blockers) = if kind == "word" {
             match crate::word::WordSession::openFromPath(path, &formatTag) {
                 Ok(ws) => {
                     let b = ws.ir.roundtripBlockers.clone();
@@ -878,7 +924,24 @@ fn openDocumentState(
             (None, false, Vec::new(), Vec::new())
         };
         #[cfg(not(feature = "word"))]
-        let (canSearch, canExport, blockers) = (false, Vec::new(), Vec::new());
+        let (mut canSearch, mut canExport, blockers) = (false, Vec::new(), Vec::new());
+
+        #[cfg(feature = "excel")]
+        let excelSession = if kind == "excel" {
+            match crate::excel::WorkbookSession::openFromPath(path, &formatTag, hintName.as_deref())
+            {
+                Ok(es) => {
+                    canSearch = true;
+                    canExport = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
+                    Some(es)
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(not(feature = "excel"))]
+        let _ = (&mut canSearch, &mut canExport);
 
         let state = ActiveDocState {
             filePath: path.to_path_buf(),
@@ -897,6 +960,8 @@ fn openDocumentState(
             pdfSession: None,
             #[cfg(feature = "word")]
             wordSession,
+            #[cfg(feature = "excel")]
+            excelSession,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -954,10 +1019,10 @@ fn openDocumentState(
 
         let isEditableOoxml = matches!(
             ext.as_str(),
-            "docx" | "docm" | "dotx" | "xlsx" | "xltx" | "pptx" | "potx"
+            "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "xltx" | "pptx" | "potx"
         );
         let docProps = if isEditableOoxml
-            || matches!(ext.as_str(), "xlsm" | "pptm" | "ppsx" | "ppsm")
+            || matches!(ext.as_str(), "pptm" | "ppsx" | "ppsm")
         {
             readDocProps(&mut pkg)?
         } else {
@@ -966,7 +1031,7 @@ fn openDocumentState(
 
         let partCount = pkg.entries().len();
         #[cfg(feature = "word")]
-        let (wordSession, wordBlockers, wordCanSearch, wordCanExport) =
+        let (wordSession, wordBlockers, mut zipCanSearch, mut zipCanExport) =
             if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "odt") || kind == "word" {
                 let ws = crate::word::WordSession::openFromPath(path, &formatTag)?;
                 let b = ws.ir.roundtripBlockers.clone();
@@ -980,10 +1045,35 @@ fn openDocumentState(
                 (None, Vec::new(), false, Vec::new())
             };
         #[cfg(not(feature = "word"))]
-        let (wordBlockers, wordCanSearch, wordCanExport) = (Vec::new(), false, Vec::new());
+        let (wordBlockers, mut zipCanSearch, mut zipCanExport) = (Vec::new(), false, Vec::new());
+
+        #[cfg(feature = "excel")]
+        let (excelSession, excelReadOnly, excelReadOnlyReason) =
+            if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xlsb" | "ods") || kind == "excel"
+            {
+                let es = crate::excel::WorkbookSession::openFromPath(
+                    path,
+                    &formatTag,
+                    hintName.as_deref(),
+                )?;
+                let ro = es.isReadOnlyFormat();
+                let roReason = es.readOnlyReason();
+                zipCanSearch = true;
+                zipCanExport = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
+                (Some(es), ro, roReason)
+            } else {
+                (None, false, None)
+            };
+        #[cfg(not(feature = "excel"))]
+        let (excelReadOnly, excelReadOnlyReason): (bool, Option<String>) = {
+            let _ = (&mut zipCanSearch, &mut zipCanExport);
+            (false, None)
+        };
 
         let (readOnly, readOnlyReason) = if forceReadOnly {
             (true, forceReadOnlyReason)
+        } else if excelReadOnly {
+            (true, excelReadOnlyReason)
         } else if !isEditableOoxml {
             (
                 true,
@@ -1010,6 +1100,8 @@ fn openDocumentState(
             pdfSession: None,
             #[cfg(feature = "word")]
             wordSession,
+            #[cfg(feature = "excel")]
+            excelSession,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1018,8 +1110,8 @@ fn openDocumentState(
             tileSize: defaultTileSize,
             canPreview: true,
             canEditInPlace: !readOnly,
-            canExport: wordCanExport,
-            canSearch: wordCanSearch,
+            canExport: zipCanExport,
+            canSearch: zipCanSearch,
             readOnlyReason,
             roundtripBlockers: wordBlockers,
             partCount,
@@ -1086,6 +1178,8 @@ fn openDocumentState(
                 pdfSession: Some(pdfSession),
                 #[cfg(feature = "word")]
                 wordSession: None,
+                #[cfg(feature = "excel")]
+                excelSession: None,
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -1124,6 +1218,8 @@ fn openDocumentState(
                 sizeBytes,
                 #[cfg(feature = "word")]
                 wordSession: None,
+                #[cfg(feature = "excel")]
+                excelSession: None,
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -1176,6 +1272,8 @@ fn openDocumentState(
                 #[cfg(feature = "pdf")]
                 pdfSession: None,
                 wordSession: Some(ws),
+                #[cfg(feature = "excel")]
+                excelSession: None,
             };
             let out = WorkerOpenOutput {
                 format: formatTag,
@@ -1188,6 +1286,52 @@ fn openDocumentState(
                 canSearch: true,
                 readOnlyReason: reason,
                 roundtripBlockers: blockers,
+                partCount: 0,
+                pageCount: None,
+                encrypted: false,
+                docProps: DocProps::default(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            return Ok((state, out));
+        }
+
+        #[cfg(feature = "excel")]
+        if matches!(docFmt, Some(DocFormat::Csv)) || matches!(ext.as_str(), "csv" | "tsv") {
+            let es = crate::excel::WorkbookSession::openFromPath(
+                path,
+                &formatTag,
+                hintName.as_deref(),
+            )?;
+            let state = ActiveDocState {
+                filePath: path.to_path_buf(),
+                hintName,
+                formatTag: formatTag.clone(),
+                kind: "excel".to_owned(),
+                readOnly: forceReadOnly,
+                readOnlyReason: if forceReadOnly { forceReadOnlyReason.clone() } else { None },
+                package: None,
+                contentTypes: None,
+                plan: PatchPlan::default(),
+                docProps: DocProps::default(),
+                roundtripBlockers: Vec::new(),
+                sizeBytes,
+                #[cfg(feature = "pdf")]
+                pdfSession: None,
+                #[cfg(feature = "word")]
+                wordSession: None,
+                excelSession: Some(es),
+            };
+            let out = WorkerOpenOutput {
+                format: formatTag,
+                kind: "excel".to_owned(),
+                sizeBytes,
+                tileSize: defaultTileSize,
+                canPreview: true,
+                canEditInPlace: !forceReadOnly,
+                canExport: vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()],
+                canSearch: true,
+                readOnlyReason: if forceReadOnly { forceReadOnlyReason } else { None },
+                roundtripBlockers: Vec::new(),
                 partCount: 0,
                 pageCount: None,
                 encrypted: false,
@@ -1215,6 +1359,8 @@ fn openDocumentState(
             pdfSession: None,
             #[cfg(feature = "word")]
             wordSession: None,
+            #[cfg(feature = "excel")]
+            excelSession: None,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1309,6 +1455,14 @@ fn rebindDocumentSource(
             &doc.formatTag,
         )?);
     }
+    #[cfg(feature = "excel")]
+    if resetPlan && doc.excelSession.is_some() {
+        doc.excelSession = Some(crate::excel::WorkbookSession::openFromPath(
+            newPath,
+            &doc.formatTag,
+            doc.hintName.as_deref(),
+        )?);
+    }
     if !replayOps.is_empty() {
         let _ = applyWorkerOps(doc, replayOps)?;
     }
@@ -1346,6 +1500,21 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
                     }
                     continue;
                 }
+                #[cfg(feature = "excel")]
+                if opName.starts_with("excel.") {
+                    let excel = doc.excelSession.as_mut().ok_or_else(|| {
+                        DocError::new(400, "UNSUPPORTED", "当前会话不是电子表格文档")
+                    })?;
+                    let excelOp: crate::excel::ExcelOp = serde_json::from_value(val.clone())
+                        .map_err(|e| DocError::bad(format!("无效的电子表格操作：{e}")))?;
+                    let changed = excel.applyOp(&excelOp)?;
+                    for item in changed {
+                        if !affected.contains(&item) {
+                            affected.push(item);
+                        }
+                    }
+                    continue;
+                }
                 let _ = opName;
                 return Err(DocError::new(
                     400,
@@ -1358,10 +1527,23 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
     Ok(affected)
 }
 
-fn buildReadRangeValue(doc: &mut ActiveDocState, range: &Value) -> Result<Value, DocError> {
+fn extractRecalcSummary(doc: &ActiveDocState) -> Option<Value> {
+    #[cfg(feature = "excel")]
+    if let Some(ref excel) = doc.excelSession {
+        return Some(excel.lastRecalcSummary());
+    }
+    let _ = doc;
+    None
+}
+
+fn buildReadRangeValue(
+    doc: &mut ActiveDocState,
+    range: &Value,
+    binary: bool,
+) -> Result<(Value, Vec<u8>), DocError> {
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
-        return pdf.readRange(range);
+        return Ok((pdf.readRange(range)?, Vec::new()));
     }
     #[cfg(feature = "word")]
     if let Some(ref word) = doc.wordSession {
@@ -1371,9 +1553,21 @@ fn buildReadRangeValue(doc: &mut ActiveDocState, range: &Value) -> Result<Value,
             .and_then(Value::as_str)
             .unwrap_or("wordBlocks");
         if section != "docProps" && section != "parts" {
-            return word.readRange(range);
+            return Ok((word.readRange(range)?, Vec::new()));
         }
     }
+    #[cfg(feature = "excel")]
+    if let Some(ref mut excel) = doc.excelSession {
+        let section = range
+            .get("kind")
+            .or_else(|| range.get("section"))
+            .and_then(Value::as_str)
+            .unwrap_or("excelMeta");
+        if section != "docProps" && section != "parts" {
+            return excel.readRange(range, binary);
+        }
+    }
+    let _ = binary;
 
     let section = range
         .get("section")
@@ -1402,17 +1596,20 @@ fn buildReadRangeValue(doc: &mut ActiveDocState, range: &Value) -> Result<Value,
         Vec::new()
     };
 
-    Ok(json!({
-        "kind": doc.kind,
-        "format": doc.formatTag,
-        "section": section,
-        "docProps": doc.docProps,
-        "partCount": doc.package.as_ref().map_or(0, |p| p.entries().len()),
-        "modifiedParts": doc.plan.modifiedCount(),
-        "parts": parts,
-        "hintName": doc.hintName,
-        "roundtripBlockers": doc.roundtripBlockers,
-    }))
+    Ok((
+        json!({
+            "kind": doc.kind,
+            "format": doc.formatTag,
+            "section": section,
+            "docProps": doc.docProps,
+            "partCount": doc.package.as_ref().map_or(0, |p| p.entries().len()),
+            "modifiedParts": doc.plan.modifiedCount(),
+            "parts": parts,
+            "hintName": doc.hintName,
+            "roundtripBlockers": doc.roundtripBlockers,
+        }),
+        Vec::new(),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1502,6 +1699,10 @@ fn searchDocumentInState(
     if let Some(ref word) = doc.wordSession {
         return word.search(query, regex, caseSensitive, if maxHits == 0 { 200 } else { maxHits });
     }
+    #[cfg(feature = "excel")]
+    if let Some(ref mut excel) = doc.excelSession {
+        return excel.search(query, regex, caseSensitive, if maxHits == 0 { 200 } else { maxHits });
+    }
     let _ = (doc, query, regex, caseSensitive, maxHits);
     Err(DocError::new(
         400,
@@ -1520,6 +1721,15 @@ fn inspectDocumentInState(doc: &mut ActiveDocState) -> Value {
         let mut summary = word.inspectSummary();
         if let Some(obj) = summary.as_object_mut() {
             obj.insert("format".to_owned(), json!(doc.formatTag));
+            obj.insert("sizeBytes".to_owned(), json!(doc.sizeBytes));
+            obj.insert("docProps".to_owned(), json!(doc.docProps));
+        }
+        return summary;
+    }
+    #[cfg(feature = "excel")]
+    if let Some(ref mut excel) = doc.excelSession {
+        let mut summary = excel.inspectSummary();
+        if let Some(obj) = summary.as_object_mut() {
             obj.insert("sizeBytes".to_owned(), json!(doc.sizeBytes));
             obj.insert("docProps".to_owned(), json!(doc.docProps));
         }
@@ -2146,13 +2356,26 @@ impl SessionWorkerClient {
         range: Value,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, WorkerCallError> {
+        let (data, _) = self.readRangeWithBinary(range, false, cancel)?;
+        Ok(data)
+    }
+
+    pub fn readRangeWithBinary(
+        &mut self,
+        range: Value,
+        binary: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(Value, Vec<u8>), WorkerCallError> {
         let reqId = self.allocReqId();
-        let (data, _) = self.executeRequest(
-            WorkerRequest::ReadRange { reqId, range },
+        self.executeRequest(
+            WorkerRequest::ReadRange {
+                reqId,
+                range,
+                binary,
+            },
             cancel,
             |_| Ok(()),
-        )?;
-        Ok(data)
+        )
     }
 
     pub fn readAsset(

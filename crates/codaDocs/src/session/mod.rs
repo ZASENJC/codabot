@@ -13,9 +13,9 @@ use serde_json::Value;
 pub use backup::{BackupOutcome, backupFileName, ensureOriginalBackupFromFile, isProjectWorkspace};
 pub use events::{DocEvent, DocEventBus, EventOrigin};
 pub use manager::{
-    DocSessionManager, OpenAttachmentInput, OpenReadOnlyPathInput, OpenWorkspaceInput,
-    PatchSessionInput, RenderTileInput, SaveSessionInput, SearchSessionInput, defaultTileSize,
-    maxResidentWorkers, maxTotalWorkerHeapBytes,
+    DocRangeOutput, DocSessionManager, OpenAttachmentInput, OpenReadOnlyPathInput,
+    OpenWorkspaceInput, PatchSessionInput, RenderTileInput, SaveSessionInput, SearchSessionInput,
+    defaultTileSize, maxResidentWorkers, maxTotalWorkerHeapBytes,
 };
 pub use opLog::{CommittedOp, DocOp, DocOpLog, OpLogEntry, OpOrigin};
 pub use safeWrite::DocSaveMode;
@@ -113,6 +113,8 @@ pub struct DocPatchResult {
     pub dirty: bool,
     pub canUndo: bool,
     pub canRedo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalc: Option<Value>,
 }
 
 /// `POST /api/docs/save` 返回负载。

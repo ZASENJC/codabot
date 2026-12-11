@@ -29,8 +29,8 @@ use bytes::Bytes;
 use coda_docs::{
     error::DocError,
     session::{
-        DocEvent, DocOp, DocSaveMode, DocSource, OpOrigin, OpenWorkspaceInput, PatchSessionInput,
-        RenderTileInput, SaveSessionInput, SearchSessionInput,
+        DocEvent, DocOp, DocRangeOutput, DocSaveMode, DocSource, OpOrigin, OpenWorkspaceInput,
+        PatchSessionInput, RenderTileInput, SaveSessionInput, SearchSessionInput,
     },
 };
 use serde_json::{Map, Value, json};
@@ -298,11 +298,21 @@ pub(super) async fn handle(
                 .get("range")
                 .cloned()
                 .unwrap_or_else(|| json!({ "section": "docProps" }));
-            let data = manager
-                .readRange(&ownerKey, sid, range, None)
+            let acceptBin = parts
+                .headers
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.to_ascii_lowercase().contains("application/octet-stream"));
+            match manager
+                .readRangeWithBinary(&ownerKey, sid, range, acceptBin, None)
                 .await
-                .map_err(docFail)?;
-            Ok(Out::Data(data))
+                .map_err(docFail)?
+            {
+                DocRangeOutput::Json(data) => Ok(Out::Data(data)),
+                DocRangeOutput::Binary { contentType, bytes } => {
+                    buildBinaryExportResponse(&contentType, bytes)
+                }
+            }
         }
         Op::Tile => {
             let query = queryMap(parts);
@@ -871,6 +881,7 @@ async fn handleCreate(
         .unwrap_or("")
         .to_owned();
     let irValue = input.get("ir").cloned();
+    let sheetsValue = input.get("sheets").cloned();
 
     let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
     workspace::avatarDirectoryGuard(control.botsDir(), caller, directory)?;
@@ -884,8 +895,14 @@ async fn handleCreate(
     )?;
 
     let leaseClient = effectiveLeaseClient(control, Some(&root), extractLeaseHeader(parts));
-    let bytes = buildDocumentBytesForCreate(&format, title.as_deref(), &markdown, irValue.as_ref())
-        .map_err(docFail)?;
+    let bytes = buildDocumentBytesForCreate(
+        &format,
+        title.as_deref(),
+        &markdown,
+        irValue.as_ref(),
+        sheetsValue.as_ref(),
+    )
+    .map_err(docFail)?;
 
     let written = writeNewWorkspaceDocExclusive(
         control,
@@ -922,6 +939,21 @@ async fn handleExport(
     // 模式 C：协作空间无状态 .docx → Markdown + 安全图片附件导入
     if format == "markdownwithassets" {
         return handleStatelessDocxImport(&input);
+    }
+    // 模式 D：协作空间调研无状态双表 .xlsx 导出（原始样本 + 公式统计概览）
+    if format == "surveyxlsx" {
+        let spec: coda_docs::excel::xlsxWriter::SurveyExportSpec =
+            serde_json::from_value(Value::Object(input))
+                .map_err(|e| docFail(DocError::bad(format!("调研导出参数无效：{e}"))))?;
+        let bytes = coda_docs::excel::xlsxWriter::buildSurveyXlsxExport(&spec).map_err(docFail)?;
+        return buildBinaryExportResponse(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            bytes,
+        );
+    }
+    // 模式 E：协作空间调研无状态 .xlsx 导入解析为表头 + 行数据
+    if format == "surveyxlsximport" {
+        return handleStatelessSurveyXlsxImport(&input);
     }
 
     // 模式 A：导出当前打开的活会话（含未保存编辑）
@@ -989,9 +1021,14 @@ async fn handleExport(
         .unwrap_or("");
     let title = input.get("title").and_then(Value::as_str);
     let irValue = input.get("ir");
-    let bytes = buildDocumentBytesForCreate(&format, title, markdown, irValue).map_err(docFail)?;
+    let sheetsValue = input.get("sheets");
+    let bytes = buildDocumentBytesForCreate(&format, title, markdown, irValue, sheetsValue)
+        .map_err(docFail)?;
     let contentType = match format.as_str() {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv" => "text/csv; charset=utf-8",
+        "tsv" => "text/tab-separated-values; charset=utf-8",
         "rtf" => "application/rtf",
         "md" | "markdown" => "text/markdown; charset=utf-8",
         _ => "application/octet-stream",
@@ -1004,6 +1041,7 @@ fn buildDocumentBytesForCreate(
     title: Option<&str>,
     markdown: &str,
     irValue: Option<&Value>,
+    sheetsValue: Option<&Value>,
 ) -> Result<Vec<u8>, DocError> {
     if format == "docx" {
         if let Some(irJson) = irValue
@@ -1021,6 +1059,65 @@ fn buildDocumentBytesForCreate(
             coda_docs::word::docxWriter::buildDocxFromMarkdown(markdown, title, &[])?;
         return Ok(bytes);
     }
+    if format == "xlsx" {
+        let spec = if let Some(sv) = sheetsValue
+            && !sv.is_null()
+        {
+            let sheets: Vec<coda_docs::excel::xlsxWriter::CreateSheetSpec> =
+                serde_json::from_value(sv.clone())
+                    .map_err(|e| DocError::bad(format!("电子表格 sheets 参数无效：{e}")))?;
+            coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets }
+        } else {
+            coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets: Vec::new() }
+        };
+        return coda_docs::excel::xlsxWriter::buildStructuredXlsx(&spec);
+    }
+    if format == "csv" || format == "tsv" {
+        let delim = if format == "tsv" { '\t' } else { ',' };
+        if let Some(sv) = sheetsValue
+            && let Some(firstSheet) = sv.as_array().and_then(|a| a.first())
+        {
+            let spec: coda_docs::excel::xlsxWriter::CreateSheetSpec =
+                serde_json::from_value(firstSheet.clone())
+                    .map_err(|e| DocError::bad(format!("表格参数无效：{e}")))?;
+            let mut out = String::new();
+            if !spec.headers.is_empty() {
+                for (i, h) in spec.headers.iter().enumerate() {
+                    if i > 0 {
+                        out.push(delim);
+                    }
+                    out.push_str(&coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false));
+                }
+                out.push_str("\r\n");
+            }
+            for row in &spec.rows {
+                for (i, v) in row.iter().enumerate() {
+                    if i > 0 {
+                        out.push(delim);
+                    }
+                    let txt = match v {
+                        Value::Null => String::new(),
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(
+                        &txt,
+                        v.is_number(),
+                    );
+                    if safe.contains(delim) || safe.contains('"') || safe.contains('\n') {
+                        out.push('"');
+                        out.push_str(&safe.replace('"', "\"\""));
+                        out.push('"');
+                    } else {
+                        out.push_str(&safe);
+                    }
+                }
+                out.push_str("\r\n");
+            }
+            return Ok(out.into_bytes());
+        }
+        return Ok(markdown.as_bytes().to_vec());
+    }
     if format == "rtf" {
         let ir = coda_docs::word::docxWriter::markdownToWordIr(markdown);
         return Ok(coda_docs::word::compat::buildRtfFromIr(&ir).into_bytes());
@@ -1030,6 +1127,64 @@ fn buildDocumentBytesForCreate(
         "UNSUPPORTED",
         format!("暂不支持创建或导出 .{format} 文档"),
     ))
+}
+
+fn handleStatelessSurveyXlsxImport(input: &Map<String, Value>) -> Result<Out, Fail> {
+    use base64::Engine as _;
+    let rawB64 = reqString(input, "xlsxBase64", 60 * 1024 * 1024)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(rawB64.as_bytes())
+        .map_err(|_| invalidField("xlsxBase64"))?;
+    if bytes.len() > 40 * 1024 * 1024 {
+        return Err(docFail(DocError::tooLarge("导入的 Excel 文件不能超过 40 MB")));
+    }
+    let fileName = input
+        .get("fileName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("survey.xlsx");
+    let model = coda_docs::excel::openWorkbookBytes(&bytes, fileName).map_err(docFail)?;
+    let sheet = model
+        .sheets
+        .first()
+        .ok_or_else(|| docFail(DocError::bad("工作簿为空，未包含任何工作表")))?;
+
+    let rowCount = sheet.rowCount().min(10_000);
+    let colCount = sheet.colCount().min(200);
+    let mut headers = Vec::new();
+    let mut rows = Vec::new();
+    if rowCount > 0 && colCount > 0 {
+        for c in 0..colCount {
+            let cell = sheet.getCell(0, c);
+            let val = cell.unpack(&model.strings);
+            let code = &model.styles.get(cell.style).numFmtCode;
+            headers.push(coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text);
+        }
+        for r in 1..rowCount {
+            let mut rowObj = Vec::with_capacity(colCount as usize);
+            let mut anyNonEmpty = false;
+            for c in 0..colCount {
+                let cell = sheet.getCell(r, c);
+                let val = cell.unpack(&model.strings);
+                let code = &model.styles.get(cell.style).numFmtCode;
+                let text = coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text;
+                if !text.trim().is_empty() {
+                    anyNonEmpty = true;
+                }
+                rowObj.push(text);
+            }
+            if anyNonEmpty {
+                rows.push(rowObj);
+            }
+        }
+    }
+
+    Ok(Out::Data(json!({
+        "sheetName": sheet.name,
+        "headers": headers,
+        "rows": rows,
+        "totalRows": rows.len(),
+    })))
 }
 
 fn handleStatelessDocxImport(input: &Map<String, Value>) -> Result<Out, Fail> {

@@ -157,7 +157,39 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                         },
                         "includeMeta": {
                             "type": "boolean",
-                            "description": "Include styles, headers/footers, footnotes, comments, and revisions metadata (Word)."
+                            "description": "Include styles, headers/footers, footnotes, comments, and revisions metadata (Word) or workbook sheet metadata (Excel)."
+                        },
+                        "sheetId": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "description": "Sheet ID or sheet name to read (Excel/CSV, defaults to active sheet)."
+                        },
+                        "a1Range": {
+                            "type": "string",
+                            "maxLength": 64,
+                            "description": "Optional A1 cell range to read (Excel, e.g. 'A1:G50')."
+                        },
+                        "rowStart": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "0-based start row (Excel, default 0)."
+                        },
+                        "rowLimit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 500,
+                            "description": "Max rows to read (Excel, default 80, max 500)."
+                        },
+                        "colStart": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "0-based start column (Excel, default 0)."
+                        },
+                        "colLimit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100,
+                            "description": "Max columns to read (Excel, default 26, max 100)."
                         },
                         "password": {
                             "type": "string",
@@ -217,7 +249,7 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
             makeSpec(
                 "docEdit",
                 Some("结构化编辑文档"),
-                "Apply structured lossless patch operations (same schema as /api/docs/patch, e.g. word.replaceBlock, word.insertBlocks, word.deleteBlocks, word.updateTableCell, word.addComment, word.replyComment, word.resolveComment, word.resolveRevision, word.updatePageSetup, setDocProps) to a workspace document. Always pass expectedRevision from docRead/docInspect. If the document is currently open in Work, edits enter the live session immediately as an undoable agent step.",
+                "Apply structured lossless patch operations (same schema as /api/docs/patch: word.* / excel.* / setDocProps, e.g. word.replaceBlock, excel.setCells, excel.setStyle, excel.merge, excel.insertRows, excel.deleteRows, excel.sheetManage) to a workspace document. Always pass expectedRevision from docRead/docInspect. Returns affected cells and recalculated formula results (plus uncalculatedCells/possiblyStaleCells when applicable). If open in Work, edits enter the live session immediately as an undoable agent step.",
                 json!({
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",
@@ -260,7 +292,7 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
             makeSpec(
                 "docCreate",
                 Some("新建文档"),
-                "Create a new binary Office document (.docx) in the workspace from Markdown or structured Word DocIR. Uses exclusive creation (fails with 409 EEXIST if target file already exists).",
+                "Create a new binary Office document (.docx, .xlsx, .csv, .tsv, .rtf) in the workspace. For Word pass markdown or ir; for Excel/CSV pass sheets ([{ name, headers, rows, freezeHeader, columnFormats }]). Uses exclusive creation (fails with 409 EEXIST if target exists).",
                 json!({
                     "$schema": "http://json-schema.org/draft-07/schema#",
                     "type": "object",
@@ -269,12 +301,12 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 4096,
-                            "description": "Workspace-relative path for the new file (e.g. reports/summary.docx)."
+                            "description": "Workspace-relative path for the new file (e.g. reports/summary.docx or data/budget.xlsx)."
                         },
                         "format": {
                             "type": "string",
-                            "enum": ["docx", "rtf"],
-                            "description": "Output format (defaults to path extension, e.g. docx)."
+                            "enum": ["docx", "xlsx", "csv", "tsv", "rtf"],
+                            "description": "Output format (defaults to path extension, e.g. docx or xlsx)."
                         },
                         "title": {
                             "type": "string",
@@ -284,11 +316,16 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                         "markdown": {
                             "type": "string",
                             "maxLength": 2000000,
-                            "description": "Markdown content (headings, paragraphs, lists, GFM tables, bold/italic/code/links) to convert into the document."
+                            "description": "Markdown content (headings, paragraphs, lists, GFM tables, bold/italic/code/links) for Word creation."
                         },
                         "ir": {
                             "type": "object",
                             "description": "Optional structured WordDocumentIr JSON object (takes precedence over markdown when provided)."
+                        },
+                        "sheets": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "description": "Worksheets to create for .xlsx/.csv/.tsv: [{ name, headers, rows, freezeHeader?, columnFormats? }]. Formulas start with '='."
                         }
                     },
                     "required": ["path"],
@@ -627,6 +664,22 @@ async fn executeDocRead(
                 "limit": limit,
             })
         }
+    } else if opened.kind == "excel" {
+        let mut req = json!({
+            "kind": "excelRange",
+            "sheetId": args.get("sheetId").and_then(Value::as_str).unwrap_or(""),
+            "rowStart": args.get("rowStart").and_then(Value::as_u64).unwrap_or(0),
+            "rowLimit": args.get("rowLimit").and_then(Value::as_u64).unwrap_or(80).clamp(1, 500),
+            "colStart": args.get("colStart").and_then(Value::as_u64).unwrap_or(0),
+            "colLimit": args.get("colLimit").and_then(Value::as_u64).unwrap_or(26).clamp(1, 100),
+        });
+        if let Some(a1) = args.get("a1Range").and_then(Value::as_str)
+            && !a1.trim().is_empty()
+            && let Some(obj) = req.as_object_mut()
+        {
+            obj.insert("a1Range".to_owned(), Value::String(a1.trim().to_owned()));
+        }
+        req
     } else {
         json!({ "section": "summary" })
     };
@@ -650,6 +703,16 @@ async fn executeDocRead(
                 &ownerKey,
                 &opened.sessionId,
                 json!({ "kind": "wordMeta" }),
+                Some(&cancel),
+            )
+            .await
+            .ok()
+    } else if includeMeta && opened.kind == "excel" {
+        manager
+            .readRange(
+                &ownerKey,
+                &opened.sessionId,
+                json!({ "kind": "excelMeta" }),
                 Some(&cancel),
             )
             .await
@@ -1061,7 +1124,7 @@ async fn applyDocEditOps(
         .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen && savedToDisk)
         .await;
 
-    let details = json!({
+    let mut details = json!({
         "path": relPath,
         "liveSession": wasAlreadyOpen,
         "savedToDisk": savedToDisk,
@@ -1072,6 +1135,11 @@ async fn applyDocEditOps(
         "backupPath": backupPath,
         "toolCallId": toolCallId,
     });
+    if let Some(recalc) = patched.recalc
+        && let Some(obj) = details.as_object_mut()
+    {
+        obj.insert("recalc".to_owned(), recalc);
+    }
     let summaryText = if savedToDisk {
         format!(
             "已局部编辑并安全保存 {}（受影响：{}，revision: {}）",
@@ -1119,6 +1187,7 @@ async fn executeDocCreate(
     let title = args.get("title").and_then(Value::as_str);
     let markdown = args.get("markdown").and_then(Value::as_str).unwrap_or("");
     let irValue = args.get("ir");
+    let sheetsValue = args.get("sheets");
 
     let bytes = match format.as_str() {
         "docx" => {
@@ -1139,6 +1208,70 @@ async fn executeDocCreate(
                 coda_docs::word::docxWriter::buildDocxFromMarkdown(markdown, title, &[])
                     .map_err(mapDocErr)?
                     .0
+            }
+        }
+        "xlsx" => {
+            let sheets: Vec<coda_docs::excel::xlsxWriter::CreateSheetSpec> =
+                if let Some(sv) = sheetsValue
+                    && !sv.is_null()
+                {
+                    serde_json::from_value(sv.clone()).map_err(|e| {
+                        hostFailure(400, "INVALID_INPUT", format!("sheets 参数无效：{e}"))
+                    })?
+                } else {
+                    Vec::new()
+                };
+            coda_docs::excel::xlsxWriter::buildStructuredXlsx(
+                &coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets },
+            )
+            .map_err(mapDocErr)?
+        }
+        "csv" | "tsv" => {
+            let delim = if format == "tsv" { '\t' } else { ',' };
+            if let Some(sv) = sheetsValue
+                && let Some(firstSheet) = sv.as_array().and_then(|a| a.first())
+            {
+                let spec: coda_docs::excel::xlsxWriter::CreateSheetSpec =
+                    serde_json::from_value(firstSheet.clone()).map_err(|e| {
+                        hostFailure(400, "INVALID_INPUT", format!("表格 sheets 参数无效：{e}"))
+                    })?;
+                let mut out = String::new();
+                if !spec.headers.is_empty() {
+                    for (i, h) in spec.headers.iter().enumerate() {
+                        if i > 0 {
+                            out.push(delim);
+                        }
+                        out.push_str(&coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false));
+                    }
+                    out.push_str("\r\n");
+                }
+                for row in &spec.rows {
+                    for (i, v) in row.iter().enumerate() {
+                        if i > 0 {
+                            out.push(delim);
+                        }
+                        let txt = match v {
+                            Value::Null => String::new(),
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(
+                            &txt,
+                            v.is_number(),
+                        );
+                        if safe.contains(delim) || safe.contains('"') || safe.contains('\n') {
+                            out.push('"');
+                            out.push_str(&safe.replace('"', "\"\""));
+                            out.push('"');
+                        } else {
+                            out.push_str(&safe);
+                        }
+                    }
+                    out.push_str("\r\n");
+                }
+                out.into_bytes()
+            } else {
+                markdown.as_bytes().to_vec()
             }
         }
         "rtf" => {
