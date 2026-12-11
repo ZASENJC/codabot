@@ -15,6 +15,7 @@ pub mod rewrite;
 pub mod scanDetect;
 pub mod signature;
 pub mod textLayer;
+pub mod writer;
 
 use crate::{
     error::DocError,
@@ -45,6 +46,11 @@ pub use textLayer::{
     NormalizedRect, PdfSearchHit, PdfSearchOptions, PdfSearchResult, PdfTextChar, PdfTextLayer,
     PdfTextLine, PdfTextWord, compilePdfSearchRegex, searchSingleTextLayer, searchTextLayers,
 };
+pub use writer::{PdfExportOptions, buildPdfFromMarkdown};
+#[cfg(feature = "word")]
+pub use writer::buildPdfFromWordIr;
+#[cfg(feature = "excel")]
+pub use writer::{buildPdfFromSheetsSpec, buildPdfFromWorkbook};
 
 /// 单页元信息（尺寸单位 pt，旋转角 0/90/180/270）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
