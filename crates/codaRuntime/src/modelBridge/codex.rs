@@ -482,9 +482,8 @@ fn parseArgsMap(raw: Option<&str>) -> Map<String, Value> {
     }
 }
 
+#[derive(Default)]
 struct ToolCollector {
-    seenPairs: HashSet<(String, String)>,
-    usedNames: HashSet<String>,
     pairToWire: HashMap<(String, String), String>,
     out: Vec<ToolDefinition>,
     customTools: HashSet<String>,
@@ -492,40 +491,28 @@ struct ToolCollector {
 }
 
 impl ToolCollector {
-    fn new() -> Self {
-        Self {
-            seenPairs: HashSet::new(),
-            usedNames: HashSet::new(),
-            pairToWire: HashMap::new(),
-            out: Vec::new(),
-            customTools: HashSet::new(),
-            toolOrigins: HashMap::new(),
-        }
-    }
-
     fn register(&mut self, namespace: Option<&str>, rawName: &str) -> Option<String> {
         let name = rawName.trim();
         if name.is_empty() {
             return None;
         }
         let ns = namespace.filter(|s| !s.is_empty() && *s != "functions");
-        let nsKey = ns.unwrap_or("functions").to_owned();
-        let pair = (nsKey.clone(), name.to_owned());
-        if !self.seenPairs.insert(pair.clone()) {
+        let nsKey = ns.unwrap_or("functions");
+        let pair = (nsKey.to_owned(), name.to_owned());
+        if self.pairToWire.contains_key(&pair) {
             return None;
         }
-        let wireName = if self.usedNames.insert(name.to_owned()) {
-            name.to_owned()
-        } else if let Some(nsStr) = ns {
-            let candidate = format!("{nsStr}__{name}");
-            if self.usedNames.insert(candidate.clone()) {
-                candidate
-            } else {
-                return None;
+        // 顶层函数也可能晚于同名的命名空间工具出现，不能因注册顺序静默丢弃。
+        let mut wireName = name.to_owned();
+        if self.toolOrigins.contains_key(&wireName) {
+            let base = format!("{nsKey}__{name}");
+            wireName = base.clone();
+            let mut suffix = 2;
+            while self.toolOrigins.contains_key(&wireName) {
+                wireName = format!("{base}_{suffix}");
+                suffix += 1;
             }
-        } else {
-            return None;
-        };
+        }
         self.pairToWire.insert(pair, wireName.clone());
         self.toolOrigins.insert(
             wireName.clone(),
@@ -670,13 +657,13 @@ fn pairUp(messages: Vec<Message>) -> Vec<Message> {
     }
     let mut out = Vec::with_capacity(messages.len());
     let mut open: Vec<(String, String)> = Vec::new();
-    for message in messages {
-        match &message {
-            Message::Tool { call_id, .. } => {
+    for mut message in messages {
+        match &mut message {
+            Message::Tool { call_id, name, .. } => {
                 let Some(pos) = open.iter().position(|(id, _)| id == call_id) else {
                     continue;
                 };
-                open.remove(pos);
+                *name = open.remove(pos).1;
             }
             Message::Assistant { blocks } => {
                 flush(&mut open, &mut out);
@@ -732,7 +719,7 @@ fn buildRequest(
         system.push(instr.to_owned());
     }
 
-    let mut collector = ToolCollector::new();
+    let mut collector = ToolCollector::default();
     if let Some(list) = body["tools"].as_array() {
         collectTools(list, None, &mut collector);
     }
@@ -749,7 +736,6 @@ fn buildRequest(
 
     let mut messages = Vec::new();
     let mut pendingAssistant: Vec<Block> = Vec::new();
-    let mut callNames: HashMap<String, String> = HashMap::new();
 
     let flushAssistant = |pending: &mut Vec<Block>, out: &mut Vec<Message>| {
         if !pending.is_empty() {
@@ -826,7 +812,6 @@ fn buildRequest(
                     };
                     let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
                     let id = wireId(rawId, anthropic);
-                    callNames.insert(id.clone(), name.clone());
                     pendingAssistant.push(Block::ToolCall {
                         call: ToolCall {
                             id,
@@ -848,7 +833,6 @@ fn buildRequest(
                     };
                     let name = collector.wireNameFor(item["namespace"].as_str(), rawName);
                     let id = wireId(rawId, anthropic);
-                    callNames.insert(id.clone(), name.clone());
                     let rawInput = item["input"].as_str().unwrap_or("");
                     let mut args = Map::new();
                     args.insert("input".to_owned(), Value::String(rawInput.to_owned()));
@@ -866,10 +850,6 @@ fn buildRequest(
                         continue;
                     };
                     let id = wireId(rawId, anthropic);
-                    let name = callNames
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_else(|| "tool".to_owned());
                     let mut content = parseContentBlocks(&item["output"], description.vision);
                     if content.is_empty() {
                         content.push(Content::Text {
@@ -878,7 +858,7 @@ fn buildRequest(
                     }
                     messages.push(Message::Tool {
                         call_id: id,
-                        name,
+                        name: String::new(), // pairUp 从对应调用取回名称。
                         result: ToolResult {
                             content,
                             details: Value::Null,
@@ -972,8 +952,12 @@ impl SseWriter {
     }
 
     fn emit(&mut self, event: &str, payload: Value) -> anyhow::Result<()> {
-        let data = serde_json::to_string(&payload)?;
-        let frame = format!("event: {event}\ndata: {data}\n\n");
+        let mut frame = Vec::with_capacity(256);
+        frame.extend_from_slice(b"event: ");
+        frame.extend_from_slice(event.as_bytes());
+        frame.extend_from_slice(b"\ndata: ");
+        serde_json::to_writer(&mut frame, &payload)?;
+        frame.extend_from_slice(b"\n\n");
         self.tx
             .send(StreamItem::Frame(Bytes::from(frame)))
             .map_err(|_| anyhow::anyhow!("客户端已断开"))
@@ -1325,24 +1309,20 @@ impl SseWriter {
                 self.outputItems.push(doneItem);
             }
         }
-        let usage = reply.usage.as_ref().map(responsesUsage);
-        let mut respObj = json!({
-            "id": self.responseId,
-            "object": "response",
-            "status": "completed",
-            "model": self.modelName,
-            "output": self.outputItems
+        let mut payload = json!({
+            "type": "response.completed",
+            "response": {
+                "id": self.responseId,
+                "object": "response",
+                "status": "completed",
+                "model": self.modelName,
+            }
         });
-        if let Some(u) = usage {
-            respObj["usage"] = u;
+        payload["response"]["output"] = Value::Array(std::mem::take(&mut self.outputItems));
+        if let Some(usage) = &reply.usage {
+            payload["response"]["usage"] = responsesUsage(usage);
         }
-        self.emit(
-            "response.completed",
-            json!({
-                "type": "response.completed",
-                "response": respObj
-            }),
-        )
+        self.emit("response.completed", payload)
     }
 
     fn fail(&mut self, failure: Failure) {
@@ -1572,6 +1552,8 @@ async fn runResponses(
             return;
         }
     };
+    // 解析完成即释放原始 JSON（可能包含大图与长历史），无需让它跨越整次流式生成。
+    drop(body);
     if !bound.description().toolCalls && !built.request.tools.is_empty() {
         let _ = tx.send(StreamItem::Failed(Failure::unsupported(
             "所选模型不支持工具调用，不能用于 Codex 会话",
