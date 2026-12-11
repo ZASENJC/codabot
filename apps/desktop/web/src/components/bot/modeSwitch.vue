@@ -6,11 +6,13 @@
       :key="entry.id"
       type="button"
       class="entryButton"
-      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id }"
+      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id, onPane: isSplit && paneModules.includes(entry.id) }"
       :aria-current="appMode === entry.id ? 'page' : undefined"
       :aria-busy="loadingMode === entry.id ? 'true' : undefined"
       :aria-label="entryAriaLabel(entry.id, entry.label)"
-      @click="switchTo(entry.id, $event.currentTarget as HTMLElement)">
+      aria-haspopup="menu"
+      @click="switchTo(entry.id, $event.currentTarget as HTMLElement)"
+      @contextmenu.prevent="openEntryMenu(entry.id, $event.currentTarget as HTMLElement)">
       <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
       <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
       <workMark v-else-if="entry.id === 'work'" :size="20" />
@@ -22,14 +24,27 @@
         <kbd v-if="loadingMode !== entry.id && entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
       </span>
     </button>
+    <!-- 入口右键菜单（键盘菜单键 / Shift+F10 同样打开）：分屏、关闭分区与退出分屏（docs/moduleSplitDesign.md §2.1）。 -->
+    <dropdownMenu ref="entryMenu" trigger="contextmenu" virtualTriggering :virtualRef="entryMenuAnchor" placement="right-start" :menuLabel="entryMenuLabel" @command="runEntryCommand">
+      <template #dropdown>
+        <dropdownItem v-for="item in entryMenuItems" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided">
+          {{ item.label }}
+        </dropdownItem>
+      </template>
+    </dropdownMenu>
   </nav>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
+import { IconLayoutBottombar, IconLayoutSidebarRight, IconSquare, IconX } from "@tabler/icons-vue";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
-import { enterMode, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
+import { closePane, enterMode, exitSplit, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
+import { isSplit, maxPanes, paneCount, paneModules, splitLayout } from "@/lib/moduleLayout";
+import { splitWith } from "@/lib/moduleSplit";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -67,6 +82,7 @@ function entryHint(id: AppMode) {
 function entryAriaLabel(id: AppMode, label: string) {
   if (loadingMode.value === id) return `正在加载 ${label}…`;
   if (appMode.value === id) return `${label}（当前）`;
+  if (isSplit.value && paneModules.value.includes(id)) return `切换到 ${label}（在分区中）`;
   const hint = entryHint(id);
   return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
 }
@@ -100,6 +116,58 @@ function toggle() {
   if (!target) return;
   const targetButton = navElement.value?.querySelectorAll<HTMLElement>(".entryButton")[primaryEntries.value.findIndex(item => item.id === target)];
   void switchTo(target, targetButton ?? navElement.value);
+}
+
+// 入口右键菜单：不在屏上的模块可向右 / 向下分屏；在分区里的模块可关闭其分区；分屏时都可退出分屏（只留当前活动分区）。
+type EntryCommand = "splitRight" | "splitDown" | "closePane" | "exitSplit";
+type EntryMenuItem = { command: EntryCommand; label: string; icon: Component; disabled?: boolean; divided?: boolean };
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
+const entryMenu = ref<DropdownMenuHandle>();
+const entryMenuAnchor = shallowRef<{ getBoundingClientRect: () => DOMRect }>({ getBoundingClientRect: () => new DOMRect() });
+const menuEntry = ref<AppMode>();
+const entryMenuLabel = computed(() => (menuEntry.value ? modeLabel(menuEntry.value) : undefined));
+
+function entryMenuItemsFor(id: AppMode | undefined): EntryMenuItem[] {
+  if (!id) return [];
+  const items: EntryMenuItem[] = [];
+  const onScreen = id === appMode.value || (isSplit.value && paneModules.value.includes(id));
+  if (!onScreen) {
+    const full = paneCount(splitLayout.value) >= maxPanes;
+    const busy = Boolean(loadingMode.value);
+    items.push(
+      { command: "splitRight", label: "向右分屏", icon: IconLayoutSidebarRight, disabled: full || busy },
+      { command: "splitDown", label: "向下分屏", icon: IconLayoutBottombar, disabled: full || busy },
+    );
+  } else if (isSplit.value) {
+    items.push({ command: "closePane", label: "关闭此分区", icon: IconX });
+  }
+  if (isSplit.value) items.push({ command: "exitSplit", label: "退出分屏", icon: IconSquare, divided: items.length > 0 });
+  return items;
+}
+const entryMenuItems = computed(() => entryMenuItemsFor(menuEntry.value));
+
+function openEntryMenu(id: AppMode, button: HTMLElement) {
+  if (!entryMenuItemsFor(id).length) return;
+  menuEntry.value = id;
+  const rect = button.getBoundingClientRect();
+  entryMenu.value?.handleClose();
+  entryMenuAnchor.value = { getBoundingClientRect: () => rect };
+  void nextTick(() => entryMenu.value?.handleOpen());
+}
+
+async function runEntryCommand(command: EntryCommand) {
+  const id = menuEntry.value;
+  if (!id) return;
+  try {
+    if (command === "splitRight") await splitWith(id, "right");
+    else if (command === "splitDown") await splitWith(id, "bottom");
+    else if (command === "closePane") await closePane(id);
+    else await exitSplit();
+  } catch (error) {
+    if (!isNavigationFailure(error, NavigationFailureType.cancelled) && !isNavigationFailure(error, NavigationFailureType.aborted)) {
+      toast.error(error instanceof Error && error.message.trim() ? error.message.trim() : "分屏操作未完成，请重试");
+    }
+  }
 }
 
 let unmounted = false;
@@ -219,6 +287,11 @@ useMenuCommand("new", () => {
 
     &:hover:not(.active):not(.loading) {
       background: var(--uiFillSubtle);
+    }
+
+    // 分屏时在其他分区里的模块：比普通入口略亮，与当前活动分区的高亮胶囊区分。
+    &.onPane:not(.active) {
+      color: var(--uiTextPrimary);
     }
 
     &.loading {

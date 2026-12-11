@@ -2,11 +2,25 @@
   <mobileStage v-if="isMobile" />
   <template v-else>
     <!-- 画布工作台单独保活：切到 /coda 或 /harness 时隐藏并保留已打开的工作台，切回 /workbench 时不重建实例；切入 Coda 动画期间暂留以免首帧闪空。 -->
-    <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding }" :inert="!onWorkbench || setupGuidePending">
+    <!-- 分屏时（docs/moduleSplitDesign.md）在屏上的模块层按布局树定位到各自分区，非活动分区照常运行，按下指针即成为活动分区。 -->
+    <div
+      v-if="workspaceLayerMounted"
+      class="harnessLayer"
+      :class="{ background: !onWorkbench && !workspaceHolding && !workspacePane, paned: Boolean(workspacePane) }"
+      :style="paneStyle(workspacePane)"
+      :inert="(!onWorkbench && !workspacePane) || setupGuidePending"
+      @pointerdown.capture="workspacePane && activatePane('work')">
       <router-view :route="workspaceLayerRoute" />
     </div>
     <!-- 其余模块页面各占一层（Work 首页与协作空间、Harness、Science、News）：切到其他一级入口时最后停留的页面隐藏保留（页面记忆），切回时原样继续；切入 Coda 动画期间暂留在前。 -->
-    <div v-for="layer in moduleLayers" :key="layer.id" class="harnessLayer" :class="{ background: layer.background }" :inert="!layer.active || setupGuidePending">
+    <div
+      v-for="layer in moduleLayers"
+      :key="layer.id"
+      class="harnessLayer"
+      :class="{ background: layer.background, paned: Boolean(layer.pane) }"
+      :style="paneStyle(layer.pane)"
+      :inert="(!layer.active && !layer.pane) || setupGuidePending"
+      @pointerdown.capture="layer.pane && activatePane(layer.module)">
       <router-view v-slot="{ Component: currentComponent }" :route="layer.route">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
@@ -14,9 +28,12 @@
       </router-view>
     </div>
     <!-- Coda 页首次进入时挂载，之后在模块页中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
-    <transition v-if="!isStandaloneApp && botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
-      <botMode v-show="onCoda" :inert="setupGuidePending" />
-    </transition>
+    <div v-if="!isStandaloneApp && botMounted" class="botPaneHost" :class="{ paned: Boolean(botPane) }" :style="paneStyle(botPane)" @pointerdown.capture="botPane && activatePane('bot')">
+      <transition :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
+        <botMode v-show="onCoda || Boolean(botPane)" :inert="setupGuidePending" />
+      </transition>
+    </div>
+    <paneDividers v-if="layoutGeometry" :dividers="layoutGeometry.dividers" />
     <modeSwitch v-if="!isStandaloneApp && modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
     <transition name="modeLoadingFade">
       <div
@@ -110,7 +127,9 @@ import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObs
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, newsAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
-import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, loadingMode, modeLabel, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { canAutoUpdateLeave, canvasOnPane, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, loadingMode, modeLabel, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { isOnPane, isSplit, layoutGeometry, type PaneFrame, type PaneModule } from "@/lib/moduleLayout";
+import { activatePane } from "@/lib/moduleSplit";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { installAppShortcuts } from "@/lib/appShortcuts";
@@ -148,6 +167,7 @@ const botMode = defineAsyncComponent({
   },
 });
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
+const paneDividers = defineAsyncComponent(() => import("@/components/layout/paneDividers.vue"));
 const newsDrawerHost = defineAsyncComponent(() => import("@/components/news/newsDrawerHost.vue"));
 const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
@@ -206,26 +226,64 @@ const onWorkbench = computed(() => route.path === "/workbench");
 const workspaceHolding = computed(() => harnessHolding.value && lastNonCodaRoute.value?.path === "/workbench");
 const workspaceLayerRoute = computed(() => {
   if (onWorkbench.value) return route;
-  if (workspaceInBackground.value) return workRoute.value;
+  if (workspaceInBackground.value || canvasOnPane.value) return workRoute.value;
   if (workspaceHolding.value) return lastNonCodaRoute.value;
   return undefined;
 });
 const workspaceLayerMounted = computed(() => Boolean(workspaceLayerRoute.value));
-// 模块页面层：在本模块时显示当前页面（route 留空即跟随当前路由）；切入 Coda 动画期间暂留上一页面；之后最后停留的页面留在后台，没有可保留的页面时卸载。
-type ModuleLayer = { id: string; route?: RouteLocationNormalizedLoaded; active: boolean; background: boolean };
-function moduleLayer(id: string, owns: (path: string) => boolean, kept: RouteLocationNormalizedLoaded | undefined): ModuleLayer | undefined {
-  if (owns(route.path)) return { id, active: true, background: false };
+// 分屏时各模块所在分区的位置（不分屏时为空）。
+function paneOf(module: PaneModule): PaneFrame | undefined {
+  return layoutGeometry.value?.panes.get(module);
+}
+const workspacePane = computed(() => (onWorkbench.value || canvasOnPane.value ? paneOf("work") : undefined));
+const botPane = computed(() => paneOf("bot"));
+// 模块页面层：在本模块时显示当前页面（route 留空即跟随当前路由）；分屏时不是活动分区的模块显示它保留的页面；切入 Coda 动画期间暂留上一页面；
+// 之后最后停留的页面留在后台，没有可保留的页面时卸载。
+type ModuleLayer = { id: string; module: PaneModule; route?: RouteLocationNormalizedLoaded; active: boolean; background: boolean; pane?: PaneFrame };
+function moduleLayer(id: string, module: PaneModule, owns: (path: string) => boolean, kept: RouteLocationNormalizedLoaded | undefined): ModuleLayer | undefined {
+  const pane = paneOf(module);
+  if (owns(route.path)) return { id, module, active: true, background: false, pane };
+  if (pane && kept) return { id, module, route: kept, active: false, background: false, pane };
   const held = lastNonCodaRoute.value;
-  if (harnessHolding.value && held && owns(held.path)) return { id, route: held, active: false, background: false };
-  return kept && { id, route: kept, active: false, background: true };
+  if (harnessHolding.value && held && owns(held.path)) return { id, module, route: held, active: false, background: false };
+  return kept && { id, module, route: kept, active: false, background: true };
 }
 const isWorkPagePath = (path: string) => path === "/work" || path === "/workspace" || path.startsWith("/workspace/");
 const moduleLayers = computed(() => [
-  moduleLayer("work", isWorkPagePath, keptWorkPageRoute.value),
-  moduleLayer("harness", path => path === "/harness", keptHarnessRoute.value),
-  moduleLayer("science", path => path === "/science", keptScienceRoute.value),
-  moduleLayer("news", path => path === "/news", keptNewsRoute.value),
+  moduleLayer("work", "work", isWorkPagePath, keptWorkPageRoute.value),
+  moduleLayer("harness", "harness", path => path === "/harness", keptHarnessRoute.value),
+  moduleLayer("science", "science", path => path === "/science", keptScienceRoute.value),
+  moduleLayer("news", "news", path => path === "/news", keptNewsRoute.value),
 ].filter(layer => layer !== undefined));
+
+// 分区的定位与分区内的视口变量：--appHeight 换成分区高度；不贴左边的分区不避让一级入口导航轨；
+// 只有贴顶的分区避让交通灯与窗口按钮；窗口四角之外的分区角做圆角，与间隙一起分出分区。
+function paneStyle(frame: PaneFrame | undefined) {
+  if (!frame) return undefined;
+  const { left, top, right, bottom } = frame.edges;
+  const radius = "var(--uiRadiusControl)";
+  const style: Record<string, string> = {
+    left: `${frame.left}px`,
+    top: `${frame.top}px`,
+    width: `${frame.width}px`,
+    height: `${frame.height}px`,
+    "--appHeight": `${frame.height}px`,
+    "--appTop": "0px",
+    borderTopLeftRadius: left && top ? "0" : radius,
+    borderTopRightRadius: right && top ? "0" : radius,
+    borderBottomLeftRadius: left && bottom ? "0" : radius,
+    borderBottomRightRadius: right && bottom ? "0" : radius,
+  };
+  if (!left) style["--modeSwitchRailOffset"] = "0px";
+  if (!(left && top)) style["--windowInsetLeft"] = "0px";
+  if (!(right && top)) style["--windowInsetRight"] = "0px";
+  if (!top) {
+    style["--windowInsetTop"] = "0px";
+    style["--windowControlsTop"] = "0px";
+  }
+  return style;
+}
+watchEffect(() => document.documentElement.classList.toggle("moduleSplit", isSplit.value));
 let initialBotEnter = !isStandaloneApp && !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
@@ -233,7 +291,7 @@ watch(onCoda, (active, previous) => {
   if (isStandaloneApp) return;
   if (active) {
     botMounted.value = true;
-    if (previous === false && !isMobile && !initialBotEnter && lastNonCodaRoute.value) harnessHolding.value = true;
+    if (previous === false && !isMobile && !initialBotEnter && lastNonCodaRoute.value && !isSplit.value) harnessHolding.value = true;
     return;
   }
   if (initialBotEnter) {
@@ -242,8 +300,19 @@ watch(onCoda, (active, previous) => {
   }
   harnessHolding.value = false;
 }, { immediate: true, flush: "sync" });
+// 分屏布局里有 Coda 时（含启动时恢复的布局）挂载 Coda 页。
+watch(() => isOnPane("bot"), onPane => { if (onPane && !isStandaloneApp) botMounted.value = true; }, { immediate: true });
 
 function onBotEnter(element: Element, done: () => void) {
+  // 分屏时 Coda 直接出现在自己的分区里，不播放圆形揭开动画。
+  if (isSplit.value) {
+    botVisible = true;
+    if (initialBotEnter) initialBotEnter = false;
+    markInitialBotReady();
+    done();
+    harnessHolding.value = false;
+    return;
+  }
   const finish = () => {
     done();
     harnessHolding.value = false;
@@ -261,6 +330,7 @@ function onBotEnter(element: Element, done: () => void) {
 
 function onBotLeave(element: Element, done: () => void) {
   botVisible = false;
+  if (isSplit.value) return done();
   concealBotLayer(element, done);
 }
 
@@ -486,6 +556,14 @@ watchEffect(() => {
   width: 100%;
   height: 100%;
 
+  // 分屏分区：建立包含块，模块内 position: fixed 相对分区定位，超出分区的内容裁掉。
+  &.paned {
+    position: fixed;
+    z-index: 1;
+    overflow: hidden;
+    contain: layout paint;
+  }
+
   &.background {
     position: fixed;
     inset: 0;
@@ -495,6 +573,19 @@ watchEffect(() => {
     visibility: hidden;
     pointer-events: none;
   }
+}
+
+// Coda 页的分区容器：不分屏时只是一个没有尺寸的普通块，Coda 页照旧铺满视口。
+.botPaneHost.paned {
+  position: fixed;
+  z-index: 1;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+// 分屏时分区之间的间隙露出窗口底色（macOS 玻璃窗口保持透明材质）。
+html.moduleSplit:not(.macGlass) #app {
+  background: var(--uiBgCanvas);
 }
 
 // 设置引导结束后淡出，露出下层真实界面。

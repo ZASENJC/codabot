@@ -5,10 +5,14 @@ import { isWeb } from "./host";
 
 // 单端占用：同一项目同一时刻只在一个客户端中编辑（本机桌面、线上 Web 接力、设备互联或同一浏览器的多个标签页）。
 // 占用在桌面端由服务端记录并续约；线上 Web 本地文件夹工程在同源标签页间经 Web Locks 互斥（ACT: 不同浏览器实例无法共享 Web Locks，跨浏览器依赖画布保存版本校验拦截覆盖）。
+// 本页按持有方分槽（画布工作台 work、Science 论文工作区 science），分屏时两者可同时各持一个目录（docs/moduleSplitDesign.md MS-D9）；
+// 服务端按目录记录持有的客户端，两个槽位领取同一目录时共用一份服务端占用，最后一个槽位释放时才真正释放。
 
 const headers = { "x-coda-workspace": "1" };
 const heartbeatMs = 30_000;
+export type LeaseOwner = "work" | "science";
 type ActiveLease = {
+  owner: LeaseOwner;
   directory: string;
   timer?: number;
   lockName?: string;
@@ -16,14 +20,15 @@ type ActiveLease = {
   release?: () => void;
   done?: Promise<void>;
 };
-let active: ActiveLease | null = null;
+const actives = new Map<LeaseOwner, ActiveLease>();
 const leaseChannel = isWeb && typeof BroadcastChannel === "function" ? new BroadcastChannel("coda.projectLease") : null;
 
 leaseChannel?.addEventListener("message", event => {
   const data = event.data as { type?: string; directory?: string; lockName?: string; token?: string } | null;
-  if (!data || data.type !== "takeover" || !active || active.token === data.token) return;
-  if (active.lockName === data.lockName || active.directory === data.directory) {
-    notifyLeaseLost("项目已在其他标签页中打开");
+  if (!data || data.type !== "takeover") return;
+  for (const lease of [...actives.values()]) {
+    if (lease.token === data.token) continue;
+    if (lease.lockName === data.lockName || lease.directory === data.directory) notifyLeaseLost(lease, "项目已在其他标签页中打开");
   }
 });
 
@@ -46,9 +51,18 @@ function conflictMessage(error: unknown) {
   return axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "项目占用失败";
 }
 
-function notifyLeaseLost(message: string) {
-  stopLease();
-  window.dispatchEvent(new CustomEvent("coda:lease-lost", { detail: { message } }));
+// 失去占用：服务端占用按目录记录，同一目录的槽位一起结束；事件带上目录与持有方，各页面只处理自己的项目。
+function notifyLeaseLost(lease: ActiveLease, message: string) {
+  if (actives.get(lease.owner) !== lease) return;
+  for (const other of [...actives.values()]) {
+    if (other.directory !== lease.directory) continue;
+    stopLease(other.owner);
+    window.dispatchEvent(new CustomEvent("coda:lease-lost", { detail: { message, directory: other.directory, owner: other.owner } }));
+  }
+}
+
+function sharesServerLease(lease: ActiveLease) {
+  return [...actives.values()].some(other => other !== lease && other.directory === lease.directory);
 }
 
 function webLockName(directory: string) {
@@ -59,7 +73,7 @@ function webLockName(directory: string) {
   return `coda.projectLease:${projectId || directory}`;
 }
 
-async function requestWebLock(directory: string, lockName: string, steal: boolean) {
+async function requestWebLock(owner: LeaseOwner, directory: string, lockName: string, steal: boolean) {
   if (!navigator.locks?.request) {
     throw new Error("当前浏览器不支持 Web Locks，无法保障多标签页独占编辑，请使用桌面版 Chrome 或 Edge 打开项目");
   }
@@ -73,7 +87,7 @@ async function requestWebLock(directory: string, lockName: string, steal: boolea
     grantedResolve = value => { settled = true; resolve(value); };
     grantedReject = error => { settled = true; reject(error); };
   });
-  const entry: ActiveLease = { directory, lockName, token, release: releaseLock };
+  const entry: ActiveLease = { owner, directory, lockName, token, release: releaseLock };
   if (steal) leaseChannel?.postMessage({ type: "takeover", directory, lockName, token });
   const done = navigator.locks.request(
     lockName,
@@ -83,19 +97,19 @@ async function requestWebLock(directory: string, lockName: string, steal: boolea
         grantedResolve(false);
         return;
       }
-      active = entry;
+      actives.set(owner, entry);
       if (steal) leaseChannel?.postMessage({ type: "takeover", directory, lockName, token });
       grantedResolve(true);
       await hold;
     },
   ).then(() => {
-    if (active?.token === token) notifyLeaseLost("项目已在其他标签页中打开");
+    notifyLeaseLost(entry, "项目已在其他标签页中打开");
   }, error => {
     if (!settled) {
       grantedReject(error);
       return;
     }
-    if (active?.token === token) notifyLeaseLost("项目已在其他标签页中打开");
+    notifyLeaseLost(entry, "项目已在其他标签页中打开");
   });
   entry.done = done;
   return granted;
@@ -109,40 +123,42 @@ async function claim(directory: string, force: boolean) {
 // 按发请求时的占用对象比对：期间已释放并重新领取（哪怕是同一目录）时，迟到的旧结果不结束新占用。
 function renew(lease: ActiveLease) {
   return axios.post("/api/workspaces/lease/heartbeat", { directory: lease.directory, clientId: clientId() }, { headers }).catch(error => {
-    if (conflictCode(error) !== "leaseLost" || active !== lease) return;
-    notifyLeaseLost(conflictMessage(error));
+    if (conflictCode(error) !== "leaseLost") return;
+    notifyLeaseLost(lease, conflictMessage(error));
   });
 }
 
 // 写入被服务端以失去占用拒绝时立即确认，不等下一次心跳，避免继续在注定保存不了的页面上编辑。
+// 不知道是哪个槽位的写入被拒时复核全部槽位。
 export function confirmLeaseAfterRejection(error: unknown) {
-  if (!isWeb && active && conflictCode(error) === "leaseLost") void renew(active);
+  if (!isWeb && conflictCode(error) === "leaseLost") for (const lease of actives.values()) void renew(lease);
 }
 
 // NDJSON 流收到 leaseLost 终态错误时立即触发一次续约复核，让工作台立刻响应租约丢失。
 export function confirmLeaseLost() {
-  if (!isWeb && active) void renew(active);
+  if (!isWeb) for (const lease of actives.values()) void renew(lease);
 }
 
-// 打开项目前领取占用；其他端正在编辑时询问是否接管，取消返回 false。
-export async function acquireLease(directory: string, ask = true) {
+// 打开项目前领取占用；其他端正在编辑时询问是否接管，取消返回 false。owner 缺省为画布工作台。
+export async function acquireLease(directory: string, ask = true, owner: LeaseOwner = "work") {
   if (isWeb) {
     const lockName = webLockName(directory);
-    if (active?.directory === directory && active.lockName === lockName) return true;
-    const previous = stopLease();
+    const current = actives.get(owner);
+    if (current?.directory === directory && current.lockName === lockName) return true;
+    const previous = stopLease(owner);
     if (previous?.done) await previous.done;
-    if (await requestWebLock(directory, lockName, false)) return true;
+    if (await requestWebLock(owner, directory, lockName, false)) return true;
     if (!ask) throw new Error("项目正在其他标签页中打开，请回到首页重新打开");
     const takeover = await confirmDialog.confirm("项目正在其他标签页中打开。接管后对方会停止编辑并回到首页，对方已保存的内容保留。", "项目正在其他客户端使用", {
       confirmButtonText: "接管", cancelButtonText: "取消", type: "warning",
     }).then(() => true, () => false);
     if (!takeover) return false;
-    const current = stopLease();
-    if (current?.done) await current.done;
-    return requestWebLock(directory, lockName, true);
+    const stopped = stopLease(owner);
+    if (stopped?.done) await stopped.done;
+    return requestWebLock(owner, directory, lockName, true);
   }
-  if (active?.directory === directory) return true;
-  stopLease();
+  if (actives.get(owner)?.directory === directory) return true;
+  stopLease(owner);
   try { await claim(directory, false); }
   catch (error) {
     if (conflictCode(error) !== "leaseHeld") throw error;
@@ -154,28 +170,32 @@ export async function acquireLease(directory: string, ask = true) {
     await claim(directory, true);
   }
   // 并发领取时，等待期间别的调用可能已装上占用与心跳：先停掉，不留孤儿定时器。
-  stopLease();
-  const lease: ActiveLease = { directory };
+  stopLease(owner);
+  const lease: ActiveLease = { owner, directory };
   lease.timer = window.setInterval(() => void renew(lease), heartbeatMs);
-  active = lease;
+  actives.set(owner, lease);
   return true;
 }
 
-function stopLease() {
-  if (!active) return null;
-  const current = active;
-  active = null;
+function stopLease(owner: LeaseOwner) {
+  const current = actives.get(owner);
+  if (!current) return null;
+  actives.delete(owner);
   if (current.timer !== undefined) window.clearInterval(current.timer);
   current.release?.();
   return current;
 }
 
-export async function releaseLease() {
-  const current = stopLease();
+export async function releaseLease(owner: LeaseOwner = "work") {
+  const current = actives.get(owner);
   if (!current) return;
+  // 另一个槽位还开着同一目录时只停本槽位的续约，服务端占用留给它。
+  const shared = sharesServerLease(current);
+  stopLease(owner);
   if (isWeb) {
     await current.done;
     return;
   }
+  if (shared) return;
   await axios.post("/api/workspaces/lease/release", { directory: current.directory, clientId: clientId() }, { headers }).catch(() => {});
 }

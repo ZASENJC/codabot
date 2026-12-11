@@ -31,7 +31,7 @@ import { narrowScreen } from "@/lib/viewport";
 import { appMode, harnessAvailable, pendingHarnessDirectory, pendingScienceDirectory } from "@/lib/appMode";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
-import { registerScienceLeaveGuard } from "@/lib/modeRoute";
+import { registerScienceLeaveGuard, staysOnScreen } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadScienceModule } from "@/lib/scienceSource";
@@ -131,8 +131,10 @@ function createScienceHost(): ScienceHost {
     selectDirectory,
     clientId,
     confirmLeaseAfterRejection,
-    acquireLease,
-    releaseLease,
+    // Science 的占用单独一个槽位，分屏时可与画布工作台同时持有。
+    acquireLease: (directory, ask) => acquireLease(directory, ask, "science"),
+    releaseLease: () => releaseLease("science"),
+    staysOnScreen,
     exitToBot: () => { void router.push("/coda"); },
     openInHarness: directory => { void openInHarness(directory); },
     toast,

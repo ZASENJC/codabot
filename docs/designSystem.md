@@ -574,6 +574,8 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
   - **悬停、聚焦与按下**：入口同为 `36` 圆；悬停 `fillSubtle`；键盘聚焦为 `--uiFocusPlate`，不加外环；按下缩到 `0.94`；跨入口加载中换 `fillDefault` 底并以 `spinnerIcon` 替换 Mark。
   - **提示**：悬停或键盘聚焦时右侧 `10px` 处出现提示胶囊（`--uiGlassMenu` + `--uiShadowFloat`、圆角 `sm 8`、`12/16 500` 主文字，快捷键 `caption` `textTertiary`），含模块名与快捷键；触控 / 窄屏（≤ 640px）不显示提示，入口热区经 `::before` 扩到 `44×44`。
   - 组件在 `:root` 维护 `--modeSwitchRailOffset`（无可用模块或独立 App 时为 `0px`）。各家族产品（Work / Harness / Science / News）保持全幅铺满视口，不在左侧额外切出整条占位竖条或底板，由悬浮导航轨与左下角用户按钮浮于内容之上，仅在各页面内容区按 `--modeSwitchRailOffset` 避让可交互元素。
+  - **分屏（[`moduleSplitDesign.md`](./moduleSplitDesign.md)）**：入口右键（或菜单键 / `Shift+F10`）打开菜单：不在屏上的模块「向右分屏」「向下分屏」，在分区里的模块「关闭此分区」，分屏时都有「退出分屏」；指示块跟随**活动分区**，其他分区里的模块入口文字提亮为 `textPrimary`、不加底。
+  - **分区与分隔条**：分区之间留 `6px` 间隙露出 `--uiBgCanvas`（macOS 玻璃窗口保持透明材质），间隙即分隔条、不画线；悬停或键盘聚焦时中央出现 `4×32`（上下分屏为 `32×4`）圆角 `full` 把手，`fillStrong`，拖动中换 `textTertiary`；双击恢复等分，方向键每次 `2%`、`Shift` 加方向键 `10%`。分区最小 `360×280`。窗口四角之外的分区角为 `12` 圆角；只有贴左边的分区避让导航轨，只有贴顶的分区避让交通灯与窗口按钮。
 
 ### 11.3 浮动菜单、下拉、对话框、Toast 与双栏工作窗（D26、D53、D67）
 

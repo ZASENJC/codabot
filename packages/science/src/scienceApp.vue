@@ -32,6 +32,7 @@ const {
   acquireLease,
   releaseLease,
   registerLeaveGuard,
+  staysOnScreen,
   pendingDirectory,
   components: { userMenu, settings },
 } = useScienceHost();
@@ -44,6 +45,7 @@ const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
 
 // 切到其他一级入口时页面留在后台（宿主隐藏保留），切回时原样继续：离开时照常停流、保存并释放占用，回来再重新领取。
+// 分屏时切到另一个分区不算离开（staysOnScreen），照常运行并持有占用。
 const pageActive = computed(() => !appMode || appMode.value === "science");
 
 function isScienceActive(): boolean {
@@ -172,8 +174,10 @@ async function handleExitToEntry() {
 }
 
 function onLeaseLost(event: Event) {
-  // 留在后台时本页已释放占用，失去的是别的页面的占用。
+  // 留在后台时本页已释放占用，失去的是别的页面的占用；分屏时画布工作台的占用单独一个槽位，只处理本工作区目录。
   if (leaseLost || leaseReleased || !activeProject.value) return;
+  const lostDirectory = (event as CustomEvent<{ directory?: string }>).detail?.directory;
+  if (lostDirectory && lostDirectory !== activeProject.value.directory) return;
   leaseLost = true;
   leaseReleased = true;
   workspaceRef.value?.stopStream();
@@ -201,7 +205,7 @@ const previewScienceProject: ScienceProjectSummary = {
 };
 const displayProject = computed(() => activeProject.value ?? (isGuidePreview.value ? previewScienceProject : null));
 if (hasRouter) {
-  onBeforeRouteLeave(async () => leaveGuard());
+  onBeforeRouteLeave(async to => staysOnScreen?.(to) || leaveGuard());
 }
 
 // Coda 请求打开的目录与重新领取占用都等页面回到前台再做，留在后台时不碰占用。

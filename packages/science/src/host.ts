@@ -135,6 +135,8 @@ export type ScienceHost = {
   toast: ScienceToast;
   confirmDialog: ScienceConfirmDialog;
   registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
+  /** 本次导航后 Science 是否仍在屏上（分屏时切换活动分区）：为真时离开守卫不停流、不释放占用。 */
+  staysOnScreen?: (to: { path: string }) => boolean;
   pendingDirectory?: Ref<string | undefined>;
   components: ScienceHostComponents;
 };

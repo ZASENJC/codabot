@@ -12,6 +12,7 @@ import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
+import { collectModules, isOnPane, removePane, sharesScreen, siblingModule, splitLayout } from "@/lib/moduleLayout";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
@@ -43,8 +44,17 @@ function clearLoadingMode() {
   activeNavigationTarget = undefined;
   loadingMode.value = undefined;
 }
-// 在 Coda 或 Harness 时，Work 最后停在画布工作台（/workbench）则留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
-export const workspaceInBackground = computed(() => (onCoda.value || onHarness.value) && hostCapabilities.agent && workRoute.value?.path === "/workbench");
+// 在 Coda 或 Harness 时（分屏时 Coda 或 Harness 在屏上也算），Work 最后停在画布工作台（/workbench）则留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
+export const workspaceInBackground = computed(() => (onCoda.value || onHarness.value || isOnPane("bot") || isOnPane("harness")) && hostCapabilities.agent && workRoute.value?.path === "/workbench");
+// 分屏时 Work 分区停在画布工作台：工作台显示在分区里，不是活动分区时也照常运行。
+export const canvasOnPane = computed(() => isOnPane("work") && workRoute.value?.path === "/workbench");
+// 画布工作台已挂载（前台、后台或分区里）。
+export const canvasMounted = computed(() => router.currentRoute.value.path === "/workbench" || workspaceInBackground.value || canvasOnPane.value);
+
+// 分屏：本次导航前后当前模块与目标模块同在屏上（切换活动分区，或目标作为新分区加入），两边都不算离开，离开守卫与后台卸载一律跳过。
+export function staysOnScreen(to: { path: string }, from: { path: string } = router.currentRoute.value) {
+  return sharesScreen(modeOfPath(from.path), modeOfPath(to.path));
+}
 
 // 页面记忆：切到其他一级入口时，各模块最后停留的页面留在后台（隐藏但保留布局与状态），切回时原样继续、不重新进入。
 // 画布工作台另按 workspaceInBackground 保留；设置引导的预览页不保留。
@@ -61,6 +71,7 @@ export const keptNewsRoute = computed(() => keepable(newsRoute.value));
 // 首页与协作空间切到任何其他一级入口都保留。关闭工作台、画布或协作空间显示时照常走离开守卫。
 export function workPageStaysInBackground(to: RouteLocationNormalized) {
   const from = router.currentRoute.value;
+  if (staysOnScreen(to, from)) return true;
   if (from.path === "/workbench") {
     return (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible;
   }
@@ -71,7 +82,7 @@ export const canAutoUpdateLeave = computed(() => {
   if (appProduct === "work") return router.currentRoute.value.path === "/work" && !workspaceInBackground.value;
   if (appProduct === "harness") return router.currentRoute.value.path === "/harness";
   if (appProduct === "science") return router.currentRoute.value.path === "/science";
-  return onCoda.value && !workspaceInBackground.value;
+  return onCoda.value && !canvasMounted.value;
 });
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。
 const codaProject = ref<string>();
@@ -112,7 +123,9 @@ router.onError((_error, to) => {
 router.beforeEach(async (to, from) => {
   const inBackgroundOrigin = from.path === "/coda" || from.path === "/harness";
   const keepsBackground = to.path === "/workbench" || to.path === "/coda" || to.path === "/harness";
-  if (!inBackgroundOrigin || !hostCapabilities.agent || workRoute.value?.path !== "/workbench" || keepsBackground) return;
+  // 分屏时画布在分区里，或只是切换活动分区（Coda / Harness 仍在屏上），工作台照常保留。
+  const keepsOnScreen = canvasOnPane.value || staysOnScreen(to, from);
+  if (!inBackgroundOrigin || !hostCapabilities.agent || workRoute.value?.path !== "/workbench" || keepsBackground || keepsOnScreen) return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workbench"; }
   currentWorkspaceControl()?.stopAgents?.();
   await releaseLease();
@@ -148,6 +161,32 @@ export function enterMode(mode: AppMode) {
   return promise;
 }
 
+// 关闭分屏里 module 所在的分区：先把它设为活动分区，再去掉分区并切到 next（缺省为兄弟分区），这一步按单屏切换入口的规则走离开守卫
+// （画布保存并释放占用、Science 停流并释放、Harness 留在后台）；主人在守卫里取消时恢复原布局并返回 false。不在分区里时直接返回 true。
+export async function closePane(module: AppMode, next?: AppMode): Promise<boolean> {
+  if (!isOnPane(module)) return true;
+  if (modeOfPath(router.currentRoute.value.path) !== module && isNavigationFailure(await enterMode(module))) return false;
+  const before = splitLayout.value;
+  const fallback = next ?? siblingModule(before, module) ?? "bot";
+  splitLayout.value = removePane(before, module);
+  const failure = await enterMode(fallback);
+  if (isNavigationFailure(failure)) {
+    if (modeOfPath(router.currentRoute.value.path) === module) splitLayout.value = before;
+    return false;
+  }
+  return true;
+}
+
+// 退出分屏：只留下当前活动分区，其余分区逐个按 closePane 离开；任何一步被取消就停在那里。
+export async function exitSplit() {
+  const keep = modeOfPath(router.currentRoute.value.path);
+  if (!keep) return false;
+  for (const module of collectModules(splitLayout.value).filter(item => item !== keep)) {
+    if (!await closePane(module, keep)) return false;
+  }
+  return true;
+}
+
 // 画布工作台在后台失去占用等情况下关闭它，主人留在 Coda 或 Harness；在 Work 里时照常回到 Work 首页。
 export function leaveWorkspace() {
   if (router.currentRoute.value.path === "/workbench") return router.replace("/work");
@@ -166,6 +205,7 @@ export function registerCollabLeaveGuard(guard: (() => Promise<boolean>) | null)
 export async function leaveWork() {
   // 首次导航前（设置刚加载）不导航，由路由守卫直接进入目标页面。
   if (router.currentRoute.value.path === "/") return true;
+  if (!await closePane("work")) return false;
   if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return false;
   // 协作空间在前台或留在后台都要先确认未保存的文档。
   const onCollab = isCollabPath(router.currentRoute.value.path);
@@ -201,6 +241,7 @@ export async function leaveHarness() {
     harnessRoute.value = undefined;
     return true;
   }
+  if (!await closePane("harness")) return false;
   const saved = harnessRoute.value;
   if (onHarness.value) {
     harnessRoute.value = undefined;
@@ -227,6 +268,7 @@ export async function leaveScience() {
     scienceRoute.value = undefined;
     return true;
   }
+  if (!await closePane("science")) return false;
   if (onScience.value) {
     if (isNavigationFailure(await router.push("/coda"))) return false;
     scienceRoute.value = undefined;
@@ -239,6 +281,7 @@ export async function leaveScience() {
 
 // 关闭 News 前收起伴随抽屉并离开 /news 回到 Coda；导航被取消时返回 false。
 export async function leaveNews() {
+  if (router.currentRoute.value.path !== "/" && !await closePane("news")) return false;
   newsDrawerOpen.value = false;
   newsRoute.value = undefined;
   if (router.currentRoute.value.path === "/") return true;
@@ -252,6 +295,7 @@ export async function leaveCanvasView() {
     if (workRoute.value?.path === "/workbench") workRoute.value = undefined;
     return true;
   }
+  if (canvasOnPane.value && !await closePane("work")) return false;
   if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return false;
   if (workspaceInBackground.value) {
     await currentWorkspaceControl()?.flushSave();
@@ -270,6 +314,7 @@ export async function leaveCollabView() {
     if (isCollabPath(workRoute.value?.path ?? "")) workRoute.value = undefined;
     return true;
   }
+  if (isOnPane("work") && isCollabPath(workRoute.value?.path ?? "") && !await closePane("work")) return false;
   if (isCollabPath(router.currentRoute.value.path)) {
     if (isNavigationFailure(await router.push("/work"))) return false;
   } else if (isCollabPath(keptWorkPageRoute.value?.path ?? "") && collabLeaveGuard && !(await collabLeaveGuard())) {
@@ -406,11 +451,11 @@ async function workbenchFor(directory: string, signal: AbortSignal) {
   if (!workbenchInstalled.value) throw new Error("工作台尚未下载或已删除，请主人在「设置 → 模块」下载后再操作");
   const workspaceStore = useWorkspaceStore();
   const current = workspaceStore.project?.directory;
-  const mounted = router.currentRoute.value.path === "/workbench" || workspaceInBackground.value;
+  const mounted = canvasMounted.value;
   if (!mounted || current !== directory) {
     if (mounted && router.currentRoute.value.path === "/workbench") throw new Error("主人正在 Work 里编辑另一个工程，请主人先关闭它再操作这个工程");
     if (mounted && codaProject.value !== current) throw new Error("Work 里还开着主人编辑的另一个工程，请主人先在 Work 里关闭它再操作这个工程");
-    if (!onCoda.value) throw new Error("主人已离开 Coda，请回到 Coda 后再操作工作台");
+    if (!onCoda.value && !isOnPane("bot")) throw new Error("主人已离开 Coda，请回到 Coda 后再操作工作台");
     // 在后台打开画布会换掉 Work 留在后台的协作空间：有未保存的文档时先请主人确认。
     if (!mounted && isCollabPath(keptWorkPageRoute.value?.path ?? "") && collabLeaveGuard && !(await collabLeaveGuard())) {
       throw new Error("主人在 Work 协作空间里还有未保存的文档，没有同意放弃，请主人保存后再操作工作台");

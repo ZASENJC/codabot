@@ -236,6 +236,9 @@ onScopeDispose(() => {
 // 在 Coda 时工作台在后台，只关闭它，主人留在 Coda。
 let leaseLost = false;
 function onLeaseLost(event: Event) {
+  // 分屏时 Science 的占用单独一个槽位，只处理本项目目录的失去占用。
+  const lostDirectory = (event as CustomEvent<{ directory?: string }>).detail?.directory;
+  if (lostDirectory && lostDirectory !== workspaceStore.project?.directory) return;
   // 立即停止本地活跃对话流与保存并关闭工作台，不等用户关闭提示：接管方的修改不能再被本页的排队保存或会话续跑覆盖。
   leaseLost = true;
   stopActiveAgents();
