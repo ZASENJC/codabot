@@ -40,6 +40,8 @@ export const initialSources: readonly InitialSourceSpec[] = [
   { id: "src_anthropic_news", channelId: "ai_frontier", name: "Anthropic News", url: "https://www.anthropic.com/rss.xml", kind: "rss", pollIntervalMs: 3_600_000 },
   { id: "src_deepmind_blog", channelId: "ai_frontier", name: "Google DeepMind Blog", url: "https://deepmind.google/blog/rss.xml", kind: "rss", pollIntervalMs: 3_600_000 },
   { id: "src_simon_willison", channelId: "ai_frontier", name: "Simon Willison", url: "https://simonwillison.net/atom/everything/", kind: "atom", pollIntervalMs: 1_800_000 },
+  { id: "src_juya_daily", channelId: "ai_frontier", name: "橘鸦 AI 早报", url: "https://daily.juya.uk/rss.xml", kind: "rss", pollIntervalMs: 1_800_000 },
+  { id: "src_tldr_ai", channelId: "ai_frontier", name: "TLDR AI", url: "https://tldr.tech/api/rss/ai", kind: "rss", pollIntervalMs: 7_200_000 },
   { id: "src_hn_top", channelId: "dev_oss", name: "Hacker News", url: "https://hacker-news.firebaseio.com/v0/topstories.json", kind: "hnApi", pollIntervalMs: 1_800_000 },
   { id: "src_github_ai_oss", channelId: "dev_oss", name: "GitHub AI & Dev Repos", url: "https://api.github.com/search/repositories?q=topic:ai+stars:%3E100&sort=updated&order=desc&per_page=15", kind: "githubApi", pollIntervalMs: 3_600_000 },
   { id: "src_lobsters", channelId: "dev_oss", name: "Lobsters", url: "https://lobste.rs/hottest.json", kind: "lobstersJson", pollIntervalMs: 1_800_000 },

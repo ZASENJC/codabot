@@ -468,6 +468,14 @@ async function fetchWithRetry(url: string, headers: Record<string, string>, budg
   }
 }
 
+// 日报类订阅（如橘鸦 AI 早报）每期标题只有日期：改成「来源 月-日｜摘要第一条」，卡片上才看得出当天讲什么。
+function displayTitle(sourceName: string, parsed: ParsedFeedItem): string {
+  const date = /^\d{4}-(\d{2})-(\d{2})$/.exec(parsed.originalTitle.trim());
+  if (!date) return parsed.originalTitle;
+  const lead = parsed.summary?.split(/[；;]/)[0]?.trim();
+  return clampText(`${sourceName} ${date[1]}-${date[2]}${lead ? `｜${lead}` : ""}`, 260) ?? parsed.originalTitle;
+}
+
 async function crawlSingleSource(
   db: D1Database,
   source: SourceRow,
@@ -561,7 +569,7 @@ async function crawlSingleSource(
             source.name,
             canonical,
             canonical,
-            parsed.originalTitle,
+            displayTitle(source.name, parsed),
             parsed.summary ?? null,
             parsed.author ?? null,
             parsed.publishedAt,
