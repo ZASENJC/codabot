@@ -398,17 +398,20 @@ pub fn classifyFile(name: &str, mimeType: &str) -> Option<FileKind> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn readLe16(data: &[u8], offset: usize) -> Option<u16> {
-    let slice = data.get(offset..offset + 2)?;
+    let end = offset.checked_add(2)?;
+    let slice = data.get(offset..end)?;
     Some(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 pub(crate) fn readLe32(data: &[u8], offset: usize) -> Option<u32> {
-    let slice = data.get(offset..offset + 4)?;
+    let end = offset.checked_add(4)?;
+    let slice = data.get(offset..end)?;
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 pub(crate) fn readLe64(data: &[u8], offset: usize) -> Option<u64> {
-    let slice = data.get(offset..offset + 8)?;
+    let end = offset.checked_add(8)?;
+    let slice = data.get(offset..end)?;
     Some(u64::from_le_bytes([
         slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
     ]))
@@ -434,7 +437,11 @@ pub(crate) fn locateZipCentralDir(data: &[u8]) -> Result<Option<ZipCentralDir>, 
         let Some(commentLen) = readLe16(data, pos + 20) else {
             return false;
         };
-        if pos + 22 + usize::from(commentLen) > data.len() {
+        if pos
+            .checked_add(22)
+            .and_then(|v| v.checked_add(usize::from(commentLen)))
+            .is_none_or(|end| end > data.len())
+        {
             return false;
         }
         let Some(count) = readLe16(data, pos + 10) else {
@@ -479,10 +486,14 @@ pub(crate) fn locateZipCentralDir(data: &[u8]) -> Result<Option<ZipCentralDir>, 
     if entryCount == u16::MAX || cdSize == u32::MAX || cdOffset == u32::MAX {
         if let Some(locPos) = eocd.checked_sub(20)
             && readLe32(data, locPos) == Some(0x0706_4b50)
-            && let Some(z64Off) =
-                readLe64(data, locPos + 8).and_then(|v| usize::try_from(v).ok())
+            && let Some(z64Off) = locPos
+                .checked_add(8)
+                .and_then(|off| readLe64(data, off))
+                .and_then(|v| usize::try_from(v).ok())
             && readLe32(data, z64Off) == Some(0x0606_4b50)
-            && let Some(totalEntries) = readLe64(data, z64Off + 32)
+            && let Some(totalEntries) = z64Off
+                .checked_add(32)
+                .and_then(|off| readLe64(data, off))
             && totalEntries > maxZipEntries as u64
         {
             return Err(());
@@ -516,10 +527,13 @@ pub(crate) fn locateZipCentralDir(data: &[u8]) -> Result<Option<ZipCentralDir>, 
     } else {
         return Ok(None);
     };
+    let Some(end) = start.checked_add(size).filter(|&end| end <= data.len()) else {
+        return Ok(None);
+    };
     Ok(Some(ZipCentralDir {
         count,
         start,
-        end: start + size,
+        end,
         delta,
     }))
 }
@@ -531,12 +545,12 @@ fn sniffStoredZipMimetype(data: &[u8], localOffset: usize, expectedLen: usize) -
     if readLe32(data, localOffset) != Some(0x0403_4b50) {
         return None;
     }
-    let method = readLe16(data, localOffset + 8)?;
+    let method = readLe16(data, localOffset.checked_add(8)?)?;
     if method != 0 {
         return None;
     }
-    let nameLen = usize::from(readLe16(data, localOffset + 26)?);
-    let extraLen = usize::from(readLe16(data, localOffset + 28)?);
+    let nameLen = usize::from(readLe16(data, localOffset.checked_add(26)?)?);
+    let extraLen = usize::from(readLe16(data, localOffset.checked_add(28)?)?);
     let bodyStart = localOffset
         .checked_add(30)?
         .checked_add(nameLen)?
@@ -560,7 +574,8 @@ fn sniffZipDocumentFormat(data: &[u8]) -> Option<DocFormat> {
     let mut pos = cd.start;
     let mut fallbackEpub = false;
     for _ in 0..cd.count {
-        if pos + 46 > cd.end || readLe32(data, pos) != Some(0x0201_4b50) {
+        if pos.checked_add(46).is_none_or(|v| v > cd.end) || readLe32(data, pos) != Some(0x0201_4b50)
+        {
             break;
         }
         let method = readLe16(data, pos + 10)?;
@@ -569,7 +584,7 @@ fn sniffZipDocumentFormat(data: &[u8]) -> Option<DocFormat> {
         let nameLen = usize::from(readLe16(data, pos + 28)?);
         let extraLen = usize::from(readLe16(data, pos + 30)?);
         let commentLen = usize::from(readLe16(data, pos + 32)?);
-        let localOffRaw = readLe32(data, pos + 42)? as isize;
+        let localOffRaw = i64::from(readLe32(data, pos + 42)?);
         let nameStart = pos + 46;
         let nameEnd = nameStart.checked_add(nameLen)?;
         let next = nameEnd
@@ -579,7 +594,10 @@ fn sniffZipDocumentFormat(data: &[u8]) -> Option<DocFormat> {
         if let Ok(name) = std::str::from_utf8(data.get(nameStart..nameEnd)?) {
             let trimmed = name.trim_start_matches('/');
             if trimmed.eq_ignore_ascii_case("mimetype") && method == 0 && compSize == uncompSize {
-                if let Some(off) = localOffRaw.checked_add(cd.delta).and_then(|v| usize::try_from(v).ok())
+                if let Some(delta) = i64::try_from(cd.delta).ok()
+                    && let Some(off) = localOffRaw
+                        .checked_add(delta)
+                        .and_then(|v| usize::try_from(v).ok())
                     && let Some(fmt) = sniffStoredZipMimetype(data, off, uncompSize)
                 {
                     return Some(fmt);
@@ -614,23 +632,22 @@ pub fn detectBinaryDocumentByMagic(bytes: &[u8]) -> Option<DocFormat> {
         return sniffZipDocumentFormat(bytes);
     }
     if bytes[..bytes.len().min(1024)]
-        .windows(5)
-        .any(|w| w == b"%PDF-")
+        .windows(7)
+        .any(|w| w.starts_with(b"%PDF-") && w[5].is_ascii_digit() && w[6] == b'.')
     {
         return Some(DocFormat::Pdf);
     }
     None
 }
 
-/// 按扩展名、MIME 与零解压魔数识别需要走抽取子进程的二进制/富格式文档（不含纯文本 CSV）。
+/// 按扩展名、MIME 与零解压魔数识别需要走抽取子进程的二进制/富格式文档（不含纯文本与 CSV）。
+/// 已知纯文本/代码扩展名或 MIME（含 `.csv`）直接返回 `None`，避免对源码或文本文件做魔数误判。
 pub fn detectBinaryDocument(name: &str, mimeType: &str, bytes: &[u8]) -> Option<DocFormat> {
-    if let Some(fmt) = documentFormatByName(name).filter(|f| f.isBinaryDocument()) {
-        return Some(fmt);
+    match classifyFile(name, mimeType) {
+        Some(FileKind::Document(fmt)) => fmt.isBinaryDocument().then_some(fmt),
+        Some(FileKind::PlainText) => None,
+        None => detectBinaryDocumentByMagic(bytes),
     }
-    if let Some(fmt) = DocFormat::fromMime(mimeType).filter(|f| f.isBinaryDocument()) {
-        return Some(fmt);
-    }
-    detectBinaryDocumentByMagic(bytes)
 }
 
 /// 严格解码 UTF-8 或带 BOM 的 UTF-16LE/BE 纯文本，拒绝含 NUL 字节。

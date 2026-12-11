@@ -14,8 +14,8 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | 模块 | 核心职责 |
 | --- | --- |
 | `error` | `DocError` 错误结构（错误码、中文文案与白皮书 §2.5 HTTP 状态映射） |
-| `format` | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeStrictText`） |
-| `extract` | 桌面受监督抽取子进程客户端与服务端（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`extractDocumentTextBlocking`、`extractReferenceFiles`）、进程内 LRU 短缓存（按 `(规范路径, 大小, mtime)` 键，上限 `32 MiB`，不落盘）以及 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
+| `format` | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeTextBytes`） |
+| `extract` | 桌面受监督抽取子进程客户端与服务端（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`extractDocumentTextBlocking`）、进程内 LRU 短缓存（按 `(规范路径, 大小, mtime)` 键，上限 `32 MiB`，不落盘）以及 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
 
 ## 安全边界与硬上限
 

@@ -2336,7 +2336,7 @@ pub fn extractNativeEditableBytesToMarkdown(
     }
 }
 
-/// 供 `coda-science` 内部工具/索引读取真 OLE2 二进制 `.doc`（限制 20 MiB，经 `coda-docs` 隔离抽取子进程执行）。
+/// 供 `coda-science` 内部同步索引路径读取真 OLE2 二进制 `.doc`（限制 20 MiB，经 `coda-docs` 隔离抽取子进程执行）。
 pub fn extractOle2DocFallback(bytes: &[u8]) -> ScienceResult<String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err(ScienceError::bad("二进制 .doc 文件超出 20 MB 解析上限"));
@@ -2348,6 +2348,25 @@ pub fn extractOle2DocFallback(bytes: &[u8]) -> ScienceResult<String> {
     )
     .map(|s| normalizeExtractedMarkdown(&s))
     .map_err(|err| ScienceError::bad(format!("解析二进制 .doc 失败：{}", err.message)))
+}
+
+/// 异步版真 OLE2 二进制 `.doc` 抽取（支持取消，不阻塞 Tokio 工作线程）。
+pub async fn extractOle2DocFallbackAsync(
+    bytes: &[u8],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> ScienceResult<String> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(ScienceError::bad("二进制 .doc 文件超出 20 MB 解析上限"));
+    }
+    coda_docs::extract::extractDocumentText(
+        "manuscript.doc",
+        bytes.to_vec(),
+        coda_docs::format::DocFormat::Doc,
+        cancel,
+    )
+    .await
+    .map(|s| normalizeExtractedMarkdown(&s))
+    .map_err(ScienceError::from)
 }
 
 // ---------------------------------------------------------------------------

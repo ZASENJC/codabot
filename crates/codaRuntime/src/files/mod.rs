@@ -236,11 +236,12 @@ impl WorkspaceFiles {
             if bytes.is_empty() {
                 return Err(format!("读取文档 {path} 失败：文档不能为空"));
             }
+            let matchedCacheKey = (bytes.len() as u64 == meta.size).then_some(cacheKey);
             return Ok(ReadPrepared::NeedsExtract {
                 path: path.to_owned(),
                 bytes,
                 format,
-                cacheKey: Some(cacheKey),
+                cacheKey: matchedCacheKey,
                 offset,
                 limit,
             });

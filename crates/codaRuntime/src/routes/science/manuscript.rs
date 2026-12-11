@@ -24,7 +24,7 @@ use coda_science::{
     manuscriptFormat::{
         DocVariant, ManuscriptEditMode, TrackChangeItem, decodeTextWithGbFallback,
         detectDocVariant, ensureOriginalBackup, exportManuscriptDocument,
-        extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
+        extractNativeEditableBytesToMarkdown,
         inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, parseDocxToMarkdown,
         parseRtfToMarkdown, sanitizeDownloadStem, saveNativeManuscriptBytes, tsvToMarkdown,
     },
@@ -143,11 +143,14 @@ pub(super) async fn extractManuscriptForView(
             DocVariant::Ole2Binary => {}
         }
 
-        let oleText =
-            match extractDocumentText(fileName, bytes.clone(), DocFormat::Doc, None).await {
-            Ok(extracted) if !extracted.trim().is_empty() => extracted,
-            Ok(_) | Err(_) => extractOle2DocFallback(&bytes).map_err(mapScienceError)?,
-        };
+        let oleText = extractDocumentText(fileName, bytes, DocFormat::Doc, None)
+            .await
+            .map_err(|e| {
+                TurnError::new(
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                    e.message,
+                )
+            })?;
         if oleText.trim().is_empty() {
             return Err(TurnError::new(
                 StatusCode::BAD_REQUEST,

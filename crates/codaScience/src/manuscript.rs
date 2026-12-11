@@ -7,7 +7,7 @@ use crate::{
     figures::computeUnifiedDiff,
     manuscriptFormat::{
         TrackChangeItem, decodeTextWithGbFallback, ensureOriginalBackup,
-        extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
+        extractNativeEditableBytesToMarkdown, extractOle2DocFallback, extractOle2DocFallbackAsync,
         inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, patchDocxWithMarkdown,
         parseDocxToMarkdown,
     },
@@ -238,6 +238,51 @@ pub(crate) fn readEditableManuscriptText(root: &Path, canonPath: &str) -> Scienc
         None => extractOle2DocFallback(&rawBytes)?,
     };
     Ok((md, rev))
+}
+
+/// 异步读取可编辑文稿：对真 OLE2 `.doc` 走异步隔离抽取并响应取消，避免在 Tokio 工作线程阻塞等待子进程。
+pub(crate) async fn readEditableManuscriptTextAsync(
+    root: &Path,
+    canonPath: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> ScienceResult<(String, String)> {
+    if cancel.is_cancelled() {
+        return Err(ScienceError::cancelled());
+    }
+    let rootOwned = root.to_path_buf();
+    let canonOwned = canonPath.to_owned();
+    enum Loaded {
+        Done(String, String),
+        NeedsOle2Doc(Vec<u8>, String),
+    }
+    let loaded: Loaded = tokio::task::spawn_blocking(move || -> ScienceResult<Loaded> {
+        let ext = Path::new(&canonOwned)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if isDirectTextManuscriptExtension(&ext) || canonOwned.starts_with("knowledge/") {
+            let rawBytes = readWorkspaceBytes(&rootOwned, &canonOwned, maxDocBytes)?;
+            let rev = sha256Hex(&rawBytes);
+            let decoded = decodeTextWithGbFallback(&rawBytes)?;
+            return Ok(Loaded::Done(decoded, rev));
+        }
+        let rawBytes = readWorkspaceBytes(&rootOwned, &canonOwned, maxManuscriptBinaryBytes)?;
+        let rev = sha256Hex(&rawBytes);
+        match extractNativeEditableBytesToMarkdown(&rawBytes, &ext)? {
+            Some(parsed) => Ok(Loaded::Done(parsed, rev)),
+            None => Ok(Loaded::NeedsOle2Doc(rawBytes, rev)),
+        }
+    })
+    .await
+    .map_err(|_| ScienceError::bad("读取文稿后台任务中断"))??;
+    match loaded {
+        Loaded::Done(md, rev) => Ok((md, rev)),
+        Loaded::NeedsOle2Doc(rawBytes, rev) => {
+            let md = extractOle2DocFallbackAsync(&rawBytes, Some(cancel)).await?;
+            Ok((md, rev))
+        }
+    }
 }
 
 pub(crate) fn canonicalRelativePath(relPath: &str) -> ScienceResult<String> {

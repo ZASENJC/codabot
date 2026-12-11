@@ -216,9 +216,14 @@ nodeTools.register({
   }),
   async execute({ path, mimeType, fileName }, { signal }) {
     signal?.throwIfAborted();
-    if (uploading.value || opening.value) throw new Error("文件处理中，请稍后重试");
-    const resolvedMime = mimeType ?? getDocumentMimeType(path);
-    if (!resolvedMime) throw new Error("暂不支持此文档格式，请提供有效文档路径或 mimeType");
+    if (uploading.value || opening.value || downloading.value) throw new Error("文件处理中，请稍后重试");
+    // 仅允许绑定 documentFormats.ts 列出的受支持文档扩展名，防止经伪造 mimeType 绑定非文档文件。
+    const resolvedMime = getDocumentMimeType(path);
+    if (!resolvedMime) throw new Error("暂不支持此文档格式，请提供受支持的文档路径");
+    if (mimeType && mimeType.split(";")[0]?.trim().toLowerCase() !== resolvedMime) {
+      const aliasMime = getDocumentMimeType("", mimeType);
+      if (aliasMime !== resolvedMime) throw new Error("提供的 mimeType 与文档扩展名不匹配");
+    }
     uploading.value = true;
     try {
       const workspaceFiles = files.getWorkspaceFiles();

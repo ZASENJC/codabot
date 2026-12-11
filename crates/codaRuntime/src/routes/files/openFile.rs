@@ -7,12 +7,13 @@ use super::{
 use serde_json::{Map, Value};
 use std::{fs, path::Path, process::Command};
 
-// 只把已知无宏文档和媒体交给系统关联程序；含宏文档（docm/xlsm/xlsb/pptm/ppsm）、快捷方式、脚本、无后缀及未知类型只能在文件夹中显示。
+// 只把已知无宏文档和媒体交给系统关联程序；旧版可携宏格式（doc/xls/ppt/pps/pot）、含宏 OOXML（docm/xlsm/xlsb/pptm/ppsm）、
+// 具备 OLE/DDE 外联风险的 rtf，以及快捷方式、脚本、无后缀与未知类型只能在文件夹中显示。
 const documentExtensions: &[&str] = &[
     "txt", "md", "markdown", "json", "csv", "tsv", "log", "pdf", "png", "jpg", "jpeg", "gif",
     "webp", "avif", "bmp", "tif", "tiff", "ico", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
-    "mp4", "m4v", "mov", "webm", "mkv", "avi", "srt", "vtt", "doc", "docx", "dotx", "xls", "xlsx",
-    "xltx", "ppt", "pps", "pot", "pptx", "ppsx", "potx", "odt", "ods", "odp", "rtf", "epub",
+    "mp4", "m4v", "mov", "webm", "mkv", "avi", "srt", "vtt", "docx", "dotx", "xlsx", "xltx",
+    "pptx", "ppsx", "potx", "odt", "ods", "odp", "epub",
 ];
 
 #[cfg(unix)]

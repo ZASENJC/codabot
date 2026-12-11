@@ -237,6 +237,20 @@ fn isZipContainerFormat(format: Format) -> bool {
 enum ZipCheckError {
     Encrypted,
     ResourceLimit,
+    PathTraversal,
+}
+
+fn isUnsafeZipEntryName(nameBytes: &[u8]) -> bool {
+    if nameBytes.contains(&0)
+        || nameBytes.starts_with(b"/")
+        || nameBytes.starts_with(b"\\")
+        || (nameBytes.len() >= 2 && nameBytes[0].is_ascii_alphabetic() && nameBytes[1] == b':')
+    {
+        return true;
+    }
+    nameBytes
+        .split(|&b| b == b'/' || b == b'\\')
+        .any(|seg| seg == b"..")
 }
 
 fn inspectZipBounds(data: &[u8]) -> Result<(), ZipCheckError> {
@@ -249,7 +263,8 @@ fn inspectZipBounds(data: &[u8]) -> Result<(), ZipCheckError> {
     let mut pos = cd.start;
     let mut totalUncompressed = 0u64;
     for _ in 0..cd.count {
-        if pos + 46 > cd.end || readLe32(data, pos) != Some(0x0201_4b50) {
+        if pos.checked_add(46).is_none_or(|v| v > cd.end) || readLe32(data, pos) != Some(0x0201_4b50)
+        {
             return Ok(());
         }
         let Some(flags) = readLe16(data, pos + 8) else {
@@ -271,15 +286,24 @@ fn inspectZipBounds(data: &[u8]) -> Result<(), ZipCheckError> {
         let Some(commentLen) = readLe16(data, pos + 32).map(usize::from) else {
             return Ok(());
         };
-        let Some(next) = pos
-            .checked_add(46)
-            .and_then(|v| v.checked_add(nameLen))
-            .and_then(|v| v.checked_add(extraLen))
+        let Some(nameStart) = pos.checked_add(46) else {
+            return Ok(());
+        };
+        let Some(nameEnd) = nameStart.checked_add(nameLen).filter(|&v| v <= cd.end) else {
+            return Ok(());
+        };
+        let Some(next) = nameEnd
+            .checked_add(extraLen)
             .and_then(|v| v.checked_add(commentLen))
             .filter(|&v| v <= cd.end)
         else {
             return Ok(());
         };
+        if let Some(nameBytes) = data.get(nameStart..nameEnd)
+            && isUnsafeZipEntryName(nameBytes)
+        {
+            return Err(ZipCheckError::PathTraversal);
+        }
 
         if uncompressed != u64::from(u32::MAX) {
             if uncompressed > maxZipEntryUncompressedBytes {
@@ -364,6 +388,13 @@ fn extractDocumentInWorker(
                     name,
                     "RESOURCE_LIMIT",
                     "文档超过解析器的安全资源限制",
+                ));
+            }
+            Err(ZipCheckError::PathTraversal) => {
+                return Err(DocError::docFailedCoded(
+                    name,
+                    "MALFORMED",
+                    "文档包含非法路径条目，已拒绝解析",
                 ));
             }
         }
@@ -758,6 +789,12 @@ pub(crate) async fn runWorkerOpAsync(
 ) -> Result<Vec<u8>, DocError> {
     let deadline = Instant::now() + extractTimeout;
     let _permit = acquirePermitAsync(name, cancel).await?;
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(DocError::cancelled());
+    }
+    if Instant::now() >= deadline {
+        return Err(timeoutError(name));
+    }
     let mut spawned = spawnWorkerProcess(op, auxTag, name, bytes)?;
 
     loop {
