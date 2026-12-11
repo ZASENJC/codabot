@@ -591,6 +591,138 @@ impl Shell for NativeShell {
     }
 }
 
+/// 正式版 Coda Bot 首次启动（`settings.deviceLink.autoStart` 尚未记录）时默认开启开机自动启动；
+/// 开发态、隔离测试、显式 `CODA_DATA_DIR` 覆盖、独立 App 与 macOS `AppTranslocation` 临时路径均跳过，
+/// 用户在应用内关闭（记录 `false`）或在系统设置手动停用（保留既有记录）后不再重新开启。
+fn ensureDefaultAutoStart(
+    settings: &SettingsStore,
+    spec: &autoStart::AutoStartSpec,
+    appProduct: &str,
+    isolatedVaultProfile: bool,
+) {
+    if cfg!(debug_assertions)
+        || spec.isDev
+        || spec.isSmoke
+        || isolatedVaultProfile
+        || appProduct != "bot"
+    {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| s.contains("/AppTranslocation/")))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let root = match settings.read() {
+        Ok(map) => map,
+        Err(err) => {
+            tracing::warn!("首次启动读取设置失败，跳过默认开启开机自启：{}", err.message);
+            return;
+        }
+    };
+    let deviceLink = root
+        .get("settings")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|s| s.get("deviceLink"))
+        .and_then(serde_json::Value::as_object);
+    if deviceLink
+        .and_then(|m| m.get("autoStart"))
+        .and_then(serde_json::Value::as_bool)
+        .is_some()
+    {
+        return;
+    }
+    let savedStartHidden = deviceLink
+        .and_then(|m| m.get("startHidden"))
+        .and_then(serde_json::Value::as_bool);
+    let prevPlatform = match autoStart::status(spec) {
+        Ok(state) => state,
+        Err(err) => {
+            tracing::warn!("首次启动读取开机自启状态失败，跳过默认开启：{err}");
+            return;
+        }
+    };
+    if !prevPlatform.supported {
+        return;
+    }
+    let nextStartHidden = savedStartHidden.unwrap_or(prevPlatform.startHidden);
+    // 即使系统已存在自启项，也同步刷新为当前安装路径与 nextStartHidden，避免迁移安装目录后残留失效路径。
+    match autoStart::apply(spec, true, nextStartHidden) {
+        Ok(applied) if applied.enabled => {}
+        Ok(_) => return,
+        Err(err) => {
+            tracing::warn!("首次启动默认开启开机自启失败：{err}");
+            return;
+        }
+    }
+    let writeResult = settings.updateIf(|map| {
+        if !map.get("settings").is_some_and(serde_json::Value::is_object) {
+            map.insert(
+                "settings".into(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+        let alreadySet = map
+            .get("settings")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|s| s.get("deviceLink"))
+            .and_then(serde_json::Value::as_object)
+            .and_then(|m| m.get("autoStart"))
+            .and_then(serde_json::Value::as_bool)
+            .is_some();
+        if alreadySet {
+            return Ok((false, false));
+        }
+        if let Some(settingsObj) = map
+            .get_mut("settings")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            settingsObj.insert(
+                "deviceLink".into(),
+                serde_json::json!({
+                    "autoStart": true,
+                    "startHidden": nextStartHidden,
+                }),
+            );
+        }
+        Ok((true, true))
+    });
+    match writeResult {
+        Ok(true) => {
+            if !prevPlatform.enabled {
+                tracing::info!("首次启动已默认开启开机自动启动");
+            }
+        }
+        Ok(false) => {
+            if !prevPlatform.enabled {
+                let _ = autoStart::apply(spec, false, prevPlatform.startHidden);
+            }
+        }
+        Err(err) => {
+            if !prevPlatform.enabled {
+                match autoStart::apply(spec, false, prevPlatform.startHidden) {
+                    Ok(_) => tracing::warn!(
+                        "保存默认开机自启配置失败，已回滚系统自启项：{}",
+                        err.message
+                    ),
+                    Err(rollbackErr) => tracing::warn!(
+                        "保存默认开机自启配置失败（{}），回滚系统自启项也失败：{rollbackErr}",
+                        err.message
+                    ),
+                }
+            } else {
+                tracing::warn!(
+                    "保存默认开机自启配置失败，保留既有系统自启项：{}",
+                    err.message
+                );
+            }
+        }
+    }
+}
+
 impl Native {
     pub fn start(
         app: &AppHandle,
@@ -850,6 +982,7 @@ impl Native {
             isDev: cfg!(debug_assertions),
             isSmoke: crate::desktop::isSmoke(),
         };
+        ensureDefaultAutoStart(&settings, &autoStartSpec, appProduct, isolatedVaultProfile);
         let shell: Arc<dyn Shell> = Arc::new(NativeShell {
             app: app.clone(),
             relay: relayAgent.clone(),
