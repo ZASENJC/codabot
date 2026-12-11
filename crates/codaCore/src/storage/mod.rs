@@ -786,7 +786,7 @@ impl ScopedFiles {
         self.allowWrite()?;
         let dir = descend(&self.dir, parents)?;
 
-        let mut file = openFile(&dir, name, true).map_err(|e| {
+        let mut file = openFileReadWriteExisting(&dir, name).map_err(|e| {
             if e.code() == "ENOENT" {
                 StorageError::Stale
             } else {
@@ -1257,6 +1257,21 @@ fn openFile(dir: &Dir, name: &str, append: bool) -> Result<File, StorageError> {
             o.read(true)
         },
     )?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    let multiLink = meta.nlink() != 1;
+    #[cfg(not(unix))]
+    let multiLink = meta.nlink() > 1;
+    if !meta.is_file() || isLink(&meta) || multiLink {
+        return Err(StorageError::Forbidden);
+    }
+    Ok(file)
+}
+
+fn openFileReadWriteExisting(dir: &Dir, name: &str) -> Result<File, StorageError> {
+    checkLeaf(dir, name)?;
+    let mut o = options();
+    let file = dir.open_with(name, o.read(true).write(true))?;
     let meta = file.metadata()?;
     #[cfg(unix)]
     let multiLink = meta.nlink() != 1;

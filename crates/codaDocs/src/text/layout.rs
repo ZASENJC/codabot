@@ -355,7 +355,9 @@ fn resolveFontForText(
 ) -> Option<FontDataRef> {
     let sample = text
         .chars()
-        .find(|c| !c.is_ascii_whitespace())
+        .find(|c| !c.is_ascii())
+        .or_else(|| base.sampleChar.filter(|c| !c.is_ascii()))
+        .or_else(|| text.chars().find(|c| !c.is_ascii_whitespace()))
         .or(base.sampleChar);
     let mut desc = base.clone();
     desc.sampleChar = sample;

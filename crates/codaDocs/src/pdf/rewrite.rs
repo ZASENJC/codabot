@@ -210,8 +210,20 @@ pub fn mergePdfDocuments(sources: &[MergePdfSource<'_>]) -> Result<Vec<u8>, DocE
 }
 
 fn loadAndDecryptForRewrite(bytes: &[u8], password: &str) -> Result<Document, DocError> {
-    let mut doc = Document::load_mem(bytes)
-        .map_err(|_| DocError::new(400, "MALFORMED", "PDF 文件结构无效，无法执行重写"))?;
+    let mut doc = Document::load_mem_with_options(
+        bytes,
+        lopdf::LoadOptions::with_password(password),
+    )
+    .map_err(|err| match err {
+        lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_) => {
+            if password.is_empty() {
+                DocError::encrypted("PDF 已加密，需要提供密码才能执行重写/提取/合并")
+            } else {
+                DocError::encrypted("PDF 密码不正确，无法执行重写/提取/合并")
+            }
+        }
+        _ => DocError::new(400, "MALFORMED", "PDF 文件结构无效，无法执行重写"),
+    })?;
     if doc.is_encrypted() {
         doc.decrypt(password).map_err(|_| {
             if password.is_empty() {

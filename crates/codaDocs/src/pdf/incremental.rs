@@ -56,10 +56,27 @@ impl Write for TailCaptureWriter {
     }
 }
 
-/// 加载并解密源 PDF（加密 PDF 若 `lopdf` 无法支持增量重加密，返回 `409 LOSSY_ROUNDTRIP_BLOCKED`）。
+/// 加载并解密源 PDF（使用 `LoadOptions::with_password` 正确解包加密 `/ObjStm`；加密 PDF 若 `lopdf` 无法支持增量重加密，返回 `409 LOSSY_ROUNDTRIP_BLOCKED`）。
 pub fn loadLopdfForIncremental(baseBytes: &[u8], password: &str) -> Result<Document, DocError> {
-    let mut doc = Document::load_mem(baseBytes)
-        .map_err(|_| DocError::new(400, "MALFORMED", "PDF 文件结构无法加载，不能执行增量编辑"))?;
+    let mut doc = Document::load_mem_with_options(
+        baseBytes,
+        lopdf::LoadOptions::with_password(password),
+    )
+    .map_err(|err| match err {
+        lopdf::Error::InvalidPassword
+        | lopdf::Error::Decryption(_)
+        | lopdf::Error::Unimplemented(_) => DocError::new(
+            409,
+            "LOSSY_ROUNDTRIP_BLOCKED",
+            "当前加密 PDF 暂不支持保留原加密增量写回，请确认后另存为未加密副本",
+        )
+        .withData(json!({
+            "reason": "ENCRYPTED_INCREMENTAL_UNSUPPORTED",
+            "suggestSaveAsUnencrypted": true,
+            "blockers": ["加密 PDF 增量重加密不受当前安全处理器支持，需另存为未加密副本"]
+        })),
+        _ => DocError::new(400, "MALFORMED", "PDF 文件结构无法加载，不能执行增量编辑"),
+    })?;
     if doc.is_encrypted() {
         let decryptRes = doc.decrypt(password);
         if decryptRes.is_err() {
@@ -74,23 +91,20 @@ pub fn loadLopdfForIncremental(baseBytes: &[u8], password: &str) -> Result<Docum
                 "blockers": ["加密 PDF 增量重加密不受当前安全处理器支持，需另存为未加密副本"]
             })));
         }
-        if doc
-            .encryption_state
-            .as_ref()
-            .and_then(|s| s.encrypt_object_id())
-            .is_none()
-        {
-            return Err(DocError::new(
-                409,
-                "LOSSY_ROUNDTRIP_BLOCKED",
-                "当前加密 PDF 缺少 /Encrypt 间接对象引用，无法保留原加密增量保存，请确认另存为未加密副本",
-            )
-            .withData(json!({
-                "reason": "ENCRYPTED_INCREMENTAL_UNSUPPORTED",
-                "suggestSaveAsUnencrypted": true,
-                "blockers": ["加密 PDF 缺少 /Encrypt 间接对象引用，需另存为未加密副本"]
-            })));
-        }
+    }
+    if let Some(ref encState) = doc.encryption_state
+        && encState.encrypt_object_id().is_none()
+    {
+        return Err(DocError::new(
+            409,
+            "LOSSY_ROUNDTRIP_BLOCKED",
+            "当前加密 PDF 缺少 /Encrypt 间接对象引用，无法保留原加密增量保存，请确认另存为未加密副本",
+        )
+        .withData(json!({
+            "reason": "ENCRYPTED_INCREMENTAL_UNSUPPORTED",
+            "suggestSaveAsUnencrypted": true,
+            "blockers": ["加密 PDF 缺少 /Encrypt 间接对象引用，需另存为未加密副本"]
+        })));
     }
     Ok(doc)
 }

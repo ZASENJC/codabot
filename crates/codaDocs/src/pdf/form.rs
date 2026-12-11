@@ -308,7 +308,6 @@ pub fn applyFormFillToIncremental(
     let pageIds = collectCurrentPageIds(inc)?;
     let fieldIndex = indexLopdfFormFields(inc, rootId, acroFormId);
     let mut affected = Vec::new();
-    let mut touchedFieldIds: Vec<ObjectId> = Vec::new();
 
     for item in items {
         let Some(entry) = findFieldEntry(&fieldIndex, &item.fieldId) else {
@@ -399,23 +398,15 @@ pub fn applyFormFillToIncremental(
             PdfFormFieldKind::Button | PdfFormFieldKind::Signature => {}
         }
 
-        touchedFieldIds.push(entry.fieldObjId);
         affected.push(format!("field:{}", entry.fieldId));
     }
 
-    // 拍平：将全部受影响（若 items 为空则为全部非签名字段）的控件外观流画进页面内容流，并从页面 /Annots 与 /AcroForm /Fields 移除
+    // 拍平：将全部非签名、非纯按钮控件外观流画进页面内容流，并从页面 /Annots 与 /AcroForm /Fields 移除
     if flatten {
-        let flattenEntries: Vec<&IndexedFormField> = if touchedFieldIds.is_empty() {
-            fieldIndex
-                .iter()
-                .filter(|f| f.kind != PdfFormFieldKind::Signature && f.kind != PdfFormFieldKind::Button)
-                .collect()
-        } else {
-            fieldIndex
-                .iter()
-                .filter(|f| touchedFieldIds.contains(&f.fieldObjId))
-                .collect()
-        };
+        let flattenEntries: Vec<&IndexedFormField> = fieldIndex
+            .iter()
+            .filter(|f| f.kind != PdfFormFieldKind::Signature && f.kind != PdfFormFieldKind::Button)
+            .collect();
 
         let mut removedWidgets: HashSet<ObjectId> = HashSet::new();
         let mut removedFields: HashSet<ObjectId> = HashSet::new();
