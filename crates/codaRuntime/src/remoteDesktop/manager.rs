@@ -22,7 +22,7 @@ use crate::{
         },
         workerClient::{
             HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
-            fallbackProbeResult, isHostPlatformSupported, runProbe,
+            runProbe,
         },
     },
     routes::Shell,
@@ -537,7 +537,7 @@ impl ManagerState {
 }
 
 struct ProbeCache {
-    result: Option<ProbeResult>,
+    result: Option<(Instant, ProbeResult)>,
 }
 
 struct OnDrop<F: FnOnce()>(Option<F>);
@@ -635,12 +635,13 @@ impl RemoteDesktopManager {
 
     async fn getProbe(&self, forceRefresh: bool) -> ProbeResult {
         if !forceRefresh
-            && let Some(cached) = self.probeCache.lock().result.clone()
+            && let Some((at, cached)) = &self.probeCache.lock().result
+            && (cfg!(windows) || at.elapsed() < Duration::from_secs(15))
         {
-            return cached;
+            return cached.clone();
         }
         let fresh = runProbe().await;
-        self.probeCache.lock().result = Some(fresh.clone());
+        self.probeCache.lock().result = Some((Instant::now(), fresh.clone()));
         fresh
     }
 
@@ -662,12 +663,8 @@ impl RemoteDesktopManager {
     pub async fn status(&self, refreshProbe: bool) -> RemoteDesktopStatus {
         self.expirePendingIfNeeded();
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let mut hostFingerprint = None;
         let mut identityNote = None;
@@ -720,11 +717,6 @@ impl RemoteDesktopManager {
         if !settings.enabled {
             return Err(ManagerError::forbidden("宿主机未开启远程控制"));
         }
-        if !isHostPlatformSupported() {
-            return Err(ManagerError::unavailable(
-                "当前阶段仅支持 Windows 宿主机桌面远程控制",
-            ));
-        }
 
         let offerSdp = request.offerSdp;
         if offerSdp.trim().is_empty() || offerSdp.len() > maxOfferSdpBytes {
@@ -758,6 +750,16 @@ impl RemoteDesktopManager {
             {
                 return Err(ManagerError::conflict(
                     "宿主机正等待另一台设备确认，请稍后再试",
+                ));
+            }
+        }
+
+        // 在限频之后复核可变的系统权限，不让过期的探测结果放行新会话。
+        if !cfg!(windows) {
+            let probe = self.getProbe(true).await;
+            if !probe.supported || (request.mode == SessionMode::Control && !probe.controlSupported) {
+                return Err(ManagerError::unavailable(
+                    probe.platformNote.unwrap_or_else(|| "当前桌面不支持请求的远控模式".into()),
                 ));
             }
         }
@@ -2302,12 +2304,8 @@ impl RemoteDesktopManager {
         self.expirePendingIfNeeded();
 
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let (hostFingerprint, hostIdentityError) = if settings.enabled {
             match self.loadHostFingerprint().await {

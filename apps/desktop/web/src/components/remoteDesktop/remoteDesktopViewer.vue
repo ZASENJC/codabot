@@ -16,10 +16,10 @@
           </span>
           <h2 class="stateTitle">在系统浏览器中查看远程桌面</h2>
           <p class="stateDesc">
-            Linux 桌面内置 WebView（WebKitGTK）对 WebRTC 编解码与抖动缓冲支持不一，为保证低延迟与画面稳定，请使用系统浏览器打开接力页面查看远程桌面。
+            在系统浏览器登录同一账号，打开「接力」并选择「{{ target.hostName }}」，进入后点击「远程桌面」。
           </p>
           <div class="stateActions">
-            <actionButton variant="ink" size="large" compactTouch @click="openInSystemBrowser">
+            <actionButton variant="ink" size="large" compactTouch @click="openBrowserRelay">
               <icon-external-link :size="18" aria-hidden="true" />
               <span>在系统浏览器中打开</span>
             </actionButton>
@@ -84,22 +84,20 @@
                 </tooltipHint>
 
                 <div v-if="quickMenuOpen" class="toolbarMenu" role="menu" aria-label="常用系统快捷键">
-                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['MetaLeft'])">
-                    <span>开始菜单（Win）</span>
-                  </button>
-                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['AltLeft', 'Tab'])">
-                    <span>切换窗口（Alt + Tab）</span>
-                  </button>
-                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['ControlLeft', 'ShiftLeft', 'Escape'])">
-                    <span>任务管理器（Ctrl + Shift + Esc）</span>
-                  </button>
-                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['MetaLeft', 'KeyD'])">
-                    <span>显示桌面（Win + D）</span>
+                  <button
+                    v-for="shortcut in hostShortcuts"
+                    :key="shortcut.label"
+                    type="button"
+                    class="toolbarMenuItem"
+                    role="menuitem"
+                    @click="triggerShortcut(shortcut.codes)"
+                  >
+                    <span>{{ shortcut.label }}</span>
                   </button>
                   <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerReleaseAll">
                     <span>释放全部按下键（防卡键）</span>
                   </button>
-                  <p class="toolbarMenuHint">普通权限宿主机无法向管理员权限窗口及 UAC/锁屏桌面注入输入。</p>
+                  <p v-if="hostPlatform === 'windows'" class="toolbarMenuHint">普通权限宿主机无法向管理员权限窗口及 UAC/锁屏桌面注入输入。</p>
                 </div>
               </div>
 
@@ -130,7 +128,8 @@
                       <span>发送</span>
                     </actionButton>
                   </div>
-                  <p class="toolbarMenuHint">逐段以 Unicode 输入宿主机当前焦点窗口，适合中文输入法上屏与粘贴文本。</p>
+                  <p v-if="hostPlatform === 'linux'" class="toolbarMenuHint">仅支持宿主机当前键盘布局可直接输入的字符。中文请使用宿主机输入法。</p>
+                  <p v-else class="toolbarMenuHint">逐段以 Unicode 输入宿主机当前焦点窗口，适合中文输入法上屏与粘贴文本。</p>
                 </div>
               </div>
 
@@ -501,6 +500,7 @@ import {
 import { createRemoteInput } from "./remoteInput";
 import {
   closeRemoteDesktopViewer,
+  openBrowserRelay,
   remoteDesktopViewerTarget,
   resolveAuthoritativeHostKey,
   updateRemoteDesktopViewerHostKey,
@@ -738,6 +738,31 @@ const confirmRemainingSeconds = computed(() => {
 const modeDisplayLabel = computed(() => {
   if (hostPausedControl.value) return "宿主机已暂停控制";
   return formatSessionModeLabel(sessionMode.value);
+});
+
+const hostPlatform = ref("windows");
+const hostShortcuts = computed(() => {
+  if (hostPlatform.value === "macos") {
+    return [
+      { label: "切换应用（⌘ + Tab）", codes: ["MetaLeft", "Tab"] },
+      { label: "聚焦搜索（⌘ + 空格）", codes: ["MetaLeft", "Space"] },
+      { label: "访达搜索（⌥ + ⌘ + 空格）", codes: ["AltLeft", "MetaLeft", "Space"] },
+    ];
+  }
+  const switchWindow = { label: "切换窗口（Alt + Tab）", codes: ["AltLeft", "Tab"] };
+  if (hostPlatform.value === "linux") {
+    return [
+      { label: "Super 键", codes: ["MetaLeft"] },
+      switchWindow,
+      { label: "显示桌面（Super + D）", codes: ["MetaLeft", "KeyD"] },
+    ];
+  }
+  return [
+    { label: "开始菜单（Win）", codes: ["MetaLeft"] },
+    switchWindow,
+    { label: "任务管理器（Ctrl + Shift + Esc）", codes: ["ControlLeft", "ShiftLeft", "Escape"] },
+    { label: "显示桌面（Win + D）", codes: ["MetaLeft", "KeyD"] },
+  ];
 });
 
 const modeSwitchHint = computed(() => {
@@ -1978,6 +2003,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       return;
     }
 
+    hostPlatform.value = status.capabilities.platform ?? "windows";
     const statusHostDeviceId = status.hostDeviceId?.trim() || "";
     if (!statusHostDeviceId) {
       failSession(
@@ -2228,7 +2254,9 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     }
     localViewerFingerprint.value = viewerFp;
 
-    const requestedMode: SessionMode = target.value.initialMode ?? "control";
+    const viewOnly = status.capabilities.controlSupported === false;
+    const requestedMode: SessionMode = viewOnly ? "viewOnly" : (target.value.initialMode ?? "control");
+    if (viewOnly && status.platformNote) toast.info(status.platformNote);
     const created = await createRemoteDesktopSession(
       {
         offerSdp: offer.sdp,
@@ -2458,26 +2486,6 @@ function requestKeyframe() {
     return;
   }
   toast.info("已请求关键帧刷新");
-}
-
-function buildSystemBrowserFallbackUrl(): string {
-  const explicitUrl = target.value.fallbackBrowserUrl?.trim();
-  if (explicitUrl && explicitUrl !== window.location.href) {
-    return explicitUrl;
-  }
-  try {
-    const parsed = new URL(window.location.href);
-    parsed.searchParams.delete("remoteDesktop");
-    parsed.hash = "#/remoteDesktop";
-    return parsed.toString();
-  } catch {
-    return `${window.location.origin}${window.location.pathname}${window.location.search}#/remoteDesktop`;
-  }
-}
-
-function openInSystemBrowser() {
-  const url = buildSystemBrowserFallbackUrl();
-  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 function retryConnection() {

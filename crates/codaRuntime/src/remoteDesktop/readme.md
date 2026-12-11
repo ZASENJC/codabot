@@ -20,6 +20,10 @@
 - **本机管理路由（12 条）**：`GET` / `POST /settings`、`GET /settings/events`、`POST /settings/confirm`、`POST /settings/disconnect`、`POST /settings/trusted/revoke`、`POST /settings/audit/clear`、`POST /settings/identity/rotate`、`POST /settings/turn`、`POST /settings/turn/test`、`POST /settings/pin`、`POST /settings/mode`。全部登记于 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，并一律再过 `guard::strictLocalWith` 严格本机守卫。
 - **两条 NDJSON 事件流**：`GET /sessions/:id/events`（单会话单流，新订阅立即替换旧流）与 `GET /settings/events`（宿主机多订阅广播，初始推送全量快照）均携带 `Cache-Control: no-store, no-transform` 与 `X-Accel-Buffering: no`，空闲每 20 秒输出 `{"type":"heartbeat"}\n` 心跳帧。
 
+## 平台探测
+
+状态与本机设置共用 `getProbe()`。查看器读取 `capabilities.platform` 和 `controlSupported`。工作进程沿用环境变量白名单，Unix 额外保留 `XAUTHORITY`、`XDG_SESSION_TYPE` 用于连接 X11 和识别 Wayland。接口语义和权限见[设计 §8](../../../../docs/remoteDesktopDesign.md)。
+
 ## 与媒体面的边界
 
 采集、视频编码、WebRTC 与输入等媒体面能力位于独立 crate `crates/codaRemoteDesktop`，由桌面外壳 `coda-desktop` 仅在非移动目标 `product-bot` 下链接并以隐藏参数工作进程运行，重依赖不进入 `coda-runtime`。

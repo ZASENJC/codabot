@@ -97,6 +97,7 @@ impl From<DisplayDescriptor> for DisplayWire {
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
     pub supported: bool,
+    pub controlSupported: bool,
     pub hardwareH264: bool,
     pub encoderName: Option<String>,
     pub displays: Vec<DisplayWire>,

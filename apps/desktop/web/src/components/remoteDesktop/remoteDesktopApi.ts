@@ -66,6 +66,8 @@ export type DisplayInfo = {
 export type HostCapabilities = {
   codecs: string[];
   hardwareEncode: boolean;
+  controlSupported?: boolean;
+  platform?: string;
   windowCapture: boolean;
   audio: boolean;
   displays: DisplayInfo[];
@@ -717,8 +719,9 @@ export function subscribeSessionEvents(
 // 宿主机本机管理接口
 // ---------------------------------------------------------------------------
 
-export function fetchRemoteDesktopSettings(signal?: AbortSignal): Promise<RemoteDesktopSettingsView> {
-  return requestJson<RemoteDesktopSettingsView>("/api/remoteDesktop/settings", {
+export function fetchRemoteDesktopSettings(signal?: AbortSignal, refresh = false): Promise<RemoteDesktopSettingsView> {
+  const url = refresh ? "/api/remoteDesktop/settings?refresh=1" : "/api/remoteDesktop/settings";
+  return requestJson<RemoteDesktopSettingsView>(url, {
     method: "GET",
     headers: hostHeaders(false),
     signal,

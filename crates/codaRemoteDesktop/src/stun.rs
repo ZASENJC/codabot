@@ -225,7 +225,7 @@ fn buildBindingRequest(txId: &[u8; 12]) -> [u8; stunHeaderBytes] {
 
 fn parseBindingResponseAddr(data: &[u8], txId: &[u8; 12]) -> Option<SocketAddr> {
     let declaredLen = u16::from_be_bytes([data[2], data[3]]) as usize;
-    if declaredLen % 4 != 0 {
+    if !declaredLen.is_multiple_of(4) {
         return None;
     }
     let bodyEnd = stunHeaderBytes.checked_add(declaredLen)?;

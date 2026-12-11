@@ -1,6 +1,8 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
 > [远控媒体与显示器升级](./remoteDesktopMediaDesign.md) 规划中，细化 RD3 与 RD5 的平台实现、接口和验收。
+> 2026-12-12 跨平台进展：macOS 与 Linux X11 被控端已接入，权限、协议和验收范围见 §8。媒体 crate 已做 macOS arm64 与 Linux x64 交叉检查，尚未完成跨系统双机实测。
+>
 > 状态（2026-12-11）：RD1a（无窗常驻、开机自启、唤醒重连）与 RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`；RD1c-1 虚拟指针（光标分离，§10.2）经 PR #85 合入 `dev`，Windows DXGI 单屏已实机验收；RD1c（Windows 键鼠控制与无人值守 PIN，§10.1）与 RD2a（STUN 反射候选、自建 TURN 连接串、确认后按需下发凭据与 `deploy/selfHostedTurn/` 模板，§4.4）及 `dev` 审查安全/稳定性修复已合入 `dev`，尚待 Windows 跨网与高 DPI 物理实机验收。待验收：RD1b 在纯局域网硬件编码环境复测 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复；RD1c-1 的高 DPI 大指针、物理多屏、GDI 回退、新旧版本互通与审查修复部分待 Windows 实机补验；RD1c 键鼠注入/UIPI 提示/无人值守 PIN 与锁定及 RD2a 自建 coturn 跨网穿透待物理双机与腾讯云实机验收。RD2c（官方有限中转节点，§4.6、`RD-D19`）待 §11 B10 拍板后开工。RD1c / RD2a 跨网实测期间的修复复核、发版前待办与实机验收清单见 §13。决策 `RD-D1`～`RD-D19` 已定稿（§2、§11）。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
@@ -18,7 +20,7 @@
 
 | 角色 | 平台 | 说明 |
 | --- | --- | --- |
-| **被控端（宿主机）** | 桌面版 Coda Bot：Windows x64、macOS arm64 首发；Linux x64（先 X11 后 Wayland）后续 | 采集、编码、输入注入都在宿主机本机完成 |
+| **被控端（宿主机）** | 桌面版 Coda Bot：Windows x64、macOS arm64、Linux x64（X11），Wayland 后续接入 | 采集、编码、输入注入都在宿主机本机完成 |
 | **查看端（控制端）** | 桌面版 Coda Bot（三平台）、Android App、iOS 轻客户端、线上 Web 浏览器接力 | 解码与渲染用各端 WebView / 浏览器内置的 WebRTC，不另写解码器 |
 
 Android 与 iOS **只做查看端**：Android 宿主固定为 `Platform::Phone` + `chatOnly`，不执行工具；移动系统也不允许常规应用被全局远控（采集需 MediaProjection 逐次授权，注入需无障碍服务且受商店政策限制）。
@@ -415,7 +417,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | --- | --- | --- | --- | --- |
 | Windows | DXGI Desktop Duplication（输出 GPU 纹理，只在画面变化时出帧）；混合显卡笔记本上不可用时回退 Windows.Graphics.Capture | Windows.Graphics.Capture（Windows 11 可去掉黄色边框） | 脏矩形 + 移动矩形 | 形状与位置单独获取，不合成进画面 |
 | macOS | ScreenCaptureKit `SCStream`（macOS 12.3+） | 同上，按窗口过滤 | 帧状态（idle / complete）+ 脏矩形 | 关闭画面内光标，形状获取方式待实测；不可行时回退为合成进画面 |
-| Linux X11 | XShm + XDamage | XComposite | XDamage 区域 | XFixes |
+| Linux X11 | XGetImage + XDamage（后续优化 XShm） | XComposite | XDamage 通知 | XFixes |
 | Linux Wayland | xdg-desktop-portal ScreenCast + PipeWire（DMA-BUF） | 在 portal 里选择窗口 | PipeWire damage | portal 光标元数据模式 |
 
 ### 5.4 编码
@@ -423,7 +425,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 - **零拷贝优先**：GPU 纹理直接进硬件编码器，色彩转换（BGRA → NV12）在 GPU 上完成，任何环节不支持时回退 CPU 路径。
   - Windows：D3D11 视频处理器 + Media Foundation 硬件 H.264 编码器；NVENC / AMF / QSV 都经 MFT 统一接入，后续可按需直连厂商 SDK。
   - macOS：IOSurface → VideoToolbox，开启低延迟码控。
-  - Linux：DMA-BUF → VA-API。
+  - Linux X11 当前由 OpenH264 软件编码，后续优化 DMA-BUF → VA-API。
 - **编码器协商**：建连时取宿主机编码能力（来自 `RD-D10` 的探测缓存）与查看端 `RTCRtpReceiver.getCapabilities()` 的交集，优先级如下：
   1. 硬件 H.264（默认）；
   2. HEVC / AV1（双方都有硬件支持时）；
@@ -468,7 +470,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
 - **按需运行**：没有会话时工作进程不运行；会话结束立即释放 GPU 编码器与采集句柄。
 - **崩溃隔离**：工作进程崩溃时会话报错，宿主机与接力不受影响，查看端可一键重连。同一编码器连续失败时，自动降到下一档编码器，并记入能力缓存。工作进程内的采集编码线程意外 panic 时由 `catch_unwind` 捕获，以 `capture_internal_error` 结束会话（不会自动重建管线，是否自愈见 §13.5），不会出现画面停住却不报错的情况；panic 信息经工作进程 stderr 进入诊断日志。
-- **防休眠**：会话期间阻止宿主机休眠与息屏（Windows `SetThreadExecutionState`、macOS IOPMAssertion、Linux systemd-inhibit）。
+- **防休眠**：会话期间阻止宿主机休眠与息屏（Windows `SetThreadExecutionState`、macOS IOPMAssertion、Linux X11 当前仅在支持时挂起 XScreenSaver，系统休眠抑制待接入）。
 
 ---
 
@@ -599,14 +601,22 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
 ## 8. 平台支持矩阵
 
+**被控端接入与验收（2026-12-12）**
+
+- `GET /api/remoteDesktop/status` 与本机设置视图的 `supported` 取自工作进程探测。`capabilities.platform` 取 `windows`、`macos` 或 `linux`，用于选择被控端快捷键。`capabilities.controlSupported` 表示系统是否具备键鼠输入能力，授权仍须经过指纹、本机确认或适用的 PIN 门禁。新查看器遇到缺少输入权限的宿主机只申请 `viewOnly`。旧 Windows 宿主机未提供新增字段时保留原行为。macOS 和 Linux 探测缓存 15 秒，打开本机设置、显式刷新及创建会话时重新检查。
+- macOS 按桌面应用最低版本 13.0 适配。在“系统设置 → 隐私与安全性”中为 Coda Bot 授予屏幕录制权限，重启应用。需要控制时再授予辅助功能权限。探测不弹出授权框。ScreenCaptureKit 合成光标，原生像素缓冲交给 VideoToolbox，编码忙时只保留最新一帧。Retina 画面用像素，鼠标位置用显示器逻辑点。
+- Linux 需要登录 X11 图形会话，使用 XRandR 1.5、XDamage、XFixes 和 32 位存储的 RGB 真彩色画面。XTEST 缺失时仅能查看。软件编码上限 30 fps，超出 3840 × 2160 或对应竖屏范围按比例缩小。物理按键按 Xorg evdev 映射，文本仅支持当前布局普通层和 Shift 层可表示的字符。Wayland 和 XWayland 不提供被控端，桌面登录时可选择 Xorg。Linux 查看端用系统浏览器打开构建时配置的线上 Web 首页，用同一账号登录，选择接力设备后点击「远程桌面」。
+- 采集线程与 WebRTC 发送端共用本次采集的显示器信息。首个关键帧交给 WebRTC 后再报告就绪，输入还要求控制通道已就绪。重建时立即停用旧帧和输入坐标，释放已按下的键，成功发出新关键帧后恢复。仅有效帧清除连续采集失败计数。
+- 待实机验收：三端互连、仅查看与控制切换、权限撤销、断线释放按键、多屏变更、Retina 和缩放坐标、静止后首帧与光标同步。Linux 还要核对缺少 XTEST 和 Wayland 的提示，以及不同桌面环境的快捷键。macOS 需在签名应用上复测授权保持。
+
 **被控端**（单元格为计划落地阶段）：
 
 | 能力 | Windows | macOS | Linux X11 | Linux Wayland |
 | --- | --- | --- | --- | --- |
-| 全屏采集 | RD1b（DXGI） | RD1d（ScreenCaptureKit） | RD5（XShm） | RD5（portal，首次弹窗授权，可保存授权令牌免复弹） |
+| 全屏采集 | RD1b（DXGI） | RD1d（ScreenCaptureKit） | XGetImage（已接入），XShm 待优化 | RD5（portal，首次弹窗授权，可保存授权令牌免复弹） |
 | 单窗口采集 | RD3（WGC） | RD3 | RD5 | RD5 |
 | 硬件编码 | RD1b（Media Foundation） | RD1d（VideoToolbox） | RD5（VA-API） | RD5（VA-API） |
-| 键鼠注入 | RD1c（`SendInput`） | RD1d（`CGEvent`，需辅助功能授权） | RD5（XTest） | RD5（portal / libei） |
+| 键鼠注入 | RD1c（`SendInput`） | RD1d（`CGEvent`，需辅助功能授权） | XTEST（已接入） | RD5（portal / libei） |
 | 管理员窗口输入（UIPI） | 不支持：拿不到 `uiAccess`（§7.3），RD5 服务模式再议 | 不涉及 | 不涉及 | 不涉及 |
 | UAC / 锁屏 / 登录界面 | RD5 可选服务模式 | 不做 | 不做 | 不做 |
 
@@ -636,8 +646,10 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | --- | --- | --- |
 | WebRTC（宿主机） | `str0m` | MIT / Apache-2.0 |
 | Windows 采集、编码、注入 | `windows`（DXGI、Windows.Graphics.Capture、Media Foundation、`SendInput`） | MIT / Apache-2.0 |
-| macOS 采集、编码、注入 | `objc2` 系列绑定（ScreenCaptureKit、VideoToolbox）、`core-graphics` | 引入时核验 |
-| Linux 采集与注入 | `x11rb`、`ashpd`、`pipewire` | 引入时核验 |
+| macOS 采集、编码、注入 | `objc2` 系列绑定（ScreenCaptureKit、VideoToolbox）、`core-graphics`、`block2`、`dispatch2` | MIT 或 Apache-2.0 等，按各包清单 |
+| Linux X11 采集与注入 | `x11rb` | MIT / Apache-2.0 |
+| Linux X11 H.264 | `openh264`、`openh264-sys2`（源码编译，构建环境需要 C++ 编译器） | BSD-2-Clause |
+| Wayland 候选 | `ashpd`、`pipewire` | 引入时核验 |
 | 软件编码兜底 | libvpx（VP9） | BSD-3-Clause |
 | 音频 | libopus | BSD-3-Clause |
 | 剪贴板 | `arboard` | MIT / Apache-2.0 |
@@ -663,13 +675,13 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | **RD1a：常驻**（已合入） | • 无窗（仅托盘）启动、三平台开机自启；<br>• 睡眠唤醒与网络变化时即刻触发 `RelayAgent` 重连。<br>不含任何远控代码，对现有接力本身有价值 | • 宿主机休眠唤醒后 10 s 内恢复接力在线；<br>• 无窗启动后接力照常可用 |
 | **RD1b：Windows 局域网仅查看**（已合入，指标待复测） | • 控制面：`/api/remoteDesktop/*` 会话、`pending` 确认与事件流（20 秒心跳，`control` 通道连通后关闭）、查看端候选提交、守卫登记、宿主机本机确认与提示条、双向指纹固定（`RD-D15`：查看端证书指纹信任 + 宿主机持久证书与查看端记住宿主机指纹）、两端指纹派生短码与审计；<br>• 构建：`coda-runtime` 的 `remoteDesktop` feature 与 `lib.rs` 门控、`coda-remote-desktop` 登记为非移动目标的可选依赖（`RD-D16`、§3.3）；<br>• 媒体面：工作进程；DXGI 全屏采集 + 硬件 H.264 + WebRTC 局域网直连（光标合成进画面）；宿主机通知经 `control` 通道下发；<br>• 查看端：Windows 桌面与浏览器，统计浮层；<br>• 实测：各端证书持久化、`str0m` 注入持久证书与读取远端指纹、abs-capture-time 支持 | • 局域网 1080p60 端到端 P50 ≤ 80 ms（拍屏计时法，§5.1）；<br>• 静止 0 fps；<br>• 工作进程崩溃不影响宿主；<br>• 配对设备访问 `/api/remoteDesktop/*` 返回 `403`；<br>• 未确认或任一端指纹不符时不推流；<br>• 经云端中继确认等待超过 120 s 不出现 `504`，事件流不断开；<br>• `control` 通道连通后中继上不残留该会话的 HTTP 流；<br>• Android 目标不引入媒体 crate（`cargo tree -p coda-desktop --target aarch64-linux-android -i coda-remote-desktop` 无匹配，`cargo check -p coda-desktop --target aarch64-linux-android` 通过）；独立 App 构建档同样不含 |
 | **RD1c：Windows 键鼠控制**（代码已实现，待实机验收） | • 物理按键与鼠标注入、仅查看 / 控制切换；<br>• 光标分离（RD1c-1 虚拟指针，已合入，见 §10.2）；<br>• 防卡键（断开时释放全部按键）；<br>• 无人值守（双向固定的信任设备 + 6–8 位 PIN，挑战应答、5 次锁 15 分钟、累计 10 次须本机解锁、信任默认 30 天） | • 能在查看端完成登录验证、系统弹窗等操作；<br>• 静止桌面移动鼠标时宿主机编码帧率保持 0，虚拟指针跨缩放/滚动/多屏对位准确且新旧版本互通（RD1c-1，§10.2.4）；<br>• 断开后宿主机无残留按下的键；<br>• PIN 不出现在任何经中继的请求里；<br>• 伪造宿主机指纹（模拟假宿主机 / 篡改 SDP）时查看端拒绝且不发送任何 PIN 派生值；<br>• 锁定与本机解锁按参数生效并记入审计 |
-| **RD1d：macOS 被控端** | • ScreenCaptureKit + VideoToolbox + `CGEvent`；<br>• 屏幕录制与辅助功能授权引导与状态检测 | • 达到 RD1b、RD1c 同等验收；<br>• 正式签名版升级后授权保持；<br>• 记录 macOS 15 授权复核的实测周期 |
+| **RD1d：macOS 被控端**（已接入，待实机验收） | • ScreenCaptureKit + VideoToolbox + `CGEvent`；<br>• 屏幕录制与辅助功能授权引导与状态检测 | • 达到 RD1b、RD1c 同等验收；<br>• 正式签名版升级后授权保持；<br>• 记录 macOS 15 授权复核的实测周期 |
 | **RD2a：跨网（查看端中转）**（代码已实现，待跨网实机验收） | • 方案 A：媒体工作进程 STUN 反射候选与打洞直连（默认内置可关闭的公共 STUN，设置页写明暴露公网 IP 并可一键关闭）；<br>• 方案 B：连接串解析、钥匙串与凭据句柄、会话级短期凭据与确认后按需申请（`POST …/sessions/{id}/relay`，§4.4.3）、查看端直连超时回退中转的 ICE restart、本机连通性测试（§4.4.5）、部署模板与一键脚本（§4.4.6）；<br>• 媒体路径按候选类型判定（`MediaPath` 补 `OfficialRelay`）与中转流量统计；<br>• 设置三层与失败引导（`RD-D17`）；<br>• 选路策略与 ICE restart；<br>• 带宽估计与抗丢包；<br>• Android / iOS 查看端 | • 家宽 ↔ 4G 经直连或自建中转可用；<br>• 被控端在对称 NAT 后、查看端在封 UDP 的网络（走 TCP）时，经自建中转可用；<br>• 按 §4.4.6 在腾讯云部署时，从拿到服务器到连接成功只需「运行脚本 + 粘贴连接串」两步；<br>• 连通性测试能区分密钥错误、端口不通、缺 `external-ip`；<br>• Wi-Fi ↔ 蜂窝切换 ≤ 3 s 恢复；<br>• 5% 丢包不花屏；<br>• 中继、设置文件与日志里没有共享密钥；<br>• `status` 与待确认阶段的响应不含任何 TURN 凭据，直连成功的会话不申请中转；<br>• 服务器按模板拒绝向内网与 `169.254.0.0/16` 中转 |
 | **RD2b：宿主机中转（按需）** | • 媒体工作进程内置 TURN 客户端（UDP / TCP / TLS），relay 候选交给 `str0m`；<br>• 「仅中转」改为双向 | • 被控端所在网络封出站 UDP 时可经 TCP / TLS 中转连通；<br>• 仅中转时 answer 中不含被控端真实地址；<br>• 开工条件：RD2a 实测存在被控端侧打不通的场景 |
 | **RD2c：官方有限中转节点** | • `apps/relay` 新增 `POST /__relay/turn`（借用 / 续借 / 归还），`RelayAccount` 按账号计数与累计时长，节点清单与密钥走 Worker secret；<br>• 被控端借用与归还、续借换发凭据、官方中转码率封顶；<br>• 查看端「节点繁忙 / 额度用完」提示；<br>• 高级区「使用官方中转节点」开关；<br>• 官方节点部署与监控（私有运维仓库，不进本仓库） | • 未配置自建服务器时，家宽 ↔ 4G、对称 NAT 等直连失败的场景经官方节点可用；<br>• 直连成功的会话不占官方名额；<br>• 同账号第二路官方中转被拒且提示明确；<br>• 节点侧限速生效，改过的客户端也无法超出；<br>• 本仓库、客户端、设置文件与日志里没有官方节点密钥；<br>• 配置了自建服务器的被控端从不借用官方凭据；<br>• 开工条件：RD2a 已合入，节点数量与时长上限已拍板（§11 B10） |
 | **RD3：视频流深度优化** | • GPU 零拷贝管线；<br>• 静止补清晰；<br>• 按视口编码与局部放大流；<br>• 帧率自适应；<br>• 帧内刷新与长期参考帧；<br>• 编码能力探测与缓存；<br>• HEVC / AV1 协商、软件 VP9 兜底；<br>• 单窗口采集 | • 局域网端到端 P50 ≤ 40 ms（拍屏计时法）；<br>• 办公文字在停止变化后 300 ms 内清晰；<br>• 手机放大后仍 1:1 清晰；<br>• 无硬编的机器也能用；<br>• 硬编 1080p60 时宿主 CPU ≤ 单核 15% |
 | **RD4：快捷键与周边功能** | • 键盘：修饰键映射方案与自定义映射；系统组合键捕获；快捷键面板与宏；文本模式；<br>• 移动端：触控板模式、手势与额外按键行；<br>• 周边：剪贴板、文件传输、多显示器切换、音频、画质预设 | • 跨系统常用快捷键（复制粘贴、切换窗口、截图）一致可用；<br>• 手机可完成精确点选与文字输入；<br>• 文件传输不明显拖慢画面 |
-| **RD5：平台扩展与 Agent** | • Linux X11 / Wayland 被控端；<br>• Windows 可选服务模式（UAC、锁屏、登录界面、UIPI）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
+| **RD5：平台扩展与 Agent** | • Linux X11 被控端已接入，待实机验收，Wayland 待实施；<br>• Windows 可选服务模式（UAC、锁屏、登录界面、UIPI）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
 
 ### 10.1 RD1c（Windows 键鼠控制与无人值守）落地方案
 
@@ -809,7 +821,7 @@ flowchart LR
 5. **外部远控**：是否保留原草案的 RustDesk 唤起入口作为兜底（进程外、只唤起，不链接 AGPL 代码）。倾向不做。
 6. **Windows 服务模式**（RD5）：SYSTEM 服务的安装、卸载、更新与签名流程，以及如何与安装器、自动更新衔接。
 7. **远程唤醒**：是否支持经同一内网里另一台在线设备发送 Wake-on-LAN。
-8. **macOS 光标形状**（RD1d）：ScreenCaptureKit 下单独获取光标形状的可行方式；不可行时光标只能合成进画面，会失去本地光标的跟手感。
+8. **macOS 光标形状**（RD1d）：当前由 ScreenCaptureKit 合成进画面，独立形状与本地跟手待优化。
 9. **连接串跨设备导入与多台服务器**（RD2a 之后）：在已配置的被控端经端到端加密通道把连接串交给另一台被控端，免重复粘贴（不得经中继明文传递，接收端须本机确认）；以及配置多台自建服务器时按 RTT 择优。
 10. **官方中转额度**（RD2c 开工前）：节点数量与地域；单次会话时长与每日累计时长上限（建议初值：单次 2 小时、每日 4 小时）；是否需要按流量的上限（需节点向 Worker 回传用量，首期不做）。
 

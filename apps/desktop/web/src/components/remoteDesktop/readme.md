@@ -20,7 +20,8 @@
 
 - **产品归属**：仅在 Coda Bot 桌面、Android、浏览器接力等非独立 App 形态挂载；独立桌面 App（`isStandaloneApp`）与本地配对连接不开放远程桌面。
 - **双向指纹固定与 PIN 门禁**：查看端在 `GET /api/remoteDesktop/status` 返回非空 `hostDeviceId` 时，将权威固定键锁定为 `host:<hostDeviceId>`；收到 `pinChallenge` 时强校验本会话起点已在本地固定宿主机指纹且一致，未固定或指纹不一致时立即硬阻断并不弹窗、不计算或发送任何 PIN 证明。
-- **Linux Tauri WebView 回退**：通过 `isLinuxDesktop`（仅匹配 Linux Tauri WebKitGTK 内置 WebView，不误判系统浏览器）拦截 WebKitGTK 内建 `RTCPeerConnection`，引导在系统浏览器中打开带有 `#/remoteDesktop` 的目标地址直接进入查看器。
+- **Linux Tauri WebView 回退**：通过 `isLinuxDesktop`（仅匹配 Linux Tauri WebKitGTK 内置 WebView，不误判系统浏览器）拦截 WebKitGTK 内建 `RTCPeerConnection`，通过 `openBrowserRelay()` 在系统浏览器打开线上 Web 首页，浏览器单独登录并选择接力设备。
+- **跨平台查看**：按宿主机的 `capabilities.platform` 显示快捷键。缺少输入权限时仅申请查看，旧版 Windows 宿主机继续使用原流程。详见[设计 §8](../../../../../../docs/remoteDesktopDesign.md)。
 - **关联入口**：接力设备列表入口位于 [`../relayDialog.vue`](../relayDialog.vue)，宿主机本机管理分区（三层设置：基础「启用远程控制 / 无人值守访问密码 / 已信任设备」、自建服务器连接串与连通性测试、高级「公共 STUN / 选路策略 / 固定 UDP 端口 / 手动 TURN / 证书指纹 / 审计记录」）位于 [`../settings/panels/deviceLink.vue`](../settings/panels/deviceLink.vue)。
 
 ## 后续分期

@@ -652,17 +652,8 @@ impl WebRtcSession {
     fn recordRemoteRelayCandidatesFromSdp(&mut self, sdp: &str) {
         for rawLine in sdp.split(['\r', '\n']) {
             let line = rawLine.trim();
-            let Some(candLine) = stripAsciiPrefix(line, "a=candidate:")
-                .or_else(|| stripAsciiPrefix(line, "candidate:"))
-            else {
-                continue;
-            };
-            let normalized = if line.to_ascii_lowercase().starts_with("a=") {
-                &line[2..]
-            } else {
-                line
-            };
-            if containsMdnsLocal(normalized) {
+            let normalized = stripAsciiPrefix(line, "a=").unwrap_or(line);
+            if stripAsciiPrefix(normalized, "candidate:").is_none() || containsMdnsLocal(normalized) {
                 continue;
             }
             if let Ok(cand) = Candidate::from_sdp_string(normalized)

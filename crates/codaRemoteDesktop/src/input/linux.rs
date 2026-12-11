@@ -1,0 +1,193 @@
+use super::*;
+use x11rb::{
+    connection::Connection,
+    protocol::{xproto::*, xtest},
+    rust_connection::RustConnection,
+};
+
+pub(super) struct XInput {
+    conn: RustConnection,
+    root: u32,
+}
+
+impl XInput {
+    pub(super) fn open() -> Option<Self> {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        xtest::get_version(&conn, 2, 2).ok()?.reply().ok()?;
+        let root = conn.setup().roots[screen].root;
+        Some(Self { conn, root })
+    }
+
+    fn send(&self, kind: u8, detail: u8, pos: Option<(i32, i32)>) {
+        let (x, y) = pos.unwrap_or_default();
+        let _ = xtest::fake_input(
+            &self.conn, kind, detail, 0, self.root, x as i16, y as i16, 0,
+        );
+    }
+    fn flush(&self) {
+        let _ = self.conn.flush();
+    }
+}
+
+// Xorg evdev 键码 = Linux input-event-codes + 8。扩展键与 Set 1 不同。
+fn keycode(spec: ScancodeSpec) -> Option<u8> {
+    let evdev = match (spec.extended, spec.scan) {
+        (false, 0x01..=0x58) => spec.scan as u8,
+        (false, 0x59) => 117,
+        (false, 0x64..=0x6e) => 183 + (spec.scan - 0x64) as u8,
+        (false, 0x76) => 194,
+        (true, 0x1c) => 96,
+        (true, 0x1d) => 97,
+        (true, 0x35) => 98,
+        (true, 0x37) => 99,
+        (true, 0x38) => 100,
+        (true, 0x45) => 69,
+        (true, 0x47) => 102,
+        (true, 0x48) => 103,
+        (true, 0x49) => 104,
+        (true, 0x4b) => 105,
+        (true, 0x4d) => 106,
+        (true, 0x4f) => 107,
+        (true, 0x50) => 108,
+        (true, 0x51) => 109,
+        (true, 0x52) => 110,
+        (true, 0x53) => 111,
+        (true, 0x5b) => 125,
+        (true, 0x5c) => 126,
+        (true, 0x5d) => 127,
+        (true, 0x69) => 159,
+        (true, 0x6a) => 158,
+        _ => return None,
+    };
+    Some(evdev + 8)
+}
+
+impl InputInjector {
+    pub(super) fn pointer(&self, x: f64, y: f64) {
+        if let Some(input) = &self.platform {
+            input.send(
+                MOTION_NOTIFY_EVENT,
+                0,
+                Some(self.displayRect.position(x, y)),
+            );
+            input.flush();
+        }
+    }
+
+    pub(super) fn button(&self, button: MouseButtonKind, pressed: bool, pos: Option<(f64, f64)>) {
+        let Some(input) = &self.platform else { return };
+        if let Some((x, y)) = pos {
+            input.send(
+                MOTION_NOTIFY_EVENT,
+                0,
+                Some(self.displayRect.position(x, y)),
+            );
+        }
+        let detail = match button {
+            MouseButtonKind::Left => 1,
+            MouseButtonKind::Middle => 2,
+            MouseButtonKind::Right => 3,
+            MouseButtonKind::Back => 8,
+            MouseButtonKind::Forward => 9,
+        };
+        input.send(
+            if pressed {
+                BUTTON_PRESS_EVENT
+            } else {
+                BUTTON_RELEASE_EVENT
+            },
+            detail,
+            None,
+        );
+        input.flush();
+    }
+
+    pub(super) fn scroll(&self, dx: i32, dy: i32, x: f64, y: f64) {
+        let Some(input) = &self.platform else { return };
+        input.send(
+            MOTION_NOTIFY_EVENT,
+            0,
+            Some(self.displayRect.position(x, y)),
+        );
+        for (steps, button) in [
+            (dy, if dy > 0 { 4 } else { 5 }),
+            (dx, if dx > 0 { 7 } else { 6 }),
+        ] {
+            for _ in 0..steps.unsigned_abs() {
+                input.send(BUTTON_PRESS_EVENT, button, None);
+                input.send(BUTTON_RELEASE_EVENT, button, None);
+            }
+        }
+        input.flush();
+    }
+
+    pub(super) fn key(&self, spec: ScancodeSpec, pressed: bool) {
+        if let (Some(input), Some(code)) = (&self.platform, keycode(spec)) {
+            input.send(
+                if pressed {
+                    KEY_PRESS_EVENT
+                } else {
+                    KEY_RELEASE_EVENT
+                },
+                code,
+                None,
+            );
+            input.flush();
+        }
+    }
+
+    pub(super) fn text(&self, text: &str) {
+        // 仅使用当前布局已有字符，不改全局键盘映射、剪贴板或输入法。
+        let Some(input) = &self.platform else { return };
+        if !self.pressedKeys.is_empty() {
+            return;
+        }
+        let setup = input.conn.setup();
+        let first = setup.min_keycode;
+        let Ok(cookie) = get_keyboard_mapping(&input.conn, first, setup.max_keycode - first + 1)
+        else {
+            return;
+        };
+        let Ok(map) = cookie.reply() else { return };
+        let stride = usize::from(map.keysyms_per_keycode);
+        if stride == 0 {
+            return;
+        }
+        let mut keys = Vec::with_capacity(text.len());
+        for ch in text.chars() {
+            let sym = match ch {
+                '\n' | '\r' => 0xff0d,
+                '\t' => 0xff09,
+                c if c.is_control() => return,
+                c if c as u32 <= 255 => c as u32,
+                c => 0x01000000 | c as u32,
+            };
+            let Some((i, level)) =
+                map.keysyms
+                    .chunks_exact(stride)
+                    .enumerate()
+                    .find_map(|(i, row)| {
+                        row.iter()
+                            .take(2)
+                            .position(|s| *s == sym)
+                            .map(|level| (i, level))
+                    })
+            else {
+                // 任一字符无法表示就拒绝整段，避免漏字后仍提交回车。
+                return;
+            };
+            keys.push((first + i as u8, level));
+        }
+        for (key, level) in keys {
+            if level == 1 {
+                input.send(KEY_PRESS_EVENT, 50, None);
+            }
+            input.send(KEY_PRESS_EVENT, key, None);
+            input.send(KEY_RELEASE_EVENT, key, None);
+            if level == 1 {
+                input.send(KEY_RELEASE_EVENT, 50, None);
+            }
+        }
+        input.flush();
+    }
+}

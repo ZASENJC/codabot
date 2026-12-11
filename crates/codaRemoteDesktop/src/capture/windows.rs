@@ -1378,9 +1378,6 @@ struct GdiCapturer {
     win32Cursor: Win32CursorCache,
 }
 
-// GdiCapturer 独占内部 GDI 句柄与 DIB 缓冲，仅由持有者在采集线程顺序访问
-unsafe impl Send for GdiCapturer {}
-
 impl Drop for GdiCapturer {
     fn drop(&mut self) {
         unsafe {

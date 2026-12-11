@@ -277,7 +277,7 @@
             <toggleSwitch
               :modelValue="rdSettings?.enabled ?? false"
               :loading="rdSaving"
-              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              :disabled="!rdSettings || (!rdSettings.supported && !rdSettings.enabled) || rdBusy"
               aria-label="启用远程控制"
               @change="value => saveRdSettings({ enabled: value })"
             />
@@ -1521,7 +1521,7 @@ async function loadRemoteDesktopSettings(quiet = false) {
     rdError.value = "";
   }
   try {
-    const view = await fetchRemoteDesktopSettings(request.signal);
+    const view = await fetchRemoteDesktopSettings(request.signal, !quiet);
     if (request.signal.aborted) return;
     rdSettings.value = view;
     syncTurnFormFromSettings(view);

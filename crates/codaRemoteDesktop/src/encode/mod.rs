@@ -1,5 +1,9 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -29,15 +33,14 @@ pub struct EncoderProbeInfo {
     pub encoderName: Option<String>,
 }
 
-pub trait VideoEncoder: Send {
+pub trait VideoEncoder {
     fn name(&self) -> &str;
     fn isHardware(&self) -> bool;
     fn width(&self) -> u32;
     fn height(&self) -> u32;
-    fn encodeBgra(
+    fn encodeFrame(
         &mut self,
-        bgra: &[u8],
-        stride: u32,
+        frame: &crate::capture::CapturedFrame,
         timestampUs: u64,
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String>;
@@ -47,28 +50,9 @@ pub trait VideoEncoder: Send {
     fn requestKeyframe(&mut self);
 }
 
-pub fn probeHardwareH264() -> EncoderProbeInfo {
-    #[cfg(windows)]
-    {
-        windows::probeHardwareH264()
-    }
-    #[cfg(not(windows))]
-    {
-        EncoderProbeInfo {
-            hardwareH264: false,
-            encoderName: None,
-        }
-    }
-}
-
-pub fn openH264Encoder(config: EncoderConfig) -> Result<Box<dyn VideoEncoder>, String> {
-    #[cfg(windows)]
-    {
-        windows::openH264Encoder(config)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = config;
-        Err("当前平台暂未实现 H.264 硬件编码（Windows RD1b 首发）".to_owned())
-    }
-}
+#[cfg(target_os = "linux")]
+pub use linux::{openH264Encoder, probeHardwareH264};
+#[cfg(target_os = "macos")]
+pub use macos::{openH264Encoder, probeHardwareH264};
+#[cfg(windows)]
+pub use windows::{openH264Encoder, probeHardwareH264};

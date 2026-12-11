@@ -804,10 +804,6 @@ struct MfH264Encoder {
     mfGuard: Option<MfRuntimeGuard>,
 }
 
-// MfH264Encoder 在 MTA（COINIT_MULTITHREADED）下初始化并独占所有内部 MF / D3D11 对象，
-// D3D11 设备已开启多线程保护，所有编码操作通过 &mut self 串行访问，可安全跨线程移交所有权。
-unsafe impl Send for MfH264Encoder {}
-
 impl Drop for MfH264Encoder {
     fn drop(&mut self) {
         if let Some(transform) = self.transform.as_ref() {
@@ -1489,15 +1485,14 @@ impl VideoEncoder for MfH264Encoder {
         self.height
     }
 
-    fn encodeBgra(
+    fn encodeFrame(
         &mut self,
-        bgra: &[u8],
-        stride: u32,
+        frame: &crate::capture::CapturedFrame,
         timestampUs: u64,
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String> {
         let encodeStart = Instant::now();
-        let sample = self.buildInputSample(bgra, stride, timestampUs)?;
+        let sample = self.buildInputSample(&frame.bgra, frame.stride, timestampUs)?;
         if self.isAsync {
             self.encodeAsync(&sample, timestampUs, forceKeyframe, encodeStart)
         } else {
