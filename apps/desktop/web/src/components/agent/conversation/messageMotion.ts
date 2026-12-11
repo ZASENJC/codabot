@@ -154,11 +154,19 @@ export function useMessageMotion(options: {
       if (!options.active()) return;
       if (!syncViewportHeight() && atLatestMessage.value) syncBottom();
     };
+    let lastWidth = 0;
     const resizeObserver = typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(entries => {
           const entry = entries[0];
           const nextHeight = entry?.contentBoxSize?.[0]?.blockSize ?? entry?.contentRect.height;
-          if (nextHeight !== undefined && lastHeight > 0 && Math.abs(nextHeight - lastHeight) < 0.5) return;
+          const nextWidth = entry?.contentBoxSize?.[0]?.inlineSize ?? entry?.contentRect.width;
+          const widthChanged = nextWidth !== undefined && lastWidth > 0 && Math.abs(nextWidth - lastWidth) >= 0.5;
+          if (nextWidth !== undefined) lastWidth = nextWidth;
+          if (nextHeight !== undefined && lastHeight > 0 && Math.abs(nextHeight - lastHeight) < 0.5) {
+            // 只变宽窄（分屏时拖动分隔条不发 coda:viewport-resize）：内容重排后，贴底的对话仍贴住底部。
+            if (widthChanged) onViewportResize();
+            return;
+          }
           syncViewportHeight();
         })
       : undefined;

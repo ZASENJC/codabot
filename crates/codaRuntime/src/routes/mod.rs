@@ -89,8 +89,9 @@ pub use relay::BackendError;
 pub use settings::{SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 pub use shell::{
-    AutoStartStatus, LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent,
-    UpdateTarget, WorkbenchSource,
+    AutoStartStatus, LocalUpdateInfo, ModuleWindowInfo, ModuleWindowOpen, MusicPulseFrame, Shell,
+    UpdateFault, UpdateProgressEvent, UpdateTarget, WindowBounds, WorkbenchSource,
+    isModuleWindowId, moduleWindowIds,
 };
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;

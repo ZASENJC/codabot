@@ -54,7 +54,9 @@ onMounted(async () => {
   // 与 Coda 新建页的视觉重心一致：Coda 下方有卡牌栏，这里等量上移。
   padding-bottom: var(--uiSpace64);
 
-  @media (max-width: 760px) { --heroSize: 90px; }
+  // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
+  @media (max-width: 760px) { :where(:root:not(.moduleSplit)) & { --heroSize: 90px; } }
+  @container codaPane (max-width: 760px) { --heroSize: 90px; }
 
   .hero {
     position: relative;
@@ -74,7 +76,7 @@ onMounted(async () => {
     position: absolute;
     top: calc(100% + var(--uiSpace16));
     left: 50%;
-    width: min(440px, 86vw, calc(100vw - var(--modeSwitchRailOffset, 0px) * 2 - var(--uiSpace16)));
+    width: min(440px, 86cqw, calc(100cqw - var(--modeSwitchRailOffset, 0px) * 2 - var(--uiSpace16)));
     transform: translateX(-50%);
   }
 

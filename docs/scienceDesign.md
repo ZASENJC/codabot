@@ -127,7 +127,7 @@ flowchart LR
 ### 3.2 包边界与 `ScienceHost` 契约
 
 - 包位置为 `packages/science`（`@coda/science`），公开入口仅保留 `.`（导出 `installScience(host)`、`loadSciencePage()`、`scienceHostVersion` 与契约类型），不开放深层私有路径，不导入 `apps/*` 或 `@coda/workbench`、`@coda/harness`。
-- 在 `@coda/contracts` 登记 `scienceHostVersion = 5`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
+- 在 `@coda/contracts` 登记 `scienceHostVersion = 6`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
 - 桌面开发模式（`CODA_WEB_SCIENCE=bundled`）由源码动态导入；桌面正式构建（`CODA_WEB_SCIENCE=installed`）把 `lib/scienceSource.ts` 换成 `lib/scienceInstalled.ts`，经共用的 `moduleBundleInstalled.ts`（同时注入 `codaWorkbenchHost`、`codaHarnessHost` 与 `codaScienceHost` 全局共享依赖桥）从 `/api/science/files` 加载 `<data>/science/<ver>-<uuid>/science.{js,css}`（验签 `kind: "science"`，共用官方 Ed25519 更新公钥），并通过 `ScienceHost.pendingDirectory` 承接 `openInScience` 目标工作区跳入。线上 Web（`--mode web`）打包映射 `scienceUnavailable.ts`，绝不打包或提供 `@coda/science`。
 - **模型选择与报错**：默认模型沿用 Coda 上次所选模型，旧的 `<模型>@<uuid>` 分组模型 ID 经宿主 `resolveModelChoice` 解析到当前条目，解析不到时回落到列表第一项。宿主模型桥（`crates/codaRuntime/src/science/modelBridge.rs`）把内核与网关错误映射为 Science 错误：模型已下线返回 `404 MODEL_OFFLINE`（提示重选）、协议不支持返回 `400 ENDPOINT_NOT_SUPPORTED`，网关失败沿用账号网关的统一提示文案，未扣费时注明「本次未扣费，可重试」。
 

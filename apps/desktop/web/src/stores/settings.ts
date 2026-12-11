@@ -656,10 +656,26 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
         settings.value = { ...settings.value, general };
       } finally { applyingSettings = false; }
     }
+    // 模块独立窗口与主窗口各有一份设置：保存成功后通知其他窗口重新拉取（lib/moduleWindows.ts 转发）。
+    window.dispatchEvent(new Event("coda:settings-saved"));
     return true;
   });
   saveQueue = saving.then(() => {}, () => {});
   return saving;
+}
+
+// 别的窗口保存了设置：排在本页保存队列之后重新读取，整份替换且不触发自动保存。
+export function reloadSettings() {
+  const reloading = saveQueue.then(async () => {
+    if (!settingsReady || isGuest()) return;
+    const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+    if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) return;
+    applyingSettings = true;
+    try { settings.value = data.data; }
+    finally { applyingSettings = false; }
+  });
+  saveQueue = reloading.then(() => {}, () => {});
+  return reloading;
 }
 
 watch(settings, () => {

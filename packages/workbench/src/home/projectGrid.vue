@@ -126,7 +126,11 @@ const columns = computed(() => {
     .isLoading { animation: gridSpin 1.5s linear infinite; }
   }
 
+  // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
   @media (max-width: 640px) {
+    :where(:root:not(.moduleSplit)) & { --sideSpace: var(--uiSpace12); }
+  }
+  @container codaPane (max-width: 640px) {
     --sideSpace: var(--uiSpace12);
   }
 

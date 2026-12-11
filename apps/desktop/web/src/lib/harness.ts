@@ -52,7 +52,7 @@ import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
-import { narrowScreen } from "@/lib/viewport";
+import { paneContext, paneNarrowScreen } from "@/lib/paneContext";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
@@ -237,7 +237,8 @@ function createHarnessHost(): HarnessHost {
     hostCapabilities,
     hasInsetTitlebar,
     isStandaloneApp,
-    narrowScreen,
+    narrowScreen: paneNarrowScreen("harness"),
+    pane: paneContext("harness"),
     appMode,
     useMenuCommand,
     appShortcutHint: appShortcutHintFor,

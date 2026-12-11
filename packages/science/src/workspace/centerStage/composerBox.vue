@@ -264,6 +264,7 @@ const {
   defaultModelId,
   defaultThinkingLevel,
   appMode,
+  pane,
   toast,
   components: { actionButton, modelPopover, thinkingSlider, glowField },
 } = useScienceHost();
@@ -442,8 +443,9 @@ const showSingleThinkingSlider = computed(() => {
   const levels = activeModelThinkingLevels.value;
   return levels.length > 0 && !(levels.length === 1 && levels[0] === "off");
 });
+// 只控制模型浮层是否保持打开：分屏时 Science 在屏上即可（不论是否活动分区）。
 const singleModelActive = computed(() =>
-  mode.value === "single" && !mentionMenuOpen.value && (!appMode || appMode.value === "science"),
+  mode.value === "single" && !mentionMenuOpen.value && (pane?.isVisible() ?? (!appMode || appMode.value === "science")),
 );
 const singleModelFallback = computed(() =>
   defaultModelId.value
@@ -945,7 +947,11 @@ defineExpose({
   padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace16);
   box-sizing: border-box;
 
+  // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
   @media (max-width: 640px) {
+    :where(:root:not(.moduleSplit)) & { padding-bottom: calc(var(--uiSpace12) + env(safe-area-inset-bottom)); }
+  }
+  @container codaPane (max-width: 640px) {
     padding-bottom: calc(var(--uiSpace12) + env(safe-area-inset-bottom));
   }
 

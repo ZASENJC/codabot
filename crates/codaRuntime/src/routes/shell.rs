@@ -90,6 +90,46 @@ pub struct AutoStartStatus {
     pub startHidden: bool,
 }
 
+/// 可以拖出独立窗口的模块（`docs/moduleSplitDesign.md` MS-D4 / MS-D8）；Coda（`bot`）留在主窗口。
+pub const moduleWindowIds: [&str; 4] = ["work", "harness", "science", "news"];
+
+/// 是否为可开独立窗口的模块 ID。
+pub fn isModuleWindowId(module: &str) -> bool {
+    moduleWindowIds.contains(&module)
+}
+
+/// 窗口位置与尺寸（逻辑像素、屏幕坐标；`x` / `y` 为窗口外框左上角）。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 打开模块独立窗口的请求（已由路由校验）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleWindowOpen {
+    pub module: String,
+    pub title: String,
+    /// 页面哈希路由（以 `/` 开头），加载为 `#<route>`。
+    pub route: String,
+    pub bounds: Option<WindowBounds>,
+}
+
+/// 当前打开的模块独立窗口。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleWindowInfo {
+    pub module: String,
+    pub bounds: Option<WindowBounds>,
+    pub focused: bool,
+}
+
+const moduleWindowUnsupported: &str = "当前平台不支持独立窗口";
+
 /// 外壳提供的窗口、剪贴板、对话框、更新与账号变更通知。
 #[async_trait]
 pub trait Shell: Send + Sync {
@@ -112,7 +152,7 @@ pub trait Shell: Send + Sync {
     async fn writeClipboardImage(&self, png: Vec<u8>) -> Result<(), String>;
     /// 弹出系统目录选择对话框；用户取消返回 `Ok(None)`。
     async fn selectDirectory(&self) -> Result<Option<PathBuf>, String>;
-    /// 从主窗口发起系统原生文件拖拽（拖到 Finder / 资源管理器等）；仅在拖拽会话结束（放下或取消）后返回。
+    /// 从当前聚焦的页面窗口（模块独立窗口或主窗口）发起系统原生文件拖拽（拖到 Finder / 资源管理器等）；仅在拖拽会话结束（放下或取消）后返回。
     /// 调用方必须已校验 `paths` 都是拖拽暂存目录内的真实文件；默认实现表示当前外壳不支持。
     async fn startFileDrag(&self, _paths: Vec<PathBuf>) -> Result<(), String> {
         Err("当前平台不支持拖出文件到系统".to_owned())
@@ -165,5 +205,29 @@ pub trait Shell: Send + Sync {
     /// 应用桌面开机自启配置（`enabled = false` 时须清理平台自启项，不残留）。
     async fn setAutoStart(&self, _enabled: bool, _startHidden: bool) -> Result<AutoStartStatus, String> {
         Err("当前平台不支持开机自启".to_owned())
+    }
+    /// 打开模块独立窗口（已开则聚焦）。
+    async fn openModuleWindow(&self, _request: ModuleWindowOpen) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
+    }
+    /// 聚焦模块独立窗口；`module` 为 `"main"` 时聚焦主窗口。
+    fn focusModuleWindow(&self, _module: &str) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
+    }
+    /// 直接关闭模块独立窗口（不再询问页面）；窗口已不存在视为成功。
+    fn closeModuleWindow(&self, _module: &str) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
+    }
+    /// 页面接手（`hold = true`）或放弃（`false`）关闭请求：接手期间重复的关闭请求不再强制关窗。
+    fn holdModuleWindowClose(&self, _module: &str, _hold: bool) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
+    }
+    /// 列出当前打开的模块独立窗口。
+    fn listModuleWindows(&self) -> Vec<ModuleWindowInfo> {
+        Vec::new()
+    }
+    /// 把一条消息投递给目标窗口（`"main"` 或模块 ID），页面收到 `coda:window-message` 事件。
+    fn postWindowMessage(&self, _target: &str, _message: Value) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
     }
 }

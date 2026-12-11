@@ -757,7 +757,18 @@ async function removeProject(project: ScienceProjectSummary) {
           opacity: 1;
         }
 
-        @media (max-width: 640px), (pointer: coarse) {
+        // 窄宽度：不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）；粗指针照旧按媒体查询。
+        @media (max-width: 640px) {
+          :where(:root:not(.moduleSplit)) & .removeBtn {
+            opacity: 1;
+          }
+        }
+        @container codaPane (max-width: 640px) {
+          .removeBtn {
+            opacity: 1;
+          }
+        }
+        @media (pointer: coarse) {
           .removeBtn {
             opacity: 1;
           }
@@ -767,7 +778,15 @@ async function removeProject(project: ScienceProjectSummary) {
   }
 }
 
+// 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
 @media (max-width: 640px) {
+  :where(:root:not(.moduleSplit)) .scienceEntryPage {
+    padding-right: max(var(--uiSpace16), var(--windowInsetRight, 0px));
+    padding-left: max(var(--uiSpace16), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
+  }
+}
+
+@container codaPane (max-width: 640px) {
   .scienceEntryPage {
     padding-right: max(var(--uiSpace16), var(--windowInsetRight, 0px));
     padding-left: max(var(--uiSpace16), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));

@@ -8,6 +8,8 @@ import { acquireLease } from "@/lib/projectLease";
 import { harnessSession, workbenchAvailable } from "@/lib/appMode";
 import { hostCapabilities } from "@/lib/host";
 import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
+import { callWindow, focusWindow } from "@/lib/windowBus";
+import { inWindow } from "@/lib/windowHandoff";
 
 const workSettingsPath = hostCapabilities.modules ? "设置 → 模块 → Coda for Work 设置" : "设置 → 通用 → Coda for Work";
 
@@ -23,6 +25,13 @@ export async function openHarness(target: { directory: string; sessionFile?: str
   }
   const workspaceStore = useWorkspaceStore();
   try {
+    // Work 在独立窗口里（docs/moduleSplitDesign.md MS3）：交给窗口打开工程（领取占用用窗口自己的客户端身份）与会话，并把它带到前台。
+    if (inWindow("work")) {
+      // 先带到前台：占用被别的客户端持有时，接管确认弹在 Work 窗口里。
+      await focusWindow("work").catch(() => {});
+      await callWindow("work", "workbench.openProject", { directory: target.directory, sessionFile: target.sessionFile });
+      return;
+    }
     // 后台留着工作台时先回到它，之后切换工程由它的离开守卫保存并释放占用。
     if (workspaceInBackground.value && isNavigationFailure(await enterMode("work"))) return;
     if (workspaceStore.project?.directory !== target.directory || router.currentRoute.value.path !== "/workbench") {

@@ -294,7 +294,7 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
-    width: min(300px, 52vw);
+    width: min(300px, 52cqw);
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
@@ -349,7 +349,20 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 640px), (hover: none) {
+// 窄宽度：不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）；无悬停设备照旧按媒体查询。
+@media (max-width: 640px) {
+  :where(:root:not(.moduleSplit)) .scienceChatLocator {
+    display: none;
+  }
+}
+
+@container codaPane (max-width: 640px) {
+  .scienceChatLocator {
+    display: none;
+  }
+}
+
+@media (hover: none) {
   .scienceChatLocator {
     display: none;
   }

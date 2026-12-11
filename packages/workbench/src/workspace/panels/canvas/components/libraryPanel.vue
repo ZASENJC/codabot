@@ -18,7 +18,7 @@
       <el-button v-if="canReveal" class="toolbarButton" text :icon="IconFolderOpen" :title="revealFolderLabel" :aria-label="revealFolderLabel" :disabled="!items.length" @click="revealFolder" />
       <el-button class="toolbarButton" text :icon="IconX" title="关闭库" aria-label="关闭库" @click="visible = false" />
     </div>
-    <el-scrollbar class="libraryScroll" maxHeight="min(480px, calc(100dvh - 230px))">
+    <el-scrollbar class="libraryScroll" maxHeight="min(480px, calc(100cqh - 230px))">
       <p v-if="loadError" class="libraryEmpty" role="alert">{{ loadError }}</p>
       <p v-else-if="!shownItems.length" class="libraryEmpty">{{ loading ? "正在读取库…" : emptyText }}</p>
       <div v-else class="libraryGrid" role="listbox" aria-label="库中的文件" aria-multiselectable="true">
@@ -425,9 +425,11 @@ defineExpose({ refresh });
 </script>
 
 <style lang="scss" scoped>
+// 尺寸按所在分区：高度用 cqh（不分屏时回落到视口）；宽度不能用 cqw（这里最近的宽度容器是会被停靠 Agent 挤窄的画布区），
+// 改用宿主在分区上设置的 --paneWidth，不分屏时没有它，照旧按视口。
 .libraryPanel {
-  width: min(360px, calc(100vw - 30px));
-  max-height: calc(100dvh - 140px);
+  width: min(360px, calc(var(--paneWidth, 100vw) - 30px));
+  max-height: calc(100cqh - 140px);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
   box-shadow: var(--uiShadowFloat);

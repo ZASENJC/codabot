@@ -550,7 +550,8 @@ const narrowNavOpen = ref(false);
 const narrowReaderOpen = ref(false);
 const sourceManagerOpen = ref(false);
 
-const isNarrow = computed(() => host.narrowScreen.value || viewportWidth.value <= 1100);
+// 三栏收为抽屉的断点按分区宽度判断（分屏时视口宽度是整个窗口）；宿主不提供分区上下文时沿用视口宽度。
+const isNarrow = computed(() => host.narrowScreen.value || (host.pane?.size().width ?? viewportWidth.value) <= 1100);
 const selectedItem = computed(() => store.selectedItem.value);
 
 const viewHeading = computed(() => {
@@ -1365,20 +1366,20 @@ onBeforeUnmount(() => {
 
   .drawerSheet {
     height: 100%;
-    max-width: calc(100vw - var(--uiSpace32));
+    max-width: calc(100cqw - var(--uiSpace32));
     background: var(--uiBgSurface);
     box-shadow: var(--uiShadowModal);
     overflow: hidden;
   }
 
   .leftDrawerSheet {
-    width: min(280px, calc(100vw - var(--uiSpace32)));
+    width: min(280px, calc(100cqw - var(--uiSpace32)));
   }
 
   .rightDrawerSheet {
     display: flex;
     flex-direction: column;
-    width: min(520px, calc(100vw - var(--uiSpace32)));
+    width: min(520px, calc(100cqw - var(--uiSpace32)));
     padding: var(--uiSpace12) var(--uiSpace16);
     box-sizing: border-box;
   }

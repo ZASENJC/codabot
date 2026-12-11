@@ -574,6 +574,10 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
   - **悬停、聚焦与按下**：入口同为 `36` 圆；悬停 `fillSubtle`；键盘聚焦为 `--uiFocusPlate`，不加外环；按下缩到 `0.94`；跨入口加载中换 `fillDefault` 底并以 `spinnerIcon` 替换 Mark。
   - **提示**：悬停或键盘聚焦时右侧 `10px` 处出现提示胶囊（`--uiGlassMenu` + `--uiShadowFloat`、圆角 `sm 8`、`12/16 500` 主文字，快捷键 `caption` `textTertiary`），含模块名与快捷键；触控 / 窄屏（≤ 640px）不显示提示，入口热区经 `::before` 扩到 `44×44`。
   - 组件在 `:root` 维护 `--modeSwitchRailOffset`（无可用模块或独立 App 时为 `0px`）。各家族产品（Work / Harness / Science / News）保持全幅铺满视口，不在左侧额外切出整条占位竖条或底板，由悬浮导航轨与左下角用户按钮浮于内容之上，仅在各页面内容区按 `--modeSwitchRailOffset` 避让可交互元素。
+  - **分屏（[`moduleSplitDesign.md`](./moduleSplitDesign.md)）**：入口右键（或菜单键 / `Shift+F10`）打开菜单：不在屏上的模块「向右分屏」「向下分屏」，在分区里的模块「关闭此分区」，Coda 以外的模块「在新窗口打开」，分屏时都有「退出分屏」；已在独立窗口的模块只有「收回到主窗口」。指示块跟随**活动分区**，其他分区里的模块入口文字提亮为 `textPrimary`、不加底；在独立窗口中的模块入口右下角加 `6px` 品牌色 `--uiBrand` 圆点（点入口把那个窗口带到前台）。分屏时导航轨仍**单独占左侧一列**：分区从导航轨右缘 + `12px` 起排，不叠在分区内容上，左下角用户按钮只在导航轨列保留一份。
+  - **拖动入口与分区**：按住入口或分区把手移动超过 `6px` 起拖，指针旁跟随拖动胶囊（高 `--uiControlMd`、圆角 `full`、`--uiMaterialGlass` + `--uiShadowFloat`，模块 Mark + `12/16` 说明文字）；落点预览为 `--uiBrandTint` 半透明面、圆角 `--uiRadiusControl`，无描边、无阴影，尺寸变化用 Fast 过渡（减弱动效下直接切换）；拖动中光标为 `grabbing`。
+  - **分区把手**：分区顶部中央悬停时浮出玻璃胶囊（`--uiMaterialGlass` + `--uiShadowFloat`、圆角 `full`、内边距 `2`），含拖动把手与「⋯」两个 `28×24` ghost 按钮（悬停 / 键盘聚焦 `fillDefault`，不加外环）；从上方 `4px` 淡入下移，拖动或调节分隔条时不浮出。「⋯」菜单：最大化 / 恢复、交换位置、在新窗口打开、关闭分区。
+  - **分区与分隔条**：分区之间留 `6px` 间隙露出 `--uiBgCanvas`（macOS 玻璃窗口保持透明材质），间隙即分隔条、不画线；悬停或键盘聚焦时中央出现 `4×32`（上下分屏为 `32×4`）圆角 `full` 把手，`fillStrong`，拖动中换 `textTertiary`；双击恢复等分，方向键每次 `2%`、`Shift` 加方向键 `10%`。分区按模块有最小尺寸（Coda `360×400`、Work `520×400`、Harness `400×360`、Science `400×420`、News `360×320`）。窗口四角之外的分区角为 `12` 圆角；只有贴左边的分区避让导航轨，只有贴顶的分区避让交通灯与窗口按钮。
 
 ### 11.3 浮动菜单、下拉、对话框、Toast 与双栏工作窗（D26、D53、D67）
 

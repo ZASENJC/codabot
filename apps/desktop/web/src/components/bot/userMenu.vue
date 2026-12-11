@@ -151,7 +151,8 @@ import { errorMessage } from "./botState";
 // Coda 与 Work 首页左下角恒定锚定的用户按钮：优先展示自定义头像，否则显示名称首字；弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
 // coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
 // externalSettings：工作台等宿主已经挂了 settings 实例时打开，本组件点击“设置”改为发 openSettings 事件，不渲染第二份设置。
-const { coda = false, externalSettings = false } = defineProps<{ coda?: boolean; externalSettings?: boolean }>();
+// rail：分屏时挂在导航轨那一列的那一份（App.vue），只响应点击；⌘, 仍由各模块页自己的菜单 / 设置按原规则响应，避免重复打开。
+const { coda = false, externalSettings = false, rail = false } = defineProps<{ coda?: boolean; externalSettings?: boolean; rail?: boolean }>();
 const emit = defineEmits<{ openSettings: [panel?: string] }>();
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const relayDialog = defineAsyncComponent(() => import("@/components/relayDialog.vue"));
@@ -296,7 +297,7 @@ function openSettings(panel?: string) {
 }
 useMenuCommand("settings", () => {
   // 宿主外层自带 settings 实例时由外层按当前激活路由响应，避免保活后台层误触或重复打开。
-  if (externalSettings) return;
+  if (externalSettings || rail) return;
   if (coda ? appMode.value !== "bot" : appMode.value === "bot") return;
   if (userTriggerRef.value?.closest("[inert]")) return;
   openSettings();

@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar && appMode === 'harness'" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar && pageVisible" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -478,7 +478,7 @@
                 @draftHostChange="ccDraftHostId = $event" />
               <selectionQuoteMenu
                 :root="piStageRef"
-                :active="appMode === 'harness' && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
+                :active="pageVisible && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
                 :contextKey="quoteContextKey"
                 @quote="onQuoteReply" />
             </div>
@@ -563,7 +563,7 @@
                 v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
                 :browserTabOpen="browserTabOpen"
-                :browserActive="appMode === 'harness' && (effectiveNarrow ? rightDrawerOpen : !rightDockHidden)"
+                :browserActive="pageVisible && (effectiveNarrow ? rightDrawerOpen : !rightDockHidden)"
                 :browserAttention="browserAttention"
                 :browserControl="browserControl"
                 :browserRunning="browserRunning"
@@ -769,7 +769,7 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <settings v-if="appMode === 'harness'" v-model="settingsVisible" :panel="settingsPanel" />
+    <settings v-if="pageVisible" v-model="settingsVisible" :panel="settingsPanel" />
   </main>
 </template>
 
@@ -863,6 +863,7 @@ const {
   hasInsetTitlebar,
   isStandaloneApp = false,
   narrowScreen,
+  pane,
   appMode,
   useMenuCommand,
   appShortcutHint,
@@ -1440,6 +1441,8 @@ const maxRightWidth = 780;
 const minChatWidth = 360;
 const columnGapWidth = 12;
 const workspaceOuterX = 24;
+// 可用宽度不超过此值时左右栏收为抽屉，只留中栏。
+const narrowLayoutWidth = 1100;
 
 type ResizeSide = "left" | "right";
 type ActiveResizeState = {
@@ -1574,7 +1577,10 @@ watch(inspectorTab, next => {
   }
 });
 
-const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
+// 三栏收起为抽屉的断点按分区宽度判断（分屏时视口媒体查询看的是整个窗口）；宿主不提供分区上下文时沿用视口媒体查询。
+// 页面在屏上（分屏时非活动分区也算）：渲染、已读标记与浏览器预览按它；快捷键与切换工程等交接仍只认活动分区（appMode）。
+const pageVisible = computed(() => pane?.isVisible() ?? appMode.value === "harness");
+const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || (pane ? pane.size().width <= narrowLayoutWidth : mediaNarrow.value));
 const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
@@ -1584,7 +1590,7 @@ const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen
 const gitTabVisible = computed(() => rightSidebarOpen.value && inspectorTab.value === "git");
 
 const viewedSessionKey = computed<string | undefined>(() => {
-  if (appMode.value !== "harness" || centerDockHidden.value) return undefined;
+  if (!pageVisible.value || centerDockHidden.value) return undefined;
   if (!currentDirectory.value || !displaySessionFile.value) return undefined;
   if (activeKernel.value === "codacli" && agentState.parentFile) return undefined;
   return harnessSessionKey(currentDirectory.value, displaySessionFile.value);
@@ -1805,7 +1811,7 @@ let activeResize: ActiveResizeState | null = null;
 let resizeRafId: number | null = null;
 
 function maxAllowedWidth(side: ResizeSide): number {
-  const total = containerWidth.value || workspaceRef.value?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
+  const total = containerWidth.value || workspaceRef.value?.clientWidth || pane?.size().width || (typeof window !== "undefined" ? window.innerWidth : 1280);
   const minMiddle = minMiddleWidth.value;
   if (side === "left") {
     const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
@@ -4070,8 +4076,8 @@ useHarnessShortcut("harness.refreshSessions", () => onSearchCommand("refreshSess
 useHarnessShortcut("harness.pickDirectory", () => onSearchCommand("pickDirectory"));
 
 onMounted(() => {
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    narrowQuery = window.matchMedia("(max-width: 1100px)");
+  if (!pane && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    narrowQuery = window.matchMedia(`(max-width: ${narrowLayoutWidth}px)`);
     syncNarrowMedia();
     narrowQuery.addEventListener("change", syncNarrowMedia);
   }
@@ -4910,7 +4916,7 @@ onBeforeUnmount(() => {
 
           > .centerDockInner {
             flex: 0 0 auto;
-            width: min(440px, 44vw);
+            width: min(440px, 44cqw);
             transform: translateX(16px);
             transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
           }
@@ -4918,8 +4924,8 @@ onBeforeUnmount(() => {
       }
 
       &.chatDrawerOpen .workspacePlate .centerDockWrap {
-        flex: 0 0 min(440px, 44vw);
-        width: min(440px, 44vw);
+        flex: 0 0 min(440px, 44cqw);
+        width: min(440px, 44cqw);
         opacity: 1;
         pointer-events: auto;
         transition:
@@ -4945,13 +4951,13 @@ onBeforeUnmount(() => {
 
       .drawerSheet {
         height: 100%;
-        max-width: calc(100vw - var(--uiSpace32));
+        max-width: calc(100cqw - var(--uiSpace32));
         background: var(--uiBgSurface);
         box-shadow: var(--uiShadowModal);
         overflow: hidden;
 
-        &.left { width: min(280px, calc(100vw - var(--uiSpace32))); }
-        &.right { width: min(480px, calc(100vw - var(--uiSpace32))); }
+        &.left { width: min(280px, calc(100cqw - var(--uiSpace32))); }
+        &.right { width: min(480px, calc(100cqw - var(--uiSpace32))); }
       }
     }
   }

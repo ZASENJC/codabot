@@ -5,7 +5,7 @@ Coda for Work 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 ## 公开模块与职责
 
 - `src/lib.rs`：
-  - `workbenchSpec`：Work 前端签名模块包规格（`ModuleSpec { kind: "workbench", expectedHostVersion: 8 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
+  - `workbenchSpec`：Work 前端签名模块包规格（`ModuleSpec { kind: "workbench", expectedHostVersion: 9 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
   - `embeddedWorkerBundle()`：返回编译期由 `coda-bundler` 纯 Rust 打包的 `apps/workspace/src/worker.ts` 单文件 ESM（无 `apps/workspace` 时自动提供合法兜底模块）。
   - `isWorkRoutePath(path)`：判定请求路径是否属于 Work 专属原生路由前缀（`/api/workbench`、`/api/workspace`、`/api/workspaces/projects`、`/api/nodes`、`/api/ext`、`/api/agents`、`/api/teams`、`/a2a`，严格不误拦通用 `/api/workspaces/files/*`）。
   - `computeUnifiedDiff()`：文档冲突对比、历史快照与知识库提案审稿共用的统一行级 Diff。

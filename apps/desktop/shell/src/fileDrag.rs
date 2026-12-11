@@ -6,7 +6,7 @@
 use drag::{DragItem, DragResult, Image, Options};
 use parking_lot::Mutex;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tokio::sync::oneshot;
 
 /// 拖拽预览图（内嵌小 PNG，避免用大尺寸应用图标）。
@@ -37,7 +37,8 @@ fn leftButtonHeld() -> bool {
 
 /// 在主线程发起拖拽；Windows 上 `start_drag` 会阻塞到拖拽结束，macOS 上立即返回、结束时走回调。
 fn begin(app: &AppHandle, paths: Vec<PathBuf>, slot: &Slot) -> Outcome {
-    let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
+    // 拖拽从当前聚焦的页面窗口发起（模块独立窗口或主窗口）。
+    let window = crate::window::focusedPageWindow(app).ok_or("主窗口不可用")?;
     if !leftButtonHeld() {
         return Err("鼠标已松开，无法开始拖拽".to_owned());
     }

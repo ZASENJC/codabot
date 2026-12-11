@@ -8,6 +8,9 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { scienceAvailable, workbenchAvailable } from "@/lib/appMode";
 import { hostCapabilities } from "@/lib/host";
 import { clientId } from "@/lib/projectLease";
+import { isModuleWindow } from "@/lib/platform";
+import { callWindow, onWindowMessage, postWindowMessage } from "@/lib/windowBus";
+import { inWindow } from "@/lib/windowHandoff";
 const workSettingsPath = hostCapabilities.modules ? "设置 → 模块 → Coda for Work 设置" : "设置 → 通用 → Coda for Work";
 const workspaceControl = shallowRef<WorkspaceControl>();
 
@@ -30,6 +33,31 @@ export function setMcpEnabled(enabled: boolean) {
 // 当前挂载的工作区（Work 页面或后台工作台）；Coda 的工作台调用也经它执行。
 export function currentWorkspaceControl() {
   return workspaceControl.value;
+}
+
+// Work 在独立窗口里时（docs/moduleSplitDesign.md MS3），窗口里挂着的工作台由窗口推来状态，主窗口的 Coda 与 MCP 经跨窗口调用操作它。
+type WorkspaceState = ReturnType<WorkspaceControl["getState"]>;
+const remoteWorkspaceState = shallowRef<WorkspaceState>();
+const remoteWorkspaceControl: WorkspaceControl = {
+  getState: () => remoteWorkspaceState.value ?? { directory: null, canvasId: null, panel: "", tools: [] },
+  call: (request, signal) => callWindow("work", "workControl.call", { request }, signal),
+  flushSave: async () => { await callWindow("work", "workControl.flushSave"); },
+  stopAgents: () => { void postWindowMessage("work", { type: "workControl.stopAgents" }).catch(() => {}); },
+};
+if (!isModuleWindow) {
+  onWindowMessage("workControl.state", message => {
+    const state = message.state as WorkspaceState | null | undefined;
+    remoteWorkspaceState.value = state && typeof state === "object" ? state : undefined;
+  });
+  window.addEventListener("coda:module-window", event => {
+    if (event.detail?.type === "closed" && event.detail.module === "work") remoteWorkspaceState.value = undefined;
+  });
+}
+
+// 主窗口当前可操作的工作区：本页挂着的工作台，或 Work 独立窗口里挂着的工作台（经跨窗口代理）。
+export function activeWorkspaceControl(): WorkspaceControl | undefined {
+  if (workspaceControl.value) return workspaceControl.value;
+  return remoteWorkspaceState.value && inWindow("work") ? remoteWorkspaceControl : undefined;
 }
 
 export function registerWorkspaceControl(control: WorkspaceControl) {
@@ -66,7 +94,7 @@ export function useMcpControl() {
     /(?:api.?key|token|password|secret)$/i.test(key) && value ? "[REDACTED]" : value));
   const getState = () => ({
     directory: null, canvasId: null, panel: router.currentRoute.value.path.slice(1), tools: [] as NodeToolInfo[],
-    ...workspaceControl.value?.getState(),
+    ...activeWorkspaceControl()?.getState(),
     projectList: workspaceStore.projectList,
   });
   watch(() => workspaceStore.project?.directory, () => {
@@ -134,18 +162,27 @@ export function useMcpControl() {
             if (!generalSettings.value.workCanvasVisible) throw new Error(`画布显示已关闭，请在「${workSettingsPath}」中开启后再打开工程`);
             const directory = request.args.directory;
             if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少工作目录");
-            await workspaceControl.value?.flushSave();
-            callSignal.throwIfAborted();
-            // ACT: 切换项目会取消旧工作台调用；当前打开项目命令属于应用层。
-            calls.delete(request.callId);
-            await workspaceStore.openProject(directory, directory, callSignal);
-            const openedDirectory = workspaceStore.project?.directory;
-            calls.set(request.callId, controller);
-            callSignal.throwIfAborted();
-            await router.push("/workbench");
-            await waitForControlValue(() => workspaceControl.value, callSignal);
-            callSignal.throwIfAborted();
-            if (router.currentRoute.value.path !== "/workbench" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
+            if (inWindow("work")) {
+              // Work 在独立窗口里：由窗口打开工程并进入画布工作台，等它推来该工程的工作台状态。
+              const opened = await callWindow<string>("work", "workbench.openProject", { directory }, callSignal);
+              await waitForControlValue(() => {
+                const control = activeWorkspaceControl();
+                return control?.getState().directory === opened ? control : undefined;
+              }, callSignal);
+            } else {
+              await workspaceControl.value?.flushSave();
+              callSignal.throwIfAborted();
+              // ACT: 切换项目会取消旧工作台调用；当前打开项目命令属于应用层。
+              calls.delete(request.callId);
+              await workspaceStore.openProject(directory, directory, callSignal);
+              const openedDirectory = workspaceStore.project?.directory;
+              calls.set(request.callId, controller);
+              callSignal.throwIfAborted();
+              await router.push("/workbench");
+              await waitForControlValue(() => workspaceControl.value, callSignal);
+              callSignal.throwIfAborted();
+              if (router.currentRoute.value.path !== "/workbench" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
+            }
             result = getState();
           } else if (request.name === "openScienceProject" || request.name === "openInScience") {
             if (!scienceAvailable.value) throw new Error("Coda for Science 已关闭或尚未下载，不能打开论文工作区");
@@ -164,7 +201,7 @@ export function useMcpControl() {
             await openWorkspacePage({ workspaceId, docId, section }, { signal: callSignal, throwOnError: true });
             result = getState();
           } else {
-            const control = workspaceControl.value;
+            const control = activeWorkspaceControl();
             if (!control) throw new Error("请先打开工作区");
             if (request.directory && request.directory !== control.getState().directory) throw new Error("工作区已切换，请重新读取应用状态");
             result = await control.call(request, callSignal);
