@@ -48,11 +48,12 @@ const heartbeatInterval: Duration = Duration::from_secs(2);
 const watchdogTimeout: Duration = Duration::from_secs(30);
 const defaultTileSize: u32 = 512;
 
-/// 子进程可重放的编辑操作（D0c 先支持 OOXML 文档属性 `setDocProps`，后续阶段按格式扩展）。
+/// 子进程可重放的编辑操作（覆盖通用 `setDocProps` 与各格式 `word.*` / `excel.*` 操作）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum WorkerReplayOp {
     SetDocProps(DocPropsPatch),
+    Custom(Value),
 }
 
 /// 打开会话时的扩展参数（密码仅保存在内存，不落盘、不记日志）。
@@ -147,6 +148,10 @@ enum WorkerRequest {
     Serialize {
         reqId: u64,
     },
+    Export {
+        reqId: u64,
+        targetFormat: String,
+    },
     Cancel {
         reqId: u64,
     },
@@ -169,6 +174,7 @@ impl WorkerRequest {
             | Self::Patch { reqId, .. }
             | Self::Replay { reqId, .. }
             | Self::Serialize { reqId }
+            | Self::Export { reqId, .. }
             | Self::Cancel { reqId }
             | Self::Shutdown { reqId } => *reqId,
         }
@@ -403,6 +409,8 @@ struct ActiveDocState {
     sizeBytes: u64,
     #[cfg(feature = "pdf")]
     pdfSession: Option<crate::pdf::PdfSession>,
+    #[cfg(feature = "word")]
+    wordSession: Option<crate::word::WordSession>,
 }
 
 fn runSessionWorkerLoop() {
@@ -671,6 +679,13 @@ fn handleWorkerRequest(
             if let Some(pkg) = doc.package.as_mut() {
                 doc.docProps = readDocProps(pkg)?;
             }
+            #[cfg(feature = "word")]
+            if doc.wordSession.is_some() {
+                doc.wordSession = Some(crate::word::WordSession::openFromPath(
+                    &doc.filePath,
+                    &doc.formatTag,
+                )?);
+            }
             let affected = applyWorkerOps(doc, &ops)?;
             let out = WorkerPatchOutput {
                 affected,
@@ -685,10 +700,8 @@ fn handleWorkerRequest(
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
-            let pkg = doc.package.as_mut().ok_or_else(|| {
-                DocError::new(400, "UNSUPPORTED", "当前文档格式暂不支持原位写回保存")
-            })?;
-            let writer = StdoutChunkWriter {
+            #[allow(unused_mut)]
+            let mut writer = StdoutChunkWriter {
                 reqId,
                 stdout: Arc::clone(stdout),
                 cancelledReqId: Arc::clone(cancelledReqId),
@@ -697,12 +710,93 @@ fn handleWorkerRequest(
                 totalBytes: 0,
                 cancelled: false,
             };
+
+            #[cfg(feature = "word")]
+            if let Some(word) = doc.wordSession.as_ref() {
+                if let Some(pkg) = doc.package.as_mut() {
+                    let mut mergedPlan = if word.parsedDocx.is_some() {
+                        word.buildPatchPlan(pkg)?
+                    } else {
+                        PatchPlan::default()
+                    };
+                    for (k, (name, bytes)) in &doc.plan.parts {
+                        mergedPlan.parts.insert(k.clone(), (name.clone(), bytes.clone()));
+                    }
+                    for k in &doc.plan.remove {
+                        mergedPlan.remove.insert(k.clone());
+                    }
+                    let mut finished = pkg.writePatchedToStream(&mergedPlan, writer)?;
+                    finished.finishRemaining()?;
+                    if finished.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()));
+                } else {
+                    let bytes = word.serializeToBytes(None)?;
+                    writer
+                        .write_all(&bytes)
+                        .map_err(|_| DocError::bad("流式输出 Word 文档失败"))?;
+                    writer.finishRemaining()?;
+                    if writer.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((json!({ "totalBytes": writer.totalBytes }), Vec::new()));
+                }
+            }
+
+            let pkg = doc.package.as_mut().ok_or_else(|| {
+                DocError::new(400, "UNSUPPORTED", "当前文档格式暂不支持原位写回保存")
+            })?;
             let mut finished = pkg.writePatchedToStream(&doc.plan, writer)?;
             finished.finishRemaining()?;
             if finished.cancelled {
                 return Err(DocError::cancelled());
             }
             Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()))
+        }
+        WorkerRequest::Export {
+            reqId,
+            targetFormat,
+        } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            #[allow(unused_mut)]
+            let mut writer = StdoutChunkWriter {
+                reqId,
+                stdout: Arc::clone(stdout),
+                cancelledReqId: Arc::clone(cancelledReqId),
+                buf: Vec::with_capacity(serializeChunkBytes),
+                seq: 0,
+                totalBytes: 0,
+                cancelled: false,
+            };
+            #[cfg(feature = "word")]
+            if let Some(word) = doc.wordSession.as_ref() {
+                let bytes = word.serializeToBytes(Some(&targetFormat))?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|_| DocError::bad("导出 Word 文档失败"))?;
+                writer.finishRemaining()?;
+                if writer.cancelled {
+                    return Err(DocError::cancelled());
+                }
+                let mime = match targetFormat.to_ascii_lowercase().as_str() {
+                    "md" | "markdown" => "text/markdown; charset=utf-8",
+                    "rtf" => "application/rtf",
+                    _ => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                };
+                return Ok((
+                    json!({ "totalBytes": writer.totalBytes, "contentType": mime }),
+                    Vec::new(),
+                ));
+            }
+            let _ = (&doc, &targetFormat, &mut writer);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED",
+                format!("当前文档会话暂不支持导出为 {targetFormat}"),
+            ))
         }
         WorkerRequest::Cancel { .. } => Ok((json!({ "cancelled": true }), Vec::new())),
         WorkerRequest::Shutdown { .. } => Ok((json!({ "shutdown": true }), Vec::new())),
@@ -771,6 +865,21 @@ fn openDocumentState(
         }
         let reason = forceReadOnlyReason
             .or_else(|| Some("旧版二进制 Office 格式仅支持只读查看，请先转换为新版格式".to_owned()));
+        #[cfg(feature = "word")]
+        let (wordSession, canSearch, canExport, blockers) = if kind == "word" {
+            match crate::word::WordSession::openFromPath(path, &formatTag) {
+                Ok(ws) => {
+                    let b = ws.ir.roundtripBlockers.clone();
+                    (Some(ws), true, vec!["docx".to_owned(), "md".to_owned()], b)
+                }
+                Err(_) => (None, false, Vec::new(), Vec::new()),
+            }
+        } else {
+            (None, false, Vec::new(), Vec::new())
+        };
+        #[cfg(not(feature = "word"))]
+        let (canSearch, canExport, blockers) = (false, Vec::new(), Vec::new());
+
         let state = ActiveDocState {
             filePath: path.to_path_buf(),
             hintName,
@@ -782,10 +891,12 @@ fn openDocumentState(
             contentTypes: None,
             plan: PatchPlan::default(),
             docProps: DocProps::default(),
-            roundtripBlockers: Vec::new(),
+            roundtripBlockers: blockers.clone(),
             sizeBytes,
             #[cfg(feature = "pdf")]
             pdfSession: None,
+            #[cfg(feature = "word")]
+            wordSession,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -794,10 +905,10 @@ fn openDocumentState(
             tileSize: defaultTileSize,
             canPreview: true,
             canEditInPlace: false,
-            canExport: Vec::new(),
-            canSearch: false,
+            canExport,
+            canSearch,
             readOnlyReason: reason,
-            roundtripBlockers: Vec::new(),
+            roundtripBlockers: blockers,
             partCount: cfbf.rootStreams.len(),
             pageCount: None,
             encrypted: false,
@@ -843,10 +954,10 @@ fn openDocumentState(
 
         let isEditableOoxml = matches!(
             ext.as_str(),
-            "docx" | "dotx" | "xlsx" | "xltx" | "pptx" | "potx"
+            "docx" | "docm" | "dotx" | "xlsx" | "xltx" | "pptx" | "potx"
         );
         let docProps = if isEditableOoxml
-            || matches!(ext.as_str(), "docm" | "xlsm" | "pptm" | "ppsx" | "ppsm")
+            || matches!(ext.as_str(), "xlsm" | "pptm" | "ppsx" | "ppsm")
         {
             readDocProps(&mut pkg)?
         } else {
@@ -854,12 +965,29 @@ fn openDocumentState(
         };
 
         let partCount = pkg.entries().len();
+        #[cfg(feature = "word")]
+        let (wordSession, wordBlockers, wordCanSearch, wordCanExport) =
+            if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "odt") || kind == "word" {
+                let ws = crate::word::WordSession::openFromPath(path, &formatTag)?;
+                let b = ws.ir.roundtripBlockers.clone();
+                (
+                    Some(ws),
+                    b,
+                    true,
+                    vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()],
+                )
+            } else {
+                (None, Vec::new(), false, Vec::new())
+            };
+        #[cfg(not(feature = "word"))]
+        let (wordBlockers, wordCanSearch, wordCanExport) = (Vec::new(), false, Vec::new());
+
         let (readOnly, readOnlyReason) = if forceReadOnly {
             (true, forceReadOnlyReason)
         } else if !isEditableOoxml {
             (
                 true,
-                Some("当前容器格式在现阶段仅支持只读查看".to_owned()),
+                Some("当前容器格式在现阶段仅支持只读查看或另存为新版格式".to_owned()),
             )
         } else {
             (false, None)
@@ -876,10 +1004,12 @@ fn openDocumentState(
             contentTypes,
             plan: PatchPlan::default(),
             docProps: docProps.clone(),
-            roundtripBlockers: Vec::new(),
+            roundtripBlockers: wordBlockers.clone(),
             sizeBytes,
             #[cfg(feature = "pdf")]
             pdfSession: None,
+            #[cfg(feature = "word")]
+            wordSession,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -888,10 +1018,10 @@ fn openDocumentState(
             tileSize: defaultTileSize,
             canPreview: true,
             canEditInPlace: !readOnly,
-            canExport: Vec::new(),
-            canSearch: false,
+            canExport: wordCanExport,
+            canSearch: wordCanSearch,
             readOnlyReason,
-            roundtripBlockers: Vec::new(),
+            roundtripBlockers: wordBlockers,
             partCount,
             pageCount: None,
             encrypted: false,
@@ -954,6 +1084,8 @@ fn openDocumentState(
                 roundtripBlockers: Vec::new(),
                 sizeBytes,
                 pdfSession: Some(pdfSession),
+                #[cfg(feature = "word")]
+                wordSession: None,
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -990,6 +1122,8 @@ fn openDocumentState(
                 docProps: DocProps::default(),
                 roundtripBlockers: Vec::new(),
                 sizeBytes,
+                #[cfg(feature = "word")]
+                wordSession: None,
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -1012,8 +1146,57 @@ fn openDocumentState(
         }
     }
 
-    // 4. 其它纯文本类表格/富文本格式（csv / rtf）
-    if matches!(docFmt, Some(DocFormat::Csv | DocFormat::Rtf)) {
+    // 4. 其它纯文本类表格/富文本格式（csv / rtf / 非 OLE 伪装 .doc）
+    if matches!(docFmt, Some(DocFormat::Csv | DocFormat::Rtf | DocFormat::Doc)) {
+        #[cfg(feature = "word")]
+        if matches!(docFmt, Some(DocFormat::Rtf | DocFormat::Doc)) {
+            let ws = crate::word::WordSession::openFromPath(path, &formatTag)?;
+            let isRo = forceReadOnly || ws.isReadOnlyFormat();
+            let reason = if forceReadOnly {
+                forceReadOnlyReason
+            } else if ws.isReadOnlyFormat() {
+                Some("旧版二进制 .doc 仅支持只读预览，请另存为 .docx 后编辑".to_owned())
+            } else {
+                None
+            };
+            let blockers = ws.ir.roundtripBlockers.clone();
+            let state = ActiveDocState {
+                filePath: path.to_path_buf(),
+                hintName,
+                formatTag: formatTag.clone(),
+                kind: "word".to_owned(),
+                readOnly: isRo,
+                readOnlyReason: reason.clone(),
+                package: None,
+                contentTypes: None,
+                plan: PatchPlan::default(),
+                docProps: DocProps::default(),
+                roundtripBlockers: blockers.clone(),
+                sizeBytes,
+                #[cfg(feature = "pdf")]
+                pdfSession: None,
+                wordSession: Some(ws),
+            };
+            let out = WorkerOpenOutput {
+                format: formatTag,
+                kind: "word".to_owned(),
+                sizeBytes,
+                tileSize: defaultTileSize,
+                canPreview: true,
+                canEditInPlace: !isRo,
+                canExport: vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()],
+                canSearch: true,
+                readOnlyReason: reason,
+                roundtripBlockers: blockers,
+                partCount: 0,
+                pageCount: None,
+                encrypted: false,
+                docProps: DocProps::default(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            return Ok((state, out));
+        }
+
         let reason = forceReadOnlyReason.or_else(|| Some("当前格式仅支持只读查看".to_owned()));
         let state = ActiveDocState {
             filePath: path.to_path_buf(),
@@ -1030,6 +1213,8 @@ fn openDocumentState(
             sizeBytes,
             #[cfg(feature = "pdf")]
             pdfSession: None,
+            #[cfg(feature = "word")]
+            wordSession: None,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1117,6 +1302,13 @@ fn rebindDocumentSource(
     if let Ok(meta) = std::fs::metadata(newPath) {
         doc.sizeBytes = meta.len();
     }
+    #[cfg(feature = "word")]
+    if resetPlan && doc.wordSession.is_some() {
+        doc.wordSession = Some(crate::word::WordSession::openFromPath(
+            newPath,
+            &doc.formatTag,
+        )?);
+    }
     if !replayOps.is_empty() {
         let _ = applyWorkerOps(doc, replayOps)?;
     }
@@ -1137,6 +1329,30 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
                     affected.push("docProps".to_owned());
                 }
             }
+            WorkerReplayOp::Custom(val) => {
+                let opName = val.get("op").and_then(Value::as_str).unwrap_or("");
+                #[cfg(feature = "word")]
+                if opName.starts_with("word.") {
+                    let word = doc.wordSession.as_mut().ok_or_else(|| {
+                        DocError::new(400, "UNSUPPORTED", "当前会话不是 Word 文档")
+                    })?;
+                    let wordOp: crate::word::ir::WordOp = serde_json::from_value(val.clone())
+                        .map_err(|e| DocError::bad(format!("无效的 Word 编辑操作：{e}")))?;
+                    let changed = word.applyOp(&wordOp)?;
+                    for item in changed {
+                        if !affected.contains(&item) {
+                            affected.push(item);
+                        }
+                    }
+                    continue;
+                }
+                let _ = opName;
+                return Err(DocError::new(
+                    400,
+                    "UNSUPPORTED",
+                    format!("当前文档会话不支持操作：{opName}"),
+                ));
+            }
         }
     }
     Ok(affected)
@@ -1146,6 +1362,17 @@ fn buildReadRangeValue(doc: &mut ActiveDocState, range: &Value) -> Result<Value,
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
         return pdf.readRange(range);
+    }
+    #[cfg(feature = "word")]
+    if let Some(ref word) = doc.wordSession {
+        let section = range
+            .get("section")
+            .or_else(|| range.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("wordBlocks");
+        if section != "docProps" && section != "parts" {
+            return word.readRange(range);
+        }
     }
 
     let section = range
@@ -1271,6 +1498,10 @@ fn searchDocumentInState(
         })?;
         return serde_json::to_value(res).map_err(|_| DocError::bad("序列化搜索结果失败"));
     }
+    #[cfg(feature = "word")]
+    if let Some(ref word) = doc.wordSession {
+        return word.search(query, regex, caseSensitive, if maxHits == 0 { 200 } else { maxHits });
+    }
     let _ = (doc, query, regex, caseSensitive, maxHits);
     Err(DocError::new(
         400,
@@ -1283,6 +1514,16 @@ fn inspectDocumentInState(doc: &mut ActiveDocState) -> Value {
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
         return pdf.inspectSummary();
+    }
+    #[cfg(feature = "word")]
+    if let Some(ref word) = doc.wordSession {
+        let mut summary = word.inspectSummary();
+        if let Some(obj) = summary.as_object_mut() {
+            obj.insert("format".to_owned(), json!(doc.formatTag));
+            obj.insert("sizeBytes".to_owned(), json!(doc.sizeBytes));
+            obj.insert("docProps".to_owned(), json!(doc.docProps));
+        }
+        return summary;
     }
     json!({
         "kind": doc.kind,
@@ -1394,6 +1635,13 @@ fn readAssetFromState(
     doc: &mut ActiveDocState,
     assetId: &str,
 ) -> Result<(String, Vec<u8>), DocError> {
+    #[cfg(feature = "word")]
+    if let Some(ref word) = doc.wordSession
+        && let Some((mime, bytes)) = word.readAsset(assetId)
+    {
+        return Ok((mime, bytes));
+    }
+
     let normalized = normalizeOpcPartName(assetId)?;
     let declaredCt = doc
         .contentTypes
@@ -1979,6 +2227,36 @@ impl SessionWorkerClient {
             .map_err(|_| WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败")))?;
         let reported = data.get("totalBytes").and_then(Value::as_u64).unwrap_or(written);
         Ok(reported.max(written))
+    }
+
+    /// 流式导出当前会话到目标格式字节流并返回 `(contentType, bytes)`。
+    pub fn exportToBytes(
+        &mut self,
+        targetFormat: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(String, Vec<u8>), WorkerCallError> {
+        let reqId = self.allocReqId();
+        let mut out = Vec::new();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Export {
+                reqId,
+                targetFormat: targetFormat.to_owned(),
+            },
+            cancel,
+            |chunk| {
+                if out.len().saturating_add(chunk.len()) > 64 * 1024 * 1024 {
+                    return Err(DocError::tooLarge("导出文档超过 64 MiB 安全上限"));
+                }
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        let contentType = data
+            .get("contentType")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        Ok((contentType, out))
     }
 
     fn reapAndCheckOom(&mut self) -> bool {

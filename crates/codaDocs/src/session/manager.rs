@@ -1770,6 +1770,81 @@ impl DocSessionManager {
         }
     }
 
+    /// 将当前会话（含未保存编辑）导出为目标格式字节流，返回 `(contentType, bytes)`。
+    pub async fn exportSession(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        targetFormat: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(String, Vec<u8>), DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, targetFormat, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话导出",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let cancelTok = cancel.cloned();
+                let fmtOwned = targetFormat.to_owned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.exportToBytes(&fmtOwned, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(exported) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(exported);
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
     /// 在单会话单一写者队列中提交编辑操作（支持 `setDocProps` / `undo` / `redo`、事务合并与崩溃重放）。
     pub async fn patchSession(
         &self,
@@ -1886,6 +1961,7 @@ impl DocSessionManager {
                     .into_iter()
                     .map(|op| match op {
                         DocOp::SetDocProps(p) => CommittedOp::SetDocProps(p),
+                        DocOp::Custom(v) => CommittedOp::Custom(v),
                         DocOp::Undo | DocOp::Redo => unreachable!("checked above"),
                     })
                     .collect();
@@ -2688,6 +2764,7 @@ fn toWorkerOps(ops: &[CommittedOp]) -> Vec<WorkerReplayOp> {
     ops.iter()
         .map(|op| match op {
             CommittedOp::SetDocProps(p) => WorkerReplayOp::SetDocProps(p.clone()),
+            CommittedOp::Custom(v) => WorkerReplayOp::Custom(v.clone()),
         })
         .collect()
 }

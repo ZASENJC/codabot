@@ -269,6 +269,19 @@ impl ContentTypes {
         self.defaults.get(ext).map(String::as_str)
     }
 
+    /// 确保某扩展名已登记 Default 媒体类型；若变更返回 `true`。
+    pub fn ensureDefault(&mut self, ext: &str, contentType: &str) -> Result<bool, DocError> {
+        let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        if norm.is_empty() {
+            return Err(DocError::bad("缺少有效的 ContentTypes 扩展名"));
+        }
+        if self.defaults.get(&norm).is_some_and(|v| v == contentType) {
+            return Ok(false);
+        }
+        self.defaults.insert(norm, contentType.to_owned());
+        Ok(true)
+    }
+
     /// 确保某部件已登记 Override；若变更返回 `true`。
     pub fn ensureOverride(&mut self, partPath: &str, contentType: &str) -> Result<bool, DocError> {
         let key = normalizeOpcPartName(partPath)?;

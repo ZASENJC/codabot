@@ -6,22 +6,104 @@
 //! - 挂起恢复或子进程崩溃恢复时，基于会话快照按 `activeOps()` 重放，保证状态完全一致。
 
 use crate::{ooxml::DocPropsPatch, session::events::EventOrigin};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::Value;
 
 /// 外部请求提交的单条文档操作（与 `POST /api/docs/patch` 同构）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+///
+/// 保持扁平 JSON 形态：
+/// - `{"op":"setDocProps", ...}`
+/// - `{"op":"undo"}` / `{"op":"redo"}`
+/// - `{"op":"word.*", ...}` / `{"op":"excel.*", ...}`
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocOp {
     SetDocProps(DocPropsPatch),
     Undo,
     Redo,
+    Custom(Value),
+}
+
+impl Serialize for DocOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::SetDocProps(patch) => {
+                let mut val = serde_json::to_value(patch).map_err(serde::ser::Error::custom)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("op".to_owned(), Value::String("setDocProps".to_owned()));
+                }
+                val.serialize(serializer)
+            }
+            Self::Undo => serde_json::json!({ "op": "undo" }).serialize(serializer),
+            Self::Redo => serde_json::json!({ "op": "redo" }).serialize(serializer),
+            Self::Custom(v) => v.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DocOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let val = Value::deserialize(deserializer)?;
+        let opName = val
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| de::Error::missing_field("op"))?;
+        match opName {
+            "setDocProps" => {
+                let patch: DocPropsPatch =
+                    serde_json::from_value(val).map_err(de::Error::custom)?;
+                Ok(Self::SetDocProps(patch))
+            }
+            "undo" => Ok(Self::Undo),
+            "redo" => Ok(Self::Redo),
+            name if name.starts_with("word.") || name.starts_with("excel.") => {
+                Ok(Self::Custom(val))
+            }
+            other => Err(de::Error::custom(format!("未知文档编辑操作：{other}"))),
+        }
+    }
 }
 
 /// 已提交并可重放的数据变更操作（不含控制性的 `Undo`/`Redo`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommittedOp {
     SetDocProps(DocPropsPatch),
+    Custom(Value),
+}
+
+impl Serialize for CommittedOp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::SetDocProps(patch) => {
+                let mut val = serde_json::to_value(patch).map_err(serde::ser::Error::custom)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("op".to_owned(), Value::String("setDocProps".to_owned()));
+                }
+                val.serialize(serializer)
+            }
+            Self::Custom(v) => v.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CommittedOp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let val = Value::deserialize(deserializer)?;
+        let opName = val
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| de::Error::missing_field("op"))?;
+        match opName {
+            "setDocProps" => {
+                let patch: DocPropsPatch =
+                    serde_json::from_value(val).map_err(de::Error::custom)?;
+                Ok(Self::SetDocProps(patch))
+            }
+            name if name.starts_with("word.") || name.starts_with("excel.") => {
+                Ok(Self::Custom(val))
+            }
+            other => Err(de::Error::custom(format!("未知可重放文档操作：{other}"))),
+        }
+    }
 }
 
 impl CommittedOp {
