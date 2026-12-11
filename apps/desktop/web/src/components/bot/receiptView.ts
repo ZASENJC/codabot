@@ -18,34 +18,35 @@ export function isPrintTodayCommand(prompt: string) {
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
 const pad = (value: number) => String(value).padStart(2, "0");
 const trimmed = (value: number, digits: number) => Number(value.toFixed(digits)).toString();
-// 目录单价以美元计；积分按在线账号标准汇率换算（1 积分 = 1 美元）。
-// ACT: 桌面拿不到 SSO 后台配置的 pointsPerUsd，管理员改了汇率时这行积分会偏差；以后可由账号接口下发汇率。
-const pointsPerUsd = 1;
-
 function formatTokens(value: number) {
   if (value < 1000) return String(Math.round(value));
   return value < 1_000_000 ? `${trimmed(value / 1000, 1)}K` : `${trimmed(value / 1_000_000, 2)}M`;
 }
-function formatUsd(value: number) {
-  if (value <= 0) return "$0.00";
-  return value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
+function receiptCost({ usd, tokens, unpricedTokens }: Pick<DailyUsageModel, "usd" | "tokens" | "unpricedTokens">): { amount: string; due: ReceiptPair } {
+  if (tokens === 0) return { amount: "无用量", due: ["合计金额", "无用量"] };
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isFinite(unpricedTokens) || unpricedTokens < 0 || unpricedTokens >= tokens) {
+    return { amount: "未计价", due: ["合计金额", "费用未知"] };
+  }
+  const amount = usd === 0 ? "免费" : usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`;
+  const partial = unpricedTokens > 0;
+  return {
+    amount: partial ? `已计价部分 ${amount}` : amount,
+    due: [partial ? "已计价部分" : "合计金额", usd >= 0.01 ? `≈ ${amount}` : amount],
+  };
 }
-function formatPoints(value: number) {
-  if (value <= 0) return "0";
-  return value < 0.01 ? "<0.01" : value.toFixed(2);
-}
-// 没有单价的品项（自定义供应商、未定价模型）写「未计价」，不写 $0.00。
-function amountText(item: { usd: number; tokens: number }) {
-  return item.usd > 0 || !item.tokens ? formatUsd(item.usd) : "未计价";
+function unpricedPart(tokens: number, unpricedTokens: number) {
+  return unpricedTokens > 0 && unpricedTokens < tokens ? `  其中 ${formatTokens(unpricedTokens)} 未计价` : "";
 }
 function breakdown(model: DailyUsageModel) {
   const parts: [string, number][] = [["入", model.input], ["出", model.output], ["缓存读", model.cacheRead], ["缓存写", model.cacheWrite]];
-  return parts.filter(([, value]) => value > 0).map(([label, value]) => `${label} ${formatTokens(value)}`).join("  ");
+  return parts.filter(([, value]) => value > 0).map(([label, value]) => `${label} ${formatTokens(value)}`).join("  ")
+    + unpricedPart(model.tokens, model.unpricedTokens);
 }
 
 export function buildReceiptView(usage: DailyUsage, printedAt: Date, title = "昨日用量小票"): ReceiptView {
   const [year, month, day] = usage.date.split("-").map(Number);
   const modelCount = usage.vendors.reduce((sum, vendor) => sum + vendor.models.length, 0);
+  const { unpricedTokens } = usage.totals;
   return {
     date: usage.date,
     store: "CODA BOT",
@@ -55,28 +56,35 @@ export function buildReceiptView(usage: DailyUsage, printedAt: Date, title = "�
       ["打印", `${printedAt.getFullYear()}-${pad(printedAt.getMonth() + 1)}-${pad(printedAt.getDate())} ${pad(printedAt.getHours())}:${pad(printedAt.getMinutes())}`],
     ],
     columns: ["品名 / 次数 × Token", "金额 USD"],
-    vendors: usage.vendors.map(vendor => ({
-      name: `【${vendor.vendor}】`,
-      items: vendor.models.map(model => ({
-        key: model.modelId,
-        name: model.label,
-        quantity: `${model.requests} 次 × ${formatTokens(model.tokens)}`,
-        amount: amountText(model),
-        detail: breakdown(model),
-      })),
-      subtotal: [`小计 ${formatTokens(vendor.tokens)} Token`, amountText(vendor)],
-    })),
+    vendors: usage.vendors.map(vendor => {
+      const unpriced = vendor.models.reduce((sum, model) => sum + model.unpricedTokens, 0);
+      return {
+        name: `【${vendor.vendor}】`,
+        items: vendor.models.map(model => ({
+          key: model.modelId,
+          name: model.label,
+          quantity: `${model.requests} 次 × ${formatTokens(model.tokens)}`,
+          amount: receiptCost(model).amount,
+          detail: breakdown(model),
+        })),
+        subtotal: [
+          `小计 ${formatTokens(vendor.tokens)} Token${unpricedPart(vendor.tokens, unpriced)}`,
+          receiptCost({ ...vendor, unpricedTokens: unpriced }).amount,
+        ],
+      };
+    }),
     totals: [
       ["品项", `${modelCount} 个模型`],
       ["请求", `${usage.totals.requests} 次`],
       ["合计", `${formatTokens(usage.totals.tokens)} Token`],
     ],
-    due: ["合计金额", `≈ ${formatUsd(usage.totals.usd)}`],
+    due: receiptCost(usage.totals).due,
     notes: [
-      ...(usage.totals.unpricedTokens ? [`另有 ${formatTokens(usage.totals.unpricedTokens)} Token 来自自定义供应商或未定价模型，未计入金额。`] : []),
-      "按模型目录单价估算，以实际结算为准。",
+      ...(unpricedTokens > 0 ? [`${formatTokens(unpricedTokens)} Token 未计价，未计入金额。`] : []),
+      "仅按文本模型目录单价估算，不含媒体生成费用。",
+      "外部供应商的费用以其账单为准。",
     ],
-    pointsNote: `= ${formatPoints(usage.totals.usd * pointsPerUsd)} 积分（1 积分 = 1 美元）`,
+    pointsNote: "积分扣减请以账号实际结算为准",
     thanks: "*** 谢谢惠顾 ***",
     serial: `No.${usage.date.replaceAll("-", "")}-${String(usage.totals.requests).padStart(4, "0")}`,
   };
