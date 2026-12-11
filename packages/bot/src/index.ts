@@ -711,7 +711,7 @@ export const builtinNodePlugins = [
   "imageGenerationNode", "imageNode", "textNode", "videoGenerationNode", "videoNode",
 ] as const;
 export const builtinExtPlugins = [
-  "ext-canvasNode", "ext-excel", "ext-image", "ext-md", "ext-media", "ext-pdf", "ext-txt", "ext-word",
+  "ext-canvasNode", "ext-excel", "ext-image", "ext-md", "ext-media", "ext-pdf", "ext-ppt", "ext-txt", "ext-word",
 ] as const;
 export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "memoryImport", "workflow"] as const;
 export const builtinTeamPlugins = ["storyboardTeam"] as const;
@@ -1644,10 +1644,21 @@ function reviewDocumentWriteHardConfirmation(
           }
         }
       }
-      if (opObj.allowOpaque === true || opObj.allowSectionBreakDelete === true) {
+      if (typeof opObj.workspacePath === "string" && !isInsideWorkspace(opObj.workspacePath, options)) {
+        return { allow: false, reason: "待嵌入图片位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (
+        opObj.element
+        && typeof opObj.element === "object"
+        && typeof (opObj.element as Record<string, unknown>).workspacePath === "string"
+        && !isInsideWorkspace((opObj.element as Record<string, unknown>).workspacePath, options)
+      ) {
+        return { allow: false, reason: "待嵌入图片位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (opObj.allowOpaque === true || opObj.allowSectionBreakDelete === true || opObj.confirmPreserved === true) {
         return {
           allow: false,
-          reason: "文档编辑将删除受保护的复杂对象（如公式/图表/分节符），需要主人确认",
+          reason: "文档编辑将删除受保护的复杂对象（如公式/图表/SmartArt/OLE/分节符），需要主人确认",
           requireConfirmation: true,
         };
       }
@@ -1698,6 +1709,13 @@ function reviewDocumentWriteTool(
         return {
           allow: false,
           reason: "表格编辑将删除整个工作表，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "ppt.slideManage" && opObj.action === "delete") {
+        return {
+          allow: false,
+          reason: "演示文稿编辑将删除指定幻灯片，需要主人确认",
           requireConfirmation: true,
         };
       }

@@ -474,6 +474,10 @@ struct ActiveDocState {
     wordSession: Option<crate::word::WordSession>,
     #[cfg(feature = "excel")]
     excelSession: Option<crate::excel::WorkbookSession>,
+    #[cfg(feature = "ppt")]
+    pptSession: Option<crate::ppt::PptSession>,
+    #[allow(dead_code)]
+    fontCachePath: Option<PathBuf>,
 }
 
 fn runSessionWorkerLoop() {
@@ -809,6 +813,16 @@ fn handleWorkerRequest(
                     doc.hintName.as_deref(),
                 )?);
             }
+            #[cfg(feature = "ppt")]
+            if doc.pptSession.is_some() {
+                doc.pptSession = Some(crate::ppt::PptSession::open(
+                    &doc.filePath,
+                    &doc.formatTag,
+                    doc.readOnly,
+                    doc.readOnlyReason.clone(),
+                    doc.fontCachePath.as_deref(),
+                )?);
+            }
             let affected = applyWorkerOps(doc, &resolvedOps)?;
             let recalc = extractRecalcSummary(doc);
             let out = WorkerPatchOutput {
@@ -963,6 +977,16 @@ fn handleWorkerRequest(
                 return Ok((json!({ "totalBytes": writer.totalBytes }), Vec::new()));
             }
 
+            #[cfg(feature = "ppt")]
+            if let Some(ppt) = doc.pptSession.as_mut() {
+                let mut finished = ppt.serializeToWriter(writer)?;
+                finished.finishRemaining()?;
+                if finished.cancelled {
+                    return Err(DocError::cancelled());
+                }
+                return Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()));
+            }
+
             let pkg = doc.package.as_mut().ok_or_else(|| {
                 DocError::new(400, "UNSUPPORTED", "当前文档格式暂不支持原位写回保存")
             })?;
@@ -1082,6 +1106,21 @@ fn handleWorkerRequest(
                 writer
                     .write_all(&bytes)
                     .map_err(|_| DocError::bad("导出电子表格失败"))?;
+                writer.finishRemaining()?;
+                if writer.cancelled {
+                    return Err(DocError::cancelled());
+                }
+                return Ok((
+                    json!({ "totalBytes": writer.totalBytes, "contentType": mime }),
+                    Vec::new(),
+                ));
+            }
+            #[cfg(feature = "ppt")]
+            if let Some(ppt) = doc.pptSession.as_mut() {
+                let (mime, bytes) = ppt.export(&targetFormat)?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|_| DocError::bad("导出 PPT 演示文稿失败"))?;
                 writer.finishRemaining()?;
                 if writer.cancelled {
                     return Err(DocError::cancelled());
@@ -1356,6 +1395,29 @@ fn openDocumentState(
         #[cfg(not(feature = "excel"))]
         let _ = (&mut canSearch, &mut canExport);
 
+        #[cfg(feature = "ppt")]
+        let (pptSession, olePageCount) = if kind == "ppt" {
+            match crate::ppt::PptSession::open(
+                path,
+                &formatTag,
+                true,
+                reason.clone(),
+                fontCachePath.as_deref().map(Path::new),
+            ) {
+                Ok(ps) => {
+                    canSearch = true;
+                    canExport = ps.canExportFormats();
+                    let count = Some(ps.slideCount());
+                    (Some(ps), count)
+                }
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        #[cfg(not(feature = "ppt"))]
+        let olePageCount: Option<u32> = None;
+
         let state = ActiveDocState {
             filePath: path.to_path_buf(),
             hintName,
@@ -1375,6 +1437,9 @@ fn openDocumentState(
             wordSession,
             #[cfg(feature = "excel")]
             excelSession,
+            #[cfg(feature = "ppt")]
+            pptSession,
+            fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1388,7 +1453,7 @@ fn openDocumentState(
             readOnlyReason: reason,
             roundtripBlockers: blockers,
             partCount: cfbf.rootStreams.len(),
-            pageCount: None,
+            pageCount: olePageCount,
             encrypted: false,
             docProps: DocProps::default(),
             heapBytes: currentWorkerHeapBytes() as u64,
@@ -1432,9 +1497,10 @@ fn openDocumentState(
 
         let isEditableOoxml = matches!(
             ext.as_str(),
-            "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "xltx" | "pptx" | "potx"
+            "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "xltx" | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx"
         );
-        let docProps = if isEditableOoxml
+        #[allow(unused_mut)]
+        let mut docProps = if isEditableOoxml
             || matches!(ext.as_str(), "pptm" | "ppsx" | "ppsm")
         {
             readDocProps(&mut pkg)?
@@ -1484,17 +1550,45 @@ fn openDocumentState(
             (false, None)
         };
 
+        #[cfg(feature = "ppt")]
+        let (pptSession, pptReadOnly, pptReadOnlyReason, zipPageCount) =
+            if matches!(ext.as_str(), "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "odp")
+                || kind == "ppt"
+            {
+                let ps = crate::ppt::PptSession::open(
+                    path,
+                    &formatTag,
+                    forceReadOnly,
+                    forceReadOnlyReason.clone(),
+                    fontCachePath.as_deref().map(Path::new),
+                )?;
+                let ro = !ps.canEditInPlace();
+                let roReason = ps.readOnlyReason();
+                let count = Some(ps.slideCount());
+                docProps.slides = count;
+                zipCanSearch = true;
+                zipCanExport = ps.canExportFormats();
+                (Some(ps), ro, roReason, count)
+            } else {
+                (None, false, None, None)
+            };
+        #[cfg(not(feature = "ppt"))]
+        let (pptReadOnly, pptReadOnlyReason, zipPageCount): (bool, Option<String>, Option<u32>) =
+            (false, None, None);
+
         let (readOnly, readOnlyReason) = if forceReadOnly {
             (true, forceReadOnlyReason)
         } else if excelReadOnly {
             (true, excelReadOnlyReason)
+        } else if pptReadOnly {
+            (true, pptReadOnlyReason)
         } else if !isEditableOoxml {
             (
                 true,
                 Some("当前容器格式在现阶段仅支持只读查看或另存为新版格式".to_owned()),
             )
         } else {
-            (false, None)
+            (false, pptReadOnlyReason)
         };
 
         let state = ActiveDocState {
@@ -1516,6 +1610,9 @@ fn openDocumentState(
             wordSession,
             #[cfg(feature = "excel")]
             excelSession,
+            #[cfg(feature = "ppt")]
+            pptSession,
+            fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1529,7 +1626,7 @@ fn openDocumentState(
             readOnlyReason,
             roundtripBlockers: wordBlockers,
             partCount,
-            pageCount: None,
+            pageCount: zipPageCount,
             encrypted: false,
             docProps,
             heapBytes: currentWorkerHeapBytes() as u64,
@@ -1598,6 +1695,9 @@ fn openDocumentState(
                 wordSession: None,
                 #[cfg(feature = "excel")]
                 excelSession: None,
+                #[cfg(feature = "ppt")]
+                pptSession: None,
+                fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -1640,6 +1740,9 @@ fn openDocumentState(
                 wordSession: None,
                 #[cfg(feature = "excel")]
                 excelSession: None,
+                #[cfg(feature = "ppt")]
+                pptSession: None,
+                fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
             };
             let out = WorkerOpenOutput {
                 format: "pdf".to_owned(),
@@ -1691,9 +1794,13 @@ fn openDocumentState(
                 sizeBytes,
                 #[cfg(feature = "pdf")]
                 pdfSession: None,
+                #[cfg(feature = "word")]
                 wordSession: Some(ws),
                 #[cfg(feature = "excel")]
                 excelSession: None,
+                #[cfg(feature = "ppt")]
+                pptSession: None,
+                fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
             };
             #[allow(unused_mut)]
             let mut wordExports = vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()];
@@ -1744,6 +1851,9 @@ fn openDocumentState(
                 #[cfg(feature = "word")]
                 wordSession: None,
                 excelSession: Some(es),
+                #[cfg(feature = "ppt")]
+                pptSession: None,
+                fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
             };
             #[allow(unused_mut)]
             let mut csvExports = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
@@ -1789,6 +1899,9 @@ fn openDocumentState(
             wordSession: None,
             #[cfg(feature = "excel")]
             excelSession: None,
+            #[cfg(feature = "ppt")]
+            pptSession: None,
+            fontCachePath: fontCachePath.as_deref().map(PathBuf::from),
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -1898,6 +2011,20 @@ fn rebindDocumentSource(
             doc.hintName.as_deref(),
         )?);
     }
+    #[cfg(feature = "ppt")]
+    if let Some(ppt) = doc.pptSession.as_mut() {
+        if resetPlan {
+            doc.pptSession = Some(crate::ppt::PptSession::open(
+                newPath,
+                &doc.formatTag,
+                doc.readOnly,
+                doc.readOnlyReason.clone(),
+                doc.fontCachePath.as_deref(),
+            )?);
+        } else {
+            ppt.rebindSource(newPath)?;
+        }
+    }
     if !replayOps.is_empty() {
         let _ = applyWorkerOps(doc, replayOps)?;
     }
@@ -1916,6 +2043,20 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
     for op in ops {
         match op {
             WorkerReplayOp::SetDocProps(patch) => {
+                #[cfg(feature = "ppt")]
+                if let Some(ppt) = doc.pptSession.as_mut() {
+                    use crate::session::DocSession as _;
+                    let changed = ppt.applyOps(&[crate::session::CommittedOp::SetDocProps(
+                        patch.clone(),
+                    )])?;
+                    doc.docProps = ppt.docProps();
+                    for item in changed {
+                        if !affected.contains(&item) {
+                            affected.push(item);
+                        }
+                    }
+                    continue;
+                }
                 let pkg = doc.package.as_mut().ok_or_else(|| {
                     DocError::new(400, "UNSUPPORTED", "当前文档格式不支持编辑文档属性")
                 })?;
@@ -1950,6 +2091,20 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
                     let excelOp: crate::excel::ExcelOp = serde_json::from_value(val.clone())
                         .map_err(|e| DocError::bad(format!("无效的电子表格操作：{e}")))?;
                     let changed = excel.applyOp(&excelOp)?;
+                    for item in changed {
+                        if !affected.contains(&item) {
+                            affected.push(item);
+                        }
+                    }
+                    continue;
+                }
+                #[cfg(feature = "ppt")]
+                if opName.starts_with("ppt.") {
+                    let ppt = doc.pptSession.as_mut().ok_or_else(|| {
+                        DocError::new(400, "UNSUPPORTED", "当前会话不是 PPT 演示文稿")
+                    })?;
+                    let changed = ppt.applyPptOp(val)?;
+                    doc.docProps = ppt.docProps();
                     for item in changed {
                         if !affected.contains(&item) {
                             affected.push(item);
@@ -2069,6 +2224,18 @@ fn buildReadRangeValue(
             return excel.readRange(range, binary);
         }
     }
+    #[cfg(feature = "ppt")]
+    if let Some(ref mut ppt) = doc.pptSession {
+        let section = range
+            .get("section")
+            .or_else(|| range.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("meta");
+        if section != "docProps" && section != "parts" {
+            use crate::session::DocSession as _;
+            return Ok((ppt.readRange(range)?, Vec::new()));
+        }
+    }
     let _ = binary;
 
     let section = range
@@ -2140,6 +2307,20 @@ fn renderTileFromState(
             tile.bytes,
         ));
     }
+    #[cfg(feature = "ppt")]
+    if let Some(ref mut ppt) = doc.pptSession {
+        let (width, height, contentType, revision, bytes) =
+            ppt.renderTile(page, zoom, dpr, tileX, tileY, preview, format)?;
+        return Ok((
+            json!({
+                "width": width,
+                "height": height,
+                "contentType": contentType,
+                "revision": revision,
+            }),
+            bytes,
+        ));
+    }
     let _ = (doc, page, zoom, dpr, tileX, tileY, preview, format, cancelFlag);
     Err(DocError::new(
         400,
@@ -2158,6 +2339,19 @@ fn renderPagePngFromState(
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
         let (width, height, pngBytes) = pdf.renderPagePng(page, dpi, maxEdgePx, cancelFlag)?;
+        return Ok((
+            json!({
+                "width": width,
+                "height": height,
+                "contentType": "image/png",
+                "revision": "",
+            }),
+            pngBytes,
+        ));
+    }
+    #[cfg(feature = "ppt")]
+    if let Some(ref mut ppt) = doc.pptSession {
+        let (width, height, pngBytes) = ppt.renderPagePng(page, dpi, maxEdgePx)?;
         return Ok((
             json!({
                 "width": width,
@@ -2201,6 +2395,21 @@ fn searchDocumentInState(
     if let Some(ref mut excel) = doc.excelSession {
         return excel.search(query, regex, caseSensitive, if maxHits == 0 { 200 } else { maxHits });
     }
+    #[cfg(feature = "ppt")]
+    if let Some(ref mut ppt) = doc.pptSession {
+        let hits = ppt.search(
+            query,
+            regex,
+            caseSensitive,
+            if maxHits == 0 { 200 } else { maxHits },
+        )?;
+        let count = hits.len();
+        return Ok(json!({
+            "query": query,
+            "totalHits": count,
+            "hits": hits,
+        }));
+    }
     let _ = (doc, query, regex, caseSensitive, maxHits);
     Err(DocError::new(
         400,
@@ -2230,6 +2439,15 @@ fn inspectDocumentInState(doc: &mut ActiveDocState) -> Value {
         if let Some(obj) = summary.as_object_mut() {
             obj.insert("sizeBytes".to_owned(), json!(doc.sizeBytes));
             obj.insert("docProps".to_owned(), json!(doc.docProps));
+        }
+        return summary;
+    }
+    #[cfg(feature = "ppt")]
+    if let Some(ref mut ppt) = doc.pptSession
+        && let Ok(mut summary) = ppt.inspect()
+    {
+        if let Some(obj) = summary.as_object_mut() {
+            obj.insert("sizeBytes".to_owned(), json!(doc.sizeBytes));
         }
         return summary;
     }
@@ -2347,6 +2565,26 @@ fn readAssetFromState(
     if let Some(ref word) = doc.wordSession
         && let Some((mime, bytes)) = word.readAsset(assetId)
     {
+        return Ok((mime, bytes));
+    }
+    #[cfg(feature = "ppt")]
+    if let Some(ref ppt) = doc.pptSession {
+        let normalized = normalizeOpcPartName(assetId)?;
+        let declaredCt = doc
+            .contentTypes
+            .as_ref()
+            .and_then(|c| c.contentTypeFor(&normalized));
+        if isBlockedAssetExtensionOrDeclared(&normalized, declaredCt) {
+            return Err(DocError::forbidden(
+                "出于安全限制，不允许直接读取内嵌 SVG、HTML 或脚本类资源",
+            ));
+        }
+        let (mime, bytes) = ppt.readAsset(assetId)?;
+        if containsDangerousMarkupPrefix(&bytes) {
+            return Err(DocError::forbidden(
+                "检测到受限的内嵌标记语言资源（SVG / HTML / XML），已拒绝返回",
+            ));
+        }
         return Ok((mime, bytes));
     }
 

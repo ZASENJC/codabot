@@ -7,11 +7,12 @@ license.workspace = true
 
 [features]
 default = ["bot", "work", "harness", "science", "news", "remoteDesktop"]
-bot = ["docsSession", "coda-docs/full"]
-work = ["dep:coda-work", "docsSession", "coda-docs/full"]
+bot = ["docsSession", "docsPpt", "coda-docs/full"]
+work = ["dep:coda-work", "docsSession", "docsPpt", "coda-docs/full"]
 harness = ["dep:coda-harness", "coda-core/harnessSsh"]
 science = ["dep:coda-science", "docsSession", "coda-docs/pdf", "coda-docs/word"]
 docsSession = ["coda-docs/session", "coda-docs/word", "coda-docs/excel"]
+docsPpt = ["coda-docs/ppt"]
 remoteDesktop = ["coda-core/remoteDesktop"]
 news = ["dep:coda-news"]
 

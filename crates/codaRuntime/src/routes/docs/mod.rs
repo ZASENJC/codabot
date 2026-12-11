@@ -451,7 +451,9 @@ pub(super) async fn handle(
                 Some(Value::String(s)) if s.len() <= 128 => Some(s.clone()),
                 _ => return Err(invalidField("transaction")),
             };
-            let opsVal = input.get("ops").cloned().ok_or_else(|| invalidField("ops"))?;
+            let mut opsVal = input.get("ops").cloned().ok_or_else(|| invalidField("ops"))?;
+            hydratePptWorkspaceImagesInOps(control, caller, &manager, sid, &ownerKey, &mut opsVal)
+                .await?;
             let ops: Vec<DocOp> =
                 serde_json::from_value(opsVal).map_err(|_| invalidField("ops"))?;
             let patched = manager
@@ -896,6 +898,13 @@ async fn handleCreate(
         .to_owned();
     let irValue = input.get("ir").cloned();
     let sheetsValue = input.get("sheets").cloned();
+    let presentationValue = extractPresentationSpecFromMap(&input);
+    let themeName = input
+        .get("theme")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
     workspace::avatarDirectoryGuard(control.botsDir(), caller, directory)?;
@@ -915,13 +924,17 @@ async fn handleCreate(
     let mdForBuild = markdown.clone();
     let irForBuild = irValue.clone();
     let sheetsForBuild = sheetsValue.clone();
-    let bytes = tokio::task::spawn_blocking(move || {
+    let presForBuild = presentationValue.clone();
+    let themeForBuild = themeName.clone();
+    let (bytes, layoutSummary) = tokio::task::spawn_blocking(move || {
         buildDocumentBytesForCreate(
             &fmtForBuild,
             titleForBuild.as_deref(),
             &mdForBuild,
             irForBuild.as_ref(),
             sheetsForBuild.as_ref(),
+            presForBuild.as_ref(),
+            themeForBuild.as_deref(),
             &pdfOpts,
         )
     })
@@ -940,12 +953,18 @@ async fn handleCreate(
     .await
     .map_err(docFail)?;
 
-    Ok(Out::Data(json!({
+    let mut payload = json!({
         "path": written.0,
         "format": format,
         "sizeBytes": bytes.len(),
         "revision": written.1,
-    })))
+    });
+    if let Some(summary) = layoutSummary
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("layoutSummary".to_owned(), summary);
+    }
+    Ok(Out::Data(payload))
 }
 
 async fn handleExport(
@@ -1078,15 +1097,24 @@ async fn handleExport(
     let title = input.get("title").and_then(Value::as_str).map(str::to_owned);
     let irValue = input.get("ir").cloned();
     let sheetsValue = input.get("sheets").cloned();
+    let presentationValue = extractPresentationSpecFromMap(&input);
+    let themeName = input
+        .get("theme")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let pdfOpts = parsePdfExportOptionsFromMap(&input, title.as_deref());
     let fmtForBuild = format.clone();
-    let bytes = tokio::task::spawn_blocking(move || {
+    let (bytes, _) = tokio::task::spawn_blocking(move || {
         buildDocumentBytesForCreate(
             &fmtForBuild,
             title.as_deref(),
             &markdown,
             irValue.as_ref(),
             sheetsValue.as_ref(),
+            presentationValue.as_ref(),
+            themeName.as_deref(),
             &pdfOpts,
         )
     })
@@ -1096,6 +1124,7 @@ async fn handleExport(
     let contentType = match format.as_str() {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "pdf" => "application/pdf",
         "csv" => "text/csv; charset=utf-8",
         "tsv" => "text/tab-separated-values; charset=utf-8",
@@ -1166,7 +1195,165 @@ fn parsePdfExportOptionsFromMap(
     opts
 }
 
+fn extractPresentationSpecFromMap(input: &Map<String, Value>) -> Option<Value> {
+    if let Some(p) = input.get("presentation")
+        && !p.is_null()
+    {
+        return Some(p.clone());
+    }
+    if let Some(slides) = input.get("slides")
+        && slides.is_array()
+    {
+        let mut obj = Map::new();
+        obj.insert("slides".to_owned(), slides.clone());
+        if let Some(t) = input.get("title") {
+            obj.insert("title".to_owned(), t.clone());
+        }
+        if let Some(s) = input.get("subtitle") {
+            obj.insert("subtitle".to_owned(), s.clone());
+        }
+        if let Some(a) = input.get("author") {
+            obj.insert("author".to_owned(), a.clone());
+        }
+        if let Some(th) = input.get("theme") {
+            obj.insert("theme".to_owned(), th.clone());
+        }
+        return Some(Value::Object(obj));
+    }
+    None
+}
+
+async fn hydratePptWorkspaceImagesInOps(
+    control: &Arc<Control>,
+    caller: &Caller,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    sid: &str,
+    ownerKey: &str,
+    opsVal: &mut Value,
+) -> Result<(), Fail> {
+    let Some(arr) = opsVal.as_array_mut() else {
+        return Ok(());
+    };
+    let mut cachedWsRoot: Option<std::path::PathBuf> = None;
+
+    for rawOp in arr.iter_mut() {
+        let Some(obj) = rawOp.as_object_mut() else {
+            continue;
+        };
+        let opName = obj.get("op").and_then(Value::as_str).unwrap_or("");
+        let targetObj: Option<&mut Map<String, Value>> = if opName == "ppt.replaceImage" {
+            Some(obj)
+        } else if opName == "ppt.addElement" {
+            obj.get_mut("element")
+                .and_then(Value::as_object_mut)
+                .filter(|el| el.get("kind").and_then(Value::as_str) == Some("image"))
+        } else {
+            None
+        };
+        let Some(target) = targetObj else {
+            continue;
+        };
+        let Some(wsPath) = target
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if wsPath.len() > maxRelPathLen {
+            return Err(invalidField("workspacePath"));
+        }
+
+        let wsRoot = if let Some(ref r) = cachedWsRoot {
+            r.clone()
+        } else {
+            let r = manager
+                .workspaceRootForSession(sid, ownerKey)
+                .ok_or_else(|| docFail(DocError::bad("该会话未关联工作区，不能按路径读取图片")))?;
+            cachedWsRoot = Some(r.clone());
+            r
+        };
+
+        let rootStr = wsRoot.to_string_lossy().into_owned();
+        files::pairedGuard::checkDocPath(
+            control.botsDir(),
+            control.dataDir(),
+            caller,
+            &rootStr,
+            &wsPath,
+            false,
+        )?;
+        let readRoot = wsRoot.clone();
+        let readPath = wsPath.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let scope = coda_core::storage::ScopedFiles::openUnleased(&readRoot)
+                .map_err(|_| DocError::bad("无法打开会话工作区读取图片"))?;
+            scope
+                .read(&readPath, 16 * 1024 * 1024)
+                .map_err(|e| DocError::bad(format!("读取工作区图片失败：{e}")))
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(docFail)?;
+
+        use base64::{Engine as _, engine::general_purpose::STANDARD as b64Std};
+        target.remove("workspacePath");
+        target.insert(
+            "assetBytesBase64".to_owned(),
+            Value::String(b64Std.encode(bytes)),
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn buildDocumentBytesForCreate(
+    format: &str,
+    title: Option<&str>,
+    markdown: &str,
+    irValue: Option<&Value>,
+    sheetsValue: Option<&Value>,
+    presentationValue: Option<&Value>,
+    themeName: Option<&str>,
+    pdfOpts: &coda_docs::pdf::PdfExportOptions,
+) -> Result<(Vec<u8>, Option<Value>), DocError> {
+    if format == "pptx" {
+        #[cfg(feature = "docsPpt")]
+        {
+            let (bytes, summary) = coda_docs::ppt::buildPptxFromCreateInput(
+                title,
+                markdown,
+                presentationValue,
+                themeName,
+            )?;
+            let summaryVal = serde_json::to_value(summary).ok();
+            return Ok((bytes, summaryVal));
+        }
+        #[cfg(not(feature = "docsPpt"))]
+        {
+            let _ = (presentationValue, themeName);
+            return Err(DocError::new(
+                400,
+                "UNSUPPORTED",
+                "当前构建档未启用 PPT 演示文稿生成能力",
+            ));
+        }
+    }
+    let _ = (presentationValue, themeName);
+    let bytes = buildNonPptDocumentBytesForCreate(
+        format,
+        title,
+        markdown,
+        irValue,
+        sheetsValue,
+        pdfOpts,
+    )?;
+    Ok((bytes, None))
+}
+
+fn buildNonPptDocumentBytesForCreate(
     format: &str,
     title: Option<&str>,
     markdown: &str,

@@ -57,7 +57,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
-    io::{Seek, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -607,8 +607,8 @@ impl PptSession {
         Ok(hits)
     }
 
-    /// 局部写回保存至流式输出（仅压缩脏部件，未改幻灯片与媒体原样 `raw_copy_file`）。
-    pub fn serializeToWriter<W: Write + Seek>(&mut self, writer: W) -> Result<(), DocError> {
+    /// 局部写回保存至流式输出（仅压缩脏部件，未改幻灯片与媒体原样 `raw_copy_file`，不整包驻留内存）。
+    pub fn serializeToWriter<W: Write>(&mut self, writer: W) -> Result<W, DocError> {
         match &self.state {
             PptBackendState::LegacyReadOnly { .. } => Err(DocError::new(
                 409,
@@ -635,8 +635,7 @@ impl PptSession {
                     Some(&self.docProps),
                     self.docPropsPatch.as_ref(),
                 )?;
-                zip.writePatchedToStream(&plan, writer)?;
-                Ok(())
+                zip.writePatchedToStream(&plan, writer)
             }
         }
     }
@@ -866,6 +865,14 @@ impl PptSession {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
+        let hasCropRect = val.get("cropRect").is_some();
+        let newCropRect: Option<crate::ppt::ir::CropRect> = if hasCropRect {
+            serde_json::from_value(val.get("cropRect").cloned().unwrap_or(Value::Null))
+                .map_err(|_| DocError::bad("cropRect 参数无效"))?
+        } else {
+            None
+        };
+
         let _ = self.ensureSlideByIdLoaded(slideId)?;
         let PptBackendState::Native { shell, .. } = &mut self.state else {
             return Err(DocError::forbidden("只读格式不支持编辑"));
@@ -910,7 +917,15 @@ impl PptSession {
                 }
                 loaded.dirtyElementKeys.insert(*realKey);
             }
-            _ => return Err(DocError::bad("只有形状支持样式与预设调整值更新")),
+            SlideElement::Image {
+                key: realKey,
+                cropRect,
+                ..
+            } if hasCropRect => {
+                *cropRect = newCropRect;
+                loaded.dirtyElementKeys.insert(*realKey);
+            }
+            _ => return Err(DocError::bad("只有形状支持样式与预设调整值更新，或图片支持裁剪更新")),
         }
 
         Ok(vec![format!("slide:{slideId}")])
@@ -1654,10 +1669,8 @@ fn findElementPos(
     hasDupShapeIds: bool,
 ) -> Option<usize> {
     if hasDupShapeIds {
-        elements
-            .iter()
-            .position(|e| e.key() == key)
-            .or_else(|| elements.iter().position(|e| e.key().shapeId == key.shapeId))
+        // 同页 shapeId 重复时严格按 (shapeId, order) 消歧（CDT-D3），避免误改同名兄弟元素
+        elements.iter().position(|e| e.key() == key)
     } else {
         elements
             .iter()

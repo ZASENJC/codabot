@@ -57,7 +57,8 @@ impl<'de> Deserialize<'de> for DocOp {
             "redo" => Ok(Self::Redo),
             name if name.starts_with("word.")
                 || name.starts_with("excel.")
-                || name.starts_with("pdf.") =>
+                || name.starts_with("pdf.")
+                || name.starts_with("ppt.") =>
             {
                 Ok(Self::Custom(val))
             }
@@ -103,7 +104,8 @@ impl<'de> Deserialize<'de> for CommittedOp {
             }
             name if name.starts_with("word.")
                 || name.starts_with("excel.")
-                || name.starts_with("pdf.") =>
+                || name.starts_with("pdf.")
+                || name.starts_with("ppt.") =>
             {
                 Ok(Self::Custom(val))
             }

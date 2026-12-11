@@ -375,6 +375,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "ext-md",
             "ext-media",
             "ext-pdf",
+            "ext-ppt",
             "ext-txt",
             "ext-word",
         ],
