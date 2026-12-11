@@ -428,6 +428,119 @@ export interface DocPatchRequest {
   ops: DocOp[];
 }
 
+export interface ExcelSheetMeta {
+  index: number;
+  id: string;
+  name: string;
+  loaded: boolean;
+  hidden: boolean;
+  rowCount: number;
+  colCount: number;
+  freezeRows: number;
+  freezeCols: number;
+  defaultRowHeightPx: number;
+  defaultColWidthPx: number;
+  mergeCount: number;
+  hasAutoFilter: boolean;
+}
+
+export interface ExcelMetaResult {
+  kind: "excel";
+  format: string;
+  activeSheet: number;
+  date1904: boolean;
+  readOnly: boolean;
+  readOnlyReason: string | null;
+  isTemplate: boolean;
+  isCsv: boolean;
+  csvDelimiter: string;
+  csvEncoding: string;
+  hasVbaProject: boolean;
+  sheets: ExcelSheetMeta[];
+}
+
+export interface ExcelBorderEdge {
+  style: string;
+  colorRgb?: string | null;
+}
+
+export interface ExcelBorderStyle {
+  left?: ExcelBorderEdge | null;
+  right?: ExcelBorderEdge | null;
+  top?: ExcelBorderEdge | null;
+  bottom?: ExcelBorderEdge | null;
+}
+
+export interface ExcelStyleDto {
+  id: number;
+  numFmtId: number;
+  numFmtCode: string;
+  fontName: string;
+  fontSizePt: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  colorRgb?: string | null;
+  bgRgb?: string | null;
+  horizontal?: string | null;
+  vertical?: string | null;
+  wrapText: boolean;
+  border: ExcelBorderStyle;
+}
+
+export interface ExcelCellDetail {
+  sheetId: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  input: string;
+  display: string;
+  styleId: number;
+  formula?: string | null;
+  uncalculated: boolean;
+  possiblyStale: boolean;
+  circular: boolean;
+  comment?: string | null;
+}
+
+export interface ExcelMergeRange {
+  r0: number;
+  c0: number;
+  r1: number;
+  c1: number;
+}
+
+export interface ExcelDecodedCell {
+  row: number;
+  col: number;
+  flags: number;
+  rawValType: number;
+  styleId: number;
+  displayText: string;
+}
+
+export interface ExcelViewportFrame {
+  rowStart: number;
+  rowEnd: number;
+  colStart: number;
+  colEnd: number;
+  rowHeights: Float32Array;
+  colWidths: Float32Array;
+  merges: ExcelMergeRange[];
+  cells: Map<string, ExcelDecodedCell>;
+}
+
+export interface ExcelSearchHit {
+  sheetId: string;
+  sheetName: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  snippet: string;
+  formula?: string | null;
+}
+
 export interface DocPatchResult {
   sessionId: string;
   sessionVersion: number;
@@ -436,6 +549,12 @@ export interface DocPatchResult {
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  recalc?: {
+    recalculated?: Array<{ sheetId: string; row: number; col: number; ref: string; display: string }>;
+    uncalculatedCells?: string[];
+    possiblyStaleCells?: string[];
+    circularCells?: string[];
+  };
 }
 
 export interface DocSaveRequest {

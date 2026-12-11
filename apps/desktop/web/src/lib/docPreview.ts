@@ -1,7 +1,7 @@
 import { isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 
-// 当前版本桌面端原生内嵌预览器支持的文档后缀；随 D3（Excel）演进继续递增。
+// 当前版本桌面端原生内嵌预览器支持的文档后缀（D1 PDF + D2 Word + D3 Excel/CSV）。
 const nativePreviewExtensions = new Set([
   "pdf",
   "docx",
@@ -10,6 +10,14 @@ const nativePreviewExtensions = new Set([
   "doc",
   "rtf",
   "odt",
+  "xlsx",
+  "xlsm",
+  "xltx",
+  "xlsb",
+  "xls",
+  "ods",
+  "csv",
+  "tsv",
 ]);
 
 export function documentExtensionOf(pathOrName: string): string {

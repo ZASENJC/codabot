@@ -370,6 +370,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
         ],
         BuiltinKind::Ext => &[
             "ext-canvasNode",
+            "ext-excel",
             "ext-image",
             "ext-md",
             "ext-media",

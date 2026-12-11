@@ -1,6 +1,29 @@
 /**
- * `@coda/doc-editors/excel`：Excel（`.xlsx`）编辑器子入口（随 Work 模块按需加载，D3 落地百万级虚拟网格与公式编辑）。
- * D0c 阶段先复用 `docPropsPanel` 打通端到端文档属性会话读写。
+ * `@coda/doc-editors/excel`：原生 Excel / CSV 编辑器子入口（D3）。
  */
+
 export { docShell, docPropsPanel } from "../core/index";
-export const excelEditorStage = "D0c" as const;
+export { default as excelEditor } from "./excelEditor.vue";
+export {
+  GridCanvasRenderer,
+  defaultColWidth,
+  defaultRowHeight,
+  rowHeaderWidth,
+  colHeaderHeight,
+  type GridRenderState,
+  type GridSelection,
+  type HitTestResult,
+} from "./gridCanvas";
+export {
+  decodeExvpFrame,
+  cellKey,
+  colIndexToLetters,
+  formatA1,
+  formatRangeA1,
+  exvpFlagHasFormula,
+  exvpFlagUncalculated,
+  exvpFlagPossiblyStale,
+  exvpFlagHasComment,
+  exvpFlagCircular,
+} from "./wireDecoder";
+export const excelEditorStage = "D3" as const;

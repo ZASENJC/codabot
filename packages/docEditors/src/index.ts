@@ -55,6 +55,16 @@ export {
   type WordTableBorders,
   type WordTableCell,
   type WordTableRow,
+  type ExcelBorderEdge,
+  type ExcelBorderStyle,
+  type ExcelCellDetail,
+  type ExcelDecodedCell,
+  type ExcelMergeRange,
+  type ExcelMetaResult,
+  type ExcelSearchHit,
+  type ExcelSheetMeta,
+  type ExcelStyleDto,
+  type ExcelViewportFrame,
 } from "./types";
 
 export function loadDocCore() {

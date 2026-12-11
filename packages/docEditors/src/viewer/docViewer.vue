@@ -16,6 +16,11 @@
     :source="source"
     :title="title"
   />
+  <excelViewer
+    v-else-if="resolvedKind === 'excel'"
+    :source="source"
+    :title="title"
+  />
   <docPropsPanel v-else :source="source" :title="title" :readOnly="true" />
 </template>
 
@@ -25,6 +30,7 @@ import { docPropsPanel } from "../core/index";
 import type { DocSource } from "../types";
 import { pdfViewer } from "./pdf/index";
 import { wordViewer } from "./word/index";
+import { excelViewer } from "./excel/index";
 
 const props = withDefaults(
   defineProps<{
@@ -59,6 +65,12 @@ const resolvedKind = computed(() => {
   if (hint.endsWith(".pdf") || hint === "pdf") return "pdf";
   if (/\.(docx|docm|dotx|doc|rtf|odt)$/.test(hint) || ["docx", "docm", "dotx", "doc", "rtf", "odt", "word"].includes(hint)) {
     return "word";
+  }
+  if (
+    /\.(xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv)$/.test(hint) ||
+    ["xlsx", "xlsm", "xltx", "xlsb", "xls", "ods", "csv", "tsv", "excel"].includes(hint)
+  ) {
+    return "excel";
   }
   return "other";
 });

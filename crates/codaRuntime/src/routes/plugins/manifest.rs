@@ -32,6 +32,7 @@ pub(super) const staticBuiltinNodes: &[&str] = &[
 
 pub(super) const staticBuiltinExts: &[&str] = &[
     "ext-canvasNode",
+    "ext-excel",
     "ext-image",
     "ext-md",
     "ext-media",
