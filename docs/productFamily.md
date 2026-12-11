@@ -192,7 +192,7 @@ flowchart TB
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | Coda News | `packages/news`（前端包）、`crates/codaNews`（本机引擎）、`apps/news`（CF Worker 公开只读聚合） | 宿主侧常驻接入：`lib/news*.ts`、`components/news/newsDrawerHost.vue`、`components/bot/newsMark.vue`、`crates/codaRuntime/src/routes/news/`（17 条 `/api/news/*` 与只读 `agentPulse`）、`packages/contracts/src/news.ts` |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
-| 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,tokens}` | 契约、文件、模型与媒体协议、通用身份与 OIDC、多语言与设计 Token |
+| 系列共用基础 | `packages/{contracts,docEditors,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,tokens}` | 契约、通用文档编辑器共享包（仅桌面）、文件、模型与媒体协议、通用身份与 OIDC、多语言与设计 Token |
 | 系列共用服务端 | `apps/{lite,relay,site,telemetry,feedback,news}` | 不属于任何单一产品（`apps/news` 为公开只读科技/AI 聚合服务） |
 
 新增代码先按上表判断归属。跨产品共用的放进“系列共用基础”或宿主，不放进某个模块包。内核能力在 NoHumanCode 仓库实现，本仓库只写适配，不在两处各写一份。新增后端按 3.3 优先写在 Rust。
@@ -233,7 +233,7 @@ flowchart TB
 | A0–A3 | Coda Harness 外部 ACP 内核接入（`agy`） | 用户拍板 `A-D1`～`A-D10` | 已合入并默认开放（含 `A-D12` 完全访问与按工程目录隔离 `ConnPool`）；macOS 界面点测与 Windows 专项待实机复验（7.12） |
 | DS0–DS4 | Coda Harness 本机 DeepSeek Harness 内核接入 | 用户拍板 Q1–Q8 | DS1–DS3 已合入（支持版本 `0.2.2-rc.5`、`0.2.2-rc.4`）；DS4 macOS / Windows 实机与真实账号模型验收待做（7.14） |
 | N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入，云端 Worker（`news.codabot.app`）已部署上线（APAC D1 + 读副本 + Workflows），多平台安装包 GUI 验收待做；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
-| D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | D0a 读取修复与 D0b 画布 `fileNode` 已落地 `dev`（待仓库外验证与三端实机验收）；D0c–D5 未开工（7.15） |
+| D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | D0a、D0b 与 D0c（会话与写回骨架、`/api/docs/*` 与 `@coda/doc-editors` 底座）已落地 `dev`（待 D0c 仓外验证与三端实机 GUI 验收）；D1–D5 未开工（7.15） |
 
 ### 7.1 M1：入口与命名（已完成）
 

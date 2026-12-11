@@ -38,7 +38,7 @@
 | [`coda-bundler`](../crates/codaBundler/readme.md)（`crates/codaBundler`） | `oxc`、`serde_json` | 编译期纯 Rust 构建辅助库（仅作 `build-dependencies`）：TS 去类型转译、浏览器预检函数提取与 `@coda/bot` 白名单受限 ESM 打包 |
 | [`coda-contracts`](../crates/codaContracts/readme.md)（`crates/codaContracts`） | `serde`、`serde_json` | C1–C4 跨语言线上传输与存档生成类型（`HostCall`、`KernelEvent`、`SessionEntry`、`PluginManifestV2`、`ApiInventory` 等） |
 | [`coda-core`](../crates/codaCore/readme.md)（`crates/codaCore`） | `coda-contracts`（可选 `model`） | 基础权威原语：`path`（跨平台规范化与 WSL UNC 回退）、`DataRoots`、`ScopedFiles`、`WriteQueue`、`Leases`、OS 钥匙串 `Vault`、`DesktopAccountAuthority`、`RelayAgent`、`OfflineProviderStore`、`LanTlsManager`、`Gateway`/`GatewayHost`、`processGroup`、Ed25519 更新验签与 `updateLayout` |
-| [`coda-docs`](../crates/codaDocs/readme.md)（`crates/codaDocs`） | `coda-core` | 通用原生文档引擎基础能力层（`read` / `desktopWorker`：24 种文档格式识别与零解压魔数探测、隔离抽取子进程 `--coda-doc-extract-worker`、32 MiB 进程内缓存及 Science PDF 探测 / 文本层 / DOI 抽取；不依赖任何产品 crate） |
+| [`coda-docs`](../crates/codaDocs/readme.md)（`crates/codaDocs`） | `coda-core` | 通用原生文档引擎基础能力层（`read` / `ooxml` / `session` / `desktopWorker` / `full`：24 种文档格式识别与抽取子进程 `--coda-doc-extract-worker`、ZIP/CFBF 安全容器与原样拷贝写回、安全 XML/OPC 局部修补与 `docProps`/主题单位、常驻会话子进程 `--coda-doc-session-worker`、单会话管理、操作日志、安全写回与原件备份；不依赖任何产品 crate） |
 | [`coda-host`](../crates/codaHost/readme.md)（`crates/codaHost`） | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁：`Invocation::new(&declared, &granted)`、`Dispatcher`、`FsMounts`、`kv`、`lease`、`secret`、`ws`、`fetch`、`routes` 及 `BrowserBridge`/`FfmpegBridge`/`AsrBridge`/`ServiceBridge` trait |
 | [`coda-kernel`](../crates/codaKernel/readme.md)（`crates/codaKernel`） | `coda-contracts`、`coda-core`、`NoHumanCode` | 进程内链接 `codacli` 的 `EmbeddedEngine`，适配 C3 v2 会话树（`SessionFile`、`SessionStore` SHA-256 CAS）、`codaKernel/1.1` 媒体引用块与 `DesktopModelTransport` |
 | [`coda-plugin-host`](../crates/codaPluginHost/readme.md)（`crates/codaPluginHost`） | `coda-contracts`、`coda-host` | 基于 `rquickjs` 的自定义 v2 ESM 工具插件沙箱（`PluginHost`、`PluginSession`），以及编译期内嵌执行 `@coda/bot` 纯策略的 `PolicyWorker` |
@@ -64,7 +64,7 @@
 2. **工作区租约唯一权威**：桌面由 `coda_core::lease::Leases` 唯一维护 90 秒工程占用租约——对含常规非软链 `.coda.json` 的工程目录额外经 `.coda/lease.{lock,json}` 系统文件锁与原子状态文件实现同机跨进程／跨独立桌面 App 互斥（含 PID 存活核验与接管撤销记录），普通外部文件夹仅在进程内维护、不创建 `.coda/`。写工作区前须经 `Leases::assertWrite(&workspace, clientId)` 核对；他端持有活跃租约时返回 HTTP `409`（`leaseLost`）；强制接管（`takeOver` / `claimDetailed(true)`）仅限可信宿主在主人明确确认后调用，绝不暴露给插件 C1 接口。
 3. **文件写入队列与三态锁（`WriteQueue`）**：桌面所有受管文件操作（`ScopedFiles`、原生业务路由、历史落盘、v2 插件 `fs.*`）共用同一个 `coda_core::storage::WriteQueue`，锁粒度遵循以下并发规则：
    - `LockKind::Read`：共享读锁，排队等待（上限 30s），与 `Read` 及 `Owner` 兼容。
-   - `LockKind::Write`：排他写锁，覆盖写、改名、删除、复制必须持锁；业务路由对冲突写立即返回 `409 EBUSY`（或按原语排队），完整快照使用同目录临时文件 + 原子重命名（`WriteMode::Atomic`），只允许新建时使用 `WriteMode::Exclusive`。
+   - `LockKind::Write`：排他写锁，覆盖写、改名、删除、复制必须持锁；业务路由对冲突写立即返回 `409 EBUSY`（或按原语排队），完整快照使用同目录临时文件 + 原子重命名（`WriteMode::Atomic`；大文档写回与原件备份使用 `ScopedFiles::writeStreamingAtomic` 在锁内校验旧哈希、边写边算新 SHA-256、`sync_all` 刷盘并原子替换），只允许新建时使用 `WriteMode::Exclusive`。
    - `LockKind::Owner`：仅用于活跃对话回合持有自身会话文件（单写者占有），排斥重叠路径及祖先目录上的 `Write` / `Owner`（防止回合中途会话或目录被改名/删除/并发写），但**允许并发 `Read`**（回合内列表摘要与跨 Bot 只读历史不死锁）。`SessionStore` 追加或重写时必须附带原文件 SHA-256 做原子 CAS。
 
 ### 2.5 新增或修改桌面原生路由规范

@@ -1,6 +1,6 @@
 # Coda 通用文档引擎底座设计（D0a–D0c 与文字渲染底座）
 
-> 状态（2026-12-11）：D0a 读取修复与 D0b 画布 `fileNode` 基础版已落地 `dev`（待仓库外验证与三端实机验收）；D0c 未开工。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责 `crates/codaDocs` 的公共底座、全仓读取修复、`/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
+> 状态（2026-12-11）：D0a（读取修复）、D0b（画布 `fileNode` 基础版）与 D0c（会话与写回骨架：`coda-core` 流式原子写入、`container`/`ooxml`/`sandbox`/`session`、`/api/docs/*` 最小 7 条路由与 `@coda/doc-editors` 底座）已落地 `dev`（D0a/D0b 已过仓外功能验证，D0c 待仓外功能验证与三端实机 GUI 验收）；随 D1 建立的 `text`/`render` 底座尚未开工。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责 `crates/codaDocs` 的公共底座、全仓读取修复、`/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---

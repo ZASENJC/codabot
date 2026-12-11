@@ -35,7 +35,7 @@
 - [内置工具原生 Rust 化与客户端构建链去 Bun](./nativeToolsAndRustBuildDesign.md)：内置工具原生化与 `build.rs` 去 Bun（已完成），`cargo xtask` 构建发版编排（规划中）。
 - [Coda for Science](./scienceDesign.md)：双安装形态、嵌入 Coda Bot、论文工作区、学术信源、多模型圆桌与绘图留痕。
 - [Coda for Work 协作空间](./workWorkspaceDesign.md)、[协作空间工具包](./workWorkspaceToolkitDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：离线本地与自建 `apps/workspace` 双形态、协作空间原生工具及三个 MCP 出口。
-- [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0a–D0c 底座与读取修复](./codaDocsCoreDesign.md)、[D1 / D4 PDF](./codaDocsPdfDesign.md)、[D2 Word](./codaDocsWordDesign.md)、[D3 Excel](./codaDocsExcelDesign.md)、[D5 PPT](./codaDocsPptDesign.md)）：纯 Rust + 许可白名单依赖的 Word / Excel / PDF / PPT 读取、查看、编辑与生成底层模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，能力归 Coda for Work 并服务全仓各模块；v1 只交付桌面三端（立项设计定稿，D0a–D5 未开工）。
+- [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0a–D0c 底座与读取修复](./codaDocsCoreDesign.md)、[D1 / D4 PDF](./codaDocsPdfDesign.md)、[D2 Word](./codaDocsWordDesign.md)、[D3 Excel](./codaDocsExcelDesign.md)、[D5 PPT](./codaDocsPptDesign.md)）：纯 Rust + 许可白名单依赖的 Word / Excel / PDF / PPT 读取、查看、编辑与生成底层模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，能力归 Coda for Work 并服务全仓各模块；v1 只交付桌面三端（D0a–D0c 已落地 `dev`，D1–D5 未开工）。
 - [Coda Harness 远程 VPS 侧边栏](./harnessRemoteDesign.md)：真实 TUI 操控、文件与端口、工作树镜像同步。
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。

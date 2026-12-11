@@ -7,28 +7,37 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | Feature | 默认 | 依赖与职责 |
 | --- | --- | --- |
 | `read` | 是 | 格式识别（`format`）、错误映射（`error`）、抽取上限与进程内有界缓存（`extract`）；跨平台可编译（非桌面平台抽取返回明确不支持提示） |
-| `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载隔离抽取子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测 / 逐页文本层 / DOI 抽取 |
+| `ooxml` | 否 | 启用 `read` + `zip`、`cfb`、`quick-xml`、`flate2`、`crc32fast`、`rayon`：安全 ZIP/CFBF 容器与原样拷贝写回（`container`）、OPC / 安全 XML 扫描 / 字节区间局部写回 / `docProps` / DrawingML 主题与单位换算（`ooxml`） |
+| `session` | 否 | 启用 `ooxml` + `coda-core/storage` + `uuid`、`tempfile`：单文件单会话管理器（`DocSessionManager`）、权威操作日志与撤销重做（`opLog`）、多路复用事件总线（`events`）、原件备份（`backup`）与安全流式写回（`safeWrite`） |
+| `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
+| `full` | 否 | `read` + `ooxml` + `session`（随 D1–D5 逐步并入 `render`/`pdf`/`word`/`excel`/`ppt`） |
 
 ## 模块结构与公开入口
 
-| 模块 | 核心职责 |
-| --- | --- |
-| `error` | `DocError` 错误结构（错误码、中文文案与白皮书 §2.5 HTTP 状态映射） |
-| `format` | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeTextBytes`） |
-| `extract` | 桌面受监督抽取子进程客户端与服务端（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`extractDocumentTextBlocking`）、进程内 LRU 短缓存（按 `(规范路径, 大小, mtime)` 键，上限 `32 MiB`，不落盘）以及 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
+| 模块 | 所属 feature | 核心职责 |
+| --- | --- | --- |
+| `error` | 始终 | `DocError` 错误结构（HTTP 状态码、错误码、中文文案与可选结构化 `data` 负载，遵循白皮书 §2.5） |
+| `format` | 始终 | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeTextBytes`） |
+| `extract` | `read` / `desktopWorker` | 桌面受监督一次性抽取子进程（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`extractDocumentTextBlocking`）、进程内 LRU 短缓存（`32 MiB`，不落盘）与 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
+| `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
+| `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |
+| `sandbox` | 公开入口（`session` + `desktopWorker` 桌面下启用实装） | `--coda-doc-session-worker` 隐藏会话子进程与 `SessionWorkerClient`：长度前缀帧协议（`CDS1`）、取消帧、每 2 秒心跳/堆用量上报与 30 秒无进度强杀看门狗 |
+| `session` | `session` | `DocSessionManager`（同规范路径单会话复用与引用计数、首次编辑生成私有快照、常驻子进程 ≤ 4 与总堆用量 ≤ 1 GiB LRU 挂起/恢复、崩溃自动重建并重放操作日志、同一操作连续两次崩溃丢弃）、`DocOpLog`（事务合并与权威撤销/重做）、`DocEventBus`、`backup`（工程 `.coda/docs/backups/` 或普通目录 `<dataDir>/docBackups/`，`WriteMode::Exclusive` 保留原件 + `.gitignore`）与 `safeWrite`（`Leases::assertWrite` + `WriteQueue(LockKind::Write)` SHA-256 CAS + `ScopedFiles::writeStreamingAtomic`） |
 
 ## 安全边界与硬上限
 
-- **隔离执行**：桌面所有不可信二进制文档抽取与 PDF 探测在 `--coda-doc-extract-worker` 受限子进程内运行——清空宿主环境变量、无凭据、由 `coda_core::supervisor::processGroup` 独占进程组 / Job Object 托管、单次 30 秒挂钟超时、并发信号量上限 2、`BoundedWorkerAlloc` 512 MiB 硬上限（超限退出码 74）。
-- **解析上限**：单文件输入 ≤ 100 MB；单文件抽取输出 ≤ 4 MiB、单次批量参考累计 ≤ 8 MiB；ZIP 条目 ≤ 10,000、单条目解压 ≤ 64 MiB、总解压 ≤ 256 MiB，拒绝加密位与路径穿越；加密文档与无文本层的扫描 PDF 返回明确中文提示。
+- **隔离执行**：桌面所有不可信二进制文档抽取、打开、编辑与序列化均在隔离受限子进程内运行——清空宿主环境变量、无凭据、由 `coda_core::supervisor::processGroup` 独占进程组 / Job Object 托管、`BoundedWorkerAlloc` 512 MiB 硬上限（超限退出码 74）；一次性抽取上限 30 秒 / 并发 2，会话子进程常驻 ≤ 4 / 合计堆用量 ≤ 1 GiB / 按请求 30 秒心跳看门狗。
+- **容器与 XML 上限**：ZIP 条目 ≤ 10,000、单条目解压 ≤ 64 MiB、总解压 ≤ 256 MiB、`Read::take(limit + 1)` 二次计数；拒绝加密位、路径穿越、OPC 忽略大小写重名与 LFH/CD 不一致；XML 禁 DTD 与外部实体、深度 ≤ 256、单元素属性 ≤ 512；内嵌资源读取强制拒绝 SVG/HTML。
 - **许可与零 C 构建红线**：遵循 `CD-D2` / `CD-D3`，仅引入许可白名单内纯 Rust 依赖，除经 `coda-core` 既有传递链外不得新增 C/C++ 构建路径；测试、样本与基准位于仓库外，不在本 crate 内建测试模块或样本夹。
 
 ## 常用检查命令
 
 ```sh
 cargo check --locked -p coda-docs --all-features
-cargo check --locked -p coda-docs --no-default-features --features read
 cargo clippy --locked -p coda-docs --all-features -- -D warnings
 cargo clippy --locked -p coda-docs --no-default-features --features read -- -D warnings
+cargo clippy --locked -p coda-docs --no-default-features --features "read,desktopWorker" -- -D warnings
+cargo clippy --locked -p coda-docs --no-default-features --features ooxml -- -D warnings
+cargo clippy --locked -p coda-docs --no-default-features --features session -- -D warnings
 cargo tree --locked -p coda-docs --all-features -e normal,build
 ```
