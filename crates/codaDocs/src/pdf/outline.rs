@@ -32,6 +32,7 @@ pub struct PdfDocInfo {
 pub struct PdfOutlineNode {
     pub title: String,
     pub page: Option<u32>,
+    #[serde(default)]
     pub children: Vec<PdfOutlineNode>,
 }
 

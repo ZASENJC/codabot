@@ -1040,9 +1040,8 @@ async fn executeCrossFilePdfOp(
     Leases::assertWrite(&workspaceRoot, clientId.as_deref())
         .map_err(|_| hostFailure(409, "leaseLost", "当前对话未持有目标工作区的写占用"))?;
     let opName = opVal.get("op").and_then(Value::as_str).unwrap_or("");
-    let pwdStr = password.clone().unwrap_or_default();
 
-    // 通过会话先校验主文档 revision / sessionVersion 并读取最新工作字节（若已在编辑器打开可包含未保存修改）
+    // 通过会话先校验主文档 revision / sessionVersion，并全程在 512 MiB 隔离子进程内执行 PDF 变换
     let opened = manager
         .openWorkspaceFile(
             OpenWorkspaceInput {
@@ -1084,59 +1083,67 @@ async fn executeCrossFilePdfOp(
             ),
         ));
     }
-    let exported = manager
-        .exportSession(&ownerKey, &opened.sessionId, "pdf", Some(&cancel))
-        .await;
-    let _ = manager
-        .closeSession(&ownerKey, &opened.sessionId, !opened.reused)
-        .await;
-    let (_, primaryBytes) = exported.map_err(mapDocErr)?;
 
-    let writeExclusiveFile = |root: PathBuf, targetRel: String, bytes: Vec<u8>| async move {
-        let size = bytes.len();
-        let digest = Sha256::digest(&bytes);
-        let mut hex = String::with_capacity(64);
-        for b in digest {
-            hex.push_str(&format!("{b:02x}"));
-        }
-        let rev = format!("sha256:{hex}");
-        let relClone = targetRel.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), HostFailure> {
-            let scope = ScopedFiles::openUnleased(&root)
-                .map_err(|_| hostFailure(400, "BAD_REQUEST", "无法打开目标工作区目录"))?;
-            if let Some(parent) = Path::new(&relClone).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                let parentStr = parent.to_string_lossy();
-                match scope.mkdir(&parentStr, true) {
-                    Ok(()) => {}
-                    Err(ref e) if e.code() == "EEXIST" => {}
-                    Err(_) => {
-                        return Err(hostFailure(
-                            403,
-                            "FORBIDDEN",
-                            "创建目标父目录失败或存在符号链接",
-                        ));
+    let leaseClientForWrite = clientId.clone();
+    let writeExclusiveFile = |root: PathBuf, targetRel: String, bytes: Vec<u8>| {
+        let leaseClient = leaseClientForWrite.clone();
+        async move {
+            let size = bytes.len();
+            let digest = Sha256::digest(&bytes);
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            let rev = format!("sha256:{hex}");
+            let relClone = targetRel.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), HostFailure> {
+                let scope = if let Some(client) = leaseClient.as_deref().filter(|s| !s.is_empty()) {
+                    Leases::open(&root, client)
+                        .and_then(|l| l.scope(""))
+                        .map_err(|_| hostFailure(409, "leaseLost", "目标工作区未持有写占用"))?
+                } else {
+                    ScopedFiles::openUnleased(&root)
+                        .map_err(|_| hostFailure(400, "BAD_REQUEST", "无法打开目标工作区目录"))?
+                };
+                if let Some(parent) = Path::new(&relClone).parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let parentStr = parent.to_string_lossy();
+                    match scope.mkdir(&parentStr, true) {
+                        Ok(()) => {}
+                        Err(ref e) if e.code() == "EEXIST" => {}
+                        Err(ref e) if e.code() == "leaseLost" => {
+                            return Err(hostFailure(409, "leaseLost", "目标工作区写占用已失效"));
+                        }
+                        Err(_) => {
+                            return Err(hostFailure(
+                                403,
+                                "FORBIDDEN",
+                                "创建目标父目录失败或存在符号链接",
+                            ));
+                        }
                     }
                 }
-            }
-            scope
-                .write(&relClone, &bytes, WriteMode::Exclusive, None)
-                .map_err(|e| {
-                    if e.code() == "EEXIST" {
-                        hostFailure(409, "EEXIST", format!("目标文件 {relClone} 已存在，拒绝静默覆盖"))
-                    } else {
-                        hostFailure(403, "FORBIDDEN", format!("写入输出 PDF 失败：{e}"))
-                    }
-                })
-        })
-        .await
-        .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "写入输出 PDF 异常中断"))??;
-        Ok::<(String, usize, String), HostFailure>((targetRel, size, rev))
+                scope
+                    .write(&relClone, &bytes, WriteMode::Exclusive, None)
+                    .map_err(|e| {
+                        if e.code() == "EEXIST" {
+                            hostFailure(409, "EEXIST", format!("目标文件 {relClone} 已存在，拒绝静默覆盖"))
+                        } else if e.code() == "leaseLost" {
+                            hostFailure(409, "leaseLost", "目标工作区写占用已失效")
+                        } else {
+                            hostFailure(403, "FORBIDDEN", format!("写入输出 PDF 失败：{e}"))
+                        }
+                    })
+            })
+            .await
+            .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "写入输出 PDF 异常中断"))??;
+            Ok::<(String, usize, String), HostFailure>((targetRel, size, rev))
+        }
     };
 
-    match opName {
-        "pdf.pageExtract" => {
+    let opResult: Result<BuiltinToolOutput, HostFailure> = match opName {
+        "pdf.pageExtract" => async {
             let rawPages = opVal
                 .get("pages")
                 .and_then(Value::as_array)
@@ -1163,12 +1170,10 @@ async fn executeCrossFilePdfOp(
             Leases::assertWrite(&targetRoot, clientId.as_deref())
                 .map_err(|_| hostFailure(409, "leaseLost", "目标工作区未持有写占用"))?;
             let pageCount = pages.len();
-            let outBytes = tokio::task::spawn_blocking(move || {
-                coda_docs::pdf::extractPagesToNewPdf(&primaryBytes, &pwdStr, &pages)
-            })
-            .await
-            .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "PDF 页面提取任务中断"))?
-            .map_err(mapDocErr)?;
+            let outBytes = manager
+                .extractPdfPagesFromSession(&ownerKey, &opened.sessionId, &pages, Some(&cancel))
+                .await
+                .map_err(mapDocErr)?;
             let (writtenRel, sizeBytes, rev) =
                 writeExclusiveFile(targetRoot, targetRel, outBytes).await?;
             let details = json!({
@@ -1186,7 +1191,8 @@ async fn executeCrossFilePdfOp(
             .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
             Ok(BuiltinToolOutput::fromResult(result))
         }
-        "pdf.pageSplit" => {
+        .await,
+        "pdf.pageSplit" => async {
             let rawRanges = opVal
                 .get("ranges")
                 .and_then(Value::as_array)
@@ -1215,6 +1221,7 @@ async fn executeCrossFilePdfOp(
                 ranges.push(list);
             }
             let mut resolvedTargets = Vec::with_capacity(rawTargets.len());
+            let mut seenTargets = std::collections::HashSet::new();
             for item in rawTargets {
                 let rawTarget = item
                     .as_str()
@@ -1224,19 +1231,28 @@ async fn executeCrossFilePdfOp(
                 let (tRoot, tRel, _) = workspaceFiles
                     .resolveDocumentTarget(rawTarget, true, filePolicy, false)
                     .map_err(|msg| hostFailure(403, "FORBIDDEN", msg))?;
+                let dedupKey = (
+                    tRoot.to_string_lossy().to_ascii_lowercase(),
+                    tRel.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase(),
+                );
+                if !seenTargets.insert(dedupKey) {
+                    return Err(hostFailure(
+                        400,
+                        "INVALID_INPUT",
+                        format!("pdf.pageSplit 的 targetPaths 包含重复路径：{rawTarget}"),
+                    ));
+                }
                 Leases::assertWrite(&tRoot, clientId.as_deref())
                     .map_err(|_| hostFailure(409, "leaseLost", "目标工作区未持有写占用"))?;
                 resolvedTargets.push((tRoot, tRel));
             }
-            let rangesForBuild = ranges.clone();
-            let splitDocs = tokio::task::spawn_blocking(move || {
-                coda_docs::pdf::splitPdfByRanges(&primaryBytes, &pwdStr, &rangesForBuild)
-            })
-            .await
-            .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "PDF 拆分任务中断"))?
-            .map_err(mapDocErr)?;
-            let mut outputs = Vec::with_capacity(splitDocs.len());
-            for (idx, bytes) in splitDocs.into_iter().enumerate() {
+            // 在 512 MiB 隔离会话子进程内逐组提取并立即写盘，不一次性缓存全部结果
+            let mut outputs = Vec::with_capacity(ranges.len());
+            for (idx, group) in ranges.iter().enumerate() {
+                let bytes = manager
+                    .extractPdfPagesFromSession(&ownerKey, &opened.sessionId, group, Some(&cancel))
+                    .await
+                    .map_err(mapDocErr)?;
                 let (tRoot, tRel) = resolvedTargets[idx].clone();
                 let (writtenRel, sizeBytes, rev) =
                     writeExclusiveFile(tRoot, tRel, bytes).await?;
@@ -1244,7 +1260,7 @@ async fn executeCrossFilePdfOp(
                     "path": writtenRel,
                     "sizeBytes": sizeBytes,
                     "revision": rev,
-                    "pageCount": ranges[idx].len(),
+                    "pageCount": group.len(),
                 }));
             }
             let details = json!({
@@ -1259,7 +1275,8 @@ async fn executeCrossFilePdfOp(
             .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
             Ok(BuiltinToolOutput::fromResult(result))
         }
-        "pdf.pageMerge" => {
+        .await,
+        "pdf.pageMerge" => async {
             let rawSources = opVal
                 .get("sources")
                 .and_then(Value::as_array)
@@ -1294,11 +1311,16 @@ async fn executeCrossFilePdfOp(
                 None
             };
 
-            let mut ownedSources: Vec<(Vec<u8>, Option<String>, Option<Vec<u32>>)> =
+            let mut mergeInputs: Vec<coda_docs::session::PdfMergeSourceInput> =
                 Vec::with_capacity(rawSources.len() + 1);
-            ownedSources.push((primaryBytes, password.clone(), primaryPages));
+            mergeInputs.push(coda_docs::session::PdfMergeSourceInput {
+                source: coda_docs::session::PdfMergeSourceRef::Session {
+                    sessionId: opened.sessionId.clone(),
+                },
+                password: password.clone(),
+                pages: primaryPages,
+            });
 
-            let mut totalReadBytes = ownedSources[0].0.len();
             for src in rawSources {
                 let (srcRawPath, srcPwd, srcPages) = if let Some(s) = src.as_str() {
                     (s.trim(), None, None)
@@ -1312,7 +1334,7 @@ async fn executeCrossFilePdfOp(
                     let pwd = obj
                         .get("password")
                         .and_then(Value::as_str)
-                        .filter(|s| s.len() <= 256)
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
                         .map(str::to_owned);
                     let pages = if let Some(arr) = obj.get("pages").and_then(Value::as_array) {
                         let mut list = Vec::with_capacity(arr.len());
@@ -1336,37 +1358,38 @@ async fn executeCrossFilePdfOp(
                 let (srcRoot, srcRel, _) = workspaceFiles
                     .resolveDocumentTarget(srcRawPath, false, filePolicy, true)
                     .map_err(|msg| hostFailure(403, "FORBIDDEN", msg))?;
-                let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, HostFailure> {
+                let canonicalSrc = tokio::task::spawn_blocking(move || -> Result<PathBuf, HostFailure> {
                     let scope = ScopedFiles::openUnleased(&srcRoot)
                         .map_err(|_| hostFailure(400, "BAD_REQUEST", "无法打开源文档工作区"))?;
-                    scope
-                        .read(&srcRel, 128 * 1024 * 1024)
-                        .map_err(|e| hostFailure(403, "FORBIDDEN", format!("读取待合并 PDF 失败：{e}")))
+                    let meta = scope
+                        .stat(&srcRel)
+                        .map_err(|e| hostFailure(403, "FORBIDDEN", format!("读取待合并 PDF 失败：{e}")))?;
+                    if meta.kind != coda_core::storage::FileKind::File {
+                        return Err(hostFailure(403, "FORBIDDEN", "待合并源路径不是普通文件"));
+                    }
+                    if meta.size > 128 * 1024 * 1024 {
+                        return Err(hostFailure(413, "TOO_LARGE", "单个待合并 PDF 超过 128 MiB 上限"));
+                    }
+                    let cleanRel = srcRel.replace('\\', "/");
+                    let joined = srcRoot.join(cleanRel.trim_start_matches('/'));
+                    Ok(coda_core::path::canonicalizePath(&joined).unwrap_or(joined))
                 })
                 .await
-                .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "读取合并源文件中断"))??;
-                totalReadBytes = totalReadBytes.saturating_add(bytes.len());
-                if totalReadBytes > 256 * 1024 * 1024 {
-                    return Err(hostFailure(413, "TOO_LARGE", "合并源 PDF 总大小超过 256 MiB 上限"));
-                }
-                ownedSources.push((bytes, srcPwd, srcPages));
+                .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "校验合并源文件中断"))??;
+                mergeInputs.push(coda_docs::session::PdfMergeSourceInput {
+                    source: coda_docs::session::PdfMergeSourceRef::File {
+                        filePath: canonicalSrc,
+                    },
+                    password: srcPwd,
+                    pages: srcPages,
+                });
             }
 
-            let sourceCount = ownedSources.len();
-            let mergedBytes = tokio::task::spawn_blocking(move || {
-                let refs: Vec<coda_docs::pdf::MergePdfSource<'_>> = ownedSources
-                    .iter()
-                    .map(|(b, p, pgs)| coda_docs::pdf::MergePdfSource {
-                        bytes: b.as_slice(),
-                        password: p.as_deref(),
-                        pages: pgs.as_deref(),
-                    })
-                    .collect();
-                coda_docs::pdf::mergePdfDocuments(&refs)
-            })
-            .await
-            .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "PDF 合并任务中断"))?
-            .map_err(mapDocErr)?;
+            let sourceCount = mergeInputs.len();
+            let mergedBytes = manager
+                .mergePdfSources(&ownerKey, mergeInputs, Some(&cancel))
+                .await
+                .map_err(mapDocErr)?;
             let (writtenRel, sizeBytes, rev) =
                 writeExclusiveFile(targetRoot, targetRel, mergedBytes).await?;
             let details = json!({
@@ -1383,8 +1406,14 @@ async fn executeCrossFilePdfOp(
             .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
             Ok(BuiltinToolOutput::fromResult(result))
         }
+        .await,
         _ => Err(hostFailure(400, "UNSUPPORTED", format!("不支持的跨文件 PDF 操作：{opName}"))),
-    }
+    };
+
+    let _ = manager
+        .closeSession(&ownerKey, &opened.sessionId, !opened.reused)
+        .await;
+    opResult
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1866,10 +1895,17 @@ async fn executeDocCreate(
 
     let rootOwned = workspaceRoot.clone();
     let relOwned = relPath.clone();
+    let leaseClientOwned = clientId.filter(|s| !s.is_empty());
     let data = bytes.clone();
     tokio::task::spawn_blocking(move || -> Result<(), HostFailure> {
-        let scope = ScopedFiles::openUnleased(&rootOwned)
-            .map_err(|_| hostFailure(400, "BAD_REQUEST", "无法打开目标工作区目录"))?;
+        let scope = if let Some(ref client) = leaseClientOwned {
+            Leases::open(&rootOwned, client)
+                .and_then(|l| l.scope(""))
+                .map_err(|_| hostFailure(409, "leaseLost", "当前对话未持有目标工作区的写占用"))?
+        } else {
+            ScopedFiles::openUnleased(&rootOwned)
+                .map_err(|_| hostFailure(400, "BAD_REQUEST", "无法打开目标工作区目录"))?
+        };
         if let Some(parent) = Path::new(&relOwned).parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1877,6 +1913,9 @@ async fn executeDocCreate(
             match scope.mkdir(&parentStr, true) {
                 Ok(()) => {}
                 Err(ref e) if e.code() == "EEXIST" => {}
+                Err(ref e) if e.code() == "leaseLost" => {
+                    return Err(hostFailure(409, "leaseLost", "目标工作区写占用已失效"));
+                }
                 Err(_) => {
                     return Err(hostFailure(
                         403,
@@ -1891,6 +1930,8 @@ async fn executeDocCreate(
             .map_err(|e| {
                 if e.code() == "EEXIST" {
                     hostFailure(409, "EEXIST", "目标文件已存在，docCreate 不允许覆盖已有文件")
+                } else if e.code() == "leaseLost" {
+                    hostFailure(409, "leaseLost", "当前对话未持有目标工作区的写占用")
                 } else {
                     hostFailure(403, "FORBIDDEN", format!("写入新建文档失败：{e}"))
                 }

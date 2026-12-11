@@ -13,7 +13,7 @@ use crate::{
     },
     text::{
         FontDescriptor, FontStyleKind, HarfRustShaper, LineBreakOptions, Shaper,
-        SystemFontProvider, layoutParagraph,
+        SystemFontProvider, layoutParagraph, pickFontSampleChar,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD as base64Standard};
@@ -26,6 +26,11 @@ use std::io::Write;
 
 pub const maxPdfStampImageBytes: usize = 16 * 1024 * 1024;
 pub const maxPdfStampImageDim: u32 = 4096;
+const maxPdfStampImagePixels: u64 = 16_777_216;
+const maxPdfImageDecodeAllocBytes: u64 = 64 * 1024 * 1024;
+const maxPdfOutlineTextChars: usize = 4096;
+const maxPdfWatermarkTextChars: usize = 256;
+const maxPdfOutlineTotalNodes: usize = 4096;
 
 /// PDF 标准批注子类型（对应 `docs/codaDocsPdfDesign.md` §4.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,18 +485,22 @@ pub fn renderUnicodeTextToPdfOps(
     shaper: &HarfRustShaper,
 ) -> (Vec<u8>, f32) {
     let mut ops = String::new();
-    let trimmed = text.replace("\r\n", "\n");
+    let normalized = text.replace("\r\n", "\n");
+    let trimmed: String = normalized.chars().take(maxPdfOutlineTextChars).collect();
     if trimmed.is_empty() {
         return (Vec::new(), 0.0);
     }
-    let size = fontSizePt.clamp(4.0, 240.0);
+    let size = if fontSizePt.is_finite() {
+        fontSizePt.clamp(4.0, 240.0)
+    } else {
+        12.0
+    };
     let lineHeight = size * 1.32;
-    let firstNonAscii = trimmed.chars().find(|c| !c.is_ascii());
     let desc = FontDescriptor {
         family: String::new(),
         weight: 400,
         style: FontStyleKind::Normal,
-        sampleChar: firstNonAscii.or_else(|| trimmed.chars().next()),
+        sampleChar: pickFontSampleChar(&trimmed),
     };
     let lbOpts = LineBreakOptions {
         maxWidth: maxWidth.max(size),
@@ -631,13 +640,35 @@ pub fn decodeImageToPdfXObject(
         return Err(DocError::forbidden("不允许在 PDF 印章或水印中嵌入 SVG/HTML"));
     }
 
-    let dynImg = image::load_from_memory(&decoded)
-        .map_err(|_| DocError::bad("无法解码图片（仅支持 PNG / JPEG）"))?;
-    let width = dynImg.width();
-    let height = dynImg.height();
-    if width == 0 || height == 0 || width > maxPdfStampImageDim || height > maxPdfStampImageDim {
+    // 先按文件头探测格式并只读尺寸（绝不在检查 4096×4096 前解码像素缓冲，防止解压炸弹 OOM）
+    let guessed = image::ImageReader::new(std::io::Cursor::new(&decoded))
+        .with_guessed_format()
+        .map_err(|_| DocError::bad("无法识别图片格式（仅支持 PNG / JPEG）"))?;
+    let fmt = match guessed.format() {
+        Some(f @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) => f,
+        _ => return Err(DocError::bad("仅支持 PNG 或 JPEG 格式图片")),
+    };
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(&decoded), fmt)
+        .into_dimensions()
+        .map_err(|_| DocError::bad("无法读取图片尺寸（仅支持 PNG / JPEG）"))?;
+    if width == 0
+        || height == 0
+        || width > maxPdfStampImageDim
+        || height > maxPdfStampImageDim
+        || u64::from(width).saturating_mul(u64::from(height)) > maxPdfStampImagePixels
+    {
         return Err(DocError::bad("图片尺寸超出限制（最大 4096×4096）"));
     }
+
+    let mut decodeReader = image::ImageReader::with_format(std::io::Cursor::new(&decoded), fmt);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(maxPdfStampImageDim);
+    limits.max_image_height = Some(maxPdfStampImageDim);
+    limits.max_alloc = Some(maxPdfImageDecodeAllocBytes);
+    decodeReader.limits(limits);
+    let dynImg = decodeReader
+        .decode()
+        .map_err(|_| DocError::bad("无法解码图片（仅支持 PNG / JPEG 且需满足解码内存限制）"))?;
 
     let rgba = dynImg.to_rgba8();
     let pixelCount = (width as usize).saturating_mul(height as usize);
@@ -805,6 +836,8 @@ fn rewriteRootPagesKids(
     // 在扁平化页树之前把各页从中间节点继承的 MediaBox/CropBox/Rotate/Resources 固化到页自身，防止重排丢失属性
     for &pid in orderedPages {
         let geom = resolveInheritedPageGeometry(inc, pid);
+        let inheritedMediaBox = resolveInheritedObject(inc, pid, b"MediaBox");
+        let inheritedCropBox = resolveInheritedObject(inc, pid, b"CropBox");
         let inheritedResources = resolveInheritedResources(inc, pid);
         inc.opt_clone_object_to_new_document(pid)
             .map_err(|_| DocError::bad("克隆页面对象失败"))?;
@@ -814,10 +847,19 @@ fn rewriteRootPagesKids(
             .and_then(Object::as_dict_mut)
         {
             if !pDict.has(b"MediaBox") {
-                pDict.set(
-                    "MediaBox",
-                    Object::Array(geom.boxRect.iter().map(|&v| Object::Real(v)).collect()),
-                );
+                if let Some(mb) = inheritedMediaBox {
+                    pDict.set("MediaBox", mb);
+                } else {
+                    pDict.set(
+                        "MediaBox",
+                        Object::Array(geom.boxRect.iter().map(|&v| Object::Real(v)).collect()),
+                    );
+                }
+            }
+            if !pDict.has(b"CropBox")
+                && let Some(cb) = inheritedCropBox
+            {
+                pDict.set("CropBox", cb);
             }
             if !pDict.has(b"Rotate") && geom.rotation != 0 {
                 pDict.set("Rotate", Object::Integer(i64::from(geom.rotation)));
@@ -846,7 +888,11 @@ fn rewriteRootPagesKids(
     Ok(())
 }
 
-fn resolveInheritedResources(inc: &IncrementalDocument, pageId: ObjectId) -> Option<Object> {
+fn resolveInheritedObject(
+    inc: &IncrementalDocument,
+    pageId: ObjectId,
+    key: &[u8],
+) -> Option<Object> {
     let mut current = Some(pageId);
     let mut guard = 0usize;
     while let Some(id) = current
@@ -854,12 +900,130 @@ fn resolveInheritedResources(inc: &IncrementalDocument, pageId: ObjectId) -> Opt
     {
         guard += 1;
         let dict = getLatestObject(inc, id).and_then(|o| o.as_dict().ok())?;
-        if let Ok(res) = dict.get(b"Resources") {
-            return Some(res.clone());
+        if let Ok(val) = dict.get(key) {
+            return Some(val.clone());
         }
         current = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
     }
     None
+}
+
+fn resolveInheritedResources(inc: &IncrementalDocument, pageId: ObjectId) -> Option<Object> {
+    resolveInheritedObject(inc, pageId, b"Resources")
+}
+
+/// 安全向页面 `/Resources /XObject` 注册新 XObject 引用：
+/// - 若页面未声明 `/Resources`，先沿 `/Parent` 链固化继承的 `/Resources`，不覆盖原字体与图像资源；
+/// - 完整兼容直接/间接 `/Resources` 字典及直接/间接 `/XObject` 字典（替代会误覆写继承资源的 `lopdf::IncrementalDocument::add_xobject`）。
+pub fn addPageXObjectIncremental(
+    inc: &mut IncrementalDocument,
+    pageId: ObjectId,
+    xobjName: &[u8],
+    xobjId: ObjectId,
+) -> Result<(), DocError> {
+    let inheritedRes = resolveInheritedResources(inc, pageId);
+    inc.opt_clone_object_to_new_document(pageId)
+        .map_err(|_| DocError::bad("克隆页面对象失败"))?;
+
+    let pageRes = getLatestObject(inc, pageId)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Resources").ok())
+        .cloned()
+        .or(inheritedRes);
+
+    match pageRes {
+        Some(Object::Reference(resId)) => {
+            // 若页面原本靠继承才拿到该间接 Resources，需在页面字典写明引用（确保后续访问一致）
+            if let Ok(pDict) = inc
+                .new_document
+                .get_object_mut(pageId)
+                .and_then(Object::as_dict_mut)
+                && !pDict.has(b"Resources")
+            {
+                pDict.set("Resources", Object::Reference(resId));
+            }
+            inc.opt_clone_object_to_new_document(resId)
+                .map_err(|_| DocError::bad("克隆页面 /Resources 对象失败"))?;
+            let existingXObj = getLatestObject(inc, resId)
+                .and_then(|o| o.as_dict().ok())
+                .and_then(|d| d.get(b"XObject").ok())
+                .cloned();
+            match existingXObj {
+                Some(Object::Reference(xdictId)) => {
+                    inc.opt_clone_object_to_new_document(xdictId)
+                        .map_err(|_| DocError::bad("克隆页面 /XObject 字典对象失败"))?;
+                    let xdict = inc
+                        .new_document
+                        .get_object_mut(xdictId)
+                        .and_then(Object::as_dict_mut)
+                        .map_err(|_| DocError::bad("页面 /XObject 间接对象不是字典"))?;
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                }
+                Some(Object::Dictionary(mut xdict)) => {
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                    let resDict = inc
+                        .new_document
+                        .get_object_mut(resId)
+                        .and_then(Object::as_dict_mut)
+                        .map_err(|_| DocError::bad("页面 /Resources 对象不是字典"))?;
+                    resDict.set("XObject", Object::Dictionary(xdict));
+                }
+                _ => {
+                    let mut xdict = Dictionary::new();
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                    let resDict = inc
+                        .new_document
+                        .get_object_mut(resId)
+                        .and_then(Object::as_dict_mut)
+                        .map_err(|_| DocError::bad("页面 /Resources 对象不是字典"))?;
+                    resDict.set("XObject", Object::Dictionary(xdict));
+                }
+            }
+        }
+        Some(Object::Dictionary(mut resDict)) => {
+            let existingXObj = resDict.get(b"XObject").ok().cloned();
+            match existingXObj {
+                Some(Object::Reference(xdictId)) => {
+                    inc.opt_clone_object_to_new_document(xdictId)
+                        .map_err(|_| DocError::bad("克隆页面 /XObject 字典对象失败"))?;
+                    let xdict = inc
+                        .new_document
+                        .get_object_mut(xdictId)
+                        .and_then(Object::as_dict_mut)
+                        .map_err(|_| DocError::bad("页面 /XObject 间接对象不是字典"))?;
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                }
+                Some(Object::Dictionary(mut xdict)) => {
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                    resDict.set("XObject", Object::Dictionary(xdict));
+                }
+                _ => {
+                    let mut xdict = Dictionary::new();
+                    xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+                    resDict.set("XObject", Object::Dictionary(xdict));
+                }
+            }
+            let pDict = inc
+                .new_document
+                .get_object_mut(pageId)
+                .and_then(Object::as_dict_mut)
+                .map_err(|_| DocError::bad("页面对象不是字典"))?;
+            pDict.set("Resources", Object::Dictionary(resDict));
+        }
+        _ => {
+            let mut xdict = Dictionary::new();
+            xdict.set(xobjName.to_vec(), Object::Reference(xobjId));
+            let mut resDict = Dictionary::new();
+            resDict.set("XObject", Object::Dictionary(xdict));
+            let pDict = inc
+                .new_document
+                .get_object_mut(pageId)
+                .and_then(Object::as_dict_mut)
+                .map_err(|_| DocError::bad("页面对象不是字典"))?;
+            pDict.set("Resources", Object::Dictionary(resDict));
+        }
+    }
+    Ok(())
 }
 
 /// 增量追加文字或图片水印（仅视觉叠加，不是脱敏）。
@@ -892,7 +1056,17 @@ pub fn applyWatermarkIncremental(
         pages.to_vec()
     };
 
-    let alpha = opacity.clamp(0.05, 1.0);
+    let alpha = if opacity.is_finite() {
+        opacity.clamp(0.05, 1.0)
+    } else {
+        0.22
+    };
+    let safeAngleDeg = if angleDeg.is_finite() { angleDeg } else { 45.0 };
+    let safeFontSizePt = if fontSizePt.is_finite() {
+        fontSizePt.clamp(8.0, 180.0)
+    } else {
+        42.0
+    };
     let gsDict = Dictionary::from_iter(vec![
         ("Type", Object::Name(b"ExtGState".to_vec())),
         ("ca", Object::Real(alpha)),
@@ -922,7 +1096,7 @@ pub fn applyWatermarkIncremental(
         let ph = (by1 - by0).max(1.0);
         let cx = bx0 + pw * 0.5;
         let cy = by0 + ph * 0.5;
-        let rad = angleDeg.to_radians();
+        let rad = safeAngleDeg.to_radians();
         let cosA = rad.cos();
         let sinA = rad.sin();
 
@@ -964,12 +1138,13 @@ pub fn applyWatermarkIncremental(
             wmOps.extend_from_slice(drawCmd.as_bytes());
         } else if let Some(txt) = text.filter(|t| !t.trim().is_empty()) {
             let maxW = pw * 0.9;
+            let cappedTxt: String = txt.trim().chars().take(maxPdfWatermarkTextChars).collect();
             let (textOps, textH) = renderUnicodeTextToPdfOps(
-                txt.trim(),
+                &cappedTxt,
                 -maxW * 0.5,
-                fontSizePt * 0.65,
+                safeFontSizePt * 0.65,
                 maxW,
-                fontSizePt,
+                safeFontSizePt,
                 color,
                 Some(maxW),
                 fontProvider,
@@ -996,8 +1171,7 @@ pub fn applyWatermarkIncremental(
         let formStream = makeCompressedStream(formDict, &wmOps);
         let formId = inc.new_document.add_object(Object::Stream(formStream));
 
-        inc.add_xobject(pageId, xobjName.as_bytes().to_vec(), formId)
-            .map_err(|_| DocError::bad("向页面写入水印 XObject 资源失败"))?;
+        addPageXObjectIncremental(inc, pageId, xobjName.as_bytes(), formId)?;
         appendContentStreamToPage(inc, pageId, format!("q /{xobjName} Do Q\n").as_bytes())?;
         affected.push(format!("page:{pNum}"));
     }
@@ -1013,16 +1187,6 @@ pub fn appendContentStreamToPage(
 ) -> Result<(), DocError> {
     inc.opt_clone_object_to_new_document(pageId)
         .map_err(|_| DocError::bad("克隆页面对象失败"))?;
-    // 防止原内容流未配平 q/Q 污染新追加内容流：先放独立前置 q、尾置 Q 包装流
-    let pushQId = inc
-        .new_document
-        .add_object(Object::Stream(Stream::new(Dictionary::new(), b"q\n".to_vec())));
-    let mut wrapped = Vec::with_capacity(extraOps.len() + 8);
-    wrapped.extend_from_slice(b"\nQ\n");
-    wrapped.extend_from_slice(extraOps);
-    let tailStreamId = inc
-        .new_document
-        .add_object(Object::Stream(makeCompressedStream(Dictionary::new(), &wrapped)));
 
     let existingContents = getLatestObject(inc, pageId)
         .and_then(|o| o.as_dict().ok())
@@ -1032,6 +1196,16 @@ pub fn appendContentStreamToPage(
     let mut nextArr: Vec<Object> = Vec::new();
     match existingContents {
         Some(Object::Reference(r)) => {
+            // 防止原内容流未配平 q/Q 污染新追加内容流：先放独立前置 q、尾置 Q 包装流
+            let pushQId = inc
+                .new_document
+                .add_object(Object::Stream(Stream::new(Dictionary::new(), b"q\n".to_vec())));
+            let mut wrapped = Vec::with_capacity(extraOps.len() + 8);
+            wrapped.extend_from_slice(b"\nQ\n");
+            wrapped.extend_from_slice(extraOps);
+            let tailStreamId = inc
+                .new_document
+                .add_object(Object::Stream(makeCompressedStream(Dictionary::new(), &wrapped)));
             if let Some(Object::Array(arr)) = getLatestObject(inc, r) {
                 nextArr.push(Object::Reference(pushQId));
                 nextArr.extend(arr.iter().cloned());
@@ -1042,6 +1216,15 @@ pub fn appendContentStreamToPage(
             nextArr.push(Object::Reference(tailStreamId));
         }
         Some(Object::Array(arr)) => {
+            let pushQId = inc
+                .new_document
+                .add_object(Object::Stream(Stream::new(Dictionary::new(), b"q\n".to_vec())));
+            let mut wrapped = Vec::with_capacity(extraOps.len() + 8);
+            wrapped.extend_from_slice(b"\nQ\n");
+            wrapped.extend_from_slice(extraOps);
+            let tailStreamId = inc
+                .new_document
+                .add_object(Object::Stream(makeCompressedStream(Dictionary::new(), &wrapped)));
             nextArr.push(Object::Reference(pushQId));
             nextArr.extend(arr);
             nextArr.push(Object::Reference(tailStreamId));
@@ -1093,8 +1276,9 @@ pub fn applyOutlineUpdateIncremental(
     }
 
     let outlinesId = inc.new_document.new_object_id();
+    let mut remainingNodes = maxPdfOutlineTotalNodes;
     let (firstId, lastId, totalCount) =
-        buildOutlineLevel(inc, items, outlinesId, &pageIds, 0)?;
+        buildOutlineLevel(inc, items, outlinesId, &pageIds, 0, &mut remainingNodes)?;
 
     let mut outlinesDict = Dictionary::new();
     outlinesDict.set("Type", Object::Name(b"Outlines".to_vec()));
@@ -1124,20 +1308,21 @@ fn buildOutlineLevel(
     parentId: ObjectId,
     pageIds: &[ObjectId],
     depth: usize,
+    remainingNodes: &mut usize,
 ) -> Result<(Option<ObjectId>, Option<ObjectId>, usize), DocError> {
-    if depth >= 32 || nodes.is_empty() {
+    if depth >= 32 || nodes.is_empty() || *remainingNodes == 0 {
         return Ok((None, None, 0));
     }
-    let ids: Vec<ObjectId> = nodes
-        .iter()
-        .take(1024)
+    let takeCount = nodes.len().min(*remainingNodes);
+    *remainingNodes -= takeCount;
+    let ids: Vec<ObjectId> = (0..takeCount)
         .map(|_| inc.new_document.new_object_id())
         .collect();
     let mut totalCount = 0usize;
 
-    for (idx, (node, &nodeId)) in nodes.iter().take(1024).zip(ids.iter()).enumerate() {
+    for (idx, (node, &nodeId)) in nodes.iter().take(takeCount).zip(ids.iter()).enumerate() {
         let (childFirst, childLast, childCount) =
-            buildOutlineLevel(inc, &node.children, nodeId, pageIds, depth + 1)?;
+            buildOutlineLevel(inc, &node.children, nodeId, pageIds, depth + 1, remainingNodes)?;
         let mut dict = Dictionary::new();
         dict.set("Title", encodePdfTextObject(&node.title));
         dict.set("Parent", Object::Reference(parentId));

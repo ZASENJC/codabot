@@ -13,16 +13,18 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 const maxRewriteObjects: usize = 250_000;
 const maxMergeSources: usize = 64;
+const maxRewriteStreamDecompressBytes: usize = 64 * 1024 * 1024;
 
-/// 整份重写指定工作 PDF 字节流：丢弃不可达对象（含已被逻辑删除的页面与历史版本孤儿流）、重新编号并输出干净未加密 PDF。
+/// 整份重写指定工作 PDF 字节流：丢弃不可达对象（含已被逻辑删除的页面与历史版本孤儿流）、清理悬空引用、重新编号并输出干净未加密 PDF。
 pub fn rewritePdfClean(workingBytes: &[u8], password: &str) -> Result<Vec<u8>, DocError> {
     let mut doc = loadAndDecryptForRewrite(workingBytes, password)?;
     // 1. 收集当前页树存活页并在剪枝阶段拒绝任何未在存活集合里的 /Page 节点，确保已删页面内容与流彻底物理清除
     let keptPages: HashSet<ObjectId> = collectDocumentPageIds(&doc)?.into_iter().collect();
-    // 清理加密与原签名标记，确保整份重写产出一致、无悬空引用
+    // 清理加密、原签名标记以及指向已删除页面的 AcroForm 字段，避免剪枝后留存悬空或无效字段
     doc.trailer.remove(b"Encrypt");
     doc.encryption_state = None;
     stripDocMdpPerms(&mut doc);
+    pruneDeletedPageAcroFormFields(&mut doc, &keptPages);
     pruneUnreachableObjects(&mut doc, Some(&keptPages))?;
     doc.renumber_objects();
     doc.compress();
@@ -48,18 +50,40 @@ pub fn extractPagesToNewPdf(
         return Err(DocError::bad("源 PDF 不包含任何页面"));
     }
 
-    let mut selectedIds = Vec::with_capacity(pages1Based.len());
+    // 先验证所有目标页码并对其唯一页对象固化继承属性
+    let mut uniqueSourceIds = Vec::new();
+    let mut uniqueSeen = HashSet::new();
     for &p in pages1Based {
         if p == 0 || (p as usize) > total {
             return Err(DocError::bad(format!("提取页码越界：{p}（总页数 {total}）")));
         }
-        selectedIds.push(orderedPages[(p - 1) as usize]);
+        let pid = orderedPages[(p - 1) as usize];
+        if uniqueSeen.insert(pid) {
+            uniqueSourceIds.push(pid);
+        }
+    }
+    materializeInheritedPageProps(&mut doc, &uniqueSourceIds);
+
+    // 若调用方传入重复页码（如 `[1, 1]`），克隆 Page 字典分配独立 ObjectId，避免 `/Pages /Kids` 出现重复引用触发环检查失败
+    let mut selectedIds = Vec::with_capacity(pages1Based.len());
+    let mut usedPageIds = HashSet::new();
+    for &p in pages1Based {
+        let origId = orderedPages[(p - 1) as usize];
+        if usedPageIds.insert(origId) {
+            selectedIds.push(origId);
+        } else if let Some(clonedPage) = doc.objects.get(&origId).cloned() {
+            let dupId = doc.new_object_id();
+            let mut dupObj = clonedPage;
+            if let Ok(d) = dupObj.as_dict_mut() {
+                d.remove(b"StructParents");
+            }
+            doc.objects.insert(dupId, dupObj);
+            selectedIds.push(dupId);
+        }
     }
 
-    // 固化每页继承属性后重写 /Pages /Kids，再剪枝所有未引用页面与资源
-    materializeInheritedPageProps(&mut doc, &selectedIds);
     rewriteDocumentPagesList(&mut doc, &selectedIds)?;
-    // 提取子集时移除旧大纲与 AcroForm（防止指向已删除页面的悬空引用）
+    // 提取子集时移除旧大纲与权限，并裁剪指向非保留页的 AcroForm 字段
     if let Ok(rootId) = doc.trailer.get(b"Root").and_then(Object::as_reference)
         && let Ok(rootDict) = doc.get_object_mut(rootId).and_then(Object::as_dict_mut)
     {
@@ -67,6 +91,7 @@ pub fn extractPagesToNewPdf(
         rootDict.remove(b"Perms");
     }
     let keptSet: HashSet<ObjectId> = selectedIds.iter().copied().collect();
+    pruneDeletedPageAcroFormFields(&mut doc, &keptSet);
     doc.trailer.remove(b"Encrypt");
     doc.encryption_state = None;
     pruneUnreachableObjects(&mut doc, Some(&keptSet))?;
@@ -119,6 +144,7 @@ pub fn mergePdfDocuments(sources: &[MergePdfSource<'_>]) -> Result<Vec<u8>, DocE
     let catalogId = merged.new_object_id();
     let pagesId = merged.new_object_id();
     let mut mergedPageIds: Vec<ObjectId> = Vec::new();
+    let mut cumulativeObjects: usize = 2;
 
     for src in sources {
         let mut doc = loadAndDecryptForRewrite(src.bytes, src.password.unwrap_or(""))?;
@@ -147,6 +173,14 @@ pub fn mergePdfDocuments(sources: &[MergePdfSource<'_>]) -> Result<Vec<u8>, DocE
         materializeInheritedPageProps(&mut doc, &chosenPages);
         let chosenSet: HashSet<ObjectId> = chosenPages.iter().copied().collect();
         let reachable = collectReachableFromSeeds(&doc, &chosenPages, Some(&chosenSet))?;
+        cumulativeObjects = cumulativeObjects.saturating_add(reachable.len());
+        if cumulativeObjects > maxRewriteObjects {
+            return Err(DocError::new(
+                400,
+                "RESOURCE_LIMIT",
+                "合并后的 PDF 对象总数超过安全上限（250,000）",
+            ));
+        }
 
         let mut idMap: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
         for &oldId in &reachable {
@@ -163,17 +197,35 @@ pub fn mergePdfDocuments(sources: &[MergePdfSource<'_>]) -> Result<Vec<u8>, DocE
             }
         }
 
+        let mut seenNewPages: HashSet<ObjectId> = HashSet::new();
         for oldPageId in chosenPages {
-            let newPageId = idMap[&oldPageId];
+            let baseNewPageId = idMap[&oldPageId];
+            let targetPageId = if seenNewPages.insert(baseNewPageId) {
+                baseNewPageId
+            } else {
+                cumulativeObjects = cumulativeObjects.saturating_add(1);
+                if cumulativeObjects > maxRewriteObjects {
+                    return Err(DocError::new(
+                        400,
+                        "RESOURCE_LIMIT",
+                        "合并后的 PDF 对象总数超过安全上限（250,000）",
+                    ));
+                }
+                let dupId = merged.new_object_id();
+                if let Some(clonedPage) = merged.objects.get(&baseNewPageId).cloned() {
+                    merged.objects.insert(dupId, clonedPage);
+                }
+                dupId
+            };
             if let Ok(pageDict) = merged
-                .get_object_mut(newPageId)
+                .get_object_mut(targetPageId)
                 .and_then(Object::as_dict_mut)
             {
                 pageDict.set("Parent", Object::Reference(pagesId));
                 // 移除跨文档失效的 /StructParents 与交互表单外链，保留页面内容与批注外观
                 pageDict.remove(b"StructParents");
             }
-            mergedPageIds.push(newPageId);
+            mergedPageIds.push(targetPageId);
         }
     }
 
@@ -210,11 +262,9 @@ pub fn mergePdfDocuments(sources: &[MergePdfSource<'_>]) -> Result<Vec<u8>, DocE
 }
 
 fn loadAndDecryptForRewrite(bytes: &[u8], password: &str) -> Result<Document, DocError> {
-    let mut doc = Document::load_mem_with_options(
-        bytes,
-        lopdf::LoadOptions::with_password(password),
-    )
-    .map_err(|err| match err {
+    let mut loadOpts = lopdf::LoadOptions::with_password(password);
+    loadOpts.max_decompressed_size = Some(maxRewriteStreamDecompressBytes);
+    let mut doc = Document::load_mem_with_options(bytes, loadOpts).map_err(|err| match err {
         lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_) => {
             if password.is_empty() {
                 DocError::encrypted("PDF 已加密，需要提供密码才能执行重写/提取/合并")
@@ -222,6 +272,11 @@ fn loadAndDecryptForRewrite(bytes: &[u8], password: &str) -> Result<Document, Do
                 DocError::encrypted("PDF 密码不正确，无法执行重写/提取/合并")
             }
         }
+        lopdf::Error::Decompress(_) => DocError::new(
+            400,
+            "RESOURCE_LIMIT",
+            "PDF 内部对象流解压体积超过 64 MiB 安全上限",
+        ),
         _ => DocError::new(400, "MALFORMED", "PDF 文件结构无效，无法执行重写"),
     })?;
     if doc.is_encrypted() {
@@ -241,6 +296,149 @@ fn stripDocMdpPerms(doc: &mut Document) {
         && let Ok(rootDict) = doc.get_object_mut(rootId).and_then(Object::as_dict_mut)
     {
         rootDict.remove(b"Perms");
+    }
+}
+
+/// 在可达性剪枝前清理 `/AcroForm /Fields` 中指向已删除页面的控件，避免已删页面上的表单控件残留。
+fn pruneDeletedPageAcroFormFields(doc: &mut Document, keptPages: &HashSet<ObjectId>) {
+    let Ok(rootId) = doc.trailer.get(b"Root").and_then(Object::as_reference) else {
+        return;
+    };
+    let acroFormLoc = match doc
+        .get_object(rootId)
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get(b"AcroForm"))
+    {
+        Ok(Object::Reference(id)) => Some(Some(*id)),
+        Ok(Object::Dictionary(_)) => Some(None),
+        _ => None,
+    };
+    let Some(acroFormIdOpt) = acroFormLoc else {
+        return;
+    };
+
+    // 收集所有存活页 `/Annots` 引用的对象，作为合法留存控件白名单补充
+    let mut keptPageAnnots: HashSet<ObjectId> = HashSet::new();
+    for &pid in keptPages {
+        if let Ok(pDict) = doc.get_object(pid).and_then(Object::as_dict)
+            && let Ok(annotsObj) = pDict.get(b"Annots")
+        {
+            let arrOpt = match annotsObj {
+                Object::Array(a) => Some(a.as_slice()),
+                Object::Reference(r) => doc.get_object(*r).and_then(Object::as_array).ok().map(Vec::as_slice),
+                _ => None,
+            };
+            if let Some(arr) = arrOpt {
+                for item in arr {
+                    if let Ok(aid) = item.as_reference() {
+                        keptPageAnnots.insert(aid);
+                    }
+                }
+            }
+        }
+    }
+
+    let fieldStaysOnKeptPage = |d: &Document, fid: ObjectId| -> bool {
+        let Ok(fDict) = d.get_object(fid).and_then(Object::as_dict) else {
+            return false;
+        };
+        if let Ok(pRef) = fDict.get(b"P").and_then(Object::as_reference) {
+            return keptPages.contains(&pRef);
+        }
+        if fDict.has(b"Rect") {
+            return keptPageAnnots.contains(&fid);
+        }
+        // 容器字段：保留条件为至少有一个未删子项
+        if let Ok(kidsObj) = fDict.get(b"Kids") {
+            let kids = match kidsObj {
+                Object::Array(a) => Some(a.as_slice()),
+                Object::Reference(r) => d.get_object(*r).and_then(Object::as_array).ok().map(Vec::as_slice),
+                _ => None,
+            };
+            if let Some(arr) = kids {
+                return arr.iter().any(|k| {
+                    k.as_reference().ok().is_some_and(|kidId| {
+                        d.get_object(kidId)
+                            .and_then(Object::as_dict)
+                            .ok()
+                            .is_some_and(|kd| {
+                                kd.get(b"P")
+                                    .and_then(Object::as_reference)
+                                    .ok()
+                                    .is_some_and(|pr| keptPages.contains(&pr))
+                                    || keptPageAnnots.contains(&kidId)
+                                    || !kd.has(b"Rect")
+                            })
+                    })
+                });
+            }
+        }
+        true
+    };
+
+    let fieldsRefId = match acroFormIdOpt {
+        Some(afId) => doc
+            .get_object(afId)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"Fields"))
+            .and_then(Object::as_reference)
+            .ok(),
+        None => doc
+            .get_object(rootId)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"AcroForm"))
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"Fields"))
+            .and_then(Object::as_reference)
+            .ok(),
+    };
+
+    let rawFields: Vec<Object> = match fieldsRefId {
+        Some(fid) => doc
+            .get_object(fid)
+            .and_then(Object::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        None => match acroFormIdOpt {
+            Some(afId) => doc
+                .get_object(afId)
+                .and_then(Object::as_dict)
+                .and_then(|d| d.get(b"Fields"))
+                .and_then(Object::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            None => doc
+                .get_object(rootId)
+                .and_then(Object::as_dict)
+                .and_then(|d| d.get(b"AcroForm"))
+                .and_then(Object::as_dict)
+                .and_then(|d| d.get(b"Fields"))
+                .and_then(Object::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        },
+    };
+    let keptFields: Vec<Object> = rawFields
+        .into_iter()
+        .filter(|item| {
+            item.as_reference()
+                .ok()
+                .is_some_and(|fid| fieldStaysOnKeptPage(doc, fid))
+        })
+        .collect();
+
+    if let Some(fid) = fieldsRefId {
+        if let Ok(arr) = doc.get_object_mut(fid).and_then(Object::as_array_mut) {
+            *arr = keptFields;
+        }
+    } else if let Some(afId) = acroFormIdOpt {
+        if let Ok(afDict) = doc.get_object_mut(afId).and_then(Object::as_dict_mut) {
+            afDict.set("Fields", Object::Array(keptFields));
+        }
+    } else if let Ok(rootDict) = doc.get_object_mut(rootId).and_then(Object::as_dict_mut)
+        && let Ok(afDict) = rootDict.get_mut(b"AcroForm").and_then(Object::as_dict_mut)
+    {
+        afDict.set("Fields", Object::Array(keptFields));
     }
 }
 
@@ -394,7 +592,8 @@ fn rewriteDocumentPagesList(doc: &mut Document, orderedPages: &[ObjectId]) -> Re
     Ok(())
 }
 
-/// 从 trailer `/Root` 与 `/Info` 出发做 BFS 可达性标记，彻底剪除已删除页面及不可达流/对象。
+/// 从 trailer `/Root` 与 `/Info` 出发做 BFS 可达性标记，彻底剪除已删除页面及不可达流/对象，
+/// 并在 `renumber_objects()` 之前清除全部残留悬空引用，防止重编号把悬空 ID 错绑到其他存活对象。
 fn pruneUnreachableObjects(
     doc: &mut Document,
     allowedPages: Option<&HashSet<ObjectId>>,
@@ -407,7 +606,97 @@ fn pruneUnreachableObjects(
     }
     let reachable = collectReachableFromSeeds(doc, &seeds, allowedPages)?;
     doc.objects.retain(|id, _| reachable.contains(id));
+    stripDanglingReferencesInDoc(doc);
     Ok(())
+}
+
+fn stripDanglingReferencesInDoc(doc: &mut Document) {
+    let liveIds: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    // 1. 清理 trailer 悬空引用
+    let mut deadTrailerKeys = Vec::new();
+    for (k, v) in doc.trailer.iter_mut() {
+        if let Object::Reference(id) = v
+            && !liveIds.contains(id)
+        {
+            deadTrailerKeys.push(k.clone());
+        } else {
+            stripDanglingRefsInObject(v, &liveIds, 0);
+        }
+    }
+    for k in deadTrailerKeys {
+        doc.trailer.remove(&k);
+    }
+    // 2. 清理所有存活对象内部的悬空引用
+    for obj in doc.objects.values_mut() {
+        stripDanglingRefsInObject(obj, &liveIds, 0);
+    }
+}
+
+fn arrayHasDeadRef(arr: &[Object], liveIds: &HashSet<ObjectId>) -> bool {
+    arr.iter()
+        .any(|item| matches!(item, Object::Reference(id) if !liveIds.contains(id)))
+}
+
+fn stripDanglingRefsInObject(obj: &mut Object, liveIds: &HashSet<ObjectId>, depth: usize) {
+    if depth >= 64 {
+        return;
+    }
+    match obj {
+        Object::Array(arr) => {
+            arr.retain(|item| !matches!(item, Object::Reference(id) if !liveIds.contains(id)));
+            for item in arr.iter_mut() {
+                stripDanglingRefsInObject(item, liveIds, depth + 1);
+            }
+        }
+        Object::Dictionary(dict) => {
+            let mut dropKeys = Vec::new();
+            for (k, v) in dict.iter_mut() {
+                if let Object::Reference(id) = v
+                    && !liveIds.contains(id)
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                // /Dest 或 /GoTo /A 指向已删除页时整键移除，避免留下无页码的残缺 Dest 数组
+                if k == b"Dest"
+                    && let Object::Array(arr) = v
+                    && arrayHasDeadRef(arr, liveIds)
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                if k == b"A"
+                    && let Object::Dictionary(act) = v
+                    && act.get(b"S").and_then(Object::as_name).ok() == Some(b"GoTo")
+                    && let Ok(Object::Array(dArr)) = act.get(b"D")
+                    && arrayHasDeadRef(dArr, liveIds)
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                stripDanglingRefsInObject(v, liveIds, depth + 1);
+            }
+            for k in dropKeys {
+                dict.remove(&k);
+            }
+        }
+        Object::Stream(st) => {
+            let mut dropKeys = Vec::new();
+            for (k, v) in st.dict.iter_mut() {
+                if let Object::Reference(id) = v
+                    && !liveIds.contains(id)
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                stripDanglingRefsInObject(v, liveIds, depth + 1);
+            }
+            for k in dropKeys {
+                st.dict.remove(&k);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn collectReachableFromSeeds(
@@ -475,19 +764,20 @@ fn collectRefsInObject(obj: &Object, out: &mut Vec<ObjectId>, depth: usize) {
             }
         }
         Object::Dictionary(dict) => {
+            let isPageTreeNode = matches!(
+                dict.get(b"Type").and_then(Object::as_name).ok(),
+                Some(b"Page") | Some(b"Pages")
+            );
             for (k, v) in dict.iter() {
-                // 跳过指向原父页树的 /Parent（合并或抽取时会被重写为新父节点）
-                if k == b"Parent" {
+                // 仅在 /Page 与 /Pages 节点上跳过指向原父页树的 /Parent（防止合并不相干兄弟页），其他对象正常遍历
+                if isPageTreeNode && k == b"Parent" {
                     continue;
                 }
                 collectRefsInObject(v, out, depth + 1);
             }
         }
         Object::Stream(st) => {
-            for (k, v) in st.dict.iter() {
-                if k == b"Parent" {
-                    continue;
-                }
+            for (_, v) in st.dict.iter() {
                 collectRefsInObject(v, out, depth + 1);
             }
         }
@@ -518,9 +808,6 @@ fn remapReferencesInner(obj: &mut Object, map: &BTreeMap<ObjectId, ObjectId>, de
         Object::Dictionary(dict) => {
             let mut dropKeys = Vec::new();
             for (k, v) in dict.iter_mut() {
-                if k == b"Parent" {
-                    continue;
-                }
                 if let Object::Reference(id) = v
                     && !map.contains_key(id)
                 {
@@ -536,9 +823,6 @@ fn remapReferencesInner(obj: &mut Object, map: &BTreeMap<ObjectId, ObjectId>, de
         Object::Stream(st) => {
             let mut dropKeys = Vec::new();
             for (k, v) in st.dict.iter_mut() {
-                if k == b"Parent" {
-                    continue;
-                }
                 if let Object::Reference(id) = v
                     && !map.contains_key(id)
                 {

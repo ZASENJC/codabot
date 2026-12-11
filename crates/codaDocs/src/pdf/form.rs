@@ -351,7 +351,7 @@ pub fn applyFormFillToIncremental(
                     _ => false,
                 };
                 let onState = discoverCheckboxOnState(inc, entry.fieldObjId, &entry.widgetObjIds);
-                let stateName = if checked { onState } else { "Off".to_owned() };
+                let stateName = if checked { onState.clone() } else { "Off".to_owned() };
                 if let Ok(dict) = inc
                     .new_document
                     .get_object_mut(entry.fieldObjId)
@@ -365,7 +365,7 @@ pub fn applyFormFillToIncremental(
                 for &widgetId in &entry.widgetObjIds {
                     inc.opt_clone_object_to_new_document(widgetId)
                         .map_err(|_| DocError::bad("克隆复选框控件失败"))?;
-                    regenerateCheckboxAppearance(inc, widgetId, checked, &stateName)?;
+                    regenerateCheckboxAppearance(inc, widgetId, &onState, &stateName)?;
                 }
             }
             PdfFormFieldKind::Radio => {
@@ -392,7 +392,7 @@ pub fn applyFormFillToIncremental(
                     };
                     inc.opt_clone_object_to_new_document(widgetId)
                         .map_err(|_| DocError::bad("克隆单选框控件失败"))?;
-                    regenerateRadioAppearance(inc, widgetId, isSelected, &asVal)?;
+                    regenerateRadioAppearance(inc, widgetId, &kidOn, &asVal)?;
                 }
             }
             PdfFormFieldKind::Button | PdfFormFieldKind::Signature => {}
@@ -401,7 +401,7 @@ pub fn applyFormFillToIncremental(
         affected.push(format!("field:{}", entry.fieldId));
     }
 
-    // 拍平：将全部非签名、非纯按钮控件外观流画进页面内容流，并从页面 /Annots 与 /AcroForm /Fields 移除
+    // 拍平：先为缺少 /AP 的 /NeedAppearances 控件合成外观流，再画进页面内容流，最后清理 /Annots、/AcroForm /Fields 与父 /Kids
     if flatten {
         let flattenEntries: Vec<&IndexedFormField> = fieldIndex
             .iter()
@@ -410,10 +410,17 @@ pub fn applyFormFillToIncremental(
 
         let mut removedWidgets: HashSet<ObjectId> = HashSet::new();
         let mut removedFields: HashSet<ObjectId> = HashSet::new();
-        for entry in flattenEntries {
+        for entry in &flattenEntries {
             removedFields.insert(entry.fieldObjId);
             for &widgetId in &entry.widgetObjIds {
                 removedWidgets.insert(widgetId);
+                ensureWidgetAppearanceBeforeFlatten(
+                    inc,
+                    entry,
+                    widgetId,
+                    fontProvider,
+                    shaper,
+                )?;
                 if let Some(pageId) = resolveWidgetPageId(inc, widgetId, &pageIds) {
                     paintWidgetAppearanceOntoPage(inc, pageId, widgetId)?;
                 }
@@ -440,23 +447,8 @@ pub fn applyFormFillToIncremental(
             }
         }
 
-        // 从 /AcroForm /Fields 移除已拍平字段
-        if let Some(afId) = acroFormId {
-            inc.opt_clone_object_to_new_document(afId)
-                .map_err(|_| DocError::bad("拍平表单时克隆 AcroForm 失败"))?;
-            if let Ok(afDict) = inc
-                .new_document
-                .get_object_mut(afId)
-                .and_then(LopdfObj::as_dict_mut)
-                && let Ok(LopdfObj::Array(fields)) = afDict.get(b"Fields").cloned()
-            {
-                let nextFields: Vec<LopdfObj> = fields
-                    .into_iter()
-                    .filter(|f| !f.as_reference().is_ok_and(|id| removedFields.contains(&id)))
-                    .collect();
-                afDict.set("Fields", LopdfObj::Array(nextFields));
-            }
-        }
+        // 从 /AcroForm /Fields（支持间接/直接 AcroForm 与间接/直接 Fields 数组）及父容器 /Kids 移除已拍平字段
+        pruneFlattenedFieldsFromAcroForm(inc, rootId, acroFormId, &removedFields, &removedWidgets)?;
         affected.push("form:flattened".to_owned());
     }
 
@@ -739,60 +731,73 @@ fn regenerateTextWidgetAppearance(
 fn regenerateCheckboxAppearance(
     inc: &mut IncrementalDocument,
     widgetId: ObjectId,
-    checked: bool,
-    stateName: &str,
+    onState: &str,
+    activeState: &str,
 ) -> Result<(), DocError> {
     let rect = getLatestObject(inc, widgetId)
         .and_then(|o| o.as_dict().ok())
         .and_then(|d| d.get(b"Rect").ok())
-        .and_then(|o| o.as_array().ok())
-        .and_then(|a| parseRect4(a))
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseRect4(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseRect4(a)),
+            _ => None,
+        })
         .unwrap_or([0.0, 0.0, 14.0, 14.0]);
     let w = (rect[2] - rect[0]).abs().max(6.0);
     let h = (rect[3] - rect[1]).abs().max(6.0);
-    let ops = if checked {
-        format!(
-            "q 0.12 0.42 0.85 RG 1.6 w 1 J 1 j {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S Q\n",
-            w * 0.2,
-            h * 0.5,
-            w * 0.42,
-            h * 0.24,
-            w * 0.82,
-            h * 0.78
-        )
-        .into_bytes()
-    } else {
-        b"q Q\n".to_vec()
+    let onOps = format!(
+        "q 0.12 0.42 0.85 RG 1.6 w 1 J 1 j {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S Q\n",
+        w * 0.2,
+        h * 0.5,
+        w * 0.42,
+        h * 0.24,
+        w * 0.82,
+        h * 0.78
+    )
+    .into_bytes();
+    let offOps = b"q Q\n".to_vec();
+    let makeStreamDict = || {
+        let mut apDict = LopdfDict::new();
+        apDict.set("Type", LopdfObj::Name(b"XObject".to_vec()));
+        apDict.set("Subtype", LopdfObj::Name(b"Form".to_vec()));
+        apDict.set(
+            "BBox",
+            LopdfObj::Array(vec![
+                LopdfObj::Real(0.0),
+                LopdfObj::Real(0.0),
+                LopdfObj::Real(w),
+                LopdfObj::Real(h),
+            ]),
+        );
+        apDict
     };
-    let mut apDict = LopdfDict::new();
-    apDict.set("Type", LopdfObj::Name(b"XObject".to_vec()));
-    apDict.set("Subtype", LopdfObj::Name(b"Form".to_vec()));
-    apDict.set(
-        "BBox",
-        LopdfObj::Array(vec![
-            LopdfObj::Real(0.0),
-            LopdfObj::Real(0.0),
-            LopdfObj::Real(w),
-            LopdfObj::Real(h),
-        ]),
-    );
-    let apId = inc
+    let onApId = inc
         .new_document
-        .add_object(LopdfObj::Stream(makeCompressedStream(apDict, &ops)));
+        .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &onOps)));
+    let offApId = inc
+        .new_document
+        .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &offOps)));
+    let effectiveOn = if onState.is_empty() || onState == "Off" {
+        "Yes"
+    } else {
+        onState
+    };
+    let mut nDict = LopdfDict::new();
+    nDict.set(effectiveOn.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    nDict.set("Off", LopdfObj::Reference(offApId));
     if let Ok(wDict) = inc
         .new_document
         .get_object_mut(widgetId)
         .and_then(LopdfObj::as_dict_mut)
     {
-        wDict.set("AS", LopdfObj::Name(stateName.as_bytes().to_vec()));
+        wDict.set("AS", LopdfObj::Name(activeState.as_bytes().to_vec()));
         wDict.set(
             "AP",
             LopdfObj::Dictionary(LopdfDict::from_iter(vec![(
                 "N",
-                LopdfObj::Dictionary(LopdfDict::from_iter(vec![(
-                    stateName.as_bytes().to_vec(),
-                    LopdfObj::Reference(apId),
-                )])),
+                LopdfObj::Dictionary(nDict),
             )])),
         );
     }
@@ -802,69 +807,341 @@ fn regenerateCheckboxAppearance(
 fn regenerateRadioAppearance(
     inc: &mut IncrementalDocument,
     widgetId: ObjectId,
-    selected: bool,
-    asName: &str,
+    onState: &str,
+    activeState: &str,
 ) -> Result<(), DocError> {
     let rect = getLatestObject(inc, widgetId)
         .and_then(|o| o.as_dict().ok())
         .and_then(|d| d.get(b"Rect").ok())
-        .and_then(|o| o.as_array().ok())
-        .and_then(|a| parseRect4(a))
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseRect4(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseRect4(a)),
+            _ => None,
+        })
         .unwrap_or([0.0, 0.0, 14.0, 14.0]);
     let w = (rect[2] - rect[0]).abs().max(6.0);
     let h = (rect[3] - rect[1]).abs().max(6.0);
-    let ops = if selected {
-        let cx = w * 0.5;
-        let cy = h * 0.5;
-        let r = (w.min(h) * 0.28).max(2.0);
-        let k = r * 0.5522848;
-        format!(
-            "q 0.12 0.42 0.85 rg {:.2} {:.2} m \
-             {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
-             {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
-             {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
-             {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c f Q\n",
-            cx + r, cy,
-            cx + r, cy + k, cx + k, cy + r, cx, cy + r,
-            cx - k, cy + r, cx - r, cy + k, cx - r, cy,
-            cx - r, cy - k, cx - k, cy - r, cx, cy - r,
-            cx + k, cy - r, cx + r, cy - k, cx + r, cy
-        )
-        .into_bytes()
-    } else {
-        b"q Q\n".to_vec()
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let r = (w.min(h) * 0.28).max(2.0);
+    let k = r * 0.5522848;
+    let onOps = format!(
+        "q 0.12 0.42 0.85 rg {:.2} {:.2} m \
+         {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
+         {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
+         {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c \
+         {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c f Q\n",
+        cx + r, cy,
+        cx + r, cy + k, cx + k, cy + r, cx, cy + r,
+        cx - k, cy + r, cx - r, cy + k, cx - r, cy,
+        cx - r, cy - k, cx - k, cy - r, cx, cy - r,
+        cx + k, cy - r, cx + r, cy - k, cx + r, cy
+    )
+    .into_bytes();
+    let offOps = b"q Q\n".to_vec();
+    let makeStreamDict = || {
+        let mut apDict = LopdfDict::new();
+        apDict.set("Type", LopdfObj::Name(b"XObject".to_vec()));
+        apDict.set("Subtype", LopdfObj::Name(b"Form".to_vec()));
+        apDict.set(
+            "BBox",
+            LopdfObj::Array(vec![
+                LopdfObj::Real(0.0),
+                LopdfObj::Real(0.0),
+                LopdfObj::Real(w),
+                LopdfObj::Real(h),
+            ]),
+        );
+        apDict
     };
-    let mut apDict = LopdfDict::new();
-    apDict.set("Type", LopdfObj::Name(b"XObject".to_vec()));
-    apDict.set("Subtype", LopdfObj::Name(b"Form".to_vec()));
-    apDict.set(
-        "BBox",
-        LopdfObj::Array(vec![
-            LopdfObj::Real(0.0),
-            LopdfObj::Real(0.0),
-            LopdfObj::Real(w),
-            LopdfObj::Real(h),
-        ]),
-    );
-    let apId = inc
+    let onApId = inc
         .new_document
-        .add_object(LopdfObj::Stream(makeCompressedStream(apDict, &ops)));
+        .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &onOps)));
+    let offApId = inc
+        .new_document
+        .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &offOps)));
+    let effectiveOn = if onState.is_empty() || onState == "Off" {
+        "Yes"
+    } else {
+        onState
+    };
+    let mut nDict = LopdfDict::new();
+    nDict.set(effectiveOn.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    nDict.set("Off", LopdfObj::Reference(offApId));
     if let Ok(wDict) = inc
         .new_document
         .get_object_mut(widgetId)
         .and_then(LopdfObj::as_dict_mut)
     {
-        wDict.set("AS", LopdfObj::Name(asName.as_bytes().to_vec()));
+        wDict.set("AS", LopdfObj::Name(activeState.as_bytes().to_vec()));
         wDict.set(
             "AP",
             LopdfObj::Dictionary(LopdfDict::from_iter(vec![(
                 "N",
-                LopdfObj::Dictionary(LopdfDict::from_iter(vec![(
-                    asName.as_bytes().to_vec(),
-                    LopdfObj::Reference(apId),
-                )])),
+                LopdfObj::Dictionary(nDict),
             )])),
         );
+    }
+    Ok(())
+}
+
+fn resolveWidgetAppearanceStreamId(inc: &IncrementalDocument, widgetId: ObjectId) -> Option<ObjectId> {
+    let wDict = getLatestObject(inc, widgetId).and_then(|o| o.as_dict().ok())?;
+    let asName = wDict
+        .get(b"AS")
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .map(|n| n.to_vec());
+    let apObj = wDict.get(b"AP").ok()?;
+    let apDict = match apObj {
+        LopdfObj::Dictionary(d) => Some(d),
+        LopdfObj::Reference(r) => getLatestObject(inc, *r).and_then(|o| o.as_dict().ok()),
+        _ => None,
+    }?;
+    match apDict.get(b"N").ok()? {
+        LopdfObj::Reference(r) => match getLatestObject(inc, *r) {
+            Some(LopdfObj::Stream(_)) => Some(*r),
+            Some(LopdfObj::Dictionary(sub)) => asName
+                .as_deref()
+                .and_then(|k| sub.get(k).ok())
+                .and_then(|o| o.as_reference().ok()),
+            _ => None,
+        },
+        LopdfObj::Dictionary(sub) => asName
+            .as_deref()
+            .and_then(|k| sub.get(k).ok())
+            .and_then(|o| o.as_reference().ok()),
+        _ => None,
+    }
+}
+
+/// 拍平前为缺少 `/AP /N` 外观流的 `/NeedAppearances` 控件从当前 `/V`/`/AS` 补建外观，避免拍平后内容消失。
+fn ensureWidgetAppearanceBeforeFlatten(
+    inc: &mut IncrementalDocument,
+    entry: &IndexedFormField,
+    widgetId: ObjectId,
+    fontProvider: &SystemFontProvider,
+    shaper: &HarfRustShaper,
+) -> Result<(), DocError> {
+    if resolveWidgetAppearanceStreamId(inc, widgetId).is_some() {
+        return Ok(());
+    }
+    let fieldValObj = getLatestObject(inc, entry.fieldObjId)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"V").ok())
+        .cloned();
+    let widgetAs = getLatestObject(inc, widgetId)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"AS").ok())
+        .and_then(|o| o.as_name().ok())
+        .map(|n| String::from_utf8_lossy(n).to_string());
+
+    match entry.kind {
+        PdfFormFieldKind::Text | PdfFormFieldKind::Choice | PdfFormFieldKind::Unknown => {
+            let textVal = match fieldValObj {
+                Some(LopdfObj::String(raw, _)) => decodePdfString(&raw),
+                Some(LopdfObj::Name(raw)) => String::from_utf8_lossy(&raw).to_string(),
+                _ => String::new(),
+            };
+            if !textVal.is_empty() {
+                regenerateTextWidgetAppearance(inc, widgetId, &textVal, fontProvider, shaper)?;
+            }
+        }
+        PdfFormFieldKind::Checkbox => {
+            let onState = discoverCheckboxOnState(inc, entry.fieldObjId, &entry.widgetObjIds);
+            let active = widgetAs
+                .or_else(|| {
+                    fieldValObj
+                        .as_ref()
+                        .and_then(|o| o.as_name().ok())
+                        .map(|n| String::from_utf8_lossy(n).to_string())
+                })
+                .unwrap_or_else(|| "Off".to_owned());
+            inc.opt_clone_object_to_new_document(widgetId)
+                .map_err(|_| DocError::bad("拍平复选框时克隆控件失败"))?;
+            regenerateCheckboxAppearance(inc, widgetId, &onState, &active)?;
+        }
+        PdfFormFieldKind::Radio => {
+            let kidOn = discoverSingleWidgetOnState(inc, widgetId);
+            let active = widgetAs
+                .or_else(|| {
+                    fieldValObj
+                        .as_ref()
+                        .and_then(|o| o.as_name().ok())
+                        .map(|n| String::from_utf8_lossy(n).to_string())
+                        .filter(|v| v == &kidOn)
+                })
+                .unwrap_or_else(|| "Off".to_owned());
+            inc.opt_clone_object_to_new_document(widgetId)
+                .map_err(|_| DocError::bad("拍平单选框时克隆控件失败"))?;
+            regenerateRadioAppearance(inc, widgetId, &kidOn, &active)?;
+        }
+        PdfFormFieldKind::Button | PdfFormFieldKind::Signature => {}
+    }
+    Ok(())
+}
+
+fn pruneFlattenedFieldsFromAcroForm(
+    inc: &mut IncrementalDocument,
+    rootId: ObjectId,
+    acroFormId: Option<ObjectId>,
+    removedFields: &HashSet<ObjectId>,
+    removedWidgets: &HashSet<ObjectId>,
+) -> Result<(), DocError> {
+    let mut removedAll: HashSet<ObjectId> = removedFields.clone();
+    removedAll.extend(removedWidgets.iter().copied());
+
+    // 1. 递归清理保留容器字段的 /Kids 数组
+    let topFields: Vec<ObjectId> = {
+        let acroDict = match acroFormId {
+            Some(id) => getLatestObject(inc, id).and_then(|o| o.as_dict().ok()),
+            None => getLatestObject(inc, rootId)
+                .and_then(|o| o.as_dict().ok())
+                .and_then(|d| d.get(b"AcroForm").ok())
+                .and_then(|o| o.as_dict().ok()),
+        };
+        match acroDict.and_then(|d| d.get(b"Fields").ok()) {
+            Some(LopdfObj::Array(a)) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            Some(LopdfObj::Reference(r)) => getLatestObject(inc, *r)
+                .and_then(|o| o.as_array().ok())
+                .map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    };
+    let mut visited = HashSet::new();
+    let mut emptyContainers = HashSet::new();
+    for fid in &topFields {
+        pruneKidsRecursive(inc, *fid, &removedAll, &mut visited, &mut emptyContainers, 0)?;
+    }
+    removedAll.extend(emptyContainers);
+
+    // 2. 更新 /AcroForm /Fields（支持间接 AcroForm、直接内联 AcroForm，以及间接/直接 Fields 数组）
+    let fieldsRefId = match acroFormId {
+        Some(afId) => getLatestObject(inc, afId)
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Fields").ok())
+            .and_then(|o| o.as_reference().ok()),
+        None => getLatestObject(inc, rootId)
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"AcroForm").ok())
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Fields").ok())
+            .and_then(|o| o.as_reference().ok()),
+    };
+
+    if let Some(fArrId) = fieldsRefId {
+        inc.opt_clone_object_to_new_document(fArrId)
+            .map_err(|_| DocError::bad("拍平表单时克隆 /Fields 数组失败"))?;
+        if let Ok(fieldsArr) = inc
+            .new_document
+            .get_object_mut(fArrId)
+            .and_then(LopdfObj::as_array_mut)
+        {
+            fieldsArr.retain(|f| !f.as_reference().is_ok_and(|id| removedAll.contains(&id)));
+        }
+    } else if let Some(afId) = acroFormId {
+        inc.opt_clone_object_to_new_document(afId)
+            .map_err(|_| DocError::bad("拍平表单时克隆 AcroForm 失败"))?;
+        if let Ok(afDict) = inc
+            .new_document
+            .get_object_mut(afId)
+            .and_then(LopdfObj::as_dict_mut)
+            && let Ok(LopdfObj::Array(fields)) = afDict.get(b"Fields").cloned()
+        {
+            let nextFields: Vec<LopdfObj> = fields
+                .into_iter()
+                .filter(|f| !f.as_reference().is_ok_and(|id| removedAll.contains(&id)))
+                .collect();
+            afDict.set("Fields", LopdfObj::Array(nextFields));
+            afDict.remove(b"NeedAppearances");
+        }
+    } else {
+        inc.opt_clone_object_to_new_document(rootId)
+            .map_err(|_| DocError::bad("拍平表单时克隆 Catalog 失败"))?;
+        if let Ok(rootDict) = inc
+            .new_document
+            .get_object_mut(rootId)
+            .and_then(LopdfObj::as_dict_mut)
+            && let Ok(afDict) = rootDict.get_mut(b"AcroForm").and_then(LopdfObj::as_dict_mut)
+            && let Ok(LopdfObj::Array(fields)) = afDict.get(b"Fields").cloned()
+        {
+            let nextFields: Vec<LopdfObj> = fields
+                .into_iter()
+                .filter(|f| !f.as_reference().is_ok_and(|id| removedAll.contains(&id)))
+                .collect();
+            afDict.set("Fields", LopdfObj::Array(nextFields));
+            afDict.remove(b"NeedAppearances");
+        }
+    }
+    Ok(())
+}
+
+fn pruneKidsRecursive(
+    inc: &mut IncrementalDocument,
+    fieldId: ObjectId,
+    removedAll: &HashSet<ObjectId>,
+    visited: &mut HashSet<ObjectId>,
+    emptyContainers: &mut HashSet<ObjectId>,
+    depth: usize,
+) -> Result<(), DocError> {
+    if depth >= maxFormDepth || !visited.insert(fieldId) || removedAll.contains(&fieldId) {
+        return Ok(());
+    }
+    let kidsSpec = match getLatestObject(inc, fieldId)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Kids").ok())
+    {
+        Some(LopdfObj::Array(a)) => Some((None, a.clone())),
+        Some(LopdfObj::Reference(r)) => getLatestObject(inc, *r)
+            .and_then(|o| o.as_array().ok())
+            .cloned()
+            .map(|a| (Some(*r), a)),
+        _ => None,
+    };
+    let Some((kidsRefId, kids)) = kidsSpec else {
+        return Ok(());
+    };
+    for kid in &kids {
+        if let Ok(kidId) = kid.as_reference() {
+            pruneKidsRecursive(inc, kidId, removedAll, visited, emptyContainers, depth + 1)?;
+        }
+    }
+    let nextKids: Vec<LopdfObj> = kids
+        .iter()
+        .filter(|k| {
+            !k.as_reference()
+                .is_ok_and(|id| removedAll.contains(&id) || emptyContainers.contains(&id))
+        })
+        .cloned()
+        .collect();
+    if nextKids.len() != kids.len() {
+        if nextKids.is_empty() {
+            emptyContainers.insert(fieldId);
+        }
+        if let Some(arrId) = kidsRefId {
+            inc.opt_clone_object_to_new_document(arrId)
+                .map_err(|_| DocError::bad("拍平表单时克隆 /Kids 数组失败"))?;
+            if let Ok(arr) = inc
+                .new_document
+                .get_object_mut(arrId)
+                .and_then(LopdfObj::as_array_mut)
+            {
+                *arr = nextKids;
+            }
+        } else {
+            inc.opt_clone_object_to_new_document(fieldId)
+                .map_err(|_| DocError::bad("拍平表单时克隆父字段失败"))?;
+            if let Ok(fDict) = inc
+                .new_document
+                .get_object_mut(fieldId)
+                .and_then(LopdfObj::as_dict_mut)
+            {
+                fDict.set("Kids", LopdfObj::Array(nextKids));
+            }
+        }
     }
     Ok(())
 }
@@ -902,48 +1179,117 @@ fn paintWidgetAppearanceOntoPage(
     let Some(rect) = wDict
         .get(b"Rect")
         .ok()
-        .and_then(|o| o.as_array().ok())
-        .and_then(|a| parseRect4(a))
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseRect4(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseRect4(a)),
+            _ => None,
+        })
     else {
         return Ok(());
     };
-    let asName = wDict
-        .get(b"AS")
-        .ok()
-        .and_then(|o| o.as_name().ok())
-        .map(|n| n.to_vec());
-
-    let apStreamId = wDict.get(b"AP").ok().and_then(|apObj| {
-        let apDict = match apObj {
-            LopdfObj::Dictionary(d) => Some(d),
-            LopdfObj::Reference(r) => getLatestObject(inc, *r).and_then(|o| o.as_dict().ok()),
-            _ => None,
-        }?;
-        match apDict.get(b"N").ok()? {
-            LopdfObj::Reference(r) => match getLatestObject(inc, *r) {
-                Some(LopdfObj::Stream(_)) => Some(*r),
-                Some(LopdfObj::Dictionary(sub)) => asName
-                    .as_deref()
-                    .and_then(|k| sub.get(k).ok())
-                    .and_then(|o| o.as_reference().ok()),
-                _ => None,
-            },
-            LopdfObj::Dictionary(sub) => asName
-                .as_deref()
-                .and_then(|k| sub.get(k).ok())
-                .and_then(|o| o.as_reference().ok()),
-            _ => None,
-        }
-    });
-    let Some(formId) = apStreamId else {
+    let Some(formId) = resolveWidgetAppearanceStreamId(inc, widgetId) else {
         return Ok(());
     };
 
-    let x0 = rect[0].min(rect[2]);
-    let y0 = rect[1].min(rect[3]);
+    let rx0 = rect[0].min(rect[2]);
+    let ry0 = rect[1].min(rect[3]);
+    let rw = (rect[2] - rect[0]).abs();
+    let rh = (rect[3] - rect[1]).abs();
+    if rw < 1e-3 || rh < 1e-3 {
+        return Ok(());
+    }
+
+    // 依 PDF 规范 §12.5.5：将 Form XObject 的 BBox（经可选 Matrix 变换后）精确定位并缩放到 widget Rect
+    let (sx, sy, dx, dy) = computeAppearanceToRectTransform(inc, formId, rx0, ry0, rw, rh);
     let xName = format!("CodaFrm{}", widgetId.0);
-    inc.add_xobject(pageId, xName.as_bytes().to_vec(), formId)
-        .map_err(|_| DocError::bad("拍平表单写入页面资源失败"))?;
-    let cmd = format!("q 1 0 0 1 {x0:.2} {y0:.2} cm /{xName} Do Q\n");
+    crate::pdf::pageOps::addPageXObjectIncremental(inc, pageId, xName.as_bytes(), formId)?;
+    let cmd = format!("q {sx:.5} 0 0 {sy:.5} {dx:.2} {dy:.2} cm /{xName} Do Q\n");
     appendContentStreamToPage(inc, pageId, cmd.as_bytes())
+}
+
+fn computeAppearanceToRectTransform(
+    inc: &IncrementalDocument,
+    formId: ObjectId,
+    rx0: f32,
+    ry0: f32,
+    rw: f32,
+    rh: f32,
+) -> (f32, f32, f32, f32) {
+    let Some(st) = getLatestObject(inc, formId).and_then(|o| o.as_stream().ok()) else {
+        return (1.0, 1.0, rx0, ry0);
+    };
+    let bbox = st
+        .dict
+        .get(b"BBox")
+        .ok()
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseRect4(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseRect4(a)),
+            _ => None,
+        })
+        .unwrap_or([0.0, 0.0, rw, rh]);
+    let mat = st
+        .dict
+        .get(b"Matrix")
+        .ok()
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseMatrix6(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseMatrix6(a)),
+            _ => None,
+        })
+        .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    let corners = [
+        (bbox[0], bbox[1]),
+        (bbox[2], bbox[1]),
+        (bbox[0], bbox[3]),
+        (bbox[2], bbox[3]),
+    ];
+    let mut tx0 = f32::MAX;
+    let mut ty0 = f32::MAX;
+    let mut tx1 = f32::MIN;
+    let mut ty1 = f32::MIN;
+    for (x, y) in corners {
+        let nx = mat[0] * x + mat[2] * y + mat[4];
+        let ny = mat[1] * x + mat[3] * y + mat[5];
+        tx0 = tx0.min(nx);
+        ty0 = ty0.min(ny);
+        tx1 = tx1.max(nx);
+        ty1 = ty1.max(ny);
+    }
+    let tw = (tx1 - tx0).abs();
+    let th = (ty1 - ty0).abs();
+    if tw < 1e-3 || th < 1e-3 {
+        return (1.0, 1.0, rx0, ry0);
+    }
+    let sx = rw / tw;
+    let sy = rh / th;
+    let dx = rx0 - tx0 * sx;
+    let dy = ry0 - ty0 * sy;
+    (sx, sy, dx, dy)
+}
+
+fn parseMatrix6(arr: &[LopdfObj]) -> Option<[f32; 6]> {
+    if arr.len() < 6 {
+        return None;
+    }
+    let toF = |o: &LopdfObj| match o {
+        LopdfObj::Real(f) => Some(*f),
+        LopdfObj::Integer(i) => Some(*i as f32),
+        _ => None,
+    };
+    Some([
+        toF(&arr[0])?,
+        toF(&arr[1])?,
+        toF(&arr[2])?,
+        toF(&arr[3])?,
+        toF(&arr[4])?,
+        toF(&arr[5])?,
+    ])
 }

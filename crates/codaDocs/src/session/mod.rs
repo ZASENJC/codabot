@@ -14,8 +14,9 @@ pub use backup::{BackupOutcome, backupFileName, ensureOriginalBackupFromFile, is
 pub use events::{DocEvent, DocEventBus, EventOrigin};
 pub use manager::{
     DocRangeOutput, DocSessionManager, OpenAttachmentInput, OpenReadOnlyPathInput,
-    OpenWorkspaceInput, PatchSessionInput, RenderTileInput, SaveSessionInput, SearchSessionInput,
-    defaultTileSize, maxResidentWorkers, maxTotalWorkerHeapBytes,
+    OpenWorkspaceInput, PatchSessionInput, PdfFileSplitWorker, PdfMergeSourceInput,
+    PdfMergeSourceRef, RenderTileInput, SaveSessionInput, SearchSessionInput, defaultTileSize,
+    maxResidentWorkers, maxTotalWorkerHeapBytes,
 };
 pub use opLog::{CommittedOp, DocOp, DocOpLog, OpLogEntry, OpOrigin};
 pub use safeWrite::DocSaveMode;

@@ -67,6 +67,34 @@ pub struct WorkerOpenOptions {
     pub revision: Option<String>,
 }
 
+/// 跨文件 PDF 合并单个源描述（由宿主校验路径权限后传给 512 MiB 隔离子进程）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerPdfMergeSource {
+    pub filePath: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub pages: Option<Vec<u32>>,
+}
+
+/// 跨文件 PDF 重写操作（均在 `--coda-doc-session-worker` 512 MiB 隔离进程内执行，禁止宿主进程直接解析 PDF）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum WorkerPdfTransformSpec {
+    /// 从当前已打开 PDF 会话提取单组页码（自动复用会话工作字节与内存密码）。
+    ExtractFromSession { pages: Vec<u32> },
+    /// 从宿主已校验的磁盘路径提取单组页码。
+    ExtractFromFile {
+        filePath: String,
+        #[serde(default)]
+        password: Option<String>,
+        pages: Vec<u32>,
+    },
+    /// 合并多份宿主已校验的 PDF 文件。
+    MergeFiles { sources: Vec<WorkerPdfMergeSource> },
+}
+
 /// 宿主发往会话子进程的请求帧头。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -162,6 +190,10 @@ enum WorkerRequest {
         reqId: u64,
         targetFormat: String,
     },
+    PdfTransform {
+        reqId: u64,
+        spec: WorkerPdfTransformSpec,
+    },
     Cancel {
         reqId: u64,
     },
@@ -185,6 +217,7 @@ impl WorkerRequest {
             | Self::Replay { reqId, .. }
             | Self::Serialize { reqId, .. }
             | Self::Export { reqId, .. }
+            | Self::PdfTransform { reqId, .. }
             | Self::Cancel { reqId }
             | Self::Shutdown { reqId } => *reqId,
         }
@@ -851,6 +884,8 @@ fn handleWorkerRequest(
             }
             #[cfg(not(feature = "pdf"))]
             let _ = (&saveMode, acceptLossy);
+            #[cfg(not(any(feature = "word", feature = "excel")))]
+            let _ = &targetFormat;
 
             #[cfg(feature = "word")]
             if let Some(word) = doc.wordSession.as_ref() {
@@ -1088,9 +1123,137 @@ fn handleWorkerRequest(
                 format!("当前文档会话暂不支持导出为 {targetFormat}"),
             ))
         }
+        WorkerRequest::PdfTransform { reqId, spec } => {
+            #[allow(unused_mut)]
+            let mut writer = StdoutChunkWriter {
+                reqId,
+                stdout: Arc::clone(stdout),
+                cancelledReqId: Arc::clone(cancelledReqId),
+                buf: Vec::with_capacity(serializeChunkBytes),
+                seq: 0,
+                totalBytes: 0,
+                cancelled: false,
+            };
+            #[cfg(feature = "pdf")]
+            {
+                const maxTransformFileBytes: usize = 128 * 1024 * 1024;
+                const maxTransformTotalBytes: usize = 256 * 1024 * 1024;
+                let outBytes = match spec {
+                    WorkerPdfTransformSpec::ExtractFromSession { pages } => {
+                        let doc = state
+                            .as_ref()
+                            .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+                        let pdf = doc.pdfSession.as_ref().ok_or_else(|| {
+                            DocError::new(400, "UNSUPPORTED", "当前会话不是 PDF 文档")
+                        })?;
+                        let working = pdf.workingPdfBytes();
+                        crate::pdf::extractPagesToNewPdf(&working, pdf.password(), &pages)?
+                    }
+                    WorkerPdfTransformSpec::ExtractFromFile {
+                        filePath,
+                        password,
+                        pages,
+                    } => {
+                        let srcBytes =
+                            readFileBoundedForTransform(Path::new(&filePath), maxTransformFileBytes)?;
+                        let res = crate::pdf::extractPagesToNewPdf(
+                            &srcBytes,
+                            password.as_deref().unwrap_or(""),
+                            &pages,
+                        )?;
+                        drop(srcBytes);
+                        res
+                    }
+                    WorkerPdfTransformSpec::MergeFiles { sources } => {
+                        if sources.len() < 2 || sources.len() > 64 {
+                            return Err(DocError::bad("合并源 PDF 数量须在 2–64 之间"));
+                        }
+                        struct LoadedMergeSource {
+                            bytes: Vec<u8>,
+                            password: Option<String>,
+                            pages: Option<Vec<u32>>,
+                        }
+                        let mut loaded: Vec<LoadedMergeSource> = Vec::with_capacity(sources.len());
+                        let mut totalBytes = 0usize;
+                        for src in sources {
+                            let bytes = readFileBoundedForTransform(
+                                Path::new(&src.filePath),
+                                maxTransformFileBytes,
+                            )?;
+                            totalBytes = totalBytes.saturating_add(bytes.len());
+                            if totalBytes > maxTransformTotalBytes {
+                                return Err(DocError::tooLarge("合并源 PDF 总大小超过 256 MiB 上限"));
+                            }
+                            loaded.push(LoadedMergeSource {
+                                bytes,
+                                password: src.password,
+                                pages: src.pages,
+                            });
+                        }
+                        let refs: Vec<crate::pdf::MergePdfSource<'_>> = loaded
+                            .iter()
+                            .map(|item| crate::pdf::MergePdfSource {
+                                bytes: item.bytes.as_slice(),
+                                password: item.password.as_deref(),
+                                pages: item.pages.as_deref(),
+                            })
+                            .collect();
+                        let res = crate::pdf::mergePdfDocuments(&refs)?;
+                        drop(loaded);
+                        res
+                    }
+                };
+                writer
+                    .write_all(&outBytes)
+                    .map_err(|_| DocError::bad("流式输出转换后的 PDF 失败"))?;
+                drop(outBytes);
+                writer.finishRemaining()?;
+                if writer.cancelled {
+                    return Err(DocError::cancelled());
+                }
+                Ok((
+                    json!({ "totalBytes": writer.totalBytes, "contentType": "application/pdf" }),
+                    Vec::new(),
+                ))
+            }
+            #[cfg(not(feature = "pdf"))]
+            {
+                let _ = (&state, &spec, &mut writer);
+                Err(DocError::new(
+                    400,
+                    "UNSUPPORTED",
+                    "当前构建未启用原生 PDF 引擎",
+                ))
+            }
+        }
         WorkerRequest::Cancel { .. } => Ok((json!({ "cancelled": true }), Vec::new())),
         WorkerRequest::Shutdown { .. } => Ok((json!({ "shutdown": true }), Vec::new())),
     }
+}
+
+#[cfg(feature = "pdf")]
+fn readFileBoundedForTransform(path: &Path, maxBytes: usize) -> Result<Vec<u8>, DocError> {
+    let mut file = File::open(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            DocError::notFound("源 PDF 文件不存在")
+        } else {
+            DocError::forbidden(format!("无法读取源 PDF 文件：{e}"))
+        }
+    })?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > maxBytes as u64
+    {
+        return Err(DocError::tooLarge("源 PDF 文件超过 128 MiB 处理上限"));
+    }
+    let mut buf = Vec::new();
+    let mut limited = (&mut file).take((maxBytes as u64).saturating_add(1));
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| DocError::bad(format!("读取源 PDF 文件失败：{e}")))?;
+    if buf.len() > maxBytes {
+        return Err(DocError::tooLarge("源 PDF 文件超过 128 MiB 处理上限"));
+    }
+    Ok(buf)
 }
 
 fn openDocumentState(
@@ -2854,8 +3017,8 @@ impl SessionWorkerClient {
             },
             cancel,
             |chunk| {
-                if out.len().saturating_add(chunk.len()) > 64 * 1024 * 1024 {
-                    return Err(DocError::tooLarge("导出文档超过 64 MiB 安全上限"));
+                if out.len().saturating_add(chunk.len()) > 128 * 1024 * 1024 {
+                    return Err(DocError::tooLarge("导出文档超过 128 MiB 安全上限"));
                 }
                 out.extend_from_slice(chunk);
                 Ok(())
@@ -2867,6 +3030,28 @@ impl SessionWorkerClient {
             .unwrap_or("application/octet-stream")
             .to_owned();
         Ok((contentType, out))
+    }
+
+    /// 在 512 MiB 隔离会话子进程内执行跨文件 PDF 提取/拆分/合并并流式收回结果字节。
+    pub fn transformPdfToBytes(
+        &mut self,
+        spec: WorkerPdfTransformSpec,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<u8>, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let mut out = Vec::new();
+        let _ = self.executeRequest(
+            WorkerRequest::PdfTransform { reqId, spec },
+            cancel,
+            |chunk| {
+                if out.len().saturating_add(chunk.len()) > 256 * 1024 * 1024 {
+                    return Err(DocError::tooLarge("转换输出 PDF 超过 256 MiB 安全上限"));
+                }
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        Ok(out)
     }
 
     fn reapAndCheckOom(&mut self) -> bool {

@@ -188,6 +188,10 @@ impl PdfSession {
         Arc::clone(&self.workingBytes)
     }
 
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+
     pub fn hasFastDeletedPages(&self) -> bool {
         self.hasFastDeletedPages
     }
@@ -216,6 +220,10 @@ impl PdfSession {
     }
 
     fn rebuildFromBaseWithOps(&mut self, ops: Vec<PdfOp>) -> Result<Vec<String>, DocError> {
+        // 先释放可重建的 Tile 与文本层缓存，避免在 512 MiB 子进程预算内与 lopdf/hayro 峰值堆叠加
+        self.tileCache = TileCache::default();
+        self.textLayers.clear();
+
         if ops.is_empty() {
             let backend = HayroPdfBackend::openBytes(
                 Arc::clone(&self.baseBytes),
@@ -230,8 +238,6 @@ impl PdfSession {
             self.hasFastDeletedPages = false;
             self.maxSignatureImpact = PdfEditImpact::None;
             self.editGeneration = self.editGeneration.wrapping_add(1);
-            self.tileCache = TileCache::default();
-            self.textLayers.clear();
             return Ok(vec!["pdf:reverted".to_owned()]);
         }
 
@@ -270,8 +276,6 @@ impl PdfSession {
         self.hasFastDeletedPages = fastDel;
         self.maxSignatureImpact = maxImpact;
         self.editGeneration = self.editGeneration.wrapping_add(1);
-        self.tileCache = TileCache::default();
-        self.textLayers.clear();
         Ok(incOut.affected)
     }
 
@@ -311,6 +315,20 @@ impl PdfSession {
                     }),
                 ));
             }
+        }
+
+        // 1.5 加密 PDF 执行整份重写时无法保留原加密保护：禁止静默明文覆盖，须另存为未加密副本并经主人显式确认
+        if self.needsFullRewrite && self.backend.isEncrypted() && (mode == DocSaveMode::InPlace || !acceptLossy) {
+            return Err(DocError::new(
+                409,
+                "LOSSY_ROUNDTRIP_BLOCKED",
+                "加密 PDF 执行整份重写删除页面无法保留原加密保护，禁止原位静默明文覆盖；请确认后另存为未加密副本或改用快速增量删除",
+            )
+            .withData(json!({
+                "reason": "ENCRYPTED_FULL_REWRITE_UNSUPPORTED",
+                "suggestSaveAsUnencrypted": true,
+                "blockers": ["加密 PDF 整份重写会移除加密保护，请确认后另存为未加密副本"]
+            })));
         }
 
         // 2. 删除页面（默认 mode: "rewrite"）执行整份重写彻底清除被删页面内容与流

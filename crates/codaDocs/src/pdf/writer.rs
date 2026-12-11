@@ -8,7 +8,7 @@ use crate::{
     error::DocError,
     text::{
         FontDescriptor, FontStyleKind, HarfRustShaper, LineBreakOptions, ShapedGlyph,
-        SystemFontProvider, layoutParagraph,
+        SystemFontProvider, hasStrongNonLatinScript, layoutParagraph, pickFontSampleChar,
     },
 };
 #[cfg(feature = "word")]
@@ -309,9 +309,8 @@ impl PdfLayoutEngine {
         }
         let availW = (self.contentW - indentLeft - indentRight).max(40.0);
         let lineH = fontSize * lineHeightRatio;
-        let firstNonAscii = trimmed.chars().find(|c| !c.is_ascii());
         let desc = FontDescriptor {
-            family: if monospace {
+            family: if monospace && !hasStrongNonLatinScript(&trimmed) {
                 "Menlo".to_owned()
             } else {
                 String::new()
@@ -322,7 +321,7 @@ impl PdfLayoutEngine {
             } else {
                 FontStyleKind::Normal
             },
-            sampleChar: firstNonAscii.or_else(|| trimmed.chars().next()),
+            sampleChar: pickFontSampleChar(&trimmed),
         };
         let lbOpts = LineBreakOptions {
             maxWidth: availW,
@@ -463,12 +462,15 @@ impl PdfLayoutEngine {
         let lineH = 13.5f32;
         let pad = 8.0f32;
         let availW = (self.contentW - pad * 2.0).max(60.0);
-        let firstNonAscii = code.chars().find(|c| !c.is_ascii());
         let desc = FontDescriptor {
-            family: "Menlo".to_owned(),
+            family: if hasStrongNonLatinScript(code) {
+                String::new()
+            } else {
+                "Menlo".to_owned()
+            },
             weight: 400,
             style: FontStyleKind::Normal,
-            sampleChar: firstNonAscii.or(Some('A')),
+            sampleChar: pickFontSampleChar(code).or(Some('A')),
         };
         let lbOpts = LineBreakOptions {
             maxWidth: availW,
@@ -544,28 +546,54 @@ impl PdfLayoutEngine {
 
     #[cfg(feature = "word")]
     fn drawImageBytes(&mut self, bytes: &[u8], maxHeightRatio: f32) -> Result<(), DocError> {
-        let dynImg = match image::load_from_memory(bytes) {
-            Ok(i) => i,
-            Err(_) => return Ok(()),
+        const maxImageDim: u32 = 4096;
+        const maxImagePixels: u64 = 16_777_216;
+        const maxDecodeAlloc: u64 = 64 * 1024 * 1024;
+
+        let Ok(guessed) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else {
+            return Ok(());
         };
-        let (iw, ih) = (dynImg.width() as f32, dynImg.height() as f32);
-        if iw <= 0.0 || ih <= 0.0 {
+        let Some(fmt) = guessed.format() else {
+            return Ok(());
+        };
+        let Ok((width, height)) =
+            image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt).into_dimensions()
+        else {
+            return Ok(());
+        };
+        if width == 0
+            || height == 0
+            || width > maxImageDim
+            || height > maxImageDim
+            || u64::from(width).saturating_mul(u64::from(height)) > maxImagePixels
+        {
             return Ok(());
         }
-        let isJpeg = bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
-        let isPng = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
-        let encoded = if isJpeg || isPng {
-            (bytes.to_vec(), isJpeg)
-        } else {
-            let mut pngBuf = Vec::new();
-            let mut cursor = std::io::Cursor::new(&mut pngBuf);
-            if dynImg
-                .write_to(&mut cursor, image::ImageFormat::Png)
-                .is_err()
-            {
-                return Ok(());
+
+        let (iw, ih) = (width as f32, height as f32);
+        let encoded = match fmt {
+            image::ImageFormat::Jpeg => (bytes.to_vec(), true),
+            image::ImageFormat::Png => (bytes.to_vec(), false),
+            _ => {
+                let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(maxImageDim);
+                limits.max_image_height = Some(maxImageDim);
+                limits.max_alloc = Some(maxDecodeAlloc);
+                reader.limits(limits);
+                let Ok(dynImg) = reader.decode() else {
+                    return Ok(());
+                };
+                let mut pngBuf = Vec::new();
+                let mut cursor = std::io::Cursor::new(&mut pngBuf);
+                if dynImg
+                    .write_to(&mut cursor, image::ImageFormat::Png)
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                (pngBuf, false)
             }
-            (pngBuf, false)
         };
 
         let maxW = self.contentW;
@@ -624,7 +652,6 @@ impl PdfLayoutEngine {
                 let cellW: f32 = scaledWidths[cIdx..cIdx + span].iter().sum();
                 let innerW = (cellW - padX * 2.0).max(16.0);
                 let txt = cell.text.replace("\r\n", "\n");
-                let firstNonAscii = txt.chars().find(|c| !c.is_ascii());
                 let desc = FontDescriptor {
                     family: String::new(),
                     weight: if isHeader || cell.bold { 700 } else { 400 },
@@ -633,7 +660,7 @@ impl PdfLayoutEngine {
                     } else {
                         FontStyleKind::Normal
                     },
-                    sampleChar: firstNonAscii.or_else(|| txt.chars().next()),
+                    sampleChar: pickFontSampleChar(&txt),
                 };
                 let lbOpts = LineBreakOptions {
                     maxWidth: innerW,
@@ -972,25 +999,8 @@ impl PdfLayoutEngine {
                             fontCache.insert((fontId, faceIndex), loaded.clone());
                             loaded
                         };
-                        let mut kGlyphs = Vec::with_capacity(glyphs.len());
                         let fs = fontSize.max(1.0);
-                        for (gi, g) in glyphs.iter().enumerate() {
-                            let start = (g.cluster as usize).min(text.len());
-                            let next = glyphs
-                                .get(gi + 1)
-                                .map(|ng| (ng.cluster as usize).min(text.len()))
-                                .unwrap_or(text.len());
-                            let end = next.max(start);
-                            kGlyphs.push(KrillaGlyph::new(
-                                GlyphId::new(g.glyphId),
-                                g.xAdvance / fs,
-                                g.xOffset / fs,
-                                g.yOffset / fs,
-                                0.0,
-                                start..end,
-                                None,
-                            ));
-                        }
+                        let kGlyphs = buildKrillaGlyphs(&text, &glyphs, fs);
                         surface.set_stroke(None);
                         surface.set_fill(Some(Fill {
                             paint: rgb::Color::new(color[0], color[1], color[2]).into(),
@@ -1051,12 +1061,11 @@ impl PdfLayoutEngine {
         align: HorizontalAlign,
         out: &mut Vec<PageDrawItem>,
     ) {
-        let firstNonAscii = text.chars().find(|c| !c.is_ascii());
         let desc = FontDescriptor {
             family: String::new(),
             weight: 400,
             style: FontStyleKind::Normal,
-            sampleChar: firstNonAscii.or_else(|| text.chars().next()),
+            sampleChar: pickFontSampleChar(text),
         };
         let lbOpts = LineBreakOptions {
             maxWidth: maxWidth.max(40.0),
@@ -1111,7 +1120,6 @@ fn drawSingleMeasuredTableRow(
         let cellW: f32 = scaledWidths[cIdx..cIdx + span].iter().sum();
         let innerW = (cellW - padX * 2.0).max(16.0);
         let txt = cell.text.replace("\r\n", "\n");
-        let firstNonAscii = txt.chars().find(|c| !c.is_ascii());
         let desc = FontDescriptor {
             family: String::new(),
             weight: if isHeader || cell.bold { 700 } else { 400 },
@@ -1120,7 +1128,7 @@ fn drawSingleMeasuredTableRow(
             } else {
                 FontStyleKind::Normal
             },
-            sampleChar: firstNonAscii.or_else(|| txt.chars().next()),
+            sampleChar: pickFontSampleChar(&txt),
         };
         let lbOpts = LineBreakOptions {
             maxWidth: innerW,
@@ -1931,62 +1939,117 @@ pub fn buildPdfFromSheetsSpec(
         };
         engine.drawHeading(2, &name)?;
 
-        let colCount = sheet
+        let totalCols = sheet
             .headers
             .len()
             .max(sheet.rows.iter().map(Vec::len).max().unwrap_or(0))
             .clamp(1, maxTableColsPerPdf);
-        let mut tableRows = Vec::new();
+        let colsPerBand = 12usize;
         let hasHeader = !sheet.headers.is_empty();
-        if hasHeader {
-            let mut cells = Vec::with_capacity(colCount);
-            for c in 0..colCount {
-                cells.push(PdfTableCellData {
-                    text: sheet.headers.get(c).cloned().unwrap_or_default(),
-                    colSpan: 1,
-                    bold: true,
-                    italic: false,
-                    align: HorizontalAlign::Left,
-                    bgColor: Some([241, 245, 249]),
-                    textColor: Some([20, 26, 36]),
-                });
+        let mut bandStart = 0usize;
+        while bandStart < totalCols {
+            let bandEnd = (bandStart + colsPerBand).min(totalCols);
+            let bandCols = bandEnd - bandStart;
+            if bandStart > 0 {
+                engine.startNewPage()?;
+                engine.drawHeading(3, &format!("{name}（列 {}–{}）", bandStart + 1, bandEnd))?;
             }
-            tableRows.push(PdfTableRowData { cells });
-        }
-        for row in sheet.rows.iter().take(maxTableRowsPerPdf) {
-            let mut cells = Vec::with_capacity(colCount);
-            for c in 0..colCount {
-                let (txt, align) = match row.get(c) {
-                    Some(serde_json::Value::Null) | None => (String::new(), HorizontalAlign::Left),
-                    Some(serde_json::Value::String(s)) => (s.clone(), HorizontalAlign::Left),
-                    Some(serde_json::Value::Number(n)) => (n.to_string(), HorizontalAlign::Right),
-                    Some(serde_json::Value::Bool(b)) => {
-                        (if *b { "TRUE" } else { "FALSE" }.to_owned(), HorizontalAlign::Center)
-                    }
-                    Some(other) => (other.to_string(), HorizontalAlign::Left),
-                };
-                cells.push(PdfTableCellData {
-                    text: txt,
-                    colSpan: 1,
-                    bold: false,
-                    italic: false,
-                    align,
-                    bgColor: None,
-                    textColor: None,
-                });
+            let mut tableRows = Vec::new();
+            if hasHeader {
+                let mut cells = Vec::with_capacity(bandCols);
+                for c in bandStart..bandEnd {
+                    cells.push(PdfTableCellData {
+                        text: sheet.headers.get(c).cloned().unwrap_or_default(),
+                        colSpan: 1,
+                        bold: true,
+                        italic: false,
+                        align: HorizontalAlign::Left,
+                        bgColor: Some([241, 245, 249]),
+                        textColor: Some([20, 26, 36]),
+                    });
+                }
+                tableRows.push(PdfTableRowData { cells });
             }
-            tableRows.push(PdfTableRowData { cells });
+            for row in sheet.rows.iter().take(maxTableRowsPerPdf) {
+                let mut cells = Vec::with_capacity(bandCols);
+                for c in bandStart..bandEnd {
+                    let (txt, align) = match row.get(c) {
+                        Some(serde_json::Value::Null) | None => (String::new(), HorizontalAlign::Left),
+                        Some(serde_json::Value::String(s)) => (s.clone(), HorizontalAlign::Left),
+                        Some(serde_json::Value::Number(n)) => (n.to_string(), HorizontalAlign::Right),
+                        Some(serde_json::Value::Bool(b)) => {
+                            (if *b { "TRUE" } else { "FALSE" }.to_owned(), HorizontalAlign::Center)
+                        }
+                        Some(other) => (other.to_string(), HorizontalAlign::Left),
+                    };
+                    cells.push(PdfTableCellData {
+                        text: txt,
+                        colSpan: 1,
+                        bold: false,
+                        italic: false,
+                        align,
+                        bgColor: None,
+                        textColor: None,
+                    });
+                }
+                tableRows.push(PdfTableRowData { cells });
+            }
+            let widths = vec![1.0f32; bandCols];
+            engine.drawSimpleTable(&tableRows, &widths, hasHeader, 9.0)?;
+            bandStart = bandEnd;
         }
-        let widths = vec![1.0f32; colCount];
-        engine.drawSimpleTable(&tableRows, &widths, hasHeader, 9.0)?;
     }
 
     engine.finish()
 }
 
+/// 将 HarfRust 整形字形安全转换为 `krilla` 字形序列：
+/// - 将字节簇边界对齐到合法 UTF-8 字符边界，防越界或切半字节 panic；
+/// - 同一簇内的多字形共享一致的 `start..end` 文本区间（`krilla` 自动生成 `/ActualText`）；
+/// - 同时兼容 LTR（递增簇）与 RTL（递减簇）。
+fn buildKrillaGlyphs(text: &str, glyphs: &[ShapedGlyph], fontSize: f32) -> Vec<KrillaGlyph> {
+    let snapFloor = |pos: usize| -> usize {
+        let mut idx = pos.min(text.len());
+        while idx > 0 && !text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    };
+
+    let mut sortedClusters: Vec<usize> = glyphs
+        .iter()
+        .map(|g| snapFloor(g.cluster as usize))
+        .collect();
+    sortedClusters.sort_unstable();
+    sortedClusters.dedup();
+
+    let mut kGlyphs = Vec::with_capacity(glyphs.len());
+    for g in glyphs {
+        let start = snapFloor(g.cluster as usize);
+        let end = match sortedClusters.binary_search(&start) {
+            Ok(pos) => sortedClusters.get(pos + 1).copied().unwrap_or(text.len()),
+            Err(pos) => sortedClusters.get(pos).copied().unwrap_or(text.len()),
+        };
+        let safeEnd = end.max(start);
+        kGlyphs.push(KrillaGlyph::new(
+            GlyphId::new(g.glyphId),
+            g.xAdvance / fontSize,
+            g.xOffset / fontSize,
+            g.yOffset / fontSize,
+            0.0,
+            start..safeEnd,
+            None,
+        ));
+    }
+    kGlyphs
+}
+
 #[cfg(any(feature = "word", feature = "excel"))]
 fn parseHexColorRgb(raw: &str) -> Option<[u8; 3]> {
     let clean = raw.trim().trim_start_matches('#');
+    if !clean.is_ascii() {
+        return None;
+    }
     let hex = if clean.len() == 8 { &clean[2..] } else { clean };
     if hex.len() != 6 {
         return None;

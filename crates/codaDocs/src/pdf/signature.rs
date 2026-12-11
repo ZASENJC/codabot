@@ -89,17 +89,20 @@ pub fn inspectPdfSignatures(pdf: &Pdf) -> PdfSignatureSummary {
 
     let mut fieldNames = Vec::new();
     let mut docMdpPerm: Option<u8> = None;
+    let mut hasPermsDocMdp = false;
     let mut visited = HashSet::new();
 
-    // 1. 检查 Catalog /Perms /DocMDP
+    // 1. 检查 Catalog /Perms /DocMDP（即使缺少 /Reference 或不在 /AcroForm /Fields 中，也视作已认证签名文档）
     if let Some(perms) = root.get::<Dict<'_>>(b"Perms")
         && let Some(docMdpSig) = perms.get::<Dict<'_>>(b"DocMDP")
-        && let Some(p) = extractDocMdpP(&docMdpSig)
     {
-        docMdpPerm = Some(match docMdpPerm {
-            Some(prev) => prev.min(p),
-            None => p,
-        });
+        hasPermsDocMdp = true;
+        if let Some(p) = extractDocMdpP(&docMdpSig) {
+            docMdpPerm = Some(match docMdpPerm {
+                Some(prev) => prev.min(p),
+                None => p,
+            });
+        }
     }
 
     // 2. 遍历 /AcroForm /Fields 找所有已签署的 /FT /Sig 字段
@@ -123,7 +126,7 @@ pub fn inspectPdfSignatures(pdf: &Pdf) -> PdfSignatureSummary {
     }
 
     let signatureCount = fieldNames.len() as u32;
-    let hasSignatures = signatureCount > 0 || docMdpPerm.is_some();
+    let hasSignatures = signatureCount > 0 || hasPermsDocMdp || docMdpPerm.is_some();
     let warning = if !hasSignatures {
         None
     } else if let Some(p) = docMdpPerm {
@@ -136,7 +139,7 @@ pub fn inspectPdfSignatures(pdf: &Pdf) -> PdfSignatureSummary {
 
     PdfSignatureSummary {
         hasSignatures,
-        signatureCount: signatureCount.max(u32::from(docMdpPerm.is_some())),
+        signatureCount: signatureCount.max(u32::from(hasSignatures)),
         docMdpPermission: docMdpPerm,
         fieldNames,
         warning,

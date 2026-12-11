@@ -27,8 +27,8 @@ use crate::{
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
 use crate::sandbox::{
-    SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerReplayOp, WorkerSerializeMode,
-    WorkerSerializeOutcome,
+    SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerPdfMergeSource,
+    WorkerPdfTransformSpec, WorkerReplayOp, WorkerSerializeMode, WorkerSerializeOutcome,
 };
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{Value, json};
@@ -60,6 +60,98 @@ pub enum DocRangeOutput {
         contentType: String,
         bytes: Vec<u8>,
     },
+}
+
+/// 跨文件 PDF 合并源定位（支持已打开会话或宿主校验过的磁盘路径）。
+#[derive(Debug, Clone)]
+pub enum PdfMergeSourceRef {
+    Session { sessionId: String },
+    File { filePath: PathBuf },
+}
+
+/// 跨文件 PDF 合并单个输入项。
+#[derive(Debug, Clone)]
+pub struct PdfMergeSourceInput {
+    pub source: PdfMergeSourceRef,
+    pub password: Option<String>,
+    pub pages: Option<Vec<u32>>,
+}
+
+/// 面向磁盘源 PDF 的单进程流式拆分工作器（复用同一 512 MiB 隔离子进程逐组提取，避免 128 份结果同时滞留内存）。
+pub struct PdfFileSplitWorker {
+    #[cfg(all(
+        feature = "desktopWorker",
+        any(target_os = "windows", target_os = "linux", target_os = "macos")
+    ))]
+    worker: Option<SessionWorkerClient>,
+    filePath: PathBuf,
+    password: Option<String>,
+}
+
+impl PdfFileSplitWorker {
+    pub async fn extractRange(
+        &mut self,
+        pages: Vec<u32>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<u8>, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (&self.filePath, &self.password, pages, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持隔离 PDF 拆分",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let mut worker = self.worker.take().ok_or_else(DocError::unavailable)?;
+            let spec = WorkerPdfTransformSpec::ExtractFromFile {
+                filePath: self.filePath.to_string_lossy().into_owned(),
+                password: self.password.clone(),
+                pages,
+            };
+            let cancelTok = cancel.cloned();
+            let (workerBack, res) = tokio::task::spawn_blocking(move || {
+                let out = worker.transformPdfToBytes(spec, cancelTok.as_ref());
+                (worker, out)
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?;
+            match res {
+                Ok(bytes) => {
+                    self.worker = Some(workerBack);
+                    Ok(bytes)
+                }
+                Err(err) => {
+                    if matches!(err, WorkerCallError::Doc(_)) && workerBack.isAlive() {
+                        self.worker = Some(workerBack);
+                    } else {
+                        let _ = tokio::task::spawn_blocking(move || workerBack.shutdown()).await;
+                    }
+                    Err(err.intoDocError())
+                }
+            }
+        }
+    }
+
+    pub async fn close(mut self) {
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        if let Some(worker) = self.worker.take() {
+            let _ = tokio::task::spawn_blocking(move || worker.shutdown()).await;
+        }
+        let _ = (&self.filePath, &self.password);
+    }
 }
 
 /// 打开工作区文件会话的参数。
@@ -1921,6 +2013,232 @@ impl DocSessionManager {
                 }
             }
             Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 在已打开的 PDF 会话隔离进程内提取单组页码为独立纯净 PDF（自动使用会话内存密码与未保存修改）。
+    pub async fn extractPdfPagesFromSession(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        pages: &[u32],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<u8>, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, pages, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持隔离 PDF 页面提取",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let cancelTok = cancel.cloned();
+                let spec = WorkerPdfTransformSpec::ExtractFromSession {
+                    pages: pages.to_vec(),
+                };
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.transformPdfToBytes(spec, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(bytes) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(bytes);
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 启动单个 512 MiB 隔离子进程供磁盘源 PDF 逐组提取或拆分使用（调用完毕后须 `close()`）。
+    pub async fn openPdfFileSplitWorker(
+        &self,
+        filePath: PathBuf,
+        password: Option<String>,
+    ) -> Result<PdfFileSplitWorker, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (filePath, password);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持隔离 PDF 拆分",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let worker = tokio::task::spawn_blocking(SessionWorkerClient::spawn)
+                .await
+                .map_err(|_| DocError::unavailable())??;
+            Ok(PdfFileSplitWorker {
+                worker: Some(worker),
+                filePath,
+                password,
+            })
+        }
+    }
+
+    /// 在 512 MiB 隔离子进程内从磁盘源 PDF 提取单组页码。
+    pub async fn extractPdfPagesFromFile(
+        &self,
+        filePath: &Path,
+        password: Option<&str>,
+        pages: &[u32],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<u8>, DocError> {
+        let mut splitWorker = self
+            .openPdfFileSplitWorker(filePath.to_path_buf(), password.map(str::to_owned))
+            .await?;
+        let res = splitWorker.extractRange(pages.to_vec(), cancel).await;
+        splitWorker.close().await;
+        res
+    }
+
+    /// 在 512 MiB 隔离子进程内合并多份 PDF（支持已打开会话与磁盘文件混合；已解锁加密会话自动复用内存密码）。
+    pub async fn mergePdfSources(
+        &self,
+        ownerKey: &str,
+        sources: Vec<PdfMergeSourceInput>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<u8>, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sources, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持隔离 PDF 合并",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            if sources.len() < 2 || sources.len() > 64 {
+                return Err(DocError::bad("合并源 PDF 数量须在 2–64 之间"));
+            }
+            let mergeDir = self
+                .tempRoot
+                .join(format!("merge-{}", Uuid::new_v4().simple()));
+            let mergeDirForCreate = mergeDir.clone();
+            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&mergeDirForCreate))
+                .await
+                .map_err(|_| DocError::unavailable())?
+                .map_err(|_| DocError::bad("创建 PDF 合并临时目录失败"))?;
+
+            struct MergeTempCleanup(PathBuf);
+            impl Drop for MergeTempCleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _cleanupGuard = MergeTempCleanup(mergeDir.clone());
+
+            let mut workerSources: Vec<WorkerPdfMergeSource> = Vec::with_capacity(sources.len());
+            for (idx, src) in sources.into_iter().enumerate() {
+                match src.source {
+                    PdfMergeSourceRef::Session { sessionId } => {
+                        let handle = self.requireOwnedSession(ownerKey, &sessionId)?;
+                        let sessionPassword = {
+                            let inner = handle.inner.lock().await;
+                            inner.password.clone()
+                        };
+                        let (_, bytes) = self
+                            .exportSession(ownerKey, &sessionId, "pdf", cancel)
+                            .await?;
+                        let tmpFile = mergeDir.join(format!("src-{idx}.pdf"));
+                        let tmpForWrite = tmpFile.clone();
+                        tokio::task::spawn_blocking(move || std::fs::write(&tmpForWrite, &bytes))
+                            .await
+                            .map_err(|_| DocError::unavailable())?
+                            .map_err(|_| DocError::bad("写入 PDF 合并暂存源失败"))?;
+                        workerSources.push(WorkerPdfMergeSource {
+                            filePath: tmpFile.to_string_lossy().into_owned(),
+                            password: src.password.or(sessionPassword),
+                            pages: src.pages,
+                        });
+                    }
+                    PdfMergeSourceRef::File { filePath } => {
+                        workerSources.push(WorkerPdfMergeSource {
+                            filePath: filePath.to_string_lossy().into_owned(),
+                            password: src.password,
+                            pages: src.pages,
+                        });
+                    }
+                }
+            }
+
+            let cancelTok = cancel.cloned();
+            tokio::task::spawn_blocking(move || -> Result<Vec<u8>, DocError> {
+                let mut worker = SessionWorkerClient::spawn()?;
+                let out = worker
+                    .transformPdfToBytes(
+                        WorkerPdfTransformSpec::MergeFiles {
+                            sources: workerSources,
+                        },
+                        cancelTok.as_ref(),
+                    )
+                    .map_err(WorkerCallError::intoDocError);
+                worker.shutdown();
+                out
+            })
+            .await
+            .map_err(|_| DocError::unavailable())?
         }
     }
 

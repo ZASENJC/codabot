@@ -797,10 +797,12 @@ impl ScopedFiles {
         let mut buf = [0u8; 64 * 1024];
         let mut origSize = 0u64;
         loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
+            let n = match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
             sha.update(&buf[..n]);
             origSize = origSize.saturating_add(n as u64);
         }

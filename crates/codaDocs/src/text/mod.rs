@@ -14,5 +14,8 @@ pub use fontProvider::{
     CachedFontEntry, CidCollection, FontDataRef, FontDescriptor, FontProvider, FontStyleKind,
     SystemFontProvider,
 };
-pub use layout::{LayoutLine, LayoutRun, LineBreakOptions, TextDirection, layoutParagraph};
+pub use layout::{
+    LayoutLine, LayoutRun, LineBreakOptions, TextDirection, hasStrongNonLatinScript,
+    isStrongNonLatinChar, layoutParagraph, pickFontSampleChar,
+};
 pub use shaper::{FontMetrics, GlyphCacheKey, HarfRustShaper, ShapedGlyph, ShapedRun, Shaper};

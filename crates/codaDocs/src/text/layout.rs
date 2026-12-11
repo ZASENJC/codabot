@@ -348,16 +348,45 @@ fn charAtCluster(text: &str, cluster: u32) -> Option<char> {
     text.get((cluster as usize)..)?.chars().next()
 }
 
+/// 判断字符是否为强非拉丁文字（CJK / 假名 / 韩文 / 希腊 / 西里尔 / 阿拉伯 / 希伯来 / 天城文 / 泰文等），
+/// 排除通用标点（如 `•`、`—`、`“`）与拉丁扩展字母，避免符号/拉丁字符抢占中文字体探测。
+pub fn isStrongNonLatinChar(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x2E80..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFFEF
+            | 0x20000..=0x3FFFF
+    ) || (cp >= 0x0370 && !(0x1E00..=0x1EFF).contains(&cp) && ch.is_alphabetic())
+}
+
+/// 文本是否包含强非拉丁脚本字符（如中文/日文/韩文/阿拉伯文等）。
+pub fn hasStrongNonLatinScript(text: &str) -> bool {
+    text.chars().any(isStrongNonLatinChar)
+}
+
+/// 为整段文本挑选最具代表性的字体探测样例字符：
+/// 强非拉丁文字（汉字/假名/韩文/阿拉伯文等）> 非 ASCII 字母 > 其他非 ASCII 符号 > 首个非空白字符。
+pub fn pickFontSampleChar(text: &str) -> Option<char> {
+    text.chars()
+        .find(|c| isStrongNonLatinChar(*c))
+        .or_else(|| text.chars().find(|c| !c.is_ascii() && c.is_alphabetic()))
+        .or_else(|| text.chars().find(|c| !c.is_ascii()))
+        .or_else(|| text.chars().find(|c| !c.is_ascii_whitespace()))
+}
+
 fn resolveFontForText(
     text: &str,
     base: &FontDescriptor,
     fonts: &dyn FontProvider,
 ) -> Option<FontDataRef> {
-    let sample = text
-        .chars()
-        .find(|c| !c.is_ascii())
-        .or_else(|| base.sampleChar.filter(|c| !c.is_ascii()))
-        .or_else(|| text.chars().find(|c| !c.is_ascii_whitespace()))
+    let sample = pickFontSampleChar(text)
+        .filter(|c| isStrongNonLatinChar(*c))
+        .or_else(|| base.sampleChar.filter(|c| isStrongNonLatinChar(*c)))
+        .or_else(|| pickFontSampleChar(text))
         .or(base.sampleChar);
     let mut desc = base.clone();
     desc.sampleChar = sample;

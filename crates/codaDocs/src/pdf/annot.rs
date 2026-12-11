@@ -472,7 +472,7 @@ pub fn addAnnotationToIncremental(
     Ok((idStr, vec![format!("page:{}", params.page)]))
 }
 
-/// 增量修改指定页面上已有批注（支持内容、颜色、透明度、位置，自动重建 `/AP /N` 外观流）。
+/// 增量修改指定页面上已有批注（支持内容、颜色、透明度、位置，自动重建 `/AP /N` 外观流；禁止篡改 Widget/Link/Popup）。
 pub fn updateAnnotationInIncremental(
     inc: &mut IncrementalDocument,
     page: u32,
@@ -487,57 +487,66 @@ pub fn updateAnnotationInIncremental(
     }
     let pageId = pageIds[(page - 1) as usize];
     let targetObjId = locatePageAnnotObjectId(inc, pageId, annotId)?;
+    let subtypeName = ensureEditableAnnotSubtype(inc, targetObjId)?;
     let geom = resolveInheritedPageGeometry(inc, pageId);
 
     inc.opt_clone_object_to_new_document(targetObjId)
         .map_err(|_| DocError::bad("克隆批注对象失败"))?;
 
-    let (subtypeName, mut pdfRect, mut color, mut opacity, mut content, borderWidth, fontSizePt, existingQuads, existingStrokes) = {
-        let dict = inc
-            .new_document
-            .get_object(targetObjId)
-            .and_then(Object::as_dict)
-            .map_err(|_| DocError::bad("批注对象格式无效"))?;
-        let subtype = dict
-            .get(b"Subtype")
-            .ok()
-            .and_then(|o| o.as_name().ok())
-            .map(|n| String::from_utf8_lossy(n).to_string())
-            .unwrap_or_default();
+    let (
+        oldPdfRect,
+        mut color,
+        mut opacity,
+        mut content,
+        borderWidth,
+        fontSizePt,
+        mut existingQuads,
+        mut existingStrokes,
+        isImageStamp,
+    ) = {
+        let dict = getLatestObject(inc, targetObjId)
+            .and_then(|o| o.as_dict().ok())
+            .ok_or_else(|| DocError::bad("批注对象格式无效"))?;
         let rect = dict
             .get(b"Rect")
             .ok()
+            .and_then(|o| derefLatest(inc, o))
             .and_then(|o| o.as_array().ok())
             .and_then(|a| parseRect4(a))
             .unwrap_or([72.0, 72.0, 172.0, 100.0]);
         let col = dict
             .get(b"C")
             .ok()
+            .and_then(|o| derefLatest(inc, o))
             .and_then(|o| o.as_array().ok())
             .and_then(|a| parseRgb3(a))
             .unwrap_or([1.0, 0.88, 0.25]);
         let op = dict
             .get(b"CA")
             .ok()
+            .and_then(|o| derefLatest(inc, o))
             .and_then(objectAsF32)
             .unwrap_or(1.0)
             .clamp(0.05, 1.0);
         let cont = dict
             .get(b"Contents")
             .ok()
+            .and_then(|o| derefLatest(inc, o))
             .and_then(|o| o.as_str().ok())
             .map(crate::pdf::outline::decodePdfString);
         let bw = dict
             .get(b"BS")
             .ok()
+            .and_then(|o| derefLatest(inc, o))
             .and_then(|o| o.as_dict().ok())
             .and_then(|d| d.get(b"W").ok())
+            .and_then(|o| derefLatest(inc, o))
             .and_then(objectAsF32)
             .unwrap_or(1.8);
-        let quads = extractLopdfQuads(dict);
-        let strokes = extractLopdfStrokes(dict);
+        let quads = extractLopdfQuads(inc, dict);
+        let strokes = extractLopdfStrokes(inc, dict);
+        let hasImgStamp = subtypeName == "Stamp" && stampAppearanceHasImageXObject(inc, dict);
         (
-            subtype,
             rect,
             col,
             op,
@@ -546,11 +555,19 @@ pub fn updateAnnotationInIncremental(
             patch.fontSizePt.unwrap_or(12.0).clamp(6.0, 96.0),
             quads,
             strokes,
+            hasImgStamp,
         )
     };
 
+    let mut pdfRect = oldPdfRect;
+    let mut geometryMapped = false;
     if let Some(ref nr) = patch.rect {
         pdfRect = geom.normalizedRectToPdf(nr);
+        if (!existingQuads.is_empty() || !existingStrokes.is_empty())
+            && mapAnnotGeometryToRect(oldPdfRect, pdfRect, &mut existingQuads, &mut existingStrokes)
+        {
+            geometryMapped = true;
+        }
     }
     if let Some(c) = patch.color {
         color = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
@@ -576,8 +593,9 @@ pub fn updateAnnotationInIncremental(
         _ => None,
     };
 
+    // 图片印章保留原图 XObject /AP /N；文字印章与其他可编辑批注重建 /AP /N
     let newApId = if let Some(kind) = kindOpt
-        && kind != PdfAnnotKind::Stamp
+        && !(kind == PdfAnnotKind::Stamp && isImageStamp)
     {
         Some(buildAnnotationAppearance(
             inc,
@@ -608,6 +626,43 @@ pub fn updateAnnotationInIncremental(
             "Rect",
             Object::Array(pdfRect.iter().map(|&v| Object::Real(v)).collect()),
         );
+        if geometryMapped {
+            if !existingQuads.is_empty() {
+                let mut flat = Vec::with_capacity(existingQuads.len() * 8);
+                for q in &existingQuads {
+                    flat.extend_from_slice(q);
+                }
+                dict.set(
+                    "QuadPoints",
+                    Object::Array(flat.into_iter().map(Object::Real).collect()),
+                );
+            }
+            if subtypeName == "Ink" && !existingStrokes.is_empty() {
+                let inkList: Vec<Object> = existingStrokes
+                    .iter()
+                    .map(|stroke| {
+                        let mut nums = Vec::with_capacity(stroke.len() * 2);
+                        for &(x, y) in stroke {
+                            nums.push(Object::Real(x));
+                            nums.push(Object::Real(y));
+                        }
+                        Object::Array(nums)
+                    })
+                    .collect();
+                dict.set("InkList", Object::Array(inkList));
+            } else if subtypeName == "Line" && !existingStrokes.is_empty() {
+                let (p0, p1) = extractLineEndpoints(&existingStrokes, pdfRect);
+                dict.set(
+                    "L",
+                    Object::Array(vec![
+                        Object::Real(p0.0),
+                        Object::Real(p0.1),
+                        Object::Real(p1.0),
+                        Object::Real(p1.1),
+                    ]),
+                );
+            }
+        }
     }
     if patch.color.is_some() {
         dict.set(
@@ -634,7 +689,7 @@ pub fn updateAnnotationInIncremental(
     Ok(vec![format!("page:{page}")])
 }
 
-/// 增量删除指定页面上的一条批注（从页面 `/Annots` 移除引用）。
+/// 增量删除指定页面上的一条批注（从页面 `/Annots` 移除引用；禁止删除 Widget/Link/Popup）。
 pub fn deleteAnnotationInIncremental(
     inc: &mut IncrementalDocument,
     page: u32,
@@ -646,6 +701,7 @@ pub fn deleteAnnotationInIncremental(
     }
     let pageId = pageIds[(page - 1) as usize];
     let targetObjId = locatePageAnnotObjectId(inc, pageId, annotId)?;
+    let _ = ensureEditableAnnotSubtype(inc, targetObjId)?;
 
     inc.opt_clone_object_to_new_document(pageId)
         .map_err(|_| DocError::bad("克隆页面对象失败"))?;
@@ -663,6 +719,109 @@ pub fn deleteAnnotationInIncremental(
         .map_err(|_| DocError::bad("页面字典格式无效"))?;
     pageDict.set("Annots", Object::Array(filtered));
     Ok(vec![format!("page:{page}")])
+}
+
+fn derefLatest<'a>(inc: &'a IncrementalDocument, obj: &'a Object) -> Option<&'a Object> {
+    match obj {
+        Object::Reference(r) => getLatestObject(inc, *r),
+        other => Some(other),
+    }
+}
+
+/// 严禁经批注更新/删除接口篡改表单控件（含数字签名控件 `/Subtype /Widget`）、链接或弹窗批注。
+fn ensureEditableAnnotSubtype(
+    inc: &IncrementalDocument,
+    objId: ObjectId,
+) -> Result<String, DocError> {
+    let dict = getLatestObject(inc, objId)
+        .and_then(|o| o.as_dict().ok())
+        .ok_or_else(|| DocError::bad("批注对象格式无效"))?;
+    let subtype = dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_name().ok())
+        .map(|n| String::from_utf8_lossy(n).to_string())
+        .unwrap_or_default();
+    match subtype.as_str() {
+        "Widget" | "Link" | "Popup" => Err(DocError::forbidden(format!(
+            "不允许通过批注接口修改或删除 /{subtype} 对象"
+        ))),
+        "Highlight" | "Underline" | "StrikeOut" | "Squiggly" | "Ink" | "FreeText" | "Square"
+        | "Circle" | "Line" | "Polygon" | "PolyLine" | "Text" | "Stamp" | "Caret" => Ok(subtype),
+        _ => Err(DocError::forbidden(format!(
+            "不支持通过批注接口修改或删除类型为 /{subtype} 的对象"
+        ))),
+    }
+}
+
+fn stampAppearanceHasImageXObject(inc: &IncrementalDocument, dict: &Dictionary) -> bool {
+    let Some(apDict) = dict
+        .get(b"AP")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_dict().ok())
+    else {
+        return false;
+    };
+    let Some(nStream) = apDict
+        .get(b"N")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_stream().ok())
+    else {
+        return false;
+    };
+    let Some(resDict) = nStream
+        .dict
+        .get(b"Resources")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_dict().ok())
+    else {
+        return false;
+    };
+    resDict
+        .get(b"XObject")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_dict().ok())
+        .is_some_and(|xobj| !xobj.is_empty())
+}
+
+fn mapAnnotGeometryToRect(
+    oldRect: [f32; 4],
+    newRect: [f32; 4],
+    quads: &mut [[f32; 8]],
+    strokes: &mut [Vec<(f32, f32)>],
+) -> bool {
+    let oldX0 = oldRect[0].min(oldRect[2]);
+    let oldY0 = oldRect[1].min(oldRect[3]);
+    let oldW = (oldRect[2] - oldRect[0]).abs();
+    let oldH = (oldRect[3] - oldRect[1]).abs();
+    let newX0 = newRect[0].min(newRect[2]);
+    let newY0 = newRect[1].min(newRect[3]);
+    let newW = (newRect[2] - newRect[0]).abs();
+    let newH = (newRect[3] - newRect[1]).abs();
+    if oldW < 1e-3 || oldH < 1e-3 || newW < 1e-3 || newH < 1e-3 {
+        return false;
+    }
+    let sx = newW / oldW;
+    let sy = newH / oldH;
+    let mapPt = |x: f32, y: f32| (newX0 + (x - oldX0) * sx, newY0 + (y - oldY0) * sy);
+    for q in quads.iter_mut() {
+        for idx in (0..8).step_by(2) {
+            let (nx, ny) = mapPt(q[idx], q[idx + 1]);
+            q[idx] = nx;
+            q[idx + 1] = ny;
+        }
+    }
+    for stroke in strokes.iter_mut() {
+        for pt in stroke.iter_mut() {
+            *pt = mapPt(pt.0, pt.1);
+        }
+    }
+    true
 }
 
 fn attachAnnotRefToPage(
@@ -1097,26 +1256,41 @@ fn parseRgb3(arr: &[Object]) -> Option<[f32; 3]> {
     }
 }
 
-fn extractLopdfQuads(dict: &Dictionary) -> Vec<[f32; 8]> {
-    let Ok(arr) = dict.get(b"QuadPoints").and_then(Object::as_array) else {
+fn extractLopdfQuads(inc: &IncrementalDocument, dict: &Dictionary) -> Vec<[f32; 8]> {
+    let Some(arr) = dict
+        .get(b"QuadPoints")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_array().ok())
+    else {
         return Vec::new();
     };
     let nums: Vec<f32> = arr.iter().filter_map(objectAsF32).take(1024).collect();
     nums.as_chunks::<8>().0.to_vec()
 }
 
-fn extractLopdfStrokes(dict: &Dictionary) -> Vec<Vec<(f32, f32)>> {
-    if let Ok(arr) = dict.get(b"InkList").and_then(Object::as_array) {
+fn extractLopdfStrokes(inc: &IncrementalDocument, dict: &Dictionary) -> Vec<Vec<(f32, f32)>> {
+    if let Some(arr) = dict
+        .get(b"InkList")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_array().ok())
+    {
         return arr
             .iter()
-            .filter_map(|o| o.as_array().ok())
+            .filter_map(|o| derefLatest(inc, o).and_then(|v| v.as_array().ok()))
             .map(|pts| {
                 let nums: Vec<f32> = pts.iter().filter_map(objectAsF32).collect();
                 nums.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect()
             })
             .collect();
     }
-    if let Ok(arr) = dict.get(b"L").and_then(Object::as_array) {
+    if let Some(arr) = dict
+        .get(b"L")
+        .ok()
+        .and_then(|o| derefLatest(inc, o))
+        .and_then(|o| o.as_array().ok())
+    {
         let nums: Vec<f32> = arr.iter().filter_map(objectAsF32).collect();
         if nums.len() >= 4 {
             return vec![vec![(nums[0], nums[1]), (nums[2], nums[3])]];
