@@ -478,6 +478,45 @@ impl ScopedFiles {
         Ok(bytes)
     }
 
+    /// 持共享读锁流式读取文件（不将整文件载入内存，拒绝符号链接与多硬链接）。
+    pub fn readStreaming<T, F>(&self, relative: &str, reader: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&mut dyn Read) -> io::Result<T>,
+    {
+        let parts = components(relative)?;
+        let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Read,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
+        let parent = descend(&self.dir, parents)?;
+        let mut file = openFile(&parent, name, false)?;
+        Ok(reader(&mut file)?)
+    }
+
+    /// 持共享读锁流式计算文件 SHA-256（不将大文件整份载入内存）。
+    pub fn sha256(&self, relative: &str) -> Result<[u8; 32], StorageError> {
+        self.readStreaming(relative, |file| {
+            let mut sha = Context::new(&SHA256);
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+            let digest = sha.finish();
+            let mut out = [0u8; 32];
+            out.copy_from_slice(digest.as_ref());
+            Ok(out)
+        })
+    }
+
     pub fn list(&self, relative: &str) -> Result<Vec<FileEntry>, StorageError> {
         let parts = components(relative)?;
         let key = self.rootKey.joinParts(&parts);
@@ -621,6 +660,108 @@ impl ScopedFiles {
             let _ = dirRemoveFile(&dir, &temp);
         }
         Ok(result?)
+    }
+
+    /// 流式原子写入：在排他写锁内校验旧版本 SHA-256（可选），边写同目录临时文件边单遍计算新 SHA-256，
+    /// `sync_all` 刷盘后原子替换目标文件，返回新 SHA-256。仅支持 `Atomic` 与 `Exclusive`（`Append` 返回 `Invalid`）。
+    pub fn writeStreamingAtomic<F>(
+        &self,
+        relative: &str,
+        mode: WriteMode,
+        expected: Option<&[u8; 32]>,
+        writer: F,
+    ) -> Result<[u8; 32], StorageError>
+    where
+        F: FnOnce(&mut dyn Write) -> io::Result<()>,
+    {
+        if mode == WriteMode::Append {
+            return Err(StorageError::Invalid);
+        }
+        let parts = components(relative)?;
+        let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Write,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
+        self.allowWrite()?;
+        let dir = descend(&self.dir, parents)?;
+
+        if let Some(revision) = expected {
+            let mut file = openFile(&dir, name, false).map_err(|e| {
+                if e.code() == "ENOENT" {
+                    StorageError::Stale
+                } else {
+                    e
+                }
+            })?;
+            let mut sha = Context::new(&SHA256);
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+            if sha.finish().as_ref() != revision {
+                return Err(StorageError::Stale);
+            }
+        }
+        checkLeaf(&dir, name)?;
+        let temp = format!(".codaTxn{}", Uuid::new_v4().simple());
+        let mut opts = options();
+        let file = dir.open_with(&temp, opts.write(true).create_new(true))?;
+        struct HashingWriter<W> {
+            inner: W,
+            sha: Context,
+        }
+        impl<W: Write> Write for HashingWriter<W> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let n = self.inner.write(buf)?;
+                self.sha.update(&buf[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.inner.flush()
+            }
+        }
+        let mut hw = HashingWriter {
+            inner: io::BufWriter::with_capacity(64 * 1024, file),
+            sha: Context::new(&SHA256),
+        };
+        let writeRes = writer(&mut hw).and_then(|()| hw.flush()).and_then(|()| {
+            let file = hw
+                .inner
+                .into_inner()
+                .map_err(io::IntoInnerError::into_error)?;
+            file.sync_all()
+        });
+        let digest = match writeRes {
+            Ok(()) => {
+                let finish = hw.sha.finish();
+                let mut out = [0u8; 32];
+                out.copy_from_slice(finish.as_ref());
+                out
+            }
+            Err(err) => {
+                let _ = dirRemoveFile(&dir, &temp);
+                return Err(err.into());
+            }
+        };
+        let renameRes = match mode {
+            WriteMode::Exclusive => renameExclusive(&dir, &temp, &dir, name),
+            WriteMode::Atomic => dirRename(&dir, &temp, &dir, name),
+            WriteMode::Append => unreachable!(),
+        };
+        if let Err(err) = renameRes {
+            let _ = dirRemoveFile(&dir, &temp);
+            return Err(err.into());
+        }
+        Ok(digest)
     }
 
     /// 只检查 mkdir 所需的父目录是否已经存在，不枚举子项，也不持有整棵目录的锁。

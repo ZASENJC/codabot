@@ -9,6 +9,8 @@ pub struct DocError {
     pub status: u16,
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl DocError {
@@ -17,7 +19,13 @@ impl DocError {
             status,
             code: code.into(),
             message: message.into(),
+            data: None,
         }
+    }
+
+    pub fn withData(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
     }
 
     pub fn bad(message: impl Into<String>) -> Self {
@@ -32,8 +40,24 @@ impl DocError {
         Self::new(403, "FORBIDDEN", message)
     }
 
+    pub fn encrypted(message: impl Into<String>) -> Self {
+        Self::new(403, "ENCRYPTED", message)
+    }
+
+    pub fn notFound(message: impl Into<String>) -> Self {
+        Self::new(404, "NOT_FOUND", message)
+    }
+
+    pub fn conflict(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(409, code, message)
+    }
+
     pub fn docFailed(name: &str, reason: impl fmt::Display) -> Self {
-        Self::new(400, "DOC_EXTRACT_FAILED", format!("读取文档 {name} 失败：{reason}"))
+        Self::new(
+            400,
+            "DOC_EXTRACT_FAILED",
+            format!("读取文档 {name} 失败：{reason}"),
+        )
     }
 
     pub fn docFailedCoded(name: &str, code: &'static str, reason: impl fmt::Display) -> Self {
@@ -43,6 +67,10 @@ impl DocError {
     /// 宿主自身故障（子进程不可用、管道或信号量故障），对外统一 503 文案。
     pub fn unavailable() -> Self {
         Self::new(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+    }
+
+    pub fn unavailableRetry(retryAfterMs: u64) -> Self {
+        Self::unavailable().withData(serde_json::json!({ "retryAfterMs": retryAfterMs }))
     }
 
     pub fn cancelled() -> Self {

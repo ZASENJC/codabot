@@ -1215,20 +1215,28 @@ name = "coda-docs"
 version = "0.1.0"
 dependencies = [
  "anydoc",
+ "cfb",
  "coda-core",
+ "crc32fast",
  "encoding_rs",
+ "flate2",
  "libc",
  "lopdf",
  "parking_lot",
  "pdf-inspector",
+ "quick-xml 0.42.0",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
  "windows-sys 0.52.0",
+ "zip",
 ]
 
 [[package]]
