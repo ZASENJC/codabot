@@ -335,6 +335,12 @@ impl GroupRoom {
     fn finishBroadcast(&self, trigger: &QueuedTrigger, done: Option<BroadcastDone>) {
         match done {
             Some(BroadcastDone::AllSkipped { burstId, replyToSeq }) => {
+                tracing::debug!(
+                    group = self.groupFile.as_str(),
+                    burstId = burstId.as_str(),
+                    replyToSeq,
+                    "群聊未 @ 广播全部成员跳过（allSkipped）"
+                );
                 self.bus.publish(
                     json!({
                         "type": "allSkipped",
@@ -346,6 +352,13 @@ impl GroupRoom {
             }
             // 全员都没回复且有人出错：把第一个错误写进群里，不让主人对着一条没人理的消息干等。
             Some(BroadcastDone::NoReply(failure)) => {
+                tracing::warn!(
+                    group = self.groupFile.as_str(),
+                    member = failure.speaker.file.as_str(),
+                    runId = failure.runId.as_str(),
+                    error = failure.message.as_str(),
+                    "群聊未 @ 广播无人回复且存在失败，写入首条错误"
+                );
                 self.writeMemberError(trigger, failure.speaker, &failure.runId, failure.message);
             }
             None => {}

@@ -14,11 +14,15 @@ use coda_core::credentials::{
 };
 use parking_lot::Mutex;
 use ring::digest::{self, SHA256};
+use ring::hmac;
+use ring::pbkdf2;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
     fs,
     io::Write,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +34,10 @@ use zeroize::Zeroizing;
 pub const defaultTrustDays: u32 = 30;
 pub const maxTrustDays: u32 = 365;
 pub const maxAuditEntries: usize = 500;
+pub const unattendedPinIterations: u32 = 210_000;
+pub const pinMaxConsecutiveFailures: u32 = 5;
+pub const pinMaxCumulativeFailures: u32 = 10;
+const pinSoftLockDurationMs: i64 = 15 * 60 * 1000;
 
 const maxDeviceNameChars: usize = 120;
 const defaultDeviceName: &str = "未命名设备";
@@ -44,6 +52,8 @@ pub struct TrustedDevice {
     pub id: String,
     pub accountKey: String,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostFingerprint: Option<String>,
     pub selfReportedName: String,
     pub createdAt: i64,
     pub expiresAt: i64,
@@ -61,6 +71,8 @@ pub struct AuditEntry {
     pub endedAt: Option<i64>,
     pub durationMs: Option<u64>,
     pub mediaPath: Option<MediaPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relayBytes: Option<u64>,
     pub mode: SessionMode,
     pub outcome: String,
 }
@@ -84,12 +96,87 @@ struct StoredHostIdentity {
     notAfterMs: Option<i64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTurnSecretMeta {
+    keyHandle: String,
+    updatedAt: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredUnattendedPinMeta {
+    keyHandle: String,
+    saltHex: String,
+    iterations: u32,
+    #[serde(default)]
+    consecutiveFailures: u32,
+    #[serde(default)]
+    cumulativeFailures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lockedUntil: Option<i64>,
+    #[serde(default)]
+    hardLocked: bool,
+    updatedAt: i64,
+}
+
+/// 无人值守访问密码状态（仅公开元数据与锁定计数，绝不含校验器或盐密文以外密钥）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnattendedPinStatus {
+    pub configured: bool,
+    pub locked: bool,
+    pub hardLocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lockedUntil: Option<i64>,
+    pub consecutiveFailures: u32,
+    pub cumulativeFailures: u32,
+    pub remainingUntilSoftLock: u32,
+    pub remainingUntilHardLock: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updatedAt: Option<i64>,
+}
+
+/// 创建无人值守会话前的 PIN 门禁状态。
+#[derive(Clone, Debug)]
+pub enum UnattendedGateState {
+    NotConfigured,
+    Ready {
+        challenge: String,
+        saltHex: String,
+        iterations: u32,
+    },
+    SoftLocked {
+        retryAfterSecs: u64,
+    },
+    HardLocked,
+}
+
+/// 无人值守 PIN 挑战应答验证结果。
+#[derive(Clone, Debug)]
+pub enum PinVerifyOutcome {
+    Verified,
+    NotConfigured,
+    SoftLocked {
+        retryAfterSecs: u64,
+    },
+    HardLocked,
+    Mismatch {
+        remainingAttempts: u32,
+        softLocked: bool,
+        hardLocked: bool,
+        retryAfterSecs: Option<u64>,
+    },
+}
+
 pub struct SecurityStore {
     rootDir: PathBuf,
     vaultProfile: String,
     identityLock: Mutex<()>,
     trustedLock: Mutex<()>,
     auditLock: Mutex<()>,
+    turnLock: Mutex<()>,
+    pinLock: Mutex<()>,
 }
 
 impl SecurityStore {
@@ -100,6 +187,8 @@ impl SecurityStore {
             identityLock: Mutex::new(()),
             trustedLock: Mutex::new(()),
             auditLock: Mutex::new(()),
+            turnLock: Mutex::new(()),
+            pinLock: Mutex::new(()),
         }
     }
 
@@ -115,63 +204,79 @@ impl SecurityStore {
         self.rootDir.join("audit.json")
     }
 
+    fn turnSecretPath(&self) -> PathBuf {
+        self.rootDir.join("selfHostedTurn.json")
+    }
+
+    fn unattendedPinPath(&self) -> PathBuf {
+        self.rootDir.join("unattendedPin.json")
+    }
+
     pub fn ensureHostDtls(&self) -> Result<HostDtlsMaterial, String> {
-        let _guard = self.identityLock.lock();
-        let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
-        let path = self.hostIdentityPath();
+        let mut regeneratedOnMissingKey = false;
+        let result = (|| -> Result<HostDtlsMaterial, String> {
+            let _guard = self.identityLock.lock();
+            let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
+            let path = self.hostIdentityPath();
 
-        if let Some(raw) = readRegularFile(&path)? {
-            let meta: StoredHostIdentity = serde_json::from_slice(&raw)
-                .map_err(|_| "宿主机远程控制证书元数据已损坏".to_owned())?;
-            let certBase64 = meta.certDerBase64.trim();
-            let certDer = base64Std
-                .decode(certBase64)
-                .map_err(|_| "宿主机远程控制证书编码无效".to_owned())?;
-            if certDer.is_empty() {
-                return Err("宿主机远程控制证书内容为空".to_owned());
-            }
-            let (actualBytes, actualFingerprint) = sha256FingerprintOfBytes(&certDer);
-            let storedBytes = parseFingerprintBytes(&meta.fingerprint)
-                .map_err(|_| "宿主机远程控制证书指纹格式无效".to_owned())?;
-            if !bool::from(actualBytes.ct_eq(&storedBytes)) {
-                return Err("宿主机远程控制证书指纹与本地元数据不一致".to_owned());
-            }
-            let effectiveNotAfterMs = meta
-                .notAfterMs
-                .unwrap_or_else(|| meta.createdAt.saturating_add(hostDtlsLifetimeMs));
-            if nowMillis() >= effectiveNotAfterMs {
-                return Err(hostDtlsExpiredMessage.to_owned());
-            }
+            if let Some(raw) = readRegularFile(&path)? {
+                let meta: StoredHostIdentity = serde_json::from_slice(&raw)
+                    .map_err(|_| "宿主机远程控制证书元数据已损坏".to_owned())?;
+                let certBase64 = meta.certDerBase64.trim();
+                let certDer = base64Std
+                    .decode(certBase64)
+                    .map_err(|_| "宿主机远程控制证书编码无效".to_owned())?;
+                if certDer.is_empty() {
+                    return Err("宿主机远程控制证书内容为空".to_owned());
+                }
+                let (actualBytes, actualFingerprint) = sha256FingerprintOfBytes(&certDer);
+                let storedBytes = parseFingerprintBytes(&meta.fingerprint)
+                    .map_err(|_| "宿主机远程控制证书指纹格式无效".to_owned())?;
+                if !bool::from(actualBytes.ct_eq(&storedBytes)) {
+                    return Err("宿主机远程控制证书指纹与本地元数据不一致".to_owned());
+                }
+                let effectiveNotAfterMs = meta
+                    .notAfterMs
+                    .unwrap_or_else(|| meta.createdAt.saturating_add(hostDtlsLifetimeMs));
+                if nowMillis() >= effectiveNotAfterMs {
+                    return Err(hostDtlsExpiredMessage.to_owned());
+                }
 
-            let handle = CredentialHandle::fromWire(&meta.keyHandle)
-                .map_err(|_| "宿主机远程控制证书凭据句柄无效".to_owned())?;
-            match vault.loadRemoteDesktopDtlsKey(&handle) {
-                Ok(keyDerBase64) => {
-                    let decodedKey = Zeroizing::new(
-                        base64Std
-                            .decode(keyDerBase64.trim())
-                            .map_err(|_| "系统钥匙串中的宿主机远程控制证书私钥格式无效".to_owned())?,
-                    );
-                    if decodedKey.is_empty() {
-                        return Err("系统钥匙串中的宿主机远程控制证书私钥为空".to_owned());
+                let handle = CredentialHandle::fromWire(&meta.keyHandle)
+                    .map_err(|_| "宿主机远程控制证书凭据句柄无效".to_owned())?;
+                match vault.loadRemoteDesktopDtlsKey(&handle) {
+                    Ok(keyDerBase64) => {
+                        let decodedKey = Zeroizing::new(
+                            base64Std
+                                .decode(keyDerBase64.trim())
+                                .map_err(|_| "系统钥匙串中的宿主机远程控制证书私钥格式无效".to_owned())?,
+                        );
+                        if decodedKey.is_empty() {
+                            return Err("系统钥匙串中的宿主机远程控制证书私钥为空".to_owned());
+                        }
+                        drop(decodedKey);
+                        return Ok(HostDtlsMaterial {
+                            certDerBase64: certBase64.to_owned(),
+                            keyDerBase64,
+                            fingerprint: actualFingerprint,
+                            createdAt: meta.createdAt,
+                            notAfterMs: effectiveNotAfterMs,
+                        });
                     }
-                    drop(decodedKey);
-                    return Ok(HostDtlsMaterial {
-                        certDerBase64: certBase64.to_owned(),
-                        keyDerBase64,
-                        fingerprint: actualFingerprint,
-                        createdAt: meta.createdAt,
-                        notAfterMs: effectiveNotAfterMs,
-                    });
+                    Err(VaultError::Missing) => {
+                        regeneratedOnMissingKey = true;
+                        return self.generateAndStoreHostDtls(&vault);
+                    }
+                    Err(err) => return Err(mapVaultError(err)),
                 }
-                Err(VaultError::Missing) => {
-                    return self.generateAndStoreHostDtls(&vault);
-                }
-                Err(err) => return Err(mapVaultError(err)),
             }
-        }
 
-        self.generateAndStoreHostDtls(&vault)
+            self.generateAndStoreHostDtls(&vault)
+        })();
+        if regeneratedOnMissingKey && result.is_ok() {
+            let _ = self.clearAllTrusted();
+        }
+        result
     }
 
     pub fn hostFingerprint(&self) -> Result<String, String> {
@@ -179,18 +284,22 @@ impl SecurityStore {
     }
 
     pub fn rotateHostDtls(&self) -> Result<String, String> {
-        let _guard = self.identityLock.lock();
-        let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
-        let oldHandle = readRegularFile(&self.hostIdentityPath())
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_slice::<StoredHostIdentity>(&raw).ok())
-            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+        let material = {
+            let _guard = self.identityLock.lock();
+            let vault = Vault::remoteDesktopDtls(&self.vaultProfile).map_err(mapVaultError)?;
+            let oldHandle = readRegularFile(&self.hostIdentityPath())
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_slice::<StoredHostIdentity>(&raw).ok())
+                .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
 
-        let material = self.generateAndStoreHostDtls(&vault)?;
-        if let Some(previous) = oldHandle {
-            let _ = vault.removeRemoteDesktopDtlsKey(&previous);
-        }
+            let material = self.generateAndStoreHostDtls(&vault)?;
+            if let Some(previous) = oldHandle {
+                let _ = vault.removeRemoteDesktopDtlsKey(&previous);
+            }
+            material
+        };
+        let _ = self.clearAllTrusted();
         Ok(material.fingerprint)
     }
 
@@ -232,9 +341,17 @@ impl SecurityStore {
         })
     }
 
-    pub fn isTrusted(&self, accountKey: &str, viewerFingerprint: &str) -> bool {
+    pub fn isTrusted(
+        &self,
+        accountKey: &str,
+        viewerFingerprint: &str,
+        hostFingerprint: &str,
+    ) -> bool {
         let accountKey = accountKey.trim();
-        if accountKey.is_empty() || parseFingerprintBytes(viewerFingerprint).is_err() {
+        if accountKey.is_empty()
+            || parseFingerprintBytes(viewerFingerprint).is_err()
+            || parseFingerprintBytes(hostFingerprint).is_err()
+        {
             return false;
         }
         let _guard = self.trustedLock.lock();
@@ -247,6 +364,10 @@ impl SecurityStore {
         let matched = list.iter().any(|entry| {
             entry.accountKey == accountKey
                 && fingerprintsMatch(&entry.fingerprint, viewerFingerprint)
+                && entry
+                    .hostFingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fingerprintsMatch(fp, hostFingerprint))
         });
         if list.len() != beforeLen {
             let _ = self.saveTrustedList(&list);
@@ -254,9 +375,17 @@ impl SecurityStore {
         matched
     }
 
-    pub fn touchTrusted(&self, accountKey: &str, viewerFingerprint: &str) {
+    pub fn touchTrusted(
+        &self,
+        accountKey: &str,
+        viewerFingerprint: &str,
+        hostFingerprint: &str,
+    ) {
         let accountKey = accountKey.trim();
-        if accountKey.is_empty() || parseFingerprintBytes(viewerFingerprint).is_err() {
+        if accountKey.is_empty()
+            || parseFingerprintBytes(viewerFingerprint).is_err()
+            || parseFingerprintBytes(hostFingerprint).is_err()
+        {
             return;
         }
         let _guard = self.trustedLock.lock();
@@ -270,6 +399,10 @@ impl SecurityStore {
         for entry in &mut list {
             if entry.accountKey == accountKey
                 && fingerprintsMatch(&entry.fingerprint, viewerFingerprint)
+                && entry
+                    .hostFingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fingerprintsMatch(fp, hostFingerprint))
             {
                 entry.lastUsedAt = Some(now);
                 changed = true;
@@ -284,6 +417,7 @@ impl SecurityStore {
         &self,
         accountKey: &str,
         viewerFingerprint: &str,
+        hostFingerprint: &str,
         selfReportedName: &str,
         trustDays: u32,
     ) -> Result<TrustedDevice, String> {
@@ -292,6 +426,7 @@ impl SecurityStore {
             return Err("账号标识不能为空".to_owned());
         }
         let fingerprint = normalizeFingerprint(viewerFingerprint)?;
+        let hostFp = normalizeFingerprint(hostFingerprint)?;
         let cleanName = sanitizeDeviceName(selfReportedName);
         let days = if trustDays == 0 {
             defaultTrustDays
@@ -309,6 +444,7 @@ impl SecurityStore {
             entry.accountKey == accountKey && fingerprintsMatch(&entry.fingerprint, &fingerprint)
         }) {
             existing.fingerprint = fingerprint;
+            existing.hostFingerprint = Some(hostFp);
             existing.selfReportedName = cleanName;
             existing.createdAt = now;
             existing.expiresAt = expiresAt;
@@ -318,6 +454,7 @@ impl SecurityStore {
                 id: Uuid::new_v4().to_string(),
                 accountKey: accountKey.to_owned(),
                 fingerprint,
+                hostFingerprint: Some(hostFp),
                 selfReportedName: cleanName,
                 createdAt: now,
                 expiresAt,
@@ -329,6 +466,11 @@ impl SecurityStore {
 
         self.saveTrustedList(&list)?;
         Ok(record)
+    }
+
+    pub fn clearAllTrusted(&self) -> Result<(), String> {
+        let _guard = self.trustedLock.lock();
+        self.saveTrustedList(&[])
     }
 
     pub fn listTrusted(&self) -> Vec<TrustedDevice> {
@@ -457,6 +599,394 @@ impl SecurityStore {
             .map_err(|_| "序列化远程控制审计记录失败".to_owned())?;
         writeAtomicPrivate(&self.auditPath(), &payload)
     }
+
+    pub fn hasTurnSecret(&self) -> bool {
+        let _guard = self.turnLock.lock();
+        let Ok(Some(raw)) = readRegularFile(&self.turnSecretPath()) else {
+            return false;
+        };
+        let Ok(meta) = serde_json::from_slice::<StoredTurnSecretMeta>(&raw) else {
+            return false;
+        };
+        CredentialHandle::fromWire(&meta.keyHandle).is_ok()
+    }
+
+    pub fn bindTurnSecret(&self, secret: &str) -> Result<(), String> {
+        let _guard = self.turnLock.lock();
+        let vault = Vault::remoteDesktopTurn(&self.vaultProfile).map_err(mapTurnVaultError)?;
+        let path = self.turnSecretPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredTurnSecretMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+
+        let newHandle = vault
+            .bindRemoteDesktopTurnSecret(secret)
+            .map_err(mapTurnVaultError)?;
+        let meta = StoredTurnSecretMeta {
+            keyHandle: newHandle.toWire(),
+            updatedAt: nowMillis(),
+        };
+        let payload = serde_json::to_vec_pretty(&meta)
+            .map_err(|_| "序列化自建 TURN 凭据元数据失败".to_owned())?;
+        if let Err(err) = writeAtomicPrivate(&path, &payload) {
+            let _ = vault.removeRemoteDesktopTurnSecret(&newHandle);
+            return Err(err);
+        }
+        if let Some(old) = oldHandle {
+            let _ = vault.removeRemoteDesktopTurnSecret(&old);
+        }
+        Ok(())
+    }
+
+    pub fn loadTurnSecret(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let _guard = self.turnLock.lock();
+        let Some(raw) = readRegularFile(&self.turnSecretPath())? else {
+            return Ok(None);
+        };
+        let meta: StoredTurnSecretMeta = serde_json::from_slice(&raw)
+            .map_err(|_| "自建 TURN 凭据元数据已损坏，请重新保存".to_owned())?;
+        let handle = CredentialHandle::fromWire(&meta.keyHandle)
+            .map_err(|_| "自建 TURN 凭据句柄无效，请重新保存".to_owned())?;
+        let vault = Vault::remoteDesktopTurn(&self.vaultProfile).map_err(mapTurnVaultError)?;
+        vault
+            .loadRemoteDesktopTurnSecret(&handle)
+            .map(Some)
+            .map_err(mapTurnVaultError)
+    }
+
+    pub fn removeTurnSecret(&self) -> Result<(), String> {
+        let _guard = self.turnLock.lock();
+        let path = self.turnSecretPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredTurnSecretMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+        if path.exists() {
+            fs::remove_file(&path).map_err(|_| "删除自建 TURN 凭据元数据失败".to_owned())?;
+        }
+        if let Some(old) = oldHandle
+            && let Ok(vault) = Vault::remoteDesktopTurn(&self.vaultProfile)
+        {
+            let _ = vault.removeRemoteDesktopTurnSecret(&old);
+        }
+        Ok(())
+    }
+
+    pub fn getUnattendedPinStatus(&self) -> UnattendedPinStatus {
+        let _guard = self.pinLock.lock();
+        let Ok(Some(raw)) = readRegularFile(&self.unattendedPinPath()) else {
+            return UnattendedPinStatus::default();
+        };
+        let Ok(meta) = serde_json::from_slice::<StoredUnattendedPinMeta>(&raw) else {
+            return UnattendedPinStatus::default();
+        };
+        if CredentialHandle::fromWire(&meta.keyHandle).is_err() {
+            return UnattendedPinStatus::default();
+        }
+        pinStatusFromMeta(&meta, nowMillis())
+    }
+
+    pub fn checkUnattendedPinGate(&self) -> Result<UnattendedGateState, String> {
+        let _guard = self.pinLock.lock();
+        let Some(raw) = readRegularFile(&self.unattendedPinPath())? else {
+            return Ok(UnattendedGateState::NotConfigured);
+        };
+        let meta: StoredUnattendedPinMeta = serde_json::from_slice(&raw)
+            .map_err(|_| "无人值守密码元数据已损坏，请在本机重新设置".to_owned())?;
+        if meta.hardLocked {
+            return Ok(UnattendedGateState::HardLocked);
+        }
+        let now = nowMillis();
+        if let Some(until) = meta.lockedUntil
+            && until > now
+        {
+            let retryAfterSecs = u64::try_from(until.saturating_sub(now))
+                .unwrap_or(0)
+                .div_ceil(1000)
+                .max(1);
+            return Ok(UnattendedGateState::SoftLocked { retryAfterSecs });
+        }
+        let handle = CredentialHandle::fromWire(&meta.keyHandle)
+            .map_err(|_| "无人值守密码凭据句柄无效，请在本机重新设置".to_owned())?;
+        let vault = Vault::remoteDesktopPin(&self.vaultProfile).map_err(mapPinVaultError)?;
+        let _ = vault
+            .loadRemoteDesktopPinVerifier(&handle)
+            .map_err(mapPinVaultError)?;
+        let challenge = generateRandomHex32()?;
+        Ok(UnattendedGateState::Ready {
+            challenge,
+            saltHex: meta.saltHex,
+            iterations: meta.iterations,
+        })
+    }
+
+    pub fn setUnattendedPin(&self, pin: &str) -> Result<UnattendedPinStatus, String> {
+        if !(6..=8).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("无人值守密码须为 6 到 8 位数字".to_owned());
+        }
+
+        let mut saltBytes = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut saltBytes)
+            .map_err(|_| "生成无人值守密码随机盐失败".to_owned())?;
+        let saltHex = encodeHexLower(&saltBytes);
+
+        let mut verifierBytes = Zeroizing::new([0u8; 32]);
+        let iter = NonZeroU32::new(unattendedPinIterations).expect("non-zero pbkdf2 iterations");
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            iter,
+            &saltBytes,
+            pin.as_bytes(),
+            &mut *verifierBytes,
+        );
+        let verifierHex = Zeroizing::new(encodeHexLower(&*verifierBytes));
+
+        let _guard = self.pinLock.lock();
+        let vault = Vault::remoteDesktopPin(&self.vaultProfile).map_err(mapPinVaultError)?;
+        let path = self.unattendedPinPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredUnattendedPinMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+
+        let newHandle = vault
+            .bindRemoteDesktopPinVerifier(&verifierHex)
+            .map_err(mapPinVaultError)?;
+
+        let meta = StoredUnattendedPinMeta {
+            keyHandle: newHandle.toWire(),
+            saltHex,
+            iterations: unattendedPinIterations,
+            consecutiveFailures: 0,
+            cumulativeFailures: 0,
+            lockedUntil: None,
+            hardLocked: false,
+            updatedAt: nowMillis(),
+        };
+        let payload = serde_json::to_vec_pretty(&meta)
+            .map_err(|_| "序列化无人值守密码元数据失败".to_owned())?;
+        if let Err(err) = writeAtomicPrivate(&path, &payload) {
+            let _ = vault.removeRemoteDesktopPinVerifier(&newHandle);
+            return Err(err);
+        }
+        if let Some(old) = oldHandle {
+            let _ = vault.removeRemoteDesktopPinVerifier(&old);
+        }
+        Ok(pinStatusFromMeta(&meta, nowMillis()))
+    }
+
+    pub fn clearUnattendedPin(&self) -> Result<UnattendedPinStatus, String> {
+        let _guard = self.pinLock.lock();
+        let path = self.unattendedPinPath();
+        let oldHandle = readRegularFile(&path)?
+            .and_then(|raw| serde_json::from_slice::<StoredUnattendedPinMeta>(&raw).ok())
+            .and_then(|meta| CredentialHandle::fromWire(&meta.keyHandle).ok());
+        if path.exists() {
+            fs::remove_file(&path).map_err(|_| "删除无人值守密码元数据失败".to_owned())?;
+        }
+        if let Some(old) = oldHandle
+            && let Ok(vault) = Vault::remoteDesktopPin(&self.vaultProfile)
+        {
+            let _ = vault.removeRemoteDesktopPinVerifier(&old);
+        }
+        Ok(UnattendedPinStatus::default())
+    }
+
+    pub fn unlockUnattendedPin(&self) -> Result<UnattendedPinStatus, String> {
+        let _guard = self.pinLock.lock();
+        let path = self.unattendedPinPath();
+        let Some(raw) = readRegularFile(&path)? else {
+            return Err("尚未设置无人值守访问密码".to_owned());
+        };
+        let mut meta: StoredUnattendedPinMeta = serde_json::from_slice(&raw)
+            .map_err(|_| "无人值守密码元数据已损坏，请重新设置密码".to_owned())?;
+        meta.consecutiveFailures = 0;
+        meta.cumulativeFailures = 0;
+        meta.lockedUntil = None;
+        meta.hardLocked = false;
+        meta.updatedAt = nowMillis();
+        let payload = serde_json::to_vec_pretty(&meta)
+            .map_err(|_| "保存无人值守密码解锁状态失败".to_owned())?;
+        writeAtomicPrivate(&path, &payload)?;
+        Ok(pinStatusFromMeta(&meta, nowMillis()))
+    }
+
+    pub fn verifyUnattendedPinProof(
+        &self,
+        challenge: &str,
+        viewerFingerprint: &str,
+        hostFingerprint: &str,
+        proofHex: &str,
+    ) -> Result<PinVerifyOutcome, String> {
+        let viewerNorm = normalizeFingerprint(viewerFingerprint)?;
+        let hostNorm = normalizeFingerprint(hostFingerprint)?;
+
+        let _guard = self.pinLock.lock();
+        let path = self.unattendedPinPath();
+        let Some(raw) = readRegularFile(&path)? else {
+            return Ok(PinVerifyOutcome::NotConfigured);
+        };
+        let mut meta: StoredUnattendedPinMeta = serde_json::from_slice(&raw)
+            .map_err(|_| "无人值守密码元数据已损坏，请在本机重新设置".to_owned())?;
+        if meta.hardLocked {
+            return Ok(PinVerifyOutcome::HardLocked);
+        }
+        let now = nowMillis();
+        if let Some(until) = meta.lockedUntil
+            && until > now
+        {
+            let retryAfterSecs = u64::try_from(until.saturating_sub(now))
+                .unwrap_or(0)
+                .div_ceil(1000)
+                .max(1);
+            return Ok(PinVerifyOutcome::SoftLocked { retryAfterSecs });
+        }
+
+        let handle = CredentialHandle::fromWire(&meta.keyHandle)
+            .map_err(|_| "无人值守密码凭据句柄无效，请在本机重新设置".to_owned())?;
+        let vault = Vault::remoteDesktopPin(&self.vaultProfile).map_err(mapPinVaultError)?;
+        let verifierHex = match vault.loadRemoteDesktopPinVerifier(&handle) {
+            Ok(val) => val,
+            Err(VaultError::Missing) => return Ok(PinVerifyOutcome::NotConfigured),
+            Err(err) => return Err(mapPinVaultError(err)),
+        };
+        let verifierBytes = Zeroizing::new(parseHex32(verifierHex.trim())?);
+
+        let canonical = format!("coda-rd-pin-v1\n{challenge}\n{viewerNorm}\n{hostNorm}");
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &*verifierBytes);
+        let expectedTag = hmac::sign(&key, canonical.as_bytes());
+        let matched = parseHex32(proofHex.trim())
+            .map(|provided| bool::from(expectedTag.as_ref().ct_eq(&provided)))
+            .unwrap_or(false);
+
+        if matched {
+            meta.consecutiveFailures = 0;
+            meta.cumulativeFailures = 0;
+            meta.lockedUntil = None;
+            meta.hardLocked = false;
+            let payload = serde_json::to_vec_pretty(&meta)
+                .map_err(|_| "保存无人值守密码状态失败".to_owned())?;
+            writeAtomicPrivate(&path, &payload)?;
+            return Ok(PinVerifyOutcome::Verified);
+        }
+
+        meta.consecutiveFailures = meta.consecutiveFailures.saturating_add(1);
+        meta.cumulativeFailures = meta.cumulativeFailures.saturating_add(1);
+
+        let mut hardLocked = false;
+        let mut softLocked = false;
+        let mut retryAfterSecs = None;
+
+        if meta.cumulativeFailures >= pinMaxCumulativeFailures {
+            meta.hardLocked = true;
+            meta.lockedUntil = None;
+            hardLocked = true;
+        } else if meta.consecutiveFailures >= pinMaxConsecutiveFailures {
+            let until = now.saturating_add(pinSoftLockDurationMs);
+            meta.lockedUntil = Some(until);
+            meta.consecutiveFailures = 0;
+            softLocked = true;
+            retryAfterSecs = Some((pinSoftLockDurationMs / 1000) as u64);
+        }
+
+        let payload = serde_json::to_vec_pretty(&meta)
+            .map_err(|_| "保存无人值守密码失败计数失败".to_owned())?;
+        writeAtomicPrivate(&path, &payload)?;
+
+        if hardLocked {
+            return Ok(PinVerifyOutcome::Mismatch {
+                remainingAttempts: 0,
+                softLocked: false,
+                hardLocked: true,
+                retryAfterSecs: None,
+            });
+        }
+        if softLocked {
+            return Ok(PinVerifyOutcome::Mismatch {
+                remainingAttempts: 0,
+                softLocked: true,
+                hardLocked: false,
+                retryAfterSecs,
+            });
+        }
+
+        let remSoft = pinMaxConsecutiveFailures.saturating_sub(meta.consecutiveFailures);
+        let remHard = pinMaxCumulativeFailures.saturating_sub(meta.cumulativeFailures);
+        Ok(PinVerifyOutcome::Mismatch {
+            remainingAttempts: remSoft.min(remHard),
+            softLocked: false,
+            hardLocked: false,
+            retryAfterSecs: None,
+        })
+    }
+}
+
+fn pinStatusFromMeta(meta: &StoredUnattendedPinMeta, now: i64) -> UnattendedPinStatus {
+    let activeLockedUntil = meta.lockedUntil.filter(|&until| until > now);
+    let locked = meta.hardLocked || activeLockedUntil.is_some();
+    UnattendedPinStatus {
+        configured: true,
+        locked,
+        hardLocked: meta.hardLocked,
+        lockedUntil: activeLockedUntil,
+        consecutiveFailures: meta.consecutiveFailures,
+        cumulativeFailures: meta.cumulativeFailures,
+        remainingUntilSoftLock: pinMaxConsecutiveFailures.saturating_sub(meta.consecutiveFailures),
+        remainingUntilHardLock: pinMaxCumulativeFailures.saturating_sub(meta.cumulativeFailures),
+        updatedAt: Some(meta.updatedAt),
+    }
+}
+
+fn mapPinVaultError(err: VaultError) -> String {
+    match err {
+        VaultError::Unavailable | VaultError::Timeout | VaultError::Busy => {
+            "系统钥匙串不可用，无法安全保存或读取无人值守访问密码".to_owned()
+        }
+        VaultError::Forbidden => "系统钥匙串拒绝访问无人值守访问密码".to_owned(),
+        VaultError::Missing => "系统钥匙串中缺少无人值守访问密码校验器，请重新设置".to_owned(),
+        VaultError::Invalid => "无人值守访问密码参数无效".to_owned(),
+        VaultError::TooLarge => "无人值守访问密码数据超出钥匙串大小限制".to_owned(),
+    }
+}
+
+pub fn generateRandomHex32() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "生成密码学随机挑战失败".to_owned())?;
+    Ok(encodeHexLower(&bytes))
+}
+
+fn encodeHexLower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn mapTurnVaultError(err: VaultError) -> String {
+    match err {
+        VaultError::Unavailable | VaultError::Timeout | VaultError::Busy => {
+            "系统钥匙串不可用，无法安全保存自建 TURN 共享密钥".to_owned()
+        }
+        VaultError::Forbidden => "系统钥匙串拒绝访问自建 TURN 共享密钥".to_owned(),
+        VaultError::Missing => "系统钥匙串中缺少自建 TURN 共享密钥，请重新保存配置".to_owned(),
+        VaultError::Invalid => "自建 TURN 共享密钥参数无效".to_owned(),
+        VaultError::TooLarge => "自建 TURN 共享密钥超出钥匙串大小限制".to_owned(),
+    }
+}
+
+/// 生成 16 字节（32 位小写十六进制）密码学安全随机标签，用于 TURN 短期用户名。
+pub fn generateRandomHex16() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "生成随机中转凭据标签失败".to_owned())?;
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
 }
 
 /// 归一化指纹为 `"sha-256 AA:BB:..."`（32 字节大写十六进制）；非法格式返回 Err。

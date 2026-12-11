@@ -8,7 +8,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::remoteDesktop::{
-    DisplayInfo, HostCapabilities, IceCandidateWire, MediaPath, VideoCodec,
+    DisplayInfo, HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, PinChallengeSpec,
+    RelaySource, SessionMode, VideoCodec,
 };
 use coda_core::supervisor::processGroup;
 use parking_lot::Mutex;
@@ -75,6 +76,16 @@ pub enum HostToWorker {
         viewportHeight: u32,
         maxFps: u32,
         bitrateBps: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixedUdpPort: Option<u16>,
+        #[serde(default)]
+        stunServers: Vec<String>,
+        #[serde(default)]
+        initialMode: SessionMode,
+        #[serde(default)]
+        controlAllowed: bool,
+        #[serde(default)]
+        pinChallenge: Option<PinChallengeSpec>,
     },
     AddCandidates {
         candidates: Vec<IceCandidateWire>,
@@ -82,6 +93,33 @@ pub enum HostToWorker {
     Reoffer {
         offerSdp: String,
         expectedViewerFingerprint: String,
+    },
+    SetRelaySource {
+        source: RelaySource,
+    },
+    RefreshIceServers {
+        iceServers: Vec<IceServerConfig>,
+    },
+    PinAuthResult {
+        ok: bool,
+        mode: SessionMode,
+        #[serde(default)]
+        controlAllowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nextChallenge: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retryAfterSecs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remainingAttempts: Option<u32>,
+        #[serde(default)]
+        closeSession: bool,
+    },
+    SetMode {
+        mode: SessionMode,
+        #[serde(default)]
+        hostPausedControl: bool,
     },
     RequestKeyframe,
     Stop {
@@ -100,6 +138,11 @@ impl fmt::Debug for HostToWorker {
                 viewportHeight,
                 maxFps,
                 bitrateBps,
+                fixedUdpPort,
+                stunServers,
+                initialMode,
+                controlAllowed,
+                pinChallenge,
                 ..
             } => f
                 .debug_struct("Init")
@@ -111,6 +154,11 @@ impl fmt::Debug for HostToWorker {
                 .field("viewportHeight", viewportHeight)
                 .field("maxFps", maxFps)
                 .field("bitrateBps", bitrateBps)
+                .field("fixedUdpPort", fixedUdpPort)
+                .field("stunServerCount", &stunServers.len())
+                .field("initialMode", initialMode)
+                .field("controlAllowed", controlAllowed)
+                .field("pinRequired", &pinChallenge.is_some())
                 .finish(),
             Self::AddCandidates { candidates } => f
                 .debug_struct("AddCandidates")
@@ -122,6 +170,35 @@ impl fmt::Debug for HostToWorker {
             } => f
                 .debug_struct("Reoffer")
                 .field("expectedViewerFingerprint", expectedViewerFingerprint)
+                .finish(),
+            Self::SetRelaySource { source } => f
+                .debug_struct("SetRelaySource")
+                .field("source", source)
+                .finish(),
+            Self::RefreshIceServers { iceServers } => f
+                .debug_struct("RefreshIceServers")
+                .field("count", &iceServers.len())
+                .finish(),
+            Self::PinAuthResult {
+                ok,
+                mode,
+                controlAllowed,
+                closeSession,
+                ..
+            } => f
+                .debug_struct("PinAuthResult")
+                .field("ok", ok)
+                .field("mode", mode)
+                .field("controlAllowed", controlAllowed)
+                .field("closeSession", closeSession)
+                .finish(),
+            Self::SetMode {
+                mode,
+                hostPausedControl,
+            } => f
+                .debug_struct("SetMode")
+                .field("mode", mode)
+                .field("hostPausedControl", hostPausedControl)
                 .finish(),
             Self::RequestKeyframe => f.write_str("RequestKeyframe"),
             Self::Stop { reason } => f.debug_struct("Stop").field("reason", reason).finish(),
@@ -151,7 +228,18 @@ pub enum WorkerToHost {
         hardwareEncode: bool,
         captureBackend: String,
     },
+    MediaPathChanged {
+        mediaPath: MediaPath,
+    },
     ControlOpen,
+    PinProof {
+        proof: String,
+    },
+    ModeChanged {
+        mode: SessionMode,
+        #[serde(default)]
+        hostPausedControl: bool,
+    },
     Stats {
         fps: f64,
         bitrateBps: u64,
@@ -160,6 +248,8 @@ pub enum WorkerToHost {
         height: u32,
         framesSent: u64,
         absCaptureTimeEnabled: bool,
+        #[serde(default)]
+        relayBytes: Option<u64>,
     },
     Error {
         code: String,

@@ -19,7 +19,10 @@ export interface CrawlReport {
 
 const maxFeedBytes = 2 * 1024 * 1024;
 const fetchTimeoutMs = 10_000;
-const maxSubrequestsPerTick = 32;
+const maxSubrequestsPerTick = 120;
+const sourceCrawlConcurrency = 4;
+const hnFetchConcurrency = 5;
+const hnMaxItems = 15;
 
 const htmlEntities: Record<string, string> = {
   amp: "&",
@@ -358,30 +361,40 @@ async function fetchHnItems(
   fallbackNow: number,
 ): Promise<ParsedFeedItem[]> {
   if (!Array.isArray(idsData)) return [];
-  const ids = idsData.filter((id): id is number => typeof id === "number" && Number.isInteger(id)).slice(0, Math.min(10, budget.remaining));
+  const ids = idsData
+    .filter((id): id is number => typeof id === "number" && Number.isInteger(id))
+    .slice(0, Math.min(hnMaxItems, budget.remaining));
   const items: ParsedFeedItem[] = [];
-  for (const id of ids) {
-    if (budget.remaining <= 0) break;
-    budget.remaining -= 1;
-    try {
-      const res = await fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, {
-        headers: { "User-Agent": userAgent, Accept: "application/json" },
-        signal: AbortSignal.timeout(6_000),
-      });
-      if (!res.ok) continue;
-      const story = (await res.json()) as Record<string, unknown>;
-      const title = typeof story.title === "string" ? clampText(story.title, 260) : undefined;
-      if (!title) continue;
-      const url = typeof story.url === "string" && story.url ? story.url : `https://news.ycombinator.com/item?id=${id}`;
-      items.push({
-        url,
-        originalTitle: title,
-        author: typeof story.by === "string" ? story.by : undefined,
-        publishedAt: parseTimestampMs(story.time, fallbackNow),
-        upstreamScore: typeof story.score === "number" ? story.score : 0,
-      });
-    } catch {
-      continue;
+  for (let start = 0; start < ids.length; start += hnFetchConcurrency) {
+    const batch = ids.slice(start, start + hnFetchConcurrency);
+    const settled = await Promise.all(
+      batch.map(async id => {
+        if (budget.remaining <= 0) return null;
+        budget.remaining -= 1;
+        try {
+          const res = await fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, {
+            headers: { "User-Agent": userAgent, Accept: "application/json" },
+            signal: AbortSignal.timeout(6_000),
+          });
+          if (!res.ok) return null;
+          const story = (await res.json()) as Record<string, unknown>;
+          const title = typeof story.title === "string" ? clampText(story.title, 260) : undefined;
+          if (!title) return null;
+          const url = typeof story.url === "string" && story.url ? story.url : `https://news.ycombinator.com/item?id=${id}`;
+          return {
+            url,
+            originalTitle: title,
+            author: typeof story.by === "string" ? story.by : undefined,
+            publishedAt: parseTimestampMs(story.time, fallbackNow),
+            upstreamScore: typeof story.score === "number" ? story.score : 0,
+          } satisfies ParsedFeedItem;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const item of settled) {
+      if (item) items.push(item);
     }
   }
   return items;
@@ -435,11 +448,176 @@ async function parsePayload(
   }
 }
 
+async function fetchWithRetry(url: string, headers: Record<string, string>, budget: { remaining: number }): Promise<Response> {
+  const attempt = async () => fetch(url, { headers, signal: AbortSignal.timeout(fetchTimeoutMs) });
+  try {
+    const response = await attempt();
+    if (response.status >= 500 && response.status <= 504 && budget.remaining > 0) {
+      budget.remaining -= 1;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return await attempt();
+    }
+    return response;
+  } catch (error) {
+    if (budget.remaining > 0) {
+      budget.remaining -= 1;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return await attempt();
+    }
+    throw error;
+  }
+}
+
+// 日报类订阅（如橘鸦 AI 早报）每期标题只有日期：改成「来源 月-日｜摘要第一条」，卡片上才看得出当天讲什么。
+function displayTitle(sourceName: string, parsed: ParsedFeedItem): string {
+  const date = /^\d{4}-(\d{2})-(\d{2})$/.exec(parsed.originalTitle.trim());
+  if (!date) return parsed.originalTitle;
+  const lead = parsed.summary?.split(/[；;]/)[0]?.trim();
+  return clampText(`${sourceName} ${date[1]}-${date[2]}${lead ? `｜${lead}` : ""}`, 260) ?? parsed.originalTitle;
+}
+
+async function crawlSingleSource(
+  db: D1Database,
+  source: SourceRow,
+  userAgent: string,
+  budget: { remaining: number },
+  now: number,
+): Promise<{ itemsUpserted: number; error: boolean }> {
+  if (budget.remaining <= 0) return { itemsUpserted: 0, error: false };
+  budget.remaining -= 1;
+
+  const kind = source.kind as SourceKind;
+  const headers: Record<string, string> = {
+    "User-Agent": userAgent,
+    Accept: acceptForKind(kind),
+  };
+  if (source.etag) headers["If-None-Match"] = source.etag;
+  if (source.lastModified) headers["If-Modified-Since"] = source.lastModified;
+
+  try {
+    const response = await fetchWithRetry(source.url, headers, budget);
+
+    if (response.status === 304) {
+      await db
+        .prepare(
+          `UPDATE sources
+           SET failCount = 0, lastError = NULL, lastFetchedAt = ?1, nextFetchAt = ?2, updatedAt = ?1
+           WHERE id = ?3`,
+        )
+        .bind(now, now + source.pollIntervalMs, source.id)
+        .run();
+      return { itemsUpserted: 0, error: false };
+    }
+
+    if (!response.ok) {
+      const nextFail = source.failCount + 1;
+      const backoff = computeBackoffMs(source.pollIntervalMs, nextFail, response.headers.get("retry-after"));
+      await db
+        .prepare(
+          `UPDATE sources
+           SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
+           WHERE id = ?5`,
+        )
+        .bind(nextFail, `HTTP ${response.status}`, now + backoff, now, source.id)
+        .run();
+      return { itemsUpserted: 0, error: true };
+    }
+
+    const rawText = await readBoundedText(response);
+    if (rawText === null) {
+      const nextFail = source.failCount + 1;
+      await db
+        .prepare(
+          `UPDATE sources
+           SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
+           WHERE id = ?5`,
+        )
+        .bind(nextFail, "Response exceeded size limit", now + computeBackoffMs(source.pollIntervalMs, nextFail, null), now, source.id)
+        .run();
+      return { itemsUpserted: 0, error: true };
+    }
+
+    const parsedItems = await parsePayload(kind, rawText, userAgent, budget, now);
+    const statements: D1PreparedStatement[] = [];
+    let sourceUpserts = 0;
+    for (const parsed of parsedItems) {
+      const canonical = canonicalizeUrl(parsed.url);
+      if (!canonical) continue;
+      sourceUpserts += 1;
+      const id = await makeItemId("cloud", canonical);
+      const baseHot = Math.min(95, 25 + Math.max(0, parsed.upstreamScore ?? 0) * 0.2);
+      const baseFun = source.channelId === "fun_toys" ? 65 : 15;
+      const tagsJson = JSON.stringify(parsed.tags ?? []);
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO items (
+               id, origin, channelId, sourceId, sourceName, url, canonicalUrl,
+               originalTitle, summary, author, publishedAt, fetchedAt,
+               hotScore, funScore, tagsJson, clusterCount, llmEnriched, updatedAt
+             ) VALUES (?1, 'cloud', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 0, ?11)
+             ON CONFLICT (canonicalUrl) DO UPDATE SET
+               hotScore = max(items.hotScore, excluded.hotScore),
+               summary = coalesce(items.summary, excluded.summary),
+               author = coalesce(items.author, excluded.author),
+               updatedAt = excluded.updatedAt`,
+          )
+          .bind(
+            id,
+            source.channelId,
+            source.id,
+            source.name,
+            canonical,
+            canonical,
+            displayTitle(source.name, parsed),
+            parsed.summary ?? null,
+            parsed.author ?? null,
+            parsed.publishedAt,
+            now,
+            baseHot,
+            baseFun,
+            tagsJson,
+          ),
+      );
+    }
+
+    const nextEtag = response.headers.get("etag")?.trim() || source.etag;
+    const nextLastMod = response.headers.get("last-modified")?.trim() || source.lastModified;
+    statements.push(
+      db
+        .prepare(
+          `UPDATE sources
+           SET etag = ?1, lastModified = ?2, failCount = 0, lastError = NULL,
+               lastFetchedAt = ?3, nextFetchAt = ?4, updatedAt = ?3
+           WHERE id = ?5`,
+        )
+        .bind(nextEtag, nextLastMod, now, now + source.pollIntervalMs, source.id),
+    );
+
+    for (let i = 0; i < statements.length; i += 20) {
+      await db.batch(statements.slice(i, i + 20));
+    }
+    return { itemsUpserted: sourceUpserts, error: false };
+  } catch (error) {
+    const nextFail = source.failCount + 1;
+    const message = clampText(error instanceof Error ? error.message : String(error), 200) ?? "Fetch failed";
+    await db
+      .prepare(
+        `UPDATE sources
+         SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
+         WHERE id = ?5`,
+      )
+      .bind(nextFail, message, now + computeBackoffMs(source.pollIntervalMs, nextFail, null), now, source.id)
+      .run();
+    return { itemsUpserted: 0, error: true };
+  }
+}
+
 export async function runCrawlCycle(
   db: D1Database,
   env: Env,
   now: number,
-  maxSources = 6,
+  maxSources = 24,
 ): Promise<CrawlReport> {
   const userAgent = env.NEWS_USER_AGENT?.trim() || "CodaNews/0.1 (+https://codabot.app)";
   const due = await db
@@ -456,139 +634,13 @@ export async function runCrawlCycle(
   let itemsUpserted = 0;
   let errors = 0;
 
-  for (const source of due.results) {
+  for (let start = 0; start < due.results.length; start += sourceCrawlConcurrency) {
     if (budget.remaining <= 0) break;
-    budget.remaining -= 1;
-
-    const kind = source.kind as SourceKind;
-    const headers: Record<string, string> = {
-      "User-Agent": userAgent,
-      Accept: acceptForKind(kind),
-    };
-    if (source.etag) headers["If-None-Match"] = source.etag;
-    if (source.lastModified) headers["If-Modified-Since"] = source.lastModified;
-
-    try {
-      const response = await fetch(source.url, {
-        headers,
-        signal: AbortSignal.timeout(fetchTimeoutMs),
-      });
-
-      if (response.status === 304) {
-        await db
-          .prepare(
-            `UPDATE sources
-             SET failCount = 0, lastError = NULL, lastFetchedAt = ?1, nextFetchAt = ?2, updatedAt = ?1
-             WHERE id = ?3`,
-          )
-          .bind(now, now + source.pollIntervalMs, source.id)
-          .run();
-        continue;
-      }
-
-      if (!response.ok) {
-        errors += 1;
-        const nextFail = source.failCount + 1;
-        const backoff = computeBackoffMs(source.pollIntervalMs, nextFail, response.headers.get("retry-after"));
-        await db
-          .prepare(
-            `UPDATE sources
-             SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
-             WHERE id = ?5`,
-          )
-          .bind(nextFail, `HTTP ${response.status}`, now + backoff, now, source.id)
-          .run();
-        continue;
-      }
-
-      const rawText = await readBoundedText(response);
-      if (rawText === null) {
-        errors += 1;
-        const nextFail = source.failCount + 1;
-        await db
-          .prepare(
-            `UPDATE sources
-             SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
-             WHERE id = ?5`,
-          )
-          .bind(nextFail, "Response exceeded size limit", now + computeBackoffMs(source.pollIntervalMs, nextFail, null), now, source.id)
-          .run();
-        continue;
-      }
-
-      const parsedItems = await parsePayload(kind, rawText, userAgent, budget, now);
-      const statements: D1PreparedStatement[] = [];
-      let sourceUpserts = 0;
-      for (const parsed of parsedItems) {
-        const canonical = canonicalizeUrl(parsed.url);
-        if (!canonical) continue;
-        sourceUpserts += 1;
-        const id = await makeItemId("cloud", canonical);
-        const baseHot = Math.min(95, 25 + Math.max(0, parsed.upstreamScore ?? 0) * 0.2);
-        const baseFun = source.channelId === "fun_toys" ? 65 : 15;
-        const tagsJson = JSON.stringify(parsed.tags ?? []);
-        statements.push(
-          db
-            .prepare(
-              `INSERT INTO items (
-                 id, origin, channelId, sourceId, sourceName, url, canonicalUrl,
-                 originalTitle, summary, author, publishedAt, fetchedAt,
-                 hotScore, funScore, tagsJson, clusterCount, llmEnriched, updatedAt
-               ) VALUES (?1, 'cloud', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 0, ?11)
-               ON CONFLICT (canonicalUrl) DO UPDATE SET
-                 hotScore = max(items.hotScore, excluded.hotScore),
-                 summary = coalesce(items.summary, excluded.summary),
-                 author = coalesce(items.author, excluded.author),
-                 updatedAt = excluded.updatedAt`,
-            )
-            .bind(
-              id,
-              source.channelId,
-              source.id,
-              source.name,
-              canonical,
-              canonical,
-              parsed.originalTitle,
-              parsed.summary ?? null,
-              parsed.author ?? null,
-              parsed.publishedAt,
-              now,
-              baseHot,
-              baseFun,
-              tagsJson,
-            ),
-        );
-      }
-
-      const nextEtag = response.headers.get("etag")?.trim() || source.etag;
-      const nextLastMod = response.headers.get("last-modified")?.trim() || source.lastModified;
-      statements.push(
-        db
-          .prepare(
-            `UPDATE sources
-             SET etag = ?1, lastModified = ?2, failCount = 0, lastError = NULL,
-                 lastFetchedAt = ?3, nextFetchAt = ?4, updatedAt = ?3
-             WHERE id = ?5`,
-          )
-          .bind(nextEtag, nextLastMod, now, now + source.pollIntervalMs, source.id),
-      );
-
-      for (let i = 0; i < statements.length; i += 20) {
-        await db.batch(statements.slice(i, i + 20));
-      }
-      itemsUpserted += sourceUpserts;
-    } catch (error) {
-      errors += 1;
-      const nextFail = source.failCount + 1;
-      const message = clampText(error instanceof Error ? error.message : String(error), 200) ?? "Fetch failed";
-      await db
-        .prepare(
-          `UPDATE sources
-           SET failCount = ?1, lastError = ?2, nextFetchAt = ?3, updatedAt = ?4
-           WHERE id = ?5`,
-        )
-        .bind(nextFail, message, now + computeBackoffMs(source.pollIntervalMs, nextFail, null), now, source.id)
-        .run();
+    const batch = due.results.slice(start, start + sourceCrawlConcurrency);
+    const results = await Promise.all(batch.map(source => crawlSingleSource(db, source, userAgent, budget, now)));
+    for (const res of results) {
+      itemsUpserted += res.itemsUpserted;
+      if (res.error) errors += 1;
     }
   }
 

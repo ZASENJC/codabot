@@ -91,6 +91,8 @@ struct TermState {
     agent: AgentView,
     /// CLI Agent 最近记录的工作目录与分支（见 [`TerminalView::workDir`]）；适配器变化时清空。
     work: Option<(String, Option<String>)>,
+    /// CLI 当前所在的会话（见 [`TerminalView::agentSessionId`]）。
+    agentSession: Option<String>,
 }
 
 /// 一次接管或借用的控制权凭据：控制权一旦变化（真人收回、交还、终端结束）即失效。
@@ -307,6 +309,7 @@ impl Terminal {
             cwd: self.cwd.clone(),
             workDir: st.work.as_ref().map(|(dir, _)| dir.clone()),
             workBranch: st.work.as_ref().and_then(|(_, branch)| branch.clone()),
+            agentSessionId: st.agentSession.clone(),
             agent: st.agent,
             control: holderView(&st.holder),
             openedBy: self.openedBy,
@@ -376,6 +379,36 @@ impl Terminal {
         self.broadcastState(view);
     }
 
+    /// 终端最近采纳的会话（见 [`TerminalView::agentSessionId`]）。
+    pub(crate) fn agentSession(&self) -> Option<String> {
+        self.state.lock().agentSession.clone()
+    }
+
+    /// 换了适配器（CLI 退出或换了一个 CLI）：上一个进程的会话不再是这个终端的会话。
+    pub(crate) fn clearAgentSession(&self) {
+        let view = {
+            let mut st = self.state.lock();
+            if st.agentSession.take().is_none() {
+                return;
+            }
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
+    /// 记下 CLI 当前所在的会话（定位到的会话记录）；变了才广播 `term.state`。
+    pub(crate) fn setAgentSession(&self, sessionId: &str) {
+        let view = {
+            let mut st = self.state.lock();
+            if st.agentSession.as_deref() == Some(sessionId) || st.status == TerminalStatus::Ended {
+                return;
+            }
+            st.agentSession = Some(sessionId.to_owned());
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
     /// 是否已取得非默认占位名的会话标题（用户指定或已同步到会话标题）。
     pub(crate) fn hasSessionTitle(&self) -> bool {
         let st = self.state.lock();
@@ -404,6 +437,24 @@ impl Terminal {
         if st.autoTitle {
             st.titleSource = TitleSource::Default;
         }
+    }
+
+    /// 换到另一个会话时把自动标题换回默认名：新会话还没有标题，不能先顶着上一会话的标题。
+    pub(crate) fn clearSessionTitle(&self) {
+        let view = {
+            let mut st = self.state.lock();
+            if !st.autoTitle || st.status == TerminalStatus::Ended {
+                return;
+            }
+            st.titleSource = TitleSource::Default;
+            let title = defaultTitle(st.agent.adapter, &self.terminalId);
+            if st.title == title {
+                return;
+            }
+            st.title = title;
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
     }
 
     /// 按来源优先级刷新自动生成的终端标签名（仅对未手工命名的终端生效；切回普通 shell 时仍由 `setAgent` 恢复默认名）。
@@ -554,6 +605,11 @@ impl Terminal {
     /// 窗格正停在 tmux 回滚模式（屏幕上是历史，不是程序当前的画面）。
     pub(crate) fn inTmuxScrollback(&self) -> bool {
         self.tmux.is_some() && self.state.lock().screen.tmuxScrollback()
+    }
+
+    /// 远端 TUI 正处在 DEC 同步输出帧（`CSI ? 2026 h` … `l`）内。
+    pub(crate) fn inSyncUpdate(&self, maxAge: Duration) -> bool {
+        self.state.lock().screen.inSyncUpdate(maxAge)
     }
 
     /// 滚轮上滚的私有键经过时记下：窗格可能进了回滚模式。
@@ -986,6 +1042,7 @@ impl TerminalRegistry {
             holder: Holder::Human,
             agent: AgentView::initial(adapter),
             work: None,
+            agentSession: None,
         };
         let term = Arc::new(Terminal {
             terminalId: terminalId.clone(),

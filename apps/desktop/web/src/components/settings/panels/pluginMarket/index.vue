@@ -639,7 +639,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
       if (plugin.optional) refreshInstalled();
       toast.success("插件已卸载");
     } else plugin.enabled = enabled;
-    if (plugin.type === "node")
+    if (plugin.type === "node" || plugin.type === "tool")
       window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: plugin.type, name: plugin.name } }));
     if (plugin.type === "ext") window.dispatchEvent(new CustomEvent("coda:ext-updated", { detail: { name: plugin.name } }));
   } catch (error) {

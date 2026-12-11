@@ -275,11 +275,11 @@ pub(crate) async fn verifyIdToken(
         || claims
             .preferred_username
             .as_deref()
-            .is_some_and(|v| v.is_empty() || v.len() > 256)
+            .is_some_and(|v| v.is_empty() || v.chars().count() > 256)
         || claims
             .name
             .as_deref()
-            .is_some_and(|v| v.is_empty() || v.len() > 256)
+            .is_some_and(|v| v.is_empty() || v.chars().count() > 256)
     {
         return Err(DesktopAccountError::unauthorized("ID 令牌声明无效"));
     }

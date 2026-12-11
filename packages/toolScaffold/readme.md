@@ -174,7 +174,7 @@ await createToolConfig({
 
 工具包的静态提示词在 `buildV2.ts` 的 `createToolConfig({ ..., prompt: "工具操作规则", configRules: [...] }, import.meta.url)` 中声明。`prompt` 为可选字符串，最多 20000 个字符，支持多行文本；未声明时默认为空字符串 `""`。宿主把包级 `prompt` 与工具描述合并后在回合中注入。
 
-现有 17 个原生内置工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，工具名清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
+现有 18 个原生内置插件/工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，标识清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
 
 - `askUser`：提问器，通过 `services: ["question"]` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
 - `biliEyes`：B 站冲浪，支持扫码登录管理、个性化推荐流、全站热门、分区排行榜、WBI 搜索、视频详情、弹幕热力分析、CC/AI 字幕文稿提取、评论读取、UP 主投稿查询与关键帧截取。
@@ -193,5 +193,6 @@ await createToolConfig({
 - `webFetch`：读取网页，提取公开网页、文本与 JSON 静态正文（仅限公网 HTTPS 且禁重定向）。
 - `webSearch`：联网搜索，默认使用免密钥的 DuckDuckGo，可配置切换 DeepSeek 或 Tavily。
 - `workspace`：Coda for Work 协作空间（仅 `work` 构建特性），提供 `workspaceList`、`workspaceSearch`、知识库、待办、问卷汇总、文档草稿、Cloudflare 部署预检与部署及 `openInWorkspace`，完整清单见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md)。
+- `notionImport`：Coda for Work 协作空间 Notion 双轨导入插件（仅 `work` 构建特性，可在插件市场与 Coda for Work 设置自由开关；纯本机桌面真人界面能力，不向大模型或 MCP 暴露工具）。
 
 安全边界说明：v2 工具在 `crates/codaPluginHost` 的受限 QuickJS 运行时内执行，所有副作用受 `crates/codaHost` 的 C1 能力交集与主人授权约束（仍不属于操作系统内核级隔离沙箱）。只安装可信来源或经审查确认能力范围的插件。

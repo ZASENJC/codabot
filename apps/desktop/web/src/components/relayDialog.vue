@@ -39,7 +39,7 @@
           <tooltipHint
             v-if="!isStandaloneApp && device.online && device.enabled"
             :disabled="!isWeb"
-            content="进入该电脑接力后可点击右上角「远程桌面」查看"
+            content="进入该电脑接力后可点击右上角「远程桌面」查看或控制"
             placement="top"
           >
             <actionButton
@@ -47,8 +47,8 @@
               size="medium"
               compactTouch
               :disabled="!!switching"
-              :title="isWeb ? '进入该电脑接力后可点击右上角「远程桌面」查看' : undefined"
-              :aria-label="`远程桌面查看 ${device.name}`"
+              :title="isWeb ? '进入该电脑接力后可点击右上角「远程桌面」查看或控制' : undefined"
+              :aria-label="`远程桌面连接 ${device.name}`"
               @click="openRemoteDesktop(device)"
             >
               <icon-screen-share :size="16" aria-hidden="true" />
@@ -165,6 +165,7 @@ function openRemoteDesktop(device: Device) {
   openRemoteDesktopViewer({
     hostKey: device.id,
     hostName: device.name,
+    initialMode: "control",
     fallbackBrowserUrl: relayUrl,
   });
 }

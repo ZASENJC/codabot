@@ -1,5 +1,7 @@
 # Coda for Work 协作空间自建 Worker (`apps/workspace`)
 
+> 托管实例状态（2026-12-11）：因 Coda Web 暂时停止开发，官方托管的 `coda-workspace` Worker（`work.codabot.app`）已停止并删除（对应 DNS 记录已清理）；底层 D1 数据库 `coda-workspace-db` 与 R2 存储桶 `coda-workspace-assets` 数据保持原样未删除。本目录继续作为用户自部署与桌面端内嵌模板保留。
+
 `apps/workspace` 是面向 Coda for Work 团队协作空间（Workspace）的自包含 Cloudflare Worker 模板工程，零 `@coda/*`、零 `Bun.*` 与零第三方运行时依赖，仅使用标准 Cloudflare Workers API（`D1Database`、可选 `R2Bucket`、`fetch`、Web Crypto）实现。该目录同时支持用户通过 `wrangler` 独立部署，以及由桌面端 `crates/codaBundler` 在构建期纯 Rust 打包内嵌并一键部署。
 
 ## 目录结构

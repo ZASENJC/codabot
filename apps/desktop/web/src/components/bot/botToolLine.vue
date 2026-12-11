@@ -34,7 +34,7 @@
       <span v-if="toolElapsed" class="lineElapsed">{{ toolElapsed }}</span>
     </button>
     <div v-if="expanded && detail" class="lineDetail">
-      <messageMarkdown :content="detail" :directory="directory" />
+      <messageMarkdown :content="detail" :directory="effectiveDirectory" :workspace="effectiveWorkspace" :storeId="effectiveStoreId" />
     </div>
   </div>
 </template>
@@ -54,9 +54,12 @@ import { splitBotReplyBubbles } from "./botReplyBubbles";
 import { findBotByRef } from "./botState";
 import { formatElapsed, latestToolOutputLine, toolActionFromArgs, toolLabel } from "./botToolLabels";
 
-const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
+const { tool, directory, workspace, storeId } = defineProps<{ tool: AgentToolCall; directory?: string; workspace?: string; storeId?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
+const effectiveDirectory = computed(() => directory ?? scope.directory());
+const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
+const effectiveWorkspace = computed(() => workspace ?? (storeId !== undefined ? undefined : scope.workspace?.()));
 const expanded = ref(false);
 const toolElapsedSeconds = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
@@ -173,9 +176,9 @@ const rawToolFilePath = computed(() => {
 const toolFile = computed(() => {
   if (tool.status !== "success" || !rawToolFilePath.value) return undefined;
   return resolveDialogFile(rawToolFilePath.value, {
-    directory: directory ?? scope.directory(),
-    workspace: scope.workspace?.(),
-    storeId: scope.storeId?.(),
+    directory: effectiveDirectory.value,
+    workspace: effectiveWorkspace.value,
+    storeId: effectiveStoreId.value,
   });
 });
 const liveBashLine = computed(() => tool.status === "running" && tool.name === hostTools.bash ? latestToolOutputLine(tool.result, 60) : "");

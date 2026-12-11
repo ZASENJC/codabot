@@ -62,7 +62,7 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId, 
 const scope = useAgentScope();
 const markdownComponents = computed(() => (localFiles ? { ...markdownOverlays, Image: chatImage } : markdownOverlays));
 const effectiveDirectory = computed(() => (localFiles ? (directory ?? scope.directory()) : ""));
-const effectiveWorkspace = computed(() => (localFiles ? (workspace ?? scope.workspace?.()) : undefined));
+const effectiveWorkspace = computed(() => (localFiles ? (workspace ?? (storeId !== undefined ? undefined : scope.workspace?.())) : undefined));
 const effectiveStoreId = computed(() => (localFiles ? (storeId ?? scope.storeId?.()) : undefined));
 const isRemoteUrl = (url: string) => /^(?:https?:)?\/\//i.test(url);
 const renderImage = (image: ImageNodeRendererProps) => {

@@ -1,25 +1,29 @@
 // GET /stats?days=7|30|90：管理后台「使用统计」页的汇总数据，只返回聚合后的数字，不返回会话或匿名 ID。
 // 只认 Authorization: Bearer <STATS_SECRET>，由管理后台服务端转发管理员请求时携带；浏览器不直接访问。
 // 日期一律按北京时间（UTC+8）切日。一个会话按最后一次上报所在的那天计入活跃，跨零点的会话只算一天。
-// ACT: 每次请求直接在原始表上聚合，完整响应缓存 30 秒、历史汇总缓存 5 分钟（命中汇总缓存时只查实时在线）；会话量到百万行级别时改为每天定时预汇总，这里只读汇总表。
+// 汇总数据由每小时定时任务预计算并写入 D1 statsSnapshots，请求侧优先命中本机房缓存或 D1 读副本快照，仅在缺失或过期时回源重算。
 
-import type { D1PreparedStatement, Env, ExecutionContext } from "./bindings";
+import type { D1PreparedStatement, D1QueryExecutor, Env, ExecutionContext } from "./bindings";
 
 const dayMs = 86_400_000;
 const offsetMs = 8 * 3_600_000;
 const liveWindowMs = 120_000;
 const liveCacheSeconds = 30;
 const summaryCacheSeconds = 300;
-const allowedDays = [7, 30, 90];
+const snapshotMaxAgeMs = 65 * 60_000;
+const allowedDays = [7, 30, 90] as const;
 const distributionFields = ["client", "appVersion", "platform", "language"] as const;
 const distributionLimit = 10;
 
 type Row = Record<string, unknown>;
+type SnapshotRow = { day: number; generatedAt: number; payload: string };
 type AgentTotals = { started: number; success: number; failed: number; cancelled: number; durationMs: { success: number; failed: number; cancelled: number } };
 
 const dayOf = (column: string) => `((${column} + ${offsetMs}) / ${dayMs})`;
 const dateOf = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10);
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const readExecutor = (env: Env): D1QueryExecutor =>
+  typeof env.DB.withSession === "function" ? env.DB.withSession("first-unconstrained") : env.DB;
 
 const jsonHeaders = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 
@@ -52,10 +56,13 @@ function agentTotals(row: Row | undefined, scope: "coda" | "work"): AgentTotals 
 }
 
 const liveQuery = "SELECT count(DISTINCT anonymousId) AS users, count(*) AS sessions FROM sessions WHERE lastReceivedAt >= ?1";
+const snapshotQuery = "SELECT day, generatedAt, payload FROM statsSnapshots WHERE days = ?1";
+const upsertSnapshotQuery = `
+INSERT INTO statsSnapshots (days, day, generatedAt, payload) VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (days) DO UPDATE SET day = excluded.day, generatedAt = excluded.generatedAt, payload = excluded.payload`;
 
 // 每个匿名 ID 的活跃日取各会话首次与最后一次上报所在日；首个活跃日即为新用户日，次日、第 7 天再出现记为留存。
-// 按 sessionsAnonymousId 索引单次扫描，每人只拼去重后的活跃日（保留期 365 天内最多 365 个日期），避免无索引 CTE 相关子查询退化为 O(N²)。
-// ACT: 首日要看全部历史才能判断，这条查询扫全表；数据量到百万行级别时与日活一起改为预汇总。
+// 命中覆盖索引 sessionsAnonymousId (anonymousId, firstReceivedAt, lastReceivedAt)，单次顺序扫描且零回表。
 const cohortQuery = `
 WITH perUser AS (
   SELECT
@@ -86,11 +93,11 @@ function putCache(ctx: ExecutionContext, key: Request, body: string, maxAge: num
   })));
 }
 
-async function computeStats(env: Env, days: number, now: number, today: number) {
+async function computeStats(db: D1QueryExecutor, days: number, now: number, today: number) {
   const firstDay = today - days + 1;
   const since = firstDay * dayMs - offsetMs;
-  const statement = (query: string, ...values: unknown[]): D1PreparedStatement => env.DB.prepare(query).bind(...values);
-  const results = await env.DB.batch([
+  const statement = (query: string, ...values: unknown[]): D1PreparedStatement => db.prepare(query).bind(...values);
+  const results = await db.batch([
     statement(liveQuery, now - liveWindowMs),
     statement(`SELECT ${dayOf("lastReceivedAt")} AS day, count(DISTINCT anonymousId) AS users, count(*) AS sessions,
       sum(activeDurationSeconds) AS activeSeconds, ${agentColumns}
@@ -172,41 +179,80 @@ async function computeStats(env: Env, days: number, now: number, today: number) 
   };
 }
 
+async function saveSnapshot(env: Env, days: number, today: number, now: number, summaryJson: string): Promise<void> {
+  try {
+    await env.DB.prepare(upsertSnapshotQuery).bind(days, today, now, summaryJson).run();
+  } catch (error) {
+    console.error(JSON.stringify({ message: "telemetry snapshot save failed", days, error: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+export async function refreshStatsSnapshots(env: Env, now = Date.now()): Promise<number> {
+  const today = Math.floor((now + offsetMs) / dayMs);
+  const readDb = readExecutor(env);
+  const statements: D1PreparedStatement[] = [];
+  for (const days of allowedDays) {
+    const { summary } = await computeStats(readDb, days, now, today);
+    statements.push(env.DB.prepare(upsertSnapshotQuery).bind(days, today, now, JSON.stringify(summary)));
+  }
+  await env.DB.batch(statements);
+  return allowedDays.length;
+}
+
 export async function handleStats(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (request.method !== "GET") return json(405, undefined, { Allow: "GET" });
   if (!env.STATS_SECRET || env.STATS_SECRET.length < 32) return json(503, { message: "统计接口未配置" });
   const token = /^Bearer ([\w.~+/=-]{32,256})$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token || !(await secretMatches(token, env.STATS_SECRET))) return json(401, { message: "unauthorized" });
   const days = Number(new URL(request.url).searchParams.get("days") ?? 30);
-  if (!allowedDays.includes(days)) return json(400, { message: "days 只能是 7、30 或 90" });
+  if (!(allowedDays as readonly number[]).includes(days)) return json(400, { message: "days 只能是 7、30 或 90" });
 
   const now = Date.now();
   const today = Math.floor((now + offsetMs) / dayMs);
-  // 缓存键不含密钥且按北京时间自然日切分（零点自动换新）；缓存只在本机房生效。
-  // 完整响应缓存 30 秒，历史聚合部分缓存 5 分钟；后台 30 秒轮询命中汇总缓存时只查实时在线一行，避免反复扫全表。
+  // 缓存键不含密钥且按北京时间自然日切分（零点自动换新）；完整响应缓存 30 秒，历史聚合部分缓存 5 分钟。
+  // 跨机房缓存未命中时优先复用 D1 读副本里的每小时预汇总快照，仅查一次覆盖索引实时在线。
   const responseKey = new Request(`https://telemetry.internal/stats?days=${days}&day=${today}`);
   const cached = await caches.default.match(responseKey);
   if (cached) return json(200, await cached.text());
   const summaryKey = new Request(`https://telemetry.internal/stats/summary?days=${days}&day=${today}`);
+  const readDb = readExecutor(env);
   try {
     const cachedSummary = await caches.default.match(summaryKey);
     if (cachedSummary) {
       const [summaryText, liveResult] = await Promise.all([
         cachedSummary.text(),
-        env.DB.prepare(liveQuery).bind(now - liveWindowMs).all(),
+        readDb.prepare(liveQuery).bind(now - liveWindowMs).all(),
       ]);
       const summary = JSON.parse(summaryText) as Record<string, unknown>;
       const body = JSON.stringify({ generatedAt: now, ...summary, live: liveStats(liveResult.results[0]) });
       putCache(ctx, responseKey, body, liveCacheSeconds);
       return json(200, body);
     }
-    const { live, summary } = await computeStats(env, days, now, today);
+    const [liveBatch, snapshotBatch] = await readDb.batch([
+      readDb.prepare(liveQuery).bind(now - liveWindowMs),
+      readDb.prepare(snapshotQuery).bind(days),
+    ]);
+    const snapshot = snapshotBatch?.results[0] as SnapshotRow | undefined;
+    if (snapshot && snapshot.day === today && now - snapshot.generatedAt < snapshotMaxAgeMs) {
+      try {
+        const summary = JSON.parse(snapshot.payload) as Record<string, unknown>;
+        const body = JSON.stringify({ generatedAt: now, ...summary, live: liveStats(liveBatch?.results[0]) });
+        putCache(ctx, summaryKey, snapshot.payload, summaryCacheSeconds);
+        putCache(ctx, responseKey, body, liveCacheSeconds);
+        return json(200, body);
+      } catch {
+        // 快照损坏时回退现场重算并覆盖写回。
+      }
+    }
+    const { live, summary } = await computeStats(readDb, days, now, today);
+    const summaryJson = JSON.stringify(summary);
     const body = JSON.stringify({ generatedAt: now, ...summary, live });
-    putCache(ctx, summaryKey, JSON.stringify(summary), summaryCacheSeconds);
+    ctx.waitUntil(saveSnapshot(env, days, today, now, summaryJson));
+    putCache(ctx, summaryKey, summaryJson, summaryCacheSeconds);
     putCache(ctx, responseKey, body, liveCacheSeconds);
     return json(200, body);
   } catch (error) {
-    console.error("telemetry stats failed", error);
+    console.error(JSON.stringify({ message: "telemetry stats failed", days, error: error instanceof Error ? error.message : String(error) }));
     return json(503, { message: "统计查询失败" });
   }
 }

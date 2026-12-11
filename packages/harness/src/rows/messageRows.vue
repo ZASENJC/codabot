@@ -594,9 +594,9 @@ function messageContentFingerprint(msg: RowMessage): string {
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i]!;
     if (part.type === "text") {
-      out += `x${part.text.length}:${part.live ?? ""};`;
+      out += `x${part.text.length}:${part.text.slice(-16)}:${part.live ?? ""};`;
     } else if (part.type === "thinking") {
-      out += `k${part.text.length}:${part.startedAt ?? 0}:${part.endedAt ?? 0}:${part.live ?? ""};`;
+      out += `k${part.text.length}:${part.text.slice(-16)}:${part.startedAt ?? 0}:${part.endedAt ?? 0}:${part.live ?? ""};`;
     } else if (part.type === "tool") {
       const t = part.tool;
       out += `u${t.toolCallId}:${t.name}:${t.title}:${t.status}:${toolArgsFingerprint(t.args)}:${t.output?.length ?? 0}:${t.diffs?.length ?? 0}:${t.locations?.length ?? 0}:${t.locationDetails?.length ?? 0}:${t.media?.length ?? 0}:${t.resourceLinks?.length ?? 0}:${part.live ?? ""};`;

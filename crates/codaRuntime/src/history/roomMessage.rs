@@ -332,6 +332,9 @@ pub fn projectGroupMsgForUi(
             "name": msg.speaker.name,
         },
     });
+    if let Some(storeId) = &msg.speaker.storeId {
+        out["memberSpeaker"]["storeId"] = json!(storeId);
+    }
     if let Some(at) = &msg.at {
         out["at"] = json!(at);
     }

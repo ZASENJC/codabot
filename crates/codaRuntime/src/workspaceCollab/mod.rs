@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use coda_kernel::embedded::CancellationToken;
 use coda_work::{
     CfDeployCardBridge, CfDeployParams, CfDeployResult, CfDeployer, CfPreflightResult,
-    WorkError, WorkResult, WorkspaceAdapter, WorkspacePageOpener,
+    NotionImporter, WorkError, WorkResult, WorkspaceAdapter, WorkspacePageOpener,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -73,6 +73,7 @@ impl Drop for RemoveCardOnDrop {
 pub struct WorkspaceHub {
     adapter: Arc<WorkspaceAdapter>,
     deployer: Arc<CfDeployer>,
+    notion: Arc<NotionImporter>,
     cfCards: Arc<CfCardRegistry>,
     /// 外部来源的主人授权卡收件箱（workWorkspaceToolkitDesign §4），只在 Coda 桌面订阅时可用。
     approvals: Arc<crate::workspaceToolkit::inbox::WorkspaceApprovals>,
@@ -82,9 +83,11 @@ impl WorkspaceHub {
     pub fn new(dataRoot: PathBuf, vaultProfile: impl Into<String>) -> WorkResult<Self> {
         let adapter = Arc::new(WorkspaceAdapter::new(dataRoot, vaultProfile)?);
         let deployer = Arc::new(CfDeployer::new(adapter.remoteClient().clone()));
+        let notion = Arc::new(NotionImporter::new(adapter.remoteClient().clone()));
         Ok(Self {
             adapter,
             deployer,
+            notion,
             cfCards: Arc::new(CfCardRegistry::default()),
             approvals: Arc::new(crate::workspaceToolkit::inbox::WorkspaceApprovals::new()),
         })
@@ -96,6 +99,10 @@ impl WorkspaceHub {
 
     pub fn deployer(&self) -> &Arc<CfDeployer> {
         &self.deployer
+    }
+
+    pub fn notion(&self) -> &Arc<NotionImporter> {
+        &self.notion
     }
 
     pub fn cfCards(&self) -> &Arc<CfCardRegistry> {

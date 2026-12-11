@@ -980,22 +980,6 @@ impl TurnGuard {
         let local = self.state.lock().local.clone();
         local.lock().highPrecisionUrlHits(url)
     }
-
-    #[cfg(test)]
-    pub(crate) fn forLocalTextTest(label: &str, text: &str) -> Self {
-        let state = State::default();
-        {
-            let mut local = state.local.lock();
-            local.record(label, guard::printsOf(text));
-            local.recordHighPrecision(
-                label,
-                guard::highPrecisionPrintsOf(text, guard::isSensitiveSourceLabel(label)),
-            );
-        }
-        Self {
-            state: Arc::new(Mutex::new(state)),
-        }
-    }
 }
 
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。

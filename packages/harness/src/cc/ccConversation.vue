@@ -509,7 +509,7 @@ import ccSubagent from "./ccSubagent.vue";
 import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
-import { buildCcMessages, normalizeText } from "./ccMessages";
+import { buildCcMessages, isLiveTextCommitted, isLiveToolSettled, normalizeText } from "./ccMessages";
 import {
   modelChoices,
   modelEffortLevels,
@@ -682,9 +682,7 @@ const turnTexts = computed(() => {
 const liveText = computed(() => {
   const text = live.value?.text;
   if (!text) return "";
-  const key = normalizeText(text).slice(0, 48);
-  if (!key) return "";
-  return turnTexts.value.some(done => done.includes(key) || (done.length >= 8 && key.startsWith(done.slice(0, 48)))) ? "" : text;
+  return isLiveTextCommitted(text, turnTexts.value) ? "" : text;
 });
 
 function lastRunningTool(messages: RowMessage[]): AcpToolCall | undefined {
@@ -706,7 +704,7 @@ const rows = computed<RowMessage[]>(() => {
     const last = messages.at(-1)!;
     const parts = (last.parts ?? []).map(part => (part.type === "tool" && part.tool === running ? { type: "tool" as const, tool: { ...running, output: tool.lines.join("\n") } } : part));
     out = [...messages.slice(0, -1), { ...last, parts }];
-  } else if (tool) {
+  } else if (tool && !isLiveToolSettled(tool, messages)) {
     extra.push({ type: "tool", tool: { toolCallId: "live:tool", name: tool.title || "运行中", title: tool.title, kind: "execute", status: "in_progress", args: {}, output: tool.lines.join("\n") } });
   }
   if (streamText) extra.push({ type: "text", text: streamText });
@@ -1788,7 +1786,10 @@ watch(draftSlotKey, (next, previous) => {
   conflict.value = null;
   dismissedSuggestion.value = "";
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
-  if (previous && props.store.replacements.get(previous) === next) return;
+  if (previous && props.store.replacements.get(previous) === next) {
+    props.store.replacements.delete(previous);
+    return;
+  }
   let leaving: CcDraft = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
   // 离开时冲突未处理：将那条消息合并回原会话草稿，不丢内容
   if (pending) {

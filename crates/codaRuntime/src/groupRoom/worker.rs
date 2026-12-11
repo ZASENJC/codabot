@@ -223,24 +223,61 @@ impl CardSink for GroupCardSink {
     }
 }
 
-/// RAII 守卫：无论成员回合正常结束、报错、取消还是 panic，必关闭本回合专属浏览器并广播 `memberStreamEnd`。
+/// RAII 守卫：无论成员回合正常结束、报错、取消还是 panic，必关闭本回合专属浏览器、广播 `memberStreamEnd`，并在异常展开时补记失败终态避免房间配额与广播统计泄漏。
 struct MemberRunCleanup {
     room: Arc<GroupRoom>,
     memberFile: String,
+    speaker: RoomSpeaker,
+    trigger: QueuedTrigger,
     runId: String,
     browserOwnerSessionId: String,
     workspaceId: String,
     settled: CancellationToken,
+    outcomeRecorded: bool,
 }
 
 impl Drop for MemberRunCleanup {
     fn drop(&mut self) {
-        {
+        let mergedResend = {
             let mut st = self.room.state.lock();
+            let merged = st
+                .members
+                .get(&self.memberFile)
+                .and_then(|s| s.active.as_ref())
+                .is_some_and(|a| a.runId == self.runId && a.mergedResend);
             if let Some(slot) = st.members.get_mut(&self.memberFile)
                 && slot.active.as_ref().is_some_and(|a| a.runId == self.runId)
             {
                 slot.active = None;
+            }
+            merged
+        };
+        if !self.outcomeRecorded {
+            if mergedResend {
+                self.room
+                    .state
+                    .lock()
+                    .refundCascade(&self.trigger.cascadeRootId, 1);
+            } else {
+                let message = "成员执行异常中止，请查看诊断日志".to_owned();
+                if self.trigger.addressed {
+                    self.room.writeMemberError(
+                        &self.trigger,
+                        self.speaker.clone(),
+                        &self.runId,
+                        message,
+                    );
+                    self.room.recordBroadcastFailed(&self.trigger, None);
+                } else {
+                    self.room.recordBroadcastFailed(
+                        &self.trigger,
+                        Some(BroadcastFailure {
+                            speaker: self.speaker.clone(),
+                            runId: self.runId.clone(),
+                            message,
+                        }),
+                    );
+                }
             }
         }
         self.room.bus.publish(
@@ -263,6 +300,16 @@ impl Drop for MemberRunCleanup {
                 browser.closeOwner(&owner).await;
             });
         }
+    }
+}
+
+fn mergeToolEvent(existing: &mut Value, incoming: &Value) {
+    if let (Some(cur), Some(inc)) = (existing.as_object_mut(), incoming.as_object()) {
+        for (k, v) in inc {
+            cur.insert(k.clone(), v.clone());
+        }
+    } else {
+        *existing = incoming.clone();
     }
 }
 
@@ -436,6 +483,14 @@ impl GroupMemberDriverHost {
                 }
             }
             if needStart {
+                tracing::debug!(
+                    group = self.room.groupFile.as_str(),
+                    member = self.memberFile.as_str(),
+                    runId = self.runId.as_str(),
+                    segmentId = segId.as_str(),
+                    phase,
+                    "群成员开始流式输出"
+                );
                 self.room.bus.publish(
                     json!({
                         "type": "memberStreamStart",
@@ -480,7 +535,7 @@ impl GroupMemberDriverHost {
                 .iter_mut()
                 .find(|t| t.get("id").and_then(Value::as_str) == Some(toolId))
             {
-                *existing = toolVal.clone();
+                mergeToolEvent(existing, toolVal);
             } else {
                 step.activeTools.push(toolVal.clone());
             }
@@ -488,6 +543,7 @@ impl GroupMemberDriverHost {
                 step.ackWritten = true;
                 let segId = self.currentSegmentId(0);
                 let text = step.stepVisibleText.trim().to_owned();
+                step.stepVisibleText.clear();
                 if text.is_empty() {
                     needPlaceholderAck = true;
                 } else {
@@ -543,7 +599,7 @@ impl GroupMemberDriverHost {
                     .iter_mut()
                     .find(|t| t.get("id").and_then(Value::as_str) == Some(toolId))
                 {
-                    *existing = toolVal.clone();
+                    mergeToolEvent(existing, toolVal);
                 } else {
                     act.activeTools.push(toolVal.clone());
                 }
@@ -584,12 +640,23 @@ impl GroupMemberDriverHost {
                     false
                 }
                 Some(prev) if prev == msgIdx => false,
-                Some(_) => {
+                Some(prev) => {
+                    let clearedChars = step.stepVisibleText.chars().count();
                     step.currentMessageIndex = Some(msgIdx);
                     step.stepIndex += 1;
                     step.stepVisibleText.clear();
                     step.stepHadToolCall = false;
                     step.thinkingFilter.reset();
+                    tracing::debug!(
+                        group = self.room.groupFile.as_str(),
+                        member = self.memberFile.as_str(),
+                        runId = self.runId.as_str(),
+                        prevMsgIdx = prev,
+                        nextMsgIdx = msgIdx,
+                        newStepIndex = step.stepIndex,
+                        clearedChars,
+                        "群成员消息步边界切换"
+                    );
                     true
                 }
             }
@@ -688,6 +755,23 @@ impl GroupMemberDriverHost {
         if alreadyTerminal {
             return;
         }
+
+        tracing::debug!(
+            group = self.room.groupFile.as_str(),
+            member = self.memberFile.as_str(),
+            runId = self.runId.as_str(),
+            addressed = self.trigger.addressed,
+            ackWritten,
+            skippedNoReply,
+            finalTextChars = finalText.chars().count(),
+            hadVisibleReply = self.hadVisibleReply.load(Ordering::Acquire),
+            cancelled,
+            mergedResend,
+            interrupted = interruptedBy.is_some(),
+            hasErr = runErr.is_some(),
+            err = runErr.unwrap_or(""),
+            "群成员回合结算"
+        );
 
         // 1. 未提交态 15s 合并掐断：静默丢弃本次旧请求，由新合并批次重跑，不写终态。
         if mergedResend && !ackWritten {
@@ -841,7 +925,8 @@ impl DriverHost for GroupMemberDriverHost {
                 }
             }
             Some("thinking") => {
-                // 群聊流式剥离原生 `Event::Thinking`（§3.3）。
+                // 群聊流式剥离原生 `Event::Thinking`（§3.3），仍需同步推进消息边界避免上一步文本残留。
+                self.observeMessageBoundary(&event);
             }
             Some("tool") => {
                 self.observeMessageBoundary(&event);
@@ -1108,13 +1193,20 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
     }
 
     let browserOwnerSessionId = room.memberSessionId(&memberFile, &runId);
-    let _cleanup = MemberRunCleanup {
+    let mut cleanup = MemberRunCleanup {
         room: room.clone(),
         memberFile: memberFile.clone(),
+        speaker: RoomSpeaker {
+            file: memberFile.clone(),
+            name: memberName.clone(),
+            storeId: Some(memberStoreId.clone()),
+        },
+        trigger: trigger.clone(),
         runId: runId.clone(),
         browserOwnerSessionId: browserOwnerSessionId.clone(),
         workspaceId: room.botsHome.to_string_lossy().into_owned(),
         settled: settled.clone(),
+        outcomeRecorded: false,
     };
 
     // 通过通用 `ActivityRegistry` 协调成员级轻互斥（D7）。
@@ -1145,6 +1237,7 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
             } else {
                 room.recordBroadcastFailed(&trigger, None);
             }
+            cleanup.outcomeRecorded = true;
             return;
         }
     };
@@ -1167,6 +1260,7 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
     )
     .await;
 
+    cleanup.outcomeRecorded = true;
     if let Err(err) = runOutcome {
         let mergedResend = room
             .state
@@ -1185,6 +1279,15 @@ async fn runOneMemberTurn(room: Arc<GroupRoom>, memberFile: String, trigger: Que
             storeId: Some(memberStoreId),
         };
         let message = preDriverErrorMessage(err);
+        tracing::warn!(
+            group = room.groupFile.as_str(),
+            member = memberFile.as_str(),
+            runId = runId.as_str(),
+            addressed = trigger.addressed,
+            cancelled = cancel.is_cancelled(),
+            error = message.as_str(),
+            "群成员回合前置执行失败"
+        );
         if cancel.is_cancelled() {
             room.recordBroadcastFailed(&trigger, None);
         } else if trigger.addressed {
@@ -1302,7 +1405,9 @@ async fn executeMemberDriver(
         userHome: host.userHomeDir(),
         restricted: profile.restricted(),
     };
-    let files = Leases::open(botsHome, host.workspaceClient(botsHome, &ctx))?.scope("")?;
+    let botsLease = Leases::open(botsHome, host.workspaceClient(botsHome, &ctx))?;
+    botsLease.claim()?;
+    let files = botsLease.scope("")?;
 
     // 5. 共享策略池（Stage 0 无状态预热池）+ 记忆作用域（`owner` + `self` + `room`），放入 `spawn_blocking` 避免阻塞异步线程（#14a）。
     let profileForPolicy = profile.clone();
@@ -1455,7 +1560,8 @@ async fn executeMemberDriver(
                 },
                 origin.clone(),
                 cardSink,
-                cancel.clone(),
+                // 提问通道关闭（`q.close()`）只取消子令牌 `released`，绝不能反向取消成员回合自身的 `cancel`。
+                cancel.child_token(),
                 cancel.clone(),
             )
             .withTimeout(Some(askUserGroupTimeout))
@@ -1616,7 +1722,9 @@ async fn executeMemberDriver(
         driverHost.clone(),
         cancel.clone(),
     )?;
-    let _ = driverHost.steering.set(driver.handles().steering.clone());
+    let handles = driver.handles();
+    openedCatalog.attach(handles.clone())?;
+    let _ = driverHost.steering.set(handles.steering);
 
     // 12. 拼装本轮发给模型的用户输入（含锚定群聊上下文 + 当前触发提示 + 运行时 `<system-reminder>`）。
     let runtimeReminder = if runtimeContext.is_empty() {
@@ -1728,17 +1836,31 @@ async fn executeMemberDriver(
     let thinkingStr = memberThinking
         .as_deref()
         .or(defaultThinkingFallback)
-        .map(|v| if v == "ultra" { "xhigh" } else { v });
+        .map(|v| match v.trim() {
+            "ultra" => "xhigh",
+            "none" => "off",
+            other => other,
+        })
+        .filter(|v| v.parse::<coda_contracts::RunOptionsThinkingLevel>().is_ok());
     let runOptions: RunOptions = serde_json::from_value(json!({
         "runId": runId,
         "model": modelOption,
         "systemPrompt": systemPrompt,
         "content": runContent,
         "thinkingLevel": thinkingStr,
-        "contextWindow": memberCtxWindow,
-        "maxOutputTokens": memberMaxOutput,
+        "contextWindow": memberCtxWindow.filter(|&n| n > 0),
+        "maxOutputTokens": memberMaxOutput.filter(|&n| n > 0),
     }))?;
 
+    tracing::debug!(
+        group = room.groupFile.as_str(),
+        member = memberFile,
+        runId,
+        addressed = trigger.addressed,
+        canSkip,
+        modelId = modelDesc.modelId.as_str(),
+        "群成员开始执行模型回合"
+    );
     let runResult = driver.run(runOptions).await;
     if let Some(q) = &questionChannel {
         q.close();

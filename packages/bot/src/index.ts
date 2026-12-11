@@ -694,6 +694,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   qqOfficial: ["qqOfficial"],
   permissionConnector: ["permissionConnector"],
   workspace: Object.values(workspaceTools),
+  notionImport: [],
   harnessRemote: Object.values(vpsTools),
 };
 
@@ -1136,6 +1137,7 @@ export const readOnlyTools: readonly string[] = [
 ];
 // 消耗算力类工具；subAgent 同属「消耗算力」类，由 reviewSubAgent() 单独区分 context: "fork" 文案。
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
+const browserTaskReason = "会让浏览器执行模型自动连续操作外部网页（最多 30 步），消耗算力";
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
 const autoModeTools = new Set<string>([
   "browser", "ffmpeg", "transcribeAudio", "openDocument", "writeDocument", "switchPanel",
@@ -1630,7 +1632,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
     if (workbenchViewOperations.has(name)) return { allow: true };
     return name === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: false, reason: "会改动 Work 工程的工作台" };
   }
-  if (name === "browser") return { allow: false, reason: "会启动浏览器访问外部网页" };
+  if (name === "browser") return { allow: false, reason: args.action === "task" ? browserTaskReason : "会启动浏览器访问外部网页" };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
   if (name === "skillOperator") {
     // 修改不指定范围时按同名优先级可能落到全局技能，按全局处理。
@@ -1658,6 +1660,8 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (name === botTools.workspace) {
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };
   }
+  // 浏览器 task 会另调模型连续执行多步操作（消耗算力），自动模式下也要主人确认一次。
+  if (name === "browser" && action === "task") return { allow: false, reason: browserTaskReason };
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;

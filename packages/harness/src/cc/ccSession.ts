@@ -63,15 +63,6 @@ export function parseCcFileKey(file: string | undefined): string | null {
   return parseTuiFileKey(file)?.sessionId ?? null;
 }
 
-/** 从会话记录路径抽出真实会话 UUID：兼容 `.../brain/<uuid>/.system_generated/logs/transcript.jsonl`（`agy`）与 `.../<uuid>.jsonl`（CC）。 */
-function extractTranscriptSessionId(path: string | undefined): string | undefined {
-  if (!path) return undefined;
-  const agy = /\/brain\/([0-9a-f-]{8,64})\/\.system_generated\/logs\/transcript\.jsonl$/i.exec(path)?.[1];
-  if (agy) return agy;
-  const leaf = path.split("/").at(-1)?.replace(/\.jsonl$/, "");
-  return leaf && /^[0-9a-f-]{8,64}$/i.test(leaf) ? leaf : undefined;
-}
-
 /** 一个会话的会话记录视图。条目 `id` 前加了文件代号（`/clear` 换文件后偏移从 0 重来，两份文件的 id 会撞）。 */
 export interface CcConversation {
   terminalId: string;
@@ -733,23 +724,68 @@ export function createCcStore(remote: RemoteSession) {
   );
 
   let loadSeq = 0;
-  async function load() {
+  /** 重读索引；返回这次结果是否用上了（被更晚发起的重读取代时为 `false`，由那一次接着跟随换会话）。 */
+  async function load(): Promise<boolean> {
     const seq = ++loadSeq;
     try {
       const next = (await api.listCcSessions()).sessions;
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq) return false;
+      const previous = sessions.value;
       sessions.value = next;
+      followSwitched(previous);
+      return true;
     } catch {
       // 索引读不到时左栏只是暂时不列 CC 会话
+      return false;
     } finally {
       loaded.value = true;
     }
   }
 
-  // 终端出现或消失（Coda 重启后受管 tmux 接回、关闭标签）时重读索引，让后端按 tmux 会话名重新认领终端。
+  /**
+   * 终端里的 CLI 换了会话（`/clear`、`/new`、`/resume`）：后端已把终端交给新会话的索引条目、原会话留作历史（§6.2）。
+   * 中栏开着原会话时跟到新会话；原会话的缓存丢掉，之后点开按它自己的会话记录只读重读。
+   */
+  function followSwitched(previous: readonly HarnessCcSession[]) {
+    for (const before of previous) {
+      const terminalId = before.terminalId;
+      if (!terminalId) continue;
+      const successor = sessions.value.find(item => item.terminalId === terminalId && item.sessionId !== before.sessionId);
+      if (!successor || sessions.value.some(item => item.sessionId === before.sessionId && item.terminalId === terminalId)) continue;
+      dropTps(before.sessionId);
+      delete conversations[before.sessionId];
+      // 原会话确认有对话时记为远端可读：本次运行里新建的会话不在早先的远端扫描结果里，否则结束后会被左栏当成空会话隐藏
+      const kept = sessions.value.find(item => item.sessionId === before.sessionId);
+      if (kept?.hasHistory === true) {
+        remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.add(kept.lastSessionId ?? kept.sessionId);
+      }
+      if (activeSessionId.value === before.sessionId) {
+        replacements.set(before.sessionId, successor.sessionId);
+        selectionSeq += 1;
+        activeSessionId.value = successor.sessionId;
+      }
+    }
+  }
+
+  // 正在跟随换会话的会话：后端换文件推送（`reset`）到重读完索引之间，这条终端推来的已是新会话的内容，不并进原会话
+  const switching = new Set<string>();
+
+  async function followReset(sessionId: string) {
+    switching.add(sessionId);
+    let applied = false;
+    try {
+      applied = await load();
+    } finally {
+      switching.delete(sessionId);
+    }
+    // 索引没换主（终端不归任何索引条目时不会拆分）：仍是这个会话，按最新文件重读末页
+    if (applied && activeSessionId.value === sessionId && conversations[sessionId]) void loadPage(sessionId);
+  }
+
+  // 终端出现或消失（Coda 重启后受管 tmux 接回、关闭标签）或终端里的 CLI 换了会话时重读索引，让后端按 tmux 会话名重新认领终端。
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   watch(
-    () => remote.terminals.value.map(item => `${item.terminalId}:${item.status}`).join(","),
+    () => remote.terminals.value.map(item => `${item.terminalId}:${item.status}:${item.agentSessionId ?? ""}`).join(","),
     () => {
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => void load(), 300);
@@ -1235,6 +1271,7 @@ export function createCcStore(remote: RemoteSession) {
 
   let detach: (() => void) | undefined;
   let attachedTerminal = "";
+  let attachedSession = "";
   // 同一 `(sessionId, terminalId)` 正在拉取末页时合并并发请求，避免重复发 SSH 短命令。
   const loadingPages = new Map<string, Promise<void>>();
 
@@ -1401,22 +1438,14 @@ export function createCcStore(remote: RemoteSession) {
       }
       return;
     }
-    const wasIncremental = Boolean(state.path && !event.reset && event.fromOffset <= state.endOffset);
+    if (switching.has(sessionId)) return;
     if (event.reset) {
-      // `/clear`、`/resume` 换了文件：插一条分界，从新文件开头接着收
+      // `/clear`、`/new`、`/resume` 换了会话：后端已把终端交给新会话的索引条目，左栏新起一条、中栏跟过去（§6.2）
       resetTps(sessionId);
-      state.generation += 1;
-      state.entries = [
-        ...state.entries,
-        { kind: "divider", reason: "clear", id: `${state.generation}/divider`, offset: 0 } as HarnessConvEntry,
-      ];
-      state.path = event.path;
-      state.startOffset = 0;
-      state.endOffset = event.fromOffset;
-      state.hasMore = false;
-      state.meta = mergeMeta({}, event.meta);
-      state.error = "";
+      void followReset(sessionId);
+      return;
     }
+    const wasIncremental = Boolean(state.path && event.fromOffset <= state.endOffset);
     if (!state.path) {
       // 页面还没读到（新会话首条消息前）：推送从文件开头来就直接接上，否则读末页
       if (event.fromOffset !== 0) {
@@ -1427,7 +1456,8 @@ export function createCcStore(remote: RemoteSession) {
       state.error = "";
     }
     if (event.path !== state.path) {
-      void loadPage(sessionId);
+      // 换了会话记录文件却没收到 `reset`（如事件流重连）：同样按换会话跟随
+      void followReset(sessionId);
       return;
     }
     if (event.fromOffset > state.endOffset) {
@@ -1445,9 +1475,10 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function attach(sessionId: string, terminalId: string) {
-    if (attachedTerminal === terminalId && detach) return;
+    if (attachedTerminal === terminalId && attachedSession === sessionId && detach) return;
     detach?.();
     attachedTerminal = terminalId;
+    attachedSession = sessionId;
     const tracker = tpsTrackers.get(sessionId);
     if (tracker) {
       tracker.lastLiveText = "";
@@ -1476,6 +1507,7 @@ export function createCcStore(remote: RemoteSession) {
     detach?.();
     detach = undefined;
     attachedTerminal = "";
+    attachedSession = "";
   }
 
   /** 终端已结束的会话：主机连着就按索引读末页（不推送），没连上时读本机缓存（`TV-D20`）；已有内容时保留列表仅补齐末尾增量。 */
@@ -1523,18 +1555,6 @@ export function createCcStore(remote: RemoteSession) {
     { immediate: true },
   );
 
-  // `/clear`、`/new` 换文件或 `agy` 首条消息生成真实 UUID 后：记下最新会话 id，之后读历史与续接都用它（§6.2）
-  watch(
-    () => [activeSessionId.value, activeConversation.value?.path] as const,
-    ([sessionId, path]) => {
-      const session = sessions.value.find(item => item.sessionId === sessionId);
-      const latest = extractTranscriptSessionId(path);
-      if (!session || !latest || latest === (session.lastSessionId ?? session.sessionId)) return;
-      session.lastSessionId = latest === session.sessionId ? undefined : latest;
-      void api.patchCcSession(session.sessionId, { lastSessionId: latest }).catch(() => undefined);
-    },
-  );
-
   // 标题跟随会话记录与远端标题索引（`ai-title` / `custom-title` / `agy` `conversation_summaries.db`，只回写本机索引，§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.meta.title] as const,
@@ -1552,10 +1572,13 @@ export function createCcStore(remote: RemoteSession) {
 
   // 终端跟踪器在后台同步到真实会话标题（屏幕顶分隔线或 JSONL）时，及时回写本机索引，使中栏顶栏、左栏与终端栏保持一致
   watch(
-    () => sessions.value.map(item => `${item.sessionId}:${terminalOf(item)?.title ?? ""}`).join("\n"),
+    () => sessions.value.map(item => `${item.sessionId}:${item.lastSessionId ?? ""}:${terminalOf(item)?.agentSessionId ?? ""}:${terminalOf(item)?.title ?? ""}`).join("\n"),
     () => {
       for (const item of sessions.value) {
-        const next = terminalOf(item)?.title?.trim();
+        const terminal = terminalOf(item);
+        // 终端里的 CLI 已换到别的会话、索引还没重读：这个标题属于新会话，不写进原条目
+        if (terminal?.agentSessionId && terminal.agentSessionId !== (item.lastSessionId ?? item.sessionId)) continue;
+        const next = terminal?.title?.trim();
         if (!next || isPlaceholderTitle(next) || next === item.title) continue;
         if (item.title && !isPlaceholderTitle(item.title) && (next.endsWith("…") || next.endsWith("..."))) continue;
         item.title = next;

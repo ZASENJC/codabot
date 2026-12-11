@@ -30,7 +30,7 @@
 
 ### 仓库组织与产品
 
-- **核心应用与外部服务边界**：本仓库按 `apps/desktop/{shell,web,mobile,updateServer}`（客户端外壳、统一前端、Android 移动端与本地更新服务）、`apps/lite/server`（线上 Web 后端）及独立边缘 Cloudflare Workers（`apps/relay`、`apps/site`、`apps/workspace`、`apps/news`、`apps/feedback`、`apps/telemetry`）组织。在线 OIDC 身份认证服务与 `/v1` 模型网关是独立外部服务，与本仓客户端、`apps/lite/server` 及 `apps/relay` 只经标准 HTTP / OIDC 接口交互。仓库内各应用互不穿透源码；云端 Bun 服务端的路由生成、响应格式、校验中间件与多语言复用 `@coda/server-kit`，前后端共享契约与工程清单放 `@coda/contracts`，跨端音乐目录与歌词服务放 `@coda/music-server`。
+- **核心应用与外部服务边界**：本仓库按 `apps/desktop/{shell,web,mobile,updateServer}`（客户端外壳、统一前端、Android 移动端与本地更新服务）、`apps/lite/server`（线上 Web 后端）及独立边缘 Cloudflare Workers（`apps/relay`、`apps/site`、`apps/workspace`、`apps/news`、`apps/feedback`、`apps/telemetry`）组织；顶层 `deploy/` 仅存放用户自部署标准基础设施模板（如 `deploy/selfHostedTurn/` 远程控制自建 coturn 模板），不含二进制产物、不入客户端安装包。在线 OIDC 身份认证服务与 `/v1` 模型网关是独立外部服务，与本仓客户端、`apps/lite/server` 及 `apps/relay` 只经标准 HTTP / OIDC 接口交互。仓库内各应用互不穿透源码；云端 Bun 服务端的路由生成、响应格式、校验中间件与多语言复用 `@coda/server-kit`，前后端共享契约与工程清单放 `@coda/contracts`，跨端音乐目录与歌词服务放 `@coda/music-server`。
 - **产品系列**（详见 [`docs/productFamily.md`](docs/productFamily.md)，新代码归属按该文档第 5 节确定）：
   - **组成**：**Coda Bot**（全平台个人 Agent，产品主体，不可关闭或删除）；**Coda Harness**（面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户；经 ACP 内核接入本机 DeepSeek Harness，旧 DSH 兼容层不恢复）；**Coda for Work**（工作台画布、工作管理与协作空间，仅桌面；画布协作先限定为单人跨设备，团队协作空间采用离线本地与自建 Cloudflare Worker `apps/workspace` 双形态）；**Coda for Science**（面向科研，仅桌面，在本仓库单独立项）；**Coda News**（面向 AI 编程间隙的科技/AI 资讯伴侣，N1 作为 Coda Bot 桌面内置模块，不进线上 Web、移动端与独立桌面 App）。
   - **产品 ID**：`bot`、`harness`、`work`、`science`、`news`，新代码、设置键、路由与签名包 `kind` 都用这组 ID（`cli` 只作终端程序发布产物的签名 `kind`；`news` 在 N1 为桌面内置模块，N2 补齐签名包 `kind: "news"`）。Work 前端包沿用 `@coda/workbench`、`kind: "workbench"` 与 `settings.workbench`，路由为 `/work`（首页）、`/workbench`（画布工作台）与 `/workspace`（协作空间）。
@@ -119,7 +119,7 @@
   - 工程文件夹始终留在桌面本机，不上传、不在云端保存副本；不得恢复云端工程副本、R2 工作区或另建云端工程存储。
   - 接力由独立中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web（Web 可随时独立下线）。Tauri 桌面登录后由 `coda_core::desktopAccount::RelayAgent` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），在内存中直接交本机路由转发。中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO `/api/auth/me` 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继；中继地址取自 SSO 公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）。
   - 浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。
-  - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销与归档）。离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
+  - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销、归档与 Notion 导入）。离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
   - 同一项目同一时刻只在一个客户端编辑（占用记录在 `coda_core::lease::Leases`，他端接管须用户确认）。
 - **模型请求**：只使用 `modelId`；旧的 `[providerId, modelId]` 只读第二项，`providerId` 与 `newApi` 仅作审计。在线任务统一以 SSO Access Token 调用 `/v1`，后台任务以刷新令牌续期；离线或自定义供应商模型由客户端 Rust 宿主（`coda_core::offlineProviders` 与 `coda_runtime::model`）按显式 `customProviderId` 路由。历史伙伴音乐任务只查不重发；伙伴专用的来源上传与作品引用不能用登录凭证冒充，继续不对新任务开放。音乐改编续写与分轨提取的直连来源统一经在线模型网关 `/v1/music/sources*`（`aud="codaGateway"`）上传。
 

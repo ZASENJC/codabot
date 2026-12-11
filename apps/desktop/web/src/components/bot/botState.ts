@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
 import type { BotPresetId } from "@coda/bot";
@@ -312,6 +312,57 @@ export function isBotRunning(bot: Pick<BotSummary, "file" | "running">): boolean
   if (liveBotSessions.get(bot.file)?.running) return true;
   return Boolean(liveBotActivityLabel(bot.file));
 }
+
+// 当前正在查看的 Coda 会话文件（桌面由 botMode 同步，手机由 mobileStage 同步；切走页面或停在新建页时为 undefined）。
+export const activeBotFile = ref<string>();
+const unreadBotFiles = ref<Set<string>>(new Set());
+
+export function setActiveBot(file: string | undefined) {
+  activeBotFile.value = file;
+  if (file) clearBotUnread(file);
+}
+
+// 未读基线：每张卡上次看过时的预览与修改时间。卡牌结束运行后预览与修改时间都比基线新了，才算有新回复；
+// 群聊成员与被别的 Coda 调用的成员卡也会显示运行中，但成员自己的会话没有新内容，不亮未读。
+const seenBots = new Map<string, { modified: string; preview: string }>();
+
+export function clearBotUnread(file: string) {
+  const bot = bots.value.find(item => item.file === file);
+  if (bot) seenBots.set(file, { modified: bot.modified, preview: bot.preview });
+  if (!unreadBotFiles.value.has(file)) return;
+  const next = new Set(unreadBotFiles.value);
+  next.delete(file);
+  unreadBotFiles.value = next;
+}
+
+export function isBotUnread(bot: Pick<BotSummary, "file" | "running">): boolean {
+  if (isBotRunning(bot)) return false;
+  return unreadBotFiles.value.has(bot.file);
+}
+
+watch(
+  () => bots.value.map(bot => ({ file: bot.file, running: isBotRunning(bot), modified: bot.modified, preview: bot.preview })),
+  list => {
+    const valid = new Set(list.map(item => item.file));
+    for (const file of seenBots.keys()) {
+      if (!valid.has(file)) seenBots.delete(file);
+    }
+    const next = new Set([...unreadBotFiles.value].filter(file => valid.has(file)));
+    for (const item of list) {
+      const seen = seenBots.get(item.file);
+      if (!seen || item.file === activeBotFile.value) {
+        seenBots.set(item.file, { modified: item.modified, preview: item.preview });
+      } else if (!item.running && item.preview && item.preview !== seen.preview && item.modified !== seen.modified) {
+        next.add(item.file);
+        seenBots.set(item.file, { modified: item.modified, preview: item.preview });
+      }
+    }
+    if (next.size !== unreadBotFiles.value.size || [...next].some(file => !unreadBotFiles.value.has(file))) {
+      unreadBotFiles.value = next;
+    }
+  },
+  { immediate: true },
+);
 
 // 头像表情跟着对话状态：默认平静，回复或被调用协作中沉思，刚回完（2 分钟内）微笑。睡觉表情已支持，暂不按空闲时长自动切换。
 export type BotMood = "calm" | "smile" | "think" | "sleep";

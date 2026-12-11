@@ -2,17 +2,34 @@
 //! 转圈行（动词、耗时、token 数）、正在生成的正文（TV0 实测 CC 会逐行画出，比会话记录早数秒）、运行中工具的输出尾部、
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
-use super::adapter::{dockTasks, isApprovalShortcutFooter, promptBox};
+use super::adapter::{Observation, dockTasks, isApprovalShortcutFooter, promptBox};
 use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, Event};
 use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
+use super::terminal::Terminal;
 use super::RemoteHub;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// 推送节流间隔。
 const throttle: Duration = Duration::from_millis(60);
+/// 多包 Ink 重绘突发期的短静默等待与单次合帧上限（兼顾流畅度与避开半帧撕裂）。
+const quietSettle: Duration = Duration::from_millis(35);
+const settleMax: Duration = Duration::from_millis(140);
+/// DEC 同步输出帧（`CSI ? 2026 h` … `l`）的安全等待上限。
+const syncUpdateMax: Duration = Duration::from_millis(250);
+/// 工作中遇半帧重绘（输入框一时未识别或瞬态误判对话框）时保持上一帧画面的宽限。
+const redrawGrace: Duration = Duration::from_millis(600);
+/// 工作中实时正文无明确收尾原因而骤然消失、或跳回同回合旧块时的抗闪宽限。
+const textDropGrace: Duration = Duration::from_millis(450);
+/// 工作中实时正文被 Ink 重绘瞬间截短或切到无关块时的抗闪宽限。
+const textShrinkGrace: Duration = Duration::from_millis(350);
+/// 同回合内已结束的正文指纹上限（防重绘瞬间回退暴露旧 `●` 段落）。
+const supersededCap: usize = 16;
 /// 没有画面变化时也隔这么久核对一次（状态从工作中回到空闲时清掉实时块）。
 const idleCheck: Duration = Duration::from_secs(1);
 /// 运行中工具最多带几行输出。
@@ -67,14 +84,147 @@ fn spinnerOf(adapter: Adapter, row: &str) -> Option<LiveSpinner> {
     Some(LiveSpinner { verb: verb.to_owned(), detail })
 }
 
-/// CC 在主屏打印的子代理 / 后台任务完成提示行（`● Background command "…" completed`、`● Agent "…" completed`），
-/// 不作为助手正文推到中栏实时块里，由固定任务条承载。
-fn isTaskBullet(text: &str) -> bool {
+/// CC 在主屏打印的子代理 / 后台任务完成提示行（`● Background command "…" completed`、`● Agent "…" completed`）、
+/// 带圆点的折叠工具活动行（如 `● Running 1 shell command…`）与 `agy` 的动作摘要行（`● Explored …`、`● Spawned …`），
+/// 不作为助手正文推到中栏实时块里。
+fn isNonProseBullet(adapter: Adapter, text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with("Background command ")
+    if t.starts_with("Background command ")
         || t.starts_with("Background task ")
         || t.starts_with("Local agent ")
         || (t.starts_with("Agent \"") && (t.contains(" completed") || t.contains(" failed") || t.contains(" stopped") || t.contains(" killed")))
+    {
+        return true;
+    }
+    if adapter == Adapter::ClaudeCode && isCollapsedActivityText(t) {
+        return true;
+    }
+    adapter == Adapter::Agy && (t.starts_with("Explored ") || t.starts_with("Spawned ") || t.starts_with("Thought for "))
+}
+
+/// 剥离行尾附带的 `(ctrl+o to expand)` 等快捷键附注。
+fn stripCtrlHint(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    if let Some(open) = trimmed.rfind(" (ctrl+")
+        && trimmed.ends_with(')')
+    {
+        return trimmed[..open].trim_end();
+    }
+    trimmed
+}
+
+/// Claude Code 2.1+ 在终端动态区打印的仅 UI 思考/步骤摘要块（`● ... · summary`）：
+/// 不会写入 JSONL 正文，不能当作助手回复推到中栏，否则会在中栏反复闪现后消失。
+fn isSummaryBullet(adapter: Adapter, lines: &[&str]) -> bool {
+    if adapter != Adapter::ClaudeCode {
+        return false;
+    }
+    let Some(last) = lines.iter().rev().map(|line| stripCtrlHint(line.trim())).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    let lower = last.to_ascii_lowercase();
+    let Some(beforeWord) = lower.strip_suffix("summary") else {
+        return false;
+    };
+    let beforeWord = beforeWord.trim_end();
+    let Some(beforeDot) = beforeWord.strip_suffix('·').or_else(|| beforeWord.strip_suffix('•')) else {
+        return false;
+    };
+    beforeDot.is_empty() || beforeDot.ends_with(char::is_whitespace)
+}
+
+/// 识别 Claude Code 的折叠工具活动短句（如 `Ran 3 shell commands`、`Read 1 file, listed 1 directory`、`Running 1 shell command…`）。
+const activityNouns: &[&str] = &[
+    "shell command", "shell commands", "bash command", "bash commands",
+    "background command", "background commands", "command", "commands",
+    "file", "files", "directory", "directories", "folder", "folders", "path", "paths",
+    "pattern", "patterns", "search", "searches", "query", "queries", "match", "matches",
+    "url", "urls", "page", "pages", "web search", "web searches", "fetch", "fetches",
+    "task", "tasks", "background task", "background tasks", "agent", "agents",
+    "local agent", "local agents", "subagent", "subagents", "tool", "tools",
+    "mcp tool", "mcp tools", "hook", "hooks", "script", "scripts",
+    "notebook", "notebooks", "resource", "resources", "edit", "edits",
+];
+
+const activityPastVerbs: &[&str] = &[
+    "ran", "read", "listed", "searched", "edited", "wrote", "created", "updated", "deleted",
+    "fetched", "explored", "checked", "used", "called", "killed", "stopped", "monitored",
+    "globbed", "grepped",
+];
+
+const activityActiveVerbs: &[&str] = &[
+    "running", "reading", "listing", "searching", "editing", "writing", "creating", "updating",
+    "deleting", "fetching", "exploring", "checking", "using", "calling", "waiting", "killing",
+    "stopping", "monitoring",
+];
+
+fn isActivityCountNoun(text: &str) -> bool {
+    let mut parts = text.splitn(2, char::is_whitespace);
+    let Some(count) = parts.next() else { return false };
+    let Some(rest) = parts.next().map(str::trim) else { return false };
+    !count.is_empty()
+        && count.len() <= 6
+        && count.bytes().all(|b| b.is_ascii_digit())
+        && count.parse::<u32>().ok().unwrap_or(0) > 0
+        && activityNouns.contains(&rest)
+}
+
+fn isActivityClause(clause: &str, first: bool, inProgress: bool) -> bool {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() || (first && !trimmed.chars().next().is_some_and(|c| c.is_ascii_uppercase())) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "searched the web" | "searching the web") {
+        return lower.starts_with("searched") || inProgress;
+    }
+    if inProgress && matches!(lower.as_str(), "searching" | "exploring" | "fetching") {
+        return true;
+    }
+    if !first && isActivityCountNoun(&lower) {
+        return true;
+    }
+    let mut parts = lower.splitn(2, char::is_whitespace);
+    let Some(verb) = parts.next() else { return false };
+    let Some(mut rest) = parts.next().map(str::trim) else { return false };
+    if !activityPastVerbs.contains(&verb) && !(inProgress && activityActiveVerbs.contains(&verb)) {
+        return false;
+    }
+    if let Some(after) = rest.strip_prefix("for ").or_else(|| rest.strip_prefix("in ")) {
+        rest = after.trim_start();
+    }
+    isActivityCountNoun(rest)
+}
+
+fn isCollapsedActivityText(joined: &str) -> bool {
+    let clean = stripTimer(stripCtrlHint(joined.trim()));
+    let (body, inProgress) = if let Some(s) = clean.strip_suffix('…') {
+        (s.trim_end(), true)
+    } else if let Some(s) = clean.strip_suffix("...") {
+        (s.trim_end(), true)
+    } else {
+        (clean, false)
+    };
+    if body.is_empty() || body.ends_with(['.', '!', '?', '。', '！', '？', ':', '：']) {
+        return false;
+    }
+    let clauses: Vec<&str> = body.split(", ").collect();
+    if clauses.is_empty() || clauses.len() > 6 {
+        return false;
+    }
+    clauses.iter().enumerate().all(|(idx, clause)| isActivityClause(clause, idx == 0, inProgress))
+}
+
+/// 判断一段缩进 2 格的独立短段落是否为 Claude Code 折叠工具活动行（运行中或已完成）。
+fn isCollapsedActivityParagraph(adapter: Adapter, lines: &[&str]) -> bool {
+    if adapter != Adapter::ClaudeCode || lines.is_empty() || lines.len() > 3 {
+        return false;
+    }
+    if !lines.iter().all(|l| l.starts_with("  ") && !l.starts_with("   ") && hookOf(l).is_none()) {
+        return false;
+    }
+    let joined = lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    isCollapsedActivityText(&joined)
 }
 
 fn textStart(row: &str) -> Option<&str> {
@@ -86,10 +236,14 @@ fn textStart(row: &str) -> Option<&str> {
     rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\u{a0}'))
 }
 
-/// `⎿` / `└` 行（工具输出、排队与提示）：两格缩进后的 `⎿` 或 `└`。
+/// `⎿` / `└` 行（工具输出、排队与提示）：两格缩进后的 `⎿` 或 `└`（后跟空白或行尾），不误伤正文里的树形目录 `└─`。
 fn hookOf(row: &str) -> Option<&str> {
-    let trimmed = row.strip_prefix("  ")?.trim_start();
-    trimmed.strip_prefix('⎿').or_else(|| trimmed.strip_prefix('└')).map(str::trim)
+    let rest = row.strip_prefix("  ")?;
+    let after = rest.strip_prefix('⎿').or_else(|| rest.strip_prefix('└'))?;
+    if !after.is_empty() && !after.starts_with([' ', '\u{a0}']) {
+        return None;
+    }
+    Some(after.trim())
 }
 
 /// CLI 的使用提示（`⎿  Tip: …`、`└ Tip: …`）。
@@ -130,33 +284,163 @@ fn stripTimer(text: &str) -> &str {
     t
 }
 
-/// 把 CLI 按宽度折行的段落接回：上一行写满（接近终端宽度）就与下一行接成一段，空行是分段。
+/// 将终端 Markdown 渲染器使用的 Unicode 列表项目符号（`•` / `◦` / `▪` 等）还原为标准 `- `，
+/// 避免流式预览阶段被当成普通段落、等会话记录落盘后再跳变成列表。
+fn normalizeTerminalBullet(line: &str) -> Cow<'_, str> {
+    let trimmed = line.trim_start_matches(' ');
+    let indentLen = line.len() - trimmed.len();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Cow::Borrowed(line);
+    };
+    if matches!(first, '•' | '◦' | '▪' | '▫' | '‣' | '⁃')
+        && let Some(ws) = chars.next()
+        && matches!(ws, ' ' | '\u{a0}')
+    {
+        return Cow::Owned(format!("{}- {}", &line[..indentLen], chars.as_str()));
+    }
+    Cow::Borrowed(line)
+}
+
+fn fenceDelimiter(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let first = trimmed.chars().next()?;
+    if !matches!(first, '`' | '~') {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    (count >= 3).then_some((first, count))
+}
+
+fn isMarkdownHr(trimmed: &str) -> bool {
+    if isRule(trimmed) {
+        return true;
+    }
+    for ch in ['-', '*', '_'] {
+        let count = trimmed.chars().filter(|&c| c == ch).count();
+        if count >= 3 && trimmed.chars().all(|c| c == ch || c == ' ') {
+            return true;
+        }
+    }
+    false
+}
+
+fn isOrderedListLine(trimmed: &str) -> bool {
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 4 {
+        return false;
+    }
+    let mut after = trimmed[digits..].chars();
+    matches!(after.next(), Some('.' | ')')) && matches!(after.next(), Some(' ' | '\u{a0}'))
+}
+
+fn isHeadingLine(trimmed: &str) -> bool {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    hashes > 0 && hashes <= 6 && trimmed[hashes..].starts_with([' ', '\u{a0}'])
+}
+
+fn isTableOrBoxLine(trimmed: &str) -> bool {
+    trimmed.starts_with(['|', '┌', '├', '└', '│', '╭', '╰'])
+}
+
+/// 独立结构行（列表项、标题、引用、表格、分隔线、代码块围栏）：无论上一行多宽都绝不粘到上一行末尾。
+fn startsStructuredLine(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if fenceDelimiter(trimmed).is_some() || isMarkdownHr(trimmed) || isHeadingLine(trimmed) || isTableOrBoxLine(trimmed) || isOrderedListLine(trimmed) {
+        return true;
+    }
+    if trimmed == ">" || trimmed.starts_with("> ") || trimmed.starts_with(">\u{a0}") {
+        return true;
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else { return false };
+    matches!(first, '-' | '*' | '+' | '•' | '◦' | '▪' | '▫' | '‣' | '⁃' | '☐' | '☑' | '☒')
+        && matches!(chars.next(), Some(' ' | '\u{a0}'))
+}
+
+/// 本身构成完整结构块的行（标题、表格、分隔线、代码围栏）：其后一行绝不向上拼接。
+fn isStandaloneStructuredLine(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    fenceDelimiter(trimmed).is_some() || isMarkdownHr(trimmed) || isHeadingLine(trimmed) || isTableOrBoxLine(trimmed)
+}
+
+/// 把 CLI 按宽度折行的段落接回：保护列表、标题、表格、引用与代码块围栏不被误合并，
+/// 续行拼接时剥离悬挂缩进空格，并在长词（如文件路径、网址）因超出终端宽度而提前折行时准确接回。
 fn unwrap(lines: &[&str], cols: usize) -> String {
     let full = cols.saturating_sub(14).max(20);
+    let wrapLimit = cols.saturating_sub(2).max(20);
     let mut out = String::new();
     let mut prevWidth = 0usize;
+    let mut prevStandalone = false;
     let mut blank = false;
+    let mut inFence: Option<(char, usize)> = None;
+
     for (i, line) in lines.iter().enumerate() {
         let body = line.trim_end();
+        if let Some((fenceCh, fenceLen)) = inFence {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(body);
+            let trimmed = body.trim();
+            if trimmed.len() >= fenceLen && trimmed.chars().all(|c| c == fenceCh) {
+                inFence = None;
+                prevStandalone = true;
+            }
+            blank = false;
+            prevWidth = width(body) + 2;
+            continue;
+        }
         if body.trim().is_empty() {
             blank = true;
             continue;
         }
+        let norm = normalizeTerminalBullet(body);
+        if let Some(delim) = fenceDelimiter(&norm) {
+            if i > 0 && !out.is_empty() {
+                out.push_str(if blank { "\n\n" } else { "\n" });
+            }
+            out.push_str(&norm);
+            inFence = Some(delim);
+            blank = false;
+            prevWidth = width(body) + 2;
+            prevStandalone = true;
+            continue;
+        }
+        let structured = startsStructuredLine(&norm);
         if i > 0 && !out.is_empty() {
             if blank {
                 out.push_str("\n\n");
-            } else if prevWidth + 2 >= full {
-                let joinTight = out.chars().last().is_some_and(isWide) || body.chars().next().is_some_and(isWide);
-                if !joinTight {
-                    out.push(' ');
+                out.push_str(&norm);
+            } else if !structured && !prevStandalone {
+                let cont = norm.trim_start();
+                let firstWord = cont.split_whitespace().next().unwrap_or("");
+                let overflowed = !firstWord.is_empty()
+                    && !out.ends_with([':', '：'])
+                    && prevWidth + 1 + width(firstWord) > wrapLimit;
+                if prevWidth + 2 >= full || overflowed {
+                    let joinTight = out.chars().last().is_some_and(isWide) || cont.chars().next().is_some_and(isWide);
+                    if !joinTight {
+                        out.push(' ');
+                    }
+                    out.push_str(cont);
+                } else {
+                    out.push('\n');
+                    out.push_str(&norm);
                 }
             } else {
                 out.push('\n');
+                out.push_str(&norm);
             }
+        } else {
+            out.push_str(&norm);
         }
         blank = false;
-        out.push_str(body);
         prevWidth = width(body) + 2;
+        prevStandalone = isStandaloneStructuredLine(&norm);
     }
     out
 }
@@ -169,22 +453,52 @@ fn clipTail(text: String) -> String {
     while !text.is_char_boundary(cut) {
         cut += 1;
     }
+    if let Some(nl) = text[cut..].find('\n')
+        && nl < 256
+    {
+        cut += nl + 1;
+    }
     format!("…{}", &text[cut..])
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExtractOutcome {
+    view: Option<LiveView>,
+    /// 正文来自「`●` 已滚出屏顶」的续行回退：供跨帧拼接滚出部分，保持列表/长回复头部不丢失。
+    scrolledTop: bool,
+    /// 当前回合最后一个 `●` 块已因工具、折叠活动行或回合结束行收尾，可立即清掉上一帧实时正文。
+    endedText: bool,
+    /// 当前回合首条用户提示行哈希，用于检测新回合重置抗闪记忆。
+    turnKey: Option<u64>,
+}
+
+fn hashStr(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// 解析一屏（`contents` 为按行拼接的屏幕文字）；不是 Claude Code / Antigravity 或找不到输入框返回 `None`。
 /// 只取当前回合（最后一条非排队的用户提示行之后）里最后一个进行中的块：正在生成的正文或运行中的工具。
+#[cfg(test)]
 pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<LiveView> {
+    extractDetailed(adapter, contents, cols).view
+}
+
+fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcome {
     if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
-        return None;
+        return ExtractOutcome::default();
     }
     let rows: Vec<&str> = contents.split('\n').collect();
-    let top = promptBox(adapter, &rows)?.top;
+    let Some(top) = promptBox(adapter, &rows).map(|b| b.top) else {
+        return ExtractOutcome::default();
+    };
     let region = &rows[..top];
 
     // 自下而上：先收排队中的消息，遇到第一条非排队的用户提示行即当前回合开头
     let mut queued: Vec<(usize, usize, String)> = Vec::new();
     let mut start = 0usize;
+    let mut turnKey = None;
     let mut i = region.len();
     while i > 0 {
         i -= 1;
@@ -199,6 +513,7 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
             queued.push((i, end + 1, lines.join("\n")));
             continue;
         }
+        turnKey = Some(hashStr(&lines.join("\n")));
         start = end;
         break;
     }
@@ -210,19 +525,29 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
     // 转圈行之下是它自己的附注（`⎿  Tip: …` / `└ Tip: …` 提示、待办摘要、分隔线），不是会话内容：从转圈行起到输入框之间一概不取
     let mut spinner = None;
     let mut body: Vec<(usize, &str)> = Vec::new();
+    let mut inTip = false;
     for (row, line) in turn {
         if spinner.is_some() {
             continue;
         }
         if let Some(found) = spinnerOf(adapter, line) {
             spinner = Some(found);
+            inTip = false;
             continue;
         }
         if adapter == Adapter::Agy && line.chars().next().is_some_and(isBrailleSpinner) {
+            inTip = false;
             continue;
         }
         if hookOf(line).is_some_and(isTip) {
+            inTip = true;
             continue;
+        }
+        if inTip {
+            if line.starts_with("    ") && !line.trim().is_empty() && textStart(line).is_none() && hookOf(line).is_none() {
+                continue;
+            }
+            inTip = false;
         }
         body.push((row, line));
     }
@@ -230,30 +555,73 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
         body.pop();
     }
 
-    // 最后一个块：`●` 起头的正文，或 `⎿` 行（其上一行为工具说明）开始的工具
+    // 最后一个块：`●` 起头的正文，或 `⎿` 行（其上一行为工具说明）开始的工具；
+    // 独立的 Claude Code 折叠工具活动段落（如 `Running 1 shell command…`、`Ran 3 shell commands`、`Read 1 file, listed 1 directory`）
+    // 与回合结束行（`✻ …`）都表示上一块正文已收尾。
     enum Block {
         Text(usize),
         Tool(usize, usize),
     }
     let mut last: Option<Block> = None;
-    for (index, (_, line)) in body.iter().enumerate() {
+    let mut endedText = false;
+    let mut idx = 0usize;
+    while idx < body.len() {
+        let (_, line) = body[idx];
         if let Some(started) = textStart(line) {
-            last = if isTaskBullet(started) { None } else { Some(Block::Text(index)) };
-        } else if hookOf(line).is_some() {
-            let header = index.checked_sub(1).filter(|h| !body[*h].1.trim().is_empty() && hookOf(body[*h].1).is_none());
+            if isNonProseBullet(adapter, started) {
+                last = None;
+                endedText = true;
+            } else {
+                last = Some(Block::Text(idx));
+                endedText = false;
+            }
+            idx += 1;
+            continue;
+        }
+        if hookOf(line).is_some() {
+            let header = idx.checked_sub(1).filter(|h| !body[*h].1.trim().is_empty() && hookOf(body[*h].1).is_none());
             match (&last, header) {
                 (Some(Block::Tool(_, _)), _) if header.is_none() => {}
-                (_, Some(h)) => last = Some(Block::Tool(h, index)),
-                (_, None) => last = Some(Block::Tool(index, index)),
+                (_, Some(h)) => last = Some(Block::Tool(h, idx)),
+                (_, None) => last = Some(Block::Tool(idx, idx)),
             }
-        } else if line.trim_start().starts_with('✻') {
+            endedText = true;
+            idx += 1;
+            continue;
+        }
+        if line.trim_start().starts_with('✻') {
             // 回合结束行（`✻ Crunched for 6s · done`）之后没有进行中的块
             last = None;
+            endedText = true;
+            idx += 1;
+            continue;
         }
+        // 独立段落（位于开头或紧跟空行）若整体为 CC 折叠工具活动行，则不并入上文，并标记上文已收尾
+        let afterBreak = idx == 0 || body[idx - 1].1.trim().is_empty();
+        if afterBreak && !line.trim().is_empty() {
+            let mut end = idx + 1;
+            while end < body.len()
+                && !body[end].1.trim().is_empty()
+                && textStart(body[end].1).is_none()
+                && hookOf(body[end].1).is_none()
+                && !body[end].1.trim_start().starts_with('✻')
+            {
+                end += 1;
+            }
+            let para: Vec<&str> = body[idx..end].iter().map(|(_, l)| *l).collect();
+            if isCollapsedActivityParagraph(adapter, &para) {
+                last = None;
+                endedText = true;
+                idx = end;
+                continue;
+            }
+        }
+        idx += 1;
     }
 
     let mut text = None;
     let mut tool = None;
+    let mut scrolledTop = false;
     match last {
         Some(Block::Text(index)) => {
             let lines: Vec<&str> = body[index..]
@@ -261,8 +629,12 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
                 .enumerate()
                 .map(|(k, (_, line))| if k == 0 { textStart(line).unwrap_or(line) } else { line.strip_prefix("  ").unwrap_or(line) })
                 .collect();
-            let joined = unwrap(&lines, cols as usize);
-            text = (!joined.trim().is_empty()).then(|| clipTail(joined));
+            if isSummaryBullet(adapter, &lines) {
+                endedText = true;
+            } else {
+                let joined = unwrap(&lines, cols as usize);
+                text = (!joined.trim().is_empty()).then(|| clipTail(joined));
+            }
         }
         Some(Block::Tool(header, hook)) => {
             let title = if header < hook { stripTimer(body[header].1.trim()).to_owned() } else { String::new() };
@@ -277,17 +649,24 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
             let skip = lines.len().saturating_sub(toolLinesMax);
             tool = Some(LiveTool { title, lines: lines.split_off(skip) });
         }
-        None if start == 0 && !body.is_empty() && body.iter().all(|(_, l)| l.trim().is_empty() || l.starts_with("  ")) => {
-            // 回合开头与 `●` 都已滚出屏幕（长回复）：整屏都是正文续行
+        None if !endedText && start == 0 && !body.is_empty() && body.iter().all(|(_, l)| l.trim().is_empty() || l.starts_with("  ")) => {
+            // 回合开头与 `●` 都已滚出屏幕（长回复 / 长列表）：整屏都是正文续行
             let lines: Vec<&str> = body.iter().map(|(_, line)| line.strip_prefix("  ").unwrap_or(line)).collect();
-            let joined = unwrap(&lines, cols as usize);
-            text = (!joined.trim().is_empty()).then(|| clipTail(joined));
+            if isSummaryBullet(adapter, &lines) {
+                endedText = true;
+            } else {
+                let joined = unwrap(&lines, cols as usize);
+                if !joined.trim().is_empty() {
+                    text = Some(clipTail(joined));
+                    scrolledTop = true;
+                }
+            }
         }
         None => {}
     }
 
     let view = LiveView { spinner, text, tool, queued: queued.into_iter().map(|(_, _, text)| text).collect(), ..LiveView::default() };
-    (view != LiveView::default()).then_some(view)
+    ExtractOutcome { view: (view != LiveView::default()).then_some(view), scrolledTop, endedText, turnKey }
 }
 
 fn isRule(line: &str) -> bool {
@@ -600,27 +979,407 @@ pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
     Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker, effortLevels, actions: Vec::new() })
 }
 
-/// 中栏订阅期间的实时层推送：画面变化后节流读屏，内容变了才发；空闲或不是 CC 时发 `null` 清掉。
+/// 文本前段指纹（忽略空白与常见符号），用于识别同回合内已被新块或工具取代的旧 `●` 段落。
+fn textFingerprint(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '`' | '*' | '_' | '#' | '>' | '~' | '|' | '[' | ']' | '(' | ')' | '-' | '•'))
+        .take(48)
+        .collect()
+}
+
+/// 比较两段实时正文是否属于同一块内容，返回公共前缀字节数与较小长度。
+fn commonPrefixChars(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
+}
+
+fn isClippedContinuation(prev: &str, next: &str) -> bool {
+    let Some(rest) = next.strip_prefix('…') else {
+        return false;
+    };
+    let anchor: String = rest.chars().take(64).collect();
+    anchor.trim().chars().count() >= 16 && prev.contains(anchor.as_str())
+}
+
+fn isSameTextBlock(prev: &str, next: &str) -> bool {
+    if prev == next || next.starts_with(prev) || prev.starts_with(next) {
+        return true;
+    }
+    if isClippedContinuation(prev, next) {
+        return true;
+    }
+    let fpPrev = textFingerprint(prev);
+    let fpNext = textFingerprint(next);
+    if fpPrev.is_empty() || fpNext.is_empty() {
+        return false;
+    }
+    if fpNext.starts_with(&fpPrev) || fpPrev.starts_with(&fpNext) {
+        return true;
+    }
+    let minChars = fpPrev.chars().count().min(fpNext.chars().count());
+    minChars >= 8 && commonPrefixChars(&fpPrev, &fpNext) * 10 >= minChars * 7
+}
+
+/// 长回复 / 长列表滚出终端顶部时，用上一帧已采集的前文与本帧可见尾部按重叠行拼接，
+/// 避免顶部逐行消失导致中栏来回跳动与 Markdown 整块重解析。
+fn stitchScrolled(prev: &str, next: &str) -> Option<String> {
+    let prevLines: Vec<&str> = prev.split('\n').collect();
+    let nextLines: Vec<&str> = next.split('\n').collect();
+    let firstNonEmpty = nextLines.iter().position(|l| !l.trim().is_empty())?;
+    let nextSlice = &nextLines[firstNonEmpty..];
+    if nextSlice.is_empty() {
+        return None;
+    }
+    let searchStart = prevLines.len().saturating_sub(120);
+    let maxWindow = nextSlice.len().min(3);
+    for win in (1..=maxWindow).rev() {
+        let needle = &nextSlice[..win];
+        if win == 1 && needle[0].trim().chars().count() < 4 {
+            continue;
+        }
+        for i in (searchStart..prevLines.len()).rev() {
+            if win == 1 {
+                let atPrevEnd = i + 1 == prevLines.len();
+                let splitPrevEnd = nextSlice.len() >= 2
+                    && i + 2 == prevLines.len()
+                    && !prevLines[i + 1].trim().is_empty()
+                    && nextSlice[1].starts_with(prevLines[i + 1]);
+                if !atPrevEnd && !splitPrevEnd {
+                    continue;
+                }
+            }
+            if i + win <= prevLines.len() && &prevLines[i..i + win] == needle {
+                let mut combined = Vec::with_capacity(i + nextSlice.len());
+                combined.extend_from_slice(&prevLines[..i]);
+                combined.extend_from_slice(nextSlice);
+                let joined = combined.join("\n");
+                if joined.len() < prev.len() {
+                    continue;
+                }
+                return Some(clipTail(joined));
+            }
+        }
+    }
+    // 顶部段落被截半滚出：`nextSlice[0]` 是上一帧某一段落行的后缀，后续行与之后对齐
+    if nextSlice.len() >= 2 && nextSlice[0].trim().chars().count() >= 4 {
+        let tailWin = (nextSlice.len() - 1).min(2);
+        let tailNeedle = &nextSlice[1..1 + tailWin];
+        for i in (searchStart..prevLines.len()).rev() {
+            if prevLines[i].ends_with(nextSlice[0].trim_start())
+                && i + 1 + tailWin <= prevLines.len()
+                && &prevLines[i + 1..i + 1 + tailWin] == tailNeedle
+            {
+                let mut combined = Vec::with_capacity(i + nextSlice.len());
+                combined.extend_from_slice(&prevLines[..=i]);
+                combined.extend_from_slice(&nextSlice[1..]);
+                let joined = combined.join("\n");
+                if joined.len() < prev.len() {
+                    continue;
+                }
+                return Some(clipTail(joined));
+            }
+        }
+    }
+    None
+}
+
+fn isTextSuperseded(superseded: &VecDeque<String>, text: &str) -> bool {
+    let fp = textFingerprint(text);
+    if fp.chars().count() < 6 {
+        return false;
+    }
+    superseded.iter().any(|old| {
+        old == &fp
+            || (old.chars().count() >= 12 && (fp.starts_with(old.as_str()) || old.starts_with(fp.as_str())))
+    })
+}
+
+fn rememberSuperseded(superseded: &mut VecDeque<String>, text: &str) {
+    let fp = textFingerprint(text);
+    if fp.chars().count() < 6 || superseded.iter().any(|old| old == &fp) {
+        return;
+    }
+    if superseded.len() >= supersededCap {
+        superseded.pop_front();
+    }
+    superseded.push_back(fp);
+}
+
+#[derive(Clone, Debug)]
+enum PendingTextChange {
+    Drop,
+    Shrink,
+    Replace(String),
+}
+
+impl PendingTextChange {
+    fn sameKind(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Drop, Self::Drop) | (Self::Shrink, Self::Shrink) => true,
+            (Self::Replace(a), Self::Replace(b)) => isSameTextBlock(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// 跨帧实时层抗闪稳定器：
+/// - 工作中遇半帧重绘（输入框一时未识别或瞬态误判对话框）保持上一帧视图，直至宽限到期或状态离开 `Working`；
+/// - 长回复 / 长列表滚出终端顶部时按重叠行拼接，保持中栏文本单调增长；
+/// - 实时正文无明确收尾原因而骤然消失、大幅截短或跳回同回合旧 `●` 段落时短暂保持上一帧正文，避免 Ink 重绘导致中栏来回闪烁。
+#[derive(Default)]
+struct LiveStabilizer {
+    lastWorking: Option<LiveView>,
+    unrecognizedSince: Option<Instant>,
+    stableText: Option<String>,
+    pending: Option<(PendingTextChange, Instant)>,
+    superseded: VecDeque<String>,
+    turnKey: Option<u64>,
+}
+
+impl LiveStabilizer {
+    fn resetWorking(&mut self) {
+        self.lastWorking = None;
+        self.unrecognizedSince = None;
+        self.stableText = None;
+        self.pending = None;
+        self.superseded.clear();
+        self.turnKey = None;
+    }
+
+    fn holdPending(&mut self, change: PendingTextChange, grace: Duration, now: Instant) -> Option<Duration> {
+        match &self.pending {
+            Some((prev, since)) if prev.sameKind(&change) => {
+                let elapsed = now.saturating_duration_since(*since);
+                if elapsed >= grace {
+                    self.pending = None;
+                    None
+                } else {
+                    Some(grace - elapsed)
+                }
+            }
+            _ => {
+                self.pending = Some((change, now));
+                Some(grace)
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        agentState: AgentState,
+        adapter: Adapter,
+        contents: &str,
+        cols: u16,
+        obs: &Observation,
+        now: Instant,
+    ) -> (Option<LiveView>, Option<Duration>) {
+        if agentState != AgentState::Working {
+            self.resetWorking();
+            let mut live = match agentState {
+                AgentState::AwaitingHuman => obs.dialog.clone().and_then(dialogViewFrom).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
+                _ => None,
+            };
+            attachScreenMeta(adapter, contents, obs, &mut live);
+            return (live, None);
+        }
+
+        if !obs.recognized || obs.dialog.is_some() {
+            if let Some(prev) = &self.lastWorking {
+                let since = *self.unrecognizedSince.get_or_insert(now);
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed < redrawGrace {
+                    return (Some(prev.clone()), Some(redrawGrace - elapsed));
+                }
+            }
+            self.resetWorking();
+            let mut live = None;
+            attachScreenMeta(adapter, contents, obs, &mut live);
+            return (live, None);
+        }
+
+        self.unrecognizedSince = None;
+        let extracted = extractDetailed(adapter, contents, cols);
+        if extracted.turnKey.is_some() && extracted.turnKey != self.turnKey {
+            self.stableText = None;
+            self.pending = None;
+            self.superseded.clear();
+            self.turnKey = extracted.turnKey;
+        }
+
+        let mut live = extracted.view;
+        let mut recheck: Option<Duration> = None;
+        let hasTool = live.as_ref().and_then(|v| v.tool.as_ref()).is_some();
+
+        if extracted.endedText || hasTool {
+            if let Some(old) = self.stableText.take() {
+                rememberSuperseded(&mut self.superseded, &old);
+            }
+            self.pending = None;
+        } else if let Some(rawText) = live.as_ref().and_then(|v| v.text.clone()) {
+            match self.stableText.clone() {
+                None => {
+                    if isTextSuperseded(&self.superseded, &rawText) {
+                        if let Some(left) = self.holdPending(PendingTextChange::Replace(rawText.clone()), textDropGrace, now) {
+                            if let Some(slot) = live.as_mut() {
+                                slot.text = None;
+                            }
+                            recheck = Some(left);
+                        } else {
+                            self.stableText = Some(rawText);
+                        }
+                    } else {
+                        self.stableText = Some(rawText);
+                        self.pending = None;
+                    }
+                }
+                Some(prev) => {
+                    let (candidate, stitched) = if extracted.scrolledTop {
+                        match stitchScrolled(&prev, &rawText) {
+                            Some(s) => (s, true),
+                            None => (rawText, false),
+                        }
+                    } else {
+                        (rawText, false)
+                    };
+                    let clippedGrowth = isClippedContinuation(&prev, &candidate);
+                    let sameBlock = stitched || clippedGrowth || isSameTextBlock(&prev, &candidate);
+                    let minorShrink = prev.len().saturating_sub(candidate.len()) <= 4;
+                    if sameBlock && (stitched || clippedGrowth || candidate.len() >= prev.len() || minorShrink) {
+                        self.stableText = Some(candidate.clone());
+                        self.pending = None;
+                        if let Some(slot) = live.as_mut() {
+                            slot.text = Some(candidate);
+                        }
+                    } else {
+                        let (kind, grace) = if sameBlock {
+                            (PendingTextChange::Shrink, textShrinkGrace)
+                        } else {
+                            let wait = if isTextSuperseded(&self.superseded, &candidate) { textDropGrace } else { textShrinkGrace };
+                            (PendingTextChange::Replace(candidate.clone()), wait)
+                        };
+                        if let Some(left) = self.holdPending(kind, grace, now) {
+                            if let Some(slot) = live.as_mut() {
+                                slot.text = Some(prev);
+                            }
+                            recheck = Some(left);
+                        } else {
+                            if !sameBlock {
+                                rememberSuperseded(&mut self.superseded, &prev);
+                            }
+                            self.stableText = Some(candidate.clone());
+                            if let Some(slot) = live.as_mut() {
+                                slot.text = Some(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(prev) = self.stableText.clone() {
+            if let Some(left) = self.holdPending(PendingTextChange::Drop, textDropGrace, now) {
+                live.get_or_insert_with(LiveView::default).text = Some(prev);
+                recheck = Some(left);
+            } else {
+                rememberSuperseded(&mut self.superseded, &prev);
+                self.stableText = None;
+            }
+        }
+
+        if live.as_ref().is_some_and(|v| *v == LiveView::default()) {
+            live = None;
+        }
+        attachScreenMeta(adapter, contents, obs, &mut live);
+        self.lastWorking = live.clone();
+        (live, recheck)
+    }
+}
+
+fn attachScreenMeta(adapter: Adapter, contents: &str, obs: &Observation, live: &mut Option<LiveView>) {
+    if let Some(mode) = footerMode(adapter, contents) {
+        live.get_or_insert_with(LiveView::default).mode = Some(mode.to_owned());
+    }
+    let (model, effort) = footerModelEffort(adapter, contents);
+    if model.is_some() || effort.is_some() {
+        let slot = live.get_or_insert_with(LiveView::default);
+        slot.model = model;
+        slot.effort = effort;
+    }
+    let background = footerBackground(adapter, contents);
+    if !background.is_empty() {
+        live.get_or_insert_with(LiveView::default).background = background;
+    }
+    let rows: Vec<&str> = contents.split('\n').collect();
+    let tasks = dockTasks(adapter, &rows);
+    if !tasks.is_empty() {
+        live.get_or_insert_with(LiveView::default).tasks = tasks;
+    }
+    if obs.view.state == AgentState::Idle
+        && let Some(suggestion) = obs.prompt.as_ref().and_then(|p| p.suggestion.clone())
+    {
+        live.get_or_insert_with(LiveView::default).suggestion = Some(suggestion);
+    }
+}
+
+/// 等画面节流并短暂合帧：单包输出保持 60 ms 延迟，多包 Ink 重绘或 DEC 同步输出帧（`?2026h`…`l`）等待本帧收尾（至多 `settleMax`）。
+async fn settleFrame(
+    term: &Terminal,
+    frames: &mut tokio::sync::watch::Receiver<u64>,
+    agentTicks: &mut tokio::sync::watch::Receiver<u64>,
+) {
+    let deadline = Instant::now() + settleMax;
+    tokio::time::sleep(throttle).await;
+    loop {
+        if Instant::now() >= deadline {
+            return;
+        }
+        if agentTicks.has_changed().unwrap_or(false) {
+            let _ = agentTicks.borrow_and_update();
+            return;
+        }
+        if frames.has_changed().unwrap_or(false) {
+            let _ = frames.borrow_and_update();
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = quietSettle.min(left);
+            let _ = tokio::time::timeout(wait, frames.changed()).await;
+            continue;
+        }
+        if term.inSyncUpdate(syncUpdateMax) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = quietSettle.min(left);
+            match tokio::time::timeout(wait, frames.changed()).await {
+                Ok(Ok(())) => continue,
+                _ => return,
+            }
+        }
+        return;
+    }
+}
+
+/// 中栏订阅期间的实时层推送：画面变化后节流合帧读屏，经抗闪稳定器过滤半帧与旧块跳变，内容变了才发；空闲或不是 CC 时发 `null` 清掉。
 pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
     let Some(term) = hub.terminals.find(terminalId) else { return };
     let mut frames = term.frameWatch();
     let mut agentTicks = term.ctx().watch();
+    let mut stabilizer = LiveStabilizer::default();
     let mut last: Option<LiveView> = None;
     let mut sent = false;
     let mut first = true;
     let mut unwantedSince: Option<Instant> = None;
+    let mut recheck: Option<Duration> = None;
     loop {
         if first {
             first = false;
         } else {
-            let _ = tokio::time::timeout(idleCheck, async {
+            let wait = recheck.take().map_or(idleCheck, |d| d.min(idleCheck));
+            let mut stateChanged = false;
+            let woke = tokio::time::timeout(wait, async {
                 tokio::select! {
                     _ = frames.changed() => {}
-                    _ = agentTicks.changed() => {}
+                    _ = agentTicks.changed() => { stateChanged = true; }
                 }
             })
             .await;
-            tokio::time::sleep(throttle).await;
+            if woke.is_ok() && !stateChanged {
+                settleFrame(&term, &mut frames, &mut agentTicks).await;
+            }
         }
         if hub.terminals.find(terminalId).is_none() {
             return;
@@ -641,37 +1400,13 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         if term.inTmuxScrollback() {
             continue;
         }
+        let _ = frames.borrow_and_update();
+        let _ = agentTicks.borrow_and_update();
         let agent = term.agentView();
         let (screen, obs) = term.observeScreen(agent.adapter);
         // 不看 `alternateScreen`：受管 tmux 客户端本身就画在备用屏上
-        let mut live = match agent.state {
-            AgentState::Working if obs.dialog.is_none() => extract(agent.adapter, &screen.contents, screen.cols),
-            AgentState::AwaitingHuman => obs.dialog.and_then(dialogViewFrom).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
-            _ => None,
-        };
-        if let Some(mode) = footerMode(agent.adapter, &screen.contents) {
-            live.get_or_insert_with(LiveView::default).mode = Some(mode.to_owned());
-        }
-        let (model, effort) = footerModelEffort(agent.adapter, &screen.contents);
-        if model.is_some() || effort.is_some() {
-            let slot = live.get_or_insert_with(LiveView::default);
-            slot.model = model;
-            slot.effort = effort;
-        }
-        let background = footerBackground(agent.adapter, &screen.contents);
-        if !background.is_empty() {
-            live.get_or_insert_with(LiveView::default).background = background;
-        }
-        let rows: Vec<&str> = screen.contents.split('\n').collect();
-        let tasks = dockTasks(agent.adapter, &rows);
-        if !tasks.is_empty() {
-            live.get_or_insert_with(LiveView::default).tasks = tasks;
-        }
-        if obs.view.state == AgentState::Idle
-            && let Some(suggestion) = obs.prompt.and_then(|p| p.suggestion)
-        {
-            live.get_or_insert_with(LiveView::default).suggestion = Some(suggestion);
-        }
+        let (live, nextRecheck) = stabilizer.apply(agent.state, agent.adapter, &screen.contents, screen.cols, &obs, Instant::now());
+        recheck = nextRecheck;
         if sent && live == last {
             continue;
         }
@@ -830,5 +1565,196 @@ mod tests {
         assert_eq!(unwrap(&lines, 110), format!("{first}文续行"));
         assert_eq!(stripTimer("Printing lines · 3s"), "Printing lines");
         assert_eq!(stripTimer("$ for i (3s · 3 lines)"), "$ for i");
+    }
+
+    fn ccFooter() -> &'static str {
+        "────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────\n  ▸▸ bypass permissions on · esc to interrupt"
+    }
+
+    #[test]
+    fn summaryBulletsAndCollapsedToolActivityDoNotLeakIntoLiveText() {
+        // 复现 Claude Code 终端画面：多段 `· summary` 思考摘要 + 折叠工具活动行 + 转圈行与 Tip
+        let sample = format!(
+            concat!(
+                "● The notes are in the project's\n",
+                "  /home/dev/proj/guide.md. Reading them (read-only):\n\n",
+                "  Ran 3 shell commands\n\n",
+                "● I'm following the earlier build notes as the\n",
+                "  template. · summary\n\n",
+                "  Read 1 file, listed 1 directory\n\n",
+                "● All sample fixtures are disabled right now,\n",
+                "  so I'm updating the seed helper to prefer enabled\n",
+                "  items without requiring them, keeping defaults\n",
+                "  intact for later re-enabling. · summary\n\n",
+                "  Running 1 shell command...\n\n",
+                "· Beboppin'... (1m 7s · ↓ 5.1k tokens)\n",
+                "  └ Tip: shift+tab to cycle between manual mode,\n",
+                "    auto-accept edit mode, and plan mode\n\n",
+                "{}"
+            ),
+            ccFooter()
+        );
+        let live = extract(Adapter::ClaudeCode, &sample, 58).expect("spinner only");
+        assert!(live.text.is_none(), "摘要与折叠工具行不应进入实时正文：{:?}", live.text);
+        assert!(live.tool.is_none(), "折叠工具行不应伪造实时工具：{:?}", live.tool);
+        assert_eq!(live.spinner.unwrap().verb, "Beboppin'");
+
+        // 即使下面还没有 `Running ...`，单独出现的 `· summary`（含折行到下一行的）也不进正文
+        let summaryOnly = format!(
+            "❯ check\n\n● Checking recent log entries to see why the flag changed.\n  · summary\n\n· Beboppin'… (5s)\n\n{}",
+            ccFooter()
+        );
+        let live = extract(Adapter::ClaudeCode, &summaryOnly, 58).unwrap();
+        assert!(live.text.is_none(), "仅含 · summary 的块不应进入正文：{:?}", live.text);
+
+        // 真实正文之后出现折叠工具活动行（含窄屏折成两行的），表示上一段正文已结束，不再粘在一起
+        let realThenCollapsed = format!(
+            "❯ check\n\n● Next a read-only look at the config:\n\n  Read 2 files, searched for 1 pattern, ran 3 shell\n  commands\n\n· Thinking… (3s)\n\n{}",
+            ccFooter()
+        );
+        let live = extract(Adapter::ClaudeCode, &realThenCollapsed, 58).unwrap();
+        assert!(live.text.is_none(), "正文后已进入工具阶段：{:?}", live.text);
+
+        // 真正以句子写的助手正文不会被误当成折叠工具活动行
+        let realProse = format!(
+            "❯ explain\n\n● I checked the logs:\n\n  Ran 3 shell commands to verify the database.\n\n{}",
+            ccFooter()
+        );
+        let live = extract(Adapter::ClaudeCode, &realProse, 58).unwrap();
+        let text = live.text.expect("real prose kept");
+        assert!(text.contains("Ran 3 shell commands to verify the database."), "{text}");
+    }
+
+    #[test]
+    fn listUnwrappingPreservesMarkdownStructure() {
+        let lines = [
+            "本次修改涉及以下文件：",
+            "",
+            "- crates/demoCore/src/pricing.rs：新增配置表迁",
+            "  移种子逻辑，优先读取启用的分组",
+            "- crates/demoServer/src/cache.rs：更新配置快照",
+            "  加载与回退逻辑",
+            "• apps/demo/web/src/adminView.vue",
+            "  ◦ 后台配置管理页面",
+            "- docs/architectureNotes.md §6.4",
+        ];
+        let joined = unwrap(&lines, 56);
+        let expected = concat!(
+            "本次修改涉及以下文件：\n\n",
+            "- crates/demoCore/src/pricing.rs：新增配置表迁移种子逻辑，优先读取启用的分组\n",
+            "- crates/demoServer/src/cache.rs：更新配置快照加载与回退逻辑\n",
+            "- apps/demo/web/src/adminView.vue\n",
+            "  - 后台配置管理页面\n",
+            "- docs/architectureNotes.md §6.4"
+        );
+        assert_eq!(joined, expected);
+
+        // 有序列表、长路径提前折行、代码块与表格都不被误合并
+        let structured = [
+            "1. crates/demoCore/src/pricing.rs（更新逻辑）",
+            "2. update",
+            "   crates/demoServer/src/veryLongDirectoryName/cache.rs",
+            "",
+            "```rust",
+            "let total = input_tokens + cache_read_input_tokens + cache_creation_input_tokens;",
+            "let next = compute_something_else();",
+            "```",
+            "",
+            "| Model | Input | Output | Cache Read |",
+            "| --- | --- | --- | --- |",
+            "| Opus 5.5 | 15 | 75 | 1.5 |",
+        ];
+        let out = unwrap(&structured, 56);
+        assert!(out.contains("1. crates/demoCore/src/pricing.rs（更新逻辑）\n2. update crates/demoServer/src/veryLongDirectoryName/cache.rs"), "{out}");
+        assert!(out.contains("cache_creation_input_tokens;\nlet next = compute_something_else();"), "{out}");
+        assert!(out.contains("| Model | Input | Output | Cache Read |\n| --- | --- | --- | --- |\n| Opus 5.5 | 15 | 75 | 1.5 |"), "{out}");
+    }
+
+    #[test]
+    fn treeDiagramInsideProseDoesNotBecomeTool() {
+        let tree = format!(
+            "❯ show layout\n\n● Directory layout:\n\n  src/\n  ├─ pricing.rs\n  └─ cache.rs\n\n{}",
+            ccFooter()
+        );
+        let live = extract(Adapter::ClaudeCode, &tree, 80).unwrap();
+        assert!(live.tool.is_none(), "树形目录不应误判为工具：{:?}", live.tool);
+        let text = live.text.expect("tree stays prose");
+        assert!(text.contains("├─ pricing.rs\n└─ cache.rs"), "{text}");
+    }
+
+    #[test]
+    fn stabilizerHoldsThroughRedrawGlitchesAndStitchesScrolledLists() {
+        let mut stab = LiveStabilizer::default();
+        let t0 = Instant::now();
+        let mkList = |n: usize| -> String {
+            let items: Vec<String> = (1..=n).map(|i| format!("  - item {i}: crates/mod{i}/src/lib.rs")).collect();
+            format!("❯ list files\n\n● 修改清单：\n\n{}\n\n{}", items.join("\n"), ccFooter())
+        };
+
+        // 1. 首帧 8 项列表立即出现
+        let s8 = mkList(8);
+        let obs8 = super::super::adapter::observe(Adapter::ClaudeCode, &s8);
+        let (v1, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &s8, 80, &obs8, t0);
+        let text1 = v1.and_then(|v| v.text).expect("initial list");
+        assert!(text1.contains("- item 1:") && text1.contains("- item 8:"), "{text1}");
+
+        // 2. Ink 重绘中间帧（输入框暂时未画出 -> !obs.recognized）：保持原列表不闪烁
+        let half = "● 修改清单：\n\n  - item 1: crates/mod1/src/lib.rs";
+        let obsHalf = super::super::adapter::observe(Adapter::ClaudeCode, half);
+        assert!(!obsHalf.recognized);
+        let (v2, recheck) = stab.apply(AgentState::Working, Adapter::ClaudeCode, half, 80, &obsHalf, t0 + Duration::from_millis(80));
+        assert_eq!(v2.and_then(|v| v.text).as_deref(), Some(text1.as_str()));
+        assert!(recheck.is_some());
+
+        // 3. Ink 重绘仅画出前 3 项（骤然截短）：在缩窄宽限内保持原 8 项
+        let s3 = mkList(3);
+        let obs3 = super::super::adapter::observe(Adapter::ClaudeCode, &s3);
+        let (v3, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &s3, 80, &obs3, t0 + Duration::from_millis(140));
+        assert_eq!(v3.and_then(|v| v.text).as_deref(), Some(text1.as_str()));
+
+        // 4. 长列表滚出屏顶（`●` 已滚出，仅剩 item 4..=12）：自动与前文重叠拼接，顶部不丢失
+        let tailItems: Vec<String> = (4..=12).map(|i| format!("  - item {i}: crates/mod{i}/src/lib.rs")).collect();
+        let scrolled = format!("{}\n\n{}", tailItems.join("\n"), ccFooter());
+        let obsScrolled = super::super::adapter::observe(Adapter::ClaudeCode, &scrolled);
+        let (v4, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &scrolled, 80, &obsScrolled, t0 + Duration::from_millis(200));
+        let text4 = v4.and_then(|v| v.text).expect("stitched list");
+        assert!(text4.starts_with("修改清单：\n\n- item 1:"), "滚出屏顶的前文丢失：{text4}");
+        assert!(text4.contains("- item 12:"), "新增尾部缺失：{text4}");
+
+        // 5. 工具活动行出现立即收尾并记入 superseded；随后若重绘瞬间抹掉活动行重新暴露旧 `●`，不再闪回
+        let withActivity = format!("❯ list files\n\n● 修改清单：\n\n  - item 1: crates/mod1/src/lib.rs\n\n  Running 1 shell command...\n\n{}", ccFooter());
+        let obsAct = super::super::adapter::observe(Adapter::ClaudeCode, &withActivity);
+        let (v5, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &withActivity, 80, &obsAct, t0 + Duration::from_millis(300));
+        assert!(v5.as_ref().and_then(|v| v.text.as_ref()).is_none(), "进入工具阶段应立即清掉正文");
+
+        let glitchOld = mkList(8);
+        let obsOld = super::super::adapter::observe(Adapter::ClaudeCode, &glitchOld);
+        let (v6, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &glitchOld, 80, &obsOld, t0 + Duration::from_millis(360));
+        assert!(v6.as_ref().and_then(|v| v.text.as_ref()).is_none(), "同回合已结束的旧块不应在重绘瞬间闪回");
+
+        // 6. 切到 Idle 立即清空
+        let (v7, _) = stab.apply(AgentState::Idle, Adapter::ClaudeCode, &screen("idle"), 110, &super::super::adapter::observe(Adapter::ClaudeCode, &screen("idle")), t0 + Duration::from_millis(500));
+        assert!(v7.as_ref().and_then(|v| v.text.as_ref()).is_none());
+    }
+
+    #[test]
+    fn stabilizerCommitsGenuineNewStreamingBlockWithoutResettingTimer() {
+        let mut stab = LiveStabilizer::default();
+        let t0 = Instant::now();
+        let blockA = format!("❯ task\n\n● First paragraph about checking cluster status.\n\n{}", ccFooter());
+        let obsA = super::super::adapter::observe(Adapter::ClaudeCode, &blockA);
+        let (v0, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &blockA, 80, &obsA, t0);
+        assert_eq!(v0.and_then(|v| v.text).as_deref(), Some("First paragraph about checking cluster status."));
+
+        // 全新块逐字增长：宽限计时不应被增长打断重置，到点后平稳切换
+        let b1 = format!("❯ task\n\n● Second\n\n{}", ccFooter());
+        let b2 = format!("❯ task\n\n● Second reply streaming now\n\n{}", ccFooter());
+        let b3 = format!("❯ task\n\n● Second reply streaming now with details.\n\n{}", ccFooter());
+        let (v1, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &b1, 80, &super::super::adapter::observe(Adapter::ClaudeCode, &b1), t0 + Duration::from_millis(50));
+        assert_eq!(v1.and_then(|v| v.text).as_deref(), Some("First paragraph about checking cluster status."));
+        let (v2, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &b2, 80, &super::super::adapter::observe(Adapter::ClaudeCode, &b2), t0 + Duration::from_millis(200));
+        assert_eq!(v2.and_then(|v| v.text).as_deref(), Some("First paragraph about checking cluster status."));
+        let (v3, _) = stab.apply(AgentState::Working, Adapter::ClaudeCode, &b3, 80, &super::super::adapter::observe(Adapter::ClaudeCode, &b3), t0 + Duration::from_millis(420));
+        assert_eq!(v3.and_then(|v| v.text).as_deref(), Some("Second reply streaming now with details."));
     }
 }

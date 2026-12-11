@@ -12,7 +12,7 @@
       <span class="dialogBadge" data-tone="warning">
         <icon-shield-lock aria-hidden="true" />
       </span>
-      <span :id="titleId" :class="titleClass">远程查看请求确认</span>
+      <span :id="titleId" :class="titleClass">{{ pending?.mode === "control" ? "远程控制请求确认" : "远程查看请求确认" }}</span>
       <span class="dialogSubtitle countdownText">
         <icon-clock :size="14" aria-hidden="true" />
         <span>剩余 {{ remainingSeconds }} 秒，超时将自动拒绝</span>
@@ -24,7 +24,7 @@
         v-if="pending.willReplaceActive"
         type="warning"
         showIcon
-        title="允许后将断开当前正在进行的远程查看会话。"
+        title="允许后将断开当前正在进行的远程桌面会话。"
       />
 
       <div class="shortCodeCard">
@@ -54,9 +54,23 @@
 
         <div class="detailRow">
           <dt>请求模式</dt>
-          <dd>仅查看</dd>
+          <dd>
+            <span class="modeTag" :class="{ control: pending.mode === 'control' }">
+              {{ pending.mode === "control" ? "远程控制（键鼠输入）" : formatSessionModeLabel(pending.mode ?? "viewOnly") }}
+            </span>
+          </dd>
         </div>
       </dl>
+
+      <div v-if="pending.mode === 'control'" class="downgradeRow">
+        <span class="downgradeLabel">仅允许查看（不授予键鼠控制）</span>
+        <toggleSwitch
+          :modelValue="downgradeToViewOnly"
+          :disabled="Boolean(submittingAction)"
+          aria-label="仅允许查看（不授予键鼠控制）"
+          @change="value => (downgradeToViewOnly = value)"
+        />
+      </div>
 
       <inlineAlert v-if="actionError" :title="actionError" type="error" showIcon />
     </div>
@@ -105,12 +119,15 @@ import { IconBan, IconCheck, IconClock, IconShieldCheck, IconShieldLock } from "
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { toast } from "@/components/ui/toast";
 import {
   confirmRemoteDesktopSession,
   formatFingerprintShort,
+  formatSessionModeLabel,
   getApiErrorMessage,
+  type SessionMode,
 } from "./remoteDesktopApi";
 import {
   acquireHostEventSubscription,
@@ -123,6 +140,7 @@ const pending = computed(() => hostRemoteDesktopState.value.pending);
 const trustDays = computed(() => hostRemoteDesktopState.value.trustDays || 30);
 
 const nowMs = ref(Date.now());
+const downgradeToViewOnly = ref(false);
 const submittingAction = ref<"" | "reject" | "allowOnce" | "allowTrust">("");
 const actionError = ref("");
 
@@ -164,6 +182,7 @@ watch(
   nextId => {
     actionError.value = "";
     submittingAction.value = "";
+    downgradeToViewOnly.value = false;
     if (nextId) startCountdown();
     else stopCountdown();
   },
@@ -175,23 +194,28 @@ async function submitDecision(allow: boolean, trustDevice: boolean) {
   if (!current || submittingAction.value) return;
   submittingAction.value = !allow ? "reject" : trustDevice ? "allowTrust" : "allowOnce";
   actionError.value = "";
+  const chosenMode: SessionMode = downgradeToViewOnly.value
+    ? "viewOnly"
+    : (current.mode ?? "viewOnly");
   try {
     const res = await confirmRemoteDesktopSession({
       sessionId: current.sessionId,
       allow,
       trustDevice,
+      ...(allow ? { mode: chosenMode } : {}),
     });
     clearLocalPending(current.sessionId);
+    const modeActionLabel = chosenMode === "control" ? "远程控制" : "远程查看";
     if (!allow) {
-      toast.info("已拒绝远程查看请求");
+      toast.info("已拒绝远程桌面连接请求");
     } else if (res?.warning || (trustDevice && res && !res.trusted)) {
       toast.warning(
         res.warning || "已允许本次远程桌面连接，但保存信任设备失败，下次连接仍需重新确认",
       );
     } else if (trustDevice) {
-      toast.success(`已允许连接并信任此设备 ${trustDays.value} 天`);
+      toast.success(`已允许${modeActionLabel}并信任此设备 ${trustDays.value} 天`);
     } else {
-      toast.success("已允许本次远程查看");
+      toast.success(`已允许本次${modeActionLabel}`);
     }
   } catch (cause) {
     if (!pending.value || pending.value.sessionId === current.sessionId) {
@@ -332,6 +356,30 @@ onBeforeUnmount(() => {
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
       user-select: text;
+    }
+
+    .modeTag {
+      font-weight: 500;
+
+      &.control {
+        color: var(--uiWarningText);
+      }
+    }
+  }
+
+  .downgradeRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace10) var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    .downgradeLabel {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
     }
   }
 }

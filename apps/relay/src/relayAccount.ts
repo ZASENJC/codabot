@@ -32,9 +32,11 @@ type ClientRecord = {
   updatedAt: number;
 };
 type Job = {
-  id: string; ws: WebSocket; done: boolean; pendingAck: number; unacked: number;
+  id: string; ws: WebSocket; deviceId: string; done: boolean; isEventStream: boolean; pendingAck: number; unacked: number;
   resolve?: (response: Response) => void; controller?: ReadableStreamDefaultController<Uint8Array>;
-  wake?: () => void; timer?: ReturnType<typeof setTimeout>;
+  reader?: ReadableStreamDefaultReader<Uint8Array>;
+  wake?: () => void; timer?: ReturnType<typeof setTimeout>; idleTimer?: ReturnType<typeof setTimeout>; maxTimer?: ReturnType<typeof setTimeout>;
+  signal?: AbortSignal; onAbort?: () => void;
 };
 type Frame = Record<string, unknown>;
 
@@ -44,6 +46,12 @@ const authWindowMs = 10 * 60_000;
 const silenceMs = 90_000;
 // 请求发完后等待响应头的上限（模型生成可能较慢地开始输出）。
 const headMs = 120_000;
+// 上传空闲与响应流空闲/最大存活上限：防止断开的半开连接或空闲 SSE 长流长时间占住 DO 内存阻止休眠。
+// SSE（text/event-stream）到期或空闲后平滑关闭，客户端 EventSource 存活时会自动重连；非 SSE 流超时报错，避免截断响应被当成完整内容。
+const uploadIdleMs = 60_000;
+const streamIdleMs = 180_000;
+const sseMaxStreamMs = 10 * 60_000;
+const maxStreamMs = 15 * 60_000;
 const configMs = 10_000;
 const chunkBytes = 256 * 1024;
 // 每个请求最多 4 MiB 未确认：电脑读上传慢时暂停读取上传；客户端读响应慢时延迟向电脑确认，电脑随之放慢。
@@ -139,12 +147,17 @@ export class RelayAccount extends DurableObject<Env> {
       if (op === "agent") return this.accept(request, sub);
       if (op === "devices") return json(200, await this.list());
       if (op === "toggle") return json(200, await this.toggle(device, request.headers.get("x-relay-enabled") === "1"));
-      if (op === "client") return json(200, await this.saveClient(await request.json()));
+      if (op === "client") {
+        let body: unknown;
+        try { body = await request.json(); } catch { return fail(400, "客户端信息无效"); }
+        return json(200, await this.saveClient(body));
+      }
       if (op === "forward") return await this.forward(request, device);
       return fail(404, "接口不存在");
     } catch (error) {
       if (error instanceof RelayError) return fail(error.status, error.message);
-      throw error;
+      console.error(JSON.stringify({ message: "relayAccount fetch failed", op: request.headers.get("x-relay-op"), error: error instanceof Error ? error.message : String(error) }));
+      return fail(503, "服务暂时不可用，请稍后再试");
     }
   }
 
@@ -166,8 +179,13 @@ export class RelayAccount extends DurableObject<Env> {
     await this.ctx.storage.delete(`${devicePrefix}${id}`);
   }
 
-  private attachment(ws: WebSocket) {
-    return ws.deserializeAttachment() as Attachment;
+  private attachment(ws: WebSocket): Attachment | null {
+    try {
+      const value = ws.deserializeAttachment() as Attachment | null | undefined;
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
   }
 
   // 返回某台电脑当前有效的连接；顺带关闭未注册超时、核验过期或长时间无帧的连接。
@@ -177,6 +195,10 @@ export class RelayAccount extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
       const attachment = this.attachment(ws);
+      if (!attachment) {
+        this.closeSocket(ws, 4400, "missing attachment");
+        continue;
+      }
       const heardAt = Math.max(attachment.heardAt, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
       if (!attachment.device && now - attachment.openedAt > registerMs) this.closeSocket(ws, 4408, "register timeout");
       // 核验窗口过期多因 SSO 暂时不可达：用 4503 让电脑按暂时故障重连，只有令牌被拒才用 4401。
@@ -226,47 +248,57 @@ export class RelayAccount extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-    const attachment = this.attachment(ws);
-    if (typeof message !== "string") {
-      if (attachment.device) this.onChunk(ws, new Uint8Array(message));
-      return;
-    }
-    let frame: Frame;
-    try { frame = JSON.parse(message) as Frame; } catch { return tryClose(ws, 4400, "invalid frame"); }
-    if (!frame || typeof frame !== "object") return tryClose(ws, 4400, "invalid frame");
-    if (frame.t === "ping") return trySend(ws, '{"t":"pong"}');
-    if (!attachment.device) {
-      if (!validRegister(frame)) return tryClose(ws, 4400, "register required");
-      return this.register(ws, frame);
-    }
-    if (frame.t === "auth" && typeof frame.token === "string") return this.reauth(ws, frame.token);
-    if (frame.t === "state") return validState(frame) ? this.updateState(ws, frame) : undefined;
-    const job = typeof frame.id === "string" ? this.jobs.get(frame.id) : undefined;
-    if (!job || job.done || job.ws !== ws) return;
-    if (frame.t === "hres") return this.onHead(job, frame);
-    if (frame.t === "hend") {
-      if (job.resolve) return this.fail(job, 502, "电脑返回的响应无效");
-      job.controller?.close();
-      return this.finish(job);
-    }
-    if (frame.t === "herr") return this.fail(job, 502, typeof frame.message === "string" && frame.message ? frame.message.slice(0, 200) : "电脑处理请求失败，请重试");
-    if (frame.t === "hack" && typeof frame.n === "number" && frame.n > 0) {
-      job.unacked = Math.max(0, job.unacked - frame.n);
-      job.wake?.();
+    try {
+      const attachment = this.attachment(ws);
+      if (!attachment) return this.closeSocket(ws, 4400, "missing attachment");
+      if (typeof message !== "string") {
+        if (attachment.device) this.onChunk(ws, new Uint8Array(message));
+        return;
+      }
+      let frame: Frame;
+      try { frame = JSON.parse(message) as Frame; } catch { return tryClose(ws, 4400, "invalid frame"); }
+      if (!frame || typeof frame !== "object") return tryClose(ws, 4400, "invalid frame");
+      if (frame.t === "ping") return trySend(ws, '{"t":"pong"}');
+      if (!attachment.device) {
+        if (!validRegister(frame)) return tryClose(ws, 4400, "register required");
+        return await this.register(ws, frame);
+      }
+      if (frame.t === "auth" && typeof frame.token === "string") return await this.reauth(ws, frame.token);
+      if (frame.t === "state") return validState(frame) ? await this.updateState(ws, frame) : undefined;
+      const job = typeof frame.id === "string" ? this.jobs.get(frame.id) : undefined;
+      if (!job || job.done || job.ws !== ws) return;
+      if (frame.t === "hres") return this.onHead(job, frame);
+      if (frame.t === "hend") {
+        if (job.resolve) return this.fail(job, 502, "电脑返回的响应无效");
+        this.tryCloseController(job);
+        return this.finish(job);
+      }
+      if (frame.t === "herr") return this.fail(job, 502, typeof frame.message === "string" && frame.message ? frame.message.slice(0, 200) : "电脑处理请求失败，请重试");
+      if (frame.t === "hack" && typeof frame.n === "number" && frame.n > 0) {
+        job.unacked = Math.max(0, job.unacked - frame.n);
+        this.armUploadIdle(job);
+        job.wake?.();
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ message: "relayAccount webSocketMessage failed", error: error instanceof Error ? error.message : String(error) }));
     }
   }
 
   async webSocketClose(ws: WebSocket) {
-    await this.disconnect(ws);
+    try { await this.disconnect(ws); } catch (error) {
+      console.error(JSON.stringify({ message: "relayAccount webSocketClose failed", error: error instanceof Error ? error.message : String(error) }));
+    }
   }
 
   async webSocketError(ws: WebSocket) {
-    await this.disconnect(ws);
+    try { await this.disconnect(ws); } catch (error) {
+      console.error(JSON.stringify({ message: "relayAccount webSocketError failed", error: error instanceof Error ? error.message : String(error) }));
+    }
   }
 
   private async disconnect(ws: WebSocket) {
     this.dropJobs(ws);
-    const device = this.attachment(ws).device;
+    const device = this.attachment(ws)?.device;
     const record = device ? (await this.loadDevices()).get(device) : undefined;
     if (record) await this.saveDevice({ ...record, lastSeenAt: Date.now() });
   }
@@ -295,9 +327,11 @@ export class RelayAccount extends DurableObject<Env> {
     }
     // 同一台电脑重连时旧连接让位（关闭码 4000），之后的请求只走新连接。
     for (const other of this.ctx.getWebSockets()) {
-      if (other === ws || this.attachment(other).device !== id) continue;
+      if (other === ws || this.attachment(other)?.device !== id) continue;
       this.closeSocket(other, 4000, "replaced");
     }
+    const currentAttachment = this.attachment(ws);
+    if (!currentAttachment) return this.closeSocket(ws, 4400, "missing attachment");
     const primaryReplaced = frame.primary === true && existing?.primaryReplaced === true;
     const primary = frame.primary === undefined ? existing?.primary ?? false : frame.primary === true && !primaryReplaced;
     const lan = readLan(frame) ?? { lanCertificate: "", lanAddresses: [] };
@@ -314,7 +348,7 @@ export class RelayAccount extends DurableObject<Env> {
       lastSeenAt: Date.now(),
       primaryReplaced: false,
     });
-    ws.serializeAttachment({ ...this.attachment(ws), device: id, heardAt: Date.now() } satisfies Attachment);
+    ws.serializeAttachment({ ...currentAttachment, device: id, heardAt: Date.now() } satisfies Attachment);
     trySend(ws, JSON.stringify({ t: "registered" }));
     if (primaryReplaced) trySend(ws, JSON.stringify({ t: "primaryReplaced" }));
   }
@@ -325,12 +359,14 @@ export class RelayAccount extends DurableObject<Env> {
       const identity = await verifyToken(this.env, token, ["codaDesktop"]);
       await liveCheck(this.env, token, identity);
       const attachment = this.attachment(ws);
+      if (!attachment) return this.closeSocket(ws, 4400, "missing attachment");
       if (identity.sub !== attachment.sub || identity.tenant !== attachment.tenant) throw new RelayError(401, "登录账号已变化");
       ws.serializeAttachment({ ...attachment, authUntil: Date.now() + authWindowMs, heardAt: Date.now() } satisfies Attachment);
     } catch (error) {
       const status = error instanceof RelayError ? error.status : 503;
+      const attachment = this.attachment(ws);
       // SSO 暂时不可达时保留连接到核验窗口结束；令牌或账号被拒绝时立即断开。
-      if (status !== 401 && status !== 403 && Date.now() < this.attachment(ws).authUntil) return;
+      if (status !== 401 && status !== 403 && attachment && Date.now() < attachment.authUntil) return;
       const rejected = status === 401 || status === 403;
       trySend(ws, JSON.stringify({ t: "error", message: rejected && error instanceof Error ? error.message : "服务暂时不可用，请稍后再试" }));
       this.closeSocket(ws, rejected ? 4401 : 4503, "auth failed");
@@ -338,7 +374,8 @@ export class RelayAccount extends DurableObject<Env> {
   }
 
   private async updateState(ws: WebSocket, frame: Frame) {
-    const id = this.attachment(ws).device!;
+    const id = this.attachment(ws)?.device;
+    if (!id) return;
     const record = (await this.loadDevices()).get(id);
     if (!record) return;
     if (frame.primary === true) await this.demoteOthers(id);
@@ -423,6 +460,7 @@ export class RelayAccount extends DurableObject<Env> {
 
   // 接力请求转给所选电脑：上传内容边读边转，响应边到边回传。
   private async forward(request: Request, deviceId: string) {
+    if (request.signal.aborted) return fail(408, "请求已取消");
     const ws = this.liveSocket(deviceId);
     const record = (await this.loadDevices()).get(deviceId);
     if (!ws || !record?.enabled) return fail(503, offlineMessage, { "x-relay-offline": "1" });
@@ -435,10 +473,12 @@ export class RelayAccount extends DurableObject<Env> {
     });
     const hasBody = Boolean(request.body) && !["GET", "HEAD"].includes(request.method);
     return new Promise<Response>(resolve => {
-      const job: Job = { id: crypto.randomUUID(), ws, done: false, pendingAck: 0, unacked: 0, resolve };
+      const job: Job = { id: crypto.randomUUID(), ws, deviceId, done: false, isEventStream: false, pendingAck: 0, unacked: 0, resolve, signal: request.signal };
+      const onAbort = () => this.cancel(job);
+      job.onAbort = onAbort;
       this.jobs.set(job.id, job);
       // 客户端离开时通知电脑停止处理（如事件流、生成中的回复）。
-      request.signal.addEventListener("abort", () => this.cancel(job));
+      request.signal.addEventListener("abort", onAbort, { once: true });
       trySend(ws, JSON.stringify({ t: "hreq", id: job.id, method: request.method, url: `${url.pathname}${url.search}`, headers, body: hasBody }));
       if (hasBody) void this.pump(job, request.body!);
       else this.waitHead(job);
@@ -446,17 +486,39 @@ export class RelayAccount extends DurableObject<Env> {
   }
 
   private waitHead(job: Job) {
+    if (job.timer !== undefined) clearTimeout(job.timer);
     if (!job.done && job.resolve) job.timer = setTimeout(() => this.fail(job, 504, "电脑响应超时，请稍后再试"), headMs);
+  }
+
+  private armUploadIdle(job: Job) {
+    if (job.done || !job.resolve) return;
+    if (job.idleTimer !== undefined) clearTimeout(job.idleTimer);
+    job.idleTimer = setTimeout(() => this.fail(job, 408, "上传长时间无进展，已断开"), uploadIdleMs);
+  }
+
+  private armStreamIdle(job: Job) {
+    if (job.done || job.resolve) return;
+    if (job.idleTimer !== undefined) clearTimeout(job.idleTimer);
+    job.idleTimer = setTimeout(() => {
+      // 顺带巡检电脑连接是否已静默超时；若仍在线，SSE 平滑收口让客户端重连，普通流按超时结束。
+      this.liveSocket(job.deviceId);
+      if (job.done) return;
+      if (job.isEventStream) this.closeStream(job);
+      else this.fail(job, 504, "响应流长时间无数据，已断开");
+    }, streamIdleMs);
   }
 
   // 上传内容按 256 KiB 分块转给电脑，未确认超过 4 MiB 时等电脑确认再继续。
   private async pump(job: Job, body: ReadableStream<Uint8Array>) {
     const reader = body.getReader();
+    job.reader = reader;
     let received = 0;
+    this.armUploadIdle(job);
     try {
       for (;;) {
         const step = await reader.read();
         if (step.done || job.done) break;
+        this.armUploadIdle(job);
         received += step.value.byteLength;
         if (received > maxBodyBytes) return this.fail(job, 413, "上传内容超过接力上限 100 MB");
         for (let offset = 0; offset < step.value.byteLength; offset += chunkBytes) {
@@ -465,14 +527,20 @@ export class RelayAccount extends DurableObject<Env> {
           const piece = step.value.subarray(offset, offset + chunkBytes);
           trySend(job.ws, binaryFrame(bodyFrame, job.id, piece));
           job.unacked += piece.byteLength;
+          this.armUploadIdle(job);
         }
       }
       if (job.done) return;
+      if (job.idleTimer !== undefined) {
+        clearTimeout(job.idleTimer);
+        job.idleTimer = undefined;
+      }
       trySend(job.ws, JSON.stringify({ t: "hreqend", id: job.id }));
       this.waitHead(job);
     } catch {
       this.fail(job, 400, "上传已中断");
     } finally {
+      job.reader = undefined;
       if (job.done) await reader.cancel().catch(() => {});
     }
   }
@@ -481,7 +549,14 @@ export class RelayAccount extends DurableObject<Env> {
     const resolve = job.resolve;
     if (!resolve) return;
     job.resolve = undefined;
-    if (job.timer !== undefined) clearTimeout(job.timer);
+    if (job.timer !== undefined) {
+      clearTimeout(job.timer);
+      job.timer = undefined;
+    }
+    if (job.idleTimer !== undefined) {
+      clearTimeout(job.idleTimer);
+      job.idleTimer = undefined;
+    }
     const status = typeof frame.status === "number" && frame.status >= 200 && frame.status <= 599 ? frame.status : 502;
     const headers = new Headers();
     for (const [name, value] of Object.entries((frame.headers ?? {}) as Record<string, unknown>)) {
@@ -492,11 +567,18 @@ export class RelayAccount extends DurableObject<Env> {
       resolve(new Response(null, { status, headers }));
       return this.finish(job);
     }
+    job.isEventStream = /^text\/event-stream\b/i.test(headers.get("content-type") ?? "");
     const stream = new ReadableStream<Uint8Array>({
       start: controller => { job.controller = controller; },
       pull: () => this.flushAck(job),
       cancel: () => this.cancel(job),
     }, { highWaterMark: windowBytes / 2, size: chunk => chunk.byteLength });
+    this.armStreamIdle(job);
+    job.maxTimer = setTimeout(() => {
+      if (job.done) return;
+      if (job.isEventStream) this.closeStream(job);
+      else this.fail(job, 504, "响应流超过最大时长");
+    }, job.isEventStream ? sseMaxStreamMs : maxStreamMs);
     resolve(new Response(stream, { status, headers }));
   }
 
@@ -507,7 +589,14 @@ export class RelayAccount extends DurableObject<Env> {
     // 已取消的请求仍可能收到在途数据，直接丢弃。
     if (!job || job.done || job.ws !== ws || !job.controller) return;
     const payload = bytes.slice(2 + idLength);
-    job.controller.enqueue(payload);
+    try {
+      job.controller.enqueue(payload);
+    } catch {
+      // 客户端流已关闭或中断，通知电脑取消，不向外抛出未捕获异常。
+      this.cancel(job);
+      return;
+    }
+    this.armStreamIdle(job);
     job.pendingAck += payload.byteLength;
     if ((job.controller.desiredSize ?? 0) > 0) this.flushAck(job);
   }
@@ -519,17 +608,45 @@ export class RelayAccount extends DurableObject<Env> {
     job.pendingAck = 0;
   }
 
+  private tryCloseController(job: Job) {
+    try { job.controller?.close(); } catch { /* 下游流已关闭或出错 */ }
+  }
+
+  private tryErrorController(job: Job, message: string) {
+    try { job.controller?.error(new Error(message)); } catch { /* 下游流已关闭或出错 */ }
+  }
+
   private finish(job: Job) {
     if (job.done) return;
     job.done = true;
     if (job.timer !== undefined) clearTimeout(job.timer);
+    if (job.idleTimer !== undefined) clearTimeout(job.idleTimer);
+    if (job.maxTimer !== undefined) clearTimeout(job.maxTimer);
+    if (job.signal && job.onAbort) job.signal.removeEventListener("abort", job.onAbort);
+    const reader = job.reader;
+    job.reader = undefined;
+    if (reader) void reader.cancel().catch(() => {});
+    job.timer = undefined;
+    job.idleTimer = undefined;
+    job.maxTimer = undefined;
+    job.resolve = undefined;
+    job.controller = undefined;
     this.jobs.delete(job.id);
     job.wake?.();
+  }
+
+  private closeStream(job: Job) {
+    if (job.done) return;
+    trySend(job.ws, JSON.stringify({ t: "hcancel", id: job.id }));
+    this.tryCloseController(job);
+    this.finish(job);
   }
 
   private cancel(job: Job) {
     if (job.done) return;
     trySend(job.ws, JSON.stringify({ t: "hcancel", id: job.id }));
+    if (job.resolve) job.resolve(fail(408, "请求已取消"));
+    else this.tryCloseController(job);
     this.finish(job);
   }
 
@@ -537,7 +654,7 @@ export class RelayAccount extends DurableObject<Env> {
     if (job.done) return;
     trySend(job.ws, JSON.stringify({ t: "hcancel", id: job.id }));
     if (job.resolve) job.resolve(fail(status, message));
-    else job.controller?.error(new Error(message));
+    else this.tryErrorController(job, message);
     this.finish(job);
   }
 

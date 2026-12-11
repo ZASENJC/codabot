@@ -42,7 +42,7 @@
 | X3 | P1 | 模型虚构工具名整轮失败 | 校验在 NoHumanCode 内核 `embedded/turn.rs` 的 `INVALID_TOOL_CALL`，需改内核 |
 | X4 | P2 | 长会话每次落盘全量重写 + SHA-256、每次请求多次全量解析（`crates/codaKernel/src/kernel.rs:98-110`、`history/native.rs:185`） | 需要改存储结构，单独立项 |
 | X5 | — | `crates/codaHarness/src/acp/hub.rs:4281` 存在 `#[cfg(test)]` 测试模块，与 AGENTS.md「不新增测试模块」冲突 | 是否删除由维护者决定，本轮不动 |
-| X6 | P1 | 群聊原生工具描述符含多余 `"label"` 字段导致运行前 panic：`crates/codaRuntime/src/groupRoom/tools.rs:38,62`（`replyInGroupDescriptor` / `interruptGroupMemberDescriptor`）在 `serde_json::from_value` 中写入了 `"label"`，而 `coda_contracts::ToolDescriptor` 标注了 `#[serde(deny_unknown_fields)]`（仅含 `name`、`description`、`parameters`），调用 `.expect(...)`（`:56`、`:84`）会在进入 `Driver::open` 前 panic（源于基线 `04f0ae79`，沿袭至 `2e04d46d`） | 属群聊模块既有基线问题，超出本轮 Harness 修复计划范围，单独立项或在群聊分支修复。修法：移除两处多余 `"label"` 字段（或改用结构化构造）并核查调用方 |
+| X6 | P1 | 群聊原生工具描述符含多余 `"label"` 字段导致运行前 panic：`crates/codaRuntime/src/groupRoom/tools.rs:38,62`（`replyInGroupDescriptor` / `interruptGroupMemberDescriptor`）在 `serde_json::from_value` 中写入了 `"label"`，而 `coda_contracts::ToolDescriptor` 标注了 `#[serde(deny_unknown_fields)]`（仅含 `name`、`description`、`parameters`），调用 `.expect(...)`（`:56`、`:84`）会在进入 `Driver::open` 前 panic（源于基线 `04f0ae79`，沿袭至 `2e04d46d`） | **已于 `dev`（`2d2620b5`）修复**（移除多余 `"label"` 字段并改为强类型直构），合回最新 `origin/dev` 后已自动闭合 |
 
 ## 3. 工作流 A1：远程同步后端（P0 / P1）
 
@@ -148,7 +148,7 @@
 - **B2-8（P2）Diff pathspec 未按字面处理、重命名显示成新增**：`harnessGit.rs:680-696`、`:717-735`；`gitApi.ts` `parseUnifiedDiffHunks`。修法：涉及用户路径的命令加全局 `--literal-pathspecs`；重命名条目带上旧路径做 diff。
 - **B2-9（P2）大仓库每轮都跑整套 git status**：`harnessGit.rs:421-485`、`harnessInspectorPanel.vue:230-231`、`harnessPage.vue:1143-1150`。修法：回合结束时只在 Git 页可见时刷新 status 与 diff，其余情况只更新顶栏所需的轻量信息。
 
-## 9. 状态
+## 9. 状态（已于 2026-12-11 同步最新 `origin/dev` `076e5a80`，待合入）
 
 | 工作流 | 执行 | 审查 | 合入 `dev` |
 | --- | --- | --- | --- |

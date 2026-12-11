@@ -20,10 +20,11 @@
         type="button"
         class="workspaceSidebarToggle left electrobun-webkit-app-region-no-drag"
         :aria-expanded="leftSidebarOpen"
-        :aria-label="leftSidebarOpen ? '收起左栏' : '展开左栏'"
+        :aria-label="leftToggleLabel"
         :title="leftToggleTitle"
         @click="toggleLeftSidebar">
         <icon-layout-sidebar :size="16" aria-hidden="true" />
+        <span v-if="!leftSidebarOpen && hasListedUnread" class="sidebarUnreadDot" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -65,6 +66,7 @@
               :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
               :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
               :runningFiles="displayRunningFiles"
+              :unreadSessionKeys="unreadSessionKeys"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
               reserveLeft
@@ -86,7 +88,8 @@
               @renameProjectSession="onRenameProjectSession"
               @archiveProjectSession="onArchiveProjectSession"
               @removeProjectSession="onRemoveProjectSession"
-              @openSessionTerminal="onOpenSessionTerminal" />
+              @openSessionTerminal="onOpenSessionTerminal"
+              @closeSessionTerminal="onCloseSessionTerminal" />
           </div>
         </div>
         <div
@@ -137,6 +140,7 @@
                 :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
                 :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
                 :runningFiles="displayRunningFiles"
+                :unreadSessionKeys="unreadSessionKeys"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 showCollapseButton
@@ -159,7 +163,8 @@
                 @renameProjectSession="onRenameProjectSession"
                 @archiveProjectSession="onArchiveProjectSession"
                 @removeProjectSession="onRemoveProjectSession"
-                @openSessionTerminal="onOpenSessionTerminalFromDrawer" />
+                @openSessionTerminal="onOpenSessionTerminalFromDrawer"
+                @closeSessionTerminal="onCloseSessionTerminal" />
             </div>
           </div>
         </transition>
@@ -829,6 +834,7 @@ import { availableSlashActions, type HarnessCommandId } from "./slashActions";
 import { installScrollReveal } from "./scrollReveal";
 import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
+import { closeTerminal, errorMessage as remoteErrorMessage } from "./remote/remoteApi";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
@@ -1129,11 +1135,18 @@ watch(kernelSwitchRef, (el, prev) => {
   void nextTick(updateKernelThumb);
 });
 
-// 回合结束：刷新右栏状态与该工程的会话列表（各供应商共用）。
+function acpDirectoryOf(store: AcpSessionStore, sessionId: string): string | undefined {
+  const openDir = store.openSessions[sessionId]?.directory;
+  if (openDir) return openDir;
+  for (const [dir, list] of Object.entries(store.sessionsByDirectory)) {
+    if (list.some(item => item.sessionId === sessionId)) return dir;
+  }
+  return undefined;
+}
+
+// 回合结束：刷新右栏 Git 状态与该工程的会话列表（各供应商共用）。
 function onAcpTurnSettled(store: AcpSessionStore, sessionId: string) {
-  const dir = store.openSessions[sessionId]?.directory
-    || Object.entries(store.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
-    || currentDirectory.value;
+  const dir = acpDirectoryOf(store, sessionId) || currentDirectory.value;
   if (!dir || dir === currentDirectory.value) {
     rightInspectorRef.value?.refreshAfterTurn();
     if ((!rightInspectorRef.value || !gitTabVisible.value) && currentDirectory.value) {
@@ -1228,7 +1241,10 @@ watch(
 function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
   const activeRunning = directory === currentDirectory.value ? agentState.runningFiles : [];
   const filteredCodacli = codacliList.filter(
-    item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
+    item =>
+      (item.messageCount ?? 0) > 0
+      || activeRunning.includes(item.file)
+      || unreadSessionKeySet.value.has(harnessSessionKey(directory, item.file)),
   );
   const archivedExternal = new Set(archivedExternalSessions.value[directory] ?? []);
   const acpList = allAcpStores.flatMap(store => store.historyItemsForDirectory(directory)).map(item =>
@@ -1360,12 +1376,46 @@ const displaySessionName = computed(() => {
   }
   return agentState.name;
 });
+function harnessSessionKey(directory: string, file: string): string {
+  return `${directory}::${file}`;
+}
+
+const unreadSessionKeySet = ref<Set<string>>(new Set());
+const unreadSessionKeys = computed<readonly string[]>(() => [...unreadSessionKeySet.value]);
+
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...allAcpStores.flatMap(store => store.runningFileKeys.value),
   ...ccStore.runningFileKeys.value,
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
+
+// 正在实际推进回合的会话（覆盖 codacli、本机 agy / dsh ACP 与远程 TUI），用于检测「后台结束且未查看」的未读蓝点。
+const displayWorkingEntries = computed<ReadonlyMap<string, { directory: string; file: string }>>(() => {
+  const map = new Map<string, { directory: string; file: string }>();
+  if (currentDirectory.value) {
+    for (const file of agentState.runningFiles) {
+      if (!file || file === "__draft__") continue;
+      map.set(harnessSessionKey(currentDirectory.value, file), { directory: currentDirectory.value, file });
+    }
+  }
+  for (const store of allAcpStores) {
+    for (const sessionId of store.busyIds.value) {
+      const dir = acpDirectoryOf(store, sessionId) || currentDirectory.value;
+      if (!dir) continue;
+      const file = store.fileKey(sessionId);
+      map.set(harnessSessionKey(dir, file), { directory: dir, file });
+    }
+  }
+  for (const item of ccStore.sessions.value) {
+    if (!item.project) continue;
+    const terminal = ccStore.terminalOf(item);
+    if (!terminal || (terminal.status !== "running" && terminal.status !== "reconnecting") || terminal.agent.state !== "working") continue;
+    const file = tuiFileKey(sessionAdapter(item), item.sessionId);
+    map.set(harnessSessionKey(item.project, file), { directory: item.project, file });
+  }
+  return map;
+});
 const isCurrentSessionDraft = computed(() => {
   const acp = activeAcpStore.value;
   if (acp) {
@@ -1532,6 +1582,106 @@ const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaxim
 const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
 const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
 const gitTabVisible = computed(() => rightSidebarOpen.value && inspectorTab.value === "git");
+
+const viewedSessionKey = computed<string | undefined>(() => {
+  if (appMode.value !== "harness" || centerDockHidden.value) return undefined;
+  if (!currentDirectory.value || !displaySessionFile.value) return undefined;
+  if (activeKernel.value === "codacli" && agentState.parentFile) return undefined;
+  return harnessSessionKey(currentDirectory.value, displaySessionFile.value);
+});
+
+function clearUnreadSession(directory: string, file: string) {
+  const key = harnessSessionKey(directory, file);
+  if (!unreadSessionKeySet.value.has(key)) return;
+  const next = new Set(unreadSessionKeySet.value);
+  next.delete(key);
+  unreadSessionKeySet.value = next;
+}
+
+function clearUnreadDirectory(directory: string) {
+  const prefix = `${directory}::`;
+  let changed = false;
+  const next = new Set<string>();
+  for (const key of unreadSessionKeySet.value) {
+    if (key.startsWith(prefix)) changed = true;
+    else next.add(key);
+  }
+  if (changed) unreadSessionKeySet.value = next;
+}
+
+watch(displayRunningFiles, files => {
+  if (!unreadSessionKeySet.value.size || !files.length) return;
+  const runningSet = new Set(files);
+  let changed = false;
+  const next = new Set(unreadSessionKeySet.value);
+  for (const key of next) {
+    const sep = key.indexOf("::");
+    if (sep < 0) continue;
+    const dir = key.slice(0, sep);
+    const file = key.slice(sep + 2);
+    const isExternal = Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
+    if (runningSet.has(file) && (isExternal || dir === currentDirectory.value)) {
+      next.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) unreadSessionKeySet.value = next;
+});
+
+let prevWorkingEntries: ReadonlyMap<string, { directory: string; file: string }> = new Map();
+watch(
+  displayWorkingEntries,
+  next => {
+    let unreadChanged = false;
+    const nextUnread = new Set(unreadSessionKeySet.value);
+    for (const key of next.keys()) {
+      if (nextUnread.delete(key)) unreadChanged = true;
+    }
+    for (const [key, entry] of prevWorkingEntries) {
+      if (next.has(key)) continue;
+      if (key === viewedSessionKey.value) continue;
+      const acp = parseAcpTarget(entry.file);
+      const tui = parseTuiFileKey(entry.file);
+      if (acp) {
+        if ((archivedExternalSessions.value[entry.directory] ?? []).includes(entry.file)) continue;
+        const detail = acp.store.openSessions[acp.sessionId];
+        if (acp.store.isDraft(acp.sessionId) && !detail?.messages.length) continue;
+        const inList = acp.store.sessionsByDirectory[entry.directory]?.some(item => item.sessionId === acp.sessionId);
+        if (!inList && !detail?.messages.length) continue;
+      } else if (tui) {
+        if ((archivedExternalSessions.value[entry.directory] ?? []).includes(entry.file)) continue;
+        const session = ccStore.sessionById(tui.sessionId);
+        const terminal = session ? ccStore.terminalOf(session) : undefined;
+        if (!terminal || terminal.status !== "running") continue;
+        if (terminal.agent.state !== "idle" && terminal.agent.state !== "awaitingHuman") continue;
+      } else {
+        // 切换工程会中止原工程的 codacli 流，不误标为已完成未读。
+        if (entry.directory !== currentDirectory.value) continue;
+        const matched = sessionsByDirectory[entry.directory]?.find(item => item.file === entry.file)
+          ?? agentState.history.find(item => item.file === entry.file);
+        if (!matched || matched.archived) continue;
+      }
+      if (!nextUnread.has(key)) {
+        nextUnread.add(key);
+        unreadChanged = true;
+      }
+    }
+    if (unreadChanged) unreadSessionKeySet.value = nextUnread;
+    prevWorkingEntries = new Map(next);
+  },
+  { immediate: true },
+);
+
+watch(
+  viewedSessionKey,
+  key => {
+    if (!key || !unreadSessionKeySet.value.has(key)) return;
+    const next = new Set(unreadSessionKeySet.value);
+    next.delete(key);
+    unreadSessionKeySet.value = next;
+  },
+  { immediate: true },
+);
 const stageReserveLeft = computed(() =>
   effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
 );
@@ -1544,10 +1694,28 @@ const inspectorReserveLeft = computed(() =>
 const inspectorReserveRight = computed(() =>
   !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
 );
+// 左栏开关的蓝点只算左栏里列得出的未读会话：终端已关、主机断开等暂时不列出的条目不留一个点不掉的点。
+const hasListedUnread = computed(() =>
+  unreadSessionKeys.value.some(key => {
+    const sep = key.indexOf("::");
+    const directory = key.slice(0, sep);
+    const file = key.slice(sep + 2);
+    const listed = displaySessionsByDirectory.value[directory]
+      ?? (directory === currentDirectory.value ? displayHistory.value : []);
+    return listed.some(item => item.file === file && !item.archived);
+  }),
+);
+const leftToggleLabel = computed(() => {
+  if (leftSidebarOpen.value) return "收起左栏";
+  return hasListedUnread.value ? "展开左栏（有已完成未查看的对话）" : "展开左栏";
+});
 const leftToggleTitle = computed(() => {
-  const label = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
   const hint = appShortcutHint?.("toggleSidebar");
-  return hint ? `${label} (${hint})` : label;
+  const base = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
+  const withKey = hint ? `${base} (${hint})` : base;
+  return !leftSidebarOpen.value && hasListedUnread.value
+    ? `${withKey} · 有已完成未查看的对话`
+    : withKey;
 });
 const rightToggleTitle = computed(() => {
   const label = rightSidebarOpen.value ? "收起右栏" : "展开右栏";
@@ -2249,6 +2417,32 @@ async function onOpenSessionTerminal(directory: string, file: string) {
 function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
   leftDrawerOpen.value = false;
   void onOpenSessionTerminal(directory, file);
+}
+
+// 左栏「仅结束终端」：只结束远程 TUI 会话所在的终端（受管 tmux 连同远端会话一起结束，CLI 随之退出），
+// 会话留在左栏、记录由后端在终端结束后补同步进本机缓存，之后可「打开终端」在原目录续接（与 `TV-D18` 空闲自动结束同一效果）。
+async function onCloseSessionTerminal(_directory: string, file: string) {
+  const tui = parseTuiFileKey(file);
+  const session = tui ? ccStore.sessionById(tui.sessionId) : undefined;
+  const terminal = session ? ccStore.terminalOf(session) : undefined;
+  if (!session || !terminal || !ccStore.isOpen(session)) {
+    toast.warning("这个会话的终端已经结束");
+    return;
+  }
+  const cliName = sessionAdapter(session) === "agy" ? "Antigravity" : "Claude Code";
+  const working = terminal.agent.state === "working";
+  const message = `${working ? `${cliName} 正在工作中，结束会中断当前回合。` : ""}结束后远端终端里的 ${cliName} 会退出，左栏照常保留这个会话，之后可用「打开终端」在原目录续接。`;
+  try {
+    await confirmDialog.confirm(message, "结束终端", { type: "warning", confirmButtonText: "结束终端" });
+  } catch {
+    return;
+  }
+  try {
+    await closeTerminal(terminal.terminalId, "kill");
+  } catch (error) {
+    toast.error(remoteErrorMessage(error, "结束终端失败"));
+  }
+  await remoteSession.refresh();
 }
 
 // CC 草稿态还没有主机：打开右栏远程面添加主机。
@@ -2974,6 +3168,7 @@ async function onArchiveProjectSession(directory: string, file: string, archived
     setArchivedExternalSession(directory, file, archived);
     dismissArchiveToast(directory, file);
     if (archived) {
+      clearUnreadSession(directory, file);
       if (wasCurrent) {
         const acp = parseAcpTarget(file);
         if (acp) acp.store.clearActiveDraft();
@@ -2998,7 +3193,10 @@ async function onArchiveProjectSession(directory: string, file: string, archived
   if (knownToAgent && agentView.value?.archiveConversation) {
     dismissArchiveToast(directory, file);
     const ok = await agentView.value.archiveConversation(file, archived);
-    if (ok !== false) updateCachedCodacliArchive(directory, file, archived);
+    if (ok !== false) {
+      updateCachedCodacliArchive(directory, file, archived);
+      if (archived) clearUnreadSession(directory, file);
+    }
     return;
   }
 
@@ -3011,6 +3209,7 @@ async function onArchiveProjectSession(directory: string, file: string, archived
     updateCachedCodacliArchive(directory, file, result.archived);
     dismissArchiveToast(directory, file);
     if (result.archived) {
+      clearUnreadSession(directory, file);
       showArchiveUndoToast(directory, file, async () => {
         try {
           const restored = await patchCodacliArchive(directory, file, false);
@@ -3082,6 +3281,7 @@ async function onRemoveSession(file: string) {
       dismissArchiveToast(directory, file);
       prunePinnedSession(directory, file);
       pruneArchivedExternalSession(directory, file);
+      clearUnreadSession(directory, file);
     }
     return;
   }
@@ -3104,6 +3304,7 @@ async function onRemoveSession(file: string) {
     dismissArchiveToast(directory, file);
     prunePinnedSession(directory, file);
     pruneArchivedExternalSession(directory, file);
+    clearUnreadSession(directory, file);
   }
 }
 
@@ -3115,6 +3316,7 @@ async function onRemoveProjectSession(directory: string, file: string) {
       dismissArchiveToast(directory, file);
       prunePinnedSession(directory, file);
       pruneArchivedExternalSession(directory, file);
+      clearUnreadSession(directory, file);
     }
     return;
   }
@@ -3124,6 +3326,7 @@ async function onRemoveProjectSession(directory: string, file: string) {
       dismissArchiveToast(directory, file);
       prunePinnedSession(directory, file);
       pruneArchivedExternalSession(directory, file);
+      clearUnreadSession(directory, file);
     }
     return;
   }
@@ -3141,6 +3344,7 @@ async function onRemoveProjectSession(directory: string, file: string) {
     if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
     dismissArchiveToast(directory, file);
     prunePinnedSession(directory, file);
+    clearUnreadSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "移除历史对话失败"
@@ -3276,6 +3480,7 @@ function removeProjectRecord(directory: string) {
   delete loadingDirectories[directory];
   sessionLoadSeq.delete(directory);
   clearActiveRecent(directory);
+  clearUnreadDirectory(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);
     saveStringArray(pinnedProjectsStorageKey, pinnedProjects.value);
@@ -4095,6 +4300,17 @@ onBeforeUnmount(() => {
       &:active:not(:disabled) { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
+
+      .sidebarUnreadDot {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 5px;
+        height: 5px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        pointer-events: none;
+      }
     }
 
     &.isResizing {

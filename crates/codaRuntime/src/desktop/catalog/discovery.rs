@@ -107,6 +107,10 @@ impl Discovery {
         if self.plugins.is_some() {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
+                if id == "notionImport" {
+                    owned.insert(id.to_owned());
+                    continue;
+                }
                 if id == "workspace" && self.profile.workbench() == Workbench::Missing {
                     continue;
                 }

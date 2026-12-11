@@ -3,7 +3,7 @@
 //   定时任务（每 30 分钟）→ 补同步积压的反馈；北京时间每天第一次运行时清理超过保留期的数据
 // 反馈不带账号信息，日志已在客户端脱敏。不记录 IP、User-Agent 原文或任何请求头；IP 只用于限流。
 
-import type { Env, ExecutionContext } from "./bindings";
+import type { Env, ExecutionContext, ScheduledController } from "./bindings";
 import { retryPending, problemTitle, syncReport } from "./github";
 import { reserveDaily } from "./limits";
 import { beijingDay, fingerprintOf, InvalidReport, parseReport } from "./report";
@@ -24,13 +24,28 @@ function randomImageToken(): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function timingSafeStringMatch(left: string, right: string): boolean {
-  if (left.length !== right.length) return false;
+async function timingSafeStringMatch(left: string, right: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(left)),
+    crypto.subtle.digest("SHA-256", encoder.encode(right)),
+  ]);
+  const leftBytes = new Uint8Array(a);
+  const rightBytes = new Uint8Array(b);
   let diff = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  for (let index = 0; index < leftBytes.length; index += 1) {
+    diff |= leftBytes[index]! ^ rightBytes[index]!;
   }
   return diff === 0;
+}
+
+async function withTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    return await fn();
+  }
 }
 
 function respond(status: number, extra: Record<string, string> = {}): Response {
@@ -109,7 +124,7 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
   if (!report.publicIssueSync) return respond(204);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const syncTask = syncReport(env, id, now).catch(error => {
-    console.error("feedback sync failed", id, error);
+    console.error(JSON.stringify({ message: "feedback sync failed", reportId: id, error: error instanceof Error ? error.message : String(error) }));
     return null;
   });
   ctx.waitUntil(syncTask);
@@ -127,10 +142,11 @@ async function handleImage(pathname: string, env: Env): Promise<Response> {
   const match = imagePathPattern.exec(pathname);
   if (!match) return respond(404);
   const [, id, token] = match;
-  const row = await env.DB.prepare(
+  const readDb = typeof env.DB.withSession === "function" ? env.DB.withSession("first-unconstrained") : env.DB;
+  const row = await readDb.prepare(
     "SELECT token, mimeType, data FROM reportImages WHERE id = ?1",
   ).bind(id!.toLowerCase()).first<{ token: string; mimeType: string; data: ArrayBuffer | number[] }>();
-  if (!row || !timingSafeStringMatch(row.token, token!) || !allowedImageMimes.has(row.mimeType)) {
+  if (!row || !(await timingSafeStringMatch(row.token, token!)) || !allowedImageMimes.has(row.mimeType)) {
     return respond(404);
   }
   const bytes = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
@@ -166,7 +182,7 @@ export default {
       try {
         return await handleImage(pathname, env);
       } catch (error) {
-        console.error("feedback image read failed", error);
+        console.error(JSON.stringify({ message: "feedback image read failed", error: error instanceof Error ? error.message : String(error) }));
         return respond(503);
       }
     }
@@ -178,15 +194,27 @@ export default {
     try {
       return await handleReport(request, env, ctx);
     } catch (error) {
-      console.error("feedback report failed", error);
+      console.error(JSON.stringify({ message: "feedback report failed", error: error instanceof Error ? error.message : String(error) }));
       return respond(503);
     }
   },
 
-  // 每 30 分钟一次（wrangler.jsonc 的 triggers）：先补同步，再做每天一次的清理。失败会记在定时任务的运行记录里，下次照常运行。
-  async scheduled(_controller: unknown, env: Env): Promise<void> {
+  // 每 30 分钟一次（wrangler.jsonc 的 triggers）：补同步与每日清理隔离容错，单步短暂 D1/网络故障自动重试一次并记结构化日志。
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = Date.now();
-    await retryPending(env, now);
-    await cleanupDaily(env, now);
+    let retrySummary: { attempted: number; synced: number; rateLimited: boolean } | null = null;
+    try {
+      retrySummary = await withTransientRetry(() => retryPending(env, now));
+    } catch (error) {
+      console.error(JSON.stringify({ message: "feedback scheduled retryPending failed", cron: controller.cron, error: error instanceof Error ? error.message : String(error) }));
+    }
+    let cleanupOk = false;
+    try {
+      await withTransientRetry(() => cleanupDaily(env, now));
+      cleanupOk = true;
+    } catch (error) {
+      console.error(JSON.stringify({ message: "feedback scheduled cleanupDaily failed", cron: controller.cron, error: error instanceof Error ? error.message : String(error) }));
+    }
+    console.log(JSON.stringify({ message: "feedback scheduled completed", cron: controller.cron, retry: retrySummary, cleanupOk }));
   },
 };

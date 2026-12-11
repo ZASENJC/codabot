@@ -7,6 +7,13 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  "limits": { "cpu_ms": 30000 },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true, "persist": true },
+    "traces": { "enabled": true, "persist": true }
+  },
   "routes": [{ "pattern": "telemetry.codabot.app", "custom_domain": true }],
   "d1_databases": [
     { "binding": "DB", "database_name": "coda-telemetry", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
@@ -16,6 +23,6 @@
     { "name": "SESSION_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
     { "name": "IP_LIMIT", "namespace_id": "4102", "simple": { "limit": 600, "period": 60 } }
   ],
-  // 每天 UTC 19:00（北京时间凌晨 3 点）清理超过保留期的会话。
-  "triggers": { "crons": ["0 19 * * *"] }
+  // 每小时刷新统计预汇总快照；UTC 19:00（北京时间凌晨 3 点）顺带分批清理超过保留期的会话。
+  "triggers": { "crons": ["0 * * * *"] }
 }

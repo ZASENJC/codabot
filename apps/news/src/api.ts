@@ -1,5 +1,6 @@
 import type {
   ChannelsResponseDto,
+  D1QueryExecutor,
   EditionLatestResponseDto,
   EditionResponseDto,
   Env,
@@ -139,9 +140,33 @@ async function serveCachedJson(
   });
 }
 
-async function handleHealth(request: Request, env: Env): Promise<Response> {
+function readExecutor(env: Env): D1QueryExecutor {
+  return typeof env.DB.withSession === "function" ? env.DB.withSession("first-unconstrained") : env.DB;
+}
+
+// 合并检查 seededAt 与 cacheVersion，优先命中全局 D1 读副本，仅在全新未初始化库时回写主库种子。
+async function resolveReadContext(env: Env): Promise<{ db: D1QueryExecutor; seeded: boolean; cacheVersion: string }> {
+  const db = readExecutor(env);
+  const rows = await db
+    .prepare("SELECT key, value FROM meta WHERE key IN ('seededAt', 'cacheVersion')")
+    .all<{ key: string; value: string }>();
+  let seededAt: string | undefined;
+  let cacheVersion: string | undefined;
+  for (const row of rows.results) {
+    if (row.key === "seededAt") seededAt = row.value;
+    else if (row.key === "cacheVersion") cacheVersion = row.value;
+  }
+  if (seededAt) {
+    return { db, seeded: false, cacheVersion: cacheVersion ?? "1" };
+  }
   const seeded = await ensureSeeded(env);
-  const latest = await env.DB
+  const nextVersion = await getCacheVersion(env.DB);
+  return { db: env.DB, seeded, cacheVersion: nextVersion };
+}
+
+async function handleHealth(request: Request, env: Env): Promise<Response> {
+  const { db, seeded } = await resolveReadContext(env);
+  const latest = await db
     .prepare("SELECT id FROM editions ORDER BY publishedAt DESC LIMIT 1")
     .first<{ id: string }>();
   const payload: HealthResponseDto = {
@@ -157,10 +182,9 @@ async function handleHealth(request: Request, env: Env): Promise<Response> {
 }
 
 async function handleChannels(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  await ensureSeeded(env);
-  const cacheVersion = await getCacheVersion(env.DB);
+  const { db, cacheVersion } = await resolveReadContext(env);
   return serveCachedJson(request, ctx, `/v1/channels?v=${encodeURIComponent(cacheVersion)}`, 120, async () => {
-    const srcRows = await env.DB
+    const srcRows = await db
       .prepare("SELECT * FROM sources ORDER BY channelId ASC, id ASC")
       .all<SourceRow>();
 
@@ -203,22 +227,23 @@ async function handleEditionLatest(request: Request, url: URL, env: Env, ctx: Ex
     return errorResponse(400, "INVALID_SLOT", "slot must be 'am' or 'pm'");
   }
 
-  await ensureSeeded(env);
-  const cacheVersion = await getCacheVersion(env.DB);
+  const { db, cacheVersion } = await resolveReadContext(env);
   const cachePath = `/v1/edition/latest?slot=${slotParam ?? ""}&v=${encodeURIComponent(cacheVersion)}`;
 
   return serveCachedJson(request, ctx, cachePath, 150, async () => {
     const row = slotParam
-      ? await env.DB
+      ? await db
           .prepare("SELECT id FROM editions WHERE slot = ?1 ORDER BY publishedAt DESC LIMIT 1")
           .bind(slotParam)
           .first<{ id: string }>()
-      : await env.DB
+      : await db
           .prepare("SELECT id FROM editions ORDER BY publishedAt DESC LIMIT 1")
           .first<{ id: string }>();
 
-    const edition: NewsEditionDto | null = row ? await loadEditionById(env.DB, row.id) : null;
-    const history = await listEditionHistory(env.DB, 14);
+    const [edition, history] = await Promise.all([
+      row ? loadEditionById(db, row.id) : Promise.resolve<NewsEditionDto | null>(null),
+      listEditionHistory(db, 14),
+    ]);
     const payload: EditionLatestResponseDto = { edition, history };
     return { status: 200, payload };
   });
@@ -233,12 +258,11 @@ async function handleEditionById(
   if (!/^[A-Za-z0-9_-]{3,64}$/.test(editionId)) {
     return errorResponse(400, "INVALID_EDITION_ID", "Invalid edition ID");
   }
-  await ensureSeeded(env);
-  const cacheVersion = await getCacheVersion(env.DB);
+  const { db, cacheVersion } = await resolveReadContext(env);
   const cachePath = `/v1/edition/${encodeURIComponent(editionId)}?v=${encodeURIComponent(cacheVersion)}`;
 
   return serveCachedJson(request, ctx, cachePath, 300, async () => {
-    const edition = await loadEditionById(env.DB, editionId);
+    const edition = await loadEditionById(db, editionId);
     if (!edition) {
       return { status: 404, payload: { error: { code: "EDITION_NOT_FOUND", message: "Edition not found" } } };
     }
@@ -281,8 +305,7 @@ async function handleFeed(request: Request, url: URL, env: Env, ctx: ExecutionCo
     since = Number(sinceRaw);
   }
 
-  await ensureSeeded(env);
-  const cacheVersion = await getCacheVersion(env.DB);
+  const { db, cacheVersion } = await resolveReadContext(env);
   const cachePath = `/v1/feed?channel=${encodeURIComponent(channel)}&cursor=${offset}&limit=${limit}&since=${since}&v=${encodeURIComponent(cacheVersion)}`;
 
   return serveCachedJson(request, ctx, cachePath, 60, async () => {
@@ -298,23 +321,21 @@ async function handleFeed(request: Request, url: URL, env: Env, ctx: ExecutionCo
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
 
-    const countRow = await env.DB
-      .prepare(`SELECT count(*) AS total FROM items ${whereSql}`)
-      .bind(...binds)
-      .first<{ total: number }>();
-    const total = countRow?.total ?? 0;
+    const [countBatch, listBatch] = await db.batch([
+      db.prepare(`SELECT count(*) AS total FROM items ${whereSql}`).bind(...binds),
+      db
+        .prepare(
+          `SELECT * FROM items ${whereSql}
+           ORDER BY publishedAt DESC, hotScore DESC
+           LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2}`,
+        )
+        .bind(...binds, limit + 1, offset),
+    ]);
+    const total = Number((countBatch?.results[0] as { total?: number } | undefined)?.total ?? 0);
+    const rows = (listBatch?.results ?? []) as unknown as ItemRow[];
 
-    const listRows = await env.DB
-      .prepare(
-        `SELECT * FROM items ${whereSql}
-         ORDER BY publishedAt DESC, hotScore DESC
-         LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2}`,
-      )
-      .bind(...binds, limit + 1, offset)
-      .all<ItemRow>();
-
-    const hasMore = listRows.results.length > limit;
-    const slice = hasMore ? listRows.results.slice(0, limit) : listRows.results;
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
     const payload: FeedResponseDto = {
       items: slice.map(toNewsItemDto),
       total,

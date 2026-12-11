@@ -154,9 +154,10 @@ const holdHint = isSpeechSupported() ? isMobile ? "，按住说话" : "，按住
 const inputPlaceholder = computed(() =>
   bot.workspace ? `给 ${bot.name} 发消息${holdHint} · ${workspaceDisplayName(bot.workspace)}` : `给 ${bot.name} 发消息${holdHint}`,
 );
-const knownFiles = computed(() =>
-  session.value ? libraryOf(session.value.messages, scope.directory(), bot.storeId, bot.workspace) : [],
-);
+const knownFiles = computed(() => {
+  const list = bot.members ? (groupView.value?.currentMessages() ?? session.value?.messages) : session.value?.messages;
+  return list ? libraryOf(list, scope.directory(), bot.storeId, bot.workspace) : [];
+});
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
 const groupView = ref<InstanceType<typeof groupRoomChat>>();
@@ -377,10 +378,12 @@ function clickedFile(event: MouseEvent): ResolvedDialogFile | undefined {
   );
   if (matchedKnown?.resolved) return matchedKnown.resolved;
   if (codeText.startsWith("/") || codeText.startsWith("~/") || /^[A-Za-z]:[\\/]/.test(codeText)) {
+    const speakerFile = event.target.closest<HTMLElement>("[data-speaker-file]")?.dataset.speakerFile;
+    const speakerBot = speakerFile ? findBot(speakerFile) : undefined;
     return resolveDialogFile(codeText, {
       directory: scope.directory(),
-      workspace: bot.workspace,
-      storeId: bot.storeId,
+      workspace: speakerBot ? speakerBot.workspace : bot.workspace,
+      storeId: speakerBot ? speakerBot.storeId : bot.storeId,
     });
   }
   return undefined;

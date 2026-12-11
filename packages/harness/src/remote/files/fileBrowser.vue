@@ -97,7 +97,7 @@
       </div>
     </Teleport>
 
-    <modalDialog :modelValue="deleteAsk.open" title="删除远端文件" width="400px" :closeOnClickModal="false" :showClose="!deleteAsk.busy" :closeOnPressEscape="!deleteAsk.busy" @update:modelValue="open => { if (!open && !deleteAsk.busy) closeDeleteAsk(); }">
+    <modalDialog :modelValue="deleteAsk.open" title="删除远端文件" width="400px" :closeOnClickModal="false" :showClose="!deleteAsk.busy" :closeOnPressEscape="!deleteAsk.busy" @update:modelValue="(open: boolean) => { if (!open && !deleteAsk.busy) closeDeleteAsk(); }">
       <p class="dialogText">将从远端永久删除以下内容（目录会连同其中所有文件），无法恢复：</p>
       <ul class="dialogList"><li v-for="name in deleteAsk.names.slice(0, 6)" :key="name" dir="ltr">{{ name }}</li><li v-if="deleteAsk.names.length > 6">等共 {{ deleteAsk.names.length }} 项</li></ul>
       <template #footer>

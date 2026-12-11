@@ -6,6 +6,15 @@ import type {
   KbProposal as ContractKbProposal,
   KbProposalSourceKind,
   KbProposalStatus,
+  NotionDuplicatePolicy,
+  NotionImportRequest,
+  NotionImportResult,
+  NotionImportSelection,
+  NotionImportSource,
+  NotionImportTarget,
+  NotionItemKind,
+  NotionPreviewItem,
+  NotionPreviewResponse,
   PublicShareConfig,
   RunbookMeta as ContractRunbookMeta,
   SecretScanFlag,
@@ -42,6 +51,15 @@ export type {
   CasConflictPayload,
   KbProposalSourceKind,
   KbProposalStatus,
+  NotionDuplicatePolicy,
+  NotionImportRequest,
+  NotionImportResult,
+  NotionImportSelection,
+  NotionImportSource,
+  NotionImportTarget,
+  NotionItemKind,
+  NotionPreviewItem,
+  NotionPreviewResponse,
   PublicShareConfig,
   RunbookMeta as ContractRunbookMeta,
   SecretScanFlag,
@@ -684,6 +702,47 @@ export function importArchive(input: {
 
 export function syncOfflineCache(input: { workspaceId: string }): Promise<{ workspace: WorkspaceSummary }> {
   return unwrap(axios.post("/api/workspace/cache/sync", input, { headers: requestHeaders }));
+}
+
+// ---- 从 Notion 导入（API 直连 + Markdown & CSV ZIP 双轨，作为 Coda for Work 内置插件按开关启停）----
+
+export async function getNotionImportPluginEnabled(): Promise<boolean> {
+  try {
+    const { data } = await axios.get<{
+      code?: number;
+      data?: { tools?: Array<{ name?: string; enabled?: boolean; installed?: boolean }> };
+    }>("/api/tools/get", {
+      headers: { ...requestHeaders, "Cache-Control": "no-cache" },
+    });
+    if (data?.code !== 200 || !Array.isArray(data.data?.tools)) return false;
+    const entry = data.data.tools.find(item => item?.name === "notionImport");
+    return Boolean(entry && entry.installed !== false && entry.enabled !== false);
+  } catch {
+    return false;
+  }
+}
+
+export function connectNotionApi(input: { token: string }): Promise<NotionPreviewResponse> {
+  return unwrap(axios.post("/api/workspace/notion/api/connect", input, { headers: requestHeaders }));
+}
+
+export function inspectNotionZip(input: {
+  fileName: string;
+  zipBase64: string;
+}): Promise<NotionPreviewResponse> {
+  return unwrap(axios.post("/api/workspace/notion/zip/inspect", input, { headers: requestHeaders }));
+}
+
+export function runNotionImport(input: NotionImportRequest): Promise<{
+  result: NotionImportResult;
+  workspace: WorkspaceSummary;
+  spaces: WorkspaceSpace[];
+}> {
+  return unwrap(axios.post("/api/workspace/notion/import", input, { headers: requestHeaders }));
+}
+
+export function abortNotionImport(input: { sessionId: string }): Promise<{ aborted: boolean }> {
+  return unwrap(axios.post("/api/workspace/notion/abort", input, { headers: requestHeaders }));
 }
 
 export function normalizeSurveySummary(raw: SurveySummaryData | Record<string, unknown>): SurveySummaryData {

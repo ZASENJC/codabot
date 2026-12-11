@@ -68,22 +68,30 @@ enum ScanMode {
     StrEsc,
 }
 
-/// 去转义的文字扫描器：识别清屏标记（`CSI 2J` / `CSI 3J`、`ESC c`、备用屏幕切换）并清空已累计文字。
+/// 去转义的文字扫描器：识别清屏标记（`CSI 2J` / `CSI 3J`、`ESC c`、备用屏幕切换）并清空已累计文字，
+/// 同时跟踪 DEC 同步输出帧（`CSI ? 2026 h` … `l`），供实时层避开 Ink / tmux 半帧重绘。
 struct PlainScanner {
     mode: ScanMode,
     csi: Vec<u8>,
     bytes: Vec<u8>,
     clearedAt: Option<Instant>,
+    syncSince: Option<Instant>,
+}
+
+fn hasPrivateParam(params: &[u8], target: &[u8]) -> bool {
+    let Some(rest) = params.strip_prefix(b"?") else { return false };
+    rest.split(|&b| b == b';').any(|part| part == target)
 }
 
 impl PlainScanner {
     fn new() -> Self {
-        Self { mode: ScanMode::Ground, csi: Vec::new(), bytes: Vec::new(), clearedAt: None }
+        Self { mode: ScanMode::Ground, csi: Vec::new(), bytes: Vec::new(), clearedAt: None, syncSince: None }
     }
 
     fn clear(&mut self, now: Instant) {
         self.bytes.clear();
         self.clearedAt = Some(now);
+        self.syncSince = None;
     }
 
     fn feed(&mut self, data: &[u8], now: Instant) {
@@ -160,8 +168,16 @@ impl PlainScanner {
         let eraseAll = fin == b'J' && (params == b"2" || params == b"3");
         let altSwitch = matches!(fin, b'h' | b'l')
             && [&b"?1049"[..], b"?1047", b"?47"].contains(&params);
+        let sync2026 = hasPrivateParam(params, b"2026");
         if eraseAll || altSwitch {
             self.clear(now);
+        }
+        if sync2026 {
+            match fin {
+                b'h' => self.syncSince = Some(now),
+                b'l' => self.syncSince = None,
+                _ => {}
+            }
         }
     }
 }
@@ -296,6 +312,11 @@ impl Screen {
         out
     }
 
+    /// 远端 TUI 正处在 DEC 同步输出帧（`CSI ? 2026 h` 与 `l` 之间）且尚未超过安全上限。
+    pub(crate) fn inSyncUpdate(&self, maxAge: Duration) -> bool {
+        self.plain.syncSince.is_some_and(|since| since.elapsed() < maxAge)
+    }
+
     pub(crate) fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
     }
@@ -303,5 +324,26 @@ impl Screen {
     pub(crate) fn size(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
         (cols.get(), rows.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracksDecSyncUpdateFrames() {
+        let mut screen = Screen::new(80, 24);
+        let limit = Duration::from_secs(1);
+        assert!(!screen.inSyncUpdate(limit));
+        screen.process(b"\x1b[?2026hhello");
+        assert!(screen.inSyncUpdate(limit));
+        screen.process(b" world\x1b[?2026l");
+        assert!(!screen.inSyncUpdate(limit));
+        // 组合私有参数与全复位
+        screen.process(b"\x1b[?2004;2026hpartial");
+        assert!(screen.inSyncUpdate(limit));
+        screen.process(b"\x1bc");
+        assert!(!screen.inSyncUpdate(limit));
     }
 }

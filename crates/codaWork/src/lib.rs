@@ -9,6 +9,7 @@ pub mod cfDeployer;
 pub mod error;
 pub mod fts;
 pub mod localStore;
+pub mod notionImport;
 pub mod projects;
 pub mod remoteClient;
 pub mod schema;
@@ -34,6 +35,11 @@ pub use localStore::{
     UpsertSpaceInput, UpsertSurveyInput, UpsertTodoInput, formatSurveyCsv, listLocalRegistry,
     maxSurveyCoverBytes, normalizeSurveyIntroJson, nowEpochMs, summarizeSurveyResponses,
     unregisterLocalWorkspace,
+};
+pub use notionImport::{
+    NotionDuplicatePolicy, NotionImportRequest, NotionImportResult, NotionImportSelection,
+    NotionImportSource, NotionImportTarget, NotionImporter, NotionItemKind, NotionPreviewItem,
+    NotionPreviewResponse, maxNotionZipBytes, maxNotionZipEntries,
 };
 pub use remoteClient::{
     BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, TokenOverviewOutcome,

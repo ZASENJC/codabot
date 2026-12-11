@@ -199,7 +199,7 @@ fn collectInstalledTools(
     let mut list = Vec::new();
     for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
         let name = plugin.id().to_owned();
-        if name == "workspace"
+        if matches!(name.as_str(), "workspace" | "notionImport")
             && control
                 .desktopHost
                 .workbench()
@@ -1301,6 +1301,12 @@ pub(super) async fn handleSetEnabled(
         let action = if *enabled { "applyConfig" } else { "unload" };
         bg.manage(&name, action, Map::new()).await.map_err(hostFail)?;
     }
+    #[cfg(feature = "work")]
+    if name == "notionImport" && !*enabled
+        && let Ok(hub) = control.desktopHost.workspaceHub()
+    {
+        hub.notion().clearAllSessions();
+    }
 
     Ok(Out::Data(json!({ "name": name, "enabled": enabled })))
 }
@@ -1330,6 +1336,12 @@ pub(super) async fn handleUninstall(
     #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &name) {
         bg.manage(&name, "unload", Map::new()).await.map_err(hostFail)?;
+    }
+    #[cfg(feature = "work")]
+    if name == "notionImport"
+        && let Ok(hub) = control.desktopHost.workspaceHub()
+    {
+        hub.notion().clearAllSessions();
     }
 
     Ok(Out::Raw(axum::response::IntoResponse::into_response(
