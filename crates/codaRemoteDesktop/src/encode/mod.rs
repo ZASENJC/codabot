@@ -41,6 +41,9 @@ pub trait VideoEncoder: Send {
         timestampUs: u64,
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String>;
+    fn pollPendingOutput(&mut self) -> Result<Option<EncodedFrame>, String> {
+        Ok(None)
+    }
     fn requestKeyframe(&mut self);
 }
 

@@ -4,11 +4,13 @@
 // 客户端在同一会话内每次都发累计值并递增 sequence，这里每个 sessionId 只保留 sequence 最大的一份，
 // 汇总时直接对会话求和，不会因为重复或乱序上报而重复计数。不记录 IP、User-Agent 原文或任何请求头。
 
-import type { Env, ExecutionContext } from "./bindings";
-import { handleStats } from "./stats";
+import type { Env, ExecutionContext, ScheduledController } from "./bindings";
+import { handleStats, refreshStatsSnapshots } from "./stats";
 
 const maxBodyBytes = 16 * 1024;
 const retentionDays = 365;
+const retentionBatchSize = 5000;
+const retentionMaxBatches = 10;
 const maxCount = 10_000_000;
 const maxSeconds = 100_000_000;
 const maxDurationMs = 1_000_000_000_000;
@@ -201,13 +203,35 @@ export default {
     try {
       return await handleReport(request, env);
     } catch (error) {
-      console.error("telemetry report failed", error);
+      console.error(JSON.stringify({ message: "telemetry report failed", error: error instanceof Error ? error.message : String(error) }));
       return respond(503);
     }
   },
 
-  // 每天清理一次：最后一次上报超过保留期的会话整行删除。
-  async scheduled(_controller: unknown, env: Env): Promise<void> {
-    await env.DB.prepare("DELETE FROM sessions WHERE lastReceivedAt < ?1").bind(Date.now() - retentionDays * dayMs).run();
+  // 每小时刷新 7/30/90 天统计预汇总快照；每天 UTC 19:00（北京时间凌晨 3 点）分批清理超过保留期的会话。
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    const now = Date.now();
+    let refreshed = 0;
+    try {
+      refreshed = await refreshStatsSnapshots(env, now);
+    } catch (error) {
+      console.error(JSON.stringify({ message: "telemetry snapshot refresh failed", cron: controller.cron, error: error instanceof Error ? error.message : String(error) }));
+    }
+    let deleted = 0;
+    if (new Date(now).getUTCHours() === 19) {
+      const cutoff = now - retentionDays * dayMs;
+      try {
+        for (let batch = 0; batch < retentionMaxBatches; batch += 1) {
+          const result = await env.DB.prepare(
+            "DELETE FROM sessions WHERE sessionId IN (SELECT sessionId FROM sessions WHERE lastReceivedAt < ?1 LIMIT ?2)",
+          ).bind(cutoff, retentionBatchSize).run();
+          deleted += result.meta.changes;
+          if (result.meta.changes < retentionBatchSize) break;
+        }
+      } catch (error) {
+        console.error(JSON.stringify({ message: "telemetry retention cleanup failed", deleted, error: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+    console.log(JSON.stringify({ message: "telemetry scheduled completed", cron: controller.cron, refreshed, deleted }));
   },
 };

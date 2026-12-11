@@ -1,6 +1,6 @@
 # Coda News 云端聚合服务
 
-`https://news.codabot.app` 是 **Coda News** 的独立 Cloudflare Worker（`@coda/news-worker`，零 `@coda/*` 运行时依赖），基于 D1、Cache API、Rate Limits 与 Cron Triggers 提供公开只读科技/AI 早晚报与快讯聚合接口，以及受管理员令牌保护的 X 精选入库与早晚报手动触发接口。架构与安全边界见 [`docs/newsDesign.md`](../../docs/newsDesign.md)。
+`https://news.codabot.app` 是 **Coda News** 的独立 Cloudflare Worker（`@coda/news-worker`，零 `@coda/*` 运行时依赖），基于 APAC 主库 D1（开启全局 Read Replication + `withSession("first-unconstrained")` 读副本会话）、Cloudflare Workflows（`NewsIngestWorkflow`）、Cache API、Rate Limits 与 Cron Triggers 提供公开只读科技/AI 早晚报与快讯聚合接口，以及受管理员令牌保护的 X 精选入库与早晚报手动触发接口。架构与安全边界见 [`docs/newsDesign.md`](../../docs/newsDesign.md)。
 
 ```sh
 bun run dev        # 应用本地 D1 迁移后在本地开发端口 5194 启动（本地数据在 .wrangler/，本地密钥写在 .dev.vars，均不提交）
@@ -9,7 +9,7 @@ bun run deploy     # 先应用线上迁移，再部署 Worker 与 news.codabot.a
 bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install）
 ```
 
-公开仓库中 `wrangler.jsonc` 的 D1 `database_id` 为全零占位；生产部署前需先创建 D1 数据库并替换为实际 ID（不入库）。遵循全仓规范，本目录不新增任何测试文件、测试模块或 `test` 脚本。
+公开仓库中 `wrangler.jsonc` 的 D1 `database_id` 为全零占位；生产部署前需先在 APAC 区域创建 D1 数据库 `coda-news-apac`（开启 Read Replication `auto`）并替换为实际 ID（不入库）。遵循全仓规范，本目录不新增任何测试文件、测试模块或 `test` 脚本。
 
 ## 接口
 
@@ -36,11 +36,12 @@ bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install�
 
 ## 定时任务、限额熔断与离线回退
 
-- **Cron Triggers（`wrangler.jsonc`）**：
-  - `*/30 * * * *`：按 `nextFetchAt` 增量拉取到期公开源（支持 RSS 2.0、Atom 1.0、JSON Feed 1.1 及公开 API；携带礼貌 `User-Agent`、`ETag` / `If-Modified-Since` 与指数退避/`Retry-After`），执行 URL 规范化去重、主题聚类与评分、快模型预处理及每日留存清理。
+- **Cron Triggers + Cloudflare Workflows（`wrangler.jsonc`）**：
+  - `*/30 * * * *`：触发 `coda-news-ingest`（`NewsIngestWorkflow`）持久化工作流，拆分为可独立指数退避重试的步骤：并发抓取到期公开源（每轮最多 24 源、4 路并发、单次瞬断自动重试、预算 120 子请求，支持 RSS 2.0、Atom 1.0、JSON Feed 1.1 及公开 API；携带礼貌 `User-Agent`、`ETag` / `If-Modified-Since` 与指数退避/`Retry-After`）→ URL 规范化去重与主题聚类评分 → 快模型预处理（单批上限 `20`，失败自动退回当日配额并回退规则提炼）→ 冻结到期早晚报与每日留存清理；工作流不可用时平滑回退到直跑。
   - `15 0 * * *` 与 `15 10 * * *`：分别冻结北京时间 08:15 早报与 18:15 晚报快照（按 `headline` / `modelsTools` / `funToys` / `communityBuzz` 四栏编排 8–12 条内容）。
+  - Worker 配置显式启用 Observability（Logs + Traces）、`limits.cpu_ms: 30000` 并关闭 `workers_dev` 与 `preview_urls`。
 - **环境变量与密钥**：
-  - 非敏感变量（`wrangler.jsonc` `vars`）：`NEWS_LLM_DAILY_CAP`（默认 `40`）、`NEWS_LLM_BATCH_LIMIT`（默认 `10`）、`NEWS_USER_AGENT`。
+  - 非敏感变量（`wrangler.jsonc` `vars`）：`NEWS_LLM_DAILY_CAP`（默认 `40`）、`NEWS_LLM_BATCH_LIMIT`（默认 `20`）、`NEWS_USER_AGENT`。
   - 机密绑定（通过 `wrangler secret put` 或本地 `.dev.vars` 注入）：`ADMIN_TOKEN`（管理员令牌，至少 32 字符）、可选 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`（OpenAI 兼容接口）。
 - **每日上限熔断与确定性回退**：
   - 每次远端快模型调用前在 D1 `daily_llm_usage` 原子预占当日（UTC+8）额度；达到 `NEWS_LLM_DAILY_CAP` 后自动熔断，剩余条目转入 `fallbackPreprocess()` 确定性规则提炼。

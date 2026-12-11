@@ -73,7 +73,7 @@ watch(
     () => props.directory,
     () => props.image.node.url,
     () => Boolean(props.image.node.loading),
-    () => props.workspace ?? scope.workspace?.(),
+    () => props.workspace ?? (props.storeId !== undefined ? undefined : scope.workspace?.()),
     () => props.storeId ?? scope.storeId?.(),
     () => props.generatedImage,
     retryCount,

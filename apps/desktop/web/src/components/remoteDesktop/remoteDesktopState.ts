@@ -10,11 +10,13 @@ import {
   type HostSettingsEvent,
   type PendingConfirmation,
   type RemoteDesktopSettingsView,
+  type SessionMode,
 } from "./remoteDesktopApi";
 
 export type RemoteDesktopViewerTarget = {
   hostKey: string;
   hostName: string;
+  initialMode?: SessionMode;
   fallbackBrowserUrl?: string;
 };
 
@@ -73,6 +75,7 @@ export function openRemoteDesktopViewer(options?: Partial<RemoteDesktopViewerTar
   viewerTargetRef.value = {
     hostKey: options?.hostKey?.trim() || defaults.hostKey,
     hostName: options?.hostName?.trim() || defaults.hostName,
+    initialMode: options?.initialMode ?? "control",
     fallbackBrowserUrl: options?.fallbackBrowserUrl ?? defaults.fallbackBrowserUrl,
   };
   viewerOpenRef.value = true;
@@ -212,6 +215,13 @@ export function clearLocalActiveSession(sessionId?: string) {
   if (!current.activeSession) return;
   if (sessionId && current.activeSession.sessionId !== sessionId) return;
   hostStateRef.value = { ...current, activeSession: null };
+  bumpHostRevision();
+  reconcileHostStream();
+}
+
+export function updateLocalActiveSession(summary: ActiveSessionSummary) {
+  const current = hostStateRef.value;
+  hostStateRef.value = { ...current, activeSession: summary };
   bumpHostRevision();
   reconcileHostStream();
 }

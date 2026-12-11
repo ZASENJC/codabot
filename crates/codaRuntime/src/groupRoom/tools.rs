@@ -14,7 +14,9 @@ use crate::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use coda_contracts::{KernelContent, KernelJson, KernelToolResult, ToolDescriptor};
+use coda_contracts::{
+    KernelContent, KernelJson, KernelRecord, KernelToolResult, ToolDescriptor, ToolDescriptorName,
+};
 use coda_kernel::embedded::CancellationToken;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -32,12 +34,22 @@ const maxMidReplyChars: usize = 500;
 const maxMidRepliesPerRun: usize = 6;
 const interruptObserveTimeout: Duration = Duration::from_secs(3);
 
+fn schemaRecord(schema: Value) -> KernelRecord {
+    let map = schema
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, KernelJson(v)))
+        .collect();
+    KernelRecord(map)
+}
+
 pub fn replyInGroupDescriptor() -> ToolDescriptor {
-    serde_json::from_value(json!({
-        "name": "replyInGroup",
-        "label": "群聊中途回复",
-        "description": "Send a brief mid-task reply in the group chat without interrupting your current multi-step tool chain. Keep content <= 500 chars (at most 6 calls per turn). Optional replyToSeq defaults to the triggering message; must reference an existing, non-deleted message from someone else in this group.",
-        "parameters": {
+    ToolDescriptor {
+        name: ToolDescriptorName::try_from("replyInGroup").expect("static replyInGroup name"),
+        description: "Send a brief mid-task reply in the group chat without interrupting your current multi-step tool chain. Keep content <= 500 chars (at most 6 calls per turn). Optional replyToSeq defaults to the triggering message; must reference an existing, non-deleted message from someone else in this group.".into(),
+        parameters: schemaRecord(json!({
             "type": "object",
             "properties": {
                 "content": {
@@ -51,17 +63,16 @@ pub fn replyInGroupDescriptor() -> ToolDescriptor {
             },
             "required": ["content"],
             "additionalProperties": false
-        }
-    }))
-    .expect("static replyInGroup descriptor")
+        })),
+    }
 }
 
 pub fn interruptGroupMemberDescriptor() -> ToolDescriptor {
-    serde_json::from_value(json!({
-        "name": "interruptGroupMember",
-        "label": "打断并重定向群成员",
-        "description": "Interrupt another member in this group who is currently working on a wrong, stale, or duplicated task and inject a new high-priority instruction at the front of their queue. Use the exact member name or name(cd-<uuid>) from <group_members>. Cannot interrupt yourself or a member waiting for owner permission confirmation.",
-        "parameters": {
+    ToolDescriptor {
+        name: ToolDescriptorName::try_from("interruptGroupMember")
+            .expect("static interruptGroupMember name"),
+        description: "Interrupt another member in this group who is currently working on a wrong, stale, or duplicated task and inject a new high-priority instruction at the front of their queue. Use the exact member name or name(cd-<uuid>) from <group_members>. Cannot interrupt yourself or a member waiting for owner permission confirmation.".into(),
+        parameters: schemaRecord(json!({
             "type": "object",
             "properties": {
                 "member": {
@@ -79,9 +90,8 @@ pub fn interruptGroupMemberDescriptor() -> ToolDescriptor {
             },
             "required": ["member", "reason", "instruction"],
             "additionalProperties": false
-        }
-    }))
-    .expect("static interruptGroupMember descriptor")
+        })),
+    }
 }
 
 pub struct GroupRoomToolContext {

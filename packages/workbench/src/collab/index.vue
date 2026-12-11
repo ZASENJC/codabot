@@ -42,6 +42,7 @@
             :pendingKbCount="activeWorkspace.pendingKbCount"
             :readOnly="offlineReadOnly"
             :standalone="isStandaloneWorkApp"
+            :notionImportEnabled="notionImportEnabled"
             @backHome="leaveToWorkHome"
             @collapse="sidebarCollapsed = true"
             @switchWorkspace="switchToWorkspace"
@@ -52,6 +53,7 @@
             @selectTodo="openTodo"
             @createSpace="openCreateSpaceModal"
             @createDoc="openCreateDocModal"
+            @openNotionImport="notionImportVisible = true"
             @openSettings="settingsVisible = true" />
         </div>
         <div
@@ -93,6 +95,7 @@
             :pendingKbCount="activeWorkspace.pendingKbCount"
             :readOnly="offlineReadOnly"
             :standalone="false"
+            :notionImportEnabled="notionImportEnabled"
             @backHome="leaveToWorkHome"
             @collapse="mobileNavOpen = false"
             @switchWorkspace="switchToWorkspace"
@@ -103,6 +106,7 @@
             @selectTodo="openTodo"
             @createSpace="openCreateSpaceModal"
             @createDoc="openCreateDocModal"
+            @openNotionImport="mobileNavOpen = false; notionImportVisible = true"
             @openSettings="settingsVisible = true" />
         </div>
       </div>
@@ -164,6 +168,7 @@
             @created="onDocCreated"
             @deleted="onDocDeleted"
             @openTodo="openTodo"
+            @openDoc="openDoc"
             @createFirstDoc="openCreateDocModal(spaces[0]?.id || 'sp-general')"
             @dirtyChange="docDirty = $event">
             <template v-if="showExpandSidebarBtn" #headerLeading>
@@ -277,9 +282,20 @@
       v-model="settingsVisible"
       :workspace="activeWorkspace"
       :readOnly="offlineReadOnly"
+      :notionImportEnabled="notionImportEnabled"
       @workspaceUpdated="onWorkspaceUpdated"
       @removed="onWorkspaceRemoved"
-      @imported="reloadCurrentWorkspace" />
+      @imported="reloadCurrentWorkspace"
+      @openNotionImport="notionImportVisible = true" />
+
+    <notionImportModal
+      v-if="activeWorkspace && notionImportEnabled"
+      v-model="notionImportVisible"
+      :workspace="activeWorkspace"
+      :spaces="spaces"
+      :readOnly="offlineReadOnly || activeWorkspace.role === 'viewer'"
+      @imported="onNotionImported"
+      @openDoc="openDoc" />
 
     <!-- 新建空间分区弹窗 -->
     <collabModal v-model="createSpaceVisible" title="新建空间分区" width="420px">
@@ -376,6 +392,7 @@ import floatingAgent from "../workspace/components/floatingAgent.vue";
 import collabModal from "./collabModal.vue";
 import collabSidebar, { type CollabSection } from "./collabSidebar.vue";
 import docEditorView from "./docEditorView.vue";
+import notionImportModal from "./notionImportModal.vue";
 import opsKbView from "./opsKbView.vue";
 import surveyView from "./surveyView.vue";
 import todoBoardView from "./todoBoardView.vue";
@@ -383,6 +400,7 @@ import workspaceSettingsModal from "./workspaceSettingsModal.vue";
 import {
   createDoc,
   formatWorkspaceError,
+  getNotionImportPluginEnabled,
   getWorkspaceOverview,
   listDocs,
   listTodos,
@@ -434,6 +452,8 @@ const mobileNavOpen = ref(false);
 const mediaNarrow = ref(false);
 const setupVisible = ref(false);
 const settingsVisible = ref(false);
+const notionImportVisible = ref(false);
+const notionImportEnabled = ref(false);
 const agentVisible = ref(false);
 const agentWidth = ref(0);
 
@@ -860,6 +880,22 @@ useMenuCommand("new", () => {
   openCreateDocModal(spaces.value[0]?.id || "sp-general");
 });
 
+async function refreshNotionImportPlugin() {
+  const enabled = await getNotionImportPluginEnabled();
+  if (unmounted) return;
+  notionImportEnabled.value = enabled;
+  if (!enabled) {
+    notionImportVisible.value = false;
+  }
+}
+
+function onPluginInstalledEvent(event: Event) {
+  const detail = (event as CustomEvent<{ type?: string; name?: string }>).detail;
+  if (!detail?.type || detail.type === "tool") {
+    void refreshNotionImportPlugin();
+  }
+}
+
 onMounted(() => {
   registerCollabLeaveGuard(confirmDiscardIfDirty);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
@@ -868,6 +904,8 @@ onMounted(() => {
     narrowQuery.addEventListener("change", syncNarrowMedia);
   }
   window.addEventListener("keydown", onWindowKeydown);
+  window.addEventListener("coda:plugin-installed", onPluginInstalledEvent);
+  void refreshNotionImportPlugin();
 });
 
 onBeforeUnmount(() => {
@@ -876,6 +914,7 @@ onBeforeUnmount(() => {
   finishResize();
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
   window.removeEventListener("keydown", onWindowKeydown);
+  window.removeEventListener("coda:plugin-installed", onPluginInstalledEvent);
 });
 
 onBeforeRouteLeave(async to => staysInBackground(to) || confirmDiscardIfDirty());
@@ -1035,6 +1074,12 @@ function onWorkspaceRemoved(removedId: string) {
 }
 
 function reloadCurrentWorkspace() {
+  void loadWorkspacesAndOverview();
+}
+
+function onNotionImported(payload: { workspace: WorkspaceSummary; spaces: WorkspaceSpace[]; firstDocId?: string }) {
+  onWorkspaceUpdated(payload.workspace);
+  spaces.value = payload.spaces;
   void loadWorkspacesAndOverview();
 }
 </script>

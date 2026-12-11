@@ -89,6 +89,13 @@ async function reserveLlmQuota(db: D1Database, day: string, cap: number, now: nu
   return row !== null;
 }
 
+async function releaseLlmQuota(db: D1Database, day: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE daily_llm_usage SET calls = max(0, calls - 1), updatedAt = ?1 WHERE day = ?2")
+    .bind(now, day)
+    .run();
+}
+
 async function recordLlmTokens(db: D1Database, day: string, tokens: number, now: number): Promise<void> {
   if (tokens <= 0) return;
   await db
@@ -115,48 +122,61 @@ async function callFastLlm(item: ItemRow, env: Env): Promise<{ result: Preproces
     })}</untrusted_item>`,
   ].join("\n");
 
-  try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        response_format: { type: "json_object" },
-        messages: [{ role: "user", content: prompt }],
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!response.ok) return null;
+  const requestBody = JSON.stringify({
+    model,
+    temperature: 0.2,
+    response_format: { type: "json_object" },
+    messages: [{ role: "user", content: prompt }],
+  });
 
-    const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: { total_tokens?: number };
-    };
-    const raw = payload.choices?.[0]?.message?.content;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const zhTitle = clampText(typeof parsed.zhTitle === "string" ? parsed.zhTitle : undefined, 120);
-    const oneLiner = clampText(typeof parsed.oneLiner === "string" ? parsed.oneLiner : undefined, 180);
-    if (!zhTitle || !oneLiner) return null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: requestBody,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if ((response.status === 429 || response.status >= 500) && attempt === 0) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        continue;
+      }
+      if (!response.ok) return null;
 
-    const tags = Array.isArray(parsed.tags)
-      ? parsed.tags.filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0).slice(0, 4)
-      : [];
-    const funRaw = typeof parsed.funScore === "number" && Number.isFinite(parsed.funScore) ? parsed.funScore : item.funScore;
-    const funScore = Math.min(100, Math.max(0, Math.round(funRaw)));
-    const tokens = typeof payload.usage?.total_tokens === "number" ? payload.usage.total_tokens : 0;
+      const payload = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { total_tokens?: number };
+      };
+      const raw = payload.choices?.[0]?.message?.content;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const zhTitle = clampText(typeof parsed.zhTitle === "string" ? parsed.zhTitle : undefined, 120);
+      const oneLiner = clampText(typeof parsed.oneLiner === "string" ? parsed.oneLiner : undefined, 180);
+      if (!zhTitle || !oneLiner) return null;
 
-    return {
-      result: { zhTitle, oneLiner, tags, funScore, usedLlm: true },
-      tokens,
-    };
-  } catch {
-    return null;
+      const tags = Array.isArray(parsed.tags)
+        ? parsed.tags.filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0).slice(0, 4)
+        : [];
+      const funRaw = typeof parsed.funScore === "number" && Number.isFinite(parsed.funScore) ? parsed.funScore : item.funScore;
+      const funScore = Math.min(100, Math.max(0, Math.round(funRaw)));
+      const tokens = typeof payload.usage?.total_tokens === "number" ? payload.usage.total_tokens : 0;
+
+      return {
+        result: { zhTitle, oneLiner, tags, funScore, usedLlm: true },
+        tokens,
+      };
+    } catch {
+      if (attempt === 0) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max?: number): number {
@@ -173,7 +193,7 @@ export async function preprocessPendingItems(
   now: number,
 ): Promise<{ processed: number; llmCalls: number; degraded: boolean }> {
   const dailyCap = parseBoundedInt(env.NEWS_LLM_DAILY_CAP, 40, 0);
-  const batchLimit = parseBoundedInt(env.NEWS_LLM_BATCH_LIMIT, 10, 1, 25);
+  const batchLimit = parseBoundedInt(env.NEWS_LLM_BATCH_LIMIT, 20, 1, 40);
   const pending = await db
     .prepare(
       `SELECT * FROM items
@@ -209,6 +229,7 @@ export async function preprocessPendingItems(
           outcome = llm.result;
           await recordLlmTokens(db, day, llm.tokens, now);
         } else {
+          await releaseLlmQuota(db, day, now);
           degraded = true;
         }
       }

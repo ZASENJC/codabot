@@ -4,6 +4,7 @@
 use super::RemoteHub;
 use super::adapter::Observation;
 use super::api::{Adapter, AgentState, AgentView, TerminalStatus};
+use super::hubConversation::sessionIdOf;
 use super::procTree::{self, ProcSnapshot};
 use super::terminal::{Terminal, TitleSource};
 use super::transcript::{self, Format, TranscriptRef};
@@ -225,7 +226,7 @@ async fn relocateClaudeIfSwitched(hub: &RemoteHub, term: &Terminal) {
     let view = term.view();
     let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
     let found = transcript::locateClaudeBySessionHint(hub, term.hostId(), &sid, cwd).await;
-    term.ctx().setTranscript(found);
+    adoptTranscript(hub, term, found);
     term.resetSessionTitle();
 }
 
@@ -285,6 +286,7 @@ async fn detect(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> bool {
 fn switchTo(term: &Terminal, adapter: Adapter, manual: bool) {
     term.ctx().setManual(manual);
     term.ctx().setTranscript(None);
+    term.clearAgentSession();
     term.ctx().restart();
     term.setAgent(AgentView::initial(adapter));
 }
@@ -308,8 +310,18 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
         return None;
     }
     let found = locate(hub, term, adapter).await?;
-    ctx.setTranscript(Some(found.clone()));
+    adoptTranscript(hub, term, Some(found.clone()));
     Some(found)
+}
+
+/// 换上定位到的会话记录；会话换了时先由中栏会话索引拆分（[`RemoteHub::ccFollowTranscript`]）。
+pub(crate) fn adoptTranscript(hub: &RemoteHub, term: &Terminal, found: Option<TranscriptRef>) {
+    if let Some(tr) = &found
+        && matches!(tr.format, Format::Claude | Format::Agy)
+    {
+        hub.ccFollowTranscript(term, &sessionIdOf(&tr.path));
+    }
+    term.ctx().setTranscript(found);
 }
 
 fn peerTranscriptHints(hub: &RemoteHub, term: &Terminal) -> (Vec<String>, Vec<String>) {
@@ -329,31 +341,51 @@ fn peerTranscriptHints(hub: &RemoteHub, term: &Terminal) -> (Vec<String>, Vec<St
     (paths, sids)
 }
 
+/// 按会话 id 找会话记录（Claude Code 先试工作目录对应的项目目录）。
+async fn locateById(hub: &RemoteHub, term: &Terminal, adapter: Adapter, sid: &str) -> Option<TranscriptRef> {
+    match adapter {
+        Adapter::ClaudeCode => {
+            let view = term.view();
+            let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+            transcript::locateClaudeBySessionHint(hub, term.hostId(), sid, cwd).await
+        }
+        Adapter::Agy => transcript::locateAgyBySessionId(hub, term.hostId(), sid).await,
+        _ => None,
+    }
+}
+
 async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<TranscriptRef> {
     let hostId = term.hostId();
-    let hasKnownSession = term.ctx().sessionId.is_some();
-    if adapter == Adapter::ClaudeCode
-        && let Some(sid) = term.ctx().sessionId.as_deref()
-    {
-        let view = term.view();
-        let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
-        // 找不到初始 `--session-id` 文件（如已执行 `/clear` 或 `/resume`）时继续按进程登记精确重定位，不回退目录盲扫
-        if let Some(found) = transcript::locateClaudeBySessionHint(hub, hostId, sid, cwd).await {
+    // 已知的会话：终端最近采纳过的优先，其次是启动或接回时的 id（后者不随 `/clear`、`/new`、`/resume` 更新）
+    let hint = term.agentSession().or_else(|| term.ctx().sessionId.clone()).filter(|_| matches!(adapter, Adapter::ClaudeCode | Adapter::Agy));
+    let snap = procTree::snapshot(hub, term).await.ok();
+    let agent = snap.as_ref().and_then(|s| s.findAgent()).filter(|(found, _)| *found == adapter).map(|(_, proc)| proc);
+    if let Some(sid) = hint.as_deref() {
+        // 老会话文件在换会话后仍在：进程已登记当前会话就只认登记的（新文件尚未落盘就先不定位，§13），
+        // 读不到登记（旧版 CLI、一时读失败）才按已知会话找
+        if let Some(proc) = agent {
+            match adapter {
+                Adapter::ClaudeCode => {
+                    let view = term.view();
+                    let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+                    if let Some((_, found)) = transcript::claudeCurrentOfPid(hub, hostId, proc.pid, cwd).await {
+                        return found;
+                    }
+                }
+                _ => {
+                    if let Some(current) = transcript::agySessionOfPid(hub, hostId, proc.pid).await {
+                        return locateById(hub, term, adapter, &current).await;
+                    }
+                }
+            }
+        }
+        if let Some(found) = locateById(hub, term, adapter, sid).await {
             return Some(found);
         }
     }
-    if adapter == Adapter::Agy
-        && let Some(sid) = term.ctx().sessionId.as_deref()
-        && let Some(found) = transcript::locateAgyBySessionId(hub, hostId, sid).await
-    {
-        return Some(found);
-    }
-    let snap = procTree::snapshot(hub, term).await.ok()?;
-    let (found, proc) = snap.findAgent()?;
-    if found != adapter {
-        return None;
-    }
-    let startedAt = startOf(&snap, proc.elapsed);
+    let hasKnownSession = hint.is_some();
+    let proc = agent?;
+    let startedAt = startOf(snap.as_ref()?, proc.elapsed);
     let (excludePaths, excludeSids) = peerTranscriptHints(hub, term);
     let hint = transcript::ProcessLocate {
         pid: proc.pid,

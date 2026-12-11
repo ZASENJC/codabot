@@ -599,6 +599,9 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
         if let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json") {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
+                if id == "notionImport" {
+                    continue;
+                }
                 if id == "workspace"
                     && ctx
                         .host

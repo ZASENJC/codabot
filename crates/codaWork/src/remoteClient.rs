@@ -110,9 +110,21 @@ impl RemoteWorkspaceClient {
         rawUrl: &str,
         timeout: Duration,
     ) -> WorkResult<(Url, Client, Vec<SocketAddr>)> {
+        self.buildPinnedClientWithPolicy(rawUrl, timeout, true).await
+    }
+
+    async fn buildPinnedClientWithPolicy(
+        &self,
+        rawUrl: &str,
+        timeout: Duration,
+        allowDebugLocalhost: bool,
+    ) -> WorkResult<(Url, Client, Vec<SocketAddr>)> {
         let url = Url::parse(rawUrl)?;
         if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
             return Err(WorkError::forbidden("出站 URL 不允许携带用户名、密码或片段"));
+        }
+        if !allowDebugLocalhost && (url.scheme() != "https" || url.port() == Some(0)) {
+            return Err(WorkError::forbidden("仅允许通过 https:// 公网地址拉取外部资源"));
         }
         let origin = url.origin().ascii_serialization();
         let _ = normalizeAndValidateWorkerOrigin(&origin)?;
@@ -128,7 +140,8 @@ impl RemoteWorkspaceClient {
             .filter(|&p| p > 0)
             .ok_or_else(|| WorkError::bad("URL 端口无效"))?;
 
-        let addrs = if cfg!(debug_assertions)
+        let addrs = if allowDebugLocalhost
+            && cfg!(debug_assertions)
             && url.scheme() == "http"
             && url.host() == Some(Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
             && port >= 1024
@@ -153,7 +166,7 @@ impl RemoteWorkspaceClient {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn sendRaw(
+    pub async fn sendRawDetailed(
         &self,
         method: Method,
         urlStr: &str,
@@ -164,11 +177,66 @@ impl RemoteWorkspaceClient {
         timeout: Duration,
         maxBytes: usize,
         cancel: &CancellationToken,
-    ) -> WorkResult<(u16, Vec<u8>)> {
+    ) -> WorkResult<(u16, Vec<u8>, Option<u64>, Option<String>)> {
+        self.sendRawDetailedWithPolicy(
+            method,
+            urlStr,
+            bearerSecret,
+            contentType,
+            body,
+            extraHeaders,
+            timeout,
+            maxBytes,
+            cancel,
+            true,
+        )
+        .await
+    }
+
+    pub async fn downloadPublicResource(
+        &self,
+        urlStr: &str,
+        timeout: Duration,
+        maxBytes: usize,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(u16, Vec<u8>, Option<String>)> {
+        let (status, bytes, _, ct) = self
+            .sendRawDetailedWithPolicy(
+                Method::GET,
+                urlStr,
+                None,
+                None,
+                None,
+                &[],
+                timeout,
+                maxBytes,
+                cancel,
+                false,
+            )
+            .await?;
+        Ok((status, bytes, ct))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sendRawDetailedWithPolicy(
+        &self,
+        method: Method,
+        urlStr: &str,
+        bearerSecret: Option<&Zeroizing<String>>,
+        contentType: Option<&str>,
+        body: Option<Vec<u8>>,
+        extraHeaders: &[(&str, &str)],
+        timeout: Duration,
+        maxBytes: usize,
+        cancel: &CancellationToken,
+        allowDebugLocalhost: bool,
+    ) -> WorkResult<(u16, Vec<u8>, Option<u64>, Option<String>)> {
         if cancel.is_cancelled() {
             return Err(WorkError::cancelled());
         }
-        let (parsed, client, addrs) = self.buildPinnedClient(urlStr, timeout).await?;
+        let (parsed, client, addrs) = self
+            .buildPinnedClientWithPolicy(urlStr, timeout, allowDebugLocalhost)
+            .await?;
         let mut req = client
             .request(method, parsed)
             .header(USER_AGENT, workUserAgent)
@@ -202,6 +270,17 @@ impl RemoteWorkspaceClient {
             return Err(WorkError::forbidden("远端连接校验失败或尝试重定向，已拦截"));
         }
         let status = response.status().as_u16();
+        let retryAfterSecs = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let respContentType = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         let bytes = readBoundedBody(response, maxBytes, cancel).await?;
         if let Some(secret) = bearerSecret
             && !secret.is_empty()
@@ -211,6 +290,35 @@ impl RemoteWorkspaceClient {
         {
             return Err(WorkError::forbidden("上游响应疑似回显凭据，已安全拦截"));
         }
+        Ok((status, bytes, retryAfterSecs, respContentType))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sendRaw(
+        &self,
+        method: Method,
+        urlStr: &str,
+        bearerSecret: Option<&Zeroizing<String>>,
+        contentType: Option<&str>,
+        body: Option<Vec<u8>>,
+        extraHeaders: &[(&str, &str)],
+        timeout: Duration,
+        maxBytes: usize,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(u16, Vec<u8>)> {
+        let (status, bytes, _, _) = self
+            .sendRawDetailed(
+                method,
+                urlStr,
+                bearerSecret,
+                contentType,
+                body,
+                extraHeaders,
+                timeout,
+                maxBytes,
+                cancel,
+            )
+            .await?;
         Ok((status, bytes))
     }
 

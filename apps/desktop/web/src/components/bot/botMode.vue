@@ -144,7 +144,7 @@ import dailyUsage from "./dailyUsage.vue";
 import userMenu from "./userMenu.vue";
 import {
   botDirectory, botRequest, bots, createFolder, creatingBot, detailBot, errorMessage, findBot, folderOf, folders, isBotRunning, isDefaultBot, loadBots, moveToFolder, nextFolderName,
-  removeFolder, renamingCard, selectedCards, updateBotWorkspace, type BotSummary,
+  removeFolder, renamingCard, selectedCards, setActiveBot, updateBotWorkspace, type BotSummary,
 } from "./botState";
 
 // bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
@@ -180,6 +180,12 @@ const current = ref<string | undefined>(savedCurrent());
 watch(current, file => {
   try { if (file) localStorage.setItem(currentKey, file); } catch { /* 只在本次会话生效 */ }
 });
+watch(
+  () => (appMode.value === "bot" && !showCreate.value ? current.value : undefined),
+  file => setActiveBot(file),
+  { immediate: true },
+);
+onBeforeUnmount(() => setActiveBot(undefined));
 
 // harness 层变为 inert 后焦点会落回 body，工作台快捷键以 body 为目标仍会响应；切入时由 bot 层接管焦点。
 watch(() => appMode.value === "bot", async active => {

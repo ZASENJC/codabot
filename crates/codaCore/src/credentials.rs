@@ -71,6 +71,16 @@ const harnessSshBinding: &str = "harnessSsh";
     not(any(target_os = "android", target_os = "ios"))
 ))]
 const remoteDesktopDtlsBinding: &str = "remoteDesktopDtls";
+#[cfg(all(
+    feature = "remoteDesktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const remoteDesktopTurnBinding: &str = "remoteDesktopTurn";
+#[cfg(all(
+    feature = "remoteDesktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const remoteDesktopPinBinding: &str = "remoteDesktopPin";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
 
@@ -451,6 +461,91 @@ impl Vault {
     ))]
     pub fn removeRemoteDesktopDtlsKey(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         self.removeChunked(handle)
+    }
+    /// 远程桌面自建 TURN 共享密钥专用作用域。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn remoteDesktopTurn(profile: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["remoteDesktopTurn", profile])?,
+        })
+    }
+    /// 写入自建 TURN 服务器共享密钥句柄，密钥本体留存在系统钥匙串内。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn bindRemoteDesktopTurnSecret(&self, secret: &str) -> Result<CredentialHandle, VaultError> {
+        self.bindRecord(remoteDesktopTurnBinding, secret)
+    }
+    /// 仅在 Rust 进程内短暂解封自建 TURN 共享密钥用于签发短期凭据，严禁写入日志、磁盘或回传前端。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn loadRemoteDesktopTurnSecret(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.load(handle, remoteDesktopTurnBinding)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|_| VaultError::Unavailable)?
+            .to_owned();
+        Ok(Zeroizing::new(text))
+    }
+    /// 删除自建 TURN 共享密钥句柄。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn removeRemoteDesktopTurnSecret(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.remove(handle)
+    }
+    /// 远程桌面无人值守 PIN 校验器专用作用域。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn remoteDesktopPin(profile: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["remoteDesktopPin", profile])?,
+        })
+    }
+    /// 写入无人值守 PIN 校验器句柄（仅含随机盐与 PBKDF2 派生键）。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn bindRemoteDesktopPinVerifier(
+        &self,
+        verifierJson: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        self.bindRecord(remoteDesktopPinBinding, verifierJson)
+    }
+    /// 仅在 Rust 进程内解封无人值守 PIN 校验器用于校验挑战应答。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn loadRemoteDesktopPinVerifier(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.load(handle, remoteDesktopPinBinding)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|_| VaultError::Unavailable)?
+            .to_owned();
+        Ok(Zeroizing::new(text))
+    }
+    /// 删除无人值守 PIN 校验器句柄。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn removeRemoteDesktopPinVerifier(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.remove(handle)
     }
     fn entry(&self, handle: &CredentialHandle) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);

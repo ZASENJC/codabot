@@ -40,6 +40,7 @@ const relayLocalOnly: &[&str] = &[
     "/api/workspace/agenttokens/create",
     "/api/workspace/agenttokens/revoke",
     "/api/workspace/archive",
+    "/api/workspace/notion",
 ];
 // 本地配对设备未核验账号身份，按此清单限权。
 const pairedLocalOnly: &[&str] = &[
@@ -96,6 +97,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspace/agenttokens/create",
     "/api/workspace/agenttokens/revoke",
     "/api/workspace/archive",
+    "/api/workspace/notion",
     "/api/workspace/members/update",
     "/api/workspace/invites/create",
     "/api/workspace/invites/revoke",

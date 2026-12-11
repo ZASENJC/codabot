@@ -1,28 +1,13 @@
 import { handleAdmin } from "./admin";
 import { handlePublicApi } from "./api";
 import type { Env, ExecutionContext, ScheduledController } from "./bindings";
-import { clusterAndScoreItems } from "./cluster";
-import { maybeFreezeDueEditions } from "./edition";
-import { runCrawlCycle } from "./fetcher";
-import { preprocessPendingItems } from "./preprocess";
-import { ensureSeeded } from "./seed";
-import { beijingDay, bumpCacheVersion, getMeta, setMeta } from "./sources";
+import { NewsIngestWorkflow, runIngestDirect } from "./ingestWorkflow";
 
-const dayMs = 86_400_000;
+export { NewsIngestWorkflow };
 
-async function runRetentionCleanup(env: Env, now: number): Promise<void> {
-  const day = beijingDay(now);
-  const cleanupKey = `cleanup:${day}`;
-  if (await getMeta(env.DB, cleanupKey)) return;
-
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM items WHERE publishedAt < ?1 AND origin != 'curatedX'").bind(now - 14 * dayMs),
-    env.DB.prepare("DELETE FROM curated_x_items WHERE publishedAt < ?1").bind(now - 30 * dayMs),
-    env.DB.prepare("DELETE FROM clusters WHERE updatedAt < ?1").bind(now - 14 * dayMs),
-    env.DB.prepare("DELETE FROM editions WHERE publishedAt < ?1").bind(now - 60 * dayMs),
-    env.DB.prepare("DELETE FROM daily_llm_usage WHERE updatedAt < ?1").bind(now - 60 * dayMs),
-  ]);
-  await setMeta(env.DB, cleanupKey, String(now), now);
+function workflowInstanceId(cron: string, now: number): string {
+  const kind = cron === "15 0 * * *" ? "am" : cron === "15 10 * * *" ? "pm" : "crawl";
+  return `news-${kind}-${Math.floor(now / 60_000)}`;
 }
 
 export default {
@@ -47,7 +32,7 @@ export default {
         },
       );
     } catch (error) {
-      console.error("news worker request failed", error);
+      console.error(JSON.stringify({ message: "news worker request failed", path: url.pathname, error: error instanceof Error ? error.message : String(error) }));
       return new Response(
         JSON.stringify({ error: { code: "SERVICE_UNAVAILABLE", message: "Internal service error" } }),
         {
@@ -64,22 +49,18 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     const now = Date.now();
-    await ensureSeeded(env);
-
-    let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
-    if (controller.cron === "15 0 * * *" || controller.cron === "15 10 * * *") {
-      await maybeFreezeDueEditions(env.DB, controller.cron, now, degraded);
-      await bumpCacheVersion(env.DB, now);
-      return;
+    if (env.NEWS_WORKFLOW) {
+      try {
+        const instance = await env.NEWS_WORKFLOW.create({
+          id: workflowInstanceId(controller.cron, now),
+          params: { cron: controller.cron, now },
+        });
+        console.log(JSON.stringify({ message: "news workflow triggered", cron: controller.cron, instanceId: instance.id }));
+        return;
+      } catch (error) {
+        console.error(JSON.stringify({ message: "news workflow trigger failed, falling back to direct run", cron: controller.cron, error: error instanceof Error ? error.message : String(error) }));
+      }
     }
-
-    await runCrawlCycle(env.DB, env, now, 6);
-    await clusterAndScoreItems(env.DB, now);
-    const prep = await preprocessPendingItems(env.DB, env, now);
-    degraded = degraded || prep.degraded;
-    await maybeFreezeDueEditions(env.DB, controller.cron, now, degraded);
-    await runRetentionCleanup(env, now);
-    await setMeta(env.DB, "lastCrawlAt", String(now), now);
-    await bumpCacheVersion(env.DB, now);
+    await runIngestDirect(env, controller.cron, now);
   },
 };

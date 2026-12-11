@@ -63,7 +63,7 @@ export type AgentMessage = {
   parts?: AgentMessagePart[];
   streaming?: boolean;
   statusReply?: boolean;
-  memberSpeaker?: { file: string; name: string };
+  memberSpeaker?: { file: string; name: string; storeId?: string };
   groupMessage?: GroupMessageMeta;
   error?: string;
   cancelled?: boolean;

@@ -12,6 +12,7 @@
           v-for="item in messages"
           :key="item.id"
           :data-msg-id="item.entryId ?? item.id"
+          :data-speaker-file="item.memberSpeaker?.file"
           class="roomMsg"
           :class="[
             item.role === 'user' ? 'isOwner' : 'isMember',
@@ -88,12 +89,20 @@
                 <botToolLine
                   v-for="tool in toolPartsOf(item)"
                   :key="tool.id"
-                  :tool="tool" />
+                  :tool="tool"
+                  :directory="scope.directory()"
+                  :workspace="memberWorkspace(item.memberSpeaker?.file)"
+                  :storeId="memberStoreId(item.memberSpeaker?.file, item.memberSpeaker?.storeId)" />
               </div>
 
               <!-- 气泡正文 / 错误 / 中止 -->
               <div class="memberBubble" :class="{ isError: Boolean(item.error), isAborted: Boolean(item.cancelled) }">
-                <messageMarkdown v-if="item.content" :content="item.content" />
+                <messageMarkdown
+                  v-if="item.content"
+                  :content="item.content"
+                  :directory="scope.directory()"
+                  :workspace="memberWorkspace(item.memberSpeaker?.file)"
+                  :storeId="memberStoreId(item.memberSpeaker?.file, item.memberSpeaker?.storeId)" />
               </div>
 
               <div class="msgActions">
@@ -109,6 +118,7 @@
         <article
           v-for="m in streamingMembers"
           :key="`live:${m.memberFile}:${m.runId}`"
+          :data-speaker-file="m.memberFile"
           class="roomMsg isMember isStreaming">
           <button
             type="button"
@@ -137,10 +147,21 @@
               <span class="quotePreview">{{ m.replyTo.preview }}</span>
             </button>
             <div v-if="m.streamText" class="memberBubble streamingBubble">
-              <messageMarkdown :content="m.streamText" />
+              <messageMarkdown
+                :content="m.streamText"
+                :streaming="m.phase === 'streaming'"
+                :directory="scope.directory()"
+                :workspace="memberWorkspace(m.memberFile)"
+                :storeId="memberStoreId(m.memberFile, m.storeId || undefined)" />
             </div>
             <div v-if="m.tools.length" class="memberTools">
-              <botToolLine v-for="tool in m.tools" :key="tool.id" :tool="tool" />
+              <botToolLine
+                v-for="tool in m.tools"
+                :key="tool.id"
+                :tool="tool"
+                :directory="scope.directory()"
+                :workspace="memberWorkspace(m.memberFile)"
+                :storeId="memberStoreId(m.memberFile, m.storeId || undefined)" />
             </div>
             <details v-if="m.stepDraftText" class="stepDraftDrawer">
               <summary>阶段进展草稿…</summary>
@@ -382,6 +403,20 @@ function isLiveAck(item: AgentMessage): boolean {
 function toolPartsOf(item: AgentMessage): AgentToolCall[] {
   if (!item.parts?.length) return [];
   return item.parts.flatMap(part => (part.type === "tool" ? [part.tool] : []));
+}
+
+function memberWorkspace(memberFile?: string): string | undefined {
+  return memberFile ? findBot(memberFile)?.workspace : undefined;
+}
+
+function memberStoreId(memberFile?: string, fallbackStoreId?: string): string | undefined {
+  if (memberFile) {
+    const member = findBot(memberFile);
+    if (member?.storeId) return member.storeId;
+    const rosterItem = roster.value.find(item => item.file === memberFile);
+    if (rosterItem?.storeId) return rosterItem.storeId;
+  }
+  return fallbackStoreId;
 }
 
 const streamingMembers = computed(() =>
@@ -653,6 +688,7 @@ onBeforeUnmount(() => {
 defineExpose({
   insertMention,
   canEvict,
+  currentMessages: () => messages.value,
 });
 </script>
 

@@ -7,6 +7,13 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  "limits": { "cpu_ms": 30000 },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true, "persist": true },
+    "traces": { "enabled": true, "persist": true }
+  },
   "routes": [{ "pattern": "feedback.codabot.app", "custom_domain": true }],
   "d1_databases": [
     { "binding": "DB", "database_name": "coda-feedback", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
@@ -16,7 +23,6 @@
     { "name": "IP_LIMIT", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } }
   ],
   "vars": { "GITHUB_REPOSITORY": "ZASENJC/codabot" },
-  // 每 30 分钟补同步 GitHub，北京时间每天第一次运行时顺带清理超过保留期的反馈。
-  // 定时触发器名额按部署账号套餐计（Workers 免费套餐每账号 5 个），这里只占 1 个；新增前先确认名额。
+  // 每 30 分钟补同步 GitHub（单批最多 16 条，含 5xx 退避重试与限流保级），北京时间每天第一次运行时顺带清理超过保留期的反馈。
   "triggers": { "crons": ["*/30 * * * *"] }
 }

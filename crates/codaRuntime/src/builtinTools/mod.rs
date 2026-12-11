@@ -56,6 +56,8 @@ pub mod skillOperator;
 pub mod webFetch;
 mod webSearch;
 #[cfg(feature = "work")]
+pub mod notionImport;
+#[cfg(feature = "work")]
 pub mod workspace;
 
 pub use files::migrateLegacyWorkspaceToolToFiles;
@@ -312,11 +314,13 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 17 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控，`harnessRemote` 远程 VPS 受 `feature = "harness"` 门控）。
+/// 全部 18 个原生 Rust 内置插件权威表（其中 `workspace`、`notionImport` 受 `feature = "work"` 门控，`harnessRemote` 受 `feature = "harness"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
     #[cfg(feature = "work")]
     &workspace::WorkspaceBuiltinToolPlugin,
+    #[cfg(feature = "work")]
+    &notionImport::NotionImportPlugin,
     &ffmpeg::ffmpegPlugin,
     &mediaGeneration::mediaGenerationPlugin,
     &pluginBuilder::pluginBuilderPlugin,

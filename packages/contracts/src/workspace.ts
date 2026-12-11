@@ -382,3 +382,67 @@ export interface WorkspaceToolkitGrantIssued {
   token: string;
   connection: WorkspaceToolkitConnection;
 }
+
+// ---- 从 Notion 导入（API 直连 + Markdown & CSV ZIP 双轨，仅限本机桌面真人操作）----
+
+export type NotionImportSource = "api" | "zip";
+export type NotionItemKind = "page" | "database";
+export type NotionImportTarget = "doc" | "runbook" | "todo" | "skip";
+export type NotionDuplicatePolicy = "skipExisting" | "updateExisting" | "createNew";
+
+export interface NotionPreviewItem {
+  id: string;
+  notionId?: string;
+  parentId?: string;
+  kind: NotionItemKind;
+  title: string;
+  path: string;
+  suggestedTarget: NotionImportTarget;
+  childCount: number;
+  rowCount: number;
+  columns: string[];
+  lastEditedAt?: string;
+}
+
+export interface NotionPreviewResponse {
+  sessionId: string;
+  source: NotionImportSource;
+  sourceLabel: string;
+  workspaceName?: string;
+  items: NotionPreviewItem[];
+  attachmentCount: number;
+  truncated: boolean;
+  warnings: string[];
+}
+
+export interface NotionImportSelection {
+  id: string;
+  target: NotionImportTarget;
+}
+
+export interface NotionImportRequest {
+  workspaceId: string;
+  sessionId: string;
+  spaceId?: string;
+  newSpaceName?: string;
+  newSpaceKind?: WorkspaceSpaceKind;
+  selections: NotionImportSelection[];
+  importAttachments?: boolean;
+  duplicatePolicy?: NotionDuplicatePolicy;
+}
+
+export interface NotionImportResult {
+  spaceId: string;
+  spaceName: string;
+  docsCreated: number;
+  docsUpdated: number;
+  docsSkipped: number;
+  runbooksCreated: number;
+  runbooksUpdated: number;
+  todosCreated: number;
+  todosUpdated: number;
+  todosSkipped: number;
+  attachmentsUploaded: number;
+  warnings: string[];
+  firstDocId?: string;
+}

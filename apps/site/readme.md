@@ -35,7 +35,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 - 安装包必须真的在桶里才给出；某平台没有时接口不含该平台，页面显示“暂未发布”并藏起按钮。
 - 页面拿不到 `/api/latest` 时，按钮仍指向 `/download/<平台>`，由 Worker 当场重定向。
 
-`publishRelease.ts` 发布后官网自动指向新版本（`/api/latest` 缓存 60 秒），不需要重新部署官网。改变安装包命名或新增平台时，同步 `src/worker.ts` 的平台表。
+`publishRelease.ts` 发布后官网自动指向新版本（`/api/latest` 经 Workers Cache API 与 `Cache-Control` 边缘缓存 60 秒并支持 `stale-while-revalidate=300`），不需要重新部署官网。Worker 配置显式启用 Observability（Logs + Traces）、`limits.cpu_ms: 10000` 并关闭 `workers_dev` 与 `preview_urls`。改变安装包命名或新增平台时，同步 `src/worker.ts` 的平台表。
 
 ## 改内容时
 

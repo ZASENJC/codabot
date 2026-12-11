@@ -1,6 +1,6 @@
 # Coda News 立项与架构设计
 
-> 状态（2026-12-10）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`；双平台桌面 GUI 点测待做，N2（签名包按需下载、`"news"` 折叠工具组与 `routine` 早晚报）未开工。
+> 状态（2026-12-11）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`，云端 `coda-news` Worker（`news.codabot.app`）已部署并迁至 APAC D1（开启全局 Read Replication 与 Cloudflare Workflows `NewsIngestWorkflow`）；双平台桌面 GUI 点测待做，N2（签名包按需下载、`"news"` 折叠工具组与 `routine` 早晚报）未开工。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 
 ---
@@ -119,8 +119,8 @@ flowchart TB
 
 ### 4.2 云端轻量聚合服务 `apps/news`
 
-- Cloudflare Worker + D1 + Cache API + Rate Limits + Cron Triggers，零 `@coda/*` 依赖，预留自定义域名 `news.codabot.app`。
-- Cron：每 30 分钟增量拉取到期源（支持 `ETag` / `If-Modified-Since` 与失败退避）、规范化 URL 去重与标题聚类、对 Top N 新增条目调一次低成本快模型生成 `{ zhTitle, oneLiner, tags, funScore }`（含每日硬上限熔断）；每日 00:15 UTC（北京时间 08:15）与 10:15 UTC（北京时间 18:15）冻结早晚报快照。
+- Cloudflare Worker + APAC D1（`coda-news-apac`，开启全局 Read Replication，公开只读接口统一经 `withSession("first-unconstrained")` 命中就近读副本）+ Cloudflare Workflows（`NewsIngestWorkflow`）+ Cache API + Rate Limits + Cron Triggers，零 `@coda/*` 依赖，已绑定自定义域名 `news.codabot.app`，显式启用 Observability（Logs + Traces）与 `limits.cpu_ms: 30000`。
+- Cron + Workflows：每 30 分钟触发 `coda-news-ingest` 持久化工作流，按步骤指数退避重试完成并发抓取到期源（每轮最多 24 源、4 路并发、预算 120 子请求，支持 `ETag` / `If-Modified-Since` 与失败退避）、规范化 URL 去重与标题聚类、对 Top N（默认单批 20 条）新增条目调低成本快模型生成 `{ zhTitle, oneLiner, tags, funScore }`（含每日硬上限熔断与失败配额退回）；每日 00:15 UTC（北京时间 08:15）与 10:15 UTC（北京时间 18:15）冻结早晚报快照。
 - 公开只读接口：`GET /v1/health`、`GET /v1/channels`、`GET /v1/edition/latest`、`GET /v1/edition/:id`、`GET /v1/feed`。
 - 受秘钥保护的运营写入接口：`POST /admin/x/ingest`、`POST /admin/edition/trigger`。
 
@@ -170,7 +170,7 @@ flowchart TB
 | --- | --- | --- |
 | **N0** | 立项定稿：本文档与文档索引同步（`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`） | 决策 `N-D1`～`N-D12` 固化并独立提交 |
 | **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | 已合入（`v0.2.1`） |
-| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | 已合入（`v0.2.1`），部署与运维见 [`apps/news/readme.md`](../apps/news/readme.md) |
+| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + APAC D1 Read Replication + Workflows + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | 已合入（`v0.2.1`）并已部署上线 `news.codabot.app`，部署与运维见 [`apps/news/readme.md`](../apps/news/readme.md) |
 | **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | 已合入（`v0.2.1`），`--mode web` 不打包 `@coda/news` |
 | **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | 已合入（`v0.2.1`），本地 Worker 与桌面开发态 `/api/news/*` 端到端已联调；双平台 GUI 点测待做 |
 | **N2** | Ed25519 按需下载签名包（`packNews.ts`、`BundleKind::News`、`lib/newsInstalled.ts`）、设置页三态下载删除、`@coda/bot` `"news"` 折叠工具组与 `routine` 每日早晚报 | 模块可按需下载/关闭/删除，Coda Bot 与对外 MCP 可安全调用 `"news"` 工具 |
