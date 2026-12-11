@@ -1,6 +1,6 @@
 # Coda 通用原生文档引擎（`codaDocs`）立项与架构总纲
 
-> 状态（2026-12-12）：D0a（读取修复）、D0b（画布内置 `fileNode` 与文档拖放）、D0c（`coda-core` 流式原子写入、`container`/`ooxml`/`sandbox`/`session`、`/api/docs/*` 会话骨架与 `@coda/doc-editors` 底座）、**D1（文字与 2D 渲染底座、原生 PDF 查看、Science OCR 零外部 CLI 栅格化、`ext-pdf` 与全仓 PDF 预览）**、**D2（原生 Word 引擎 `codaDocs::word`、Science 文稿引擎下沉、`/api/docs/{create,export}`、Agent `documents` 读写与修订工具、`@coda/doc-editors/word`、`ext-word` 与协作空间 `.docx` 导入导出）** 与 **D3（原生 Excel 紧凑网格、100 个 P0 函数自研增量公式引擎、按行局部写回、`EXVP` 视口二进制帧、`@coda/doc-editors/{excel,viewer/excel}` HiDPI Canvas 编辑器与只读预览、`ext-excel` 与协作空间调研 `.xlsx` 导入导出）** 均已实现（待三端实机 GUI 验收）；D4（PDF 编辑与生成）与 D5（PPT）未开工。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
+> 状态（2026-12-12）：D0a（读取修复）、D0b（画布内置 `fileNode` 与文档拖放）、D0c（`coda-core` 流式原子写入、`container`/`ooxml`/`sandbox`/`session`、`/api/docs/*` 会话骨架与 `@coda/doc-editors` 底座）、**D1（文字与 2D 渲染底座、原生 PDF 查看、Science OCR 零外部 CLI 栅格化、`ext-pdf` 与全仓 PDF 预览）**、**D2（原生 Word 引擎 `codaDocs::word`、Science 文稿引擎下沉、`/api/docs/{create,export}`、Agent `documents` 读写与修订工具、`@coda/doc-editors/word`、`ext-word` 与协作空间 `.docx` 导入导出）**、**D3（原生 Excel 紧凑网格、100 个 P0 函数自研增量公式引擎、按行局部写回、`EXVP` 视口二进制帧、`@coda/doc-editors/{excel,viewer/excel}` HiDPI Canvas 编辑器与只读预览、`ext-excel` 与协作空间调研 `.xlsx` 导入导出）** 与 **D4（原生 PDF 增量编辑、10 类批注外观流、AcroForm 填表与拍平、页面组织与跨文件提取/合并/拆分、数字签名与 DocMDP 检测、基于 `krilla 0.8.2` 的 Markdown/Word/Excel/协作空间原生 PDF 生成、`@coda/doc-editors/pdf` 编辑器套件、`ext-pdf` 升级与 Agent PDF 工具）** 均已实现（待三端实机 GUI 验收）；D5（PPT）未开工。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
 > 权威边界：全仓硬性红线服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 跨语言契约、锁与原生工具规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；产品系列归属与独立 App 构建档边界服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---
@@ -122,8 +122,8 @@ flowchart TB
 | XML 流式扫描 | `quick-xml`（MIT） | 已在依赖树 | — |
 | 文本抽取（D0a 起，长期兜底） | `anydoc`（MIT），经抽取子进程调用 | 已在依赖树 | `extract::Extractor` |
 | PDF 解析与渲染（含 JPEG 2000、JBIG2、CCITT） | `hayro 0.10`（`hayro` / `hayro-interpret` / `hayro-syntax` / `hayro-cmap`，MIT / Apache-2.0，纯 Rust 零 C 依赖） | D1 已落地 | `pdf::PdfBackend` |
-| PDF 增量写回 | 优先 `lopdf`（MIT，自带 `IncrementalDocument`）；整文档加载开销不可接受时用自研追加写出器 | 已在依赖树；D4 前 spike | `pdf::incremental` |
-| PDF 生成与字体子集化 | `krilla`（MIT / Apache-2.0） | D4 前 spike | `pdf::writer` |
+| PDF 增量写回与整份重写 | `lopdf 0.45`（MIT，`IncrementalDocument` + `TailCaptureWriter` + `LoadOptions::with_password`）+ `ScopedFiles::appendWithCas` | D4 已落地 | `pdf::incremental` / `pdf::rewrite` |
+| PDF 生成与字体子集化 | `krilla 0.8.2`（MIT / Apache-2.0，`raster-images`，纯 Rust 零 C 依赖）+ `codaDocs::text` 排版 | D4 已落地 | `pdf::writer` |
 | 2D 光栅化 | `vello_cpu 0.4` + `kurbo 0.13`（MIT / Apache-2.0，纯 Rust 零 C 依赖） | D1 已落地 | `render::Rasterizer` |
 | 字体解析与字形整形 | `skrifa`（MIT / Apache-2.0）+ `harfrust`（MIT，HarfBuzz 官方 Rust 移植） | D1 已落地 | `text::Shaper` |
 | 系统字体发现 | `fontdb`（MIT，仅启 `std`/`fs`，不链 fontconfig）+ 跨平台目录扫描与别名/CJK 回退表 | D1 已落地 | `text::FontProvider` |
