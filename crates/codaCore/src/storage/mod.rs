@@ -764,6 +764,68 @@ impl ScopedFiles {
         Ok(digest)
     }
 
+    /// 单遍 CAS 追加写入（专用于 PDF 增量保存 `WriteMode::Append`）：
+    /// 在排他写锁内一遍校验旧文件 SHA-256，保留同一哈希上下文向文件尾追加 `tailBytes` 并 `sync_all`，
+    /// 写入失败时回滚截断到原长度，成功后直接返回追加后的新 SHA-256 与总字节数（免二次全量读盘）。
+    pub fn appendWithCas(
+        &self,
+        relative: &str,
+        expected: &[u8; 32],
+        tailBytes: &[u8],
+    ) -> Result<([u8; 32], u64), StorageError> {
+        let parts = components(relative)?;
+        let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
+        let key = self.rootKey.joinParts(&parts);
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Write,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
+        self.allowWrite()?;
+        let dir = descend(&self.dir, parents)?;
+
+        let mut file = openFile(&dir, name, true).map_err(|e| {
+            if e.code() == "ENOENT" {
+                StorageError::Stale
+            } else {
+                e
+            }
+        })?;
+        let mut sha = Context::new(&SHA256);
+        let mut buf = [0u8; 64 * 1024];
+        let mut origSize = 0u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            sha.update(&buf[..n]);
+            origSize = origSize.saturating_add(n as u64);
+        }
+        if sha.clone().finish().as_ref() != expected {
+            return Err(StorageError::Stale);
+        }
+
+        let endPos = file.seek(SeekFrom::End(0))?;
+        if endPos != origSize {
+            return Err(StorageError::Stale);
+        }
+        if let Err(e) = file.write_all(tailBytes).and_then(|()| file.sync_all()) {
+            if file.metadata().is_ok_and(|m| m.len() != endPos) {
+                let _ = file.set_len(endPos);
+            }
+            return Err(e.into());
+        }
+
+        sha.update(tailBytes);
+        let finish = sha.finish();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(finish.as_ref());
+        Ok((out, endPos.saturating_add(tailBytes.len() as u64)))
+    }
+
     /// 只检查 mkdir 所需的父目录是否已经存在，不枚举子项，也不持有整棵目录的锁。
     /// 随后的写入仍在锁内从同一目录句柄重新走一遍路径。
     pub fn directoryExists(&self, relative: &str) -> Result<bool, StorageError> {

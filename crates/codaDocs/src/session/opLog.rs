@@ -14,7 +14,7 @@ use serde_json::Value;
 /// 保持扁平 JSON 形态：
 /// - `{"op":"setDocProps", ...}`
 /// - `{"op":"undo"}` / `{"op":"redo"}`
-/// - `{"op":"word.*", ...}` / `{"op":"excel.*", ...}`
+/// - `{"op":"word.*", ...}` / `{"op":"excel.*", ...}` / `{"op":"pdf.*", ...}`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocOp {
     SetDocProps(DocPropsPatch),
@@ -55,7 +55,10 @@ impl<'de> Deserialize<'de> for DocOp {
             }
             "undo" => Ok(Self::Undo),
             "redo" => Ok(Self::Redo),
-            name if name.starts_with("word.") || name.starts_with("excel.") => {
+            name if name.starts_with("word.")
+                || name.starts_with("excel.")
+                || name.starts_with("pdf.") =>
+            {
                 Ok(Self::Custom(val))
             }
             other => Err(de::Error::custom(format!("未知文档编辑操作：{other}"))),
@@ -98,7 +101,10 @@ impl<'de> Deserialize<'de> for CommittedOp {
                     serde_json::from_value(val).map_err(de::Error::custom)?;
                 Ok(Self::SetDocProps(patch))
             }
-            name if name.starts_with("word.") || name.starts_with("excel.") => {
+            name if name.starts_with("word.")
+                || name.starts_with("excel.")
+                || name.starts_with("pdf.") =>
+            {
                 Ok(Self::Custom(val))
             }
             other => Err(de::Error::custom(format!("未知可重放文档操作：{other}"))),

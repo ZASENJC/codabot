@@ -1,33 +1,46 @@
-//! Coda 原生 PDF 查看引擎（D1：`codaDocs::pdf`）。
+//! Coda 原生 PDF 查看、编辑与生成引擎（D1 / D4：`codaDocs::pdf`）。
 //!
 //! 遵循 `docs/codaDocsPdfDesign.md`：
 //! - 底层解析与渲染封装在 `PdfBackend` trait 之后，当前实现为纯 Rust `HayroPdfBackend`（`hayro 0.10`）；
-//! - 渲染与文本层共用同一页解析结果，在会话子进程内缓存 128 MiB Tile 与逐页文本层；
-//! - 忽略 `/JS`、`/JavaScript`、`/Launch`、`/SubmitForm`、`/ImportData` 动作，不自动出网。
+//! - D4 增量编辑与写回基于 `lopdf 0.45` `IncrementalDocument`（默认 `WriteMode::Append` 追加，支持加密重加密与 DocMDP 签名检测），删除页面默认走 `rewrite.rs` 整份重写彻底清除页面内容；
+//! - 忽略 `/JS`、`/JavaScript`、`/Launch`、`/SubmitForm`、`/ImportData` 动作，不自动出网；不提供脱敏（Redaction）。
 
 pub mod annot;
 pub mod backend;
 pub mod form;
+pub mod incremental;
 pub mod outline;
+pub mod pageOps;
+pub mod rewrite;
 pub mod scanDetect;
+pub mod signature;
 pub mod textLayer;
 
 use crate::{
     error::DocError,
     render::{RenderedTile, TileCache, TileFormat, TileKey},
+    session::{CommittedOp, DocSaveMode},
+    text::{HarfRustShaper, SystemFontProvider},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
 
 pub use annot::{PdfAnnotation, PdfLinkRegion, PdfLinkTarget};
 pub use backend::HayroPdfBackend;
 pub use form::{PdfFormField, PdfFormFieldKind};
+pub use incremental::{IncrementalBuildOutput, applyPdfOpsIncremental};
 pub use outline::{PdfDocInfo, PdfEmbeddedFile, PdfOutlineNode, PdfOutlineResult};
+pub use pageOps::{PdfAnnotKind, PdfAnnotPatch, PdfFormFillItem, PdfOp, PdfPageDeleteMode};
+pub use rewrite::{
+    MergePdfSource, extractPagesToNewPdf, mergePdfDocuments, rewritePdfClean, splitPdfByRanges,
+};
 pub use scanDetect::PdfScanStats;
+pub use signature::{PdfEditImpact, PdfSignatureSummary, inspectPdfSignatures};
 pub use textLayer::{
     NormalizedRect, PdfSearchHit, PdfSearchOptions, PdfSearchResult, PdfTextChar, PdfTextLayer,
     PdfTextLine, PdfTextWord, compilePdfSearchRegex, searchSingleTextLayer, searchTextLayers,
@@ -92,15 +105,40 @@ pub trait PdfBackend: Send {
     fn pageOverlay(&self, page: u32) -> Result<PdfPageOverlay, DocError>;
     fn allFormFields(&self) -> Vec<PdfFormField>;
     fn embeddedFiles(&self) -> Vec<PdfEmbeddedFile>;
+    fn signatureSummary(&self) -> PdfSignatureSummary;
 }
 
-/// 会话子进程持有的 PDF 查看会话状态（封装后端、Tile 缓存与逐页文本层缓存）。
+/// PDF 保存阶段生成的落盘负载形态（区分纯追加尾段与整份重写）。
+#[derive(Debug, Clone)]
+pub enum PdfSavePayload {
+    /// 无需写入（无变更）
+    Unchanged,
+    /// `WriteMode::Append` 增量尾段字节（原文件前段字节一字不改）
+    AppendTail(Vec<u8>),
+    /// 整份文件字节（用于默认删除页面 Full Rewrite、另存副本或确认后另存未加密副本）
+    FullFile(Vec<u8>),
+}
+
+/// 会话子进程持有的 PDF 查看与编辑会话状态（封装后端、增量写回状态、Tile 缓存与逐页文本层缓存）。
 pub struct PdfSession {
     backend: Box<dyn PdfBackend>,
     tileCache: TileCache,
     textLayers: HashMap<u32, PdfTextLayer>,
     revision: String,
     tileSize: u32,
+    baseBytes: Arc<Vec<u8>>,
+    workingBytes: Arc<Vec<u8>>,
+    password: String,
+    fontCachePath: Option<PathBuf>,
+    fontProvider: SystemFontProvider,
+    shaper: HarfRustShaper,
+    appliedOps: Vec<PdfOp>,
+    pendingAppendTail: Option<Vec<u8>>,
+    needsFullRewrite: bool,
+    hasFastDeletedPages: bool,
+    maxSignatureImpact: PdfEditImpact,
+    baseSignatureSummary: PdfSignatureSummary,
+    editGeneration: u64,
 }
 
 impl PdfSession {
@@ -111,14 +149,212 @@ impl PdfSession {
         tileSize: u32,
         fontCachePath: Option<&std::path::Path>,
     ) -> Result<Self, DocError> {
-        let backend = HayroPdfBackend::openBytes(bytes, password, fontCachePath)?;
+        let backend = HayroPdfBackend::openBytes(Arc::clone(&bytes), password, fontCachePath)?;
+        let baseSignatureSummary = backend.signatureSummary();
+        let fontProvider = SystemFontProvider::new(fontCachePath);
         Ok(Self {
             backend: Box::new(backend),
             tileCache: TileCache::default(),
             textLayers: HashMap::new(),
             revision,
             tileSize: tileSize.clamp(128, 1024),
+            baseBytes: Arc::clone(&bytes),
+            workingBytes: bytes,
+            password: password.to_owned(),
+            fontCachePath: fontCachePath.map(std::path::Path::to_path_buf),
+            fontProvider,
+            shaper: HarfRustShaper::default(),
+            appliedOps: Vec::new(),
+            pendingAppendTail: None,
+            needsFullRewrite: false,
+            hasFastDeletedPages: false,
+            maxSignatureImpact: PdfEditImpact::None,
+            baseSignatureSummary,
+            editGeneration: 0,
         })
+    }
+
+    pub fn signatureSummary(&self) -> PdfSignatureSummary {
+        self.baseSignatureSummary.clone()
+    }
+
+    pub fn workingPdfBytes(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.workingBytes)
+    }
+
+    pub fn hasFastDeletedPages(&self) -> bool {
+        self.hasFastDeletedPages
+    }
+
+    pub fn needsFullRewrite(&self) -> bool {
+        self.needsFullRewrite
+    }
+
+    /// 供会话 `patch` 应用一批已提交编辑操作（支持 `pdf.*` 与 `setDocProps`），并立即重建内存渲染后端。
+    pub fn applyOps(&mut self, ops: &[CommittedOp]) -> Result<Vec<String>, DocError> {
+        if ops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parsed = parseCommittedPdfOps(ops)?;
+        let mut candidateOps = self.appliedOps.clone();
+        candidateOps.extend(parsed);
+        let affected = self.rebuildFromBaseWithOps(candidateOps)?;
+        Ok(affected)
+    }
+
+    /// 供撤销/重做与子进程崩溃恢复重放完整活跃操作日志。
+    pub fn replayOps(&mut self, ops: &[CommittedOp]) -> Result<(), DocError> {
+        let parsed = parseCommittedPdfOps(ops)?;
+        let _ = self.rebuildFromBaseWithOps(parsed)?;
+        Ok(())
+    }
+
+    fn rebuildFromBaseWithOps(&mut self, ops: Vec<PdfOp>) -> Result<Vec<String>, DocError> {
+        if ops.is_empty() {
+            let backend = HayroPdfBackend::openBytes(
+                Arc::clone(&self.baseBytes),
+                &self.password,
+                self.fontCachePath.as_deref(),
+            )?;
+            self.backend = Box::new(backend);
+            self.workingBytes = Arc::clone(&self.baseBytes);
+            self.appliedOps.clear();
+            self.pendingAppendTail = None;
+            self.needsFullRewrite = false;
+            self.hasFastDeletedPages = false;
+            self.maxSignatureImpact = PdfEditImpact::None;
+            self.editGeneration = self.editGeneration.wrapping_add(1);
+            self.tileCache = TileCache::default();
+            self.textLayers.clear();
+            return Ok(vec!["pdf:reverted".to_owned()]);
+        }
+
+        let incOut = applyPdfOpsIncremental(
+            &self.baseBytes,
+            &self.password,
+            &ops,
+            &self.fontProvider,
+            &self.shaper,
+        )?;
+        let nextWorking = Arc::new(incOut.fullPreviewBytes);
+        let nextBackend = HayroPdfBackend::openBytes(
+            Arc::clone(&nextWorking),
+            &self.password,
+            self.fontCachePath.as_deref(),
+        )?;
+
+        let mut needsRewrite = false;
+        let mut fastDel = false;
+        let mut maxImpact = PdfEditImpact::None;
+        for op in &ops {
+            if op.requiresFullRewrite() {
+                needsRewrite = true;
+            }
+            if op.isFastPageDelete() {
+                fastDel = true;
+            }
+            maxImpact = maxImpact.max(op.signatureImpact());
+        }
+
+        self.backend = Box::new(nextBackend);
+        self.workingBytes = nextWorking;
+        self.appliedOps = ops;
+        self.pendingAppendTail = Some(incOut.appendTailBytes);
+        self.needsFullRewrite = needsRewrite;
+        self.hasFastDeletedPages = fastDel;
+        self.maxSignatureImpact = maxImpact;
+        self.editGeneration = self.editGeneration.wrapping_add(1);
+        self.tileCache = TileCache::default();
+        self.textLayers.clear();
+        Ok(incOut.affected)
+    }
+
+    /// 构造安全保存负载（落实 `CDP-D4`/`CDP-D5`/`CDP-D6`：增量优先、删除页面默认整份重写、签名与加密确认保护）。
+    pub fn prepareSavePayload(
+        &self,
+        mode: DocSaveMode,
+        acceptLossy: bool,
+    ) -> Result<PdfSavePayload, DocError> {
+        if self.appliedOps.is_empty() && mode == DocSaveMode::InPlace {
+            return Ok(PdfSavePayload::Unchanged);
+        }
+
+        // 1. 含数字签名的 PDF：绝不在原位做整份重写（会改写已签名字节区间）；超出 DocMDP 许可须主人确认或另存副本
+        if self.baseSignatureSummary.hasSignatures {
+            if self.needsFullRewrite && mode == DocSaveMode::InPlace {
+                return Err(DocError::new(
+                    409,
+                    "LOSSY_ROUNDTRIP_BLOCKED",
+                    "含数字签名的 PDF 不能在原位执行整份重写删除页面（会破坏已签名字节区间），请另存为新副本或改用快速增量删除",
+                )
+                .withData(json!({
+                    "reason": "SIGNED_PDF_FULL_REWRITE_BLOCKED",
+                    "blockers": ["含数字签名文档禁止原位整份重写，请另存副本"]
+                })));
+            }
+            if !acceptLossy
+                && let Some(warnMsg) = self
+                    .baseSignatureSummary
+                    .warningForImpact(self.maxSignatureImpact)
+            {
+                return Err(DocError::new(409, "LOSSY_ROUNDTRIP_BLOCKED", warnMsg.clone()).withData(
+                    json!({
+                        "reason": "SIGNED_PDF_MODIFIED",
+                        "docMdpPermission": self.baseSignatureSummary.docMdpPermission,
+                        "blockers": [warnMsg]
+                    }),
+                ));
+            }
+        }
+
+        // 2. 删除页面（默认 mode: "rewrite"）执行整份重写彻底清除被删页面内容与流
+        if self.needsFullRewrite {
+            let cleanBytes = rewritePdfClean(&self.workingBytes, &self.password)?;
+            return Ok(PdfSavePayload::FullFile(cleanBytes));
+        }
+
+        // 3. 原位保存默认增量追加尾段（WriteMode::Append）
+        if mode == DocSaveMode::InPlace {
+            if let Some(ref tail) = self.pendingAppendTail {
+                return Ok(PdfSavePayload::AppendTail(tail.clone()));
+            }
+            return Ok(PdfSavePayload::Unchanged);
+        }
+
+        // 4. 另存副本：若确认去掉加密则输出干净未加密副本，否则写出当前增量完整字节
+        if acceptLossy && self.backend.isEncrypted() {
+            let cleanBytes = rewritePdfClean(&self.workingBytes, &self.password)?;
+            return Ok(PdfSavePayload::FullFile(cleanBytes));
+        }
+        Ok(PdfSavePayload::FullFile((*self.workingBytes).clone()))
+    }
+
+    /// 供 `saveAs` 遇到不支持原加密增量写回时，在主人确认后生成未加密副本（`CDP-D6`）。
+    pub fn exportUnencryptedRewrite(&self) -> Result<Vec<u8>, DocError> {
+        rewritePdfClean(&self.workingBytes, &self.password)
+    }
+
+    /// 保存成功后将新落盘版本推进为会话新基线并清空增量队列。
+    pub fn commitSavedState(&mut self, savedBytes: Arc<Vec<u8>>, newRevision: String) -> Result<(), DocError> {
+        let nextBackend = HayroPdfBackend::openBytes(
+            Arc::clone(&savedBytes),
+            &self.password,
+            self.fontCachePath.as_deref(),
+        )?;
+        self.baseSignatureSummary = nextBackend.signatureSummary();
+        self.backend = Box::new(nextBackend);
+        self.baseBytes = Arc::clone(&savedBytes);
+        self.workingBytes = savedBytes;
+        self.revision = newRevision;
+        self.appliedOps.clear();
+        self.pendingAppendTail = None;
+        self.needsFullRewrite = false;
+        self.hasFastDeletedPages = false;
+        self.maxSignatureImpact = PdfEditImpact::None;
+        self.editGeneration = self.editGeneration.wrapping_add(1);
+        self.tileCache = TileCache::default();
+        self.textLayers.clear();
+        Ok(())
     }
 
     pub fn pageCount(&self) -> u32 {
@@ -177,6 +413,7 @@ impl PdfSession {
         let clampedZoom = quantizeZoom(zoom);
         let clampedDpr = dpr.clamp(1, 3);
         let zoomMilli = (clampedZoom * 1000.0).round() as u32;
+        let effectiveRev = format!("{}#g{}", self.revision, self.editGeneration);
         if let Some(reqFmt) = format {
             let key = TileKey {
                 page,
@@ -186,7 +423,7 @@ impl PdfSession {
                 tileY,
                 preview,
                 format: reqFmt,
-                revision: self.revision.clone(),
+                revision: effectiveRev.clone(),
             };
             if let Some(hit) = self.tileCache.get(&key) {
                 return Ok(hit);
@@ -202,7 +439,7 @@ impl PdfSession {
             tileY,
             preview,
             format,
-            revision: self.revision.clone(),
+            revision: effectiveRev.clone(),
         };
         let rendered = self.backend.renderTile(&req, cancelled)?;
         let cacheKey = TileKey {
@@ -213,7 +450,7 @@ impl PdfSession {
             tileY,
             preview,
             format: rendered.format,
-            revision: self.revision.clone(),
+            revision: effectiveRev,
         };
         self.tileCache.insert(cacheKey, rendered.clone());
         Ok(rendered)
@@ -286,10 +523,13 @@ impl PdfSession {
             "formFields": forms.iter().take(64).collect::<Vec<_>>(),
             "scanPages": scanPages,
             "embeddedFiles": embedded,
+            "signatures": self.baseSignatureSummary,
+            "hasFastDeletedPages": self.hasFastDeletedPages,
+            "needsFullRewrite": self.needsFullRewrite,
         })
     }
 
-    /// 响应 `/api/docs/readRange` 的 PDF 范围类型（`pdfPageMeta` / `pdfTextLayer` / `pdfOutline` / `pdfAnnotations` / `pdfPageText` / `pdfEmbeddedFiles`）。
+    /// 响应 `/api/docs/readRange` 的 PDF 范围类型（`pdfPageMeta` / `pdfTextLayer` / `pdfOutline` / `pdfAnnotations` / `pdfPageText` / `pdfEmbeddedFiles` / `pdfSignature`）。
     pub fn readRange(&mut self, range: &Value) -> Result<Value, DocError> {
         let kind = range
             .get("kind")
@@ -303,8 +543,19 @@ impl PdfSession {
                     "kind": "pdfPageMeta",
                     "pageCount": pages.len(),
                     "pages": pages,
+                    "info": self.backend.docInfo(),
+                    "signatures": self.baseSignatureSummary,
+                    "hasFastDeletedPages": self.hasFastDeletedPages,
+                    "needsFullRewrite": self.needsFullRewrite,
                 }))
             }
+            "pdfSignature" => Ok(json!({
+                "kind": "pdfSignature",
+                "signatures": self.baseSignatureSummary,
+                "hasFastDeletedPages": self.hasFastDeletedPages,
+                "needsFullRewrite": self.needsFullRewrite,
+                "signatureWarning": self.baseSignatureSummary.warningForImpact(self.maxSignatureImpact),
+            })),
             "pdfTextLayer" => {
                 let page = range
                     .get("page")
@@ -375,6 +626,27 @@ impl PdfSession {
             }
         }
     }
+}
+
+fn parseCommittedPdfOps(ops: &[CommittedOp]) -> Result<Vec<PdfOp>, DocError> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            CommittedOp::SetDocProps(patch) => {
+                out.push(PdfOp::MetaUpdate {
+                    title: patch.title.clone(),
+                    author: patch.creator.clone(),
+                    subject: patch.subject.clone(),
+                    keywords: patch.keywords.clone(),
+                    creator: patch.lastModifiedBy.clone(),
+                });
+            }
+            CommittedOp::Custom(val) => {
+                out.push(PdfOp::fromJsonValue(val)?);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 将缩放倍率量化到离散档位（0.25–4.0），防止 Tile 缓存击穿。

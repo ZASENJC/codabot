@@ -108,6 +108,43 @@ pub fn saveStagedFileToWorkspace(params: SafeWriteParams<'_>) -> Result<SafeWrit
     })
 }
 
+/// PDF 增量保存落盘参数（`WriteMode::Append` 语义，只追加尾段新对象与 xref，不改原文件前段字节）。
+pub struct SafeAppendParams<'a> {
+    pub workspaceRoot: &'a Path,
+    pub targetRelPath: &'a str,
+    pub canonicalSourcePath: &'a Path,
+    pub leaseClient: Option<&'a str>,
+    pub expectedBaseSha256: &'a str,
+    pub snapshotFilePath: &'a Path,
+    pub tailBytes: &'a [u8],
+    pub dataDir: &'a Path,
+}
+
+/// 在工程写租约与 `WriteQueue(LockKind::Write)` 保护下执行首次原件备份、SHA-256 CAS 校验与增量尾段追加。
+pub fn appendTailToWorkspaceFile(params: SafeAppendParams<'_>) -> Result<SafeWriteOutcome, DocError> {
+    Leases::assertWrite(params.workspaceRoot, params.leaseClient).map_err(mapLeaseError)?;
+
+    let backup = Some(ensureOriginalBackupFromFile(
+        params.workspaceRoot,
+        params.targetRelPath,
+        params.canonicalSourcePath,
+        params.dataDir,
+        params.snapshotFilePath,
+    )?);
+
+    let scope = openWriteScope(params.workspaceRoot, params.leaseClient)?;
+    let expectedBytes = parseSha256Hex(params.expectedBaseSha256)?;
+    let (newDigest, totalSize) = scope
+        .appendWithCas(params.targetRelPath, &expectedBytes, params.tailBytes)
+        .map_err(mapWriteError)?;
+
+    Ok(SafeWriteOutcome {
+        revision: format!("sha256:{}", encodeSha256Hex(&newDigest)),
+        sizeBytes: totalSize,
+        backup,
+    })
+}
+
 /// 读取工作区目标文件到指定本地快照文件（在 `WriteQueue(LockKind::Read)` 下流式完成并同步算出 SHA-256）。
 pub fn copyWorkspaceFileToSnapshot(
     workspaceRoot: &Path,

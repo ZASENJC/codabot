@@ -17,6 +17,7 @@ use crate::{
             extractOutlineAndLabels,
         },
         scanDetect::evaluateScanPage,
+        signature::{PdfSignatureSummary, inspectPdfSignatures},
         textLayer::{PdfTextLayer, RawGlyphSample, buildTextLayer},
     },
     render::{
@@ -59,6 +60,7 @@ pub struct HayroPdfBackend {
     namedDests: HashMap<String, u32>,
     pageLabels: Vec<String>,
     scanCache: HashMap<u32, bool>,
+    signatureSummary: PdfSignatureSummary,
 }
 
 impl HayroPdfBackend {
@@ -86,6 +88,7 @@ impl HayroPdfBackend {
         let pageMap = buildPageIdMap(&pdf);
         let namedDests = extractNamedDests(&pdf, &pageMap);
         let outlineRes = extractOutlineAndLabels(&pdf);
+        let signatureSummary = inspectPdfSignatures(&pdf);
 
         Ok(Self {
             pdf,
@@ -95,6 +98,7 @@ impl HayroPdfBackend {
             namedDests,
             pageLabels: outlineRes.pageLabels,
             scanCache: HashMap::new(),
+            signatureSummary,
         })
     }
 
@@ -382,6 +386,10 @@ impl PdfBackend for HayroPdfBackend {
 
     fn embeddedFiles(&self) -> Vec<PdfEmbeddedFile> {
         extractEmbeddedFiles(&self.pdf)
+    }
+
+    fn signatureSummary(&self) -> PdfSignatureSummary {
+        self.signatureSummary.clone()
     }
 }
 
