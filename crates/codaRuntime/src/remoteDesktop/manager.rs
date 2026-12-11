@@ -2381,7 +2381,7 @@ impl RemoteDesktopManager {
             hostIdentityError,
             capabilities: probe.toCapabilities(),
             virtualDisplayAvailable: probe.virtualDisplay,
-            allowVirtualDisplay: false,
+            allowVirtualDisplay: settings.allowVirtualDisplay,
             missingPermission: probe.missingPermission,
             platformNote,
             pending,
@@ -2398,6 +2398,7 @@ impl RemoteDesktopManager {
         &self,
         patch: RemoteDesktopSettingsPatch,
     ) -> Result<HostSettingsView, ManagerError> {
+        let revokeVirtual = patch.allowVirtualDisplay == Some(false) && self.settings.get().allowVirtualDisplay;
         let updated = self.settings.update(patch).map_err(|err| {
             if err.contains("有效期") || err.contains("端口") {
                 ManagerError::bad(err)
@@ -2408,6 +2409,8 @@ impl RemoteDesktopManager {
 
         if !updated.enabled {
             let _ = self.disconnectAll("host_disabled").await;
+        } else if revokeVirtual {
+            let _ = self.disconnectAll("virtual_display_revoked").await;
         }
 
         self.broadcastHostEvent(&self.buildHostSnapshotJson());
@@ -2722,7 +2725,7 @@ impl RemoteDesktopManager {
         };
         let initCmd = HostToWorker::Init {
             videoCodecs,
-            allowVirtualDisplay: false,
+            allowVirtualDisplay: currentSettings.allowVirtualDisplay && cfg!(target_os = "macos"),
             sessionId: sessionId.clone(),
             hostCertDerBase64: certDerBase64,
             hostKeyDerBase64: keyDerBase64,

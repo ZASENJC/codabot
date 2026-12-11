@@ -13,6 +13,8 @@ pub mod input;
 pub mod protocol;
 mod quality;
 mod resolution;
+#[cfg(target_os = "macos")]
+mod virtualDisplay;
 pub mod stun;
 pub mod webrtc;
 pub mod worker;

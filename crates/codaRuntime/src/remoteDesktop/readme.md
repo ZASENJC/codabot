@@ -20,6 +20,10 @@
 - **本机管理路由（12 条）**：`GET` / `POST /settings`、`GET /settings/events`、`POST /settings/confirm`、`POST /settings/disconnect`、`POST /settings/trusted/revoke`、`POST /settings/audit/clear`、`POST /settings/identity/rotate`、`POST /settings/turn`、`POST /settings/turn/test`、`POST /settings/pin`、`POST /settings/mode`。全部登记于 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，并一律再过 `guard::strictLocalWith` 严格本机守卫。
 - **两条 NDJSON 事件流**：`GET /sessions/:id/events`（单会话单流，新订阅立即替换旧流）与 `GET /settings/events`（宿主机多订阅广播，初始推送全量快照）均携带 `Cache-Control: no-store, no-transform` 与 `X-Accel-Buffering: no`，空闲每 20 秒输出 `{"type":"heartbeat"}\n` 心跳帧。
 
+## 显示与视频能力
+
+新会话按查看端 `videoCodecs` 与宿主探测结果的交集初始化，保留 H.264 兼容路径。本机设置支持 macOS 虚拟屏权限，撤销时断开会话。Wayland 工作进程额外继承会话总线地址，实际授权仍由 Portal 确认。详见[媒体升级设计](../../../../docs/remoteDesktopMediaDesign.md)。
+
 ## 平台探测
 
 状态与本机设置共用 `getProbe()`。本机管理视图的 `missingPermission` 标明下一项待授予的权限。本机设置 POST 的 `openPrivacy` 分支仅在 macOS 上打开固定的屏幕录制或辅助功能设置页，不修改远控配置。查看器读取 `capabilities.platform` 和 `controlSupported`。工作进程沿用环境变量白名单，Unix 额外保留 `XAUTHORITY`、`XDG_SESSION_TYPE` 用于连接 X11 和识别 Wayland。接口语义和权限见[设计 §8](../../../../docs/remoteDesktopDesign.md)。

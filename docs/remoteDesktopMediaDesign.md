@@ -1,6 +1,6 @@
 # 远程桌面媒体与显示器升级
 
-状态为规划中。适用于 Coda Bot 桌面构建档，沿用[远控总设计](./remoteDesktopDesign.md)的鉴权、会话、许可和媒体隔离边界。本设计细化 RD3 和 RD5 的五项工作。开发分支为 `plan/remoteDesktopMedia`，每阶段以独立提交交付，不在该分支改版本。
+状态为计划分支已实现，待维护者确认及跨平台实测。适用于 Coda Bot 桌面构建档，沿用[远控总设计](./remoteDesktopDesign.md)的鉴权、会话、许可和媒体隔离边界。本设计细化 RD3 和 RD5 的五项工作。开发分支为 `plan/remoteDesktopMedia`，每阶段以独立提交交付，不在该分支改版本。
 
 ## 1. 基线和边界
 
@@ -34,7 +34,22 @@
 - Windows 在 DXGI 帧释放前保存 GPU 侧纹理引用或副本，采集、视频处理和编码器复用同一设备。只要仍需整帧 Map、CPU 色彩转换或上传就不能声明零回读。macOS 使用系统流缩放，避免把原生像素缓冲展开为 BGRA 再编码。Linux CPU 路径如实标记，按能力演进 DMA-BUF。
 - Wayland 仅查看走 [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)。已批准控制才请求 [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) 键盘和指针。取宿主许可、Portal 实授设备的交集。用户取消或会话被撤销时关流和会话，不回退到 XWayland，不保存恢复令牌。切换来源由本机系统选择器决定。
 - 虚拟显示器须由本机主人明确允许。macOS 评估按运行时能力加载的系统虚拟显示接口，限制大小和数量。不可用时只列系统已存在的屏幕。创建虚拟屏不改变主屏，不接管已有虚拟屏，不隐藏本地画面。记录系统兼容性、签名和分发限制。
-- 编码优先级由实际能力决定，不能仅凭 GPU 名或浏览器名。HEVC 验证 VPS/SPS/PPS 和随机访问帧，AV1 验证序列头和 OBU，H.264 验证 SPS/PPS 和 IDR。失败时只使用已协商的兼容格式，需要重新协商时沿用已验证会话与指纹。避免不支持新格式的客户端被强制切换。
+- 编码优先级由实际能力决定，不能仅凭 GPU 名或浏览器名。HEVC 验证 VPS/SPS/PPS 和随机访问帧，AV1 验证序列头和 OBU，H.264 验证 SPS/PPS 和 IDR。失败时只使用已协商的兼容格式，需要重新协商时沿用已验证会话与指纹。避免不支持新格式的客户端被强制切换。按对端 PT 的级别限制检查像素尺寸和每秒采样量。编码器首次提交后超过 2 秒仍无输出时启动下一种编码器。
+
+### 3.3 当前接口与运行边界
+
+| 系统 | 采集及缩放 | 可选格式 | 显示器 |
+| --- | --- | --- | --- |
+| Windows | 同设备 DXGI 纹理、D3D11 VideoProcessor 与 MFT 分配器。合成指针、GPU 不兼容、旋转或设备异常时走 CPU / GDI 等可用后备 | 可用 MFT 提供的 AV1、HEVC，H.264 可回退系统软编 | 物理屏和系统已枚举的扩展屏 |
+| macOS | ScreenCaptureKit 原生缩放，Core Video 表面直接传给 VideoToolbox | 硬件 HEVC、H.264 | 物理屏和按需创建的一块 1920 × 1080 扩展屏 |
+| Linux X11 | XDamage、XGetImage、CPU 缩放 | OpenH264 | XRandR 显示器 |
+| Linux Wayland | 系统 Portal 选择单个显示器，PipeWire 映射 CPU 可读缓冲 | OpenH264 | 由宿主机重新连接并重选共享源 |
+
+- **工作进程**。Linux 使用会话 D-Bus，按需加载系统 `libpipewire-0.3.so.0`。仅接受已映射的 MemFd / MemPtr 和 BGRx、BGRA、RGBx、RGBA 单平面视频，支持内嵌指针，单帧上限 33,554,432 像素。仅提供 DMA-BUF 的环境暂不支持。控制需要实授的键盘、指针与流逻辑尺寸，缺失时降为仅查看。Portal 拒绝、撤销及源变化直接结束会话。授权等待最多 90 秒，首帧另留 10 秒。查看端在等待 Portal 时延长超时，不连续请求关键帧。
+- **窗口与网络**。`viewport` 在原有宽高和像素比外可携带 `original`。适应窗口按观看区域等比缩小，原始比例取消窗口限制。视口稳定 450 ms 后变更。码率目标低于 0.8、1.6、3、5 Mbps 时分别以 480p、720p、1080p、1440p 的像素总量为参考，按源比例取偶数并按长边分档。网络降档等待 2 秒、升档等待 6 秒，均不放大源图。尺寸重配不重复申请 Portal 授权。
+- **编码**。创建会话的 `videoCodecs` 是查看器根据真实 SDP 与宿主探测结果计算的可选高级格式。未传则仅使用 H.264。宿主再次求交集并校验同一视频轨上的 PT、方向和格式。优先尝试 AV1、HEVC、H.264。首个可解码关键帧才能启用新格式。运行时连续编码失败尝试下一种已协商格式，查看器还可发 `preferH264` 主动降级。ICE 重启若更换映射则要求重新连接。
+- **显示器**。`ready.video` 与 `displayChanged.video` 含显示器列表、当前标识、虚拟屏许可、实际编码格式、后端、表面传递状态和首帧 RTP 时间戳。`listDisplays` 刷新列表，`selectDisplay` 仅接受本机枚举标识或受许可的 `virtual`。失败返回 `displayRejected` 或结束会话。新画面比对编码尺寸，浏览器提供 RTP 时间戳时同时核对切换边界。新查看器用 `ready.frameAck` 声明支持可靠输入通道的 `framePresented`，每次重建后按 `streamId` 确认画面。切换结果未成功入队或当前流未确认时禁止输入。切换被拒时重新确认原画面。统计中的 `gpuInput` 表示本次输入表面路径，不代表显卡驱动内部绝无复制。
+- **虚拟屏**。Mac 本机在设备互联的远控设置里显式启用 `allowVirtualDisplay`，默认关闭。仅允许已授权且正在控制的会话创建。关闭开关会中断现有会话。系统类不可用或虚拟屏处于镜像状态时拒绝创建。使用运行时查找的非公开 CoreGraphics 接口，系统升级与分发兼容性须单独验证。没有 Windows 驱动安装、Linux 虚拟输出创建、隐私黑屏或主屏重排逻辑。
 
 ## 4. 验证和合入
 

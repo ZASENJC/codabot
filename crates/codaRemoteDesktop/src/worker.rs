@@ -179,7 +179,7 @@ pub fn runProbeWorker() -> i32 {
         } else {
             Vec::new()
         },
-        virtualDisplay: false,
+        virtualDisplay: virtualAvailable(),
         missingPermission,
         supported,
         controlSupported,
@@ -391,6 +391,17 @@ fn displayList() -> Vec<DisplayWire> {
     }
 }
 
+fn virtualAvailable() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::virtualDisplay::available()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 fn openSource(
     id: Option<&str>,
     control: bool,
@@ -535,6 +546,8 @@ fn runCaptureEncodeLoop(
         Err(err) => return captureFailure(&eventTx, "capture_init_failed", err),
     };
     let mut displayId = capturer.displayId().or(config.displayId);
+    #[cfg(target_os = "macos")]
+    let mut virtualScreen: Option<crate::virtualDisplay::VirtualDisplay> = None;
     let (mut resolution, mut codecs) = {
         let plan = config.plan.lock().unwrap_or_else(|e| e.into_inner());
         (
@@ -592,6 +605,22 @@ fn runCaptureEncodeLoop(
                 captureFailure(&eventTx, "display_rejected", "请稍后再切换显示器".into());
             } else {
                 lastSwitch = Some(Instant::now());
+                #[cfg(target_os = "macos")]
+                let selected = if requested == "virtual" {
+                    if virtualScreen.is_none() {
+                        match crate::virtualDisplay::VirtualDisplay::create(&stopFlag) {
+                            Ok(created) => virtualScreen = Some(created),
+                            Err(message) => {
+                                captureFailure(&eventTx, "display_rejected", message);
+                                continue;
+                            }
+                        }
+                    }
+                    virtualScreen.as_ref().map(|screen| screen.id.clone())
+                } else {
+                    Some(requested)
+                };
+                #[cfg(not(target_os = "macos"))]
                 let selected = Some(requested);
                 if selected != displayId
                     && capture::listDisplays()
@@ -2321,7 +2350,7 @@ pub fn runSessionWorker() -> i32 {
         expectedViewerFingerprint,
         offerSdp,
         videoCodecs,
-        _allowVirtualDisplay,
+        allowVirtualDisplay,
         displayId,
         viewportWidth,
         viewportHeight,
@@ -2494,7 +2523,7 @@ pub fn runSessionWorker() -> i32 {
             codecs: Vec::new(),
         })),
         lastDisplayRequest: None,
-        allowVirtualDisplay: false,
+        allowVirtualDisplay: allowVirtualDisplay && virtualAvailable(),
         session,
         displayId,
         quality: Quality::new(bitrateBps, maxFps),

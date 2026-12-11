@@ -47,7 +47,7 @@
 | [`coda-science`](../crates/codaScience/readme.md)（`crates/codaScience`） | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、分页多模态 OCR、异构圆桌与绘图留痕） |
 | [`coda-news`](../crates/codaNews/readme.md)（`crates/codaNews`） | `coda-core` | Coda News 原生本地资讯与伴读引擎（`<data>/news/news.db` SQLite 离线镜像、RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` SSRF 校验、HTML 转 Clean Markdown 及三口吻/双语缓存，由 `coda-runtime` `news` feature 可选链接） |
 | [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | `coda-core`（可选 `relay`） | 移动端协议校验、Android Kotlin 前台服务桥（`MobileHandle`）、iOS 登录与回环接力适配 |
-| [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 采集与 H.264 编码、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
+| [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集与 H.264 与可选 HEVC / AV1 编码、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
 | [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面与 Android 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
 | [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**唯一组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
 

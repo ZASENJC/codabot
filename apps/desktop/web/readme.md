@@ -42,7 +42,7 @@
 
 ## 远程桌面
 
-[查看器与本机确认](./src/components/remoteDesktop/readme.md)使用宿主机能力选择查看方式和快捷键，画面可播放后启用输入。连接统计显示实际码率与三端自适应目标。Linux 桌面通过系统浏览器打开线上 Web 首页登录并选择接力设备，构建时使用 `CODA_DESKTOP_WORKBENCH_ORIGIN` 指向线上 Web。
+[查看器与本机确认](./src/components/remoteDesktop/readme.md)使用宿主机能力选择查看方式和快捷键，画面可播放后启用输入。查看器支持按视口缩放、选择可用显示器和 H.264 回退，统计显示实际编码与三端自适应目标。Linux 桌面通过系统浏览器打开线上 Web 首页登录并选择接力设备，构建时使用 `CODA_DESKTOP_WORKBENCH_ORIGIN` 指向线上 Web。
 
 ## 关键约定
 

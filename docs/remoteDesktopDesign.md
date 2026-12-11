@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> [远控媒体与显示器升级](./remoteDesktopMediaDesign.md) 规划中，细化 RD3 与 RD5 的平台实现、接口和验收。
+> [远控媒体与显示器升级](./remoteDesktopMediaDesign.md) 已在计划分支实现，待实测。该设计细化 RD3 与 RD5 的平台实现、接口和验收。
 > 2026-12-12 三端视频调节：保留 WebRTC、H.264 和现有鉴权。新增可协商的接收统计与指针序号，旧版兼容和实测范围见 §5.6、§6.1。
 >
 > 2026-12-12 跨平台进展：macOS 与 Linux X11 被控端已接入，权限、协议和验收范围见 §8。媒体 crate 已做 macOS arm64 与 Linux x64 交叉检查，尚未完成跨系统双机实测。
@@ -22,7 +22,7 @@
 
 | 角色 | 平台 | 说明 |
 | --- | --- | --- |
-| **被控端（宿主机）** | 桌面版 Coda Bot：Windows x64、macOS arm64、Linux x64（X11），Wayland 后续接入 | 采集、编码、输入注入都在宿主机本机完成 |
+| **被控端（宿主机）** | 桌面版 Coda Bot：Windows x64、macOS arm64、Linux x64（X11 / Wayland），验收范围见媒体升级设计 | 采集、编码、输入注入都在宿主机本机完成 |
 | **查看端（控制端）** | 桌面版 Coda Bot（三平台）、Android App、iOS 轻客户端、线上 Web 浏览器接力 | 解码与渲染用各端 WebView / 浏览器内置的 WebRTC，不另写解码器 |
 
 Android 与 iOS **只做查看端**：Android 宿主固定为 `Platform::Phone` + `chatOnly`，不执行工具；移动系统也不允许常规应用被全局远控（采集需 MediaProjection 逐次授权，注入需无障碍服务且受商店政策限制）。
@@ -58,7 +58,7 @@ Android 与 iOS **只做查看端**：Android 宿主固定为 `Platform::Phone` 
 
 ### 1.5 不做
 
-- **自研内核或虚拟驱动**：键鼠驱动、虚拟显示器、虚拟声卡、隐私黑屏都需要驱动签名，还要与杀软对抗。
+- **自研内核或虚拟驱动**：不安装虚拟驱动。macOS 可选使用系统虚拟显示接口，其他平台仅选择现有屏幕。
 - **首版不穿透**：Windows UAC 安全桌面、锁屏与登录界面。这些需要 SYSTEM 服务，列入 RD5 的可选「服务模式」。
 - **游戏串流级规格**：120/144 fps、HDR、手柄映射。
 - **集成或唤起第三方远控软件**：原草案的 RustDesk / UU远程槽位降为 §11 B5 待确认，不进路线。
@@ -420,7 +420,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | Windows | DXGI Desktop Duplication（输出 GPU 纹理，只在画面变化时出帧）；混合显卡笔记本上不可用时回退 Windows.Graphics.Capture | Windows.Graphics.Capture（Windows 11 可去掉黄色边框） | 脏矩形 + 移动矩形 | 形状与位置单独获取，不合成进画面 |
 | macOS | ScreenCaptureKit `SCStream`（macOS 12.3+） | 同上，按窗口过滤 | 帧状态（idle / complete）+ 脏矩形 | 关闭画面内光标，形状获取方式待实测；不可行时回退为合成进画面 |
 | Linux X11 | XGetImage + XDamage（后续优化 XShm） | XComposite | XDamage 通知 | XFixes |
-| Linux Wayland | xdg-desktop-portal ScreenCast + PipeWire（DMA-BUF） | 在 portal 里选择窗口 | PipeWire damage | portal 光标元数据模式 |
+| Linux Wayland | xdg-desktop-portal + PipeWire（MemPtr / MemFd） | 当前仅单屏 | 流回调 | 画面内嵌光标 |
 
 ### 5.4 编码
 
@@ -428,7 +428,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
   - Windows：D3D11 视频处理器 + Media Foundation 硬件 H.264 编码器；NVENC / AMF / QSV 都经 MFT 统一接入，后续可按需直连厂商 SDK。
   - macOS：IOSurface → VideoToolbox，实时编码、禁用帧重排并限制编码延迟，详见 §8。
   - Linux X11 当前由 OpenH264 软件编码，后续优化 DMA-BUF → VA-API。
-- **当前编码器协商**：查看端在提交会话前检查实际 Offer 有 H.264，宿主机在 Answer 中检查视频轨道。三端仅协商支持分片的 Baseline 或 Constrained Baseline（`packetization-mode=1`）。Windows 跳过只接受 Main 的编码器，尝试下一个硬件编码器或系统软件编码器。查看端缺少兼容格式时提示更换浏览器。
+- **当前编码器协商**：查看端在提交会话前检查实际 Offer 有 H.264，宿主机在 Answer 中检查视频轨道。三端保留支持分片的 Baseline 或 Constrained Baseline（`packetization-mode=1`）作为回退。双方能力允许时优先使用 AV1 或 HEVC，细节见[升级设计 §3](./remoteDesktopMediaDesign.md)。Windows 跳过只接受 Main 的编码器，尝试下一个硬件编码器或系统软件编码器。查看端缺少兼容格式时提示更换浏览器。
 - **后续编码器路线**：根据双方的编解码能力按以下优先级协商。
   1. 硬件 H.264（默认）；
   2. HEVC / AV1（双方都有硬件支持时）；
@@ -445,10 +445,10 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 1. **变化驱动**：画面停止变化并结束有限补帧后，除关键帧请求外停止编码，静止桌面的带宽接近 0。
 2. **静止补清晰**：画面运动时允许较粗的量化以保住帧率；运动停止约 150–300 ms 后，补发一帧低量化的高质量刷新帧，让文字恢复锐利。这样滚动流畅和静止清晰可以兼得。
 3. **光标分离**：光标形状（位图 + 热点，按哈希缓存，只传一次）与位置经数据通道发送，由查看端本地绘制。控制时查看端光标即时跟手，不受视频延迟影响，宿主机再回传实际位置做校正。
-4. **按视口编码**：查看端上报窗口的实际像素尺寸与 DPR，宿主机在 GPU 上缩放后再编码，不会向手机推 4K。查看端窗口大小改变时平滑切换分辨率。
+4. **按视口编码**：查看端上报 CSS 视口与 DPR，宿主在支持时用 GPU 缩放，其他路径走 CPU。按窗口和带宽共同决定实际尺寸。
 5. **局部放大流**：查看端（尤其是手机）捏合放大时上报可见区域，宿主机只裁切并编码这块区域。放大后仍是 1:1 原生清晰，而不是把整屏画面放大得模糊。
 6. **帧率自适应**：按内容变化率与带宽在 5–60 fps 之间调节；滚动、拖动、播放视频时临时提帧，静止后回落。
-7. **多显示器**：首版用单路视频流切换显示器，切换时立即发关键帧；之后再评估多路并行。
+7. **多显示器**：在受支持的平台切换单路视频的采集源并重新发送关键帧，Wayland 需要重新选择授权。
 
 ### 5.6 拥塞控制与抗丢包
 
@@ -458,12 +458,12 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 - **采样**。用于反馈的计数只取同一视频流相邻采样的增量，忽略计数重置、异常间隔、重复采样和隐藏页面。宿主机每秒消费一次最新反馈，未完成认证与媒体就绪前忽略反馈。查看端没有足够的包时优先参考本秒 RTCP 报告。没有反馈时不按历史数据升档。网络路径变化后重新确定初始上限。
 - **调节初值**。宿主机决定所有上限。默认 8 Mbps、60 fps，Linux X11 上限 30 fps。识别为官方中转时目标不超过 2.5 Mbps、30 fps，此策略不表示官方节点已上线。严重丢包（至少 8%）立即降档，持续丢包（至少 2.5%）或连续延迟突增才进一步降低码率。编码或解码过慢单独降帧。连续四个健康窗口逐步恢复。窗口内发送不足 2 fps 时不据此调节。静止时无主动带宽探测流量。
 - **平台执行**。Media Foundation、VideoToolbox 和 OpenH264 在采集线程调整目标码率，编码器拒绝运行时更新时保留会话并调低帧率。查看端统计浮层使用 `stats.policy` 展示 `targetBps`、`fpsLimit`、`reason`、`bitrateApplied`，实测接收码率单独显示。目标值不保证实际吞吐量。
-- **恢复与输入**。查看端确认有可播放画面并收到宿主机 `ready` 后才启用输入。显示器变化、断线重连后作废旧帧和旧统计，只有新画面的实际尺寸与宿主机通告的编码尺寸一致才恢复输入。连续两个窗口有明显视频流量而解码停滞时暂停输入，等待并请求关键帧。前台等待画面超时 15 秒则断开并提示重连。查看端恢复请求至少相隔 5 秒，宿主机对远端刷新与 PLI 合并限流。静止无数据不会触发卡顿恢复。
+- **恢复与输入**。查看端确认有可播放画面并收到宿主机 `ready` 后才启用输入。显示器变化、断线重连后作废旧帧和旧统计，只有新画面的实际尺寸与宿主机通告的编码尺寸一致才恢复输入。连续两个窗口有明显视频流量而解码停滞时暂停输入，等待并请求关键帧。前台等待画面超时 15 秒则断开并提示重连，首次等待 Wayland 本机选屏允许 110 秒。查看端恢复请求至少相隔 5 秒，宿主机对远端刷新与 PLI 合并限流。静止无数据不会触发卡顿恢复。
 - **待验收**。三种宿主机分别搭配 Windows、macOS 与 Linux 系统浏览器，覆盖旧端互连、直连与中转切换、0% / 5% / 10% 丢包、编码器不支持动态属性、首帧丢失及静止一分钟后恢复输入。阈值属于调节初值，尚无跨机性能实测结论。
 
 #### 5.6.2 后续优化
 
-- **带宽估计**：后续可结合 TWCC 反馈和延迟梯度，并在持续拥塞时增加分辨率降级。
+- **带宽估计**：持续拥塞时已按目标码率分档调整尺寸，后续可结合 TWCC 反馈和延迟梯度。
 - **丢包恢复**：低 RTT 链路（局域网、近距离直连）以 NACK 重传为主；高丢包链路启用 FEC。关键帧请求限流，避免丢包时出现关键帧风暴。
 - **发送节奏**：发送侧做包节奏控制（pacing），避免一帧的数据突发塞满 Wi-Fi 队列。
 
@@ -623,7 +623,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 - macOS 按桌面应用最低版本 13.0 适配。进入「设备互联 → 远程控制」，点击「打开系统设置」为 Coda Bot 授予屏幕录制权限，按系统提示重启。需要键鼠控制时再授予辅助功能权限。探测不触发系统弹窗。仅当本机管理视图的 `missingPermission` 为 `screenRecording` 或 `accessibility` 时显示对应入口。返回设置面板时复核授权并保留表单草稿。仅本机主人可通过 `POST /api/remoteDesktop/settings?openPrivacy=screenRecording` 或 `openPrivacy=accessibility` 打开固定面板，请求体为 `{}`，此操作不写入设置。
 - macOS 媒体和输入参考 [PinnaceHost 的 ScreenStreamer](https://github.com/hiouttime/PinnaceHost/blob/ded6e24ab5c6773b4ce892bc5d0ae4c13ee2b510/Packages/PinnaceHostKit/Sources/PinnaceHostKit/Capture/ScreenStreamer.swift) 与[键鼠处理](https://github.com/hiouttime/PinnaceHost/tree/ded6e24ab5c6773b4ce892bc5d0ae4c13ee2b510/Packages/PinnaceHostKit/Sources/PinnaceHostKit/Input)的调度思路，在现有 Rust 工作进程内实现。继续共享所选物理显示器，ScreenCaptureKit 合成光标，Retina 画面用像素，鼠标位置用显示器逻辑点。修饰键使用 `flagsChanged`，双击跟随系统时间间隔。
 - ScreenCaptureKit 以最高 60 Hz 采样，使用 sRGB、BT.709 和 420v。编码忙时只保留最新待处理表面，VideoToolbox 最多同时处理两帧，按提交顺序取回输出。首个关键帧返回前暂停提交后续帧。主循环独立监测在途编码，超时一秒即停用输入、释放按键并结束会话。编码器支持时，按目标码率的 2.5 倍限制一秒内的突发流量。为兼容现有 WebRTC H.264 Baseline 协商，使用实时模式、禁用帧重排和限制编码延迟，避开[仅支持 High Profile 的低延迟码控选项](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_enablelowlatencyratecontrol)。静止后每隔至少 200 ms 重用原始表面补一帧，最多三次，帧率上限不超过 5 fps 时省略。
-- Linux 需要登录 X11 图形会话，使用 XRandR 1.5、XDamage、XFixes 和 32 位存储的 RGB 真彩色画面。XTEST 缺失时仅能查看。软件编码上限 30 fps，超出 3840 × 2160 或对应竖屏范围按比例缩小。物理按键按 Xorg evdev 映射，文本仅支持当前布局普通层和 Shift 层可表示的字符。Wayland 和 XWayland 不提供被控端，桌面登录时可选择 Xorg。Linux 查看端用系统浏览器打开构建时配置的线上 Web 首页，用同一账号登录，选择接力设备后点击「远程桌面」。
+- Linux X11 路径需要登录图形会话，使用 XRandR 1.5、XDamage、XFixes 和 32 位存储的 RGB 真彩色画面。XTEST 缺失时仅能查看。软件编码上限 30 fps，超出 3840 × 2160 或对应竖屏范围按比例缩小。物理按键按 Xorg evdev 映射，文本仅支持当前布局普通层和 Shift 层可表示的字符。Wayland 单独通过桌面 Portal 和 PipeWire 获取用户选择的共享源，不采集 XWayland 根窗口。Linux 查看端用系统浏览器打开构建时配置的线上 Web 首页，用同一账号登录，选择接力设备后点击「远程桌面」。
 - 采集线程与 WebRTC 发送端共用本次采集的显示器信息。首个关键帧交给 WebRTC 后再报告就绪，输入还要求控制通道已就绪。重建时立即停用旧帧和输入坐标，释放已按下的键，成功发出新关键帧后恢复。仅有效帧清除连续采集失败计数。
 - 待实机验收：三端互连、仅查看与控制切换、权限撤销、断线释放按键、多屏变更、Retina 和缩放坐标、静止后首帧与光标同步。Linux 还要核对缺少 XTEST 和 Wayland 的提示，以及不同桌面环境的快捷键。macOS 需在签名应用上复测授权保持、系统设置跳转、不同双击速度、组合键、色彩以及快速滚动停止后的尾帧和静止带宽。
 
@@ -631,10 +631,10 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
 | 能力 | Windows | macOS | Linux X11 | Linux Wayland |
 | --- | --- | --- | --- | --- |
-| 全屏采集 | RD1b（DXGI） | RD1d（ScreenCaptureKit） | XGetImage（已接入），XShm 待优化 | RD5（portal，首次弹窗授权，可保存授权令牌免复弹） |
+| 全屏采集 | RD1b（DXGI） | RD1d（ScreenCaptureKit） | XGetImage（已接入），XShm 待优化 | Portal 每次由本机授权，不保存令牌 |
 | 单窗口采集 | RD3（WGC） | RD3 | RD5 | RD5 |
 | 硬件编码 | RD1b（Media Foundation） | RD1d（VideoToolbox） | RD5（VA-API） | RD5（VA-API） |
-| 键鼠注入 | RD1c（`SendInput`） | RD1d（`CGEvent`，需辅助功能授权） | XTEST（已接入） | RD5（portal / libei） |
+| 键鼠注入 | RD1c（`SendInput`） | RD1d（`CGEvent`，需辅助功能授权） | XTEST（已接入） | RemoteDesktop Portal 实授设备 |
 | 管理员窗口输入（UIPI） | 不支持：拿不到 `uiAccess`（§7.3），RD5 服务模式再议 | 不涉及 | 不涉及 | 不涉及 |
 | UAC / 锁屏 / 登录界面 | RD5 可选服务模式 | 不做 | 不做 | 不做 |
 
@@ -667,7 +667,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | macOS 采集、编码、注入 | `objc2` 系列绑定（ScreenCaptureKit、VideoToolbox）、`core-graphics`、`block2`、`dispatch2` | MIT 或 Apache-2.0 等，按各包清单 |
 | Linux X11 采集与注入 | `x11rb` | MIT / Apache-2.0 |
 | Linux X11 H.264 | `openh264`、`openh264-sys2`（源码编译，构建环境需要 C++ 编译器） | BSD-2-Clause |
-| Wayland 候选 | `ashpd`、`pipewire` | 引入时核验 |
+| Wayland | `zbus`、`libloading`、`async-io`、`futures-lite`，运行时加载系统 PipeWire | MIT / Apache-2.0 / ISC，按各包清单 |
 | 软件编码兜底 | libvpx（VP9） | BSD-3-Clause |
 | 音频 | libopus | BSD-3-Clause |
 | 剪贴板 | `arboard` | MIT / Apache-2.0 |
@@ -699,7 +699,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | **RD2c：官方有限中转节点** | • `apps/relay` 新增 `POST /__relay/turn`（借用 / 续借 / 归还），`RelayAccount` 按账号计数与累计时长，节点清单与密钥走 Worker secret；<br>• 被控端借用与归还、续借换发凭据、官方中转码率封顶；<br>• 查看端「节点繁忙 / 额度用完」提示；<br>• 高级区「使用官方中转节点」开关；<br>• 官方节点部署与监控（私有运维仓库，不进本仓库） | • 未配置自建服务器时，家宽 ↔ 4G、对称 NAT 等直连失败的场景经官方节点可用；<br>• 直连成功的会话不占官方名额；<br>• 同账号第二路官方中转被拒且提示明确；<br>• 节点侧限速生效，改过的客户端也无法超出；<br>• 本仓库、客户端、设置文件与日志里没有官方节点密钥；<br>• 配置了自建服务器的被控端从不借用官方凭据；<br>• 开工条件：RD2a 已合入，节点数量与时长上限已拍板（§11 B10） |
 | **RD3：视频流深度优化** | • GPU 零拷贝管线；<br>• 静止补清晰；<br>• 按视口编码与局部放大流；<br>• 帧率自适应；<br>• 帧内刷新与长期参考帧；<br>• 编码能力探测与缓存；<br>• HEVC / AV1 协商、软件 VP9 兜底；<br>• 单窗口采集 | • 局域网端到端 P50 ≤ 40 ms（拍屏计时法）；<br>• 办公文字在停止变化后 300 ms 内清晰；<br>• 手机放大后仍 1:1 清晰；<br>• 无硬编的机器也能用；<br>• 硬编 1080p60 时宿主 CPU ≤ 单核 15% |
 | **RD4：快捷键与周边功能** | • 键盘：修饰键映射方案与自定义映射；系统组合键捕获；快捷键面板与宏；文本模式；<br>• 移动端：触控板模式、手势与额外按键行；<br>• 周边：剪贴板、文件传输、多显示器切换、音频、画质预设 | • 跨系统常用快捷键（复制粘贴、切换窗口、截图）一致可用；<br>• 手机可完成精确点选与文字输入；<br>• 文件传输不明显拖慢画面 |
-| **RD5：平台扩展与 Agent** | • Linux X11 被控端已接入，待实机验收，Wayland 待实施；<br>• Windows 可选服务模式（UAC、锁屏、登录界面、UIPI）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
+| **RD5：平台扩展与 Agent** | • Linux X11、Wayland 被控端已接入，待实机验收；<br>• Windows 可选服务模式（UAC、锁屏、登录界面、UIPI）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
 
 ### 10.1 RD1c（Windows 键鼠控制与无人值守）落地方案
 

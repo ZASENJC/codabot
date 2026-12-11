@@ -17,6 +17,10 @@
 - [`remoteDesktopApi.ts`](remoteDesktopApi.ts)：查看端与宿主机管理端 HTTP / NDJSON 接口封装（含按需中转凭据、自建 TURN 配置测试、无人值守 PIN 设置及宿主机暂停/恢复控制模式接口）。区分永久错误与可恢复瞬时网络波动，支持 45 秒无字节自动重开与指数退避重连，以及媒体路径、选路策略与指纹短格式展示函数。
 - [`remoteDesktopState.ts`](remoteDesktopState.ts)：模块级响应式状态与单流协调器。管理查看器开关与目标信息（`openRemoteDesktopViewer`、`closeRemoteDesktopViewer`、`resolveAuthoritativeHostKey`、`updateRemoteDesktopViewerHostKey`），并为 `hostConfirmModal.vue`、`hostActiveBanner.vue` 与设置页共享宿主机管理状态。
 
+## 多屏与编码
+
+查看器根据宿主机能力与本次 Offer 选择可选视频格式，在「显示器」中切屏或切回 H.264。统计面板展示实际编码、帧传递路径与输出尺寸。Wayland 需在宿主机授权，Mac 虚拟屏需先由本机主人启用。见[媒体升级设计](../../../../../../docs/remoteDesktopMediaDesign.md)。
+
 ## 运行边界与安全机制
 
 - **产品归属**：仅在 Coda Bot 桌面、Android、浏览器接力等非独立 App 形态挂载；独立桌面 App（`isStandaloneApp`）与本地配对连接不开放远程桌面。

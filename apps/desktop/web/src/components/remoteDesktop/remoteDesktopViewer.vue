@@ -133,6 +133,40 @@
                 </div>
               </div>
 
+              <div v-if="displayChoices.length || virtualAllowed" class="toolbarPopoverAnchor" @keydown.esc="screenMenuOpen = false">
+                <actionButton
+                  size="small"
+                  compactTouch
+                  :variant="screenMenuOpen ? 'tonal' : 'ghost'"
+                  :aria-expanded="screenMenuOpen"
+                  :disabled="phase !== 'connected' || switchingScreen"
+                  aria-label="选择显示器"
+                  @click="toggleScreens"
+                >
+                  <icon-device-desktop :size="15" aria-hidden="true" />
+                  <span class="actionLabel">显示器</span>
+                </actionButton>
+                <div v-if="screenMenuOpen" class="toolbarMenu screenMenu" role="group" aria-label="宿主机显示器">
+                  <button
+                    v-for="screen in displayChoices"
+                    :key="screen.id"
+                    class="toolbarMenuItem"
+                    type="button"
+                    :disabled="screen.id === selectedScreen"
+                    @click="selectScreen(screen.id)"
+                  >
+                    {{ screen.name }} · {{ screen.width }} × {{ screen.height }}{{ screen.id === selectedScreen ? "（当前）" : "" }}
+                  </button>
+                  <button
+                    v-if="virtualAllowed && sessionMode === 'control' && !hostPausedControl"
+                    class="toolbarMenuItem"
+                    type="button"
+                    @click="selectScreen('virtual')"
+                  >使用会话虚拟屏幕</button>
+                  <button v-if="stats.codec && stats.codec !== 'H.264'" class="toolbarMenuItem" type="button" @click="useH264">切换至 H.264 兼容模式</button>
+                </div>
+              </div>
+
               <tooltipHint :content="scaleMode === 'fit' ? '切换为 1:1 原始像素' : '切换为适应窗口'" placement="bottom">
                 <actionButton
                   size="small"
@@ -2617,6 +2651,26 @@ function applyStreamInfo(video: StreamInfo) {
   stats.codec = video.codec === "h264" ? "H.264" : video.codec.toUpperCase();
   stats.gpuInput = video.gpuInput;
   minRtp = video.rtpTimestamp ?? null;
+}
+
+function toggleScreens() {
+  screenMenuOpen.value = !screenMenuOpen.value;
+  if (screenMenuOpen.value) {
+    quickMenuOpen.value = false;
+    textPopoverOpen.value = false;
+    sendControlMessage({ type: "listDisplays" });
+  }
+}
+
+function selectScreen(displayId: string) {
+  screenMenuOpen.value = false;
+  if (!sendControlMessage({ type: "selectDisplay", displayId })) {
+    toast.warning("控制通道尚未就绪");
+    return;
+  }
+  switchingScreen.value = true;
+  acknowledgedStream = 0;
+  awaitFreshFrame();
 }
 
 function useH264() {

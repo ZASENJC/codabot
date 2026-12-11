@@ -301,6 +301,21 @@
           </div>
         </div>
 
+        <div v-if="rdSettings?.virtualDisplayAvailable || rdSettings?.allowVirtualDisplay" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle">允许会话虚拟屏幕</div>
+            <div class="settingRowDesc">允许已获控制权的设备在 Mac 上创建一块临时扩展屏。会话结束后移除。关闭此项会断开当前远控会话。</div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="!!rdSettings.allowVirtualDisplay"
+              :disabled="rdBusy || (!rdSettings.virtualDisplayAvailable && !rdSettings.allowVirtualDisplay)"
+              aria-label="允许会话虚拟屏幕"
+              @change="value => saveRdSettings({ allowVirtualDisplay: value })"
+            />
+          </div>
+        </div>
+
         <div class="settingRow" aria-labelledby="rdPinTitle">
           <div class="settingRowText">
             <div id="rdPinTitle" class="settingRowTitle rdItemTitle">
