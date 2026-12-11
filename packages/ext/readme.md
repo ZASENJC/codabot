@@ -10,5 +10,6 @@
 | `md` | `ext-md` | `@coda/ext-md` | `0.0.1` | `["desktop", "web"]` | 基于 Tiptap 3.31.3 的 Markdown 富文本与原文双模式编辑器，复用宿主共享编辑依赖 | [readme.md](./md/readme.md) |
 | `media` | `ext-media` | `@coda/ext-media` | `0.0.1` | `["desktop", "web"]` | 支持 MP4、MP3、WAV、Opus 音视频预览，以及原始 PCM 采样参数转换与内存播放 | [readme.md](./media/readme.md) |
 | `pdf` | `ext-pdf` | `@coda/ext-pdf` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/pdf` 的原生 PDF 查看与编辑扩展，支持分片光栅化、文本层选中与批注绘制、AcroForm 填表/展平、水印叠加、页面旋转/重排/删除/提取/拆分/合并、大纲与元数据编辑及增量追加保存 | [readme.md](./pdf/readme.md) |
+| `ppt` | `ext-ppt` | `@coda/ext-ppt` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/ppt` 的原生 PPT 演示编辑器扩展，支持 187 种预设形状交互编辑、缩略图排序、演讲者备注、全屏激光笔放映、导出 PDF、局部写回保留原生动画/SmartArt 及旧版 `.ppt`/`.odp` 只读升级 | [readme.md](./ppt/readme.md) |
 | `txt` | `ext-txt` | `@coda/ext-txt` | `0.0.1` | `["desktop", "web"]` | 纯文本文件编辑器，支持查找替换、字号与自动换行设置并复用宿主保存队列 | [readme.md](./txt/readme.md) |
 | `word` | `ext-word` | `@coda/ext-word` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/word` 的原生 Word 编辑器扩展，支持 `.docx`/`.docm` 局部写回、修订追踪、嵌套批注及 `.doc`/`.rtf`/`.odt` 兼容预览与升级导出 | [readme.md](./word/readme.md) |
