@@ -399,6 +399,10 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
     (sum, o) => sum + (o.op === "word.insertBlocks" && Array.isArray(o.blocks) ? o.blocks.length : 0),
     0,
   );
+  const deletedCount = ops.reduce(
+    (sum, o) => sum + (o.op === "word.deleteBlocks" && Array.isArray(o.blockIds) ? o.blockIds.length : 0),
+    0,
+  );
   const editSeqBeforePatch = localEditSeq;
   localPatchInFlight += 1;
   try {
@@ -424,7 +428,8 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
           }
         }
       }
-      await refreshBlocksOnly(false, insertedCount > 0 ? blocks.value.length + insertedCount : undefined);
+      const exactLoadedCount = Math.max(1, blocks.value.length + insertedCount - deletedCount);
+      await refreshBlocksOnly(false, exactLoadedCount);
       if (insertedCount > 0 && editSeqBeforePatch === localEditSeq) {
         reconcileEditorBlockIds();
         snapshotEditorBaselineSigs();
@@ -443,9 +448,11 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
   }
 }
 
-async function refreshBlocksOnly(syncEditorDom: boolean, minBlocksTarget?: number) {
+async function refreshBlocksOnly(syncEditorDom: boolean, exactLoadedTarget?: number) {
   if (!sessionId.value) return;
-  const targetCount = Math.max(120, blocks.value.length, minBlocksTarget ?? 0);
+  const targetCount = !syncEditorDom && exactLoadedTarget !== undefined
+    ? exactLoadedTarget
+    : Math.max(120, blocks.value.length, exactLoadedTarget ?? 0);
   const loaded: WordBlock[] = [];
   let startIndex = 0;
   let lastRes: WordBlocksRangeResult | null = null;
@@ -775,6 +782,7 @@ async function loadMoreBlocks() {
       syncingFromBackend = true;
       try {
         editorInstance.value.commands.setContent(blocksToPmDoc(blocks.value), { emitUpdate: false });
+        snapshotEditorBaselineSigs();
       } finally {
         syncingFromBackend = false;
       }

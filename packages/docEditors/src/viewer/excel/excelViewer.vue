@@ -283,6 +283,7 @@ async function hydrateOffscreenMergeAnchors(
         ?? frozenCornerFrame.value?.cells.get(mKey)
         ?? mergeAnchorsMap.get(mKey);
       if (inLoaded) {
+        mergeAnchorsMap.set(mKey, inLoaded);
         resolvedMergeAnchors.add(mKey);
         continue;
       }

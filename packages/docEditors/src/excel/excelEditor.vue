@@ -629,7 +629,9 @@ async function hydrateOffscreenMergeAnchors(
     for (const m of frame.merges) {
       const mKey = cellKey(m.r0, m.c0);
       if (queued.has(mKey) || resolvedMergeAnchors.has(mKey)) continue;
-      if (lookupCellAcrossFrames(m.r0, m.c0)) {
+      const loaded = lookupCellAcrossFrames(m.r0, m.c0);
+      if (loaded) {
+        mergeAnchorsMap.set(mKey, loaded);
         resolvedMergeAnchors.add(mKey);
         continue;
       }
