@@ -82,11 +82,12 @@ fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool) == Some(true)
 }
 
-/// 把一行会话记录合并进元数据（只改这一行里出现的字段），返回是否有变化。
-pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
-    let before = meta.clone();
+/// 把一行会话记录合并进元数据，只更新实际变化的字段。
+pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) {
     let set = |slot: &mut Option<String>, value: Option<&str>| {
-        if let Some(v) = value.filter(|v| !v.is_empty() && v.len() < 512) {
+        if let Some(v) = value.filter(|v| !v.is_empty() && v.len() < 512)
+            && slot.as_deref() != Some(v)
+        {
             *slot = Some(v.to_owned());
         }
     };
@@ -99,7 +100,9 @@ pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
             set(&mut meta.effort, str(rec, "effort"));
             if let Some(usage) = rec.pointer("/message/usage") {
                 let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
-                let total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+                let total = n("input_tokens")
+                    .saturating_add(n("cache_read_input_tokens"))
+                    .saturating_add(n("cache_creation_input_tokens"));
                 if total > 0 {
                     meta.contextTokens = Some(total);
                 }
@@ -127,7 +130,6 @@ pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
         set(&mut meta.cwd, str(rec, "cwd"));
         set(&mut meta.gitBranch, str(rec, "gitBranch").filter(|b| *b != "HEAD"));
     }
-    *meta != before
 }
 
 /// `/model`、`/effort` 的输出里的新模型与思考强度：`Set model to \`Haiku 5.5\` for this session only with \`low\` effort`、
@@ -742,11 +744,11 @@ pub(crate) fn mapLineFor(format: Format, line: &str, offset: u64, limits: Limits
     mapRecordFor(format, &rec, offset, limits)
 }
 
-pub(crate) fn foldMetaFor(format: Format, rec: &Value, meta: &mut ConvMeta) -> bool {
+pub(crate) fn foldMetaFor(format: Format, rec: &Value, meta: &mut ConvMeta) {
     match format {
         Format::Claude => foldMeta(rec, meta),
         Format::Agy => foldAgyMeta(rec, meta),
-        Format::Codex => false,
+        Format::Codex => {}
     }
 }
 
@@ -773,19 +775,22 @@ pub(crate) fn agyTitleFromContent(content: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn foldAgyMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
-    let before = meta.clone();
+fn foldAgyMeta(rec: &Value, meta: &mut ConvMeta) {
     match str(rec, "type") {
         Some("PLANNER_RESPONSE") => {
             if let Some(model) = str(rec, "model").filter(|m| !m.is_empty() && m.len() < 128) {
-                meta.model = Some(model.to_owned());
-                if let Some(effort) = agyEffortSuffix(model) {
+                if meta.model.as_deref() != Some(model) {
+                    meta.model = Some(model.to_owned());
+                }
+                if let Some(effort) = agyEffortSuffix(model)
+                    && meta.effort.as_deref() != Some(effort)
+                {
                     meta.effort = Some(effort.to_owned());
                 }
             }
             let input = rec.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
             let cached = rec.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let total = input + cached;
+            let total = input.saturating_add(cached);
             if total > 0 {
                 meta.contextTokens = Some(total);
             }
@@ -799,7 +804,6 @@ fn foldAgyMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
         }
         _ => {}
     }
-    *meta != before
 }
 
 /// `agy` 的 `tool_calls[].args` 字段值通常是 JSON 编码的字符串（如 `"\"/abs/path\""`），解一层 JSON 还原为类型化值。

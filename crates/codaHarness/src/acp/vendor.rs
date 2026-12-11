@@ -21,12 +21,13 @@ pub type PluginSink = Arc<dyn Fn(&str, DshPluginEvent) + Send + Sync>;
 /// ACP `initialize.clientInfo.name`：固定如实申报，严禁伪装白名单 IDE（`C-2`）。所有供应商共用。
 pub const clientName: &str = "Coda Harness";
 
-/// 供应商标识，序列化为 `"agy"` / `"dsh"`；内核标识为 `acp:<供应商>`。
+/// 供应商标识，序列化为 `"agy"` / `"dsh"` / `"codex"`；内核标识为 `acp:<供应商>`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AcpVendorId {
     Agy,
     Dsh,
+    Codex,
 }
 
 impl AcpVendorId {
@@ -34,14 +35,16 @@ impl AcpVendorId {
         match self {
             Self::Agy => "agy",
             Self::Dsh => "dsh",
+            Self::Codex => "codex",
         }
     }
 
-    /// 解析查询参数 `vendor`；大小写敏感，只认 `agy` / `dsh`。
+    /// 解析查询参数 `vendor`；大小写敏感，只认 `agy` / `dsh` / `codex`。
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "agy" => Some(Self::Agy),
             "dsh" => Some(Self::Dsh),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
@@ -50,6 +53,7 @@ impl AcpVendorId {
         match self {
             Self::Agy => "acp:agy",
             Self::Dsh => "acp:dsh",
+            Self::Codex => "acp:codex",
         }
     }
 
@@ -58,6 +62,7 @@ impl AcpVendorId {
         match self {
             Self::Agy => "acp",
             Self::Dsh => "dsh",
+            Self::Codex => "codex",
         }
     }
 
@@ -66,6 +71,7 @@ impl AcpVendorId {
         match self {
             Self::Agy => "agy acp",
             Self::Dsh => "dsh acp",
+            Self::Codex => "codex app-server",
         }
     }
 
@@ -74,6 +80,7 @@ impl AcpVendorId {
         match self {
             Self::Agy => "Antigravity",
             Self::Dsh => "DeepSeek Harness",
+            Self::Codex => "Codex",
         }
     }
 }
@@ -183,7 +190,7 @@ pub trait AcpVendor: Send + Sync {
 }
 
 /// 是不是可执行的普通文件（Unix 看执行位；其他平台只看是不是文件）。供应商探测本机可执行文件时共用。
-pub(super) fn isExecutableFile(path: &std::path::Path) -> bool {
+pub(crate) fn isExecutableFile(path: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };

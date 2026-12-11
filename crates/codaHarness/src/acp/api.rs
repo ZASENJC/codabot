@@ -339,6 +339,12 @@ pub struct AcpAuthRequest {
 pub struct AcpAuthResponse {
     pub ok: bool,
     pub status: AcpStatusResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authUrl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub userCode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verificationUrl: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

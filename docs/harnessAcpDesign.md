@@ -1,7 +1,8 @@
 # Coda Harness 外部 ACP 内核接入设计（Antigravity / `agy` 与多供应商框架）
 
 > 状态：A1–A3 与 `A-D11`～`A-D14` 均已合入 `dev`，正式构建按本机 `agy` 探测结果默认开放（无预览开关）。已验证：macOS arm64 真实 `agy` 端到端闭环、Windows 双工程进程隔离与无残留停服、远程工具包注入与污点权限卡（macOS）；待验收：Windows / Linux 上的 `--process-per-session` 与浏览器子代理委派、`A-D12` / `A-D13` 与界面交互的双平台实机复验。
-> 多供应商：ACP 接入经供应商接口（`crates/codaHarness/src/acp/vendor.rs`）同时承载 `agy` 与本机 DeepSeek Harness（`dsh`），每个供应商一个中枢，同一组 `/api/harness/acp/*` 路由以 `?vendor=` 区分（缺省 `agy`），会话、设置与持久化文件按供应商分开（`agy` 用 `acp*.json`，`dsh` 用 `dsh*.json`）。`dsh` 的适配、模型路由插件与本机模型桥以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准；本文的 `agy` 合规红线 `C-1`～`C-6` 与「不接入模型代理」不变。
+> 多供应商：同一组 `/api/harness/acp/*` 路由经 `KernelHub` 以 `?vendor=agy|dsh|codex` 区分（缺省 `agy`），每个供应商各自独立维护中枢、连接池、会话、设置与持久化文件（`agy` 用 `acp*.json`，`dsh` 用 `dsh*.json`，`codex` 用 `codexSettings.json` / `codexHiddenSessions.json`）。其中 `agy` 与 `dsh` 共用 `crates/codaHarness/src/acp/`（`dsh` 适配、模型路由插件与本机模型桥以 [`harnessDshDesign.md`](./harnessDshDesign.md) 为准），本机 Codex CLI（`codex app-server --stdio`）由 `crates/codaHarness/src/codex/`（`CodexHub`）与 `crates/codaRuntime/src/modelBridge/codex.rs`（OpenAI Responses `/codex/v1/responses`）承载，详见 [`crates/codaHarness/readme.md`](../crates/codaHarness/readme.md) 与 [`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md)；本文的 `agy` 合规红线 `C-1`～`C-6` 与「不接入模型代理」不变。
+> 本机 Codex 的进程与模型通道、恢复顺序、性能边界及分期验收见[本机 Codex CLI 接入与会话性能优化](./harnessCodexDesign.md)。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核** 的唯一设计文档：通用 ACP 客户端核心与官方 Antigravity CLI（`agy acp`）供应商写在这里，`dsh` 供应商见上。
 
 ---
@@ -26,8 +27,8 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | `A-D1` | 适用范围与产品边界 | 仅限桌面端 **Coda Harness**（同时服务 Coda Bot 内置 Harness 模块与独立 `Coda Harness` App）；不进入 Coda Bot 主对话、Work、Science、Android 与线上 Web；不接入对外 `/mcp` | §2、§3、§5 |
 | `A-D2` | Rust 分层与依赖策略 | 后端落在 `crates/codaHarness/src/acp/`（仅 `harness` Cargo feature 编译），分为「通用 ACP v1 客户端核心 + `agy` 官方供应商适配」两层；复用 workspace 既有 `tokio`、`serde_json` 与 `coda_core::supervisor`，不引入重型第三方 ACP SDK | §3、§4 |
 | `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持可选 `--sandbox` 与按工程目录隔离连接池），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，`Control::shutdownHarness()` 停服时确保无残留进程。按规范化工程目录隔离托管各自的 `agy acp` 子进程且启动 `cwd` 绑定为对应工程目录，避免单进程累积跨工程 Active Workspaces 或将宿主启动目录混入工作区与规则；无目录探测/认证/列举优先复用已有连接，必要时使用临时控制连接并在建立工程连接后自动退休；支持时启用 `--process-per-session`，同工程空闲会话 worker 超过 4 个时回收最久未访问的；连接级空闲超时尚未接入（§4.1） | §4.1 |
-| `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli`、`acp:agy`、`acp:dsh`、`tui:claudeCode` 或 `tui:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda \| Antigravity 标志 \| Claude Code 标志 \| DeepSeek 标志 ]`（远程 TUI 段见 `harnessTermViewDesign.md` `TV-D10`，DeepSeek 段只在本机探测到 `dsh` 时出现，见 `harnessDshDesign.md` §6.1）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写各内核会话历史 | §6.1 |
-| `A-D5` | 左栏会话列表合流 | 同一工程下合并展示 `codacli`（C3 v2 JSONL）、本机 `agy` / `dsh`（ACP `session/list` 按登记目录与 `cwd` 归类）与已连接远程主机 `tui:claudeCode` / `tui:agy` 的可读历史会话，以轻量内核徽章区分、按最后更新时间排序；仅展示能读取到历史信息的会话，自动过滤无历史信息的空对话；`agy` 未安装或未登录时不影响既有功能 | §6.1 |
+| `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli`、`acp:agy`、`acp:dsh`、`acp:codex`、`tui:claudeCode` 或 `tui:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda \| Antigravity 标志 \| Claude Code 标志 \| DeepSeek 标志 \| Codex 标志 ]`（远程 TUI 段见 `harnessTermViewDesign.md` `TV-D10`，DeepSeek 与 Codex 段仅在本机轻量探测到对应 CLI 时出现）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写各内核会话历史 | §6.1 |
+| `A-D5` | 左栏会话列表合流 | 同一工程下合并展示 `codacli`（C3 v2 JSONL）、本机 `agy` / `dsh` / `codex` 与已连接远程主机 `tui:claudeCode` / `tui:agy` 的可读历史会话，以轻量内核徽章区分、按最后更新时间排序；仅展示能读取到历史信息的会话，自动过滤无历史信息的空对话；外部 CLI 未安装或未登录时不影响既有功能 | §6.1 |
 | `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.2、§6.2 |
 | `A-D7` | 回环事件流复用 | 遵循 `crates/codaCore/src/gateway.rs` HTTP/1.1 边界（同 `harnessRemote` 的 `H-D11`），提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`（含空行心跳），承载所有 ACP 会话的流式输出、状态与待决交互 | §4.3、§5.1 |
 | `A-D8` | 前端渲染复用与宿主契约 | 复用既有对话消息流、工具卡片与 `harnessToolMeta.ts` 的 Diff / 终端展示（现状：ACP 视图在 `packages/harness/src/acp/` 自行渲染，行样式与内置内核 Harness 视图同规格，§6.1 第 5 项）；`HarnessHost` 版本由 `5` 升至 `6`（同步 `crates/codaHarness` 的 `expectedHostVersion = 6`），经新增 `acp` 桥接通信，严守 `@coda/harness` 不导入 `apps/*` | §3.2、§6.3 |
@@ -126,7 +127,8 @@ flowchart TB
 - `api.rs`：HTTP DTO 与事件流帧序列化结构，与 `packages/contracts/src/harnessAcp.ts` 逐字段对齐。
 - `agy.rs`：
   - 探测顺序：`acpSettings.json` 里用户指定的绝对路径 `agyPath` → 系统 `PATH`（补上平台常见安装目录：macOS 常见包管理器路径、Windows 常见用户安装目录），不硬编码特定机器路径。
-  - 启动前执行 `agy --version` 与 `agy acp --help` 校验 ACP 子命令可用性（版本不符或缺失直接返回明确错误码，供前端渲染安装/升级指引）。
+  - 顶栏和建连探测重新定位可执行文件，通过 `agy --version` 与 `agy acp --help` 校验版本和能力。路径和修改时间相同的成功结果复用 15 秒，失败不缓存，无法读取修改时间时每次实测。
+  - 列表按登记目录优先、CLI 上报目录次之的顺序筛选，单次请求复用目录匹配结果。打开已知的 `agy` 会话时在启动工程进程前核对目录。仅向页面返回详情时复制可见历史，后台重连不构造完整详情。
   - 严格按 `C-1` 参数白名单构造参数数组（绝不拼 shell 字符串）；现附 `acp`、工作区连接在 `agy acp --help` 探测支持时附 `--process-per-session`（`control` 连接保持单进程）、可选 `--sandbox` 与经主人确认的 `--dangerously-skip-permissions`（`A-D12`）。
 - `inject.rs`：工具包注入接口（`McpInjector`、`InjectedServer`、`BrowserActivitySink`，`A-D11` / `A-D13` / `A-D14`），由 `coda-runtime` 实现，本 crate 不反向依赖。
 - `protocol.rs`：

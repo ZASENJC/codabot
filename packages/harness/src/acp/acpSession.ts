@@ -25,9 +25,9 @@ import { findEffortOption, findModelOption, isEffortOption, isModelOption, readR
 export const acpDefaultHistoryLimit = 10;
 export const acpExpandedHistoryLimit = 100;
 
-export const acpVendors: readonly AcpVendor[] = ["agy", "dsh"];
+export const acpVendors: readonly AcpVendor[] = ["agy", "dsh", "codex"];
 /** 供应商在界面文案里的名字。 */
-export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness" };
+export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness", codex: "Codex" };
 
 export type AcpKernelId = Extract<HarnessKernelId, `acp:${AcpVendor}`>;
 
@@ -36,7 +36,7 @@ export function acpKernelOf(vendor: AcpVendor): AcpKernelId {
   return `acp:${vendor}`;
 }
 
-/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh`）。 */
+/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh` / `acp:codex`）。 */
 export function isAcpKernel(kernel: HarnessKernelId | undefined): kernel is AcpKernelId {
   return acpVendors.some(vendor => kernel === acpKernelOf(vendor));
 }
@@ -199,6 +199,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const status = ref<AcpStatusResponse | null>(null);
   const loadingStatus = ref(false);
   const authenticating = ref(false);
+  const authChallenge = ref<{ authUrl?: string; userCode?: string; verificationUrl?: string } | null>(null);
   const loadingSession = ref(false);
   const streamOnline = ref(false);
   const activeSessionId = ref("");
@@ -490,6 +491,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       case "acp.status":
         status.value = event.status;
+        if (event.status.authState === "authenticated" && (vendor !== "codex" || event.status.capabilities?.logout)) {
+          authChallenge.value = null;
+        }
         return;
       case "acp.session.updated": {
         flushPendingDeltas(event.sessionId);
@@ -825,11 +829,25 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     try {
       const res = await api.triggerAcpAuth(methodId);
       status.value = res.status;
-      if (res.ok) toast.success("Antigravity 账号登录成功");
+      if (res.authUrl || res.userCode || res.verificationUrl) {
+        authChallenge.value = {
+          authUrl: res.authUrl,
+          userCode: res.userCode,
+          verificationUrl: res.verificationUrl,
+        };
+        const urlToOpen = res.authUrl || res.verificationUrl;
+        if (urlToOpen) {
+          void useHost().remote.openExternal(urlToOpen).catch(() => undefined);
+        }
+        toast.info(res.userCode ? `已生成登录设备码 ${res.userCode}，请在浏览器完成授权` : `已在浏览器打开 ${label} 登录页面，完成后将自动同步状态`);
+        return false;
+      }
+      authChallenge.value = null;
+      if (res.ok) toast.success(`${label} 账号登录成功`);
       else toast.warning("登录尚未完成，请检查浏览器或终端提示");
       return res.ok;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Antigravity 登录失败");
+      toast.error(error instanceof Error ? error.message : `${label} 登录失败`);
       return false;
     } finally {
       authenticating.value = false;
@@ -841,10 +859,11 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     try {
       const next = await api.logoutAcp();
       status.value = next;
-      toast.success("已退出 Antigravity 官方账号");
+      authChallenge.value = null;
+      toast.success(`已退出 ${label} 账号`);
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "退出 Antigravity 账号失败");
+      toast.error(error instanceof Error ? error.message : `退出 ${label} 账号失败`);
       return false;
     } finally {
       authenticating.value = false;
@@ -1209,9 +1228,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
   }
 
-  /** 打开模型弹层时让后端重算目录（`dsh` 的 Coda 模型随登录与供应商变化）；新目录经会话更新事件推回，失败不打扰。 */
+  /** 打开模型弹层时让后端重算目录（`dsh` / `codex` 的 Coda 模型随登录与供应商变化）；新目录经会话更新事件推回，失败不打扰。 */
   async function refreshCatalog(sessionId: string) {
-    if (vendor !== "dsh" || refreshingCatalog.value) return;
+    if ((vendor !== "dsh" && vendor !== "codex") || refreshingCatalog.value) return;
     refreshingCatalog.value = true;
     try {
       await api.refreshAcpModels(sessionId);
@@ -1409,6 +1428,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     refreshingCatalog,
     loadingStatus,
     authenticating,
+    authChallenge,
     loadingSession,
     streamOnline,
     activeSessionId,
