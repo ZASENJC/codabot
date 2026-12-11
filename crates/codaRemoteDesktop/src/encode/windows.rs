@@ -23,25 +23,27 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIFactory1,
 };
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
+    CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncNumWorkerThreads,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
     IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator,
     IMFMediaType, IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
-    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Video, MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_H264,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncH264VProfile_Base,
-    eAVEncH264VProfile_Main,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_LowDelayVBR,
+    eAVEncH264VProfile_Base, eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -50,12 +52,13 @@ use windows::Win32::System::Variant::{VT_BOOL, VT_UI4};
 use windows::core::{GUID, HRESULT, Interface};
 
 const nv12TexturePoolSize: usize = 3;
+const cpuBufferPoolSize: usize = 4;
 const asyncNeedInputFirstTimeout: Duration = Duration::from_millis(500);
 const asyncNeedInputTimeout: Duration = Duration::from_millis(200);
 const asyncOutputFirstTimeout: Duration = Duration::from_millis(500);
 const asyncOutputKeyframeTimeout: Duration = Duration::from_millis(150);
 const asyncOutputTimeout: Duration = Duration::from_millis(50);
-const asyncEventPollSleep: Duration = Duration::from_millis(1);
+const asyncEventPollSleep: Duration = Duration::from_micros(400);
 const asyncMaxEventsPerStep: u32 = 64;
 
 // ============================================================================
@@ -229,13 +232,53 @@ unsafe fn codecApiSetValue(
     }
 }
 
-fn configureLowLatencyCodecApi(codecApi: &ICodecAPI, bitrateBps: u32, lowLatency: bool) {
+fn computeEffectiveBitrateBps(
+    width: u32,
+    height: u32,
+    requestedBps: u32,
+    isHardware: bool,
+) -> u32 {
+    let pixels = u64::from(width) * u64::from(height);
+    let cap = if isHardware {
+        pixels.saturating_mul(4).clamp(1_500_000, 12_000_000) as u32
+    } else {
+        pixels.saturating_mul(3).clamp(1_200_000, 5_000_000) as u32
+    };
+    requestedBps.min(cap).max(200_000)
+}
+
+fn configureLowLatencyCodecApi(
+    codecApi: &ICodecAPI,
+    isHardware: bool,
+    fps: u32,
+    bitrateBps: u32,
+    lowLatency: bool,
+) {
     unsafe {
         let lowLatVal = RawVariant::fromBool(lowLatency);
         let _ = codecApiSetValue(codecApi, &CODECAPI_AVLowLatencyMode, &lowLatVal);
 
+        if lowLatency {
+            let rateMode = RawVariant::fromU32(eAVEncCommonRateControlMode_LowDelayVBR.0 as u32);
+            let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncCommonRateControlMode, &rateMode);
+
+            let qvs = RawVariant::fromU32(if isHardware { 25u32 } else { 0u32 });
+            let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncCommonQualityVsSpeed, &qvs);
+        }
+
+        if !isHardware {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 8) as u32)
+                .unwrap_or(4);
+            let threadsVal = RawVariant::fromU32(threads);
+            let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncNumWorkerThreads, &threadsVal);
+        }
+
         let bitrateVal = RawVariant::fromU32(bitrateBps);
         let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncCommonMeanBitRate, &bitrateVal);
+
+        let maxBitrateVal = RawVariant::fromU32(bitrateBps.saturating_mul(3) / 2);
+        let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncCommonMaxBitRate, &maxBitrateVal);
 
         let zeroBFrames = RawVariant::fromU32(0u32);
         let _ = codecApiSetValue(
@@ -243,6 +286,9 @@ fn configureLowLatencyCodecApi(codecApi: &ICodecAPI, bitrateBps: u32, lowLatency
             &CODECAPI_AVEncMPVDefaultBPictureCount,
             &zeroBFrames,
         );
+
+        let gopVal = RawVariant::fromU32(fps.saturating_mul(4).max(60));
+        let _ = codecApiSetValue(codecApi, &CODECAPI_AVEncMPVGOPSize, &gopVal);
     }
 }
 
@@ -531,7 +577,7 @@ fn convertBgraToNv12(
     stride: usize,
     width: usize,
     height: usize,
-    nv12Out: &mut Vec<u8>,
+    nv12Out: &mut [u8],
 ) -> Result<(), String> {
     let minRowBytes = width * 4;
     if stride < minRowBytes {
@@ -549,57 +595,57 @@ fn convertBgraToNv12(
 
     let yPlaneSize = width * height;
     let totalSize = yPlaneSize + (yPlaneSize / 2);
-    if nv12Out.len() != totalSize {
-        nv12Out.resize(totalSize, 0);
+    if nv12Out.len() < totalSize {
+        return Err(format!(
+            "NV12 输出缓冲长度 {} 小于所需字节数 {totalSize}",
+            nv12Out.len()
+        ));
     }
 
-    let (yPlane, uvPlane) = nv12Out.split_at_mut(yPlaneSize);
+    let (yPlane, uvRest) = nv12Out.split_at_mut(yPlaneSize);
+    let uvPlane = &mut uvRest[..(yPlaneSize / 2)];
+    let evenWidth = width & !1;
+    let evenHeight = height & !1;
 
-    for rowPair in 0..(height / 2) {
+    for rowPair in 0..(evenHeight / 2) {
         let y0 = rowPair * 2;
         let y1 = y0 + 1;
-        let srcRow0 = &bgra[y0 * stride..y0 * stride + minRowBytes];
-        let srcRow1 = &bgra[y1 * stride..y1 * stride + minRowBytes];
+        let srcRow0 = &bgra[y0 * stride..y0 * stride + evenWidth * 4];
+        let srcRow1 = &bgra[y1 * stride..y1 * stride + evenWidth * 4];
         let (yOut0, yOut1) = yPlane[y0 * width..(y1 + 1) * width].split_at_mut(width);
         let uvOut = &mut uvPlane[rowPair * width..(rowPair + 1) * width];
 
-        for colPair in 0..(width / 2) {
-            let x0 = colPair * 2;
-            let x1 = x0 + 1;
-            let o0 = x0 * 4;
-            let o1 = x1 * 4;
+        for (((p0, p1), (yo0, yo1)), uv) in srcRow0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(srcRow1.as_chunks::<8>().0.iter())
+            .zip(
+                yOut0[..evenWidth]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(yOut1[..evenWidth].as_chunks_mut::<2>().0.iter_mut()),
+            )
+            .zip(uvOut[..evenWidth].as_chunks_mut::<2>().0.iter_mut())
+        {
+            let (b00, g00, r00) = (p0[0] as i32, p0[1] as i32, p0[2] as i32);
+            let (b01, g01, r01) = (p0[4] as i32, p0[5] as i32, p0[6] as i32);
+            let (b10, g10, r10) = (p1[0] as i32, p1[1] as i32, p1[2] as i32);
+            let (b11, g11, r11) = (p1[4] as i32, p1[5] as i32, p1[6] as i32);
 
-            let b00 = srcRow0[o0] as i32;
-            let g00 = srcRow0[o0 + 1] as i32;
-            let r00 = srcRow0[o0 + 2] as i32;
-
-            let b01 = srcRow0[o1] as i32;
-            let g01 = srcRow0[o1 + 1] as i32;
-            let r01 = srcRow0[o1 + 2] as i32;
-
-            let b10 = srcRow1[o0] as i32;
-            let g10 = srcRow1[o0 + 1] as i32;
-            let r10 = srcRow1[o0 + 2] as i32;
-
-            let b11 = srcRow1[o1] as i32;
-            let g11 = srcRow1[o1 + 1] as i32;
-            let r11 = srcRow1[o1 + 2] as i32;
-
-            // BT.601 studio range 整数转换
-            yOut0[x0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(0, 255) as u8;
-            yOut0[x1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(0, 255) as u8;
-            yOut1[x0] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(0, 255) as u8;
-            yOut1[x1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(0, 255) as u8;
+            // BT.601 studio range 整数转换（结果恒在 16..=240，免分支 clamp 以助向量化）。
+            yo0[0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
+            yo0[1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
+            yo1[0] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
+            yo1[1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
 
             let rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
             let gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
             let bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
 
-            let u = (((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128).clamp(0, 255) as u8;
-            let v = (((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) >> 8) + 128).clamp(0, 255) as u8;
-
-            uvOut[x0] = u;
-            uvOut[x1] = v;
+            uv[0] = (((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128) as u8;
+            uv[1] = (((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) >> 8) + 128) as u8;
         }
     }
 
@@ -741,6 +787,10 @@ struct MfH264Encoder {
     encodedFrames: u64,
     nv12Buf: Vec<u8>,
     nv12TextureSlot: usize,
+    cpuInputBuffers: Vec<IMFMediaBuffer>,
+    cpuInputSlot: usize,
+    reusableOutputBuffer: Option<IMFMediaBuffer>,
+    reusableOutputCapacity: u32,
     cachedSps: Vec<u8>,
     cachedPps: Vec<u8>,
     pendingOutputs: VecDeque<EncodedFrame>,
@@ -776,6 +826,8 @@ impl Drop for MfH264Encoder {
                 let _ = activate.ShutdownObject();
             }
         }
+        self.reusableOutputBuffer.take();
+        self.cpuInputBuffers.clear();
         self.d3dManager.take();
         self.nv12Textures.clear();
         self.d3dContext.take();
@@ -796,7 +848,7 @@ impl MfH264Encoder {
         let width = (config.width & !1).max(64);
         let height = (config.height & !1).max(64);
         let fps = config.fps.clamp(1, 120);
-        let bitrateBps = config.bitrateBps.max(100_000);
+        let bitrateBps = computeEffectiveBitrateBps(width, height, config.bitrateBps, isHardware);
         let frameDurationHns = (10_000_000i64 / fps as i64).max(1);
 
         let result = Self::tryActivateInner(
@@ -811,35 +863,47 @@ impl MfH264Encoder {
         );
 
         match result {
-            Ok(inner) => Ok(Self {
-                name: friendlyName,
-                isHardware,
-                isAsync: inner.isAsync,
-                width,
-                height,
-                frameDurationHns,
-                inputStreamId: inner.inputStreamId,
-                outputStreamId: inner.outputStreamId,
-                outputProvidesSamples: inner.outputProvidesSamples,
-                outputMinBufferSize: inner.outputMinBufferSize,
-                pendingNeedInput: 0,
-                pendingKeyframe: true,
-                encodedFrames: 0,
-                nv12Buf: vec![0u8; (width as usize) * (height as usize) * 3 / 2],
-                nv12TextureSlot: 0,
-                cachedSps: Vec::new(),
-                cachedPps: Vec::new(),
-                pendingOutputs: VecDeque::new(),
-                eventGen: inner.eventGen,
-                codecApi: inner.codecApi,
-                transform: Some(inner.transform),
-                activate: Some(activate),
-                d3dManager: inner.d3dManager,
-                nv12Textures: inner.nv12Textures,
-                d3dContext: inner.d3dContext,
-                d3dDevice: inner.d3dDevice,
-                mfGuard: Some(mfGuard),
-            }),
+            Ok(inner) => {
+                let needNv12Scratch = inner.d3dManager.is_some() && !inner.nv12Textures.is_empty();
+                let nv12Len = if needNv12Scratch {
+                    (width as usize) * (height as usize) * 3 / 2
+                } else {
+                    0
+                };
+                Ok(Self {
+                    name: friendlyName,
+                    isHardware,
+                    isAsync: inner.isAsync,
+                    width,
+                    height,
+                    frameDurationHns,
+                    inputStreamId: inner.inputStreamId,
+                    outputStreamId: inner.outputStreamId,
+                    outputProvidesSamples: inner.outputProvidesSamples,
+                    outputMinBufferSize: inner.outputMinBufferSize,
+                    pendingNeedInput: 0,
+                    pendingKeyframe: true,
+                    encodedFrames: 0,
+                    nv12Buf: vec![0u8; nv12Len],
+                    nv12TextureSlot: 0,
+                    cpuInputBuffers: Vec::with_capacity(cpuBufferPoolSize),
+                    cpuInputSlot: 0,
+                    reusableOutputBuffer: None,
+                    reusableOutputCapacity: 0,
+                    cachedSps: Vec::new(),
+                    cachedPps: Vec::new(),
+                    pendingOutputs: VecDeque::new(),
+                    eventGen: inner.eventGen,
+                    codecApi: inner.codecApi,
+                    transform: Some(inner.transform),
+                    activate: Some(activate),
+                    d3dManager: inner.d3dManager,
+                    nv12Textures: inner.nv12Textures,
+                    d3dContext: inner.d3dContext,
+                    d3dDevice: inner.d3dDevice,
+                    mfGuard: Some(mfGuard),
+                })
+            }
             Err(err) => {
                 unsafe {
                     let _ = activate.ShutdownObject();
@@ -903,7 +967,7 @@ impl MfH264Encoder {
 
             let codecApi = transform.cast::<ICodecAPI>().ok();
             if let Some(ref api) = codecApi {
-                configureLowLatencyCodecApi(api, bitrateBps, lowLatency);
+                configureLowLatencyCodecApi(api, isHardware, fps, bitrateBps, lowLatency);
             }
 
             let mut inIds = [0u32; 1];
@@ -940,7 +1004,7 @@ impl MfH264Encoder {
 
             // 部分驱动在完成媒体类型协商后才接受 CodecAPI 参数，再补设一次
             if let Some(ref api) = codecApi {
-                configureLowLatencyCodecApi(api, bitrateBps, lowLatency);
+                configureLowLatencyCodecApi(api, isHardware, fps, bitrateBps, lowLatency);
             }
 
             let outInfo = transform
@@ -981,8 +1045,8 @@ impl MfH264Encoder {
         }
     }
 
-    fn buildInputSample(&mut self, timestampUs: u64) -> Result<IMFSample, String> {
-        let buffer = self.buildInputMediaBuffer()?;
+    fn buildInputSample(&mut self, bgra: &[u8], stride: u32, timestampUs: u64) -> Result<IMFSample, String> {
+        let buffer = self.buildInputMediaBufferFromBgra(bgra, stride as usize)?;
         unsafe {
             let sample = MFCreateSample().map_err(|e| format!("MFCreateSample 失败：{e}"))?;
             sample
@@ -996,12 +1060,25 @@ impl MfH264Encoder {
         }
     }
 
-    fn buildInputMediaBuffer(&mut self) -> Result<IMFMediaBuffer, String> {
+    fn buildInputMediaBufferFromBgra(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+    ) -> Result<IMFMediaBuffer, String> {
+        let widthUsz = self.width as usize;
+        let heightUsz = self.height as usize;
+        let nv12Bytes = widthUsz * heightUsz * 3 / 2;
+
         unsafe {
             if self.d3dManager.is_some()
                 && !self.nv12Textures.is_empty()
                 && let Some(ctx) = self.d3dContext.as_ref()
             {
+                if self.nv12Buf.len() < nv12Bytes {
+                    self.nv12Buf.resize(nv12Bytes, 0);
+                }
+                convertBgraToNv12(bgra, stride, widthUsz, heightUsz, &mut self.nv12Buf)?;
+
                 let slot = self.nv12TextureSlot % self.nv12Textures.len();
                 self.nv12TextureSlot = self.nv12TextureSlot.wrapping_add(1);
                 let texture = &self.nv12Textures[slot];
@@ -1012,7 +1089,7 @@ impl MfH264Encoder {
                     None,
                     self.nv12Buf.as_ptr().cast::<c_void>(),
                     self.width,
-                    self.nv12Buf.len() as u32,
+                    nv12Bytes as u32,
                 );
 
                 if let Ok(dxgiBuffer) =
@@ -1022,28 +1099,41 @@ impl MfH264Encoder {
                         .cast::<IMF2DBuffer>()
                         .ok()
                         .and_then(|b2d| b2d.GetContiguousLength().ok())
-                        .unwrap_or(self.nv12Buf.len() as u32);
+                        .unwrap_or(nv12Bytes as u32);
                     let _ = dxgiBuffer.SetCurrentLength(contiguousLen);
                     return Ok(dxgiBuffer);
                 }
             }
 
-            let len = self.nv12Buf.len() as u32;
-            let memBuffer =
-                MFCreateMemoryBuffer(len).map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?;
+            let lenU32 = nv12Bytes as u32;
+            let memBuffer = if !self.isAsync {
+                let slot = self.cpuInputSlot % cpuBufferPoolSize;
+                self.cpuInputSlot = self.cpuInputSlot.wrapping_add(1);
+                while self.cpuInputBuffers.len() <= slot {
+                    let created = MFCreateMemoryBuffer(lenU32)
+                        .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?;
+                    self.cpuInputBuffers.push(created);
+                }
+                self.cpuInputBuffers[slot].clone()
+            } else {
+                MFCreateMemoryBuffer(lenU32)
+                    .map_err(|e| format!("MFCreateMemoryBuffer 失败：{e}"))?
+            };
             let mut dstPtr: *mut u8 = std::ptr::null_mut();
+            let mut maxLen: u32 = 0;
             memBuffer
-                .Lock(&mut dstPtr, None, None)
+                .Lock(&mut dstPtr, Some(&mut maxLen), None)
                 .map_err(|e| format!("锁定输入内存缓冲失败：{e}"))?;
             {
                 let _lockGuard = BufferLockGuard { buffer: &memBuffer };
-                if dstPtr.is_null() {
-                    return Err("输入内存缓冲锁定指针为空".to_owned());
+                if dstPtr.is_null() || (maxLen as usize) < nv12Bytes {
+                    return Err("输入内存缓冲锁定指针或容量异常".to_owned());
                 }
-                std::ptr::copy_nonoverlapping(self.nv12Buf.as_ptr(), dstPtr, self.nv12Buf.len());
+                let dstSlice = std::slice::from_raw_parts_mut(dstPtr, nv12Bytes);
+                convertBgraToNv12(bgra, stride, widthUsz, heightUsz, dstSlice)?;
             }
             memBuffer
-                .SetCurrentLength(len)
+                .SetCurrentLength(lenU32)
                 .map_err(|e| format!("设置输入内存缓冲长度失败：{e}"))?;
             Ok(memBuffer)
         }
@@ -1079,8 +1169,18 @@ impl MfH264Encoder {
             } else {
                 let sample = MFCreateSample().map_err(|e| format!("创建输出样本失败：{e}"))?;
                 let minSize = self.outputMinBufferSize.max(256 * 1024);
-                let buf = MFCreateMemoryBuffer(minSize)
-                    .map_err(|e| format!("创建输出缓冲失败：{e}"))?;
+                let buf = if let Some(ref cached) = self.reusableOutputBuffer
+                    && self.reusableOutputCapacity >= minSize
+                {
+                    let _ = cached.SetCurrentLength(0);
+                    cached.clone()
+                } else {
+                    let created = MFCreateMemoryBuffer(minSize)
+                        .map_err(|e| format!("创建输出缓冲失败：{e}"))?;
+                    self.reusableOutputBuffer = Some(created.clone());
+                    self.reusableOutputCapacity = minSize;
+                    created
+                };
                 sample
                     .AddBuffer(&buf)
                     .map_err(|e| format!("绑定输出缓冲失败：{e}"))?;
@@ -1401,15 +1501,7 @@ impl VideoEncoder for MfH264Encoder {
         forceKeyframe: bool,
     ) -> Result<Option<EncodedFrame>, String> {
         let encodeStart = Instant::now();
-        convertBgraToNv12(
-            bgra,
-            stride as usize,
-            self.width as usize,
-            self.height as usize,
-            &mut self.nv12Buf,
-        )?;
-
-        let sample = self.buildInputSample(timestampUs)?;
+        let sample = self.buildInputSample(bgra, stride, timestampUs)?;
         if self.isAsync {
             self.encodeAsync(&sample, timestampUs, forceKeyframe, encodeStart)
         } else {

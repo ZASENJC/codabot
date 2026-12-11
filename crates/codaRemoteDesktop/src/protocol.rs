@@ -5,9 +5,56 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::capture::DisplayDescriptor;
+use crate::input::MouseButtonKind;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::Zeroizing;
+
+/// 会话模式：默认仅查看，经宿主机授权与可选 PIN 核对后可进入控制模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionMode {
+    #[default]
+    ViewOnly,
+    Control,
+}
+
+/// 无人值守 PIN 挑战参数（校验器仅存于宿主安全存储，工作进程只转达挑战）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinChallengeSpec {
+    pub challenge: String,
+    pub saltHex: String,
+    pub iterations: u32,
+}
+
+/// ICE 服务器线缆结构（与 `codaRuntime::remoteDesktop::IceServerConfig` 一致）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+impl fmt::Debug for IceServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceServerConfig")
+            .field("urls", &self.urls)
+            .field("hasCredential", &self.credential.is_some())
+            .finish()
+    }
+}
+
+/// 会话中转凭据来源，用于在检测到 `typ relay` 候选时区分自建或官方中转。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RelaySource {
+    SelfHosted,
+    Official,
+}
 
 /// 信令与工作进程共用的 ICE 候选线缆结构。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +119,16 @@ pub enum HostToWorker {
         viewportHeight: u32,
         maxFps: u32,
         bitrateBps: u32,
+        #[serde(default)]
+        fixedUdpPort: Option<u16>,
+        #[serde(default)]
+        stunServers: Vec<String>,
+        #[serde(default)]
+        initialMode: SessionMode,
+        #[serde(default)]
+        controlAllowed: bool,
+        #[serde(default)]
+        pinChallenge: Option<PinChallengeSpec>,
     },
     AddCandidates {
         candidates: Vec<IceCandidateWire>,
@@ -79,6 +136,33 @@ pub enum HostToWorker {
     Reoffer {
         offerSdp: String,
         expectedViewerFingerprint: String,
+    },
+    SetRelaySource {
+        source: RelaySource,
+    },
+    RefreshIceServers {
+        iceServers: Vec<IceServerConfig>,
+    },
+    PinAuthResult {
+        ok: bool,
+        mode: SessionMode,
+        #[serde(default)]
+        controlAllowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nextChallenge: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retryAfterSecs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remainingAttempts: Option<u32>,
+        #[serde(default)]
+        closeSession: bool,
+    },
+    SetMode {
+        mode: SessionMode,
+        #[serde(default)]
+        hostPausedControl: bool,
     },
     RequestKeyframe,
     Stop {
@@ -97,6 +181,11 @@ impl fmt::Debug for HostToWorker {
                 viewportHeight,
                 maxFps,
                 bitrateBps,
+                fixedUdpPort,
+                stunServers,
+                initialMode,
+                controlAllowed,
+                pinChallenge,
                 ..
             } => f
                 .debug_struct("Init")
@@ -108,6 +197,11 @@ impl fmt::Debug for HostToWorker {
                 .field("viewportHeight", viewportHeight)
                 .field("maxFps", maxFps)
                 .field("bitrateBps", bitrateBps)
+                .field("fixedUdpPort", fixedUdpPort)
+                .field("stunServerCount", &stunServers.len())
+                .field("initialMode", initialMode)
+                .field("controlAllowed", controlAllowed)
+                .field("pinRequired", &pinChallenge.is_some())
                 .finish(),
             Self::AddCandidates { candidates } => f
                 .debug_struct("AddCandidates")
@@ -119,6 +213,35 @@ impl fmt::Debug for HostToWorker {
             } => f
                 .debug_struct("Reoffer")
                 .field("expectedViewerFingerprint", expectedViewerFingerprint)
+                .finish(),
+            Self::SetRelaySource { source } => f
+                .debug_struct("SetRelaySource")
+                .field("source", source)
+                .finish(),
+            Self::RefreshIceServers { iceServers } => f
+                .debug_struct("RefreshIceServers")
+                .field("count", &iceServers.len())
+                .finish(),
+            Self::PinAuthResult {
+                ok,
+                mode,
+                controlAllowed,
+                closeSession,
+                ..
+            } => f
+                .debug_struct("PinAuthResult")
+                .field("ok", ok)
+                .field("mode", mode)
+                .field("controlAllowed", controlAllowed)
+                .field("closeSession", closeSession)
+                .finish(),
+            Self::SetMode {
+                mode,
+                hostPausedControl,
+            } => f
+                .debug_struct("SetMode")
+                .field("mode", mode)
+                .field("hostPausedControl", hostPausedControl)
                 .finish(),
             Self::RequestKeyframe => f.write_str("RequestKeyframe"),
             Self::Stop { reason } => f.debug_struct("Stop").field("reason", reason).finish(),
@@ -148,7 +271,18 @@ pub enum WorkerToHost {
         hardwareEncode: bool,
         captureBackend: String,
     },
+    MediaPathChanged {
+        mediaPath: String,
+    },
     ControlOpen,
+    PinProof {
+        proof: String,
+    },
+    ModeChanged {
+        mode: SessionMode,
+        #[serde(default)]
+        hostPausedControl: bool,
+    },
     Stats {
         fps: f64,
         bitrateBps: u64,
@@ -157,6 +291,8 @@ pub enum WorkerToHost {
         height: u32,
         framesSent: u64,
         absCaptureTimeEnabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relayBytes: Option<u64>,
     },
     Error {
         code: String,
@@ -182,9 +318,19 @@ pub enum ControlInbound {
         height: u32,
         dpr: f64,
     },
+    PinProof {
+        proof: String,
+    },
+    SetMode {
+        mode: SessionMode,
+    },
     RequestKeyframe,
     Ping {
         ts: u64,
+    },
+    ClientStats {
+        #[serde(default)]
+        relayBytes: Option<u64>,
     },
     Disconnect {
         #[serde(default)]
@@ -196,8 +342,28 @@ pub enum ControlInbound {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ControlOutbound {
+    PinChallenge {
+        challenge: String,
+        saltHex: String,
+        iterations: u32,
+    },
+    PinResult {
+        ok: bool,
+        mode: SessionMode,
+        controlAllowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nextChallenge: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retryAfterSecs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remainingAttempts: Option<u32>,
+    },
     Ready {
-        mode: String,
+        mode: SessionMode,
+        controlAllowed: bool,
+        hostPausedControl: bool,
         mediaPath: String,
         hostFingerprint: String,
         encoder: String,
@@ -212,7 +378,17 @@ pub enum ControlOutbound {
         height: u32,
     },
     ModeChanged {
-        mode: String,
+        mode: SessionMode,
+        #[serde(default)]
+        hostPausedControl: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        byHost: Option<bool>,
+    },
+    MediaPathChanged {
+        mediaPath: String,
+    },
+    IceServersRefresh {
+        iceServers: Vec<IceServerConfig>,
     },
     Stats {
         fps: f64,
@@ -230,6 +406,39 @@ pub enum ControlOutbound {
     Disconnect {
         reason: String,
     },
+}
+
+/// 查看端经 `input` 可靠有序 DataChannel 发往宿主机的 JSON 控制事件（RD1c）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum InputInbound {
+    Key {
+        code: String,
+        pressed: bool,
+    },
+    MouseButton {
+        button: MouseButtonKind,
+        pressed: bool,
+        x: f64,
+        y: f64,
+    },
+    Wheel {
+        deltaX: f64,
+        deltaY: f64,
+        x: f64,
+        y: f64,
+    },
+    Text {
+        text: String,
+    },
+    ReleaseAll,
+}
+
+/// 查看端经 `pointer` 不可靠无重传 DataChannel 发往宿主机的鼠标移动事件（RD1c）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PointerInbound {
+    Move { x: f64, y: f64 },
 }
 
 /// 宿主机经 `cursor` DataChannel 发往查看端的 JSON 消息（RD1c-1，见设计 §10.2.2）。

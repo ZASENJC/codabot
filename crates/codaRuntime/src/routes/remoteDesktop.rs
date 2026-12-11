@@ -1,8 +1,8 @@
 //! 宿主机桌面远程控制原生路由（`/api/remoteDesktop/*`）。
 //!
-//! - 会话路由（6 条）：仅允许同账号接力（`RequestSource::Relay`）或本机桌面主人页面访问，
+//! - 会话路由（7 条）：仅允许同账号接力（`RequestSource::Relay`）或本机桌面主人页面访问，
 //!   显式拒绝本地配对设备（`RequestSource::Paired`）；绝不进入对外 `/mcp`。
-//! - 管理路由（8 条）：登记于 `guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，
+//! - 管理路由（12 条）：登记于 `guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，
 //!   并在本模块一律再过 `guard::strictLocalWith` 严格本机守卫。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -10,8 +10,10 @@ use super::{Caller, Control, Fail, Out, guard, unavailable};
 use crate::{
     dispatch::RequestSource,
     remoteDesktop::{
-        IceCandidateWire, RemoteDesktopManager,
-        manager::{CreateSessionRequest, ManagerError},
+        IceCandidateWire, RemoteDesktopManager, SessionMode,
+        manager::{
+            CreateSessionRequest, ManagerError, SaveTurnRequest, SetPinRequest, TestTurnRequest,
+        },
         settings::RemoteDesktopSettingsPatch,
     },
     turn::TurnError,
@@ -39,6 +41,7 @@ pub(super) enum Op {
     SessionEvents,
     SessionCandidates,
     SessionOffer,
+    SessionRelay,
     SessionDelete,
     SettingsGet,
     SettingsSave,
@@ -48,6 +51,10 @@ pub(super) enum Op {
     SettingsTrustedRevoke,
     SettingsAuditClear,
     SettingsIdentityRotate,
+    SettingsTurnSave,
+    SettingsTurnTest,
+    SettingsPin,
+    SettingsMode,
 }
 
 fn validSessionId(id: &str) -> bool {
@@ -84,6 +91,7 @@ impl Op {
                 Self::SessionCandidates
             }
             ["sessions", id, "offer"] if isPost && validSessionId(id) => Self::SessionOffer,
+            ["sessions", id, "relay"] if isPost && validSessionId(id) => Self::SessionRelay,
             ["sessions", id] if isDelete && validSessionId(id) => Self::SessionDelete,
             ["settings"] if isGet => Self::SettingsGet,
             ["settings"] if isPost => Self::SettingsSave,
@@ -93,6 +101,10 @@ impl Op {
             ["settings", "trusted", "revoke"] if isPost => Self::SettingsTrustedRevoke,
             ["settings", "audit", "clear"] if isPost => Self::SettingsAuditClear,
             ["settings", "identity", "rotate"] if isPost => Self::SettingsIdentityRotate,
+            ["settings", "turn"] if isPost => Self::SettingsTurnSave,
+            ["settings", "turn", "test"] if isPost => Self::SettingsTurnTest,
+            ["settings", "pin"] if isPost => Self::SettingsPin,
+            ["settings", "mode"] if isPost => Self::SettingsMode,
             _ => return None,
         })
     }
@@ -113,6 +125,10 @@ impl Op {
                 | Self::SettingsTrustedRevoke
                 | Self::SettingsAuditClear
                 | Self::SettingsIdentityRotate
+                | Self::SettingsTurnSave
+                | Self::SettingsTurnTest
+                | Self::SettingsPin
+                | Self::SettingsMode
         )
     }
 
@@ -151,6 +167,16 @@ struct ConfirmRequest {
     allow: bool,
     #[serde(default)]
     trustDevice: bool,
+    #[serde(default)]
+    mode: Option<SessionMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetModeRequest {
+    #[serde(default)]
+    sessionId: Option<String>,
+    mode: SessionMode,
 }
 
 #[derive(Default, Deserialize)]
@@ -350,6 +376,15 @@ pub(super) async fn handle(
                 .map_err(managerFail)?;
             Ok(Out::Data(json!({ "ok": true })))
         }
+        Op::SessionRelay => {
+            let accountKey = resolveSessionAccount(caller)?;
+            let sessionId = sessionIdFromParts(parts)?;
+            let res = hub
+                .acquireSessionRelay(&sessionId, &accountKey)
+                .await
+                .map_err(managerFail)?;
+            data(&res)
+        }
         Op::SessionDelete => {
             let accountKey = resolveSessionAccount(caller)?;
             let sessionId = sessionIdFromParts(parts)?;
@@ -378,7 +413,7 @@ pub(super) async fn handle(
         Op::SettingsConfirm => {
             let req: ConfirmRequest = requiredJson(op, parts, body).await?;
             let res = hub
-                .hostConfirm(&req.sessionId, req.allow, req.trustDevice)
+                .hostConfirm(&req.sessionId, req.allow, req.trustDevice, req.mode)
                 .await
                 .map_err(managerFail)?;
             data(&res)
@@ -400,6 +435,29 @@ pub(super) async fn handle(
         Op::SettingsIdentityRotate => {
             let res = hub.rotateIdentity().await.map_err(managerFail)?;
             data(&res)
+        }
+        Op::SettingsTurnSave => {
+            let req: SaveTurnRequest = requiredJson(op, parts, body).await?;
+            let view = hub.saveTurnSettings(req).await.map_err(managerFail)?;
+            data(&view)
+        }
+        Op::SettingsTurnTest => {
+            let req: TestTurnRequest = optionalJson(op, parts, body).await?;
+            let res = hub.testTurnSettings(req).await.map_err(managerFail)?;
+            data(&res)
+        }
+        Op::SettingsPin => {
+            let req: SetPinRequest = requiredJson(op, parts, body).await?;
+            let view = hub.setPinSettings(req).await.map_err(managerFail)?;
+            data(&view)
+        }
+        Op::SettingsMode => {
+            let req: SetModeRequest = requiredJson(op, parts, body).await?;
+            let summary = hub
+                .setHostSessionMode(req.sessionId, req.mode)
+                .await
+                .map_err(managerFail)?;
+            data(&summary)
         }
     }
 }

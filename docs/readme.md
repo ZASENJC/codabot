@@ -49,7 +49,7 @@
 - [持久化会话目标与自动续跑](./sessionGoalDesign.md)：`sessionGoal` 与自动续跑。
 - [IM 连接改造（首期 QQ）](./imConnectorDesign.md)：收发分离、权限连接器与 QQ 会话记忆。
 - [客户端诊断日志](./diagnosticLogDesign.md)：后端 `tracing` 落盘、请求编号与问题反馈附带日志。
-- [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针与后续键鼠控制。
+- [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已在 `plan/remoteDesktop` 完成代码实现，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待合入与实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
 - [Windows 退出后残留进程（#76）](./windowsQuitLingeringDesign.md)：退出排空限时、MCP 桥接进程随宿主退出与 Job 托管。
@@ -86,7 +86,7 @@
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI、MF H.264 编解码、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
+| [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI、MF H.264 编解码、STUN 反射、`SendInput` 键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
 | [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
 
 ### 共享包（`packages/`）

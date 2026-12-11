@@ -1,0 +1,9 @@
+services:
+  coturn:
+    image: coturn/coturn:4.6
+    container_name: coda-coturn
+    restart: unless-stopped
+    network_mode: host
+    command: ["-n", "-c", "/etc/coturn/turnserver.conf", "--log-file=stdout"]
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro

@@ -18,7 +18,7 @@
 | `codaNews/` | `coda-news` | `coda-core` | Coda News 原生资讯引擎（`<data>/news/news.db` SQLite 离线镜像与状态持久化、`NewsOutbound` SSRF 安全出站、云端同步、本地 RSS/Atom/JSON Feed 与 OPML 导入导出、HTML 转 Clean Markdown 正文清洗与三口吻/双语伴读提示词及缓存，由 `coda-runtime` `news` feature 可选链接） | [codaNews/readme.md](./codaNews/readme.md) |
 | `codaMobile/` | `coda-mobile` | `coda-core`（可选） | 移动端协议校验、Android Keystore 凭据存储与前台服务 JNI 桥、iOS 登录/接力适配 | [codaMobile/readme.md](./codaMobile/readme.md) |
 | `codaRemoteDesktop/` | `coda-remote-desktop` | — | 宿主机桌面远程控制独立媒体工作进程（`--coda-remote-desktop-worker` / `--coda-remote-desktop-probe`）：Windows DXGI/GDI 采集、Media Foundation H.264 编解码、`str0m` WebRTC 推流及 `control` 数据通道（仅桌面 `product-bot` 可选链接，Android/iOS 与独立 App 档不链接） | [codaRemoteDesktop/readme.md](./codaRemoteDesktop/readme.md) |
-| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选）、`news`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science`/`news`/`remoteDesktop` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、手机回环网关、宿主机远控控制面及全部原生路由（默认链接全部桌面产品，共 513 条前端登记路由，按 feature 的分布见其 readme） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
+| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选）、`news`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science`/`news`/`remoteDesktop` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、手机回环网关、宿主机远控控制面及全部原生路由（默认链接全部桌面产品，共 518 条前端登记路由，按 feature 的分布见其 readme） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
 
 ## 开发硬性要求摘要
 

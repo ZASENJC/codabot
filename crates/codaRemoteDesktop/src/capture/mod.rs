@@ -39,6 +39,8 @@ pub enum CapturePoll {
 pub trait ScreenCapturer: Send {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
+    /// 返回当前采集显示器在 Windows 虚拟桌面坐标系下的物理像素矩形 `(left, top, width, height)`。
+    fn desktopRect(&self) -> (i32, i32, u32, u32);
     fn backendName(&self) -> &'static str;
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String>;
     /// 切换光标分离；与当前值相同时不做任何事。切换后下一次 nextFrame 必须产出一帧（即使桌面未变），

@@ -68,6 +68,7 @@ flowchart TB
 | `crates/` | 客户端 Rust 核心：`codaBundler`、`codaContracts`、`codaCore`、`codaHarness`、`codaHost`、`codaKernel`、`codaMobile`、`codaNews`、`codaPluginHost`、`codaRemoteDesktop`、`codaRuntime`、`codaScience`、`codaWork` |
 | `packages/` | TS 包：插件生态、领域库、服务端共享库、产品/模块前端包 |
 | `docs/` | 规则、设计、进度与历史记录（入口 [`docs/readme.md`](./readme.md)） |
+| `deploy/` | 用户自部署标准基础设施模板（如 `deploy/selfHostedTurn/` 宿主机桌面远控自建 coturn 一键脚本与 Compose 模板），不含二进制、不入客户端安装包 |
 | `compat/ohos` | 鸿蒙 HAP 实验构建（旧脚本依赖已退役的 Bun 客户端后端，暂无法打包，见其 readme） |
 | `brand/logo` | 各平台品牌图标源文件 |
 | `patches/` | `@vue-flow/core@1.48.2` 补丁 |
@@ -150,7 +151,7 @@ flowchart BT
 | `coda-science`（`crates/codaScience`） | 23 文件，约 22.2k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
 | `coda-news`（`crates/codaNews`） | 8 文件，约 4.7k 行 | Coda News 本机引擎：`<data>/news/news.db` SQLite WAL、云端离线镜像、RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` 防 SSRF、正文清洗与三口吻 AI 伴读缓存 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 4.1k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
-| `coda-remote-desktop`（`crates/codaRemoteDesktop`） | 9 文件，约 6.9k 行 | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI 采集、MF H.264 编解码、`str0m` WebRTC 推流，仅桌面 `product-bot` 可选链接） |
+| `coda-remote-desktop`（`crates/codaRemoteDesktop`） | 12 文件，约 9k 行 | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI 采集、MF H.264 编解码、STUN 反射探测、`str0m` WebRTC 推流与 `SendInput` 键鼠注入，仅桌面 `product-bot` 可选链接） |
 | `coda-runtime`（`crates/codaRuntime`） | 411 文件，约 209k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、122 个路由文件（3.3、3.4） |
 | `coda-desktop`（`apps/desktop/shell`） | 25 文件，约 6.8k 行 | Tauri 2 外壳与组合根（3.5） |
 
@@ -188,7 +189,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 513 条前端登记路由（`packages/contracts/frontendApi.json`，下表按其 `source` 统计）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 518 条前端登记路由（`packages/contracts/frontendApi.json`，下表按其 `source` 统计）。
 
 | 位置 | 条数 | 前缀 |
 | --- | --- | --- |
@@ -213,7 +214,7 @@ flowchart BT
 | `workspaceCollab/` | 63 | `/api/workspace/*`（57 条业务 + 6 条工具包管理路由：协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研、归档、Notion 双轨导入与工具包授权） |
 | `science/` | 52 | `/api/science/*`（论文工作区、学术文献、Zotero、OCR 审校、多模型圆桌与科研绘图；另 4 条签名包管理在 `workbench.rs`） |
 | `news/`（仅 `news` feature） | 17 | `/api/news/*`（bootstrap、早晚报、快讯、刷新、正文抽取、已读收藏、流式三口吻锐评与双语译文、记忆沉淀、RSS/OPML 源管理与只读 `agentPulse`；`/pulse*`、`/sources*` 写操作与 `/items/:id/remember` 经 `strictLocalWith`） |
-| `remoteDesktop.rs`（仅桌面 `remoteDesktop` feature） | 14 | `/api/remoteDesktop/*`（宿主机桌面远程控制状态、信任设备、会话信令与 20 s 心跳事件流） |
+| `remoteDesktop.rs`（仅桌面 `remoteDesktop` feature） | 19 | `/api/remoteDesktop/*`（宿主机桌面远程控制状态、自建 TURN 配置与测试、无人值守 PIN、控制接管、信任设备、会话信令与按需中转凭据、20 s 心跳事件流） |
 | `agent/`、`browser.rs` | 3 + 5 | `/api/agent/{mentionsource,skills}`、`/api/desktop/convertHistories`、`/api/browser/*`（含 B4 `sessions`/`close` 与 B1 `handback`） |
 | `turn/`、`management/`、`desktop/reads.rs` | 7 + 17 + 2 | `POST /api/bot`、`POST /api/agent`、`/api/singleAgent/*`、`/api/agent/{list,get,create,rename,archive,message,answer,canvasResult,goal,rewind,fork,services*}`、`/api/bot/{list,state,workbenchResult}` |
 | `mobile/`（仅 Android） | 7 | `/api/mobile/*` |
@@ -467,5 +468,5 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 | 产品系列路线 | 各阶段状态见 [`productFamily.md`](./productFamily.md) 第 7 节；独立 App 发布与首次 npm 发布须经用户同意后开始 |
 | Harness | 远程 VPS 侧边栏、远程工具包、远程联调、远程终端会话视图、会话指令、对话回退与分支、外部 ACP 内核 `agy` 与本机 `dsh`（DS1–DS3）均已合入并默认开放；双平台实机复验与 `dsh` 的 DS4 验收待做 |
 | 设计规范 v3.0「辉光」 | W1–W4 代码层已完成，待实机浅深双模式验收（[`designSystem.md`](./designSystem.md) §17–§18） |
-| 后续分期 / 未创建 | `crates/codaTask`（R4–R5）未创建；各已合入立项的后续阶段待推进：宿主机桌面远控 RD1c 其余部分（键鼠/无人值守）与 RD2（自建 TURN）、Coda News N2（签名包/工具组）、远程终端视图 TV6（Codex）、分叉子代理 F2–F3、会话目标 G3 |
+| 后续分期 / 未创建 | `crates/codaTask`（R4–R5）未创建；各已合入立项的后续阶段待推进：宿主机桌面远控 RD1c（键鼠/无人值守）与 RD2a（自建 TURN）已在 `plan/remoteDesktop` 完成代码实现待合入与 Windows 跨网/多缩放实机验收、RD2c（官方有限中转）待 §11 B10 拍板后开工、Coda News N2（签名包/工具组）、远程终端视图 TV6（Codex）、分叉子代理 F2–F3、会话目标 G3 |
 | 发版前待办 | 最新安装版手测结论与正式发版流程（维护者私有运维文档） |
