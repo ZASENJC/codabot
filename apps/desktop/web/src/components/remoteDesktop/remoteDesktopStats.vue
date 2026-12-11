@@ -55,6 +55,10 @@
         <dt>编码耗时</dt>
         <dd class="numeric">{{ formatDurationMs(stats.encodeMs) }}</dd>
       </div>
+      <div v-if="stats.relayBytes !== null" class="statsItem">
+        <dt>中转流量</dt>
+        <dd class="numeric">{{ formatRelayBytesLabel(stats.relayBytes) }}</dd>
+      </div>
       <div v-if="stats.estimatedLatencyMs !== null" class="statsItem">
         <dt>端到端延迟估算</dt>
         <dd class="numeric">约 {{ Math.round(stats.estimatedLatencyMs) }} ms</dd>
@@ -76,7 +80,7 @@
 import { computed } from "vue";
 import { IconActivity, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
-import { formatMediaPathLabel, type MediaPath } from "./remoteDesktopApi";
+import { formatMediaPathLabel, formatRelayBytesLabel, type MediaPath } from "./remoteDesktopApi";
 
 export type RemoteDesktopStatsData = {
   mediaPath: MediaPath | null;
@@ -92,6 +96,7 @@ export type RemoteDesktopStatsData = {
   bitrateBps: number | null;
   decodeMs: number | null;
   encodeMs: number | null;
+  relayBytes: number | null;
   estimatedLatencyMs: number | null;
   absCaptureTimeSupported: boolean;
   iceState: string;

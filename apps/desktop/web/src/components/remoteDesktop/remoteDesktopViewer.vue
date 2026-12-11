@@ -42,7 +42,7 @@
             @click="toolbarCollapsed = false"
           >
             <span class="statusDot" :class="statusTone" aria-hidden="true" />
-            <span class="restoreLabel">{{ target.hostName }} · 仅查看</span>
+            <span class="restoreLabel">{{ target.hostName }} · {{ modeDisplayLabel }}</span>
             <icon-chevron-down :size="14" aria-hidden="true" />
           </button>
 
@@ -50,11 +50,90 @@
             <div class="toolbarLeft">
               <span class="statusDot" :class="statusTone" aria-hidden="true" />
               <span class="hostTitle">{{ target.hostName }}</span>
-              <span class="modeBadge">仅查看</span>
+              <span class="modeBadge" :class="{ control: sessionMode === 'control' && !hostPausedControl }">{{ modeDisplayLabel }}</span>
               <span class="statusText">{{ statusText }}</span>
             </div>
 
             <div class="toolbarActions">
+              <tooltipHint :content="modeSwitchHint" placement="bottom">
+                <actionButton
+                  size="small"
+                  compactTouch
+                  :variant="sessionMode === 'control' && !hostPausedControl ? 'tonal' : 'ghost'"
+                  :disabled="phase !== 'connected' || !controlAllowed || hostPausedControl"
+                  @click="toggleSessionMode"
+                >
+                  <icon-mouse v-if="sessionMode === 'control' && !hostPausedControl" :size="15" aria-hidden="true" />
+                  <icon-eye v-else :size="15" aria-hidden="true" />
+                  <span class="actionLabel">{{ sessionMode === "control" && !hostPausedControl ? "控制中" : "仅查看" }}</span>
+                </actionButton>
+              </tooltipHint>
+
+              <div v-if="phase === 'connected' && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
+                <tooltipHint content="发送系统快捷键与释放按键" placement="bottom">
+                  <actionButton
+                    size="small"
+                    compactTouch
+                    :variant="quickMenuOpen ? 'tonal' : 'ghost'"
+                    :aria-pressed="quickMenuOpen"
+                    @click="toggleQuickMenu"
+                  >
+                    <icon-keyboard :size="15" aria-hidden="true" />
+                    <span class="actionLabel">快捷键</span>
+                  </actionButton>
+                </tooltipHint>
+
+                <div v-if="quickMenuOpen" class="toolbarMenu" role="menu" aria-label="常用系统快捷键">
+                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['MetaLeft'])">
+                    <span>开始菜单（Win）</span>
+                  </button>
+                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['AltLeft', 'Tab'])">
+                    <span>切换窗口（Alt + Tab）</span>
+                  </button>
+                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['ControlLeft', 'ShiftLeft', 'Escape'])">
+                    <span>任务管理器（Ctrl + Shift + Esc）</span>
+                  </button>
+                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerShortcut(['MetaLeft', 'KeyD'])">
+                    <span>显示桌面（Win + D）</span>
+                  </button>
+                  <button type="button" class="toolbarMenuItem" role="menuitem" @click="triggerReleaseAll">
+                    <span>释放全部按下键（防卡键）</span>
+                  </button>
+                  <p class="toolbarMenuHint">普通权限宿主机无法向管理员权限窗口及 UAC/锁屏桌面注入输入。</p>
+                </div>
+              </div>
+
+              <div v-if="phase === 'connected' && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
+                <tooltipHint content="发送中文输入法或长文本" placement="bottom">
+                  <actionButton
+                    size="small"
+                    compactTouch
+                    :variant="textPopoverOpen ? 'tonal' : 'ghost'"
+                    :aria-pressed="textPopoverOpen"
+                    @click="toggleTextPopover"
+                  >
+                    <icon-send :size="15" aria-hidden="true" />
+                    <span class="actionLabel">文本输入</span>
+                  </actionButton>
+                </tooltipHint>
+
+                <div v-if="textPopoverOpen" class="toolbarPopover">
+                  <div class="textInjectRow">
+                    <textInput
+                      v-model="textToInject"
+                      size="small"
+                      placeholder="输入文本并发送到宿主机"
+                      aria-label="待发送远程文本"
+                      @keydown.enter.prevent="submitInjectText"
+                    />
+                    <actionButton size="small" variant="ink" compactTouch :disabled="!textToInject" @click="submitInjectText">
+                      <span>发送</span>
+                    </actionButton>
+                  </div>
+                  <p class="toolbarMenuHint">逐段以 Unicode 输入宿主机当前焦点窗口，适合中文输入法上屏与粘贴文本。</p>
+                </div>
+              </div>
+
               <tooltipHint :content="scaleMode === 'fit' ? '切换为 1:1 原始像素' : '切换为适应窗口'" placement="bottom">
                 <actionButton
                   size="small"
@@ -119,8 +198,9 @@
         <!-- 视频舞台 -->
         <main
           ref="stageRef"
+          tabindex="-1"
           class="videoStage"
-          :class="{ pixelExact: scaleMode === 'original' }"
+          :class="{ pixelExact: scaleMode === 'original', cursorHidden: hideNativeCursor }"
           @scroll.passive="remoteCursor.scheduleRender()"
         >
           <video
@@ -138,7 +218,7 @@
             <img ref="cursorImageRef" class="remoteCursor" alt="" draggable="false" />
           </div>
 
-          <!-- 连接中 / 核对短码 / 错误 / 宿主机身份变化等状态覆层 -->
+          <!-- 连接中 / 核对短码 / 密码校验 / 错误 / 宿主机身份变化等状态覆层 -->
           <div v-if="phase !== 'connected' || !hasVideoTrack" class="stateBackdrop" :class="{ translucent: phase === 'reconnecting' && hasVideoTrack }">
             <!-- 宿主机指纹不一致：硬阻断警告 -->
             <div v-if="phase === 'fingerprintMismatch'" class="stateCard">
@@ -170,6 +250,70 @@
               </div>
             </div>
 
+            <!-- 无人值守访问密码挑战应答（仅双向固定证书校验通过后展示） -->
+            <div v-else-if="phase === 'awaitingPin'" class="stateCard">
+              <span class="dialogBadge" data-tone="info">
+                <icon-lock aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">输入宿主机无人值守密码</h2>
+              <p class="stateDesc">
+                已核验宿主机固定证书指纹。请输入宿主机预设的 6 到 8 位数字密码以解锁{{ sessionMode === "control" ? "远程控制" : "远程桌面" }}（密码明文绝不上传中继）。
+              </p>
+              <dl class="identitySummary">
+                <div>
+                  <dt>本端指纹</dt>
+                  <dd>
+                    <tooltipHint :content="localViewerFingerprint" placement="top">
+                      <code dir="ltr">{{ formatFingerprintShort(localViewerFingerprint) }}</code>
+                    </tooltipHint>
+                  </dd>
+                </div>
+                <div>
+                  <dt>宿主机指纹</dt>
+                  <dd>
+                    <tooltipHint :content="lockedHostFingerprint" placement="top">
+                      <code dir="ltr">{{ formatFingerprintShort(lockedHostFingerprint) }}</code>
+                    </tooltipHint>
+                  </dd>
+                </div>
+              </dl>
+              <div class="pinEntryBox">
+                <textInput
+                  v-model="pinInput"
+                  type="password"
+                  showPassword
+                  inputmode="numeric"
+                  :maxlength="8"
+                  dir="ltr"
+                  :disabled="pinSubmitting"
+                  placeholder="6–8 位数字密码"
+                  aria-label="无人值守访问密码"
+                  @keydown.enter.prevent="submitPinProof"
+                />
+              </div>
+              <inlineAlert
+                v-if="pinErrorMessage"
+                :title="pinRemainingAttempts !== null ? `${pinErrorMessage}（还可尝试 ${pinRemainingAttempts} 次）` : pinErrorMessage"
+                type="error"
+                showIcon
+              />
+              <div class="stateActions">
+                <actionButton
+                  variant="ink"
+                  size="large"
+                  compactTouch
+                  :loading="pinSubmitting"
+                  :disabled="pinSubmitting || !isValidUnattendedPin(pinInput)"
+                  @click="submitPinProof"
+                >
+                  <span>验证并进入桌面</span>
+                </actionButton>
+                <actionButton variant="secondary" size="large" compactTouch :disabled="pinSubmitting" @click="handleUserDisconnect">
+                  <span>取消连接</span>
+                </actionButton>
+              </div>
+            </div>
+
             <!-- 等待宿主机本机确认：醒目展示本地派生的 6 位短码 -->
             <div v-else-if="phase === 'awaitingConfirm'" class="stateCard">
               <span class="dialogBadge" data-tone="info">
@@ -177,7 +321,7 @@
               </span>
               <h2 class="stateTitle">等待宿主机本机确认</h2>
               <p class="stateDesc">
-                请在宿主机弹窗中核对以下 6 位短码并允许本次远程查看（剩余 {{ confirmRemainingSeconds }} 秒）。
+                请在宿主机弹窗中核对以下 6 位短码并允许本次远程{{ sessionMode === "control" ? "控制" : "查看" }}（剩余 {{ confirmRemainingSeconds }} 秒）。
               </p>
               <div class="shortCodeBox">
                 <span class="shortCodeCaption">本地计算的 6 位核对短码</span>
@@ -301,39 +445,56 @@ import {
   IconChevronUp,
   IconDeviceDesktop,
   IconExternalLink,
+  IconEye,
+  IconKeyboard,
+  IconLock,
   IconMaximize,
   IconMinimize,
+  IconMouse,
   IconPlugConnectedX,
   IconRefresh,
   IconResize,
   IconRotateClockwise,
   IconScreenShareOff,
+  IconSend,
   IconShieldLock,
   IconShieldX,
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import textInput from "@/components/ui/textInput.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { toast } from "@/components/ui/toast";
 import { acquireOverlayZIndex } from "@/lib/floating";
 import { isLinuxDesktop } from "@/lib/platform";
+import { computeUnattendedPinProof, isValidUnattendedPin } from "./pinCrypto";
 import { createRemoteCursor } from "./remoteCursor";
 import remoteDesktopStats, { type RemoteDesktopStatsData } from "./remoteDesktopStats.vue";
 import {
+  acquireRemoteDesktopSessionRelay,
   createRemoteDesktopSession,
   deleteRemoteDesktopSession,
   fetchRemoteDesktopStatus,
   formatFingerprintShort,
   formatMediaPathLabel,
+  formatSessionModeLabel,
   getApiErrorMessage,
   postSessionCandidates,
   postSessionOffer,
+  RemoteDesktopApiError,
   subscribeSessionEvents,
   type ControlIncomingMessage,
   type ControlOutgoingMessage,
+  type IceServerConfig,
+  type InputOutgoingMessage,
+  type PointerOutgoingMessage,
+  type RelaySource,
+  type RoutePolicy,
   type SessionIceCandidate,
+  type SessionMode,
   type SessionStreamEvent,
 } from "./remoteDesktopApi";
+import { createRemoteInput } from "./remoteInput";
 import {
   closeRemoteDesktopViewer,
   remoteDesktopViewerTarget,
@@ -357,6 +518,7 @@ type ViewerPhase =
   | "unsupported"
   | "preparing"
   | "awaitingConfirm"
+  | "awaitingPin"
   | "connecting"
   | "connected"
   | "reconnecting"
@@ -370,6 +532,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
 };
 type ReceiverWithJitterBuffer = RTCRtpReceiver & {
   jitterBufferTarget?: number | null;
+  playoutDelayHint?: number;
 };
 type SyncSourceWithCaptureTime = RTCRtpSynchronizationSource & {
   captureTimestamp?: number;
@@ -378,9 +541,14 @@ type SyncSourceWithCaptureTime = RTCRtpSynchronizationSource & {
 
 const maxIceRestarts = 3;
 const iceRestartTimeoutMs = 15_000;
+const autoRelayFallbackDelayMs = 5_000;
+const relayStatsReportIntervalMs = 3_000;
 const maxChannelReconnectAttempts = 1;
 const stableConnectionResetMs = 5_000;
 const ntpEpochOffsetMs = 2_208_988_800_000;
+
+const overlayZIndex = ref(2050);
+let releaseOverlayZIndex: (() => void) | undefined;
 
 const target = remoteDesktopViewerTarget;
 const viewerRootRef = ref<HTMLElement | null>(null);
@@ -389,22 +557,66 @@ const videoRef = ref<HTMLVideoElement | null>(null);
 const cursorClipRef = ref<HTMLElement | null>(null);
 const cursorImageRef = ref<HTMLImageElement | null>(null);
 
-const remoteCursor = createRemoteCursor({
-  stage: () => stageRef.value,
-  video: () => videoRef.value,
-  clip: () => cursorClipRef.value,
-  image: () => cursorImageRef.value,
-});
-
-const overlayZIndex = ref(2050);
-let releaseOverlayZIndex: (() => void) | undefined;
-
 const phase = ref<ViewerPhase>("checking");
 const toolbarCollapsed = ref(false);
 const statsOpen = ref(false);
 const scaleMode = ref<"fit" | "original">("fit");
 const isFullscreen = ref(false);
 const hasVideoTrack = ref(false);
+const inputChannelOpen = ref(false);
+const sessionMode = ref<SessionMode>("viewOnly");
+const controlAllowed = ref(false);
+const hostPausedControl = ref(false);
+const virtualCursorRendered = ref(false);
+const quickMenuOpen = ref(false);
+const textPopoverOpen = ref(false);
+const textToInject = ref("");
+const pinInput = ref("");
+const pinSubmitting = ref(false);
+const pinErrorMessage = ref("");
+const pinRemainingAttempts = ref<number | null>(null);
+const activePinChallenge = ref<{ challenge: string; saltHex: string; iterations: number } | null>(null);
+
+const remoteCursor = createRemoteCursor(
+  {
+    stage: () => stageRef.value,
+    video: () => videoRef.value,
+    clip: () => cursorClipRef.value,
+    image: () => cursorImageRef.value,
+  },
+  {
+    onRenderStateChange: rendered => {
+      virtualCursorRendered.value = rendered;
+    },
+    getLocalPositionHoldMs: () => {
+      const canControl =
+        phase.value === "connected" &&
+        hasVideoTrack.value &&
+        inputChannelOpen.value &&
+        sessionMode.value === "control" &&
+        !hostPausedControl.value &&
+        !textPopoverOpen.value;
+      if (!canControl) return 0;
+      const rtt = stats.rttMs ?? lastPongRttMs ?? 120;
+      return Math.min(1600, Math.max(220, Math.round(rtt * 1.6 + 120)));
+    },
+  },
+);
+
+function shouldIgnoreRemoteKeyTarget(targetEl: EventTarget | null): boolean {
+  if (!(targetEl instanceof HTMLElement)) return false;
+  const tag = targetEl.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || targetEl.isContentEditable;
+}
+
+const remoteInput = createRemoteInput({
+  stage: () => stageRef.value,
+  video: () => videoRef.value,
+  sendInput: msg => sendInputMessage(msg),
+  sendPointer: msg => sendPointerMessage(msg),
+  onLocalPointerMove: (x, y) => remoteCursor.setLocalPositionNormalized(x, y),
+  shouldIgnoreKeyTarget: shouldIgnoreRemoteKeyTarget,
+});
 
 const localShortCode = ref("");
 const localViewerFingerprint = ref("");
@@ -434,6 +646,7 @@ const stats = reactive<RemoteDesktopStatsData>({
   bitrateBps: null,
   decodeMs: null,
   encodeMs: null,
+  relayBytes: null,
   estimatedLatencyMs: null,
   absCaptureTimeSupported: false,
   iceState: "new",
@@ -443,8 +656,22 @@ const stats = reactive<RemoteDesktopStatsData>({
 let runGeneration = 0;
 let activeSessionId: string | null = null;
 let peerConnection: RTCPeerConnection | null = null;
+let viewerCertificate: RTCCertificate | null = null;
+let baseStunServers: RTCIceServer[] = [];
+let currentRoutePolicy: RoutePolicy = "auto";
+let hostSelfHostedConfigured = false;
+let sessionRelaySource: RelaySource | null = null;
+let relayAcquiredForSession = false;
+let relayAcquireInFlight = false;
+let relayUpgradeQueuedAfterAnswer = false;
+let relayFallbackArmed = false;
+let relayFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+let lastReportedRelayBytes = -1;
+let lastRelayReportSentAt = 0;
 let controlChannel: RTCDataChannel | null = null;
 let cursorChannel: RTCDataChannel | null = null;
+let inputChannel: RTCDataChannel | null = null;
+let pointerChannel: RTCDataChannel | null = null;
 let videoReceiver: RTCRtpReceiver | null = null;
 let remoteMediaStream: MediaStream | null = null;
 let setupAbortController: AbortController | null = null;
@@ -452,6 +679,8 @@ let eventsAbortController: AbortController | null = null;
 let remoteDescriptionSet = false;
 let hasConnectedOnce = false;
 let expectedHostPinnedBeforeSession = false;
+let wasHostPinnedAtSessionStart = false;
+let pinPendingVerification = false;
 let iceRestartCount = 0;
 let iceRestartInFlight = false;
 let iceRestartTimer: ReturnType<typeof setTimeout> | undefined;
@@ -485,6 +714,29 @@ const confirmRemainingSeconds = computed(() => {
   return Math.max(0, Math.ceil((confirmExpiresAt.value - nowMs.value) / 1000));
 });
 
+const modeDisplayLabel = computed(() => {
+  if (hostPausedControl.value) return "宿主机已暂停控制";
+  return formatSessionModeLabel(sessionMode.value);
+});
+
+const modeSwitchHint = computed(() => {
+  if (phase.value !== "connected") return "连接就绪后可切换控制模式";
+  if (hostPausedControl.value) return "宿主机本机已暂停控制，需在宿主机恢复";
+  if (!controlAllowed.value) return "本次会话仅授予查看权限";
+  return sessionMode.value === "control" ? "切换为仅查看（释放全部按下键）" : "切换为键鼠控制模式";
+});
+
+const hideNativeCursor = computed(
+  () =>
+    phase.value === "connected" &&
+    hasVideoTrack.value &&
+    inputChannelOpen.value &&
+    sessionMode.value === "control" &&
+    !hostPausedControl.value &&
+    !textPopoverOpen.value &&
+    virtualCursorRendered.value,
+);
+
 const statusTone = computed(() => {
   if (phase.value === "connected") return "connected";
   if (phase.value === "error" || phase.value === "fingerprintMismatch") return "danger";
@@ -499,6 +751,7 @@ const statusText = computed(() => {
   }
   if (phase.value === "reconnecting") return "正在恢复连接…";
   if (phase.value === "awaitingConfirm") return "等待宿主机确认";
+  if (phase.value === "awaitingPin") return "等待输入无人值守密码";
   if (phase.value === "connecting") return "正在建立媒体连接…";
   if (phase.value === "preparing") return "正在初始化证书…";
   if (phase.value === "checking") return "正在检查宿主机状态…";
@@ -544,6 +797,7 @@ function resetStatsState() {
   stats.bitrateBps = null;
   stats.decodeMs = null;
   stats.encodeMs = null;
+  stats.relayBytes = null;
   stats.estimatedLatencyMs = null;
   stats.absCaptureTimeSupported = false;
   stats.iceState = "new";
@@ -554,7 +808,17 @@ function resetStatsState() {
   prevTotalDecodeTime = null;
   prevFramesDecoded = null;
   lastPongRttMs = null;
+  lastReportedRelayBytes = -1;
+  lastRelayReportSentAt = 0;
   frameTimestamps.length = 0;
+}
+
+function toRtcIceServers(servers: IceServerConfig[] | undefined): RTCIceServer[] {
+  return (servers ?? []).map(server => ({
+    urls: server.urls,
+    ...(server.username ? { username: server.username } : {}),
+    ...(server.credential ? { credential: server.credential } : {}),
+  }));
 }
 
 function getCurrentViewport() {
@@ -585,6 +849,27 @@ function sendControlMessage(message: ControlOutgoingMessage): boolean {
   }
 }
 
+function sendInputMessage(message: InputOutgoingMessage): boolean {
+  if (!inputChannel || inputChannel.readyState !== "open") return false;
+  try {
+    inputChannel.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendPointerMessage(message: PointerOutgoingMessage): boolean {
+  if (!pointerChannel || pointerChannel.readyState !== "open") return false;
+  if (pointerChannel.bufferedAmount > 16_384) return false;
+  try {
+    pointerChannel.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function closeEventStream() {
   streamTransientNotice.value = "";
   if (!eventsAbortController) return;
@@ -596,6 +881,13 @@ function clearIceRestartTimer() {
   if (iceRestartTimer !== undefined) {
     clearTimeout(iceRestartTimer);
     iceRestartTimer = undefined;
+  }
+}
+
+function clearRelayFallbackTimer() {
+  if (relayFallbackTimer !== undefined) {
+    clearTimeout(relayFallbackTimer);
+    relayFallbackTimer = undefined;
   }
 }
 
@@ -671,6 +963,19 @@ watch([phase, hasVideoTrack], ([nextPhase, hasTrack]) => {
 });
 
 watch(
+  [phase, hasVideoTrack, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen],
+  ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen]) => {
+    const activeControl =
+      nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused && !textOpen;
+    remoteInput.setEnabled(activeControl);
+    if (!activeControl) {
+      quickMenuOpen.value = false;
+      remoteCursor.clearLocalPositionHold();
+    }
+  },
+);
+
+watch(
   scaleMode,
   () => {
     remoteCursor.scheduleRender();
@@ -682,6 +987,7 @@ function stopRuntimeTimers() {
   stopCountdownTimer();
   stopVideoFrameMetrics();
   clearIceRestartTimer();
+  clearRelayFallbackTimer();
   if (candidateFlushTimer !== undefined) {
     clearTimeout(candidateFlushTimer);
     candidateFlushTimer = undefined;
@@ -749,6 +1055,34 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
   }
   remoteCursor.reset();
 
+  remoteInput.setEnabled(false);
+
+  if (inputChannel) {
+    inputChannel.onopen = null;
+    inputChannel.onmessage = null;
+    inputChannel.onclose = null;
+    inputChannel.onerror = null;
+    try {
+      inputChannel.close();
+    } catch {
+      // 忽略关闭异常
+    }
+    inputChannel = null;
+  }
+
+  if (pointerChannel) {
+    pointerChannel.onopen = null;
+    pointerChannel.onmessage = null;
+    pointerChannel.onclose = null;
+    pointerChannel.onerror = null;
+    try {
+      pointerChannel.close();
+    } catch {
+      // 忽略关闭异常
+    }
+    pointerChannel = null;
+  }
+
   if (peerConnection) {
     peerConnection.ontrack = null;
     peerConnection.onicecandidate = null;
@@ -764,9 +1098,34 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
 
   videoReceiver = null;
   remoteMediaStream = null;
+  viewerCertificate = null;
+  baseStunServers = [];
+  currentRoutePolicy = "auto";
+  hostSelfHostedConfigured = false;
+  sessionRelaySource = null;
+  relayAcquiredForSession = false;
+  relayAcquireInFlight = false;
+  relayUpgradeQueuedAfterAnswer = false;
+  relayFallbackArmed = false;
   hasVideoTrack.value = false;
+  inputChannelOpen.value = false;
   remoteDescriptionSet = false;
   hasConnectedOnce = false;
+  expectedHostPinnedBeforeSession = false;
+  wasHostPinnedAtSessionStart = false;
+  pinPendingVerification = false;
+  sessionMode.value = "viewOnly";
+  controlAllowed.value = false;
+  hostPausedControl.value = false;
+  virtualCursorRendered.value = false;
+  quickMenuOpen.value = false;
+  textPopoverOpen.value = false;
+  textToInject.value = "";
+  pinInput.value = "";
+  pinSubmitting.value = false;
+  pinErrorMessage.value = "";
+  pinRemainingAttempts.value = null;
+  activePinChallenge.value = null;
   lastConnectedAt = 0;
   iceRestartInFlight = false;
   iceRestartCount = 0;
@@ -775,6 +1134,93 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
 
   if (videoRef.value) {
     videoRef.value.srcObject = null;
+  }
+}
+
+function failWithNetworkGuidance(title: string) {
+  const message = hostSelfHostedConfigured
+    ? "当前网络无法直连且未能经自建服务器连通，请检查宿主机自建服务器连通性测试与安全组端口（UDP/TCP 3478、UDP 49160–49200）。"
+    : "当前网络无法直连，请在宿主机「设置 → 设备互联 → 远程控制 → 自建服务器」配置自建 TURN 服务器后再试。";
+  failSession(title, message, true);
+}
+
+async function triggerRelayFallbackUpgrade(generation: number, fromFailure = false) {
+  if (
+    generation !== runGeneration ||
+    !peerConnection ||
+    !activeSessionId ||
+    hasConnectedOnce ||
+    relayAcquiredForSession ||
+    relayAcquireInFlight ||
+    currentRoutePolicy === "directOnly"
+  ) {
+    if (fromFailure && generation === runGeneration && !hasConnectedOnce && !relayAcquireInFlight) {
+      failWithNetworkGuidance("当前网络无法直连");
+    }
+    return;
+  }
+
+  relayAcquireInFlight = true;
+  clearRelayFallbackTimer();
+  const sessionId = activeSessionId;
+  const pc = peerConnection;
+
+  try {
+    const relay = await acquireRemoteDesktopSessionRelay(sessionId, setupAbortController?.signal);
+    if (generation !== runGeneration || peerConnection !== pc || activeSessionId !== sessionId || hasConnectedOnce) {
+      return;
+    }
+    relayAcquiredForSession = true;
+    sessionRelaySource = relay.relaySource;
+    const turnServers = toRtcIceServers(relay.iceServers);
+    const mergedServers =
+      currentRoutePolicy === "relayOnly" ? turnServers : [...baseStunServers, ...turnServers];
+
+    if (typeof pc.setConfiguration === "function") {
+      pc.setConfiguration({
+        ...(viewerCertificate ? { certificates: [viewerCertificate] } : {}),
+        iceServers: mergedServers,
+        iceTransportPolicy: currentRoutePolicy === "relayOnly" ? "relay" : "all",
+      });
+    }
+
+    if (pc.signalingState === "stable" && remoteDescriptionSet) {
+      await performIceRestart(generation);
+    } else {
+      relayUpgradeQueuedAfterAnswer = true;
+    }
+  } catch (cause) {
+    if (generation !== runGeneration) return;
+    const errCode = cause instanceof RemoteDesktopApiError ? cause.errorCode : undefined;
+    if (errCode === "RELAY_NOT_CONFIGURED" || errCode === "RELAY_DISABLED") {
+      if (fromFailure || currentRoutePolicy === "relayOnly" || pc.iceConnectionState === "failed") {
+        failWithNetworkGuidance("当前网络无法直连");
+      }
+      return;
+    }
+    if (fromFailure || currentRoutePolicy === "relayOnly") {
+      failSession("获取中转凭据失败", getApiErrorMessage(cause, "无法向宿主机申请中转凭据，请重试"), true);
+    }
+  } finally {
+    if (generation === runGeneration) {
+      relayAcquireInFlight = false;
+    }
+  }
+}
+
+function armPostConfirmRelayPolicy(generation: number) {
+  if (generation !== runGeneration || relayFallbackArmed || hasConnectedOnce) return;
+  relayFallbackArmed = true;
+  if (currentRoutePolicy === "relayOnly") {
+    void triggerRelayFallbackUpgrade(generation, false);
+    return;
+  }
+  if (currentRoutePolicy === "auto") {
+    clearRelayFallbackTimer();
+    relayFallbackTimer = setTimeout(() => {
+      relayFallbackTimer = undefined;
+      void triggerRelayFallbackUpgrade(generation, false);
+    }, autoRelayFallbackDelayMs);
   }
 }
 
@@ -916,17 +1362,34 @@ async function sampleWebRtcStats(generation: number) {
       } else if (lastPongRttMs !== null) {
         stats.rttMs = lastPongRttMs;
       }
+      const localCand = typeof pair.localCandidateId === "string" ? localCandidates.get(pair.localCandidateId) : undefined;
+      const remoteCand = typeof pair.remoteCandidateId === "string" ? remoteCandidates.get(pair.remoteCandidateId) : undefined;
+      const localType = String(localCand?.candidateType ?? "");
+      const remoteType = String(remoteCand?.candidateType ?? "");
+      const isRelayedPair = localType === "relay" || remoteType === "relay";
+
       if (!stats.mediaPath) {
-        const localCand = typeof pair.localCandidateId === "string" ? localCandidates.get(pair.localCandidateId) : undefined;
-        const remoteCand = typeof pair.remoteCandidateId === "string" ? remoteCandidates.get(pair.remoteCandidateId) : undefined;
-        const localType = String(localCand?.candidateType ?? "");
-        const remoteType = String(remoteCand?.candidateType ?? "");
-        if (localType === "relay" || remoteType === "relay") {
-          stats.mediaPath = "selfHostedRelay";
+        if (isRelayedPair) {
+          stats.mediaPath = sessionRelaySource === "official" ? "officialRelay" : "selfHostedRelay";
         } else if (localType === "host" && remoteType === "host") {
           stats.mediaPath = "lan";
         } else if (localType || remoteType) {
           stats.mediaPath = "direct";
+        }
+      }
+
+      if (isRelayedPair) {
+        const sent = typeof pair.bytesSent === "number" && Number.isFinite(pair.bytesSent) ? pair.bytesSent : 0;
+        const received =
+          typeof pair.bytesReceived === "number" && Number.isFinite(pair.bytesReceived) ? pair.bytesReceived : 0;
+        const totalRelayBytes = Math.max(0, Math.round(sent + received));
+        stats.relayBytes = totalRelayBytes;
+        const now = Date.now();
+        if (totalRelayBytes > lastReportedRelayBytes && now - lastRelayReportSentAt >= relayStatsReportIntervalMs) {
+          if (sendControlMessage({ type: "clientStats", relayBytes: totalRelayBytes })) {
+            lastReportedRelayBytes = totalRelayBytes;
+            lastRelayReportSentAt = now;
+          }
         }
       }
     } else if (lastPongRttMs !== null) {
@@ -976,12 +1439,81 @@ function handleControlMessage(raw: string, generation: number) {
     return;
   }
 
+  if (message.type === "pinChallenge") {
+    const pinKey = lockedHostKey.value || target.value.hostKey;
+    const currentPinned = getPinnedHostFingerprint(pinKey);
+    if (!wasHostPinnedAtSessionStart || !currentPinned || !lockedHostFingerprint.value) {
+      failSession(
+        "首次连接需宿主机本机确认",
+        "本地尚未固定该宿主机的证书指纹，安全策略禁止在未固定证书的宿主机上输入无人值守密码。请在宿主机本机重新核对 6 位短码。",
+        true,
+      );
+      return;
+    }
+    if (currentPinned.hostFingerprint !== lockedHostFingerprint.value) {
+      triggerFingerprintMismatch(currentPinned.hostFingerprint, lockedHostFingerprint.value, activeSessionId);
+      return;
+    }
+    activePinChallenge.value = {
+      challenge: message.challenge,
+      saltHex: message.saltHex,
+      iterations: message.iterations,
+    };
+    pinPendingVerification = true;
+    pinInput.value = "";
+    pinErrorMessage.value = "";
+    pinRemainingAttempts.value = null;
+    pinSubmitting.value = false;
+    phase.value = "awaitingPin";
+    return;
+  }
+
+  if (message.type === "pinResult") {
+    pinSubmitting.value = false;
+    if (message.ok) {
+      pinPendingVerification = false;
+      activePinChallenge.value = null;
+      pinInput.value = "";
+      pinErrorMessage.value = "";
+      pinRemainingAttempts.value = null;
+      sessionMode.value = message.mode;
+      controlAllowed.value = Boolean(message.controlAllowed);
+      hasConnectedOnce = true;
+      phase.value = "connecting";
+    } else if (message.nextChallenge && activePinChallenge.value) {
+      activePinChallenge.value = {
+        ...activePinChallenge.value,
+        challenge: message.nextChallenge,
+      };
+      pinInput.value = "";
+      pinErrorMessage.value = message.message || "无人值守密码不正确，请重试";
+      pinRemainingAttempts.value =
+        typeof message.remainingAttempts === "number" ? message.remainingAttempts : null;
+      phase.value = "awaitingPin";
+    } else {
+      pinPendingVerification = false;
+      activePinChallenge.value = null;
+      pinInput.value = "";
+      failSession(
+        "无人值守密码验证失败",
+        message.message || "无人值守密码验证未通过，连接已结束。",
+        false,
+      );
+    }
+    return;
+  }
+
   if (message.type === "ready") {
     const readyHostFp = normalizeFingerprint(message.hostFingerprint);
     if (!readyHostFp || readyHostFp !== lockedHostFingerprint.value) {
       triggerFingerprintMismatch(lockedHostFingerprint.value, readyHostFp || message.hostFingerprint, activeSessionId);
       return;
     }
+    pinPendingVerification = false;
+    activePinChallenge.value = null;
+    sessionMode.value = message.mode;
+    controlAllowed.value = message.controlAllowed ?? message.mode === "control";
+    hostPausedControl.value = Boolean(message.hostPausedControl);
     stats.mediaPath = message.mediaPath;
     stats.encoder = message.encoder;
     stats.hardwareEncode = message.hardwareEncode;
@@ -1002,7 +1534,57 @@ function handleControlMessage(raw: string, generation: number) {
     return;
   }
 
+  if (message.type === "mediaPathChanged") {
+    stats.mediaPath = message.mediaPath;
+    return;
+  }
+
+  if (message.type === "iceServersRefresh") {
+    const pc = peerConnection;
+    if (pc && typeof pc.setConfiguration === "function") {
+      const refreshed = toRtcIceServers(message.iceServers);
+      const mergedServers =
+        currentRoutePolicy === "relayOnly" ? refreshed : [...baseStunServers, ...refreshed];
+      try {
+        pc.setConfiguration({
+          ...(viewerCertificate ? { certificates: [viewerCertificate] } : {}),
+          iceServers: mergedServers,
+          iceTransportPolicy: currentRoutePolicy === "relayOnly" ? "relay" : "all",
+        });
+      } catch {
+        // 忽略不支持即时更新配置的浏览器实现
+      }
+      if (
+        !iceRestartInFlight &&
+        (stats.mediaPath === "selfHostedRelay" ||
+          stats.mediaPath === "officialRelay" ||
+          currentRoutePolicy === "relayOnly")
+      ) {
+        void performIceRestart(generation);
+      }
+    }
+    return;
+  }
+
   if (message.type === "modeChanged") {
+    const prevPaused = hostPausedControl.value;
+    const prevMode = sessionMode.value;
+    sessionMode.value = message.mode;
+    if (typeof message.hostPausedControl === "boolean") {
+      hostPausedControl.value = message.hostPausedControl;
+    }
+    if (message.mode !== "control" || hostPausedControl.value) {
+      remoteInput.sendReleaseAll();
+    }
+    if (message.byHost) {
+      if (hostPausedControl.value && !prevPaused) {
+        toast.info("宿主机已暂停远程控制，当前切换为仅查看");
+      } else if (!hostPausedControl.value && prevPaused && message.mode === "control") {
+        toast.info("宿主机已恢复远程控制");
+      } else if (message.mode !== prevMode) {
+        toast.info(`宿主机已将模式切换为「${formatSessionModeLabel(message.mode)}」`);
+      }
+    }
     return;
   }
 
@@ -1029,7 +1611,15 @@ function handleControlMessage(raw: string, generation: number) {
   }
 
   if (message.type === "disconnect") {
-    const reasonText = message.reason ? `宿主机已断开连接（${message.reason}）` : "宿主机已断开连接";
+    const reasonText = message.reason === "pin_auth_timeout"
+      ? "无人值守密码验证超时，宿主机已断开连接。"
+      : message.reason === "pin_locked"
+        ? "无人值守密码输错次数过多，已暂时锁定连接。"
+        : message.reason === "pin_rejected"
+          ? "无人值守密码验证未通过，宿主机已断开连接。"
+          : message.reason
+            ? `宿主机已断开连接（${message.reason}）`
+            : "宿主机已断开连接";
     teardownSession(false, "hostDisconnected");
     errorTitle.value = "会话已结束";
     errorMessage.value = reasonText;
@@ -1085,6 +1675,7 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
     } else if ((event.state === "approved" || event.state === "connecting") && phase.value === "awaitingConfirm") {
       stopCountdownTimer();
       phase.value = "connecting";
+      armPostConfirmRelayPolicy(generation);
     } else if (event.state === "closed") {
       teardownSession(false, "hostClosed");
       errorTitle.value = "会话已结束";
@@ -1096,9 +1687,14 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
 
   if (event.type === "confirmed") {
     stopCountdownTimer();
-    if (phase.value !== "connected") {
+    if (event.mode) {
+      sessionMode.value = event.mode;
+      controlAllowed.value = event.mode === "control";
+    }
+    if (phase.value !== "connected" && phase.value !== "awaitingPin") {
       phase.value = "connecting";
     }
+    armPostConfirmRelayPolicy(generation);
     return;
   }
 
@@ -1140,6 +1736,11 @@ async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, g
       remoteDescriptionSet = true;
       await applyPendingRemoteCandidates(pc);
       flushLocalCandidates();
+      armPostConfirmRelayPolicy(generation);
+      if (relayUpgradeQueuedAfterAnswer && generation === runGeneration) {
+        relayUpgradeQueuedAfterAnswer = false;
+        void performIceRestart(generation);
+      }
     } catch (cause) {
       if (generation !== runGeneration) return;
       failSession("应用应答失败", getApiErrorMessage(cause, "无法完成 WebRTC 应答协商"), true);
@@ -1199,18 +1800,24 @@ function handleUnexpectedChannelClosed(generation: number) {
 
 async function performIceRestart(generation: number) {
   if (generation !== runGeneration || !peerConnection || !activeSessionId || iceRestartInFlight) return;
-  if (!controlChannel || controlChannel.readyState !== "open") {
+  if (hasConnectedOnce && (!controlChannel || controlChannel.readyState !== "open")) {
     handleUnexpectedChannelClosed(generation);
+    return;
+  }
+  if (!hasConnectedOnce && (!controlChannel || controlChannel.readyState === "closing" || controlChannel.readyState === "closed")) {
+    failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
     return;
   }
   if (iceRestartCount >= maxIceRestarts) {
     closeEventStream();
-    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+    failWithNetworkGuidance("当前网络无法直连");
     return;
   }
   iceRestartInFlight = true;
   iceRestartCount += 1;
-  phase.value = "reconnecting";
+  if (hasConnectedOnce) {
+    phase.value = "reconnecting";
+  }
   remoteDescriptionSet = false;
 
   const sessionId = activeSessionId;
@@ -1222,15 +1829,19 @@ async function performIceRestart(generation: number) {
     if (generation !== runGeneration || !iceRestartInFlight) return;
     iceRestartInFlight = false;
     closeEventStream();
-    if (!controlChannel || controlChannel.readyState !== "open") {
+    if (hasConnectedOnce && (!controlChannel || controlChannel.readyState !== "open")) {
       handleUnexpectedChannelClosed(generation);
+      return;
+    }
+    if (!hasConnectedOnce && (!controlChannel || controlChannel.readyState === "closing" || controlChannel.readyState === "closed")) {
+      failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
       return;
     }
     if (iceRestartCount < maxIceRestarts) {
       void performIceRestart(generation);
       return;
     }
-    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+    failWithNetworkGuidance("当前网络无法直连");
   }, iceRestartTimeoutMs);
 
   try {
@@ -1314,20 +1925,16 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     if (generation !== runGeneration) return;
     persistenceNote.value = identity.persistenceNote;
 
-    // 3. 创建 RTCPeerConnection
-    const iceServers: RTCIceServer[] = (status.iceServers ?? []).map(server => ({
-      urls: server.urls,
-      ...(server.username ? { username: server.username } : {}),
-      ...(server.credential ? { credential: server.credential } : {}),
-    }));
-    const hasTurnServer = iceServers.some(server => {
-      const list = Array.isArray(server.urls) ? server.urls : [server.urls];
-      return list.some(url => /^turns?:/i.test(url));
-    });
+    // 3. 创建 RTCPeerConnection（确认前只用 STUN，不携带 TURN 凭据；仅中转模式先发无候选 Offer）
+    viewerCertificate = identity.certificate;
+    currentRoutePolicy = status.routePolicy;
+    hostSelfHostedConfigured = Boolean(status.selfHostedConfigured);
+    const iceServers = toRtcIceServers(status.iceServers);
+    baseStunServers = iceServers;
     const pc = new RTCPeerConnection({
       certificates: [identity.certificate],
-      iceServers,
-      iceTransportPolicy: status.routePolicy === "relayOnly" && hasTurnServer ? "relay" : "all",
+      iceServers: status.routePolicy === "relayOnly" ? [] : iceServers,
+      iceTransportPolicy: status.routePolicy === "relayOnly" ? "relay" : "all",
     });
     peerConnection = pc;
 
@@ -1350,11 +1957,35 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       }
     };
 
+    const inputDc = pc.createDataChannel("input", { ordered: true });
+    inputChannel = inputDc;
+    inputDc.onopen = () => {
+      if (generation === runGeneration) {
+        inputChannelOpen.value = true;
+      }
+    };
+    inputDc.onclose = () => {
+      if (generation === runGeneration) {
+        inputChannelOpen.value = false;
+        remoteInput.setEnabled(false);
+      }
+    };
+
+    const pointerDc = pc.createDataChannel("pointer", { ordered: false, maxRetransmits: 0 });
+    pointerChannel = pointerDc;
+
     pc.ontrack = event => {
       if (generation !== runGeneration) return;
       videoReceiver = event.receiver;
-      // Chromium / WebView2 压低抖动缓冲至最小
+      // Chromium / WebView2 压低播放延迟提示与抖动缓冲至最小
       const receiver = event.receiver as ReceiverWithJitterBuffer;
+      if ("playoutDelayHint" in receiver) {
+        try {
+          receiver.playoutDelayHint = 0;
+        } catch {
+          // 忽略不支持写入 0 的环境
+        }
+      }
       if ("jitterBufferTarget" in receiver) {
         try {
           receiver.jitterBufferTarget = 0;
@@ -1385,14 +2016,19 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       stats.iceState = pc.iceConnectionState;
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
         clearIceRestartTimer();
+        clearRelayFallbackTimer();
         iceRestartInFlight = false;
         iceRestartCount = 0;
         if (controlChannel?.readyState === "open") {
           // ICE restart 完成后再次立即关闭 HTTP 事件流，避免残留长流。
           closeEventStream();
-          phase.value = "connected";
-          hasConnectedOnce = true;
-          if (!lastConnectedAt) lastConnectedAt = Date.now();
+          if (pinPendingVerification) {
+            phase.value = activePinChallenge.value ? "awaitingPin" : "connecting";
+          } else {
+            phase.value = "connected";
+            hasConnectedOnce = true;
+            if (!lastConnectedAt) lastConnectedAt = Date.now();
+          }
         } else if (hasConnectedOnce) {
           // 已关闭的 control DataChannel 不会随 ICE 恢复自动重开，立即关闭事件流并转入干净重建或报错结束。
           handleUnexpectedChannelClosed(generation);
@@ -1407,7 +2043,11 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
           void performIceRestart(generation);
         }
       } else if (pc.iceConnectionState === "failed" && !hasConnectedOnce) {
-        failSession("媒体通道建立失败", "WebRTC 连通性检查未通过，请确认双方在同一局域网或已正确配置穿透与自建中转。", true);
+        if (currentRoutePolicy === "auto" && relayFallbackArmed && !relayAcquiredForSession) {
+          void triggerRelayFallbackUpgrade(generation, true);
+        } else {
+          failWithNetworkGuidance("当前网络无法直连");
+        }
       }
     };
 
@@ -1415,13 +2055,11 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       if (generation !== runGeneration || peerConnection !== pc) return;
       if (
         phase.value === "connecting" &&
+        !iceRestartInFlight &&
+        !relayAcquireInFlight &&
         (pc.connectionState === "failed" || pc.connectionState === "closed")
       ) {
-        failSession(
-          "媒体连接建立失败",
-          "WebRTC 端到端连接建立失败或已关闭，请确认网络连通性后重新连接。",
-          true,
-        );
+        failWithNetworkGuidance("当前网络无法直连");
       }
     };
 
@@ -1430,20 +2068,23 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       // 关键：control DataChannel 连通后立即关闭 HTTP 事件流，不再占用中继长流。
       closeEventStream();
       clearIceRestartTimer();
+      clearRelayFallbackTimer();
       stopCountdownTimer();
       iceRestartInFlight = false;
       iceRestartCount = 0;
 
       // 首次短码确认通过并成功完成 DTLS 握手后，按权威宿主机键固定指纹。
       const pinKey = lockedHostKey.value || target.value.hostKey;
-      if (!expectedHostPinnedBeforeSession && lockedHostFingerprint.value) {
+      if (!pinPendingVerification && !expectedHostPinnedBeforeSession && lockedHostFingerprint.value) {
         pinHostFingerprint(pinKey, lockedHostFingerprint.value, target.value.hostName);
         expectedHostPinnedBeforeSession = true;
       }
 
-      hasConnectedOnce = true;
+      hasConnectedOnce = !pinPendingVerification;
       lastConnectedAt = Date.now();
-      phase.value = "connected";
+      phase.value = pinPendingVerification
+        ? (activePinChallenge.value ? "awaitingPin" : "connecting")
+        : "connected";
 
       sendControlMessage({
         type: "ready",
@@ -1468,6 +2109,8 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       if (generation !== runGeneration) return;
       if (phase.value === "connected" || phase.value === "reconnecting") {
         handleUnexpectedChannelClosed(generation);
+      } else if (phase.value === "awaitingPin") {
+        failSession("密码验证已中断", "控制通道在无人值守密码验证完成前已关闭，请重新连接。", false);
       } else if (phase.value === "connecting") {
         failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
       }
@@ -1486,10 +2129,11 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     }
     localViewerFingerprint.value = viewerFp;
 
+    const requestedMode: SessionMode = target.value.initialMode ?? "control";
     const created = await createRemoteDesktopSession(
       {
         offerSdp: offer.sdp,
-        mode: "viewOnly",
+        mode: requestedMode,
         viewport: getCurrentViewport(),
         displayId: null,
         viewerName: buildDefaultViewerName(),
@@ -1502,6 +2146,9 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     }
 
     activeSessionId = created.sessionId;
+    sessionMode.value = created.mode;
+    controlAllowed.value = created.mode === "control";
+    pinPendingVerification = Boolean(created.pinRequired);
     const createdHostDeviceId = created.hostDeviceId?.trim() || "";
     if (!statusHostDeviceId || !createdHostDeviceId || statusHostDeviceId !== createdHostDeviceId) {
       failSession(
@@ -1528,6 +2175,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     const pinKey = lockedHostKey.value || target.value.hostKey;
     const pinned = getPinnedHostFingerprint(pinKey);
     expectedHostPinnedBeforeSession = Boolean(pinned);
+    wasHostPinnedAtSessionStart = Boolean(pinned);
     if (pinned && pinned.hostFingerprint !== hostFp) {
       triggerFingerprintMismatch(pinned.hostFingerprint, hostFp, created.sessionId);
       return;
@@ -1549,14 +2197,128 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
       startCountdownTimer(created.expiresAt);
     } else {
       phase.value = "connecting";
+      armPostConfirmRelayPolicy(generation);
     }
 
     // 6. 立即订阅会话事件流（45 秒无字节自动重开）
     openSessionEventStream(created.sessionId, generation);
   } catch (cause) {
     if (generation !== runGeneration) return;
-    failSession("发起远程查看失败", getApiErrorMessage(cause, "无法建立远程桌面连接，请重试"), Boolean(activeSessionId));
+    if (cause instanceof RemoteDesktopApiError && cause.errorCode === "PIN_LOCKED") {
+      failSession("无人值守密码已锁定", cause.message, Boolean(activeSessionId));
+      return;
+    }
+    failSession("发起远程连接失败", getApiErrorMessage(cause, "无法建立远程桌面连接，请重试"), Boolean(activeSessionId));
   }
+}
+
+async function submitPinProof() {
+  if (pinSubmitting.value || !activePinChallenge.value) return;
+  const rawPin = pinInput.value.trim();
+  if (!isValidUnattendedPin(rawPin)) {
+    pinErrorMessage.value = "请输入 6 到 8 位数字密码";
+    return;
+  }
+
+  const pinKey = lockedHostKey.value || target.value.hostKey;
+  const currentPinned = getPinnedHostFingerprint(pinKey);
+  if (!wasHostPinnedAtSessionStart || !currentPinned || !lockedHostFingerprint.value) {
+    failSession(
+      "首次连接需宿主机本机确认",
+      "本地尚未固定该宿主机的证书指纹，安全策略禁止在不认识的宿主机上发送无人值守密码。",
+      true,
+    );
+    return;
+  }
+  if (currentPinned.hostFingerprint !== lockedHostFingerprint.value) {
+    triggerFingerprintMismatch(currentPinned.hostFingerprint, lockedHostFingerprint.value, activeSessionId);
+    return;
+  }
+
+  const generation = runGeneration;
+  pinSubmitting.value = true;
+  pinErrorMessage.value = "";
+  try {
+    const proof = await computeUnattendedPinProof({
+      pin: rawPin,
+      challenge: activePinChallenge.value.challenge,
+      saltHex: activePinChallenge.value.saltHex,
+      iterations: activePinChallenge.value.iterations,
+      viewerFingerprint: localViewerFingerprint.value,
+      hostFingerprint: lockedHostFingerprint.value,
+    });
+    pinInput.value = "";
+    if (generation !== runGeneration) return;
+    if (!sendControlMessage({ type: "pinProof", proof })) {
+      pinSubmitting.value = false;
+      pinErrorMessage.value = "控制通道尚未就绪，请稍候重试";
+    }
+  } catch (cause) {
+    pinInput.value = "";
+    if (generation !== runGeneration) return;
+    pinSubmitting.value = false;
+    pinErrorMessage.value = getApiErrorMessage(cause, "计算密码校验失败");
+  }
+}
+
+function toggleSessionMode() {
+  if (phase.value !== "connected" || !controlAllowed.value || hostPausedControl.value) return;
+  const nextMode: SessionMode = sessionMode.value === "control" ? "viewOnly" : "control";
+  if (nextMode === "viewOnly") {
+    remoteInput.sendReleaseAll();
+    quickMenuOpen.value = false;
+    textPopoverOpen.value = false;
+  }
+  if (!sendControlMessage({ type: "setMode", mode: nextMode })) {
+    toast.warning("控制通道尚未就绪");
+    return;
+  }
+  if (nextMode === "control") {
+    stageRef.value?.focus({ preventScroll: true });
+  }
+}
+
+function toggleQuickMenu() {
+  quickMenuOpen.value = !quickMenuOpen.value;
+  if (quickMenuOpen.value) {
+    textPopoverOpen.value = false;
+  }
+}
+
+function toggleTextPopover() {
+  textPopoverOpen.value = !textPopoverOpen.value;
+  if (textPopoverOpen.value) {
+    quickMenuOpen.value = false;
+    remoteInput.sendReleaseAll();
+  }
+}
+
+function triggerShortcut(codes: string[]) {
+  quickMenuOpen.value = false;
+  if (!remoteInput.sendKeyCombo(codes)) {
+    toast.warning("输入通道尚未就绪");
+    return;
+  }
+  stageRef.value?.focus({ preventScroll: true });
+}
+
+function triggerReleaseAll() {
+  quickMenuOpen.value = false;
+  remoteInput.sendReleaseAll();
+  toast.info("已发送释放全部按键指令");
+  stageRef.value?.focus({ preventScroll: true });
+}
+
+function submitInjectText() {
+  const payload = textToInject.value;
+  if (!payload) return;
+  if (!remoteInput.sendText(payload)) {
+    toast.warning("输入通道尚未就绪");
+    return;
+  }
+  textToInject.value = "";
+  textPopoverOpen.value = false;
+  stageRef.value?.focus({ preventScroll: true });
 }
 
 function toggleScaleMode() {
@@ -1642,6 +2404,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  remoteInput.dispose();
   teardownSession(true, "unmount");
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   window.removeEventListener("pagehide", onPageUnload);
@@ -1745,6 +2508,11 @@ onBeforeUnmount(() => {
           font-weight: 500;
           line-height: var(--uiLineCaption);
           white-space: nowrap;
+
+          &.control {
+            background: var(--uiSuccessTint);
+            color: var(--uiSuccessText);
+          }
         }
 
         .statusText {
@@ -1762,6 +2530,71 @@ onBeforeUnmount(() => {
 
         .actionLabel {
           white-space: nowrap;
+        }
+
+        .toolbarPopoverAnchor {
+          position: relative;
+          display: inline-flex;
+
+          .toolbarMenu,
+          .toolbarPopover {
+            position: absolute;
+            top: calc(100% + var(--uiSpace8));
+            right: 0;
+            z-index: 30;
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace6);
+            width: 260px;
+            padding: var(--uiSpace10);
+            border-radius: var(--uiRadiusLg);
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiShadowFloat);
+            color: var(--uiTextPrimary);
+          }
+
+          .toolbarPopover {
+            width: 300px;
+          }
+
+          .toolbarMenuItem {
+            display: flex;
+            align-items: center;
+            width: 100%;
+            padding: var(--uiSpace8) var(--uiSpace10);
+            border: 0;
+            border-radius: var(--uiRadiusMd);
+            background: transparent;
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+            text-align: left;
+            cursor: pointer;
+
+            &:hover {
+              background: var(--uiFillSubtle);
+            }
+
+            &:focus-visible {
+              outline: none;
+              background: var(--uiFocusPlate);
+            }
+          }
+
+          .toolbarMenuHint {
+            margin: var(--uiSpace4) 0 0;
+            padding-top: var(--uiSpace6);
+            border-top: 1px solid var(--uiBorderSubtle);
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
+          }
+
+          .textInjectRow {
+            display: flex;
+            align-items: center;
+            gap: var(--uiSpace6);
+          }
         }
       }
     }
@@ -1796,6 +2629,11 @@ onBeforeUnmount(() => {
     width: 100%;
     height: 100%;
     overflow: hidden;
+    outline: none;
+
+    &.cursorHidden {
+      cursor: none;
+    }
 
     &.pixelExact {
       align-items: flex-start;
@@ -1969,6 +2807,10 @@ onBeforeUnmount(() => {
         :deep(.actionButton) {
           width: 100%;
         }
+      }
+
+      .pinEntryBox {
+        width: 100%;
       }
     }
   }

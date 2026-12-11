@@ -10,17 +10,19 @@
 use crate::capture::{self, CapturePoll, ScreenCapturer};
 use crate::cursor::{EncodedCursorShape, SentShapeIds, ShapeEncoder};
 use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
+use crate::input::{DisplayRect, InputInjector};
 use crate::protocol::{
-    ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, ProbeResult,
-    WorkerToHost,
+    ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, InputInbound,
+    PinChallengeSpec, PointerInbound, ProbeResult, SessionMode, WorkerToHost,
 };
 use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
 use std::io::{self, BufRead, BufReader, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,7 +30,7 @@ use str0m::IceConnectionState;
 use zeroize::Zeroizing;
 
 const maxStdinLineBytes: usize = 1024 * 1024;
-const maxLoopWaitDuration: Duration = Duration::from_millis(4);
+const maxLoopWaitDuration: Duration = Duration::from_millis(2);
 const handshakeLoopWaitDuration: Duration = Duration::from_millis(2);
 const statsReportInterval: Duration = Duration::from_secs(1);
 const capturePollTimeout: Duration = Duration::from_millis(50);
@@ -38,6 +40,7 @@ const captureReinitRetryDelay: Duration = Duration::from_millis(150);
 const maxConsecutiveCaptureErrors: usize = 3;
 const maxConsecutiveEncodeErrors: usize = 5;
 const initialConnectTimeout: Duration = Duration::from_secs(30);
+const pinAuthTimeout: Duration = Duration::from_secs(60);
 const disconnectedGraceTimeout: Duration = Duration::from_secs(30);
 
 // ============================================================================
@@ -148,10 +151,18 @@ enum CaptureEvent {
         captureBackend: String,
         width: u32,
         height: u32,
+        desktopLeft: i32,
+        desktopTop: i32,
+        desktopWidth: u32,
+        desktopHeight: u32,
     },
     DisplayChanged {
         width: u32,
         height: u32,
+        desktopLeft: i32,
+        desktopTop: i32,
+        desktopWidth: u32,
+        desktopHeight: u32,
     },
     FatalError {
         code: String,
@@ -183,6 +194,7 @@ struct CapturePipelineConfig {
 struct CapturePipeline {
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
+    pendingFrames: Arc<AtomicUsize>,
     frameRx: Option<Receiver<OutgoingVideoFrame>>,
     cursorRx: Receiver<CursorUpdate>,
     eventRx: Receiver<CaptureEvent>,
@@ -193,23 +205,44 @@ impl CapturePipeline {
     fn start(config: CapturePipelineConfig) -> Result<Self, String> {
         let stopFlag = Arc::new(AtomicBool::new(false));
         let forceKeyframe = Arc::new(AtomicBool::new(true));
+        let pendingFrames = Arc::new(AtomicUsize::new(0));
         let (frameTx, frameRx) = mpsc::sync_channel::<OutgoingVideoFrame>(2);
         let (cursorTx, cursorRx) = mpsc::channel::<CursorUpdate>();
         let (eventTx, eventRx) = mpsc::channel::<CaptureEvent>();
 
         let stopThread = Arc::clone(&stopFlag);
         let keyframeThread = Arc::clone(&forceKeyframe);
+        let pendingThread = Arc::clone(&pendingFrames);
+        let panicEventTx = eventTx.clone();
+        let panicStop = Arc::clone(&stopThread);
 
         let handle = thread::Builder::new()
             .name("coda-rd-capture-encode".to_owned())
             .spawn(move || {
-                runCaptureEncodeLoop(config, stopThread, keyframeThread, frameTx, cursorTx, eventTx);
+                let res = catch_unwind(AssertUnwindSafe(move || {
+                    runCaptureEncodeLoop(
+                        config,
+                        stopThread,
+                        keyframeThread,
+                        pendingThread,
+                        frameTx,
+                        cursorTx,
+                        eventTx,
+                    );
+                }));
+                if res.is_err() && !panicStop.load(Ordering::Acquire) {
+                    let _ = panicEventTx.send(CaptureEvent::FatalError {
+                        code: "capture_internal_error".to_owned(),
+                        message: "桌面采集编码线程意外中止".to_owned(),
+                    });
+                }
             })
             .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
 
         Ok(Self {
             stopFlag,
             forceKeyframe,
+            pendingFrames,
             frameRx: Some(frameRx),
             cursorRx,
             eventRx,
@@ -219,6 +252,18 @@ impl CapturePipeline {
 
     fn requestKeyframe(&self) {
         self.forceKeyframe.store(true, Ordering::Release);
+    }
+
+    fn tryRecvFrame(&self) -> Option<OutgoingVideoFrame> {
+        let frame = self.frameRx.as_ref()?.try_recv().ok()?;
+        self.pendingFrames.fetch_sub(1, Ordering::AcqRel);
+        Some(frame)
+    }
+
+    fn recvFrameTimeout(&self, wait: Duration) -> Option<OutgoingVideoFrame> {
+        let frame = self.frameRx.as_ref()?.recv_timeout(wait).ok()?;
+        self.pendingFrames.fetch_sub(1, Ordering::AcqRel);
+        Some(frame)
     }
 
     fn shutdown(&mut self) {
@@ -291,17 +336,23 @@ fn reopenCaptureAndEncoder(
 
 fn sendFrameLowLatency(
     frameTx: &SyncSender<OutgoingVideoFrame>,
+    pendingFrames: &AtomicUsize,
     item: OutgoingVideoFrame,
     stopFlag: &AtomicBool,
     forceKeyframe: &AtomicBool,
     encoder: &mut dyn VideoEncoder,
 ) -> bool {
     let isKeyframe = item.encoded.isKeyframe;
+    pendingFrames.fetch_add(1, Ordering::AcqRel);
     match frameTx.try_send(item) {
         Ok(()) => true,
-        Err(TrySendError::Disconnected(_)) => false,
+        Err(TrySendError::Disconnected(_)) => {
+            pendingFrames.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
         Err(TrySendError::Full(mut pending)) => {
             if !isKeyframe {
+                pendingFrames.fetch_sub(1, Ordering::AcqRel);
                 // 队列满时丢弃当前非关键帧以保低延迟，并请求下一帧编成关键帧防止参考链断裂。
                 encoder.requestKeyframe();
                 forceKeyframe.store(true, Ordering::Release);
@@ -309,15 +360,20 @@ fn sendFrameLowLatency(
             }
             for _ in 0..25 {
                 if stopFlag.load(Ordering::Acquire) {
+                    pendingFrames.fetch_sub(1, Ordering::AcqRel);
                     return false;
                 }
                 thread::sleep(Duration::from_millis(2));
                 match frameTx.try_send(pending) {
                     Ok(()) => return true,
-                    Err(TrySendError::Disconnected(_)) => return false,
+                    Err(TrySendError::Disconnected(_)) => {
+                        pendingFrames.fetch_sub(1, Ordering::AcqRel);
+                        return false;
+                    }
                     Err(TrySendError::Full(returned)) => pending = returned,
                 }
             }
+            pendingFrames.fetch_sub(1, Ordering::AcqRel);
             // 关键帧仍未入队时标记重发，不无限阻塞采集线程。
             encoder.requestKeyframe();
             forceKeyframe.store(true, Ordering::Release);
@@ -330,6 +386,7 @@ fn runCaptureEncodeLoop(
     config: CapturePipelineConfig,
     stopFlag: Arc<AtomicBool>,
     forceKeyframe: Arc<AtomicBool>,
+    pendingFrames: Arc<AtomicUsize>,
     frameTx: SyncSender<OutgoingVideoFrame>,
     cursorTx: mpsc::Sender<CursorUpdate>,
     eventTx: mpsc::Sender<CaptureEvent>,
@@ -349,6 +406,7 @@ fn runCaptureEncodeLoop(
             }
         };
 
+    let (desktopLeft, desktopTop, desktopWidth, desktopHeight) = capturer.desktopRect();
     if eventTx
         .send(CaptureEvent::Ready {
             encoderName: encoder.name().to_owned(),
@@ -356,6 +414,10 @@ fn runCaptureEncodeLoop(
             captureBackend: capturer.backendName().to_owned(),
             width: encoder.width(),
             height: encoder.height(),
+            desktopLeft,
+            desktopTop,
+            desktopWidth,
+            desktopHeight,
         })
         .is_err()
     {
@@ -369,11 +431,24 @@ fn runCaptureEncodeLoop(
     let mut consecutiveCaptureErrors: usize = 0;
     let mut consecutiveEncodeErrors: usize = 0;
     let mut lastFrame: Option<CachedFrame> = None;
+    let mut hasPendingRawFrame = false;
+    let mut pendingCapturedAt = sessionStart;
     let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
-        let poll = capturer.nextFrame(capturePollTimeout);
+        let pollTimeout = if !hasPendingRawFrame {
+            capturePollTimeout
+        } else if pendingFrames.load(Ordering::Acquire) >= 1 {
+            Duration::from_millis(2)
+        } else if let Some(prevAt) = lastEncodeAt {
+            minFrameInterval
+                .saturating_sub(prevAt.elapsed())
+                .min(Duration::from_millis(4))
+        } else {
+            Duration::ZERO
+        };
+        let poll = capturer.nextFrame(pollTimeout);
         if let Some(snapshot) = capturer.takeCursorUpdate() {
             let shape = snapshot.shape.as_ref().and_then(|s| shapeEncoder.encode(s));
             let visible = snapshot.visible && shape.is_some();
@@ -392,58 +467,9 @@ fn runCaptureEncodeLoop(
         match poll {
             Ok(CapturePoll::Unchanged) => {
                 consecutiveCaptureErrors = 0;
-                // 静止桌面严格保证 0 fps：仅当收到显式关键帧请求且已有缓存帧时补发一帧 IDR。
-                if !forceKeyframe.swap(false, Ordering::AcqRel) {
-                    continue;
-                }
-                let Some(cached) = lastFrame.as_ref() else {
-                    forceKeyframe.store(true, Ordering::Release);
-                    continue;
-                };
-                if cached.width < encoder.width() || cached.height < encoder.height() {
-                    continue;
-                }
-                let now = Instant::now();
-                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
-                match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, true) {
-                    Ok(Some(encoded)) => {
-                        consecutiveEncodeErrors = 0;
-                        sentFirstFrame = true;
-                        lastEncodeAt = Some(now);
-                        let item = OutgoingVideoFrame {
-                            encoded,
-                            capturedAt: now,
-                            capturedSystemTime: SystemTime::now(),
-                            width: encoder.width(),
-                            height: encoder.height(),
-                        };
-                        if !sendFrameLowLatency(
-                            &frameTx,
-                            item,
-                            &stopFlag,
-                            &forceKeyframe,
-                            encoder.as_mut(),
-                        ) {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        forceKeyframe.store(true, Ordering::Release);
-                    }
-                    Err(err) => {
-                        consecutiveEncodeErrors += 1;
-                        forceKeyframe.store(true, Ordering::Release);
-                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: "encode_failed".to_owned(),
-                                message: err,
-                            });
-                            break;
-                        }
-                    }
-                }
             }
             Ok(CapturePoll::ModeChanged { .. }) => {
+                hasPendingRawFrame = false;
                 lastFrame = None;
                 drop(encoder);
                 drop(capturer);
@@ -459,10 +485,17 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
+                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                            capturer.desktopRect();
                         let _ = eventTx.send(CaptureEvent::DisplayChanged {
                             width: encoder.width(),
                             height: encoder.height(),
+                            desktopLeft,
+                            desktopTop,
+                            desktopWidth,
+                            desktopHeight,
                         });
+                        continue;
                     }
                     Err((code, message)) => {
                         if !stopFlag.load(Ordering::Acquire) {
@@ -478,6 +511,7 @@ fn runCaptureEncodeLoop(
             Ok(CapturePoll::Frame(frame)) => {
                 consecutiveCaptureErrors = 0;
                 if frame.width < encoder.width() || frame.height < encoder.height() {
+                    hasPendingRawFrame = false;
                     lastFrame = None;
                     drop(encoder);
                     drop(capturer);
@@ -493,9 +527,15 @@ fn runCaptureEncodeLoop(
                             consecutiveEncodeErrors = 0;
                             sentFirstFrame = false;
                             forceKeyframe.store(true, Ordering::Release);
+                            let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                                capturer.desktopRect();
                             let _ = eventTx.send(CaptureEvent::DisplayChanged {
                                 width: encoder.width(),
                                 height: encoder.height(),
+                                desktopLeft,
+                                desktopTop,
+                                desktopWidth,
+                                desktopHeight,
                             });
                             continue;
                         }
@@ -511,84 +551,15 @@ fn runCaptureEncodeLoop(
                     }
                 }
 
-                // 遵守 maxFps 上限，避免高刷显示器超速推送，同时不丢弃动作末帧。
-                if let Some(prevAt) = lastEncodeAt {
-                    let elapsed = prevAt.elapsed();
-                    if elapsed < minFrameInterval && !stopFlag.load(Ordering::Acquire) {
-                        let remain = minFrameInterval - elapsed;
-                        thread::sleep(remain.min(Duration::from_millis(16)));
-                    }
-                }
-                if stopFlag.load(Ordering::Acquire) {
-                    break;
-                }
-
-                let wantKeyframe = forceKeyframe.swap(false, Ordering::AcqRel) || !sentFirstFrame;
-                let capturedAt = frame.capturedAt;
-                let capturedSystemTime = SystemTime::now()
-                    .checked_sub(capturedAt.elapsed())
-                    .unwrap_or_else(SystemTime::now);
-                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
-
-                // 更新缓存帧供静止态 PLI / 手动关键帧请求使用。
-                match lastFrame.as_mut() {
-                    Some(cached) => {
-                        cached.width = frame.width;
-                        cached.height = frame.height;
-                        cached.stride = frame.stride;
-                        cached.bgra.clear();
-                        cached.bgra.extend_from_slice(&frame.bgra);
-                    }
-                    None => {
-                        lastFrame = Some(CachedFrame {
-                            width: frame.width,
-                            height: frame.height,
-                            stride: frame.stride,
-                            bgra: frame.bgra.clone(),
-                        });
-                    }
-                }
-
-                match encoder.encodeBgra(&frame.bgra, frame.stride, timestampUs, wantKeyframe) {
-                    Ok(Some(encoded)) => {
-                        consecutiveEncodeErrors = 0;
-                        sentFirstFrame = true;
-                        lastEncodeAt = Some(Instant::now());
-                        let item = OutgoingVideoFrame {
-                            encoded,
-                            capturedAt,
-                            capturedSystemTime,
-                            width: encoder.width(),
-                            height: encoder.height(),
-                        };
-                        if !sendFrameLowLatency(
-                            &frameTx,
-                            item,
-                            &stopFlag,
-                            &forceKeyframe,
-                            encoder.as_mut(),
-                        ) {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        if wantKeyframe {
-                            forceKeyframe.store(true, Ordering::Release);
-                        }
-                    }
-                    Err(err) => {
-                        consecutiveEncodeErrors += 1;
-                        encoder.requestKeyframe();
-                        forceKeyframe.store(true, Ordering::Release);
-                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
-                            let _ = eventTx.send(CaptureEvent::FatalError {
-                                code: "encode_failed".to_owned(),
-                                message: err,
-                            });
-                            break;
-                        }
-                    }
-                }
+                // 直接接管原始帧缓冲作为缓存（同时服务即将进行的编码与后续静止态 PLI 补发），避免整帧二次拷贝。
+                pendingCapturedAt = frame.capturedAt;
+                lastFrame = Some(CachedFrame {
+                    width: frame.width,
+                    height: frame.height,
+                    stride: frame.stride,
+                    bgra: frame.bgra,
+                });
+                hasPendingRawFrame = true;
             }
             Err(err) => {
                 consecutiveCaptureErrors += 1;
@@ -606,6 +577,7 @@ fn runCaptureEncodeLoop(
                 if stopFlag.load(Ordering::Acquire) {
                     break;
                 }
+                hasPendingRawFrame = false;
                 lastFrame = None;
                 drop(encoder);
                 drop(capturer);
@@ -621,10 +593,17 @@ fn runCaptureEncodeLoop(
                         consecutiveEncodeErrors = 0;
                         sentFirstFrame = false;
                         forceKeyframe.store(true, Ordering::Release);
+                        let (desktopLeft, desktopTop, desktopWidth, desktopHeight) =
+                            capturer.desktopRect();
                         let _ = eventTx.send(CaptureEvent::DisplayChanged {
                             width: encoder.width(),
                             height: encoder.height(),
+                            desktopLeft,
+                            desktopTop,
+                            desktopWidth,
+                            desktopHeight,
                         });
+                        continue;
                     }
                     Err(_) => {
                         if !stopFlag.load(Ordering::Acquire) {
@@ -635,6 +614,94 @@ fn runCaptureEncodeLoop(
                         }
                         break;
                     }
+                }
+            }
+        }
+
+        if stopFlag.load(Ordering::Acquire) {
+            break;
+        }
+
+        let wantKeyframe = forceKeyframe.load(Ordering::Acquire) || (!sentFirstFrame && hasPendingRawFrame);
+        if !hasPendingRawFrame && !wantKeyframe {
+            continue;
+        }
+        if !wantKeyframe {
+            // 发送队列仍有待发出帧或未到 minFrameInterval 时先跳过编码，等待下轮取最新的 raw 帧直接编轻量 P 帧，
+            // 避免盲睡阻塞光标采集，也避免在队列满后丢 P 帧引发关键帧风暴。
+            if pendingFrames.load(Ordering::Acquire) >= 1 {
+                continue;
+            }
+            if let Some(prevAt) = lastEncodeAt
+                && prevAt.elapsed() < minFrameInterval
+            {
+                continue;
+            }
+        }
+
+        let Some(cached) = lastFrame.as_ref() else {
+            continue;
+        };
+        if cached.width < encoder.width() || cached.height < encoder.height() {
+            continue;
+        }
+
+        let wasForceKeyframe = forceKeyframe.swap(false, Ordering::AcqRel);
+        let encodeKeyframe = wasForceKeyframe || !sentFirstFrame;
+        let capturedAt = if hasPendingRawFrame {
+            pendingCapturedAt
+        } else {
+            Instant::now()
+        };
+        let capturedSystemTime = SystemTime::now()
+            .checked_sub(capturedAt.elapsed())
+            .unwrap_or_else(SystemTime::now);
+        let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
+        let consumingPendingRaw = hasPendingRawFrame;
+        hasPendingRawFrame = false;
+
+        match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, encodeKeyframe) {
+            Ok(Some(encoded)) => {
+                consecutiveEncodeErrors = 0;
+                sentFirstFrame = true;
+                lastEncodeAt = Some(Instant::now());
+                let item = OutgoingVideoFrame {
+                    encoded,
+                    capturedAt,
+                    capturedSystemTime,
+                    width: encoder.width(),
+                    height: encoder.height(),
+                };
+                if !sendFrameLowLatency(
+                    &frameTx,
+                    &pendingFrames,
+                    item,
+                    &stopFlag,
+                    &forceKeyframe,
+                    encoder.as_mut(),
+                ) {
+                    break;
+                }
+            }
+            Ok(None) => {
+                lastEncodeAt = Some(Instant::now());
+                if encodeKeyframe {
+                    forceKeyframe.store(true, Ordering::Release);
+                }
+            }
+            Err(err) => {
+                consecutiveEncodeErrors += 1;
+                encoder.requestKeyframe();
+                forceKeyframe.store(true, Ordering::Release);
+                if consumingPendingRaw {
+                    hasPendingRawFrame = true;
+                }
+                if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
+                    let _ = eventTx.send(CaptureEvent::FatalError {
+                        code: "encode_failed".to_owned(),
+                        message: err,
+                    });
+                    break;
                 }
             }
         }
@@ -691,7 +758,7 @@ impl StatsAccumulator {
     }
 
     fn takeWindowIfDue(&mut self, now: Instant) -> Option<(f64, u64, f64, u64)> {
-        let elapsed = now.duration_since(self.windowStart);
+        let elapsed = now.saturating_duration_since(self.windowStart);
         if elapsed < statsReportInterval {
             return None;
         }
@@ -733,6 +800,15 @@ struct WorkerState {
     mediaInfo: Option<MediaRuntimeInfo>,
     verifiedRemoteFp: Option<String>,
     mediaPath: String,
+    clientRelayBytes: Option<u64>,
+    sessionMode: SessionMode,
+    controlAllowed: bool,
+    hostPausedControl: bool,
+    pendingPinChallenge: Option<PinChallengeSpec>,
+    pinVerified: bool,
+    pinChallengeSent: bool,
+    pinAuthStartedAt: Option<Instant>,
+    inputInjector: InputInjector,
     startedAt: Instant,
     everConnected: bool,
     hostConnectedReported: bool,
@@ -749,7 +825,67 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn canAcceptInput(&self) -> bool {
+        self.pinVerified
+            && self.session.isConnected()
+            && self.sessionMode == SessionMode::Control
+            && self.controlAllowed
+            && !self.hostPausedControl
+    }
+
+    fn ensureCapturePipelineStarted(&mut self) {
+        if !self.pinVerified || !self.session.isConnected() || self.pipeline.is_some() {
+            return;
+        }
+        match CapturePipeline::start(CapturePipelineConfig {
+            displayId: self.displayId.clone(),
+            maxFps: self.maxFps,
+            bitrateBps: self.bitrateBps,
+            cursorSeparated: Arc::clone(&self.cursorSeparated),
+        }) {
+            Ok(pipe) => {
+                self.pipeline = Some(pipe);
+            }
+            Err(err) => {
+                let _ = emitHost(&WorkerToHost::Error {
+                    code: "capture_thread_failed".to_owned(),
+                    message: err,
+                });
+                self.exitReason = Some("capture_thread_failed".to_owned());
+            }
+        }
+    }
+
+    fn maybeSendPinChallenge(&mut self) {
+        if self.pinVerified || self.pinChallengeSent {
+            return;
+        }
+        if !self.session.isConnected() || !self.session.isControlOpen() {
+            return;
+        }
+        let Some(spec) = self.pendingPinChallenge.as_ref() else {
+            return;
+        };
+        if self.pinAuthStartedAt.is_none() {
+            self.pinAuthStartedAt = Some(Instant::now());
+        }
+        let msg = ControlOutbound::PinChallenge {
+            challenge: spec.challenge.clone(),
+            saltHex: spec.saltHex.clone(),
+            iterations: spec.iterations,
+        };
+        if let Ok((sent, events)) = self.session.sendControl(&msg) {
+            if sent {
+                self.pinChallengeSent = true;
+            }
+            self.handleWebRtcEvents(events);
+        }
+    }
+
     fn maybeSendReadyAndConnected(&mut self) {
+        if !self.pinVerified {
+            return;
+        }
         let (Some(remoteFp), Some(info)) =
             (self.verifiedRemoteFp.as_ref(), self.mediaInfo.as_ref())
         else {
@@ -773,7 +909,9 @@ impl WorkerState {
 
         if self.session.isControlOpen() && !self.controlReadySent {
             let readyMsg = ControlOutbound::Ready {
-                mode: "viewOnly".to_owned(),
+                mode: self.sessionMode,
+                controlAllowed: self.controlAllowed,
+                hostPausedControl: self.hostPausedControl,
                 mediaPath: self.mediaPath.clone(),
                 hostFingerprint: self.session.hostFingerprint().to_owned(),
                 encoder: info.encoderName.clone(),
@@ -802,6 +940,16 @@ impl WorkerState {
                 break;
             }
             match ev {
+                WebRtcEvent::LocalCandidate(cand) => {
+                    if !emitHost(&WorkerToHost::Candidate {
+                        candidate: cand.candidate,
+                        sdpMid: cand.sdpMid,
+                        sdpMLineIndex: cand.sdpMLineIndex,
+                    }) {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                }
                 WebRtcEvent::Connected {
                     remoteFingerprint,
                     mediaPath,
@@ -815,29 +963,38 @@ impl WorkerState {
                         self.sleepGuard = Some(SleepInhibitGuard::acquire());
                     }
 
-                    // 严格在 DTLS 握手完成且远端指纹校验通过后才启动采集与编码线程！
-                    if self.pipeline.is_none() {
-                        match CapturePipeline::start(CapturePipelineConfig {
-                            displayId: self.displayId.clone(),
-                            maxFps: self.maxFps,
-                            bitrateBps: self.bitrateBps,
-                            cursorSeparated: Arc::clone(&self.cursorSeparated),
-                        }) {
-                            Ok(pipe) => {
-                                self.pipeline = Some(pipe);
-                            }
-                            Err(err) => {
-                                let _ = emitHost(&WorkerToHost::Error {
-                                    code: "capture_thread_failed".to_owned(),
-                                    message: err,
-                                });
-                                self.exitReason = Some("capture_thread_failed".to_owned());
-                                return;
-                            }
+                    // 严格在 DTLS 握手完成且远端指纹校验通过、且无人值守 PIN 已通过之后才启动采集与编码线程！
+                    if self.pinVerified {
+                        self.ensureCapturePipelineStarted();
+                        if self.exitReason.is_some() {
+                            return;
                         }
+                        self.maybeSendReadyAndConnected();
+                    } else {
+                        if self.pinAuthStartedAt.is_none() {
+                            self.pinAuthStartedAt = Some(Instant::now());
+                        }
+                        self.maybeSendPinChallenge();
                     }
-
-                    self.maybeSendReadyAndConnected();
+                }
+                WebRtcEvent::MediaPathChanged(newPath) => {
+                    self.mediaPath = newPath.clone();
+                    if self.hostConnectedReported
+                        && !emitHost(&WorkerToHost::MediaPathChanged {
+                            mediaPath: newPath.clone(),
+                        })
+                    {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                    if self.controlReadySent
+                        && self.session.isControlOpen()
+                        && let Ok((_, more)) = self
+                            .session
+                            .sendControl(&ControlOutbound::MediaPathChanged { mediaPath: newPath })
+                    {
+                        self.handleWebRtcEvents(more);
+                    }
                 }
                 WebRtcEvent::FingerprintMismatch { .. } => {
                     let _ = emitHost(&WorkerToHost::Error {
@@ -852,13 +1009,18 @@ impl WorkerState {
                         self.exitReason = Some("host_pipe_closed".to_owned());
                         return;
                     }
-                    self.maybeSendReadyAndConnected();
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
+                    if self.pinVerified {
+                        self.maybeSendReadyAndConnected();
+                        if let Some(pipe) = self.pipeline.as_ref() {
+                            pipe.requestKeyframe();
+                        }
+                    } else {
+                        self.maybeSendPinChallenge();
                     }
                 }
                 WebRtcEvent::ControlClosed => {
                     self.controlReadySent = false;
+                    self.inputInjector.releaseAll();
                 }
                 WebRtcEvent::ControlMessage(msg) => {
                     self.handleControlInbound(msg);
@@ -875,12 +1037,58 @@ impl WorkerState {
                     self.pendingCursor = None;
                     self.lastCursorStateAt = None;
                 }
-                WebRtcEvent::KeyframeRequested => {
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
+                WebRtcEvent::InputOpen | WebRtcEvent::PointerOpen => {}
+                WebRtcEvent::InputClosed | WebRtcEvent::PointerClosed => {
+                    self.inputInjector.releaseAll();
+                }
+                WebRtcEvent::InputMessage(msg) => {
+                    if self.canAcceptInput() {
+                        match msg {
+                            InputInbound::Key { code, pressed } => {
+                                self.inputInjector.injectKey(&code, pressed);
+                            }
+                            InputInbound::MouseButton {
+                                button,
+                                pressed,
+                                x,
+                                y,
+                            } => {
+                                self.inputInjector.injectMouseButton(button, pressed, x, y);
+                            }
+                            InputInbound::Wheel {
+                                deltaX,
+                                deltaY,
+                                x,
+                                y,
+                            } => {
+                                self.inputInjector.injectWheel(deltaX, deltaY, x, y);
+                            }
+                            InputInbound::Text { text } => {
+                                self.inputInjector.injectText(&text);
+                            }
+                            InputInbound::ReleaseAll => {
+                                self.inputInjector.releaseAll();
+                            }
+                        }
                     }
-                    if self.session.isControlOpen() {
-                        self.maybeSendReadyAndConnected();
+                }
+                WebRtcEvent::PointerMessage(msg) => {
+                    if self.canAcceptInput() {
+                        match msg {
+                            PointerInbound::Move { x, y } => {
+                                self.inputInjector.injectPointerMove(x, y);
+                            }
+                        }
+                    }
+                }
+                WebRtcEvent::KeyframeRequested => {
+                    if self.pinVerified {
+                        if let Some(pipe) = self.pipeline.as_ref() {
+                            pipe.requestKeyframe();
+                        }
+                        if self.session.isControlOpen() {
+                            self.maybeSendReadyAndConnected();
+                        }
                     }
                 }
                 WebRtcEvent::IceStateChanged(state) => match state {
@@ -889,6 +1097,7 @@ impl WorkerState {
                         self.mediaPath = self.session.mediaPath().to_owned();
                     }
                     IceConnectionState::Disconnected => {
+                        self.inputInjector.releaseAll();
                         if self.disconnectedSince.is_none() {
                             self.disconnectedSince = Some(Instant::now());
                         }
@@ -896,6 +1105,7 @@ impl WorkerState {
                     IceConnectionState::New | IceConnectionState::Checking => {}
                 },
                 WebRtcEvent::Closed => {
+                    self.inputInjector.releaseAll();
                     self.exitReason = Some("peer_closed".to_owned());
                     return;
                 }
@@ -912,9 +1122,13 @@ impl WorkerState {
                 if let Some(supported) = supportsAbsCaptureTime {
                     self.viewerSupportsAbsCaptureTime = supported;
                 }
-                self.maybeSendReadyAndConnected();
-                if let Some(pipe) = self.pipeline.as_ref() {
-                    pipe.requestKeyframe();
+                if self.pinVerified {
+                    self.maybeSendReadyAndConnected();
+                    if let Some(pipe) = self.pipeline.as_ref() {
+                        pipe.requestKeyframe();
+                    }
+                } else {
+                    self.maybeSendPinChallenge();
                 }
             }
             ControlInbound::Viewport {
@@ -927,14 +1141,62 @@ impl WorkerState {
                     self.viewportHeight = height;
                 }
             }
+            ControlInbound::PinProof { proof } => {
+                if !self.pinVerified
+                    && !emitHost(&WorkerToHost::PinProof { proof })
+                {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                }
+            }
+            ControlInbound::SetMode { mode } => {
+                if !self.pinVerified {
+                    return;
+                }
+                let nextMode = if mode == SessionMode::Control
+                    && self.controlAllowed
+                    && !self.hostPausedControl
+                {
+                    SessionMode::Control
+                } else {
+                    SessionMode::ViewOnly
+                };
+                if nextMode != SessionMode::Control {
+                    self.inputInjector.releaseAll();
+                }
+                self.sessionMode = nextMode;
+                if !emitHost(&WorkerToHost::ModeChanged {
+                    mode: nextMode,
+                    hostPausedControl: self.hostPausedControl,
+                }) {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                    return;
+                }
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) =
+                        self.session.sendControl(&ControlOutbound::ModeChanged {
+                            mode: nextMode,
+                            hostPausedControl: self.hostPausedControl,
+                            byHost: Some(false),
+                        })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
             ControlInbound::RequestKeyframe => {
-                if let Some(pipe) = self.pipeline.as_ref() {
+                if self.pinVerified
+                    && let Some(pipe) = self.pipeline.as_ref()
+                {
                     pipe.requestKeyframe();
                 }
             }
             ControlInbound::Ping { ts } => {
                 if let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Pong { ts }) {
                     self.handleWebRtcEvents(events);
+                }
+            }
+            ControlInbound::ClientStats { relayBytes } => {
+                if let Some(bytes) = relayBytes {
+                    self.clientRelayBytes = Some(bytes);
                 }
             }
             ControlInbound::Disconnect { reason } => {
@@ -1016,6 +1278,118 @@ impl WorkerState {
                     self.exitReason = Some(code.to_owned());
                 }
             },
+            HostToWorker::SetRelaySource { source } => {
+                let events = self.session.setRelaySource(source);
+                self.handleWebRtcEvents(events);
+            }
+            HostToWorker::RefreshIceServers { iceServers } => {
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) = self
+                        .session
+                        .sendControl(&ControlOutbound::IceServersRefresh { iceServers })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
+            HostToWorker::PinAuthResult {
+                ok,
+                mode,
+                controlAllowed,
+                message,
+                nextChallenge,
+                retryAfterSecs,
+                remainingAttempts,
+                closeSession,
+            } => {
+                if ok {
+                    self.pinVerified = true;
+                    self.pinAuthStartedAt = None;
+                    self.controlAllowed = controlAllowed;
+                    self.sessionMode = if controlAllowed && !self.hostPausedControl {
+                        mode
+                    } else {
+                        SessionMode::ViewOnly
+                    };
+                    if self.session.isControlOpen()
+                        && let Ok((_, events)) =
+                            self.session.sendControl(&ControlOutbound::PinResult {
+                                ok: true,
+                                mode: self.sessionMode,
+                                controlAllowed: self.controlAllowed,
+                                message,
+                                nextChallenge: None,
+                                retryAfterSecs: None,
+                                remainingAttempts: None,
+                            })
+                    {
+                        self.handleWebRtcEvents(events);
+                    }
+                    self.ensureCapturePipelineStarted();
+                } else {
+                    if let (Some(next), Some(spec)) =
+                        (nextChallenge.as_ref(), self.pendingPinChallenge.as_mut())
+                    {
+                        spec.challenge = next.clone();
+                    }
+                    if self.session.isControlOpen()
+                        && let Ok((_, events)) =
+                            self.session.sendControl(&ControlOutbound::PinResult {
+                                ok: false,
+                                mode: SessionMode::ViewOnly,
+                                controlAllowed: false,
+                                message,
+                                nextChallenge,
+                                retryAfterSecs,
+                                remainingAttempts,
+                            })
+                    {
+                        self.handleWebRtcEvents(events);
+                    }
+                    if closeSession {
+                        self.notifyPeerDisconnect = true;
+                        self.exitReason = Some(if retryAfterSecs.is_some() {
+                            "pin_locked".to_owned()
+                        } else {
+                            "pin_rejected".to_owned()
+                        });
+                    }
+                }
+            }
+            HostToWorker::SetMode {
+                mode,
+                hostPausedControl,
+            } => {
+                self.hostPausedControl = hostPausedControl;
+                if !hostPausedControl && mode == SessionMode::Control {
+                    self.controlAllowed = true;
+                }
+                let nextMode = if self.pinVerified && self.controlAllowed && !self.hostPausedControl {
+                    mode
+                } else {
+                    SessionMode::ViewOnly
+                };
+                if nextMode != SessionMode::Control {
+                    self.inputInjector.releaseAll();
+                }
+                self.sessionMode = nextMode;
+                if !emitHost(&WorkerToHost::ModeChanged {
+                    mode: nextMode,
+                    hostPausedControl: self.hostPausedControl,
+                }) {
+                    self.exitReason = Some("host_pipe_closed".to_owned());
+                    return;
+                }
+                if self.session.isControlOpen()
+                    && let Ok((_, events)) =
+                        self.session.sendControl(&ControlOutbound::ModeChanged {
+                            mode: nextMode,
+                            hostPausedControl: self.hostPausedControl,
+                            byHost: Some(true),
+                        })
+                {
+                    self.handleWebRtcEvents(events);
+                }
+            }
             HostToWorker::RequestKeyframe => {
                 if let Some(pipe) = self.pipeline.as_ref() {
                     pipe.requestKeyframe();
@@ -1054,7 +1428,17 @@ impl WorkerState {
                     captureBackend,
                     width,
                     height,
+                    desktopLeft,
+                    desktopTop,
+                    desktopWidth,
+                    desktopHeight,
                 } => {
+                    self.inputInjector.setDisplayRect(DisplayRect {
+                        left: desktopLeft,
+                        top: desktopTop,
+                        width: desktopWidth,
+                        height: desktopHeight,
+                    });
                     self.mediaInfo = Some(MediaRuntimeInfo {
                         encoderName,
                         hardwareEncode,
@@ -1064,7 +1448,20 @@ impl WorkerState {
                     });
                     self.maybeSendReadyAndConnected();
                 }
-                CaptureEvent::DisplayChanged { width, height } => {
+                CaptureEvent::DisplayChanged {
+                    width,
+                    height,
+                    desktopLeft,
+                    desktopTop,
+                    desktopWidth,
+                    desktopHeight,
+                } => {
+                    self.inputInjector.setDisplayRect(DisplayRect {
+                        left: desktopLeft,
+                        top: desktopTop,
+                        width: desktopWidth,
+                        height: desktopHeight,
+                    });
                     if let Some(info) = self.mediaInfo.as_mut() {
                         info.width = width;
                         info.height = height;
@@ -1110,7 +1507,7 @@ impl WorkerState {
         }
         if self
             .lastCursorStateAt
-            .is_some_and(|prev| now.duration_since(prev) < cursorStateThrottleInterval)
+            .is_some_and(|prev| now.saturating_duration_since(prev) < cursorStateThrottleInterval)
         {
             return false;
         }
@@ -1180,8 +1577,7 @@ impl WorkerState {
         let second = self
             .pipeline
             .as_ref()
-            .and_then(|p| p.frameRx.as_ref())
-            .and_then(|rx| rx.try_recv().ok());
+            .and_then(CapturePipeline::tryRecvFrame);
 
         match second {
             Some(newer) if newer.encoded.isKeyframe && !first.encoded.isKeyframe => {
@@ -1251,6 +1647,7 @@ impl WorkerState {
             height,
             framesSent,
             absCaptureTimeEnabled: self.session.absCaptureTimeNegotiated(),
+            relayBytes: self.clientRelayBytes,
         }) {
             self.exitReason = Some("host_pipe_closed".to_owned());
             return;
@@ -1269,6 +1666,8 @@ impl WorkerState {
     }
 
     fn finishAndCleanup(mut self) {
+        self.inputInjector.releaseAll();
+
         let reason = self
             .exitReason
             .take()
@@ -1284,7 +1683,7 @@ impl WorkerState {
         if let Some(mut pipe) = self.pipeline.take() {
             pipe.shutdown();
         }
-        drop(self.sleepGuard.take());
+        let _ = self.sleepGuard.take();
 
         let _ = emitHost(&WorkerToHost::Closed { reason });
     }
@@ -1310,6 +1709,11 @@ pub fn runSessionWorker() -> i32 {
         viewportHeight,
         maxFps,
         bitrateBps,
+        fixedUdpPort,
+        stunServers,
+        initialMode,
+        controlAllowed,
+        pinChallenge,
     ) = match firstCmd {
         HostToWorker::Init {
             sessionId: _,
@@ -1322,6 +1726,11 @@ pub fn runSessionWorker() -> i32 {
             viewportHeight,
             maxFps,
             bitrateBps,
+            fixedUdpPort,
+            stunServers,
+            initialMode,
+            controlAllowed,
+            pinChallenge,
         } => (
             hostCertDerBase64,
             hostKeyDerBase64,
@@ -1332,6 +1741,11 @@ pub fn runSessionWorker() -> i32 {
             viewportHeight,
             maxFps,
             bitrateBps,
+            fixedUdpPort,
+            stunServers,
+            initialMode,
+            controlAllowed,
+            pinChallenge,
         ),
         HostToWorker::Stop { reason } => {
             let _ = emitHost(&WorkerToHost::Closed { reason });
@@ -1394,7 +1808,13 @@ pub fn runSessionWorker() -> i32 {
     // Base64 私钥字符串解码后立即释放清零。
     drop(hostKeyDerBase64);
 
-    let mut session = match WebRtcSession::new(hostCertDer, hostKeyDer, &expectedViewerNorm) {
+    let mut session = match WebRtcSession::new(
+        hostCertDer,
+        hostKeyDer,
+        &expectedViewerNorm,
+        fixedUdpPort,
+        stunServers,
+    ) {
         Ok(s) => s,
         Err(err) => {
             emitInitErrorAndClose("webrtc_init_failed", err);
@@ -1426,6 +1846,12 @@ pub fn runSessionWorker() -> i32 {
         }
     }
 
+    let pinRequired = pinChallenge.is_some();
+    let effectiveInitialMode = if controlAllowed {
+        initialMode
+    } else {
+        SessionMode::ViewOnly
+    };
     let startedAt = Instant::now();
     let mut state = WorkerState {
         session,
@@ -1439,6 +1865,20 @@ pub fn runSessionWorker() -> i32 {
         mediaInfo: None,
         verifiedRemoteFp: None,
         mediaPath: "lan".to_owned(),
+        clientRelayBytes: None,
+        sessionMode: effectiveInitialMode,
+        controlAllowed,
+        hostPausedControl: false,
+        pendingPinChallenge: pinChallenge,
+        pinVerified: !pinRequired,
+        pinChallengeSent: false,
+        pinAuthStartedAt: None,
+        inputInjector: InputInjector::new(DisplayRect {
+            left: 0,
+            top: 0,
+            width: viewportWidth.max(1),
+            height: viewportHeight.max(1),
+        }),
         startedAt,
         everConnected: false,
         hostConnectedReported: false,
@@ -1494,7 +1934,8 @@ pub fn runSessionWorker() -> i32 {
             break;
         }
 
-        // 3. 接收 UDP 包并驱动 str0m。
+        // 3. 推进 STUN 探测发送，接收 UDP 包并驱动 str0m。
+        state.session.pollStun(Instant::now());
         match state.session.pollUdp() {
             Ok((count, events)) => {
                 if count > 0 || !events.is_empty() {
@@ -1519,8 +1960,7 @@ pub fn runSessionWorker() -> i32 {
         let readyFrame = state
             .pipeline
             .as_ref()
-            .and_then(|p| p.frameRx.as_ref())
-            .and_then(|rx| rx.try_recv().ok());
+            .and_then(CapturePipeline::tryRecvFrame);
         if let Some(frame) = readyFrame {
             didWork = true;
             state.sendFrameBatch(frame);
@@ -1556,7 +1996,7 @@ pub fn runSessionWorker() -> i32 {
         }
         if !state.everConnected
             && !state.session.isConnected()
-            && now.duration_since(state.startedAt) >= initialConnectTimeout
+            && now.saturating_duration_since(state.startedAt) >= initialConnectTimeout
         {
             let _ = emitHost(&WorkerToHost::Error {
                 code: "connect_timeout".to_owned(),
@@ -1565,8 +2005,26 @@ pub fn runSessionWorker() -> i32 {
             state.exitReason = Some("connect_timeout".to_owned());
             break;
         }
+        if !state.pinVerified
+            && let Some(pinAt) = state.pinAuthStartedAt
+            && now.saturating_duration_since(pinAt) >= pinAuthTimeout
+        {
+            if state.session.isControlOpen() {
+                let _ = state.session.sendControl(&ControlOutbound::Error {
+                    code: "pin_auth_timeout".to_owned(),
+                    message: "无人值守密码验证超时，会话已断开".to_owned(),
+                });
+            }
+            let _ = emitHost(&WorkerToHost::Error {
+                code: "pin_auth_timeout".to_owned(),
+                message: "无人值守密码验证超时".to_owned(),
+            });
+            state.notifyPeerDisconnect = true;
+            state.exitReason = Some("pin_auth_timeout".to_owned());
+            break;
+        }
         if let Some(since) = state.disconnectedSince
-            && now.duration_since(since) >= disconnectedGraceTimeout
+            && now.saturating_duration_since(since) >= disconnectedGraceTimeout
         {
             state.exitReason = Some("ice_disconnected_timeout".to_owned());
             break;
@@ -1590,8 +2048,8 @@ pub fn runSessionWorker() -> i32 {
                 .min(cap);
 
             if !wait.is_zero() {
-                if let Some(rx) = state.pipeline.as_ref().and_then(|p| p.frameRx.as_ref()) {
-                    if let Ok(frame) = rx.recv_timeout(wait) {
+                if let Some(pipe) = state.pipeline.as_ref() {
+                    if let Some(frame) = pipe.recvFrameTimeout(wait) {
                         state.sendFrameBatch(frame);
                     }
                 } else {
