@@ -359,6 +359,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "audioGenerationNode",
             "audioNode",
             "director3dNode",
+            "fileNode",
             "frameAnalysisNode",
             "imageGenerationNode",
             "imageNode",

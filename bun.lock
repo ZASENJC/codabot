@@ -533,6 +533,26 @@
         "vue": "^3.5.42",
       },
     },
+    "packages/nodes/fileNode": {
+      "name": "@coda/node-file",
+      "version": "0.0.1",
+      "dependencies": {
+        "@tabler/icons-vue": "^3.46.0",
+      },
+      "devDependencies": {
+        "@coda/contracts": "workspace:*",
+        "@coda/nodes-scaffold": "workspace:*",
+        "sass": "^1.104.0",
+        "typescript": "~6.0.3",
+        "vite": "^8.2.4",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@vue-flow/core": "^1.48.2",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
     "packages/nodes/frameAnalysisNode": {
       "name": "@coda/node-frame-analysis",
       "version": "0.0.1",
@@ -968,6 +988,8 @@
     "@coda/node-audio-generation": ["@coda/node-audio-generation@workspace:packages/nodes/audioGenerationNode"],
 
     "@coda/node-director3d": ["@coda/node-director3d@workspace:packages/nodes/director3dNode"],
+
+    "@coda/node-file": ["@coda/node-file@workspace:packages/nodes/fileNode"],
 
     "@coda/node-frame-analysis": ["@coda/node-frame-analysis@workspace:packages/nodes/frameAnalysisNode"],
 
@@ -2378,6 +2400,8 @@
     "@coda/node-audio-generation/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/node-director3d/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@coda/node-file/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/node-frame-analysis/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

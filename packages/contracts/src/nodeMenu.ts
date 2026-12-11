@@ -69,11 +69,12 @@ export function resolveNodeMenu(saved: NodeMenuItem[], nodes: { type: string; la
     "remote-imageNode": 1,
     "remote-videoNode": 2,
     "remote-audioNode": 3,
-    "remote-audioGenerationNode": 4,
-    "remote-imageGenerationNode": 5,
-    "remote-videoGenerationNode": 6,
+    "remote-fileNode": 4,
+    "remote-audioGenerationNode": 5,
+    "remote-imageGenerationNode": 6,
+    "remote-videoGenerationNode": 7,
   };
-  for (const node of [...nodes].sort((left, right) => (order[left.type] ?? 7) - (order[right.type] ?? 7) || left.type.localeCompare(right.type))) {
+  for (const node of [...nodes].sort((left, right) => (order[left.type] ?? 8) - (order[right.type] ?? 8) || left.type.localeCompare(right.type))) {
     if (existing.has(node.type)) continue;
     existing.add(node.type);
     items.push({ id: `node:${node.type}`, type: node.type, label: node.label, hidden: false });

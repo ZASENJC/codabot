@@ -700,7 +700,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
 
 export type BuiltinPluginKind = "tool" | "node" | "ext" | "skill" | "agent";
 export const builtinNodePlugins = [
-  "audioGenerationNode", "audioNode", "director3dNode", "frameAnalysisNode",
+  "audioGenerationNode", "audioNode", "director3dNode", "fileNode", "frameAnalysisNode",
   "imageGenerationNode", "imageNode", "textNode", "videoGenerationNode", "videoNode",
 ] as const;
 export const builtinExtPlugins = [

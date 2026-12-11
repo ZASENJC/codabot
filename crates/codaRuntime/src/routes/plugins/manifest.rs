@@ -21,6 +21,7 @@ pub(super) const staticBuiltinNodes: &[&str] = &[
     "audioGenerationNode",
     "audioNode",
     "director3dNode",
+    "fileNode",
     "frameAnalysisNode",
     "imageGenerationNode",
     "imageNode",

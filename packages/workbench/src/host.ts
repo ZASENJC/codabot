@@ -34,7 +34,7 @@ export type WorkbenchLibraryItem = {
 // 工作区文件接口（宿主 lib/workspaceFiles.ts）：不传目录时读取当前工程，传入 ref 或 getter 时每次取最新值。
 export type WorkspaceFiles = {
   list(path?: string, signal?: AbortSignal): Promise<{ directory: string; empty: boolean; entries: WorkspaceEntry[] }>;
-  stat(path: string, signal?: AbortSignal): Promise<{ size: number }>;
+  stat(path: string, signal?: AbortSignal): Promise<{ size: number; modifiedAt?: number }>;
   read(path: string): Promise<ArrayBuffer>;
   importImage(url: string): Promise<{ path: string; mimeType: string }>;
   // 把系统拖放进来的本机文件（绝对路径）由本机服务直接复制到工程内 target（同扩展名、不存在、父目录已建），只在本机桌面页面可用。
