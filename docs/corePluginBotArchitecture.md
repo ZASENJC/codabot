@@ -39,7 +39,7 @@ flowchart TB
 | 工具装配 | 汇聚原生内置工具与自定义 v2 插件，Bot 再应用绑定与审查 | `crates/codaRuntime` 的 `registry/tools.rs`、`builtinTools/` 与 `plugins/`（`PluginRuntime` 自定义 v2） | 手机本机工具目录为空；连接电脑时代理至桌面 |
 | 扩展能力 | 内置原生工具、自定义工具插件、画布节点、团队各自实现业务 | `codaRuntime::builtinTools`、`data/toolsV2`、`packages/nodes`、`packages/teams` | 手机本机不加载插件 |
 
-`packages/bot` 不访问磁盘或网络，模型循环由宿主中的共享运行时执行。本仓库没有独立的 `packages/kernel`，内核能力在 NoHumanCode 仓库实现。文档编辑器与预览器属于前端扩展，由 Work 页面加载，详见下方插件接入表。
+`packages/bot` 不访问磁盘或网络，模型循环由宿主中的共享运行时执行。本仓库没有独立的 `packages/kernel`，内核能力在 codacli 仓库实现。文档编辑器与预览器属于前端扩展，由 Work 页面加载，详见下方插件接入表。
 
 ## 配套关系
 

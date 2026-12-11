@@ -7,7 +7,7 @@
 Coda 是一个产品系列，以 **Coda Bot** 为主体，连接系列内的所有产品。
 
 - **Coda Harness**、**Coda for Work**、**Coda for Science** 都有两种安装形态：独立桌面 App，或作为模块包装进 Coda Bot（D8）。Coda Harness 另有终端 CLI 形态。
-- **codacli** 是系列共用的 Agent 内核，不再单列为产品（D12）。内核名保留 codacli，仓库仍是 NoHumanCode；它的终端程序就是 Coda Harness 的 CLI 形态。
+- **codacli** 是系列共用的 Agent 内核，不再单列为产品（D12）。内核与仓库都叫 codacli（仓库原名 NoHumanCode，2026-12-11 改名）；它的终端程序就是 Coda Harness 的 CLI 形态。
 - 客户端的后端与内核尽量用原生 Rust 实现（D13，见 3.3）。
 
 | 产品 | 产品 ID | 定位 | 平台与形态 | 关闭／删除 |
@@ -39,7 +39,7 @@ flowchart TB
   appHarness["Coda Harness App"]
   appWork["Coda for Work App"]
   appScience["Coda for Science App"]
-  cli["Harness CLI 形态<br/>codacli 终端程序（NoHumanCode）"]
+  cli["Harness CLI 形态<br/>codacli 终端程序"]
 
   bot --> shared
   bot --> backends
@@ -112,7 +112,7 @@ flowchart TB
 
 ### 4.2 codacli 内核
 
-- **仓库**：[Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode)（D1），内核名 codacli。原先的产品名 Coda CLI 不再使用，终端程序归入 Coda Harness（D12）。以下按该仓库 2026-11-18 的项目地图整理：
+- **仓库**：[Waitforw1nd/codacli](https://github.com/Waitforw1nd/codacli)（D1，原名 NoHumanCode），内核名 codacli。原先的产品名 Coda CLI 不再使用，终端程序归入 Coda Harness（D12）。以下按该仓库 2026-11-18 的项目地图整理：
   - Rust 2024，主包与二进制都叫 `coda`，共享协议包是 `coda-protocol`。
   - 底座是 `Engine`（工具循环与调度）和 `Store`（SQLite）。
   - 有两条执行链：进程内 CLI（`coda init`、`coda chat`、`coda ask`），以及本机 HTTP/SSE 宿主（`coda serve`）。
@@ -188,18 +188,18 @@ flowchart TB
 | Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime,codaBundler}`、`crates/codaRemoteDesktop`（宿主机桌面远控，仅 `product-bot` 档链接） | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
 | Coda Bot 本体与扩展 | `packages/{bot,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、自定义工具插件、团队、技能、插件宿主契约（内置工具后端在 `crates/codaRuntime/src/builtinTools/`） |
 | Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
-| Coda Harness | `packages/harness`（前端包，含 `src/remote/` 远程侧边栏、`src/acp/` 外部 ACP 内核与 `src/cc/` 远程 Claude Code 界面）、`crates/codaHarness`（后端：`harnessSpec`、目录校验、`remote/` 远程 VPS 中枢与 `acp/` 外部 ACP 中枢（`agy` / `dsh`），`assets/dsh/` 内嵌「Coda 模型路由」插件）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/harnessRemote/`（`/api/harness/remote/*`，仅 `harness` feature）、`crates/codaRuntime/src/routes/harnessAcp/`（`/api/harness/acp/*` 共 17 条严格本机路由，仅 `harness` feature）、`routes/harnessGit.rs`（`/api/harness/git/*`）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts` |
+| Coda Harness | `packages/harness`（前端包，含 `src/remote/` 远程侧边栏、`src/acp/` 外部 ACP 内核与 `src/cc/` 远程 Claude Code 界面）、`crates/codaHarness`（后端：`harnessSpec`、目录校验、`remote/` 远程 VPS 中枢与 `acp/` 外部 ACP 中枢（`agy` / `dsh`），`assets/dsh/` 内嵌「Coda 模型路由」插件）；CLI 形态在 codacli 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/harnessRemote/`（`/api/harness/remote/*`，仅 `harness` feature）、`crates/codaRuntime/src/routes/harnessAcp/`（`/api/harness/acp/*` 共 17 条严格本机路由，仅 `harness` feature）、`routes/harnessGit.rs`（`/api/harness/git/*`）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts` |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | Coda News | `packages/news`（前端包）、`crates/codaNews`（本机引擎）、`apps/news`（CF Worker 公开只读聚合） | 宿主侧常驻接入：`lib/news*.ts`、`components/news/newsDrawerHost.vue`、`components/bot/newsMark.vue`、`crates/codaRuntime/src/routes/news/`（17 条 `/api/news/*` 与只读 `agentPulse`）、`packages/contracts/src/news.ts` |
-| codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
+| codacli 内核 | [Waitforw1nd/codacli](https://github.com/Waitforw1nd/codacli) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,tokens}` | 契约、文件、模型与媒体协议、通用身份与 OIDC、多语言与设计 Token |
 | 系列共用服务端 | `apps/{lite,relay,site,telemetry,feedback,news}` | 不属于任何单一产品（`apps/news` 为公开只读科技/AI 聚合服务） |
 
-新增代码先按上表判断归属。跨产品共用的放进“系列共用基础”或宿主，不放进某个模块包。内核能力在 NoHumanCode 仓库实现，本仓库只写适配，不在两处各写一份。新增后端按 3.3 优先写在 Rust。
+新增代码先按上表判断归属。跨产品共用的放进“系列共用基础”或宿主，不放进某个模块包。内核能力在 codacli 仓库实现，本仓库只写适配，不在两处各写一份。新增后端按 3.3 优先写在 Rust。
 
 ## 6. 命名与标识
 
-- **显示名**：产品全称为 Coda Bot、Coda Harness、Coda for Work、Coda for Science、Coda News；一级入口文案为 Coda、Work、Harness、Science、News（品牌名不翻译）。内核名为 codacli，终端命令沿用 NoHumanCode 的 `coda`。
+- **显示名**：产品全称为 Coda Bot、Coda Harness、Coda for Work、Coda for Science、Coda News；一级入口文案为 Coda、Work、Harness、Science、News（品牌名不翻译）。内核名为 codacli，终端命令沿用 codacli 的 `coda`。
 - **产品 ID**：`bot`、`harness`、`work`、`science`、`news`。新代码、设置键、路由与签名 `kind` 都用这组 ID（`news` 在 N1 为桌面内置模块，N2 补齐签名包 `kind: "news"`）。`cli` 不再是产品 ID（D12），只作终端程序发布产物的签名 `kind`（7.5）。旧内核设置 `"pi" | "codacli"` 只作读写兼容。Work 前端标识沿用 `@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`，路由已重构为 `/work`（首页）、`/workbench`（画布工作台）与 `/workspace`（协作空间），详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §2.1。
 - **旧标识兼容**：以下旧标识只作兼容读取，新代码不再使用：
 
@@ -336,7 +336,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 | 编号 | 问题 | 决定 | 落实位置 |
 | --- | --- | --- | --- |
-| D1 | codacli 仓库 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode)。内核只在该仓库实现，本仓库的 `crates/codaKernel` 改作适配层 | 4.2、第 5 节 |
+| D1 | codacli 仓库 | [Waitforw1nd/codacli](https://github.com/Waitforw1nd/codacli)（2026-12-11 由 NoHumanCode 改名）。内核只在该仓库实现，本仓库的 `crates/codaKernel` 改作适配层 | 4.2、第 5 节 |
 | D2 | 接入形态 | 深度融合，接替 pi 的位置：进程内链接，模型路由、工具审查、会话存储与身份由宿主负责（具体为本文建议） | 4.2、7.3 |
 | D3 | 会话格式 | 替换版本兼容旧 pi 会话，并提供一键转换 | 7.3 |
 | D4 | CLI 一级入口 | 没有。codacli 在 Coda Bot 里是底层内核；终端程序在终端直接调用（D12 后归入 Harness） | 第 1 节、3.1、4.2 |

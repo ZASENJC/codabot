@@ -1,8 +1,8 @@
 # coda-kernel
 
-Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主（`crates/codaRuntime`）负责模型选择、权限、存储与回合事件流。
+Tauri 主进程通过本 crate 链接 codacli 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主（`crates/codaRuntime`）负责模型选择、权限、存储与回合事件流。
 
-当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得，固定于 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`：上游 s6 集成线 `d8227c60`，加上嵌入线的 5 个提交（回合输入队列、逐请求工具声明、生成预检前的压缩决策、中止持久化与工具参数校验），再加上 `coda::media` 媒体引擎导出和 codaKernel/1.1 媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)仍是旧线 `b64bbbcc`，合并后，将两个依赖一起改回 `Waitforw1nd/NoHumanCode` 并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。
+当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得，固定于 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`：上游 s6 集成线 `d8227c60`，加上嵌入线的 5 个提交（回合输入队列、逐请求工具声明、生成预检前的压缩决策、中止持久化与工具参数校验），再加上 `coda::media` 媒体引擎导出和 codaKernel/1.1 媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/codacli/pull/1)仍是旧线 `b64bbbcc`，合并后，将两个依赖一起改回 `Waitforw1nd/codacli`（原名 NoHumanCode）并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。
 
 ## 媒体引用块（codaKernel/1.1）
 

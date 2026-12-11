@@ -22,7 +22,7 @@ flowchart TB
   end
   web["统一前端 Vue 3<br/>apps/desktop/web"]
   workbench["Work 工作台签名包<br/>packages/workbench"]
-  kernelRepo["codacli 内核<br/>NoHumanCode（git 依赖）"]
+  kernelRepo["codacli 内核<br/>codacli 仓库（git 依赖）"]
 
   subgraph cloud["本仓云端与边缘服务"]
     lite["线上 Web 后端<br/>web.codabot.app<br/>apps/lite"]
@@ -97,7 +97,7 @@ flowchart BT
   remoteDesktop["coda-remote-desktop<br/>桌面远控媒体进程"]
   runtime["coda-runtime<br/>回合 · 工具 · 路由 · MCP"]
   shell["coda-desktop<br/>Tauri 外壳"]
-  nhc["NoHumanCode<br/>coda + coda-protocol"]
+  nhc["codacli<br/>coda + coda-protocol"]
 
   core -. model feature .-> contracts
   host --> contracts
@@ -134,7 +134,7 @@ flowchart BT
   shell -. product-bot .-> remoteDesktop
 ```
 
-`coda-kernel` 依赖 `https://github.com/ZASENJC/NoHumanCode` 固定提交 `c4110f14`（fork 的嵌入内核分支，上游合并后改回 `Waitforw1nd/NoHumanCode`）。
+`coda-kernel` 依赖 `https://github.com/ZASENJC/NoHumanCode` 固定提交 `c4110f14`（fork 的嵌入内核分支，上游合并后改回 `Waitforw1nd/codacli`）。
 
 ### 3.2 各 crate
 

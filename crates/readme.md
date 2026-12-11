@@ -10,7 +10,7 @@
 | `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言契约生成类型（`generated.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
 | `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |
-| `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `NoHumanCode`（`codacli`）引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
+| `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `codacli` 引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
 | `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）自定义 v2 工具插件沙箱，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
 | `codaWork/` | `coda-work` | `coda-contracts`、`coda-core`（构建期 `[build-dependencies]` 依赖 `coda-bundler`） | Coda for Work 专属后端（`workbench` 模块规格、最近工程列表、离线协作空间 SQLite FTS5、CF 一键部署器、Secret Scanner、钥匙串凭据、`.codaWorkspace.zip` 便携归档与 35 个协作空间工具，由 `coda-runtime` `work` feature 可选链接） | [codaWork/readme.md](./codaWork/readme.md) |
 | `codaHarness/` | `coda-harness` | `coda-core` | Coda Harness 专属后端（`harness` 模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢与工作树镜像同步引擎、外部 ACP 内核中枢 `acp/`（`agy` 与本机 `dsh`）与内嵌 `dsh` 插件「Coda 模型路由」，由 `coda-runtime` `harness` feature 可选链接）；子目录 `agent/` 是独立 workspace 成员 `coda-harness-agent`（可选远端助手，不依赖 `coda-harness`） | [codaHarness/readme.md](./codaHarness/readme.md) |
