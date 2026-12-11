@@ -19,7 +19,7 @@
           :ref="el => setChatRef(bot.file, el)"
           v-show="!showCreate && bot.file === current"
           :bot="bot"
-          :active="appMode === 'bot' && !showCreate && bot.file === current"
+          :active="codaPane.isVisible() && !showCreate && bot.file === current"
           @open="select"
           @detail="showDetail" />
         <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @avatar="avatarBot = $event" @timers="timerBot = $event" @close="detailBot = undefined" />
@@ -123,6 +123,7 @@ import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { appMode, pendingBotFile, pendingBotNewsDraft, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
+import { paneContext } from "@/lib/paneContext";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/components/relayDialog.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
@@ -168,6 +169,8 @@ function enterLite() {
   requireLogin();
 }
 const root = ref<HTMLElement>();
+// Coda 页在屏上（分屏时非活动分区也算）：对话渲染、已读与轮询按它；聚焦与交接待办仍只认活动分区（appMode）。
+const codaPane = paneContext("bot");
 const creating = creatingBot;
 const showCreate = computed(() => creating.value || !bots.value.length);
 
@@ -181,7 +184,7 @@ watch(current, file => {
   try { if (file) localStorage.setItem(currentKey, file); } catch { /* 只在本次会话生效 */ }
 });
 watch(
-  () => (appMode.value === "bot" && !showCreate.value ? current.value : undefined),
+  () => (codaPane.isVisible() && !showCreate.value ? current.value : undefined),
   file => setActiveBot(file),
   { immediate: true },
 );
@@ -517,7 +520,7 @@ void load();
 const pollInterval = 4000;
 let polling = false;
 const poll = setInterval(() => {
-  if (!directory.value || loading.value || polling || appMode.value !== "bot" || document.visibilityState !== "visible") return;
+  if (!directory.value || loading.value || polling || !codaPane.isVisible() || document.visibilityState !== "visible") return;
   polling = true;
   void loadBots().catch(() => {}).finally(() => { polling = false; });
 }, pollInterval);
@@ -549,7 +552,9 @@ onBeforeUnmount(() => clearInterval(poll));
     transition: none;
   }
 
-  @media (max-width: 760px) { --heroSize: 90px; }
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）；:where 不增加优先级，单屏层叠不变。
+  @media (max-width: 760px) { :where(:root:not(.moduleSplit)) & { --heroSize: 90px; } }
+  @container codaPane (max-width: 760px) { --heroSize: 90px; }
 
   .dragStrip {
     position: absolute;

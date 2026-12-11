@@ -276,7 +276,17 @@ function revealActive(element: Element) {
     }
   }
 
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）。
   @media (max-width: 760px) {
+    :where(:root:not(.moduleSplit)) & {
+      --sidePad: 68px;
+
+      .dockScroll { padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace20) var(--sidePad); }
+      .dockTrack { gap: var(--uiSpace8); }
+    }
+  }
+
+  @container codaPane (max-width: 760px) {
     --sidePad: 68px;
 
     .dockScroll { padding: var(--uiSpace24) var(--uiSpace12) var(--uiSpace20) var(--sidePad); }
@@ -322,6 +332,10 @@ html.keyboardOpen .botDock { display: none; }
 }
 
 @media (max-width: 760px) {
+  :where(:root:not(.moduleSplit)) .botDock .folderMembers > li { --memberGap: var(--uiSpace8); }
+}
+
+@container codaPane (max-width: 760px) {
   .botDock .folderMembers > li { --memberGap: var(--uiSpace8); }
 }
 

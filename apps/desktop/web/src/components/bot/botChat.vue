@@ -543,7 +543,12 @@ defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt });
   padding-inline-end: var(--chatRightReserve, 0px);
   transition: padding-inline-end var(--uiDurationSlow) var(--uiEaseOutExpo);
 
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）。
   @media (max-width: 960px) {
+    :where(:root:not(.moduleSplit)) & { padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px)); }
+  }
+
+  @container codaPane (max-width: 960px) {
     padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));
   }
 
@@ -564,6 +569,10 @@ defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt });
       &::-webkit-scrollbar { display: none; }
 
       @media (max-width: 1080px) {
+        :where(:root:not(.moduleSplit)) & { padding-top: calc(var(--uiSpace16) + 40px + var(--uiSpace8)); }
+      }
+
+      @container codaPane (max-width: 1080px) {
         padding-top: calc(var(--uiSpace16) + 40px + var(--uiSpace8));
       }
     }

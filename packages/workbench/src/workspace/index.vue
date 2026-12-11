@@ -169,7 +169,7 @@
     <floatingAgent v-if="hostCapabilities.agent && !isGuidePreview" ref="agentPanel" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <!-- 与首页一致的用户/设置入口：自身固定锚定在视口左下角；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
-    <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
+    <settings v-if="workVisible" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="brand">
@@ -208,7 +208,7 @@ import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 
 const {
-  appMode, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
+  appMode, pane, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
   hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
   components: { qrCode, userMenu, settings },
 } = useHost();
@@ -280,7 +280,9 @@ function openSettingsPanel(panel?: string) {
   settingsVisible.value = true;
 }
 // 工作台在 Coda 时隐藏保留，这时由前台页打开设置或新建；切离 Work 时关闭本页设置弹窗。
-watch(appMode, mode => { if (mode !== "work") settingsVisible.value = false; });
+// 分屏时 Work 仍在某个分区里就算在屏上（不论是否活动分区）；菜单命令仍只认活动分区（appMode）。
+const workVisible = computed(() => pane?.isVisible() ?? appMode.value === "work");
+watch(workVisible, visible => { if (!visible) settingsVisible.value = false; });
 useMenuCommand("settings", () => {
   if (appMode.value === "work" && route.path === "/workbench") openSettingsPanel();
 });
@@ -545,6 +547,17 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 </script>
 
 <style scoped lang="scss">
+@mixin workspaceToolsNarrow {
+  .workspaceHeader { inset-inline: 12px; }
+  .bottomTools .toolMenu {
+    height: 48px;
+    .toolMenuContent {
+      height: 40px;
+      .toolButton { width: 40px; height: 40px; }
+    }
+  }
+}
+
 .workspacePage {
   position: relative;
   width: 100%;
@@ -729,15 +742,12 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       }
     }
 
+    // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）。
     @media (max-width: 640px) {
-      .workspaceHeader { inset-inline: 12px; }
-      .bottomTools .toolMenu {
-        height: 48px;
-        .toolMenuContent {
-          height: 40px;
-          .toolButton { width: 40px; height: 40px; }
-        }
-      }
+      :where(:root:not(.moduleSplit)) & { @include workspaceToolsNarrow; }
+    }
+    @container codaPane (max-width: 640px) {
+      @include workspaceToolsNarrow;
     }
 
     .agentButton {

@@ -306,6 +306,16 @@ defineExpose({ operate, startDragCopy, busy });
 </script>
 
 <style scoped lang="scss">
+@mixin narrowToolbar {
+  height: auto;
+  border-radius: var(--uiRadiusLg);
+  .toolbarActions {
+    flex-wrap: wrap;
+    height: auto;
+    .el-button { min-height: 40px; }
+  }
+}
+
 .selectionToolbar {
   position: absolute;
   z-index: var(--uiZCanvasOverlay);
@@ -342,15 +352,16 @@ defineExpose({ operate, startDragCopy, busy });
     }
   }
 
+  // 不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）；分区里 100cqw 是画布区宽度（canvasWorkspace 容器），正是工具条可用的宽度。
   @media (max-width: 640px) {
-    max-width: calc(100vw - 24px);
-    height: auto;
-    border-radius: var(--uiRadiusLg);
-    .toolbarActions {
-      flex-wrap: wrap;
-      height: auto;
-      .el-button { min-height: 40px; }
+    :where(:root:not(.moduleSplit)) & {
+      max-width: calc(100vw - 24px);
+      @include narrowToolbar;
     }
+  }
+  @container codaPane (max-width: 640px) {
+    max-width: calc(100cqw - 24px);
+    @include narrowToolbar;
   }
 }
 </style>

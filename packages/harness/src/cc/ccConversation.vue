@@ -1953,7 +1953,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   align-items: center;
   gap: var(--uiSpace10);
   max-width: 520px;
-  margin: 12vh auto 0;
+  margin: 12cqh auto 0;
   text-align: center;
 }
 

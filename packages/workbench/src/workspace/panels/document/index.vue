@@ -32,7 +32,7 @@ import { extensionCandidates, extensionRevision, listExtensions, resolveExtensio
 import "dockview-vue/dist/styles/dockview.css";
 import { useHost } from "../../../host";
 
-const { settings, settingsStorage, narrowScreen, useWorkspaceFiles, waitForControlValue } = useHost();
+const { settings, settingsStorage, narrowScreen, pane, useWorkspaceFiles, waitForControlValue } = useHost();
 
 defineOptions({ components: { fileTree, editorHost } });
 const props = defineProps<{
@@ -654,6 +654,8 @@ function onDocumentKeydown(event: KeyboardEvent) {
   if (!active.value || event.altKey || !(event.ctrlKey || event.metaKey)) return;
   // 工作台留在后台（所在层 inert）时不接管其他页面的按键，如 Harness 的 Ctrl+Tab 切换会话。
   if (panelElement.value?.closest("[inert]")) return;
+  // 分屏时另一个分区是活动分区（焦点常在 body 上），同理不接管。
+  if (pane && !pane.isActive()) return;
   const target = event.target instanceof Element ? event.target : undefined;
   if (target && target !== document.body && !target.closest(".documentPanel")) return;
   const api = editorApi.value;

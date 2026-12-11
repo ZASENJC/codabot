@@ -324,6 +324,7 @@ const host = useScienceHost();
 const {
   confirmDialog,
   narrowScreen,
+  pane,
   toast,
   components: { actionButton, modalDialog, textInput },
 } = host;
@@ -478,7 +479,8 @@ let activeResize: ActiveResizeState | null = null;
 let resizeRafId: number | null = null;
 let initialSelectionDone = false;
 
-const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
+// 分屏时按所在分区宽度判断（视口媒体查询只反映整个窗口）；单屏时分区就是视口，与媒体查询一致。
+const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || (pane ? pane.size().width <= 1100 : mediaNarrow.value));
 const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
@@ -556,7 +558,7 @@ const rightDockStyle = computed<Record<string, string> | undefined>(() =>
 );
 
 function maxAllowedWidth(side: ResizeSide) {
-  const total = containerWidth.value || workspaceRef.value?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
+  const total = containerWidth.value || workspaceRef.value?.clientWidth || (pane?.size().width ?? (typeof window !== "undefined" ? window.innerWidth : 1280));
   const minMiddle = minMiddleWidth.value;
   if (side === "left") {
     const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
@@ -727,6 +729,8 @@ function syncNarrowMedia() {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (workspaceRef.value?.closest("[inert]")) return;
+  // 分屏时只有活动分区响应 Esc，另一个分区里的 Esc 不收起这里的对话与抽屉。
+  if (pane && !pane.isActive()) return;
   if (event.key !== "Escape") return;
   if (inspectorMaximized.value && maximizedChatOpen.value) {
     maximizedChatOpen.value = false;
@@ -1195,8 +1199,9 @@ function onOpenBoundQuote(quote: ScienceQuote) {
   }
 }
 
+// 引用气泡是显示类状态：分屏时 Science 在屏上就保留（不论是否活动分区）。
 const quoteMenuActive = computed(() =>
-  (!host.appMode || host.appMode.value === "science")
+  (pane?.isVisible() ?? (!host.appMode || host.appMode.value === "science"))
   && !manuscriptPicker.open,
 );
 const quoteContextKey = computed(() =>
@@ -1766,7 +1771,7 @@ defineExpose({
 
         > .centerDockInner {
           flex: 0 0 auto;
-          width: min(420px, 44vw);
+          width: min(420px, 44cqw);
           transform: translateX(16px);
           transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
         }
@@ -1774,8 +1779,8 @@ defineExpose({
     }
 
     &.chatDrawerOpen .workspacePlate .centerDockWrap {
-      flex: 0 0 min(420px, 44vw);
-      width: min(420px, 44vw);
+      flex: 0 0 min(420px, 44cqw);
+      width: min(420px, 44cqw);
       opacity: 1;
       pointer-events: auto;
       transition:
@@ -1859,6 +1864,7 @@ defineExpose({
     }
   }
 
+  // 抽屉未传送到 body：分屏时相对所在分区铺开，宽度按分区算（cqw，不分屏时回落到视口）。
   .drawerBackdrop {
     position: fixed;
     inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
@@ -1870,18 +1876,18 @@ defineExpose({
 
     .drawerSheet {
       height: 100%;
-      max-width: calc(100vw - var(--uiSpace32));
+      max-width: calc(100cqw - var(--uiSpace32));
       background: var(--uiBgSurface);
       box-shadow: var(--uiShadowModal);
       overflow: hidden;
 
       :deep(.leftRail) {
-        width: min(280px, calc(100vw - var(--uiSpace32)));
+        width: min(280px, calc(100cqw - var(--uiSpace32)));
         max-width: 100%;
       }
 
       :deep(.rightInspector) {
-        width: min(480px, calc(100vw - var(--uiSpace32)));
+        width: min(480px, calc(100cqw - var(--uiSpace32)));
         max-width: 100%;
       }
     }

@@ -4,6 +4,11 @@
 export type PaneContext = {
   /** 本模块是否为活动分区（单屏时 = 本模块在前台）。window / document 级快捷键只在活动时响应。 */
   isActive(): boolean;
+  /**
+   * 本模块是否显示在屏上（单屏时 = 在前台；分屏时在任一可见分区里，不论是否活动）。轮询、已读标记、动画等「看得见才做」的事按它判断；
+   * 快捷键仍按 isActive()。
+   */
+  isVisible(): boolean;
   /** 本模块可用区域的尺寸（CSS 像素），取代 window.innerWidth / innerHeight。 */
   size(): { width: number; height: number };
   /**

@@ -2101,7 +2101,18 @@ defineExpose({
       padding-left: var(--uiSpace32);
     }
 
-    @media (max-width: 640px), (hover: none) {
+    // 窄宽度：不分屏时按视口，分屏时按所在分区宽度（docs/moduleSplitDesign.md §4.3）；无悬停设备照旧按媒体查询。
+    @media (max-width: 640px) {
+      :where(:root:not(.moduleSplit)) &.withLocator {
+        padding-left: var(--uiSpace12);
+      }
+    }
+    @container codaPane (max-width: 640px) {
+      &.withLocator {
+        padding-left: var(--uiSpace12);
+      }
+    }
+    @media (hover: none) {
       &.withLocator {
         padding-left: var(--uiSpace12);
       }
@@ -2658,7 +2669,7 @@ defineExpose({
           :deep([data-stream-markdown="table-inner-wrapper"]) {
             width: 100%;
             max-width: 100%;
-            max-height: min(56vh, 440px);
+            max-height: min(56cqh, 440px);
             overflow-x: auto;
             overflow-y: auto;
             border-radius: var(--uiRadiusSm);

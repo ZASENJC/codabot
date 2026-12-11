@@ -16,6 +16,11 @@ export function paneOrigin(module: PaneModule) {
   return frame ? { left: frame.left, top: frame.top } : { left: 0, top: 0 };
 }
 
+// 在屏上：是当前入口，或在分屏的某个可见分区里（最大化时被隐藏的分区不算）。
+export function paneVisible(module: PaneModule) {
+  return appMode.value === module || Boolean(layoutGeometry.value?.panes.has(module));
+}
+
 export function paneNarrow(module: PaneModule) {
   const frame = layoutGeometry.value?.panes.get(module);
   return frame ? frame.width <= paneNarrowWidth : narrowScreen.value;
@@ -24,6 +29,7 @@ export function paneNarrow(module: PaneModule) {
 export function paneContext(module: PaneModule): PaneContext {
   return {
     isActive: () => appMode.value === module,
+    isVisible: () => paneVisible(module),
     size: () => paneSize(module),
     origin: () => paneOrigin(module),
     narrow: () => paneNarrow(module),

@@ -492,7 +492,7 @@ const emit = defineEmits<{
   dirtyChange: [dirty: boolean];
 }>();
 
-const { confirmDialog, toast, writeClipboardText, components: { actionButton } } = useHost();
+const { confirmDialog, toast, writeClipboardText, pane, components: { actionButton } } = useHost();
 
 const doc = ref<WorkspaceDocument | null>(null);
 const loading = ref(false);
@@ -1137,6 +1137,8 @@ function formatRelative(ts: number): string {
 const viewRef = ref<HTMLElement>();
 function onEditorKeydown(event: KeyboardEvent) {
   if (viewRef.value?.closest("[inert]")) return;
+  // 分屏时只有活动分区响应窗口级快捷键，另一个分区里的 ⌘S 不能保存这里的文档。
+  if (pane && !pane.isActive()) return;
   // 只认 ⌘S / Ctrl+S：⇧⌘S / Ctrl+Shift+S 是 TipTap 的删除线，不能同时触发保存。
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s" && isEditing.value) {
     event.preventDefault();
@@ -1947,9 +1949,19 @@ defineExpose({
   text-align: center;
 }
 
+// 页面布局：不分屏时按视口，分屏时按所在分区宽度（容器查询，docs/moduleSplitDesign.md §4.3）；传送到 body 的弹窗仍按视口。
 @media (max-width: 900px) {
-  .docBodyWorkspace.withOutline,
+  :where(:root:not(.moduleSplit)) .docBodyWorkspace.withOutline {
+    grid-template-columns: 1fr;
+  }
+
   .historyGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container codaPane (max-width: 900px) {
+  .docBodyWorkspace.withOutline {
     grid-template-columns: 1fr;
   }
 }

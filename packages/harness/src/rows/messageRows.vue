@@ -325,8 +325,9 @@ const emit = defineEmits<{
   delete: [msg: RowMessage];
 }>();
 
-const { appMode, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
-const browserPreviewActive = computed(() => appMode.value === "harness");
+const { appMode, pane, remote, toast, components: { actionButton, messageMarkdown, imageEditor, browserPreview } } = useHost();
+// 分屏时 Harness 在非活动分区里仍在屏上，浏览器小窗照常刷新。
+const browserPreviewActive = computed(() => pane?.isVisible() ?? appMode.value === "harness");
 // 思考、工具与过程块的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
 const closedSingleTools = reactive<Record<string, boolean>>({});
