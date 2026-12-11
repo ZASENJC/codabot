@@ -322,7 +322,13 @@ export function setActiveBot(file: string | undefined) {
   if (file) clearBotUnread(file);
 }
 
+// 未读基线：每张卡上次看过时的预览与修改时间。卡牌结束运行后预览与修改时间都比基线新了，才算有新回复；
+// 群聊成员与被别的 Coda 调用的成员卡也会显示运行中，但成员自己的会话没有新内容，不亮未读。
+const seenBots = new Map<string, { modified: string; preview: string }>();
+
 export function clearBotUnread(file: string) {
+  const bot = bots.value.find(item => item.file === file);
+  if (bot) seenBots.set(file, { modified: bot.modified, preview: bot.preview });
   if (!unreadBotFiles.value.has(file)) return;
   const next = new Set(unreadBotFiles.value);
   next.delete(file);
@@ -334,60 +340,26 @@ export function isBotUnread(bot: Pick<BotSummary, "file" | "running">): boolean 
   return unreadBotFiles.value.has(bot.file);
 }
 
-const botActivitySnapshot = computed(() =>
-  bots.value.map(bot => ({
-    file: bot.file,
-    running: isBotRunning(bot),
-    modified: bot.modified,
-    preview: bot.preview,
-  })),
-);
-
-let botsUnreadSeeded = false;
-const prevBotSnapshot = new Map<string, { running: boolean; modified: string; preview: string }>();
-
 watch(
-  botActivitySnapshot,
+  () => bots.value.map(bot => ({ file: bot.file, running: isBotRunning(bot), modified: bot.modified, preview: bot.preview })),
   list => {
     const valid = new Set(list.map(item => item.file));
-    let unreadChanged = false;
-    const nextUnread = new Set(unreadBotFiles.value);
-    for (const file of nextUnread) {
-      if (!valid.has(file)) {
-        nextUnread.delete(file);
-        unreadChanged = true;
-      }
+    for (const file of seenBots.keys()) {
+      if (!valid.has(file)) seenBots.delete(file);
     }
-    for (const file of prevBotSnapshot.keys()) {
-      if (!valid.has(file)) prevBotSnapshot.delete(file);
-    }
-
-    if (!botsUnreadSeeded) {
-      if (list.length) {
-        for (const item of list) {
-          prevBotSnapshot.set(item.file, { running: item.running, modified: item.modified, preview: item.preview });
-        }
-        botsUnreadSeeded = true;
-      }
-      if (unreadChanged) unreadBotFiles.value = nextUnread;
-      return;
-    }
-
+    const next = new Set([...unreadBotFiles.value].filter(file => valid.has(file)));
     for (const item of list) {
-      const prev = prevBotSnapshot.get(item.file);
-      if (item.running) {
-        if (nextUnread.delete(item.file)) unreadChanged = true;
-      } else if (prev && item.file !== activeBotFile.value) {
-        const finishedFromRun = prev.running;
-        const finishedBetweenPolls = Boolean(item.preview) && item.preview !== prev.preview && item.modified !== prev.modified;
-        if ((finishedFromRun || finishedBetweenPolls) && !nextUnread.has(item.file)) {
-          nextUnread.add(item.file);
-          unreadChanged = true;
-        }
+      const seen = seenBots.get(item.file);
+      if (!seen || item.file === activeBotFile.value) {
+        seenBots.set(item.file, { modified: item.modified, preview: item.preview });
+      } else if (!item.running && item.preview && item.preview !== seen.preview && item.modified !== seen.modified) {
+        next.add(item.file);
+        seenBots.set(item.file, { modified: item.modified, preview: item.preview });
       }
-      prevBotSnapshot.set(item.file, { running: item.running, modified: item.modified, preview: item.preview });
     }
-    if (unreadChanged) unreadBotFiles.value = nextUnread;
+    if (next.size !== unreadBotFiles.value.size || [...next].some(file => !unreadBotFiles.value.has(file))) {
+      unreadBotFiles.value = next;
+    }
   },
   { immediate: true },
 );

@@ -24,7 +24,7 @@
         :title="leftToggleTitle"
         @click="toggleLeftSidebar">
         <icon-layout-sidebar :size="16" aria-hidden="true" />
-        <span v-if="!leftSidebarOpen && unreadSessionKeys.length" class="sidebarUnreadDot" aria-hidden="true" />
+        <span v-if="!leftSidebarOpen && hasListedUnread" class="sidebarUnreadDot" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -1694,15 +1694,26 @@ const inspectorReserveLeft = computed(() =>
 const inspectorReserveRight = computed(() =>
   !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
 );
+// 左栏开关的蓝点只算左栏里列得出的未读会话：终端已关、主机断开等暂时不列出的条目不留一个点不掉的点。
+const hasListedUnread = computed(() =>
+  unreadSessionKeys.value.some(key => {
+    const sep = key.indexOf("::");
+    const directory = key.slice(0, sep);
+    const file = key.slice(sep + 2);
+    const listed = displaySessionsByDirectory.value[directory]
+      ?? (directory === currentDirectory.value ? displayHistory.value : []);
+    return listed.some(item => item.file === file && !item.archived);
+  }),
+);
 const leftToggleLabel = computed(() => {
   if (leftSidebarOpen.value) return "收起左栏";
-  return unreadSessionKeys.value.length ? "展开左栏（有已完成未查看的对话）" : "展开左栏";
+  return hasListedUnread.value ? "展开左栏（有已完成未查看的对话）" : "展开左栏";
 });
 const leftToggleTitle = computed(() => {
   const hint = appShortcutHint?.("toggleSidebar");
   const base = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
   const withKey = hint ? `${base} (${hint})` : base;
-  return !leftSidebarOpen.value && unreadSessionKeys.value.length
+  return !leftSidebarOpen.value && hasListedUnread.value
     ? `${withKey} · 有已完成未查看的对话`
     : withKey;
 });
