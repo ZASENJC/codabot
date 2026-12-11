@@ -23,8 +23,9 @@ render = [
   "dep:rayon",
 ]
 pdf = ["render", "dep:hayro", "dep:hayro-interpret", "dep:hayro-syntax", "dep:hayro-cmap"]
+word = ["ooxml", "session"]
 desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
-full = ["read", "ooxml", "session", "render", "pdf"]
+full = ["read", "ooxml", "session", "render", "pdf", "word"]
 
 [dependencies]
 cfb = { version = "0.14", optional = true }

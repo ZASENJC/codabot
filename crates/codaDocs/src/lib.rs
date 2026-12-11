@@ -26,3 +26,5 @@ pub mod sandbox;
 pub mod session;
 #[cfg(feature = "render")]
 pub mod text;
+#[cfg(feature = "word")]
+pub mod word;
