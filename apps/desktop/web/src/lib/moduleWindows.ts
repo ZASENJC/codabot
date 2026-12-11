@@ -13,6 +13,7 @@ import {
   closeWindow,
   failCallsTo,
   focusWindow,
+  holdWindowClose,
   handleWindowCall,
   listWindows,
   onWindowMessage,
@@ -117,6 +118,8 @@ export async function openInWindow(module: WindowModule, at?: { x: number; y: nu
 // 收回独立窗口：请窗口走完离开流程（主人可在确认里取消），通过后由外壳关闭。返回 false 表示窗口留着。
 async function recall(module: WindowModule) {
   if (!inWindow(module)) return true;
+  // 自动更新的离开流程里（main.ts requestLeave 在 prepareWindowsForUpdate 之后还会调各 leave*）：窗口已走过离开流程，留着随应用重启关闭。
+  if (updating) return true;
   let allowed = false;
   try {
     allowed = await callWindow<boolean>(module, "prepareClose");
@@ -138,9 +141,13 @@ function forgetWindow(module: WindowModule, bounds?: ModuleWindowBounds | null) 
   if (bounds && [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) && bounds.width > 0 && bounds.height > 0) {
     windowBounds.value = { ...windowBounds.value, [module]: bounds };
   }
-  if (updating) return;
-  windowModules.value = windowModules.value.filter(item => item !== module);
   failCallsTo(module, `${modeLabel(module)} 窗口已关闭`);
+  // 更新重启期间窗口随应用关闭：先不改登记（重启后按它恢复），更新没走完时由 cancelWindowsUpdate 补上。
+  if (updating) {
+    closedDuringUpdate.add(module);
+    return;
+  }
+  windowModules.value = windowModules.value.filter(item => item !== module);
 }
 
 // 收回后在主窗口显示：拖回主窗口的分区或点「收回到主窗口」时用。
@@ -149,22 +156,33 @@ export async function recallToMain(module: WindowModule) {
 }
 
 // 自动更新前（main.ts requestLeave）：各独立窗口走离开流程但不关闭（随应用重启关闭），重启后按记录恢复。
+// 同意之后应用没有在 updateGrace 内重启（外壳等待超时、交接失败等），视为这次更新没走完，恢复正常登记。
 let updating = false;
+let updateTimer: number | undefined;
+const closedDuringUpdate = new Set<WindowModule>();
+const updateGrace = 3 * 60_000;
 export async function prepareWindowsForUpdate() {
+  cancelWindowsUpdate();
   updating = true;
   for (const module of [...windowModules.value]) {
     let allowed = false;
     try { allowed = await callWindow<boolean>(module, "prepareUpdate"); }
     catch { allowed = true; }
-    if (!allowed) {
-      updating = false;
+    if (!allowed || !updating) {
+      cancelWindowsUpdate();
       return false;
     }
   }
+  updateTimer = window.setTimeout(cancelWindowsUpdate, updateGrace);
   return true;
 }
 export function cancelWindowsUpdate() {
+  if (updateTimer !== undefined) window.clearTimeout(updateTimer);
+  updateTimer = undefined;
   updating = false;
+  if (!closedDuringUpdate.size) return;
+  windowModules.value = windowModules.value.filter(item => !closedDuringUpdate.has(item));
+  closedDuringUpdate.clear();
 }
 
 function isWindowModule(value: unknown): value is WindowModule {
@@ -285,12 +303,14 @@ if (isModuleWindow && moduleWindowId) {
   handleWindowCall("prepareUpdate", async () => (await leaveOwnModule()) && canAutoUpdateLeave.value);
 
   // 主人点窗口的关闭按钮：外壳先问页面，离开流程通过后再关；取消则窗口留着。
+  // 走离开流程期间告诉外壳「页面已接手」，重复点关闭不会跳过保存与确认直接关窗；取消后撤销。
   let closing = false;
   window.addEventListener("coda:window-close-requested", () => {
     if (closing) return;
     closing = true;
+    void holdWindowClose(own, true).catch(() => {});
     void leaveOwnModule()
-      .then(allowed => (allowed ? closeWindow(own) : undefined))
+      .then(allowed => (allowed ? closeWindow(own) : holdWindowClose(own, false)))
       .catch(() => closeWindow(own))
       .finally(() => { closing = false; });
   });

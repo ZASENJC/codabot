@@ -3,7 +3,7 @@ import { isNavigationFailure, loadRouteLocation } from "vue-router";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
 import { appMode, harnessRoute, isModuleAvailable, newsRoute, scienceRoute, workRoute, type AppMode } from "@/lib/appMode";
-import { canvasOnPane, enterMode, keptHarnessRoute, keptNewsRoute, keptScienceRoute, modeLabel, modeOfPath } from "@/lib/modeRoute";
+import { canvasOnPane, closePane, enterMode, keptHarnessRoute, keptNewsRoute, keptScienceRoute, modeLabel, modeOfPath } from "@/lib/modeRoute";
 import { useWorkspaceStore } from "@/stores/workspace";
 import {
   insertPane,
@@ -141,14 +141,29 @@ export function layoutFits(root: LayoutNode | null) {
 
 // 窗口缩小到放不下所有分区的最小尺寸时，收起最后加入的非活动分区（它回到后台保活），直到放得下或退出分屏。
 // 窗口最小化时部分平台会报很小的视口，忽略这种尺寸，避免把布局收没。
+let collapsingCanvas = false;
 watch([viewportSize, railInset, splitLayout], () => {
   const { width, height } = viewportSize.value;
   if (width < 200 || height < 200) return;
   let root = splitLayout.value;
   let collapsed = false;
   while (root?.kind === "split" && !layoutFits(root)) {
-    const victim = [...paneOrder].reverse().find(module => module !== currentModule() && collectModules(root).includes(module));
+    const candidates = [...paneOrder].reverse().filter(module => module !== currentModule() && collectModules(root).includes(module));
+    // 画布分区直接移出布局会不经离开守卫卸载画布（不保存、不释放占用）：优先收起别的分区，只剩它时按「关闭分区」走离开流程。
+    const victim = candidates.find(module => module !== "work" || !canvasOnPane.value) ?? candidates[0];
     if (!victim) break;
+    if (victim === "work" && canvasOnPane.value) {
+      if (!collapsed) {
+        if (collapsingCanvas) return;
+        collapsingCanvas = true;
+        void closePane("work")
+          .then(closed => { if (closed) toast.info("窗口太小，已收起部分分区"); })
+          .catch(() => {})
+          .finally(() => { collapsingCanvas = false; });
+        return;
+      }
+      break;
+    }
     root = removePane(root, victim);
     collapsed = true;
   }

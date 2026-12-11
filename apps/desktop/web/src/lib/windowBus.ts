@@ -39,6 +39,11 @@ export async function closeWindow(module: string) {
   await axios.post("/api/desktop/window/close", { module }, { headers: desktopHeaders });
 }
 
+// 页面接手 / 放弃外壳转来的关闭请求（见 shell window.rs holdModuleWindowClose）。
+export async function holdWindowClose(module: string, hold: boolean) {
+  await axios.post("/api/desktop/window/close", { module, hold }, { headers: desktopHeaders });
+}
+
 export async function listWindows() {
   const { data } = await axios.get<{ data?: { windows?: ModuleWindowInfo[] } }>("/api/desktop/window/list", { headers: desktopHeaders });
   return data.data?.windows ?? [];

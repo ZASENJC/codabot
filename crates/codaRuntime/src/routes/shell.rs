@@ -218,6 +218,10 @@ pub trait Shell: Send + Sync {
     fn closeModuleWindow(&self, _module: &str) -> Result<(), String> {
         Err(moduleWindowUnsupported.to_owned())
     }
+    /// 页面接手（`hold = true`）或放弃（`false`）关闭请求：接手期间重复的关闭请求不再强制关窗。
+    fn holdModuleWindowClose(&self, _module: &str, _hold: bool) -> Result<(), String> {
+        Err(moduleWindowUnsupported.to_owned())
+    }
     /// 列出当前打开的模块独立窗口。
     fn listModuleWindows(&self) -> Vec<ModuleWindowInfo> {
         Vec::new()

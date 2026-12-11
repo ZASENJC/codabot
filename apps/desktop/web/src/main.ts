@@ -94,6 +94,7 @@ const desktopPage = isDesktop && !isModuleWindow && window.top === window ? {
           if (!safeToLeave) {
             this.approved = false;
             stopLeaveWatch?.();
+            cancelWindowsUpdate();
           }
         }, { flush: "sync" });
       }

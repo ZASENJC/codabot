@@ -164,10 +164,10 @@ export function useMcpControl() {
             if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少工作目录");
             if (inWindow("work")) {
               // Work 在独立窗口里：由窗口打开工程并进入画布工作台，等它推来该工程的工作台状态。
-              await callWindow("work", "workbench.openProject", { directory }, callSignal);
+              const opened = await callWindow<string>("work", "workbench.openProject", { directory }, callSignal);
               await waitForControlValue(() => {
                 const control = activeWorkspaceControl();
-                return control?.getState().directory === directory ? control : undefined;
+                return control?.getState().directory === opened ? control : undefined;
               }, callSignal);
             } else {
               await workspaceControl.value?.flushSave();

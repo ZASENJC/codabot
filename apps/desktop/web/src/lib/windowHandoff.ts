@@ -12,8 +12,8 @@ import {
   pendingWorkspaceId,
   type AppMode,
 } from "@/lib/appMode";
-import { appProduct } from "@/lib/appProduct";
-import { isDesktop, isModuleWindow } from "@/lib/platform";
+import { appProduct, isStandaloneApp } from "@/lib/appProduct";
+import { isDesktop, isMobile, isModuleWindow, isRemoteConnection } from "@/lib/platform";
 import { focusWindow, postWindowMessage, type ModuleWindowBounds, type WindowName } from "@/lib/windowBus";
 
 // 模块独立窗口之间的导航转交与跨模块交接（docs/moduleSplitDesign.md MS-D10）：
@@ -67,7 +67,8 @@ const windowModuleIds: readonly WindowModule[] = ["work", "harness", "science", 
 
 function loadSaved(): SavedWindows {
   const empty: SavedWindows = { version: 1, open: [], bounds: {} };
-  if (!isDesktop || isModuleWindow) return empty;
+  // 只有本机桌面主窗口有独立窗口（与 moduleWindows.moduleWindowsSupported 一致）；远程连接页与本机页同源，不能读本机页的登记。
+  if (!isDesktop || isMobile || isRemoteConnection || isStandaloneApp) return empty;
   try {
     const raw = JSON.parse(localStorage.getItem(storageKey) ?? "null") as Partial<SavedWindows> | null;
     if (raw?.version !== 1) return empty;
@@ -89,7 +90,7 @@ export const windowModules = ref<WindowModule[]>([...saved.open]);
 export const windowBounds = ref<SavedWindows["bounds"]>({ ...saved.bounds });
 export const restoredWindowModules: readonly WindowModule[] = saved.open;
 
-if (isDesktop && !isModuleWindow) {
+if (isDesktop && !isMobile && !isRemoteConnection && !isStandaloneApp) {
   watch([windowModules, windowBounds], ([open, bounds]) => {
     try {
       localStorage.setItem(storageKey, JSON.stringify({ version: 1, open, bounds } satisfies SavedWindows));
@@ -108,6 +109,11 @@ export function forwardTarget(path: string): WindowName | undefined {
   if (!module) return undefined;
   if (isModuleWindow) return module === appProduct ? undefined : "main";
   return inWindow(module) ? (module as WindowModule) : undefined;
+}
+
+// 本次跳转会被转交给别的窗口（路由守卫中止本窗口导航）：打开页面的调用方据此把导航失败当作已送达。
+export function forwardsElsewhere(path: string) {
+  return forwardTarget(path.split("?")[0]!.split("#")[0]!) !== undefined;
 }
 
 export function forwardNavigation(target: WindowName, fullPath: string) {

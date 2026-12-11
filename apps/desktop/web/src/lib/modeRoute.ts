@@ -96,6 +96,7 @@ export const canAutoUpdateLeave = computed(() => {
   if (appProduct === "work") return router.currentRoute.value.path === "/work" && !workspaceInBackground.value;
   if (appProduct === "harness") return router.currentRoute.value.path === "/harness";
   if (appProduct === "science") return router.currentRoute.value.path === "/science";
+  if (appProduct === "news") return true;
   return onCoda.value && !canvasMounted.value;
 });
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。

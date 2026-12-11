@@ -1057,12 +1057,15 @@ pub(super) async fn handle(
         }
         Op::WindowClose => {
             let input = super::input(parts, body).await?;
-            super::strictObject(&input, &["module"])?;
+            super::strictObject(&input, &["module", "hold"])?;
             let module = windowTarget(&input, "module", false)?;
-            control
-                .shell
-                .closeModuleWindow(module)
-                .map_err(windowShellError)?;
+            // `hold`：页面接手 / 放弃关闭请求（true 时走离开流程期间重复点关闭不再强制关窗，false 时清除），不关闭窗口。
+            match input.get("hold") {
+                None => control.shell.closeModuleWindow(module),
+                Some(Value::Bool(hold)) => control.shell.holdModuleWindowClose(module, *hold),
+                Some(_) => return Err(invalidField("hold")),
+            }
+            .map_err(windowShellError)?;
             Ok(Out::Data(Value::Null))
         }
         Op::WindowList => Ok(Out::Data(

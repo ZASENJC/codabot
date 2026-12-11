@@ -60,12 +60,15 @@ const moduleDefaultSize: (f64, f64) = (1100.0, 780.0);
 const moduleMinSize: (f64, f64) = (480.0, 360.0);
 /// 页面没有接住关闭请求时，同一窗口在这段时间内再次请求关闭就直接关闭。
 const moduleCloseRetry: Duration = Duration::from_secs(3);
+/// 页面接手关闭请求（走离开确认）后，这段时间内重复的关闭请求只交给页面，不强制关闭；超时视为页面卡住，恢复兜底规则。
+const moduleCloseHold: Duration = Duration::from_secs(120);
 
 /// 模块窗口最近一次记录的位置尺寸与上次关闭请求时间。
 #[derive(Default)]
 struct ModuleWindowState {
     bounds: Option<WindowBounds>,
     closeRequestedAt: Option<Instant>,
+    closeHeldAt: Option<Instant>,
 }
 
 struct CreatingWindowGuard<'a>(&'a AtomicBool);
@@ -567,12 +570,18 @@ fn recordModuleBounds(window: &WebviewWindow, module: &str) {
         .bounds = Some(bounds);
 }
 
-/// 关闭请求是否交给页面确认：3 秒内第二次请求时放行，直接关闭。
+/// 关闭请求是否交给页面确认：页面已接手（正在走离开确认）时总是交给页面；否则 3 秒内第二次请求时放行，直接关闭。
 fn deferModuleClose(window: &WebviewWindow, module: &str) -> bool {
     let nav = window.state::<Navigation>();
     let mut windows = nav.moduleWindows.lock().unwrap();
     let state = windows.entry(module.to_owned()).or_default();
     let now = Instant::now();
+    if state
+        .closeHeldAt
+        .is_some_and(|at| now.duration_since(at) < moduleCloseHold)
+    {
+        return true;
+    }
     if state
         .closeRequestedAt
         .is_some_and(|at| now.duration_since(at) < moduleCloseRetry)
@@ -779,6 +788,17 @@ pub fn focusModuleWindow(app: &AppHandle, module: &str) -> Result<(), String> {
         .ok_or_else(|| "独立窗口不存在".to_owned())?;
     focusWindow(&window);
     Ok(())
+}
+
+/// 页面接手 / 放弃关闭请求；放弃时同时清掉上次请求时间，下一次关闭重新交给页面确认。
+pub fn holdModuleWindowClose(app: &AppHandle, module: &str, hold: bool) {
+    let nav = app.state::<Navigation>();
+    let mut windows = nav.moduleWindows.lock().unwrap();
+    let state = windows.entry(module.to_owned()).or_default();
+    state.closeHeldAt = hold.then(Instant::now);
+    if !hold {
+        state.closeRequestedAt = None;
+    }
 }
 
 /// 直接关闭模块独立窗口（页面已完成离开确认）；窗口已不存在视为成功。

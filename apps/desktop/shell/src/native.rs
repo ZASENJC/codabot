@@ -580,6 +580,10 @@ impl Shell for NativeShell {
     fn closeModuleWindow(&self, module: &str) -> Result<(), String> {
         window::closeModuleWindow(&self.app, module)
     }
+    fn holdModuleWindowClose(&self, module: &str, hold: bool) -> Result<(), String> {
+        window::holdModuleWindowClose(&self.app, module, hold);
+        Ok(())
+    }
     fn listModuleWindows(&self) -> Vec<ModuleWindowInfo> {
         window::listModuleWindows(&self.app)
     }
