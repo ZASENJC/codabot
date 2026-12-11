@@ -43,6 +43,7 @@
 - [Coda Harness 远程终端会话视图](./harnessTermViewDesign.md)：中栏以对话形式查看并操作远程终端里的原生 TUI 会话。
 - [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机内核。
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：技能与面板动作搜索、ACP 命令来源与键盘交互。
+- [工作连续性与用量可信度修复计划](./productReliabilityPlan.md)（规划中）。覆盖草稿与版本保护、独立窗口、远程发送、记忆纠错、生成预算、上下文、费用与统计九项验收。
 - [Coda Harness 问题修复计划](./harnessFixPlan.md)：五路只读审查汇总的 6 个工作流 48 条修复与执行规则。
 - [受控浏览器安全与能力加固](./browserUseDesign.md)：网页污点、外传闸门、敏感输入交还主人与远程接管面板。
 - [Coda Bot 分层记忆与周期整理](./tieredMemoryDesign.md)：高低熵分层、周期整理、遗忘与旁路提取。
