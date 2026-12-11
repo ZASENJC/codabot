@@ -56,6 +56,7 @@ pub enum WebRtcEvent {
         mediaPath: String,
     },
     MediaPathChanged(String),
+    VideoReport { loss: f32, rttMs: Option<u32> },
     FingerprintMismatch {
         received: String,
     },
@@ -132,16 +133,21 @@ impl WebRtcSession {
         drop(hostKeyDer);
 
         let now = Instant::now();
-        let config = RtcConfig::new()
+        let mut config = RtcConfig::new()
             .set_dtls_cert(dtlsCert)
             .set_fingerprint_verification(true)
             .clear_codecs()
-            .enable_h264(true)
             .set_extension(absCaptureTimeExtId, Extension::AbsoluteCaptureTime)
             .set_rtp_mode(false)
             .enable_raw_packets(false)
             .set_send_buffer_video(videoSendBufferPackets)
             .set_stats_interval(Some(Duration::from_secs(1)));
+
+        // H.264 包化器会使用 STAP-A / FU-A。只公布支持分片的 Baseline 系列，
+        // RTX 与主 PT 成对交给 str0m 做远端 PT 重映射，不能协商 mode 0 后仍发分片。
+        let codecs = config.codec_config();
+        codecs.add_h264(108.into(), Some(109.into()), true, 0x42e01f);
+        codecs.add_h264(127.into(), Some(121.into()), true, 0x42001f);
 
         let mut rtc = catch_unwind(AssertUnwindSafe(move || config.build(now)))
             .map_err(|_| "初始化宿主机 WebRTC DTLS 证书失败".to_owned())?;
@@ -344,7 +350,7 @@ impl WebRtcSession {
             return Err("生成的 Answer SDP 证书指纹与宿主机持久证书不一致".to_owned());
         }
         if !answerHasActiveH264Video(&answerSdp) {
-            return Err("未能与查看端协商出可用的 H.264 视频轨道".to_owned());
+            return Err("查看端需要支持 H.264 Baseline（packetization-mode=1）".to_owned());
         }
         // str0m 在 DTLS+SRTP 就绪前不会发出 Event::MediaAdded，先以 Answer SDP 初始化扩展头协商状态，
         // 后续 MediaAdded 到达后再以 media.remote_extmap() 为准覆盖。
@@ -394,7 +400,7 @@ impl WebRtcSession {
             return Err("Reoffer Answer 证书指纹与宿主机持久证书不一致".to_owned());
         }
         if !answerHasActiveH264Video(&answerSdp) {
-            return Err("ICE restart 后未能与查看端协商出可用的 H.264 视频轨道".to_owned());
+            return Err("ICE restart 后查看端需要支持 H.264 Baseline（packetization-mode=1）".to_owned());
         }
         if self.videoMid.is_none() {
             self.absCaptureTimeNegotiated = answerHasAbsCaptureTime(&answerSdp);
@@ -801,6 +807,7 @@ impl WebRtcSession {
                 if self.videoMid == Some(mediaChanged.mid) {
                     let wasSending = self.videoSending;
                     self.videoSending = mediaChanged.direction.is_sending();
+                    self.videoPt = self.selectPreferredH264Pt(mediaChanged.mid);
                     if !wasSending && self.videoSending && self.videoPt.is_some() {
                         events.push(WebRtcEvent::KeyframeRequested);
                     }
@@ -871,6 +878,17 @@ impl WebRtcSession {
             Event::IceConnectionStateChange(state) => {
                 events.push(WebRtcEvent::IceStateChanged(state));
             }
+            Event::MediaEgressStats(report) => {
+                // 只使用本窗口新收到的 RTCP RR，静止或缺失反馈时不沿用历史丢包率。
+                if self.connected && self.videoMid == Some(report.mid)
+                    && let Some(loss) = report.loss
+                {
+                    events.push(WebRtcEvent::VideoReport {
+                        loss,
+                        rttMs: report.rtt.and_then(|rtt| u32::try_from(rtt.as_millis()).ok()),
+                    });
+                }
+            }
             Event::PeerStats(peerStats) => {
                 if let Some(pair) = peerStats.selected_candidate_pair {
                     self.selectedRemoteAddr = Some(pair.remote.addr);
@@ -892,20 +910,12 @@ impl WebRtcSession {
 
     fn selectPreferredH264Pt(&mut self, mid: Mid) -> Option<Pt> {
         let writer = self.rtc.writer(mid)?;
-        let mut fallbackPt = None;
-        for params in writer.payload_params() {
-            let spec = params.spec();
-            if spec.codec != Codec::H264 {
-                continue;
-            }
-            if spec.format.packetization_mode == Some(1) {
-                return Some(params.pt());
-            }
-            if fallbackPt.is_none() {
-                fallbackPt = Some(params.pt());
-            }
-        }
-        fallbackPt
+        writer.payload_params()
+            .find(|params| {
+                let spec = params.spec();
+                spec.codec == Codec::H264 && spec.format.packetization_mode == Some(1)
+            })
+            .map(|params| params.pt())
     }
 
     #[allow(dead_code)]

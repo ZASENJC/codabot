@@ -73,6 +73,21 @@ impl VideoEncoder for SoftwareEncoder {
         self.force = true;
     }
 
+    fn setBitrate(&mut self, bitrateBps: u32) -> bool {
+        use openh264_sys2::{ENCODER_OPTION_BITRATE, SBitrateInfo, SPATIAL_LAYER_ALL};
+        let mut rate = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_ALL,
+            iBitrate: bitrateBps as i32,
+        };
+        // 仅在首帧成功后调用。OpenH264 的 SetOption 同步读取 SBitrateInfo，不持有指针。
+        unsafe {
+            self.encoder
+                .raw_api()
+                .set_option(ENCODER_OPTION_BITRATE, std::ptr::from_mut(&mut rate).cast())
+                == 0
+        }
+    }
+
     fn encodeFrame(
         &mut self,
         frame: &CapturedFrame,

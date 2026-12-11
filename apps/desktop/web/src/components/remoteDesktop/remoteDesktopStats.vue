@@ -47,6 +47,20 @@
         <dt>实时码率</dt>
         <dd class="numeric">{{ formatBitrate(stats.bitrateBps) }}</dd>
       </div>
+      <template v-if="stats.policy">
+        <div class="statsItem">
+          <dt>目标码率</dt>
+          <dd class="numeric">{{ formatBitrate(stats.policy.targetBps) }}</dd>
+        </div>
+        <div class="statsItem">
+          <dt>帧率上限</dt>
+          <dd class="numeric">{{ stats.policy.fpsLimit }} fps</dd>
+        </div>
+        <div class="statsItem">
+          <dt>画质调节</dt>
+          <dd>{{ policyLabel }}</dd>
+        </div>
+      </template>
       <div class="statsItem">
         <dt>解码耗时</dt>
         <dd class="numeric">{{ formatDurationMs(stats.decodeMs) }}</dd>
@@ -80,7 +94,7 @@
 import { computed } from "vue";
 import { IconActivity, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
-import { formatMediaPathLabel, formatRelayBytesLabel, type MediaPath } from "./remoteDesktopApi";
+import { formatMediaPathLabel, formatRelayBytesLabel, type MediaPath, type VideoPolicy } from "./remoteDesktopApi";
 
 export type RemoteDesktopStatsData = {
   mediaPath: MediaPath | null;
@@ -94,6 +108,7 @@ export type RemoteDesktopStatsData = {
   rttMs: number | null;
   packetLossPct: number | null;
   bitrateBps: number | null;
+  policy: VideoPolicy | null;
   decodeMs: number | null;
   encodeMs: number | null;
   relayBytes: number | null;
@@ -109,6 +124,20 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
 }>();
+
+const policyLabel = computed(() => {
+  const policy = props.stats.policy;
+  if (!policy) return "—";
+  if (!policy.bitrateApplied) return "仅调节帧率";
+  return ({
+    normal: "自动",
+    network: "网络拥塞",
+    encoder: "编码负载高",
+    decoder: "解码负载高",
+    recovering: "逐步恢复",
+    relay: "官方中转限速",
+  } as const)[policy.reason] ?? "自动";
+});
 
 const encoderLabel = computed(() => {
   if (!props.stats.encoder) return "—";
@@ -155,6 +184,8 @@ function formatBitrate(bps: number | null): string {
 <style lang="scss" scoped>
 .statsPanel {
   width: min(300px, calc(100vw - 32px));
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);

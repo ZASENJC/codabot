@@ -81,6 +81,19 @@ impl Drop for VideoToolbox {
     }
 }
 
+fn updateBurstLimit(session: &VTCompressionSession, bitrateBps: u32) {
+    let bytes = CFNumber::new_i64(i64::from(bitrateBps) * 5 / 16);
+    let seconds = CFNumber::new_f64(1.0);
+    let limits = CFArray::<CFNumber>::from_objects(&[&bytes, &seconds]);
+    unsafe {
+        let _ = VTSessionSetProperty(
+            session,
+            kVTCompressionPropertyKey_DataRateLimits,
+            Some(&limits),
+        );
+    }
+}
+
 fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String> {
     unsafe {
         let spec = CFDictionary::from_slices(
@@ -143,10 +156,7 @@ fn create(config: &EncoderConfig, hardware: bool) -> Result<VideoToolbox, String
                 &CFNumber::new_i32(1),
             );
         }
-        let burstBytes = CFNumber::new_i64(i64::from(config.bitrateBps) * 5 / 16);
-        let seconds = CFNumber::new_f64(1.0);
-        let limits = CFArray::<CFNumber>::from_objects(&[&burstBytes, &seconds]);
-        let _ = set(kVTCompressionPropertyKey_DataRateLimits, &limits);
+        updateBurstLimit(&encoder.session, config.bitrateBps);
         let _ = set(
             kVTCompressionPropertyKey_ColorPrimaries,
             kCVImageBufferColorPrimaries_ITU_R_709_2,
@@ -293,6 +303,23 @@ impl VideoEncoder for VideoToolbox {
             return Err("VideoToolbox 未输出请求的关键帧".into());
         }
         Ok(output)
+    }
+
+    fn setBitrate(&mut self, bitrateBps: u32) -> bool {
+        let rate = CFNumber::new_i64(bitrateBps.into());
+        let status = unsafe {
+            VTSessionSetProperty(
+                &self.session,
+                kVTCompressionPropertyKey_AverageBitRate,
+                Some(&rate),
+            )
+        };
+        if status != 0 {
+            return false;
+        }
+        updateBurstLimit(&self.session, bitrateBps);
+        self.config.bitrateBps = bitrateBps;
+        true
     }
 
     fn encodeFrame(

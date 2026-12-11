@@ -11,6 +11,7 @@ pub mod cursor;
 pub mod encode;
 pub mod input;
 pub mod protocol;
+mod quality;
 pub mod stun;
 pub mod webrtc;
 pub mod worker;

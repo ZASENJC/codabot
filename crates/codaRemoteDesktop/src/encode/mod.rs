@@ -38,6 +38,8 @@ pub trait VideoEncoder {
     fn isHardware(&self) -> bool;
     fn width(&self) -> u32;
     fn height(&self) -> u32;
+    /// 只在采集线程修改运行中的编码器。驱动不支持时保留现有会话并继续调节帧率。
+    fn setBitrate(&mut self, bitrateBps: u32) -> bool;
     fn encodeFrame(
         &mut self,
         frame: &crate::capture::CapturedFrame,

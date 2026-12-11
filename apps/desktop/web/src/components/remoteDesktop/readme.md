@@ -9,6 +9,7 @@
 - [`remoteInput.ts`](remoteInput.ts)：查看端键鼠输入捕捉与归一化控制器（RD1c）。计算 `<video>` 内容区域映射并将鼠标点击、移动、滚轮归一化至 `[0, 1]` 绝对坐标（移动经 `requestAnimationFrame` 合帧走 `pointer` 通道，点击/滚轮/物理扫描码键走有序 `input` 通道）、分片发送 Unicode 文本与常用组合键，并在失焦、隐藏页签、切回仅查看或卸载时自动补发 `releaseAll` 防卡键。
 - [`pinCrypto.ts`](pinCrypto.ts)：无人值守 PIN 客户端密码学证明计算（RD1c）。基于 WebCrypto PBKDF2-SHA-256 + HMAC-SHA-256 计算绑定「随机挑战 + 查看端指纹 + 宿主机指纹」的 hex 证明并在 `finally` 中清零临时字节缓冲。
 - [`turnConnectivityTest.ts`](turnConnectivityTest.ts)：本机自建 TURN 三传输协议（UDP / TCP / TLS）5 分钟临时凭据连通性探测工具（RD2a），基于本机短暂 `RTCPeerConnection` 与 `relay` 策略区分「可用 / 密钥不对 / 缺公网映射 / 连不上」。
+- [`videoFeedback.ts`](videoFeedback.ts)：计算单个视频流的采样增量、解码耗时和卡顿信号。查看器在确认宿主机支持后上报，见[设计 §5.6](../../../../../../docs/remoteDesktopDesign.md)。
 - [`remoteDesktopStats.vue`](remoteDesktopStats.vue)：连接统计浮层，展示媒体路径（局域网 / 直连 / 自建中转 / 官方中转）、中转流量、编码器与硬/软编状态、采集后端、画面分辨率、上屏帧率、宿主机编码帧率、RTT、丢包率、实时码率、编解码耗时与 `abs-capture-time` 参考延迟估算。
 - [`hostConfirmModal.vue`](hostConfirmModal.vue)：宿主机本机桌面专用的远程连接确认弹窗。订阅宿主机管理事件流，展示 6 位核对短码、明确标注「自报」的查看端名称、查看端 DTLS 指纹、请求模式与「仅允许查看（不授予键鼠控制）」降级开关、60 秒超时倒计时，以及「拒绝 / 仅本次允许 / 允许并信任此设备」决策。
 - [`hostActiveBanner.vue`](hostActiveBanner.vue)：宿主机本机桌面顶部的活跃远程会话提示条，区分显示「正在被远程查看 / 正在被远程控制」、查看端名称与媒体路径，并在允许控制时提供一键「暂停控制 / 恢复控制」接管与一键断开按钮。

@@ -43,7 +43,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFVideoFormat_H264,
     MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_LowDelayVBR,
-    eAVEncH264VProfile_Base, eAVEncH264VProfile_Main,
+    eAVEncH264VProfile_Base,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -971,26 +971,13 @@ impl MfH264Encoder {
                     Err(_) => (0, 0),
                 };
 
-            // 优先 Main Profile，不支持时回退 Baseline Profile
-            let mainOut = buildH264OutputType(
-                width,
-                height,
-                fps,
-                bitrateBps,
-                eAVEncH264VProfile_Main.0 as u32,
+            // 与 SDP 一致；只支持 Main 的 MFT 交由外层切换下一个硬编或软件编码器。
+            let baseOut = buildH264OutputType(
+                width, height, fps, bitrateBps, eAVEncH264VProfile_Base.0 as u32,
             )?;
-            if transform.SetOutputType(outputStreamId, &mainOut, 0).is_err() {
-                let baseOut = buildH264OutputType(
-                    width,
-                    height,
-                    fps,
-                    bitrateBps,
-                    eAVEncH264VProfile_Base.0 as u32,
-                )?;
-                transform
-                    .SetOutputType(outputStreamId, &baseOut, 0)
-                    .map_err(|e| format!("设置 H.264 输出类型失败：{e}"))?;
-            }
+            transform
+                .SetOutputType(outputStreamId, &baseOut, 0)
+                .map_err(|e| format!("设置 H.264 Baseline 输出类型失败：{e}"))?;
 
             configureNv12InputType(&transform, inputStreamId, width, height, fps)?;
 
@@ -1483,6 +1470,20 @@ impl VideoEncoder for MfH264Encoder {
 
     fn height(&self) -> u32 {
         self.height
+    }
+
+    fn setBitrate(&mut self, bitrateBps: u32) -> bool {
+        let Some(api) = self.codecApi.as_ref() else { return false };
+        let rate = computeEffectiveBitrateBps(self.width, self.height, bitrateBps, self.isHardware);
+        let mean = RawVariant::fromU32(rate);
+        let peak = RawVariant::fromU32(rate.saturating_mul(3) / 2);
+        unsafe {
+            if codecApiSetValue(api, &CODECAPI_AVEncCommonMeanBitRate, &mean).is_err() {
+                return false;
+            }
+            let _ = codecApiSetValue(api, &CODECAPI_AVEncCommonMaxBitRate, &peak);
+        }
+        true
     }
 
     fn encodeFrame(

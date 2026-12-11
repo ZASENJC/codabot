@@ -177,6 +177,7 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
 
   function onLostPointerCapture(e: PointerEvent) {
     if (!enabled || !e.isPrimary || pressedButtons.size === 0) return;
+    cancelPendingMove();
     const pt = lastNormalizedPos ?? { x: 0.5, y: 0.5 };
     for (const button of Array.from(pressedButtons)) {
       pressedButtons.delete(button);
@@ -231,7 +232,8 @@ export function createRemoteInput(options: RemoteInputOptions): RemoteInputContr
     if (e.isComposing || e.keyCode === 229) {
       if (pressed || !e.code || !pressedKeys.has(e.code)) return;
     }
-    if (options.shouldIgnoreKeyTarget?.(e.target)) return;
+    // 按下后焦点可能转到工具栏或文本框，已发送的按键仍须配对释放。
+    if (options.shouldIgnoreKeyTarget?.(e.target) && (pressed || !pressedKeys.has(e.code))) return;
     if (!e.code) return;
 
     e.preventDefault();

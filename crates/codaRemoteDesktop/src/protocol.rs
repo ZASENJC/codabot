@@ -306,6 +306,29 @@ pub enum WorkerToHost {
     },
 }
 
+/// 单个采样窗口的增量。缺失字段表示浏览器未提供该统计。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoFeedback {
+    pub packets: u32,
+    pub lost: u32,
+    #[serde(default)]
+    pub decoded: u32,
+    #[serde(default)]
+    pub dropped: u32,
+    pub decodeMs: Option<f64>,
+    pub rttMs: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPolicy {
+    pub targetBps: u32,
+    pub fpsLimit: u32,
+    pub reason: String,
+    pub bitrateApplied: bool,
+}
+
 /// 查看端经 `control` DataChannel 发往宿主机的 JSON 消息。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -334,6 +357,8 @@ pub enum ControlInbound {
     ClientStats {
         #[serde(default)]
         relayBytes: Option<u64>,
+        #[serde(default)]
+        video: Option<VideoFeedback>,
     },
     Disconnect {
         #[serde(default)]
@@ -364,6 +389,8 @@ pub enum ControlOutbound {
         remainingAttempts: Option<u32>,
     },
     Ready {
+        feedbackVersion: u8,
+        pointerSequence: bool,
         mode: SessionMode,
         controlAllowed: bool,
         hostPausedControl: bool,
@@ -394,6 +421,7 @@ pub enum ControlOutbound {
         iceServers: Vec<IceServerConfig>,
     },
     Stats {
+        policy: VideoPolicy,
         fps: f64,
         encodeMs: f64,
         bitrateBps: u64,
@@ -420,12 +448,16 @@ pub enum InputInbound {
         pressed: bool,
     },
     MouseButton {
+        #[serde(default)]
+        seq: Option<u64>,
         button: MouseButtonKind,
         pressed: bool,
         x: f64,
         y: f64,
     },
     Wheel {
+        #[serde(default)]
+        seq: Option<u64>,
         deltaX: f64,
         deltaY: f64,
         x: f64,
@@ -434,14 +466,24 @@ pub enum InputInbound {
     Text {
         text: String,
     },
-    ReleaseAll,
+    ReleaseAll {
+        #[serde(default)]
+        seq: Option<u64>,
+    },
 }
 
 /// 查看端经 `pointer` 不可靠无重传 DataChannel 发往宿主机的鼠标移动事件（RD1c）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PointerInbound {
-    Move { x: f64, y: f64 },
+    Move {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default)]
+        afterInput: Option<u64>,
+    },
 }
 
 /// 宿主机经 `cursor` DataChannel 发往查看端的 JSON 消息（RD1c-1，见设计 §10.2.2）。

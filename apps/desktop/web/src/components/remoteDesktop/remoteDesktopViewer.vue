@@ -69,7 +69,7 @@
                 </actionButton>
               </tooltipHint>
 
-              <div v-if="phase === 'connected' && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
+              <div v-if="phase === 'connected' && videoReady && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
                 <tooltipHint content="发送系统快捷键与释放按键" placement="bottom">
                   <actionButton
                     size="small"
@@ -101,7 +101,7 @@
                 </div>
               </div>
 
-              <div v-if="phase === 'connected' && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
+              <div v-if="phase === 'connected' && videoReady && sessionMode === 'control' && !hostPausedControl" class="toolbarPopoverAnchor">
                 <tooltipHint content="发送中文输入法或长文本" placement="bottom">
                   <actionButton
                     size="small"
@@ -211,14 +211,16 @@
             autoplay
             playsinline
             muted
-            @resize="remoteCursor.scheduleRender()"
+            @playing="markVideoVisible()"
+            @loadeddata="markVideoVisible()"
+            @resize="videoResized"
           />
           <div ref="cursorClipRef" class="cursorClip" hidden aria-hidden="true">
             <img ref="cursorImageRef" class="remoteCursor" alt="" draggable="false" />
           </div>
 
           <!-- 连接中 / 核对短码 / 密码校验 / 错误 / 宿主机身份变化等状态覆层 -->
-          <div v-if="phase !== 'connected' || !hasVideoTrack" class="stateBackdrop" :class="{ translucent: phase === 'reconnecting' && hasVideoTrack }">
+          <div v-if="phase !== 'connected' || !videoReady" class="stateBackdrop" :class="{ translucent: phase === 'reconnecting' && hasVideoTrack }">
             <!-- 宿主机指纹不一致：硬阻断警告 -->
             <div v-if="phase === 'fingerprintMismatch'" class="stateCard">
               <span class="dialogBadge" data-tone="danger">
@@ -497,6 +499,7 @@ import {
   type SessionMode,
   type SessionStreamEvent,
 } from "./remoteDesktopApi";
+import { supportsDesktopVideo, videoWindow, type VideoCounters } from "./videoFeedback";
 import { createRemoteInput } from "./remoteInput";
 import {
   closeRemoteDesktopViewer,
@@ -531,7 +534,7 @@ type ViewerPhase =
 
 type VideoFrameCallbackHandle = number;
 type VideoWithFrameCallback = HTMLVideoElement & {
-  requestVideoFrameCallback?: (callback: (now: DOMHighResTimeStamp, metadata: { presentedFrames?: number }) => void) => VideoFrameCallbackHandle;
+  requestVideoFrameCallback?: (callback: (now: DOMHighResTimeStamp, metadata: { presentedFrames?: number; width?: number; height?: number }) => void) => VideoFrameCallbackHandle;
   cancelVideoFrameCallback?: (handle: VideoFrameCallbackHandle) => void;
 };
 type ReceiverWithJitterBuffer = RTCRtpReceiver & {
@@ -567,6 +570,20 @@ const statsOpen = ref(false);
 const scaleMode = ref<"fit" | "original">("fit");
 const isFullscreen = ref(false);
 const hasVideoTrack = ref(false);
+const frameVisible = ref(false);
+const hostReady = ref(false);
+const videoReady = computed(() => hasVideoTrack.value && frameVisible.value && hostReady.value);
+let feedbackEnabled = false;
+let pointerSequence = false;
+let pointerSeq = 0;
+let lastInputSeq = 0;
+let frameEpoch = 0;
+let requireNewFrame = false;
+let expectedVideoSize: { width: number; height: number } | null = null;
+let waitingForFrameAt = 0;
+let stalledWindows = 0;
+let lastRecoveryAt = 0;
+let samplingPeer: RTCPeerConnection | null = null;
 const inputChannelOpen = ref(false);
 const sessionMode = ref<SessionMode>("viewOnly");
 const controlAllowed = ref(false);
@@ -595,7 +612,7 @@ const remoteCursor = createRemoteCursor(
     getLocalPositionHoldMs: () => {
       const canControl =
         phase.value === "connected" &&
-        hasVideoTrack.value &&
+        videoReady.value &&
         inputChannelOpen.value &&
         sessionMode.value === "control" &&
         !hostPausedControl.value &&
@@ -663,6 +680,7 @@ const stats = reactive<RemoteDesktopStatsData>({
   rttMs: null,
   packetLossPct: null,
   bitrateBps: null,
+  policy: null,
   decodeMs: null,
   encodeMs: null,
   relayBytes: null,
@@ -721,12 +739,7 @@ let stageResizeObserver: ResizeObserver | undefined;
 let videoFrameCallbackId: number | null = null;
 
 // 统计差值缓存
-let prevBytesReceived: number | null = null;
-let prevBytesTimestamp: number | null = null;
-let prevPacketsLost: number | null = null;
-let prevPacketsReceived: number | null = null;
-let prevTotalDecodeTime: number | null = null;
-let prevFramesDecoded: number | null = null;
+let previousVideo: VideoCounters | undefined;
 let lastPongRttMs: number | null = null;
 const frameTimestamps: number[] = [];
 
@@ -775,7 +788,7 @@ const modeSwitchHint = computed(() => {
 const hideNativeCursor = computed(
   () =>
     phase.value === "connected" &&
-    hasVideoTrack.value &&
+    videoReady.value &&
     inputChannelOpen.value &&
     sessionMode.value === "control" &&
     !hostPausedControl.value &&
@@ -793,6 +806,7 @@ const statusTone = computed(() => {
 
 const statusText = computed(() => {
   if (phase.value === "connected") {
+    if (!videoReady.value) return "正在等待可显示的画面…";
     const pathText = stats.mediaPath ? ` · ${formatMediaPathLabel(stats.mediaPath)}` : "";
     return `已连接${pathText}`;
   }
@@ -809,6 +823,7 @@ const statusText = computed(() => {
 });
 
 const pendingHeadline = computed(() => {
+  if (phase.value === "connected") return "正在等待桌面画面";
   if (phase.value === "checking") return "正在检查宿主机状态";
   if (phase.value === "preparing") return "正在准备安全连接";
   if (phase.value === "reconnecting") return "网络波动，正在恢复画面";
@@ -816,6 +831,7 @@ const pendingHeadline = computed(() => {
 });
 
 const pendingSubtext = computed(() => {
+  if (phase.value === "connected") return "收到并显示宿主机画面后才可操作键盘和鼠标。";
   if (phase.value === "reconnecting") return "正在发起 ICE restart 重新协商媒体路径，无需重新确认…";
   if (phase.value === "connecting") return "宿主机已批准连接，正在进行端到端 DTLS 加密握手与直连协商…";
   return "正在读取宿主机能力与持久化查看端证书…";
@@ -848,12 +864,16 @@ function resetStatsState() {
   stats.estimatedLatencyMs = null;
   stats.absCaptureTimeSupported = false;
   stats.iceState = "new";
-  prevBytesReceived = null;
-  prevBytesTimestamp = null;
-  prevPacketsLost = null;
-  prevPacketsReceived = null;
-  prevTotalDecodeTime = null;
-  prevFramesDecoded = null;
+  previousVideo = undefined;
+  stats.policy = null;
+  feedbackEnabled = false;
+  pointerSequence = false;
+  pointerSeq = 0;
+  lastInputSeq = 0;
+  requireNewFrame = false;
+  waitingForFrameAt = 0;
+  stalledWindows = 0;
+  lastRecoveryAt = 0;
   lastPongRttMs = null;
   lastReportedRelayBytes = -1;
   lastRelayReportSentAt = 0;
@@ -897,9 +917,17 @@ function sendControlMessage(message: ControlOutgoingMessage): boolean {
 }
 
 function sendInputMessage(message: InputOutgoingMessage): boolean {
+  if (message.type !== "releaseAll" && !videoReady.value) return false;
   if (!inputChannel || inputChannel.readyState !== "open") return false;
   try {
-    inputChannel.send(JSON.stringify(message));
+    const fence = message.type === "mouseButton" || message.type === "wheel" || message.type === "releaseAll";
+    if (pointerSequence && fence) {
+      const seq = ++pointerSeq;
+      inputChannel.send(JSON.stringify({ ...message, seq }));
+      lastInputSeq = seq;
+    } else {
+      inputChannel.send(JSON.stringify(message));
+    }
     return true;
   } catch {
     return false;
@@ -910,7 +938,9 @@ function sendPointerMessage(message: PointerOutgoingMessage): boolean {
   if (!pointerChannel || pointerChannel.readyState !== "open") return false;
   if (pointerChannel.bufferedAmount > 16_384) return false;
   try {
-    pointerChannel.send(JSON.stringify(message));
+    pointerChannel.send(JSON.stringify(pointerSequence
+      ? { ...message, seq: ++pointerSeq, afterInput: lastInputSeq }
+      : message));
     return true;
   } catch {
     return false;
@@ -967,11 +997,51 @@ function stopVideoFrameMetrics() {
   frameTimestamps.length = 0;
 }
 
+function awaitFreshFrame() {
+  frameEpoch++;
+  requireNewFrame = true;
+  frameVisible.value = false;
+  previousVideo = undefined;
+  stalledWindows = 0;
+  waitingForFrameAt = 0;
+  remoteInput.setEnabled(false);
+  startVideoFrameMetrics();
+}
+
+function matchesHostSize(width: number, height: number) {
+  return !expectedVideoSize || (width === expectedVideoSize.width && height === expectedVideoSize.height);
+}
+
+function videoResized() {
+  remoteCursor.scheduleRender();
+  const video = videoRef.value;
+  // 视频与控制消息走不同通道。视频先切换时也不能沿用旧的输入坐标。
+  if (video && frameVisible.value && !matchesHostSize(video.videoWidth, video.videoHeight)) {
+    awaitFreshFrame();
+  }
+}
+
+function markVideoVisible(fresh = false, width?: number, height?: number) {
+  if (requireNewFrame && !fresh) return;
+  const video = videoRef.value;
+  if (video && remoteMediaStream && video.srcObject === remoteMediaStream &&
+      video.readyState >= 2 && video.videoWidth > 0 && !video.paused &&
+      matchesHostSize(video.videoWidth, video.videoHeight) &&
+      matchesHostSize(width ?? video.videoWidth, height ?? video.videoHeight)) {
+    requireNewFrame = false;
+    frameVisible.value = true;
+    if (hostReady.value) waitingForFrameAt = 0;
+  }
+}
+
 function startVideoFrameMetrics() {
   stopVideoFrameMetrics();
   const video = videoRef.value as VideoWithFrameCallback | null;
   if (!video?.requestVideoFrameCallback) return;
-  const onFrame = (now: DOMHighResTimeStamp) => {
+  const epoch = frameEpoch;
+  const onFrame = (now: DOMHighResTimeStamp, metadata: { width?: number; height?: number }) => {
+    if (epoch !== frameEpoch || videoRef.value !== video || !hasVideoTrack.value) return;
+    markVideoVisible(true, metadata.width, metadata.height);
     frameTimestamps.push(now);
     const cutoff = now - 1000;
     while (frameTimestamps.length > 0 && frameTimestamps[0]! < cutoff) {
@@ -1005,12 +1075,12 @@ watch(videoRef, () => {
   if (remoteMediaStream) attachStreamToVideo();
 });
 
-watch([phase, hasVideoTrack], ([nextPhase, hasTrack]) => {
+watch([phase, videoReady], ([nextPhase, hasTrack]) => {
   remoteCursor.setActive(nextPhase === "connected" && hasTrack);
 });
 
 watch(
-  [phase, hasVideoTrack, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen, quickMenuOpen],
+  [phase, videoReady, inputChannelOpen, sessionMode, hostPausedControl, textPopoverOpen, quickMenuOpen],
   ([nextPhase, hasTrack, inputOpen, mode, paused, textOpen, quickOpen]) => {
     const controlCapable =
       nextPhase === "connected" && hasTrack && inputOpen && mode === "control" && !paused;
@@ -1065,6 +1135,7 @@ function stopRuntimeTimers() {
 
 function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
   runGeneration += 1;
+  frameEpoch++;
   stopRuntimeTimers();
 
   if (setupAbortController) {
@@ -1163,6 +1234,9 @@ function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
   relayUpgradeQueuedAfterAnswer = false;
   relayFallbackArmed = false;
   hasVideoTrack.value = false;
+  frameVisible.value = false;
+  hostReady.value = false;
+  expectedVideoSize = null;
   inputChannelOpen.value = false;
   remoteDescriptionSet = false;
   hasConnectedOnce = false;
@@ -1353,10 +1427,19 @@ function startViewportObservation() {
 }
 
 async function sampleWebRtcStats(generation: number) {
-  if (generation !== runGeneration || !peerConnection) return;
+  const pc = peerConnection;
+  if (generation !== runGeneration || !pc || samplingPeer === pc) return;
+  samplingPeer = pc;
+  const epoch = frameEpoch;
   try {
-    const report = await peerConnection.getStats();
-    if (generation !== runGeneration) return;
+    const report = await pc.getStats();
+    if (generation !== runGeneration || pc !== peerConnection || epoch !== frameEpoch) return;
+    if (videoFrameCallbackId !== null) {
+      const cutoff = performance.now() - 1000;
+      while (frameTimestamps.length && frameTimestamps[0]! < cutoff) frameTimestamps.shift();
+      stats.displayFps = frameTimestamps.length;
+    }
+    const videos: VideoCounters[] = [];
 
     let selectedPairId = "";
     let selectedPair: Record<string, unknown> | null = null;
@@ -1371,46 +1454,25 @@ async function sampleWebRtcStats(generation: number) {
         localCandidates.set(rec.id, rec);
       } else if (rec.type === "remote-candidate" && typeof rec.id === "string") {
         remoteCandidates.set(rec.id, rec);
-      } else if (rec.type === "inbound-rtp" && rec.kind === "video") {
-        const bytes = typeof rec.bytesReceived === "number" ? rec.bytesReceived : null;
-        const ts = typeof rec.timestamp === "number" ? rec.timestamp : null;
-        if (bytes !== null && ts !== null) {
-          if (prevBytesReceived !== null && prevBytesTimestamp !== null && ts > prevBytesTimestamp) {
-            const deltaBytes = Math.max(0, bytes - prevBytesReceived);
-            const deltaSec = (ts - prevBytesTimestamp) / 1000;
-            stats.bitrateBps = Math.round((deltaBytes * 8) / deltaSec);
-          }
-          prevBytesReceived = bytes;
-          prevBytesTimestamp = ts;
-        }
-
-        const lost = typeof rec.packetsLost === "number" ? rec.packetsLost : null;
-        const received = typeof rec.packetsReceived === "number" ? rec.packetsReceived : null;
-        if (lost !== null && received !== null) {
-          if (prevPacketsLost !== null && prevPacketsReceived !== null) {
-            const dLost = Math.max(0, lost - prevPacketsLost);
-            const dRecv = Math.max(0, received - prevPacketsReceived);
-            const total = dLost + dRecv;
-            stats.packetLossPct = total > 0 ? (dLost / total) * 100 : 0;
-          }
-          prevPacketsLost = lost;
-          prevPacketsReceived = received;
-        }
-
-        const totalDecode = typeof rec.totalDecodeTime === "number" ? rec.totalDecodeTime : null;
-        const framesDecoded = typeof rec.framesDecoded === "number" ? rec.framesDecoded : null;
-        if (totalDecode !== null && framesDecoded !== null) {
-          if (prevTotalDecodeTime !== null && prevFramesDecoded !== null && framesDecoded > prevFramesDecoded) {
-            stats.decodeMs = ((totalDecode - prevTotalDecodeTime) / (framesDecoded - prevFramesDecoded)) * 1000;
-          }
-          prevTotalDecodeTime = totalDecode;
-          prevFramesDecoded = framesDecoded;
-        }
-
-        if (typeof rec.frameWidth === "number" && rec.frameWidth > 0) stats.width = rec.frameWidth;
-        if (typeof rec.frameHeight === "number" && rec.frameHeight > 0) stats.height = rec.frameHeight;
+      } else if (rec.type === "inbound-rtp" && (rec.kind ?? rec.mediaType) === "video") {
+        const codec = typeof rec.codecId === "string" ? report.get(rec.codecId) : null;
+        if (!codec?.mimeType || /^video\/h264$/i.test(codec.mimeType)) videos.push(entry as VideoCounters);
       }
     });
+
+    // 切换 SSRC 时上一条流可能仍留在报告里。优先选取最近收到包的主视频流。
+    const current = videos.sort((a, b) => (b.lastPacketReceivedTimestamp ?? b.timestamp) -
+      (a.lastPacketReceivedTimestamp ?? a.timestamp))[0];
+    const windowStats = current ? videoWindow(current, previousVideo) : undefined;
+    previousVideo = current;
+    stats.bitrateBps = windowStats?.bitrateBps ?? null;
+    stats.packetLossPct = windowStats?.lossPct ?? null;
+    stats.decodeMs = windowStats?.decodeMs ?? null;
+    if (current?.frameWidth && current.frameHeight) {
+      stats.width = current.frameWidth;
+      stats.height = current.frameHeight;
+    }
+    let rttMs: number | undefined;
 
     report.forEach(entry => {
       const rec = entry as unknown as Record<string, unknown>;
@@ -1425,7 +1487,8 @@ async function sampleWebRtcStats(generation: number) {
     if (selectedPair) {
       const pair = selectedPair as Record<string, unknown>;
       if (typeof pair.currentRoundTripTime === "number" && Number.isFinite(pair.currentRoundTripTime)) {
-        stats.rttMs = pair.currentRoundTripTime * 1000;
+        rttMs = pair.currentRoundTripTime * 1000;
+        stats.rttMs = rttMs;
       } else if (lastPongRttMs !== null) {
         stats.rttMs = lastPongRttMs;
       }
@@ -1463,6 +1526,23 @@ async function sampleWebRtcStats(generation: number) {
       stats.rttMs = lastPongRttMs;
     }
 
+    if (!document.hidden && phase.value === "connected" && hostReady.value) {
+      if (feedbackEnabled && windowStats?.feedback && controlChannel && controlChannel.bufferedAmount < 8192) {
+        const video = windowStats.feedback;
+        if (rttMs !== undefined && rttMs >= 0 && rttMs < 10_000) video.rttMs = Math.round(rttMs);
+        sendControlMessage({ type: "clientStats", video });
+      }
+      stalledWindows = windowStats?.stalled ? stalledWindows + 1 : 0;
+      if (stalledWindows >= 2 && frameVisible.value) {
+        awaitFreshFrame();
+      } else if (videoFrameCallbackId === null && windowStats?.decoded) {
+        // 没有 requestVideoFrameCallback 的查看端用新解码帧计数恢复。
+        markVideoVisible(true, current?.frameWidth, current?.frameHeight);
+      }
+    } else {
+      stalledWindows = 0;
+    }
+
     // 若浏览器与宿主机均支持 abs-capture-time，计算端到端参考估算
     let estimated: number | null = null;
     if (hostAbsCaptureTime && videoReceiver && typeof videoReceiver.getSynchronizationSources === "function") {
@@ -1483,6 +1563,8 @@ async function sampleWebRtcStats(generation: number) {
     stats.estimatedLatencyMs = estimated;
   } catch {
     // 忽略单次采样失败
+  } finally {
+    if (samplingPeer === pc) samplingPeer = null;
   }
 }
 
@@ -1490,6 +1572,20 @@ function startStatsAndPingLoops(generation: number) {
   if (statsTimer !== undefined) clearInterval(statsTimer);
   if (pingTimer !== undefined) clearInterval(pingTimer);
   statsTimer = setInterval(() => {
+    if (generation !== runGeneration) return;
+    if (phase.value === "connected" && !videoReady.value && !document.hidden) {
+      const now = performance.now();
+      if (!waitingForFrameAt) waitingForFrameAt = now;
+      if (now - waitingForFrameAt >= 15_000) {
+        failSession("未能显示远程画面", "请检查宿主机屏幕采集权限、查看端 H.264 解码支持与网络连接。", true);
+        return;
+      }
+      if (now - waitingForFrameAt >= 1500 && (!lastRecoveryAt || now - lastRecoveryAt >= 5000)) {
+        if (sendControlMessage({ type: "requestKeyframe" })) lastRecoveryAt = now;
+      }
+    } else {
+      waitingForFrameAt = 0;
+    }
     void sampleWebRtcStats(generation);
   }, 1000);
   pingTimer = setInterval(() => {
@@ -1582,6 +1678,12 @@ function handleControlMessage(raw: string, generation: number) {
     controlAllowed.value = message.controlAllowed ?? message.mode === "control";
     hostPausedControl.value = Boolean(message.hostPausedControl);
     stats.mediaPath = message.mediaPath;
+    expectedVideoSize = { width: message.width, height: message.height };
+    const video = videoRef.value;
+    if (video && frameVisible.value && !matchesHostSize(video.videoWidth, video.videoHeight)) awaitFreshFrame();
+    hostReady.value = true;
+    feedbackEnabled = message.feedbackVersion === 1;
+    pointerSequence = message.pointerSequence === true;
     stats.encoder = message.encoder;
     stats.hardwareEncode = message.hardwareEncode;
     stats.captureBackend = message.captureBackend;
@@ -1595,6 +1697,8 @@ function handleControlMessage(raw: string, generation: number) {
   }
 
   if (message.type === "displayChanged") {
+    expectedVideoSize = { width: message.width, height: message.height };
+    awaitFreshFrame();
     if (message.width > 0) stats.width = message.width;
     if (message.height > 0) stats.height = message.height;
     remoteCursor.scheduleRender();
@@ -1658,6 +1762,9 @@ function handleControlMessage(raw: string, generation: number) {
   }
 
   if (message.type === "stats") {
+    if (message.policy && Number.isFinite(message.policy.targetBps) && Number.isFinite(message.policy.fpsLimit)) {
+      stats.policy = message.policy;
+    }
     if (Number.isFinite(message.fps)) stats.hostFps = message.fps;
     if (Number.isFinite(message.encodeMs)) stats.encodeMs = message.encodeMs;
     if (stats.bitrateBps === null && Number.isFinite(message.bitrateBps)) {
@@ -1896,6 +2003,7 @@ async function performIceRestart(generation: number, options?: { proactiveRefres
   }
   if (hasConnectedOnce && !proactiveRefresh) {
     phase.value = "reconnecting";
+    awaitFreshFrame();
   }
   clearCandidateFlushTimer();
   pendingLocalCandidates = [];
@@ -1928,6 +2036,7 @@ async function performIceRestart(generation: number, options?: { proactiveRefres
       if (pinPendingVerification) {
         phase.value = activePinChallenge.value ? "awaitingPin" : "connecting";
       } else {
+        if (phase.value === "reconnecting") awaitFreshFrame();
         phase.value = "connected";
         hasConnectedOnce = true;
         if (!lastConnectedAt) lastConnectedAt = Date.now();
@@ -2075,6 +2184,16 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
 
     pc.ontrack = event => {
       if (generation !== runGeneration) return;
+      if (event.track.kind !== "video") return;
+      frameVisible.value = false;
+      previousVideo = undefined;
+      event.track.onended = () => {
+        if (generation === runGeneration && videoReceiver === event.receiver && peerConnection === pc) {
+          frameVisible.value = false;
+          remoteInput.setEnabled(false);
+          failSession("宿主机已停止视频传输", "远程视频轨道已结束，请重新连接。", true);
+        }
+      };
       videoReceiver = event.receiver;
       // Chromium / WebView2 压低播放延迟提示与抖动缓冲至最小
       const receiver = event.receiver as ReceiverWithJitterBuffer;
@@ -2126,6 +2245,7 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
           if (pinPendingVerification) {
             phase.value = activePinChallenge.value ? "awaitingPin" : "connecting";
           } else {
+            if (phase.value === "reconnecting") awaitFreshFrame();
             phase.value = "connected";
             hasConnectedOnce = true;
             if (!lastConnectedAt) lastConnectedAt = Date.now();
@@ -2244,6 +2364,10 @@ async function startSession(options?: { preserveReconnectBudget?: boolean }) {
     // 4. 生成 Offer 并提交会话
     const offer = await pc.createOffer();
     if (generation !== runGeneration || !offer.sdp) return;
+    if (!supportsDesktopVideo(offer.sdp)) {
+      failSession("当前查看端缺少兼容的 H.264 格式", "请使用支持 WebRTC H.264 Baseline 分片传输的系统浏览器打开接力页面。", false);
+      return;
+    }
     await pc.setLocalDescription(offer);
     if (generation !== runGeneration) return;
 

@@ -251,13 +251,29 @@ export type HostSettingsEvent =
   | { type: "sessionClosed"; sessionId?: string; reason?: string }
   | { type: "warning"; code?: string; sessionId?: string; message?: string };
 
+export type VideoFeedback = {
+  packets: number;
+  lost: number;
+  decoded?: number;
+  dropped?: number;
+  decodeMs?: number;
+  rttMs?: number;
+};
+
+export type VideoPolicy = {
+  targetBps: number;
+  fpsLimit: number;
+  bitrateApplied: boolean;
+  reason: "normal" | "network" | "encoder" | "decoder" | "recovering" | "relay";
+};
+
 export type ControlOutgoingMessage =
   | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean }
   | { type: "viewport"; width: number; height: number; dpr: number }
   | { type: "pinProof"; proof: string }
   | { type: "setMode"; mode: SessionMode }
   | { type: "requestKeyframe" }
-  | { type: "clientStats"; relayBytes?: number }
+  | { type: "clientStats"; relayBytes?: number; video?: VideoFeedback }
   | { type: "ping"; ts: number }
   | { type: "disconnect"; reason: string };
 
@@ -275,6 +291,8 @@ export type ControlIncomingMessage =
     }
   | {
       type: "ready";
+      feedbackVersion?: number;
+      pointerSequence?: boolean;
       mode: SessionMode;
       controlAllowed?: boolean;
       hostPausedControl?: boolean;
@@ -291,7 +309,7 @@ export type ControlIncomingMessage =
   | { type: "mediaPathChanged"; mediaPath: MediaPath }
   | { type: "iceServersRefresh"; iceServers: IceServerConfig[] }
   | { type: "modeChanged"; mode: SessionMode; hostPausedControl?: boolean; byHost?: boolean }
-  | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number }
+  | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number; policy?: VideoPolicy }
   | { type: "pong"; ts: number }
   | { type: "error"; code: string; message: string }
   | { type: "disconnect"; reason: string };

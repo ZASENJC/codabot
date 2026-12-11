@@ -15,6 +15,8 @@ use crate::protocol::{
     ControlInbound, ControlOutbound, CursorOutbound, DisplayWire, HostToWorker, InputInbound,
     PinChallengeSpec, PointerInbound, ProbeResult, SessionMode, WorkerToHost,
 };
+use crate::quality::{Quality, SharedTarget};
+use crate::protocol::VideoPolicy;
 use crate::webrtc::{
     WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
 };
@@ -211,8 +213,7 @@ struct CapturePipelineConfig {
     #[cfg(target_os = "macos")]
     encodeWatch: EncodeWatch,
     displayId: Option<String>,
-    maxFps: u32,
-    bitrateBps: u32,
+    target: SharedTarget,
     cursorSeparated: Arc<AtomicBool>,
 }
 
@@ -448,11 +449,11 @@ fn runCaptureEncodeLoop(
     cursorTx: mpsc::Sender<CursorUpdate>,
     eventTx: mpsc::Sender<CaptureError>,
 ) {
-    let fps = config.maxFps.clamp(1, if cfg!(target_os = "linux") { 30 } else { 120 });
-    let minFrameInterval = Duration::from_micros(1_000_000 / u64::from(fps));
+    let mut target = *config.target.lock().unwrap_or_else(|e| e.into_inner());
+    let mut appliedBps = target.bitrateBps;
 
     let (mut capturer, mut encoder) =
-        match openCaptureAndEncoder(config.displayId.as_deref(), fps, config.bitrateBps) {
+        match openCaptureAndEncoder(config.displayId.as_deref(), target.fps, target.bitrateBps) {
             Ok(pair) => pair,
             Err((code, message)) => {
                 let _ = eventTx.send(CaptureError {
@@ -479,6 +480,36 @@ fn runCaptureEncodeLoop(
     let mut shapeEncoder = ShapeEncoder::new();
 
     while !stopFlag.load(Ordering::Acquire) {
+        let next = *config.target.lock().unwrap_or_else(|e| e.into_inner());
+        // 不在编码器初始化前写运行时参数。调节不会重启采集，也不清空参考帧。
+        if next.bitrateBps != target.bitrateBps && sentFirstFrame {
+            target.bitrateBps = next.bitrateBps;
+            if target.bitrateBps != appliedBps {
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(encoder.oldestSubmission().unwrap_or_else(Instant::now));
+                }
+                if encoder.setBitrate(target.bitrateBps) {
+                    appliedBps = target.bitrateBps;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    *config.encodeWatch.lock().unwrap_or_else(|e| e.into_inner()) = encoder.oldestSubmission();
+                }
+            }
+            info.bitrateApplied.store(appliedBps == target.bitrateBps, Ordering::Release);
+        }
+        target.fps = next.fps;
+        // 驱动拒绝热调码率时，仍通过采样间隔约束每秒提交的画面数量。
+        let fps = if appliedBps > target.bitrateBps {
+            (u64::from(target.fps) * u64::from(target.bitrateBps) / u64::from(appliedBps))
+                .max(5).min(u64::from(target.fps)) as u32
+        } else {
+            target.fps
+        };
+        info.fpsLimit.store(fps as usize, Ordering::Release);
+        let minFrameInterval = Duration::from_micros(1_000_000 / u64::from(fps));
         capturer.setCursorSeparated(config.cursorSeparated.load(Ordering::Acquire));
         let pollTimeout = if encoder.queuedFrames() > 0 {
             // 在途帧已满时仍读取最新表面，避免忙等或积压旧画面。
@@ -551,7 +582,7 @@ fn runCaptureEncodeLoop(
                 refinements = 0;
                 drop(encoder);
                 drop(capturer);
-                match reopenCaptureAndEncoder(displayId.as_deref(), fps, config.bitrateBps, &stopFlag) {
+                match reopenCaptureAndEncoder(displayId.as_deref(), target.fps, target.bitrateBps, &stopFlag) {
                     Ok(pair) => (capturer, encoder) = pair,
                     Err((code, message)) => {
                         if !stopFlag.load(Ordering::Acquire) {
@@ -563,6 +594,7 @@ fn runCaptureEncodeLoop(
                         break;
                     }
                 }
+                appliedBps = target.bitrateBps;
                 info = MediaRuntimeInfo::new(capturer.as_ref(), encoder.as_ref());
                 consecutiveEncodeErrors = 0;
                 delayedPollRemaining = 0;
@@ -774,6 +806,8 @@ fn nextMonotonicTimestampUs(sessionStart: Instant, lastTimestampUs: &mut u64) ->
 
 struct MediaRuntimeInfo {
     active: AtomicBool,
+    bitrateApplied: AtomicBool,
+    fpsLimit: AtomicUsize,
     rect: DisplayRect,
     encoderName: String,
     hardwareEncode: bool,
@@ -787,6 +821,8 @@ impl MediaRuntimeInfo {
         let (left, top, width, height) = capturer.desktopRect();
         Arc::new(Self {
             active: AtomicBool::new(true),
+            bitrateApplied: AtomicBool::new(true),
+            fpsLimit: AtomicUsize::new(0),
             rect: DisplayRect { left, top, width, height },
             encoderName: encoder.name().to_owned(),
             hardwareEncode: encoder.isHardware(),
@@ -857,8 +893,11 @@ impl StatsAccumulator {
 struct WorkerState {
     session: WebRtcSession,
     displayId: Option<String>,
-    maxFps: u32,
-    bitrateBps: u32,
+    quality: Quality,
+    lastRefresh: Option<Instant>,
+    pointerSeq: u64,
+    inputFence: u64,
+    pendingMove: Option<(u64, f64, f64)>,
     viewportWidth: u32,
     viewportHeight: u32,
     #[cfg(any(windows, target_os = "macos"))]
@@ -892,6 +931,11 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn releaseInput(&mut self) {
+        self.pendingMove = None;
+        self.inputInjector.releaseAll();
+    }
+
     fn canAcceptInput(&self) -> bool {
         self.pinVerified
             && self.controlReadySent
@@ -907,12 +951,12 @@ impl WorkerState {
         if !self.pinVerified || !self.session.isConnected() || self.pipeline.is_some() {
             return;
         }
+        self.quality.setPath(self.session.mediaPath());
         match CapturePipeline::start(CapturePipelineConfig {
             #[cfg(target_os = "macos")]
             encodeWatch: Default::default(),
             displayId: self.displayId.clone(),
-            maxFps: self.maxFps,
-            bitrateBps: self.bitrateBps,
+            target: Arc::clone(&self.quality.target),
             cursorSeparated: Arc::clone(&self.cursorSeparated),
         }) {
             Ok(pipe) => {
@@ -985,6 +1029,8 @@ impl WorkerState {
 
         if self.session.isControlOpen() && !self.controlReadySent {
             let readyMsg = ControlOutbound::Ready {
+                feedbackVersion: 1,
+                pointerSequence: true,
                 mode: self.sessionMode,
                 controlAllowed: self.controlAllowed,
                 hostPausedControl: self.hostPausedControl,
@@ -1049,7 +1095,13 @@ impl WorkerState {
                         self.maybeSendPinChallenge();
                     }
                 }
+                WebRtcEvent::VideoReport { loss, rttMs } => {
+                    if self.pinVerified && self.hostConnectedReported {
+                        self.quality.transport(loss, rttMs);
+                    }
+                }
                 WebRtcEvent::MediaPathChanged(newPath) => {
+                    self.quality.setPath(&newPath);
                     self.mediaPath = newPath.clone();
                     if self.hostConnectedReported
                         && !emitHost(&WorkerToHost::MediaPathChanged {
@@ -1083,16 +1135,14 @@ impl WorkerState {
                     }
                     if self.pinVerified {
                         self.maybeSendReadyAndConnected();
-                        if let Some(pipe) = self.pipeline.as_ref() {
-                            pipe.requestKeyframe();
-                        }
+                        self.requestRefresh();
                     } else {
                         self.maybeSendPinChallenge();
                     }
                 }
                 WebRtcEvent::ControlClosed => {
                     self.controlReadySent = false;
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 WebRtcEvent::ControlMessage(msg) => {
                     self.handleControlInbound(msg);
@@ -1111,53 +1161,61 @@ impl WorkerState {
                 }
                 WebRtcEvent::InputOpen | WebRtcEvent::PointerOpen => {}
                 WebRtcEvent::InputClosed | WebRtcEvent::PointerClosed => {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 WebRtcEvent::InputMessage(msg) => {
-                    if self.canAcceptInput() {
-                        match msg {
-                            InputInbound::Key { code, pressed } => {
-                                self.inputInjector.injectKey(&code, pressed);
-                            }
-                            InputInbound::MouseButton {
-                                button,
-                                pressed,
-                                x,
-                                y,
-                            } => {
-                                self.inputInjector.injectMouseButton(button, pressed, x, y);
-                            }
-                            InputInbound::Wheel {
-                                deltaX,
-                                deltaY,
-                                x,
-                                y,
-                            } => {
-                                self.inputInjector.injectWheel(deltaX, deltaY, x, y);
-                            }
-                            InputInbound::Text { text } => {
-                                self.inputInjector.injectText(&text);
-                            }
-                            InputInbound::ReleaseAll => {
-                                self.inputInjector.releaseAll();
-                            }
+                    // 只用可靠事件推进顺序，即使当前暂停输入也要消费 releaseAll 的序号。
+                    let fence = match &msg {
+                        InputInbound::MouseButton { seq, .. }
+                        | InputInbound::Wheel { seq, .. }
+                        | InputInbound::ReleaseAll { seq } => *seq,
+                        _ => None,
+                    };
+                    if let Some(seq) = fence {
+                        self.inputFence = self.inputFence.max(seq);
+                        self.pointerSeq = self.pointerSeq.max(seq);
+                    }
+                    if !self.canAcceptInput() {
+                        self.pendingMove = None;
+                        continue;
+                    }
+                    match msg {
+                        InputInbound::Key { code, pressed } => self.inputInjector.injectKey(&code, pressed),
+                        InputInbound::MouseButton { button, pressed, x, y, .. } => {
+                            self.inputInjector.injectMouseButton(button, pressed, x, y);
+                        }
+                        InputInbound::Wheel { deltaX, deltaY, x, y, .. } => {
+                            self.inputInjector.injectWheel(deltaX, deltaY, x, y);
+                        }
+                        InputInbound::Text { text } => self.inputInjector.injectText(&text),
+                        InputInbound::ReleaseAll { .. } => self.inputInjector.releaseAll(),
+                    }
+                    if let Some((after, x, y)) = self.pendingMove && after <= self.inputFence {
+                        self.pendingMove = None;
+                        if after == self.inputFence {
+                            self.inputInjector.injectPointerMove(x, y);
                         }
                     }
                 }
-                WebRtcEvent::PointerMessage(msg) => {
-                    if self.canAcceptInput() {
-                        match msg {
-                            PointerInbound::Move { x, y } => {
-                                self.inputInjector.injectPointerMove(x, y);
-                            }
+                WebRtcEvent::PointerMessage(PointerInbound::Move { x, y, seq, afterInput }) => {
+                    if !self.canAcceptInput() || !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
+                    if let Some(n) = seq {
+                        if n <= self.pointerSeq { continue; }
+                        self.pointerSeq = n;
+                        // 移动先于依赖的点击、抬键或滚轮到达时只暂存最新一个位置。
+                        if let Some(after) = afterInput && after > self.inputFence {
+                            self.pendingMove = Some((after, x, y));
+                            continue;
                         }
                     }
+                    self.pendingMove = None;
+                    self.inputInjector.injectPointerMove(x, y);
                 }
                 WebRtcEvent::KeyframeRequested => {
                     if self.pinVerified {
-                        if let Some(pipe) = self.pipeline.as_ref() {
-                            pipe.requestKeyframe();
-                        }
+                        self.requestRefresh();
                         if self.session.isControlOpen() {
                             self.maybeSendReadyAndConnected();
                         }
@@ -1169,7 +1227,7 @@ impl WorkerState {
                         self.mediaPath = self.session.mediaPath().to_owned();
                     }
                     IceConnectionState::Disconnected => {
-                        self.inputInjector.releaseAll();
+                        self.releaseInput();
                         if self.disconnectedSince.is_none() {
                             self.disconnectedSince = Some(Instant::now());
                         }
@@ -1177,11 +1235,22 @@ impl WorkerState {
                     IceConnectionState::New | IceConnectionState::Checking => {}
                 },
                 WebRtcEvent::Closed => {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                     self.exitReason = Some("peer_closed".to_owned());
                     return;
                 }
             }
+        }
+    }
+
+    // 客户端 ready、手动刷新和 RTCP PLI 共用限流。内部编码错误和换屏恢复不受限制。
+    fn requestRefresh(&mut self) {
+        if !self.pinVerified || !self.session.isConnected() { return; }
+        if let Some(pipe) = &self.pipeline
+            && self.lastRefresh.is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
+        {
+            pipe.requestKeyframe();
+            self.lastRefresh = Some(Instant::now());
         }
     }
 
@@ -1196,9 +1265,7 @@ impl WorkerState {
                 }
                 if self.pinVerified {
                     self.maybeSendReadyAndConnected();
-                    if let Some(pipe) = self.pipeline.as_ref() {
-                        pipe.requestKeyframe();
-                    }
+                    self.requestRefresh();
                 } else {
                     self.maybeSendPinChallenge();
                 }
@@ -1233,7 +1300,7 @@ impl WorkerState {
                     SessionMode::ViewOnly
                 };
                 if nextMode != SessionMode::Control {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 self.sessionMode = nextMode;
                 if !emitHost(&WorkerToHost::ModeChanged {
@@ -1255,18 +1322,18 @@ impl WorkerState {
                 }
             }
             ControlInbound::RequestKeyframe => {
-                if self.pinVerified
-                    && let Some(pipe) = self.pipeline.as_ref()
-                {
-                    pipe.requestKeyframe();
-                }
+                self.requestRefresh();
             }
             ControlInbound::Ping { ts } => {
                 if let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Pong { ts }) {
                     self.handleWebRtcEvents(events);
                 }
             }
-            ControlInbound::ClientStats { relayBytes } => {
+            ControlInbound::ClientStats { relayBytes, video } => {
+                if !self.pinVerified || !self.controlReadySent { return; }
+                if let Some(report) = video {
+                    self.quality.receiver(report);
+                }
                 if let Some(bytes) = relayBytes {
                     self.clientRelayBytes = Some(bytes);
                 }
@@ -1441,7 +1508,7 @@ impl WorkerState {
                     SessionMode::ViewOnly
                 };
                 if nextMode != SessionMode::Control {
-                    self.inputInjector.releaseAll();
+                    self.releaseInput();
                 }
                 self.sessionMode = nextMode;
                 if !emitHost(&WorkerToHost::ModeChanged {
@@ -1481,12 +1548,12 @@ impl WorkerState {
 
     fn drainCaptureEvents(&mut self) -> bool {
         if self.mediaInfo.as_ref().is_some_and(|info| !info.active.load(Ordering::Acquire)) {
-            self.inputInjector.releaseAll();
+            self.releaseInput();
             self.mediaInfo = None;
         }
         let Some(pipe) = self.pipeline.as_ref() else { return false };
         let CaptureError { code, message } = if pipe.encodeTimedOut() {
-            self.inputInjector.releaseAll();
+            self.releaseInput();
             self.mediaInfo = None;
             CaptureError {
                 code: "encode_failed".into(),
@@ -1640,7 +1707,7 @@ impl WorkerState {
                     self.stats.recordFrame(bytes, encodeUs);
                     if first && frame.info.active.load(Ordering::Acquire) {
                         // 首个关键帧已交给 WebRTC 后才上报就绪，并启用这块显示器的输入。
-                        self.inputInjector.releaseAll();
+                        self.releaseInput();
                         self.inputInjector.setDisplayRect(frame.info.rect);
                         let (width, height) = (frame.info.width, frame.info.height);
                         self.mediaInfo = Some(frame.info);
@@ -1696,8 +1763,21 @@ impl WorkerState {
             return;
         }
 
+        self.quality.setPath(self.session.mediaPath());
+        let target = self.quality.tick(fps, encodeMs);
+        let fpsLimit = self.mediaInfo.as_ref()
+            .map(|info| info.fpsLimit.load(Ordering::Acquire) as u32)
+            .filter(|fps| *fps > 0).unwrap_or(target.fps);
+        let bitrateApplied = self.mediaInfo.as_ref()
+            .is_some_and(|info| info.bitrateApplied.load(Ordering::Acquire));
         if self.session.isControlOpen()
             && let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Stats {
+                policy: VideoPolicy {
+                    targetBps: target.bitrateBps,
+                    fpsLimit,
+                    reason: self.quality.reason.to_owned(),
+                    bitrateApplied,
+                },
                 fps,
                 encodeMs,
                 bitrateBps,
@@ -1709,7 +1789,7 @@ impl WorkerState {
     }
 
     fn finishAndCleanup(mut self) {
-        self.inputInjector.releaseAll();
+        self.releaseInput();
 
         let reason = self
             .exitReason
@@ -1907,8 +1987,11 @@ pub fn runSessionWorker() -> i32 {
     let mut state = WorkerState {
         session,
         displayId,
-        maxFps: maxFps.clamp(1, 120),
-        bitrateBps: bitrateBps.max(200_000),
+        quality: Quality::new(bitrateBps, maxFps),
+        lastRefresh: None,
+        pointerSeq: 0,
+        inputFence: 0,
+        pendingMove: None,
         viewportWidth,
         viewportHeight,
         #[cfg(any(windows, target_os = "macos"))]
