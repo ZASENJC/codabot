@@ -44,9 +44,20 @@
             :aria-label="field.name"
             @input="onFormDraftInput(field.fieldId, $event)"
             @blur="commitFormField(field)"
-            @keydown.enter.prevent="commitFormField(field)"
-            @keydown.stop
+            @keydown.stop="onFormTextKeydown(field, $event)"
           />
+          <select
+            v-else-if="field.kind === 'radio' && field.options.length > 0"
+            class="formSelectInput"
+            :value="formDraftValue(field)"
+            :disabled="readOnly || field.readOnly || activeTool !== 'select'"
+            :aria-label="field.name"
+            @change="onChoiceFieldChange(field, $event)"
+            @keydown.stop
+          >
+            <option value="Off">未选</option>
+            <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
+          </select>
           <label
             v-else-if="field.kind === 'checkbox' || field.kind === 'radio'"
             class="formCheckLabel"
@@ -145,9 +156,7 @@
         class="popoverTextarea"
         rows="3"
         placeholder="输入批注文字…"
-        @keydown.ctrl.enter.prevent="submitTextComposer"
-        @keydown.meta.enter.prevent="submitTextComposer"
-        @keydown.esc.prevent="textComposer = null"
+        @keydown="onComposerKeydown"
       />
       <div class="popoverActions">
         <button type="button" class="popBtn" @click="textComposer = null">取消</button>
@@ -188,7 +197,7 @@
           type="text"
           class="popoverInput"
           placeholder="自定义印章文字…"
-          @keydown.enter.prevent="submitTextStamp(stampCustomText)"
+          @keydown="onStampInputKeydown"
         />
         <button
           type="button"
@@ -300,6 +309,7 @@ const dragCurrent = ref<[number, number] | null>(null);
 const imeGuard = createImeGuard();
 let detachIme: (() => void) | undefined;
 let detachParentMouseUp: (() => void) | undefined;
+let unmounted = false;
 
 const isTextMarkupTool = computed(
   () =>
@@ -412,6 +422,36 @@ function commitFormField(field: PdfFormField) {
   const nextVal = formDraftValue(field);
   if (nextVal === (field.value ?? "")) return;
   emit("fillForm", field.fieldId, nextVal);
+}
+
+function onFormTextKeydown(field: PdfFormField, event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    commitFormField(field);
+  }
+}
+
+function onComposerKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    submitTextComposer();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    textComposer.value = null;
+  }
+}
+
+function onStampInputKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submitTextStamp(stampCustomText.value);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    stampComposer.value = null;
+  }
 }
 
 function onCheckFieldChange(field: PdfFormField, event: Event) {
@@ -683,6 +723,7 @@ async function onStampImagePicked(event: Event) {
     host.notify("印章图片体积不能超过 16 MiB", "warning");
     return;
   }
+  const targetRect = { ...stampComposer.value.rect };
   try {
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -690,18 +731,18 @@ async function onStampImagePicked(event: Event) {
       reader.onerror = () => reject(new Error("读取图片失败"));
       reader.readAsDataURL(file);
     });
-    const { rect } = stampComposer.value;
+    if (unmounted || !stampComposer.value) return;
     stampComposer.value = null;
     emit("addAnnot", {
       op: "pdf.annotAdd",
       page: props.page,
       kind: "stamp" as PdfAnnotKind,
-      rect,
+      rect: targetRect,
       imageBase64: dataUrl,
       opacity: 0.95,
     });
   } catch {
-    host.notify("读取印章图片失败", "danger");
+    if (!unmounted) host.notify("读取印章图片失败", "danger");
   }
 }
 
@@ -735,6 +776,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   detachIme?.();
   detachParentMouseUp?.();
 });
@@ -794,9 +836,9 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     pointer-events: auto;
-    border: 1px solid var(--uiBorderControl);
+    border: 1px solid rgba(15, 23, 42, 0.32);
     border-radius: 2px;
-    background: rgba(255, 255, 255, 0.84);
+    background: rgba(255, 255, 255, 0.9);
     overflow: hidden;
 
     &.readOnlyField {
@@ -812,7 +854,7 @@ onBeforeUnmount(() => {
       padding: 0 4px;
       border: none;
       background: transparent;
-      color: var(--uiTextPrimary);
+      color: #111827;
       font-size: 11px;
       outline: none;
     }
@@ -934,7 +976,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
 
       &:hover:not(:disabled) {
-        background: var(--uiStateHover);
+        background: var(--uiFillSubtle);
       }
 
       &:disabled {

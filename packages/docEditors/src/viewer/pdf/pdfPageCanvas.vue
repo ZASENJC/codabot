@@ -332,16 +332,25 @@ async function renderPageContent() {
 }
 
 watch(
-  () => [props.sessionId, props.revision, props.pageMeta.page, props.zoom, props.visible, dpr.value] as const,
-  ([sid, rev, page, zoomVal, vis], prev) => {
+  () => [
+    props.sessionId,
+    props.revision,
+    props.pageMeta.page,
+    props.zoom,
+    props.visible,
+    dpr.value,
+    props.pageMeta.widthPt,
+    props.pageMeta.heightPt,
+  ] as const,
+  ([sid, rev, page, zoomVal, vis, _dpr, wPt, hPt], prev) => {
     if (prev && (prev[0] !== sid || prev[1] !== rev || prev[2] !== page)) {
+      props.canceller.abortPage(page);
       textLayer.value = null;
       overlay.value = null;
       if (prev[0] !== sid || prev[2] !== page) {
         renderedAny.value = false;
       }
-    }
-    if (prev && prev[3] !== zoomVal) {
+    } else if (prev && (prev[3] !== zoomVal || prev[6] !== wPt || prev[7] !== hPt)) {
       props.canceller.abortPage(page);
     }
     if (vis) {

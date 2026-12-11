@@ -1603,16 +1603,14 @@ function reviewSubAgent(args: Record<string, unknown>): ToolReview {
   return { allow: false, reason: "会运行子代理并消耗算力" };
 }
 
-// 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
-function reviewDocumentWriteTool(
+// 不可由任何权限模式（含 full）静默跳过的文档写入硬确认规则（有损放行、工作区外路径、PDF 删除页/展平表单、删除受保护复杂对象）。
+function reviewDocumentWriteHardConfirmation(
   name: string,
   args: ToolArgs & Record<string, unknown>,
-  strict: boolean,
   options?: ReviewToolOptions,
 ): ToolReview | undefined {
   if (name !== "docEdit" && name !== "docCreate" && name !== "docProposeChanges") return undefined;
-  const insideWorkspace = isInsideWorkspace(args.path, options);
-  if (!insideWorkspace) {
+  if (!isInsideWorkspace(args.path, options)) {
     return { allow: false, reason: "目标文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
   }
   if (name === "docEdit" && args.acceptLossy === true) {
@@ -1653,6 +1651,42 @@ function reviewDocumentWriteTool(
           requireConfirmation: true,
         };
       }
+      if (opObj.op === "pdf.pageDelete") {
+        const fast = opObj.mode === "fast";
+        return {
+          allow: false,
+          reason: fast
+            ? "PDF 将以快速增量方式逻辑移除页面（原页面内容仍留在文件中），需要主人确认"
+            : "PDF 将删除指定页面并在保存时整份重写文档，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "pdf.formFill" && opObj.flatten === true) {
+        return {
+          allow: false,
+          reason: "PDF 将展平表单字段使其不可再编辑，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+// 每次询问与自动模式的文档写入规则（先过硬确认检查，再按模式处理批量或跨文件操作）。
+function reviewDocumentWriteTool(
+  name: string,
+  args: ToolArgs & Record<string, unknown>,
+  strict: boolean,
+  options?: ReviewToolOptions,
+): ToolReview | undefined {
+  if (name !== "docEdit" && name !== "docCreate" && name !== "docProposeChanges") return undefined;
+  const hardConfirm = reviewDocumentWriteHardConfirmation(name, args, options);
+  if (hardConfirm) return hardConfirm;
+  if (name === "docEdit" && Array.isArray(args.ops)) {
+    for (const rawOp of args.ops) {
+      if (!rawOp || typeof rawOp !== "object") continue;
+      const opObj = rawOp as Record<string, unknown>;
       if (opObj.op === "word.deleteBlocks" && Array.isArray(opObj.blockIds) && opObj.blockIds.length >= 5) {
         return {
           allow: false,
@@ -1689,23 +1723,6 @@ function reviewDocumentWriteTool(
         return {
           allow: false,
           reason: "将整份覆写 CSV 原始文本内容，需要主人确认",
-          requireConfirmation: true,
-        };
-      }
-      if (opObj.op === "pdf.pageDelete") {
-        const fast = opObj.mode === "fast";
-        return {
-          allow: false,
-          reason: fast
-            ? "PDF 将以快速增量方式逻辑移除页面（原页面内容仍留在文件中），需要主人确认"
-            : "PDF 将删除指定页面并在保存时整份重写文档，需要主人确认",
-          requireConfirmation: true,
-        };
-      }
-      if (opObj.op === "pdf.formFill" && opObj.flatten === true) {
-        return {
-          allow: false,
-          reason: "PDF 将展平表单字段使其不可再编辑，需要主人确认",
           requireConfirmation: true,
         };
       }
@@ -2040,6 +2057,9 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
   if (taintReview) return taintReview;
   const vpsReview = reviewVpsTool(name, args, mode);
   if (vpsReview) return vpsReview;
+  // 文档写入硬确认（有损放行、工作区外路径、PDF 删除页/展平表单、删除复杂对象）在 full 模式下同样须主人逐次确认。
+  const docHardConfirm = reviewDocumentWriteHardConfirmation(name, args, options);
+  if (docHardConfirm) return docHardConfirm;
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }

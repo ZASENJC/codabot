@@ -1,6 +1,14 @@
 <template>
-  <div class="watermarkModalBackdrop" role="dialog" aria-modal="true" aria-label="添加 PDF 水印" @click.self="emit('close')">
-    <div class="watermarkModalCard" @keydown.esc.stop="emit('close')">
+  <Teleport to="body">
+    <div
+      class="watermarkModalBackdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="添加 PDF 水印"
+      @click.self="emit('close')"
+      @keydown.stop="onModalKeydown"
+    >
+      <div ref="cardRef" class="watermarkModalCard" tabindex="-1">
       <header class="modalHeader">
         <h3>添加 PDF 水印</h3>
         <button type="button" class="closeBtn" aria-label="关闭" @click="emit('close')">×</button>
@@ -68,7 +76,7 @@
       <div class="fieldGroup">
         <div class="fieldRow">
           <label class="inlineField grow">
-            <span>不透明度 ({{ Math.round(opacity * 100) }}%)</span>
+            <span>不透明度 ({{ Math.round((Number.isFinite(opacity) ? opacity : 0.22) * 100) }}%)</span>
             <input v-model.number="opacity" type="range" min="0.05" max="0.8" step="0.05" />
           </label>
           <label class="inlineField">
@@ -109,12 +117,14 @@
         <button type="button" class="actionBtn" @click="emit('close')">取消</button>
         <button type="button" class="actionBtn primary" @click="submitWatermark">应用水印</button>
       </footer>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { createImeGuard } from "../core/index";
 import type { PdfWatermarkDraft } from "../types";
 
 const maxWatermarkBytes = 16 * 1024 * 1024;
@@ -142,6 +152,28 @@ const imageMime = ref("");
 const imageName = ref("");
 const errorText = ref("");
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const cardRef = ref<HTMLElement | null>(null);
+const imeGuard = createImeGuard();
+let detachIme: (() => void) | undefined;
+
+function onModalKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("close");
+  }
+}
+
+onMounted(() => {
+  if (cardRef.value) {
+    detachIme = imeGuard.attach(cardRef.value);
+    cardRef.value.focus();
+  }
+});
+
+onBeforeUnmount(() => {
+  detachIme?.();
+});
 
 function hexToRgbTuple(hex: string): [number, number, number] {
   const clean = hex.replace(/^#/, "");
@@ -223,13 +255,16 @@ function submitWatermark() {
     pages = parsed;
   }
 
+  const safeOpacity = Number.isFinite(opacity.value) ? opacity.value : 0.22;
+  const safeAngle = Number.isFinite(angleDeg.value) ? angleDeg.value : 45;
+  const safeFontSize = Number.isFinite(fontSizePt.value) ? fontSizePt.value : 42;
   emit("submit", {
     text: mode.value === "text" ? text.value.trim() : undefined,
     imageBase64: mode.value === "image" ? imageBase64.value : undefined,
     imageMime: mode.value === "image" ? imageMime.value : undefined,
-    opacity: Math.max(0.05, Math.min(0.8, opacity.value)),
-    angleDeg: Math.max(-90, Math.min(90, angleDeg.value)),
-    fontSizePt: Math.max(12, Math.min(144, fontSizePt.value)),
+    opacity: Math.max(0.05, Math.min(0.8, safeOpacity)),
+    angleDeg: Math.max(-90, Math.min(90, safeAngle)),
+    fontSizePt: Math.max(12, Math.min(144, safeFontSize)),
     color: hexToRgbTuple(colorHex.value),
     pages,
   });
@@ -240,7 +275,7 @@ function submitWatermark() {
 .watermarkModalBackdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--uiZFloatingPanel);
+  z-index: var(--uiZPopover);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -423,7 +458,7 @@ function submitWatermark() {
       cursor: pointer;
 
       &:hover {
-        background: var(--uiStateHover);
+        background: var(--uiFillSubtle);
       }
 
       &.primary {

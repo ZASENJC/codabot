@@ -1,5 +1,5 @@
 <template>
-  <div class="pdfOrganizer">
+  <div ref="organizerRef" class="pdfOrganizer">
     <div class="organizerTabs" role="tablist">
       <button
         type="button"
@@ -114,7 +114,7 @@
         </div>
 
         <!-- 跨文件提取 / 拆分 / 合并轻量面板 -->
-        <div v-if="crossFileMode" class="crossFileBox">
+        <div v-if="crossFileMode" class="crossFileBox" @keydown.stop>
           <div class="crossHeader">
             <span>{{ crossFileTitle }}</span>
             <button type="button" class="closeMini" @click="crossFileMode = null">×</button>
@@ -212,13 +212,13 @@
 
     <!-- 2. 书签大纲查看与编辑 -->
     <div v-else-if="activeTab === 'outline'" class="tabBody outlineTab">
-      <div v-if="!readOnly" class="outlineAddRow">
+      <div v-if="!readOnly" class="outlineAddRow" @keydown.stop>
         <input
           v-model="newBookmarkTitle"
           type="text"
           class="crossInput"
           :placeholder="`为第 ${currentPage} 页添加书签…`"
-          @keydown.enter.prevent="addBookmarkForCurrentPage"
+          @keydown="onBookmarkInputKeydown"
         />
         <button
           type="button"
@@ -303,7 +303,7 @@
     </div>
 
     <!-- 4. 元数据与数字签名状态 -->
-    <div v-else class="tabBody metaTab">
+    <div v-else class="tabBody metaTab" @keydown.stop>
       <div v-if="signatureSummary?.hasSignatures" class="sigCard" role="status">
         <div class="sigHeader">检测到 {{ signatureSummary.signatureCount }} 处数字签名</div>
         <div class="sigDetail">
@@ -340,7 +340,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { createImeGuard } from "../core/index";
 import { useDocHost } from "../host";
 import type {
   DocProps,
@@ -379,6 +380,9 @@ const emit = defineEmits<{
 }>();
 
 const host = useDocHost();
+const organizerRef = ref<HTMLElement | null>(null);
+const imeGuard = createImeGuard();
+let detachIme: (() => void) | undefined;
 const activeTab = ref<"pages" | "outline" | "annotations" | "meta">("pages");
 const selectedPages = ref<number[]>([]);
 const fastDeleteMode = ref(false);
@@ -542,6 +546,14 @@ function submitMerge() {
   crossFileMode.value = null;
 }
 
+function onBookmarkInputKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    addBookmarkForCurrentPage();
+  }
+}
+
 function addBookmarkForCurrentPage() {
   const title = newBookmarkTitle.value.trim();
   if (!title) return;
@@ -588,6 +600,13 @@ async function loadNearbyThumbnails() {
 
   const start = Math.max(1, props.currentPage - 4);
   const end = Math.min(props.pages.length, props.currentPage + 8);
+  // 回收距当前页超过 20 页的缩略图 DataURL，避免超长 PDF 翻页累积内存
+  for (const key of Object.keys(thumbUrls)) {
+    const pNum = Number(key);
+    if (Math.abs(pNum - props.currentPage) > 20) {
+      delete thumbUrls[pNum];
+    }
+  }
   for (let p = start; p <= end; p++) {
     if (controller.signal.aborted) break;
     if (thumbUrls[p]) continue;
@@ -653,7 +672,12 @@ watch(
   },
 );
 
+onMounted(() => {
+  if (organizerRef.value) detachIme = imeGuard.attach(organizerRef.value);
+});
+
 onBeforeUnmount(() => {
+  detachIme?.();
   clearThumbUrls();
 });
 </script>
@@ -742,7 +766,7 @@ onBeforeUnmount(() => {
     cursor: pointer;
 
     &:hover:not(:disabled) {
-      background: var(--uiStateHover);
+      background: var(--uiFillSubtle);
     }
 
     &:disabled {

@@ -13,6 +13,9 @@
     :zoom="zoom"
     :defaultLeftOpen="defaultSidebarOpen"
     :defaultRightOpen="false"
+    @save="saveInPlace(false)"
+    @undo="runUndoRedo('undo')"
+    @redo="runUndoRedo('redo')"
     @search="openSearchBar"
     @zoomIn="stepZoom(1)"
     @zoomOut="stepZoom(-1)"
@@ -176,7 +179,7 @@
       />
     </template>
 
-    <div ref="stageRef" class="pdfEditorBody" @keydown="onEditorKeydown">
+    <div ref="stageRef" class="pdfEditorBody" tabindex="-1" @keydown="onEditorKeydown">
       <!-- 全文搜索条 -->
       <div v-if="searchOpen" class="pdfBanner searchBar">
         <input
@@ -185,8 +188,7 @@
           class="searchInput"
           type="text"
           placeholder="搜索 PDF 文本…"
-          @keydown.enter.prevent="runSearchOrNext"
-          @keydown.esc.prevent="closeSearchBar"
+          @keydown="onSearchInputKeydown"
         />
         <label class="searchOpt">
           <input v-model="searchRegex" type="checkbox" />
@@ -263,8 +265,7 @@
           type="text"
           class="searchInput"
           placeholder="例如：docs/copy.pdf"
-          @keydown.enter.prevent="submitSaveAs"
-          @keydown.esc.prevent="saveAsOpen = false"
+          @keydown="onSaveAsInputKeydown"
         />
         <button type="button" class="bannerBtn primary" :disabled="!saveAsTargetPath.trim() || saving" @click="submitSaveAs">
           确认另存
@@ -289,7 +290,7 @@
               type="password"
               class="searchInput"
               placeholder="输入打开密码"
-              @keydown.enter.prevent="submitPassword"
+              @keydown="onPasswordInputKeydown"
             />
             <button type="button" class="bannerBtn primary" :disabled="opening" @click="submitPassword">
               解锁
@@ -441,6 +442,7 @@ const imeGuard = createImeGuard();
 const sessionId = ref("");
 const revision = ref("");
 const sessionVersion = ref(0);
+const renderGen = ref(0);
 const tileSize = ref(512);
 const readOnly = ref(false);
 const dirty = ref(false);
@@ -494,15 +496,15 @@ const previewZoomRatio = ref(1);
 
 let openSeq = 0;
 let activeOpenAbort: AbortController | null = null;
+let activePassword = "";
+let patchQueue: Promise<void> = Promise.resolve();
 let localPatchInFlight = 0;
 let detachEvents: (() => void) | null = null;
-let detachWheelZoom: (() => void) | null = null;
 let detachIme: (() => void) | null = null;
 let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
-let resizeObserver: ResizeObserver | null = null;
 
 const pageCount = computed(() => pages.value.length);
-const renderRevision = computed(() => `${revision.value}#v${sessionVersion.value}`);
+const renderRevision = computed(() => `${revision.value}#g${renderGen.value}`);
 const displayTitle = computed(() => {
   if (props.title) return props.title;
   if (props.source.kind === "workspaceFile") {
@@ -686,6 +688,37 @@ async function closeActiveSession() {
   }
 }
 
+function resetPerDocumentState(clearPassword: boolean) {
+  revision.value = "";
+  sessionVersion.value = 0;
+  renderGen.value = 0;
+  readOnly.value = false;
+  dirty.value = false;
+  canUndo.value = false;
+  canRedo.value = false;
+  docProps.value = {};
+  signatureSummary.value = null;
+  hasFastDeletedPages.value = false;
+  pages.value = [];
+  outline.value = [];
+  searchHits.value = [];
+  searchExecuted.value = false;
+  searchTruncated.value = false;
+  activeHitIndex.value = 0;
+  saveAsOpen.value = false;
+  saveAsTargetPath.value = "";
+  lossyConflict.value = null;
+  externalChangeBanner.value = false;
+  needsPassword.value = false;
+  passwordError.value = "";
+  loadError.value = "";
+  activeTool.value = "select";
+  if (clearPassword) {
+    activePassword = "";
+    passwordInput.value = "";
+  }
+}
+
 async function openDocument(password?: string) {
   const seq = ++openSeq;
   activeOpenAbort?.abort();
@@ -693,11 +726,10 @@ async function openDocument(password?: string) {
   activeOpenAbort = controller;
 
   await closeActiveSession();
+  if (seq !== openSeq) return;
+
+  resetPerDocumentState(true);
   opening.value = true;
-  loadError.value = "";
-  passwordError.value = "";
-  externalChangeBanner.value = false;
-  lossyConflict.value = null;
 
   try {
     const opened = await host.transport.open(props.source, {
@@ -708,6 +740,10 @@ async function openDocument(password?: string) {
       void host.transport.close(opened.sessionId).catch(() => {});
       return;
     }
+    if (password) {
+      activePassword = password;
+    }
+    passwordInput.value = "";
     sessionId.value = opened.sessionId;
     revision.value = opened.revision;
     sessionVersion.value = opened.sessionVersion;
@@ -721,12 +757,17 @@ async function openDocument(password?: string) {
 
     await refreshPdfMetadata(controller.signal);
     if (seq !== openSeq) return;
+    renderGen.value += 1;
     currentPage.value = Math.max(1, Math.min(Math.max(1, pages.value.length), props.initialPage));
     emit("loaded", pages.value.length);
     await nextTick();
+    if (seq !== openSeq) return;
     if (fitWidth.value) zoom.value = computeFitWidthZoom();
-    updateVisibleWindow();
-    attachViewportGestures();
+    if (currentPage.value > 1) {
+      goToPage(currentPage.value);
+    } else {
+      updateVisibleWindow();
+    }
   } catch (err) {
     if (seq !== openSeq) return;
     if (err instanceof DocApiError && (err.code === "ENCRYPTED" || err.status === 423)) {
@@ -748,44 +789,68 @@ function submitPassword() {
     passwordError.value = "请输入密码";
     return;
   }
-  void openDocument(passwordInput.value);
+  const pwd = passwordInput.value;
+  passwordInput.value = "";
+  void openDocument(pwd);
 }
 
 function reloadDocument() {
-  void openDocument(passwordInput.value || undefined);
+  void openDocument(activePassword || undefined);
 }
 
-async function applyPdfOps(ops: DocOp[]) {
-  if (!sessionId.value || readOnly.value || !ops.length) return;
-  localPatchInFlight += 1;
-  lossyConflict.value = null;
-  try {
-    const res = await host.transport.patch({
-      sessionId: sessionId.value,
-      sessionVersion: sessionVersion.value,
-      ops,
-    });
-    sessionVersion.value = res.sessionVersion;
-    dirty.value = res.dirty;
-    canUndo.value = res.canUndo;
-    canRedo.value = res.canRedo;
-    docProps.value = res.docProps ?? docProps.value;
-    tileCache.clear();
-    clearOverlays();
-    await refreshPdfMetadata();
-  } catch (err) {
-    if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
-      lossyConflict.value = {
-        message: err.message,
-        blockInPlace: true,
-        suggestUnencrypted: Boolean(err.data?.suggestSaveAsUnencrypted),
-      };
-      return;
+function applyPdfOps(ops: DocOp[]): Promise<void> {
+  if (!sessionId.value || readOnly.value || !ops.length) return Promise.resolve();
+  const run = async () => {
+    const targetSid = sessionId.value;
+    if (!targetSid || readOnly.value) return;
+    localPatchInFlight += 1;
+    lossyConflict.value = null;
+    try {
+      const res = await host.transport.patch({
+        sessionId: targetSid,
+        sessionVersion: sessionVersion.value,
+        ops,
+      });
+      if (sessionId.value !== targetSid) return;
+      sessionVersion.value = Math.max(sessionVersion.value, res.sessionVersion);
+      dirty.value = res.dirty;
+      canUndo.value = res.canUndo;
+      canRedo.value = res.canRedo;
+      docProps.value = res.docProps ?? docProps.value;
+      tileCache.clear();
+      clearOverlays();
+      await refreshPdfMetadata();
+      if (sessionId.value !== targetSid) return;
+      renderGen.value += 1;
+    } catch (err) {
+      if (sessionId.value !== targetSid) return;
+      if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
+        lossyConflict.value = {
+          message: err.message,
+          blockInPlace: true,
+          suggestUnencrypted: Boolean(err.data?.suggestSaveAsUnencrypted),
+        };
+        return;
+      }
+      if (err instanceof DocApiError && err.code === "SESSION_VERSION") {
+        const latestVer = err.data?.currentSessionVersion;
+        if (typeof latestVer === "number" && Number.isFinite(latestVer)) {
+          sessionVersion.value = Math.max(sessionVersion.value, latestVer);
+        }
+        tileCache.clear();
+        clearOverlays();
+        await refreshPdfMetadata().catch(() => {});
+        if (sessionId.value === targetSid) renderGen.value += 1;
+        host.notify("文档会话已同步到最新版本，请重试刚刚的操作", "warning");
+        return;
+      }
+      host.notify(err instanceof Error ? err.message : "PDF 编辑失败", "danger");
+    } finally {
+      localPatchInFlight = Math.max(0, localPatchInFlight - 1);
     }
-    host.notify(err instanceof Error ? err.message : "PDF 编辑失败", "danger");
-  } finally {
-    localPatchInFlight = Math.max(0, localPatchInFlight - 1);
-  }
+  };
+  patchQueue = patchQueue.then(run, run);
+  return patchQueue;
 }
 
 async function runUndoRedo(op: "undo" | "redo") {
@@ -868,6 +933,7 @@ async function onExtractPages(targetPages: number[], targetPath: string) {
       format: "pdfExtract",
       pages: targetPages,
       targetPath: targetPath || undefined,
+      password: activePassword || undefined,
     });
     if (res.blob) {
       const stem = displayTitle.value.replace(/\.pdf$/i, "") || "extracted";
@@ -889,6 +955,7 @@ async function onSplitPages(ranges: number[][], targetPaths: string[]) {
       format: "pdfSplit",
       ranges,
       targetPaths,
+      password: activePassword || undefined,
     });
     host.notify(`已拆分为 ${res.outputs?.length ?? targetPaths.length} 份独立 PDF`, "info");
   } catch (err) {
@@ -903,7 +970,10 @@ async function onMergePdf(sourcePath: string, targetPath: string) {
     const res = await host.transport.exportDoc({
       format: "pdfMerge",
       directory,
-      sources: [{ sessionId: sessionId.value }, { path: sourcePath }],
+      sources: [
+        { sessionId: sessionId.value, password: activePassword || undefined },
+        { path: sourcePath },
+      ],
       targetPath: targetPath || undefined,
     });
     if (res.blob) {
@@ -940,13 +1010,20 @@ async function saveInPlace(acceptLossy: boolean): Promise<boolean> {
     }
     return true;
   } catch (err) {
+    if (err instanceof DocApiError && err.code === "ESTALE") {
+      externalChangeBanner.value = true;
+      host.notify("磁盘上的 PDF 已被外部修改，请先导出副本或重新载入", "warning");
+      return false;
+    }
     if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
       const reason = String(err.data?.reason ?? "");
       lossyConflict.value = {
         message: err.message,
         blockInPlace:
           reason === "SIGNED_PDF_FULL_REWRITE_BLOCKED"
-          || reason === "ENCRYPTED_INCREMENTAL_UNSUPPORTED",
+          || reason === "ENCRYPTED_INCREMENTAL_UNSUPPORTED"
+          || reason === "ENCRYPTED_FULL_REWRITE_UNSUPPORTED"
+          || reason === "BROKEN_XREF_INCREMENTAL_UNSUPPORTED",
         suggestUnencrypted: Boolean(err.data?.suggestSaveAsUnencrypted),
       };
       return false;
@@ -1063,6 +1140,42 @@ function onOpenExternal() {
   }
 }
 
+function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function onSearchInputKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    runSearchOrNext();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    closeSearchBar();
+  }
+}
+
+function onSaveAsInputKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void submitSaveAs();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    saveAsOpen.value = false;
+  }
+}
+
+function onPasswordInputKeydown(event: KeyboardEvent) {
+  if (imeGuard.isComposingEvent(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submitPassword();
+  }
+}
+
 function onEditorKeydown(event: KeyboardEvent) {
   if (imeGuard.isComposingEvent(event)) return;
   if (event.key === "Escape" && activeTool.value !== "select") {
@@ -1076,47 +1189,21 @@ function onEditorKeydown(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     if (!readOnly.value && dirty.value && !saving.value) void saveInPlace(false);
-  } else if (key === "z") {
+  } else if (key === "z" || key === "y") {
+    // 文本框内保留浏览器原生输入撤销/重做，不抢占快捷键
+    if (isTextInputTarget(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.shiftKey) {
+    if (key === "y" || event.shiftKey) {
       if (!readOnly.value && canRedo.value) void runUndoRedo("redo");
     } else if (!readOnly.value && canUndo.value) {
       void runUndoRedo("undo");
     }
-  } else if (key === "y") {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!readOnly.value && canRedo.value) void runUndoRedo("redo");
   } else if (key === "f") {
     event.preventDefault();
     event.stopPropagation();
     openSearchBar();
   }
-}
-
-function attachViewportGestures() {
-  detachWheelZoom?.();
-  detachWheelZoom = null;
-  const el = scrollHostRef.value;
-  if (!el) return;
-  const onWheel = (event: WheelEvent) => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    fitWidth.value = false;
-    const factor = Math.exp(-event.deltaY * 0.0022);
-    const nextZoom = Math.max(minViewportZoom, Math.min(maxViewportZoom, zoom.value * previewZoomRatio.value * factor));
-    previewZoomRatio.value = nextZoom / zoom.value;
-    if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
-    zoomSettleTimer = setTimeout(() => {
-      zoomSettleTimer = null;
-      zoom.value = quantizeZoom(nextZoom);
-      previewZoomRatio.value = 1;
-      updateVisibleWindow();
-    }, 90);
-  };
-  el.addEventListener("wheel", onWheel, { passive: false });
-  detachWheelZoom = () => el.removeEventListener("wheel", onWheel);
 }
 
 function hasUnsavedChanges(): boolean {
@@ -1134,51 +1221,90 @@ defineExpose({
 });
 
 watch(
-  () => props.source,
+  scrollHostRef,
+  (el, _prev, onCleanup) => {
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      fitWidth.value = false;
+      const factor = Math.exp(-event.deltaY * 0.0022);
+      const nextZoom = Math.max(minViewportZoom, Math.min(maxViewportZoom, zoom.value * previewZoomRatio.value * factor));
+      previewZoomRatio.value = nextZoom / zoom.value;
+      if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = setTimeout(() => {
+        zoomSettleTimer = null;
+        zoom.value = quantizeZoom(nextZoom);
+        previewZoomRatio.value = 1;
+        updateVisibleWindow();
+      }, 90);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        if (fitWidth.value) zoom.value = computeFitWidthZoom();
+      });
+      ro.observe(el);
+    }
+    onCleanup(() => {
+      el.removeEventListener("wheel", onWheel);
+      ro?.disconnect();
+    });
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => JSON.stringify(props.source),
   () => {
     void openDocument();
   },
-  { deep: true },
 );
 
 onMounted(() => {
   if (stageRef.value) detachIme = imeGuard.attach(stageRef.value);
   detachEvents = host.transport.subscribe(event => {
-    if (!sessionId.value || event.sessionId !== sessionId.value) return;
+    const activeSid = sessionId.value;
+    if (!activeSid || event.sessionId !== activeSid) return;
     if (event.type === "changed") {
       if (localPatchInFlight > 0 && event.origin === "human") return;
       if (event.sessionVersion <= sessionVersion.value) return;
-      sessionVersion.value = event.sessionVersion;
+      sessionVersion.value = Math.max(sessionVersion.value, event.sessionVersion);
       dirty.value = true;
+      canUndo.value = true;
+      canRedo.value = false;
       tileCache.clear();
       clearOverlays();
-      void refreshPdfMetadata();
+      const targetSid = activeSid;
+      void refreshPdfMetadata().then(() => {
+        if (sessionId.value === targetSid) renderGen.value += 1;
+      }).catch(() => {});
       if (event.origin === "agent") {
         host.notify("Agent 已更新此 PDF 会话，可随时撤销或保存", "info");
       }
     } else if (event.type === "saved") {
       revision.value = event.revision;
       dirty.value = false;
+      canUndo.value = false;
+      canRedo.value = false;
+      hasFastDeletedPages.value = false;
+      tileCache.clear();
+      renderGen.value += 1;
     } else if (event.type === "externalChange") {
       externalChangeBanner.value = true;
     }
   });
   void openDocument();
-  if (typeof ResizeObserver !== "undefined" && scrollHostRef.value) {
-    resizeObserver = new ResizeObserver(() => {
-      if (fitWidth.value) zoom.value = computeFitWidthZoom();
-    });
-    resizeObserver.observe(scrollHostRef.value);
-  }
 });
 
 onBeforeUnmount(() => {
   openSeq += 1;
+  activePassword = "";
+  passwordInput.value = "";
   activeOpenAbort?.abort();
   detachEvents?.();
-  detachWheelZoom?.();
   detachIme?.();
-  resizeObserver?.disconnect();
   if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
   void closeActiveSession();
 });
@@ -1201,7 +1327,7 @@ onBeforeUnmount(() => {
     cursor: pointer;
 
     &:hover:not(:disabled) {
-      background: var(--uiStateHover);
+      background: var(--uiFillSubtle);
     }
 
     &:disabled {
