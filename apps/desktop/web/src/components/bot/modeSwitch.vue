@@ -41,7 +41,7 @@ import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import { IconLayoutBottombar, IconLayoutSidebarRight, IconSquare, IconX } from "@tabler/icons-vue";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
 import { closePane, enterMode, exitSplit, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
-import { isSplit, maxPanes, paneCount, paneModules, splitLayout } from "@/lib/moduleLayout";
+import { isSplit, maxPanes, paneCount, paneModules, railInset, splitLayout } from "@/lib/moduleLayout";
 import { splitWith } from "@/lib/moduleSplit";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
@@ -177,10 +177,13 @@ function syncRailVariables() {
   rootStyle.setProperty("--modeSwitchWidth", "44px");
   if (!hasAvailableModules.value) {
     rootStyle.setProperty("--modeSwitchRailOffset", "0px");
+    railInset.value = 0;
     return;
   }
   const rect = navElement.value?.getBoundingClientRect();
   const width = rect && rect.width > 0 ? Math.ceil(rect.width) : 44;
+  // 分屏时导航轨单独占的左侧列：导航轨右缘 + 12（同 --modeSwitchRailOffset）。
+  railInset.value = rect && rect.width > 0 ? Math.ceil(rect.right) + 12 : 0;
   rootStyle.setProperty(
     "--modeSwitchRailOffset",
     `calc(max(var(--uiSpace16), env(safe-area-inset-left)) + ${width}px + var(--uiSpace12))`,
@@ -212,6 +215,7 @@ switchEntryCommands.forEach((command, index) => useMenuCommand(command, () => {
 onBeforeUnmount(() => {
   unmounted = true;
   resizeObserver?.disconnect();
+  railInset.value = 0;
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });

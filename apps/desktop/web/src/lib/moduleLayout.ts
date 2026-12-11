@@ -256,9 +256,16 @@ window.addEventListener("resize", () => {
   viewportSize.value = { width: window.innerWidth, height: window.innerHeight };
 });
 
+// 一级入口导航轨占的左侧列宽（导航轨右缘 + 12，与单屏时页面让出的 --modeSwitchRailOffset 一致）；没有导航轨时为 0。
+// 分屏时分区从这一列右边开始排，导航轨单独占一竖列，不压在分区上（modeSwitch.vue 测量后写入）。
+export const railInset = ref(0);
+// 分屏且导航轨单独占列：左下角用户按钮也挪到导航轨这一列（App.vue），分区里的用户按钮隐藏。
+export const splitRail = computed(() => isSplit.value && railInset.value > 0);
+
 export const layoutGeometry = computed(() => {
   const root = splitLayout.value;
   if (root?.kind !== "split") return undefined;
   const { width, height } = viewportSize.value;
-  return layoutFrames(root, { left: 0, top: 0, width, height });
+  const left = Math.min(railInset.value, Math.max(0, width - paneMinWidth));
+  return layoutFrames(root, { left, top: 0, width: width - left, height });
 });

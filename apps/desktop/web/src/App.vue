@@ -35,6 +35,8 @@
     </div>
     <paneDividers v-if="layoutGeometry" :dividers="layoutGeometry.dividers" />
     <modeSwitch v-if="!isStandaloneApp && modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
+    <!-- 分屏时导航轨单独占左侧一列，左下角用户按钮随之留在这一列（分区里的用户按钮隐藏）。 -->
+    <userMenu v-if="splitRail" rail :inert="setupGuidePending" />
     <transition name="modeLoadingFade">
       <div
         v-if="visibleLoadingMode"
@@ -128,7 +130,7 @@ import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, newsAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { canAutoUpdateLeave, canvasOnPane, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, loadingMode, modeLabel, onCoda, workspaceInBackground } from "@/lib/modeRoute";
-import { isOnPane, isSplit, layoutGeometry, type PaneFrame, type PaneModule } from "@/lib/moduleLayout";
+import { isOnPane, isSplit, layoutGeometry, splitRail, type PaneFrame, type PaneModule } from "@/lib/moduleLayout";
 import { activatePane } from "@/lib/moduleSplit";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
@@ -168,6 +170,7 @@ const botMode = defineAsyncComponent({
 });
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
 const paneDividers = defineAsyncComponent(() => import("@/components/layout/paneDividers.vue"));
+const userMenu = defineAsyncComponent(() => import("@/components/bot/userMenu.vue"));
 const newsDrawerHost = defineAsyncComponent(() => import("@/components/news/newsDrawerHost.vue"));
 const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
@@ -256,11 +259,12 @@ const moduleLayers = computed(() => [
   moduleLayer("news", "news", path => path === "/news", keptNewsRoute.value),
 ].filter(layer => layer !== undefined));
 
-// 分区的定位与分区内的视口变量：--appHeight 换成分区高度；不贴左边的分区不避让一级入口导航轨；
-// 只有贴顶的分区避让交通灯与窗口按钮；窗口四角之外的分区角做圆角，与间隙一起分出分区。
+// 分区的定位与分区内的视口变量：--appHeight 换成分区高度；导航轨单独占左侧一列时分区都在它右边，不再避让导航轨，
+// 也不会落在交通灯下面；只有贴顶的分区避让窗口拖动带与窗口按钮；窗口四角之外的分区角做圆角，与间隙一起分出分区。
 function paneStyle(frame: PaneFrame | undefined) {
   if (!frame) return undefined;
-  const { left, top, right, bottom } = frame.edges;
+  const { top, right, bottom } = frame.edges;
+  const left = frame.edges.left && !splitRail.value;
   const radius = "var(--uiRadiusControl)";
   const style: Record<string, string> = {
     left: `${frame.left}px`,
@@ -283,7 +287,10 @@ function paneStyle(frame: PaneFrame | undefined) {
   }
   return style;
 }
-watchEffect(() => document.documentElement.classList.toggle("moduleSplit", isSplit.value));
+watchEffect(() => {
+  document.documentElement.classList.toggle("moduleSplit", isSplit.value);
+  document.documentElement.classList.toggle("moduleSplitRail", splitRail.value);
+});
 let initialBotEnter = !isStandaloneApp && !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
@@ -581,6 +588,14 @@ watchEffect(() => {
   z-index: 1;
   overflow: hidden;
   contain: layout paint;
+}
+
+// 导航轨单独占列时左下角用户按钮只留导航轨那一列的一份，分区里各模块自带的用户 / 更新按钮隐藏。
+html.moduleSplitRail .paned {
+  .userButton,
+  .updateButton {
+    display: none;
+  }
 }
 
 // 分屏时分区之间的间隙露出窗口底色（macOS 玻璃窗口保持透明材质）。
