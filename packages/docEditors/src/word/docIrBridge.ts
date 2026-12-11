@@ -56,21 +56,41 @@ function blockToPmNode(block: WordBlock): PmNodeJson {
       };
     }
     case "table": {
-      const pmRows: PmNodeJson[] = block.rows.map(row => ({
-        type: "tableRow",
-        content: row.cells
-          .filter(c => c.vMerge !== "continue")
-          .map(cell => ({
-            type: row.isHeader ? "tableHeader" : "tableCell",
-            attrs: {
-              colspan: Math.max(1, cell.gridSpan || 1),
-              rowspan: 1,
-            },
-            content: cell.blocks.length
-              ? cell.blocks.map(blockToPmNode)
-              : [{ type: "paragraph", content: [] }],
-          })),
-      }));
+      const pmRows: PmNodeJson[] = block.rows.map((row, rIdx) => {
+        const pmCells: PmNodeJson[] = [];
+        let colCursor = 0;
+        for (const cell of row.cells) {
+          const span = Math.max(1, cell.gridSpan || 1);
+          if (cell.vMerge !== "continue") {
+            let rowspan = 1;
+            if (cell.vMerge === "restart") {
+              for (let nextR = rIdx + 1; nextR < block.rows.length; nextR += 1) {
+                const below = findCellAtLogicalCol(block.rows[nextR]!, colCursor);
+                if (below && below.vMerge === "continue") {
+                  rowspan += 1;
+                } else {
+                  break;
+                }
+              }
+            }
+            pmCells.push({
+              type: row.isHeader ? "tableHeader" : "tableCell",
+              attrs: {
+                colspan: span,
+                rowspan,
+              },
+              content: cell.blocks.length
+                ? cell.blocks.map(blockToPmNode)
+                : [{ type: "paragraph", content: [] }],
+            });
+          }
+          colCursor += span;
+        }
+        return {
+          type: "tableRow",
+          content: pmCells,
+        };
+      });
       return {
         type: "table",
         attrs: { blockId: block.id },
@@ -136,14 +156,14 @@ function inlinesToPmNodes(
           },
         });
         break;
-      case "hyperlink":
-        out.push(
-          ...inlinesToPmNodes(item.children, [
-            ...extraMarks,
-            { type: "link", attrs: { href: item.href } },
-          ]),
-        );
+      case "hyperlink": {
+        const linkMarks = [...extraMarks, { type: "link", attrs: { href: item.href } }];
+        if (item.relId) {
+          linkMarks.push({ type: "wordRunMeta", attrs: { linkRelId: item.relId } });
+        }
+        out.push(...inlinesToPmNodes(item.children, linkMarks));
         break;
+      }
       case "revisionIns":
         out.push(
           ...inlinesToPmNodes(item.children, [
@@ -191,18 +211,28 @@ function inlinesToPmNodes(
         out.push({ type: "hardBreak" });
         break;
       case "tab":
-        out.push({ type: "text", text: "\t", ...(extraMarks.length ? { marks: extraMarks } : {}) });
+        out.push({ type: "wordTab" });
         break;
       case "footnoteRef":
         out.push({
-          type: "text",
-          text: `[${item.id}]`,
-          marks: [...extraMarks, { type: "superscript" }],
+          type: "wordFootnoteRef",
+          attrs: { footnoteId: item.id },
         });
         break;
     }
   }
   return out;
+}
+
+function findCellAtLogicalCol(row: WordTableRow, targetCol: number): WordTableCell | undefined {
+  let cursor = 0;
+  for (const cell of row.cells) {
+    const span = Math.max(1, cell.gridSpan || 1);
+    if (cursor === targetCol) return cell;
+    if (cursor > targetCol) return undefined;
+    cursor += span;
+  }
+  return undefined;
 }
 
 function runStyleToPmMarks(style?: WordRunStyle): Array<{ type: string; attrs?: Record<string, unknown> }> {
@@ -216,18 +246,31 @@ function runStyleToPmMarks(style?: WordRunStyle): Array<{ type: string; attrs?: 
   if (style.superscript) marks.push({ type: "superscript" });
   if (style.subscript) marks.push({ type: "subscript" });
   if (style.highlight) marks.push({ type: "highlight", attrs: { color: style.highlight } });
+  if (style.fontFamily || style.fontSizeHalfPt || style.color || style.charStyleId) {
+    marks.push({
+      type: "wordRunMeta",
+      attrs: {
+        fontFamily: style.fontFamily ?? null,
+        fontSizeHalfPt: style.fontSizeHalfPt ?? null,
+        color: style.color ?? null,
+        charStyleId: style.charStyleId ?? null,
+        linkRelId: null,
+      },
+    });
+  }
   return marks;
 }
 
-/** 将 TipTap / ProseMirror 文档 JSON 还原为 `WordBlock[]`（尽量保留既有块基线属性）。 */
+/** 将 TipTap / ProseMirror 文档 JSON 还原为 `WordBlock[]`（尽量保留既有块基线属性并防御重复 blockId）。 */
 export function pmDocToBlocks(doc: PmNodeJson, baselineMap: Map<string, WordBlock>): WordBlock[] {
   const nodes = doc.content ?? [];
   const result: WordBlock[] = [];
+  const seenIds = new Set<string>();
   let newCounter = 1;
 
   const allocTempId = () => `tmp:${newCounter++}`;
   for (const node of nodes) {
-    const converted = pmNodeToBlocks(node, baselineMap, allocTempId);
+    const converted = pmNodeToBlocks(node, baselineMap, allocTempId, seenIds);
     result.push(...converted);
   }
   return result;
@@ -237,10 +280,14 @@ function pmNodeToBlocks(
   node: PmNodeJson,
   baselineMap: Map<string, WordBlock>,
   allocTempId: () => string,
+  seenIds: Set<string>,
 ): WordBlock[] {
-  const existingId = typeof node.attrs?.blockId === "string" && node.attrs.blockId
+  const rawExistingId = typeof node.attrs?.blockId === "string" && node.attrs.blockId
     ? node.attrs.blockId
     : "";
+  // 防止回车拆段或粘贴复制出重复 blockId 覆盖前段内容
+  const existingId = rawExistingId && !seenIds.has(rawExistingId) ? rawExistingId : "";
+  if (existingId) seenIds.add(existingId);
   const id = existingId || allocTempId();
   const base = existingId ? baselineMap.get(existingId) : undefined;
 
@@ -262,7 +309,7 @@ function pmNodeToBlocks(
   }
 
   if (node.type === "contentControl") {
-    const children = (node.content ?? []).flatMap(child => pmNodeToBlocks(child, baselineMap, allocTempId));
+    const children = (node.content ?? []).flatMap(child => pmNodeToBlocks(child, baselineMap, allocTempId, seenIds));
     return [
       {
         type: "contentControl",
@@ -279,7 +326,7 @@ function pmNodeToBlocks(
     const items: WordBlock[] = [];
     for (const li of node.content ?? []) {
       for (const child of li.content ?? []) {
-        const subBlocks = pmNodeToBlocks(child, baselineMap, allocTempId);
+        const subBlocks = pmNodeToBlocks(child, baselineMap, allocTempId, seenIds);
         for (const blk of subBlocks) {
           if (blk.type === "paragraph") {
             blk.listInfo = blk.listInfo ?? {
@@ -298,17 +345,53 @@ function pmNodeToBlocks(
 
   if (node.type === "table") {
     const baseTable = base?.type === "table" ? base : undefined;
-    const rows: WordTableRow[] = (node.content ?? []).map((rowNode, rIdx) => {
-      const cells: WordTableCell[] = (rowNode.content ?? []).map((cellNode, cIdx) => {
-        const cellBlocks = (cellNode.content ?? []).flatMap(ch => pmNodeToBlocks(ch, baselineMap, allocTempId));
-        return {
+    const rawRows = node.content ?? [];
+    // 记录正在向下跨行的纵向合并占位（列索引 -> { remaining, gridSpan }）
+    const activeVMerges = new Map<number, { remaining: number; gridSpan: number }>();
+    const rows: WordTableRow[] = rawRows.map((rowNode, rIdx) => {
+      const cells: WordTableCell[] = [];
+      let colCursor = 0;
+
+      const emitPendingContinuations = () => {
+        while (activeVMerges.has(colCursor)) {
+          const entry = activeVMerges.get(colCursor)!;
+          const baseCell = baseTable?.rows[rIdx] ? findCellAtLogicalCol(baseTable.rows[rIdx]!, colCursor) : undefined;
+          cells.push({
+            blocks: [],
+            gridSpan: entry.gridSpan,
+            vMerge: "continue",
+            widthTwips: baseCell?.widthTwips ?? null,
+            shading: baseCell?.shading ?? null,
+          });
+          if (entry.remaining <= 1) {
+            activeVMerges.delete(colCursor);
+          } else {
+            activeVMerges.set(colCursor, { remaining: entry.remaining - 1, gridSpan: entry.gridSpan });
+          }
+          colCursor += entry.gridSpan;
+        }
+      };
+
+      for (const cellNode of rowNode.content ?? []) {
+        emitPendingContinuations();
+        const gridSpan = Math.max(1, Number(cellNode.attrs?.colspan ?? 1));
+        const rowspan = Math.max(1, Number(cellNode.attrs?.rowspan ?? 1));
+        const baseCell = baseTable?.rows[rIdx] ? findCellAtLogicalCol(baseTable.rows[rIdx]!, colCursor) : undefined;
+        const cellBlocks = (cellNode.content ?? []).flatMap(ch => pmNodeToBlocks(ch, baselineMap, allocTempId, seenIds));
+        cells.push({
           blocks: cellBlocks,
-          gridSpan: Math.max(1, Number(cellNode.attrs?.colspan ?? 1)),
-          vMerge: "none",
-          widthTwips: baseTable?.rows[rIdx]?.cells[cIdx]?.widthTwips ?? null,
-          shading: baseTable?.rows[rIdx]?.cells[cIdx]?.shading ?? null,
-        };
-      });
+          gridSpan,
+          vMerge: rowspan > 1 ? "restart" : "none",
+          widthTwips: baseCell?.widthTwips ?? null,
+          shading: baseCell?.shading ?? null,
+        });
+        if (rowspan > 1) {
+          activeVMerges.set(colCursor, { remaining: rowspan - 1, gridSpan });
+        }
+        colCursor += gridSpan;
+      }
+      emitPendingContinuations();
+
       const isHeader = (rowNode.content ?? []).some(c => c.type === "tableHeader");
       return { cells, isHeader };
     });
@@ -325,7 +408,7 @@ function pmNodeToBlocks(
 
   if (node.type === "heading" || node.type === "paragraph" || node.type === "blockquote" || node.type === "codeBlock") {
     if (node.type === "blockquote") {
-      return (node.content ?? []).flatMap(child => pmNodeToBlocks(child, baselineMap, allocTempId));
+      return (node.content ?? []).flatMap(child => pmNodeToBlocks(child, baselineMap, allocTempId, seenIds));
     }
     const basePara = base?.type === "paragraph" ? base : undefined;
     const headingLevel = node.type === "heading" ? Number(node.attrs?.level ?? 1) : null;
@@ -368,6 +451,14 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
       out.push({ type: "lineBreak" });
       continue;
     }
+    if (node.type === "wordTab") {
+      out.push({ type: "tab" });
+      continue;
+    }
+    if (node.type === "wordFootnoteRef") {
+      out.push({ type: "footnoteRef", id: Number(node.attrs?.footnoteId ?? 1) });
+      continue;
+    }
     if (node.type === "wordAnchor") {
       out.push({
         type: "anchor",
@@ -393,6 +484,7 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
     if (node.type === "text" && typeof node.text === "string") {
       const style: WordRunStyle = {};
       let linkHref: string | null = null;
+      let linkRelId: string | null = null;
       let trackMark: { kind: "ins" | "del"; revId: number; author: string; dateIso: string } | null = null;
 
       for (const mark of node.marks ?? []) {
@@ -405,6 +497,18 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
         else if (mark.type === "subscript") style.subscript = true;
         else if (mark.type === "highlight" && typeof mark.attrs?.color === "string") {
           style.highlight = mark.attrs.color;
+        } else if (mark.type === "wordRunMeta") {
+          if (typeof mark.attrs?.fontFamily === "string" && mark.attrs.fontFamily) style.fontFamily = mark.attrs.fontFamily;
+          if (typeof mark.attrs?.fontSizeHalfPt === "number" && mark.attrs.fontSizeHalfPt > 0) {
+            style.fontSizeHalfPt = mark.attrs.fontSizeHalfPt;
+          }
+          if (typeof mark.attrs?.color === "string" && mark.attrs.color) style.color = mark.attrs.color;
+          if (typeof mark.attrs?.charStyleId === "string" && mark.attrs.charStyleId) {
+            style.charStyleId = mark.attrs.charStyleId;
+          }
+          if (typeof mark.attrs?.linkRelId === "string" && mark.attrs.linkRelId) {
+            linkRelId = mark.attrs.linkRelId;
+          }
         } else if (mark.type === "link" && typeof mark.attrs?.href === "string") {
           linkHref = mark.attrs.href;
         } else if (mark.type === "trackChange") {
@@ -419,7 +523,7 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
 
       let inline: WordInline = { type: "run", text: node.text, style };
       if (linkHref) {
-        inline = { type: "hyperlink", href: linkHref, children: [inline] };
+        inline = { type: "hyperlink", href: linkHref, ...(linkRelId ? { relId: linkRelId } : {}), children: [inline] };
       }
       if (trackMark) {
         inline = trackMark.kind === "del"
@@ -444,10 +548,34 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
   return out;
 }
 
-/** 比较前后顶层块数组，仅对发生实际变化的块生成最小 `WordOp[]`。 */
+function canonicalizeValue(val: unknown): unknown {
+  if (val === null || val === undefined) return null;
+  if (Array.isArray(val)) return val.map(canonicalizeValue);
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(rec).sort()) {
+      const v = rec[k];
+      if (v === undefined || v === null || v === false) continue;
+      if (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0) continue;
+      out[k] = canonicalizeValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function canonicalBlockSignature(block: WordBlock): string {
+  return JSON.stringify(canonicalizeValue(block));
+}
+
+/** 比较前后顶层块数组，仅对发生实际变化的块生成最小 `WordOp[]`（经过相同 PM 投影消除往返键序/缺省值差异）。 */
 export function computeWordOpsDiff(prevBlocks: WordBlock[], nextBlocks: WordBlock[]): DocOp[] {
   const ops: DocOp[] = [];
   const prevById = new Map(prevBlocks.map(b => [b.id, b]));
+  // 将 prevBlocks 经由相同的 blocksToPmDoc → pmDocToBlocks 投影作为等价基线，确保未编辑块 100% 幂等零误报
+  const projectedPrev = pmDocToBlocks(blocksToPmDoc(prevBlocks), prevById);
+  const projectedPrevSig = new Map(projectedPrev.map(b => [b.id, canonicalBlockSignature(b)]));
   const nextKnownIds = new Set(nextBlocks.filter(b => prevById.has(b.id)).map(b => b.id));
 
   // 1. 删除被移除的既有块（跳过只读 PreservedOpaque，除非用户显式确认）
@@ -482,7 +610,8 @@ export function computeWordOpsDiff(prevBlocks: WordBlock[], nextBlocks: WordBloc
       continue;
     }
     flushInserts();
-    if (prev.type !== "preservedOpaque" && JSON.stringify(prev) !== JSON.stringify(next)) {
+    const baseSig = projectedPrevSig.get(next.id) ?? canonicalBlockSignature(prev);
+    if (prev.type !== "preservedOpaque" && baseSig !== canonicalBlockSignature(next)) {
       ops.push({ op: "word.replaceBlock", blockId: next.id, block: next });
     }
     lastKnownId = next.id;

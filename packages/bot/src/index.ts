@@ -1633,6 +1633,38 @@ function reviewDocumentWriteTool(
           requireConfirmation: true,
         };
       }
+      if (opObj.op === "excel.sheetManage" && opObj.action === "delete") {
+        return {
+          allow: false,
+          reason: "表格编辑将删除整个工作表，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (
+        (opObj.op === "excel.deleteRows" || opObj.op === "excel.deleteCols")
+        && typeof opObj.count === "number"
+        && opObj.count >= 10
+      ) {
+        return {
+          allow: false,
+          reason: `表格编辑将批量删除 ${opObj.count} ${opObj.op === "excel.deleteRows" ? "行" : "列"}，需要主人确认`,
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "word.resolveRevision" && opObj.all === true) {
+        return {
+          allow: false,
+          reason: "文档编辑将批量接受或拒绝全部修订痕迹，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "excel.setRawCsvText") {
+        return {
+          allow: false,
+          reason: "将整份覆写 CSV 原始文本内容，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
     }
   }
   if (strict) {

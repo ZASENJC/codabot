@@ -41,6 +41,8 @@ pub struct ParsedDocx {
     pub rawDocumentXml: Vec<u8>,
     pub documentPartPath: String,
     pub bodySpans: Vec<BlockSpan>,
+    /// 位于 `w:body` 直接子级但非内容块的原样 XML（如书签/批注起止/权限标记），记录其紧邻的后继 `BlockId`（`None` 表示位于 `<w:sectPr>` 之前）。
+    pub bodyExtraChildren: Vec<(Option<BlockId>, Vec<u8>)>,
     /// 每个顶层块在初始 `rawDocumentXml` 中的来源记录（用于字节区间局部替换与三方合并）。
     pub blockOrigins: Vec<Option<BlockOrigin>>,
     /// 正文 `document.xml` 关系表。
@@ -176,6 +178,8 @@ pub fn parseDocxPackage<R: Read + Seek>(pkg: &mut ZipPackage<R>) -> Result<Parse
     // 扫描 w:body 顶层块字节区间（含 w:p、w:tbl、w:sdt、w:altChunk 等；不含 w:sectPr）
     let allChildSpans = scanChildBlockSpans(&rawDocumentXml, "body", &[])?;
     let mut bodySpans = Vec::new();
+    // 记录 body 直接子级的非内容标记（如 bookmarkStart/End、commentRangeStart/End、permStart/End）及其所属的后继块序号
+    let mut rawBodyExtras: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut pageSetup = PageSetup::default();
 
     for span in allChildSpans {
@@ -190,14 +194,13 @@ pub fn parseDocxPackage<R: Read + Seek>(pkg: &mut ZipPackage<R>) -> Result<Parse
             }
             continue;
         }
-        if matches!(
-            local,
-            "p" | "tbl" | "sdt" | "altChunk" | "customXml" | "bookmarkStart" | "bookmarkEnd"
-        ) {
-            // 仅将实体内容块纳入顶层块流；裸在 body 下的书签标记保持原字节不动
-            if matches!(local, "p" | "tbl" | "sdt" | "altChunk" | "customXml") {
-                bodySpans.push(span);
-            }
+        if matches!(local, "p" | "tbl" | "sdt" | "altChunk" | "customXml") {
+            bodySpans.push(span);
+        } else {
+            rawBodyExtras.push((
+                bodySpans.len(),
+                rawDocumentXml[span.byteStart..span.byteEnd].to_vec(),
+            ));
         }
     }
 
@@ -208,6 +211,10 @@ pub fn parseDocxPackage<R: Read + Seek>(pkg: &mut ZipPackage<R>) -> Result<Parse
         rawParaIds.push(extractRootParaId(slice));
     }
     let (idAllocator, assignedIds) = BlockIdAllocator::assignTopLevel(&rawParaIds);
+    let bodyExtraChildren: Vec<(Option<BlockId>, Vec<u8>)> = rawBodyExtras
+        .into_iter()
+        .map(|(afterBlockIdx, bytes)| (assignedIds.get(afterBlockIdx).cloned(), bytes))
+        .collect();
 
     // 扫描跨段复杂域（跨越 ≥2 个顶层块的 fldChar begin..end 整组标记为 FieldSpan）
     let multiParaFieldIndices = detectMultiParaFieldBlocks(&rawDocumentXml, &bodySpans);
@@ -301,6 +308,7 @@ pub fn parseDocxPackage<R: Read + Seek>(pkg: &mut ZipPackage<R>) -> Result<Parse
         rawDocumentXml,
         documentPartPath,
         bodySpans,
+        bodyExtraChildren,
         blockOrigins,
         docRels,
         contentTypes,
@@ -1743,8 +1751,8 @@ fn parseCommentThreads<R: Read + Seek>(
                         curText.clear();
                     }
                     "p" if cur.is_some() => {
+                        // 按 MS-DOCX 规范，commentsExtended.xml 绑定批注内最后一个段落的 w14:paraId
                         if let Some(c) = cur.as_mut()
-                            && c.paraId.is_none()
                             && let Some(pid) = attrVal(e, "paraId")
                         {
                             let norm = normalizeParaId(&pid);

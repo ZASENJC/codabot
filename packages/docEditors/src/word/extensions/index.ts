@@ -29,13 +29,14 @@ export function buildWordTiptapExtensions(
           attributes: {
             blockId: {
               default: null,
+              keepOnSplit: false,
               parseHTML: (el: HTMLElement) => el.getAttribute("data-block-id"),
               renderHTML: (attrs: AnyRecord) =>
                 attrs.blockId ? { "data-block-id": attrs.blockId } : {},
             },
             styleId: { default: null },
             listInfo: { default: null },
-            sectionBreak: { default: false },
+            sectionBreak: { default: false, keepOnSplit: false },
           },
         },
       ];
@@ -249,6 +250,74 @@ export function buildWordTiptapExtensions(
     },
   });
 
+  // 7b. wordTabNode & wordFootnoteRefNode & wordRunMetaMark：完整保留制表符、脚注引用与字体/颜色/字符样式元数据
+  const wordTabNode = NodeCtor.create({
+    name: "wordTab",
+    group: "inline",
+    inline: true,
+    atom: true,
+    selectable: false,
+    parseHTML() {
+      return [{ tag: "span[data-word-tab]" }];
+    },
+    renderHTML() {
+      return ["span", { "data-word-tab": "1", class: "wordTabAtom" }, "\u2003"];
+    },
+  });
+
+  const wordFootnoteRefNode = NodeCtor.create({
+    name: "wordFootnoteRef",
+    group: "inline",
+    inline: true,
+    atom: true,
+    addAttributes() {
+      return { footnoteId: { default: 1 } };
+    },
+    parseHTML() {
+      return [{ tag: "sup[data-word-footnote]" }];
+    },
+    renderHTML({ HTMLAttributes }: { HTMLAttributes: AnyRecord }) {
+      const fid = Number(HTMLAttributes.footnoteId ?? 1);
+      return ["sup", { "data-word-footnote": String(fid), class: "wordFootnoteRef" }, `[${fid}]`];
+    },
+  });
+
+  const wordRunMetaMark = MarkCtor.create({
+    name: "wordRunMeta",
+    addAttributes() {
+      return {
+        fontFamily: { default: null },
+        fontSizeHalfPt: { default: null },
+        color: { default: null },
+        charStyleId: { default: null },
+        linkRelId: { default: null },
+      };
+    },
+    parseHTML() {
+      return [{ tag: "span[data-word-run-meta]" }];
+    },
+    renderHTML({ HTMLAttributes }: { HTMLAttributes: AnyRecord }) {
+      const styles: string[] = [];
+      if (typeof HTMLAttributes.fontFamily === "string" && HTMLAttributes.fontFamily) {
+        styles.push(`font-family:${HTMLAttributes.fontFamily}`);
+      }
+      if (typeof HTMLAttributes.fontSizeHalfPt === "number" && HTMLAttributes.fontSizeHalfPt > 0) {
+        styles.push(`font-size:${(HTMLAttributes.fontSizeHalfPt / 2).toFixed(1)}pt`);
+      }
+      if (typeof HTMLAttributes.color === "string" && /^[0-9a-fA-F]{6}$/.test(HTMLAttributes.color)) {
+        styles.push(`color:#${HTMLAttributes.color}`);
+      }
+      return [
+        "span",
+        {
+          "data-word-run-meta": "1",
+          ...(styles.length ? { style: styles.join(";") } : {}),
+        },
+        0,
+      ];
+    },
+  });
+
   // 关闭 TipTap 3 自带撤销历史（TipTap 3 StarterKit 为 undoRedo: false）
   const extensions: unknown[] = [
     StarterKit.configure({
@@ -261,6 +330,9 @@ export function buildWordTiptapExtensions(
     contentControlNode,
     pageBreakNode,
     wordImageNode,
+    wordTabNode,
+    wordFootnoteRefNode,
+    wordRunMetaMark,
     trackChangeMark,
     commentAnchorMark,
   ];

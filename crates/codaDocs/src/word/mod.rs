@@ -227,7 +227,10 @@ impl WordSession {
     }
 
     pub fn isReadOnlyFormat(&self) -> bool {
-        self.backingKind == WordBackingKind::Ole2ReadOnly
+        matches!(
+            self.backingKind,
+            WordBackingKind::Ole2ReadOnly | WordBackingKind::HtmlWord
+        )
     }
 
     /// 构造结构摘要（供 `docInspect` 与前端侧栏使用）。
@@ -479,7 +482,7 @@ impl WordSession {
             return Err(DocError::new(
                 403,
                 "READ_ONLY",
-                "旧版二进制 .doc 文档仅支持只读预览，请另存为 .docx 后再编辑",
+                "旧版 .doc（二进制或 HTML 伪装）仅支持只读预览，请另存为 .docx 后再编辑",
             ));
         }
         let mut affected = Vec::new();
@@ -600,12 +603,17 @@ impl WordSession {
                     ));
                 }
 
-                // 迁移被删分节段落的原始 <w:sectPr>
+                // 迁移被删分节段落的原始或已继承的 <w:sectPr>
                 for &(srcIdx, dstIdx) in &plan.relocatedSectPr {
                     let sectXml = self.workingBlocks[srcIdx]
-                        .origin
-                        .as_ref()
-                        .and_then(|o| extractParaSectPrXml(&o.rawXml));
+                        .adoptedSectPrXml
+                        .clone()
+                        .or_else(|| {
+                            self.workingBlocks[srcIdx]
+                                .origin
+                                .as_ref()
+                                .and_then(|o| extractParaSectPrXml(&o.rawXml))
+                        });
                     if let Some(xml) = sectXml {
                         self.workingBlocks[dstIdx].adoptedSectPrXml = Some(xml);
                         self.workingBlocks[dstIdx].dirty = true;
@@ -786,9 +794,19 @@ impl WordSession {
                     )));
                 };
                 let endIdx = match endBlockId.as_ref() {
-                    Some(eid) => findWorkingBlockIndex(&self.workingBlocks, eid).unwrap_or(startIdx),
+                    Some(eid) => findWorkingBlockIndex(&self.workingBlocks, eid).ok_or_else(|| {
+                        DocError::notFound(format!("未找到批注结束块：{}", eid.asStr()))
+                    })?,
                     None => startIdx,
                 };
+                if startIdx > endIdx {
+                    return Err(DocError::bad("批注起始块不能晚于结束块"));
+                }
+                if !matches!(self.workingBlocks[startIdx].block, WordBlock::Paragraph { .. })
+                    || !matches!(self.workingBlocks[endIdx].block, WordBlock::Paragraph { .. })
+                {
+                    return Err(DocError::bad("批注起止块必须为段落"));
+                }
                 let cid = self.nextCommentId;
                 self.nextCommentId += 1;
                 let paraId = self.idAllocator.allocateFreshParaIdHex();
@@ -1092,15 +1110,28 @@ impl WordSession {
                         pkg.writePatchedTo(&plan, Cursor::new(Vec::new()))?
                             .into_inner()
                     };
-                    let wantStripMacros = target.as_deref() == Some("docx")
-                        && self.backingKind == WordBackingKind::Docm;
-                    if wantStripMacros {
+                    let wantNormalizeToDocx = target.as_deref() == Some("docx")
+                        && (matches!(
+                            self.backingKind,
+                            WordBackingKind::Docm | WordBackingKind::Dotx
+                        ) || self
+                            .parsedDocx
+                            .as_ref()
+                            .is_some_and(|p| p.isMacroEnabled || p.isTemplate));
+                    if wantNormalizeToDocx {
                         stripDocmMacros(&bytes)
                     } else {
                         Ok(bytes)
                     }
                 } else {
                     match (self.backingKind, target.as_deref()) {
+                        (WordBackingKind::Ole2ReadOnly | WordBackingKind::HtmlWord, None) => {
+                            Err(DocError::new(
+                                403,
+                                "READ_ONLY",
+                                "旧版 .doc（二进制或 HTML 伪装）不支持原位保存，请另存为 .docx 副本",
+                            ))
+                        }
                         (WordBackingKind::Rtf, None) => Ok(buildRtfFromIr(&self.ir).into_bytes()),
                         _ => {
                             let mut allMedia = self.newMedia.clone();

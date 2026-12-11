@@ -92,6 +92,14 @@ impl Default for CellStyle {
     }
 }
 
+fn deserializeDoubleOption<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// 前端 `excel.setStyle` 增量样式补丁。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StylePatch {
@@ -101,9 +109,13 @@ pub struct StylePatch {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub strike: Option<bool>,
+    #[serde(default, deserialize_with = "deserializeDoubleOption")]
     pub colorRgb: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserializeDoubleOption")]
     pub bgRgb: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserializeDoubleOption")]
     pub horizontal: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserializeDoubleOption")]
     pub vertical: Option<Option<String>>,
     pub wrapText: Option<bool>,
     pub numFmtCode: Option<String>,
@@ -211,15 +223,15 @@ impl StyleTable {
     }
 
     pub fn intern(&mut self, mut style: CellStyle) -> StyleId {
-        if style.numFmtCode.is_empty() {
+        if style.numFmtCode.is_empty() || style.numFmtCode.eq_ignore_ascii_case("General") {
             style.numFmtCode = "General".to_owned();
             style.numFmtId = 0;
-        }
-        if let Some(&id) = self.dedup.get(&style) {
-            return id;
-        }
-        if style.numFmtId == 0 && style.numFmtCode != "General" {
-            if let Some((&existingId, _)) = self
+        } else if style.numFmtId == 0 {
+            if let Some(builtinId) = (0..=58u32).find(|&id| {
+                builtinNumFmtCode(id).is_some_and(|code| code == style.numFmtCode)
+            }) {
+                style.numFmtId = builtinId;
+            } else if let Some((&existingId, _)) = self
                 .customNumFmts
                 .iter()
                 .find(|(_, code)| **code == style.numFmtCode)
@@ -231,6 +243,9 @@ impl StyleTable {
                 self.customNumFmts.insert(id, style.numFmtCode.clone());
                 style.numFmtId = id;
             }
+        }
+        if let Some(&id) = self.dedup.get(&style) {
+            return id;
         }
         let id = self.styles.len() as StyleId;
         self.styles.push(style.clone());
@@ -695,7 +710,11 @@ fn setBorderColor(b: &mut BorderStyle, side: &str, rgb: String) {
 fn resolveColorAttrs(e: &quick_xml::events::BytesStart<'_>, theme: Option<&Theme>) -> Option<String> {
     if let Some(rgbRaw) = attrStr(e, b"rgb") {
         let s = rgbRaw.trim();
-        let hex6 = if s.len() == 8 { &s[2..8] } else { s };
+        let hex6 = if s.len() == 8 && s.is_ascii() {
+            &s[2..8]
+        } else {
+            s
+        };
         if hex6.len() == 6 && hex6.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(format!("#{}", hex6.to_ascii_uppercase()));
         }

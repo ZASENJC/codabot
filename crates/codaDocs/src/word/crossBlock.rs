@@ -163,11 +163,12 @@ impl CrossBlockIndex {
                 continue;
             }
             if startRemoved {
-                // 起始块被删，寻找 >= startBlockIdx 且 <= endBlockIdx 的首个保留段落
-                let target = survivingIndices
-                    .iter()
-                    .copied()
-                    .find(|&s| s > entry.startBlockIdx && s <= entry.endBlockIdx);
+                // 起始块被删，寻找 > startBlockIdx 且 <= endBlockIdx 的首个保留段落（仅限 Paragraph，防丢锚点）
+                let target = survivingIndices.iter().copied().find(|&s| {
+                    s > entry.startBlockIdx
+                        && s <= entry.endBlockIdx
+                        && matches!(blocks.get(s), Some(WordBlock::Paragraph { .. }))
+                });
                 if let Some(t) = target {
                     plan.relocatedAnchors.push((
                         t,
@@ -183,12 +184,12 @@ impl CrossBlockIndex {
                     plan.removedCommentIds.insert(entry.anchorId);
                 }
             } else {
-                // 结束块被删，寻找 >= startBlockIdx 且 < endBlockIdx 的最后一个保留段落
-                let target = survivingIndices
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&s| s >= entry.startBlockIdx && s < entry.endBlockIdx);
+                // 结束块被删，寻找 >= startBlockIdx 且 < endBlockIdx 的最后一个保留段落（仅限 Paragraph）
+                let target = survivingIndices.iter().rev().copied().find(|&s| {
+                    s >= entry.startBlockIdx
+                        && s < entry.endBlockIdx
+                        && matches!(blocks.get(s), Some(WordBlock::Paragraph { .. }))
+                });
                 if let Some(t) = target {
                     plan.relocatedAnchors.push((
                         t,

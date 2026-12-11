@@ -615,6 +615,7 @@ import {
 import { useHost } from "../host";
 import collabModal from "./collabModal.vue";
 import {
+  attachmentReadUrl,
   createDoc,
   deleteSurvey,
   exportSurveyAsXlsx,
@@ -702,9 +703,16 @@ function extractAttachmentAnswer(val: unknown): { attachmentId: string; fileName
   return null;
 }
 
+const previewableAttachmentExtRe = /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv)$/i;
+
 function openAttachmentPreview(target: { attachmentId: string; fileName: string }) {
-  attachmentPreviewTarget.value = target;
-  attachmentPreviewVisible.value = true;
+  if (isDesktop && previewableAttachmentExtRe.test(target.fileName)) {
+    attachmentPreviewTarget.value = target;
+    attachmentPreviewVisible.value = true;
+    return;
+  }
+  const url = attachmentReadUrl(props.workspaceId, target.attachmentId);
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 function onSelectSurvey(cmd: unknown) { if (typeof cmd === "string") selectedSurveyId.value = cmd; }
@@ -1164,7 +1172,11 @@ async function onImportCsvFile(event: Event) {
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  if (isDesktop && /\.(xlsx|xlsm|xltx|xlsb|xls|ods)$/i.test(file.name)) {
+  if (isDesktop && /\.(xlsx|xlsm|xltx|xlsb|xls|ods|tsv)$/i.test(file.name)) {
+    if (file.size > 20 * 1024 * 1024) {
+      toast.warning("导入的表格文件不能超过 20 MB");
+      return;
+    }
     parsingImportFile.value = true;
     try {
       const xlsxBase64 = await fileToBase64(file);
@@ -1172,7 +1184,7 @@ async function onImportCsvFile(event: Event) {
       importCsvText.value = rowsToCsvText([parsed.headers, ...parsed.rows]);
       toast.success(`已解析工作表「${parsed.sheetName}」（${parsed.totalRows} 条样本），请确认后导入`);
     } catch (err) {
-      toast.error(formatWorkspaceError(err, "解析 Excel 文件失败"));
+      toast.error(formatWorkspaceError(err, "解析表格文件失败"));
     } finally {
       parsingImportFile.value = false;
     }

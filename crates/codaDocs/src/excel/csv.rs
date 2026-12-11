@@ -222,14 +222,25 @@ fn parseCsvField(raw: &str, pool: &mut super::grid::StringPool) -> PackedCell {
     PackedCell::stringId(pool.intern(raw), 0, None)
 }
 
-/// 导出指定工作表为 CSV/TSV 字符串。
+/// 导出指定工作表为 CSV/TSV 字符串（跳过隐藏行）。
 ///
-/// `escapeFormulas` 默认开启（`CDE-D10`）：对以 `=`、`+`、`-`、`@`、`\t`、`\r` 开头的非纯数字文本前置单引号 `'`，防止被电子表格软件当作公式注入执行。
+/// `escapeFormulas` 默认开启（`CDE-D10`）：对以 `=`、`+`、`-`、`@`、`\t`、`\r`、`\n` 及前导空白后接公式字符的非纯数字文本前置单引号 `'`，防止被电子表格软件当作公式注入执行。
 pub fn serializeSheetToCsv(
     model: &WorkbookModel,
     sheetIdx: usize,
     delimiter: char,
     escapeFormulas: bool,
+) -> String {
+    serializeSheetToCsvWithOptions(model, sheetIdx, delimiter, escapeFormulas, false)
+}
+
+/// 按可选 `includeHidden` 导出 CSV/TSV：原位保存须传 `includeHidden = true` 避免筛选隐藏行被永久丢弃。
+pub fn serializeSheetToCsvWithOptions(
+    model: &WorkbookModel,
+    sheetIdx: usize,
+    delimiter: char,
+    escapeFormulas: bool,
+    includeHidden: bool,
 ) -> String {
     let Some(sheet) = model.sheets.get(sheetIdx) else {
         return String::new();
@@ -237,41 +248,66 @@ pub fn serializeSheetToCsv(
     if !sheet.hasAnyCell {
         return String::new();
     }
-    let rowCount = sheet.rowCount();
-    let colCount = sheet.colCount();
+
+    // 稀疏收集所有非空单元格，避免稀疏大坐标工作表产生 O(maxRow * maxCol) 空扫
+    let mut rowsMap: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, PackedCell>> =
+        std::collections::BTreeMap::new();
+    sheet.iterAllNonEmpty(|r, c, cell| {
+        if !cell.isEmpty() {
+            rowsMap.entry(r).or_default().insert(c, cell);
+        }
+    });
+    if rowsMap.is_empty() {
+        return String::new();
+    }
+
+    let maxRow = if let Some(ref map) = sheet.viewRowMap {
+        map.len().saturating_sub(1) as u32
+    } else {
+        rowsMap.keys().next_back().copied().unwrap_or(0)
+    };
+    // 防止单格极端行号导致输出百万空行
+    const maxCsvRows: u32 = 250_000;
+    let totalRows = (maxRow + 1).min(maxCsvRows);
     let mut out = String::new();
 
-    for viewR in 0..rowCount {
+    for viewR in 0..totalRows {
         let physR = sheet.physicalRow(viewR);
-        if sheet.hiddenRows.contains(&physR) {
+        if !includeHidden && sheet.hiddenRows.contains(&physR) {
             continue;
         }
-        let mut lineFields = Vec::with_capacity(colCount as usize);
-        let mut lastNonEmpty = 0usize;
-        for c in 0..colCount {
-            let cell = sheet.getCell(physR, c);
-            let val = cell.unpack(&model.strings);
-            let formatted = if matches!(val, CellValue::Empty) {
-                String::new()
-            } else {
-                let code = &model.styles.get(cell.style).numFmtCode;
-                formatCellValue(&val, code, model.date1904).text
-            };
-            let safe = if escapeFormulas {
-                sanitizeCsvFormulaInjection(&formatted, matches!(val, CellValue::Number(_)))
-            } else {
-                formatted
-            };
-            if !safe.is_empty() {
-                lastNonEmpty = c as usize + 1;
+        if let Some(colsMap) = rowsMap.get(&physR) {
+            let maxColInRow = colsMap.keys().next_back().copied().unwrap_or(0).min(16_383);
+            let mut lastNonEmpty = 0usize;
+            let mut fields = Vec::with_capacity(maxColInRow as usize + 1);
+            for c in 0..=maxColInRow {
+                let formatted = if let Some(&cell) = colsMap.get(&c) {
+                    let val = cell.unpack(&model.strings);
+                    if matches!(val, CellValue::Empty) {
+                        String::new()
+                    } else {
+                        let code = &model.styles.get(cell.style).numFmtCode;
+                        let raw = formatCellValue(&val, code, model.date1904).text;
+                        if escapeFormulas {
+                            sanitizeCsvFormulaInjection(&raw, matches!(val, CellValue::Number(_)))
+                        } else {
+                            raw
+                        }
+                    }
+                } else {
+                    String::new()
+                };
+                if !formatted.is_empty() {
+                    lastNonEmpty = c as usize + 1;
+                }
+                fields.push(formatted);
             }
-            lineFields.push(safe);
-        }
-        for (idx, field) in lineFields.into_iter().take(lastNonEmpty).enumerate() {
-            if idx > 0 {
-                out.push(delimiter);
+            for (idx, field) in fields.into_iter().take(lastNonEmpty).enumerate() {
+                if idx > 0 {
+                    out.push(delimiter);
+                }
+                writeCsvField(&mut out, &field, delimiter);
             }
-            writeCsvField(&mut out, &field, delimiter);
         }
         out.push_str("\r\n");
     }
@@ -288,7 +324,13 @@ pub fn sanitizeCsvFormulaInjection(text: &str, isPureNumericCell: bool) -> Strin
         return text.to_owned();
     }
     let first = text.as_bytes()[0];
-    if matches!(first, b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r') {
+    let dangerousFirst = matches!(first, b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n');
+    let trimmedStart = text.trim_start_matches([' ', '\t', '\r', '\n']);
+    let dangerousAfterWs = trimmedStart
+        .as_bytes()
+        .first()
+        .is_some_and(|&b| matches!(b, b'=' | b'+' | b'-' | b'@'));
+    if dangerousFirst || dangerousAfterWs {
         format!("'{text}")
     } else {
         text.to_owned()

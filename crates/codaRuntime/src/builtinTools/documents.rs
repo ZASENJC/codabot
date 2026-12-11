@@ -438,6 +438,13 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                 .map(str::to_owned);
 
             let isWrite = matches!(toolName, "docEdit" | "docCreate" | "docProposeChanges");
+            if isWrite && policySnapshot.mode != WorkspaceMode::ReadWrite {
+                return Err(hostFailure(
+                    403,
+                    "FORBIDDEN",
+                    "当前对话对工作区仅有只读权限，禁止编辑或创建文档",
+                ));
+            }
             let allowOpenBinary = matches!(toolName, "docEdit" | "docProposeChanges");
 
             let filePolicy = crate::files::FilePolicy {
@@ -459,12 +466,13 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                 .control()
                 .docsManager();
 
-            let ownerKey = "local".to_owned();
             let toolCallId = if ctx.toolCallId.trim().is_empty() {
                 format!("tc_{}", uuid::Uuid::new_v4().simple())
             } else {
                 ctx.toolCallId.to_owned()
             };
+            // 按单次工具调用派生独立 ownerKey，既能经规范路径复用活会话，又绝不与桌面 UI 的 "local" 引用计数混淆
+            let ownerKey = format!("agent:{toolCallId}");
 
             match toolName {
                 "docInspect" => {
@@ -1016,10 +1024,6 @@ async fn applyDocEditOps(
     Leases::assertWrite(&workspaceRoot, clientId.as_deref())
         .map_err(|_| hostFailure(409, "leaseLost", "当前对话未持有目标工作区的写占用"))?;
 
-    let joined = workspaceRoot.join(&relPath);
-    let canon = coda_core::path::canonicalizePath(&joined).unwrap_or(joined);
-    let wasAlreadyOpen = manager.hasOpenSessionForPath(&canon);
-
     let opened = manager
         .openWorkspaceFile(
             OpenWorkspaceInput {
@@ -1035,8 +1039,12 @@ async fn applyDocEditOps(
         .await
         .map_err(mapDocErr)?;
 
+    let wasAlreadyOpen = opened.reused;
+
     if opened.revision != expectedRevision {
-        let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
+        let _ = manager
+            .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
+            .await;
         return Err(hostFailure(
             409,
             "ESTALE",
@@ -1046,17 +1054,53 @@ async fn applyDocEditOps(
             ),
         ));
     }
-    if let Some(expectedVer) = expectedSessionVersion
+    if wasAlreadyOpen {
+        match expectedSessionVersion {
+            Some(expectedVer) if expectedVer == opened.sessionVersion => {}
+            Some(expectedVer) => {
+                let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
+                return Err(hostFailure(
+                    409,
+                    "SESSION_VERSION",
+                    format!(
+                        "活会话编辑序号已变更（期望 {}，当前 {}），请重新读取后再编辑",
+                        expectedVer, opened.sessionVersion
+                    ),
+                ));
+            }
+            None => {
+                let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
+                return Err(hostFailure(
+                    409,
+                    "SESSION_VERSION",
+                    format!(
+                        "目标文档当前已在编辑器中打开（sessionVersion: {}），编辑活会话必须提供 expectedSessionVersion，请先调用 docRead/docInspect 获取最新序号",
+                        opened.sessionVersion
+                    ),
+                ));
+            }
+        }
+    } else if let Some(expectedVer) = expectedSessionVersion
         && opened.sessionVersion != expectedVer
     {
-        let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
+        let _ = manager.closeSession(&ownerKey, &opened.sessionId, true).await;
         return Err(hostFailure(
             409,
             "SESSION_VERSION",
             format!(
-                "活会话编辑序号已变更（期望 {}，当前 {}），请重新读取后再编辑",
+                "文档编辑序号不匹配（期望 {}，当前 {}），请重新读取后再编辑",
                 expectedVer, opened.sessionVersion
             ),
+        ));
+    }
+
+    let shouldSave = explicitSave.unwrap_or(!wasAlreadyOpen);
+    if !wasAlreadyOpen && !shouldSave {
+        let _ = manager.closeSession(&ownerKey, &opened.sessionId, true).await;
+        return Err(hostFailure(
+            400,
+            "INVALID_INPUT",
+            "目标文档当前未在编辑器中打开，不允许传 save: false 仅写入临时会话",
         ));
     }
 
@@ -1085,7 +1129,6 @@ async fn applyDocEditOps(
         }
     };
 
-    let shouldSave = explicitSave.unwrap_or(!wasAlreadyOpen);
     let mut finalRevision = opened.revision.clone();
     let mut backupPath: Option<String> = None;
     let mut savedToDisk = false;
@@ -1121,7 +1164,7 @@ async fn applyDocEditOps(
     }
 
     let _ = manager
-        .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen && savedToDisk)
+        .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
         .await;
 
     let mut details = json!({
@@ -1184,108 +1227,127 @@ async fn executeDocCreate(
                 .map(str::to_ascii_lowercase)
         })
         .unwrap_or_else(|| "docx".to_owned());
-    let title = args.get("title").and_then(Value::as_str);
-    let markdown = args.get("markdown").and_then(Value::as_str).unwrap_or("");
-    let irValue = args.get("ir");
-    let sheetsValue = args.get("sheets");
+    let titleOwned = args.get("title").and_then(Value::as_str).map(str::to_owned);
+    let markdownOwned = args
+        .get("markdown")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let irOwned = args.get("ir").cloned();
+    let sheetsOwned = args.get("sheets").cloned();
+    let formatForBuild = format.clone();
 
-    let bytes = match format.as_str() {
-        "docx" => {
-            if let Some(irJson) = irValue
-                && !irJson.is_null()
-            {
-                let ir: coda_docs::word::ir::WordDocumentIr =
-                    serde_json::from_value(irJson.clone()).map_err(|e| {
-                        hostFailure(400, "INVALID_INPUT", format!("Word DocIR 格式无效：{e}"))
-                    })?;
-                coda_docs::word::docxWriter::buildDocxFromIr(
-                    &ir,
-                    title,
-                    &std::collections::BTreeMap::new(),
-                )
-                .map_err(mapDocErr)?
-            } else {
-                coda_docs::word::docxWriter::buildDocxFromMarkdown(markdown, title, &[])
-                    .map_err(mapDocErr)?
-                    .0
-            }
-        }
-        "xlsx" => {
-            let sheets: Vec<coda_docs::excel::xlsxWriter::CreateSheetSpec> =
-                if let Some(sv) = sheetsValue
-                    && !sv.is_null()
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, HostFailure> {
+        let title = titleOwned.as_deref();
+        let markdown = markdownOwned.as_str();
+        let irValue = irOwned.as_ref();
+        let sheetsValue = sheetsOwned.as_ref();
+        match formatForBuild.as_str() {
+            "docx" => {
+                if let Some(irJson) = irValue
+                    && !irJson.is_null()
                 {
-                    serde_json::from_value(sv.clone()).map_err(|e| {
-                        hostFailure(400, "INVALID_INPUT", format!("sheets 参数无效：{e}"))
-                    })?
+                    let ir: coda_docs::word::ir::WordDocumentIr =
+                        serde_json::from_value(irJson.clone()).map_err(|e| {
+                            hostFailure(400, "INVALID_INPUT", format!("Word DocIR 格式无效：{e}"))
+                        })?;
+                    coda_docs::word::docxWriter::buildDocxFromIr(
+                        &ir,
+                        title,
+                        &std::collections::BTreeMap::new(),
+                    )
+                    .map_err(mapDocErr)
                 } else {
-                    Vec::new()
-                };
-            coda_docs::excel::xlsxWriter::buildStructuredXlsx(
-                &coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets },
-            )
-            .map_err(mapDocErr)?
-        }
-        "csv" | "tsv" => {
-            let delim = if format == "tsv" { '\t' } else { ',' };
-            if let Some(sv) = sheetsValue
-                && let Some(firstSheet) = sv.as_array().and_then(|a| a.first())
-            {
-                let spec: coda_docs::excel::xlsxWriter::CreateSheetSpec =
-                    serde_json::from_value(firstSheet.clone()).map_err(|e| {
-                        hostFailure(400, "INVALID_INPUT", format!("表格 sheets 参数无效：{e}"))
-                    })?;
-                let mut out = String::new();
-                if !spec.headers.is_empty() {
-                    for (i, h) in spec.headers.iter().enumerate() {
-                        if i > 0 {
-                            out.push(delim);
-                        }
-                        out.push_str(&coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false));
-                    }
-                    out.push_str("\r\n");
+                    coda_docs::word::docxWriter::buildDocxFromMarkdown(markdown, title, &[])
+                        .map(|(b, _, _)| b)
+                        .map_err(mapDocErr)
                 }
-                for row in &spec.rows {
-                    for (i, v) in row.iter().enumerate() {
-                        if i > 0 {
-                            out.push(delim);
-                        }
-                        let txt = match v {
-                            Value::Null => String::new(),
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(
-                            &txt,
-                            v.is_number(),
-                        );
-                        if safe.contains(delim) || safe.contains('"') || safe.contains('\n') {
-                            out.push('"');
-                            out.push_str(&safe.replace('"', "\"\""));
-                            out.push('"');
-                        } else {
-                            out.push_str(&safe);
-                        }
-                    }
-                    out.push_str("\r\n");
-                }
-                out.into_bytes()
-            } else {
-                markdown.as_bytes().to_vec()
             }
-        }
-        "rtf" => {
-            let ir = coda_docs::word::docxWriter::markdownToWordIr(markdown);
-            coda_docs::word::compat::buildRtfFromIr(&ir).into_bytes()
-        }
-        _ => {
-            return Err(hostFailure(
+            "xlsx" => {
+                let sheets: Vec<coda_docs::excel::xlsxWriter::CreateSheetSpec> =
+                    if let Some(sv) = sheetsValue
+                        && !sv.is_null()
+                    {
+                        serde_json::from_value(sv.clone()).map_err(|e| {
+                            hostFailure(400, "INVALID_INPUT", format!("sheets 参数无效：{e}"))
+                        })?
+                    } else {
+                        Vec::new()
+                    };
+                coda_docs::excel::xlsxWriter::buildStructuredXlsx(
+                    &coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets },
+                )
+                .map_err(mapDocErr)
+            }
+            "csv" | "tsv" => {
+                let delim = if formatForBuild == "tsv" { '\t' } else { ',' };
+                if let Some(sv) = sheetsValue
+                    && let Some(firstSheet) = sv.as_array().and_then(|a| a.first())
+                {
+                    let spec: coda_docs::excel::xlsxWriter::CreateSheetSpec =
+                        serde_json::from_value(firstSheet.clone()).map_err(|e| {
+                            hostFailure(400, "INVALID_INPUT", format!("表格 sheets 参数无效：{e}"))
+                        })?;
+                    let mut out = String::new();
+                    let pushEscapedCsvCell = |buf: &mut String, safe: &str, d: char| {
+                        if safe.contains(d)
+                            || safe.contains('"')
+                            || safe.contains('\n')
+                            || safe.contains('\r')
+                        {
+                            buf.push('"');
+                            buf.push_str(&safe.replace('"', "\"\""));
+                            buf.push('"');
+                        } else {
+                            buf.push_str(safe);
+                        }
+                    };
+                    if !spec.headers.is_empty() {
+                        for (i, h) in spec.headers.iter().enumerate() {
+                            if i > 0 {
+                                out.push(delim);
+                            }
+                            let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false);
+                            pushEscapedCsvCell(&mut out, &safe, delim);
+                        }
+                        out.push_str("\r\n");
+                    }
+                    for row in &spec.rows {
+                        for (i, v) in row.iter().enumerate() {
+                            if i > 0 {
+                                out.push(delim);
+                            }
+                            let txt = match v {
+                                Value::Null => String::new(),
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(
+                                &txt,
+                                v.is_number(),
+                            );
+                            pushEscapedCsvCell(&mut out, &safe, delim);
+                        }
+                        out.push_str("\r\n");
+                    }
+                    Ok(out.into_bytes())
+                } else {
+                    Ok(markdown.as_bytes().to_vec())
+                }
+            }
+            "rtf" => {
+                let ir = coda_docs::word::docxWriter::markdownToWordIr(markdown);
+                Ok(coda_docs::word::compat::buildRtfFromIr(&ir).into_bytes())
+            }
+            _ => Err(hostFailure(
                 400,
                 "UNSUPPORTED",
-                format!("暂不支持通过 docCreate 创建 .{format} 文档"),
-            ));
+                format!("暂不支持通过 docCreate 创建 .{formatForBuild} 文档"),
+            )),
         }
-    };
+    })
+    .await
+    .map_err(|_| hostFailure(503, "SERVICE_UNAVAILABLE", "生成文档任务异常中断"))??;
 
     let rootOwned = workspaceRoot.clone();
     let relOwned = relPath.clone();

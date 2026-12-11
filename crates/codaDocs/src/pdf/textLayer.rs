@@ -345,14 +345,11 @@ fn isCjkChar(ch: char) -> bool {
         || (0xAC00..=0xD7AF).contains(&cp)
 }
 
-/// 在多页文本层中执行全文或正则搜索，返回命中页码、上下文片段与归一化高亮矩形。
-pub fn searchTextLayers(
-    layers: &[PdfTextLayer],
-    opts: &PdfSearchOptions,
-) -> Result<PdfSearchResult, DocError> {
+/// 编译 PDF 搜索正则并校验查询长度上限。
+pub fn compilePdfSearchRegex(opts: &PdfSearchOptions) -> Result<Option<(String, regex::Regex, usize)>, DocError> {
     let query = opts.query.trim();
     if query.is_empty() {
-        return Ok(PdfSearchResult::default());
+        return Ok(None);
     }
     if query.len() > 512 {
         return Err(DocError::bad("搜索关键词过长"));
@@ -367,32 +364,54 @@ pub fn searchTextLayers(
         .size_limit(2 * 1024 * 1024)
         .build()
         .map_err(|_| DocError::bad("搜索正则表达式无效"))?;
-
     let maxHits = opts.maxHits.clamp(1, 500);
+    Ok(Some((query.to_owned(), re, maxHits)))
+}
+
+/// 逐页流式检索单个 `PdfTextLayer`，命中追加至 `hits`；达到 `maxHits` 上限时返回 `true` 通知调用方提前终止。
+pub fn searchSingleTextLayer(
+    layer: &PdfTextLayer,
+    re: &regex::Regex,
+    maxHits: usize,
+    hits: &mut Vec<PdfSearchHit>,
+) -> bool {
+    for (lineIdx, line) in layer.lines.iter().enumerate() {
+        for m in re.find_iter(&line.text) {
+            if hits.len() >= maxHits {
+                return true;
+            }
+            let rects = highlightRectsForMatch(line, m.start(), m.end());
+            let snippet = buildSnippet(&line.text, m.start(), m.end());
+            hits.push(PdfSearchHit {
+                page: layer.page,
+                lineIndex: lineIdx,
+                snippet,
+                rects,
+            });
+        }
+    }
+    false
+}
+
+/// 在多页文本层中执行全文或正则搜索，返回命中页码、上下文片段与归一化高亮矩形。
+pub fn searchTextLayers(
+    layers: &[PdfTextLayer],
+    opts: &PdfSearchOptions,
+) -> Result<PdfSearchResult, DocError> {
+    let Some((query, re, maxHits)) = compilePdfSearchRegex(opts)? else {
+        return Ok(PdfSearchResult::default());
+    };
     let mut hits = Vec::new();
     let mut truncated = false;
-
-    'outer: for layer in layers {
-        for (lineIdx, line) in layer.lines.iter().enumerate() {
-            for m in re.find_iter(&line.text) {
-                if hits.len() >= maxHits {
-                    truncated = true;
-                    break 'outer;
-                }
-                let rects = highlightRectsForMatch(line, m.start(), m.end());
-                let snippet = buildSnippet(&line.text, m.start(), m.end());
-                hits.push(PdfSearchHit {
-                    page: layer.page,
-                    lineIndex: lineIdx,
-                    snippet,
-                    rects,
-                });
-            }
+    for layer in layers {
+        if searchSingleTextLayer(layer, &re, maxHits, &mut hits) {
+            truncated = true;
+            break;
         }
     }
 
     Ok(PdfSearchResult {
-        query: query.to_owned(),
+        query,
         totalHits: hits.len(),
         truncated,
         hits,

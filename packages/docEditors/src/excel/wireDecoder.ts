@@ -72,21 +72,36 @@ export function decodeExvpFrame(buffer: ArrayBuffer): ExcelViewportFrame {
   const strBlobBytes = view.getUint32(36, true);
 
   let pos = 40;
-  const numRows = Math.max(0, rowEnd - rowStart + 1);
-  const numCols = Math.max(0, colEnd - colStart + 1);
+  const totalBytes = bytes.byteLength;
+  const requireBytes = (needed: number, stage: string) => {
+    if (needed < 0 || pos + needed > totalBytes) {
+      throw new Error(`EXVP 视口帧截断（${stage}）`);
+    }
+  };
+  if (rowEnd < rowStart || colEnd < colStart) {
+    throw new Error("EXVP 视口行列区间非法");
+  }
+  const numRows = rowEnd - rowStart + 1;
+  const numCols = colEnd - colStart + 1;
+  if (numRows > 2048 || numCols > 1024 || mergeCount > 100_000 || strCount > 500_000 || cellCount > 500_000) {
+    throw new Error("EXVP 视口帧数量超出安全上限");
+  }
 
+  requireBytes(numRows * 4, "rowHeights");
   const rowHeights = new Float32Array(numRows);
   for (let i = 0; i < numRows; i += 1) {
     rowHeights[i] = view.getFloat32(pos, true);
     pos += 4;
   }
 
+  requireBytes(numCols * 4, "colWidths");
   const colWidths = new Float32Array(numCols);
   for (let i = 0; i < numCols; i += 1) {
     colWidths[i] = view.getFloat32(pos, true);
     pos += 4;
   }
 
+  requireBytes(mergeCount * 16, "merges");
   const merges: ExcelMergeRange[] = new Array(mergeCount);
   for (let i = 0; i < mergeCount; i += 1) {
     merges[i] = {
@@ -98,6 +113,7 @@ export function decodeExvpFrame(buffer: ArrayBuffer): ExcelViewportFrame {
     pos += 16;
   }
 
+  requireBytes((strCount + 1) * 4, "strOffsets");
   const strOffsets = new Uint32Array(strCount + 1);
   for (let i = 0; i <= strCount; i += 1) {
     strOffsets[i] = view.getUint32(pos, true);
@@ -106,19 +122,24 @@ export function decodeExvpFrame(buffer: ArrayBuffer): ExcelViewportFrame {
 
   const strBlobStart = pos;
   const padLen = (4 - (strBlobBytes % 4)) % 4;
+  requireBytes(strBlobBytes + padLen, "strBlob");
   pos += strBlobBytes + padLen;
 
   const strings: string[] = new Array(strCount);
   for (let i = 0; i < strCount; i += 1) {
     const s0 = strOffsets[i] ?? 0;
     const s1 = strOffsets[i + 1] ?? s0;
-    if (s1 <= s0) {
+    if (s1 > strBlobBytes || s0 > s1) {
+      throw new Error("EXVP 字符串偏移越界");
+    }
+    if (s1 === s0) {
       strings[i] = "";
     } else {
       strings[i] = textDecoder.decode(bytes.subarray(strBlobStart + s0, strBlobStart + s1));
     }
   }
 
+  requireBytes(cellCount * 16, "cells");
   const cells = new Map<string, ExcelDecodedCell>();
   for (let i = 0; i < cellCount; i += 1) {
     const relRow = view.getUint16(pos, true);

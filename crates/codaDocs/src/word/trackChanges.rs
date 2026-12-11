@@ -474,9 +474,25 @@ fn tagMatchesId(openTag: &str, targetRevId: Option<u64>) -> bool {
     let Some(expected) = targetRevId else {
         return true;
     };
-    let needle = format!("w:id=\"{expected}\"");
-    let needlePlain = format!("id=\"{expected}\"");
-    openTag.contains(&needle) || openTag.contains(&needlePlain)
+    let patterns = [
+        format!("w:id=\"{expected}\""),
+        format!("w:id='{expected}'"),
+        format!("id=\"{expected}\""),
+        format!("id='{expected}'"),
+    ];
+    let bytes = openTag.as_bytes();
+    for pat in &patterns {
+        let mut cursor = 0usize;
+        while let Some(rel) = openTag[cursor..].find(pat.as_str()) {
+            let pos = cursor + rel;
+            // 仅在属性边界（前导空白）匹配，绝不误命中 `paraId="..."` 等后缀同名属性
+            if pos > 0 && bytes[pos - 1].is_ascii_whitespace() {
+                return true;
+            }
+            cursor = pos + pat.len();
+        }
+    }
+    false
 }
 
 fn resolvePrChangeElements(
@@ -877,8 +893,11 @@ pub fn serializeCommentThreads(
             escapeXmlAttr(&entry.dateIso),
             escapeXmlAttr(&initials),
         ));
-        for (lineIdx, line) in entry.text.split('\n').enumerate() {
-            let pidAttr = if lineIdx == 0 {
+        let lines: Vec<&str> = entry.text.split('\n').collect();
+        let lastIdx = lines.len().saturating_sub(1);
+        for (lineIdx, line) in lines.into_iter().enumerate() {
+            // 按 MS-DOCX 规范，commentsExtended.xml 绑定批注内最后一个段落的 w14:paraId
+            let pidAttr = if lineIdx == lastIdx {
                 format!(r#" w14:paraId="{}""#, escapeXmlAttr(&paraId))
             } else {
                 String::new()

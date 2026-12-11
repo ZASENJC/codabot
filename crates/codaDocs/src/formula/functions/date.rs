@@ -285,18 +285,88 @@ fn fnEdateEomonth(args: &[Expr], ctx: &EvalContext<'_>, endOfMonth: bool) -> Eva
     }
 }
 
+const minExcelDateSerial: f64 = -365_000.0;
+const maxExcelDateSerial: f64 = 3_650_000.0;
+
+fn serialWeekday(day: i64, date1904: bool) -> u32 {
+    if !date1904 && day == 60 {
+        return 3;
+    }
+    let unixDays = if date1904 {
+        day - 24_107
+    } else if day > 60 {
+        day - 25_569
+    } else {
+        day - 25_568
+    };
+    (unixDays + 4).rem_euclid(7) as u32
+}
+
+fn isWorkdaySerial(day: i64, date1904: bool) -> bool {
+    let wd = serialWeekday(day, date1904);
+    wd != 0 && wd != 6
+}
+
+/// 严格周期区间 `[lo..=hi]`（内部不跨越 1900 伪闰日断点 59->60）的 O(1) 工作日计数。
+fn countPeriodicWorkdays(lo: i64, hi: i64, date1904: bool) -> i64 {
+    if lo > hi {
+        return 0;
+    }
+    let total = hi - lo + 1;
+    let fullWeeks = total / 7;
+    let rem = total % 7;
+    let mut count = fullWeeks * 5;
+    let startWd = serialWeekday(lo, date1904) as i64;
+    for offset in 0..rem {
+        let wd = (startWd + offset) % 7;
+        if wd != 0 && wd != 6 {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 任意区间 `[lo..=hi]` 的 O(1) 工作日计数（完整兼容 1900 伪闰日与 1904 日期系统）。
+fn countWorkdaysInclusive(lo: i64, hi: i64, date1904: bool) -> i64 {
+    if lo > hi {
+        return 0;
+    }
+    if date1904 || hi < 60 || lo > 60 {
+        return countPeriodicWorkdays(lo, hi, date1904);
+    }
+    let mut sum = 0i64;
+    if lo <= 59 {
+        sum += countPeriodicWorkdays(lo, 59, false);
+    }
+    // serial 60 (1900-02-29 伪闰日) 为星期三，计 1 个工作日
+    sum += 1;
+    if hi >= 61 {
+        sum += countPeriodicWorkdays(61, hi, false);
+    }
+    sum
+}
+
 fn fnNetworkdays(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
     if args.len() < 2 || args.len() > 3 {
         return EvalValue::fromError(ExcelError::Value);
     }
-    let start = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[0], ctx)), ctx.workbook.date1904) {
-        Ok(s) => s.floor() as i64,
+    let startF = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[0], ctx)), ctx.workbook.date1904) {
+        Ok(s) => s,
         Err(e) => return EvalValue::fromError(e),
     };
-    let end = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[1], ctx)), ctx.workbook.date1904) {
-        Ok(s) => s.floor() as i64,
+    let endF = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[1], ctx)), ctx.workbook.date1904) {
+        Ok(s) => s,
         Err(e) => return EvalValue::fromError(e),
     };
+    if !startF.is_finite()
+        || !endF.is_finite()
+        || !(minExcelDateSerial..=maxExcelDateSerial).contains(&startF)
+        || !(minExcelDateSerial..=maxExcelDateSerial).contains(&endF)
+    {
+        return EvalValue::fromError(ExcelError::Num);
+    }
+    let start = startF.floor() as i64;
+    let end = endF.floor() as i64;
     let holidays = if args.len() == 3 && !matches!(args[2], Expr::Omitted) {
         collectHolidaySet(&args[2], ctx)
     } else {
@@ -309,11 +379,10 @@ fn fnNetworkdays(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
 
     let sign = if start <= end { 1i64 } else { -1i64 };
     let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
-    let mut workdays = 0i64;
-    for day in lo..=hi {
-        let (_, _, _, _, _, _, wd) = serialToDateParts(day as f64, ctx.workbook.date1904);
-        if wd != 0 && wd != 6 && !holidays.contains(&day) {
-            workdays += 1;
+    let mut workdays = countWorkdaysInclusive(lo, hi, ctx.workbook.date1904);
+    for &h in &holidays {
+        if h >= lo && h <= hi && isWorkdaySerial(h, ctx.workbook.date1904) {
+            workdays -= 1;
         }
     }
     EvalValue::fromNumber((workdays * sign) as f64)
@@ -323,14 +392,23 @@ fn fnWorkday(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
     if args.len() < 2 || args.len() > 3 {
         return EvalValue::fromError(ExcelError::Value);
     }
-    let mut cur = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[0], ctx)), ctx.workbook.date1904) {
-        Ok(s) => s.floor() as i64,
+    let startF = match coerceDateSerial(&ctx.toScalar(evalExpr(&args[0], ctx)), ctx.workbook.date1904) {
+        Ok(s) => s,
         Err(e) => return EvalValue::fromError(e),
     };
-    let days = match coerceToNumber(&ctx.toScalar(evalExpr(&args[1], ctx))) {
-        Ok(n) => n.trunc() as i64,
+    let daysF = match coerceToNumber(&ctx.toScalar(evalExpr(&args[1], ctx))) {
+        Ok(n) => n,
         Err(e) => return EvalValue::fromError(e),
     };
+    if !startF.is_finite()
+        || !daysF.is_finite()
+        || !(minExcelDateSerial..=maxExcelDateSerial).contains(&startF)
+        || daysF.abs() > 3_000_000.0
+    {
+        return EvalValue::fromError(ExcelError::Num);
+    }
+    let start = startF.floor() as i64;
+    let days = daysF.trunc() as i64;
     let holidays = if args.len() == 3 && !matches!(args[2], Expr::Omitted) {
         collectHolidaySet(&args[2], ctx)
     } else {
@@ -341,16 +419,56 @@ fn fnWorkday(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
         Err(e) => return EvalValue::fromError(e),
     };
 
-    let step = if days >= 0 { 1i64 } else { -1i64 };
-    let mut remaining = days.abs();
-    while remaining > 0 {
-        cur += step;
-        let (_, _, _, _, _, _, wd) = serialToDateParts(cur as f64, ctx.workbook.date1904);
-        if wd != 0 && wd != 6 && !holidays.contains(&cur) {
-            remaining -= 1;
-        }
+    if days == 0 {
+        return EvalValue::fromNumber(start as f64);
     }
-    EvalValue::fromNumber(cur as f64)
+
+    let date1904 = ctx.workbook.date1904;
+    let target = days.unsigned_abs() as i64;
+    let result = if days > 0 {
+        let mut hols: Vec<i64> = holidays
+            .into_iter()
+            .filter(|&h| h > start && isWorkdaySerial(h, date1904))
+            .collect();
+        hols.sort_unstable();
+        let mut lo = start + 1;
+        let mut hi = start + target.saturating_mul(2) + (hols.len() as i64).saturating_mul(2) + 14;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let rawWd = countWorkdaysInclusive(start + 1, mid, date1904);
+            let holCount = hols.partition_point(|&h| h <= mid) as i64;
+            if rawWd - holCount >= target {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    } else {
+        let mut hols: Vec<i64> = holidays
+            .into_iter()
+            .filter(|&h| h < start && isWorkdaySerial(h, date1904))
+            .collect();
+        hols.sort_unstable();
+        let mut lo = start - target.saturating_mul(2) - (hols.len() as i64).saturating_mul(2) - 14;
+        let mut hi = start - 1;
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            let rawWd = countWorkdaysInclusive(mid, start - 1, date1904);
+            let holCount = (hols.len() - hols.partition_point(|&h| h < mid)) as i64;
+            if rawWd - holCount >= target {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    };
+
+    if !(minExcelDateSerial..=maxExcelDateSerial).contains(&(result as f64)) {
+        return EvalValue::fromError(ExcelError::Num);
+    }
+    EvalValue::fromNumber(result as f64)
 }
 
 fn collectHolidaySet(arg: &Expr, ctx: &EvalContext<'_>) -> Result<HashSet<i64>, ExcelError> {

@@ -30,7 +30,7 @@ pub use outline::{PdfDocInfo, PdfEmbeddedFile, PdfOutlineNode, PdfOutlineResult}
 pub use scanDetect::PdfScanStats;
 pub use textLayer::{
     NormalizedRect, PdfSearchHit, PdfSearchOptions, PdfSearchResult, PdfTextChar, PdfTextLayer,
-    PdfTextLine, PdfTextWord, searchTextLayers,
+    PdfTextLine, PdfTextWord, compilePdfSearchRegex, searchSingleTextLayer, searchTextLayers,
 };
 
 /// 单页元信息（尺寸单位 pt，旋转角 0/90/180/270）。
@@ -230,14 +230,35 @@ impl PdfSession {
     }
 
     pub fn search(&mut self, opts: &PdfSearchOptions) -> Result<PdfSearchResult, DocError> {
+        let Some((query, re, maxHits)) = compilePdfSearchRegex(opts)? else {
+            return Ok(PdfSearchResult::default());
+        };
         let count = self.backend.pageCount();
-        let mut layers = Vec::with_capacity(count.min(256) as usize);
         let maxPagesToScan = count.min(2000);
+        let mut hits = Vec::new();
+        let mut truncated = false;
         for page in 1..=maxPagesToScan {
-            let layer = self.textLayer(page)?;
-            layers.push(layer);
+            // 逐页流式检索并在命中数达上限时立即提前终止，避免缓存 2000 页全文占满内存
+            let layer = if let Some(cached) = self.textLayers.get(&page) {
+                cached.clone()
+            } else {
+                let extracted = self.backend.extractTextLayer(page)?;
+                if self.textLayers.len() < 64 {
+                    self.textLayers.insert(page, extracted.clone());
+                }
+                extracted
+            };
+            if searchSingleTextLayer(&layer, &re, maxHits, &mut hits) {
+                truncated = true;
+                break;
+            }
         }
-        searchTextLayers(&layers, opts)
+        Ok(PdfSearchResult {
+            query,
+            totalHits: hits.len(),
+            truncated,
+            hits,
+        })
     }
 
     /// 供 `docInspect` 与 `/api/docs/readRange` 使用的结构摘要。

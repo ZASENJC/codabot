@@ -282,7 +282,7 @@ function submitReply(commentId: number) {
       padding: 6px 8px;
       border: 1px solid var(--uiBorderSubtle);
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgBase);
+      background: var(--uiBgCanvas);
       color: var(--uiTextPrimary);
       font: inherit;
       font-size: 12px;
@@ -307,7 +307,7 @@ function submitReply(commentId: number) {
       padding: 0 6px;
       border: 1px solid var(--uiBorderSubtle);
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgBase);
+      background: var(--uiBgCanvas);
       color: var(--uiTextPrimary);
       font-size: 12px;
     }
@@ -336,7 +336,7 @@ function submitReply(commentId: number) {
     &.primary {
       background: var(--uiBrand);
       border-color: var(--uiBrand);
-      color: var(--uiBgFixedWhite, #fff);
+      color: var(--uiTextOnBrand);
     }
 
     &:disabled {

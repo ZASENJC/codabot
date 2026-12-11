@@ -820,7 +820,7 @@ export async function importDocxAsMarkdown(docxBase64: string): Promise<{
     axios.post(
       "/api/docs/export",
       { format: "markdownWithAssets", docxBase64 },
-      { headers: { "x-coda-docs": "1" } },
+      { headers: requestHeaders },
     ),
   );
 }
@@ -829,7 +829,7 @@ export async function exportMarkdownAsDocx(input: { title: string; markdown: str
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "docx", title: input.title, markdown: input.markdown },
-    { headers: { "x-coda-docs": "1" }, responseType: "blob" },
+    { headers: requestHeaders, responseType: "blob" },
   );
   return res.data;
 }
@@ -854,7 +854,7 @@ export async function exportSurveyAsXlsx(spec: SurveyXlsxExportSpec): Promise<Bl
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "surveyXlsx", ...spec },
-    { headers: { "x-coda-docs": "1" }, responseType: "blob" },
+    { headers: requestHeaders, responseType: "blob" },
   );
   return res.data;
 }
@@ -872,7 +872,7 @@ export async function importSurveyXlsx(input: {
     axios.post(
       "/api/docs/export",
       { format: "surveyXlsxImport", xlsxBase64: input.xlsxBase64, fileName: input.fileName },
-      { headers: { "x-coda-docs": "1" } },
+      { headers: requestHeaders },
     ),
   );
 }

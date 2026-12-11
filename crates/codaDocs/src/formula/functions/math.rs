@@ -416,22 +416,26 @@ fn fnSubtotal(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
                 let Some(sheet) = ctx.workbook.sheets.get(sheetIndex) else {
                     return EvalValue::fromError(ExcelError::Ref);
                 };
-                for r in eff.r0..=eff.r1 {
+                let mut foundErr: Option<ExcelError> = None;
+                sheet.iterRangeNonEmpty(eff.r0, eff.r1, eff.c0, eff.c1, |r, _c, cell| {
+                    if foundErr.is_some() {
+                        return;
+                    }
                     if ignoreHidden && sheet.hiddenRows.contains(&r) {
-                        continue;
+                        return;
                     }
-                    for c in eff.c0..=eff.c1 {
-                        let cv = ctx.getCellValue(sheetIndex, r, c);
-                        match cv {
-                            CellValue::Error(e) => return EvalValue::fromError(e),
-                            CellValue::Empty => {}
-                            CellValue::Number(n) => {
-                                nonEmptyCount += 1;
-                                nums.push(n);
-                            }
-                            _ => nonEmptyCount += 1,
+                    match cell.unpack(&ctx.workbook.strings) {
+                        CellValue::Error(e) => foundErr = Some(e),
+                        CellValue::Empty => {}
+                        CellValue::Number(n) => {
+                            nonEmptyCount += 1;
+                            nums.push(n);
                         }
+                        _ => nonEmptyCount += 1,
                     }
+                });
+                if let Some(e) = foundErr {
+                    return EvalValue::fromError(e);
                 }
             }
             other => {

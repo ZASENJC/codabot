@@ -241,7 +241,13 @@ fn splitFormatSections(code: &str) -> Vec<&str> {
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' => i += 2,
+            b'\\' => {
+                i += 1;
+                if i < bytes.len() {
+                    let chLen = code[i..].chars().next().map_or(1, char::len_utf8);
+                    i += chLen;
+                }
+            }
             b'"' => {
                 inQuotes = !inQuotes;
                 i += 1;
@@ -676,7 +682,11 @@ fn formatDateTimeSerial(serial: f64, clean: &str, date1904: bool, isZhLocale: bo
             i += 5;
             continue;
         }
-        if remaining.len() >= 5 && remaining[..5].eq_ignore_ascii_case("am/pm") {
+        if remaining
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"am/pm"))
+        {
             out.push_str(if hour < 12 { "AM" } else { "PM" });
             i += 5;
             continue;

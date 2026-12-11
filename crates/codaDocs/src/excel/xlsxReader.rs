@@ -242,6 +242,13 @@ fn parseWorkbookXml(
                     definedBuf.push_str(&t.xml10_content());
                 }
             }
+            Ok(Event::GeneralRef(ref r)) => {
+                if inDefinedName.is_some()
+                    && let Some(decoded) = decodeXmlGeneralRef(r)
+                {
+                    definedBuf.push_str(&decoded);
+                }
+            }
             Ok(Event::CData(ref c)) => {
                 if inDefinedName.is_some() {
                     definedBuf.push_str(c.as_ref());
@@ -363,6 +370,13 @@ fn parseSharedStringsXml(xml: &[u8]) -> Result<Vec<String>, DocError> {
                     buf.push_str(&t.xml10_content());
                 }
             }
+            Ok(Event::GeneralRef(ref r)) => {
+                if inT
+                    && let Some(decoded) = decodeXmlGeneralRef(r)
+                {
+                    buf.push_str(&decoded);
+                }
+            }
             Ok(Event::CData(ref c)) => {
                 if inT {
                     buf.push_str(c.as_ref());
@@ -482,7 +496,7 @@ fn loadSheetIntoModel<R: std::io::Read + std::io::Seek>(
                             .unwrap_or_else(|| curRowIdx.map(|p| p + 2).unwrap_or(1));
                         let r0 = r1.saturating_sub(1);
                         curRowIdx = Some(r0);
-                        curRowStartByte = findTagStartBefore(xmlText, beforePos, b"<");
+                        curRowStartByte = findTagStartFrom(xmlText, beforePos);
                         nextColInRow = 0;
                         applyRowProps(e, r0, &mut sheet);
                     }
@@ -561,7 +575,7 @@ fn loadSheetIntoModel<R: std::io::Read + std::io::Seek>(
                             .and_then(|s| s.parse::<u32>().ok())
                             .unwrap_or_else(|| curRowIdx.map(|p| p + 2).unwrap_or(1));
                         let r0 = r1.saturating_sub(1);
-                        let startByte = findTagStartBefore(xmlText, beforePos, b"<");
+                        let startByte = findTagStartFrom(xmlText, beforePos);
                         applyRowProps(e, r0, &mut sheet);
                         sheet.rowSpans.insert(r0, (startByte, afterPos));
                         curRowIdx = Some(r0);
@@ -610,6 +624,19 @@ fn loadSheetIntoModel<R: std::io::Read + std::io::Seek>(
             Ok(Event::Text(ref t)) => {
                 if let Some(cell) = curCell.as_mut() {
                     let s = t.xml10_content();
+                    if inV {
+                        cell.valBuf.push_str(&s);
+                    } else if inF {
+                        cell.formulaText.push_str(&s);
+                    } else if inIsT {
+                        cell.inlineBuf.push_str(&s);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) => {
+                if let Some(cell) = curCell.as_mut()
+                    && let Some(s) = decodeXmlGeneralRef(r)
+                {
                     if inV {
                         cell.valBuf.push_str(&s);
                     } else if inF {
@@ -795,7 +822,11 @@ fn loadSheetIntoModel<R: std::io::Read + std::io::Seek>(
 
 fn detectChunkShapeFromXml(xmlText: &str) -> ChunkShape {
     // 扫描前 4096 字节中的 <dimension ref="A1:Z100000"/> 决定窄表 256×16 或宽表 64×64
-    let prefix = &xmlText[..xmlText.len().min(4096)];
+    let mut end = xmlText.len().min(4096);
+    while end > 0 && !xmlText.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &xmlText[..end];
     if let Some(dimPos) = prefix.find("dimension")
         && let Some(refPos) = prefix[dimPos..].find("ref=\"")
     {
@@ -810,17 +841,13 @@ fn detectChunkShapeFromXml(xmlText: &str) -> ChunkShape {
     ChunkShape::Square64
 }
 
-fn findTagStartBefore(xml: &str, pos: usize, needle: &[u8]) -> usize {
+fn findTagStartFrom(xml: &str, beforePos: usize) -> usize {
     let bytes = xml.as_bytes();
-    let end = pos.min(bytes.len());
-    let mut i = end;
-    while i > 0 {
-        i -= 1;
-        if bytes[i..].starts_with(needle) {
-            return i;
-        }
+    let start = beforePos.min(bytes.len());
+    match bytes[start..].iter().position(|&b| b == b'<') {
+        Some(rel) => start + rel,
+        None => start,
     }
-    0
 }
 
 fn applyFreezePane(e: &quick_xml::events::BytesStart<'_>, sheet: &mut SheetGrid) {
@@ -969,9 +996,10 @@ pub fn restoreXlfnPrefixes(formula: &str) -> String {
             out.push('"');
             i += 1;
             while i < len {
-                out.push(bytes[i] as char);
-                if bytes[i] == b'"' {
-                    i += 1;
+                let ch = formula[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '"' {
                     if i < len && bytes[i] == b'"' {
                         out.push('"');
                         i += 1;
@@ -979,7 +1007,24 @@ pub fn restoreXlfnPrefixes(formula: &str) -> String {
                     }
                     break;
                 }
-                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' {
+            out.push('\'');
+            i += 1;
+            while i < len {
+                let ch = formula[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '\'' {
+                    if i < len && bytes[i] == b'\'' {
+                        out.push('\'');
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
             }
             continue;
         }
@@ -1039,6 +1084,18 @@ fn parseSheetCommentsXml(xml: &[u8]) -> Result<HashMap<(u32, u32), String>, DocE
             Ok(Event::Text(ref t)) => {
                 if inT {
                     buf.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) => {
+                if inT
+                    && let Some(decoded) = decodeXmlGeneralRef(r)
+                {
+                    buf.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(ref c)) => {
+                if inT {
+                    buf.push_str(c.as_ref());
                 }
             }
             Ok(Event::End(ref e)) => {
@@ -1117,6 +1174,22 @@ fn parseTableXml(xml: &[u8], sheetIndex: usize) -> Result<Option<TableDef>, DocE
         totalsRows,
         columns,
     }))
+}
+
+fn decodeXmlGeneralRef(r: &quick_xml::events::BytesRef<'_>) -> Option<String> {
+    let raw: &str = r.as_ref();
+    match raw {
+        "lt" => Some("<".to_owned()),
+        "gt" => Some(">".to_owned()),
+        "amp" => Some("&".to_owned()),
+        "quot" => Some("\"".to_owned()),
+        "apos" => Some("'".to_owned()),
+        _ => r
+            .resolve_char_ref()
+            .ok()
+            .flatten()
+            .map(|ch| ch.to_string()),
+    }
 }
 
 fn attrStr(e: &quick_xml::events::BytesStart<'_>, target: &[u8]) -> Option<String> {

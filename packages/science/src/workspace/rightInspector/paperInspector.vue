@@ -338,7 +338,7 @@ const viewMode = ref<ViewMode>("split");
 const currentPage = ref(1);
 let pendingPage: number | null = null;
 const markdownPaneRef = ref<HTMLElement>();
-const pdfViewerRef = ref<{ goToPage?: (page: number) => void } | null>(null);
+const pdfViewerRef = ref<{ scrollToPage?: (page: number) => void } | null>(null);
 const pdfViewerComponent = shallowRef<Component | null>(null);
 const pdfViewerError = ref("");
 const pdfLoadedPages = ref(0);
@@ -376,9 +376,11 @@ const totalPageCount = computed(() => {
   const maxAnchor = pageChunks.value.reduce((acc, item) => Math.max(acc, item.page), 0);
   return Math.max(paper.value?.pageCount ?? 0, pdfLoadedPages.value, maxAnchor);
 });
-const pdfSource = computed<DocSource | null>(() =>
-  props.slug ? { kind: "sciencePaper", directory: props.directory, slug: props.slug } : null,
-);
+const pdfSource = computed<DocSource | null>(() => {
+  const activeSlug = paper.value?.slug;
+  if (!activeSlug || activeSlug !== props.slug) return null;
+  return { kind: "sciencePaper", directory: props.directory, slug: activeSlug };
+});
 
 onMounted(() => {
   void loadDocViewer()
@@ -471,13 +473,13 @@ function onPdfPageChange(page: number, total: number) {
 function syncPdfPage(page: number) {
   if (page < 1) return;
   currentPage.value = page;
-  pdfViewerRef.value?.goToPage?.(page);
+  pdfViewerRef.value?.scrollToPage?.(page);
 }
 
 function jumpToPage(page: number) {
   if (page < 1 || (totalPageCount.value > 0 && page > totalPageCount.value)) return;
   currentPage.value = page;
-  pdfViewerRef.value?.goToPage?.(page);
+  pdfViewerRef.value?.scrollToPage?.(page);
   void nextTick(() => {
     const target = markdownPaneRef.value?.querySelector<HTMLElement>(`[data-paper-page="${page}"]`);
     target?.scrollIntoView({ behavior: "smooth", block: "start" });

@@ -557,7 +557,7 @@ async function openDocument(password?: string) {
     }
   } catch (err) {
     if (seq !== openSeq) return;
-    if (err instanceof DocApiError && (err.status === 403 || err.code === "ENCRYPTED")) {
+    if (err instanceof DocApiError && err.code === "ENCRYPTED") {
       needsPassword.value = true;
       if (password) {
         passwordError.value = err.message || "密码不正确，请重新输入";
@@ -675,11 +675,11 @@ defineExpose({
     cursor: pointer;
 
     &:hover:not(:disabled) {
-      background: var(--uiFillHover);
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
     }
     &.active {
-      background: var(--uiFillHover);
+      background: var(--uiFillStrong);
       border-color: var(--uiBorderSubtle);
       color: var(--uiTextPrimary);
       font-weight: 500;
@@ -705,7 +705,7 @@ defineExpose({
 
   .pdfPageTotal {
     font-size: 12px;
-    color: var(--uiTextMuted);
+    color: var(--uiTextTertiary);
     font-variant-numeric: tabular-nums;
   }
 
@@ -768,7 +768,7 @@ defineExpose({
     }
     .pdfSearchCount {
       font-size: 12px;
-      color: var(--uiTextMuted);
+      color: var(--uiTextTertiary);
       font-variant-numeric: tabular-nums;
     }
   }
@@ -776,8 +776,8 @@ defineExpose({
   .pdfScanBanner {
     padding: 6px 12px;
     font-size: 12px;
-    color: var(--uiWarningText, #b45309);
-    background: var(--uiWarningBg, rgba(245, 158, 11, 0.12));
+    color: var(--uiWarningText);
+    background: var(--uiWarningTint);
     border-bottom: 1px solid var(--uiBorderSubtle);
   }
 
@@ -817,7 +817,7 @@ defineExpose({
       color: var(--uiTextSecondary);
     }
     .pdfPasswordErr {
-      color: var(--uiDangerText, #dc2626);
+      color: var(--uiDangerText);
     }
     .pdfPasswordRow {
       display: flex;
@@ -836,8 +836,8 @@ defineExpose({
         padding: 0 12px;
         border: none;
         border-radius: var(--uiRadiusSm);
-        background: var(--uiAccent, #3b82f6);
-        color: #ffffff;
+        background: var(--uiAccent);
+        color: var(--uiOnAccent);
         font-size: 12px;
         cursor: pointer;
       }

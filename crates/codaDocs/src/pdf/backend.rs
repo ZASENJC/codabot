@@ -501,23 +501,37 @@ impl Device<'_> for TextAndScanDevice {
         if glyphs.is_empty() {
             return;
         }
+        // hayro-interpret 将每个字形矩阵额外缩放到 1 / UNITS_PER_EM（1/1000）字体单位空间
+        const upemScale: f64 = 1000.0;
         for (idx, pg) in glyphs.iter().enumerate() {
             let tf = props.transform * pg.transform();
             let [a, b, c, d, e, f] = tf.as_coeffs();
-            let fontH = (c * c + d * d).sqrt().max(1.0) as f32;
-            let scaleX = (a * a + b * b).sqrt().max(1.0) as f32;
+            let unitScaleX = (a * a + b * b).sqrt();
+            let unitScaleY = (c * c + d * d).sqrt();
+            let fontH = ((unitScaleY * upemScale) as f32).max(1.0);
+            let emScaleX = ((unitScaleX * upemScale) as f32).max(1.0);
             let originX = e as f32;
             let baselineY = f as f32;
 
-            // 用相邻字形距离估算字形宽度，末字形按字体尺度回退
+            // 优先使用字体真实 advance_width（字体单位 × unitScaleX = 页面 pt），缺失时用相邻字形距离估算
+            let exactAdvance = match &**pg {
+                hayro_interpret::font::Glyph::Outline(g) => g.advance_width(),
+                hayro_interpret::font::Glyph::Type3(g) => g.advance_width(),
+            }
+            .map(|adv| (adv as f64 * unitScaleX) as f32)
+            .filter(|&w| w > 0.1 && w < self.pageW.max(1.0));
+
             let nextOriginX = glyphs.get(idx + 1).map(|next| {
                 let ntf = props.transform * next.transform();
                 ntf.as_coeffs()[4] as f32
             });
-            let defaultW = (scaleX * 0.6).clamp(1.0, self.pageW.max(1.0));
-            let glyphW = nextOriginX
-                .map(|nx| (nx - originX).abs())
-                .filter(|&w| w > 0.5 && w < fontH * 3.0)
+            let defaultW = (emScaleX * 0.55).clamp(1.0, self.pageW.max(1.0));
+            let glyphW = exactAdvance
+                .or_else(|| {
+                    nextOriginX
+                        .map(|nx| (nx - originX).abs())
+                        .filter(|&w| w > 0.2 && w < fontH * 2.5)
+                })
                 .unwrap_or(defaultW);
 
             let (text, unknown) = match pg.as_unicode() {

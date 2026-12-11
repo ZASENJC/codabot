@@ -32,6 +32,14 @@ use std::{
 
 /// 将工作簿的会话变更按行局部写回至原 `.xlsx`/`.xlsm`/`.xltx` 容器字节流。
 pub fn patchWorkbookBytes(model: &mut WorkbookModel) -> Result<Vec<u8>, DocError> {
+    patchWorkbookBytesWithTarget(model, None)
+}
+
+/// 将工作簿按行局部写回至原容器字节流；若 `targetFormat` 为 `Some("xlsx")` 且原格式为 `.xlsm`/`.xltx`，自动剥离 VBA 宏并更新主部件 ContentType。
+pub fn patchWorkbookBytesWithTarget(
+    model: &mut WorkbookModel,
+    targetFormat: Option<&str>,
+) -> Result<Vec<u8>, DocError> {
     let Some(origBytes) = model.originalBytes.clone() else {
         return super::xlsxWriter::writeWorkbookToXlsxBytes(model);
     };
@@ -62,16 +70,87 @@ pub fn patchWorkbookBytes(model: &mut WorkbookModel) -> Result<Vec<u8>, DocError
         .unwrap_or_default();
     let mut wbRelsDirty = false;
 
+    // 0. 另存为 .xlsx 时剥离 .xlsm VBA 宏部件并修正主部件 ContentType（含 .xltx -> .xlsx）
+    let targetIsXlsx = targetFormat.is_some_and(|t| {
+        t.trim()
+            .trim_start_matches('.')
+            .eq_ignore_ascii_case("xlsx")
+    });
+    if targetIsXlsx {
+        let mut removedMacroParts: BTreeSet<String> = BTreeSet::new();
+        for entry in pkg.entries() {
+            let low = entry.originalName.to_ascii_lowercase();
+            let isMacroPart = low.ends_with("/vbaproject.bin")
+                || low == "vbaproject.bin"
+                || low.ends_with("/vbadata.xml")
+                || low == "vbadata.xml"
+                || low.ends_with("/vbaprojectsignature.bin")
+                || low == "vbaprojectsignature.bin";
+            if isMacroPart {
+                removedMacroParts.insert(entry.originalName.clone());
+            }
+        }
+        for part in &removedMacroParts {
+            plan.removePart(part)?;
+            if contentTypes.removeOverride(part) {
+                ctDirty = true;
+            }
+        }
+        if !removedMacroParts.is_empty() {
+            let beforeDefaults = contentTypes.defaults.len();
+            contentTypes.defaults.retain(|ext, ct| {
+                !(ext.eq_ignore_ascii_case("bin")
+                    && ct.to_ascii_lowercase().contains("vbaproject"))
+            });
+            if contentTypes.defaults.len() != beforeDefaults {
+                ctDirty = true;
+            }
+            let removedLower: BTreeSet<String> = removedMacroParts
+                .iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect();
+            let beforeRels = wbRels.items.len();
+            wbRels.items.retain(|rel| {
+                let lowType = rel.relType.to_ascii_lowercase();
+                if lowType.contains("vbaproject") || lowType.contains("vbadata") {
+                    return false;
+                }
+                if !rel.external
+                    && let Ok(resolved) =
+                        crate::ooxml::opc::resolveOpcTarget(&inv.wbPath, &rel.target)
+                    && removedLower.contains(&resolved.to_ascii_lowercase())
+                {
+                    return false;
+                }
+                true
+            });
+            if wbRels.items.len() != beforeRels {
+                wbRelsDirty = true;
+            }
+        }
+        let mainCt = contentTypes
+            .contentTypeFor(&inv.wbPath)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if (mainCt.contains("macroenabled") || mainCt.contains("template"))
+            && contentTypes.ensureOverride(
+                &inv.wbPath,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+            )?
+        {
+            ctDirty = true;
+        }
+    }
+
     // 1. CDE-D4：改过公式或公式输入时删除 calcChain.xml 并置 fullCalcOnLoad="1"
     if model.formulaTouched {
-        if let Some(calcPath) = inv.calcChainPath.as_deref() {
+        let calcPathOwned = inv
+            .calcChainPath
+            .clone()
+            .or_else(|| pkg.entryInfo("xl/calcChain.xml").map(|e| e.originalName.clone()));
+        if let Some(calcPath) = calcPathOwned.as_deref() {
             plan.removePart(calcPath)?;
-            let overrideName = format!("/{calcPath}");
-            let before = contentTypes.overrides.len();
-            contentTypes
-                .overrides
-                .retain(|k, _| !k.eq_ignore_ascii_case(&overrideName));
-            if contentTypes.overrides.len() != before {
+            if contentTypes.removeOverride(calcPath) {
                 ctDirty = true;
             }
         }
@@ -755,16 +834,20 @@ fn patchWorkbookXml(wbXml: &str, model: &WorkbookModel) -> Result<String, DocErr
 
     if model.formulaTouched {
         if let Some(cpStart) = out.find("<calcPr")
-            && let Some(cpEndRel) = out[cpStart..].find("/>")
+            && let Some(gtRel) = out[cpStart..].find('>')
         {
-            let tag = &out[cpStart..cpStart + cpEndRel + 2];
-            if tag.contains("fullCalcOnLoad=") {
-                let updated = replaceAttrValue(tag, "fullCalcOnLoad", "1");
-                out.replace_range(cpStart..cpStart + cpEndRel + 2, &updated);
+            let tagEnd = cpStart + gtRel + 1;
+            let tag = &out[cpStart..tagEnd];
+            let updated = if tag.contains("fullCalcOnLoad=") {
+                replaceAttrValue(tag, "fullCalcOnLoad", "1")
+            } else if let Some(prefix) = tag.strip_suffix("/>") {
+                format!("{prefix} fullCalcOnLoad=\"1\"/>")
+            } else if let Some(prefix) = tag.strip_suffix('>') {
+                format!("{prefix} fullCalcOnLoad=\"1\">")
             } else {
-                let updated = format!("{} fullCalcOnLoad=\"1\"/>", &tag[..tag.len() - 2]);
-                out.replace_range(cpStart..cpStart + cpEndRel + 2, &updated);
-            }
+                tag.to_owned()
+            };
+            out.replace_range(cpStart..tagEnd, &updated);
         } else if let Some(closePos) = out.rfind("</workbook>") {
             out.insert_str(closePos, "<calcPr fullCalcOnLoad=\"1\"/>");
         }
@@ -774,16 +857,30 @@ fn patchWorkbookXml(wbXml: &str, model: &WorkbookModel) -> Result<String, DocErr
 }
 
 fn replaceAttrValue(tag: &str, attrName: &str, newVal: &str) -> String {
-    let needle = format!("{attrName}=\"");
-    if let Some(pos) = tag.find(&needle) {
-        let valStart = pos + needle.len();
-        if let Some(valEndRel) = tag[valStart..].find('"') {
-            let mut s = tag.to_owned();
-            s.replace_range(valStart..valStart + valEndRel, newVal);
-            return s;
+    for quote in ['"', '\''] {
+        let needle = format!("{attrName}={quote}");
+        if let Some(pos) = tag.find(&needle) {
+            let valStart = pos + needle.len();
+            if let Some(valEndRel) = tag[valStart..].find(quote) {
+                let mut s = tag.to_owned();
+                s.replace_range(valStart..valStart + valEndRel, newVal);
+                return s;
+            }
         }
     }
     tag.to_owned()
+}
+
+fn normalizeArgbHex(raw: &str) -> Option<String> {
+    let clean = raw.trim().trim_start_matches('#');
+    if !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match clean.len() {
+        6 => Some(format!("FF{}", clean.to_ascii_uppercase())),
+        8 => Some(clean.to_ascii_uppercase()),
+        _ => None,
+    }
 }
 
 /// 将新增的自定义数字格式、字体、填充、边框与 `cellXfs` 条目追加到 `xl/styles.xml` 表尾（保留原未知元素）。
@@ -821,18 +918,16 @@ fn patchStylesXml(
             if style.font.strike { "<strike/>" } else { "" },
             escapeXmlAttr(&style.font.name),
         );
-        if let Some(rgb) = &style.font.colorRgb {
-            let hex = rgb.trim_start_matches('#');
-            fXml.push_str(&format!("<color rgb=\"FF{hex}\"/>"));
+        if let Some(rgb) = style.font.colorRgb.as_deref().and_then(normalizeArgbHex) {
+            fXml.push_str(&format!("<color rgb=\"{rgb}\"/>"));
         }
         fXml.push_str("</font>");
         addFonts.push_str(&fXml);
 
         // Fill
-        if let Some(bg) = &style.fill.bgRgb {
-            let hex = bg.trim_start_matches('#');
+        if let Some(bg) = style.fill.bgRgb.as_deref().and_then(normalizeArgbHex) {
             addFills.push_str(&format!(
-                "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF{hex}\"/></patternFill></fill>"
+                "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{bg}\"/></patternFill></fill>"
             ));
         } else {
             addFills.push_str("<fill><patternFill patternType=\"none\"/></fill>");
@@ -878,37 +973,64 @@ fn patchStylesXml(
         }
     }
     if !newNumFmtXml.is_empty() {
-        if let Some(endPos) = xml.find("</numFmts>") {
-            xml.insert_str(endPos, &newNumFmtXml);
-            let totalNf = countElementsInSection(&xml, "<numFmts", "</numFmts>", "<numFmt");
-            xml = updateSectionCountAttr(&xml, "<numFmts", totalNf);
-        } else if let Some(fontsPos) = xml.find("<fonts") {
-            let count = newNumFmtXml.matches("<numFmt ").count();
+        let addedCount = newNumFmtXml.matches("<numFmt ").count();
+        let existingNf = countElementsInSection(&xml, "<numFmts", "</numFmts>", "<numFmt");
+        if !appendItemsToXmlSection(&mut xml, "numFmts", &newNumFmtXml, existingNf + addedCount)
+            && let Some(fontsPos) = xml.find("<fonts")
+        {
             xml.insert_str(
                 fontsPos,
-                &format!("<numFmts count=\"{count}\">{newNumFmtXml}</numFmts>"),
+                &format!("<numFmts count=\"{addedCount}\">{newNumFmtXml}</numFmts>"),
             );
         }
     }
 
-    if let Some(pos) = xml.find("</fonts>") {
-        xml.insert_str(pos, &addFonts);
-        xml = updateSectionCountAttr(&xml, "<fonts", baseFonts + newStyles.len());
-    }
-    if let Some(pos) = xml.find("</fills>") {
-        xml.insert_str(pos, &addFills);
-        xml = updateSectionCountAttr(&xml, "<fills", baseFills + newStyles.len());
-    }
-    if let Some(pos) = xml.find("</borders>") {
-        xml.insert_str(pos, &addBorders);
-        xml = updateSectionCountAttr(&xml, "<borders", baseBorders + newStyles.len());
-    }
-    if let Some(pos) = xml.find("</cellXfs>") {
-        xml.insert_str(pos, &addXfs);
-        xml = updateSectionCountAttr(&xml, "<cellXfs", baseXfs + newStyles.len());
-    }
+    appendItemsToXmlSection(&mut xml, "fonts", &addFonts, baseFonts + newStyles.len());
+    appendItemsToXmlSection(&mut xml, "fills", &addFills, baseFills + newStyles.len());
+    appendItemsToXmlSection(&mut xml, "borders", &addBorders, baseBorders + newStyles.len());
+    appendItemsToXmlSection(&mut xml, "cellXfs", &addXfs, baseXfs + newStyles.len());
 
     Ok(xml.into_bytes())
+}
+
+/// 向 `<tagName ...>...</tagName>` 或自闭合 `<tagName .../>` 尾部追加子项并更新 `count` 属性。
+fn appendItemsToXmlSection(
+    xml: &mut String,
+    tagName: &str,
+    itemsXml: &str,
+    newCount: usize,
+) -> bool {
+    let openPrefix = format!("<{tagName}");
+    let closeTag = format!("</{tagName}>");
+    if let Some(pos) = xml.find(&closeTag) {
+        xml.insert_str(pos, itemsXml);
+        *xml = updateSectionCountAttr(xml, &openPrefix, newCount);
+        return true;
+    }
+    // 处理自闭合标签如 `<fonts count="0"/>` / `<borders/>`
+    let mut searchStart = 0usize;
+    while let Some(rel) = xml[searchStart..].find(&openPrefix) {
+        let start = searchStart + rel;
+        let after = xml.as_bytes().get(start + openPrefix.len()).copied();
+        if matches!(after, Some(b' ' | b'/' | b'>')) {
+            if let Some(gtRel) = xml[start..].find('>') {
+                let tagEnd = start + gtRel + 1;
+                let tag = &xml[start..tagEnd];
+                if let Some(prefix) = tag.strip_suffix("/>") {
+                    let openWithCount = if prefix.contains("count=") {
+                        format!("{}>", replaceAttrValue(prefix, "count", &newCount.to_string()))
+                    } else {
+                        format!("{prefix} count=\"{newCount}\">")
+                    };
+                    xml.replace_range(start..tagEnd, &format!("{openWithCount}{itemsXml}{closeTag}"));
+                    return true;
+                }
+            }
+            break;
+        }
+        searchStart = start + openPrefix.len();
+    }
+    false
 }
 
 fn serializeBorderXml(b: &super::style::BorderStyle) -> String {
@@ -916,10 +1038,9 @@ fn serializeBorderXml(b: &super::style::BorderStyle) -> String {
         match e {
             None => format!("<{name}/>"),
             Some(ed) => {
-                if let Some(rgb) = &ed.colorRgb {
-                    let hex = rgb.trim_start_matches('#');
+                if let Some(rgb) = ed.colorRgb.as_deref().and_then(normalizeArgbHex) {
                     format!(
-                        "<{name} style=\"{}\"><color rgb=\"FF{hex}\"/></{name}>",
+                        "<{name} style=\"{}\"><color rgb=\"{rgb}\"/></{name}>",
                         escapeXmlAttr(&ed.style)
                     )
                 } else {
@@ -1006,12 +1127,20 @@ fn nextRelId(rels: &Relationships) -> String {
     format!("rId{}", maxId + 1)
 }
 
-/// 供 `WorkbookSession::exportAs("xlsx")` 调用：确保所有 Sheet 加载后导出完整 `.xlsx`。
+/// 供 `WorkbookSession::exportAs("xlsx")` 或 `saveAs` 调用：原位或按目标格式导出完整 `.xlsx`。
 pub fn ensureAndPatchOrExportXlsx(model: &mut WorkbookModel) -> Result<Vec<u8>, DocError> {
+    ensureAndPatchOrExportXlsxWithTarget(model, None)
+}
+
+/// 按目标格式（如 `Some("xlsx")` 从 `.xlsm`/`.xltx` 另存）执行局部写回或流式新建导出。
+pub fn ensureAndPatchOrExportXlsxWithTarget(
+    model: &mut WorkbookModel,
+    targetFormat: Option<&str>,
+) -> Result<Vec<u8>, DocError> {
     if model.originalBytes.is_some()
         && matches!(model.sourceFormat.as_str(), "xlsx" | "xlsm" | "xltx")
     {
-        return patchWorkbookBytes(model);
+        return patchWorkbookBytesWithTarget(model, targetFormat);
     }
     ensureAllSheetsLoaded(model)?;
     super::xlsxWriter::writeWorkbookToXlsxBytes(model)

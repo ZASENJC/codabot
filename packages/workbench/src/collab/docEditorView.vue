@@ -1030,8 +1030,28 @@ async function onDocxFilePicked(event: Event) {
     toast.warning("仅支持导入标准 .docx 文件");
     return;
   }
+  if (file.size > 20 * 1024 * 1024) {
+    toast.warning("导入的 Word 文件不能超过 20 MB");
+    return;
+  }
   docxBusy.value = true;
   try {
+    // 先进入编辑态拿写锁，并在已有正文时先让用户确认，避免未确认或加锁失败产生孤儿图片附件
+    if (!isEditing.value) {
+      await enterEditMode(false);
+    }
+    if (!isEditing.value) return;
+
+    const existing = draftMd.value.trim();
+    if (existing) {
+      const ok = await confirmDialog.confirm(
+        "当前文档已有正文内容，确认将导入的 Word 内容追加到文档末尾吗？",
+        "导入 Word 文档",
+        { confirmButtonText: "追加导入", cancelButtonText: "取消", type: "info" },
+      ).then(() => true, () => false);
+      if (!ok) return;
+    }
+
     const base64 = await fileToBase64(file);
     const imported = await importDocxAsMarkdown(base64);
     let markdown = imported.markdown || "";
@@ -1060,22 +1080,12 @@ async function onDocxFilePicked(event: Event) {
         uploadedCount += 1;
       } catch {
         skippedAssets += 1;
+        // 清理失败图片的占位协议链接，避免正文残留损坏的 coda-asset:// 引用
+        markdown = markdown.replaceAll(placeholder, "");
       }
     }
 
-    if (!isEditing.value) {
-      await enterEditMode(false);
-    }
-    if (!isEditing.value) return;
-
-    const existing = draftMd.value.trim();
     if (existing) {
-      const ok = await confirmDialog.confirm(
-        "当前文档已有正文内容，确认将导入的 Word 内容追加到文档末尾吗？",
-        "导入 Word 文档",
-        { confirmButtonText: "追加导入", cancelButtonText: "取消", type: "info" },
-      ).then(() => true, () => false);
-      if (!ok) return;
       draftMd.value = `${draftMd.value.trimEnd()}\n\n${markdown}`;
     } else {
       draftMd.value = markdown;

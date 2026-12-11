@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
 
       &.active {
-        background: var(--uiFillHover);
+        background: var(--uiFillStrong);
         border-color: var(--uiBorderSubtle);
         color: var(--uiTextPrimary);
         font-weight: 500;
@@ -228,11 +228,11 @@ onBeforeUnmount(() => {
       gap: 4px;
 
       &:hover {
-        background: var(--uiFillHover);
+        background: var(--uiFillDefault);
       }
       &.active {
-        border-color: var(--uiAccent, #3b82f6);
-        background: var(--uiFillHover);
+        border-color: var(--uiBrand);
+        background: var(--uiFillDefault);
       }
 
       .pdfThumbFrame {
@@ -253,7 +253,7 @@ onBeforeUnmount(() => {
         }
         .pdfThumbPlaceholder {
           font-size: 12px;
-          color: var(--uiTextMuted);
+          color: var(--uiTextTertiary);
         }
       }
       .pdfThumbLabel {
@@ -276,7 +276,7 @@ onBeforeUnmount(() => {
       padding: 16px 8px;
       text-align: center;
       font-size: 12px;
-      color: var(--uiTextMuted);
+      color: var(--uiTextTertiary);
     }
 
     .pdfOutlineItem {
@@ -295,10 +295,10 @@ onBeforeUnmount(() => {
       cursor: pointer;
 
       &:hover:not(:disabled) {
-        background: var(--uiFillHover);
+        background: var(--uiFillDefault);
       }
       &.active {
-        background: var(--uiFillHover);
+        background: var(--uiFillStrong);
         font-weight: 600;
       }
       &:disabled {
@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
       .pdfOutlinePage {
         flex-shrink: 0;
         font-size: 11px;
-        color: var(--uiTextMuted);
+        color: var(--uiTextTertiary);
         font-variant-numeric: tabular-nums;
       }
     }

@@ -173,10 +173,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 .botDocDrawerBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 2100;
+  z-index: var(--uiZNotification);
   display: flex;
   justify-content: flex-end;
-  background: var(--uiScrimSoft, rgba(0, 0, 0, 0.28));
+  background: var(--uiScrim);
 }
 
 .botDocDrawerPanel {
@@ -184,9 +184,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--uiBgBase);
+  background: var(--uiBgSurface);
   border-left: 1px solid var(--uiBorderSubtle);
-  box-shadow: var(--uiShadowElevated, -8px 0 28px rgba(0, 0, 0, 0.14));
+  box-shadow: var(--uiShadowModal);
 }
 
 .botDocDrawerHeader {
@@ -195,7 +195,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace12);
-  padding: var(--uiSpace10) var(--uiSpace14);
+  padding: var(--uiSpace10) var(--uiSpace16);
   border-bottom: 1px solid var(--uiBorderSubtle);
   background: var(--uiBgElevated);
 

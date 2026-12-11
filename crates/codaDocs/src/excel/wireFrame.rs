@@ -276,9 +276,50 @@ pub fn decodeViewportFrame(bytes: &[u8]) -> Result<DecodedViewportFrame, DocErro
     let strCount = readU32(32)? as usize;
     let strBlobBytes = readU32(36)? as usize;
 
+    if rowEnd < rowStart || colEnd < colStart {
+        return Err(DocError::bad("EXVP 帧行列区间非法"));
+    }
+
     let mut pos = 40usize;
-    let numRows = (rowEnd.saturating_sub(rowStart) + 1) as usize;
-    let numCols = (colEnd.saturating_sub(colStart) + 1) as usize;
+    let numRows = (rowEnd - rowStart)
+        .checked_add(1)
+        .ok_or_else(|| DocError::bad("EXVP 行数溢出"))? as usize;
+    let numCols = (colEnd - colStart)
+        .checked_add(1)
+        .ok_or_else(|| DocError::bad("EXVP 列数溢出"))? as usize;
+
+    // 预检总字节边界，避免恶意帧头声明超大计数导致 OOM 分配
+    let rowHeightsBytes = numRows
+        .checked_mul(4)
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let colWidthsBytes = numCols
+        .checked_mul(4)
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let mergesBytes = mergeCount
+        .checked_mul(16)
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let strOffsetsBytes = strCount
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let padLen = (4 - (strBlobBytes % 4)) % 4;
+    let paddedBlobBytes = strBlobBytes
+        .checked_add(padLen)
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let cellsBytes = cellCount
+        .checked_mul(16)
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    let expectedTotal = 40usize
+        .checked_add(rowHeightsBytes)
+        .and_then(|v| v.checked_add(colWidthsBytes))
+        .and_then(|v| v.checked_add(mergesBytes))
+        .and_then(|v| v.checked_add(strOffsetsBytes))
+        .and_then(|v| v.checked_add(paddedBlobBytes))
+        .and_then(|v| v.checked_add(cellsBytes))
+        .ok_or_else(|| DocError::bad("EXVP 帧长度溢出"))?;
+    if expectedTotal > bytes.len() {
+        return Err(DocError::bad("EXVP 帧长度截断或头部计数非法"));
+    }
 
     let mut rowHeights = Vec::with_capacity(numRows);
     for _ in 0..numRows {
@@ -308,13 +349,15 @@ pub fn decodeViewportFrame(bytes: &[u8]) -> Result<DecodedViewportFrame, DocErro
     let strBlob = bytes
         .get(pos..pos + strBlobBytes)
         .ok_or_else(|| DocError::bad("EXVP 字符串区截断"))?;
-    let padLen = (4 - (strBlobBytes % 4)) % 4;
-    pos += strBlobBytes + padLen;
+    pos += paddedBlobBytes;
 
     let mut strings = Vec::with_capacity(strCount);
     for idx in 0..strCount {
         let s0 = strOffsets[idx];
         let s1 = strOffsets[idx + 1];
+        if s0 > s1 {
+            return Err(DocError::bad("EXVP 字符串偏移倒置"));
+        }
         let slice = strBlob
             .get(s0..s1)
             .ok_or_else(|| DocError::bad("EXVP 字符串偏移越界"))?;

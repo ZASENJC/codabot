@@ -159,7 +159,7 @@ function onImagePicked(event: Event) {
     &.primary {
       background: var(--uiBrand);
       border-color: var(--uiBrand);
-      color: var(--uiBgFixedWhite, #fff);
+      color: var(--uiTextOnBrand);
     }
   }
 

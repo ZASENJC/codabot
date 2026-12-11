@@ -131,20 +131,20 @@ fn fnMid(args: &[Expr], ctx: &EvalContext<'_>) -> EvalValue {
         return EvalValue::fromError(e);
     }
     let startNum = match coerceToNumber(&ctx.toScalar(evalExpr(&args[1], ctx))) {
-        Ok(n) if n < 1.0 => return EvalValue::fromError(ExcelError::Value),
-        Ok(n) => (n.trunc() as usize) - 1,
+        Ok(n) if !n.is_finite() || n < 1.0 => return EvalValue::fromError(ExcelError::Value),
+        Ok(n) => (n.trunc().min(usize::MAX as f64) as usize).saturating_sub(1),
         Err(e) => return EvalValue::fromError(e),
     };
     let numChars = match coerceToNumber(&ctx.toScalar(evalExpr(&args[2], ctx))) {
-        Ok(n) if n < 0.0 => return EvalValue::fromError(ExcelError::Value),
-        Ok(n) => n.trunc() as usize,
+        Ok(n) if !n.is_finite() || n < 0.0 => return EvalValue::fromError(ExcelError::Value),
+        Ok(n) => n.trunc().min(usize::MAX as f64) as usize,
         Err(e) => return EvalValue::fromError(e),
     };
     let chars: Vec<char> = coerceToText(&textVal).chars().collect();
     if startNum >= chars.len() {
         return EvalValue::fromText(String::new());
     }
-    let end = (startNum + numChars).min(chars.len());
+    let end = startNum.saturating_add(numChars).min(chars.len());
     EvalValue::fromText(chars[startNum..end].iter().collect::<String>())
 }
 

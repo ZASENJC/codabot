@@ -1,4 +1,4 @@
-use super::{FilePolicy, FileResult};
+use super::{FilePolicy, FileResult, WorkspaceMode};
 use coda_core::{
     lease::Leases,
     storage::{PathKey, ScopedFiles, StorageError},
@@ -277,6 +277,9 @@ impl WorkspaceFiles {
     ) -> FileResult<(PathBuf, String, String)> {
         let target = self.resolve(input, write, false)?;
         if write {
+            if policy.mode != WorkspaceMode::ReadWrite {
+                return Err("当前对话对工作区仅有只读权限，不能修改或创建文档".into());
+            }
             if target.relative.is_empty()
                 || [&self.workspace.path, &self.cwd()]
                     .iter()

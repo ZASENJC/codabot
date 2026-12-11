@@ -136,6 +136,7 @@ import docShell from "./docShell.vue";
 const props = defineProps<{
   source: DocSource;
   title?: string;
+  readOnly?: boolean;
 }>();
 
 const host = useDocHost();
@@ -169,7 +170,7 @@ const draft = reactive<Record<keyof DocPropsPatch, string>>({
   lastModifiedBy: "",
 });
 
-const readOnly = computed(() => !session.value?.capabilities.canEditInPlace);
+const readOnly = computed(() => Boolean(props.readOnly) || !session.value?.capabilities.canEditInPlace);
 const hasPendingDraft = computed(() => {
   const current = session.value;
   if (!current || readOnly.value) return false;

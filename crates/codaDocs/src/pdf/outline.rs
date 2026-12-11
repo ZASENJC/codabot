@@ -197,15 +197,32 @@ fn resolveDestArray(arr: &Array<'_>, pageMap: &HashMap<ObjectIdentifier, u32>) -
     None
 }
 
-/// 提取 `/Info` 文档基础信息。
+/// 提取 `/Info` 文档基础信息（优先从 `hayro-syntax` 已解析的 PDF trailer `/Info` 元数据读取）。
 pub fn extractDocInfo(pdf: &Pdf) -> PdfDocInfo {
-    let xref = pdf.xref();
-    let Some(root) = xref.get::<Dict<'_>>(xref.root_id()) else {
-        return PdfDocInfo::default();
+    let meta = pdf.metadata();
+    let decodeOpt = |raw: &Option<Box<[u8]>>| -> Option<String> {
+        raw.as_deref().and_then(|bytes| {
+            let s = decodePdfString(bytes);
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        })
     };
-    let mut info = PdfDocInfo::default();
-    // 尝试从 Catalog 或已有的 Info 对象读取元数据
-    if let Some(infoDict) = root.get::<Dict<'_>>(b"Info") {
+    let mut info = PdfDocInfo {
+        title: decodeOpt(&meta.title),
+        author: decodeOpt(&meta.author),
+        subject: decodeOpt(&meta.subject),
+        keywords: decodeOpt(&meta.keywords),
+        creator: decodeOpt(&meta.creator),
+        producer: decodeOpt(&meta.producer),
+    };
+    let xref = pdf.xref();
+    if let Some(root) = xref.get::<Dict<'_>>(xref.root_id())
+        && let Some(infoDict) = root.get::<Dict<'_>>(b"Info")
+    {
         fillDocInfo(&infoDict, &mut info);
     }
     info

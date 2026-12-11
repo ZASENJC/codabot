@@ -140,15 +140,19 @@ enum WorkerRequest {
     },
     Patch {
         reqId: u64,
+        #[serde(default)]
         ops: Vec<WorkerReplayOp>,
     },
-    /// 仅重放给定操作序列（用于撤销 / 重做或从快照重建内存补丁计划）。
+    /// 仅重放给定操作序列（用于撤销 / 重做或从快照重建内存补丁计划；大批量操作经二进制负载传输）。
     Replay {
         reqId: u64,
+        #[serde(default)]
         ops: Vec<WorkerReplayOp>,
     },
     Serialize {
         reqId: u64,
+        #[serde(default)]
+        targetFormat: Option<String>,
     },
     Export {
         reqId: u64,
@@ -175,7 +179,7 @@ impl WorkerRequest {
             | Self::Inspect { reqId }
             | Self::Patch { reqId, .. }
             | Self::Replay { reqId, .. }
-            | Self::Serialize { reqId }
+            | Self::Serialize { reqId, .. }
             | Self::Export { reqId, .. }
             | Self::Cancel { reqId }
             | Self::Shutdown { reqId } => *reqId,
@@ -423,6 +427,7 @@ fn runSessionWorkerLoop() {
     let stdout = Arc::new(Mutex::new(io::stdout()));
     let activeReqId = Arc::new(AtomicU64::new(0));
     let cancelledReqId = Arc::new(AtomicU64::new(0));
+    let activeCancelFlag = Arc::new(AtomicBool::new(false));
     let stopFlag = Arc::new(AtomicBool::new(false));
 
     // 心跳线程：长请求执行期间每 2 秒发送进度心跳与实时堆用量
@@ -452,34 +457,52 @@ fn runSessionWorkerLoop() {
         }
     });
 
-    // stdin 读帧线程：即时响应 Cancel，其它请求入队顺序执行
-    let (reqTx, reqRx) = mpsc::channel::<WorkerRequest>();
+    // stdin 读帧线程：即时响应 Cancel 并实时触发活跃请求取消标志，其它请求连同二进制负载入队顺序执行
+    let (reqTx, reqRx) = mpsc::channel::<(WorkerRequest, Vec<u8>)>();
     let cancelForReader = Arc::clone(&cancelledReqId);
+    let activeForReader = Arc::clone(&activeReqId);
+    let flagForReader = Arc::clone(&activeCancelFlag);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
-        while let Ok(Some((req, _payload))) = readFrame::<WorkerRequest>(&mut stdin, 4 * 1024 * 1024)
+        while let Ok(Some((req, payload))) =
+            readFrame::<WorkerRequest>(&mut stdin, maxFramePayloadBytes)
         {
             if let WorkerRequest::Cancel { reqId } = req {
                 cancelForReader.store(reqId, Ordering::Release);
+                if activeForReader.load(Ordering::Acquire) == reqId {
+                    flagForReader.store(true, Ordering::Release);
+                }
                 continue;
             }
-            if reqTx.send(req).is_err() {
+            if reqTx.send((req, payload)).is_err() {
                 break;
             }
         }
     });
 
     let mut state: Option<ActiveDocState> = None;
-    for req in reqRx {
+    for (req, payload) in reqRx {
         let reqId = req.reqId();
         let isShutdown = matches!(req, WorkerRequest::Shutdown { .. });
+        activeCancelFlag.store(false, Ordering::Release);
         activeReqId.store(reqId, Ordering::Release);
+        if cancelledReqId.load(Ordering::Acquire) == reqId {
+            activeCancelFlag.store(true, Ordering::Release);
+        }
 
         let reply = catch_unwind(AssertUnwindSafe(|| {
-            handleWorkerRequest(&mut state, req, &stdout, &cancelledReqId)
+            handleWorkerRequest(
+                &mut state,
+                req,
+                payload,
+                &stdout,
+                &cancelledReqId,
+                &activeCancelFlag,
+            )
         }));
 
         activeReqId.store(0, Ordering::Release);
+        activeCancelFlag.store(false, Ordering::Release);
         let heapBytes = currentWorkerHeapBytes() as u64;
 
         let writeRes = match reply {
@@ -527,11 +550,25 @@ fn runSessionWorkerLoop() {
     let _ = hbHandle.join();
 }
 
+fn decodeOpsFromPayloadOrHeader(
+    headerOps: Vec<WorkerReplayOp>,
+    payload: Vec<u8>,
+) -> Result<Vec<WorkerReplayOp>, DocError> {
+    if !payload.is_empty() {
+        serde_json::from_slice(&payload)
+            .map_err(|_| DocError::bad("解析文档操作负载失败"))
+    } else {
+        Ok(headerOps)
+    }
+}
+
 fn handleWorkerRequest(
     state: &mut Option<ActiveDocState>,
     req: WorkerRequest,
+    payload: Vec<u8>,
     stdout: &Arc<Mutex<io::Stdout>>,
     cancelledReqId: &Arc<AtomicU64>,
+    activeCancelFlag: &Arc<AtomicBool>,
 ) -> Result<(Value, Vec<u8>), DocError> {
     match req {
         WorkerRequest::Open {
@@ -569,7 +606,8 @@ fn handleWorkerRequest(
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
-            rebindDocumentSource(doc, Path::new(&filePath), resetPlan, &replayOps)?;
+            let ops = decodeOpsFromPayloadOrHeader(replayOps, payload)?;
+            rebindDocumentSource(doc, Path::new(&filePath), resetPlan, &ops)?;
             let out = WorkerPatchOutput {
                 affected: vec!["docProps".to_owned()],
                 docProps: doc.docProps.clone(),
@@ -600,7 +638,6 @@ fn handleWorkerRequest(
             ))
         }
         WorkerRequest::RenderTile {
-            reqId,
             page,
             zoom,
             dpr,
@@ -608,6 +645,7 @@ fn handleWorkerRequest(
             tileY,
             preview,
             format,
+            ..
         } => {
             let doc = state
                 .as_mut()
@@ -621,20 +659,19 @@ fn handleWorkerRequest(
                 tileY,
                 preview,
                 format.as_deref(),
-                reqId,
-                cancelledReqId,
+                activeCancelFlag,
             )
         }
         WorkerRequest::RenderPagePng {
-            reqId,
             page,
             dpi,
             maxEdgePx,
+            ..
         } => {
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
-            renderPagePngFromState(doc, page, dpi, maxEdgePx, reqId, cancelledReqId)
+            renderPagePngFromState(doc, page, dpi, maxEdgePx, activeCancelFlag)
         }
         WorkerRequest::Search {
             query,
@@ -667,7 +704,8 @@ fn handleWorkerRequest(
                         .unwrap_or_else(|| "当前文档为只读模式，无法修改".to_owned()),
                 ));
             }
-            let affected = applyWorkerOps(doc, &ops)?;
+            let resolvedOps = decodeOpsFromPayloadOrHeader(ops, payload)?;
+            let affected = applyWorkerOps(doc, &resolvedOps)?;
             let recalc = extractRecalcSummary(doc);
             let out = WorkerPatchOutput {
                 affected,
@@ -683,6 +721,7 @@ fn handleWorkerRequest(
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let resolvedOps = decodeOpsFromPayloadOrHeader(ops, payload)?;
             doc.plan = PatchPlan::default();
             if let Some(pkg) = doc.package.as_mut() {
                 doc.docProps = readDocProps(pkg)?;
@@ -702,7 +741,7 @@ fn handleWorkerRequest(
                     doc.hintName.as_deref(),
                 )?);
             }
-            let affected = applyWorkerOps(doc, &ops)?;
+            let affected = applyWorkerOps(doc, &resolvedOps)?;
             let recalc = extractRecalcSummary(doc);
             let out = WorkerPatchOutput {
                 affected,
@@ -714,7 +753,10 @@ fn handleWorkerRequest(
                 serde_json::to_value(&out).map_err(|_| DocError::bad("序列化日志重放结果失败"))?;
             Ok((val, Vec::new()))
         }
-        WorkerRequest::Serialize { reqId } => {
+        WorkerRequest::Serialize {
+            reqId,
+            targetFormat,
+        } => {
             let doc = state
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
@@ -731,6 +773,9 @@ fn handleWorkerRequest(
 
             #[cfg(feature = "word")]
             if let Some(word) = doc.wordSession.as_ref() {
+                let targetIsDocx = targetFormat
+                    .as_deref()
+                    .is_some_and(|t| t.trim().trim_start_matches('.').eq_ignore_ascii_case("docx"));
                 if let Some(pkg) = doc.package.as_mut() {
                     let mut mergedPlan = if word.parsedDocx.is_some() {
                         word.buildPatchPlan(pkg)?
@@ -743,6 +788,23 @@ fn handleWorkerRequest(
                     for k in &doc.plan.remove {
                         mergedPlan.remove.insert(k.clone());
                     }
+                    let needStripMacros = targetIsDocx
+                        && (doc.formatTag.eq_ignore_ascii_case("docm")
+                            || doc.formatTag.eq_ignore_ascii_case("dotx"));
+                    if needStripMacros {
+                        let patched = pkg
+                            .writePatchedTo(&mergedPlan, io::Cursor::new(Vec::new()))?
+                            .into_inner();
+                        let stripped = crate::word::compat::stripDocmMacros(&patched)?;
+                        writer
+                            .write_all(&stripped)
+                            .map_err(|_| DocError::bad("流式输出去宏 Word 文档失败"))?;
+                        writer.finishRemaining()?;
+                        if writer.cancelled {
+                            return Err(DocError::cancelled());
+                        }
+                        return Ok((json!({ "totalBytes": writer.totalBytes }), Vec::new()));
+                    }
                     let mut finished = pkg.writePatchedToStream(&mergedPlan, writer)?;
                     finished.finishRemaining()?;
                     if finished.cancelled {
@@ -750,7 +812,7 @@ fn handleWorkerRequest(
                     }
                     return Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()));
                 } else {
-                    let bytes = word.serializeToBytes(None)?;
+                    let bytes = word.serializeToBytes(targetFormat.as_deref())?;
                     writer
                         .write_all(&bytes)
                         .map_err(|_| DocError::bad("流式输出 Word 文档失败"))?;
@@ -764,7 +826,17 @@ fn handleWorkerRequest(
 
             #[cfg(feature = "excel")]
             if let Some(excel) = doc.excelSession.as_mut() {
-                let bytes = excel.serializeInPlace()?;
+                let bytes = excel.serializeForTarget(targetFormat.as_deref())?;
+                // 若会话中修改过 OOXML docProps（存于 doc.plan），在最终 ZIP 输出上合并写回
+                if !doc.plan.isEmpty() && bytes.starts_with(b"PK\x03\x04") {
+                    let mut outPkg = ZipPackage::open(io::Cursor::new(bytes))?;
+                    let mut finished = outPkg.writePatchedToStream(&doc.plan, writer)?;
+                    finished.finishRemaining()?;
+                    if finished.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((json!({ "totalBytes": finished.totalBytes }), Vec::new()));
+                }
                 writer
                     .write_all(&bytes)
                     .map_err(|_| DocError::bad("流式输出电子表格失败"))?;
@@ -1251,7 +1323,7 @@ fn openDocumentState(
             let reason = if forceReadOnly {
                 forceReadOnlyReason
             } else if ws.isReadOnlyFormat() {
-                Some("旧版二进制 .doc 仅支持只读预览，请另存为 .docx 后编辑".to_owned())
+                Some("旧版 .doc（二进制或 HTML 伪装）仅支持只读预览，请另存为 .docx 后编辑".to_owned())
             } else {
                 None
             };
@@ -1622,14 +1694,12 @@ fn renderTileFromState(
     tileY: u32,
     preview: bool,
     format: Option<&str>,
-    reqId: u64,
-    cancelledReqId: &Arc<AtomicU64>,
+    cancelFlag: &AtomicBool,
 ) -> Result<(Value, Vec<u8>), DocError> {
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
-        let cancelFlag = AtomicBool::new(cancelledReqId.load(Ordering::Acquire) == reqId);
         let fmt = format.and_then(crate::render::TileFormat::parse);
-        let tile = pdf.renderTile(page, zoom, dpr, tileX, tileY, preview, fmt, &cancelFlag)?;
+        let tile = pdf.renderTile(page, zoom, dpr, tileX, tileY, preview, fmt, cancelFlag)?;
         return Ok((
             json!({
                 "width": tile.width,
@@ -1640,7 +1710,7 @@ fn renderTileFromState(
             tile.bytes,
         ));
     }
-    let _ = (doc, page, zoom, dpr, tileX, tileY, preview, format, reqId, cancelledReqId);
+    let _ = (doc, page, zoom, dpr, tileX, tileY, preview, format, cancelFlag);
     Err(DocError::new(
         400,
         "UNSUPPORTED",
@@ -1653,13 +1723,11 @@ fn renderPagePngFromState(
     page: u32,
     dpi: f32,
     maxEdgePx: u32,
-    reqId: u64,
-    cancelledReqId: &Arc<AtomicU64>,
+    cancelFlag: &AtomicBool,
 ) -> Result<(Value, Vec<u8>), DocError> {
     #[cfg(feature = "pdf")]
     if let Some(ref mut pdf) = doc.pdfSession {
-        let cancelFlag = AtomicBool::new(cancelledReqId.load(Ordering::Acquire) == reqId);
-        let (width, height, pngBytes) = pdf.renderPagePng(page, dpi, maxEdgePx, &cancelFlag)?;
+        let (width, height, pngBytes) = pdf.renderPagePng(page, dpi, maxEdgePx, cancelFlag)?;
         return Ok((
             json!({
                 "width": width,
@@ -1670,7 +1738,7 @@ fn renderPagePngFromState(
             pngBytes,
         ));
     }
-    let _ = (doc, page, dpi, maxEdgePx, reqId, cancelledReqId);
+    let _ = (doc, page, dpi, maxEdgePx, cancelFlag);
     Err(DocError::new(
         400,
         "UNSUPPORTED",
@@ -2094,12 +2162,12 @@ impl SessionWorkerClient {
         self.nextReqId.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn sendFrame(&self, req: &WorkerRequest) -> Result<(), WorkerCallError> {
+    fn sendFrame(&self, req: &WorkerRequest, payload: &[u8]) -> Result<(), WorkerCallError> {
         let mut stdin = self.stdin.lock().map_err(|_| WorkerCallError::Crashed {
             oom: false,
             detail: "会话子进程输入通道锁异常".to_owned(),
         })?;
-        writeFrame(&mut *stdin, req, &[]).map_err(|_| WorkerCallError::Crashed {
+        writeFrame(&mut *stdin, req, payload).map_err(|_| WorkerCallError::Crashed {
             oom: false,
             detail: "文档会话子进程已断开连接".to_owned(),
         })
@@ -2109,18 +2177,31 @@ impl SessionWorkerClient {
         &mut self,
         req: WorkerRequest,
         cancel: Option<&CancellationToken>,
+        onChunk: F,
+    ) -> Result<(Value, Vec<u8>), WorkerCallError>
+    where
+        F: FnMut(&[u8]) -> Result<(), DocError>,
+    {
+        self.executeRequestWithPayload(req, &[], cancel, onChunk)
+    }
+
+    fn executeRequestWithPayload<F>(
+        &mut self,
+        req: WorkerRequest,
+        payload: &[u8],
+        cancel: Option<&CancellationToken>,
         mut onChunk: F,
     ) -> Result<(Value, Vec<u8>), WorkerCallError>
     where
         F: FnMut(&[u8]) -> Result<(), DocError>,
     {
         let reqId = req.reqId();
-        self.sendFrame(&req)?;
+        self.sendFrame(&req, payload)?;
 
         let mut lastActivity = Instant::now();
         loop {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
-                let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                let _ = self.sendFrame(&WorkerRequest::Cancel { reqId }, &[]);
                 // 取消后立即终结子进程，避免在途写操作导致子进程与宿主 opLog 失步
                 self.killNow();
                 return Err(WorkerCallError::Doc(DocError::cancelled()));
@@ -2150,7 +2231,7 @@ impl SessionWorkerClient {
                         self.lastHeapBytes.store(heapBytes, Ordering::Relaxed);
                         lastActivity = Instant::now();
                         if let Err(err) = onChunk(&payload) {
-                            let _ = self.sendFrame(&WorkerRequest::Cancel { reqId });
+                            let _ = self.sendFrame(&WorkerRequest::Cancel { reqId }, &[]);
                             self.killNow();
                             return Err(WorkerCallError::Doc(err));
                         }
@@ -2337,13 +2418,20 @@ impl SessionWorkerClient {
         cancel: Option<&CancellationToken>,
     ) -> Result<WorkerPatchOutput, WorkerCallError> {
         let reqId = self.allocReqId();
-        let (data, _) = self.executeRequest(
+        let payload = if replayOps.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&replayOps)
+                .map_err(|_| WorkerCallError::Doc(DocError::bad("序列化重放操作失败")))?
+        };
+        let (data, _) = self.executeRequestWithPayload(
             WorkerRequest::RebindSource {
                 reqId,
                 filePath: filePath.to_string_lossy().into_owned(),
                 resetPlan,
-                replayOps,
+                replayOps: Vec::new(),
             },
+            &payload,
             cancel,
             |_| Ok(()),
         )?;
@@ -2406,8 +2494,14 @@ impl SessionWorkerClient {
         cancel: Option<&CancellationToken>,
     ) -> Result<WorkerPatchOutput, WorkerCallError> {
         let reqId = self.allocReqId();
-        let (data, _) = self.executeRequest(
-            WorkerRequest::Patch { reqId, ops },
+        let payload = serde_json::to_vec(&ops)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("序列化编辑操作失败")))?;
+        let (data, _) = self.executeRequestWithPayload(
+            WorkerRequest::Patch {
+                reqId,
+                ops: Vec::new(),
+            },
+            &payload,
             cancel,
             |_| Ok(()),
         )?;
@@ -2421,8 +2515,14 @@ impl SessionWorkerClient {
         cancel: Option<&CancellationToken>,
     ) -> Result<WorkerPatchOutput, WorkerCallError> {
         let reqId = self.allocReqId();
-        let (data, _) = self.executeRequest(
-            WorkerRequest::Replay { reqId, ops },
+        let payload = serde_json::to_vec(&ops)
+            .map_err(|_| WorkerCallError::Doc(DocError::bad("序列化重放操作失败")))?;
+        let (data, _) = self.executeRequestWithPayload(
+            WorkerRequest::Replay {
+                reqId,
+                ops: Vec::new(),
+            },
+            &payload,
             cancel,
             |_| Ok(()),
         )?;
@@ -2434,17 +2534,25 @@ impl SessionWorkerClient {
     pub fn serializeToWriter<W: Write>(
         &mut self,
         output: &mut W,
+        targetFormat: Option<&str>,
         cancel: Option<&CancellationToken>,
     ) -> Result<u64, WorkerCallError> {
         let reqId = self.allocReqId();
         let mut written = 0u64;
-        let (data, _) = self.executeRequest(WorkerRequest::Serialize { reqId }, cancel, |chunk| {
-            output
-                .write_all(chunk)
-                .map_err(|_| DocError::bad("写入保存暂存文件失败"))?;
-            written += chunk.len() as u64;
-            Ok(())
-        })?;
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Serialize {
+                reqId,
+                targetFormat: targetFormat.map(str::to_owned),
+            },
+            cancel,
+            |chunk| {
+                output
+                    .write_all(chunk)
+                    .map_err(|_| DocError::bad("写入保存暂存文件失败"))?;
+                written += chunk.len() as u64;
+                Ok(())
+            },
+        )?;
         output
             .flush()
             .map_err(|_| WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败")))?;
@@ -2509,7 +2617,7 @@ impl SessionWorkerClient {
 
     pub fn shutdown(mut self) {
         let reqId = self.allocReqId();
-        let _ = self.sendFrame(&WorkerRequest::Shutdown { reqId });
+        let _ = self.sendFrame(&WorkerRequest::Shutdown { reqId }, &[]);
         self.killNow();
     }
 }

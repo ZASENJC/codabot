@@ -758,6 +758,7 @@ async fn openSciencePaper(
     coda_science::workspace::validateSlug(cleanSlug, "slug")
         .map_err(|err| docFail(DocError::bad(err.to_string())))?;
     let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
+    workspace::avatarDirectoryGuard(control.botsDir(), caller, directory)?;
     let rootForMeta = root.clone();
     let slugOwned = cleanSlug.to_owned();
     let meta = tokio::task::spawn_blocking(move || {
@@ -799,15 +800,28 @@ async fn openSciencePaper(
                 "外部 PDF 附件仅限桌面本机访问",
             )));
         }
-        let pathBuf = PathBuf::from(extPath.trim());
-        if !pathBuf.is_absolute()
-            || pathBuf
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_none_or(|e| !e.eq_ignore_ascii_case("pdf"))
-        {
+        let rawPathBuf = PathBuf::from(extPath.trim());
+        if !rawPathBuf.is_absolute() {
             return Err(docFail(DocError::forbidden("外部 PDF 附件路径无效")));
         }
+        let pathBuf = tokio::task::spawn_blocking(move || -> Result<PathBuf, DocError> {
+            let canon = coda_core::path::canonicalizePath(&rawPathBuf)
+                .map_err(|_| DocError::notFound("外部 PDF 附件不存在或无法访问"))?;
+            let meta = std::fs::metadata(&canon)
+                .map_err(|_| DocError::notFound("外部 PDF 附件不存在或无法访问"))?;
+            if !meta.is_file()
+                || canon
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_none_or(|e| !e.eq_ignore_ascii_case("pdf"))
+            {
+                return Err(DocError::forbidden("外部 PDF 附件路径无效或不是普通 .pdf 文件"));
+            }
+            Ok(canon)
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(docFail)?;
         let fileName = pathBuf
             .file_name()
             .and_then(|s| s.to_str())
@@ -895,13 +909,22 @@ async fn handleCreate(
     )?;
 
     let leaseClient = effectiveLeaseClient(control, Some(&root), extractLeaseHeader(parts));
-    let bytes = buildDocumentBytesForCreate(
-        &format,
-        title.as_deref(),
-        &markdown,
-        irValue.as_ref(),
-        sheetsValue.as_ref(),
-    )
+    let fmtForBuild = format.clone();
+    let titleForBuild = title.clone();
+    let mdForBuild = markdown.clone();
+    let irForBuild = irValue.clone();
+    let sheetsForBuild = sheetsValue.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        buildDocumentBytesForCreate(
+            &fmtForBuild,
+            titleForBuild.as_deref(),
+            &mdForBuild,
+            irForBuild.as_ref(),
+            sheetsForBuild.as_ref(),
+        )
+    })
+    .await
+    .map_err(|_| super::unavailable())?
     .map_err(docFail)?;
 
     let written = writeNewWorkspaceDocExclusive(
@@ -936,16 +959,23 @@ async fn handleExport(
         .trim_start_matches('.')
         .to_ascii_lowercase();
 
-    // 模式 C：协作空间无状态 .docx → Markdown + 安全图片附件导入
+    // 模式 C：协作空间无状态 .docx → Markdown + 安全图片附件导入（仅限本机桌面端，阻塞线程池执行）
     if format == "markdownwithassets" {
-        return handleStatelessDocxImport(&input);
+        guard::strictLocalWith(caller, "无状态 Word 导入仅限本机桌面客户端使用")?;
+        return handleStatelessDocxImport(input).await;
     }
     // 模式 D：协作空间调研无状态双表 .xlsx 导出（原始样本 + 公式统计概览）
     if format == "surveyxlsx" {
+        guard::strictLocalWith(caller, "无状态调研 Excel 导出仅限本机桌面客户端使用")?;
         let spec: coda_docs::excel::xlsxWriter::SurveyExportSpec =
             serde_json::from_value(Value::Object(input))
                 .map_err(|e| docFail(DocError::bad(format!("调研导出参数无效：{e}"))))?;
-        let bytes = coda_docs::excel::xlsxWriter::buildSurveyXlsxExport(&spec).map_err(docFail)?;
+        let bytes = tokio::task::spawn_blocking(move || {
+            coda_docs::excel::xlsxWriter::buildSurveyXlsxExport(&spec)
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(docFail)?;
         return buildBinaryExportResponse(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             bytes,
@@ -953,7 +983,8 @@ async fn handleExport(
     }
     // 模式 E：协作空间调研无状态 .xlsx 导入解析为表头 + 行数据
     if format == "surveyxlsximport" {
-        return handleStatelessSurveyXlsxImport(&input);
+        guard::strictLocalWith(caller, "无状态调研表格导入仅限本机桌面客户端使用")?;
+        return handleStatelessSurveyXlsxImport(input).await;
     }
 
     // 模式 A：导出当前打开的活会话（含未保存编辑）
@@ -991,6 +1022,17 @@ async fn handleExport(
                 .get("overwrite")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if overwrite {
+                let cleanRel = targetPath.replace('\\', "/").trim_start_matches('/').to_owned();
+                let joined = wsRoot.join(&cleanRel);
+                let canonTarget = coda_core::path::canonicalizePath(&joined).unwrap_or(joined);
+                if manager.hasOpenSessionForPath(&canonTarget) {
+                    return Err(docFail(DocError::conflict(
+                        "OPEN_SESSION_CONFLICT",
+                        "目标路径存在正在打开的文档会话，请先关闭或另存到其他路径",
+                    )));
+                }
+            }
             let leaseClient =
                 effectiveLeaseClient(control, Some(&wsRoot), extractLeaseHeader(parts));
             let written = writeNewWorkspaceDocExclusive(
@@ -1015,15 +1057,28 @@ async fn handleExport(
     }
 
     // 模式 B：无状态 Markdown / DocIR 导出为 .docx（供协作空间导出与独立导出使用）
+    guard::strictLocalWith(caller, "无状态文档导出仅限本机桌面客户端使用")?;
     let markdown = input
         .get("markdown")
         .and_then(Value::as_str)
-        .unwrap_or("");
-    let title = input.get("title").and_then(Value::as_str);
-    let irValue = input.get("ir");
-    let sheetsValue = input.get("sheets");
-    let bytes = buildDocumentBytesForCreate(&format, title, markdown, irValue, sheetsValue)
-        .map_err(docFail)?;
+        .unwrap_or("")
+        .to_owned();
+    let title = input.get("title").and_then(Value::as_str).map(str::to_owned);
+    let irValue = input.get("ir").cloned();
+    let sheetsValue = input.get("sheets").cloned();
+    let fmtForBuild = format.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        buildDocumentBytesForCreate(
+            &fmtForBuild,
+            title.as_deref(),
+            &markdown,
+            irValue.as_ref(),
+            sheetsValue.as_ref(),
+        )
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
     let contentType = match format.as_str() {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1081,12 +1136,26 @@ fn buildDocumentBytesForCreate(
                 serde_json::from_value(firstSheet.clone())
                     .map_err(|e| DocError::bad(format!("表格参数无效：{e}")))?;
             let mut out = String::new();
+            let pushEscapedCsvCell = |buf: &mut String, safe: &str, d: char| {
+                if safe.contains(d)
+                    || safe.contains('"')
+                    || safe.contains('\n')
+                    || safe.contains('\r')
+                {
+                    buf.push('"');
+                    buf.push_str(&safe.replace('"', "\"\""));
+                    buf.push('"');
+                } else {
+                    buf.push_str(safe);
+                }
+            };
             if !spec.headers.is_empty() {
                 for (i, h) in spec.headers.iter().enumerate() {
                     if i > 0 {
                         out.push(delim);
                     }
-                    out.push_str(&coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false));
+                    let safe = coda_docs::excel::csv::sanitizeCsvFormulaInjection(h, false);
+                    pushEscapedCsvCell(&mut out, &safe, delim);
                 }
                 out.push_str("\r\n");
             }
@@ -1104,13 +1173,7 @@ fn buildDocumentBytesForCreate(
                         &txt,
                         v.is_number(),
                     );
-                    if safe.contains(delim) || safe.contains('"') || safe.contains('\n') {
-                        out.push('"');
-                        out.push_str(&safe.replace('"', "\"\""));
-                        out.push('"');
-                    } else {
-                        out.push_str(&safe);
-                    }
+                    pushEscapedCsvCell(&mut out, &safe, delim);
                 }
                 out.push_str("\r\n");
             }
@@ -1129,97 +1192,118 @@ fn buildDocumentBytesForCreate(
     ))
 }
 
-fn handleStatelessSurveyXlsxImport(input: &Map<String, Value>) -> Result<Out, Fail> {
-    use base64::Engine as _;
-    let rawB64 = reqString(input, "xlsxBase64", 60 * 1024 * 1024)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(rawB64.as_bytes())
-        .map_err(|_| invalidField("xlsxBase64"))?;
-    if bytes.len() > 40 * 1024 * 1024 {
-        return Err(docFail(DocError::tooLarge("导入的 Excel 文件不能超过 40 MB")));
-    }
+const maxStatelessImportBytes: usize = 20 * 1024 * 1024;
+const maxStatelessImportBase64Len: usize = 28 * 1024 * 1024;
+
+async fn handleStatelessSurveyXlsxImport(input: Map<String, Value>) -> Result<Out, Fail> {
+    let rawB64 = reqString(&input, "xlsxBase64", maxStatelessImportBase64Len)?.to_owned();
     let fileName = input
         .get("fileName")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("survey.xlsx");
-    let model = coda_docs::excel::openWorkbookBytes(&bytes, fileName).map_err(docFail)?;
-    let sheet = model
-        .sheets
-        .first()
-        .ok_or_else(|| docFail(DocError::bad("工作簿为空，未包含任何工作表")))?;
+        .unwrap_or("survey.xlsx")
+        .to_owned();
 
-    let rowCount = sheet.rowCount().min(10_000);
-    let colCount = sheet.colCount().min(200);
-    let mut headers = Vec::new();
-    let mut rows = Vec::new();
-    if rowCount > 0 && colCount > 0 {
-        for c in 0..colCount {
-            let cell = sheet.getCell(0, c);
-            let val = cell.unpack(&model.strings);
-            let code = &model.styles.get(cell.style).numFmtCode;
-            headers.push(coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text);
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DocError> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(rawB64.as_bytes())
+            .map_err(|_| DocError::bad("xlsxBase64 编码无效"))?;
+        if bytes.len() > maxStatelessImportBytes {
+            return Err(DocError::tooLarge("导入的表格文件不能超过 20 MB"));
         }
-        for r in 1..rowCount {
-            let mut rowObj = Vec::with_capacity(colCount as usize);
-            let mut anyNonEmpty = false;
+        let model = coda_docs::excel::openWorkbookBytes(&bytes, &fileName)?;
+        let sheet = model
+            .sheets
+            .first()
+            .ok_or_else(|| DocError::bad("工作簿为空，未包含任何工作表"))?;
+
+        let rowCount = sheet.rowCount().min(10_000);
+        let colCount = sheet.colCount().min(200);
+        let mut headers = Vec::new();
+        let mut rows = Vec::new();
+        if rowCount > 0 && colCount > 0 {
             for c in 0..colCount {
-                let cell = sheet.getCell(r, c);
+                let cell = sheet.getCell(0, c);
                 let val = cell.unpack(&model.strings);
                 let code = &model.styles.get(cell.style).numFmtCode;
-                let text = coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text;
-                if !text.trim().is_empty() {
-                    anyNonEmpty = true;
-                }
-                rowObj.push(text);
+                headers.push(
+                    coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text,
+                );
             }
-            if anyNonEmpty {
-                rows.push(rowObj);
+            for r in 1..rowCount {
+                let mut rowObj = Vec::with_capacity(colCount as usize);
+                let mut anyNonEmpty = false;
+                for c in 0..colCount {
+                    let cell = sheet.getCell(r, c);
+                    let val = cell.unpack(&model.strings);
+                    let code = &model.styles.get(cell.style).numFmtCode;
+                    let text =
+                        coda_docs::excel::numFmt::formatCellValue(&val, code, model.date1904).text;
+                    if !text.trim().is_empty() {
+                        anyNonEmpty = true;
+                    }
+                    rowObj.push(text);
+                }
+                if anyNonEmpty {
+                    rows.push(rowObj);
+                }
             }
         }
-    }
+        Ok(json!({
+            "sheetName": sheet.name,
+            "headers": headers,
+            "rows": rows,
+            "totalRows": rows.len(),
+        }))
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
 
-    Ok(Out::Data(json!({
-        "sheetName": sheet.name,
-        "headers": headers,
-        "rows": rows,
-        "totalRows": rows.len(),
-    })))
+    Ok(Out::Data(payload))
 }
 
-fn handleStatelessDocxImport(input: &Map<String, Value>) -> Result<Out, Fail> {
-    use base64::Engine as _;
-    let rawB64 = reqString(input, "docxBase64", 60 * 1024 * 1024)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(rawB64.as_bytes())
-        .map_err(|_| invalidField("docxBase64"))?;
-    if bytes.len() > 40 * 1024 * 1024 {
-        return Err(docFail(DocError::tooLarge("导入的 Word 文件不能超过 40 MB")));
-    }
-    let parsed = coda_docs::word::docxReader::parseDocxBytes(&bytes).map_err(docFail)?;
-    let mut placeholderMap = std::collections::BTreeMap::new();
-    let mut assetsOut = Vec::new();
-    for (assetId, (partPath, mimeType, data)) in &parsed.mediaByAssetId {
-        let fileName = Path::new(partPath)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("image.png")
-            .to_owned();
-        placeholderMap.insert(assetId.clone(), format!("coda-asset://{assetId}"));
-        assetsOut.push(json!({
-            "assetId": assetId,
-            "fileName": fileName,
-            "mimeType": mimeType,
-            "dataBase64": base64::engine::general_purpose::STANDARD.encode(data),
-        }));
-    }
-    let markdown = coda_docs::word::ir::docIrToMarkdown(&parsed.ir, &placeholderMap);
-    Ok(Out::Data(json!({
-        "markdown": markdown,
-        "assets": assetsOut,
-        "blockCount": parsed.ir.blocks.len(),
-        "roundtripBlockers": parsed.ir.roundtripBlockers,
-    })))
+async fn handleStatelessDocxImport(input: Map<String, Value>) -> Result<Out, Fail> {
+    let rawB64 = reqString(&input, "docxBase64", maxStatelessImportBase64Len)?.to_owned();
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DocError> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(rawB64.as_bytes())
+            .map_err(|_| DocError::bad("docxBase64 编码无效"))?;
+        if bytes.len() > maxStatelessImportBytes {
+            return Err(DocError::tooLarge("导入的 Word 文件不能超过 20 MB"));
+        }
+        let parsed = coda_docs::word::docxReader::parseDocxBytes(&bytes)?;
+        let mut placeholderMap = std::collections::BTreeMap::new();
+        let mut assetsOut = Vec::new();
+        for (assetId, (partPath, mimeType, data)) in &parsed.mediaByAssetId {
+            let fileName = Path::new(partPath)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image.png")
+                .to_owned();
+            placeholderMap.insert(assetId.clone(), format!("coda-asset://{assetId}"));
+            assetsOut.push(json!({
+                "assetId": assetId,
+                "fileName": fileName,
+                "mimeType": mimeType,
+                "dataBase64": base64::engine::general_purpose::STANDARD.encode(data),
+            }));
+        }
+        let markdown = coda_docs::word::ir::docIrToMarkdown(&parsed.ir, &placeholderMap);
+        Ok(json!({
+            "markdown": markdown,
+            "assets": assetsOut,
+            "blockCount": parsed.ir.blocks.len(),
+            "roundtripBlockers": parsed.ir.roundtripBlockers,
+        }))
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
+
+    Ok(Out::Data(payload))
 }
 
 fn buildBinaryExportResponse(contentType: &str, bytes: Vec<u8>) -> Result<Out, Fail> {

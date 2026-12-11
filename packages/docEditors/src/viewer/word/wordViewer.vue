@@ -2,11 +2,13 @@
   <docShell
     :title="displayTitle"
     :readOnly="true"
+    :showUndoRedo="false"
+    :showSave="false"
     :showOpenExternal="source.kind === 'workspaceFile'"
-    :defaultSidebarOpen="false"
+    :defaultRightOpen="false"
     @openExternal="openExternal"
   >
-    <template #toolbar>
+    <template #toolbarCenter>
       <div class="wordViewerBar">
         <span class="wordBadge">{{ formatBadge }}</span>
         <span class="wordCountMeta">{{ blocks.length }} / {{ totalBlocks }} 块</span>
@@ -32,7 +34,7 @@
       </div>
     </template>
 
-    <template #sidebar>
+    <template #rightSidebar>
       <div class="wordViewerSidebar">
         <h4 class="sidebarHeading">文档大纲</h4>
         <ul v-if="outline.length" class="outlineList">
@@ -67,7 +69,7 @@
       </div>
     </template>
 
-    <div class="wordViewerStage" :data-mode="viewMode">
+    <div ref="stageRef" class="wordViewerStage" :data-mode="viewMode">
       <div v-if="loadError" class="wvState" role="alert">
         <p>{{ loadError }}</p>
         <button type="button" class="wvBtn" @click="openAndLoad">重试</button>
@@ -87,7 +89,7 @@
             :style="paragraphStyle(blk)"
           >
             <span v-if="blk.listInfo" class="listBullet" aria-hidden="true">
-              {{ blk.listInfo.ordered ? "•" : "•" }}
+              {{ listMarkerFor(blk.id, blk.listInfo.ordered) }}
             </span>
             <template v-for="(inl, i) in blk.inlines" :key="i">
               <span v-if="inl.type === 'run'" :style="runInlineStyle(inl.style)">{{ inl.text }}</span>
@@ -126,10 +128,30 @@
                     <td
                       v-if="cell.vMerge !== 'continue'"
                       :colspan="cell.gridSpan > 1 ? cell.gridSpan : undefined"
+                      :rowspan="cellRowspan(blk.rows, rIdx, cIdx)"
                       :style="cell.shading ? { backgroundColor: `#${cell.shading}` } : undefined"
                     >
                       <p v-for="child in cell.blocks" :key="child.id" class="wvCellPara">
-                        {{ child.type === "paragraph" ? inlinePlainText(child.inlines) : "" }}
+                        <template v-if="child.type === 'paragraph'">
+                          <template v-for="(cinl, ci) in child.inlines" :key="ci">
+                            <span v-if="cinl.type === 'run'" :style="runInlineStyle(cinl.style)">{{ cinl.text }}</span>
+                            <a
+                              v-else-if="cinl.type === 'hyperlink'"
+                              class="wvLink"
+                              :href="safeHref(cinl.href)"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >{{ inlinePlainText(cinl.children) }}</a>
+                            <img
+                              v-else-if="cinl.type === 'image' && assetUrls[cinl.assetId]"
+                              class="wvImage"
+                              :src="assetUrls[cinl.assetId]"
+                              :alt="cinl.alt || '图片'"
+                              :style="imageStyle(cinl.widthEmu, cinl.heightEmu)"
+                            />
+                            <br v-else-if="cinl.type === 'lineBreak'" />
+                          </template>
+                        </template>
                       </p>
                     </td>
                   </template>
@@ -297,6 +319,54 @@ function revokeAssetUrls() {
   }
 }
 
+const stageRef = ref<HTMLElement | null>(null);
+
+const orderedCounters = computed(() => {
+  const map = new Map<string, number>();
+  const running = new Map<string, number>();
+  for (const blk of blocks.value) {
+    if (blk.type === "paragraph" && blk.listInfo?.ordered) {
+      const key = `${blk.listInfo.numId}:${blk.listInfo.ilvl}`;
+      const next = (running.get(key) ?? 0) + 1;
+      running.set(key, next);
+      map.set(blk.id, next);
+    } else if (blk.type !== "paragraph" || !blk.listInfo) {
+      running.clear();
+    }
+  }
+  return map;
+});
+
+function listMarkerFor(blockId: string, ordered: boolean): string {
+  if (!ordered) return "•";
+  return `${orderedCounters.value.get(blockId) ?? 1}.`;
+}
+
+function cellRowspan(rows: Array<{ cells: Array<{ gridSpan: number; vMerge: string }> }>, rIdx: number, cIdx: number): number | undefined {
+  const row = rows[rIdx];
+  const cell = row?.cells[cIdx];
+  if (!row || !cell || cell.vMerge !== "restart") return undefined;
+  let colCursor = 0;
+  for (let i = 0; i < cIdx; i += 1) {
+    colCursor += Math.max(1, row.cells[i]?.gridSpan || 1);
+  }
+  let span = 1;
+  for (let nr = rIdx + 1; nr < rows.length; nr += 1) {
+    let cur = 0;
+    let matched = false;
+    for (const c of rows[nr]!.cells) {
+      if (cur === colCursor) {
+        matched = c.vMerge === "continue";
+        break;
+      }
+      cur += Math.max(1, c.gridSpan || 1);
+    }
+    if (matched) span += 1;
+    else break;
+  }
+  return span > 1 ? span : undefined;
+}
+
 async function hydrateBlockAssets(list: WordBlock[], sid: string, signal: AbortSignal) {
   const needed = new Set<string>();
   const scanInlines = (inlines: WordInline[]) => {
@@ -307,9 +377,20 @@ async function hydrateBlockAssets(list: WordBlock[], sid: string, signal: AbortS
       }
     }
   };
-  for (const blk of list) {
-    if (blk.type === "paragraph") scanInlines(blk.inlines);
-  }
+  const scanBlock = (blk: WordBlock) => {
+    if (blk.type === "paragraph") {
+      scanInlines(blk.inlines);
+    } else if (blk.type === "table") {
+      for (const row of blk.rows) {
+        for (const cell of row.cells) {
+          cell.blocks.forEach(scanBlock);
+        }
+      }
+    } else if (blk.type === "contentControl") {
+      blk.children.forEach(scanBlock);
+    }
+  };
+  list.forEach(scanBlock);
   for (const assetId of needed) {
     if (signal.aborted) return;
     try {
@@ -428,7 +509,7 @@ async function runSearch() {
 }
 
 function scrollToBlock(blockId: string) {
-  const el = document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"]`);
+  const el = stageRef.value?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"]`);
   el?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
@@ -500,7 +581,7 @@ onBeforeUnmount(() => {
       padding: 0 8px;
       border: 1px solid var(--uiBorderSubtle);
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgBase);
+      background: var(--uiBgCanvas);
       color: var(--uiTextPrimary);
       font-size: 12px;
     }
@@ -597,7 +678,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
   padding: var(--uiSpace20);
-  background: var(--uiBgBase);
+  background: var(--uiBgCanvas);
 
   .wvState {
     margin: 48px auto;
@@ -654,13 +735,13 @@ onBeforeUnmount(() => {
 
   .wvIns {
     text-decoration: underline;
-    background: rgba(34, 197, 94, 0.16);
+    background: var(--uiDiffAddTint);
     padding: 0 2px;
   }
 
   .wvDel {
     text-decoration: line-through;
-    background: rgba(239, 68, 68, 0.16);
+    background: var(--uiDiffDelTint);
     padding: 0 2px;
   }
 

@@ -119,7 +119,7 @@ impl PackedCell {
     }
 
     pub fn number(val: f64, style: StyleId, formula: Option<FormulaId>) -> Self {
-        if val.is_nan() {
+        if !val.is_finite() {
             return Self::error(ExcelError::Num, style, formula);
         }
         let clean = if val == 0.0 { 0.0 } else { val };
@@ -1167,26 +1167,44 @@ pub fn shiftFormulaRelative(formula: &str, dRow: i64, dCol: i64) -> String {
     })
 }
 
-/// 通用公式 A1 引用重写器（跳过字符串字面量与引号包裹的工作表名）。
+/// 通用公式 A1 引用重写器（跳过字符串字面量、引号工作表名与外部工作簿引用）。
 pub fn shiftFormulaReferences(
     formula: &str,
     mut mapper: impl FnMut(u32, u32, bool, bool) -> Option<(u32, u32)>,
 ) -> String {
+    shiftFormulaReferencesWithSheet(formula, |_sheet, r, c, absR, absC| {
+        mapper(r, c, absR, absC)
+    })
+}
+
+/// 带工作表上下文的公式 A1 引用重写器：`sheetOpt == None` 表示本表引用，`Some(name)` 表示跨表引用；外部工作簿引用 `[book]Sheet!A1` 原样保留。
+pub fn shiftFormulaReferencesWithSheet(
+    formula: &str,
+    mut mapper: impl FnMut(Option<&str>, u32, u32, bool, bool) -> Option<(u32, u32)>,
+) -> String {
+    enum RefSheetScope {
+        Named(String),
+        External,
+    }
+
     let bytes = formula.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len + 8);
     let mut i = 0;
+    let mut activeSheet: Option<RefSheetScope> = None;
 
     while i < len {
         let b = bytes[i];
-        // 跳过双引号字符串
+        // 跳过双引号字符串（按完整 UTF-8 字符步进）
         if b == b'"' {
+            activeSheet = None;
             out.push('"');
             i += 1;
             while i < len {
-                out.push(bytes[i] as char);
-                if bytes[i] == b'"' {
-                    i += 1;
+                let ch = formula[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '"' {
                     if i < len && bytes[i] == b'"' {
                         out.push('"');
                         i += 1;
@@ -1194,14 +1212,14 @@ pub fn shiftFormulaReferences(
                     }
                     break;
                 }
-                i += 1;
             }
             continue;
         }
-        // 跳过单引号工作表名
+        // 单引号工作表名：`'Sheet 2'!A1:B5` 或 `'[book.xlsx]Sheet1'!A1`
         if b == b'\'' {
             out.push('\'');
             i += 1;
+            let mut decodedName = String::new();
             while i < len {
                 let ch = formula[i..].chars().next().unwrap();
                 out.push(ch);
@@ -1209,18 +1227,61 @@ pub fn shiftFormulaReferences(
                 if ch == '\'' {
                     if i < len && bytes[i] == b'\'' {
                         out.push('\'');
+                        decodedName.push('\'');
                         i += 1;
                         continue;
                     }
                     break;
                 }
+                decodedName.push(ch);
+            }
+            if i < len && bytes[i] == b'!' {
+                out.push('!');
+                i += 1;
+                if decodedName.contains('[') && decodedName.contains(']') {
+                    activeSheet = Some(RefSheetScope::External);
+                } else {
+                    activeSheet = Some(RefSheetScope::Named(decodedName));
+                }
+            } else {
+                activeSheet = None;
             }
             continue;
         }
 
-        // 检查是否是可能的 A1 引用起点：前一个字符不能是字母/数字/下划线/小数点
+        // 检查非引号工作表名前缀：`Sheet2!A1` / `汇总!A1` / `[1]Sheet1!A1`
         let prevIsIdent = i > 0
-            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+            && (bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'.'
+                || !bytes[i - 1].is_ascii());
+        let ch0 = formula[i..].chars().next().unwrap();
+        if !prevIsIdent && (ch0.is_alphabetic() || ch0 == '_') {
+            let mut endSheet = i;
+            while endSheet < len {
+                let c = formula[endSheet..].chars().next().unwrap();
+                if c.is_alphanumeric() || c == '_' || c == '.' {
+                    endSheet += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if endSheet < len && bytes[endSheet] == b'!' {
+                let sheetIdent = &formula[i..endSheet];
+                let precededByExtBracket = i > 0 && bytes[i - 1] == b']';
+                out.push_str(sheetIdent);
+                out.push('!');
+                i = endSheet + 1;
+                if precededByExtBracket {
+                    activeSheet = Some(RefSheetScope::External);
+                } else {
+                    activeSheet = Some(RefSheetScope::Named(sheetIdent.to_owned()));
+                }
+                continue;
+            }
+        }
+
+        // 检查是否是可能的 A1 引用起点：前一个字符不能是字母/数字/下划线/小数点
         if !prevIsIdent && (b == b'$' || b.is_ascii_alphabetic()) {
             let start = i;
             let mut j = i;
@@ -1251,18 +1312,33 @@ pub fn shiftFormulaReferences(
                     && !followedByIdentOrCall
                     && let Some((r, c, absR, absC)) = parseCellRefDetailed(&formula[start..k])
                 {
-                    match mapper(r, c, absR, absC) {
-                        Some((nr, nc)) => {
-                            if absC {
-                                out.push('$');
-                            }
-                            out.push_str(&colIndexToLetters(nc));
-                            if absR {
-                                out.push('$');
-                            }
-                            out.push_str(&(nr + 1).to_string());
+                    match activeSheet.as_ref() {
+                        Some(RefSheetScope::External) => {
+                            out.push_str(&formula[start..k]);
                         }
-                        None => out.push_str("#REF!"),
+                        other => {
+                            let sheetOpt = match other {
+                                Some(RefSheetScope::Named(s)) => Some(s.as_str()),
+                                _ => None,
+                            };
+                            match mapper(sheetOpt, r, c, absR, absC) {
+                                Some((nr, nc)) => {
+                                    if absC {
+                                        out.push('$');
+                                    }
+                                    out.push_str(&colIndexToLetters(nc));
+                                    if absR {
+                                        out.push('$');
+                                    }
+                                    out.push_str(&(nr + 1).to_string());
+                                }
+                                None => out.push_str("#REF!"),
+                            }
+                        }
+                    }
+                    // 仅当紧跟 `:`（区域引用如 `Sheet2!A1:B5`）时延续当前表作用域
+                    if nextChar != Some(b':') {
+                        activeSheet = None;
                     }
                     i = k;
                     continue;
@@ -1270,9 +1346,11 @@ pub fn shiftFormulaReferences(
             }
         }
 
-        let ch = formula[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        if ch0 != ':' {
+            activeSheet = None;
+        }
+        out.push(ch0);
+        i += ch0.len_utf8();
     }
     out
 }

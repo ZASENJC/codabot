@@ -3,11 +3,14 @@
     :title="displayTitle"
     :dirty="false"
     :readOnly="true"
+    :showUndoRedo="false"
+    :showSave="false"
     :showOpenExternal="source.kind === 'workspaceFile'"
-    :defaultSidebarOpen="false"
+    :defaultLeftOpen="false"
+    :defaultRightOpen="false"
     @openExternal="openExternal"
   >
-    <template #toolbar>
+    <template #toolbarCenter>
       <div class="excelViewerBar">
         <input
           v-model="searchQuery"
@@ -296,11 +299,17 @@ async function openAndLoad() {
     }
     sessionId.value = opened.sessionId;
     const [metaRes, stylesRes] = await Promise.all([
-      host.transport.readRange<ExcelMetaResult>({ sessionId: opened.sessionId, range: { kind: "excelMeta" } }),
-      host.transport.readRange<{ styles?: ExcelStyleDto[] }>({
-        sessionId: opened.sessionId,
-        range: { kind: "excelStyles" },
-      }),
+      host.transport.readRange<ExcelMetaResult>(
+        { sessionId: opened.sessionId, range: { kind: "excelMeta" } },
+        ctrl.signal,
+      ),
+      host.transport.readRange<{ styles?: ExcelStyleDto[] }>(
+        {
+          sessionId: opened.sessionId,
+          range: { kind: "excelStyles" },
+        },
+        ctrl.signal,
+      ),
     ]);
     if (seq !== seqCounter) return;
     meta.value = metaRes as ExcelMetaResult;
@@ -413,8 +422,10 @@ async function exportXlsx() {
       a.href = url;
       const base = displayTitle.value.replace(/\.[^.]+$/, "") || "spreadsheet";
       a.download = `${base}.xlsx`;
+      document.body.append(a);
       a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
     }
   } catch (err) {
     host.notify(err instanceof Error ? err.message : "导出 .xlsx 失败", "danger");
@@ -439,6 +450,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  seqCounter += 1;
   openAbort?.abort();
   vpAbort?.abort();
   resizeObserver?.disconnect();
@@ -457,20 +469,23 @@ onBeforeUnmount(() => {
     width: 170px;
     padding: 0 8px;
     border-radius: 6px;
-    border: 1px solid var(--uiBorder);
-    background: var(--uiBg);
-    color: var(--uiText);
+    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiBgCanvas);
+    color: var(--uiTextPrimary);
     font-size: 12px;
   }
   .toolBtn {
     height: 26px;
     padding: 0 8px;
     border-radius: 6px;
-    border: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
-    color: var(--uiText);
+    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
     font-size: 12px;
     cursor: pointer;
+    &:hover {
+      background: var(--uiFillDefault);
+    }
   }
   .hitCount {
     font-size: 12px;
@@ -484,41 +499,42 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   width: 100%;
+  background: var(--uiBgCanvas);
   .readOnlyFormulaBar {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 4px 10px;
-    border-bottom: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
     font-size: 12px;
     .cellRefChip {
       padding: 1px 6px;
       border-radius: 4px;
-      border: 1px solid var(--uiBorder);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: var(--uiText);
+      border: 1px solid var(--uiBorderDefault);
+      font-family: var(--uiFontMono);
+      color: var(--uiTextPrimary);
     }
     .cellFormulaText {
       flex: 1;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--uiFontMono);
       color: var(--uiTextSecondary);
     }
     .warnChip {
       font-size: 11px;
       padding: 1px 6px;
       border-radius: 999px;
-      background: color-mix(in srgb, #f59e0b 18%, transparent);
-      color: #b45309;
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
     }
     .subtleChip {
       font-size: 11px;
       padding: 1px 6px;
       border-radius: 999px;
-      background: color-mix(in srgb, var(--uiAccent) 14%, transparent);
+      background: var(--uiFillDefault);
       color: var(--uiTextSecondary);
     }
   }
@@ -542,8 +558,8 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     padding: 4px 10px;
-    border-top: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
+    border-top: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
     .sheetTabs {
       display: flex;
       gap: 4px;
@@ -558,9 +574,9 @@ onBeforeUnmount(() => {
         font-size: 12px;
         cursor: pointer;
         &.active {
-          background: var(--uiBg);
-          border-color: var(--uiBorder);
-          color: var(--uiText);
+          background: var(--uiBgElevated);
+          border-color: var(--uiBorderDefault);
+          color: var(--uiTextPrimary);
           font-weight: 600;
         }
       }

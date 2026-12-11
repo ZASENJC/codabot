@@ -87,40 +87,24 @@ interface Palette {
   commentBadge: string;
 }
 
-function resolvePalette(dark: boolean): Palette {
-  if (dark) {
-    return {
-      bg: "#14161a",
-      headerBg: "#1c1f26",
-      headerActiveBg: "#273142",
-      headerText: "#9aa4b2",
-      gridLine: "#272c36",
-      freezeDivider: "#4b5563",
-      cellText: "#e5e7eb",
-      errorText: "#f87171",
-      accent: "#3b82f6",
-      selectionFill: "rgba(59, 130, 246, 0.16)",
-      fillPreviewStroke: "#60a5fa",
-      uncalcBadge: "#f59e0b",
-      staleBadge: "#60a5fa",
-      commentBadge: "#ef4444",
-    };
-  }
+function resolvePalette(canvas: HTMLCanvasElement, dark: boolean): Palette {
+  const cs = typeof window !== "undefined" ? window.getComputedStyle(canvas) : null;
+  const tok = (name: string, fallback: string) => cs?.getPropertyValue(name).trim() || fallback;
   return {
-    bg: "#ffffff",
-    headerBg: "#f8fafc",
-    headerActiveBg: "#e0ecff",
-    headerText: "#475569",
-    gridLine: "#e2e8f0",
-    freezeDivider: "#94a3b8",
-    cellText: "#0f172a",
-    errorText: "#dc2626",
-    accent: "#2563eb",
-    selectionFill: "rgba(37, 99, 235, 0.10)",
-    fillPreviewStroke: "#2563eb",
-    uncalcBadge: "#d97706",
-    staleBadge: "#3b82f6",
-    commentBadge: "#dc2626",
+    bg: tok("--uiBgSurface", dark ? "#14161a" : "#ffffff"),
+    headerBg: tok("--uiBgCanvas", dark ? "#1c1f26" : "#f4f6f8"),
+    headerActiveBg: tok("--uiBrandContainer", dark ? "#1c334a" : "#deefff"),
+    headerText: tok("--uiTextSecondary", dark ? "#9aa4b2" : "#4b5059"),
+    gridLine: tok("--uiBorderSubtle", dark ? "#272c36" : "#eaebee"),
+    freezeDivider: tok("--uiBorderControl", dark ? "#4b5563" : "#82868e"),
+    cellText: tok("--uiTextPrimary", dark ? "#e5e7eb" : "#14171d"),
+    errorText: tok("--uiDangerText", dark ? "#f87171" : "#b3241f"),
+    accent: tok("--uiBrand", dark ? "#86c5fa" : "#2f8adc"),
+    selectionFill: tok("--uiFocusPlate", dark ? "rgba(134, 197, 250, 0.16)" : "rgba(47, 138, 220, 0.14)"),
+    fillPreviewStroke: tok("--uiBrand", dark ? "#86c5fa" : "#2f8adc"),
+    uncalcBadge: tok("--uiWarningIcon", dark ? "#f59e0b" : "#a96d00"),
+    staleBadge: tok("--uiInfoIcon", dark ? "#86c5fa" : "#2f8adc"),
+    commentBadge: tok("--uiDangerIcon", dark ? "#ef4444" : "#df2b26"),
   };
 }
 
@@ -169,11 +153,40 @@ export class GridCanvasRenderer {
     return state.colWidths.get(col) ?? state.defaultColW ?? defaultColWidth;
   }
 
+  findMergeCovering(row: number, col: number): ExcelMergeRange | null {
+    const st = this.state;
+    if (!st) return null;
+    const frames = [st.viewport, st.frozenTop, st.frozenLeft, st.frozenCorner];
+    for (const f of frames) {
+      if (!f) continue;
+      for (const m of f.merges) {
+        if (row >= m.r0 && row <= m.r1 && col >= m.c0 && col <= m.c1) {
+          return m;
+        }
+      }
+    }
+    return null;
+  }
+
   getCellRect(row: number, col: number): { x: number; y: number; w: number; h: number } | null {
-    const rSlot = this.lastRowSlots.find(s => s.index === row);
-    const cSlot = this.lastColSlots.find(s => s.index === col);
+    const merge = this.findMergeCovering(row, col);
+    const targetR = merge ? merge.r0 : row;
+    const targetC = merge ? merge.c0 : col;
+    const rSlot = this.lastRowSlots.find(s => s.index === targetR);
+    const cSlot = this.lastColSlots.find(s => s.index === targetC);
     if (!rSlot || !cSlot) return null;
-    return { x: cSlot.start, y: rSlot.start, w: cSlot.size, h: rSlot.size };
+    if (!merge || !this.state) {
+      return { x: cSlot.start, y: rSlot.start, w: cSlot.size, h: rSlot.size };
+    }
+    let w = 0;
+    for (let c = merge.c0; c <= merge.c1; c += 1) {
+      w += this.lastColSlots.find(s => s.index === c)?.size ?? this.getColWidth(this.state, c);
+    }
+    let h = 0;
+    for (let r = merge.r0; r <= merge.r1; r += 1) {
+      h += this.lastRowSlots.find(s => s.index === r)?.size ?? this.getRowHeight(this.state, r);
+    }
+    return { x: cSlot.start, y: rSlot.start, w, h };
   }
 
   hitTest(x: number, y: number): HitTestResult | null {
@@ -243,11 +256,15 @@ export class GridCanvasRenderer {
     const rSlot = this.lastRowSlots.find(s => y >= s.start && y < s.start + s.size);
     const cSlot = this.lastColSlots.find(s => x >= s.start && x < s.start + s.size);
     if (!rSlot || !cSlot) return null;
+    const merge = this.findMergeCovering(rSlot.index, cSlot.index);
+    const hitRow = merge ? merge.r0 : rSlot.index;
+    const hitCol = merge ? merge.c0 : cSlot.index;
+    const mergedRect = this.getCellRect(hitRow, hitCol);
     return {
       area: "cell",
-      row: rSlot.index,
-      col: cSlot.index,
-      rect: { x: cSlot.start, y: rSlot.start, w: cSlot.size, h: rSlot.size },
+      row: hitRow,
+      col: hitCol,
+      rect: mergedRect ?? { x: cSlot.start, y: rSlot.start, w: cSlot.size, h: rSlot.size },
     };
   }
 
@@ -266,7 +283,7 @@ export class GridCanvasRenderer {
 
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const pal = resolvePalette(state.dark);
+    const pal = resolvePalette(this.canvas, state.dark);
 
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
@@ -409,7 +426,8 @@ export class GridCanvasRenderer {
       }
     }
 
-    // 逐格绘制
+    // 逐格绘制（含主格在当前象限内的合并单元格）
+    const drawnMerges = new Set<string>();
     for (const rSlot of rows) {
       for (const cSlot of cols) {
         const key = cellKey(rSlot.index, cSlot.index);
@@ -419,6 +437,7 @@ export class GridCanvasRenderer {
         let rectH = rSlot.size;
         const merge = mergeByAnchor.get(key);
         if (merge) {
+          drawnMerges.add(key);
           rectW = 0;
           for (let mc = merge.c0; mc <= merge.c1; mc += 1) {
             rectW += colMap.get(mc)?.size ?? this.getColWidth(state, mc);
@@ -435,6 +454,49 @@ export class GridCanvasRenderer {
         const cell = frame.cells.get(key);
         if (!cell) continue;
         this.drawCell(ctx, state, pal, cell, cSlot.start, rSlot.start, rectW, rectH);
+      }
+    }
+
+    // 绘制主格已滚出视口上方或左侧、但合并区尾部仍在当前象限内可见的跨视口合并块
+    const firstVisRow = rows[0]!;
+    const lastVisRow = rows[rows.length - 1]!;
+    const firstVisCol = cols[0]!;
+    const lastVisCol = cols[cols.length - 1]!;
+    for (const m of frame.merges) {
+      const mKey = cellKey(m.r0, m.c0);
+      if (drawnMerges.has(mKey)) continue;
+      if (m.r1 < firstVisRow.index || m.r0 > lastVisRow.index) continue;
+      if (m.c1 < firstVisCol.index || m.c0 > lastVisCol.index) continue;
+      let startX = firstVisCol.start;
+      if (m.c0 < firstVisCol.index) {
+        for (let c = m.c0; c < firstVisCol.index; c += 1) startX -= this.getColWidth(state, c);
+      } else {
+        startX = colMap.get(m.c0)?.start ?? firstVisCol.start;
+      }
+      let startY = firstVisRow.start;
+      if (m.r0 < firstVisRow.index) {
+        for (let r = m.r0; r < firstVisRow.index; r += 1) startY -= this.getRowHeight(state, r);
+      } else {
+        startY = rowMap.get(m.r0)?.start ?? firstVisRow.start;
+      }
+      let rectW = 0;
+      for (let mc = m.c0; mc <= m.c1; mc += 1) {
+        rectW += colMap.get(mc)?.size ?? this.getColWidth(state, mc);
+      }
+      let rectH = 0;
+      for (let mr = m.r0; mr <= m.r1; mr += 1) {
+        rectH += rowMap.get(mr)?.size ?? this.getRowHeight(state, mr);
+      }
+      ctx.fillStyle = pal.bg;
+      ctx.fillRect(startX + 0.5, startY + 0.5, rectW - 1, rectH - 1);
+      const anchorCell =
+        frame.cells.get(mKey)
+        ?? state.viewport?.cells.get(mKey)
+        ?? state.frozenTop?.cells.get(mKey)
+        ?? state.frozenLeft?.cells.get(mKey)
+        ?? state.frozenCorner?.cells.get(mKey);
+      if (anchorCell) {
+        this.drawCell(ctx, state, pal, anchorCell, startX, startY, rectW, rectH);
       }
     }
 

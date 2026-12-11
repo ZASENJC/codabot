@@ -100,6 +100,9 @@ pub struct DocOpenResult {
     pub dirty: bool,
     pub canUndo: bool,
     pub canRedo: bool,
+    /// 是否复用了已打开的活会话（原子返回给调用方，避免 open 前后 TOCTOU）。
+    #[serde(default)]
+    pub reused: bool,
 }
 
 /// `POST /api/docs/patch` 返回负载。

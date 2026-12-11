@@ -89,6 +89,8 @@ pub struct FormulaStaticInfo {
     pub unknownFunctions: Vec<String>,
 }
 
+const maxFormulaDepth: usize = 128;
+
 /// 解析公式字符串为紧凑 AST。
 pub fn parseFormula(raw: &str) -> Result<Expr, ExcelError> {
     let tokens = tokenize(raw)?;
@@ -98,6 +100,7 @@ pub fn parseFormula(raw: &str) -> Result<Expr, ExcelError> {
     let mut parser = Parser {
         tokens: &tokens,
         pos: 0,
+        depth: 0,
     };
     let expr = parser.parseBp(0)?;
     if parser.pos < parser.tokens.len() {
@@ -112,7 +115,7 @@ pub fn analyzeFormula(
     isSupportedFunc: &impl Fn(&str) -> bool,
 ) -> FormulaStaticInfo {
     let mut info = FormulaStaticInfo::default();
-    collectInfo(expr, &mut info, isSupportedFunc);
+    collectInfo(expr, &mut info, isSupportedFunc, 0);
     info
 }
 
@@ -120,7 +123,11 @@ fn collectInfo(
     expr: &Expr,
     info: &mut FormulaStaticInfo,
     isSupportedFunc: &impl Fn(&str) -> bool,
+    depth: usize,
 ) {
+    if depth >= maxFormulaDepth {
+        return;
+    }
     match expr {
         Expr::CellRef(c) => info.directCells.push((c.sheet.clone(), c.row, c.col)),
         Expr::RangeRef(r) => info.ranges.push((r.sheet.clone(), r.range)),
@@ -132,10 +139,10 @@ fn collectInfo(
         Expr::ExternalRef(_) => {
             info.hasExternalRef = true;
         }
-        Expr::Unary { expr, .. } => collectInfo(expr, info, isSupportedFunc),
+        Expr::Unary { expr, .. } => collectInfo(expr, info, isSupportedFunc, depth + 1),
         Expr::Binary { left, right, .. } => {
-            collectInfo(left, info, isSupportedFunc);
-            collectInfo(right, info, isSupportedFunc);
+            collectInfo(left, info, isSupportedFunc, depth + 1);
+            collectInfo(right, info, isSupportedFunc, depth + 1);
         }
         Expr::Call { name, args } => {
             let upper = name.to_ascii_uppercase();
@@ -154,7 +161,7 @@ fn collectInfo(
                 info.unknownFunctions.push(upper);
             }
             for arg in args {
-                collectInfo(arg, info, isSupportedFunc);
+                collectInfo(arg, info, isSupportedFunc, depth + 1);
             }
         }
         Expr::Number(_) | Expr::String(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Omitted => {}
@@ -164,6 +171,7 @@ fn collectInfo(
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -182,6 +190,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parseBp(&mut self, minBp: u8) -> Result<Expr, ExcelError> {
+        if self.depth >= maxFormulaDepth {
+            return Err(ExcelError::Calc);
+        }
+        self.depth += 1;
+        let res = self.parseBpInner(minBp);
+        self.depth -= 1;
+        res
+    }
+
+    fn parseBpInner(&mut self, minBp: u8) -> Result<Expr, ExcelError> {
         let mut lhs = self.parsePrefix()?;
 
         loop {

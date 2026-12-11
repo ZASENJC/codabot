@@ -475,9 +475,9 @@ fn serializeFreshBlock(
             out.push_str("</w:p>");
         }
         WordBlock::Table { rows, borders, .. } => {
-            let style = borders.style.as_deref().unwrap_or("single");
+            let style = escapeXmlAttr(borders.style.as_deref().unwrap_or("single"));
             let sz = borders.sizeEighthPt.unwrap_or(4);
-            let color = borders.color.as_deref().unwrap_or("D0D7DE");
+            let color = escapeXmlAttr(borders.color.as_deref().unwrap_or("D0D7DE"));
             out.push_str(&format!(
                 r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:left w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:bottom w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:right w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:insideH w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:insideV w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/></w:tblBorders></w:tblPr>"#
             ));

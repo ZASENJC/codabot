@@ -14,7 +14,7 @@ pub mod lexer;
 pub mod parser;
 
 use crate::excel::grid::{
-    CellRange, CellValue, FormulaId, PackedCell, WorkbookModel, shiftFormulaReferences,
+    CellRange, CellValue, FormulaId, PackedCell, WorkbookModel, shiftFormulaReferencesWithSheet,
 };
 use eval::{EvalContext, evalExpr};
 use functions::isSupportedFunction;
@@ -109,6 +109,42 @@ impl NativeFormulaEngine {
                     let targetSheet = resolveSheetByOpt(workbook, sheetIdx, sheetOpt.as_deref());
                     if let Some(ts) = targetSheet {
                         ranges.push((ts, rng));
+                    }
+                }
+                // 展开定义名称（definedNames）引用到的单元格与区域依赖
+                if !info.definedNames.is_empty() {
+                    let mut visitedNames = HashSet::new();
+                    let mut queue = info.definedNames;
+                    while let Some(nameKey) = queue.pop() {
+                        if visitedNames.len() >= 16 || !visitedNames.insert(nameKey.clone()) {
+                            continue;
+                        }
+                        if let Some(defFormula) = workbook.definedNames.get(&nameKey)
+                            && let Ok(defAst) = parseFormula(defFormula)
+                        {
+                            let defInfo = analyzeFormula(&defAst, &isSupportedFunction);
+                            if defInfo.isVolatile {
+                                isVolatile = true;
+                            }
+                            if defInfo.hasExternalRef || defInfo.hasNetworkFunc {
+                                isUncalc = true;
+                            }
+                            for (sheetOpt, dr, dc) in defInfo.directCells {
+                                if let Some(ts) =
+                                    resolveSheetByOpt(workbook, sheetIdx, sheetOpt.as_deref())
+                                {
+                                    directCells.push((ts, dr, dc));
+                                }
+                            }
+                            for (sheetOpt, rng) in defInfo.ranges {
+                                if let Some(ts) =
+                                    resolveSheetByOpt(workbook, sheetIdx, sheetOpt.as_deref())
+                                {
+                                    ranges.push((ts, rng));
+                                }
+                            }
+                            queue.extend(defInfo.definedNames);
+                        }
                     }
                 }
             }
@@ -384,7 +420,7 @@ fn resolveSheetByOpt(
     }
 }
 
-/// 增删行或列时重写工作表内所有公式引用，越界或落入被删除区间时转为 `#REF!`（`CDE-D6`）。
+/// 增删行或列时重写全工作簿指向 `targetSheetIdx` 的公式引用（跳过指向其他工作表与外部工作簿的引用），越界或落入被删除区间时转为 `#REF!`（`CDE-D6`）。
 pub fn rewriteFormulasForAxisEdit(
     workbook: &mut WorkbookModel,
     targetSheetIdx: usize,
@@ -392,53 +428,72 @@ pub fn rewriteFormulasForAxisEdit(
     index: u32,
     delta: i64,
 ) {
+    let Some(targetSheetName) = workbook.sheets.get(targetSheetIdx).map(|s| s.name.clone()) else {
+        return;
+    };
     let mut formulaUpdates: Vec<(usize, u32, u32, FormulaId, String)> = Vec::new();
 
     for (sheetIdx, sheet) in workbook.sheets.iter().enumerate() {
-        if !sheet.loaded || sheetIdx != targetSheetIdx {
+        if !sheet.loaded {
             continue;
         }
         sheet.iterAllNonEmpty(|r, c, cell| {
             if let Some(fid) = cell.formula
                 && let Some(entry) = workbook.formulas.get(fid)
             {
-                let rewritten = shiftFormulaReferences(&entry.source, |refR, refC, _, _| {
-                    if isRow {
-                        if delta > 0 {
-                            if refR >= index {
-                                let nr = refR as i64 + delta;
-                                if nr > 1_048_575 { None } else { Some((nr as u32, refC)) }
+                let rewritten =
+                    shiftFormulaReferencesWithSheet(&entry.source, |sheetOpt, refR, refC, _, _| {
+                        let targetsEditedSheet = match sheetOpt {
+                            None => sheetIdx == targetSheetIdx,
+                            Some(name) => name.eq_ignore_ascii_case(&targetSheetName),
+                        };
+                        if !targetsEditedSheet {
+                            return Some((refR, refC));
+                        }
+                        if isRow {
+                            if delta > 0 {
+                                if refR >= index {
+                                    let nr = refR as i64 + delta;
+                                    if nr > 1_048_575 {
+                                        None
+                                    } else {
+                                        Some((nr as u32, refC))
+                                    }
+                                } else {
+                                    Some((refR, refC))
+                                }
+                            } else {
+                                let delCount = (-delta) as u32;
+                                if refR >= index && refR < index.saturating_add(delCount) {
+                                    None
+                                } else if refR >= index.saturating_add(delCount) {
+                                    Some((refR - delCount, refC))
+                                } else {
+                                    Some((refR, refC))
+                                }
+                            }
+                        } else if delta > 0 {
+                            if refC >= index {
+                                let nc = refC as i64 + delta;
+                                if nc > 16_383 {
+                                    None
+                                } else {
+                                    Some((refR, nc as u32))
+                                }
                             } else {
                                 Some((refR, refC))
                             }
                         } else {
                             let delCount = (-delta) as u32;
-                            if refR >= index && refR < index.saturating_add(delCount) {
+                            if refC >= index && refC < index.saturating_add(delCount) {
                                 None
-                            } else if refR >= index.saturating_add(delCount) {
-                                Some((refR - delCount, refC))
+                            } else if refC >= index.saturating_add(delCount) {
+                                Some((refR, refC - delCount))
                             } else {
                                 Some((refR, refC))
                             }
                         }
-                    } else if delta > 0 {
-                        if refC >= index {
-                            let nc = refC as i64 + delta;
-                            if nc > 16_383 { None } else { Some((refR, nc as u32)) }
-                        } else {
-                            Some((refR, refC))
-                        }
-                    } else {
-                        let delCount = (-delta) as u32;
-                        if refC >= index && refC < index.saturating_add(delCount) {
-                            None
-                        } else if refC >= index.saturating_add(delCount) {
-                            Some((refR, refC - delCount))
-                        } else {
-                            Some((refR, refC))
-                        }
-                    }
-                });
+                    });
                 if rewritten != entry.source {
                     formulaUpdates.push((sheetIdx, r, c, fid, rewritten));
                 }

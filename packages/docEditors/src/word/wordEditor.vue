@@ -3,11 +3,13 @@
     :title="displayTitle"
     :dirty="dirty"
     :readOnly="readOnly"
+    :showUndoRedo="false"
+    :showSave="false"
     :showOpenExternal="source.kind === 'workspaceFile'"
-    :defaultSidebarOpen="defaultSidebarOpen"
+    :defaultRightOpen="defaultSidebarOpen"
     @openExternal="openExternal"
   >
-    <template #toolbar>
+    <template #toolbarCenter>
       <wordToolbar
         :readOnly="readOnly"
         :dirty="dirty"
@@ -28,11 +30,11 @@
         @toggleTrackChanges="toggleTrackChanges"
         @toggleViewMode="viewMode = viewMode === 'paper' ? 'flow' : 'paper'"
         @exportDocx="exportAsDocx"
-        @save="saveInPlace"
+        @save="saveInPlace()"
       />
     </template>
 
-    <template #sidebar>
+    <template #rightSidebar>
       <wordReviewRail
         :readOnly="readOnly"
         :outline="outline"
@@ -49,8 +51,18 @@
 
     <div ref="stageRef" class="wordEditorStage" :data-mode="viewMode" @keydown="onEditorKeydown">
       <div v-if="externalChangeBanner" class="wordBanner warning" role="status">
-        <span>磁盘文件已被外部程序修改，建议重新载入或另存为副本。</span>
-        <button type="button" class="bannerBtn" @click="openAndLoad">重新载入</button>
+        <span>磁盘文件已被外部程序修改，建议重新载入或导出副本。</span>
+        <div class="bannerActions">
+          <button type="button" class="bannerBtn" @click="exportAsDocx">导出副本</button>
+          <button type="button" class="bannerBtn" @click="openAndLoad">重新载入</button>
+        </div>
+      </div>
+      <div v-if="lossyConfirmBlockers.length" class="wordBanner warning" role="alert">
+        <span>原文档存在可能无法完全无损往返的特性（{{ lossyConfirmBlockers.join("、") }}），可确认仍覆盖保存或另存导出副本。</span>
+        <div class="bannerActions">
+          <button type="button" class="bannerBtn" @click="exportAsDocx">导出副本</button>
+          <button type="button" class="bannerBtn" @click="saveInPlace(true)">仍原位保存</button>
+        </div>
       </div>
       <div v-if="isTemplate" class="wordBanner info" role="note">
         <span>当前打开的是 Word 模板（.dotx），建议导出或另存为 .docx 副本使用。</span>
@@ -85,17 +97,19 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch, type Component } from "vue";
 import { createImeGuard, docShell } from "../core/index";
 import { useDocHost } from "../host";
-import type {
-  DocEvent,
-  DocOp,
-  DocSource,
-  WordBlock,
-  WordBlocksRangeResult,
-  WordCommentThread,
-  WordMetaRangeResult,
-  WordOutlineEntry,
-  WordPageSetup,
-  WordRevisionMeta,
+import {
+  DocApiError,
+  type DocEvent,
+  type DocOp,
+  type DocSource,
+  type WordBlock,
+  type WordBlocksRangeResult,
+  type WordCommentThread,
+  type WordInline,
+  type WordMetaRangeResult,
+  type WordOutlineEntry,
+  type WordPageSetup,
+  type WordRevisionMeta,
 } from "../types";
 import { blocksToPmDoc, computeWordOpsDiff, pmDocToBlocks, type PmNodeJson } from "./docIrBridge";
 import { buildWordTiptapExtensions } from "./extensions/index";
@@ -134,6 +148,7 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const loadError = ref("");
 const externalChangeBanner = ref(false);
+const lossyConfirmBlockers = ref<string[]>([]);
 
 const blocks = ref<WordBlock[]>([]);
 const totalBlocks = ref(0);
@@ -166,6 +181,7 @@ let openSeq = 0;
 let patchTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let activeTxId = "";
+let lastEditingBlockId: string | null = null;
 let txSeq = 0;
 
 const displayTitle = computed(() => {
@@ -194,14 +210,29 @@ function revokeAssets() {
 
 async function hydrateAssets(list: WordBlock[], sid: string, signal?: AbortSignal) {
   const needed = new Set<string>();
-  const scan = (blk: WordBlock) => {
-    if (blk.type === "paragraph") {
-      for (const inl of blk.inlines) {
-        if (inl.type === "image" && !assetUrls[inl.assetId]) needed.add(inl.assetId);
+  const scanInlines = (inlines: WordInline[]) => {
+    for (const inl of inlines) {
+      if (inl.type === "image" && !assetUrls[inl.assetId]) {
+        needed.add(inl.assetId);
+      } else if (inl.type === "hyperlink" || inl.type === "revisionIns" || inl.type === "revisionDel") {
+        scanInlines(inl.children);
       }
     }
   };
-  list.forEach(scan);
+  const scanBlock = (blk: WordBlock) => {
+    if (blk.type === "paragraph") {
+      scanInlines(blk.inlines);
+    } else if (blk.type === "table") {
+      for (const row of blk.rows) {
+        for (const cell of row.cells) {
+          cell.blocks.forEach(scanBlock);
+        }
+      }
+    } else if (blk.type === "contentControl") {
+      blk.children.forEach(scanBlock);
+    }
+  };
+  list.forEach(scanBlock);
   for (const aid of needed) {
     if (signal?.aborted) return;
     try {
@@ -279,8 +310,37 @@ function scheduleAutoSave() {
   }, 2000);
 }
 
+function reconcileEditorBlockIds() {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  const doc = ed.state?.doc;
+  if (!doc) return;
+  const tr = ed.state.tr;
+  let changed = false;
+  let idx = 0;
+  doc.forEach((child: any, offset: number) => {
+    const target = blocks.value[idx];
+    idx += 1;
+    if (!target || !child.attrs || !("blockId" in child.attrs)) return;
+    if (child.attrs.blockId !== target.id) {
+      tr.setNodeMarkup(offset, undefined, { ...child.attrs, blockId: target.id });
+      changed = true;
+    }
+  });
+  if (changed) {
+    syncingFromBackend = true;
+    try {
+      tr.setMeta("addToHistory", false);
+      ed.view.dispatch(tr);
+    } finally {
+      syncingFromBackend = false;
+    }
+  }
+}
+
 async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter = true) {
   if (!sessionId.value) return;
+  const hasInsert = ops.some(o => o.op === "word.insertBlocks");
   try {
     const res = await host.transport.patch({
       sessionId: sessionId.value,
@@ -295,28 +355,48 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
     if (reloadAfter) {
       await refreshBlocksAndMeta();
     } else {
-      await refreshBlocksOnly(false);
+      await refreshBlocksOnly(false, hasInsert ? blocks.value.length + ops.length * 4 : undefined);
+      if (hasInsert) {
+        reconcileEditorBlockIds();
+      }
     }
   } catch (err) {
+    if (err instanceof DocApiError && err.code === "SESSION_VERSION") {
+      host.notify("文档会话版本已更新，正在重新同步最新状态", "warning");
+      await openAndLoad();
+      return;
+    }
     host.notify(err instanceof Error ? err.message : "Word 编辑提交失败", "danger");
     await refreshBlocksAndMeta();
   }
 }
 
-async function refreshBlocksOnly(syncEditorDom: boolean) {
+async function refreshBlocksOnly(syncEditorDom: boolean, minBlocksTarget?: number) {
   if (!sessionId.value) return;
-  const count = Math.max(120, blocks.value.length);
-  const res = (await host.transport.readRange<WordBlocksRangeResult>({
-    sessionId: sessionId.value,
-    range: { kind: "wordBlocks", startIndex: 0, limit: count },
-  })) as WordBlocksRangeResult;
-  blocks.value = res.blocks ?? [];
-  totalBlocks.value = res.totalBlocks ?? blocks.value.length;
-  hasMore.value = Boolean(res.hasMore);
-  comments.value = res.comments ?? [];
-  revisions.value = res.revisions ?? [];
-  trackChanges.value = Boolean(res.trackChangesEnabled);
-  roundtripBlockers.value = res.roundtripBlockers ?? [];
+  const targetCount = Math.max(120, blocks.value.length, minBlocksTarget ?? 0);
+  const loaded: WordBlock[] = [];
+  let startIndex = 0;
+  let lastRes: WordBlocksRangeResult | null = null;
+  // 按后端单次上限 500 分页拉取，防止超过 500 块的长文档被截断
+  while (loaded.length < targetCount) {
+    const batchLimit = Math.min(500, targetCount - loaded.length);
+    const res = (await host.transport.readRange<WordBlocksRangeResult>({
+      sessionId: sessionId.value,
+      range: { kind: "wordBlocks", startIndex, limit: batchLimit },
+    })) as WordBlocksRangeResult;
+    lastRes = res;
+    const chunk = res.blocks ?? [];
+    loaded.push(...chunk);
+    startIndex += chunk.length;
+    if (!res.hasMore || chunk.length === 0) break;
+  }
+  blocks.value = loaded;
+  totalBlocks.value = lastRes?.totalBlocks ?? loaded.length;
+  hasMore.value = Boolean(lastRes?.hasMore);
+  comments.value = lastRes?.comments ?? [];
+  revisions.value = lastRes?.revisions ?? [];
+  trackChanges.value = Boolean(lastRes?.trackChangesEnabled);
+  roundtripBlockers.value = lastRes?.roundtripBlockers ?? [];
   await hydrateAssets(blocks.value, sessionId.value);
   if (syncEditorDom && editorInstance.value) {
     syncingFromBackend = true;
@@ -365,7 +445,7 @@ async function destroyEditor() {
   activeAbort = null;
   revokeAssets();
   if (sid) {
-    await host.transport.close(sid).catch(() => {});
+    await host.transport.close(sid, { force: true }).catch(() => {});
   }
 }
 
@@ -411,11 +491,16 @@ async function openAndLoad() {
       onUpdate: () => {
         if (!syncingFromBackend) {
           dirty.value = true;
+          lastEditingBlockId = activeBlockIdAtSelection();
           scheduleDocDiffSync();
         }
       },
       onSelectionUpdate: () => {
-        activeTxId = "";
+        const curBlockId = activeBlockIdAtSelection();
+        if (curBlockId !== lastEditingBlockId) {
+          activeTxId = "";
+          lastEditingBlockId = curBlockId;
+        }
         updateToolbarState();
       },
     });
@@ -424,11 +509,13 @@ async function openAndLoad() {
 
     unsubscribeEvents = host.transport.subscribe((event: DocEvent) => {
       if (event.sessionId !== sessionId.value) return;
-      if (event.type === "changed" && event.origin === "agent") {
-        sessionVersion.value = event.sessionVersion;
-        dirty.value = true;
-        canUndo.value = true;
-        void refreshBlocksAndMeta();
+      if (event.type === "changed") {
+        if (event.sessionVersion > sessionVersion.value) {
+          sessionVersion.value = event.sessionVersion;
+          dirty.value = true;
+          canUndo.value = true;
+          void refreshBlocksAndMeta();
+        }
       } else if (event.type === "externalChange") {
         externalChangeBanner.value = true;
       } else if (event.type === "saved") {
@@ -465,12 +552,15 @@ function onEditorKeydown(event: KeyboardEvent) {
   const key = event.key.toLowerCase();
   if (key === "z" && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void runUndoRedo(event.shiftKey ? "redo" : "undo");
   } else if (key === "y" && !event.shiftKey && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void runUndoRedo("redo");
   } else if (key === "s" && !event.shiftKey && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void saveInPlace();
   }
 }
@@ -611,7 +701,7 @@ async function loadMoreBlocks() {
   }
 }
 
-async function saveInPlace() {
+async function saveInPlace(acceptLossy = false) {
   if (!sessionId.value || readOnly.value || saving.value) return;
   if (patchTimer) {
     clearTimeout(patchTimer);
@@ -620,14 +710,26 @@ async function saveInPlace() {
   }
   saving.value = true;
   try {
-    const saved = await host.transport.save({ sessionId: sessionId.value, mode: "inPlace" });
+    const saved = await host.transport.save({ sessionId: sessionId.value, mode: "inPlace", acceptLossy });
     dirty.value = false;
     externalChangeBanner.value = false;
+    lossyConfirmBlockers.value = [];
     if (saved.backupWarning) {
       host.notify(saved.backupWarning, "warning");
     }
   } catch (err) {
-    host.notify(err instanceof Error ? err.message : "保存 Word 文档失败", "danger");
+    if (err instanceof DocApiError && err.code === "ESTALE") {
+      externalChangeBanner.value = true;
+      host.notify("磁盘文件已被外部程序修改，请重新载入或导出副本", "warning");
+    } else if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
+      const data = err.data as { blockers?: string[] } | undefined;
+      lossyConfirmBlockers.value = Array.isArray(data?.blockers) && data.blockers.length
+        ? data.blockers
+        : ["复杂版式对象"];
+      host.notify("文档包含不可无损特性，请在上方横幅确认原位覆盖或导出副本", "warning");
+    } else {
+      host.notify(err instanceof Error ? err.message : "保存 Word 文档失败", "danger");
+    }
   } finally {
     saving.value = false;
   }
@@ -694,10 +796,17 @@ defineExpose({
   min-height: 0;
   overflow: auto;
   padding: 20px;
-  background: var(--uiBgBase);
+  background: var(--uiBgCanvas);
   display: flex;
   flex-direction: column;
   gap: 12px;
+
+  .bannerActions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
 
   .wordBanner {
     max-width: 920px;
@@ -824,16 +933,16 @@ defineExpose({
 
       .wordTrackIns {
         text-decoration: underline;
-        background: rgba(34, 197, 94, 0.16);
+        background: var(--uiDiffAddTint);
       }
 
       .wordTrackDel {
         text-decoration: line-through;
-        background: rgba(239, 68, 68, 0.16);
+        background: var(--uiDiffDelTint);
       }
 
       .wordCommentHighlight {
-        background: rgba(250, 204, 21, 0.22);
+        background: var(--uiWarningTint);
       }
 
       .wordAnchorAtom {

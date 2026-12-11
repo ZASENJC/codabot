@@ -317,11 +317,14 @@ async function renderPageContent() {
 
 watch(
   () => [props.sessionId, props.revision, props.pageMeta.page, props.zoom, props.visible, dpr.value] as const,
-  ([sid, _rev, _page, _z, vis], prev) => {
+  ([sid, _rev, page, zoomVal, vis], prev) => {
     if (prev && prev[0] !== sid) {
       textLayer.value = null;
       overlay.value = null;
       renderedAny.value = false;
+    }
+    if (prev && prev[3] !== zoomVal) {
+      props.canceller.abortPage(page);
     }
     if (vis) {
       void renderPageContent();
@@ -447,7 +450,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     font-size: 12px;
-    color: var(--uiTextMuted);
+    color: var(--uiTextTertiary);
     background: rgba(255, 255, 255, 0.72);
     pointer-events: none;
   }

@@ -10,7 +10,7 @@
 use crate::{
     container::{PatchPlan, ZipPackage},
     error::DocError,
-    ooxml::opc::{ContentTypes, Relationships, validateSafeXml},
+    ooxml::opc::{ContentTypes, Relationships, relsPathForPart, resolveOpcTarget, validateSafeXml},
     word::{
         docxReader::decodeGeneralEntity,
         ir::{
@@ -107,11 +107,29 @@ pub fn detectDocVariant(bytes: &[u8]) -> DocVariant {
     DocVariant::Ole2Binary
 }
 
-/// `.docm → .docx` 宏剥离：删除 `vbaProject.bin` / `vbaData.xml` / `vbaProject.bin.rels`，
-/// 改写 `[Content_Types].xml` 中的 `macroEnabled` 为标准 `document` 并清理 `vbaProject` 关系。
+/// `.docm`/`.dotx` → `.docx` 宏剥离与主部件类型规范化：
+/// 删除 `vbaProject.bin` / `vbaData.xml` / `vbaProjectSignature.bin` / `vbaProject.bin.rels` 等宏部件，
+/// 清理 `[Content_Types].xml` 中的宏覆盖与 `vbaProject` 默认类型并重写主部件为标准 `document`，
+/// 同时清理主文档 `.rels` 中的所有宏关系。
 pub fn stripDocmMacros(bytes: &[u8]) -> Result<Vec<u8>, DocError> {
     let mut pkg = ZipPackage::open(Cursor::new(bytes))?;
     let mut plan = PatchPlan::new();
+
+    // 按 _rels/.rels 解析真实主文档路径（不写死 word/document.xml）
+    let mainDocPath = pkg
+        .readEntry("_rels/.rels")?
+        .and_then(|b| Relationships::parse(&b).ok())
+        .and_then(|rels| {
+            rels.items
+                .into_iter()
+                .find(|r| {
+                    !r.external
+                        && (r.relType.ends_with("/officeDocument")
+                            || r.relType.contains("officeDocument"))
+                })
+                .and_then(|r| resolveOpcTarget("", &r.target).ok())
+        })
+        .unwrap_or_else(|| "word/document.xml".to_owned());
 
     let toRemove: Vec<String> = pkg
         .entries()
@@ -120,6 +138,7 @@ pub fn stripDocmMacros(bytes: &[u8]) -> Result<Vec<u8>, DocError> {
             let lower = entry.originalName.to_ascii_lowercase();
             lower.contains("vbaproject")
                 || lower.contains("vbadata")
+                || lower.contains("vbasignature")
                 || (lower.ends_with(".bin") && lower.contains("vba"))
         })
         .map(|entry| entry.originalName.clone())
@@ -128,40 +147,66 @@ pub fn stripDocmMacros(bytes: &[u8]) -> Result<Vec<u8>, DocError> {
         plan.removePart(name)?;
     }
 
-    // 重写 [Content_Types].xml
+    // 重写 [Content_Types].xml（大小写不敏感匹配 macroEnabled / template，删除所有已移除部件的 Override 及 bin vbaProject Default）
     if let Some(ctBytes) = pkg.readEntry("[Content_Types].xml")? {
-        let ct = ContentTypes::parse(&ctBytes)?;
-        let mut ctXml = String::from_utf8_lossy(&ct.toXmlBytes()).into_owned();
-        ctXml = ctXml.replace(
-            "application/vnd.ms-word.document.macroEnabled.main+xml",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        );
-        ctXml = ctXml.replace(
-            "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        );
-        let mut filtered = ContentTypes::parse(ctXml.as_bytes())?;
-        filtered.removeOverride("/word/vbaProject.bin");
-        filtered.removeOverride("/word/vbaData.xml");
-        plan.setPart("[Content_Types].xml", filtered.toXmlBytes())?;
+        let mut ct = ContentTypes::parse(&ctBytes)?;
+        for name in &toRemove {
+            ct.removeOverride(name);
+        }
+        ct.defaults.retain(|ext, contentType| {
+            !(ext.eq_ignore_ascii_case("bin")
+                && contentType.to_ascii_lowercase().contains("vbaproject"))
+        });
+        for (_partName, contentType) in ct.overrides.values_mut() {
+            let low = contentType.to_ascii_lowercase();
+            let isMacroOrTemplate = (low.contains("wordprocessingml")
+                && (low.contains("macroenabled") || low.contains("template")))
+                || low.contains("ms-word.document.macroenabled")
+                || low.contains("ms-word.template.macroenabled");
+            if isMacroOrTemplate {
+                *contentType =
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                        .to_owned();
+            }
+        }
+        plan.setPart("[Content_Types].xml", ct.toXmlBytes())?;
     }
 
-    // 清理 word/_rels/document.xml.rels 中的 vbaProject 关系
-    if let Some(relsBytes) = pkg.readEntry("word/_rels/document.xml.rels")? {
+    // 清理真实主文档 .rels 中的 vbaProject / vbaData 关系
+    let docRelsPath = relsPathForPart(&mainDocPath);
+    if let Some(relsBytes) = pkg.readEntry(&docRelsPath)? {
         let mut rels = Relationships::parse(&relsBytes)?;
+        let removedLower: std::collections::BTreeSet<String> = toRemove
+            .iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
         let removeIds: Vec<String> = rels
             .items
             .iter()
             .filter(|r| {
-                r.relType.to_ascii_lowercase().contains("vbaproject")
-                    || r.target.to_ascii_lowercase().contains("vbaproject")
+                let lowType = r.relType.to_ascii_lowercase();
+                let lowTarget = r.target.to_ascii_lowercase();
+                if lowType.contains("vbaproject")
+                    || lowType.contains("vbadata")
+                    || lowTarget.contains("vbaproject")
+                    || lowTarget.contains("vbadata")
+                {
+                    return true;
+                }
+                if !r.external
+                    && let Ok(resolved) = resolveOpcTarget(&mainDocPath, &r.target)
+                    && removedLower.contains(&resolved.to_ascii_lowercase())
+                {
+                    return true;
+                }
+                false
             })
             .map(|r| r.id.clone())
             .collect();
         for id in removeIds {
             rels.removeById(&id);
         }
-        plan.setPart("word/_rels/document.xml.rels", rels.toXmlBytes())?;
+        plan.setPart(&docRelsPath, rels.toXmlBytes())?;
     }
 
     let cursor = pkg.writePatchedTo(&plan, Cursor::new(Vec::new()))?;

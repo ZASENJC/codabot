@@ -69,51 +69,7 @@ pub fn writeWorkbookToXlsxBytes(model: &mut WorkbookModel) -> Result<Vec<u8>, Do
                 let fmt = formatCache
                     .entry(cell.style)
                     .or_insert_with(|| buildXlsxFormat(model.styles.get(cell.style)));
-
-                let val = cell.unpack(&model.strings);
-                if let Some(fid) = cell.formula
-                    && let Some(entry) = model.formulas.get(fid)
-                {
-                    let xmlFormula = restoreXlfnPrefixes(&entry.source);
-                    let mut f = Formula::new(format!("={xmlFormula}"));
-                    match &val {
-                        CellValue::Number(n) => {
-                            f = f.set_result(n.to_string());
-                        }
-                        CellValue::Text(s) => {
-                            f = f.set_result(s);
-                        }
-                        CellValue::Bool(b) => {
-                            f = f.set_result(if *b { "TRUE" } else { "FALSE" });
-                        }
-                        CellValue::Error(e) => {
-                            f = f.set_result(e.asStr());
-                        }
-                        CellValue::Empty => {}
-                    }
-                    let _ = ws.write_formula_with_format(r, col16, f, fmt);
-                    continue;
-                }
-
-                match val {
-                    CellValue::Empty => {
-                        if cell.style != 0 {
-                            let _ = ws.write_blank(r, col16, fmt);
-                        }
-                    }
-                    CellValue::Number(n) => {
-                        let _ = ws.write_number_with_format(r, col16, n, fmt);
-                    }
-                    CellValue::Bool(b) => {
-                        let _ = ws.write_boolean_with_format(r, col16, b, fmt);
-                    }
-                    CellValue::Text(s) => {
-                        let _ = ws.write_string_with_format(r, col16, &s, fmt);
-                    }
-                    CellValue::Error(e) => {
-                        let _ = ws.write_string_with_format(r, col16, e.asStr(), fmt);
-                    }
-                }
+                writeTypedCellToWorksheet(ws, r, col16, cell, model, fmt);
             }
         }
 
@@ -121,10 +77,14 @@ pub fn writeWorkbookToXlsxBytes(model: &mut WorkbookModel) -> Result<Vec<u8>, Do
             for rng in sheet.merges.ranges() {
                 if rng.c1 <= 16_383 {
                     let topCell = sheet.getCell(rng.r0, rng.c0);
-                    let val = topCell.unpack(&model.strings);
-                    let fmt = buildXlsxFormat(model.styles.get(topCell.style));
-                    let text = val.asDisplayFallback();
-                    let _ = ws.merge_range(rng.r0, rng.c0 as u16, rng.r1, rng.c1 as u16, &text, &fmt);
+                    let fmt = formatCache
+                        .entry(topCell.style)
+                        .or_insert_with(|| buildXlsxFormat(model.styles.get(topCell.style)));
+                    let _ = ws.merge_range(rng.r0, rng.c0 as u16, rng.r1, rng.c1 as u16, "", fmt);
+                    // merge_range 会向锚点写入空串，紧随其后按原值/公式类型回填锚点格以保留数值与公式
+                    if !topCell.isTriviallyEmpty() {
+                        writeTypedCellToWorksheet(ws, rng.r0, rng.c0 as u16, topCell, model, fmt);
+                    }
                 }
             }
             if let Some(af) = &sheet.autoFilter
@@ -142,6 +102,60 @@ pub fn writeWorkbookToXlsxBytes(model: &mut WorkbookModel) -> Result<Vec<u8>, Do
 
     wb.save_to_buffer()
         .map_err(|e| DocError::bad(format!("生成 .xlsx 文件失败：{e}")))
+}
+
+fn writeTypedCellToWorksheet(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    r: u32,
+    col16: u16,
+    cell: super::grid::PackedCell,
+    model: &WorkbookModel,
+    fmt: &Format,
+) {
+    let val = cell.unpack(&model.strings);
+    if let Some(fid) = cell.formula
+        && let Some(entry) = model.formulas.get(fid)
+    {
+        let xmlFormula = restoreXlfnPrefixes(&entry.source);
+        let mut f = Formula::new(format!("={xmlFormula}"));
+        match &val {
+            CellValue::Number(n) => {
+                f = f.set_result(n.to_string());
+            }
+            CellValue::Text(s) => {
+                f = f.set_result(s);
+            }
+            CellValue::Bool(b) => {
+                f = f.set_result(if *b { "TRUE" } else { "FALSE" });
+            }
+            CellValue::Error(e) => {
+                f = f.set_result(e.asStr());
+            }
+            CellValue::Empty => {}
+        }
+        let _ = ws.write_formula_with_format(r, col16, f, fmt);
+        return;
+    }
+
+    match val {
+        CellValue::Empty => {
+            if cell.style != 0 {
+                let _ = ws.write_blank(r, col16, fmt);
+            }
+        }
+        CellValue::Number(n) => {
+            let _ = ws.write_number_with_format(r, col16, n, fmt);
+        }
+        CellValue::Bool(b) => {
+            let _ = ws.write_boolean_with_format(r, col16, b, fmt);
+        }
+        CellValue::Text(s) => {
+            let _ = ws.write_string_with_format(r, col16, &s, fmt);
+        }
+        CellValue::Error(e) => {
+            let _ = ws.write_string_with_format(r, col16, e.asStr(), fmt);
+        }
+    }
 }
 
 fn buildXlsxFormat(style: &CellStyle) -> Format {
@@ -221,8 +235,12 @@ fn mapBorder(style: &str) -> FormatBorder {
 
 fn parseHexColor(s: &str) -> Option<u32> {
     let clean = s.trim().trim_start_matches('#');
-    let hex6 = if clean.len() == 8 { &clean[2..8] } else { clean };
-    if hex6.len() != 6 {
+    let hex6 = if clean.len() == 8 && clean.is_ascii() {
+        &clean[2..8]
+    } else {
+        clean
+    };
+    if hex6.len() != 6 || !hex6.is_ascii() {
         return None;
     }
     u32::from_str_radix(hex6, 16).ok()

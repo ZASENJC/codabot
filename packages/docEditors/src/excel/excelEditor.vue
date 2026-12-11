@@ -3,11 +3,14 @@
     :title="displayTitle"
     :dirty="dirty"
     :readOnly="readOnly"
+    :showUndoRedo="false"
+    :showSave="false"
     :showOpenExternal="source.kind === 'workspaceFile'"
-    :defaultSidebarOpen="false"
+    :defaultLeftOpen="false"
+    :defaultRightOpen="false"
     @openExternal="openExternal"
   >
-    <template #toolbar>
+    <template #toolbarCenter>
       <div class="excelToolbar" role="toolbar" aria-label="表格编辑工具栏">
         <button type="button" class="toolBtn" :disabled="readOnly || !canUndo" title="撤销 (Ctrl/Cmd+Z)" @click="runUndoRedo('undo')">撤销</button>
         <button type="button" class="toolBtn" :disabled="readOnly || !canRedo" title="重做 (Ctrl/Cmd+Shift+Z)" @click="runUndoRedo('redo')">重做</button>
@@ -51,7 +54,7 @@
           type="button"
           class="toolBtn primary"
           :disabled="!dirty || saving"
-          @click="saveInPlace"
+          @click="saveInPlace()"
         >
           {{ saving ? "保存中…" : "保存" }}
         </button>
@@ -62,7 +65,17 @@
       <!-- 状态提示条 -->
       <div v-if="externalChangeBanner" class="excelBanner warning" role="status">
         <span>磁盘文件已被外部程序修改，建议重新载入或导出副本。</span>
-        <button type="button" class="bannerBtn" @click="openAndLoad">重新载入</button>
+        <div class="bannerActions">
+          <button type="button" class="bannerBtn" @click="exportWorkbook('xlsx')">导出副本</button>
+          <button type="button" class="bannerBtn" @click="openAndLoad">重新载入</button>
+        </div>
+      </div>
+      <div v-if="lossyConfirmBlockers.length" class="excelBanner warning" role="alert">
+        <span>工作簿包含可能无法完全无损往返的特性（{{ lossyConfirmBlockers.join("、") }}），可确认原位保存或导出副本。</span>
+        <div class="bannerActions">
+          <button type="button" class="bannerBtn" @click="exportWorkbook('xlsx')">导出副本</button>
+          <button type="button" class="bannerBtn" @click="saveInPlace(true)">仍原位保存</button>
+        </div>
       </div>
       <div v-if="meta?.isTemplate" class="excelBanner info" role="note">
         <span>当前打开的是 Excel 模板（.xltx），建议导出为 .xlsx 副本使用。</span>
@@ -138,6 +151,7 @@
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
         @dblclick="onCanvasDblClick"
       >
         <canvas ref="canvasRef" class="gridCanvas" />
@@ -168,19 +182,31 @@
       <!-- 底部 Sheet 标签栏 + 状态栏 -->
       <footer class="excelFooter">
         <div class="sheetTabs" role="tablist" aria-label="工作表标签">
-          <button
-            v-for="(sh, idx) in meta?.sheets ?? []"
-            :key="sh.id"
-            type="button"
-            role="tab"
-            class="sheetTab"
-            :class="{ active: idx === activeSheetIndex }"
-            :aria-selected="idx === activeSheetIndex"
-            @click="switchSheet(idx)"
-            @dblclick="renameSheetPrompt(sh)"
-          >
-            {{ sh.name }}
-          </button>
+          <template v-for="(sh, idx) in meta?.sheets ?? []" :key="sh.id">
+            <input
+              v-if="renamingSheetId === sh.id"
+              ref="renameSheetInputRef"
+              v-model="renamingSheetName"
+              type="text"
+              class="sheetRenameInput"
+              aria-label="重命名工作表"
+              @keydown.enter.prevent="commitRenameSheet(sh)"
+              @keydown.escape.prevent="cancelRenameSheet"
+              @blur="commitRenameSheet(sh)"
+            />
+            <button
+              v-else
+              type="button"
+              role="tab"
+              class="sheetTab"
+              :class="{ active: idx === activeSheetIndex }"
+              :aria-selected="idx === activeSheetIndex"
+              @click="switchSheet(idx)"
+              @dblclick="startRenameSheet(sh)"
+            >
+              {{ sh.name }}
+            </button>
+          </template>
           <button
             v-if="!readOnly && !meta?.isCsv"
             type="button"
@@ -209,15 +235,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { createImeGuard, docShell } from "../core/index";
 import { useDocHost } from "../host";
-import type {
-  DocEvent,
-  DocOp,
-  DocSource,
-  ExcelCellDetail,
-  ExcelMetaResult,
-  ExcelSheetMeta,
-  ExcelStyleDto,
-  ExcelViewportFrame,
+import {
+  DocApiError,
+  type DocEvent,
+  type DocOp,
+  type DocSource,
+  type ExcelCellDetail,
+  type ExcelMetaResult,
+  type ExcelSheetMeta,
+  type ExcelStyleDto,
+  type ExcelViewportFrame,
 } from "../types";
 import {
   GridCanvasRenderer,
@@ -255,6 +282,10 @@ const canRedo = ref(false);
 const loading = ref(false);
 const loadError = ref("");
 const externalChangeBanner = ref(false);
+const lossyConfirmBlockers = ref<string[]>([]);
+const renamingSheetId = ref<string | null>(null);
+const renamingSheetName = ref("");
+const renameSheetInputRef = ref<HTMLInputElement[] | HTMLInputElement | null>(null);
 
 const meta = ref<ExcelMetaResult | null>(null);
 const activeSheetIndex = ref(0);
@@ -300,6 +331,8 @@ let activeAbort: AbortController | null = null;
 let viewportAbort: AbortController | null = null;
 let unsubscribeEvents: (() => void) | null = null;
 let openSeq = 0;
+let detailSeq = 0;
+let localPatchInFlight = false;
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 const imeGuard = createImeGuard();
@@ -351,9 +384,20 @@ const hThumbStyle = computed(() => {
   return { left: `${ratio * 82}%`, width: "18%" };
 });
 
+function lookupCellAcrossFrames(r: number, c: number) {
+  const key = cellKey(r, c);
+  return (
+    viewportFrame.value?.cells.get(key)
+    ?? frozenTopFrame.value?.cells.get(key)
+    ?? frozenLeftFrame.value?.cells.get(key)
+    ?? frozenCornerFrame.value?.cells.get(key)
+  );
+}
+
 const selectionStats = computed(() => {
-  const frame = viewportFrame.value;
-  if (!frame) return { count: 0, numCount: 0, sum: 0 };
+  if (!viewportFrame.value && !frozenTopFrame.value && !frozenLeftFrame.value && !frozenCornerFrame.value) {
+    return { count: 0, numCount: 0, sum: 0 };
+  }
   const r0 = Math.min(selection.anchorRow, selection.focusRow);
   const r1 = Math.max(selection.anchorRow, selection.focusRow);
   const c0 = Math.min(selection.anchorCol, selection.focusCol);
@@ -365,7 +409,7 @@ const selectionStats = computed(() => {
   let sum = 0;
   for (let r = r0; r <= r1; r += 1) {
     for (let c = c0; c <= c1; c += 1) {
-      const cell = frame.cells.get(cellKey(r, c));
+      const cell = lookupCellAcrossFrames(r, c);
       if (!cell || !cell.displayText) continue;
       count += 1;
       if (cell.rawValType === rawValTypeNumber) {
@@ -447,24 +491,32 @@ watch(canvasRef, el => {
   if (el) initRenderer();
 });
 
-async function fetchStyles() {
+async function fetchStyles(signal?: AbortSignal) {
   if (!sessionId.value) return;
-  const res = (await host.transport.readRange<{ styles?: ExcelStyleDto[] }>({
-    sessionId: sessionId.value,
-    range: { kind: "excelStyles" },
-  })) as { styles?: ExcelStyleDto[] };
+  const res = (await host.transport.readRange<{ styles?: ExcelStyleDto[] }>(
+    {
+      sessionId: sessionId.value,
+      range: { kind: "excelStyles" },
+    },
+    signal,
+  )) as { styles?: ExcelStyleDto[] };
+  if (signal?.aborted) return;
   stylesMap.clear();
   for (const st of res.styles ?? []) {
     stylesMap.set(st.id, st);
   }
 }
 
-async function fetchMeta() {
+async function fetchMeta(signal?: AbortSignal) {
   if (!sessionId.value) return;
-  const res = (await host.transport.readRange<ExcelMetaResult>({
-    sessionId: sessionId.value,
-    range: { kind: "excelMeta" },
-  })) as ExcelMetaResult;
+  const res = (await host.transport.readRange<ExcelMetaResult>(
+    {
+      sessionId: sessionId.value,
+      range: { kind: "excelMeta" },
+    },
+    signal,
+  )) as ExcelMetaResult;
+  if (signal?.aborted) return;
   meta.value = res;
   if (activeSheetIndex.value >= (res.sheets?.length ?? 1)) {
     activeSheetIndex.value = Math.max(0, (res.sheets?.length ?? 1) - 1);
@@ -557,18 +609,28 @@ async function fetchViewport() {
 async function fetchActiveCellDetail() {
   const sh = activeSheetMeta.value;
   if (!sessionId.value || !sh) return;
+  const mySeq = ++detailSeq;
+  const targetRow = selection.anchorRow;
+  const targetCol = selection.anchorCol;
+  // 先清空旧格详情避免快敲提交时错用上一格基线
+  if (activeCellDetail.value && (activeCellDetail.value.row !== targetRow || activeCellDetail.value.col !== targetCol)) {
+    activeCellDetail.value = null;
+  }
   try {
     const detail = (await host.transport.readRange<ExcelCellDetail>({
       sessionId: sessionId.value,
       range: {
         kind: "excelCellDetail",
         sheetId: sh.id,
-        row: selection.anchorRow,
-        col: selection.anchorCol,
+        row: targetRow,
+        col: targetCol,
       },
     })) as ExcelCellDetail;
+    if (mySeq !== detailSeq) return;
     activeCellDetail.value = detail;
-    formulaBarText.value = detail.input ?? "";
+    if (!inlineEditor.visible) {
+      formulaBarText.value = detail.input ?? "";
+    }
   } catch {
     // 忽略单个单元格详情瞬态失败
   }
@@ -585,7 +647,7 @@ async function closeCurrentSession() {
   sessionId.value = "";
   if (sid) {
     try {
-      await host.transport.close(sid);
+      await host.transport.close(sid, { force: true });
     } catch {
       // 关闭失败不阻断卸载
     }
@@ -602,14 +664,15 @@ async function openAndLoad() {
   loading.value = true;
   loadError.value = "";
   externalChangeBanner.value = false;
+  lossyConfirmBlockers.value = [];
   csvRawMode.value = false;
   rowHeightsMap.clear();
   colWidthsMap.clear();
 
   try {
     const opened = await host.transport.open(props.source, { signal: ctrl.signal });
-    if (seq !== openSeq) {
-      void host.transport.close(opened.sessionId).catch(() => {});
+    if (seq !== openSeq || ctrl.signal.aborted) {
+      void host.transport.close(opened.sessionId, { force: true }).catch(() => {});
       return;
     }
     sessionId.value = opened.sessionId;
@@ -618,8 +681,8 @@ async function openAndLoad() {
     canUndo.value = opened.canUndo;
     canRedo.value = opened.canRedo;
 
-    await Promise.all([fetchMeta(), fetchStyles()]);
-    if (seq !== openSeq) return;
+    await Promise.all([fetchMeta(ctrl.signal), fetchStyles(ctrl.signal)]);
+    if (seq !== openSeq || ctrl.signal.aborted) return;
     activeSheetIndex.value = meta.value?.activeSheet ?? 0;
     scrollRow.value = 0;
     scrollCol.value = 0;
@@ -629,7 +692,9 @@ async function openAndLoad() {
     selection.focusCol = 0;
 
     await nextTick();
+    if (seq !== openSeq || ctrl.signal.aborted) return;
     await Promise.all([fetchViewport(), fetchActiveCellDetail()]);
+    if (seq !== openSeq || ctrl.signal.aborted) return;
 
     unsubscribeEvents = host.transport.subscribe((event: DocEvent) => {
       if (event.sessionId !== sessionId.value) return;
@@ -637,11 +702,15 @@ async function openAndLoad() {
         externalChangeBanner.value = true;
       } else if (event.type === "saved") {
         dirty.value = false;
-      } else if (event.type === "recalculated" || (event.type === "changed" && event.origin === "agent")) {
-        if (event.type === "changed") {
+      } else if (event.type === "changed") {
+        if (event.sessionVersion > sessionVersion.value) {
           sessionVersion.value = event.sessionVersion;
+          dirty.value = true;
+          canUndo.value = true;
+          void Promise.all([fetchMeta(), fetchStyles(), fetchViewport(), fetchActiveCellDetail()]);
         }
-        void Promise.all([fetchMeta(), fetchStyles(), fetchViewport(), fetchActiveCellDetail()]);
+      } else if (event.type === "recalculated" && !localPatchInFlight) {
+        void Promise.all([fetchViewport(), fetchActiveCellDetail()]);
       }
     });
   } catch (err) {
@@ -654,6 +723,7 @@ async function openAndLoad() {
 
 async function applyOps(ops: DocOp[], transaction?: string) {
   if (!sessionId.value || readOnly.value) return;
+  localPatchInFlight = true;
   try {
     const res = await host.transport.patch({
       sessionId: sessionId.value,
@@ -669,8 +739,15 @@ async function applyOps(ops: DocOp[], transaction?: string) {
     await Promise.all([fetchMeta(), fetchStyles(), fetchViewport(), fetchActiveCellDetail()]);
     scheduleAutoSave();
   } catch (err) {
+    if (err instanceof DocApiError && err.code === "SESSION_VERSION") {
+      host.notify("表格会话版本已更新，正在重新同步最新状态", "warning");
+      await openAndLoad();
+      return;
+    }
     host.notify(err instanceof Error ? err.message : "表格编辑失败", "danger");
     await Promise.all([fetchMeta(), fetchViewport()]);
+  } finally {
+    localPatchInFlight = false;
   }
 }
 
@@ -685,15 +762,27 @@ function scheduleAutoSave() {
   }, 2000);
 }
 
-async function saveInPlace() {
+async function saveInPlace(acceptLossy = false) {
   if (!sessionId.value || readOnly.value || saving.value) return;
   saving.value = true;
   try {
-    await host.transport.save({ sessionId: sessionId.value, mode: "inPlace" });
+    await host.transport.save({ sessionId: sessionId.value, mode: "inPlace", acceptLossy });
     dirty.value = false;
     externalChangeBanner.value = false;
+    lossyConfirmBlockers.value = [];
   } catch (err) {
-    host.notify(err instanceof Error ? err.message : "保存电子表格失败", "danger");
+    if (err instanceof DocApiError && err.code === "ESTALE") {
+      externalChangeBanner.value = true;
+      host.notify("磁盘文件已被外部程序修改，请重新载入或导出副本", "warning");
+    } else if (err instanceof DocApiError && err.code === "LOSSY_ROUNDTRIP_BLOCKED") {
+      const data = err.data as { blockers?: string[] } | undefined;
+      lossyConfirmBlockers.value = Array.isArray(data?.blockers) && data.blockers.length
+        ? data.blockers
+        : ["复杂表格特性"];
+      host.notify("工作簿存在不可无损特性，请在上方横幅确认原位覆盖或导出副本", "warning");
+    } else {
+      host.notify(err instanceof Error ? err.message : "保存电子表格失败", "danger");
+    }
   } finally {
     saving.value = false;
   }
@@ -706,8 +795,11 @@ async function runUndoRedo(action: "undo" | "redo") {
 }
 
 function setSelectionSingle(row: number, col: number) {
-  const r = Math.max(0, Math.min(1_048_575, row));
-  const c = Math.max(0, Math.min(16_383, col));
+  const clampedR = Math.max(0, Math.min(1_048_575, row));
+  const clampedC = Math.max(0, Math.min(16_383, col));
+  const merge = renderer?.findMergeCovering(clampedR, clampedC);
+  const r = merge ? merge.r0 : clampedR;
+  const c = merge ? merge.c0 : clampedC;
   selection.anchorRow = r;
   selection.anchorCol = c;
   selection.focusRow = r;
@@ -770,7 +862,8 @@ async function commitInlineEdit(moveNextRow: boolean) {
   const c = inlineEditor.col;
   const val = inlineEditor.text;
   inlineEditor.visible = false;
-  if (sh && val !== (activeCellDetail.value?.input ?? "")) {
+  const baselineMatchesCell = activeCellDetail.value?.row === r && activeCellDetail.value?.col === c;
+  if (sh && (!baselineMatchesCell || val !== (activeCellDetail.value?.input ?? ""))) {
     await applyOps([
       {
         op: "excel.setCells",
@@ -877,6 +970,7 @@ function onPointerDown(event: PointerEvent) {
 
   if (hit.area === "fillHandle" && !readOnly.value) {
     dragMode = "fill";
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     fillPreviewRange.value = {
       r0: Math.min(selection.anchorRow, selection.focusRow),
       c0: Math.min(selection.anchorCol, selection.focusCol),
@@ -887,6 +981,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "colResize" && !readOnly.value) {
     dragMode = "colResize";
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     dragTargetAxis = hit.col;
     dragStartPx = event.clientX;
     dragStartSize = colWidthsMap.get(hit.col) ?? defaultColWidth;
@@ -894,6 +989,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "rowResize" && !readOnly.value) {
     dragMode = "rowResize";
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     dragTargetAxis = hit.row;
     dragStartPx = event.clientY;
     dragStartSize = rowHeightsMap.get(hit.row) ?? defaultRowHeight;
@@ -919,6 +1015,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "cell") {
     dragMode = "select";
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     if (event.shiftKey) {
       selection.focusRow = hit.row;
       selection.focusCol = hit.col;
@@ -969,7 +1066,14 @@ function onPointerMove(event: PointerEvent) {
   }
 }
 
-async function onPointerUp() {
+async function onPointerUp(event?: PointerEvent) {
+  if (event) {
+    try {
+      (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId);
+    } catch {
+      // 未捕获时静默忽略
+    }
+  }
   const mode = dragMode;
   dragMode = "none";
   const sh = activeSheetMeta.value;
@@ -1038,16 +1142,19 @@ function onWorkspaceKeydown(event: KeyboardEvent) {
 
   if (mod && key.toLowerCase() === "z" && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void runUndoRedo(event.shiftKey ? "redo" : "undo");
     return;
   }
   if (mod && key.toLowerCase() === "y" && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void runUndoRedo("redo");
     return;
   }
   if (mod && key.toLowerCase() === "s" && !readOnly.value) {
     event.preventDefault();
+    event.stopPropagation();
     void saveInPlace();
     return;
   }
@@ -1123,8 +1230,7 @@ async function clearSelectionCells() {
 }
 
 async function copySelectionToClipboard() {
-  const frame = viewportFrame.value;
-  if (!frame || typeof navigator === "undefined" || !navigator.clipboard) return;
+  if (typeof navigator === "undefined" || !navigator.clipboard) return;
   const r0 = Math.min(selection.anchorRow, selection.focusRow);
   const r1 = Math.max(selection.anchorRow, selection.focusRow);
   const c0 = Math.min(selection.anchorCol, selection.focusCol);
@@ -1136,7 +1242,7 @@ async function copySelectionToClipboard() {
     const cols: string[] = [];
     const tds: string[] = [];
     for (let c = c0; c <= c1; c += 1) {
-      const txt = frame.cells.get(cellKey(r, c))?.displayText ?? "";
+      const txt = lookupCellAcrossFrames(r, c)?.displayText ?? "";
       cols.push(txt);
       tds.push(`<td>${txt.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</td>`);
     }
@@ -1237,13 +1343,16 @@ async function toggleFreezeAtActive() {
   const sh = activeSheetMeta.value;
   if (!sh || readOnly.value) return;
   const hasFreeze = sh.freezeRows > 0 || sh.freezeCols > 0;
+  // 若活动格在 A1(0,0) 点击冻结，默认冻结首行（表头）
+  const nextRows = hasFreeze ? 0 : (selection.anchorRow === 0 && selection.anchorCol === 0 ? 1 : selection.anchorRow);
+  const nextCols = hasFreeze ? 0 : selection.anchorCol;
   await applyOps([
     {
       op: "excel.sheetManage",
       action: "freeze",
       sheetId: sh.id,
-      freezeRows: hasFreeze ? 0 : selection.anchorRow,
-      freezeCols: hasFreeze ? 0 : selection.anchorCol,
+      freezeRows: nextRows,
+      freezeCols: nextCols,
     },
   ]);
 }
@@ -1297,11 +1406,31 @@ async function addNewSheet() {
   }
 }
 
-async function renameSheetPrompt(sh: ExcelSheetMeta) {
-  if (readOnly.value || typeof window === "undefined") return;
-  const next = window.prompt("重命名工作表", sh.name);
-  if (!next || next.trim() === sh.name) return;
-  await applyOps([{ op: "excel.sheetManage", action: "rename", sheetId: sh.id, name: next.trim() }]);
+function startRenameSheet(sh: ExcelSheetMeta) {
+  if (readOnly.value || meta.value?.isCsv) return;
+  renamingSheetId.value = sh.id;
+  renamingSheetName.value = sh.name;
+  void nextTick(() => {
+    const el = Array.isArray(renameSheetInputRef.value)
+      ? renameSheetInputRef.value[0]
+      : renameSheetInputRef.value;
+    el?.focus();
+    el?.select();
+  });
+}
+
+function cancelRenameSheet() {
+  renamingSheetId.value = null;
+  renamingSheetName.value = "";
+}
+
+async function commitRenameSheet(sh: ExcelSheetMeta) {
+  if (renamingSheetId.value !== sh.id) return;
+  const next = renamingSheetName.value.trim();
+  renamingSheetId.value = null;
+  renamingSheetName.value = "";
+  if (!next || next === sh.name) return;
+  await applyOps([{ op: "excel.sheetManage", action: "rename", sheetId: sh.id, name: next }]);
 }
 
 async function toggleCsvRawMode() {
@@ -1338,8 +1467,10 @@ async function exportWorkbook(fmt: "xlsx" | "csv") {
       a.href = url;
       const base = displayTitle.value.replace(/\.[^.]+$/, "") || "spreadsheet";
       a.download = `${base}.${fmt}`;
+      document.body.append(a);
       a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
       host.notify(`已导出 ${base}.${fmt}`, "info");
     }
   } catch (err) {
@@ -1369,6 +1500,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  openSeq += 1;
+  detailSeq += 1;
   activeAbort?.abort();
   viewportAbort?.abort();
   detachInlineIme?.();
@@ -1389,13 +1522,13 @@ onBeforeUnmount(() => {
     height: 26px;
     padding: 0 8px;
     border-radius: 6px;
-    border: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
-    color: var(--uiText);
+    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
     font-size: 12px;
     cursor: pointer;
     &:hover:not(:disabled) {
-      background: var(--uiHover);
+      background: var(--uiFillDefault);
     }
     &:disabled {
       opacity: 0.45;
@@ -1403,7 +1536,7 @@ onBeforeUnmount(() => {
     }
     &.primary {
       background: var(--uiAccent);
-      color: var(--uiOnAccent, #fff);
+      color: var(--uiOnAccent);
       border-color: transparent;
     }
   }
@@ -1411,15 +1544,15 @@ onBeforeUnmount(() => {
     height: 26px;
     padding: 0 6px;
     border-radius: 6px;
-    border: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
-    color: var(--uiText);
+    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
     font-size: 12px;
   }
   .toolSep {
     width: 1px;
     height: 16px;
-    background: var(--uiBorder);
+    background: var(--uiBorderSubtle);
     margin: 0 2px;
   }
 }
@@ -1430,7 +1563,7 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   width: 100%;
-  background: var(--uiBg);
+  background: var(--uiBgCanvas);
   .excelBanner {
     display: flex;
     align-items: center;
@@ -1438,23 +1571,29 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 6px 12px;
     font-size: 12px;
-    border-bottom: 1px solid var(--uiBorder);
+    border-bottom: 1px solid var(--uiBorderSubtle);
     &.warning {
-      background: color-mix(in srgb, #f59e0b 14%, var(--uiSurface));
-      color: var(--uiText);
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
     }
     &.info {
-      background: color-mix(in srgb, var(--uiAccent) 10%, var(--uiSurface));
-      color: var(--uiText);
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
     }
+  }
+  .bannerActions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
   .bannerBtn {
     height: 24px;
     padding: 0 10px;
     border-radius: 6px;
-    border: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
-    color: var(--uiText);
+    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
     font-size: 12px;
     cursor: pointer;
   }
@@ -1463,18 +1602,18 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 6px;
     padding: 4px 8px;
-    border-bottom: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
     .nameBox {
       min-width: 68px;
       padding: 2px 8px;
       border-radius: 5px;
-      border: 1px solid var(--uiBorder);
-      background: var(--uiBg);
+      border: 1px solid var(--uiBorderDefault);
+      background: var(--uiBgCanvas);
       font-size: 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--uiFontMono);
       text-align: center;
-      color: var(--uiText);
+      color: var(--uiTextPrimary);
     }
     .fxBadge {
       font-style: italic;
@@ -1487,12 +1626,12 @@ onBeforeUnmount(() => {
       flex: 1;
       height: 26px;
       padding: 0 8px;
-      border: 1px solid var(--uiBorder);
+      border: 1px solid var(--uiBorderDefault);
       border-radius: 5px;
-      background: var(--uiBg);
-      color: var(--uiText);
+      background: var(--uiBgCanvas);
+      color: var(--uiTextPrimary);
       font-size: 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: var(--uiFontMono);
     }
     .cellStatusChip {
       font-size: 11px;
@@ -1500,11 +1639,11 @@ onBeforeUnmount(() => {
       border-radius: 999px;
       white-space: nowrap;
       &.warning {
-        background: color-mix(in srgb, #f59e0b 18%, transparent);
-        color: #b45309;
+        background: var(--uiWarningTint);
+        color: var(--uiWarningText);
       }
       &.subtle {
-        background: color-mix(in srgb, var(--uiAccent) 14%, transparent);
+        background: var(--uiFillDefault);
         color: var(--uiTextSecondary);
       }
     }
@@ -1530,12 +1669,12 @@ onBeforeUnmount(() => {
       flex: 1;
       width: 100%;
       resize: none;
-      border: 1px solid var(--uiBorder);
+      border: 1px solid var(--uiBorderDefault);
       border-radius: 8px;
       padding: 10px;
-      background: var(--uiSurface);
-      color: var(--uiText);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--uiBgSurface);
+      color: var(--uiTextPrimary);
+      font-family: var(--uiFontMono);
       font-size: 12px;
       line-height: 1.5;
     }
@@ -1559,9 +1698,9 @@ onBeforeUnmount(() => {
     .floatingCellInput {
       position: absolute;
       z-index: 5;
-      border: 2px solid var(--uiAccent);
-      background: var(--uiBg);
-      color: var(--uiText);
+      border: 2px solid var(--uiBrand);
+      background: var(--uiBgSurface);
+      color: var(--uiTextPrimary);
       padding: 0 5px;
       font-size: 13px;
       outline: none;
@@ -1573,15 +1712,15 @@ onBeforeUnmount(() => {
       right: 0;
       bottom: 12px;
       width: 12px;
-      background: var(--uiSurface);
-      border-left: 1px solid var(--uiBorder);
+      background: var(--uiBgSurface);
+      border-left: 1px solid var(--uiBorderSubtle);
       cursor: pointer;
       .vScrollThumb {
         position: absolute;
         left: 2px;
         right: 2px;
         border-radius: 999px;
-        background: var(--uiBorderStrong, #94a3b8);
+        background: var(--uiBorderControl);
       }
     }
     .hScrollTrack {
@@ -1590,15 +1729,15 @@ onBeforeUnmount(() => {
       right: 12px;
       bottom: 0;
       height: 12px;
-      background: var(--uiSurface);
-      border-top: 1px solid var(--uiBorder);
+      background: var(--uiBgSurface);
+      border-top: 1px solid var(--uiBorderSubtle);
       cursor: pointer;
       .hScrollThumb {
         position: absolute;
         top: 2px;
         bottom: 2px;
         border-radius: 999px;
-        background: var(--uiBorderStrong, #94a3b8);
+        background: var(--uiBorderControl);
       }
     }
   }
@@ -1608,8 +1747,8 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 12px;
     padding: 4px 10px;
-    border-top: 1px solid var(--uiBorder);
-    background: var(--uiSurface);
+    border-top: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
     .sheetTabs {
       display: flex;
       align-items: center;
@@ -1626,19 +1765,30 @@ onBeforeUnmount(() => {
         cursor: pointer;
         white-space: nowrap;
         &.active {
-          background: var(--uiBg);
-          border-color: var(--uiBorder);
-          color: var(--uiText);
+          background: var(--uiBgElevated);
+          border-color: var(--uiBorderDefault);
+          color: var(--uiTextPrimary);
           font-weight: 600;
         }
+      }
+      .sheetRenameInput {
+        height: 24px;
+        width: 112px;
+        padding: 0 6px;
+        border-radius: 5px;
+        border: 1px solid var(--uiBrand);
+        background: var(--uiBgCanvas);
+        color: var(--uiTextPrimary);
+        font-size: 12px;
+        outline: none;
       }
       .sheetAddBtn {
         width: 24px;
         height: 24px;
         border-radius: 5px;
-        border: 1px solid var(--uiBorder);
-        background: var(--uiBg);
-        color: var(--uiText);
+        border: 1px solid var(--uiBorderDefault);
+        background: var(--uiBgCanvas);
+        color: var(--uiTextPrimary);
         cursor: pointer;
       }
     }

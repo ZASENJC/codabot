@@ -8,7 +8,11 @@ use super::{
     },
     xlsxReader::stripXlfnPrefixes,
 };
-use crate::error::DocError;
+use crate::{
+    container::ZipPackage,
+    error::DocError,
+    ooxml::opc::validateSafeXml,
+};
 use calamine::{Data, Ods, Reader, Xls, Xlsb};
 use std::io::Cursor;
 
@@ -33,11 +37,20 @@ pub fn openLegacySpreadsheet(bytes: &[u8], ext: &str) -> Result<WorkbookModel, D
             Ok(model)
         }
         "xlsb" => {
+            // 先过统一安全 ZIP 容器边界检查（条目数、解压比、总解压体积、路径穿越）
+            let _pkg = ZipPackage::open(Cursor::new(bytes))?;
             let mut wb: Xlsb<_> = Xlsb::new(Cursor::new(bytes))
                 .map_err(|e| DocError::new(400, "MALFORMED", format!("无法解析 .xlsb 工作簿：{e}")))?;
             extractFromCalamine(&mut wb, "xlsb")
         }
         "ods" => {
+            // 先过统一安全 ZIP 容器与 XML XXE/DOCTYPE 预检
+            let mut pkg = ZipPackage::open(Cursor::new(bytes))?;
+            for xmlPart in ["content.xml", "styles.xml"] {
+                if let Some(partBytes) = pkg.readEntry(xmlPart)? {
+                    validateSafeXml(&partBytes)?;
+                }
+            }
             let mut wb: Ods<_> = Ods::new(Cursor::new(bytes))
                 .map_err(|e| DocError::new(400, "MALFORMED", format!("无法解析 .ods 电子表格：{e}")))?;
             extractFromCalamine(&mut wb, "ods")

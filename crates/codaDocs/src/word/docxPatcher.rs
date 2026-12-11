@@ -11,7 +11,7 @@ use crate::{
     error::DocError,
     ooxml::{
         opc::{Relationship, Relationships, relsPathForPart},
-        xmlPatch::{escapeXmlAttr, escapeXmlText},
+        xmlPatch::{ByteReplacement, applyBytePatches, escapeXmlAttr, escapeXmlText, scanChildBlockSpans},
     },
     word::{
         docxReader::{BlockOrigin, ParsedDocx, detectSafeImageFormat},
@@ -20,10 +20,12 @@ use crate::{
             RunStyle, TextAlign, VMergeState, WordBlock, WordInline, WordTableCell, WordTableRow,
         },
         trackChanges::{
+            commentsExtRelType, commentsExtensibleRelType, commentsIdsRelType, commentsRelType,
             patchSettingsTrackRevisions, registerCommentPartsInOpc, serializeCommentThreads,
         },
     },
 };
+use quick_xml::{Reader, events::Event};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -120,7 +122,7 @@ pub fn buildDocxPatchPlan(
 
     if bodyChanged {
         let newDocXml = rebuildDocumentXml(
-            &parsed.rawDocumentXml,
+            parsed,
             workingBlocks,
             &parsed.ir.pageSetup,
             pageSetupDirty,
@@ -135,10 +137,40 @@ pub fn buildDocxPatchPlan(
     // 3. 批注线程部件写回
     if commentsDirty {
         if parsed.ir.comments.is_empty() {
-            plan.removePart("word/comments.xml")?;
-            plan.removePart("word/commentsExtended.xml")?;
-            plan.removePart("word/commentsIds.xml")?;
-            plan.removePart("word/commentsExtensible.xml")?;
+            for part in [
+                "word/comments.xml",
+                "word/commentsExtended.xml",
+                "word/commentsIds.xml",
+                "word/commentsExtensible.xml",
+            ] {
+                plan.removePart(part)?;
+                if contentTypes.removeOverride(part) {
+                    ctDirty = true;
+                }
+            }
+            let beforeRels = docRels.items.len();
+            docRels.items.retain(|r| {
+                !matches!(
+                    r.relType.as_str(),
+                    commentsRelType
+                        | commentsExtRelType
+                        | commentsIdsRelType
+                        | commentsExtensibleRelType
+                ) && !matches!(
+                    r.target.to_ascii_lowercase().as_str(),
+                    "comments.xml"
+                        | "commentsextended.xml"
+                        | "commentsids.xml"
+                        | "commentsextensible.xml"
+                        | "/word/comments.xml"
+                        | "/word/commentsextended.xml"
+                        | "/word/commentsids.xml"
+                        | "/word/commentsextensible.xml"
+                )
+            });
+            if docRels.items.len() != beforeRels {
+                relsDirty = true;
+            }
         } else {
             let parts = serializeCommentThreads(
                 &parsed.ir.comments,
@@ -216,9 +248,19 @@ pub fn prepareEmbeddedImage(bytes: &[u8]) -> Result<(String, String, &'static st
     Ok((assetId, partPath, mime))
 }
 
+fn documentDeclaresW14Ns(xmlStr: &str) -> bool {
+    if let Some(docStart) = xmlStr.find("<w:document")
+        && let Some(gt) = xmlStr[docStart..].find('>')
+    {
+        let openTag = &xmlStr[docStart..=docStart + gt];
+        return openTag.contains("xmlns:w14=");
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rebuildDocumentXml(
-    rawDocXml: &[u8],
+    parsed: &ParsedDocx,
     workingBlocks: &[WorkingBlock],
     pageSetup: &PageSetup,
     pageSetupDirty: bool,
@@ -227,10 +269,64 @@ fn rebuildDocumentXml(
     assetRelIdMap: &BTreeMap<String, String>,
     nextDocPrId: &mut u64,
 ) -> Result<Vec<u8>, DocError> {
+    let rawDocXml = parsed.rawDocumentXml.as_slice();
     let xmlStr = std::str::from_utf8(rawDocXml)
         .map_err(|_| DocError::new(400, "MALFORMED", "word/document.xml 不是有效 UTF-8"))?;
+    let hasW14Ns = documentDeclaresW14Ns(xmlStr);
 
-    // 定位 <w:body...> 与 </w:body>
+    // 1. 快速原位字节补丁路径：未改页面设置且块序与原 bodySpans 1:1 对齐时，仅替换脏块字节区间，
+    //    原样保留所有未改动块、块间空白、XML 注释、body 级书签/批注标记与尾部 <w:sectPr>
+    let canBytePatch = !pageSetupDirty
+        && workingBlocks.len() == parsed.bodySpans.len()
+        && workingBlocks.iter().enumerate().all(|(i, wb)| {
+            wb.origin.as_ref().is_some_and(|o| {
+                o.span.byteStart == parsed.bodySpans[i].byteStart
+                    && o.span.byteEnd == parsed.bodySpans[i].byteEnd
+            })
+        });
+    if canBytePatch {
+        let mut patches: Vec<ByteReplacement> = Vec::new();
+        for wb in workingBlocks {
+            let needsReplace = wb.dirty || wb.resolvedRawXml.is_some() || wb.adoptedSectPrXml.is_some();
+            if !needsReplace {
+                continue;
+            }
+            let Some(origin) = wb.origin.as_ref() else {
+                continue;
+            };
+            let replacement = if !wb.dirty && wb.adoptedSectPrXml.is_none() {
+                if let Some(resolved) = wb.resolvedRawXml.as_ref() {
+                    resolved.clone()
+                } else {
+                    continue;
+                }
+            } else if wb.block.isOpaque() {
+                if let Some(resolved) = wb.resolvedRawXml.as_ref() {
+                    resolved.clone()
+                } else {
+                    origin.rawXml.clone()
+                }
+            } else {
+                serializeWorkingBlock(
+                    wb,
+                    hasW14Ns,
+                    docRels,
+                    relsDirty,
+                    assetRelIdMap,
+                    nextDocPrId,
+                )
+                .into_bytes()
+            };
+            patches.push(ByteReplacement {
+                start: origin.span.byteStart,
+                end: origin.span.byteEnd,
+                replacement,
+            });
+        }
+        return applyBytePatches(rawDocXml, &patches);
+    }
+
+    // 2. 结构变动路径（有块增删或页面设置变更）：重建 <w:body> 并完整回放 body 级非内容标记
     let bodyOpenStart = xmlStr
         .find("<w:body")
         .ok_or_else(|| DocError::new(400, "MALFORMED", "word/document.xml 缺少 <w:body>"))?;
@@ -243,16 +339,40 @@ fn rebuildDocumentXml(
         .ok_or_else(|| DocError::new(400, "MALFORMED", "word/document.xml 缺少 </w:body>"))?;
 
     let prefix = &xmlStr[..bodyOpenEnd];
-    let bodyInner = &xmlStr[bodyOpenEnd..bodyCloseStart];
     let suffix = &xmlStr[bodyCloseStart..];
 
-    // 提取原 body 尾部的顶层 <w:sectPr>...</w:sectPr>（若存在）
-    let trailingSectPr = extractTrailingBodySectPr(bodyInner);
+    // 使用 quick-xml 精确定位顶层尾部 <w:sectPr>
+    let trailingSectPr = extractTrailingBodySectPr(rawDocXml);
+
+    // 按块锚点索引 body 级非内容子元素（如裸露在 w:body 下的 bookmarkStart/End 等）
+    let mut extrasBeforeId: BTreeMap<String, Vec<&[u8]>> = BTreeMap::new();
+    let mut trailingExtras: Vec<&[u8]> = Vec::new();
+    let survivingIds: BTreeSet<&str> = workingBlocks
+        .iter()
+        .map(|wb| wb.block.id().asStr())
+        .collect();
+    for (anchorOpt, rawBytes) in &parsed.bodyExtraChildren {
+        if let Some(aid) = anchorOpt
+            && survivingIds.contains(aid.asStr())
+        {
+            extrasBeforeId
+                .entry(aid.asStr().to_owned())
+                .or_default()
+                .push(rawBytes.as_slice());
+        } else {
+            trailingExtras.push(rawBytes.as_slice());
+        }
+    }
 
     let mut out = String::with_capacity(xmlStr.len() + 1024);
     out.push_str(prefix);
 
     for wb in workingBlocks {
+        if let Some(extras) = extrasBeforeId.remove(wb.block.id().asStr()) {
+            for raw in extras {
+                out.push_str(&String::from_utf8_lossy(raw));
+            }
+        }
         if !wb.dirty && wb.adoptedSectPrXml.is_none() {
             if let Some(resolved) = wb.resolvedRawXml.as_ref() {
                 out.push_str(&String::from_utf8_lossy(resolved));
@@ -276,12 +396,17 @@ fn rebuildDocumentXml(
 
         let serialized = serializeWorkingBlock(
             wb,
+            hasW14Ns,
             docRels,
             relsDirty,
             assetRelIdMap,
             nextDocPrId,
         );
         out.push_str(&serialized);
+    }
+
+    for raw in trailingExtras {
+        out.push_str(&String::from_utf8_lossy(raw));
     }
 
     // 写回尾部 <w:sectPr>
@@ -297,21 +422,18 @@ fn rebuildDocumentXml(
     Ok(out.into_bytes())
 }
 
-fn extractTrailingBodySectPr(bodyInner: &str) -> Option<String> {
-    // 尾部顶层 <w:sectPr> 出现在最后一个 </w:p> / </w:tbl> / </w:sdt> 之后
-    let lastContentEnd = [
-        bodyInner.rfind("</w:p>").map(|p| p + 6),
-        bodyInner.rfind("</w:tbl>").map(|p| p + 8),
-        bodyInner.rfind("</w:sdt>").map(|p| p + 8),
-    ]
-    .into_iter()
-    .flatten()
-    .max()
-    .unwrap_or(0);
-    let tail = &bodyInner[lastContentEnd..];
-    let start = tail.find("<w:sectPr")?;
-    let end = tail[start..].rfind("</w:sectPr>").map(|e| start + e + 11)?;
-    Some(tail[start..end].to_owned())
+fn extractTrailingBodySectPr(rawDocXml: &[u8]) -> Option<String> {
+    let spans = scanChildBlockSpans(rawDocXml, "body", &[]).ok()?;
+    let sectSpan = spans.iter().rev().find(|s| {
+        let local = s
+            .tagName
+            .rsplit_once(':')
+            .map_or(s.tagName.as_str(), |(_, l)| l);
+        local == "sectPr"
+    })?;
+    std::str::from_utf8(&rawDocXml[sectSpan.byteStart..sectSpan.byteEnd])
+        .ok()
+        .map(str::to_owned)
 }
 
 fn patchOrBuildSectPr(existing: Option<&str>, setup: &PageSetup) -> String {
@@ -364,11 +486,17 @@ pub(crate) fn buildSectPrXml(setup: &PageSetup) -> String {
 
 fn serializeWorkingBlock(
     wb: &WorkingBlock,
+    hasW14Ns: bool,
     docRels: &mut Relationships,
     relsDirty: &mut bool,
     assetRelIdMap: &BTreeMap<String, String>,
     nextDocPrId: &mut u64,
 ) -> String {
+    let baseRawXml = wb
+        .resolvedRawXml
+        .as_deref()
+        .or_else(|| wb.origin.as_ref().map(|o| o.rawXml.as_slice()));
+
     match &wb.block {
         WordBlock::Paragraph {
             styleId,
@@ -380,13 +508,10 @@ fn serializeWorkingBlock(
             inlines,
             ..
         } => {
-            let origXmlStr = wb
-                .origin
-                .as_ref()
-                .and_then(|o| std::str::from_utf8(&o.rawXml).ok());
+            let origXmlStr = baseRawXml.and_then(|b| std::str::from_utf8(b).ok());
             let basePara = wb.origin.as_ref().map(|o| &o.baselineBlock);
 
-            // 保留原始 <w:p ...> 开标签属性（w14:paraId / rsidR / rsidP 等）
+            // 保留原始 <w:p ...> 开标签属性（w14:paraId / rsidR / rsidP 等）；仅当文档声明了 xmlns:w14 时为新段写入 w14:paraId
             let openTag = if let Some(orig) = origXmlStr
                 && let Some(gt) = orig.find('>')
             {
@@ -396,7 +521,9 @@ fn serializeWorkingBlock(
                 } else {
                     rawOpen.to_owned()
                 }
-            } else if let Some(pid) = wb.allocatedParaIdHex.as_deref() {
+            } else if hasW14Ns
+                && let Some(pid) = wb.allocatedParaIdHex.as_deref()
+            {
                 format!(r#"<w:p w14:paraId="{}">"#, escapeXmlAttr(pid))
             } else {
                 "<w:p>".to_owned()
@@ -429,12 +556,10 @@ fn serializeWorkingBlock(
             borders,
             ..
         } => {
-            let origXmlStr = wb
-                .origin
-                .as_ref()
-                .and_then(|o| std::str::from_utf8(&o.rawXml).ok());
+            let origXmlStr = baseRawXml.and_then(|b| std::str::from_utf8(b).ok());
             serializeTable(
                 origXmlStr,
+                hasW14Ns,
                 colWidthsTwips,
                 rows,
                 borders,
@@ -446,10 +571,8 @@ fn serializeWorkingBlock(
         }
         WordBlock::ContentControl { children, .. } => {
             // 保留原 <w:sdtPr> 原样，仅替换 <w:sdtContent> 内部块
-            let origXmlStr = wb
-                .origin
-                .as_ref()
-                .and_then(|o| std::str::from_utf8(&o.rawXml).ok())
+            let origXmlStr = baseRawXml
+                .and_then(|b| std::str::from_utf8(b).ok())
                 .unwrap_or("");
             let sdtHeader = if let Some(contentStart) = origXmlStr.find("<w:sdtContent>") {
                 &origXmlStr[..contentStart + "<w:sdtContent>".len()]
@@ -468,6 +591,7 @@ fn serializeWorkingBlock(
                 };
                 out.push_str(&serializeWorkingBlock(
                     &childWb,
+                    hasW14Ns,
                     docRels,
                     relsDirty,
                     assetRelIdMap,
@@ -480,16 +604,126 @@ fn serializeWorkingBlock(
         WordBlock::PageBreak { .. } => {
             r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#.to_owned()
         }
-        WordBlock::PreservedOpaque { .. } => wb
-            .origin
-            .as_ref()
-            .map(|o| String::from_utf8_lossy(&o.rawXml).into_owned())
+        WordBlock::PreservedOpaque { .. } => baseRawXml
+            .map(|b| String::from_utf8_lossy(b).into_owned())
             .unwrap_or_default(),
     }
 }
 
+/// 按 ECMA-376 CT_PPr XSD 顺序返回 `<w:pPr>` 子元素的排序权重，确保写回 XML 通过 Word 严格校验。
+fn pPrChildOrderRank(localName: &str) -> u16 {
+    match localName {
+        "pStyle" => 10,
+        "keepNext" => 15,
+        "keepLines" => 16,
+        "pageBreakBefore" => 17,
+        "framePr" => 18,
+        "widowControl" => 19,
+        "numPr" => 25,
+        "suppressLineNumbers" => 30,
+        "pBdr" => 31,
+        "shd" => 32,
+        "tabs" => 33,
+        "suppressAutoHyphens" => 34,
+        "kinsoku" => 35,
+        "wordWrap" => 36,
+        "overflowPunct" => 37,
+        "topLinePunct" => 38,
+        "autoSpaceDE" => 39,
+        "autoSpaceDN" => 40,
+        "bidi" => 41,
+        "adjustRightInd" => 42,
+        "snapToGrid" => 43,
+        "spacing" => 50,
+        "ind" => 60,
+        "contextualSpacing" => 65,
+        "mirrorIndents" => 66,
+        "suppressOverlap" => 67,
+        "jc" => 70,
+        "textDirection" => 75,
+        "textAlignment" => 76,
+        "textboxTightWrap" => 77,
+        "outlineLvl" => 78,
+        "divId" => 79,
+        "cnfStyle" => 80,
+        "rPr" => 100,
+        "sectPr" => 110,
+        "pPrChange" => 120,
+        _ => 90,
+    }
+}
+
+/// 提取 `<w:pPr ...>...</w:pPr>` 的开标签及所有直接子元素 `(localName, rawXml)`。
+fn parseDirectPPrChildren(pPrXml: &str) -> (String, Vec<(String, String)>) {
+    let openTag = if let Some(gt) = pPrXml.find('>') {
+        let rawOpen = &pPrXml[..=gt];
+        if let Some(prefix) = rawOpen.strip_suffix("/>") {
+            return (format!("{prefix}>"), Vec::new());
+        }
+        rawOpen.to_owned()
+    } else {
+        "<w:pPr>".to_owned()
+    };
+
+    let mut children = Vec::new();
+    let mut reader = Reader::from_str(pPrXml);
+    let mut depth = 0usize;
+    let mut activeChild: Option<(String, usize)> = None;
+
+    loop {
+        let beforePos = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                depth += 1;
+                if depth == 2 {
+                    let qn = e.name();
+                    let full = qn.as_ref();
+                    let local = full.rsplit_once(':').map_or(full, |(_, l)| l).to_owned();
+                    let start = findNextLt(pPrXml.as_bytes(), beforePos);
+                    activeChild = Some((local, start));
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if depth == 1 {
+                    let afterPos = reader.buffer_position() as usize;
+                    let qn = e.name();
+                    let full = qn.as_ref();
+                    let local = full.rsplit_once(':').map_or(full, |(_, l)| l).to_owned();
+                    let start = findNextLt(pPrXml.as_bytes(), beforePos);
+                    if start <= afterPos && afterPos <= pPrXml.len() {
+                        children.push((local, pPrXml[start..afterPos].to_owned()));
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                let afterPos = reader.buffer_position() as usize;
+                if depth == 2
+                    && let Some((local, start)) = activeChild.take()
+                    && start <= afterPos
+                    && afterPos <= pPrXml.len()
+                {
+                    children.push((local, pPrXml[start..afterPos].to_owned()));
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    (openTag, children)
+}
+
+fn findNextLt(bytes: &[u8], fromPos: usize) -> usize {
+    let start = fromPos.min(bytes.len());
+    match bytes[start..].iter().position(|&b| b == b'<') {
+        Some(rel) => start + rel,
+        None => start,
+    }
+}
+
 /// 三方合并段落属性 `<w:pPr>`：保留原 XML 中所有未变化和未知子元素（含 `w:sectPr`、`w:numPr`、`w14:*` 等），
-/// 仅替换 IR 中确实发生变化的对齐、缩进、间距或样式字段。
+/// 仅替换 IR 中确实发生变化的对齐、缩进、间距或样式字段，并严格按 ECMA-376 XSD 子元素顺序输出。
 #[allow(clippy::too_many_arguments)]
 fn buildMergedPPr(
     origXml: Option<&str>,
@@ -524,54 +758,68 @@ fn buildMergedPPr(
         _ => (None, None, TextAlign::Left, None, None, None),
     };
 
-    if let Some(mut existingPPr) = origPPr {
-        let mut inner = existingPPr
-            .strip_prefix("<w:pPr>")
-            .and_then(|s| s.strip_suffix("</w:pPr>"))
-            .unwrap_or("")
-            .to_owned();
+    if let Some(existingPPr) = origPPr {
+        let (openTag, mut children) = parseDirectPPrChildren(&existingPPr);
 
         if styleId != baseStyle || headingLevel != baseHeading {
-            inner = removeXmlTagSimple(&inner, "w:pStyle");
+            children.retain(|(name, _)| name != "pStyle");
             if let Some(sid) = resolvedParagraphStyleId(styleId, headingLevel) {
-                inner = format!(r#"<w:pStyle w:val="{}"/>{inner}"#, escapeXmlAttr(&sid));
+                children.push((
+                    "pStyle".to_owned(),
+                    format!(r#"<w:pStyle w:val="{}"/>"#, escapeXmlAttr(&sid)),
+                ));
             }
         }
         if listInfo != baseList {
-            inner = removeXmlTagSimple(&inner, "w:numPr");
+            children.retain(|(name, _)| name != "numPr");
             if let Some(l) = listInfo {
-                inner.push_str(&format!(
-                    r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
-                    l.ilvl, l.numId
+                children.push((
+                    "numPr".to_owned(),
+                    format!(
+                        r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
+                        l.ilvl, l.numId
+                    ),
                 ));
             }
         }
         if align != baseAlign {
-            inner = removeXmlTagSimple(&inner, "w:jc");
-            inner.push_str(&alignTag(align));
+            children.retain(|(name, _)| name != "jc");
+            children.push(("jc".to_owned(), alignTag(align)));
         }
         if baseIndent != Some(indent) {
-            inner = removeXmlTagSimple(&inner, "w:ind");
-            inner.push_str(&indentTag(indent));
+            children.retain(|(name, _)| name != "ind");
+            let tag = indentTag(indent);
+            if !tag.is_empty() {
+                children.push(("ind".to_owned(), tag));
+            }
         }
         if baseSpacing != Some(spacing) {
-            inner = removeXmlTagSimple(&inner, "w:spacing");
-            inner.push_str(&spacingTag(spacing));
+            children.retain(|(name, _)| name != "spacing");
+            let tag = spacingTag(spacing);
+            if !tag.is_empty() {
+                children.push(("spacing".to_owned(), tag));
+            }
         }
         if let Some(sectPr) = adoptedSectPr
-            && !inner.contains("<w:sectPr")
+            && !children.iter().any(|(name, _)| name == "sectPr")
         {
-            inner.push_str(sectPr);
+            children.push(("sectPr".to_owned(), sectPr.to_owned()));
         }
-        existingPPr = if inner.is_empty() {
-            String::new()
-        } else {
-            format!("<w:pPr>{inner}</w:pPr>")
-        };
-        return existingPPr;
+
+        if children.is_empty() {
+            return String::new();
+        }
+        children.sort_by_key(|(name, _)| pPrChildOrderRank(name));
+        let mut out = String::with_capacity(existingPPr.len() + 64);
+        out.push_str(&openTag);
+        for (_, raw) in children {
+            out.push_str(&raw);
+        }
+        out.push_str("</w:pPr>");
+        return out;
     }
 
-    // 新建段落构建干净的 <w:pPr>
+    // 新建段落构建按 ECMA-376 XSD 顺序排列的干净 <w:pPr>
     let mut inner = String::new();
     if let Some(sid) = resolvedParagraphStyleId(styleId, headingLevel) {
         inner.push_str(&format!(r#"<w:pStyle w:val="{}"/>"#, escapeXmlAttr(&sid)));
@@ -582,11 +830,11 @@ fn buildMergedPPr(
             l.ilvl, l.numId
         ));
     }
+    inner.push_str(&spacingTag(spacing));
+    inner.push_str(&indentTag(indent));
     if align != TextAlign::Left {
         inner.push_str(&alignTag(align));
     }
-    inner.push_str(&indentTag(indent));
-    inner.push_str(&spacingTag(spacing));
     if let Some(sectPr) = adoptedSectPr {
         inner.push_str(sectPr);
     }
@@ -664,11 +912,57 @@ fn spacingTag(sp: &ParagraphSpacing) -> String {
     format!("<w:spacing{attrs}/>")
 }
 
-/// 从段落 XML 提取其直接 `<w:pPr>...</w:pPr>`（不误匹配子元素内同名标签）。
+/// 从段落 XML 提取其直接子级 `<w:pPr ...>...</w:pPr>`（使用 quick-xml 深度判定，不误匹配文本框等嵌套段落内的 `<w:pPr>`）。
 pub(crate) fn extractFirstPPr(paraXml: &str) -> Option<String> {
-    let start = paraXml.find("<w:pPr>")?;
-    let end = paraXml[start..].find("</w:pPr>").map(|e| start + e + 8)?;
-    Some(paraXml[start..end].to_owned())
+    let mut reader = Reader::from_str(paraXml);
+    let mut depth = 0usize;
+    let mut pPrStart: Option<usize> = None;
+
+    loop {
+        let beforePos = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                depth += 1;
+                if depth == 2 {
+                    let qn = e.name();
+                    let full = qn.as_ref();
+                    let local = full.rsplit_once(':').map_or(full, |(_, l)| l);
+                    if local == "pPr" {
+                        pPrStart = Some(findNextLt(paraXml.as_bytes(), beforePos));
+                    }
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if depth == 1 {
+                    let afterPos = reader.buffer_position() as usize;
+                    let qn = e.name();
+                    let full = qn.as_ref();
+                    let local = full.rsplit_once(':').map_or(full, |(_, l)| l);
+                    if local == "pPr" {
+                        let start = findNextLt(paraXml.as_bytes(), beforePos);
+                        if start <= afterPos && afterPos <= paraXml.len() {
+                            return Some(paraXml[start..afterPos].to_owned());
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                let afterPos = reader.buffer_position() as usize;
+                if depth == 2
+                    && let Some(start) = pPrStart.take()
+                    && start <= afterPos
+                    && afterPos <= paraXml.len()
+                {
+                    return Some(paraXml[start..afterPos].to_owned());
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    None
 }
 
 /// 从被删除段落的原始 XML 中提取 `<w:sectPr>...</w:sectPr>` 以便迁移至保留段落。
@@ -780,7 +1074,15 @@ fn serializeInlineMode(
                     escapeXmlAttr(anchor)
                 ));
             } else {
-                let rid = relId.clone().unwrap_or_else(|| {
+                // 仅当原 relId 在关系表中仍指向相同的 href 时复用，否则为新目标创建/复用关系
+                let validExistingRid = relId.as_ref().and_then(|rid| {
+                    docRels
+                        .items
+                        .iter()
+                        .find(|r| r.id == *rid && r.relType == hyperlinkRelType && r.target == *href)
+                        .map(|r| r.id.clone())
+                });
+                let rid = validExistingRid.unwrap_or_else(|| {
                     if let Some(existing) = docRels
                         .items
                         .iter()
@@ -912,17 +1214,25 @@ fn buildRPrXml(style: &RunStyle) -> String {
             r#"<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas"/>"#,
         );
     }
-    if style.bold == Some(true) {
-        inner.push_str("<w:b/>");
+    match style.bold {
+        Some(true) => inner.push_str("<w:b/>"),
+        Some(false) => inner.push_str(r#"<w:b w:val="0"/>"#),
+        None => {}
     }
-    if style.italic == Some(true) {
-        inner.push_str("<w:i/>");
+    match style.italic {
+        Some(true) => inner.push_str("<w:i/>"),
+        Some(false) => inner.push_str(r#"<w:i w:val="0"/>"#),
+        None => {}
     }
-    if style.underline == Some(true) {
-        inner.push_str(r#"<w:u w:val="single"/>"#);
+    match style.underline {
+        Some(true) => inner.push_str(r#"<w:u w:val="single"/>"#),
+        Some(false) => inner.push_str(r#"<w:u w:val="none"/>"#),
+        None => {}
     }
-    if style.strike == Some(true) {
-        inner.push_str("<w:strike/>");
+    match style.strike {
+        Some(true) => inner.push_str("<w:strike/>"),
+        Some(false) => inner.push_str(r#"<w:strike w:val="0"/>"#),
+        None => {}
     }
     if let Some(color) = style.color.as_deref() {
         inner.push_str(&format!(r#"<w:color w:val="{}"/>"#, escapeXmlAttr(color)));
@@ -948,6 +1258,7 @@ fn buildRPrXml(style: &RunStyle) -> String {
 #[allow(clippy::too_many_arguments)]
 fn serializeTable(
     origXml: Option<&str>,
+    hasW14Ns: bool,
     colWidthsTwips: &[u32],
     rows: &[WordTableRow],
     borders: &crate::word::ir::TableBorders,
@@ -965,9 +1276,9 @@ fn serializeTable(
     {
         out.push_str(&orig[start..start + end + 10]);
     } else {
-        let style = borders.style.as_deref().unwrap_or("single");
+        let style = escapeXmlAttr(borders.style.as_deref().unwrap_or("single"));
         let sz = borders.sizeEighthPt.unwrap_or(4);
-        let color = borders.color.as_deref().unwrap_or("D0D7DE");
+        let color = escapeXmlAttr(borders.color.as_deref().unwrap_or("D0D7DE"));
         out.push_str(&format!(
             r#"<w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:left w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:bottom w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:right w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:insideH w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/><w:insideV w:val="{style}" w:sz="{sz}" w:space="0" w:color="{color}"/></w:tblBorders></w:tblPr>"#
         ));
@@ -987,7 +1298,15 @@ fn serializeTable(
             out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
         }
         for cell in &row.cells {
-            serializeTableCell(cell, &mut out, docRels, relsDirty, assetRelIdMap, nextDocPrId);
+            serializeTableCell(
+                cell,
+                hasW14Ns,
+                &mut out,
+                docRels,
+                relsDirty,
+                assetRelIdMap,
+                nextDocPrId,
+            );
         }
         out.push_str("</w:tr>");
     }
@@ -997,6 +1316,7 @@ fn serializeTable(
 
 fn serializeTableCell(
     cell: &WordTableCell,
+    hasW14Ns: bool,
     out: &mut String,
     docRels: &mut Relationships,
     relsDirty: &mut bool,
@@ -1036,6 +1356,7 @@ fn serializeTableCell(
             };
             out.push_str(&serializeWorkingBlock(
                 &wb,
+                hasW14Ns,
                 docRels,
                 relsDirty,
                 assetRelIdMap,

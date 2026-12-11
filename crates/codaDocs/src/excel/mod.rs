@@ -223,6 +223,16 @@ impl WorkbookSession {
         self.model.readOnlyReason.clone()
     }
 
+    fn ensureAllSheetsLoadedAndSync(&mut self) -> Result<(), DocError> {
+        let hadUnloaded = self.model.sheets.iter().any(|s| !s.loaded);
+        if !hadUnloaded {
+            return Ok(());
+        }
+        xlsxReader::ensureAllSheetsLoaded(&mut self.model)?;
+        self.engine.rebuildGraph(&mut self.model);
+        Ok(())
+    }
+
     fn resolveSheetAndLoad(&mut self, sheetIdOrName: &str) -> Result<usize, DocError> {
         let idx = if sheetIdOrName.is_empty() {
             self.model.activeSheet
@@ -358,11 +368,12 @@ impl WorkbookSession {
                 Ok((self.buildJsonRange(sheetIdx, r0, r1, c0, c1), Vec::new()))
             }
             "excelRawText" => {
-                let text = csv::serializeSheetToCsv(
+                let text = csv::serializeSheetToCsvWithOptions(
                     &self.model,
                     self.model.activeSheet,
                     self.model.csvDelimiter,
                     false,
+                    true,
                 );
                 Ok((
                     json!({
@@ -547,17 +558,9 @@ impl WorkbookSession {
                     changedCoords.push((sheetIdx, physR, c));
                 }
 
-                // 若公式引用跨表，确保被引用的工作表已加载
-                let hasCrossSheet = changedCoords.iter().any(|&(s, r, c)| {
-                    self.model.sheets[s]
-                        .getCell(r, c)
-                        .formula
-                        .and_then(|fid| self.model.formulas.get(fid))
-                        .is_some_and(|e| e.source.contains('!'))
-                });
-                if hasCrossSheet {
-                    xlsxReader::ensureAllSheetsLoaded(&mut self.model)?;
-                    self.engine.rebuildGraph(&mut self.model);
+                // 若存在尚未加载的其他工作表，先全量加载并同步依赖图，确保跨表公式与反向依赖全部重算
+                if self.model.sheets.iter().any(|s| !s.loaded) {
+                    self.ensureAllSheetsLoadedAndSync()?;
                 }
 
                 let report = self.engine.recalculateChanged(&mut self.model, &changedCoords);
@@ -667,14 +670,24 @@ impl WorkbookSession {
                 index,
                 sizePx,
             } => {
+                if !sizePx.is_finite() {
+                    return Err(DocError::bad("行高或列宽必须是有限数值"));
+                }
                 let sheetIdx = self.resolveSheetAndLoad(sheetId)?;
                 let px = sizePx.clamp(14.0, 960.0);
                 if axis.eq_ignore_ascii_case("row") {
+                    let physR = self.model.sheets[sheetIdx].physicalRow(*index);
+                    if physR > 1_048_575 {
+                        return Err(DocError::bad("行号超出 Excel 上限"));
+                    }
                     self.model.sheets[sheetIdx]
                         .rowHeights
-                        .insert(*index, px * (72.0 / 96.0));
-                    self.model.sheets[sheetIdx].dirtyRows.insert(*index);
+                        .insert(physR, px * (72.0 / 96.0));
+                    self.model.sheets[sheetIdx].dirtyRows.insert(physR);
                 } else {
+                    if *index > 16_383 {
+                        return Err(DocError::bad("列号超出 Excel 上限"));
+                    }
                     self.model.sheets[sheetIdx].colWidthsPx.insert(*index, px);
                     self.model.sheets[sheetIdx].structuralDirty = true;
                 }
@@ -754,6 +767,39 @@ impl WorkbookSession {
         index: u32,
         delta: i64,
     ) -> Result<(), DocError> {
+        // 增删行列前先加载所有未加载工作表，确保跨表引用同步改写
+        self.ensureAllSheetsLoadedAndSync()?;
+
+        // 先解散目标工作表的共享公式组（避免共享主/从偏移错位）
+        let groupIds: Vec<u32> = self.model.sheets[sheetIdx]
+            .sharedGroups
+            .keys()
+            .copied()
+            .collect();
+        for si in groupIds {
+            self.dissolveSharedGroup(sheetIdx, si);
+        }
+
+        let shiftAxisCoord = |coord: u32, maxCoord: u32| -> Option<u32> {
+            if delta > 0 {
+                if coord >= index {
+                    let next = coord as i64 + delta;
+                    (next <= maxCoord as i64).then_some(next as u32)
+                } else {
+                    Some(coord)
+                }
+            } else {
+                let del = (-delta) as u32;
+                if coord >= index && coord < index.saturating_add(del) {
+                    None
+                } else if coord >= index.saturating_add(del) {
+                    Some(coord - del)
+                } else {
+                    Some(coord)
+                }
+            }
+        };
+
         let sheet = &mut self.model.sheets[sheetIdx];
         if sheet.viewRowMap.is_some() {
             xlsxPatcher::applyPhysicalRowOrder(sheet);
@@ -762,39 +808,9 @@ impl WorkbookSession {
         let mut movedCells = Vec::new();
         sheet.iterAllNonEmpty(|r, c, cell| {
             let nextCoord = if isRow {
-                if delta > 0 {
-                    if r >= index {
-                        let nr = r as i64 + delta;
-                        (nr <= 1_048_575).then_some((nr as u32, c))
-                    } else {
-                        Some((r, c))
-                    }
-                } else {
-                    let del = (-delta) as u32;
-                    if r >= index && r < index.saturating_add(del) {
-                        None
-                    } else if r >= index.saturating_add(del) {
-                        Some((r - del, c))
-                    } else {
-                        Some((r, c))
-                    }
-                }
-            } else if delta > 0 {
-                if c >= index {
-                    let nc = c as i64 + delta;
-                    (nc <= 16_383).then_some((r, nc as u32))
-                } else {
-                    Some((r, c))
-                }
+                shiftAxisCoord(r, 1_048_575).map(|nr| (nr, c))
             } else {
-                let del = (-delta) as u32;
-                if c >= index && c < index.saturating_add(del) {
-                    None
-                } else if c >= index.saturating_add(del) {
-                    Some((r, c - del))
-                } else {
-                    Some((r, c))
-                }
+                shiftAxisCoord(c, 16_383).map(|nc| (r, nc))
             };
             if let Some((nr, nc)) = nextCoord {
                 movedCells.push((nr, nc, cell));
@@ -809,6 +825,56 @@ impl WorkbookSession {
             sheet.setCell(nr, nc, cell);
         }
 
+        // 同步平移行高/隐藏行、列宽/隐藏列、批注与自动筛选区间
+        if isRow {
+            let oldHeights = std::mem::take(&mut sheet.rowHeights);
+            for (r, h) in oldHeights {
+                if let Some(nr) = shiftAxisCoord(r, 1_048_575) {
+                    sheet.rowHeights.insert(nr, h);
+                }
+            }
+            let oldHidden = std::mem::take(&mut sheet.hiddenRows);
+            for r in oldHidden {
+                if let Some(nr) = shiftAxisCoord(r, 1_048_575) {
+                    sheet.hiddenRows.insert(nr);
+                }
+            }
+        } else {
+            let oldWidths = std::mem::take(&mut sheet.colWidthsPx);
+            for (c, w) in oldWidths {
+                if let Some(nc) = shiftAxisCoord(c, 16_383) {
+                    sheet.colWidthsPx.insert(nc, w);
+                }
+            }
+            let oldHidden = std::mem::take(&mut sheet.hiddenCols);
+            for c in oldHidden {
+                if let Some(nc) = shiftAxisCoord(c, 16_383) {
+                    sheet.hiddenCols.insert(nc);
+                }
+            }
+        }
+
+        let oldComments = std::mem::take(&mut sheet.comments);
+        for ((r, c), text) in oldComments {
+            let nextCoord = if isRow {
+                shiftAxisCoord(r, 1_048_575).map(|nr| (nr, c))
+            } else {
+                shiftAxisCoord(c, 16_383).map(|nc| (r, nc))
+            };
+            if let Some(key) = nextCoord {
+                sheet.comments.insert(key, text);
+            }
+        }
+
+        if let Some(af) = sheet.autoFilter.take()
+            && let Some(shiftedRange) = shiftRangeForAxisEdit(af.range, isRow, index, delta)
+        {
+            sheet.autoFilter = Some(AutoFilterState {
+                range: shiftedRange,
+                predicates: af.predicates,
+            });
+        }
+
         // 同步平移合并区
         let shiftedMerges: Vec<CellRange> = sheet
             .merges
@@ -819,7 +885,7 @@ impl WorkbookSession {
         sheet.merges.setAll(shiftedMerges);
         sheet.structuralDirty = true;
 
-        // 重写公式引用并重算
+        // 重写全工作簿受影响的公式引用并重算
         rewriteFormulasForAxisEdit(&mut self.model, sheetIdx, isRow, index, delta);
         self.model.formulaTouched = true;
         self.lastRecalc = self.engine.recalculateAll(&mut self.model);
@@ -1010,7 +1076,7 @@ impl WorkbookSession {
         caseSensitive: bool,
         maxHits: usize,
     ) -> Result<Value, DocError> {
-        xlsxReader::ensureAllSheetsLoaded(&mut self.model)?;
+        self.ensureAllSheetsLoadedAndSync()?;
         let q = query.trim();
         if q.is_empty() {
             return Ok(json!({ "hits": [], "totalHits": 0, "truncated": false }));
@@ -1085,7 +1151,7 @@ impl WorkbookSession {
 
     /// 生成供 Agent `docInspect` 使用的工作簿结构摘要（`docs/codaDocsExcelDesign.md` §6）。
     pub fn inspectSummary(&mut self) -> Value {
-        let _ = xlsxReader::ensureAllSheetsLoaded(&mut self.model);
+        let _ = self.ensureAllSheetsLoadedAndSync();
         let mut totalFormulas = 0usize;
         let mut totalUncalculated = 0usize;
         let mut sheetsInfo = Vec::new();
@@ -1199,19 +1265,69 @@ impl WorkbookSession {
         })
     }
 
-    /// 原位保存序列化：`.xlsx`/`.xlsm`/`.xltx` 走按行局部写回，`.csv`/`.tsv` 走原分隔符写出。
+    /// 原位保存序列化：`.xlsx`/`.xlsm`/`.xltx` 走按行局部写回，`.csv`/`.tsv` 走原分隔符写出（保留隐藏行）。
     pub fn serializeInPlace(&mut self) -> Result<Vec<u8>, DocError> {
+        self.serializeForTarget(None)
+    }
+
+    /// 按目标扩展名序列化保存（支持 `.xlsm`/`.xltx` 另存 `.xlsx` 自动剥离宏与修正 ContentType，及旧格式升级另存 `.xlsx`）。
+    pub fn serializeForTarget(&mut self, targetFormat: Option<&str>) -> Result<Vec<u8>, DocError> {
+        let targetNorm = targetFormat
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        if let Some(ref target) = targetNorm {
+            match target.as_str() {
+                "xlsx" => {
+                    if self.model.originalBytes.is_some()
+                        && matches!(self.formatTag.as_str(), "xlsx" | "xlsm" | "xltx")
+                    {
+                        return xlsxPatcher::ensureAndPatchOrExportXlsxWithTarget(
+                            &mut self.model,
+                            Some("xlsx"),
+                        );
+                    }
+                    self.ensureAllSheetsLoadedAndSync()?;
+                    return xlsxWriter::writeWorkbookToXlsxBytes(&mut self.model);
+                }
+                "csv" => {
+                    let text = csv::serializeSheetToCsvWithOptions(
+                        &self.model,
+                        self.model.activeSheet,
+                        ',',
+                        false,
+                        true,
+                    );
+                    return Ok(text.into_bytes());
+                }
+                "tsv" => {
+                    let text = csv::serializeSheetToCsvWithOptions(
+                        &self.model,
+                        self.model.activeSheet,
+                        '\t',
+                        false,
+                        true,
+                    );
+                    return Ok(text.into_bytes());
+                }
+                _ => {}
+            }
+        }
+
         match self.formatTag.as_str() {
             "csv" | "tsv" => {
-                let text = csv::serializeSheetToCsv(
+                let text = csv::serializeSheetToCsvWithOptions(
                     &self.model,
                     self.model.activeSheet,
                     self.model.csvDelimiter,
                     false,
+                    true,
                 );
                 Ok(text.into_bytes())
             }
-            "xlsx" | "xlsm" | "xltx" => xlsxPatcher::ensureAndPatchOrExportXlsx(&mut self.model),
+            "xlsx" | "xlsm" | "xltx" => {
+                xlsxPatcher::ensureAndPatchOrExportXlsxWithTarget(&mut self.model, None)
+            }
             other => Err(DocError::forbidden(format!(
                 ".{other} 为只读格式，请导出或另存为 .xlsx 副本"
             ))),
@@ -1226,6 +1342,7 @@ impl WorkbookSession {
             .to_ascii_lowercase();
         match fmt.as_str() {
             "xlsx" => {
+                self.ensureAllSheetsLoadedAndSync()?;
                 let bytes = xlsxWriter::writeWorkbookToXlsxBytes(&mut self.model)?;
                 Ok((
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned(),

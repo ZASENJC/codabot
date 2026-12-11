@@ -115,6 +115,14 @@ export class PageRequestCanceller {
     }
   }
 
+  abortPage(page: number): void {
+    const ctrl = this.controllers.get(page);
+    if (ctrl) {
+      ctrl.abort();
+      this.controllers.delete(page);
+    }
+  }
+
   abortAll(): void {
     for (const ctrl of this.controllers.values()) {
       ctrl.abort();

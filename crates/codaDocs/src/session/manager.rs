@@ -186,9 +186,8 @@ impl OwnerRefState {
     }
 
     fn recordClose(&mut self) {
-        if self.readOnlyRefs > 0 && self.writableRefs == 0 {
-            self.readOnlyRefs -= 1;
-        } else if self.writableRefs > 0 && self.readOnlyRefs == 0 {
+        // 优先扣减可写引用，绝不因关闭只读/可写混合句柄之一而把剩余句柄静默提权为可写
+        if self.writableRefs > 0 {
             self.writableRefs -= 1;
         } else if self.readOnlyRefs > 0 {
             self.readOnlyRefs -= 1;
@@ -226,8 +225,10 @@ struct SessionInner {
     partCount: usize,
     pageCount: Option<u32>,
     docProps: DocProps,
-    /// 仅保存于内存（绝不落盘或记日志），用于加密 PDF 会话挂起/崩溃恢复时重开。
+    /// 仅保存于内存（绝不落盘或记日志），用于加密 PDF 会话挂起/崩溃恢复及复用鉴权。
     password: Option<String>,
+    /// 该文档打开时是否受加密保护（为 true 时复用会话前必须恒定时间核对密码）。
+    encrypted: bool,
     opLog: DocOpLog,
     /// 记录上次导致子进程崩溃的操作指纹，同一操作连续两次崩溃则丢弃。
     lastCrashOpFingerprint: Option<String>,
@@ -266,7 +267,7 @@ impl SessionInner {
         !self.capabilities.canEditInPlace
     }
 
-    fn toOpenResultFor(&self, ownerState: Option<&OwnerRefState>) -> DocOpenResult {
+    fn toOpenResultFor(&self, ownerState: Option<&OwnerRefState>, reused: bool) -> DocOpenResult {
         let mut capabilities = self.capabilities.clone();
         let ownerWritable = ownerState.is_some_and(OwnerRefState::canWrite);
         if !ownerWritable {
@@ -295,6 +296,7 @@ impl SessionInner {
             dirty: self.opLog.isDirty(),
             canUndo: self.opLog.canUndo(),
             canRedo: self.opLog.canRedo(),
+            reused,
         }
     }
 
@@ -567,40 +569,48 @@ impl DocSessionManager {
                 .await
                 .map_err(|_| DocError::unavailable())??;
 
-            // 在 registry -> meta 锁顺序下原子查找并递增引用计数，杜绝与 closeSession 之间的僵尸会话竞态
-            let existing = {
+            // 查找已有会话并在 inner -> meta 锁顺序下先做加密密码恒定时间校验，校验通过后再登记 ownerKey 并递增引用计数
+            let existingHandle = {
                 let reg = self.registry.lock();
-                if let Some(id) = reg.byCanonicalPath.get(&canonicalPath)
-                    && let Some(handle) = reg.byId.get(id).cloned()
+                reg.byCanonicalPath
+                    .get(&canonicalPath)
+                    .and_then(|id| reg.byId.get(id).cloned())
+            };
+            if let Some(handle) = existingHandle {
+                let mut inner = handle.inner.lock().await;
+                if inner.encrypted
+                    && !constantTimePasswordMatches(
+                        inner.password.as_deref(),
+                        input.password.as_deref(),
+                    )
                 {
+                    return Err(DocError::encrypted("PDF 已加密，请提供正确的打开密码"));
+                }
+                let ownerSnapshotOpt = {
                     let mut meta = handle.meta.lock();
                     if meta.totalRefs > 0 {
                         let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
                         entry.recordOpen(input.readOnly, input.readOnlyReason.clone());
-                        let ownerSnapshot = entry.clone();
+                        let snapshot = entry.clone();
                         meta.totalRefs += 1;
                         meta.lastUsedAt = Instant::now();
-                        drop(meta);
-                        Some((handle, ownerSnapshot))
+                        Some(snapshot)
                     } else {
                         None
                     }
-                } else {
-                    None
+                };
+                if let Some(ownerSnapshot) = ownerSnapshotOpt {
+                    if diskSize != inner.lastDiskSize || diskMtime != inner.lastDiskModifiedMs {
+                        inner.lastDiskSize = diskSize;
+                        inner.lastDiskModifiedMs = diskMtime;
+                        self.events.emit(DocEvent::ExternalChange {
+                            sessionId: inner.sessionId.clone(),
+                            sizeBytes: diskSize,
+                            mtime: diskMtime,
+                        });
+                    }
+                    return Ok(inner.toOpenResultFor(Some(&ownerSnapshot), true));
                 }
-            };
-            if let Some((handle, ownerSnapshot)) = existing {
-                let mut inner = handle.inner.lock().await;
-                if diskSize != inner.lastDiskSize || diskMtime != inner.lastDiskModifiedMs {
-                    inner.lastDiskSize = diskSize;
-                    inner.lastDiskModifiedMs = diskMtime;
-                    self.events.emit(DocEvent::ExternalChange {
-                        sessionId: inner.sessionId.clone(),
-                        sizeBytes: diskSize,
-                        mtime: diskMtime,
-                    });
-                }
-                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
             }
 
             // 分配新会话前，先按 LRU 限制常驻子进程数与堆用量
@@ -677,12 +687,13 @@ impl DocSessionManager {
                 partCount: opened.partCount,
                 pageCount: opened.pageCount,
                 docProps: opened.docProps,
+                encrypted: opened.encrypted || input.password.is_some(),
                 password: input.password,
                 opLog: DocOpLog::new(),
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
             };
-            let openResult = inner.toOpenResultFor(Some(&ownerState));
+            let openResult = inner.toOpenResultFor(Some(&ownerState), false);
 
             let mut owners = HashMap::new();
             owners.insert(input.ownerKey.clone(), ownerState);
@@ -739,7 +750,7 @@ impl DocSessionManager {
                     .inner
                     .lock()
                     .await
-                    .toOpenResultFor(Some(&ownerSnapshot));
+                    .toOpenResultFor(Some(&ownerSnapshot), true);
                 return Ok(res);
             }
 
@@ -772,30 +783,38 @@ impl DocSessionManager {
         ))]
         {
             let roReason = Some("协作空间附件会话为只读模式".to_owned());
-            let existing = {
+            let existingHandle = {
                 let reg = self.registry.lock();
-                if let Some(id) = reg.byAttachmentKey.get(&input.attachmentKey)
-                    && let Some(handle) = reg.byId.get(id).cloned()
+                reg.byAttachmentKey
+                    .get(&input.attachmentKey)
+                    .and_then(|id| reg.byId.get(id).cloned())
+            };
+            if let Some(handle) = existingHandle {
+                let inner = handle.inner.lock().await;
+                if inner.encrypted
+                    && !constantTimePasswordMatches(
+                        inner.password.as_deref(),
+                        input.password.as_deref(),
+                    )
                 {
+                    return Err(DocError::encrypted("PDF 已加密，请提供正确的打开密码"));
+                }
+                let ownerSnapshotOpt = {
                     let mut meta = handle.meta.lock();
                     if meta.totalRefs > 0 {
                         let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
                         entry.recordOpen(true, roReason.clone());
-                        let ownerSnapshot = entry.clone();
+                        let snapshot = entry.clone();
                         meta.totalRefs += 1;
                         meta.lastUsedAt = Instant::now();
-                        drop(meta);
-                        Some((handle, ownerSnapshot))
+                        Some(snapshot)
                     } else {
                         None
                     }
-                } else {
-                    None
+                };
+                if let Some(ownerSnapshot) = ownerSnapshotOpt {
+                    return Ok(inner.toOpenResultFor(Some(&ownerSnapshot), true));
                 }
-            };
-            if let Some((handle, ownerSnapshot)) = existing {
-                let inner = handle.inner.lock().await;
-                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
             }
 
             self.enforceWorkerBudget(None).await;
@@ -878,12 +897,13 @@ impl DocSessionManager {
                 partCount: opened.partCount,
                 pageCount: opened.pageCount,
                 docProps: opened.docProps,
+                encrypted: opened.encrypted || input.password.is_some(),
                 password: input.password,
                 opLog: DocOpLog::new(),
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
             };
-            let openResult = inner.toOpenResultFor(Some(&ownerState));
+            let openResult = inner.toOpenResultFor(Some(&ownerState), false);
 
             let mut owners = HashMap::new();
             owners.insert(input.ownerKey.clone(), ownerState);
@@ -945,7 +965,7 @@ impl DocSessionManager {
                     .inner
                     .lock()
                     .await
-                    .toOpenResultFor(Some(&ownerSnapshot));
+                    .toOpenResultFor(Some(&ownerSnapshot), true);
                 return Ok(res);
             }
 
@@ -981,30 +1001,38 @@ impl DocSessionManager {
                 .readOnlyReason
                 .clone()
                 .or_else(|| Some("外部文档会话为只读模式".to_owned()));
-            let existing = {
+            let existingHandle = {
                 let reg = self.registry.lock();
-                if let Some(id) = reg.byAttachmentKey.get(&input.sourceKey)
-                    && let Some(handle) = reg.byId.get(id).cloned()
+                reg.byAttachmentKey
+                    .get(&input.sourceKey)
+                    .and_then(|id| reg.byId.get(id).cloned())
+            };
+            if let Some(handle) = existingHandle {
+                let inner = handle.inner.lock().await;
+                if inner.encrypted
+                    && !constantTimePasswordMatches(
+                        inner.password.as_deref(),
+                        input.password.as_deref(),
+                    )
                 {
+                    return Err(DocError::encrypted("PDF 已加密，请提供正确的打开密码"));
+                }
+                let ownerSnapshotOpt = {
                     let mut meta = handle.meta.lock();
                     if meta.totalRefs > 0 {
                         let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
                         entry.recordOpen(true, roReason.clone());
-                        let ownerSnapshot = entry.clone();
+                        let snapshot = entry.clone();
                         meta.totalRefs += 1;
                         meta.lastUsedAt = Instant::now();
-                        drop(meta);
-                        Some((handle, ownerSnapshot))
+                        Some(snapshot)
                     } else {
                         None
                     }
-                } else {
-                    None
+                };
+                if let Some(ownerSnapshot) = ownerSnapshotOpt {
+                    return Ok(inner.toOpenResultFor(Some(&ownerSnapshot), true));
                 }
-            };
-            if let Some((handle, ownerSnapshot)) = existing {
-                let inner = handle.inner.lock().await;
-                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
             }
 
             let rawPath = input.filePath.clone();
@@ -1121,12 +1149,13 @@ impl DocSessionManager {
                 partCount: opened.partCount,
                 pageCount: opened.pageCount,
                 docProps: opened.docProps,
+                encrypted: opened.encrypted || input.password.is_some(),
                 password: input.password,
                 opLog: DocOpLog::new(),
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
             };
-            let openResult = inner.toOpenResultFor(Some(&ownerState));
+            let openResult = inner.toOpenResultFor(Some(&ownerState), false);
 
             let mut owners = HashMap::new();
             owners.insert(input.ownerKey.clone(), ownerState);
@@ -1182,7 +1211,7 @@ impl DocSessionManager {
                     .inner
                     .lock()
                     .await
-                    .toOpenResultFor(Some(&ownerSnapshot));
+                    .toOpenResultFor(Some(&ownerSnapshot), true);
                 return Ok(res);
             }
 
@@ -2150,12 +2179,27 @@ impl DocSessionManager {
             self.ensureWorkerResident(&handle, &mut inner, cancel)
                 .await?;
 
+            let targetFormat = match input.mode {
+                DocSaveMode::InPlace => None,
+                DocSaveMode::SaveAs => Path::new(&targetRelPath)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .filter(|s| !s.is_empty()),
+            };
+
             // 子进程流式写出到私有暂存文件（不在宿主内存拼整包）
             let stagePath = inner
                 .sessionTempDir
                 .join(format!("stage-{}.tmp", Uuid::new_v4().simple()));
-            self.serializeWorkerToFile(&handle, &mut inner, &stagePath, cancel)
-                .await?;
+            self.serializeWorkerToFile(
+                &handle,
+                &mut inner,
+                &stagePath,
+                targetFormat.as_deref(),
+                cancel,
+            )
+            .await?;
 
             // 安全写回工作区（租约校验 → 原件备份 → WriteQueue(Write) CAS + 流式原子替换）
             let snapshotPath = inner
@@ -2720,10 +2764,12 @@ impl DocSessionManager {
         handle: &Arc<SessionHandle>,
         inner: &mut SessionInner,
         stagePath: &Path,
+        targetFormat: Option<&str>,
         cancel: Option<&CancellationToken>,
     ) -> Result<u64, DocError> {
         for attempt in 0..2 {
             let pathForWrite = stagePath.to_path_buf();
+            let targetFmtOwned = targetFormat.map(str::to_owned);
             let cancelTok = cancel.cloned();
             let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
             let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
@@ -2737,14 +2783,14 @@ impl DocSessionManager {
                     }
                 };
                 let mut writer = BufWriter::with_capacity(256 * 1024, file);
-                let res = worker.serializeToWriter(&mut writer, cancelTok.as_ref()).and_then(
-                    |total| {
+                let res = worker
+                    .serializeToWriter(&mut writer, targetFmtOwned.as_deref(), cancelTok.as_ref())
+                    .and_then(|total| {
                         writer.flush().map_err(|_| {
                             WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败"))
                         })?;
                         Ok(total)
-                    },
-                );
+                    });
                 (worker, res)
             })
             .await
@@ -2840,6 +2886,24 @@ fn cleanupStaleSessionTemps(tempRoot: &Path) {
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+/// 恒定时间比对加密文档密码（空密码按 `""` 处理）。
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+fn constantTimePasswordMatches(expected: Option<&str>, provided: Option<&str>) -> bool {
+    let a = expected.unwrap_or("").as_bytes();
+    let b = provided.unwrap_or("").as_bytes();
+    let maxLen = a.len().max(b.len());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..maxLen {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= ba ^ bb;
+    }
+    diff == 0
 }
 
 #[cfg(all(
