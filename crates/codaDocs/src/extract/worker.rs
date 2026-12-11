@@ -6,7 +6,10 @@
 
 use crate::{
     error::DocError,
-    extract::pdfProbe::{maxPdfDoiTextBytes, maxPdfProbeInputBytes, maxPdfTextLayerOutputBytes, workerOps},
+    extract::pdfProbe::{
+        maxPdfDoiTextBytes, maxPdfProbeInputBytes, maxPdfRasterOutputBytes,
+        maxPdfTextLayerOutputBytes, rasterizePdfPagesInWorker, workerOps,
+    },
     format::{
         DocFormat, locateZipCentralDir, maxInputBytes, maxZipEntryUncompressedBytes,
         maxZipTotalUncompressedBytes, oleMagic, readLe16, readLe32,
@@ -48,6 +51,7 @@ pub(crate) enum WorkerOp {
     PdfInspect = 1,
     PdfTextLayer = 2,
     PdfDoiProbe = 3,
+    PdfRasterize = 4,
 }
 
 impl WorkerOp {
@@ -57,6 +61,7 @@ impl WorkerOp {
             1 => Self::PdfInspect,
             2 => Self::PdfTextLayer,
             3 => Self::PdfDoiProbe,
+            4 => Self::PdfRasterize,
             _ => return None,
         })
     }
@@ -64,7 +69,9 @@ impl WorkerOp {
     fn maxInputBytes(self) -> usize {
         match self {
             Self::ExtractMarkdown => maxInputBytes,
-            Self::PdfInspect | Self::PdfTextLayer | Self::PdfDoiProbe => maxPdfProbeInputBytes,
+            Self::PdfInspect | Self::PdfTextLayer | Self::PdfDoiProbe | Self::PdfRasterize => {
+                maxPdfProbeInputBytes
+            }
         }
     }
 
@@ -74,11 +81,12 @@ impl WorkerOp {
             Self::PdfInspect => 4 * 1024 * 1024,
             Self::PdfTextLayer => maxPdfTextLayerOutputBytes + 4096,
             Self::PdfDoiProbe => maxPdfDoiTextBytes + 4096,
+            Self::PdfRasterize => maxPdfRasterOutputBytes + 4096,
         }
     }
 
     fn requiresNonEmptyName(self) -> bool {
-        matches!(self, Self::ExtractMarkdown)
+        matches!(self, Self::ExtractMarkdown | Self::PdfRasterize)
     }
 }
 
@@ -522,6 +530,7 @@ fn executeWorkerStdin() -> Result<Vec<u8>, DocError> {
             workerOps::extractPdfTextLayerInWorker(&bytes, hint)
         }
         WorkerOp::PdfDoiProbe => workerOps::probePdfDoiTextInWorker(&bytes),
+        WorkerOp::PdfRasterize => rasterizePdfPagesInWorker(bytes, &name),
     })) {
         Ok(res) => res,
         Err(_) => Err(DocError::docFailedCoded(

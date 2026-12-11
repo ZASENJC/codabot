@@ -21,8 +21,8 @@ pub mod sessionWorker;
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
 pub use sessionWorker::{
-    SessionWorkerClient, WorkerCallError, WorkerOpenOutput, WorkerPatchOutput,
-    WorkerReadAssetOutput, WorkerReplayOp, tryRunDocSessionWorker,
+    SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerOpenOutput, WorkerPatchOutput,
+    WorkerReadAssetOutput, WorkerRenderTileOutput, WorkerReplayOp, tryRunDocSessionWorker,
 };
 
 #[cfg(not(all(

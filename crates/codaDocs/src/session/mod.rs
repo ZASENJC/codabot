@@ -13,8 +13,9 @@ use serde_json::Value;
 pub use backup::{BackupOutcome, backupFileName, ensureOriginalBackupFromFile, isProjectWorkspace};
 pub use events::{DocEvent, DocEventBus, EventOrigin};
 pub use manager::{
-    DocSessionManager, OpenAttachmentInput, OpenWorkspaceInput, PatchSessionInput,
-    SaveSessionInput, defaultTileSize, maxResidentWorkers, maxTotalWorkerHeapBytes,
+    DocSessionManager, OpenAttachmentInput, OpenReadOnlyPathInput, OpenWorkspaceInput,
+    PatchSessionInput, RenderTileInput, SaveSessionInput, SearchSessionInput, defaultTileSize,
+    maxResidentWorkers, maxTotalWorkerHeapBytes,
 };
 pub use opLog::{CommittedOp, DocOp, DocOpLog, OpLogEntry, OpOrigin};
 pub use safeWrite::DocSaveMode;
@@ -30,6 +31,10 @@ pub enum DocSource {
     WorkspaceAttachment {
         workspaceId: String,
         attachmentId: String,
+    },
+    SciencePaper {
+        directory: String,
+        slug: String,
     },
 }
 
@@ -138,6 +143,16 @@ pub struct DocCloseResult {
 #[derive(Debug, Clone)]
 pub struct DocAssetResult {
     pub contentType: String,
+    pub bytes: Vec<u8>,
+}
+
+/// `GET /api/docs/tile` 返回负载。
+#[derive(Debug, Clone)]
+pub struct DocTileResult {
+    pub width: u32,
+    pub height: u32,
+    pub contentType: String,
+    pub revision: String,
     pub bytes: Vec<u8>,
 }
 

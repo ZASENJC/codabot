@@ -41,5 +41,5 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }
-coda-docs = { path = "../codaDocs", features = ["desktopWorker"] }
+coda-docs = { path = "../codaDocs", features = ["desktopWorker", "pdf"] }
 tokio = { version = "1", features = ["io-std", "signal"] }

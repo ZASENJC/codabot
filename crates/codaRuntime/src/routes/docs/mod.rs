@@ -232,6 +232,7 @@ pub(super) async fn handle(
                                 relPath: relPath.to_owned(),
                                 readOnly: false,
                                 readOnlyReason: None,
+                                password: None,
                             },
                             None,
                         )
@@ -244,6 +245,11 @@ pub(super) async fn handle(
                     attachmentId,
                 } => openWorkspaceAttachment(control, &manager, ownerKey, &workspaceId, &attachmentId)
                     .await,
+                DocSource::SciencePaper { .. } => Err(docFail(DocError::new(
+                    400,
+                    "UNSUPPORTED",
+                    "科研论文 PDF 会话将在下一步路由接线启用",
+                ))),
             }
         }
         Op::Close => {
@@ -483,6 +489,7 @@ async fn openWorkspaceAttachment(
                 attachmentKey: format!("{}:{}", workspaceId.trim(), attachmentId.trim()),
                 fileName,
                 bytes,
+                password: None,
             },
             None,
         )

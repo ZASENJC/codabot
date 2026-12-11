@@ -17,6 +17,8 @@ pub mod extract;
 pub mod format;
 #[cfg(feature = "ooxml")]
 pub mod ooxml;
+#[cfg(feature = "pdf")]
+pub mod pdf;
 #[cfg(feature = "render")]
 pub mod render;
 pub mod sandbox;

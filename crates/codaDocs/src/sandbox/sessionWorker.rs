@@ -55,6 +55,17 @@ pub enum WorkerReplayOp {
     SetDocProps(DocPropsPatch),
 }
 
+/// 打开会话时的扩展参数（密码仅保存在内存，不落盘、不记日志）。
+#[derive(Debug, Clone, Default)]
+pub struct WorkerOpenOptions {
+    pub hintName: Option<String>,
+    pub readOnly: bool,
+    pub readOnlyReason: Option<String>,
+    pub password: Option<String>,
+    pub fontCachePath: Option<String>,
+    pub revision: Option<String>,
+}
+
 /// 宿主发往会话子进程的请求帧头。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -68,6 +79,12 @@ enum WorkerRequest {
         readOnly: bool,
         #[serde(default)]
         readOnlyReason: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        fontCachePath: Option<String>,
+        #[serde(default)]
+        revision: Option<String>,
     },
     /// 将底层数据源切换到新路径（例如首次编辑切到会话快照，或保存后切到新快照），可选重置并重放操作日志。
     RebindSource {
@@ -86,6 +103,37 @@ enum WorkerRequest {
     ReadAsset {
         reqId: u64,
         assetId: String,
+    },
+    RenderTile {
+        reqId: u64,
+        page: u32,
+        zoom: f32,
+        dpr: u8,
+        tileX: u32,
+        tileY: u32,
+        #[serde(default)]
+        preview: bool,
+        #[serde(default)]
+        format: Option<String>,
+    },
+    RenderPagePng {
+        reqId: u64,
+        page: u32,
+        dpi: f32,
+        maxEdgePx: u32,
+    },
+    Search {
+        reqId: u64,
+        query: String,
+        #[serde(default)]
+        regex: bool,
+        #[serde(default)]
+        caseSensitive: bool,
+        #[serde(default)]
+        maxHits: usize,
+    },
+    Inspect {
+        reqId: u64,
     },
     Patch {
         reqId: u64,
@@ -114,6 +162,10 @@ impl WorkerRequest {
             | Self::RebindSource { reqId, .. }
             | Self::ReadRange { reqId, .. }
             | Self::ReadAsset { reqId, .. }
+            | Self::RenderTile { reqId, .. }
+            | Self::RenderPagePng { reqId, .. }
+            | Self::Search { reqId, .. }
+            | Self::Inspect { reqId }
             | Self::Patch { reqId, .. }
             | Self::Replay { reqId, .. }
             | Self::Serialize { reqId }
@@ -163,8 +215,22 @@ pub struct WorkerOpenOutput {
     pub readOnlyReason: Option<String>,
     pub roundtripBlockers: Vec<String>,
     pub partCount: usize,
+    #[serde(default)]
+    pub pageCount: Option<u32>,
+    #[serde(default)]
+    pub encrypted: bool,
     pub docProps: DocProps,
     pub heapBytes: u64,
+}
+
+/// `RenderTile` / `RenderPagePng` 返回给宿主的光栅图二进制及元数据。
+#[derive(Debug, Clone)]
+pub struct WorkerRenderTileOutput {
+    pub width: u32,
+    pub height: u32,
+    pub contentType: String,
+    pub revision: String,
+    pub bytes: Vec<u8>,
 }
 
 /// `Patch` / `Replay` 返回给宿主的更新摘要。
@@ -335,6 +401,8 @@ struct ActiveDocState {
     docProps: DocProps,
     roundtripBlockers: Vec<String>,
     sizeBytes: u64,
+    #[cfg(feature = "pdf")]
+    pdfSession: Option<crate::pdf::PdfSession>,
 }
 
 fn runSessionWorkerLoop() {
@@ -457,10 +525,22 @@ fn handleWorkerRequest(
             hintName,
             readOnly,
             readOnlyReason,
+            password,
+            fontCachePath,
+            revision,
             ..
         } => {
-            let (newState, output) =
-                openDocumentState(Path::new(&filePath), hintName, readOnly, readOnlyReason)?;
+            let (newState, output) = openDocumentState(
+                Path::new(&filePath),
+                WorkerOpenOptions {
+                    hintName,
+                    readOnly,
+                    readOnlyReason,
+                    password,
+                    fontCachePath,
+                    revision,
+                },
+            )?;
             *state = Some(newState);
             let val = serde_json::to_value(&output)
                 .map_err(|_| DocError::bad("序列化文档打开结果失败"))?;
@@ -487,9 +567,9 @@ fn handleWorkerRequest(
         }
         WorkerRequest::ReadRange { range, .. } => {
             let doc = state
-                .as_ref()
+                .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
-            let val = buildReadRangeValue(doc, &range);
+            let val = buildReadRangeValue(doc, &range)?;
             Ok((val, Vec::new()))
         }
         WorkerRequest::ReadAsset { assetId, .. } => {
@@ -504,6 +584,63 @@ fn handleWorkerRequest(
                 }),
                 bytes,
             ))
+        }
+        WorkerRequest::RenderTile {
+            reqId,
+            page,
+            zoom,
+            dpr,
+            tileX,
+            tileY,
+            preview,
+            format,
+        } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            renderTileFromState(
+                doc,
+                page,
+                zoom,
+                dpr,
+                tileX,
+                tileY,
+                preview,
+                format.as_deref(),
+                reqId,
+                cancelledReqId,
+            )
+        }
+        WorkerRequest::RenderPagePng {
+            reqId,
+            page,
+            dpi,
+            maxEdgePx,
+        } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            renderPagePngFromState(doc, page, dpi, maxEdgePx, reqId, cancelledReqId)
+        }
+        WorkerRequest::Search {
+            query,
+            regex,
+            caseSensitive,
+            maxHits,
+            ..
+        } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let val = searchDocumentInState(doc, &query, regex, caseSensitive, maxHits)?;
+            Ok((val, Vec::new()))
+        }
+        WorkerRequest::Inspect { .. } => {
+            let doc = state
+                .as_mut()
+                .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
+            let val = inspectDocumentInState(doc);
+            Ok((val, Vec::new()))
         }
         WorkerRequest::Patch { ops, .. } => {
             let doc = state
@@ -574,10 +711,14 @@ fn handleWorkerRequest(
 
 fn openDocumentState(
     path: &Path,
-    hintName: Option<String>,
-    forceReadOnly: bool,
-    forceReadOnlyReason: Option<String>,
+    opts: WorkerOpenOptions,
 ) -> Result<(ActiveDocState, WorkerOpenOutput), DocError> {
+    let hintName = opts.hintName;
+    let forceReadOnly = opts.readOnly;
+    let forceReadOnlyReason = opts.readOnlyReason;
+    let password = opts.password.unwrap_or_default();
+    let fontCachePath = opts.fontCachePath;
+    let revision = opts.revision.unwrap_or_else(|| "rev:0".to_owned());
     let meta = std::fs::metadata(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             DocError::notFound("文档不存在或已被移除")
@@ -643,6 +784,8 @@ fn openDocumentState(
             docProps: DocProps::default(),
             roundtripBlockers: Vec::new(),
             sizeBytes,
+            #[cfg(feature = "pdf")]
+            pdfSession: None,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -656,6 +799,8 @@ fn openDocumentState(
             readOnlyReason: reason,
             roundtripBlockers: Vec::new(),
             partCount: cfbf.rootStreams.len(),
+            pageCount: None,
+            encrypted: false,
             docProps: DocProps::default(),
             heapBytes: currentWorkerHeapBytes() as u64,
         };
@@ -733,6 +878,8 @@ fn openDocumentState(
             docProps: docProps.clone(),
             roundtripBlockers: Vec::new(),
             sizeBytes,
+            #[cfg(feature = "pdf")]
+            pdfSession: None,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -746,6 +893,8 @@ fn openDocumentState(
             readOnlyReason,
             roundtripBlockers: Vec::new(),
             partCount,
+            pageCount: None,
+            encrypted: false,
             docProps,
             heapBytes: currentWorkerHeapBytes() as u64,
         };
@@ -761,37 +910,106 @@ fn openDocumentState(
                 "PDF 文件头无效，文档内容可能已损坏",
             ));
         }
-        let reason = forceReadOnlyReason.or_else(|| Some("PDF 原生编辑将在后续阶段开放".to_owned()));
-        let state = ActiveDocState {
-            filePath: path.to_path_buf(),
-            hintName,
-            formatTag: "pdf".to_owned(),
-            kind: "pdf".to_owned(),
-            readOnly: true,
-            readOnlyReason: reason.clone(),
-            package: None,
-            contentTypes: None,
-            plan: PatchPlan::default(),
-            docProps: DocProps::default(),
-            roundtripBlockers: Vec::new(),
-            sizeBytes,
-        };
-        let out = WorkerOpenOutput {
-            format: "pdf".to_owned(),
-            kind: "pdf".to_owned(),
-            sizeBytes,
-            tileSize: defaultTileSize,
-            canPreview: true,
-            canEditInPlace: false,
-            canExport: Vec::new(),
-            canSearch: false,
-            readOnlyReason: reason,
-            roundtripBlockers: Vec::new(),
-            partCount: 0,
-            docProps: DocProps::default(),
-            heapBytes: currentWorkerHeapBytes() as u64,
-        };
-        return Ok((state, out));
+        let reason = forceReadOnlyReason.or_else(|| Some("PDF 原生编辑将在 D4 阶段开放".to_owned()));
+        #[cfg(feature = "pdf")]
+        {
+            let rawBytes = std::fs::read(path).map_err(|_| DocError::bad("读取 PDF 文件失败"))?;
+            let fontCache = fontCachePath.as_deref().map(Path::new);
+            let pdfSession = crate::pdf::PdfSession::openBytes(
+                Arc::new(rawBytes),
+                &password,
+                revision,
+                defaultTileSize,
+                fontCache,
+            )?;
+            let pageCount = pdfSession.pageCount();
+            let encrypted = pdfSession.isEncrypted();
+            let info = pdfSession.docInfo();
+            let docProps = DocProps {
+                title: info.title,
+                creator: info.author,
+                subject: info.subject,
+                keywords: info.keywords,
+                description: None,
+                lastModifiedBy: None,
+                created: None,
+                modified: None,
+                application: info.producer.or(info.creator),
+                company: None,
+                pages: Some(pageCount),
+                words: None,
+                slides: None,
+            };
+            let state = ActiveDocState {
+                filePath: path.to_path_buf(),
+                hintName,
+                formatTag: "pdf".to_owned(),
+                kind: "pdf".to_owned(),
+                readOnly: true,
+                readOnlyReason: reason.clone(),
+                package: None,
+                contentTypes: None,
+                plan: PatchPlan::default(),
+                docProps: docProps.clone(),
+                roundtripBlockers: Vec::new(),
+                sizeBytes,
+                pdfSession: Some(pdfSession),
+            };
+            let out = WorkerOpenOutput {
+                format: "pdf".to_owned(),
+                kind: "pdf".to_owned(),
+                sizeBytes,
+                tileSize: defaultTileSize,
+                canPreview: true,
+                canEditInPlace: false,
+                canExport: Vec::new(),
+                canSearch: true,
+                readOnlyReason: reason,
+                roundtripBlockers: Vec::new(),
+                partCount: 0,
+                pageCount: Some(pageCount),
+                encrypted,
+                docProps,
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            return Ok((state, out));
+        }
+        #[cfg(not(feature = "pdf"))]
+        {
+            let _ = (&password, &fontCachePath, &revision);
+            let state = ActiveDocState {
+                filePath: path.to_path_buf(),
+                hintName,
+                formatTag: "pdf".to_owned(),
+                kind: "pdf".to_owned(),
+                readOnly: true,
+                readOnlyReason: reason.clone(),
+                package: None,
+                contentTypes: None,
+                plan: PatchPlan::default(),
+                docProps: DocProps::default(),
+                roundtripBlockers: Vec::new(),
+                sizeBytes,
+            };
+            let out = WorkerOpenOutput {
+                format: "pdf".to_owned(),
+                kind: "pdf".to_owned(),
+                sizeBytes,
+                tileSize: defaultTileSize,
+                canPreview: false,
+                canEditInPlace: false,
+                canExport: Vec::new(),
+                canSearch: false,
+                readOnlyReason: reason,
+                roundtripBlockers: Vec::new(),
+                partCount: 0,
+                pageCount: None,
+                encrypted: false,
+                docProps: DocProps::default(),
+                heapBytes: currentWorkerHeapBytes() as u64,
+            };
+            return Ok((state, out));
+        }
     }
 
     // 4. 其它纯文本类表格/富文本格式（csv / rtf）
@@ -810,6 +1028,8 @@ fn openDocumentState(
             docProps: DocProps::default(),
             roundtripBlockers: Vec::new(),
             sizeBytes,
+            #[cfg(feature = "pdf")]
+            pdfSession: None,
         };
         let out = WorkerOpenOutput {
             format: formatTag,
@@ -823,6 +1043,8 @@ fn openDocumentState(
             readOnlyReason: reason,
             roundtripBlockers: Vec::new(),
             partCount: 0,
+            pageCount: None,
+            encrypted: false,
             docProps: DocProps::default(),
             heapBytes: currentWorkerHeapBytes() as u64,
         };
@@ -920,9 +1142,15 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
     Ok(affected)
 }
 
-fn buildReadRangeValue(doc: &ActiveDocState, range: &Value) -> Value {
+fn buildReadRangeValue(doc: &mut ActiveDocState, range: &Value) -> Result<Value, DocError> {
+    #[cfg(feature = "pdf")]
+    if let Some(ref mut pdf) = doc.pdfSession {
+        return pdf.readRange(range);
+    }
+
     let section = range
         .get("section")
+        .or_else(|| range.get("kind"))
         .and_then(Value::as_str)
         .unwrap_or("docProps");
     let parts: Vec<Value> = if section == "parts" || section == "summary" {
@@ -947,7 +1175,7 @@ fn buildReadRangeValue(doc: &ActiveDocState, range: &Value) -> Value {
         Vec::new()
     };
 
-    json!({
+    Ok(json!({
         "kind": doc.kind,
         "format": doc.formatTag,
         "section": section,
@@ -956,6 +1184,112 @@ fn buildReadRangeValue(doc: &ActiveDocState, range: &Value) -> Value {
         "modifiedParts": doc.plan.modifiedCount(),
         "parts": parts,
         "hintName": doc.hintName,
+        "roundtripBlockers": doc.roundtripBlockers,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn renderTileFromState(
+    doc: &mut ActiveDocState,
+    page: u32,
+    zoom: f32,
+    dpr: u8,
+    tileX: u32,
+    tileY: u32,
+    preview: bool,
+    format: Option<&str>,
+    reqId: u64,
+    cancelledReqId: &Arc<AtomicU64>,
+) -> Result<(Value, Vec<u8>), DocError> {
+    #[cfg(feature = "pdf")]
+    if let Some(ref mut pdf) = doc.pdfSession {
+        let cancelFlag = AtomicBool::new(cancelledReqId.load(Ordering::Acquire) == reqId);
+        let fmt = format.and_then(crate::render::TileFormat::parse);
+        let tile = pdf.renderTile(page, zoom, dpr, tileX, tileY, preview, fmt, &cancelFlag)?;
+        return Ok((
+            json!({
+                "width": tile.width,
+                "height": tile.height,
+                "contentType": tile.contentType,
+                "revision": tile.revision,
+            }),
+            tile.bytes,
+        ));
+    }
+    let _ = (doc, page, zoom, dpr, tileX, tileY, preview, format, reqId, cancelledReqId);
+    Err(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "当前文档格式不支持 Tile 渲染",
+    ))
+}
+
+fn renderPagePngFromState(
+    doc: &mut ActiveDocState,
+    page: u32,
+    dpi: f32,
+    maxEdgePx: u32,
+    reqId: u64,
+    cancelledReqId: &Arc<AtomicU64>,
+) -> Result<(Value, Vec<u8>), DocError> {
+    #[cfg(feature = "pdf")]
+    if let Some(ref mut pdf) = doc.pdfSession {
+        let cancelFlag = AtomicBool::new(cancelledReqId.load(Ordering::Acquire) == reqId);
+        let (width, height, pngBytes) = pdf.renderPagePng(page, dpi, maxEdgePx, &cancelFlag)?;
+        return Ok((
+            json!({
+                "width": width,
+                "height": height,
+                "contentType": "image/png",
+                "revision": "",
+            }),
+            pngBytes,
+        ));
+    }
+    let _ = (doc, page, dpi, maxEdgePx, reqId, cancelledReqId);
+    Err(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "当前文档格式不支持页面光栅图渲染",
+    ))
+}
+
+fn searchDocumentInState(
+    doc: &mut ActiveDocState,
+    query: &str,
+    regex: bool,
+    caseSensitive: bool,
+    maxHits: usize,
+) -> Result<Value, DocError> {
+    #[cfg(feature = "pdf")]
+    if let Some(ref mut pdf) = doc.pdfSession {
+        let res = pdf.search(&crate::pdf::PdfSearchOptions {
+            query: query.to_owned(),
+            regex,
+            caseSensitive,
+            maxHits: if maxHits == 0 { 200 } else { maxHits },
+        })?;
+        return serde_json::to_value(res).map_err(|_| DocError::bad("序列化搜索结果失败"));
+    }
+    let _ = (doc, query, regex, caseSensitive, maxHits);
+    Err(DocError::new(
+        400,
+        "UNSUPPORTED",
+        "当前文档格式暂不支持全文检索",
+    ))
+}
+
+fn inspectDocumentInState(doc: &mut ActiveDocState) -> Value {
+    #[cfg(feature = "pdf")]
+    if let Some(ref mut pdf) = doc.pdfSession {
+        return pdf.inspectSummary();
+    }
+    json!({
+        "kind": doc.kind,
+        "format": doc.formatTag,
+        "sizeBytes": doc.sizeBytes,
+        "docProps": doc.docProps,
+        "partCount": doc.package.as_ref().map_or(0, |p| p.entries().len()),
         "roundtripBlockers": doc.roundtripBlockers,
     })
 }
@@ -1409,9 +1743,7 @@ impl SessionWorkerClient {
     pub fn open(
         &mut self,
         filePath: &Path,
-        hintName: Option<String>,
-        readOnly: bool,
-        readOnlyReason: Option<String>,
+        opts: WorkerOpenOptions,
         cancel: Option<&CancellationToken>,
     ) -> Result<WorkerOpenOutput, WorkerCallError> {
         let reqId = self.allocReqId();
@@ -1419,15 +1751,124 @@ impl SessionWorkerClient {
             WorkerRequest::Open {
                 reqId,
                 filePath: filePath.to_string_lossy().into_owned(),
-                hintName,
-                readOnly,
-                readOnlyReason,
+                hintName: opts.hintName,
+                readOnly: opts.readOnly,
+                readOnlyReason: opts.readOnlyReason,
+                password: opts.password,
+                fontCachePath: opts.fontCachePath,
+                revision: opts.revision,
             },
             cancel,
             |_| Ok(()),
         )?;
         serde_json::from_value(data)
             .map_err(|_| WorkerCallError::Doc(DocError::bad("解析文档打开结果失败")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn renderTile(
+        &mut self,
+        page: u32,
+        zoom: f32,
+        dpr: u8,
+        tileX: u32,
+        tileY: u32,
+        preview: bool,
+        format: Option<String>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerRenderTileOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, bytes) = self.executeRequest(
+            WorkerRequest::RenderTile {
+                reqId,
+                page,
+                zoom,
+                dpr,
+                tileX,
+                tileY,
+                preview,
+                format,
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        let width = data.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = data.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let contentType = data
+            .get("contentType")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let revision = data
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        Ok(WorkerRenderTileOutput {
+            width,
+            height,
+            contentType,
+            revision,
+            bytes,
+        })
+    }
+
+    pub fn renderPagePng(
+        &mut self,
+        page: u32,
+        dpi: f32,
+        maxEdgePx: u32,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<WorkerRenderTileOutput, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, bytes) = self.executeRequest(
+            WorkerRequest::RenderPagePng {
+                reqId,
+                page,
+                dpi,
+                maxEdgePx,
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        let width = data.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = data.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        Ok(WorkerRenderTileOutput {
+            width,
+            height,
+            contentType: "image/png".to_owned(),
+            revision: String::new(),
+            bytes,
+        })
+    }
+
+    pub fn search(
+        &mut self,
+        query: &str,
+        regex: bool,
+        caseSensitive: bool,
+        maxHits: usize,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(
+            WorkerRequest::Search {
+                reqId,
+                query: query.to_owned(),
+                regex,
+                caseSensitive,
+                maxHits,
+            },
+            cancel,
+            |_| Ok(()),
+        )?;
+        Ok(data)
+    }
+
+    pub fn inspect(&mut self, cancel: Option<&CancellationToken>) -> Result<Value, WorkerCallError> {
+        let reqId = self.allocReqId();
+        let (data, _) = self.executeRequest(WorkerRequest::Inspect { reqId }, cancel, |_| Ok(()))?;
+        Ok(data)
     }
 
     pub fn rebindSource(

@@ -18,8 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 pub use crate::format::maxInputBytes;
 pub use pdfProbe::{
-    PdfBookmark, PdfInspection, extractPdfTextLayer, extractPdfTextLayerBlocking, inspectPdf,
-    inspectPdfBlocking, maxPdfProbeInputBytes, probePdfDoiText, probePdfDoiTextBlocking,
+    PdfBookmark, PdfInspection, PdfRasterizeOptions, RasterizedPdfPage, extractPdfTextLayer,
+    extractPdfTextLayerBlocking, inspectPdf, inspectPdfBlocking, maxPdfProbeInputBytes,
+    probePdfDoiText, probePdfDoiTextBlocking, rasterizePdfPages, rasterizePdfPagesBlocking,
 };
 
 #[cfg(all(

@@ -4,6 +4,30 @@ use crate::error::DocError;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+/// 单个批量 PDF 光栅化输出上限（48 MiB，用于 8 页 2048px PNG 批处理）。
+pub const maxPdfRasterOutputBytes: usize = 48 * 1024 * 1024;
+
+/// 批量栅格化 PDF 页面参数（经抽取子进程隔离执行）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfRasterizeOptions {
+    pub startPage: u32,
+    pub endPage: u32,
+    pub dpi: f32,
+    pub maxEdgePx: u32,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// 单页光栅化 PNG 结果。
+#[derive(Debug, Clone)]
+pub struct RasterizedPdfPage {
+    pub page: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pngBytes: Vec<u8>,
+}
+
 /// Science PDF 探测允许的最大单文件大小（150 MiB，对齐 `coda-science`）。
 pub const maxPdfProbeInputBytes: usize = 150 * 1024 * 1024;
 /// 逐页文本层抽取的最大输出上限（16 MiB）。
@@ -416,4 +440,162 @@ pub fn probePdfDoiTextBlocking(pdfBytes: Vec<u8>) -> Result<Option<String>, DocE
 )))]
 pub fn probePdfDoiTextBlocking(_pdfBytes: Vec<u8>) -> Result<Option<String>, DocError> {
     Ok(None)
+}
+
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+pub(crate) fn rasterizePdfPagesInWorker(
+    pdfBytes: Vec<u8>,
+    optsJson: &str,
+) -> Result<Vec<u8>, DocError> {
+    validatePdfHeader(&pdfBytes)?;
+    let opts: PdfRasterizeOptions =
+        serde_json::from_str(optsJson).map_err(|_| DocError::bad("PDF 栅格化参数无效"))?;
+    #[cfg(feature = "pdf")]
+    {
+        use crate::pdf::{HayroPdfBackend, PdfBackend};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let mut backend = HayroPdfBackend::openBytes(Arc::new(pdfBytes), &opts.password, None)?;
+        let total = backend.pageCount();
+        if total == 0 {
+            return Err(DocError::bad("PDF 文档页数为 0"));
+        }
+        let start = opts.startPage.clamp(1, total);
+        let end = opts.endPage.clamp(start, (start + 15).min(total));
+        let cancelFlag = AtomicBool::new(false);
+        let mut encoded = Vec::new();
+        let pageTotal = end - start + 1;
+        encoded.extend_from_slice(&pageTotal.to_le_bytes());
+
+        for pageNum in start..=end {
+            let (w, h, png) =
+                backend.renderPagePng(pageNum, opts.dpi, opts.maxEdgePx, &cancelFlag)?;
+            encoded.extend_from_slice(&pageNum.to_le_bytes());
+            encoded.extend_from_slice(&w.to_le_bytes());
+            encoded.extend_from_slice(&h.to_le_bytes());
+            encoded.extend_from_slice(&(png.len() as u32).to_le_bytes());
+            encoded.extend_from_slice(&png);
+            if encoded.len() > maxPdfRasterOutputBytes {
+                return Err(DocError::tooLarge("PDF 批量栅格化输出超过 48 MiB 安全上限"));
+            }
+        }
+        Ok(encoded)
+    }
+    #[cfg(not(feature = "pdf"))]
+    {
+        let _ = opts;
+        Err(DocError::new(
+            400,
+            "UNSUPPORTED",
+            "当前构建未启用原生 PDF 渲染特性",
+        ))
+    }
+}
+
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+fn decodeRasterizedPdfPages(raw: &[u8]) -> Result<Vec<RasterizedPdfPage>, DocError> {
+    if raw.len() < 4 {
+        return Err(DocError::bad("PDF 栅格化输出格式无效"));
+    }
+    let count = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    if count > 64 {
+        return Err(DocError::bad("PDF 栅格化页数超过单批上限"));
+    }
+    let mut pos = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos + 16 > raw.len() {
+            return Err(DocError::bad("PDF 栅格化输出截断"));
+        }
+        let page = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
+        let width = u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]);
+        let height =
+            u32::from_le_bytes([raw[pos + 8], raw[pos + 9], raw[pos + 10], raw[pos + 11]]);
+        let len =
+            u32::from_le_bytes([raw[pos + 12], raw[pos + 13], raw[pos + 14], raw[pos + 15]])
+                as usize;
+        pos += 16;
+        if pos + len > raw.len() {
+            return Err(DocError::bad("PDF 栅格化图像数据截断"));
+        }
+        out.push(RasterizedPdfPage {
+            page,
+            width,
+            height,
+            pngBytes: raw[pos..pos + len].to_vec(),
+        });
+        pos += len;
+    }
+    Ok(out)
+}
+
+/// 在受限隔离抽取子进程中批量将 PDF 指定页区间栅格化为 PNG（零外部 CLI 依赖，跨三端可用）。
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+pub async fn rasterizePdfPages(
+    pdfBytes: Vec<u8>,
+    opts: PdfRasterizeOptions,
+    cancel: Option<&CancellationToken>,
+) -> Result<Vec<RasterizedPdfPage>, DocError> {
+    validatePdfHeader(&pdfBytes)?;
+    let optsJson = serde_json::to_string(&opts).map_err(|_| DocError::bad("序列化栅格化参数失败"))?;
+    let raw = super::worker::runWorkerOpAsync(
+        super::worker::WorkerOp::PdfRasterize,
+        0,
+        &optsJson,
+        pdfBytes,
+        cancel,
+    )
+    .await?;
+    decodeRasterizedPdfPages(&raw)
+}
+
+#[cfg(not(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+)))]
+pub async fn rasterizePdfPages(
+    _pdfBytes: Vec<u8>,
+    _opts: PdfRasterizeOptions,
+    _cancel: Option<&CancellationToken>,
+) -> Result<Vec<RasterizedPdfPage>, DocError> {
+    Err(DocError::forbidden("当前平台不支持原生 PDF 页面栅格化"))
+}
+
+#[cfg(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+pub fn rasterizePdfPagesBlocking(
+    pdfBytes: Vec<u8>,
+    opts: PdfRasterizeOptions,
+) -> Result<Vec<RasterizedPdfPage>, DocError> {
+    validatePdfHeader(&pdfBytes)?;
+    let optsJson = serde_json::to_string(&opts).map_err(|_| DocError::bad("序列化栅格化参数失败"))?;
+    let raw = super::worker::runWorkerOpBlocking(
+        super::worker::WorkerOp::PdfRasterize,
+        0,
+        &optsJson,
+        pdfBytes,
+    )?;
+    decodeRasterizedPdfPages(&raw)
+}
+
+#[cfg(not(all(
+    feature = "desktopWorker",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+)))]
+pub fn rasterizePdfPagesBlocking(
+    _pdfBytes: Vec<u8>,
+    _opts: PdfRasterizeOptions,
+) -> Result<Vec<RasterizedPdfPage>, DocError> {
+    Err(DocError::forbidden("当前平台不支持原生 PDF 页面栅格化"))
 }

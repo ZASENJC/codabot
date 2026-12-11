@@ -12,7 +12,7 @@ use crate::{
     ooxml::DocProps,
     session::{
         DocAssetResult, DocCapabilities, DocCloseResult, DocMeta, DocOpenResult, DocPatchResult,
-        DocSaveMode, DocSaveResult,
+        DocSaveMode, DocSaveResult, DocTileResult,
         events::{DocEvent, DocEventBus},
         opLog::{CommittedOp, DocOp, DocOpLog, OpOrigin},
         safeWrite::{
@@ -26,7 +26,7 @@ use crate::{
     feature = "desktopWorker",
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
-use crate::sandbox::{SessionWorkerClient, WorkerCallError, WorkerReplayOp};
+use crate::sandbox::{SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerReplayOp};
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,6 +57,7 @@ pub struct OpenWorkspaceInput {
     pub relPath: String,
     pub readOnly: bool,
     pub readOnlyReason: Option<String>,
+    pub password: Option<String>,
 }
 
 /// 打开协作空间只读附件会话的参数。
@@ -66,6 +67,43 @@ pub struct OpenAttachmentInput {
     pub attachmentKey: String,
     pub fileName: String,
     pub bytes: Vec<u8>,
+    pub password: Option<String>,
+}
+
+/// 以只读方式打开指定本机文件（如 Science 外部 Zotero PDF）的参数。
+#[derive(Debug, Clone)]
+pub struct OpenReadOnlyPathInput {
+    pub ownerKey: String,
+    pub sourceKey: String,
+    pub filePath: PathBuf,
+    pub fileName: String,
+    pub readOnlyReason: Option<String>,
+    pub password: Option<String>,
+}
+
+/// `GET /api/docs/tile` 渲染参数。
+#[derive(Debug, Clone)]
+pub struct RenderTileInput {
+    pub ownerKey: String,
+    pub sessionId: String,
+    pub page: u32,
+    pub zoom: f32,
+    pub dpr: u8,
+    pub tileX: u32,
+    pub tileY: u32,
+    pub preview: bool,
+    pub format: Option<String>,
+}
+
+/// `POST /api/docs/search` 检索参数。
+#[derive(Debug, Clone)]
+pub struct SearchSessionInput {
+    pub ownerKey: String,
+    pub sessionId: String,
+    pub query: String,
+    pub regex: bool,
+    pub caseSensitive: bool,
+    pub maxHits: usize,
 }
 
 /// 提交编辑操作的参数。
@@ -102,6 +140,11 @@ enum BackingSource {
         attachmentKey: String,
         fileName: String,
         tempFilePath: PathBuf,
+    },
+    ReadOnlyPath {
+        sourceKey: String,
+        fileName: String,
+        canonicalPath: PathBuf,
     },
 }
 
@@ -171,7 +214,10 @@ struct SessionInner {
     sessionVersion: u64,
     capabilities: DocCapabilities,
     partCount: usize,
+    pageCount: Option<u32>,
     docProps: DocProps,
+    /// 仅保存于内存（绝不落盘或记日志），用于加密 PDF 会话挂起/崩溃恢复时重开。
+    password: Option<String>,
     opLog: DocOpLog,
     /// 记录上次导致子进程崩溃的操作指纹，同一操作连续两次崩溃则丢弃。
     lastCrashOpFingerprint: Option<String>,
@@ -190,6 +236,7 @@ impl SessionInner {
             match &self.source {
                 BackingSource::WorkspaceFile { canonicalPath, .. } => canonicalPath.as_path(),
                 BackingSource::ReadOnlyAttachment { tempFilePath, .. } => tempFilePath.as_path(),
+                BackingSource::ReadOnlyPath { canonicalPath, .. } => canonicalPath.as_path(),
             }
         }
     }
@@ -200,7 +247,8 @@ impl SessionInner {
                 .file_name()
                 .and_then(|s| s.to_str())
                 .map(str::to_owned),
-            BackingSource::ReadOnlyAttachment { fileName, .. } => Some(fileName.clone()),
+            BackingSource::ReadOnlyAttachment { fileName, .. }
+            | BackingSource::ReadOnlyPath { fileName, .. } => Some(fileName.clone()),
         }
     }
 
@@ -219,6 +267,10 @@ impl SessionInner {
                     .or_else(|| Some("当前会话以只读模式打开".to_owned()));
             }
         }
+        let mut meta = DocMeta::fromDocProps(&self.docProps, self.partCount);
+        if self.pageCount.is_some() {
+            meta.pageCount = self.pageCount;
+        }
         DocOpenResult {
             sessionId: self.sessionId.clone(),
             format: self.format.clone(),
@@ -228,7 +280,7 @@ impl SessionInner {
             sizeBytes: self.sizeBytes,
             tileSize: self.tileSize,
             capabilities,
-            meta: DocMeta::fromDocProps(&self.docProps, self.partCount),
+            meta,
             docProps: self.docProps.clone(),
             dirty: self.opLog.isDirty(),
             canUndo: self.opLog.canUndo(),
@@ -541,12 +593,27 @@ impl DocSessionManager {
                 .map(str::to_owned);
             let openPath = canonicalPath.clone();
             let cancelToken = cancel.cloned();
+            let password = input.password.clone();
+            let fontCache = Some(self.dataDir.join("fontIndex.json").to_string_lossy().into_owned());
+            let baseRev = format!("sha256:{sha256}");
+            let revForWorker = Some(baseRev.clone());
 
             // 工作区文件底层子进程以文件固有能力打开，单调用方只读约束由宿主按 ownerKey 严格执行
             let (worker, opened) = tokio::task::spawn_blocking(move || {
                 let mut worker = SessionWorkerClient::spawn()?;
                 let out = worker
-                    .open(&openPath, hintName, false, None, cancelToken.as_ref())
+                    .open(
+                        &openPath,
+                        WorkerOpenOptions {
+                            hintName,
+                            readOnly: false,
+                            readOnlyReason: None,
+                            password,
+                            fontCachePath: fontCache,
+                            revision: revForWorker,
+                        },
+                        cancelToken.as_ref(),
+                    )
                     .map_err(WorkerCallError::intoDocError)?;
                 Ok::<_, DocError>((worker, out))
             })
@@ -581,13 +648,15 @@ impl DocSessionManager {
                 kind: opened.kind,
                 tileSize: opened.tileSize,
                 sizeBytes: opened.sizeBytes,
-                baseRevision: format!("sha256:{sha256}"),
+                baseRevision: baseRev,
                 lastDiskSize: diskSize,
                 lastDiskModifiedMs: diskMtime,
                 sessionVersion: 0,
                 capabilities,
                 partCount: opened.partCount,
+                pageCount: opened.pageCount,
                 docProps: opened.docProps,
+                password: input.password,
                 opLog: DocOpLog::new(),
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
@@ -720,6 +789,10 @@ impl DocSessionManager {
             let pathForWrite = tempFilePath.clone();
             let hintName = Some(input.fileName.clone());
             let cancelToken = cancel.cloned();
+            let password = input.password.clone();
+            let fontCache = Some(self.dataDir.join("fontIndex.json").to_string_lossy().into_owned());
+            let baseRev = format!("sha256:{digest}");
+            let revForWorker = Some(baseRev.clone());
 
             let (worker, opened) = tokio::task::spawn_blocking(move || {
                 std::fs::create_dir_all(&dirForWrite)
@@ -730,9 +803,14 @@ impl DocSessionManager {
                 let out = worker
                     .open(
                         &pathForWrite,
-                        hintName,
-                        true,
-                        Some("协作空间附件会话为只读模式".to_owned()),
+                        WorkerOpenOptions {
+                            hintName,
+                            readOnly: true,
+                            readOnlyReason: Some("协作空间附件会话为只读模式".to_owned()),
+                            password,
+                            fontCachePath: fontCache,
+                            revision: revForWorker,
+                        },
                         cancelToken.as_ref(),
                     )
                     .map_err(|err| {
@@ -771,13 +849,15 @@ impl DocSessionManager {
                 kind: opened.kind,
                 tileSize: opened.tileSize,
                 sizeBytes: byteLen,
-                baseRevision: format!("sha256:{digest}"),
+                baseRevision: baseRev,
                 lastDiskSize: byteLen,
                 lastDiskModifiedMs: 0,
                 sessionVersion: 0,
                 capabilities,
                 partCount: opened.partCount,
+                pageCount: opened.pageCount,
                 docProps: opened.docProps,
+                password: input.password,
                 opLog: DocOpLog::new(),
                 lastCrashOpFingerprint: None,
                 worker: Some(worker),
@@ -852,6 +932,243 @@ impl DocSessionManager {
         }
     }
 
+    /// 以只读方式打开指定本机文件（如 Science 外部 Zotero PDF，按 `sourceKey` 复用会话）。
+    pub async fn openReadOnlyPath(
+        &self,
+        input: OpenReadOnlyPathInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocOpenResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let roReason = input
+                .readOnlyReason
+                .clone()
+                .or_else(|| Some("外部文档会话为只读模式".to_owned()));
+            let existing = {
+                let reg = self.registry.lock();
+                if let Some(id) = reg.byAttachmentKey.get(&input.sourceKey)
+                    && let Some(handle) = reg.byId.get(id).cloned()
+                {
+                    let mut meta = handle.meta.lock();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey.clone()).or_default();
+                        entry.recordOpen(true, roReason.clone());
+                        let ownerSnapshot = entry.clone();
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((handle, ownerSnapshot))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((handle, ownerSnapshot)) = existing {
+                let inner = handle.inner.lock().await;
+                return Ok(inner.toOpenResultFor(Some(&ownerSnapshot)));
+            }
+
+            let rawPath = input.filePath.clone();
+            let (canonicalPath, digest, byteLen, mtimeMs) =
+                tokio::task::spawn_blocking(move || -> Result<_, DocError> {
+                    let canon = coda_core::path::canonicalizePath(&rawPath).unwrap_or(rawPath);
+                    let meta = std::fs::metadata(&canon)
+                        .map_err(|_| DocError::notFound("目标文档不存在或无法访问"))?;
+                    if !meta.is_file() {
+                        return Err(DocError::bad("目标路径不是普通文件"));
+                    }
+                    let mut file =
+                        File::open(&canon).map_err(|_| DocError::bad("无法打开目标文档文件"))?;
+                    let mut hasher = Sha256::new();
+                    let mut buf = [0u8; 64 * 1024];
+                    loop {
+                        use std::io::Read as _;
+                        let n = file
+                            .read(&mut buf)
+                            .map_err(|_| DocError::bad("读取文档内容失败"))?;
+                        if n == 0 {
+                            break;
+                        }
+                        hasher.update(&buf[..n]);
+                    }
+                    let hash = hasher.finalize();
+                    let mut hex = String::with_capacity(64);
+                    const hexChars: &[u8; 16] = b"0123456789abcdef";
+                    for b in hash {
+                        hex.push(hexChars[(b >> 4) as usize] as char);
+                        hex.push(hexChars[(b & 0x0f) as usize] as char);
+                    }
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    Ok((canon, hex, meta.len(), mtime))
+                })
+                .await
+                .map_err(|_| DocError::unavailable())??;
+
+            self.enforceWorkerBudget(None).await;
+
+            let sessionId = format!("ds_{}", Uuid::new_v4().simple());
+            let sessionTempDir = self.tempRoot.join(&sessionId);
+            let openPath = canonicalPath.clone();
+            let hintName = Some(input.fileName.clone());
+            let cancelToken = cancel.cloned();
+            let password = input.password.clone();
+            let fontCache = Some(
+                self.dataDir
+                    .join("fontIndex.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            let baseRev = format!("sha256:{digest}");
+            let revForWorker = Some(baseRev.clone());
+            let roForWorker = roReason.clone();
+
+            let (worker, opened) = tokio::task::spawn_blocking(move || {
+                let mut worker = SessionWorkerClient::spawn()?;
+                let out = worker
+                    .open(
+                        &openPath,
+                        WorkerOpenOptions {
+                            hintName,
+                            readOnly: true,
+                            readOnlyReason: roForWorker,
+                            password,
+                            fontCachePath: fontCache,
+                            revision: revForWorker,
+                        },
+                        cancelToken.as_ref(),
+                    )
+                    .map_err(WorkerCallError::intoDocError)?;
+                Ok::<_, DocError>((worker, out))
+            })
+            .await
+            .map_err(|_| DocError::unavailable())??;
+
+            let heapBytes = opened.heapBytes;
+            let capabilities = DocCapabilities {
+                canPreview: opened.canPreview,
+                canEditInPlace: false,
+                canExport: opened.canExport,
+                canSearch: opened.canSearch,
+                readOnlyReason: opened.readOnlyReason.or_else(|| roReason.clone()),
+                roundtripBlockers: opened.roundtripBlockers,
+            };
+
+            let mut ownerState = OwnerRefState::default();
+            ownerState.recordOpen(true, roReason.clone());
+
+            let inner = SessionInner {
+                sessionId: sessionId.clone(),
+                sessionTempDir,
+                source: BackingSource::ReadOnlyPath {
+                    sourceKey: input.sourceKey.clone(),
+                    fileName: input.fileName,
+                    canonicalPath,
+                },
+                snapshotPath: None,
+                format: opened.format,
+                kind: opened.kind,
+                tileSize: opened.tileSize,
+                sizeBytes: byteLen,
+                baseRevision: baseRev,
+                lastDiskSize: byteLen,
+                lastDiskModifiedMs: mtimeMs,
+                sessionVersion: 0,
+                capabilities,
+                partCount: opened.partCount,
+                pageCount: opened.pageCount,
+                docProps: opened.docProps,
+                password: input.password,
+                opLog: DocOpLog::new(),
+                lastCrashOpFingerprint: None,
+                worker: Some(worker),
+            };
+            let openResult = inner.toOpenResultFor(Some(&ownerState));
+
+            let mut owners = HashMap::new();
+            owners.insert(input.ownerKey.clone(), ownerState);
+            let handle = Arc::new(SessionHandle {
+                sessionId: sessionId.clone(),
+                meta: SyncMutex::new(SessionMetaState {
+                    owners,
+                    totalRefs: 1,
+                    lastUsedAt: Instant::now(),
+                    lastHeapBytes: heapBytes,
+                    hasResidentWorker: true,
+                    dirty: false,
+                    canonicalWorkspacePath: None,
+                    workspaceRoot: None,
+                    relPath: None,
+                }),
+                inner: AsyncMutex::new(inner),
+            });
+
+            let raceWinner = {
+                let mut reg = self.registry.lock();
+                if let Some(winnerId) = reg.byAttachmentKey.get(&input.sourceKey).cloned()
+                    && let Some(winnerHandle) = reg.byId.get(&winnerId).cloned()
+                {
+                    let mut meta = winnerHandle.meta.lock();
+                    if meta.totalRefs > 0 {
+                        let entry = meta.owners.entry(input.ownerKey).or_default();
+                        entry.recordOpen(true, roReason);
+                        let ownerSnapshot = entry.clone();
+                        meta.totalRefs += 1;
+                        meta.lastUsedAt = Instant::now();
+                        drop(meta);
+                        Some((winnerHandle, ownerSnapshot))
+                    } else {
+                        reg.byAttachmentKey
+                            .insert(input.sourceKey, sessionId.clone());
+                        reg.byId.insert(sessionId, Arc::clone(&handle));
+                        None
+                    }
+                } else {
+                    reg.byAttachmentKey
+                        .insert(input.sourceKey, sessionId.clone());
+                    reg.byId.insert(sessionId, Arc::clone(&handle));
+                    None
+                }
+            };
+
+            if let Some((winner, ownerSnapshot)) = raceWinner {
+                if let Some(extraWorker) = handle.inner.lock().await.takeWorker() {
+                    let _ = tokio::task::spawn_blocking(move || extraWorker.shutdown()).await;
+                }
+                let res = winner
+                    .inner
+                    .lock()
+                    .await
+                    .toOpenResultFor(Some(&ownerSnapshot));
+                return Ok(res);
+            }
+
+            Ok(openResult)
+        }
+    }
+
     /// 释放会话引用；若为最后一个引用且存在未保存改动且 `force == false`，返回 `409 UNSAVED_CHANGES`。
     pub async fn closeSession(
         &self,
@@ -906,7 +1223,11 @@ impl DocSessionManager {
                             reg.byCanonicalPath.remove(canonicalPath);
                         }
                     }
-                    BackingSource::ReadOnlyAttachment { attachmentKey, .. } => {
+                    BackingSource::ReadOnlyAttachment { attachmentKey, .. }
+                    | BackingSource::ReadOnlyPath {
+                        sourceKey: attachmentKey,
+                        ..
+                    } => {
                         if reg
                             .byAttachmentKey
                             .get(attachmentKey)
@@ -1091,6 +1412,338 @@ impl DocSessionManager {
                             contentType: asset.contentType,
                             bytes: asset.bytes,
                         });
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 渲染指定页面 Tile 或 0.5× 整页低清预览（二进制直出）。
+    pub async fn renderTile(
+        &self,
+        input: RenderTileInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocTileResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+            let fallbackRev = inner.baseRevision.clone();
+
+            for attempt in 0..2 {
+                let page = input.page;
+                let zoom = input.zoom;
+                let dpr = input.dpr;
+                let tileX = input.tileX;
+                let tileY = input.tileY;
+                let preview = input.preview;
+                let format = input.format.clone();
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.renderTile(
+                        page,
+                        zoom,
+                        dpr,
+                        tileX,
+                        tileY,
+                        preview,
+                        format,
+                        cancelTok.as_ref(),
+                    );
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(tile) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(DocTileResult {
+                            width: tile.width,
+                            height: tile.height,
+                            contentType: tile.contentType,
+                            revision: if tile.revision.is_empty() {
+                                fallbackRev
+                            } else {
+                                tile.revision
+                            },
+                            bytes: tile.bytes,
+                        });
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 渲染单页完整 PNG（供 Agent `docRender` 等多模态审阅场景调用）。
+    pub async fn renderPagePng(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        page: u32,
+        dpi: f32,
+        maxEdgePx: u32,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<DocTileResult, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, page, dpi, maxEdgePx, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+            let fallbackRev = inner.baseRevision.clone();
+
+            for attempt in 0..2 {
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.renderPagePng(page, dpi, maxEdgePx, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(tile) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(DocTileResult {
+                            width: tile.width,
+                            height: tile.height,
+                            contentType: tile.contentType,
+                            revision: fallbackRev,
+                            bytes: tile.bytes,
+                        });
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 文档内全文 / 正则检索（对应 `POST /api/docs/search`）。
+    pub async fn searchSession(
+        &self,
+        input: SearchSessionInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (input, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(&input.ownerKey, &input.sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let query = input.query.clone();
+                let regex = input.regex;
+                let caseSensitive = input.caseSensitive;
+                let maxHits = input.maxHits;
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res =
+                        worker.search(&query, regex, caseSensitive, maxHits, cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(val) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(val);
+                    }
+                    Err(WorkerCallError::Doc(err)) => {
+                        return Err(self
+                            .finishWorkerDocError(&handle, &mut inner, workerBack, err)
+                            .await);
+                    }
+                    Err(WorkerCallError::Crashed { oom, detail }) => {
+                        drop(workerBack);
+                        handle.meta.lock().hasResidentWorker = false;
+                        handle.meta.lock().lastHeapBytes = 0;
+                        if oom || attempt == 1 {
+                            self.events.emit(DocEvent::WorkerLost {
+                                sessionId: inner.sessionId.clone(),
+                                reason: detail.clone(),
+                            });
+                            return Err(WorkerCallError::Crashed { oom, detail }.intoDocError());
+                        }
+                        self.recoverCrashedWorker(&handle, &mut inner, &detail, cancel)
+                            .await?;
+                    }
+                }
+            }
+            Err(DocError::unavailableRetry(1000))
+        }
+    }
+
+    /// 读取结构化文档检查摘要（供 Agent `docInspect` 使用）。
+    pub async fn inspectSession(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, DocError> {
+        #[cfg(not(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        )))]
+        {
+            let _ = (ownerKey, sessionId, cancel);
+            Err(DocError::new(
+                400,
+                "UNSUPPORTED_PLATFORM",
+                "当前平台不支持原生文档会话",
+            ))
+        }
+
+        #[cfg(all(
+            feature = "desktopWorker",
+            any(target_os = "windows", target_os = "linux", target_os = "macos")
+        ))]
+        {
+            let handle = self.requireOwnedSession(ownerKey, sessionId)?;
+            handle.touch();
+            let mut inner = handle.inner.lock().await;
+            self.ensureWorkerResident(&handle, &mut inner, cancel)
+                .await?;
+
+            for attempt in 0..2 {
+                let cancelTok = cancel.cloned();
+                let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
+                let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
+                    let res = worker.inspect(cancelTok.as_ref());
+                    (worker, res)
+                })
+                .await
+                .map_err(|_| DocError::unavailable())?;
+
+                match callRes {
+                    Ok(val) => {
+                        let heap = workerBack.lastHeapBytes();
+                        inner.worker = Some(workerBack);
+                        handle.meta.lock().lastHeapBytes = heap;
+                        return Ok(val);
                     }
                     Err(WorkerCallError::Doc(err)) => {
                         return Err(self
@@ -1310,10 +1963,9 @@ impl DocSessionManager {
                     relPath,
                     canonicalPath,
                 } => (workspaceRoot.clone(), relPath.clone(), canonicalPath.clone()),
-                BackingSource::ReadOnlyAttachment { .. } => {
-                    return Err(DocError::forbidden(
-                        "协作空间附件会话为只读，不支持直接保存",
-                    ));
+                BackingSource::ReadOnlyAttachment { .. }
+                | BackingSource::ReadOnlyPath { .. } => {
+                    return Err(DocError::forbidden("当前只读文档会话不支持直接保存"));
                 }
             };
 
@@ -1763,13 +2415,27 @@ impl DocSessionManager {
         let hintName = inner.hintFileName();
         let ro = inner.isReadOnly();
         let roReason = inner.capabilities.readOnlyReason.clone();
+        let password = inner.password.clone();
+        let fontCache = Some(self.dataDir.join("fontIndex.json").to_string_lossy().into_owned());
+        let rev = Some(inner.baseRevision.clone());
         let replayOps = toWorkerOps(&inner.opLog.activeOps());
         let cancelTok = cancel.cloned();
 
         let (worker, docProps, heapBytes) = tokio::task::spawn_blocking(move || {
             let mut worker = SessionWorkerClient::spawn()?;
             let opened = worker
-                .open(&activePath, hintName, ro, roReason, cancelTok.as_ref())
+                .open(
+                    &activePath,
+                    WorkerOpenOptions {
+                        hintName,
+                        readOnly: ro,
+                        readOnlyReason: roReason,
+                        password,
+                        fontCachePath: fontCache,
+                        revision: rev,
+                    },
+                    cancelTok.as_ref(),
+                )
                 .map_err(WorkerCallError::intoDocError)?;
             let mut props = opened.docProps;
             let mut heap = opened.heapBytes;
