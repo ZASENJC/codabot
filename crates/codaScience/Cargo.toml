@@ -12,6 +12,7 @@ bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["credentials", "storage"] }
+coda-docs = { path = "../codaDocs", default-features = false, features = ["read"] }
 crc32fast = "1"
 dunce = "1"
 encoding_rs = "0.8"
@@ -39,8 +40,6 @@ url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
-anydoc = "0.2.5"
 coda-core = { path = "../codaCore", features = ["supervisor"] }
-lopdf = "0.45"
-pdf-inspector = "1.27"
+coda-docs = { path = "../codaDocs", features = ["desktopWorker"] }
 tokio = { version = "1", features = ["io-std", "signal"] }

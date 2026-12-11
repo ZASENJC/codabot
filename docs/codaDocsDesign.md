@@ -1,6 +1,6 @@
 # Coda 通用原生文档引擎（`codaDocs`）立项与架构总纲
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：依赖边界改为「纯 Rust + 许可白名单依赖 + 接口隔离」；测试、样本与基准放仓库外；分期按「读 → 看 → 改 → 生成」重排为 D0a–D5；v1 只交付桌面三端，移动端后续适配），尚未开始实施。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
+> 状态（2026-12-11）：D0a 读取修复已落地 `dev`（`crates/codaDocs`、`files.read`、`workspaceAttachmentRead`、Science 进程内解析迁移至子进程；待仓库外验证与三端实机验收），D0b–D5 推进中。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
 > 权威边界：全仓硬性红线服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 跨语言契约、锁与原生工具规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；产品系列归属与独立 App 构建档边界服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---

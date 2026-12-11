@@ -633,37 +633,24 @@ fn workToCandidate(work: OpenalexWork) -> Option<PaperCandidate> {
     })
 }
 
-/// 从本地 PDF 前 3 页内嵌文本中提取 DOI（用于拖入 PDF 自动补全 OpenAlex / Crossref 题录）。
+/// 从本地 PDF 元数据与前 3 页内嵌文本中提取 DOI（经 `coda-docs` 隔离抽取子进程执行）。
 pub fn extractDoiFromPdfBytes(pdfBytes: &[u8]) -> Option<String> {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Ok(pages) = pdf_inspector::extract_pages_markdown_mem(pdfBytes, Some(&[0, 1, 2])) {
-                let combined: String = pages
-                    .pages
-                    .into_iter()
-                    .map(|p| p.markdown)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Some(doi) = findDoiInText(&combined) {
-                    return Some(doi);
-                }
-            }
-            if let Ok(doc) = lopdf::Document::load_mem(pdfBytes) {
-                let pageNums: Vec<u32> = doc.get_pages().keys().copied().take(3).collect();
-                if let Ok(text) = doc.extract_text(&pageNums) {
-                    return findDoiInText(&text);
-                }
-            }
-            None
-        }));
-        attempt.ok().flatten()
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pdfBytes;
-        None
-    }
+    coda_docs::extract::probePdfDoiTextBlocking(pdfBytes.to_vec())
+        .ok()
+        .flatten()
+        .and_then(|text| findDoiInText(&text))
+}
+
+/// 异步版：在隔离抽取子进程中提取 PDF 元数据与前 3 页文本线索并解析 DOI（支持取消）。
+pub async fn extractDoiFromPdfBytesAsync(
+    pdfBytes: &[u8],
+    cancel: &CancellationToken,
+) -> Option<String> {
+    coda_docs::extract::probePdfDoiText(pdfBytes.to_vec(), Some(cancel))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|text| findDoiInText(&text))
 }
 
 pub fn findDoiInText(text: &str) -> Option<String> {

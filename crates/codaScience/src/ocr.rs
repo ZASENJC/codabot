@@ -9,7 +9,7 @@ use crate::{
         PaperCandidate,
         biorxiv::lookupEuropePmcByDoi,
         normalizeDoi,
-        openalex::{extractDoiFromPdfBytes, lookupByDoi},
+        openalex::{extractDoiFromPdfBytesAsync, lookupByDoi},
         pubmed::fetchEuropePmcFullTextMarkdown,
         sanitizeHttpsUrl,
     },
@@ -200,125 +200,55 @@ pub struct PaperImportServices<'a> {
     pub progress: Option<OcrProgressCallback>,
 }
 
-pub fn inspectPdfBytes(pdfBytes: &[u8]) -> ScienceResult<PdfInspection> {
-    if pdfBytes.is_empty() || pdfBytes.len() > maxPdfFileBytes {
-        return Err(ScienceError::tooLarge("PDF 文件大小无效或超过 150 MiB 上限"));
-    }
-    if !pdfBytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
-        return Err(ScienceError::bad("输入文件不是有效的 PDF 文档"));
-    }
-    let pdfSha256 = sha256Hex(pdfBytes);
-
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ScienceResult<PdfInspection> {
-            let doc = lopdf::Document::load_mem(pdfBytes)
-                .map_err(|err| ScienceError::bad(format!("无法读取 PDF 结构：{err}")))?;
-            let pageCount = u32::try_from(doc.get_pages().len()).unwrap_or(0);
-            if pageCount == 0 {
-                return Err(ScienceError::bad("PDF 文档页数为 0"));
-            }
-            let bookmarks = doc
-                .get_toc()
-                .map(|toc| {
-                    toc.toc
-                        .into_iter()
-                        .map(|t| PdfBookmark {
-                            level: t.level,
-                            title: t.title,
-                            page: t.page,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let (isScanned, pagesNeedingOcr) = match pdf_inspector::classify_pdf_mem(pdfBytes) {
-                Ok(cls) => {
-                    let scanned = !cls.pages_needing_ocr.is_empty()
-                        && cls.pages_needing_ocr.len() * 2 >= cls.page_count as usize;
-                    let pages = cls.pages_needing_ocr.into_iter().map(|p| p + 1).collect();
-                    (scanned, pages)
-                }
-                Err(_) => (false, Vec::new()),
-            };
-
-            Ok(PdfInspection {
-                pageCount,
-                pdfSha256,
-                isScanned,
-                pagesNeedingOcr,
-                bookmarks,
+fn convertPdfInspection(raw: coda_docs::extract::PdfInspection) -> PdfInspection {
+    PdfInspection {
+        pageCount: raw.pageCount,
+        pdfSha256: raw.pdfSha256,
+        isScanned: raw.isScanned,
+        pagesNeedingOcr: raw.pagesNeedingOcr,
+        bookmarks: raw
+            .bookmarks
+            .into_iter()
+            .map(|b| PdfBookmark {
+                level: b.level,
+                title: b.title,
+                page: b.page,
             })
-        }));
-        match attempt {
-            Ok(res) => res,
-            Err(_) => Err(ScienceError::bad("PDF 解析过程遇到损坏对象")),
-        }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pdfSha256;
-        Err(ScienceError::forbidden("当前平台不支持原生 PDF 解析"))
+            .collect(),
     }
 }
 
-pub fn extractPdfTextLayerMarkdown(pdfBytes: &[u8], titleHint: Option<&str>) -> ScienceResult<String> {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Ok(pagesRes) = pdf_inspector::extract_pages_markdown_mem(pdfBytes, None)
-                && !pagesRes.pages.is_empty()
-            {
-                let mut out = String::new();
-                if let Some(title) = titleHint.map(str::trim).filter(|s| !s.is_empty()) {
-                    out.push_str("# ");
-                    out.push_str(title);
-                    out.push_str("\n\n");
-                }
-                let mut anyText = false;
-                for page in pagesRes.pages {
-                    let pageNum = page.page + 1;
-                    let body = page.markdown.trim();
-                    if !body.is_empty() {
-                        anyText = true;
-                    }
-                    out.push_str(&format!("<!-- page: {pageNum} -->\n\n"));
-                    if !body.is_empty() {
-                        out.push_str(body);
-                        out.push_str("\n\n");
-                    } else {
-                        out.push_str("_(本页无内嵌可选中文本，建议触发多模态视觉 OCR 转写)_\n\n");
-                    }
-                }
-                if anyText {
-                    return Ok(out);
-                }
-            }
-            let md = anydoc::to_markdown_bytes(pdfBytes, anydoc::Format::Pdf)
-                .map_err(|err| ScienceError::bad(format!("PDF 文本层抽取失败：{err}")))?;
-            let mut out = String::new();
-            if let Some(title) = titleHint.map(str::trim).filter(|s| !s.is_empty()) {
-                out.push_str("# ");
-                out.push_str(title);
-                out.push_str("\n\n");
-            }
-            out.push_str("<!-- page: 1 -->\n\n");
-            out.push_str(md.trim());
-            out.push('\n');
-            Ok(out)
-        }));
-        match attempt {
-            Ok(res) => res,
-            Err(_) => Err(ScienceError::bad("PDF 文本层解析遇到异常对象")),
-        }
-    }
+pub fn inspectPdfBytes(pdfBytes: &[u8]) -> ScienceResult<PdfInspection> {
+    let raw = coda_docs::extract::inspectPdfBlocking(pdfBytes.to_vec())?;
+    Ok(convertPdfInspection(raw))
+}
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (pdfBytes, titleHint);
-        Err(ScienceError::forbidden("当前平台不支持原生 PDF 文本抽取"))
-    }
+async fn inspectPdfBytesAsync(
+    pdfBytes: &[u8],
+    cancel: &CancellationToken,
+) -> ScienceResult<PdfInspection> {
+    let raw = coda_docs::extract::inspectPdf(pdfBytes.to_vec(), Some(cancel)).await?;
+    Ok(convertPdfInspection(raw))
+}
+
+pub fn extractPdfTextLayerMarkdown(pdfBytes: &[u8], titleHint: Option<&str>) -> ScienceResult<String> {
+    Ok(coda_docs::extract::extractPdfTextLayerBlocking(
+        pdfBytes.to_vec(),
+        titleHint,
+    )?)
+}
+
+async fn extractPdfTextLayerMarkdownAsync(
+    pdfBytes: &[u8],
+    titleHint: Option<&str>,
+    cancel: &CancellationToken,
+) -> ScienceResult<String> {
+    Ok(coda_docs::extract::extractPdfTextLayer(
+        pdfBytes.to_vec(),
+        titleHint,
+        Some(cancel),
+    )
+    .await?)
 }
 
 fn clampPngToMaxEdge(pngBytes: &[u8]) -> ScienceResult<Vec<u8>> {
@@ -723,10 +653,10 @@ pub async fn importPaperIntoWorkspace(
                 return Err(ScienceError::tooLarge("本地 PDF 超过 150 MiB 上限"));
             }
             let bytes = fs::read(&pdfPath)?;
-            let detectedDoi = doi
-                .as_deref()
-                .and_then(normalizeDoi)
-                .or_else(|| extractDoiFromPdfBytes(&bytes));
+            let detectedDoi = match doi.as_deref().and_then(normalizeDoi) {
+                Some(d) => Some(d),
+                None => extractDoiFromPdfBytesAsync(&bytes, cancel).await,
+            };
 
             let mut cand = if let (Some(d), Some(ob)) = (detectedDoi.as_deref(), outbound)
                 && let Ok(enriched) = lookupByDoi(ob, d, cancel).await
@@ -896,7 +826,7 @@ pub async fn importPaperIntoWorkspace(
     let mut fulltextRelPath: Option<String> = None;
 
     if let Some(bytes) = pdfBytes.as_deref() {
-        let inspection = inspectPdfBytes(bytes)?;
+        let inspection = inspectPdfBytesAsync(bytes, cancel).await?;
         meta.pdfSha256 = Some(inspection.pdfSha256.clone());
         meta.pageCount = Some(inspection.pageCount);
 
@@ -907,7 +837,7 @@ pub async fn importPaperIntoWorkspace(
                 }
             }
             OcrMode::TextLayer => {
-                let md = extractPdfTextLayerMarkdown(bytes, Some(&meta.title))?;
+                let md = extractPdfTextLayerMarkdownAsync(bytes, Some(&meta.title), cancel).await?;
                 let rel = format!("literature/{}/fulltext.md", meta.paperSlug);
                 writeWorkspaceText(&root, clientId, &rel, &md, WriteMode::Atomic, None)?;
                 meta.ocrMode = "textLayer".to_owned();

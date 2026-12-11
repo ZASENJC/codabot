@@ -185,7 +185,7 @@ flowchart TB
 
 | 归属 | 目录 | 说明 |
 | --- | --- | --- |
-| Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime,codaBundler}`、`crates/codaRemoteDesktop`（宿主机桌面远控，仅 `product-bot` 档链接） | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
+| Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaDocs,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime,codaBundler}`、`crates/codaRemoteDesktop`（宿主机桌面远控，仅 `product-bot` 档链接） | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}`、通用文档引擎 `coda-docs` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
 | Coda Bot 本体与扩展 | `packages/{bot,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、自定义工具插件、团队、技能、插件宿主契约（内置工具后端在 `crates/codaRuntime/src/builtinTools/`） |
 | Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包，含 `src/remote/` 远程侧边栏、`src/acp/` 外部 ACP 内核与 `src/cc/` 远程 Claude Code 界面）、`crates/codaHarness`（后端：`harnessSpec`、目录校验、`remote/` 远程 VPS 中枢与 `acp/` 外部 ACP 中枢（`agy` / `dsh`），`assets/dsh/` 内嵌「Coda 模型路由」插件）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/harnessRemote/`（`/api/harness/remote/*`，仅 `harness` feature）、`crates/codaRuntime/src/routes/harnessAcp/`（`/api/harness/acp/*` 共 17 条严格本机路由，仅 `harness` feature）、`routes/harnessGit.rs`（`/api/harness/git/*`）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts` |
@@ -233,7 +233,7 @@ flowchart TB
 | A0–A3 | Coda Harness 外部 ACP 内核接入（`agy`） | 用户拍板 `A-D1`～`A-D10` | 已合入并默认开放（含 `A-D12` 完全访问与按工程目录隔离 `ConnPool`）；macOS 界面点测与 Windows 专项待实机复验（7.12） |
 | DS0–DS4 | Coda Harness 本机 DeepSeek Harness 内核接入 | 用户拍板 Q1–Q8 | DS1–DS3 已合入（支持版本 `0.2.2-rc.5`、`0.2.2-rc.4`）；DS4 macOS / Windows 实机与真实账号模型验收待做（7.14） |
 | N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入，云端 Worker（`news.codabot.app`）已部署上线（APAC D1 + 读副本 + Workflows），多平台安装包 GUI 验收待做；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
-| D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | 立项设计定稿（2026-12-11 审核修订），未开工；首期 D0a 读取修复（7.15） |
+| D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | D0a 读取修复已落地 `dev`（待仓库外验证与三端实机验收）；D0b–D5 推进中（7.15） |
 
 ### 7.1 M1：入口与命名（已完成）
 

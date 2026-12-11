@@ -2336,20 +2336,18 @@ pub fn extractNativeEditableBytesToMarkdown(
     }
 }
 
-/// 供 `coda-science` 内部工具/索引读取真 OLE2 二进制 `.doc`（限制 20 MiB）。
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+/// 供 `coda-science` 内部工具/索引读取真 OLE2 二进制 `.doc`（限制 20 MiB，经 `coda-docs` 隔离抽取子进程执行）。
 pub fn extractOle2DocFallback(bytes: &[u8]) -> ScienceResult<String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err(ScienceError::bad("二进制 .doc 文件超出 20 MB 解析上限"));
     }
-    anydoc::to_markdown_bytes(bytes, anydoc::Format::Doc)
-        .map(|s| normalizeExtractedMarkdown(&s))
-        .map_err(|err| ScienceError::bad(format!("解析二进制 .doc 失败：{err}")))
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-pub fn extractOle2DocFallback(_bytes: &[u8]) -> ScienceResult<String> {
-    Err(ScienceError::bad("当前平台不支持原生二进制 .doc 解析"))
+    coda_docs::extract::extractDocumentTextBlocking(
+        "manuscript.doc",
+        bytes.to_vec(),
+        coda_docs::format::DocFormat::Doc,
+    )
+    .map(|s| normalizeExtractedMarkdown(&s))
+    .map_err(|err| ScienceError::bad(format!("解析二进制 .doc 失败：{}", err.message)))
 }
 
 // ---------------------------------------------------------------------------

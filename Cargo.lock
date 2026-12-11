@@ -1476,13 +1476,13 @@ dependencies = [
 name = "coda-science"
 version = "0.1.0"
 dependencies = [
- "anydoc",
  "async-trait",
  "base64 0.22.1",
  "bytes",
  "chrono",
  "coda-contracts",
  "coda-core",
+ "coda-docs",
  "crc32fast",
  "dunce",
  "encoding_rs",
@@ -1491,9 +1491,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "jsonschema",
- "lopdf",
  "parking_lot",
- "pdf-inspector",
  "quick-xml 0.42.0",
  "regex",
  "reqwest 0.13.5",
