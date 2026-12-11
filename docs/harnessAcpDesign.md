@@ -127,7 +127,8 @@ flowchart TB
 - `api.rs`：HTTP DTO 与事件流帧序列化结构，与 `packages/contracts/src/harnessAcp.ts` 逐字段对齐。
 - `agy.rs`：
   - 探测顺序：`acpSettings.json` 里用户指定的绝对路径 `agyPath` → 系统 `PATH`（补上平台常见安装目录：macOS 常见包管理器路径、Windows 常见用户安装目录），不硬编码特定机器路径。
-  - 启动前执行 `agy --version` 与 `agy acp --help` 校验 ACP 子命令可用性（版本不符或缺失直接返回明确错误码，供前端渲染安装/升级指引）。
+  - 顶栏和建连探测重新定位可执行文件，通过 `agy --version` 与 `agy acp --help` 校验版本和能力。路径和修改时间相同的成功结果复用 15 秒，失败不缓存，无法读取修改时间时每次实测。
+  - 列表按登记目录优先、CLI 上报目录次之的顺序筛选，单次请求复用目录匹配结果。打开已知的 `agy` 会话时在启动工程进程前核对目录。仅向页面返回详情时复制可见历史，后台重连不构造完整详情。
   - 严格按 `C-1` 参数白名单构造参数数组（绝不拼 shell 字符串）；现附 `acp`、工作区连接在 `agy acp --help` 探测支持时附 `--process-per-session`（`control` 连接保持单进程）、可选 `--sandbox` 与经主人确认的 `--dangerously-skip-permissions`（`A-D12`）。
 - `inject.rs`：工具包注入接口（`McpInjector`、`InjectedServer`、`BrowserActivitySink`，`A-D11` / `A-D13` / `A-D14`），由 `coda-runtime` 实现，本 crate 不反向依赖。
 - `protocol.rs`：

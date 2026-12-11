@@ -99,7 +99,6 @@ pub struct AcpPulseSnapshot {
     pub pending: Vec<AcpPulsePendingItem>,
 }
 
-#[derive(Clone)]
 struct SessionState {
     sessionId: String,
     directory: String,
@@ -1220,11 +1219,19 @@ impl AcpHub {
                 }
             }
         }
-        let needProbe = self.meta.lock().probe.is_none();
+        let needProbe = self.vendor.id() == AcpVendorId::Agy || self.meta.lock().probe.is_none();
         if needProbe {
             let settings = self.settings.lock().clone();
             let vendor = self.vendor.clone();
+            let path = vendor.configuredPath(&settings).to_owned();
             let probed = tokio::task::spawn_blocking(move || vendor.probe(&settings)).await;
+            // 配置已切换时丢弃旧路径的探测结果。
+            let current = self.settings.lock();
+            if self.vendor.configuredPath(&current) != path {
+                drop(current);
+                let connected = self.conns.lock().hasAlive();
+                return self.buildStatus(connected);
+            }
             match probed {
                 Ok(Ok(info)) => {
                     let mut meta = self.meta.lock();
@@ -2171,36 +2178,30 @@ impl AcpHub {
             })?;
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
-        let all = parseSessionList(&res);
-        let dirIndex = self.sessionDirs.lock().clone();
-        let hidden = self.hiddenSessions.lock().clone();
-        let stateMap: HashMap<String, (bool, bool, bool, bool)> = self
-            .sessions
-            .lock()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    (v.running, v.background, v.loaded || v.replaying, !v.messages.is_empty()),
-                )
-            })
-            .collect();
-
-        let mut candidates = Vec::new();
-        for item in all {
-            if hidden.contains(&item.sessionId) {
-                continue;
-            }
-            // 同时支持本机 Coda Harness 登记过的会话与同工程目录下由其他入口（如 agy CLI）创建的会话；
-            // 已登记到其他工程的旧会话按登记目录归属，避免重复显示。
-            let belongs = match dirIndex.get(&item.sessionId) {
-                Some(saved) => pathsEqual(saved, &dirStr),
-                None => !item.cwd.is_empty() && pathsEqual(&item.cwd, &dirStr),
-            };
-            if belongs {
-                candidates.push(item);
-            }
+        // 只保留本次列表会用到的条目，重复目录只做一次文件系统规范化。
+        let mut candidates = parseSessionList(&res);
+        {
+            let hidden = self.hiddenSessions.lock();
+            candidates.retain(|item| !hidden.contains(&item.sessionId));
         }
+        let mut belongs = HashMap::new();
+        candidates.retain(|item| {
+            // 已登记的工程优先于 CLI 上报的 cwd。文件系统查询放在锁外。
+            let saved = self.sessionDirs.lock().get(&item.sessionId).cloned();
+            let cwd = saved.as_deref().unwrap_or(&item.cwd);
+            if cwd == dirStr {
+                return true;
+            }
+            if cwd.is_empty() {
+                return false;
+            }
+            if let Some(found) = belongs.get(cwd) {
+                return *found;
+            }
+            let found = pathsEqual(cwd, &dirStr);
+            belongs.insert(cwd.to_owned(), found);
+            found
+        });
         candidates.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
 
         let limit = request.limit.map(|n| n.clamp(1, 200));
@@ -2211,10 +2212,13 @@ impl AcpHub {
         const maxExtraProbes: usize = 8;
 
         for mut item in candidates {
+            let state = self.sessions.lock().get(&item.sessionId).map(|s| {
+                (s.running, s.background, s.loaded || s.replaying, !s.messages.is_empty())
+            });
             if let Some(cap) = limit
                 && matched.len() >= cap
             {
-                let cachedOrKnown = match stateMap.get(&item.sessionId).copied() {
+                let cachedOrKnown = match state {
                     Some((running, background, loadedOrReplaying, hasMessages)) => {
                         if running || background || hasMessages {
                             Some(true)
@@ -2255,7 +2259,7 @@ impl AcpHub {
                     }
                 }
             }
-            let readable = match stateMap.get(&item.sessionId).copied() {
+            let readable = match state {
                 Some((running, background, loadedOrReplaying, hasMessages)) => {
                     item.running = running;
                     item.background = background;
@@ -2463,7 +2467,7 @@ impl AcpHub {
             let replaced = guard
                 .get_mut(&sessionId)
                 .and_then(|existing| existing.toolkitGrant.take());
-            guard.insert(sessionId.clone(), state.clone());
+            guard.insert(sessionId.clone(), state);
             replaced
         };
         drop(createGuard);
@@ -2472,8 +2476,7 @@ impl AcpHub {
         self.applyRememberedMode(&conn, &sessionId).await;
         self.alignPreset(&conn, &sessionId).await;
         self.evictIdleWorkspaceSessions(&dirStr, &sessionId);
-        let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(state);
-        Ok(self.buildSessionDetail(&snapshot))
+        self.buildSessionDetail(&sessionId)
     }
 
     pub async fn openSession(
@@ -2489,40 +2492,40 @@ impl AcpHub {
 
         let loadLock = self.sessionLoadLocks.get(&sessionId);
         let _loadGuard = loadLock.lock().await;
+        // 在启动工程进程之前核对已知归属，目录规范化不占用会话锁。
+        let knownDir = self.sessions.lock().get(&sessionId).map(|s| s.directory.clone());
+        let knownDir = knownDir.or_else(|| self.sessionDirs.lock().get(&sessionId).cloned());
+        let sameDirectory = knownDir.as_ref().is_some_and(|dir| pathsEqual(dir, &dirStr));
+        if self.vendor.id() == AcpVendorId::Agy && knownDir.is_some() && !sameDirectory {
+            return Err(AcpError::bad("ACP_SESSION_INVALID", "该会话不属于当前工程"));
+        }
         let conn = self.ensureWorkspaceConnected(&dirStr).await?;
 
-        // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
-        // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
+        // 复用已载入的会话，不重复注入工具包。只取补时间所需的状态，不预先克隆整段历史。
         let cached = {
-            let mut guard = self.sessions.lock();
-            if let Some(entry) = guard.get_mut(&sessionId) {
+            let mut sessions = self.sessions.lock();
+            sessions.get_mut(&sessionId).and_then(|entry| {
                 entry.lastTouched = Instant::now();
-                Some(entry.clone())
-            } else {
-                None
-            }
+                let ready = entry.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
+                    && (entry.running || (entry.loaded && !entry.replaying && sameDirectory));
+                ready.then(|| {
+                    self.vendor.id() == AcpVendorId::Agy
+                        && !entry.running
+                        && entry.messages.iter().any(|m| m.createdAt == 0)
+                })
+            })
         };
-        if let Some(mut existing) = cached
-            && existing.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
-            && (existing.running
-                || (existing.loaded
-                    && !existing.replaying
-                    && pathsEqual(&existing.directory, &dirStr)))
-        {
-            if self.vendor.id() == AcpVendorId::Agy
-                && !existing.running
-                && existing.messages.iter().any(|m| m.createdAt == 0)
-            {
+        if let Some(needTimes) = cached {
+            if needTimes {
                 let sid = sessionId.clone();
                 if let Ok(turns) = tokio::task::spawn_blocking(move || loadAgyTranscriptTurns(&sid)).await
                     && !turns.is_empty()
-                    && hydrateMessageTimestamps(&mut existing.messages, &turns)
                     && let Some(entry) = self.sessions.lock().get_mut(&sessionId)
                 {
                     hydrateMessageTimestamps(&mut entry.messages, &turns);
                 }
             }
-            return Ok(self.buildSessionDetail(&existing));
+            return self.buildSessionDetail(&sessionId);
         }
 
         let useResume = request
@@ -2530,8 +2533,8 @@ impl AcpHub {
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case("resume"));
         self.unhideSession(&sessionId);
-        self.loadSessionOnConn(&conn, &sessionId, &dirStr, useResume, true)
-            .await
+        self.loadSessionOnConn(&conn, &sessionId, &dirStr, useResume, true).await?;
+        self.buildSessionDetail(&sessionId)
     }
 
     /// 载入或续接会话。读日志的供应商（`dsh`）没有回放：一律 `session/resume`，历史消息读日志投影得到
@@ -2543,7 +2546,7 @@ impl AcpHub {
         dirStr: &str,
         useResume: bool,
         refreshHistory: bool,
-    ) -> Result<AcpSessionDetail, AcpError> {
+    ) -> Result<(), AcpError> {
         // 若后台列表正好在探测同一会话，先等其 `session/close` 收尾，避免通知路由交错。
         self.waitProbeFinished(sessionId).await;
         let fromLog = self.features.historyLog;
@@ -2667,7 +2670,7 @@ impl AcpHub {
             });
         }
 
-        let (mut snapshot, replaced, needAgyTimes) = {
+        let (replaced, needAgyTimes) = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.to_owned())
@@ -2696,7 +2699,7 @@ impl AcpHub {
             if tier.is_some() {
                 entry.tier = tier;
             }
-            (entry.clone(), replaced, needAgyTimes)
+            (replaced, needAgyTimes)
         };
         if needAgyTimes {
             let sid = sessionId.to_owned();
@@ -2711,15 +2714,13 @@ impl AcpHub {
                 if !previousTurns.is_empty() && entry.messages.iter().any(|m| m.createdAt == 0) {
                     hydrateMessageTimestamps(&mut entry.messages, &previousTurns);
                 }
-                snapshot = entry.clone();
             }
         }
         self.revokeGrant(replaced);
         self.applyRememberedMode(conn, sessionId).await;
         self.alignPreset(conn, sessionId).await;
         self.evictIdleWorkspaceSessions(dirStr, sessionId);
-        let snapshot = self.sessions.lock().get(sessionId).cloned().unwrap_or(snapshot);
-        Ok(self.buildSessionDetail(&snapshot))
+        Ok(())
     }
 
     /// 确保目标会话已在所属工程的活跃 `agy acp` 进程中就绪：
@@ -2980,7 +2981,7 @@ impl AcpHub {
             let replaced = guard
                 .get_mut(&newSessionId)
                 .and_then(|existing| existing.toolkitGrant.take());
-            guard.insert(newSessionId.clone(), state.clone());
+            guard.insert(newSessionId.clone(), state);
             replaced
         };
         drop(createGuard);
@@ -2989,8 +2990,7 @@ impl AcpHub {
         self.recordSessionDir(&newSessionId, &directory);
         self.applyRememberedMode(&conn, &newSessionId).await;
         self.evictIdleWorkspaceSessions(&directory, &newSessionId);
-        let snapshot = self.sessions.lock().get(&newSessionId).cloned().unwrap_or(state);
-        Ok(self.buildSessionDetail(&snapshot))
+        self.buildSessionDetail(&newSessionId)
     }
 
     /// 记下主人选定的模式，之后新建与载入的会话都切到它（`A-D12`）。名字像「跳过审批」一类的模式不记，
@@ -3901,22 +3901,26 @@ impl AcpHub {
         }
     }
 
-    fn buildSessionDetail(&self, state: &SessionState) -> AcpSessionDetail {
+    /// 仅在前端需要完整详情时复制一次可见消息，重连和配置同步无需构造详情。
+    fn buildSessionDetail(&self, sessionId: &str) -> Result<AcpSessionDetail, AcpError> {
         let pendingPermissions = self
             .pendingPermissions
             .lock()
             .values()
-            .filter(|p| p.request.sessionId == state.sessionId)
+            .filter(|p| p.request.sessionId == sessionId)
             .map(|p| p.request.clone())
             .collect();
         let pendingElicitations = self
             .pendingElicitations
             .lock()
             .values()
-            .filter(|e| e.request.sessionId == state.sessionId)
+            .filter(|e| e.request.sessionId == sessionId)
             .map(|e| e.request.clone())
             .collect();
-        AcpSessionDetail {
+        let sessions = self.sessions.lock();
+        let state = sessions.get(sessionId)
+            .ok_or_else(|| AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话已关闭"))?;
+        Ok(AcpSessionDetail {
             sessionId: state.sessionId.clone(),
             directory: state.directory.clone(),
             title: state.title.clone(),
@@ -3936,7 +3940,7 @@ impl AcpHub {
             router: self.routerOf(state),
             browserSessionId: state.browserSessionId.clone(),
             live: state.live.snapshot(),
-        }
+        })
     }
 
     fn recordSessionDir(&self, sessionId: &str, directory: &str) {
@@ -4621,7 +4625,9 @@ fn backgroundEvent(sessionId: String, active: bool) -> AcpStreamEvent {
 
 /// 探测失败类的错误码（找不到可执行文件、探测命令失败）：探测重新成功后清掉。
 fn isProbeFailureCode(code: &str) -> bool {
-    code.ends_with("_NOT_FOUND") || code.ends_with("_PROBE_FAILED")
+    code.ends_with("_NOT_FOUND")
+        || code.ends_with("_PROBE_FAILED")
+        || matches!(code, "AGY_ACP_UNSUPPORTED" | "AGY_PATH_INVALID")
 }
 
 /// 删除启动描述里列出的临时文件；已不存在或删除失败都不影响会话。
