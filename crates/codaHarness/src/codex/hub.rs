@@ -28,7 +28,7 @@ use crate::acp::{
         AcpSettingsUpdateRequest, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
         AcpToolCall, AcpUsage,
     },
-    hub::{AcpEventStream, AcpPulsePendingItem, AcpPulseRunningSession, AcpPulseSnapshot},
+    hub::{AcpEventStream, AcpPulsePendingItem, AcpPulseRunningSession, AcpPulseSnapshot, SessionLoadLocks},
     protocol::{AcpConnection, InboundMessage, JsonRpcError},
     vendor::{AcpVendorId, clientName},
 };
@@ -47,6 +47,7 @@ use uuid::Uuid;
 
 const initTimeout: Duration = Duration::from_secs(20);
 const rpcTimeout: Duration = Duration::from_secs(30);
+const probeCacheTtl: Duration = Duration::from_secs(15);
 const usageCacheTtl: Duration = Duration::from_secs(30);
 const streamChannelCapacity: usize = 4096;
 const maxFileAttachmentBytes: u64 = 512 * 1024;
@@ -128,7 +129,6 @@ impl Default for CodexMeta {
     }
 }
 
-#[derive(Clone)]
 struct SessionState {
     sessionId: String,
     /// 真实 Codex 线程 ID；延迟草稿在发出首条消息前为 `None`。
@@ -207,8 +207,10 @@ pub struct CodexHub {
     meta: Mutex<CodexMeta>,
     conns: Mutex<HashMap<(Lane, String), PoolEntry>>,
     connectLock: tokio::sync::Mutex<()>,
+    probeCache: tokio::sync::Mutex<Option<(Instant, CodexProbe)>>,
     connEpoch: AtomicU64,
     sessions: Mutex<HashMap<String, SessionState>>,
+    sessionLoadLocks: SessionLoadLocks,
     /// 真实 Codex `threadId` → 前端持有的 `sessionId`（延迟草稿发出首条后建立映射）。
     threadToSession: Mutex<HashMap<String, String>>,
     hiddenSessions: Mutex<HashSet<String>>,
@@ -231,8 +233,10 @@ impl CodexHub {
             meta: Mutex::new(CodexMeta::default()),
             conns: Mutex::new(HashMap::new()),
             connectLock: tokio::sync::Mutex::new(()),
+            probeCache: tokio::sync::Mutex::new(None),
             connEpoch: AtomicU64::new(0),
             sessions: Mutex::new(HashMap::new()),
+            sessionLoadLocks: SessionLoadLocks::default(),
             threadToSession: Mutex::new(HashMap::new()),
             hiddenSessions: Mutex::new(hiddenSessions),
             pendingPermissions: Mutex::new(HashMap::new()),
@@ -396,33 +400,44 @@ impl CodexHub {
     }
 
     async fn probeBinary(&self) -> Result<CodexProbe, AcpError> {
+        // 顶栏探测、多个工程与双通道建连共享一次成功探测。仍重新定位文件，不缓存失败。
+        let mut cache = self.probeCache.lock().await;
         let configured = self.settings.lock().path.clone();
+        let cached = cache
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < probeCacheTtl)
+            .cloned();
         let result = tokio::task::spawn_blocking(move || {
             let binary = resolveCodexBinary(&configured)?;
-            probeCodex(&binary)
+            if let Some((at, probe)) = cached
+                && probe.binary == binary
+            {
+                return Ok((at, probe));
+            }
+            probeCodex(&binary).map(|probe| (Instant::now(), probe))
         })
         .await
         .map_err(|_| AcpError::unavailable("CODEX_PROBE_FAILED", "探测 codex 任务被中断"))?;
 
-        match &result {
-            Ok(probe) => {
-                let mut meta = self.meta.lock();
+        let mut meta = self.meta.lock();
+        match result {
+            Ok((at, probe)) => {
                 meta.binaryPath = Some(probe.binary.clone());
                 meta.binaryVersion = Some(probe.version.clone());
                 meta.lastError = None;
                 meta.lastErrorCode = None;
+                *cache = Some((at, probe.clone()));
+                Ok(probe)
             }
             Err(err) => {
-                let mut meta = self.meta.lock();
-                if err.code == Some("CODEX_NOT_FOUND") || err.code == Some("CODEX_PATH_INVALID") {
-                    meta.binaryPath = None;
-                    meta.binaryVersion = None;
-                }
+                *cache = None;
+                meta.binaryPath = None;
+                meta.binaryVersion = None;
                 meta.lastError = Some(err.message.clone());
                 meta.lastErrorCode = err.code.map(str::to_owned);
+                Err(err)
             }
         }
-        result
     }
 
     async fn refreshCodaCatalog(&self, directory: &str) -> CodexCodaCatalog {
@@ -452,37 +467,21 @@ impl CodexHub {
         let key = directory.map(workspaceKey).unwrap_or_else(|| controlKey.to_owned());
 
         // 原生无目录调用优先复用已有活跃工程连接，避免多起控制进程。
-        if lane == Lane::Native && directory.is_none() {
-            let existing = {
-                let map = self.conns.lock();
-                map.values()
-                    .find(|e| e.lane == Lane::Native && !e.conn.isClosed())
-                    .map(|e| e.conn.clone())
+        let existing = || {
+            let map = self.conns.lock();
+            let entry = if lane == Lane::Native && directory.is_none() {
+                map.values().find(|e| e.lane == Lane::Native && !e.conn.isClosed())
+            } else {
+                map.get(&(lane, key.clone())).filter(|e| !e.conn.isClosed())
             };
-            if let Some(conn) = existing {
-                return Ok((conn, false));
-            }
-        } else if let Some(entry) = self.conns.lock().get(&(lane, key.clone()))
-            && !entry.conn.isClosed()
-        {
-            return Ok((entry.conn.clone(), false));
+            entry.map(|e| e.conn.clone())
+        };
+        if let Some(conn) = existing() {
+            return Ok((conn, false));
         }
-
         let _guard = self.connectLock.lock().await;
-        if lane == Lane::Native && directory.is_none() {
-            let existing = {
-                let map = self.conns.lock();
-                map.values()
-                    .find(|e| e.lane == Lane::Native && !e.conn.isClosed())
-                    .map(|e| e.conn.clone())
-            };
-            if let Some(conn) = existing {
-                return Ok((conn, false));
-            }
-        } else if let Some(entry) = self.conns.lock().get(&(lane, key.clone()))
-            && !entry.conn.isClosed()
-        {
-            return Ok((entry.conn.clone(), false));
+        if let Some(conn) = existing() {
+            return Ok((conn, false));
         }
 
         let epoch = self.connEpoch.load(Ordering::Acquire);
@@ -646,19 +645,27 @@ impl CodexHub {
     }
 
     async fn refreshNativeMetadata(&self, conn: &Arc<AcpConnection>) {
-        // 1. 账号状态（凭据零接触，仅调用官方 account/read）。
-        if let Ok(acc) = conn.request("account/read", json!({}), Some(rpcTimeout)).await {
+        // 三项只读 RPC 互不依赖，共用一次超时窗口；响应按 JSON-RPC ID 分发。
+        let (account, config, models) = tokio::join!(
+            conn.request("account/read", json!({}), Some(rpcTimeout)),
+            conn.request("config/read", json!({}), Some(rpcTimeout)),
+            conn.request("model/list", json!({ "limit": 100 }), Some(rpcTimeout)),
+        );
+        let pool = self.conns.lock();
+        if conn.isClosed() || !pool.values().any(|e| Arc::ptr_eq(&e.conn, conn)) {
+            return;
+        }
+        let mut meta = self.meta.lock();
+        drop(pool);
+        if let Ok(acc) = account {
             let (authed, tier, authMethod) = parseAccountInfo(&acc);
-            let mut meta = self.meta.lock();
             meta.nativeAuthenticated = authed;
             meta.tier = tier;
             meta.authMethod = authMethod;
         }
 
-        // 2. 配置里的默认供应商、已知供应商与默认模型。
-        if let Ok(cfg) = conn.request("config/read", json!({}), Some(rpcTimeout)).await {
+        if let Ok(cfg) = config {
             let config = &cfg["config"];
-            let mut meta = self.meta.lock();
             if let Some(mp) = config["model_provider"]
                 .as_str()
                 .map(str::trim)
@@ -671,13 +678,11 @@ impl CodexHub {
                     format!("Codex · {mp}")
                 };
             }
-            if let Some(defModel) = config["model"]
+            meta.configDefaultModel = config["model"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-            {
-                meta.configDefaultModel = Some(defModel.to_owned());
-            }
+                .map(str::to_owned);
             let mut providers = vec![meta.nativeProviderId.clone(), "openai".to_owned(), "coda".to_owned()];
             if let Some(obj) = config["model_providers"].as_object() {
                 for k in obj.keys() {
@@ -691,16 +696,17 @@ impl CodexHub {
             meta.knownProviders = providers;
         }
 
-        // 3. 原生模型目录（未登录时仍可能返回静态默认目录，是否展示由 nativeAuthenticated 决定）。
-        if let Ok(modelsRes) = conn
-            .request("model/list", json!({ "limit": 100 }), Some(rpcTimeout))
-            .await
-        {
-            let models = parseModelList(&modelsRes);
-            if !models.is_empty() {
-                self.meta.lock().nativeModels = models;
-            }
+        if let Ok(modelsRes) = models {
+            meta.nativeModels = parseModelList(&modelsRes);
         }
+    }
+
+    async fn refreshNative(self: &Arc<Self>, directory: Option<&str>) -> Result<(), AcpError> {
+        let (conn, justCreated) = self.ensureConnectionInner(Lane::Native, directory).await?;
+        if !justCreated {
+            self.refreshNativeMetadata(&conn).await;
+        }
+        Ok(())
     }
 
     pub async fn status(self: &Arc<Self>, probeConnect: bool) -> AcpStatusResponse {
@@ -708,20 +714,12 @@ impl CodexHub {
             let _ = self.probeBinary().await;
             return self.buildStatus(self.hasAnyAlive());
         }
-        let _ = self.refreshCodaCatalog("").await;
-        match self.ensureConnectionInner(Lane::Native, None).await {
-            Ok((conn, justCreated)) => {
-                if !justCreated {
-                    self.refreshNativeMetadata(&conn).await;
-                }
-                let status = self.buildStatus(true);
-                self.broadcast(AcpStreamEvent::Status {
-                    status: status.clone(),
-                });
-                status
-            }
-            Err(_) => self.buildStatus(self.hasAnyAlive()),
+        let (_, native) = tokio::join!(self.refreshCodaCatalog(""), self.refreshNative(None));
+        let status = self.buildStatus(self.hasAnyAlive());
+        if native.is_ok() {
+            self.broadcast(AcpStreamEvent::Status { status: status.clone() });
         }
+        status
     }
 
     pub async fn updateSettings(
@@ -875,9 +873,33 @@ impl CodexHub {
 
         let hidden = self.hiddenSessions.lock().clone();
         let aliases = self.threadToSession.lock().clone();
-        let activeSessions = self.sessions.lock().clone();
-
-        let mut byId: HashMap<String, AcpSessionSummary> = HashMap::new();
+        // 列表只快照当前工程的可读摘要，避免复制其他工程、完整回放、工具输出与图片。
+        let mut byId: HashMap<String, AcpSessionSummary> = self
+            .sessions
+            .lock()
+            .values()
+            .filter(|s| {
+                (s.running || !s.messages.is_empty())
+                    && pathsEqual(&s.directory, &dirStr)
+                    && !hidden.contains(&s.sessionId)
+                    && !s.threadId.as_ref().is_some_and(|id| hidden.contains(id))
+            })
+            .map(|s| {
+                let summary = AcpSessionSummary {
+                    sessionId: s.sessionId.clone(),
+                    cwd: s.directory.clone(),
+                    title: if s.title.is_empty() {
+                        "Codex 会话".to_owned()
+                    } else {
+                        s.title.clone()
+                    },
+                    updatedAt: s.updatedAt.clone(),
+                    running: s.running,
+                    background: false,
+                };
+                (s.sessionId.clone(), summary)
+            })
+            .collect();
         for item in listRes["data"].as_array().into_iter().flatten() {
             let Some(threadId) = item["id"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
@@ -895,12 +917,9 @@ impl CodexHub {
             }
             let preview = item["preview"].as_str().unwrap_or("").trim();
             let name = item["name"].as_str().unwrap_or("").trim();
-            let active = activeSessions.get(&sessionId);
+            let active = byId.get(&sessionId);
             // 过滤无可读内容的空线程（仍在运行或内存已有消息的除外）。
-            let hasContent = !preview.is_empty()
-                || !name.is_empty()
-                || active.is_some_and(|s| s.running || !s.messages.is_empty());
-            if !hasContent {
+            if preview.is_empty() && name.is_empty() && active.is_none() {
                 continue;
             }
             let title = if !name.is_empty() {
@@ -918,6 +937,7 @@ impl CodexHub {
                 .map(unixSecToRfc3339)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| active.map(|s| s.updatedAt.clone()).unwrap_or_default());
+            let running = active.is_some_and(|s| s.running);
             byId.insert(
                 sessionId.clone(),
                 AcpSessionSummary {
@@ -925,40 +945,16 @@ impl CodexHub {
                     cwd: item["cwd"].as_str().unwrap_or(&dirStr).to_owned(),
                     title,
                     updatedAt,
-                    running: active.is_some_and(|s| s.running),
+                    running,
                     background: false,
                 },
             );
         }
 
-        // 合入本运行期内已发出消息但尚未落盘同步的活跃会话。
-        for sess in activeSessions.values() {
-            if !pathsEqual(&sess.directory, &dirStr) {
-                continue;
-            }
-            if sess.messages.is_empty() && !sess.running {
-                continue;
-            }
-            if hidden.contains(&sess.sessionId) {
-                continue;
-            }
-            byId.entry(sess.sessionId.clone())
-                .or_insert_with(|| AcpSessionSummary {
-                    sessionId: sess.sessionId.clone(),
-                    cwd: sess.directory.clone(),
-                    title: if sess.title.is_empty() {
-                        "Codex 会话".to_owned()
-                    } else {
-                        sess.title.clone()
-                    },
-                    updatedAt: sess.updatedAt.clone(),
-                    running: sess.running,
-                    background: false,
-                });
-        }
-
         let mut sessions: Vec<AcpSessionSummary> = byId.into_values().collect();
-        sessions.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
+        sessions.sort_unstable_by(|a, b| {
+            b.updatedAt.cmp(&a.updatedAt).then_with(|| a.sessionId.cmp(&b.sessionId))
+        });
         let hasMore = sessions.len() > limit || listRes["nextCursor"].is_string();
         sessions.truncate(limit);
 
@@ -972,9 +968,11 @@ impl CodexHub {
         let canonical = validateCodingDirectory(&req.directory).map_err(mapDirError)?;
         let dirStr = canonical.to_string_lossy().into_owned();
 
-        // 并行刷新 Coda 模型目录与原生连接。
-        let codaCatalog = self.refreshCodaCatalog(&dirStr).await;
-        let nativeConn = self.ensureConnection(Lane::Native, Some(&dirStr)).await?;
+        let (codaCatalog, nativeConn) = tokio::join!(
+            self.refreshCodaCatalog(&dirStr),
+            self.ensureConnection(Lane::Native, Some(&dirStr)),
+        );
+        let nativeConn = nativeConn?;
         let commands = match nativeConn
             .request("skills/list", json!({ "cwds": [&dirStr] }), Some(rpcTimeout))
             .await
@@ -1049,36 +1047,51 @@ impl CodexHub {
         let canonical = validateCodingDirectory(&req.directory).map_err(mapDirError)?;
         let dirStr = canonical.to_string_lossy().into_owned();
 
-        // 已在内存中的会话直接核对连接并返回最新快照。
-        if let Some(existing) = self.sessions.lock().get(sessionId).cloned() {
-            let isLive = existing.threadId.is_none()
-                || existing.conn.as_ref().is_some_and(|c| !c.isClosed());
-            if isLive {
-                let meta = self.meta.lock().clone();
-                let (perms, elicits) = self.pendingForSession(sessionId);
-                return Ok(existing.toDetail(&meta, self.hasModelHost(), perms, elicits));
+        let loadLock = self.sessionLoadLocks.get(sessionId);
+        let _loadGuard = loadLock.lock().await;
+        // 活跃会话只在生成详情时复制一次消息，断连会话只取真实线程 ID。
+        let threadId = {
+            let sessions = self.sessions.lock();
+            if let Some(existing) = sessions.get(sessionId) {
+                if !pathsEqual(&existing.directory, &dirStr) {
+                    return Err(AcpError::bad("ACP_SESSION_INVALID", "该 Codex 会话不属于当前工程"));
+                }
+                if existing.threadId.is_none()
+                    || existing.conn.as_ref().is_some_and(|c| !c.isClosed())
+                {
+                    let meta = self.meta.lock().clone();
+                    let (perms, elicits) = self.pendingForSession(sessionId);
+                    return Ok(existing.toDetail(&meta, self.hasModelHost(), perms, elicits));
+                }
+                existing.threadId.clone().unwrap_or_else(|| sessionId.to_owned())
+            } else {
+                sessionId.to_owned()
             }
-        }
+        };
 
-        let codaCatalog = self.refreshCodaCatalog(&dirStr).await;
-        let nativeConn = self.ensureConnection(Lane::Native, Some(&dirStr)).await?;
-        let threadId = self
-            .sessions
-            .lock()
-            .get(sessionId)
-            .and_then(|s| s.threadId.clone())
-            .unwrap_or_else(|| sessionId.to_owned());
-
+        let (codaCatalog, nativeConn) = tokio::join!(
+            self.refreshCodaCatalog(&dirStr),
+            self.ensureConnection(Lane::Native, Some(&dirStr)),
+        );
+        let nativeConn = nativeConn?;
+        // 先确认所属工程和通道，完整历史由 thread/resume 一次返回。
         let readRes = nativeConn
             .request(
                 "thread/read",
-                json!({ "threadId": threadId, "includeTurns": true }),
+                json!({ "threadId": threadId, "includeTurns": false }),
                 Some(rpcTimeout),
             )
             .await
             .map_err(|err| mapRpcError("ACP_OPEN_FAILED", err))?;
 
         let thread = &readRes["thread"];
+        let matchesWorkspace = thread["cwd"].as_str().is_some_and(|cwd| {
+            pathsEqual(cwd, &dirStr)
+                || validateCodingDirectory(cwd).is_ok_and(|dir| dir == canonical)
+        });
+        if !matchesWorkspace {
+            return Err(AcpError::bad("ACP_SESSION_INVALID", "该 Codex 会话不属于当前工程"));
+        }
         let modelProvider = thread["modelProvider"].as_str().unwrap_or("openai");
         let threadModel = thread["model"].as_str().unwrap_or("");
         let lane = if modelProvider == "coda" {
@@ -1127,8 +1140,9 @@ impl CodexHub {
             Err(_) => Vec::new(),
         };
 
-        let turns = thread["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let messages = replayTurns(turns);
+        let messages = replayTurns(
+            resumeRes["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+        );
         let title = thread["name"]
             .as_str()
             .map(str::trim)
@@ -1249,6 +1263,8 @@ impl CodexHub {
         if sessionId.is_empty() {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "无效的会话 ID"));
         }
+        let loadLock = self.sessionLoadLocks.get(sessionId);
+        let _loadGuard = loadLock.lock().await;
         let removed = self.sessions.lock().remove(sessionId);
         let persistedTid = removed.as_ref().and_then(|s| s.threadId.clone());
         let threadId = persistedTid
@@ -1372,10 +1388,7 @@ impl CodexHub {
         };
         let hub = self.clone();
         tokio::spawn(async move {
-            let _ = hub.refreshCodaCatalog(&dir).await;
-            if let Ok(conn) = hub.ensureConnection(Lane::Native, Some(&dir)).await {
-                hub.refreshNativeMetadata(&conn).await;
-            }
+            let _ = tokio::join!(hub.refreshCodaCatalog(&dir), hub.refreshNative(Some(&dir)));
             let hasConn = hub.hasAnyAlive();
             hub.broadcast(AcpStreamEvent::Status {
                 status: hub.buildStatus(hasConn),
@@ -1451,22 +1464,21 @@ impl CodexHub {
             })?
             .to_owned();
 
-        // 直接复用当前连接读取分叉后的完整历史消息，避免额外建连失败泄漏 grantId。
-        let messages = match conn
-            .request(
-                "thread/read",
-                json!({ "threadId": newThreadId, "includeTurns": true }),
-                Some(rpcTimeout),
-            )
-            .await
-        {
-            Ok(r) => replayTurns(r["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[])),
-            Err(_) => self
-                .sessions
-                .lock()
-                .get(sessionId)
-                .map(|s| s.messages.clone())
-                .unwrap_or_default(),
+        // thread/fork 已包含历史，旧版未返回 turns 时才回读。
+        let messages = if let Some(turns) = forkRes["thread"]["turns"].as_array() {
+            replayTurns(turns)
+        } else {
+            match conn
+                .request(
+                    "thread/read",
+                    json!({ "threadId": newThreadId, "includeTurns": true }),
+                    Some(rpcTimeout),
+                )
+                .await
+            {
+                Ok(r) => replayTurns(r["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or(&[])),
+                Err(_) => self.sessions.lock().get(sessionId).map(|s| s.messages.clone()).unwrap_or_default(),
+            }
         };
 
         let title = forkRes["thread"]["name"]
@@ -1526,6 +1538,11 @@ impl CodexHub {
             return Err(AcpError::bad("ACP_EMPTY_PROMPT", "消息内容不能为空"));
         }
 
+        // 重连补做的 resume 不能与打开或关闭交错；连点发送仍立即返回冲突。
+        let loadLock = self.sessionLoadLocks.get(sessionId);
+        let loadGuard = loadLock.try_lock().map_err(|_| {
+            AcpError::conflict("ACP_TURN_RUNNING", "会话正在加载或关闭，请稍候")
+        })?;
         struct StartingGuard {
             hub: Arc<CodexHub>,
             sessionId: String,
@@ -1597,6 +1614,7 @@ impl CodexHub {
                 let (sandbox, approvalPolicy, _) = presetToCodexPolicy(&preset);
                 let mut resumeParams = json!({
                     "threadId": tid,
+                    "excludeTurns": true,
                     "cwd": dirStr,
                     "sandbox": sandbox,
                     "approvalPolicy": approvalPolicy,
@@ -1701,6 +1719,7 @@ impl CodexHub {
             (conn, tid)
         };
 
+        drop(loadGuard);
         let userMsg = AcpMessage {
             id: format!("u-{}", Uuid::new_v4().simple()),
             role: "user".to_owned(),
@@ -1780,7 +1799,12 @@ impl CodexHub {
             Ok(v) => {
                 if let Some(turnId) = v["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
                     let mut sessions = self.sessions.lock();
-                    if let Some(sess) = sessions.get_mut(sessionId) {
+                    // 事件泵可能已先处理 turn/completed，不能把已结束的回合重新标为可追加。
+                    if let Some(sess) = sessions.get_mut(sessionId)
+                        && sess.running
+                        && sess.activeTurnId.is_none()
+                        && sess.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
+                    {
                         sess.activeTurnId = Some(turnId.to_owned());
                     }
                 }
@@ -1967,6 +1991,8 @@ impl CodexHub {
         self.connEpoch.fetch_add(1, Ordering::AcqRel);
         let _guard = self.connectLock.lock().await;
         let entries: Vec<PoolEntry> = self.conns.lock().drain().map(|(_, e)| e).collect();
+        *self.usageCache.lock() = None;
+        *self.meta.lock() = CodexMeta::default();
         let host = self.modelHost.lock().clone();
         for entry in entries {
             if let Some(ticket) = &entry.ticket
@@ -2732,7 +2758,7 @@ fn workspaceKey(dir: &str) -> String {
 }
 
 fn pathsEqual(a: &str, b: &str) -> bool {
-    workspaceKey(a) == workspaceKey(b)
+    a == b || workspaceKey(a) == workspaceKey(b)
 }
 
 fn mapDirError(err: WorkspaceDirError) -> AcpError {
