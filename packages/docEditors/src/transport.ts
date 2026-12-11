@@ -35,6 +35,9 @@ function buildHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     "x-coda-workspace": "1",
+    ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktop") === "1"
+      ? { "x-coda-desktop": "1" }
+      : {}),
     ...extra,
   };
   const lease = getLeaseClientId?.();

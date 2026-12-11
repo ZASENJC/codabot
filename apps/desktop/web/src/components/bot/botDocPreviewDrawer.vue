@@ -159,6 +159,8 @@ async function openInWork() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
+  if (typeof document !== "undefined" && document.querySelector(".pptSlideshowOverlay")) return;
   if (event.key === "Escape" && props.file) {
     event.preventDefault();
     emit("close");

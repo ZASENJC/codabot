@@ -99,8 +99,10 @@ export function sanitizeFontFamily(raw?: string | null): string | null {
 }
 
 export function safeBlobUrl(assetUrls: Record<string, string>, assetId?: string | null): string | null {
-  if (!assetId || !Object.hasOwn(assetUrls, assetId)) return null;
+  if (!assetId) return null;
+  // 先执行索引读取以触发 Vue 3 reactive Proxy 的依赖收集，再用 hasOwnProperty 排除原型链属性。
   const url = assetUrls[assetId];
+  if (!Object.prototype.hasOwnProperty.call(assetUrls, assetId)) return null;
   if (typeof url !== "string" || !url.startsWith("blob:")) return null;
   if (/["'()\r\n\\]/.test(url)) return null;
   return url;

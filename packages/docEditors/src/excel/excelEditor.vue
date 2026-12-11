@@ -1038,7 +1038,7 @@ function onPointerDown(event: PointerEvent) {
 
   if (hit.area === "fillHandle" && !readOnly.value) {
     dragMode = "fill";
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+    try { (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId); } catch { /* 合成或失效指针静默忽略 */ }
     fillPreviewRange.value = {
       r0: Math.min(selection.anchorRow, selection.focusRow),
       c0: Math.min(selection.anchorCol, selection.focusCol),
@@ -1049,7 +1049,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "colResize" && !readOnly.value) {
     dragMode = "colResize";
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+    try { (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId); } catch { /* 合成或失效指针静默忽略 */ }
     dragTargetAxis = hit.col;
     dragStartPx = event.clientX;
     dragStartSize = colWidthsMap.get(hit.col) ?? defaultColWidth;
@@ -1057,7 +1057,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "rowResize" && !readOnly.value) {
     dragMode = "rowResize";
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+    try { (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId); } catch { /* 合成或失效指针静默忽略 */ }
     dragTargetAxis = hit.row;
     dragStartPx = event.clientY;
     dragStartSize = rowHeightsMap.get(hit.row) ?? defaultRowHeight;
@@ -1083,7 +1083,7 @@ function onPointerDown(event: PointerEvent) {
   }
   if (hit.area === "cell") {
     dragMode = "select";
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+    try { (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId); } catch { /* 合成或失效指针静默忽略 */ }
     if (event.shiftKey) {
       selection.focusRow = hit.row;
       selection.focusCol = hit.col;
@@ -1585,16 +1585,17 @@ onBeforeUnmount(() => {
 .excelToolbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-wrap: wrap;
   .toolBtn {
     height: 26px;
-    padding: 0 8px;
+    padding: 0 6px;
     border-radius: 6px;
     border: 1px solid var(--uiBorderDefault);
     background: var(--uiBgSurface);
     color: var(--uiTextPrimary);
     font-size: 12px;
+    white-space: nowrap;
     cursor: pointer;
     &:hover:not(:disabled) {
       background: var(--uiFillDefault);
@@ -1604,14 +1605,15 @@ onBeforeUnmount(() => {
       cursor: not-allowed;
     }
     &.primary {
-      background: var(--uiAccent);
-      color: var(--uiOnAccent);
+      background: var(--uiBrandFill);
+      color: var(--uiTextOnBrand);
       border-color: transparent;
     }
   }
   .toolSelect {
     height: 26px;
-    padding: 0 6px;
+    max-width: 90px;
+    padding: 0 4px;
     border-radius: 6px;
     border: 1px solid var(--uiBorderDefault);
     background: var(--uiBgSurface);

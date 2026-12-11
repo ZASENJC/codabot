@@ -886,7 +886,7 @@
       </div>
       <div v-else-if="loading && !currentSlide" class="editorState">正在加载演示文稿…</div>
 
-      <div v-else-if="presentation && currentSlide" class="canvasScrollArea">
+      <div v-else-if="presentation && currentSlide" ref="canvasScrollRef" class="canvasScrollArea">
         <slideCanvas
           ref="slideCanvasRef"
           :slide="currentSlide"
@@ -1123,6 +1123,7 @@ const conflictBanner = ref("");
 const workerLostBanner = ref("");
 
 // 选择与界面弹层状态
+const canvasScrollRef = ref<HTMLElement | null>(null);
 const slideCanvasRef = ref<InstanceType<typeof slideCanvas> | null>(null);
 const hasPendingCanvasDraft = ref(false);
 const selectedKeys = ref<PptElementKey[]>([]);
@@ -1483,7 +1484,9 @@ async function openAndLoad() {
 
     if (meta.slides.length > 0) {
       await loadSlideByPage(1, false);
+      await nextTick();
       if (!unmounted && seq === openSeq && sessionId.value === opened.sessionId) {
+        fitSlideToViewport();
         void loadAllThumbnails(opened.sessionId, meta, true);
       }
     }
@@ -2270,6 +2273,20 @@ watch(
 
 // ---- 搜索、缩放与导出 ----
 
+function fitSlideToViewport() {
+  const el = canvasScrollRef.value;
+  const pres = presentation.value;
+  if (!el || !pres) return;
+  const availW = Math.max(0, el.clientWidth - 56);
+  const availH = Math.max(0, el.clientHeight - 56);
+  if (availW < 120 || availH < 120) return;
+  const baseW = 880;
+  const baseH = (baseW * Math.max(1, pres.slideHeightEmu)) / Math.max(1, pres.slideWidthEmu);
+  const raw = Math.min(availW / baseW, availH / baseH, 1);
+  const fitted = Math.max(0.45, Math.min(1, Math.floor(raw * 20) / 20));
+  zoom.value = Number(fitted.toFixed(2));
+}
+
 function stepZoom(delta: number) {
   zoom.value = Math.min(2.4, Math.max(0.45, Number((zoom.value + delta * 0.15).toFixed(2))));
 }
@@ -2443,6 +2460,7 @@ onBeforeUnmount(() => {
 .pptEditorToolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 
@@ -3210,9 +3228,11 @@ onBeforeUnmount(() => {
     min-height: 0;
     overflow: auto;
     display: flex;
-    align-items: center;
-    justify-content: center;
     padding: 28px;
+
+    > :deep(.slideCanvasRoot) {
+      margin: auto;
+    }
   }
 
   .notesBar {

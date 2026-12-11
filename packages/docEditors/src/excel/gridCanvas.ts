@@ -576,7 +576,7 @@ export class GridCanvasRenderer {
     ctx.fillStyle =
       cell.rawValType === rawValTypeError
         ? pal.errorText
-        : (style?.colorRgb || pal.cellText);
+        : (style?.colorRgb || (style?.bgRgb ? contrastTextForBg(style.bgRgb, pal.cellText) : pal.cellText));
     ctx.textBaseline = "middle";
 
     // 默认对齐：数字右对齐，布尔/错误居中，文本左对齐
@@ -657,10 +657,27 @@ export class GridCanvasRenderer {
     cssHeight: number,
   ) {
     const sel = state.selection;
-    const r0 = Math.min(sel.anchorRow, sel.focusRow);
-    const r1 = Math.max(sel.anchorRow, sel.focusRow);
-    const c0 = Math.min(sel.anchorCol, sel.focusCol);
-    const c1 = Math.max(sel.anchorCol, sel.focusCol);
+    let r0 = Math.min(sel.anchorRow, sel.focusRow);
+    let r1 = Math.max(sel.anchorRow, sel.focusRow);
+    let c0 = Math.min(sel.anchorCol, sel.focusCol);
+    let c1 = Math.max(sel.anchorCol, sel.focusCol);
+    // 若选区覆盖或落在合并单元格内，自动扩展至合并区完整边界，避免选框裁切合并文字
+    const frames = [state.viewport, state.frozenTop, state.frozenLeft, state.frozenCorner];
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const f of frames) {
+        if (!f) continue;
+        for (const m of f.merges) {
+          if (m.r0 <= r1 && m.r1 >= r0 && m.c0 <= c1 && m.c1 >= c0) {
+            if (m.r0 < r0) { r0 = m.r0; expanded = true; }
+            if (m.r1 > r1) { r1 = m.r1; expanded = true; }
+            if (m.c0 < c0) { c0 = m.c0; expanded = true; }
+            if (m.c1 > c1) { c1 = m.c1; expanded = true; }
+          }
+        }
+      }
+    }
 
     const rect = this.computeRangeRect(r0, c0, r1, c1);
     if (rect) {
@@ -833,4 +850,16 @@ export class GridCanvasRenderer {
     }
     return lo > 0 ? text.slice(0, lo) + ellipsis : ellipsis;
   }
+}
+
+/** 根据显式单元格背景色亮度自动挑选深/浅文字色，防止深色主题下浅色表头出现白底白字。 */
+function contrastTextForBg(bgRgb: string, fallback: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(bgRgb.trim());
+  if (!m || !m[1]) return fallback;
+  const hex = m[1];
+  const r = Number.parseInt(hex.slice(0, 2), 16);
+  const g = Number.parseInt(hex.slice(2, 4), 16);
+  const b = Number.parseInt(hex.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.55 ? "#14171d" : "#f1f5f9";
 }

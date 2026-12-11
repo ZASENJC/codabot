@@ -810,6 +810,15 @@ export interface ImportedDocxAsset {
   dataBase64: string;
 }
 
+function desktopDocHeaders(): Record<string, string> {
+  return {
+    ...requestHeaders,
+    ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktop") === "1"
+      ? { "x-coda-desktop": "1" }
+      : {}),
+  };
+}
+
 export async function importDocxAsMarkdown(docxBase64: string): Promise<{
   markdown: string;
   assets: ImportedDocxAsset[];
@@ -820,7 +829,7 @@ export async function importDocxAsMarkdown(docxBase64: string): Promise<{
     axios.post(
       "/api/docs/export",
       { format: "markdownWithAssets", docxBase64 },
-      { headers: requestHeaders },
+      { headers: desktopDocHeaders() },
     ),
   );
 }
@@ -829,7 +838,7 @@ export async function exportMarkdownAsDocx(input: { title: string; markdown: str
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "docx", title: input.title, markdown: input.markdown },
-    { headers: requestHeaders, responseType: "blob" },
+    { headers: desktopDocHeaders(), responseType: "blob" },
   );
   return res.data;
 }
@@ -838,7 +847,7 @@ export async function exportMarkdownAsPdf(input: { title: string; markdown: stri
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "pdf", title: input.title, markdown: input.markdown },
-    { headers: requestHeaders, responseType: "blob" },
+    { headers: desktopDocHeaders(), responseType: "blob" },
   );
   return res.data;
 }
@@ -847,7 +856,7 @@ export async function exportMarkdownAsPptx(input: { title: string; markdown: str
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "pptx", title: input.title, markdown: input.markdown, theme: input.theme },
-    { headers: requestHeaders, responseType: "blob" },
+    { headers: desktopDocHeaders(), responseType: "blob" },
   );
   return res.data;
 }
@@ -872,7 +881,7 @@ export async function exportSurveyAsXlsx(spec: SurveyXlsxExportSpec): Promise<Bl
   const res = await axios.post<Blob>(
     "/api/docs/export",
     { format: "surveyXlsx", ...spec },
-    { headers: requestHeaders, responseType: "blob" },
+    { headers: desktopDocHeaders(), responseType: "blob" },
   );
   return res.data;
 }
@@ -890,7 +899,7 @@ export async function importSurveyXlsx(input: {
     axios.post(
       "/api/docs/export",
       { format: "surveyXlsxImport", xlsxBase64: input.xlsxBase64, fileName: input.fileName },
-      { headers: requestHeaders },
+      { headers: desktopDocHeaders() },
     ),
   );
 }

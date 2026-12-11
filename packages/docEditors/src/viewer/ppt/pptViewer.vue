@@ -152,7 +152,7 @@
           <span>当前为 PowerPoint 模板文件（.potx），可预览版式或导出为新的 .pptx 副本。</span>
         </div>
 
-        <div class="stageScroll">
+        <div ref="stageScrollRef" class="stageScroll">
           <div class="slideViewport" :style="slideBoxStyle">
             <canvas ref="stageCanvasRef" class="stageCanvas" />
             <div v-if="renderingSlide && !stageHasImage" class="stageLoading">正在渲染第 {{ currentPage }} 页…</div>
@@ -255,6 +255,7 @@ const notesOpen = ref(false);
 const slideshowOpen = ref(false);
 
 const searchInputRef = ref<HTMLInputElement | null>(null);
+const stageScrollRef = ref<HTMLElement | null>(null);
 const stageCanvasRef = ref<HTMLCanvasElement | null>(null);
 const searchQuery = ref("");
 const searchHits = ref<PptSearchHit[]>([]);
@@ -357,6 +358,9 @@ async function openAndLoad() {
     emit("loaded", meta.slides.length);
 
     const startPage = Math.min(Math.max(1, props.initialPage), Math.max(1, meta.slides.length));
+    await nextTick();
+    if (unmounted || seq !== openSeq || controller.signal.aborted) return;
+    fitSlideToViewport();
     await nextTick();
     if (unmounted || seq !== openSeq || controller.signal.aborted) return;
     if (meta.slides.length > 0) {
@@ -475,8 +479,22 @@ async function goToSlide(page: number) {
   }
 }
 
+function fitSlideToViewport() {
+  const el = stageScrollRef.value;
+  const pres = presentation.value;
+  if (!el || !pres) return;
+  const availW = Math.max(0, el.clientWidth - 48);
+  const availH = Math.max(0, el.clientHeight - 48);
+  if (availW < 120 || availH < 120) return;
+  const baseW = 860;
+  const baseH = (baseW * Math.max(1, pres.slideHeightEmu)) / Math.max(1, pres.slideWidthEmu);
+  const raw = Math.min(availW / baseW, availH / baseH, 1);
+  const fitted = Math.max(0.45, Math.min(1, Math.floor(raw * 20) / 20));
+  zoom.value = Number(fitted.toFixed(2));
+}
+
 function stepZoom(delta: number) {
-  const next = Math.min(2.4, Math.max(0.5, Number((zoom.value + delta * 0.15).toFixed(2))));
+  const next = Math.min(2.4, Math.max(0.45, Number((zoom.value + delta * 0.15).toFixed(2))));
   if (next !== zoom.value) {
     zoom.value = next;
     void goToSlide(currentPage.value);
@@ -839,11 +857,10 @@ defineExpose({
     min-height: 0;
     overflow: auto;
     display: flex;
-    align-items: center;
-    justify-content: center;
     padding: 24px;
 
     .slideViewport {
+      margin: auto;
       position: relative;
       flex-shrink: 0;
       background: #ffffff;

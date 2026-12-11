@@ -77,6 +77,10 @@ export default defineConfig(({ mode }) => {
         },
       } : undefined,
     },
+    optimizeDeps: {
+      // 预打包 @coda/doc-editors 等按需动态模块依赖，避免开发态首次打开文档时触发二次优化导致 vue 实例分叉。
+      include: ["vue", "@tabler/icons-vue"],
+    },
     resolve: {
       dedupe: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "element-plus", "axios", "@form-create/element-ui"],
       alias: [

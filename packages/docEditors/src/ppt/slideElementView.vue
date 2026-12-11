@@ -239,11 +239,11 @@
       draggable="false"
     />
     <div v-else class="preservedPlaceholder">
-      <icon-puzzle :size="20" aria-hidden="true" />
+      <icon-puzzle :size="16" class="preservedIcon" aria-hidden="true" />
       <span class="preservedTitle">{{ element.kindLabel || "原生对象" }}</span>
       <span class="preservedHint">保存时原样保留</span>
     </div>
-    <span class="nativeBadge">{{ element.kindLabel || "原生保留" }}</span>
+    <span v-if="preservedFallbackUrl" class="nativeBadge">原生保留</span>
   </div>
 </template>
 
@@ -737,33 +737,53 @@ function smartArtChildStyle(child: PptSlideElement, parentT: PptTransformEmu): R
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    padding: 8px;
+    gap: 2px;
+    padding: 4px 6px;
     box-sizing: border-box;
     border: 1.5px dashed var(--uiBorderDefault);
     border-radius: 6px;
     background: var(--uiFillSubtle);
     color: var(--uiTextSecondary);
     text-align: center;
+    overflow: hidden;
+
+    .preservedIcon {
+      flex-shrink: 0;
+    }
 
     .preservedTitle {
-      font-size: 12px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 11px;
       font-weight: 500;
+      line-height: 1.25;
     }
 
     .preservedHint {
-      font-size: 11px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 10px;
+      line-height: 1.2;
       color: var(--uiTextTertiary);
     }
   }
 
   .nativeBadge {
     position: absolute;
-    top: 4px;
-    right: 4px;
-    padding: 1px 6px;
+    top: 3px;
+    right: 3px;
+    max-width: calc(100% - 6px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 5px;
     border-radius: 999px;
-    font-size: 10px;
+    font-size: 9px;
+    line-height: 1.3;
     background: rgba(20, 23, 29, 0.72);
     color: #ffffff;
     pointer-events: none;

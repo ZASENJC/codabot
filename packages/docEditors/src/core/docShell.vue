@@ -1,7 +1,7 @@
 <template>
   <div ref="shellRef" class="docShell" :class="{ isNarrow: narrowScreen }" tabindex="0" @keydown="onKeydown">
     <header class="docToolbar">
-      <div class="toolbarGroup">
+      <div class="toolbarGroup toolbarLeading">
         <button
           v-if="$slots.leftSidebar"
           type="button"
@@ -18,11 +18,11 @@
         <span v-if="readOnly" class="readonlyBadge">只读</span>
       </div>
 
-      <div class="toolbarGroup">
+      <div class="toolbarGroup toolbarCenter">
         <slot name="toolbarCenter" />
       </div>
 
-      <div class="toolbarGroup">
+      <div class="toolbarGroup toolbarTrailing">
         <button
           v-if="showUndoRedo"
           type="button"
@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 8px;
     min-height: 40px;
-    padding: 0 12px;
+    padding: 4px 12px;
     background: var(--uiBgSurface);
     border-bottom: 1px solid var(--uiBorderSubtle);
     flex-shrink: 0;
@@ -259,6 +259,20 @@ onBeforeUnmount(() => {
       align-items: center;
       gap: 6px;
       min-width: 0;
+
+      &.toolbarLeading {
+        flex: 0 1 auto;
+        max-width: 220px;
+      }
+
+      &.toolbarCenter {
+        flex: 1 1 auto;
+        justify-content: center;
+      }
+
+      &.toolbarTrailing {
+        flex-shrink: 0;
+      }
     }
 
     .docTitle {
@@ -268,7 +282,7 @@ onBeforeUnmount(() => {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 280px;
+      max-width: 180px;
     }
 
     .dirtyDot {
