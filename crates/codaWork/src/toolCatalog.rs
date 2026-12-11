@@ -261,8 +261,12 @@ static toolSpecs: LazyLock<Vec<WorkspaceToolSpec>> = LazyLock::new(|| {
                 "ipMode": { "type": "string", "enum": ["hash", "none"], "default": "none" }
             }), &["surveyId"])),
         tool("workspaceAttachmentRead", ReadRisk, Read, Local, true,
-            "Read a workspace attachment by id: text files return their text, images return an image block, other binaries return metadata only.",
-            schema(true, json!({ "attachmentId": idField() }), &["attachmentId"])),
+            "Read a workspace attachment by id: images (<= 4 MiB) return an image block, text files return text, and desktop PDF/Office/OpenDocument/RTF/EPUB attachments extract Markdown text (with optional 1-indexed line offset/limit paging, 50 KB per call). All content is marked untrusted.",
+            schema(true, json!({
+                "attachmentId": idField(),
+                "offset": { "type": "integer", "minimum": 1, "description": "1-indexed starting line for text or extracted document content." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum lines to return per call (default 2000, capped at 50 KB)." }
+            }), &["attachmentId"])),
         tool("workspaceMemberList", ReadRisk, Read, Local, false,
             "List workspace members (id, display name, role, status) to pick TODO assignees. Role changes and invites are human-only.",
             schema(true, json!({}), &[])),

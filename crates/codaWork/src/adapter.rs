@@ -1818,6 +1818,26 @@ impl WorkspaceAdapter {
         }
     }
 
+    pub async fn readAttachmentWithMeta(
+        &self,
+        workspaceId: &str,
+        attachmentId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(Option<String>, Option<String>, Vec<u8>)> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local
+                .readAttachment(attachmentId)
+                .map(|(rec, b)| (Some(rec.fileName), Some(rec.mime), b)),
+            WorkspaceTarget::Remote(_) => {
+                let (mime, bytes) = self
+                    .remote
+                    .downloadAttachmentWithMeta(&self.vault, workspaceId, attachmentId, cancel)
+                    .await?;
+                Ok((None, mime, bytes))
+            }
+        }
+    }
+
     pub async fn readAttachment(
         &self,
         workspaceId: &str,

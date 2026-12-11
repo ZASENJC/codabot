@@ -62,7 +62,7 @@
 | `workspaceSurveySummary` | 字段统计与去 IP 样本摘要 | read | read | everywhere | ✓ | `/api/workspace/surveys/summary` |
 | `workspaceSurveyResponses` | 分页单条样本，物理剥离 `submitterIp` / `submitterIpHash` / `userAgent` | read | read | everywhere | ✓ | `/api/workspace/surveys/responses` |
 | `workspaceSurveyExportCsv` | 去标识 CSV（`ipMode` 仅 `hash` / `none`，上限 1,000,000 字符） | read | read | local | ✓ | `/api/workspace/surveys/exportCsv` |
-| `workspaceAttachmentRead` | 读附件：图片（≤4 MiB）回图、文本（≤512 KiB）回文字，其余回元数据 | read | read | local | ✓ | `GET` `/api/workspace/attachments/read` |
+| `workspaceAttachmentRead` | 读附件：图片（≤4 MiB）回图、文本（≤512 KiB）回文字、桌面端 PDF / Office / OpenDocument / RTF / EPUB 经 `coda-docs` 隔离抽取正文并支持 `offset` / `limit` 分页（标 `truncated`），其余回元数据；结果均标 `untrusted: true` | read | read | local | ✓ | `GET` `/api/workspace/attachments/read` |
 | `workspaceMemberList` | 成员列表（只读，供指派负责人） | read | read | local | | `/api/workspace/members/list` |
 | `workspaceCacheSync` | 刷新在线空间的本机离线只读缓存 | write | read | local | | `/api/workspace/cache/sync` |
 | `workspaceDocDraft` | 新建文档 / 报告草稿（不可建 runbook） | write | docs | everywhere | | `/api/workspace/docs/create` |

@@ -1523,6 +1523,7 @@ dependencies = [
  "coda-bundler",
  "coda-contracts",
  "coda-core",
+ "coda-docs",
  "crc32fast",
  "flate2",
  "icu_normalizer",

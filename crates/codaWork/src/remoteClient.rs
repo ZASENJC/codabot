@@ -1566,6 +1566,42 @@ impl RemoteWorkspaceClient {
             .map_err(Into::into)
     }
 
+    pub async fn downloadAttachmentWithMeta(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        attachmentId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<(Option<String>, Vec<u8>)> {
+        let rec = vault
+            .getRemoteWorkspace(workspaceId)?
+            .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+        let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
+        let fullUrl = format!(
+            "{}/api/v1/attachments/{}",
+            rec.workerOrigin,
+            encodePathSegment(attachmentId)
+        );
+        let (status, bytes, _, respContentType) = self
+            .sendRawDetailed(
+                Method::GET,
+                &fullUrl,
+                Some(&token),
+                None,
+                None,
+                &[],
+                apiRequestTimeout,
+                maxAttachmentResponseBytes,
+                cancel,
+            )
+            .await?;
+        drop(token);
+        if (200..300).contains(&status) {
+            return Ok((respContentType, bytes));
+        }
+        Err(mapHttpErrorBody(status, &bytes))
+    }
+
     pub async fn downloadAttachment(
         &self,
         vault: &WorkspaceVaultStore,
