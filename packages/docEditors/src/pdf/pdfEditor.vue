@@ -40,6 +40,7 @@
           :value="currentPage"
           aria-label="当前页码"
           @change="onPageInputChange"
+          @keydown.stop
         />
         <span class="pageTotalLabel">/ {{ pageCount }}</span>
         <button
@@ -648,17 +649,19 @@ function onScroll() {
 }
 
 async function refreshPdfMetadata(signal?: AbortSignal) {
-  if (!sessionId.value) return;
+  const targetSid = sessionId.value;
+  if (!targetSid) return;
   const [metaRes, outlineRes] = await Promise.all([
     host.transport.readRange<{
       pages?: PdfPageMeta[];
       signatures?: PdfSignatureSummary;
       hasFastDeletedPages?: boolean;
-    }>({ sessionId: sessionId.value, range: { kind: "pdfPageMeta" } }, signal),
+    }>({ sessionId: targetSid, range: { kind: "pdfPageMeta" } }, signal),
     host.transport
-      .readRange<PdfOutlineResult>({ sessionId: sessionId.value, range: { kind: "pdfOutline" } }, signal)
+      .readRange<PdfOutlineResult>({ sessionId: targetSid, range: { kind: "pdfOutline" } }, signal)
       .catch(() => null),
   ]);
+  if (signal?.aborted || sessionId.value !== targetSid) return;
   if (metaRes && !(metaRes instanceof ArrayBuffer)) {
     pages.value = metaRes.pages ?? [];
     signatureSummary.value = metaRes.signatures ?? null;
@@ -1190,8 +1193,11 @@ function onEditorKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     if (!readOnly.value && dirty.value && !saving.value) void saveInPlace(false);
   } else if (key === "z" || key === "y") {
-    // 文本框内保留浏览器原生输入撤销/重做，不抢占快捷键
-    if (isTextInputTarget(event.target)) return;
+    // 文本框内保留浏览器原生输入撤销/重做，并阻止冒泡到 docShell 避免误触发文档撤销
+    if (isTextInputTarget(event.target)) {
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (key === "y" || event.shiftKey) {

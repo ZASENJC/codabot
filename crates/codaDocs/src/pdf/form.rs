@@ -618,7 +618,7 @@ fn jsonValueToFormString(v: &Value) -> String {
     }
 }
 
-fn discoverSingleWidgetOnState(inc: &IncrementalDocument, widgetId: ObjectId) -> String {
+fn discoverSingleWidgetOnStateOpt(inc: &IncrementalDocument, widgetId: ObjectId) -> Option<String> {
     if let Some(dict) = getLatestObject(inc, widgetId).and_then(|o| o.as_dict().ok())
         && let Ok(apObj) = dict.get(b"AP")
     {
@@ -638,13 +638,17 @@ fn discoverSingleWidgetOnState(inc: &IncrementalDocument, widgetId: ObjectId) ->
             if let Some(nd) = nDict {
                 for (k, _) in nd.iter() {
                     if k != b"Off" {
-                        return String::from_utf8_lossy(k).to_string();
+                        return Some(String::from_utf8_lossy(k).to_string());
                     }
                 }
             }
         }
     }
-    "Yes".to_owned()
+    None
+}
+
+fn discoverSingleWidgetOnState(inc: &IncrementalDocument, widgetId: ObjectId) -> String {
+    discoverSingleWidgetOnStateOpt(inc, widgetId).unwrap_or_else(|| "Yes".to_owned())
 }
 
 fn discoverCheckboxOnState(
@@ -673,8 +677,13 @@ fn regenerateTextWidgetAppearance(
     let rect = getLatestObject(inc, widgetId)
         .and_then(|o| o.as_dict().ok())
         .and_then(|d| d.get(b"Rect").ok())
-        .and_then(|o| o.as_array().ok())
-        .and_then(|a| parseRect4(a))
+        .and_then(|o| match o {
+            LopdfObj::Array(a) => parseRect4(a),
+            LopdfObj::Reference(r) => getLatestObject(inc, *r)
+                .and_then(|v| v.as_array().ok())
+                .and_then(|a| parseRect4(a)),
+            _ => None,
+        })
         .unwrap_or([0.0, 0.0, 120.0, 20.0]);
     let w = (rect[2] - rect[0]).abs().max(4.0);
     let h = (rect[3] - rect[1]).abs().max(4.0);
@@ -780,12 +789,19 @@ fn regenerateCheckboxAppearance(
         .new_document
         .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &offOps)));
     let effectiveOn = if onState.is_empty() || onState == "Off" {
-        "Yes"
+        if !activeState.is_empty() && activeState != "Off" {
+            activeState
+        } else {
+            "Yes"
+        }
     } else {
         onState
     };
     let mut nDict = LopdfDict::new();
     nDict.set(effectiveOn.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    if !activeState.is_empty() && activeState != "Off" && activeState != effectiveOn {
+        nDict.set(activeState.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    }
     nDict.set("Off", LopdfObj::Reference(offApId));
     if let Ok(wDict) = inc
         .new_document
@@ -863,12 +879,19 @@ fn regenerateRadioAppearance(
         .new_document
         .add_object(LopdfObj::Stream(makeCompressedStream(makeStreamDict(), &offOps)));
     let effectiveOn = if onState.is_empty() || onState == "Off" {
-        "Yes"
+        if !activeState.is_empty() && activeState != "Off" {
+            activeState
+        } else {
+            "Yes"
+        }
     } else {
         onState
     };
     let mut nDict = LopdfDict::new();
     nDict.set(effectiveOn.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    if !activeState.is_empty() && activeState != "Off" && activeState != effectiveOn {
+        nDict.set(activeState.as_bytes().to_vec(), LopdfObj::Reference(onApId));
+    }
     nDict.set("Off", LopdfObj::Reference(offApId));
     if let Ok(wDict) = inc
         .new_document
@@ -950,7 +973,6 @@ fn ensureWidgetAppearanceBeforeFlatten(
             }
         }
         PdfFormFieldKind::Checkbox => {
-            let onState = discoverCheckboxOnState(inc, entry.fieldObjId, &entry.widgetObjIds);
             let active = widgetAs
                 .or_else(|| {
                     fieldValObj
@@ -959,21 +981,61 @@ fn ensureWidgetAppearanceBeforeFlatten(
                         .map(|n| String::from_utf8_lossy(n).to_string())
                 })
                 .unwrap_or_else(|| "Off".to_owned());
+            let onState = if !active.is_empty() && active != "Off" {
+                active.clone()
+            } else {
+                discoverCheckboxOnState(inc, entry.fieldObjId, &entry.widgetObjIds)
+            };
             inc.opt_clone_object_to_new_document(widgetId)
                 .map_err(|_| DocError::bad("拍平复选框时克隆控件失败"))?;
             regenerateCheckboxAppearance(inc, widgetId, &onState, &active)?;
         }
         PdfFormFieldKind::Radio => {
-            let kidOn = discoverSingleWidgetOnState(inc, widgetId);
-            let active = widgetAs
-                .or_else(|| {
-                    fieldValObj
-                        .as_ref()
-                        .and_then(|o| o.as_name().ok())
-                        .map(|n| String::from_utf8_lossy(n).to_string())
-                        .filter(|v| v == &kidOn)
-                })
-                .unwrap_or_else(|| "Off".to_owned());
+            let discoveredOn = discoverSingleWidgetOnStateOpt(inc, widgetId);
+            let fieldValName = fieldValObj
+                .as_ref()
+                .and_then(|o| o.as_name().ok())
+                .map(|n| String::from_utf8_lossy(n).to_string());
+            // 若父字段带 /Opt（ISO 32000-1 §12.7.4.2.3），按控件下标取对应导出名（含按数字下标命名的 /V）
+            let widgetPos = entry.widgetObjIds.iter().position(|&id| id == widgetId);
+            let optOn = widgetPos.and_then(|idx| {
+                let fDict = getLatestObject(inc, entry.fieldObjId)?.as_dict().ok()?;
+                let optObj = fDict.get(b"Opt").ok()?;
+                let optArr = match optObj {
+                    LopdfObj::Array(a) => Some(a),
+                    LopdfObj::Reference(r) => getLatestObject(inc, *r)?.as_array().ok(),
+                    _ => None,
+                }?;
+                match optArr.get(idx)? {
+                    LopdfObj::String(raw, _) => Some(decodePdfString(raw)),
+                    LopdfObj::Name(raw) => Some(String::from_utf8_lossy(raw).to_string()),
+                    _ => None,
+                }
+            });
+            let active = if let Some(asVal) = widgetAs.filter(|s| !s.is_empty()) {
+                asVal
+            } else if let Some(fv) = fieldValName.filter(|s| !s.is_empty() && s != "Off") {
+                let idxMatches = optOn.is_some()
+                    && widgetPos.is_some_and(|idx| fv == idx.to_string());
+                if discoveredOn.as_deref() == Some(fv.as_str())
+                    || optOn.as_deref() == Some(fv.as_str())
+                    || idxMatches
+                    || (discoveredOn.is_none() && optOn.is_none() && entry.widgetObjIds.len() == 1)
+                {
+                    fv
+                } else {
+                    "Off".to_owned()
+                }
+            } else {
+                "Off".to_owned()
+            };
+            let kidOn = if !active.is_empty() && active != "Off" {
+                active.clone()
+            } else {
+                discoveredOn
+                    .or(optOn)
+                    .unwrap_or_else(|| "Yes".to_owned())
+            };
             inc.opt_clone_object_to_new_document(widgetId)
                 .map_err(|_| DocError::bad("拍平单选框时克隆控件失败"))?;
             regenerateRadioAppearance(inc, widgetId, &kidOn, &active)?;

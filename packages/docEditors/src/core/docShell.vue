@@ -184,6 +184,12 @@ watch(narrowScreen, isNarrow => {
   }
 });
 
+function isNativeFormControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (imeGuard.isComposingEvent(event)) return;
   const mod = event.metaKey || event.ctrlKey;
@@ -193,6 +199,8 @@ function onKeydown(event: KeyboardEvent) {
     event.preventDefault();
     if (!props.readOnly && props.dirty && !props.saving) emit("save");
   } else if (key === "z") {
+    // 工具栏或对话框内的原生输入框保留浏览器撤销/重做，不影响 Word/Excel 的 contentEditable 正文
+    if (isNativeFormControl(event.target)) return;
     event.preventDefault();
     if (event.shiftKey) {
       if (!props.readOnly && props.canRedo) emit("redo");

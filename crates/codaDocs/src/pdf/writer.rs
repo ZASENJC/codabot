@@ -548,7 +548,7 @@ impl PdfLayoutEngine {
     fn drawImageBytes(&mut self, bytes: &[u8], maxHeightRatio: f32) -> Result<(), DocError> {
         const maxImageDim: u32 = 4096;
         const maxImagePixels: u64 = 16_777_216;
-        const maxDecodeAlloc: u64 = 64 * 1024 * 1024;
+        const maxDecodeAlloc: u64 = 128 * 1024 * 1024;
 
         let Ok(guessed) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else {
             return Ok(());

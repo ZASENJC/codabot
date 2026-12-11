@@ -27,7 +27,7 @@ use std::io::Write;
 pub const maxPdfStampImageBytes: usize = 16 * 1024 * 1024;
 pub const maxPdfStampImageDim: u32 = 4096;
 const maxPdfStampImagePixels: u64 = 16_777_216;
-const maxPdfImageDecodeAllocBytes: u64 = 64 * 1024 * 1024;
+const maxPdfImageDecodeAllocBytes: u64 = 128 * 1024 * 1024;
 const maxPdfOutlineTextChars: usize = 4096;
 const maxPdfWatermarkTextChars: usize = 256;
 const maxPdfOutlineTotalNodes: usize = 4096;
@@ -1082,13 +1082,13 @@ pub fn applyWatermarkIncremental(
 
     let wmSuffix = inc.new_document.max_id.saturating_add(1);
     let gsName = format!("CodaWmGs{wmSuffix}");
-    let xobjName = format!("CodaWm{wmSuffix}");
 
     let mut affected = Vec::new();
-    for pNum in targetPages {
+    for (idx, pNum) in targetPages.into_iter().enumerate() {
         if pNum == 0 || (pNum as usize) > pageIds.len() {
             return Err(DocError::bad(format!("水印目标页码越界：{pNum}")));
         }
+        let xobjName = format!("CodaWm{wmSuffix}_{idx}");
         let pageId = pageIds[(pNum - 1) as usize];
         let geom = resolveInheritedPageGeometry(inc, pageId);
         let [bx0, by0, bx1, by1] = geom.boxRect;

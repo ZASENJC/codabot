@@ -338,43 +338,8 @@ fn pruneDeletedPageAcroFormFields(doc: &mut Document, keptPages: &HashSet<Object
         }
     }
 
-    let fieldStaysOnKeptPage = |d: &Document, fid: ObjectId| -> bool {
-        let Ok(fDict) = d.get_object(fid).and_then(Object::as_dict) else {
-            return false;
-        };
-        if let Ok(pRef) = fDict.get(b"P").and_then(Object::as_reference) {
-            return keptPages.contains(&pRef);
-        }
-        if fDict.has(b"Rect") {
-            return keptPageAnnots.contains(&fid);
-        }
-        // 容器字段：保留条件为至少有一个未删子项
-        if let Ok(kidsObj) = fDict.get(b"Kids") {
-            let kids = match kidsObj {
-                Object::Array(a) => Some(a.as_slice()),
-                Object::Reference(r) => d.get_object(*r).and_then(Object::as_array).ok().map(Vec::as_slice),
-                _ => None,
-            };
-            if let Some(arr) = kids {
-                return arr.iter().any(|k| {
-                    k.as_reference().ok().is_some_and(|kidId| {
-                        d.get_object(kidId)
-                            .and_then(Object::as_dict)
-                            .ok()
-                            .is_some_and(|kd| {
-                                kd.get(b"P")
-                                    .and_then(Object::as_reference)
-                                    .ok()
-                                    .is_some_and(|pr| keptPages.contains(&pr))
-                                    || keptPageAnnots.contains(&kidId)
-                                    || !kd.has(b"Rect")
-                            })
-                    })
-                });
-            }
-        }
-        true
-    };
+    let mut survivingFieldIds: HashSet<ObjectId> = HashSet::new();
+    let mut visited: HashSet<ObjectId> = HashSet::new();
 
     let fieldsRefId = match acroFormIdOpt {
         Some(afId) => doc
@@ -421,9 +386,16 @@ fn pruneDeletedPageAcroFormFields(doc: &mut Document, keptPages: &HashSet<Object
     let keptFields: Vec<Object> = rawFields
         .into_iter()
         .filter(|item| {
-            item.as_reference()
-                .ok()
-                .is_some_and(|fid| fieldStaysOnKeptPage(doc, fid))
+            item.as_reference().ok().is_some_and(|fid| {
+                pruneFieldTreeForKeptPages(
+                    doc,
+                    fid,
+                    keptPages,
+                    &keptPageAnnots,
+                    &mut visited,
+                    &mut survivingFieldIds,
+                )
+            })
         })
         .collect();
 
@@ -440,6 +412,141 @@ fn pruneDeletedPageAcroFormFields(doc: &mut Document, keptPages: &HashSet<Object
     {
         afDict.set("Fields", Object::Array(keptFields));
     }
+
+    // 同步清理 /AcroForm /CO（计算顺序数组），防止已删页控件借 /CO 被重新拉回可达图
+    let coRefId = match acroFormIdOpt {
+        Some(afId) => doc
+            .get_object(afId)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"CO"))
+            .and_then(Object::as_reference)
+            .ok(),
+        None => doc
+            .get_object(rootId)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"AcroForm"))
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(b"CO"))
+            .and_then(Object::as_reference)
+            .ok(),
+    };
+    if let Some(cid) = coRefId {
+        if let Ok(arr) = doc.get_object_mut(cid).and_then(Object::as_array_mut) {
+            arr.retain(|item| {
+                item.as_reference()
+                    .ok()
+                    .is_some_and(|id| survivingFieldIds.contains(&id))
+            });
+        }
+    } else if let Some(afId) = acroFormIdOpt {
+        if let Ok(afDict) = doc.get_object_mut(afId).and_then(Object::as_dict_mut)
+            && let Ok(arr) = afDict.get_mut(b"CO").and_then(Object::as_array_mut)
+        {
+            arr.retain(|item| {
+                item.as_reference()
+                    .ok()
+                    .is_some_and(|id| survivingFieldIds.contains(&id))
+            });
+        }
+    } else if let Ok(rootDict) = doc.get_object_mut(rootId).and_then(Object::as_dict_mut)
+        && let Ok(afDict) = rootDict.get_mut(b"AcroForm").and_then(Object::as_dict_mut)
+        && let Ok(arr) = afDict.get_mut(b"CO").and_then(Object::as_array_mut)
+    {
+        arr.retain(|item| {
+            item.as_reference()
+                .ok()
+                .is_some_and(|id| survivingFieldIds.contains(&id))
+        });
+    }
+}
+
+/// 递归剪枝 `/AcroForm` 字段树（含多层嵌套与跨页容器 `/Kids`），物理移除所有落在已删页上的表单控件。
+fn pruneFieldTreeForKeptPages(
+    doc: &mut Document,
+    fid: ObjectId,
+    keptPages: &HashSet<ObjectId>,
+    keptPageAnnots: &HashSet<ObjectId>,
+    visited: &mut HashSet<ObjectId>,
+    surviving: &mut HashSet<ObjectId>,
+) -> bool {
+    if !visited.insert(fid) {
+        return surviving.contains(&fid);
+    }
+    let (pRef, hasRect, isWidget, kidsInfo) = {
+        let Ok(fDict) = doc.get_object(fid).and_then(Object::as_dict) else {
+            return false;
+        };
+        let pRef = fDict.get(b"P").and_then(Object::as_reference).ok();
+        let hasRect = fDict.has(b"Rect");
+        let isWidget = fDict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget");
+        let kidsInfo = match fDict.get(b"Kids").ok() {
+            Some(Object::Array(a)) => Some((None, a.clone())),
+            Some(Object::Reference(r)) => doc
+                .get_object(*r)
+                .and_then(Object::as_array)
+                .ok()
+                .map(|a| (Some(*r), a.clone())),
+            _ => None,
+        };
+        (pRef, hasRect, isWidget, kidsInfo)
+    };
+
+    if let Some((kidsRefId, rawKids)) = kidsInfo {
+        let mut keptKids = Vec::with_capacity(rawKids.len());
+        for item in rawKids {
+            match item {
+                Object::Reference(kidId) => {
+                    if pruneFieldTreeForKeptPages(
+                        doc,
+                        kidId,
+                        keptPages,
+                        keptPageAnnots,
+                        visited,
+                        surviving,
+                    ) {
+                        keptKids.push(Object::Reference(kidId));
+                    }
+                }
+                Object::Dictionary(ref kd) => {
+                    let inlineKept = kd
+                        .get(b"P")
+                        .and_then(Object::as_reference)
+                        .ok()
+                        .is_some_and(|pr| keptPages.contains(&pr));
+                    if inlineKept {
+                        keptKids.push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(kidArrId) = kidsRefId {
+            if let Ok(arr) = doc.get_object_mut(kidArrId).and_then(Object::as_array_mut) {
+                *arr = keptKids.clone();
+            }
+        } else if let Ok(fDict) = doc.get_object_mut(fid).and_then(Object::as_dict_mut) {
+            fDict.set("Kids", Object::Array(keptKids.clone()));
+        }
+        let selfOnKeptPage = pRef.is_some_and(|pr| keptPages.contains(&pr))
+            || keptPageAnnots.contains(&fid);
+        let keep = !keptKids.is_empty() || selfOnKeptPage;
+        if keep {
+            surviving.insert(fid);
+        }
+        return keep;
+    }
+
+    let keep = if let Some(pr) = pRef {
+        keptPages.contains(&pr)
+    } else if keptPageAnnots.contains(&fid) {
+        true
+    } else {
+        !hasRect && !isWidget
+    };
+    if keep {
+        surviving.insert(fid);
+    }
+    keep
 }
 
 fn collectDocumentPageIds(doc: &Document) -> Result<Vec<ObjectId>, DocError> {
@@ -657,8 +764,8 @@ fn stripDanglingRefsInObject(obj: &mut Object, liveIds: &HashSet<ObjectId>, dept
                     dropKeys.push(k.clone());
                     continue;
                 }
-                // /Dest 或 /GoTo /A 指向已删除页时整键移除，避免留下无页码的残缺 Dest 数组
-                if k == b"Dest"
+                // /Dest、/D（间接 /GoTo 动作字典）或内联 /A 指向已删除页时整键移除，避免留下无页码的残缺 Dest 数组
+                if (k == b"Dest" || k == b"D")
                     && let Object::Array(arr) = v
                     && arrayHasDeadRef(arr, liveIds)
                 {
@@ -810,6 +917,26 @@ fn remapReferencesInner(obj: &mut Object, map: &BTreeMap<ObjectId, ObjectId>, de
             for (k, v) in dict.iter_mut() {
                 if let Object::Reference(id) = v
                     && !map.contains_key(id)
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                if (k == b"Dest" || k == b"D")
+                    && let Object::Array(arr) = v
+                    && arr
+                        .iter()
+                        .any(|item| matches!(item, Object::Reference(id) if !map.contains_key(id)))
+                {
+                    dropKeys.push(k.clone());
+                    continue;
+                }
+                if k == b"A"
+                    && let Object::Dictionary(act) = v
+                    && act.get(b"S").and_then(Object::as_name).ok() == Some(b"GoTo")
+                    && let Ok(Object::Array(dArr)) = act.get(b"D")
+                    && dArr
+                        .iter()
+                        .any(|item| matches!(item, Object::Reference(id) if !map.contains_key(id)))
                 {
                     dropKeys.push(k.clone());
                     continue;

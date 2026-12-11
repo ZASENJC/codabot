@@ -1553,7 +1553,13 @@ async fn handlePdfSplitExport(
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= maxRelPathLen)
             .ok_or_else(|| invalidField("targetPaths"))?;
-        let norm = p.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+        let norm = p
+            .replace('\\', "/")
+            .split('/')
+            .filter(|seg| !seg.is_empty() && *seg != ".")
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_ascii_lowercase();
         if !seenTargetNorms.insert(norm) {
             return Err(docFail(DocError::bad(format!(
                 "拆分输出 targetPaths 存在重复路径：{p}"

@@ -1233,7 +1233,12 @@ async fn executeCrossFilePdfOp(
                     .map_err(|msg| hostFailure(403, "FORBIDDEN", msg))?;
                 let dedupKey = (
                     tRoot.to_string_lossy().to_ascii_lowercase(),
-                    tRel.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase(),
+                    tRel.replace('\\', "/")
+                        .split('/')
+                        .filter(|seg| !seg.is_empty() && *seg != ".")
+                        .collect::<Vec<_>>()
+                        .join("/")
+                        .to_ascii_lowercase(),
                 );
                 if !seenTargets.insert(dedupKey) {
                     return Err(hostFailure(
