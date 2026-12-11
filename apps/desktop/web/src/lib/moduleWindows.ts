@@ -119,7 +119,7 @@ export async function openInWindow(module: WindowModule, at?: { x: number; y: nu
 async function recall(module: WindowModule) {
   if (!inWindow(module)) return true;
   // 自动更新的离开流程里（main.ts requestLeave 在 prepareWindowsForUpdate 之后还会调各 leave*）：窗口已走过离开流程，留着随应用重启关闭。
-  if (updating) return true;
+  if (keepingWindows) return true;
   let allowed = false;
   try {
     allowed = await callWindow<boolean>(module, "prepareClose");
@@ -175,6 +175,16 @@ export async function prepareWindowsForUpdate() {
   }
   updateTimer = window.setTimeout(cancelWindowsUpdate, updateGrace);
   return true;
+}
+// 只在 requestLeave 调各 leave* 的这一段里跳过收回；同意更新之后关闭或删除模块仍照常收回它的窗口。
+let keepingWindows = false;
+export async function leaveKeepingWindows(leave: () => Promise<boolean>) {
+  keepingWindows = true;
+  try {
+    return await leave();
+  } finally {
+    keepingWindows = false;
+  }
 }
 export function cancelWindowsUpdate() {
   if (updateTimer !== undefined) window.clearTimeout(updateTimer);

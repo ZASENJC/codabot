@@ -156,7 +156,8 @@ watch([viewportSize, railInset, splitLayout], () => {
       if (!collapsed) {
         if (collapsingCanvas) return;
         collapsingCanvas = true;
-        void closePane("work")
+        // 收起后回到原来的活动分区（closePane 默认切到画布分区的兄弟分区）。
+        void closePane("work", currentModule())
           .then(closed => { if (closed) toast.info("窗口太小，已收起部分分区"); })
           .catch(() => {})
           .finally(() => { collapsingCanvas = false; });

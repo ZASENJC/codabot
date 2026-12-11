@@ -81,11 +81,12 @@ const desktopPage = isDesktop && !isModuleWindow && window.top === window ? {
     stopLeaveWatch?.();
     this.leave = id;
     this.approved = null;
-    const { cancelWindowsUpdate, prepareWindowsForUpdate } = await import("@/lib/moduleWindows");
+    const { cancelWindowsUpdate, leaveKeepingWindows, prepareWindowsForUpdate } = await import("@/lib/moduleWindows");
     try {
       const { canAutoUpdateLeave, leaveHarness, leaveNews, leaveScience, leaveWork } = await import("@/lib/modeRoute");
       // 模块独立窗口先各自走离开流程（不关闭，随应用重启关闭，重启后按记录恢复）。
-      const allowed = (await prepareWindowsForUpdate()) && (await leaveWork()) && (await leaveHarness()) && (await leaveScience()) && (await leaveNews());
+      const allowed = (await prepareWindowsForUpdate())
+        && (await leaveKeepingWindows(async () => (await leaveWork()) && (await leaveHarness()) && (await leaveScience()) && (await leaveNews())));
       if (this.leave !== id) return;
       this.approved = allowed && canAutoUpdateLeave.value;
       if (!this.approved) cancelWindowsUpdate();
