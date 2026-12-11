@@ -164,7 +164,10 @@ flowchart LR
 样本与驱动放在维护者受控环境（总纲 §10），不进仓库：
 - **覆盖**：中文电子合同与公章图、未嵌入 CID 字体的电子发票、双栏论文与公式、财报（复杂表格与图表）、AcroForm 表单、灰度与黑白扫描件（CCITT / JBIG2 / JPEG 2000）、多次增量修改的文件、xref 损坏文件、RC4 / AES 加密件、含签名与 DocMDP 的文件；
 - **指标**：解析崩溃率 0%（畸形文件只返回结构化错误，不 panic、不越过内存上限）；文本抽取完整率 ≥ 98%；电子版核心样本与参考渲染的 SSIM ≥ 0.98；增量保存后在常见阅读器中打开无警告、外观一致、原内容无偏移；
-- spike 结论（`hayro` / `lopdf` / `krilla` 的通过率、时延、体积增量）写回本节。
+- **D1 选型验证结论（已落地 `codaDocs` `render` + `pdf` feature）**：
+  - 渲染与解析后端正式采用纯 Rust 零 C 链组合：`hayro 0.10`（含 `hayro-interpret 0.10` / `hayro-syntax 0.10` / `hayro-cmap 0.1`，MIT / Apache-2.0）+ `vello_cpu 0.4`（与 `hayro 0.10` 精确对齐，避免重复依赖）+ `kurbo 0.13` + `harfrust 0.16` + `skrifa 0.50` + `fontdb 0.24`（仅 `std`/`fs`，禁 fontconfig）+ `unicode-linebreak 0.1.5` + `unicode-bidi 0.3` + `image 0.25`（仅 `png`/`jpeg`）；经 `cargo tree -e normal,build -i cc -i pkg-config` 复核无新增 C/C++ 构建路径。
+  - 原生 PDF 查看已支持密码解密与 `403 ENCRYPTED`、未嵌入 CJK CID 字体别名与集合回退、0.5× 预渲染与 512×512 仿射 Tile 裁剪、500k 操作符上限、0..1 归一化多列文本层、正则/子串检索、大纲/页码标签/只读批注与 AcroForm、安全链接过滤与扫描页探测；Science OCR 栅格化已全面迁入 `codaDocs::extract::rasterizePdfPages`，彻底移除 `pdftoppm`/`mutool`/`swift`/`magick` 外部 CLI 依赖。
+  - 写回与签章编辑后端（`lopdf` / `krilla`）留待 D4 阶段实测与落地。
 
 ### 6.2 PDF 专项指标（桌面，补充总纲 §7.3）
 

@@ -34,6 +34,7 @@ import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { leaveWorkspace, registerCollabLeaveGuard, workPageStaysInBackground } from "@/lib/modeRoute";
+import { ensureDocEditors } from "@/lib/docHost";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
@@ -80,7 +81,10 @@ function createWorkbenchHost(): WorkbenchHost {
 let host: WorkbenchHost | undefined;
 
 export async function loadWorkbench() {
-  await ensureElementPlus();
+  await Promise.all([
+    ensureElementPlus(),
+    isWeb ? Promise.resolve() : ensureDocEditors().catch(() => undefined),
+  ]);
   const workbench = await loadWorkbenchModule();
   workbench.installWorkbench(host ??= createWorkbenchHost());
   return workbench;

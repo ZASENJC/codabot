@@ -211,6 +211,7 @@ async function onLineClick() {
     return;
   }
   if (tool.status === "success" && toolFile.value) {
+    if (scope.previewDocument?.(toolFile.value)) return;
     try {
       await openDialogFile(toolFile.value);
     } catch (error) {

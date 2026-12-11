@@ -24,7 +24,7 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, resolveModelChoice, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
@@ -33,6 +33,7 @@ import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { registerScienceLeaveGuard } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
+import { ensureDocEditors } from "@/lib/docHost";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadScienceModule } from "@/lib/scienceSource";
 
@@ -167,8 +168,12 @@ let loading: Promise<Awaited<ReturnType<typeof loadScienceModule>>> | undefined;
 
 export function loadScience() {
   ensureAiModelsLoaded();
-  return loading ??= Promise.all([ensureElementPlus(), loadScienceModule()])
-    .then(([, science]) => {
+  return loading ??= Promise.all([
+    ensureElementPlus(),
+    isWeb ? Promise.resolve() : ensureDocEditors().catch(() => undefined),
+    loadScienceModule(),
+  ])
+    .then(([, , science]) => {
       science.installScience(host ??= createScienceHost());
       return science;
     })

@@ -146,6 +146,7 @@ provide(agentScopeKey, {
     return item && !item.members ? [{ file: item.file, name: item.name, storeId: item.storeId }] : [];
   }),
   command: prompt => parentScope.command?.(prompt) ?? false,
+  previewDocument: file => parentScope.previewDocument?.(file) ?? false,
 });
 const scope = parentScope;
 const session = ref<AgentConversation>();

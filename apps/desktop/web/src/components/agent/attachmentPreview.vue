@@ -25,6 +25,16 @@
     <button v-else-if="attachment.mimeType.startsWith('audio/')" class="thumbnailButton" type="button" :title="attachment.name" :aria-label="`播放 ${attachment.name}`" :disabled="!thumbnailUrl" @click="audioPreviewVisible = true">
       <icon-music :size="18" aria-hidden="true" />
     </button>
+    <button
+      v-else-if="canPreviewDoc"
+      class="textAttachmentButton"
+      type="button"
+      :title="attachment.name"
+      :aria-label="`预览 ${attachment.name}`"
+      @click="openDocPreview">
+      <icon-file-text :size="18" />
+      <span>{{ attachment.name }}</span>
+    </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
     <actionButton v-if="removable" class="removeAttachment" variant="secondary" iconOnly compactTouch :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" aria-hidden="true" /></actionButton>
     <modalDialog v-model="videoPreviewVisible" width="600px" alignCenter destroyOnClose>
@@ -66,6 +76,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { IconFileText, IconMusic, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { canPreviewDocumentInDrawer } from "@/lib/docPreview";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import imageEditor from "@/components/ui/imageEditor/index.vue";
@@ -89,6 +100,12 @@ const attachmentFile = computed<ResolvedDialogFile | undefined>(() =>
 );
 const isText = computed(() => props.attachment.mimeType === "text/plain");
 const isMedia = computed(() => /^(image|video|audio)\//.test(props.attachment.mimeType));
+const canPreviewDoc = computed(() =>
+  Boolean(attachmentFile.value && scope.previewDocument && canPreviewDocumentInDrawer(props.attachment.name || props.attachment.path)),
+);
+function openDocPreview() {
+  if (attachmentFile.value) scope.previewDocument?.(attachmentFile.value);
+}
 const textPreviewVisible = ref(false);
 const textContent = ref("");
 const textLoading = ref(false);

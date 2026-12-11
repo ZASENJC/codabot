@@ -60,6 +60,9 @@ export function ensureDocEditors() {
         };
         mod.installDocHost(host);
       }
+      if (typeof window !== "undefined") {
+        Object.assign(window, { codaDocEditorsHost: mod });
+      }
       return mod;
     })
     .catch(error => {

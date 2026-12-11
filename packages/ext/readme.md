@@ -1,6 +1,6 @@
 # 文档扩展子包目录（`packages/ext`）
 
-本目录存放文档页（Dockview）的 5 个内置文件编辑器、预览器与工作台节点展示扩展子包，统一基于 [`@coda/ext-scaffold`](../extScaffold/readme.md) 构建为 `build/ext/<id>.umd.js` 产物，并遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单规范（`schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`）。
+本目录存放文档页（Dockview）的内置文件编辑器、预览器与工作台节点展示扩展子包，统一基于 [`@coda/ext-scaffold`](../extScaffold/readme.md) 构建为 `build/ext/<id>.umd.js` 产物，并遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单规范（`schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`）。
 
 | 子目录 | 扩展 ID (`id`) | 包名 | 版本 | 运行环境 (`environments`) | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8,4 +8,5 @@
 | `image` | `ext-image` | `@coda/ext-image` | `0.0.1` | `["desktop", "web"]` | 支持 JPG、JPEG、PNG、WebP、GIF、BMP、SVG、AVIF 与 ICO 图片预览及窗口自适应缩放 | [readme.md](./image/readme.md) |
 | `md` | `ext-md` | `@coda/ext-md` | `0.0.1` | `["desktop", "web"]` | 基于 Tiptap 3.31.3 的 Markdown 富文本与原文双模式编辑器，复用宿主共享编辑依赖 | [readme.md](./md/readme.md) |
 | `media` | `ext-media` | `@coda/ext-media` | `0.0.1` | `["desktop", "web"]` | 支持 MP4、MP3、WAV、Opus 音视频预览，以及原始 PCM 采样参数转换与内存播放 | [readme.md](./media/readme.md) |
+| `pdf` | `ext-pdf` | `@coda/ext-pdf` | `0.1.0` | `["desktop"]` | 基于 `@coda/doc-editors/viewer` 的原生 PDF 查看扩展，支持分片光栅化、多列文本层选中复制、全文检索、缩略图与书签大纲 | [readme.md](./pdf/readme.md) |
 | `txt` | `ext-txt` | `@coda/ext-txt` | `0.0.1` | `["desktop", "web"]` | 纯文本文件编辑器，支持查找替换、字号与自动换行设置并复用宿主保存队列 | [readme.md](./txt/readme.md) |

@@ -46,8 +46,9 @@
         :aria-label="missingFile ? `${displayName}，本地文件不存在` : `${displayName}，双击或按回车打开`"
         @dblclick.stop="openDocument"
         @keydown.enter.stop.prevent="openDocument">
-        <div class="formatIconWrap" :data-tone="formatInfo.tone" aria-hidden="true">
-          <component :is="formatInfo.icon" :size="28" :stroke="1.6" />
+        <div class="formatIconWrap" :class="{ hasThumb: Boolean(pdfThumbUrl) }" :data-tone="formatInfo.tone" aria-hidden="true">
+          <img v-if="pdfThumbUrl" :src="pdfThumbUrl" class="pdfThumbImg" alt="" />
+          <component :is="formatInfo.icon" v-else :size="28" :stroke="1.6" />
         </div>
         <div class="fileInfo">
           <div class="fileNameRow">
@@ -129,6 +130,7 @@ const { node, nodeProps, outputs, nodeEvent, files, cardScale, previewReady } = 
   label: "文件",
 });
 const openWorkspaceFile = inject<((path: string) => Promise<void>) | undefined>("openWorkspaceFile", undefined);
+const workspaceDirectory = inject<(() => string | undefined) | undefined>("workspaceDirectory", undefined);
 
 const fileInput = ref<HTMLInputElement>();
 const uploading = ref(false);
@@ -137,6 +139,7 @@ const downloading = ref(false);
 const liveSize = ref<number>();
 const liveModifiedAt = ref<number>();
 const missingFile = ref(false);
+const pdfThumbUrl = ref("");
 const pendingRevokeTimers = new Map<number, string>();
 
 const nodeData = computed(() => node.data as typeof node.data & FileNodeData);
@@ -184,7 +187,81 @@ watch([() => outputFile.value?.url, previewReady], async ([url, ready], _previou
   }
 }, { immediate: true });
 
+watch(
+  [() => outputFile.value?.url, fileExtension, previewReady, missingFile],
+  async ([url, ext, ready, missing], _previous, onCleanup) => {
+    if (pdfThumbUrl.value) {
+      URL.revokeObjectURL(pdfThumbUrl.value);
+      pdfThumbUrl.value = "";
+    }
+    if (!url || !ready || missing || ext !== "pdf") return;
+    const directory = workspaceDirectory?.();
+    if (!directory) return;
+
+    const controller = new AbortController();
+    let sessionId = "";
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+      controller.abort();
+      if (pdfThumbUrl.value) {
+        URL.revokeObjectURL(pdfThumbUrl.value);
+        pdfThumbUrl.value = "";
+      }
+    });
+
+    try {
+      const openResp = await fetch("/api/docs/open", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-coda-workspace": "1" },
+        body: JSON.stringify({
+          source: { kind: "workspaceFile", directory, path: url },
+        }),
+        signal: controller.signal,
+      });
+      if (!openResp.ok) return;
+      const openJson = (await openResp.json()) as { data?: { sessionId?: string } };
+      sessionId = openJson.data?.sessionId ?? "";
+      if (!sessionId || cancelled) return;
+
+      const params = new URLSearchParams({
+        sessionId,
+        page: "1",
+        zoom: "0.5",
+        dpr: "1",
+        tileX: "0",
+        tileY: "0",
+        preview: "1",
+        format: "jpeg",
+      });
+      const tileResp = await fetch(`/api/docs/tile?${params.toString()}`, {
+        headers: { "x-coda-workspace": "1" },
+        signal: controller.signal,
+      });
+      if (!tileResp.ok || cancelled) return;
+      const blob = await tileResp.blob();
+      if (cancelled || blob.size === 0) return;
+      pdfThumbUrl.value = URL.createObjectURL(blob);
+    } catch {
+      // 加密 PDF 或非原生环境静默回退到 PDF 格式图标
+    } finally {
+      if (sessionId) {
+        void fetch("/api/docs/close", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-coda-workspace": "1" },
+          body: JSON.stringify({ sessionId }),
+        }).catch(() => {});
+      }
+    }
+  },
+  { immediate: true },
+);
+
 onScopeDispose(() => {
+  if (pdfThumbUrl.value) {
+    URL.revokeObjectURL(pdfThumbUrl.value);
+    pdfThumbUrl.value = "";
+  }
   for (const [timer, url] of pendingRevokeTimers) {
     window.clearTimeout(timer);
     URL.revokeObjectURL(url);
@@ -448,6 +525,20 @@ function showError(error: unknown, fallback: string) {
       justify-content: center;
       background: var(--uiFillDefault);
       color: var(--uiTextSecondary);
+      overflow: hidden;
+
+      &.hasThumb {
+        background: var(--uiBgElevated);
+        border: 1px solid var(--uiBorderSubtle);
+      }
+
+      .pdfThumbImg {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top center;
+        display: block;
+      }
 
       &[data-tone="pdf"] {
         background: var(--uiDangerTint);

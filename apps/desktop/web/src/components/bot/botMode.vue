@@ -110,6 +110,7 @@
       </template>
     </dropdownMenu>
     <botRemoveDialog ref="removeDialogRef" />
+    <botDocPreviewDrawer :file="previewDocFile" @close="previewDocFile = undefined" />
   </main>
 </template>
 
@@ -118,6 +119,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRe
 import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
+import type { ResolvedDialogFile } from "@/lib/codaFiles";
+import { canPreviewDocumentInDrawer } from "@/lib/docPreview";
+import botDocPreviewDrawer from "./botDocPreviewDrawer.vue";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
@@ -197,7 +201,18 @@ watch(() => appMode.value === "bot", async active => {
 // 会话在 Coda 工作区，与 Work 互不相通：不提供 canvas，也不借用 Work 打开的工作台。
 // 任意 Coda 对话里发「打印我今天的用量小票」由打印组件在页面里处理，不发给模型。
 const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
-provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
+const previewDocFile = shallowRef<ResolvedDialogFile>();
+function openPreviewDocument(file: ResolvedDialogFile): boolean {
+  if (!canPreviewDocumentInDrawer(file.path)) return false;
+  previewDocFile.value = file;
+  return true;
+}
+provide(agentScopeKey, {
+  kind: "bot",
+  directory: () => directory.value,
+  command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false,
+  previewDocument: openPreviewDocument,
+});
 
 // 详情：对话区居中 820px（见 botChat），右侧空白足够时竖向停靠在对话右侧；宽度不足以舒适容纳时改用宽松弹窗。
 const chatWidth = 820;

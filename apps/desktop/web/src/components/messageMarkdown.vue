@@ -168,6 +168,7 @@ function renderLinkChildren(link: LinkNodeRendererProps) {
 }
 
 async function handleOpenLocalFile(target: ResolvedDialogFile) {
+  if (scope.previewDocument?.(target)) return;
   try {
     await openDialogFile(target);
   } catch (error) {

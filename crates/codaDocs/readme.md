@@ -9,8 +9,10 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `read` | 是 | 格式识别（`format`）、错误映射（`error`）、抽取上限与进程内有界缓存（`extract`）；跨平台可编译（非桌面平台抽取返回明确不支持提示） |
 | `ooxml` | 否 | 启用 `read` + `zip`、`cfb`、`quick-xml`、`flate2`、`crc32fast`、`rayon`：安全 ZIP/CFBF 容器与原样拷贝写回（`container`）、OPC / 安全 XML 扫描 / 字节区间局部写回 / `docProps` / DrawingML 主题与单位换算（`ooxml`） |
 | `session` | 否 | 启用 `ooxml` + `coda-core/storage` + `uuid`：单文件单会话管理器（`DocSessionManager`）、权威操作日志与撤销重做（`opLog`）、多路复用事件总线（`events`）、原件备份（`backup`）与安全流式写回（`safeWrite`） |
-| `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
-| `full` | 否 | `read` + `ooxml` + `session`（随 D1–D5 逐步并入 `render`/`pdf`/`word`/`excel`/`ppt`） |
+| `render` | 否 | 启用 `vello_cpu`、`kurbo`、`harfrust`、`skrifa`、`fontdb`（仅 `std`/`fs`，不链 fontconfig）、`unicode-linebreak`、`unicode-bidi`、`image`（仅 `png`/`jpeg`）：纯 Rust 文字整形与排版（`text`）及 2D 矢量光栅化与分片缓存（`render`） |
+| `pdf` | 否 | 启用 `session` + `render` + `hayro` / `hayro-interpret` / `hayro-syntax` / `hayro-cmap`：原生只读 PDF 查看后端（`pdf`）、Tile 与整页预览光栅化、多列文本层、大纲/批注/只读表单、密码解密与扫描页探测 |
+| `desktopWorker` | 否 | 启用 `read`、`coda-core/supervisor` 以及桌面目标下的 `anydoc`、`lopdf`、`pdf-inspector`，承载一次性抽取/光栅化子进程（`--coda-doc-extract-worker`）、`BoundedWorkerAlloc` 与 Science PDF 探测/栅格化；与 `session` 同时启用时额外承载常驻文档会话子进程（`--coda-doc-session-worker`） |
+| `full` | 否 | `read` + `ooxml` + `session` + `render` + `pdf`（随 D2–D5 继续并入 `word`/`excel`/`ppt`） |
 
 ## 模块结构与公开入口
 
@@ -18,7 +20,10 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | --- | --- | --- |
 | `error` | 始终 | `DocError` 错误结构（HTTP 状态码、错误码、中文文案与可选结构化 `data` 负载，遵循白皮书 §2.5） |
 | `format` | 始终 | 24 种二进制 / 格式文档扩展名与 MIME 映射（含 `.dotx` / `.xltx` / `.potx`，对齐 `packages/contracts/src/documentFormats.ts`）、零解压宿主侧魔数探测（`detectBinaryDocument` / `detectBinaryDocumentByMagic`）与纯文本严格解码（`decodeTextBytes`） |
-| `extract` | `read` / `desktopWorker` | 桌面受监督一次性抽取子进程（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`extractDocumentTextBlocking`）、进程内 LRU 短缓存（`32 MiB`，不落盘）与 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
+| `text` | `render` | `FontProvider` / `SystemFontProvider`（跨平台字体扫描、mtime 索引缓存、精确/度量等价/CJK 别名表与 CID 集合回退）、`Shaper`（`harfrust` + `skrifa` 整形与 16 MiB 字形轮廓缓存）与 `layoutParagraph`（UAX #9 双向、UAX #14 断行、CJK 避头尾与标点挤压） |
+| `render` | `render` | `Rasterizer` trait / `DisplayList` / `VelloRasterizer`（基于 `vello_cpu 0.4`）、RGBA/PNG/JPEG 编码器、`TileCache`（128 MiB LRU）与受控并发瓦片渲染（`min(CPU/2, 4)`） |
+| `pdf` | `pdf` | `PdfBackend` trait / `HayroPdfBackend`（`hayro 0.10`，密码解密与 403 ENCRYPTED、CJK CMap 字体解析、0.5× 预渲染与 512×512 仿射 Tile、500k 操作符上限、0..1 归一化文本层与多列阅读顺序、正则检索、安全链接过滤 `/JS`/`/Launch`/`/SubmitForm`/`/ImportData`、大纲/页码标签/只读批注与 AcroForm、扫描页探测） |
+| `extract` | `read` / `desktopWorker` | 桌面受监督一次性抽取与光栅化子进程（`tryRunDocExtractWorker`、`BoundedWorkerAlloc`、`extractDocumentText`、`rasterizePdfPages`）、进程内 LRU 短缓存（`32 MiB`，不落盘）与 `pdfProbe`（`inspectPdf*`、`extractPdfTextLayer*`、`probePdfDoiText*`） |
 | `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
 | `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |
 | `sandbox` | 公开入口（`session` + `desktopWorker` 桌面下启用实装） | `--coda-doc-session-worker` 隐藏会话子进程与 `SessionWorkerClient`：长度前缀帧协议（`CDS1`）、取消帧、每 2 秒心跳/堆用量上报与 30 秒无进度强杀看门狗 |

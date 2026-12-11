@@ -263,6 +263,13 @@
       :busy="saving"
       @resolve="handleConflictResolve" />
 
+    <!-- 文档附件原生只读预览弹窗 -->
+    <attachmentPreviewModal
+      v-model="attachmentPreviewVisible"
+      :workspaceId="attachmentPreviewTarget.workspaceId || workspaceId"
+      :attachmentId="attachmentPreviewTarget.attachmentId"
+      :fileName="attachmentPreviewTarget.fileName" />
+
     <!-- 历史版本快照抽屉弹窗 -->
     <collabModal v-model="historyVisible" title="历史版本快照" width="840px" wide>
       <div class="historyBody">
@@ -442,6 +449,7 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
+import attachmentPreviewModal from "./attachmentPreviewModal.vue";
 import collabModal from "./collabModal.vue";
 import docConflictModal from "./docConflictModal.vue";
 import mermaidBlock from "./mermaidBlock.vue";
@@ -512,6 +520,8 @@ const conflictModalVisible = ref(false);
 const conflictLatest = ref<WorkspaceDocument | null>(null);
 
 const historyVisible = ref(false);
+const attachmentPreviewVisible = ref(false);
+const attachmentPreviewTarget = ref({ workspaceId: "", attachmentId: "", fileName: "" });
 const revisionsLoading = ref(false);
 const revisions = ref<WorkspaceDocRevision[]>([]);
 const selectedRevision = ref<WorkspaceDocRevision | null>(null);
@@ -1021,6 +1031,22 @@ function onReadArticleClick(event: MouseEvent) {
     if (linkedDocId && (!linkedWsId || linkedWsId === props.workspaceId)) {
       event.preventDefault();
       emit("openDoc", linkedDocId);
+    }
+    return;
+  }
+  if (href.includes("/api/workspace/attachments/read")) {
+    try {
+      const parsed = new URL(href, window.location.origin);
+      const attachmentId = parsed.searchParams.get("attachmentId")?.trim() || "";
+      const targetWsId = parsed.searchParams.get("workspaceId")?.trim() || props.workspaceId;
+      const label = anchor.textContent?.trim() || "附件文档";
+      if (attachmentId && /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv)$/i.test(label)) {
+        event.preventDefault();
+        attachmentPreviewTarget.value = { workspaceId: targetWsId, attachmentId, fileName: label };
+        attachmentPreviewVisible.value = true;
+      }
+    } catch {
+      // 非标准链接交回浏览器默认处理
     }
   }
 }

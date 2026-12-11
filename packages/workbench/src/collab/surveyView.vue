@@ -431,7 +431,15 @@
                 </button>
               </td>
               <td v-for="field in activeSurvey.fields" :key="field.id" class="answerCell">
-                {{ formatAnswer(row.answers?.[field.id]) }}
+                <button
+                  v-if="field.type === 'attachment' && extractAttachmentAnswer(row.answers?.[field.id])"
+                  type="button"
+                  class="attachmentPreviewLink"
+                  @click="openAttachmentPreview(extractAttachmentAnswer(row.answers?.[field.id])!)"
+                >
+                  {{ extractAttachmentAnswer(row.answers?.[field.id])!.fileName }}
+                </button>
+                <template v-else>{{ formatAnswer(row.answers?.[field.id]) }}</template>
               </td>
             </tr>
           </tbody>
@@ -507,6 +515,12 @@
     </div>
 
     <!-- 导入 CSV 样本弹窗 -->
+    <attachmentPreviewModal
+      v-model="attachmentPreviewVisible"
+      :workspaceId="workspaceId"
+      :attachmentId="attachmentPreviewTarget.attachmentId"
+      :fileName="attachmentPreviewTarget.fileName" />
+
     <collabModal v-model="importModalVisible" title="导入本地 CSV 调研样本" width="560px">
       <div class="csvModalBody">
         <div class="fieldGroup">
@@ -608,6 +622,7 @@ import {
   type WorkspaceSurvey,
 } from "./api";
 import { prepareSurveyCover, surveyCoverDataUrl } from "./surveyCover";
+import attachmentPreviewModal from "./attachmentPreviewModal.vue";
 
 const props = defineProps<{
   workspaceId: string;
@@ -634,6 +649,45 @@ const canDelete = computed(() => canWrite.value && (props.workspaceMode !== "onl
 const deletingSurvey = ref(false);
 const processingCover = ref(false);
 const coverInput = ref<HTMLInputElement | null>(null);
+const attachmentPreviewVisible = ref(false);
+const attachmentPreviewTarget = ref({ attachmentId: "", fileName: "" });
+
+function extractAttachmentAnswer(val: unknown): { attachmentId: string; fileName: string } | null {
+  if (!val) return null;
+  if (typeof val === "object" && !Array.isArray(val)) {
+    const rec = val as Record<string, unknown>;
+    const id = typeof rec.attachmentId === "string"
+      ? rec.attachmentId
+      : typeof rec.id === "string"
+        ? rec.id
+        : "";
+    if (!id) return null;
+    const fileName = typeof rec.fileName === "string"
+      ? rec.fileName
+      : typeof rec.name === "string"
+        ? rec.name
+        : id;
+    return { attachmentId: id, fileName };
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.includes("attachmentId=")) {
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        const id = parsed.searchParams.get("attachmentId")?.trim() || "";
+        if (id) return { attachmentId: id, fileName: parsed.searchParams.get("fileName") || id };
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function openAttachmentPreview(target: { attachmentId: string; fileName: string }) {
+  attachmentPreviewTarget.value = target;
+  attachmentPreviewVisible.value = true;
+}
 
 function onSelectSurvey(cmd: unknown) { if (typeof cmd === "string") selectedSurveyId.value = cmd; }
 function onSelectDraftSpace(cmd: unknown) { if (typeof cmd === "string") draft.spaceId = cmd; }
@@ -1961,6 +2015,20 @@ onBeforeUnmount(() => {
 
     strong { font-size: var(--uiFontBodySm); color: var(--uiTextPrimary); }
     span { font-size: var(--uiFontCaption); color: var(--uiTextTertiary); }
+  }
+}
+
+.attachmentPreviewLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--uiBrandText);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.85;
   }
 }
 
