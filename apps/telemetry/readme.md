@@ -29,11 +29,11 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ### `GET /stats?days=7|30|90`（管理后台汇总）
 
-只给管理后台「使用统计」页用：管理端服务端带 `Authorization: Bearer <STATS_SECRET>` 来取。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；完整结果按 `days` 与北京时间自然日在本机房缓存 30 秒，历史聚合部分缓存 5 分钟（命中汇总缓存时只查实时在线）。
+只给管理后台「使用统计」页用：管理端服务端带 `Authorization: Bearer <STATS_SECRET>` 来取。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；完整结果按 `days` 与北京时间自然日在本机房缓存 30 秒，历史聚合部分缓存 5 分钟；跨机房缓存未命中时优先经 D1 读副本会话（`withSession("first-unconstrained")`）复用 `statsSnapshots` 表里的每小时预汇总快照并仅查覆盖索引实时在线，快照缺失或过期时回源重算并异步回写。
 
 - 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与管理后台调用方配置的共享密钥相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
 - 口径：按北京时间切日，会话计入最后一次上报那天；“当前在线”是最近 2 分钟有上报的匿名 ID 数；匿名 ID 首个活跃日为新用户日，次日或第 7 天再出现计为留存（只统计已完整过去的日子）；画布与节点类型取每个匿名 ID 最近一次带画布的上报。
-- 首日判断要看全部历史，留存查询按 `sessionsAnonymousId` 索引单次扫描全表（`O(N)`）；数据量到百万行级别时改为每天定时预汇总。
+- 索引与预汇总：`m002IndexesAndSnapshots.sql` 移除未使用的 `sessionsFirstReceivedAt` 索引，将 `sessionsAnonymousId (anonymousId, firstReceivedAt, lastReceivedAt)` 与 `sessionsLastReceivedAt (lastReceivedAt, anonymousId)` 升级为覆盖索引、新增带画布部分索引 `sessionsCanvasLastReceived`，并由每小时定时任务（`0 * * * *`）刷新 7/30/90 天 `statsSnapshots` 预汇总快照。
 
 ## 去重与存储
 
@@ -42,7 +42,8 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 - 不保存 IP、User-Agent 原文、Referer 或任何请求头；IP 只在限流时使用。
 - 时间字段都是毫秒时间戳：`sessionStartedAt` 来自客户端时钟，`firstReceivedAt`、`lastReceivedAt` 是服务端接收时间，统计按服务端时间。
 - `canvas`、`events`、`agent` 是 JSON 文本，用 `json_extract` 查询。
-- 每天 UTC 19:00 删除最后一次上报超过 365 天的会话。
+- 每小时（`0 * * * *`）刷新 `statsSnapshots` 预汇总快照，并在每天 UTC 19:00 分批删除最后一次上报超过 365 天的会话。
+- Worker 配置显式启用 Observability（Logs + Traces）、`limits.cpu_ms: 30000` 并关闭 `workers_dev` 与 `preview_urls`。
 
 改表结构时在 `migrations/` 新增 `m<序号><说明>.sql`，不修改已应用的迁移。
 

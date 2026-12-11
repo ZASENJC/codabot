@@ -1,5 +1,6 @@
 import type {
   D1Database,
+  D1QueryExecutor,
   EditionRow,
   ItemRow,
   NewsEditionDto,
@@ -109,7 +110,7 @@ export function buildEditionSections(candidates: NewsItemDto[]): NewsEditionSect
   }));
 }
 
-export async function loadEditionById(db: D1Database, id: string): Promise<NewsEditionDto | null> {
+export async function loadEditionById(db: D1QueryExecutor, id: string): Promise<NewsEditionDto | null> {
   const row = await db
     .prepare("SELECT payloadJson FROM editions WHERE id = ?1")
     .bind(id)
@@ -124,7 +125,7 @@ export async function loadEditionById(db: D1Database, id: string): Promise<NewsE
   }
 }
 
-export async function listEditionHistory(db: D1Database, limit = 14): Promise<NewsEditionSummaryDto[]> {
+export async function listEditionHistory(db: D1QueryExecutor, limit = 14): Promise<NewsEditionSummaryDto[]> {
   const rows = await db
     .prepare(
       `SELECT id, slot, publishedAt, title, intro, itemCount

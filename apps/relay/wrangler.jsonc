@@ -7,6 +7,14 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["enable_request_signal", "request_signal_passthrough"],
   "workers_dev": false,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 10000 },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true, "persist": true },
+    "traces": { "enabled": true, "persist": true }
+  },
   "routes": [{ "pattern": "relay.codabot.app", "custom_domain": true }],
   "durable_objects": {
     "bindings": [{ "name": "RELAY", "class_name": "RelayAccount" }]

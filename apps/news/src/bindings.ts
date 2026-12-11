@@ -1,4 +1,4 @@
-// ACT: 只声明用到的 D1、限流、定时任务与缓存接口，避免引入庞大的生成类型文件。
+// ACT: 只声明用到的 D1、限流、定时任务、Workflows 与缓存接口，避免引入庞大的生成类型文件。
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   run(): Promise<{ meta: { changes: number } }>;
@@ -6,9 +6,13 @@ export interface D1PreparedStatement {
   first<T = Record<string, unknown>>(): Promise<T | null>;
 }
 
-export interface D1Database {
+export interface D1QueryExecutor {
   prepare(query: string): D1PreparedStatement;
   batch(statements: D1PreparedStatement[]): Promise<{ results: Record<string, unknown>[] }[]>;
+}
+
+export interface D1Database extends D1QueryExecutor {
+  withSession?(constraintOrBookmark?: string): D1QueryExecutor;
 }
 
 export interface RateLimit {
@@ -24,10 +28,24 @@ export interface ScheduledController {
   readonly scheduledTime: number;
 }
 
+export interface NewsIngestParams {
+  cron: string;
+  now: number;
+}
+
+export interface WorkflowInstance {
+  readonly id: string;
+}
+
+export interface Workflow<Params = unknown> {
+  create(options?: { id?: string; params?: Params }): Promise<WorkflowInstance>;
+}
+
 export interface Env {
   DB: D1Database;
   IP_LIMIT: RateLimit;
   ADMIN_LIMIT: RateLimit;
+  NEWS_WORKFLOW?: Workflow<NewsIngestParams>;
   NEWS_LLM_DAILY_CAP?: string;
   NEWS_LLM_BATCH_LIMIT?: string;
   NEWS_USER_AGENT?: string;

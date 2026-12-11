@@ -140,7 +140,7 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 8`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间）；工程素材由按工程的「库」管理，画布工作台内只保留 Coda Bot 浮窗一个 Agent 入口。仅桌面，线上 Web 不提供 Work（D10，见 7.7）。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 8`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间）；工程素材由按工程的「库」管理，画布工作台内只保留 Coda Bot 浮窗一个 Agent 入口。仅桌面，线上 Web 不提供 Work（D10，见 7.7）。因 Coda Web 暂时停止开发，托管测试 Worker `coda-workspace`（`work.codabot.app`）已于 2026-12-11 停止并删除（底层 D1/R2 数据保留），`apps/workspace` 继续作为用户自建与桌面端一键部署模板保留。
 - **目标**：
   - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（57 条业务 + 6 条工具包管理 `/api/workspace/*` 原生路由与 `"workspace"` 35 工具组；工具包开放给 codacli、ACP 内核与本机 / 远端 MCP，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）。
   - 独立 App：Coda for Work 共用构建档与 `coda-work` 底座已在 M6 就绪，产品本身待后续单独立项开发（7.6）。
@@ -175,7 +175,7 @@ flowchart TB
 
 - **现状**：已随 `v0.2.1` 合入 `dev` 并落地 N1（N1a–N1d）桌面内置模块 MVP（详见 [`newsDesign.md`](./newsDesign.md)）：
   - 共享契约 `@coda/contracts/news`（`productModules.news`、`newsHostVersion = 1` 与 17 条 `/api/news/*` 前端登记路由）；
-  - 云端聚合 `apps/news`（Cloudflare Worker + D1 + Cron，零 `@coda/*` 依赖，含每日快模型熔断与确定性离线回退，合规精选 X 仅经 `/admin/x/ingest` 入库）；
+  - 云端聚合 `apps/news`（Cloudflare Worker `coda-news` 已上线 `news.codabot.app`，APAC D1 `coda-news-apac` + Read Replication + Workflows `NewsIngestWorkflow` + Cron，零 `@coda/*` 依赖，含每日快模型熔断与确定性离线回退，合规精选 X 仅经 `/admin/x/ingest` 入库）；
   - 本机原生引擎 `crates/codaNews`（`<data>/news/news.db` SQLite WAL、离线镜像、本地 RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` 防 SSRF、正文清洗与 `ModelAuthority` 三口吻伴读流缓存）及 `crates/codaRuntime/src/routes/news/`（含 `guard::strictLocalWith` 与 4 源只读 `agentPulse`）；
   - 独立前端模块包 `packages/news`（`@coda/news`，`/news` 三栏刊物台 + 全局右侧伴随抽屉 `Cmd/Ctrl+Shift+N`、早晚报进度与收尾卡、`agentPulseBar` 一键跳回 Coda / Harness / 远程终端、`askCoda` / `sendToHarness` 只预填不发送草稿与 `MemoryStore` 沉淀）与 `apps/desktop/web` 桌面内置宿主接线（`--mode web` 严格不打包）。
 - **目标**：
@@ -232,7 +232,7 @@ flowchart TB
 | TV0–TV6 | Coda Harness 远程终端会话视图（中栏远程 Claude Code 内核） | H1b 完成 | TV0–TV5 已合入；TV6（Codex）未开始，实机验收待做（[`harnessTermViewDesign.md`](./harnessTermViewDesign.md)） |
 | A0–A3 | Coda Harness 外部 ACP 内核接入（`agy`） | 用户拍板 `A-D1`～`A-D10` | 已合入并默认开放（含 `A-D12` 完全访问与按工程目录隔离 `ConnPool`）；macOS 界面点测与 Windows 专项待实机复验（7.12） |
 | DS0–DS4 | Coda Harness 本机 DeepSeek Harness 内核接入 | 用户拍板 Q1–Q8 | DS1–DS3 已合入（支持版本 `0.2.2-rc.5`、`0.2.2-rc.4`）；DS4 macOS / Windows 实机与真实账号模型验收待做（7.14） |
-| N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入（本地 Worker / 桌面联调通过，线上 Worker 部署与多平台安装包验收待做）；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
+| N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入，云端 Worker（`news.codabot.app`）已部署上线（APAC D1 + 读副本 + Workflows），多平台安装包 GUI 验收待做；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
 | D0a–D5 | Coda 通用原生文档引擎（`codaDocs`：Word / Excel / PDF / PPT 读取、查看、编辑与生成，能力归 Coda for Work 并供全仓复用） | 用户拍板 `CD-D1`～`CD-D13` | 立项设计定稿（2026-12-11 审核修订），未开工；首期 D0a 读取修复（7.15） |
 
 ### 7.1 M1：入口与命名（已完成）

@@ -14,7 +14,12 @@ interface R2Bucket {
   head(key: string): Promise<R2Object | null>;
   list(options: { prefix: string; cursor?: string }): Promise<R2Objects>;
 }
+interface ExecutionContext { waitUntil(promise: Promise<unknown>): void }
 interface Env { UPDATES: R2Bucket; ASSETS: { fetch(request: Request): Promise<Response> } }
+
+declare global {
+  interface CacheStorage { readonly default: Cache }
+}
 
 type Locale = "zh" | "en";
 type PlatformId = "macArm64" | "windowsX64" | "linuxX64" | "androidArm64";
@@ -215,15 +220,33 @@ async function latest(bucket: R2Bucket): Promise<Partial<Record<PlatformId, Inst
   return Object.fromEntries(ids.flatMap((id, i) => (found[i] ? [[id, found[i]]] : [])));
 }
 
+const latestCacheSeconds = 60;
+const latestCacheKey = new Request("https://site.internal/api/latest");
+
 function json(status: number, body: unknown, maxAge = 0): Response {
-  return new Response(JSON.stringify(body), {
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": maxAge ? `public, max-age=${maxAge}` : "no-store" },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": maxAge ? `public, max-age=${maxAge}, s-maxage=${maxAge}, stale-while-revalidate=300` : "no-store",
+    },
   });
 }
 
+async function cachedLatestResponse(env: Env, ctx: ExecutionContext, headOnly: boolean): Promise<Response> {
+  const cached = await caches.default.match(latestCacheKey);
+  if (cached) {
+    return new Response(headOnly ? null : cached.body, { status: cached.status, headers: cached.headers });
+  }
+  const body = JSON.stringify({ platforms: await latest(env.UPDATES) });
+  const response = json(200, body, latestCacheSeconds);
+  ctx.waitUntil(caches.default.put(latestCacheKey, response.clone()));
+  return headOnly ? new Response(null, { status: response.status, headers: response.headers }) : response;
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname, searchParams } = url;
     if (pathname === "/" || pathname === "/en" || pathname === "/en/") {
@@ -233,7 +256,7 @@ export default {
     const messages = errorMessages[preferredLocale(request)];
     if (request.method !== "GET" && request.method !== "HEAD") return json(405, { message: messages.methodNotAllowed });
     try {
-      if (pathname === "/api/latest") return json(200, { platforms: await latest(env.UPDATES) }, 60);
+      if (pathname === "/api/latest") return await cachedLatestResponse(env, ctx, request.method === "HEAD");
       const id = pathname.slice("/download/".length) as PlatformId;
       if (!(id in platforms)) return json(404, { message: messages.unknownPlatform });
       const format = searchParams.get("format");
@@ -244,7 +267,7 @@ export default {
       if (!found) return json(404, { message: messages.unavailableInstaller });
       return new Response(null, { status: 302, headers: { Location: found.url, "Cache-Control": "no-store" } });
     } catch (error) {
-      console.error("读取 R2 安装包信息失败", error);
+      console.error(JSON.stringify({ message: "site r2 read failed", pathname, error: error instanceof Error ? error.message : String(error) }));
       return json(503, { message: messages.serviceUnavailable });
     }
   },

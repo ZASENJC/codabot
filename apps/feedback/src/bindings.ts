@@ -6,12 +6,16 @@ export interface D1PreparedStatement {
   all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
   first<T = Record<string, unknown>>(): Promise<T | null>;
 }
-export interface D1Database {
+export interface D1QueryExecutor {
   prepare(query: string): D1PreparedStatement;
   batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
 }
+export interface D1Database extends D1QueryExecutor {
+  withSession?(constraintOrBookmark?: string): D1QueryExecutor;
+}
 export interface RateLimit { limit(options: { key: string }): Promise<{ success: boolean }> }
 export interface ExecutionContext { waitUntil(promise: Promise<unknown>): void }
+export interface ScheduledController { readonly cron: string; readonly scheduledTime: number }
 export interface Env {
   DB: D1Database;
   IP_LIMIT: RateLimit;

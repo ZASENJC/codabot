@@ -10,11 +10,32 @@ const maxAttempts = 5;
 const claimTimeoutMs = 10 * 60_000;
 const retryWindowMs = 3 * 86_400_000;
 const retryDelayMs = 60_000;
-const retryBatch = 4;
+const retryBatch = 16;
 const requestTimeoutMs = 8_000;
+const githubRetryDelaysMs = [500, 1_500];
 const repositoryPattern = /^[\w.-]+\/[\w.-]+$/;
 // GitHub 的 issue 正文与评论都限 65,536 个字符，留出余量。
 const maxBodyLength = 65_000;
+
+class GitHubApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly retryable: boolean,
+    readonly rateLimited: boolean,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 type ReportRow = {
   id: string;
@@ -104,8 +125,9 @@ export function problemTitle(error: { name: string; message: string }): string {
 
 function errorText(report: ReportRow): string | null {
   if (!report.error) return null;
-  const error = JSON.parse(report.error) as { source: string; name: string; message: string; stack: string };
-  return redactPublicText([`${error.name}: ${error.message}`, error.stack].filter(Boolean).join("\n"));
+  const error = safeJsonParse<{ source?: string; name?: string; message?: string; stack?: string } | null>(report.error, null);
+  if (!error || typeof error !== "object") return null;
+  return redactPublicText([`${error.name ?? "Error"}: ${error.message ?? ""}`, error.stack ?? ""].filter(Boolean).join("\n"));
 }
 
 // 表格里的值都已按格式校验，不含反引号和竖线；附图与运行日志仅汇报数量，原件留存私有 D1。
@@ -142,21 +164,47 @@ function reportBody(report: ReportRow, imageCount: number, logCount: number, int
 }
 
 async function github<T = GitHubIssueResponse>(env: Env, path: string, payload: unknown, token = env.GITHUB_TOKEN): Promise<T> {
-  const response = await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      "User-Agent": "coda-feedback",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    body: JSON.stringify(payload),
-    redirect: "manual",
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
-  if (!response.ok) throw new Error(`GitHub ${response.status}: ${(await response.text().catch(() => "")).slice(0, 300)}`);
-  return response.json() as Promise<T>;
+  const url = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`;
+  const body = JSON.stringify(payload);
+  for (let attempt = 0; attempt <= githubRetryDelaysMs.length; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": "coda-feedback",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+    } catch (error) {
+      if (attempt < githubRetryDelaysMs.length) {
+        await new Promise(resolve => setTimeout(resolve, githubRetryDelaysMs[attempt]!));
+        continue;
+      }
+      throw new GitHubApiError(0, true, false, error instanceof Error ? error.message : String(error));
+    }
+
+    if (response.ok) {
+      return response.json() as Promise<T>;
+    }
+
+    const snippet = (await response.text().catch(() => "")).slice(0, 300);
+    const rateLimited = response.status === 429
+      || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
+    const retryable = response.status >= 500 && response.status <= 504;
+    if (retryable && attempt < githubRetryDelaysMs.length) {
+      await new Promise(resolve => setTimeout(resolve, githubRetryDelaysMs[attempt]!));
+      continue;
+    }
+    throw new GitHubApiError(response.status, retryable, rateLimited, `GitHub ${response.status}: ${snippet}`);
+  }
+  throw new GitHubApiError(0, true, false, "GitHub request exhausted retries");
 }
 
 async function applyLabelsIfNeeded(env: Env, issueNumber: number, labels: string[], existingLabels: unknown[] | undefined): Promise<void> {
@@ -164,7 +212,7 @@ async function applyLabelsIfNeeded(env: Env, issueNumber: number, labels: string
   try {
     await github(env, `/issues/${issueNumber}/labels`, { labels }, env.GITHUB_LABEL_TOKEN);
   } catch (error) {
-    console.warn("feedback issue label failed", issueNumber, error);
+    console.warn(JSON.stringify({ message: "feedback issue label failed", issueNumber, error: error instanceof Error ? error.message : String(error) }));
   }
 }
 
@@ -179,10 +227,10 @@ async function createIssue(
 ): Promise<Outcome> {
   if (!(await reserveDaily(env.DB, "issues", now))) return { state: "skipped" };
   const labels = problem ? ["feedback", "bug"] : ["feedback"];
-  const parsedError = report.error ? (JSON.parse(report.error) as { name: string; message: string }) : null;
+  const parsedError = safeJsonParse<{ name?: string; message?: string } | null>(report.error, null);
   const title = problem
-    ? parsedError
-      ? problemTitle(parsedError)
+    ? parsedError && typeof parsedError.name === "string" && typeof parsedError.message === "string"
+      ? problemTitle({ name: parsedError.name, message: parsedError.message })
       : plainTitle(problem.title, 100)
     : plainTitle(`[反馈] ${report.description}`, 60);
   let createdNumber: number;
@@ -199,7 +247,7 @@ async function createIssue(
     createdNumber = issue.number;
     createdLabels = issue.labels;
   } catch (error) {
-    await releaseDaily(env.DB, "issues", now);
+    await releaseDaily(env.DB, "issues", now).catch(() => {});
     throw error;
   }
   await applyLabelsIfNeeded(env, createdNumber, labels, createdLabels);
@@ -230,7 +278,7 @@ async function addComment(
     });
     return { state: "synced", issueNumber: problem.issueNumber };
   } catch (error) {
-    await Promise.all([releaseSlot.run(), releaseDaily(env.DB, "comments", now)]);
+    await Promise.all([releaseSlot.run().catch(() => {}), releaseDaily(env.DB, "comments", now).catch(() => {})]);
     throw error;
   }
 }
@@ -270,7 +318,7 @@ async function syncProblem(
     } else await release.run();
     return outcome;
   } catch (error) {
-    await release.run();
+    await release.run().catch(() => {});
     throw error;
   }
 }
@@ -283,56 +331,87 @@ function toSyncedIssue(repository: string, issueNumber: number | undefined): Syn
   };
 }
 
-// 同一条反馈可能同时被入库后的同步与之后的补同步选中：先把它从 pending 原子地改成 syncing，抢到的一方才往下走。
-// syncing 超过领取时限仍未结束（Worker 中途被终止）的视为放弃，可以重新领取。
-export async function syncReport(env: Env, id: string, now = Date.now()): Promise<SyncedIssue | null> {
-  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return null;
+type SyncInternalResult = { issue: SyncedIssue | null; rateLimited: boolean };
+
+async function syncReportInternal(env: Env, id: string, now = Date.now()): Promise<SyncInternalResult> {
+  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return { issue: null, rateLimited: false };
   const report = await env.DB.prepare(
     `UPDATE reports SET syncState = 'syncing', syncClaimedAt = ?2
      WHERE id = ?1 AND publicIssueSync = 1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?3))
      RETURNING id, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs`,
   ).bind(id, now, now - claimTimeoutMs).first<ReportRow>();
-  if (!report) return null;
+  if (!report) return { issue: null, rateLimited: false };
   try {
     const imageRow = await env.DB.prepare(
       "SELECT COUNT(*) AS count FROM reportImages WHERE reportId = ?1",
     ).bind(id).first<{ count: number }>();
     const imageCount = Number(imageRow?.count ?? 0);
-    const parsedLogs = JSON.parse(report.logs) as unknown[];
+    const parsedLogs = safeJsonParse<unknown[]>(report.logs, []);
     const logCount = Array.isArray(parsedLogs) ? parsedLogs.length : 0;
     const outcome = report.fingerprint
       ? await syncProblem(env, report, imageCount, logCount, now)
       : await createIssue(env, report, imageCount, logCount, null, now);
     if (outcome === "wait") {
       await env.DB.prepare("UPDATE reports SET syncState = 'pending', syncClaimedAt = NULL WHERE id = ?1").bind(id).run();
-      return null;
+      return { issue: null, rateLimited: false };
     }
     await env.DB.prepare("UPDATE reports SET syncState = ?2, syncClaimedAt = NULL, issueNumber = ?3 WHERE id = ?1")
       .bind(id, outcome.state, outcome.issueNumber ?? null).run();
-    return toSyncedIssue(env.GITHUB_REPOSITORY, outcome.issueNumber);
+    return { issue: toSyncedIssue(env.GITHUB_REPOSITORY, outcome.issueNumber), rateLimited: false };
   } catch (error) {
-    console.error("feedback sync failed", id, error);
-    await env.DB.prepare(
-      `UPDATE reports SET syncAttempts = syncAttempts + 1, syncClaimedAt = NULL,
-         syncState = CASE WHEN syncAttempts + 1 >= ?2 THEN 'failed' ELSE 'pending' END WHERE id = ?1`,
-    ).bind(id, maxAttempts).run();
-    return null;
+    const rateLimited = error instanceof GitHubApiError && error.rateLimited;
+    console.error(JSON.stringify({ message: "feedback sync failed", reportId: id, rateLimited, error: error instanceof Error ? error.message : String(error) }));
+    try {
+      if (rateLimited) {
+        // GitHub 限流时不消耗重试次数，放回 pending 等下次定时任务补发。
+        await env.DB.prepare("UPDATE reports SET syncState = 'pending', syncClaimedAt = NULL WHERE id = ?1").bind(id).run();
+      } else {
+        await env.DB.prepare(
+          `UPDATE reports SET syncAttempts = syncAttempts + 1, syncClaimedAt = NULL,
+             syncState = CASE WHEN syncAttempts + 1 >= ?2 THEN 'failed' ELSE 'pending' END WHERE id = ?1`,
+        ).bind(id, maxAttempts).run();
+      }
+    } catch (rollbackError) {
+      console.error(JSON.stringify({ message: "feedback sync rollback failed", reportId: id, error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError) }));
+    }
+    return { issue: null, rateLimited };
   }
 }
 
+// 同一条反馈可能同时被入库后的同步与之后的补同步选中：先把它从 pending 原子地改成 syncing，抢到的一方才往下走。
+// syncing 超过领取时限仍未结束（Worker 中途被终止）的视为放弃，可以重新领取。
+export async function syncReport(env: Env, id: string, now = Date.now()): Promise<SyncedIssue | null> {
+  const result = await syncReportInternal(env, id, now);
+  return result.issue;
+}
+
 // 补同步：GitHub 暂时失败或同类 issue 正在创建时留下的反馈，在 3 天内由每 30 分钟的定时任务补上（见 worker.ts）。
-// 只取一分钟前的，给刚入库那条的同步留出时间。Workers 免费套餐每次调用最多 50 次 D1 查询，每条同步最多用 7 次，所以每次最多 4 条。
-export async function retryPending(env: Env, now = Date.now()): Promise<void> {
+// 只取一分钟前的，给刚入库那条的同步留出时间；触发 GitHub 限流时提前结束本轮，避免空耗重试次数。
+export async function retryPending(env: Env, now = Date.now()): Promise<{ attempted: number; synced: number; rateLimited: boolean }> {
   await env.DB.prepare(
     `UPDATE reports
      SET syncState = CASE WHEN publicIssueSync = 0 THEN 'skipped' ELSE 'failed' END,
          syncClaimedAt = NULL
      WHERE syncState IN ('pending', 'syncing') AND (publicIssueSync = 0 OR receivedAt < ?1)`,
   ).bind(now - retryWindowMs).run();
-  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return;
+  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) {
+    return { attempted: 0, synced: 0, rateLimited: false };
+  }
   const { results } = await env.DB.prepare(
     `SELECT id FROM reports WHERE publicIssueSync = 1 AND receivedAt < ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?2))
      ORDER BY receivedAt LIMIT ?3`,
   ).bind(now - retryDelayMs, now - claimTimeoutMs, retryBatch).all<{ id: string }>();
-  for (const { id } of results) await syncReport(env, id, now);
+  let synced = 0;
+  let attempted = 0;
+  for (const { id } of results) {
+    attempted += 1;
+    try {
+      const outcome = await syncReportInternal(env, id, now);
+      if (outcome.issue) synced += 1;
+      if (outcome.rateLimited) return { attempted, synced, rateLimited: true };
+    } catch (error) {
+      console.error(JSON.stringify({ message: "feedback retry item threw", reportId: id, error: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+  return { attempted, synced, rateLimited: false };
 }

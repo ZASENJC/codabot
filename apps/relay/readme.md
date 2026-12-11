@@ -42,6 +42,8 @@
 ## 关键约定
 
 - 帧协议参照 yetone/alma-relay（MIT）的 protocol 2，与桌面 `crates/codaCore/src/desktopAccount/relayAgent.rs` 一致；每个请求最多 4 MiB 未确认，每台电脑最多 256 个并发请求，单次请求体上限 100 MB。
+- 转发流生命周期护栏：上传空闲上限 60 秒、响应头等待上限 120 秒、响应流无数据空闲上限 180 秒；SSE（`text/event-stream`）最长存活 10 分钟后平滑关闭（存活客户端由 `EventSource` 自动重连），非 SSE 流最长 15 分钟，避免半开或空闲长流阻止 Durable Object 进入 WebSocket 休眠。
+- Worker 配置显式启用 Observability（Logs + Traces）、`limits.cpu_ms: 10000` 并关闭 `workers_dev` 与 `preview_urls`。
 - 每个账号最多 10 台电脑；离线电脑的元数据（含内网地址与证书）保留 7 天，客户端记录最多 16 条。
 - 跨端接力工程文件夹始终留在桌面本机（见 [`AGENTS.md` 工程清单与工程位置](../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 

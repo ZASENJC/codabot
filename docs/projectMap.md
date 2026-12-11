@@ -407,11 +407,11 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 应用 | 运行时与入口 | 规模 | 存储 | 部署 |
 | --- | --- | --- | --- | --- |
 | `apps/lite/server`（`@coda/lite-server`） | Bun + Express，端口 3000 | 30 个路由文件 | SQLite `state.sqlite`、R2（Coda Cloud 生成产物） | `web.codabot.app`（仅 Coda Cloud 与接力入口） |
-| `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件 | Durable Object `RelayAccount`（按账号用户分实例） | `relay.codabot.app` |
-| `apps/site`（`@coda/site`） | Worker `coda-site` | 静态资源 + 语言分流、`/api/latest`、`/download/*` | R2 `coda-updates`（只读） | `codabot.app` |
-| `apps/feedback` / `apps/telemetry` | Worker | — | D1 | `feedback.codabot.app` / `telemetry.codabot.app` |
-| `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 18 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`） |
-| `apps/news` | Cloudflare Worker `coda-news` | 公开只读聚合 + 30m Cron + 早晚报编排（零 `@coda/*` 依赖） | D1 + Cache API | 预留 `news.codabot.app`（N1b 仅本地 `wrangler dev` + 离线回退验证） |
+| `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件（含流空闲/最大存活超时护栏与 Observability） | Durable Object `RelayAccount`（按账号用户分实例，WebSocket 休眠） | `relay.codabot.app` |
+| `apps/site`（`@coda/site`） | Worker `coda-site` | 静态资源 + 语言分流、`/api/latest`（Cache API 60s 边缘缓存）、`/download/*` | R2 `coda-updates`（只读） | `codabot.app` / `www.codabot.app` |
+| `apps/feedback` / `apps/telemetry` | Worker `coda-feedback` / `coda-telemetry` | 反馈容错定时同步与限流保护 / 统计覆盖索引与每小时预汇总快照（均启用 Observability 与 `limits.cpu_ms`） | APAC D1（开启 Read Replication） | `feedback.codabot.app` / `telemetry.codabot.app` |
+| `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 18 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`）；托管实例 `coda-workspace`（`work.codabot.app`）因 Coda Web 暂停开发已停止并删除（底层 D1/R2 数据保留） |
+| `apps/news` | Cloudflare Worker `coda-news` | 公开只读聚合 + Cloudflare Workflows（`NewsIngestWorkflow`）+ 30m Cron + 早晚报编排（零 `@coda/*` 依赖，启用 Observability） | APAC D1 `coda-news-apac`（开启 Read Replication + `withSession`）+ Cache API | `news.codabot.app`（已部署上线） |
 
 ```mermaid
 flowchart LR

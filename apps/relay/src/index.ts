@@ -227,6 +227,9 @@ export default {
       if (deviceId !== null) return await appChannel(request, env, ctx, url, deviceId);
       return await browser(request, env, ctx, url);
     } catch (error) {
+      if (!(error instanceof RelayError)) {
+        console.error(JSON.stringify({ message: "relay fetch failed", path: url.pathname, error: error instanceof Error ? error.message : String(error) }));
+      }
       return errorResponse(error);
     }
   },

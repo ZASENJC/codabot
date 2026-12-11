@@ -1,5 +1,6 @@
 import type {
   D1Database,
+  D1QueryExecutor,
   ItemRow,
   NewsChannelId,
   NewsClusterLinkDto,
@@ -227,7 +228,7 @@ export function toNewsItemDto(row: ItemRow): NewsItemDto {
   return dto;
 }
 
-export async function getMeta(db: D1Database, key: string): Promise<string | null> {
+export async function getMeta(db: D1QueryExecutor, key: string): Promise<string | null> {
   const row = await db.prepare("SELECT value FROM meta WHERE key = ?1").bind(key).first<{ value: string }>();
   return row ? row.value : null;
 }
@@ -242,7 +243,7 @@ export async function setMeta(db: D1Database, key: string, value: string, now: n
     .run();
 }
 
-export async function getCacheVersion(db: D1Database): Promise<string> {
+export async function getCacheVersion(db: D1QueryExecutor): Promise<string> {
   return (await getMeta(db, "cacheVersion")) ?? "1";
 }
 
