@@ -153,6 +153,10 @@ enum WorkerRequest {
         reqId: u64,
         #[serde(default)]
         targetFormat: Option<String>,
+        #[serde(default)]
+        saveMode: Option<String>,
+        #[serde(default)]
+        acceptLossy: bool,
     },
     Export {
         reqId: u64,
@@ -210,6 +214,22 @@ enum WorkerFrame {
         error: DocError,
         heapBytes: u64,
     },
+}
+
+/// `Serialize` 写出模式（整包原子替换、PDF 增量尾段追加或无变更跳过落盘）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkerSerializeMode {
+    Full,
+    Append,
+    Unchanged,
+}
+
+/// `Serialize` 返回给宿主的序列化结果元数据。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerSerializeOutcome {
+    pub totalBytes: u64,
+    pub mode: WorkerSerializeMode,
 }
 
 /// `Open` 返回给宿主的文档元信息与能力摘要。
@@ -722,6 +742,21 @@ fn handleWorkerRequest(
                 .as_mut()
                 .ok_or_else(|| DocError::notFound("文档会话尚未打开"))?;
             let resolvedOps = decodeOpsFromPayloadOrHeader(ops, payload)?;
+            #[cfg(feature = "pdf")]
+            if let Some(pdf) = doc.pdfSession.as_mut() {
+                let committed = toCommittedPdfOps(&resolvedOps)?;
+                pdf.replayOps(&committed)?;
+                syncPdfDocProps(doc);
+                let out = WorkerPatchOutput {
+                    affected: vec!["pdf:replayed".to_owned()],
+                    docProps: doc.docProps.clone(),
+                    heapBytes: currentWorkerHeapBytes() as u64,
+                    recalc: None,
+                };
+                let val = serde_json::to_value(&out)
+                    .map_err(|_| DocError::bad("序列化日志重放结果失败"))?;
+                return Ok((val, Vec::new()));
+            }
             doc.plan = PatchPlan::default();
             if let Some(pkg) = doc.package.as_mut() {
                 doc.docProps = readDocProps(pkg)?;
@@ -756,6 +791,8 @@ fn handleWorkerRequest(
         WorkerRequest::Serialize {
             reqId,
             targetFormat,
+            saveMode,
+            acceptLossy,
         } => {
             let doc = state
                 .as_mut()
@@ -770,6 +807,50 @@ fn handleWorkerRequest(
                 totalBytes: 0,
                 cancelled: false,
             };
+
+            #[cfg(feature = "pdf")]
+            if let Some(pdf) = doc.pdfSession.as_ref() {
+                let docSaveMode = match saveMode.as_deref() {
+                    Some("saveAs") => crate::session::DocSaveMode::SaveAs,
+                    _ => crate::session::DocSaveMode::InPlace,
+                };
+                match pdf.prepareSavePayload(docSaveMode, acceptLossy)? {
+                    crate::pdf::PdfSavePayload::Unchanged => {
+                        return Ok((
+                            json!({ "totalBytes": 0, "serializeMode": "unchanged" }),
+                            Vec::new(),
+                        ));
+                    }
+                    crate::pdf::PdfSavePayload::AppendTail(tail) => {
+                        writer
+                            .write_all(&tail)
+                            .map_err(|_| DocError::bad("流式输出 PDF 增量尾段失败"))?;
+                        writer.finishRemaining()?;
+                        if writer.cancelled {
+                            return Err(DocError::cancelled());
+                        }
+                        return Ok((
+                            json!({ "totalBytes": writer.totalBytes, "serializeMode": "append" }),
+                            Vec::new(),
+                        ));
+                    }
+                    crate::pdf::PdfSavePayload::FullFile(full) => {
+                        writer
+                            .write_all(&full)
+                            .map_err(|_| DocError::bad("流式输出完整 PDF 文档失败"))?;
+                        writer.finishRemaining()?;
+                        if writer.cancelled {
+                            return Err(DocError::cancelled());
+                        }
+                        return Ok((
+                            json!({ "totalBytes": writer.totalBytes, "serializeMode": "full" }),
+                            Vec::new(),
+                        ));
+                    }
+                }
+            }
+            #[cfg(not(feature = "pdf"))]
+            let _ = (&saveMode, acceptLossy);
 
             #[cfg(feature = "word")]
             if let Some(word) = doc.wordSession.as_ref() {
@@ -876,6 +957,46 @@ fn handleWorkerRequest(
             };
             #[cfg(feature = "word")]
             if let Some(word) = doc.wordSession.as_ref() {
+                let normalizedTarget = targetFormat
+                    .trim()
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                #[cfg(feature = "pdf")]
+                if normalizedTarget == "pdf" {
+                    let mut assets = std::collections::BTreeMap::new();
+                    for (k, (_, _, raw)) in &word.newMedia {
+                        assets.insert(k.clone(), raw.clone());
+                    }
+                    if let Some(parsed) = word.parsedDocx.as_ref() {
+                        for (k, (_, _, raw)) in &parsed.mediaByAssetId {
+                            assets.entry(k.clone()).or_insert_with(|| raw.clone());
+                        }
+                    }
+                    let opts = crate::pdf::PdfExportOptions {
+                        title: doc.docProps.title.clone(),
+                        author: doc.docProps.creator.clone(),
+                        subject: doc.docProps.subject.clone(),
+                        keywords: doc.docProps.keywords.clone(),
+                        ..Default::default()
+                    };
+                    let bytes = crate::pdf::buildPdfFromWordIr(
+                        &word.ir,
+                        doc.docProps.title.as_deref(),
+                        &assets,
+                        &opts,
+                    )?;
+                    writer
+                        .write_all(&bytes)
+                        .map_err(|_| DocError::bad("导出 Word 为 PDF 失败"))?;
+                    writer.finishRemaining()?;
+                    if writer.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((
+                        json!({ "totalBytes": writer.totalBytes, "contentType": "application/pdf" }),
+                        Vec::new(),
+                    ));
+                }
                 let bytes = word.serializeToBytes(Some(&targetFormat))?;
                 writer
                     .write_all(&bytes)
@@ -884,7 +1005,7 @@ fn handleWorkerRequest(
                 if writer.cancelled {
                     return Err(DocError::cancelled());
                 }
-                let mime = match targetFormat.to_ascii_lowercase().as_str() {
+                let mime = match normalizedTarget.as_str() {
                     "md" | "markdown" => "text/markdown; charset=utf-8",
                     "rtf" => "application/rtf",
                     _ => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -896,6 +1017,32 @@ fn handleWorkerRequest(
             }
             #[cfg(feature = "excel")]
             if let Some(excel) = doc.excelSession.as_mut() {
+                let normalizedTarget = targetFormat
+                    .trim()
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                #[cfg(feature = "pdf")]
+                if normalizedTarget == "pdf" {
+                    let opts = crate::pdf::PdfExportOptions {
+                        title: doc.docProps.title.clone(),
+                        author: doc.docProps.creator.clone(),
+                        subject: doc.docProps.subject.clone(),
+                        keywords: doc.docProps.keywords.clone(),
+                        ..Default::default()
+                    };
+                    let bytes = crate::pdf::buildPdfFromWorkbook(&mut excel.model, None, &opts)?;
+                    writer
+                        .write_all(&bytes)
+                        .map_err(|_| DocError::bad("导出电子表格为 PDF 失败"))?;
+                    writer.finishRemaining()?;
+                    if writer.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((
+                        json!({ "totalBytes": writer.totalBytes, "contentType": "application/pdf" }),
+                        Vec::new(),
+                    ));
+                }
                 let (mime, bytes) = excel.exportAs(&targetFormat)?;
                 writer
                     .write_all(&bytes)
@@ -908,6 +1055,31 @@ fn handleWorkerRequest(
                     json!({ "totalBytes": writer.totalBytes, "contentType": mime }),
                     Vec::new(),
                 ));
+            }
+            #[cfg(feature = "pdf")]
+            if let Some(pdf) = doc.pdfSession.as_ref() {
+                let normalizedTarget = targetFormat
+                    .trim()
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                if normalizedTarget == "pdf" {
+                    let bytes = if pdf.needsFullRewrite() {
+                        pdf.exportUnencryptedRewrite()?
+                    } else {
+                        (*pdf.workingPdfBytes()).clone()
+                    };
+                    writer
+                        .write_all(&bytes)
+                        .map_err(|_| DocError::bad("导出 PDF 文档失败"))?;
+                    writer.finishRemaining()?;
+                    if writer.cancelled {
+                        return Err(DocError::cancelled());
+                    }
+                    return Ok((
+                        json!({ "totalBytes": writer.totalBytes, "contentType": "application/pdf" }),
+                        Vec::new(),
+                    ));
+                }
             }
             let _ = (&doc, &targetFormat, &mut writer);
             Err(DocError::new(
@@ -988,7 +1160,11 @@ fn openDocumentState(
             match crate::word::WordSession::openFromPath(path, &formatTag) {
                 Ok(ws) => {
                     let b = ws.ir.roundtripBlockers.clone();
-                    (Some(ws), true, vec!["docx".to_owned(), "md".to_owned()], b)
+                    #[allow(unused_mut)]
+                    let mut exports = vec!["docx".to_owned(), "md".to_owned()];
+                    #[cfg(feature = "pdf")]
+                    exports.push("pdf".to_owned());
+                    (Some(ws), true, exports, b)
                 }
                 Err(_) => (None, false, Vec::new(), Vec::new()),
             }
@@ -1005,6 +1181,8 @@ fn openDocumentState(
                 Ok(es) => {
                     canSearch = true;
                     canExport = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
+                    #[cfg(feature = "pdf")]
+                    canExport.push("pdf".to_owned());
                     Some(es)
                 }
                 Err(_) => None,
@@ -1107,12 +1285,11 @@ fn openDocumentState(
             if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "odt") || kind == "word" {
                 let ws = crate::word::WordSession::openFromPath(path, &formatTag)?;
                 let b = ws.ir.roundtripBlockers.clone();
-                (
-                    Some(ws),
-                    b,
-                    true,
-                    vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()],
-                )
+                #[allow(unused_mut)]
+                let mut exports = vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()];
+                #[cfg(feature = "pdf")]
+                exports.push("pdf".to_owned());
+                (Some(ws), b, true, exports)
             } else {
                 (None, Vec::new(), false, Vec::new())
             };
@@ -1132,6 +1309,8 @@ fn openDocumentState(
                 let roReason = es.readOnlyReason();
                 zipCanSearch = true;
                 zipCanExport = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
+                #[cfg(feature = "pdf")]
+                zipCanExport.push("pdf".to_owned());
                 (Some(es), ro, roReason)
             } else {
                 (None, false, None)
@@ -1204,9 +1383,13 @@ fn openDocumentState(
                 "PDF 文件头无效，文档内容可能已损坏",
             ));
         }
-        let reason = forceReadOnlyReason.or_else(|| Some("PDF 原生编辑将在 D4 阶段开放".to_owned()));
         #[cfg(feature = "pdf")]
         {
+            let readOnlyReason = if forceReadOnly {
+                forceReadOnlyReason
+            } else {
+                None
+            };
             let rawBytes = std::fs::read(path).map_err(|_| DocError::bad("读取 PDF 文件失败"))?;
             let fontCache = fontCachePath.as_deref().map(Path::new);
             let pdfSession = crate::pdf::PdfSession::openBytes(
@@ -1239,8 +1422,8 @@ fn openDocumentState(
                 hintName,
                 formatTag: "pdf".to_owned(),
                 kind: "pdf".to_owned(),
-                readOnly: true,
-                readOnlyReason: reason.clone(),
+                readOnly: forceReadOnly,
+                readOnlyReason: readOnlyReason.clone(),
                 package: None,
                 contentTypes: None,
                 plan: PatchPlan::default(),
@@ -1259,10 +1442,10 @@ fn openDocumentState(
                 sizeBytes,
                 tileSize: defaultTileSize,
                 canPreview: true,
-                canEditInPlace: false,
-                canExport: Vec::new(),
+                canEditInPlace: !forceReadOnly,
+                canExport: vec!["pdf".to_owned()],
                 canSearch: true,
-                readOnlyReason: reason,
+                readOnlyReason,
                 roundtripBlockers: Vec::new(),
                 partCount: 0,
                 pageCount: Some(pageCount),
@@ -1275,6 +1458,8 @@ fn openDocumentState(
         #[cfg(not(feature = "pdf"))]
         {
             let _ = (&password, &fontCachePath, &revision);
+            let reason = forceReadOnlyReason
+                .or_else(|| Some("当前构建未启用原生 PDF 引擎".to_owned()));
             let state = ActiveDocState {
                 filePath: path.to_path_buf(),
                 hintName,
@@ -1347,6 +1532,10 @@ fn openDocumentState(
                 #[cfg(feature = "excel")]
                 excelSession: None,
             };
+            #[allow(unused_mut)]
+            let mut wordExports = vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()];
+            #[cfg(feature = "pdf")]
+            wordExports.push("pdf".to_owned());
             let out = WorkerOpenOutput {
                 format: formatTag,
                 kind: "word".to_owned(),
@@ -1354,7 +1543,7 @@ fn openDocumentState(
                 tileSize: defaultTileSize,
                 canPreview: true,
                 canEditInPlace: !isRo,
-                canExport: vec!["docx".to_owned(), "md".to_owned(), "rtf".to_owned()],
+                canExport: wordExports,
                 canSearch: true,
                 readOnlyReason: reason,
                 roundtripBlockers: blockers,
@@ -1393,6 +1582,10 @@ fn openDocumentState(
                 wordSession: None,
                 excelSession: Some(es),
             };
+            #[allow(unused_mut)]
+            let mut csvExports = vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()];
+            #[cfg(feature = "pdf")]
+            csvExports.push("pdf".to_owned());
             let out = WorkerOpenOutput {
                 format: formatTag,
                 kind: "excel".to_owned(),
@@ -1400,7 +1593,7 @@ fn openDocumentState(
                 tileSize: defaultTileSize,
                 canPreview: true,
                 canEditInPlace: !forceReadOnly,
-                canExport: vec!["xlsx".to_owned(), "csv".to_owned(), "tsv".to_owned()],
+                canExport: csvExports,
                 canSearch: true,
                 readOnlyReason: if forceReadOnly { forceReadOnlyReason } else { None },
                 roundtripBlockers: Vec::new(),
@@ -1520,6 +1713,13 @@ fn rebindDocumentSource(
     if let Ok(meta) = std::fs::metadata(newPath) {
         doc.sizeBytes = meta.len();
     }
+    #[cfg(feature = "pdf")]
+    if resetPlan && let Some(pdf) = doc.pdfSession.as_mut() {
+        let raw = std::fs::read(newPath).map_err(|_| DocError::bad("读取 PDF 快照失败"))?;
+        let newRev = format!("sha256:{}", sha256HexBytes(&raw));
+        pdf.commitSavedState(Arc::new(raw), newRev)?;
+        syncPdfDocProps(doc);
+    }
     #[cfg(feature = "word")]
     if resetPlan && doc.wordSession.is_some() {
         doc.wordSession = Some(crate::word::WordSession::openFromPath(
@@ -1542,6 +1742,13 @@ fn rebindDocumentSource(
 }
 
 fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Vec<String>, DocError> {
+    #[cfg(feature = "pdf")]
+    if let Some(pdf) = doc.pdfSession.as_mut() {
+        let committed = toCommittedPdfOps(ops)?;
+        let affected = pdf.applyOps(&committed)?;
+        syncPdfDocProps(doc);
+        return Ok(affected);
+    }
     let mut affected = Vec::new();
     for op in ops {
         match op {
@@ -1597,6 +1804,66 @@ fn applyWorkerOps(doc: &mut ActiveDocState, ops: &[WorkerReplayOp]) -> Result<Ve
         }
     }
     Ok(affected)
+}
+
+#[cfg(feature = "pdf")]
+fn toCommittedPdfOps(ops: &[WorkerReplayOp]) -> Result<Vec<crate::session::CommittedOp>, DocError> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            WorkerReplayOp::SetDocProps(patch) => {
+                out.push(crate::session::CommittedOp::SetDocProps(patch.clone()));
+            }
+            WorkerReplayOp::Custom(val) => {
+                let opName = val.get("op").and_then(Value::as_str).unwrap_or("");
+                if !opName.starts_with("pdf.") {
+                    return Err(DocError::new(
+                        400,
+                        "UNSUPPORTED",
+                        format!("PDF 文档会话不支持操作：{opName}"),
+                    ));
+                }
+                out.push(crate::session::CommittedOp::Custom(val.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "pdf")]
+fn syncPdfDocProps(doc: &mut ActiveDocState) {
+    if let Some(ref pdf) = doc.pdfSession {
+        let info = pdf.docInfo();
+        let pageCount = pdf.pageCount();
+        doc.docProps = DocProps {
+            title: info.title,
+            creator: info.author,
+            subject: info.subject,
+            keywords: info.keywords,
+            description: None,
+            lastModifiedBy: None,
+            created: None,
+            modified: None,
+            application: info.producer.or(info.creator),
+            company: None,
+            pages: Some(pageCount),
+            words: None,
+            slides: None,
+        };
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn sha256HexBytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const hexChars: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in &digest {
+        out.push(hexChars[(b >> 4) as usize] as char);
+        out.push(hexChars[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn extractRecalcSummary(doc: &ActiveDocState) -> Option<Value> {
@@ -2530,19 +2797,23 @@ impl SessionWorkerClient {
             .map_err(|_| WorkerCallError::Doc(DocError::bad("解析日志重放结果失败")))
     }
 
-    /// 流式接收子进程写出的完整文档字节流并写入 `output`（不在宿主内存整包缓存）。
+    /// 流式接收子进程写出的文档字节流（完整包或 PDF 增量尾段）并写入 `output`。
     pub fn serializeToWriter<W: Write>(
         &mut self,
         output: &mut W,
         targetFormat: Option<&str>,
+        saveMode: Option<&str>,
+        acceptLossy: bool,
         cancel: Option<&CancellationToken>,
-    ) -> Result<u64, WorkerCallError> {
+    ) -> Result<WorkerSerializeOutcome, WorkerCallError> {
         let reqId = self.allocReqId();
         let mut written = 0u64;
         let (data, _) = self.executeRequest(
             WorkerRequest::Serialize {
                 reqId,
                 targetFormat: targetFormat.map(str::to_owned),
+                saveMode: saveMode.map(str::to_owned),
+                acceptLossy,
             },
             cancel,
             |chunk| {
@@ -2557,7 +2828,15 @@ impl SessionWorkerClient {
             .flush()
             .map_err(|_| WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败")))?;
         let reported = data.get("totalBytes").and_then(Value::as_u64).unwrap_or(written);
-        Ok(reported.max(written))
+        let mode = match data.get("serializeMode").and_then(Value::as_str) {
+            Some("append") => WorkerSerializeMode::Append,
+            Some("unchanged") => WorkerSerializeMode::Unchanged,
+            _ => WorkerSerializeMode::Full,
+        };
+        Ok(WorkerSerializeOutcome {
+            totalBytes: reported.max(written),
+            mode,
+        })
     }
 
     /// 流式导出当前会话到目标格式字节流并返回 `(contentType, bytes)`。

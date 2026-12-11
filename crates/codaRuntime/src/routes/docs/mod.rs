@@ -909,6 +909,7 @@ async fn handleCreate(
     )?;
 
     let leaseClient = effectiveLeaseClient(control, Some(&root), extractLeaseHeader(parts));
+    let pdfOpts = parsePdfExportOptionsFromMap(&input, title.as_deref());
     let fmtForBuild = format.clone();
     let titleForBuild = title.clone();
     let mdForBuild = markdown.clone();
@@ -921,6 +922,7 @@ async fn handleCreate(
             &mdForBuild,
             irForBuild.as_ref(),
             sheetsForBuild.as_ref(),
+            &pdfOpts,
         )
     })
     .await
@@ -985,6 +987,16 @@ async fn handleExport(
     if format == "surveyxlsximport" {
         guard::strictLocalWith(caller, "无状态调研表格导入仅限本机桌面客户端使用")?;
         return handleStatelessSurveyXlsxImport(input).await;
+    }
+    // 模式 F：PDF 跨文件页面提取 / 拆分 / 合并（产出独立纯净 PDF 文件或二进制下载）
+    if format == "pdfextract" {
+        return handlePdfExtractExport(control, caller, parts, input, manager, ownerKey).await;
+    }
+    if format == "pdfsplit" {
+        return handlePdfSplitExport(control, caller, parts, input, manager, ownerKey).await;
+    }
+    if format == "pdfmerge" {
+        return handlePdfMergeExport(control, caller, parts, input, manager, ownerKey).await;
     }
 
     // 模式 A：导出当前打开的活会话（含未保存编辑）
@@ -1056,7 +1068,7 @@ async fn handleExport(
         return buildBinaryExportResponse(&contentType, bytes);
     }
 
-    // 模式 B：无状态 Markdown / DocIR 导出为 .docx（供协作空间导出与独立导出使用）
+    // 模式 B：无状态 Markdown / DocIR / 表格导出为 .docx / .xlsx / .pdf（供协作空间导出与独立导出使用）
     guard::strictLocalWith(caller, "无状态文档导出仅限本机桌面客户端使用")?;
     let markdown = input
         .get("markdown")
@@ -1066,6 +1078,7 @@ async fn handleExport(
     let title = input.get("title").and_then(Value::as_str).map(str::to_owned);
     let irValue = input.get("ir").cloned();
     let sheetsValue = input.get("sheets").cloned();
+    let pdfOpts = parsePdfExportOptionsFromMap(&input, title.as_deref());
     let fmtForBuild = format.clone();
     let bytes = tokio::task::spawn_blocking(move || {
         buildDocumentBytesForCreate(
@@ -1074,6 +1087,7 @@ async fn handleExport(
             &markdown,
             irValue.as_ref(),
             sheetsValue.as_ref(),
+            &pdfOpts,
         )
     })
     .await
@@ -1082,6 +1096,7 @@ async fn handleExport(
     let contentType = match format.as_str() {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pdf" => "application/pdf",
         "csv" => "text/csv; charset=utf-8",
         "tsv" => "text/tab-separated-values; charset=utf-8",
         "rtf" => "application/rtf",
@@ -1091,13 +1106,98 @@ async fn handleExport(
     buildBinaryExportResponse(contentType, bytes)
 }
 
+fn parsePdfExportOptionsFromMap(
+    input: &Map<String, Value>,
+    title: Option<&str>,
+) -> coda_docs::pdf::PdfExportOptions {
+    let pageSize = input.get("pageSize").and_then(Value::as_str);
+    let landscape = input
+        .get("landscape")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut opts = coda_docs::pdf::PdfExportOptions::fromPageSize(pageSize, landscape);
+    opts.title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(author) = input
+        .get("author")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.author = Some(author.to_owned());
+    }
+    if let Some(subject) = input
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.subject = Some(subject.to_owned());
+    }
+    if let Some(keywords) = input
+        .get("keywords")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.keywords = Some(keywords.to_owned());
+    }
+    if let Some(headerText) = input
+        .get("headerText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.headerText = Some(headerText.to_owned());
+    }
+    if let Some(footerText) = input
+        .get("footerText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.footerText = Some(footerText.to_owned());
+    }
+    if let Some(showPageNumbers) = input.get("showPageNumbers").and_then(Value::as_bool) {
+        opts.showPageNumbers = showPageNumbers;
+    }
+    opts
+}
+
 fn buildDocumentBytesForCreate(
     format: &str,
     title: Option<&str>,
     markdown: &str,
     irValue: Option<&Value>,
     sheetsValue: Option<&Value>,
+    pdfOpts: &coda_docs::pdf::PdfExportOptions,
 ) -> Result<Vec<u8>, DocError> {
+    if format == "pdf" {
+        if let Some(irJson) = irValue
+            && !irJson.is_null()
+        {
+            let ir: coda_docs::word::ir::WordDocumentIr = serde_json::from_value(irJson.clone())
+                .map_err(|e| DocError::bad(format!("Word DocIR 格式无效：{e}")))?;
+            return coda_docs::pdf::buildPdfFromWordIr(
+                &ir,
+                title,
+                &std::collections::BTreeMap::new(),
+                pdfOpts,
+            );
+        }
+        if let Some(sv) = sheetsValue
+            && !sv.is_null()
+        {
+            let sheets: Vec<coda_docs::excel::xlsxWriter::CreateSheetSpec> =
+                serde_json::from_value(sv.clone())
+                    .map_err(|e| DocError::bad(format!("电子表格 sheets 参数无效：{e}")))?;
+            let spec = coda_docs::excel::xlsxWriter::CreateWorkbookSpec { sheets };
+            return coda_docs::pdf::buildPdfFromSheetsSpec(&spec, title, pdfOpts);
+        }
+        return coda_docs::pdf::buildPdfFromMarkdown(markdown, title, pdfOpts);
+    }
     if format == "docx" {
         if let Some(irJson) = irValue
             && !irJson.is_null()
@@ -1194,6 +1294,429 @@ fn buildDocumentBytesForCreate(
 
 const maxStatelessImportBytes: usize = 20 * 1024 * 1024;
 const maxStatelessImportBase64Len: usize = 28 * 1024 * 1024;
+const maxPdfMultiFileBytes: usize = 128 * 1024 * 1024;
+
+async fn readWorkspacePdfSourceBytes(
+    control: &Arc<Control>,
+    caller: &Caller,
+    directory: &str,
+    relPath: &str,
+) -> Result<(PathBuf, Vec<u8>), Fail> {
+    if relPath.is_empty() || relPath.len() > maxRelPathLen {
+        return Err(invalidField("path"));
+    }
+    let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, directory)?;
+    workspace::avatarDirectoryGuard(control.botsDir(), caller, directory)?;
+    files::pairedGuard::checkDocPath(
+        control.botsDir(),
+        control.dataDir(),
+        caller,
+        directory,
+        relPath,
+        false,
+    )?;
+    let rootForRead = root.clone();
+    let relOwned = relPath.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, DocError> {
+        let scope = coda_core::storage::ScopedFiles::openUnleased(&rootForRead)
+            .map_err(|_| DocError::bad("无法打开目标工作区目录"))?;
+        scope
+            .read(&relOwned, maxPdfMultiFileBytes)
+            .map_err(|e| match e.code() {
+                "ENOENT" => DocError::notFound("源 PDF 文件不存在"),
+                "ETOOBIG" => DocError::tooLarge("源 PDF 文件超过 128 MiB 处理上限"),
+                _ => DocError::forbidden(format!("读取源 PDF 失败：{e}")),
+            })
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
+    Ok((root, bytes))
+}
+
+async fn resolvePdfExportSource(
+    control: &Arc<Control>,
+    caller: &Caller,
+    input: &Map<String, Value>,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: &str,
+) -> Result<(Option<PathBuf>, Vec<u8>, String), Fail> {
+    let password = input
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() <= 256)
+        .unwrap_or("")
+        .to_owned();
+    if let Some(sidRaw) = input.get("sessionId").and_then(Value::as_str)
+        && !sidRaw.trim().is_empty()
+    {
+        let sid = validateSessionId(sidRaw.trim())?;
+        let (_, bytes) = manager
+            .exportSession(ownerKey, sid, "pdf", None)
+            .await
+            .map_err(docFail)?;
+        let wsRoot = manager.workspaceRootForSession(sid, ownerKey);
+        return Ok((wsRoot, bytes, password));
+    }
+    let directory = reqString(input, "directory", maxRelPathLen)?;
+    let relPath = reqString(input, "path", maxRelPathLen)?;
+    let (root, bytes) = readWorkspacePdfSourceBytes(control, caller, directory, relPath).await?;
+    Ok((Some(root), bytes, password))
+}
+
+async fn writePdfExportTargetOrDownload(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    wsRoot: Option<PathBuf>,
+    targetPath: Option<&str>,
+    overwrite: bool,
+    bytes: Vec<u8>,
+    extraFields: Map<String, Value>,
+) -> Result<Out, Fail> {
+    if let Some(targetRel) = targetPath.map(str::trim).filter(|s| !s.is_empty()) {
+        if targetRel.len() > maxRelPathLen {
+            return Err(invalidField("targetPath"));
+        }
+        let root = wsRoot.ok_or_else(|| {
+            docFail(DocError::bad(
+                "当前操作未关联工作区目录，请提供 directory 或省略 targetPath 直接下载",
+            ))
+        })?;
+        let rootStr = root.to_string_lossy();
+        files::pairedGuard::checkDocPath(
+            control.botsDir(),
+            control.dataDir(),
+            caller,
+            &rootStr,
+            targetRel,
+            true,
+        )?;
+        if overwrite {
+            let cleanRel = targetRel
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_owned();
+            let joined = root.join(&cleanRel);
+            let canonTarget = coda_core::path::canonicalizePath(&joined).unwrap_or(joined);
+            if manager.hasOpenSessionForPath(&canonTarget) {
+                return Err(docFail(DocError::conflict(
+                    "OPEN_SESSION_CONFLICT",
+                    "目标路径存在正在打开的文档会话，请先关闭或另存到其他路径",
+                )));
+            }
+        }
+        let leaseClient = effectiveLeaseClient(control, Some(&root), extractLeaseHeader(parts));
+        let written = writeNewWorkspaceDocExclusive(
+            control,
+            &root,
+            targetRel,
+            &bytes,
+            leaseClient.as_deref(),
+            overwrite,
+        )
+        .await
+        .map_err(docFail)?;
+        let mut resp = extraFields;
+        resp.insert("path".to_owned(), Value::String(written.0));
+        resp.insert("format".to_owned(), Value::String("pdf".to_owned()));
+        resp.insert("sizeBytes".to_owned(), json!(bytes.len()));
+        resp.insert("revision".to_owned(), Value::String(written.1));
+        return Ok(Out::Data(Value::Object(resp)));
+    }
+    buildBinaryExportResponse("application/pdf", bytes)
+}
+
+async fn handlePdfExtractExport(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    input: Map<String, Value>,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+) -> Result<Out, Fail> {
+    let rawPages = input
+        .get("pages")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty() && a.len() <= 2000)
+        .ok_or_else(|| invalidField("pages"))?;
+    let mut pages = Vec::with_capacity(rawPages.len());
+    for item in rawPages {
+        let p = item
+            .as_u64()
+            .filter(|&n| n >= 1 && n <= u32::MAX as u64)
+            .ok_or_else(|| invalidField("pages"))? as u32;
+        pages.push(p);
+    }
+    let (wsRoot, sourceBytes, password) =
+        resolvePdfExportSource(control, caller, &input, manager, &ownerKey).await?;
+    let pageCount = pages.len();
+    let outBytes = tokio::task::spawn_blocking(move || {
+        coda_docs::pdf::extractPagesToNewPdf(&sourceBytes, &password, &pages)
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
+
+    let targetPath = input.get("targetPath").and_then(Value::as_str);
+    let overwrite = input
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut extra = Map::new();
+    extra.insert("pageCount".to_owned(), json!(pageCount));
+    writePdfExportTargetOrDownload(
+        control, caller, parts, manager, wsRoot, targetPath, overwrite, outBytes, extra,
+    )
+    .await
+}
+
+async fn handlePdfSplitExport(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    input: Map<String, Value>,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+) -> Result<Out, Fail> {
+    let rawRanges = input
+        .get("ranges")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty() && a.len() <= 128)
+        .ok_or_else(|| invalidField("ranges"))?;
+    let rawTargets = input
+        .get("targetPaths")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == rawRanges.len())
+        .ok_or_else(|| invalidField("targetPaths"))?;
+
+    let mut ranges: Vec<Vec<u32>> = Vec::with_capacity(rawRanges.len());
+    for group in rawRanges {
+        let arr = group
+            .as_array()
+            .filter(|a| !a.is_empty() && a.len() <= 2000)
+            .ok_or_else(|| invalidField("ranges"))?;
+        let mut parsed = Vec::with_capacity(arr.len());
+        for item in arr {
+            let p = item
+                .as_u64()
+                .filter(|&n| n >= 1 && n <= u32::MAX as u64)
+                .ok_or_else(|| invalidField("ranges"))? as u32;
+            parsed.push(p);
+        }
+        ranges.push(parsed);
+    }
+    let mut targetPaths: Vec<String> = Vec::with_capacity(rawTargets.len());
+    for item in rawTargets {
+        let p = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= maxRelPathLen)
+            .ok_or_else(|| invalidField("targetPaths"))?;
+        targetPaths.push(p.to_owned());
+    }
+
+    let (wsRootOpt, sourceBytes, password) =
+        resolvePdfExportSource(control, caller, &input, manager, &ownerKey).await?;
+    let wsRoot = wsRootOpt.ok_or_else(|| {
+        docFail(DocError::bad("拆分 PDF 需要提供所属工作区 directory 或关联工作区的会话"))
+    })?;
+    let overwrite = input
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // 全部目标路径先做权限与活会话占用预检
+    let rootStr = wsRoot.to_string_lossy().into_owned();
+    for targetRel in &targetPaths {
+        files::pairedGuard::checkDocPath(
+            control.botsDir(),
+            control.dataDir(),
+            caller,
+            &rootStr,
+            targetRel,
+            true,
+        )?;
+        if overwrite {
+            let cleanRel = targetRel
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_owned();
+            let joined = wsRoot.join(&cleanRel);
+            let canonTarget = coda_core::path::canonicalizePath(&joined).unwrap_or(joined);
+            if manager.hasOpenSessionForPath(&canonTarget) {
+                return Err(docFail(DocError::conflict(
+                    "OPEN_SESSION_CONFLICT",
+                    format!("目标路径 {targetRel} 存在正在打开的文档会话，请先关闭或更换路径"),
+                )));
+            }
+        }
+    }
+
+    let rangesForBuild = ranges.clone();
+    let splitFiles = tokio::task::spawn_blocking(move || {
+        coda_docs::pdf::splitPdfByRanges(&sourceBytes, &password, &rangesForBuild)
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
+
+    let leaseClient = effectiveLeaseClient(control, Some(&wsRoot), extractLeaseHeader(parts));
+    let mut outputs = Vec::with_capacity(splitFiles.len());
+    for (idx, bytes) in splitFiles.into_iter().enumerate() {
+        let targetRel = &targetPaths[idx];
+        let written = writeNewWorkspaceDocExclusive(
+            control,
+            &wsRoot,
+            targetRel,
+            &bytes,
+            leaseClient.as_deref(),
+            overwrite,
+        )
+        .await
+        .map_err(docFail)?;
+        outputs.push(json!({
+            "path": written.0,
+            "sizeBytes": bytes.len(),
+            "revision": written.1,
+            "pageCount": ranges[idx].len(),
+        }));
+    }
+
+    Ok(Out::Data(json!({
+        "format": "pdf",
+        "outputs": outputs,
+    })))
+}
+
+async fn handlePdfMergeExport(
+    control: &Arc<Control>,
+    caller: &Caller,
+    parts: &Parts,
+    input: Map<String, Value>,
+    manager: &Arc<coda_docs::session::DocSessionManager>,
+    ownerKey: String,
+) -> Result<Out, Fail> {
+    let rawSources = input
+        .get("sources")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() >= 2 && a.len() <= 64)
+        .ok_or_else(|| invalidField("sources"))?;
+    let directoryOpt = input
+        .get("directory")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut wsRootOpt: Option<PathBuf> = if let Some(dir) = directoryOpt {
+        if dir.len() > maxRelPathLen {
+            return Err(invalidField("directory"));
+        }
+        let root = workspace::resolveWorkspace(control.dataDir(), control.botsDir(), caller, dir)?;
+        workspace::avatarDirectoryGuard(control.botsDir(), caller, dir)?;
+        Some(root)
+    } else {
+        None
+    };
+
+    let mut ownedSources: Vec<(Vec<u8>, Option<String>, Option<Vec<u32>>)> =
+        Vec::with_capacity(rawSources.len());
+    let mut totalBytes = 0usize;
+    for src in rawSources {
+        let obj = src.as_object().ok_or_else(|| invalidField("sources"))?;
+        let password = obj
+            .get("password")
+            .and_then(Value::as_str)
+            .filter(|s| s.len() <= 256)
+            .map(str::to_owned);
+        let pages: Option<Vec<u32>> = if let Some(arr) = obj.get("pages").and_then(Value::as_array) {
+            let mut list = Vec::with_capacity(arr.len());
+            for item in arr {
+                let p = item
+                    .as_u64()
+                    .filter(|&n| n >= 1 && n <= u32::MAX as u64)
+                    .ok_or_else(|| invalidField("sources"))? as u32;
+                list.push(p);
+            }
+            if list.is_empty() { None } else { Some(list) }
+        } else {
+            None
+        };
+
+        let bytes = if let Some(sidRaw) = obj.get("sessionId").and_then(Value::as_str)
+            && !sidRaw.trim().is_empty()
+        {
+            let sid = validateSessionId(sidRaw.trim())?;
+            if wsRootOpt.is_none() {
+                wsRootOpt = manager.workspaceRootForSession(sid, &ownerKey);
+            }
+            let (_, b) = manager
+                .exportSession(&ownerKey, sid, "pdf", None)
+                .await
+                .map_err(docFail)?;
+            b
+        } else {
+            let relPath = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalidField("sources"))?;
+            let dir = directoryOpt
+                .map(str::to_owned)
+                .or_else(|| wsRootOpt.as_ref().map(|p| p.to_string_lossy().into_owned()))
+                .ok_or_else(|| invalidField("directory"))?;
+            let (root, b) = readWorkspacePdfSourceBytes(control, caller, &dir, relPath).await?;
+            if wsRootOpt.is_none() {
+                wsRootOpt = Some(root);
+            }
+            b
+        };
+
+        totalBytes = totalBytes.saturating_add(bytes.len());
+        if totalBytes > maxPdfMultiFileBytes * 2 {
+            return Err(docFail(DocError::tooLarge("合并源 PDF 总大小超过 256 MiB 上限")));
+        }
+        ownedSources.push((bytes, password, pages));
+    }
+
+    let sourceCount = ownedSources.len();
+    let mergedBytes = tokio::task::spawn_blocking(move || {
+        let refs: Vec<coda_docs::pdf::MergePdfSource<'_>> = ownedSources
+            .iter()
+            .map(|(bytes, password, pages)| coda_docs::pdf::MergePdfSource {
+                bytes: bytes.as_slice(),
+                password: password.as_deref(),
+                pages: pages.as_deref(),
+            })
+            .collect();
+        coda_docs::pdf::mergePdfDocuments(&refs)
+    })
+    .await
+    .map_err(|_| super::unavailable())?
+    .map_err(docFail)?;
+
+    let targetPath = input.get("targetPath").and_then(Value::as_str);
+    let overwrite = input
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut extra = Map::new();
+    extra.insert("sourceCount".to_owned(), json!(sourceCount));
+    writePdfExportTargetOrDownload(
+        control,
+        caller,
+        parts,
+        manager,
+        wsRootOpt,
+        targetPath,
+        overwrite,
+        mergedBytes,
+        extra,
+    )
+    .await
+}
 
 async fn handleStatelessSurveyXlsxImport(input: Map<String, Value>) -> Result<Out, Fail> {
     let rawB64 = reqString(&input, "xlsxBase64", maxStatelessImportBase64Len)?.to_owned();

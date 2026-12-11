@@ -16,9 +16,9 @@ use crate::{
         events::{DocEvent, DocEventBus},
         opLog::{CommittedOp, DocOp, DocOpLog, OpOrigin},
         safeWrite::{
-            SafeWriteParams, copyWorkspaceFileToSnapshot, joinNormalizedPath,
-            readWorkspaceFileState, saveStagedFileToWorkspace, statWorkspaceFile,
-            stripRevisionPrefix,
+            SafeAppendParams, SafeWriteParams, appendTailToWorkspaceFile,
+            copyWorkspaceFileToSnapshot, joinNormalizedPath, readWorkspaceFileState,
+            saveStagedFileToWorkspace, statWorkspaceFile, stripRevisionPrefix,
         },
     },
 };
@@ -26,7 +26,10 @@ use crate::{
     feature = "desktopWorker",
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
-use crate::sandbox::{SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerReplayOp};
+use crate::sandbox::{
+    SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerReplayOp, WorkerSerializeMode,
+    WorkerSerializeOutcome,
+};
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2060,6 +2063,9 @@ impl DocSessionManager {
             };
 
             inner.sessionVersion += 1;
+            if inner.kind == "pdf" && inner.docProps.pages.is_some() {
+                inner.pageCount = inner.docProps.pages;
+            }
             let dirty = inner.opLog.isDirty();
             handle.meta.lock().dirty = dirty;
 
@@ -2188,20 +2194,44 @@ impl DocSessionManager {
                     .filter(|s| !s.is_empty()),
             };
 
-            // 子进程流式写出到私有暂存文件（不在宿主内存拼整包）
+            let saveModeStr = match input.mode {
+                DocSaveMode::InPlace => "inPlace",
+                DocSaveMode::SaveAs => "saveAs",
+            };
+
+            // 子进程流式写出到私有暂存文件（不在宿主内存拼整包；PDF 原位常规编辑仅产出增量尾段）
             let stagePath = inner
                 .sessionTempDir
                 .join(format!("stage-{}.tmp", Uuid::new_v4().simple()));
-            self.serializeWorkerToFile(
-                &handle,
-                &mut inner,
-                &stagePath,
-                targetFormat.as_deref(),
-                cancel,
-            )
-            .await?;
+            let serializeOut = self
+                .serializeWorkerToFile(
+                    &handle,
+                    &mut inner,
+                    &stagePath,
+                    targetFormat.as_deref(),
+                    Some(saveModeStr),
+                    input.acceptLossy,
+                    cancel,
+                )
+                .await?;
 
-            // 安全写回工作区（租约校验 → 原件备份 → WriteQueue(Write) CAS + 流式原子替换）
+            if serializeOut.mode == WorkerSerializeMode::Unchanged {
+                let stageForDel = stagePath.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_file(&stageForDel);
+                })
+                .await;
+                return Ok(DocSaveResult {
+                    sessionId: inner.sessionId.clone(),
+                    revision: inner.baseRevision.clone(),
+                    sizeBytes: inner.sizeBytes,
+                    savedPath: targetRelPath,
+                    backupPath: None,
+                    backupWarning: None,
+                });
+            }
+
+            // 安全写回工作区（租约校验 → 原件备份 → WriteQueue(Write) CAS 增量追加或流式原子替换）
             let snapshotPath = inner
                 .snapshotPath
                 .clone()
@@ -2216,20 +2246,37 @@ impl DocSessionManager {
             let leaseClient = input.leaseClient.clone();
             let mode = input.mode;
             let overwriteSaveAs = input.overwriteSaveAs;
+            let isAppendMode = serializeOut.mode == WorkerSerializeMode::Append
+                && matches!(input.mode, DocSaveMode::InPlace);
 
             let writeRes = tokio::task::spawn_blocking(move || {
-                saveStagedFileToWorkspace(SafeWriteParams {
-                    workspaceRoot: &wsForWrite,
-                    targetRelPath: &relForWrite,
-                    canonicalSourcePath: &canonForWrite,
-                    leaseClient: leaseClient.as_deref(),
-                    mode,
-                    overwriteSaveAs,
-                    expectedBaseSha256: &expectedSha,
-                    snapshotFilePath: &snapForWrite,
-                    stagedFilePath: &stageForWrite,
-                    dataDir: &dataDir,
-                })
+                if isAppendMode {
+                    let tailBytes = std::fs::read(&stageForWrite)
+                        .map_err(|_| DocError::bad("读取 PDF 增量保存尾段失败"))?;
+                    appendTailToWorkspaceFile(SafeAppendParams {
+                        workspaceRoot: &wsForWrite,
+                        targetRelPath: &relForWrite,
+                        canonicalSourcePath: &canonForWrite,
+                        leaseClient: leaseClient.as_deref(),
+                        expectedBaseSha256: &expectedSha,
+                        snapshotFilePath: &snapForWrite,
+                        tailBytes: &tailBytes,
+                        dataDir: &dataDir,
+                    })
+                } else {
+                    saveStagedFileToWorkspace(SafeWriteParams {
+                        workspaceRoot: &wsForWrite,
+                        targetRelPath: &relForWrite,
+                        canonicalSourcePath: &canonForWrite,
+                        leaseClient: leaseClient.as_deref(),
+                        mode,
+                        overwriteSaveAs,
+                        expectedBaseSha256: &expectedSha,
+                        snapshotFilePath: &snapForWrite,
+                        stagedFilePath: &stageForWrite,
+                        dataDir: &dataDir,
+                    })
+                }
             })
             .await
             .map_err(|_| DocError::unavailable())?;
@@ -2254,8 +2301,27 @@ impl DocSessionManager {
                     .join(format!("snapshot-{}.bin", Uuid::new_v4().simple()));
                 let stageForMove = stagePath.clone();
                 let newSnapForMove = newSnapshotPath.clone();
-                let moved = tokio::task::spawn_blocking(move || {
-                    std::fs::rename(&stageForMove, &newSnapForMove)
+                let oldSnapForAppend = oldSnapshotPath.clone();
+                let moved = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                    if isAppendMode {
+                        let Some(ref oldSnap) = oldSnapForAppend else {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "旧会话快照缺失",
+                            ));
+                        };
+                        std::fs::copy(oldSnap, &newSnapForMove)?;
+                        let tail = std::fs::read(&stageForMove)?;
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&newSnapForMove)?;
+                        f.write_all(&tail)?;
+                        f.flush()?;
+                        let _ = std::fs::remove_file(&stageForMove);
+                        Ok(())
+                    } else {
+                        std::fs::rename(&stageForMove, &newSnapForMove)
+                    }
                 })
                 .await
                 .ok()
@@ -2759,17 +2825,21 @@ impl DocSessionManager {
         feature = "desktopWorker",
         any(target_os = "windows", target_os = "linux", target_os = "macos")
     ))]
+    #[allow(clippy::too_many_arguments)]
     async fn serializeWorkerToFile(
         &self,
         handle: &Arc<SessionHandle>,
         inner: &mut SessionInner,
         stagePath: &Path,
         targetFormat: Option<&str>,
+        saveMode: Option<&str>,
+        acceptLossy: bool,
         cancel: Option<&CancellationToken>,
-    ) -> Result<u64, DocError> {
+    ) -> Result<WorkerSerializeOutcome, DocError> {
         for attempt in 0..2 {
             let pathForWrite = stagePath.to_path_buf();
             let targetFmtOwned = targetFormat.map(str::to_owned);
+            let saveModeOwned = saveMode.map(str::to_owned);
             let cancelTok = cancel.cloned();
             let mut worker = inner.worker.take().ok_or_else(DocError::unavailable)?;
             let (workerBack, callRes) = tokio::task::spawn_blocking(move || {
@@ -2784,12 +2854,18 @@ impl DocSessionManager {
                 };
                 let mut writer = BufWriter::with_capacity(256 * 1024, file);
                 let res = worker
-                    .serializeToWriter(&mut writer, targetFmtOwned.as_deref(), cancelTok.as_ref())
-                    .and_then(|total| {
+                    .serializeToWriter(
+                        &mut writer,
+                        targetFmtOwned.as_deref(),
+                        saveModeOwned.as_deref(),
+                        acceptLossy,
+                        cancelTok.as_ref(),
+                    )
+                    .and_then(|outcome| {
                         writer.flush().map_err(|_| {
                             WorkerCallError::Doc(DocError::bad("刷新保存暂存文件失败"))
                         })?;
-                        Ok(total)
+                        Ok(outcome)
                     });
                 (worker, res)
             })
@@ -2797,10 +2873,10 @@ impl DocSessionManager {
             .map_err(|_| DocError::unavailable())?;
 
             match callRes {
-                Ok(total) => {
+                Ok(outcome) => {
                     handle.meta.lock().lastHeapBytes = workerBack.lastHeapBytes();
                     inner.worker = Some(workerBack);
-                    return Ok(total);
+                    return Ok(outcome);
                 }
                 Err(WorkerCallError::Doc(err)) => {
                     let stageForDel = stagePath.to_path_buf();

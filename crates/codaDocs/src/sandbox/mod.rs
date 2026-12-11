@@ -22,7 +22,8 @@ pub mod sessionWorker;
 ))]
 pub use sessionWorker::{
     SessionWorkerClient, WorkerCallError, WorkerOpenOptions, WorkerOpenOutput, WorkerPatchOutput,
-    WorkerReadAssetOutput, WorkerRenderTileOutput, WorkerReplayOp, tryRunDocSessionWorker,
+    WorkerReadAssetOutput, WorkerRenderTileOutput, WorkerReplayOp, WorkerSerializeMode,
+    WorkerSerializeOutcome, tryRunDocSessionWorker,
 };
 
 #[cfg(not(all(

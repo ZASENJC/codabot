@@ -1615,10 +1615,37 @@ function reviewDocumentWriteTool(
   if (!insideWorkspace) {
     return { allow: false, reason: "目标文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
   }
+  if (name === "docEdit" && args.acceptLossy === true) {
+    return {
+      allow: false,
+      reason: "文档编辑请求显式放行有损或含数字签名文档保存警告，需要主人确认",
+      requireConfirmation: true,
+    };
+  }
   if (name === "docEdit" && Array.isArray(args.ops)) {
     for (const rawOp of args.ops) {
       if (!rawOp || typeof rawOp !== "object") continue;
       const opObj = rawOp as Record<string, unknown>;
+      if (typeof opObj.targetPath === "string" && !isInsideWorkspace(opObj.targetPath, options)) {
+        return { allow: false, reason: "目标输出文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+      }
+      if (Array.isArray(opObj.targetPaths)) {
+        for (const tp of opObj.targetPaths) {
+          if (typeof tp === "string" && !isInsideWorkspace(tp, options)) {
+            return { allow: false, reason: "拆分输出文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+          }
+        }
+      }
+      if (Array.isArray(opObj.sources)) {
+        for (const src of opObj.sources) {
+          const p = typeof src === "string"
+            ? src
+            : (src && typeof src === "object" ? (src as Record<string, unknown>).path : undefined);
+          if (typeof p === "string" && !isInsideWorkspace(p, options)) {
+            return { allow: false, reason: "合并源文档位于当前工作区之外，需要主人确认", requireConfirmation: true };
+          }
+        }
+      }
       if (opObj.allowOpaque === true || opObj.allowSectionBreakDelete === true) {
         return {
           allow: false,
@@ -1662,6 +1689,34 @@ function reviewDocumentWriteTool(
         return {
           allow: false,
           reason: "将整份覆写 CSV 原始文本内容，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "pdf.pageDelete") {
+        const fast = opObj.mode === "fast";
+        return {
+          allow: false,
+          reason: fast
+            ? "PDF 将以快速增量方式逻辑移除页面（原页面内容仍留在文件中），需要主人确认"
+            : "PDF 将删除指定页面并在保存时整份重写文档，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (opObj.op === "pdf.formFill" && opObj.flatten === true) {
+        return {
+          allow: false,
+          reason: "PDF 将展平表单字段使其不可再编辑，需要主人确认",
+          requireConfirmation: true,
+        };
+      }
+      if (
+        opObj.op === "pdf.pageExtract"
+        || opObj.op === "pdf.pageMerge"
+        || opObj.op === "pdf.pageSplit"
+      ) {
+        return {
+          allow: false,
+          reason: "PDF 将在工作区中生成新的提取/合并/拆分文档，需要主人确认",
           requireConfirmation: true,
         };
       }
