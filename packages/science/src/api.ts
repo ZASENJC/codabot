@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import type { TrajectoryLane } from "@coda/contracts/agent/toolCalls";
 import { tryUseScienceHost } from "./host";
 import type { DiffLine, LiteratureSource } from "./presets";
 import type { ScienceQuote } from "./quote";
@@ -628,12 +629,40 @@ export type ScienceToolCall = {
   status: "running" | "awaitingApproval" | "success" | "error" | "interrupted";
   args?: unknown;
   result?: unknown;
+  /** 后端依据科研工具与 action 判定的真实轨迹轨道。 */
+  lane?: TrajectoryLane;
+  /** 后端记录的开始时间戳（Unix ms）。 */
+  startedAt?: number;
+  /** 后端记录的执行耗时（ms）。 */
+  durationMs?: number;
   approval?: {
     toolCallId: string;
     request: ScienceChatApprovalRequest;
     submitting?: string;
   };
 };
+
+export type ScienceMessagePart =
+  | {
+    id: string;
+    type: "thinking";
+    content: string;
+    startedAt?: number;
+    durationMs?: number;
+    collapsed?: boolean;
+  }
+  | {
+    id: string;
+    type: "text";
+    content: string;
+  }
+  | {
+    id: string;
+    type: "tool";
+    tool: ScienceToolCall;
+    startedAt?: number;
+    durationMs?: number;
+  };
 
 export type ScienceChatMessage = {
   id: string;
@@ -644,6 +673,8 @@ export type ScienceChatMessage = {
   thinkingDuration?: number;
   thinkingCollapsed?: boolean;
   tools?: ScienceToolCall[];
+  /** 真实按时间序交错的思考 / 工具 / 正文部件（新消息实时记录并持久化；旧历史缺省时由前端兼容组装）。 */
+  parts?: ScienceMessagePart[];
   modelId?: string;
   modelLabel?: string;
   thinkingLevel?: ThinkingLevel;
@@ -669,9 +700,9 @@ export type ScienceSessionSummary = {
 export type ScienceChatStreamEvent =
   | { type: "session"; sessionId: string }
   | { type: "entry"; entryId: string; role?: string }
-  | { type: "thinking"; delta?: string; content?: string; done?: boolean }
-  | { type: "text"; delta?: string; content?: string; done?: boolean }
-  | { type: "tool"; tool: ScienceToolCall }
+  | { type: "thinking"; blockId?: string; delta?: string; content?: string; startedAt?: number; durationMs?: number; done?: boolean }
+  | { type: "text"; blockId?: string; delta?: string; content?: string; done?: boolean }
+  | { type: "tool"; blockId?: string; tool: ScienceToolCall }
   | { type: "approval"; approval: ScienceChatApprovalEvent }
   | { type: "error"; message: string; code?: string }
   | { type: "done"; cancelled?: boolean; entryId?: string };

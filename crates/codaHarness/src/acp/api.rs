@@ -482,6 +482,15 @@ pub struct AcpToolCall {
     pub resourceLinks: Vec<AcpResourceLink>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminalIds: Vec<String>,
+    /// 后端按真实工具语义分类的轨迹轨道（`explore` / `search` / `edit` / `execute` / `delegate`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    /// 后端记录的开始时间戳（Unix ms）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startedAt: Option<u64>,
+    /// 后端记录的结束时间戳（Unix ms）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endedAt: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -559,11 +568,25 @@ pub struct AcpMessageAttachment {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AcpMessagePart {
-    Text { text: String },
-    Thinking { text: String },
-    Tool { tool: Box<AcpToolCall> },
-    Media { media: AcpMediaBlock },
-    ResourceLink { link: AcpResourceLink },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        startedAt: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endedAt: Option<u64>,
+    },
+    Tool {
+        tool: Box<AcpToolCall>,
+    },
+    Media {
+        media: AcpMediaBlock,
+    },
+    ResourceLink {
+        link: AcpResourceLink,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
