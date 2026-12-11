@@ -262,22 +262,27 @@ impl PluginExecutor {
                 let name = approved.name().to_owned();
                 let params = approved.params().clone();
                 let runCancel = cancel.clone();
-                let outcome = tokio::task::spawn_blocking(move || {
-                    let current = policyFn().map_err(|e| e.to_string())?;
-                    files.execute(
-                        &name,
-                        &params,
-                        &FilePolicy {
-                            mode: current.mode,
-                            protectedPaths: &current.protectedPaths,
-                            openDocuments: &current.openDocuments,
-                            builtinSkills: &current.builtinSkills,
-                        },
-                        &image,
-                        &runCancel,
-                    )
-                })
-                .await?;
+                let current = tokio::task::spawn_blocking(move || policyFn().map_err(|e| e.to_string()))
+                    .await?;
+                let outcome = match current {
+                    Ok(current) => {
+                        files
+                            .executeAsync(
+                                name,
+                                params,
+                                crate::files::OwnedFilePolicy {
+                                    mode: current.mode,
+                                    protectedPaths: current.protectedPaths,
+                                    openDocuments: current.openDocuments,
+                                    builtinSkills: current.builtinSkills,
+                                },
+                                image,
+                                runCancel,
+                            )
+                            .await
+                    }
+                    Err(err) => Err(err),
+                };
                 if cancel.is_cancelled() || approved.checkActive().is_err() {
                     bail!("工具调用已取消");
                 }

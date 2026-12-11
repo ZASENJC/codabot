@@ -6,13 +6,20 @@ mod output;
 mod paths;
 mod search;
 
-use coda_core::storage::{FileKind, WriteMode};
+use coda_core::storage::{FileKind, FileMeta, WriteMode};
+use coda_docs::{
+    extract::{
+        ExtractCacheKey, extractDocumentText, getCachedExtraction, maxInputBytes,
+        putCachedExtraction,
+    },
+    format::{DocFormat, detectBinaryDocument, documentFormatByName},
+};
 pub use image::ImageOptions;
 pub use paths::{FileGrant, WorkspaceFiles, checkProtectedPathKey, checkProtectedPaths};
 use paths::{Target, error};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::LazyLock};
+use std::{path::PathBuf, sync::{Arc, LazyLock}};
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
@@ -71,7 +78,178 @@ fn number(args: &Value, key: &str, default: usize) -> FileResult<usize> {
     }
 }
 
+/// `read` 工具的预检结果：图片/纯文本/缓存命中直接完成，二进制/富格式文档交给异步隔离抽取子进程。
+pub enum ReadPrepared {
+    Done(Value),
+    NeedsExtract {
+        path: String,
+        bytes: Vec<u8>,
+        format: DocFormat,
+        cacheKey: Option<ExtractCacheKey>,
+        offset: usize,
+        limit: usize,
+    },
+}
+
+/// 跨异步边界持有与 `FilePolicy` 等价的策略快照。
+pub struct OwnedFilePolicy {
+    pub mode: WorkspaceMode,
+    pub protectedPaths: Vec<PathBuf>,
+    pub openDocuments: Vec<PathBuf>,
+    pub builtinSkills: Vec<String>,
+}
+
+impl OwnedFilePolicy {
+    pub fn asPolicy(&self) -> FilePolicy<'_> {
+        FilePolicy {
+            mode: self.mode,
+            protectedPaths: &self.protectedPaths,
+            openDocuments: &self.openDocuments,
+            builtinSkills: &self.builtinSkills,
+        }
+    }
+}
+
 impl WorkspaceFiles {
+    /// 统一异步执行入口（供内置 `files` 工具、`FileExecutor`、插件执行器与对外 `/mcp` 共用）：
+    /// - `read` 先在阻塞线程池校验边界并查 32 MiB 进程内抽取缓存；命中二进制/富格式文档时切回异步层走隔离抽取子进程，再复用 `output::page` 分页；
+    /// - 其余工具沿用 `spawn_blocking` 调用同步 `execute`。
+    pub async fn executeAsync(
+        self: Arc<Self>,
+        name: String,
+        args: Value,
+        policy: OwnedFilePolicy,
+        imageOptions: ImageOptions,
+        signal: CancellationToken,
+    ) -> FileResult<Value> {
+        active(&signal)?;
+        if name != "read" {
+            return tokio::task::spawn_blocking(move || {
+                self.execute(&name, &args, &policy.asPolicy(), &imageOptions, &signal)
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+        let prepCancel = signal.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            self.prepareRead(&args, &policy.asPolicy(), &imageOptions, &prepCancel)
+        })
+        .await
+        .map_err(|err| err.to_string())??;
+
+        match prepared {
+            ReadPrepared::Done(value) => Ok(value),
+            ReadPrepared::NeedsExtract {
+                path,
+                bytes,
+                format,
+                cacheKey,
+                offset,
+                limit,
+            } => {
+                let extracted =
+                    extractDocumentText(&path, bytes, format, Some(&signal))
+                        .await
+                        .map_err(|err| {
+                            if err.code == "CANCELLED" {
+                                "Operation aborted".to_owned()
+                            } else {
+                                err.message
+                            }
+                        })?;
+                if let Some(key) = cacheKey {
+                    putCachedExtraction(key, Arc::from(extracted.as_str()));
+                }
+                output::page(extracted.as_bytes(), &path, offset, limit)
+            }
+        }
+    }
+
+    fn prepareRead(
+        &self,
+        args: &Value,
+        policy: &FilePolicy,
+        imageOptions: &ImageOptions,
+        signal: &CancellationToken,
+    ) -> FileResult<ReadPrepared> {
+        active(signal)?;
+        if !policy.mode.permits("read") {
+            return Err("工作区文件工具未启用，或当前配置不允许此操作".into());
+        }
+        if !args.is_object() {
+            return Err("工具参数须为对象".into());
+        }
+        let path = match args.get("path") {
+            Some(Value::String(s)) => s.as_str(),
+            _ => return Err("path 须为字符串".into()),
+        };
+        let offset = number(args, "offset", 1)?;
+        let limit = number(args, "limit", usize::MAX)?;
+        let target = self.resolve(path, false, true)?;
+        let (resolved, meta) = self.statExisting(target)?;
+        if meta.kind != FileKind::File {
+            // 让底层读接口返回与既有行为一致的错误。
+            let _ = resolved.scope.read(&resolved.relative, 0).map_err(error)?;
+        }
+        let canonicalPath = coda_core::path::canonicalizePath(&resolved.absolute)
+            .unwrap_or_else(|_| resolved.absolute.clone());
+        let cacheKey = ExtractCacheKey {
+            canonicalPath,
+            sizeBytes: meta.size,
+            mtimeNanos: i128::from(meta.modifiedMs).saturating_mul(1_000_000),
+        };
+        if let Some(cached) = getCachedExtraction(&cacheKey) {
+            return Ok(ReadPrepared::Done(output::page(
+                cached.as_bytes(),
+                path,
+                offset,
+                limit,
+            )?));
+        }
+
+        let extBinary = documentFormatByName(path).filter(|f| f.isBinaryDocument());
+        if extBinary.is_some() && meta.size > maxInputBytes as u64 {
+            return Err(format!(
+                "读取文档 {path} 失败：文档超过 100 MB 解析上限，请缩小体积后重试"
+            ));
+        }
+
+        let readLimit = if extBinary.is_some() {
+            maxInputBytes.saturating_add(1)
+        } else {
+            usize::MAX
+        };
+        let bytes = resolved
+            .scope
+            .read(&resolved.relative, readLimit)
+            .map_err(error)?;
+        active(signal)?;
+        if let Some(result) = image::read(&bytes, imageOptions)? {
+            return Ok(ReadPrepared::Done(result));
+        }
+        if let Some(format) = detectBinaryDocument(path, "", &bytes) {
+            if bytes.len() > maxInputBytes {
+                return Err(format!(
+                    "读取文档 {path} 失败：文档超过 100 MB 解析上限，请缩小体积后重试"
+                ));
+            }
+            if bytes.is_empty() {
+                return Err(format!("读取文档 {path} 失败：文档不能为空"));
+            }
+            return Ok(ReadPrepared::NeedsExtract {
+                path: path.to_owned(),
+                bytes,
+                format,
+                cacheKey: Some(cacheKey),
+                offset,
+                limit,
+            });
+        }
+        Ok(ReadPrepared::Done(output::page(
+            &bytes, path, offset, limit,
+        )?))
+    }
+
     /// 在宿主阻塞任务中调用。返回旧工具的 content、details 和可选 structuredContent，
     /// 图片历史引用及面向模型的路径脱敏由调用者沿用统一投影。
     pub fn execute(
@@ -390,9 +568,9 @@ impl WorkspaceFiles {
             .map_err(error)
     }
 
-    fn readBytes(&self, target: Target) -> FileResult<Vec<u8>> {
-        match target.scope.read(&target.relative, usize::MAX) {
-            Ok(bytes) => return Ok(bytes),
+    fn statExisting<'a>(&'a self, target: Target<'a>) -> FileResult<(Target<'a>, FileMeta)> {
+        match target.scope.stat(&target.relative) {
+            Ok(meta) => return Ok((target, meta)),
             Err(e) if e.code() != "ENOENT" => return Err(error(e)),
             _ => (),
         }
@@ -412,12 +590,20 @@ impl WorkspaceFiles {
             }
             // 变体须重新走目录授权。尤其不能借文件名归一化读取受限的全局技能目录。
             let candidate = self.resolve(&alias, false, false)?;
-            match candidate.scope.read(&candidate.relative, usize::MAX) {
-                Ok(data) => return Ok(data),
+            match candidate.scope.stat(&candidate.relative) {
+                Ok(meta) => return Ok((candidate, meta)),
                 Err(e) if e.code() == "ENOENT" => (),
                 Err(e) => return Err(error(e)),
             }
         }
         Err("ENOENT".into())
+    }
+
+    fn readBytes(&self, target: Target) -> FileResult<Vec<u8>> {
+        let (resolved, _) = self.statExisting(target)?;
+        resolved
+            .scope
+            .read(&resolved.relative, usize::MAX)
+            .map_err(error)
     }
 }

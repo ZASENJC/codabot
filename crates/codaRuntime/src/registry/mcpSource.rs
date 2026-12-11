@@ -18,7 +18,9 @@ use crate::{
     approval::{ApprovedCall, ApprovalHost, ApprovalOptions, ToolCall, TurnApproval, redactResult, redactSecrets},
     desktop::DesktopHost,
     driver::{ApprovedExecutor, DriverFilePolicy},
-    files::{FileGrant, FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    files::{
+        FileGrant, FilePolicy, ImageOptions, OwnedFilePolicy, WorkspaceFiles, WorkspaceMode,
+    },
     interactions::{CanvasCaller, PageInteractions},
     mcpServer::{CallContext, SourceFuture, ToolSource},
     plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
@@ -600,22 +602,38 @@ impl NativeMcpSource {
                     restricted: false,
                 };
                 let toolName = name.to_owned();
-                let result = tokio::task::spawn_blocking(move || {
-                    let files = WorkspaceFiles::open(grant)?;
-                    let policy = FilePolicy {
-                        mode,
-                        protectedPaths: &protected,
-                        openDocuments: &openDocs,
-                        builtinSkills: &builtinSkills,
-                    };
-                    if toolName == "workspaceFiles" {
+                let result = if toolName == "workspaceFiles" {
+                    tokio::task::spawn_blocking(move || {
+                        let files = WorkspaceFiles::open(grant)?;
+                        let policy = FilePolicy {
+                            mode,
+                            protectedPaths: &protected,
+                            openDocuments: &openDocs,
+                            builtinSkills: &builtinSkills,
+                        };
                         files.executeWorkspaceFiles(&args, &policy, &cancel)
-                    } else {
-                        files.execute(&toolName, &args, &policy, &ImageOptions::default(), &cancel)
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                    })
+                    .await
+                    .map_err(|e| e.to_string())??
+                } else {
+                    let files = tokio::task::spawn_blocking(move || WorkspaceFiles::open(grant))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                    Arc::new(files)
+                        .executeAsync(
+                            toolName,
+                            args,
+                            OwnedFilePolicy {
+                                mode,
+                                protectedPaths: protected,
+                                openDocuments: openDocs,
+                                builtinSkills,
+                            },
+                            ImageOptions::default(),
+                            cancel,
+                        )
+                        .await?
+                };
                 if name == "workspaceFiles" {
                     Ok(redactSecrets(&result))
                 } else {

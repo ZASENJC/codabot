@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     approval::ApprovedCall,
-    files::{FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    files::{ImageOptions, OwnedFilePolicy, WorkspaceFiles, WorkspaceMode},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
     shell::{ShellMode, ShellRequest, runShell, services},
 };
@@ -36,26 +36,24 @@ impl ApprovedExecutor for FileExecutor {
         let files = self.files.clone();
         let policy = self.policy.clone();
         let image = self.image;
-        tokio::task::spawn_blocking(move || {
-            let current = policy()?;
-            approved.checkActive()?;
-            let result = files
-                .execute(
-                    approved.name(),
-                    approved.params(),
-                    &FilePolicy {
-                        mode: current.mode,
-                        protectedPaths: &current.protectedPaths,
-                        openDocuments: &current.openDocuments,
-                        builtinSkills: &current.builtinSkills,
-                    },
-                    &image,
-                    &cancel,
-                )
-                .map_err(anyhow::Error::msg);
-            finished(&approved, result)
-        })
-        .await?
+        let current = tokio::task::spawn_blocking(move || policy()).await??;
+        approved.checkActive()?;
+        let result = files
+            .executeAsync(
+                approved.name().to_owned(),
+                approved.params().clone(),
+                OwnedFilePolicy {
+                    mode: current.mode,
+                    protectedPaths: current.protectedPaths,
+                    openDocuments: current.openDocuments,
+                    builtinSkills: current.builtinSkills,
+                },
+                image,
+                cancel,
+            )
+            .await
+            .map_err(anyhow::Error::msg);
+        finished(&approved, result)
     }
 }
 pub struct ShellExecutor {
