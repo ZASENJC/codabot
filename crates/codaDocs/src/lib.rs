@@ -17,6 +17,8 @@ pub mod excel;
 #[cfg(feature = "read")]
 pub mod extract;
 pub mod format;
+#[cfg(feature = "excel")]
+pub mod formula;
 #[cfg(feature = "ooxml")]
 pub mod ooxml;
 #[cfg(feature = "pdf")]
