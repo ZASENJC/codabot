@@ -241,6 +241,7 @@ import {
   type DocOp,
   type DocSource,
   type ExcelCellDetail,
+  type ExcelDecodedCell,
   type ExcelMetaResult,
   type ExcelSheetMeta,
   type ExcelStyleDto,
@@ -332,8 +333,10 @@ let viewportAbort: AbortController | null = null;
 let unsubscribeEvents: (() => void) | null = null;
 let openSeq = 0;
 let detailSeq = 0;
-let localPatchInFlight = false;
+let localPatchInFlight = 0;
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+const mergeAnchorsMap = new Map<string, ExcelDecodedCell>();
+const resolvedMergeAnchors = new Set<string>();
 
 const imeGuard = createImeGuard();
 let detachInlineIme: (() => void) | undefined;
@@ -391,6 +394,7 @@ function lookupCellAcrossFrames(r: number, c: number) {
     ?? frozenTopFrame.value?.cells.get(key)
     ?? frozenLeftFrame.value?.cells.get(key)
     ?? frozenCornerFrame.value?.cells.get(key)
+    ?? mergeAnchorsMap.get(key)
   );
 }
 
@@ -457,6 +461,7 @@ function schedulePaint() {
     frozenTop: frozenTopFrame.value,
     frozenLeft: frozenLeftFrame.value,
     frozenCorner: frozenCornerFrame.value,
+    mergeAnchors: mergeAnchorsMap,
     styles: stylesMap,
     scrollRow: scrollRow.value,
     scrollCol: scrollCol.value,
@@ -601,8 +606,58 @@ async function fetchViewport() {
     frozenLeftFrame.value = leftF;
     frozenCornerFrame.value = cornerF;
     schedulePaint();
+    void hydrateOffscreenMergeAnchors(sh.id, [mainF, topF, leftF, cornerF], ctrl.signal);
   } catch {
     // 取消或瞬态刷新错误忽略
+  }
+}
+
+function clearMergeAnchorCache() {
+  mergeAnchorsMap.clear();
+  resolvedMergeAnchors.clear();
+}
+
+async function hydrateOffscreenMergeAnchors(
+  sheetId: string,
+  frames: Array<ExcelViewportFrame | null>,
+  signal: AbortSignal,
+) {
+  const missing: Array<{ r: number; c: number; key: string }> = [];
+  const queued = new Set<string>();
+  for (const frame of frames) {
+    if (!frame) continue;
+    for (const m of frame.merges) {
+      const mKey = cellKey(m.r0, m.c0);
+      if (queued.has(mKey) || resolvedMergeAnchors.has(mKey)) continue;
+      if (lookupCellAcrossFrames(m.r0, m.c0)) {
+        resolvedMergeAnchors.add(mKey);
+        continue;
+      }
+      queued.add(mKey);
+      missing.push({ r: m.r0, c: m.c0, key: mKey });
+      if (missing.length >= 24) break;
+    }
+    if (missing.length >= 24) break;
+  }
+  if (missing.length === 0) return;
+
+  await Promise.all(
+    missing.map(async item => {
+      try {
+        const anchorFrame = await fetchBinaryRect(sheetId, item.r, item.r, item.c, item.c, signal);
+        if (signal.aborted || activeSheetMeta.value?.id !== sheetId) return;
+        const cell = anchorFrame?.cells.get(item.key);
+        if (cell) {
+          mergeAnchorsMap.set(item.key, cell);
+        }
+        resolvedMergeAnchors.add(item.key);
+      } catch {
+        // 取消或瞬态失败忽略
+      }
+    }),
+  );
+  if (!signal.aborted && activeSheetMeta.value?.id === sheetId) {
+    schedulePaint();
   }
 }
 
@@ -668,6 +723,8 @@ async function openAndLoad() {
   csvRawMode.value = false;
   rowHeightsMap.clear();
   colWidthsMap.clear();
+  clearMergeAnchorCache();
+  localPatchInFlight = 0;
 
   try {
     const opened = await host.transport.open(props.source, { signal: ctrl.signal });
@@ -704,12 +761,19 @@ async function openAndLoad() {
         dirty.value = false;
       } else if (event.type === "changed") {
         if (event.sessionVersion > sessionVersion.value) {
+          if (localPatchInFlight > 0 && event.origin === "human") {
+            sessionVersion.value = event.sessionVersion;
+            dirty.value = true;
+            return;
+          }
           sessionVersion.value = event.sessionVersion;
           dirty.value = true;
           canUndo.value = true;
+          clearMergeAnchorCache();
           void Promise.all([fetchMeta(), fetchStyles(), fetchViewport(), fetchActiveCellDetail()]);
         }
-      } else if (event.type === "recalculated" && !localPatchInFlight) {
+      } else if (event.type === "recalculated" && localPatchInFlight === 0) {
+        clearMergeAnchorCache();
         void Promise.all([fetchViewport(), fetchActiveCellDetail()]);
       }
     });
@@ -723,7 +787,7 @@ async function openAndLoad() {
 
 async function applyOps(ops: DocOp[], transaction?: string) {
   if (!sessionId.value || readOnly.value) return;
-  localPatchInFlight = true;
+  localPatchInFlight += 1;
   try {
     const res = await host.transport.patch({
       sessionId: sessionId.value,
@@ -731,10 +795,11 @@ async function applyOps(ops: DocOp[], transaction?: string) {
       transaction,
       ops,
     });
-    sessionVersion.value = res.sessionVersion;
+    sessionVersion.value = Math.max(sessionVersion.value, res.sessionVersion);
     dirty.value = res.dirty;
     canUndo.value = res.canUndo;
     canRedo.value = res.canRedo;
+    clearMergeAnchorCache();
 
     await Promise.all([fetchMeta(), fetchStyles(), fetchViewport(), fetchActiveCellDetail()]);
     scheduleAutoSave();
@@ -747,7 +812,7 @@ async function applyOps(ops: DocOp[], transaction?: string) {
     host.notify(err instanceof Error ? err.message : "表格编辑失败", "danger");
     await Promise.all([fetchMeta(), fetchViewport()]);
   } finally {
-    localPatchInFlight = false;
+    localPatchInFlight = Math.max(0, localPatchInFlight - 1);
   }
 }
 
@@ -1391,6 +1456,7 @@ async function switchSheet(index: number) {
   scrollCol.value = 0;
   rowHeightsMap.clear();
   colWidthsMap.clear();
+  clearMergeAnchorCache();
   selection.anchorRow = 0;
   selection.anchorCol = 0;
   selection.focusRow = 0;

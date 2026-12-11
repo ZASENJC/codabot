@@ -126,16 +126,52 @@ function blockToPmNode(block: WordBlock): PmNodeJson {
   }
 }
 
+type PmMark = { type: string; attrs?: Record<string, unknown> };
+
+function mergePmMarks(baseMarks: PmMark[], addedMarks: PmMark[]): PmMark[] {
+  const out: PmMark[] = [];
+  let metaIdx = -1;
+  for (const mark of [...baseMarks, ...addedMarks]) {
+    if (mark.type === "wordRunMeta") {
+      if (metaIdx === -1) {
+        metaIdx = out.length;
+        out.push({
+          type: "wordRunMeta",
+          attrs: {
+            fontFamily: null,
+            fontSizeHalfPt: null,
+            color: null,
+            charStyleId: null,
+            linkRelId: null,
+            ...(mark.attrs ?? {}),
+          },
+        });
+      } else {
+        const prev = out[metaIdx]!.attrs ?? {};
+        const next = mark.attrs ?? {};
+        const merged: Record<string, unknown> = { ...prev };
+        for (const [k, v] of Object.entries(next)) {
+          if (v !== null && v !== undefined) merged[k] = v;
+        }
+        out[metaIdx] = { type: "wordRunMeta", attrs: merged };
+      }
+    } else {
+      out.push(mark);
+    }
+  }
+  return out;
+}
+
 function inlinesToPmNodes(
   inlines: WordInline[],
-  extraMarks: Array<{ type: string; attrs?: Record<string, unknown> }> = [],
+  extraMarks: PmMark[] = [],
 ): PmNodeJson[] {
   const out: PmNodeJson[] = [];
   for (const item of inlines) {
     switch (item.type) {
       case "run": {
         if (!item.text) break;
-        const marks = [...extraMarks, ...runStyleToPmMarks(item.style)];
+        const marks = mergePmMarks(extraMarks, runStyleToPmMarks(item.style));
         out.push({
           type: "text",
           text: item.text,
@@ -157,10 +193,11 @@ function inlinesToPmNodes(
         });
         break;
       case "hyperlink": {
-        const linkMarks = [...extraMarks, { type: "link", attrs: { href: item.href } }];
+        const added: PmMark[] = [{ type: "link", attrs: { href: item.href } }];
         if (item.relId) {
-          linkMarks.push({ type: "wordRunMeta", attrs: { linkRelId: item.relId } });
+          added.push({ type: "wordRunMeta", attrs: { linkRelId: item.relId } });
         }
+        const linkMarks = mergePmMarks(extraMarks, added);
         out.push(...inlinesToPmNodes(item.children, linkMarks));
         break;
       }
@@ -545,6 +582,67 @@ function pmNodesToInlines(nodes: PmNodeJson[]): WordInline[] {
       out.push(inline);
     }
   }
+  return coalesceAdjacentInlines(out);
+}
+
+function coalesceAdjacentInlines(inlines: WordInline[]): WordInline[] {
+  const out: WordInline[] = [];
+  for (const raw of inlines) {
+    let item: WordInline = raw;
+    if (item.type === "hyperlink") {
+      item = { ...item, children: coalesceAdjacentInlines(item.children) };
+    } else if (item.type === "revisionIns") {
+      item = { ...item, children: coalesceAdjacentInlines(item.children) };
+    } else if (item.type === "revisionDel") {
+      item = { ...item, children: coalesceAdjacentInlines(item.children) };
+    }
+    const prev = out[out.length - 1];
+    if (
+      prev
+      && prev.type === "run"
+      && item.type === "run"
+      && JSON.stringify(canonicalizeValue(prev.style)) === JSON.stringify(canonicalizeValue(item.style))
+    ) {
+      out[out.length - 1] = { ...prev, text: prev.text + item.text };
+    } else if (
+      prev
+      && prev.type === "hyperlink"
+      && item.type === "hyperlink"
+      && prev.href === item.href
+      && (prev.relId ?? null) === (item.relId ?? null)
+    ) {
+      out[out.length - 1] = {
+        ...prev,
+        children: coalesceAdjacentInlines([...prev.children, ...item.children]),
+      };
+    } else if (
+      prev
+      && prev.type === "revisionIns"
+      && item.type === "revisionIns"
+      && prev.revId === item.revId
+      && prev.author === item.author
+      && prev.dateIso === item.dateIso
+    ) {
+      out[out.length - 1] = {
+        ...prev,
+        children: coalesceAdjacentInlines([...prev.children, ...item.children]),
+      };
+    } else if (
+      prev
+      && prev.type === "revisionDel"
+      && item.type === "revisionDel"
+      && prev.revId === item.revId
+      && prev.author === item.author
+      && prev.dateIso === item.dateIso
+    ) {
+      out[out.length - 1] = {
+        ...prev,
+        children: coalesceAdjacentInlines([...prev.children, ...item.children]),
+      };
+    } else {
+      out.push(item);
+    }
+  }
   return out;
 }
 
@@ -565,17 +663,25 @@ function canonicalizeValue(val: unknown): unknown {
   return val;
 }
 
-function canonicalBlockSignature(block: WordBlock): string {
+export function canonicalBlockSignature(block: WordBlock): string {
   return JSON.stringify(canonicalizeValue(block));
 }
 
+export function buildCanonicalBlockSignatures(blocks: WordBlock[]): Map<string, string> {
+  return new Map(blocks.map(b => [b.id, canonicalBlockSignature(b)]));
+}
+
 /** 比较前后顶层块数组，仅对发生实际变化的块生成最小 `WordOp[]`（经过相同 PM 投影消除往返键序/缺省值差异）。 */
-export function computeWordOpsDiff(prevBlocks: WordBlock[], nextBlocks: WordBlock[]): DocOp[] {
+export function computeWordOpsDiff(
+  prevBlocks: WordBlock[],
+  nextBlocks: WordBlock[],
+  overrideBaselineSigs?: Map<string, string>,
+): DocOp[] {
   const ops: DocOp[] = [];
   const prevById = new Map(prevBlocks.map(b => [b.id, b]));
   // 将 prevBlocks 经由相同的 blocksToPmDoc → pmDocToBlocks 投影作为等价基线，确保未编辑块 100% 幂等零误报
   const projectedPrev = pmDocToBlocks(blocksToPmDoc(prevBlocks), prevById);
-  const projectedPrevSig = new Map(projectedPrev.map(b => [b.id, canonicalBlockSignature(b)]));
+  const projectedPrevSig = buildCanonicalBlockSignatures(projectedPrev);
   const nextKnownIds = new Set(nextBlocks.filter(b => prevById.has(b.id)).map(b => b.id));
 
   // 1. 删除被移除的既有块（跳过只读 PreservedOpaque，除非用户显式确认）
@@ -610,7 +716,7 @@ export function computeWordOpsDiff(prevBlocks: WordBlock[], nextBlocks: WordBloc
       continue;
     }
     flushInserts();
-    const baseSig = projectedPrevSig.get(next.id) ?? canonicalBlockSignature(prev);
+    const baseSig = overrideBaselineSigs?.get(next.id) ?? projectedPrevSig.get(next.id) ?? canonicalBlockSignature(prev);
     if (prev.type !== "preservedOpaque" && baseSig !== canonicalBlockSignature(next)) {
       ops.push({ op: "word.replaceBlock", blockId: next.id, block: next });
     }

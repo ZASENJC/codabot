@@ -111,7 +111,14 @@ import {
   type WordPageSetup,
   type WordRevisionMeta,
 } from "../types";
-import { blocksToPmDoc, computeWordOpsDiff, pmDocToBlocks, type PmNodeJson } from "./docIrBridge";
+import {
+  blocksToPmDoc,
+  buildCanonicalBlockSignatures,
+  canonicalBlockSignature,
+  computeWordOpsDiff,
+  pmDocToBlocks,
+  type PmNodeJson,
+} from "./docIrBridge";
 import { buildWordTiptapExtensions } from "./extensions/index";
 import wordReviewRail from "./wordReviewRail.vue";
 import wordToolbar from "./wordToolbar.vue";
@@ -177,6 +184,9 @@ let activeAbort: AbortController | null = null;
 let unsubscribeEvents: (() => void) | null = null;
 let detachIme: (() => void) | undefined;
 let syncingFromBackend = false;
+let localPatchInFlight = 0;
+let localEditSeq = 0;
+let editorBaselineSigs = new Map<string, string>();
 let openSeq = 0;
 let patchTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -286,12 +296,25 @@ function scheduleDocDiffSync() {
   }, 380);
 }
 
+function snapshotEditorBaselineSigs() {
+  const ed = editorInstance.value;
+  if (!ed) return;
+  const baselineMap = new Map(blocks.value.map(b => [b.id, b]));
+  const normalized = pmDocToBlocks(ed.getJSON() as PmNodeJson, baselineMap);
+  editorBaselineSigs = buildCanonicalBlockSignatures(normalized);
+}
+
 async function flushEditorDiff() {
   const ed = editorInstance.value;
   if (!ed || !sessionId.value || readOnly.value || syncingFromBackend) return;
+  if (localPatchInFlight > 0) {
+    // 已有本地提交在途，顺延至本次提交完成后以最新 sessionVersion 计算增量
+    scheduleDocDiffSync();
+    return;
+  }
   const baselineMap = new Map(blocks.value.map(b => [b.id, b]));
   const nextBlocks = pmDocToBlocks(ed.getJSON() as PmNodeJson, baselineMap);
-  const ops = computeWordOpsDiff(blocks.value, nextBlocks);
+  const ops = computeWordOpsDiff(blocks.value, nextBlocks, editorBaselineSigs);
   if (ops.length === 0) return;
 
   const tx = activeTxId || `edit:${++txSeq}`;
@@ -310,23 +333,55 @@ function scheduleAutoSave() {
   }, 2000);
 }
 
+function collectPmTopBlockEntries(
+  parent: any,
+  contentStartPos: number,
+  out: Array<{ pos: number; node: any }>,
+) {
+  parent.forEach((child: any, offset: number) => {
+    const pos = contentStartPos + offset;
+    const typeName = child.type?.name;
+    if (typeName === "bulletList" || typeName === "orderedList") {
+      child.forEach((li: any, liOffset: number) => {
+        collectPmTopBlockEntries(li, pos + 1 + liOffset + 1, out);
+      });
+    } else if (typeName === "blockquote") {
+      collectPmTopBlockEntries(child, pos + 1, out);
+    } else if (
+      typeName === "paragraph"
+      || typeName === "heading"
+      || typeName === "codeBlock"
+      || typeName === "table"
+      || typeName === "contentControl"
+      || typeName === "wordPageBreak"
+      || typeName === "horizontalRule"
+      || typeName === "preservedOpaque"
+    ) {
+      out.push({ pos, node: child });
+    }
+  });
+}
+
 function reconcileEditorBlockIds() {
   const ed = editorInstance.value;
   if (!ed) return;
   const doc = ed.state?.doc;
   if (!doc) return;
+  const entries: Array<{ pos: number; node: any }> = [];
+  collectPmTopBlockEntries(doc, 0, entries);
+  // 仅当 PM 展开后的顶层块总数与后端块列表严格 1:1 对齐时回填，防止结构偏移错位覆写
+  if (entries.length !== blocks.value.length) return;
   const tr = ed.state.tr;
   let changed = false;
-  let idx = 0;
-  doc.forEach((child: any, offset: number) => {
-    const target = blocks.value[idx];
-    idx += 1;
-    if (!target || !child.attrs || !("blockId" in child.attrs)) return;
-    if (child.attrs.blockId !== target.id) {
-      tr.setNodeMarkup(offset, undefined, { ...child.attrs, blockId: target.id });
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const target = blocks.value[i];
+    if (!target || !entry.node.attrs || !("blockId" in entry.node.attrs)) continue;
+    if (entry.node.attrs.blockId !== target.id) {
+      tr.setNodeMarkup(entry.pos, undefined, { ...entry.node.attrs, blockId: target.id });
       changed = true;
     }
-  });
+  }
   if (changed) {
     syncingFromBackend = true;
     try {
@@ -340,7 +395,12 @@ function reconcileEditorBlockIds() {
 
 async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter = true) {
   if (!sessionId.value) return;
-  const hasInsert = ops.some(o => o.op === "word.insertBlocks");
+  const insertedCount = ops.reduce(
+    (sum, o) => sum + (o.op === "word.insertBlocks" && Array.isArray(o.blocks) ? o.blocks.length : 0),
+    0,
+  );
+  const editSeqBeforePatch = localEditSeq;
+  localPatchInFlight += 1;
   try {
     const res = await host.transport.patch({
       sessionId: sessionId.value,
@@ -348,16 +408,26 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
       transaction,
       ops,
     });
-    sessionVersion.value = res.sessionVersion;
+    sessionVersion.value = Math.max(sessionVersion.value, res.sessionVersion);
     dirty.value = res.dirty;
     canUndo.value = res.canUndo;
     canRedo.value = res.canRedo;
     if (reloadAfter) {
       await refreshBlocksAndMeta();
     } else {
-      await refreshBlocksOnly(false, hasInsert ? blocks.value.length + ops.length * 4 : undefined);
-      if (hasInsert) {
+      for (const op of ops) {
+        if (op.op === "word.replaceBlock" && op.block && typeof op.blockId === "string") {
+          editorBaselineSigs.set(op.blockId, canonicalBlockSignature(op.block as WordBlock));
+        } else if (op.op === "word.deleteBlocks" && Array.isArray(op.blockIds)) {
+          for (const delId of op.blockIds) {
+            if (typeof delId === "string") editorBaselineSigs.delete(delId);
+          }
+        }
+      }
+      await refreshBlocksOnly(false, insertedCount > 0 ? blocks.value.length + insertedCount : undefined);
+      if (insertedCount > 0 && editSeqBeforePatch === localEditSeq) {
         reconcileEditorBlockIds();
+        snapshotEditorBaselineSigs();
       }
     }
   } catch (err) {
@@ -368,6 +438,8 @@ async function applyBackendOps(ops: DocOp[], transaction?: string, reloadAfter =
     }
     host.notify(err instanceof Error ? err.message : "Word 编辑提交失败", "danger");
     await refreshBlocksAndMeta();
+  } finally {
+    localPatchInFlight = Math.max(0, localPatchInFlight - 1);
   }
 }
 
@@ -402,6 +474,7 @@ async function refreshBlocksOnly(syncEditorDom: boolean, minBlocksTarget?: numbe
     syncingFromBackend = true;
     try {
       editorInstance.value.commands.setContent(blocksToPmDoc(blocks.value), { emitUpdate: false });
+      snapshotEditorBaselineSigs();
     } finally {
       syncingFromBackend = false;
     }
@@ -441,6 +514,8 @@ async function destroyEditor() {
   }
   const sid = sessionId.value;
   sessionId.value = "";
+  localPatchInFlight = 0;
+  editorBaselineSigs.clear();
   activeAbort?.abort();
   activeAbort = null;
   revokeAssets();
@@ -490,6 +565,7 @@ async function openAndLoad() {
       content: blocksToPmDoc(blocks.value),
       onUpdate: () => {
         if (!syncingFromBackend) {
+          localEditSeq += 1;
           dirty.value = true;
           lastEditingBlockId = activeBlockIdAtSelection();
           scheduleDocDiffSync();
@@ -505,12 +581,19 @@ async function openAndLoad() {
       },
     });
     editorInstance.value = ed;
+    snapshotEditorBaselineSigs();
     updateToolbarState();
 
     unsubscribeEvents = host.transport.subscribe((event: DocEvent) => {
       if (event.sessionId !== sessionId.value) return;
       if (event.type === "changed") {
         if (event.sessionVersion > sessionVersion.value) {
+          if (localPatchInFlight > 0 && event.origin === "human") {
+            // 本面板在途 patch 广播先于 HTTP 响应抵达：仅推进版本号，不触发 setContent 重置光标
+            sessionVersion.value = event.sessionVersion;
+            dirty.value = true;
+            return;
+          }
           sessionVersion.value = event.sessionVersion;
           dirty.value = true;
           canUndo.value = true;

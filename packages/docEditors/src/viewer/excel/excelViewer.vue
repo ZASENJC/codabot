@@ -77,11 +77,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { docShell } from "../../core/index";
 import { GridCanvasRenderer, defaultColWidth, defaultRowHeight, type GridSelection } from "../../excel/gridCanvas";
-import { decodeExvpFrame } from "../../excel/wireDecoder";
+import { cellKey, decodeExvpFrame } from "../../excel/wireDecoder";
 import { useDocHost } from "../../host";
 import type {
   DocSource,
   ExcelCellDetail,
+  ExcelDecodedCell,
   ExcelMetaResult,
   ExcelSearchHit,
   ExcelSheetMeta,
@@ -122,6 +123,8 @@ const activeHitIdx = ref(0);
 const stylesMap = new Map<number, ExcelStyleDto>();
 const rowHeightsMap = new Map<number, number>();
 const colWidthsMap = new Map<number, number>();
+const mergeAnchorsMap = new Map<string, ExcelDecodedCell>();
+const resolvedMergeAnchors = new Set<string>();
 const viewportFrame = ref<ExcelViewportFrame | null>(null);
 const frozenTopFrame = ref<ExcelViewportFrame | null>(null);
 const frozenLeftFrame = ref<ExcelViewportFrame | null>(null);
@@ -162,6 +165,7 @@ function schedulePaint() {
     frozenTop: frozenTopFrame.value,
     frozenLeft: frozenLeftFrame.value,
     frozenCorner: frozenCornerFrame.value,
+    mergeAnchors: mergeAnchorsMap,
     styles: stylesMap,
     scrollRow: scrollRow.value,
     scrollCol: scrollCol.value,
@@ -249,8 +253,64 @@ async function fetchViewport() {
     frozenLeftFrame.value = leftF;
     frozenCornerFrame.value = cornerF;
     schedulePaint();
+    void hydrateOffscreenMergeAnchors(sh.id, [mainF, topF, leftF, cornerF], ctrl.signal);
   } catch {
     // 忽略取消
+  }
+}
+
+function clearMergeAnchorCache() {
+  mergeAnchorsMap.clear();
+  resolvedMergeAnchors.clear();
+}
+
+async function hydrateOffscreenMergeAnchors(
+  sheetId: string,
+  frames: Array<ExcelViewportFrame | null>,
+  signal: AbortSignal,
+) {
+  const missing: Array<{ r: number; c: number; key: string }> = [];
+  const queued = new Set<string>();
+  for (const frame of frames) {
+    if (!frame) continue;
+    for (const m of frame.merges) {
+      const mKey = cellKey(m.r0, m.c0);
+      if (queued.has(mKey) || resolvedMergeAnchors.has(mKey)) continue;
+      const inLoaded =
+        viewportFrame.value?.cells.get(mKey)
+        ?? frozenTopFrame.value?.cells.get(mKey)
+        ?? frozenLeftFrame.value?.cells.get(mKey)
+        ?? frozenCornerFrame.value?.cells.get(mKey)
+        ?? mergeAnchorsMap.get(mKey);
+      if (inLoaded) {
+        resolvedMergeAnchors.add(mKey);
+        continue;
+      }
+      queued.add(mKey);
+      missing.push({ r: m.r0, c: m.c0, key: mKey });
+      if (missing.length >= 24) break;
+    }
+    if (missing.length >= 24) break;
+  }
+  if (missing.length === 0) return;
+
+  await Promise.all(
+    missing.map(async item => {
+      try {
+        const anchorFrame = await fetchRect(sheetId, item.r, item.r, item.c, item.c, signal);
+        if (signal.aborted || activeSheetMeta.value?.id !== sheetId) return;
+        const cell = anchorFrame?.cells.get(item.key);
+        if (cell) {
+          mergeAnchorsMap.set(item.key, cell);
+        }
+        resolvedMergeAnchors.add(item.key);
+      } catch {
+        // 忽略取消
+      }
+    }),
+  );
+  if (!signal.aborted && activeSheetMeta.value?.id === sheetId) {
+    schedulePaint();
   }
 }
 
@@ -290,6 +350,7 @@ async function openAndLoad() {
   loadError.value = "";
   rowHeightsMap.clear();
   colWidthsMap.clear();
+  clearMergeAnchorCache();
 
   try {
     const opened = await host.transport.open(props.source, { signal: ctrl.signal });
@@ -361,6 +422,7 @@ async function switchSheet(index: number) {
   scrollCol.value = 0;
   rowHeightsMap.clear();
   colWidthsMap.clear();
+  clearMergeAnchorCache();
   selection.anchorRow = 0;
   selection.anchorCol = 0;
   selection.focusRow = 0;
@@ -402,6 +464,7 @@ async function jumpToHit(hit: ExcelSearchHit) {
     activeSheetIndex.value = idx;
     rowHeightsMap.clear();
     colWidthsMap.clear();
+    clearMergeAnchorCache();
   }
   scrollRow.value = Math.max(0, hit.row - 5);
   scrollCol.value = Math.max(0, hit.col - 2);

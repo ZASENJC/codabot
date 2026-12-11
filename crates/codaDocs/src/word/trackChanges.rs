@@ -55,8 +55,243 @@ pub struct TrackChangeProposal {
     pub contextAfter: Option<String>,
 }
 
-/// 在段落的 `inlines` 中把首次命中的 `originalText`（结合可选前后文消歧）替换为
-/// `RevisionDel(originalText) + RevisionIns(replacement)`，并可选附带批注锚点。
+struct ProposalApplyCtx<'a> {
+    replacement: &'a str,
+    author: &'a str,
+    dateIso: &'a str,
+    delRevId: u64,
+    insRevId: u64,
+    commentId: Option<u64>,
+}
+
+fn inlineVisibleByteLen(item: &WordInline) -> usize {
+    match item {
+        WordInline::Run { text, .. } => text.len(),
+        WordInline::Image { alt, .. } => {
+            if alt.is_empty() {
+                0
+            } else {
+                alt.len() + 2
+            }
+        }
+        WordInline::Hyperlink { children, .. } | WordInline::RevisionIns { children, .. } => {
+            children.iter().map(inlineVisibleByteLen).sum()
+        }
+        WordInline::Tab | WordInline::LineBreak => 1,
+        WordInline::RevisionDel { .. }
+        | WordInline::Anchor { .. }
+        | WordInline::FootnoteRef { .. } => 0,
+    }
+}
+
+fn emitProposalReplacement(
+    out: &mut Vec<WordInline>,
+    deletedChildren: &mut Vec<WordInline>,
+    trailingZeroWidth: &mut Vec<WordInline>,
+    firstDeletedStyle: &Option<RunStyle>,
+    ctx: &ProposalApplyCtx<'_>,
+) {
+    if let Some(cid) = ctx.commentId {
+        out.push(WordInline::Anchor {
+            kind: AnchorKind::CommentRange,
+            anchorId: cid,
+            edge: AnchorEdge::Start,
+            name: None,
+        });
+    }
+    out.push(WordInline::RevisionDel {
+        revId: ctx.delRevId,
+        author: ctx.author.to_owned(),
+        dateIso: ctx.dateIso.to_owned(),
+        children: std::mem::take(deletedChildren),
+    });
+    if !ctx.replacement.is_empty() {
+        out.push(WordInline::RevisionIns {
+            revId: ctx.insRevId,
+            author: ctx.author.to_owned(),
+            dateIso: ctx.dateIso.to_owned(),
+            children: vec![WordInline::Run {
+                text: ctx.replacement.to_owned(),
+                style: firstDeletedStyle.clone().unwrap_or_default(),
+            }],
+        });
+    }
+    if let Some(cid) = ctx.commentId {
+        out.push(WordInline::Anchor {
+            kind: AnchorKind::CommentRange,
+            anchorId: cid,
+            edge: AnchorEdge::End,
+            name: None,
+        });
+        out.push(WordInline::Anchor {
+            kind: AnchorKind::CommentRef,
+            anchorId: cid,
+            edge: AnchorEdge::Point,
+            name: None,
+        });
+    }
+    out.append(trailingZeroWidth);
+}
+
+fn replaceVisibleRangeWithRevision(
+    inlines: &[WordInline],
+    baseOffset: usize,
+    matchStart: usize,
+    matchEnd: usize,
+    ctx: &ProposalApplyCtx<'_>,
+) -> Option<Vec<WordInline>> {
+    let mut out = Vec::with_capacity(inlines.len() + 4);
+    let mut cursor = baseOffset;
+    let mut collecting = false;
+    let mut inserted = false;
+    let mut deletedChildren = Vec::new();
+    let mut trailingZeroWidth = Vec::new();
+    let mut firstDeletedStyle: Option<RunStyle> = None;
+
+    for item in inlines {
+        let len = inlineVisibleByteLen(item);
+        let itemStart = cursor;
+        let itemEnd = cursor + len;
+        cursor = itemEnd;
+
+        if len == 0 {
+            if collecting {
+                trailingZeroWidth.push(item.clone());
+            } else {
+                out.push(item.clone());
+            }
+            continue;
+        }
+        if itemEnd <= matchStart {
+            out.push(item.clone());
+            continue;
+        }
+        if itemStart >= matchEnd {
+            if collecting {
+                emitProposalReplacement(
+                    &mut out,
+                    &mut deletedChildren,
+                    &mut trailingZeroWidth,
+                    &firstDeletedStyle,
+                    ctx,
+                );
+                collecting = false;
+                inserted = true;
+            }
+            out.push(item.clone());
+            continue;
+        }
+
+        // 与目标范围 [matchStart, matchEnd) 重叠
+        match item {
+            WordInline::Image { .. } | WordInline::RevisionIns { .. } => {
+                // 不允许覆盖图片或向既有插入修订内再套修订
+                return None;
+            }
+            WordInline::Hyperlink {
+                href,
+                relId,
+                children,
+            } => {
+                if !collecting && itemStart <= matchStart && matchEnd <= itemEnd {
+                    let nextChildren = replaceVisibleRangeWithRevision(
+                        children, itemStart, matchStart, matchEnd, ctx,
+                    )?;
+                    out.push(WordInline::Hyperlink {
+                        href: href.clone(),
+                        relId: relId.clone(),
+                        children: nextChildren,
+                    });
+                    inserted = true;
+                } else {
+                    // 跨超链接边界的建议拒绝原地拍平，保留原超链接结构
+                    return None;
+                }
+            }
+            WordInline::Run { text, style } => {
+                let localStart = matchStart.saturating_sub(itemStart);
+                let localEnd = (matchEnd - itemStart).min(text.len());
+                if !text.is_char_boundary(localStart) || !text.is_char_boundary(localEnd) {
+                    return None;
+                }
+                if localStart > 0 {
+                    out.push(WordInline::Run {
+                        text: text[..localStart].to_owned(),
+                        style: style.clone(),
+                    });
+                }
+                collecting = true;
+                if localEnd > localStart {
+                    if firstDeletedStyle.is_none() {
+                        firstDeletedStyle = Some(style.clone());
+                    }
+                    deletedChildren.push(WordInline::Run {
+                        text: text[localStart..localEnd].to_owned(),
+                        style: style.clone(),
+                    });
+                }
+                if itemEnd >= matchEnd {
+                    emitProposalReplacement(
+                        &mut out,
+                        &mut deletedChildren,
+                        &mut trailingZeroWidth,
+                        &firstDeletedStyle,
+                        ctx,
+                    );
+                    collecting = false;
+                    inserted = true;
+                }
+                if localEnd < text.len() {
+                    out.push(WordInline::Run {
+                        text: text[localEnd..].to_owned(),
+                        style: style.clone(),
+                    });
+                }
+            }
+            WordInline::Tab | WordInline::LineBreak => {
+                collecting = true;
+                deletedChildren.push(item.clone());
+                if itemEnd >= matchEnd {
+                    emitProposalReplacement(
+                        &mut out,
+                        &mut deletedChildren,
+                        &mut trailingZeroWidth,
+                        &firstDeletedStyle,
+                        ctx,
+                    );
+                    collecting = false;
+                    inserted = true;
+                }
+            }
+            WordInline::RevisionDel { .. }
+            | WordInline::Anchor { .. }
+            | WordInline::FootnoteRef { .. } => {
+                if collecting {
+                    trailingZeroWidth.push(item.clone());
+                } else {
+                    out.push(item.clone());
+                }
+            }
+        }
+    }
+
+    if collecting {
+        emitProposalReplacement(
+            &mut out,
+            &mut deletedChildren,
+            &mut trailingZeroWidth,
+            &firstDeletedStyle,
+            ctx,
+        );
+        inserted = true;
+    }
+
+    if inserted { Some(out) } else { None }
+}
+
+/// 在段落的 `inlines` 中把首次命中的 `originalText`（结合可选前后文消歧）原地切分替换为
+/// `RevisionDel(originalText) + RevisionIns(replacement)`，并可选附带批注锚点；
+/// 完整保留未命中范围内的超链接、图片、脚注、锚点、既有修订与混排样式。
 /// 若命中并改写成功则返回 `true`。
 pub fn applyProposalToParagraphInlines(
     inlines: &mut Vec<WordInline>,
@@ -69,31 +304,16 @@ pub fn applyProposalToParagraphInlines(
         return false;
     }
     let plain = inlinesPlainText(inlines, false);
-    let Some(matchByteStart) = findDisambiguatedMatch(
+    let candidates = findDisambiguatedMatches(
         &plain,
         &proposal.originalText,
         proposal.contextBefore.as_deref(),
         proposal.contextAfter.as_deref(),
-    ) else {
+    );
+    if candidates.is_empty() {
         return false;
-    };
-    let matchByteEnd = matchByteStart + proposal.originalText.len();
-
-    // 若段落仅由普通 Run 组成则保留首尾原样式；否则按纯文本前缀/中段/后缀安全重组同时保留锚点
-    let mut inheritedStyle = RunStyle::default();
-    let mut preservedAnchors = Vec::new();
-    for item in inlines.iter() {
-        match item {
-            WordInline::Run { style, .. } if inheritedStyle.isEmpty() => {
-                inheritedStyle = style.clone();
-            }
-            WordInline::Anchor { .. } => preservedAnchors.push(item.clone()),
-            _ => {}
-        }
     }
 
-    let prefix = &plain[..matchByteStart];
-    let suffix = &plain[matchByteEnd..];
     let author = if proposal.author.trim().is_empty() {
         "Coda".to_owned()
     } else {
@@ -104,69 +324,103 @@ pub fn applyProposalToParagraphInlines(
     } else {
         proposal.dateIso.trim().to_owned()
     };
+    let ctx = ProposalApplyCtx {
+        replacement: &proposal.replacement,
+        author: &author,
+        dateIso: &dateIso,
+        delRevId,
+        insRevId,
+        commentId,
+    };
 
-    let mut rebuilt = Vec::new();
-    rebuilt.extend(preservedAnchors);
-    if !prefix.is_empty() {
-        rebuilt.push(WordInline::Run {
-            text: prefix.to_owned(),
-            style: inheritedStyle.clone(),
-        });
+    for matchByteStart in candidates {
+        let matchByteEnd = matchByteStart + proposal.originalText.len();
+        if let Some(rebuilt) =
+            replaceVisibleRangeWithRevision(inlines, 0, matchByteStart, matchByteEnd, &ctx)
+        {
+            *inlines = rebuilt;
+            return true;
+        }
     }
-    if let Some(cid) = commentId {
-        rebuilt.push(WordInline::Anchor {
-            kind: AnchorKind::CommentRange,
-            anchorId: cid,
-            edge: AnchorEdge::Start,
-            name: None,
-        });
-    }
-    rebuilt.push(WordInline::RevisionDel {
-        revId: delRevId,
-        author: author.clone(),
-        dateIso: dateIso.clone(),
-        children: vec![WordInline::Run {
-            text: proposal.originalText.clone(),
-            style: inheritedStyle.clone(),
-        }],
-    });
-    if !proposal.replacement.is_empty() {
-        rebuilt.push(WordInline::RevisionIns {
-            revId: insRevId,
-            author,
-            dateIso,
-            children: vec![WordInline::Run {
-                text: proposal.replacement.clone(),
-                style: inheritedStyle.clone(),
-            }],
-        });
-    }
-    if let Some(cid) = commentId {
-        rebuilt.push(WordInline::Anchor {
-            kind: AnchorKind::CommentRange,
-            anchorId: cid,
-            edge: AnchorEdge::End,
-            name: None,
-        });
-        rebuilt.push(WordInline::Anchor {
-            kind: AnchorKind::CommentRef,
-            anchorId: cid,
-            edge: AnchorEdge::Point,
-            name: None,
-        });
-    }
-    if !suffix.is_empty() {
-        rebuilt.push(WordInline::Run {
-            text: suffix.to_owned(),
-            style: inheritedStyle,
-        });
-    }
-
-    *inlines = rebuilt;
-    true
+    false
 }
 
-/// 修订模式开启时，把段落从 `oldInlines` 到 `newInlines` 的文本差异包装成原生 `w:del` / `w:ins`。
+fn isSimpleTextInline(item: &WordInline) -> bool {
+    matches!(
+        item,
+        WordInline::Run { .. } | WordInline::Tab | WordInline::LineBreak
+    )
+}
+
+fn sliceSimpleTextInlines(
+    inlines: &[WordInline],
+    startByte: usize,
+    endByte: usize,
+) -> Vec<WordInline> {
+    if startByte >= endByte {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for item in inlines {
+        match item {
+            WordInline::Run { text, style } => {
+                let itemStart = cursor;
+                let itemEnd = cursor + text.len();
+                cursor = itemEnd;
+                if itemEnd <= startByte || itemStart >= endByte {
+                    continue;
+                }
+                let ls = startByte.saturating_sub(itemStart);
+                let le = (endByte - itemStart).min(text.len());
+                if ls < le && text.is_char_boundary(ls) && text.is_char_boundary(le) {
+                    out.push(WordInline::Run {
+                        text: text[ls..le].to_owned(),
+                        style: style.clone(),
+                    });
+                }
+            }
+            WordInline::Tab | WordInline::LineBreak => {
+                let itemStart = cursor;
+                let itemEnd = cursor + 1;
+                cursor = itemEnd;
+                if itemStart >= startByte && itemEnd <= endByte {
+                    out.push(item.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn commonCharPrefixSuffixBytes(oldText: &str, newText: &str) -> (usize, usize) {
+    let oldChars: Vec<char> = oldText.chars().collect();
+    let newChars: Vec<char> = newText.chars().collect();
+    let mut prefixChars = 0usize;
+    while prefixChars < oldChars.len()
+        && prefixChars < newChars.len()
+        && oldChars[prefixChars] == newChars[prefixChars]
+    {
+        prefixChars += 1;
+    }
+    let mut suffixChars = 0usize;
+    while suffixChars + prefixChars < oldChars.len()
+        && suffixChars + prefixChars < newChars.len()
+        && oldChars[oldChars.len() - 1 - suffixChars] == newChars[newChars.len() - 1 - suffixChars]
+    {
+        suffixChars += 1;
+    }
+    let prefixBytes: usize = oldChars[..prefixChars].iter().map(|c| c.len_utf8()).sum();
+    let suffixBytes: usize = oldChars[oldChars.len() - suffixChars..]
+        .iter()
+        .map(|c| c.len_utf8())
+        .sum();
+    (prefixBytes, suffixBytes)
+}
+
+/// 修订模式开启时，把段落从 `oldInlines` 到 `newInlines` 的差异包装成原生 `w:del` / `w:ins`，
+/// 保留未改动范围内的超链接、图片、脚注、锚点、既有修订与各 Run 独立样式。
 pub fn diffParagraphInlinesToRevisions(
     oldInlines: &[WordInline],
     newInlines: &[WordInline],
@@ -175,93 +429,189 @@ pub fn diffParagraphInlinesToRevisions(
     author: &str,
     dateIso: &str,
 ) -> Vec<WordInline> {
+    if oldInlines == newInlines {
+        return newInlines.to_vec();
+    }
     let oldText = inlinesPlainText(oldInlines, false);
     let newText = inlinesPlainText(newInlines, false);
     if oldText == newText {
         return newInlines.to_vec();
     }
 
-    let oldChars: Vec<char> = oldText.chars().collect();
-    let newChars: Vec<char> = newText.chars().collect();
-    let mut prefixLen = 0usize;
-    while prefixLen < oldChars.len()
-        && prefixLen < newChars.len()
-        && oldChars[prefixLen] == newChars[prefixLen]
-    {
-        prefixLen += 1;
+    // 1. 剥离完全一致的首尾结构节点（保留超链接/图片/脚注/锚点/混排 Run/既有修订）
+    let mut prefixCount = 0usize;
+    let minLen = oldInlines.len().min(newInlines.len());
+    while prefixCount < minLen && oldInlines[prefixCount] == newInlines[prefixCount] {
+        prefixCount += 1;
     }
-    let mut suffixLen = 0usize;
-    while suffixLen + prefixLen < oldChars.len()
-        && suffixLen + prefixLen < newChars.len()
-        && oldChars[oldChars.len() - 1 - suffixLen] == newChars[newChars.len() - 1 - suffixLen]
+    let mut suffixCount = 0usize;
+    while suffixCount + prefixCount < minLen
+        && oldInlines[oldInlines.len() - 1 - suffixCount]
+            == newInlines[newInlines.len() - 1 - suffixCount]
     {
-        suffixLen += 1;
+        suffixCount += 1;
     }
 
-    let prefix: String = oldChars[..prefixLen].iter().collect();
-    let removed: String = oldChars[prefixLen..oldChars.len() - suffixLen]
-        .iter()
-        .collect();
-    let inserted: String = newChars[prefixLen..newChars.len() - suffixLen]
-        .iter()
-        .collect();
-    let suffix: String = oldChars[oldChars.len() - suffixLen..].iter().collect();
+    let mut outPrefix: Vec<WordInline> = oldInlines[..prefixCount].to_vec();
+    let outSuffix: Vec<WordInline> = oldInlines[oldInlines.len() - suffixCount..].to_vec();
 
-    let style = newInlines
-        .iter()
-        .find_map(|i| match i {
-            WordInline::Run { style, .. } => Some(style.clone()),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let mut oldStart = prefixCount;
+    let mut oldEnd = oldInlines.len() - suffixCount;
+    let newStart = prefixCount;
+    let newEnd = newInlines.len() - suffixCount;
 
-    let mut out = Vec::new();
-    // 保留旧行内的非文本锚点
-    for item in oldInlines {
-        if matches!(item, WordInline::Anchor { .. }) {
-            out.push(item.clone());
+    // 2. 剥离中段首尾既有的零宽锚点与旧删除修订，避免被二次包裹或丢失
+    while oldStart < oldEnd
+        && matches!(
+            oldInlines[oldStart],
+            WordInline::Anchor { .. } | WordInline::RevisionDel { .. }
+        )
+    {
+        outPrefix.push(oldInlines[oldStart].clone());
+        oldStart += 1;
+    }
+    let mut peeledSuffix = Vec::new();
+    while oldStart < oldEnd
+        && matches!(
+            oldInlines[oldEnd - 1],
+            WordInline::Anchor { .. } | WordInline::RevisionDel { .. }
+        )
+    {
+        oldEnd -= 1;
+        peeledSuffix.push(oldInlines[oldEnd].clone());
+    }
+    peeledSuffix.reverse();
+
+    let oldMid = &oldInlines[oldStart..oldEnd];
+    let newMid = &newInlines[newStart..newEnd];
+
+    let mut midOut = Vec::new();
+
+    // 3. 同一超链接内部文字修改：递归在超链接内部生成修订，保留原链接
+    if let (
+        [
+            WordInline::Hyperlink {
+                href: oldHref,
+                relId: oldRelId,
+                children: oldChildren,
+            },
+        ],
+        [
+            WordInline::Hyperlink {
+                href: newHref,
+                relId: newRelId,
+                children: newChildren,
+            },
+        ],
+    ) = (oldMid, newMid)
+        && oldHref == newHref
+    {
+        let diffedChildren = diffParagraphInlinesToRevisions(
+            oldChildren,
+            newChildren,
+            delRevId,
+            insRevId,
+            author,
+            dateIso,
+        );
+        midOut.push(WordInline::Hyperlink {
+            href: oldHref.clone(),
+            relId: oldRelId.clone().or_else(|| newRelId.clone()),
+            children: diffedChildren,
+        });
+    } else if oldMid.iter().all(isSimpleTextInline) && newMid.iter().all(isSimpleTextInline) {
+        // 4. 纯文本 Run 中段：按字符级前后缀切分并完整保留每个 Run 的独立样式
+        let oldMidPlain = inlinesPlainText(oldMid, false);
+        let newMidPlain = inlinesPlainText(newMid, false);
+        let (prefixBytes, suffixBytes) = commonCharPrefixSuffixBytes(&oldMidPlain, &newMidPlain);
+
+        midOut.extend(sliceSimpleTextInlines(oldMid, 0, prefixBytes));
+        let deletedRuns =
+            sliceSimpleTextInlines(oldMid, prefixBytes, oldMidPlain.len() - suffixBytes);
+        let insertedRuns =
+            sliceSimpleTextInlines(newMid, prefixBytes, newMidPlain.len() - suffixBytes);
+        if !deletedRuns.is_empty() {
+            midOut.push(WordInline::RevisionDel {
+                revId: delRevId,
+                author: author.to_owned(),
+                dateIso: dateIso.to_owned(),
+                children: deletedRuns,
+            });
         }
+        if !insertedRuns.is_empty() {
+            midOut.push(WordInline::RevisionIns {
+                revId: insRevId,
+                author: author.to_owned(),
+                dateIso: dateIso.to_owned(),
+                children: insertedRuns,
+            });
+        }
+        midOut.extend(sliceSimpleTextInlines(
+            newMid,
+            newMidPlain.len() - suffixBytes,
+            newMidPlain.len(),
+        ));
+    } else {
+        // 5. 混合富行内中段：保留非修订结构节点完整形态，防止超链接/图片/脚注/样式拍平丢失
+        let mut deletedItems = Vec::new();
+        for item in oldMid {
+            match item {
+                WordInline::Anchor { .. } | WordInline::RevisionDel { .. } => {
+                    midOut.push(item.clone());
+                }
+                WordInline::RevisionIns { children, .. } => {
+                    deletedItems.extend(children.iter().cloned());
+                }
+                other => deletedItems.push(other.clone()),
+            }
+        }
+        let mut insertedItems = Vec::new();
+        let mut preservedNewTail = Vec::new();
+        for item in newMid {
+            match item {
+                WordInline::Anchor { .. }
+                | WordInline::RevisionDel { .. }
+                | WordInline::RevisionIns { .. } => {
+                    preservedNewTail.push(item.clone());
+                }
+                other => insertedItems.push(other.clone()),
+            }
+        }
+        if !deletedItems.is_empty() {
+            midOut.push(WordInline::RevisionDel {
+                revId: delRevId,
+                author: author.to_owned(),
+                dateIso: dateIso.to_owned(),
+                children: deletedItems,
+            });
+        }
+        if !insertedItems.is_empty() {
+            midOut.push(WordInline::RevisionIns {
+                revId: insRevId,
+                author: author.to_owned(),
+                dateIso: dateIso.to_owned(),
+                children: insertedItems,
+            });
+        }
+        midOut.extend(preservedNewTail);
     }
-    if !prefix.is_empty() {
-        out.push(WordInline::Run {
-            text: prefix,
-            style: style.clone(),
-        });
-    }
-    if !removed.is_empty() {
-        out.push(WordInline::RevisionDel {
-            revId: delRevId,
-            author: author.to_owned(),
-            dateIso: dateIso.to_owned(),
-            children: vec![WordInline::Run {
-                text: removed,
-                style: style.clone(),
-            }],
-        });
-    }
-    if !inserted.is_empty() {
-        out.push(WordInline::RevisionIns {
-            revId: insRevId,
-            author: author.to_owned(),
-            dateIso: dateIso.to_owned(),
-            children: vec![WordInline::Run {
-                text: inserted,
-                style: style.clone(),
-            }],
-        });
-    }
-    if !suffix.is_empty() {
-        out.push(WordInline::Run { text: suffix, style });
-    }
+
+    let mut out = Vec::with_capacity(
+        outPrefix.len() + midOut.len() + peeledSuffix.len() + outSuffix.len(),
+    );
+    out.extend(outPrefix);
+    out.extend(midOut);
+    out.extend(peeledSuffix);
+    out.extend(outSuffix);
     out
 }
 
-fn findDisambiguatedMatch(
+fn findDisambiguatedMatches(
     haystack: &str,
     needle: &str,
     before: Option<&str>,
     after: Option<&str>,
-) -> Option<usize> {
+) -> Vec<usize> {
     let mut matches = Vec::new();
     let mut offset = 0usize;
     while let Some(rel) = haystack[offset..].find(needle) {
@@ -269,25 +619,31 @@ fn findDisambiguatedMatch(
         matches.push(pos);
         offset = pos + needle.len().max(1);
     }
-    if matches.is_empty() {
-        return None;
-    }
-    if matches.len() == 1 {
-        return Some(matches[0]);
+    if matches.len() <= 1 {
+        return matches;
     }
     let beforeTrim = before.map(str::trim).filter(|s| !s.is_empty());
     let afterTrim = after.map(str::trim).filter(|s| !s.is_empty());
-    for &pos in &matches {
-        let prefixOk = beforeTrim.is_none_or(|b| haystack[..pos].ends_with(b) || haystack[..pos].contains(b));
+    if beforeTrim.is_none() && afterTrim.is_none() {
+        return matches;
+    }
+    let mut preferred = Vec::new();
+    let mut fallback = Vec::new();
+    for pos in matches {
+        let prefixOk =
+            beforeTrim.is_none_or(|b| haystack[..pos].ends_with(b) || haystack[..pos].contains(b));
         let suffixOk = afterTrim.is_none_or(|a| {
             let tail = &haystack[pos + needle.len()..];
             tail.starts_with(a) || tail.contains(a)
         });
         if prefixOk && suffixOk {
-            return Some(pos);
+            preferred.push(pos);
+        } else {
+            fallback.push(pos);
         }
     }
-    Some(matches[0])
+    preferred.extend(fallback);
+    preferred
 }
 
 /// 在 `DocIR` 块上接受或拒绝 `w:ins` / `w:del` 文本修订；返回是否修改了内容。

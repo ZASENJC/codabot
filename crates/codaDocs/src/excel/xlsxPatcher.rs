@@ -80,12 +80,7 @@ pub fn patchWorkbookBytesWithTarget(
         let mut removedMacroParts: BTreeSet<String> = BTreeSet::new();
         for entry in pkg.entries() {
             let low = entry.originalName.to_ascii_lowercase();
-            let isMacroPart = low.ends_with("/vbaproject.bin")
-                || low == "vbaproject.bin"
-                || low.ends_with("/vbadata.xml")
-                || low == "vbadata.xml"
-                || low.ends_with("/vbaprojectsignature.bin")
-                || low == "vbaprojectsignature.bin";
+            let isMacroPart = low.contains("vbaproject") || low.contains("vbadata");
             if isMacroPart {
                 removedMacroParts.insert(entry.originalName.clone());
             }

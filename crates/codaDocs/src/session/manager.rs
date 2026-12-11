@@ -2897,11 +2897,11 @@ fn constantTimePasswordMatches(expected: Option<&str>, provided: Option<&str>) -
     let a = expected.unwrap_or("").as_bytes();
     let b = provided.unwrap_or("").as_bytes();
     let maxLen = a.len().max(b.len());
-    let mut diff = (a.len() ^ b.len()) as u8;
+    let mut diff: usize = a.len() ^ b.len();
     for i in 0..maxLen {
         let ba = a.get(i).copied().unwrap_or(0);
         let bb = b.get(i).copied().unwrap_or(0);
-        diff |= ba ^ bb;
+        diff |= usize::from(ba ^ bb);
     }
     diff == 0
 }

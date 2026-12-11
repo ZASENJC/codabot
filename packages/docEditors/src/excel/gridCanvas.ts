@@ -42,6 +42,7 @@ export interface GridRenderState {
   frozenTop: ExcelViewportFrame | null;
   frozenLeft: ExcelViewportFrame | null;
   frozenCorner: ExcelViewportFrame | null;
+  mergeAnchors?: Map<string, ExcelDecodedCell>;
   styles: Map<number, ExcelStyleDto>;
   scrollRow: number;
   scrollCol: number;
@@ -494,7 +495,8 @@ export class GridCanvasRenderer {
         ?? state.viewport?.cells.get(mKey)
         ?? state.frozenTop?.cells.get(mKey)
         ?? state.frozenLeft?.cells.get(mKey)
-        ?? state.frozenCorner?.cells.get(mKey);
+        ?? state.frozenCorner?.cells.get(mKey)
+        ?? state.mergeAnchors?.get(mKey);
       if (anchorCell) {
         this.drawCell(ctx, state, pal, anchorCell, startX, startY, rectW, rectH);
       }
