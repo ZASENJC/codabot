@@ -24,11 +24,14 @@ render = [
 ]
 pdf = ["render", "dep:hayro", "dep:hayro-interpret", "dep:hayro-syntax", "dep:hayro-cmap"]
 word = ["ooxml", "session"]
+excel = ["ooxml", "session", "dep:calamine", "dep:rust_xlsxwriter", "dep:chrono"]
 desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
-full = ["read", "ooxml", "session", "render", "pdf", "word"]
+full = ["read", "ooxml", "session", "render", "pdf", "word", "excel"]
 
 [dependencies]
+calamine = { version = "0.40", default-features = false, optional = true }
 cfb = { version = "0.14", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"], optional = true }
 coda-core = { path = "../codaCore", default-features = false }
 crc32fast = { version = "1", optional = true }
 encoding_rs = "0.8"
@@ -45,6 +48,7 @@ parking_lot = "0.12"
 quick-xml = { version = "0.42", optional = true }
 rayon = { version = "1", optional = true }
 regex = "1"
+rust_xlsxwriter = { version = "0.105", default-features = false, features = ["constant_memory"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

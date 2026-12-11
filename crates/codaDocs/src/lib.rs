@@ -12,6 +12,8 @@
 #[cfg(feature = "ooxml")]
 pub mod container;
 pub mod error;
+#[cfg(feature = "excel")]
+pub mod excel;
 #[cfg(feature = "read")]
 pub mod extract;
 pub mod format;
