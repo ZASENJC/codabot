@@ -607,6 +607,11 @@ impl Terminal {
         self.tmux.is_some() && self.state.lock().screen.tmuxScrollback()
     }
 
+    /// 远端 TUI 正处在 DEC 同步输出帧（`CSI ? 2026 h` … `l`）内。
+    pub(crate) fn inSyncUpdate(&self, maxAge: Duration) -> bool {
+        self.state.lock().screen.inSyncUpdate(maxAge)
+    }
+
     /// 滚轮上滚的私有键经过时记下：窗格可能进了回滚模式。
     fn noteWheel(&self, bytes: &[u8]) {
         if self.tmux.is_some() && bytes.windows(wheelUpKey.len()).any(|w| w == wheelUpKey) {

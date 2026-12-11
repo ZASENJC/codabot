@@ -661,9 +661,80 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
   return { messages: messages.filter(item => item.role === "user" || item.note || item.parts?.length), pending, tasks, open };
 }
 
-/** 比较用的规范化文本：去掉 Markdown 符号与空白（实时块与会话记录对齐，§5.3）。 */
+/** 比较用的规范化文本：剥离 Markdown 链接目标、列表/表格装饰符与空白（实时块与会话记录对齐，§5.3）。 */
 export function normalizeText(value: string): string {
-  return value.replace(/[`*_#>~|[\]()-]/g, "").replace(/\s+/g, "");
+  return value
+    .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    .replace(/[`*_#>~|[\]()\-•◦▪▫●⏺◆◇▸▹‣⁃─━│┃┌┐└┘├┤┬┴┼╭╮╰╯╌┄═]/g, "")
+    .replace(/\s+/g, "");
+}
+
+/** 判断屏幕实时正文是否已被当前回合的会话记录覆盖（支持短文精确匹配、头部前缀与长文尾部匹配）。 */
+export function isLiveTextCommitted(liveText: string, committedTexts: readonly string[]): boolean {
+  const norm = normalizeText(liveText);
+  if (!norm) return true;
+  const head = norm.slice(0, 48);
+  const tail = norm.length > 48 ? norm.slice(-48) : "";
+  return committedTexts.some(done => {
+    if (!done) return false;
+    if (done === norm || done.includes(head)) return true;
+    if (done.length >= 8 && head.startsWith(done.slice(0, 48))) return true;
+    if (tail && done.length >= 48 && (done.includes(tail) || norm.endsWith(done.slice(-48)))) return true;
+    return false;
+  });
+}
+
+function normalizeToolSnippet(value: string): string {
+  return value.replace(/^\$\s+/, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function toolCommandOf(args: unknown): string {
+  const obj = record(args);
+  return text(obj.command) || text(obj.CommandLine) || text(obj.commandLine) || text(obj.cmd) || text(obj.script);
+}
+
+/** 当前回合的会话记录里已有同源已完成工具时，不再因终端屏幕残留的 `⎿` 伪造运行中 `live:tool`，避免步骤数来回跳闪。 */
+export function isLiveToolSettled(
+  tool: { title: string; lines: readonly string[] },
+  messages: readonly RowMessage[],
+): boolean {
+  let start = messages.length;
+  while (start > 0 && messages[start - 1]!.role !== "user") start -= 1;
+  const settled: AcpToolCall[] = [];
+  for (let i = start; i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    if (msg.role !== "assistant" || msg.note) continue;
+    for (const part of msg.parts ?? []) {
+      if (part.type === "tool" && part.tool.status !== "in_progress" && part.tool.status !== "pending") {
+        settled.push(part.tool);
+      }
+    }
+  }
+  if (!settled.length) return false;
+  const titleNorm = normalizeToolSnippet(tool.title);
+  const firstLineNorm = tool.lines.map(normalizeToolSnippet).find(Boolean) ?? "";
+  if (!titleNorm && !firstLineNorm) return true;
+  return settled.some(item => {
+    const itemTitle = normalizeToolSnippet(item.title || "");
+    const itemName = normalizeToolSnippet(item.name || "");
+    const itemCmd = normalizeToolSnippet(toolCommandOf(item.args));
+    const itemOutput = normalizeToolSnippet(item.output || "");
+    if (titleNorm.length >= 4 && (
+      itemTitle === titleNorm
+      || itemName === titleNorm
+      || (itemTitle && (itemTitle.includes(titleNorm) || titleNorm.includes(itemTitle)))
+      || (itemCmd && (itemCmd.includes(titleNorm) || titleNorm.includes(itemCmd)))
+    )) {
+      return true;
+    }
+    if (firstLineNorm.length >= 6 && (
+      (itemCmd && (itemCmd.includes(firstLineNorm) || firstLineNorm.includes(itemCmd)))
+      || (itemOutput && itemOutput.includes(firstLineNorm))
+    )) {
+      return true;
+    }
+    return false;
+  });
 }
 
 function normTaskTitle(value: string): string {
