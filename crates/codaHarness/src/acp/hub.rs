@@ -1249,7 +1249,7 @@ impl AcpHub {
                         cur.sandbox = sandbox;
                     }
                 }
-                AcpVendorId::Dsh => {
+                AcpVendorId::Dsh | AcpVendorId::Codex => {
                     if let Some(path) = patch.path {
                         cur.path = path.trim().to_owned();
                     }
@@ -1537,6 +1537,7 @@ impl AcpHub {
         let (code, name) = match self.vendor.id() {
             AcpVendorId::Agy => ("AGY_PROBE_FAILED", "agy"),
             AcpVendorId::Dsh => ("DSH_PROBE_FAILED", "dsh"),
+            AcpVendorId::Codex => ("CODEX_PROBE_FAILED", "codex"),
         };
         AcpError::unavailable(code, format!("探测 {name} 任务被中断"))
     }
@@ -2054,6 +2055,9 @@ impl AcpHub {
         Ok(AcpAuthResponse {
             ok: status.authState == AcpAuthState::Authenticated,
             status,
+            authUrl: None,
+            userCode: None,
+            verificationUrl: None,
         })
     }
 

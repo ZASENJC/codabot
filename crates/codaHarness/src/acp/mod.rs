@@ -23,11 +23,191 @@ pub mod process;
 pub mod protocol;
 pub mod vendor;
 
-pub use hub::AcpHub;
+pub use hub::{AcpEventStream, AcpHub, AcpPulseSnapshot};
 pub use inject::{BrowserActivitySink, InjectOptions, InjectedServer, McpInjector};
 pub use vendor::{
     AcpVendor, AcpVendorId, BoxFuture, LaunchSpec, VendorFeatures, VendorProbe, clientName,
 };
+
+/// 统一的外部内核中枢枚举：供 `coda-runtime` 路由、停服清理与脉搏汇总透明分派至 `AcpHub`（`agy` / `dsh`）或 `CodexHub`（`codex`）。
+#[derive(Clone)]
+pub enum KernelHub {
+    Acp(std::sync::Arc<AcpHub>),
+    Codex(std::sync::Arc<crate::codex::CodexHub>),
+}
+
+impl KernelHub {
+    pub fn openStream(&self) -> AcpEventStream {
+        match self {
+            Self::Acp(h) => h.openStream(),
+            Self::Codex(h) => h.openStream(),
+        }
+    }
+
+    pub fn closeStream(&self, streamId: &str) {
+        match self {
+            Self::Acp(h) => h.closeStream(streamId),
+            Self::Codex(h) => h.closeStream(streamId),
+        }
+    }
+
+    pub async fn status(&self, probeConnect: bool) -> api::AcpStatusResponse {
+        match self {
+            Self::Acp(h) => h.status(probeConnect).await,
+            Self::Codex(h) => h.status(probeConnect).await,
+        }
+    }
+
+    pub async fn usage(&self, force: bool) -> Result<crate::quota::AccountQuota, AcpError> {
+        match self {
+            Self::Acp(h) => h.usage(force).await,
+            Self::Codex(h) => h.usage(force).await,
+        }
+    }
+
+    pub async fn updateSettings(
+        &self,
+        patch: api::AcpSettingsUpdateRequest,
+    ) -> Result<api::AcpStatusResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.updateSettings(patch).await,
+            Self::Codex(h) => h.updateSettings(patch).await,
+        }
+    }
+
+    pub async fn authenticate(
+        &self,
+        req: api::AcpAuthRequest,
+    ) -> Result<api::AcpAuthResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.authenticate(req).await,
+            Self::Codex(h) => h.authenticate(req).await,
+        }
+    }
+
+    pub async fn logout(&self) -> Result<api::AcpStatusResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.logout().await,
+            Self::Codex(h) => h.logout().await,
+        }
+    }
+
+    pub async fn listSessions(
+        &self,
+        req: api::AcpListSessionsRequest,
+    ) -> Result<api::AcpListSessionsResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.listSessions(req).await,
+            Self::Codex(h) => h.listSessions(req).await,
+        }
+    }
+
+    pub async fn createSession(
+        &self,
+        req: api::AcpCreateSessionRequest,
+    ) -> Result<api::AcpSessionDetail, AcpError> {
+        match self {
+            Self::Acp(h) => h.createSession(req).await,
+            Self::Codex(h) => h.createSession(req).await,
+        }
+    }
+
+    pub async fn openSession(
+        &self,
+        req: api::AcpOpenSessionRequest,
+    ) -> Result<api::AcpSessionDetail, AcpError> {
+        match self {
+            Self::Acp(h) => h.openSession(req).await,
+            Self::Codex(h) => h.openSession(req).await,
+        }
+    }
+
+    pub async fn closeSession(&self, req: api::AcpCloseSessionRequest) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.closeSession(req).await,
+            Self::Codex(h) => h.closeSession(req).await,
+        }
+    }
+
+    pub async fn setConfigOption(
+        &self,
+        sessionId: &str,
+        req: api::AcpSetConfigRequest,
+    ) -> Result<api::AcpSetConfigResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.setConfigOption(sessionId, req).await,
+            Self::Codex(h) => h.setConfigOption(sessionId, req).await,
+        }
+    }
+
+    pub fn refreshModels(&self, sessionId: &str) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.refreshModels(sessionId),
+            Self::Codex(h) => h.refreshModels(sessionId),
+        }
+    }
+
+    pub async fn promptSession(
+        &self,
+        sessionId: &str,
+        req: api::AcpPromptRequest,
+    ) -> Result<api::AcpPromptResponse, AcpError> {
+        match self {
+            Self::Acp(h) => h.promptSession(sessionId, req).await,
+            Self::Codex(h) => h.promptSession(sessionId, req).await,
+        }
+    }
+
+    pub async fn cancelSession(&self, sessionId: &str) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.cancelSession(sessionId).await,
+            Self::Codex(h) => h.cancelSession(sessionId).await,
+        }
+    }
+
+    pub fn replyPermission(
+        &self,
+        sessionId: &str,
+        req: api::AcpPermissionReplyRequest,
+    ) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.replyPermission(sessionId, req),
+            Self::Codex(h) => h.replyPermission(sessionId, req),
+        }
+    }
+
+    pub fn replyElicit(
+        &self,
+        sessionId: &str,
+        req: api::AcpElicitReplyRequest,
+    ) -> Result<(), AcpError> {
+        match self {
+            Self::Acp(h) => h.replyElicit(sessionId, req),
+            Self::Codex(h) => h.replyElicit(sessionId, req),
+        }
+    }
+
+    pub async fn forkSession(&self, sessionId: &str) -> Result<api::AcpSessionDetail, AcpError> {
+        match self {
+            Self::Acp(h) => h.forkSession(sessionId).await,
+            Self::Codex(h) => h.forkSession(sessionId).await,
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        match self {
+            Self::Acp(h) => h.shutdown().await,
+            Self::Codex(h) => h.shutdown().await,
+        }
+    }
+
+    pub fn pulseSnapshot(&self) -> AcpPulseSnapshot {
+        match self {
+            Self::Acp(h) => h.pulseSnapshot(),
+            Self::Codex(h) => h.pulseSnapshot(),
+        }
+    }
+}
 
 /// ACP 中枢错误，映射到原生路由 `{ code, data: { code }, message }` 信封。
 #[derive(Debug, Clone)]

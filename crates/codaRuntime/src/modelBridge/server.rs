@@ -46,12 +46,14 @@ const maxGenerating: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Dsh,
+    Codex,
 }
 
 impl Kind {
     fn prefix(self) -> &'static str {
         match self {
             Self::Dsh => "/dsh/v1/",
+            Self::Codex => "/codex/v1/",
         }
     }
 }

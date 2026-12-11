@@ -29,13 +29,17 @@ export const findModelOption = (options: readonly AcpConfigOption[]) => options.
 export const findEffortOption = (options: readonly AcpConfigOption[]) => options.find(isEffortOption);
 
 const codaRouteTitles = { coda: "Coda 账号模型", "coda-custom": "Coda 自定义模型" } as const;
-const ownTitle = "DeepSeek Harness 自带";
+const ownTitles: Record<AcpVendor, string> = {
+  agy: "Antigravity 自带",
+  dsh: "DeepSeek Harness 自带",
+  codex: "Codex 自带",
+};
 export const codaMergedTitle = "Coda 模型";
 
 export type ModelBlock = {
   reason: string;
-  /** 能由用户自己解决时给入口：登录 Coda 账号、去设置添加供应商。 */
-  action?: "login" | "providers";
+  /** 能由用户自己解决时给入口：登录 Coda 账号、去设置添加供应商、登录 Codex。 */
+  action?: "login" | "providers" | "loginCodex";
 };
 export type ModelRow = {
   choice: AcpConfigChoice;
@@ -85,7 +89,13 @@ const unverifiedOwnGroup = "deepseek-official";
  * 其余（含撞名后用户自己的同名路由）归「DeepSeek Harness 自带」，按 `dsh` 给的分组名再分。
  * 没有路由插件状态（`router` 为空）时只有自带分区。
  */
-export function groupModelChoices(option: AcpConfigOption, router: AcpRouterStatus | undefined): ModelSection[] {
+export function groupModelChoices(
+  option: AcpConfigOption,
+  router: AcpRouterStatus | undefined,
+  vendor: AcpVendor = "dsh",
+  codexLoginNeeded = false,
+): ModelSection[] {
+  const ownTitle = ownTitles[vendor];
   const sections: ModelSection[] = [];
   const claimed = new Set<AcpConfigChoice>();
   if (router && router.state !== "connected") {
@@ -96,7 +106,7 @@ export function groupModelChoices(option: AcpConfigOption, router: AcpRouterStat
       const block = routeBlock(route);
       const usable = Boolean(route?.registered && !route.collision);
       const choices = usable ? option.options.filter(choice => choice.group === id) : [];
-      // 目录里没有、但 `dsh` 保留的所选模型：选项数比路由上报的模型数多，多出来的就是它。
+      // 目录里没有、但保留的所选模型：选项数比路由上报的模型数多，多出来的就是它。
       const hasExtra = usable && route ? choices.length > route.models : false;
       for (const choice of choices) claimed.add(choice);
       if (!block && !choices.length) continue;
@@ -119,10 +129,22 @@ export function groupModelChoices(option: AcpConfigOption, router: AcpRouterStat
     }
     section.rows.push({ choice, stale: false });
   }
-  for (const section of own.values()) {
-    const [only] = section.rows;
-    if (section.rows.length === 1 && only && section.key === `own:${unverifiedOwnGroup}` && only.choice.value === option.currentValue) {
-      only.unverified = true;
+  if (vendor === "dsh") {
+    for (const section of own.values()) {
+      const [only] = section.rows;
+      if (section.rows.length === 1 && only && section.key === `own:${unverifiedOwnGroup}` && only.choice.value === option.currentValue) {
+        only.unverified = true;
+      }
+    }
+  }
+  if (vendor === "codex" && codexLoginNeeded) {
+    const codexBlock: ModelBlock = { reason: "未登录 Codex 账号", action: "loginCodex" };
+    const existingOwn = own.get("codex");
+    if (existingOwn) {
+      existingOwn.block = codexBlock;
+      for (const row of existingOwn.rows) row.stale = true;
+    } else {
+      own.set("codex", { key: "own:codex", title: ownTitle, block: codexBlock, rows: [] });
     }
   }
   sections.push(...own.values());

@@ -656,7 +656,7 @@ pub struct NewsPulseTarget {
     pub approvalId: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requestId: Option<String>,
-    /// ACP 条目所属的供应商（`agy` / `dsh`）；其他来源为空。
+    /// ACP 条目所属的供应商（`agy` / `dsh` / `codex`）；其他来源为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
 }
