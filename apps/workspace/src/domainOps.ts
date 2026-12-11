@@ -2,7 +2,7 @@
 // 供 /api/v1/* 与远端 /mcp 共同复用，确保业务规则与安全边界完全一致。
 
 import { newId } from "./crypto";
-import { buildFtsMatchQuery, upsertDocumentFts } from "./fts";
+import { buildFtsMatchQuery, documentFtsStatements } from "./fts";
 import { ApiError, safeJsonParse, safeJsonStringify } from "./http";
 import { scanSecrets, type SecretScanFlag } from "./secretScan";
 import type {
@@ -150,6 +150,30 @@ export async function getDocumentById(
   return db.prepare(sql).bind(docId).first<DocumentRow>();
 }
 
+export interface ProposalApproval {
+  proposalId: string;
+  flagsJson: string;
+  reviewNote: string;
+}
+
+export function approveProposal(
+  db: D1Database,
+  approval: ProposalApproval | undefined,
+  docId: string,
+  revId: string,
+  expectedRevision: number,
+  reviewer: string,
+  now: number,
+) {
+  if (!approval) return [];
+  return [db.prepare(
+    `UPDATE kbProposals SET status = 'approved', secretScanFlagsJson = ?, reviewedBy = ?, reviewNote = ?,
+       publishedDocId = ?, reviewedAt = ?
+     WHERE id = ? AND status = 'pending' AND EXISTS (SELECT 1 FROM docRevisions WHERE id = ? AND docId = ?)
+       AND EXISTS (SELECT 1 FROM documents WHERE id = ? AND revision = ? AND deletedAt IS NULL)`,
+  ).bind(approval.flagsJson, reviewer, approval.reviewNote, docId, now, approval.proposalId, revId, docId, docId, expectedRevision)];
+}
+
 export async function createDocument(
   db: D1Database,
   params: {
@@ -163,6 +187,7 @@ export async function createDocument(
     authorId: string;
     authorName: string;
     changeSummary?: string;
+    approval?: ProposalApproval;
   },
 ): Promise<DocumentRow> {
   await ensureSpaceExists(db, params.spaceId);
@@ -180,13 +205,15 @@ export async function createDocument(
   const contentJson = safeJsonStringify(params.contentJson, "{}");
   const metaJson = safeJsonStringify(params.metaJson, "{}");
 
-  await db.batch([
+  const [inserted] = await db.batch<DocumentRow>([
     db
       .prepare(
         `INSERT INTO documents (
           id, spaceId, parentId, docType, title, contentMd, contentJson,
           revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, createdAt, deletedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, '{}', ?, ?, ?, NULL)`,
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, '{}', ?, ?, ?, NULL
+          WHERE ? IS NULL OR EXISTS (SELECT 1 FROM kbProposals WHERE id = ? AND status = 'pending')
+          RETURNING *`,
       )
       .bind(
         id,
@@ -200,36 +227,30 @@ export async function createDocument(
         params.authorId,
         now,
         now,
+        params.approval?.proposalId ?? null,
+        params.approval?.proposalId ?? null,
       ),
     db
       .prepare(
         `INSERT INTO docRevisions (
           id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt
-        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        ) SELECT ?, id, 1, title, contentMd, ?, ?, ?, ? FROM documents WHERE id = ? AND revision = 1 AND deletedAt IS NULL`,
       )
       .bind(
         revId,
-        id,
-        params.title,
-        contentMd,
         params.changeSummary ?? "创建文档",
         params.authorId,
         params.authorName,
         now,
+        id,
       ),
+    ...approveProposal(db, params.approval, id, revId, 1, params.authorId, now),
+    ...documentFtsStatements(db, { id, spaceId: params.spaceId, docType: params.docType, title: params.title, contentMd, metaJson }, 1),
   ]);
 
-  await upsertDocumentFts(db, {
-    id,
-    spaceId: params.spaceId,
-    docType: params.docType,
-    title: params.title,
-    contentMd,
-    metaJson,
-  });
-
-  const created = await getDocumentById(db, id);
+  const created = inserted.results[0];
   if (!created) {
+    if (params.approval) throw new ApiError(409, "提案状态已变化，请刷新后重试");
     throw new ApiError(500, "创建文档后读取失败");
   }
   return created;

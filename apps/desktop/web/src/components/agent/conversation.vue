@@ -111,7 +111,7 @@ import useConversationModel from "./conversation/useConversationModel";
 import useSessionGoal, { type GoalTurnRequest } from "./conversation/useSessionGoal";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
-import type { AgentEvent } from "@coda/contracts/agent/types";
+import type { AgentEvent, GoalStatus } from "@coda/contracts/agent/types";
 import { pendingBotMessages } from "./pendingBotMessages";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
@@ -238,8 +238,8 @@ const appendingCount = ref(0);
 const asking = computed(() => messages.value.some(message => message.parts?.some(part => part.type === "tool" && part.tool.status === "running" && part.tool.question && !part.tool.question.answered)));
 const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled);
 let controller: AbortController | undefined;
-// 主人点了停止：与页面卸载、连接断开区分开，只有它会结束服务端的 Coda 回复与提问。
-let stopRequested = false;
+// 切换页面也可能中止本地读取，只有主人主动停止才据此记作取消。
+let stopRequested: "user" | "detach" | undefined;
 const appendControllers = new Set<AbortController>();
 let appendQueue = Promise.resolve();
 const { selectedModel, reasoningEffort, contextLimit, outputLimit, selectedModelChoice, contextWindow, modelSaving, saveModel }
@@ -669,7 +669,7 @@ function clearWorkStopFallbackTimer() {
 function stopMessage(reason: "user" | "detach" = "user") {
   for (const item of appendControllers) item.abort();
   appendControllers.clear();
-  stopRequested = true;
+  stopRequested = reason;
   clearWorkStopFallbackTimer();
   const activeController = controller;
   const streaming = Boolean(activeController);
@@ -844,7 +844,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   // Coda 页没有提供 canvas：它的工作台调用另走 workbenchCall，在后台的 Work 工作台执行。
   const canvasDirectory = canvasContext && scope.kind === "project" ? directory : undefined;
   controller = requestController;
-  stopRequested = false;
+  stopRequested = undefined;
   abortGoalSync();
   let detached = false;
   let receivedFinalGoalEvent = false;
@@ -870,7 +870,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   const handledCanvasCalls = new Set<string>();
   const pendingQuestions = new Map<string, string>();
   const activeChildFiles = new Set<string>();
-  const finishStats = anonymousData.startAgent(scope.kind === "bot" ? "coda" : "work");
+  const finishStats = anonymousData.startAgent(scope.kind === "bot" ? "coda" : scope.surface === "harness" ? "harness" : "work");
+  let goalStatus: GoalStatus | undefined;
+  let serverCancelled = false;
   try {
     if (!source && !resend && hasUserBubble) await instance.clearDraft();
     requestController.signal.throwIfAborted();
@@ -946,7 +948,11 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         continue;
       }
       if (event.type === "accepted" || event.type === "userMessage") pendingSends.settle(clientRequestId);
-      if (event.type === "goalEvent") receivedFinalGoalEvent = !event.goal.running;
+      if (event.type === "goalEvent") {
+        receivedFinalGoalEvent = !event.goal.running;
+        goalStatus = event.goal.running ? "active" : event.goal.status;
+      }
+      if (event.type === "done") serverCancelled = event.cancelled === true;
       if (event.type === "error" && (event as { code?: unknown }).code === "leaseLost") confirmLeaseLost();
       switch (event.type) {
         case "accepted":
@@ -1017,9 +1023,11 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         default: applyEvent(event);
       }
     }
+    if (serverCancelled || goalStatus === "cancelled") finishStats("cancelled");
+    else if (goalStatus === "paused" || goalStatus === "blocked") finishStats(goalStatus);
     if (source && !accepted && !forwarded) throw new Error("服务端未确认重发，请重新打开对话后重试");
-    finishStats("success");
-    if (!forwarded) {
+    if (!forwarded && !serverCancelled && (goalStatus === "completed" || (!goalRequest && !goalStatus))) {
+      finishStats("success");
       const file = latestSessionFile ?? props.sessionFile;
       const botName = scope.kind === "bot" && file ? findBot(file)?.name : undefined;
       notifyAttention({
@@ -1031,9 +1039,13 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     }
     emit("sent", mentionPlainText(stripLeadingQuotes(prompt) || prompt, mentions) || attachments[0]?.name || (goalRequest ? "继续会话目标" : "新对话"));
   } catch (error) {
-    // 后台生成：服务端已接下这轮 Coda 回复，连接断开或页面卸载时不报错也不算取消，改由读取会话续上进度。
-    // ACT: 断开后本轮结果未知，不上报匿名统计。
-    if (scope.kind === "bot" && posted && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
+    // 各入口断流后都只计已知结果。Coda 还会在后台继续，改由读取会话续上进度。
+    const disconnected = posted && (requestController.signal.aborted || isStreamDetached(error));
+    if (stopRequested === "user" || serverCancelled || goalStatus === "cancelled") finishStats("cancelled");
+    else if (!disconnected) finishStats("failed");
+    else if (goalStatus === "paused" || goalStatus === "blocked") finishStats(goalStatus);
+    else if (goalStatus === "completed") finishStats("success");
+    if (scope.kind === "bot" && !stopRequested && disconnected) {
       if (!accepted && !forwarded && !requestController.signal.aborted) {
         if (resend) resend.uncertain = true;
         messages.value = messages.value.filter(item => item !== reply);
@@ -1051,7 +1063,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       remoteRunning.value = accepted || forwarded || remoteRunning.value;
       return;
     }
-    finishStats(requestController.signal.aborted ? "cancelled" : "failed");
     if (resend && !resend.accepted) {
       messages.value = messages.value.filter(item => item !== reply);
       if (!requestController.signal.aborted) resend.failure = error instanceof Error && error.message ? error.message : "发送失败，请重试";

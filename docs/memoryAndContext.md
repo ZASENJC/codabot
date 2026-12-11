@@ -14,9 +14,9 @@
 |---|---|---|---|
 | 0 入口限流 | 单次工具输出设上限：bot 与 Harness 的 `bash`（含 `bashOutput`）只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
 | 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/{projection.rs,pruning.rs}`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。第 2 层压缩请求（`RequestPurpose::Compaction`）在预检与发送前同样复用该裁剪（仅作用于请求副本，不写 `codaPrune`/进度提示/图片卸载等生成副作用）。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
-| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求在本地预检或上游返回上下文超限错误时均触发溢出压缩并重试一次 | 是 |
+| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留量（窗口的四分之一，最多 16,384 token） 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求在本地预检或上游返回上下文超限错误时均触发溢出压缩并重试一次 | 是 |
 
-- 窗口减去预留 16,384 token 的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主 `shouldCompactEarly()` 判断后调用内核 `compact`。
+- 窗口减去预留量（窗口的四分之一，最多 16,384 token）的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主 `shouldCompactEarly()` 判断后调用内核 `compact`。
 - 提前压缩与会话用量显示共用 `crates/codaRuntime/src/context/estimate.rs` 的 `assistantUsage()`：优先使用上游非零的 `totalTokens`，为零或缺省时加总 input、output、cacheRead、cacheWrite。不改计费与缺少实际用量时的估算。
 - 裁剪边界只在省得够多时推进，大多数请求的前缀不变，缓存照常命中；第 1 层负责工具多的会话瘦身，第 2 层很少触发。
 - 实现：桌面与 Android 均在 `crates/codaRuntime/src/context/`，Coda、Work 与子 Agent 共用。
@@ -62,6 +62,8 @@
 - 系统提示词与工具集合无关；展开只改变请求里的工具定义，但工具定义位于请求开头，变化一次仍会让那次请求的缓存失效，所以每组只展开一次、不收起。
 
 ## 自动整理记忆
+
+单条长期记忆被更正或删除时，同一事务内停用对应范围的旧摘要及其向量。后台整理提交前复核原摘要和全体有效条目，期间有更改则丢弃旧结果并保留待整理状态。档案与数据库未同步时避免用过期文件回灌，外部修改冲突会保留原文件。原始会话消息不随记忆条目删除。详见[分层记忆设计](./tieredMemoryDesign.md)。
 
 - 在第 2 层压缩时顺带提取（不额外每轮调用模型）：只处理主人在场的对话，跳过例行任务与转达；剥掉图片 base64 和大段工具输出；提取结果按上面的规则写入，写前先检索同作用域的候选，按 id 更新或失效。
 - **日常记忆提取模型（M4a，`settings.memory.extractorModelId`）**：在「设置 → 记忆」可单独指定日常提取模型（独立于周期整理模型，默认留空；同账号接力保存不能新选 `custom:` 本机自定义模型，返回 `403`）。留空时压缩提取与既有行为完全一致，且旁路提取不启动；选定后压缩提取改用该模型并以**降级模式**（`ExtractionMode::Restricted`）运行——提示词与 Rust `applyExtraction` 双重约束不产生 `S` 级（`add` 与 `update` 含临时转高熵的 `explicit` 均降为 `A`），已有 `S` 级候选标为只读且指向 `S` 的 `update` / `invalidate` 直接丢弃。若同账号接力回合遇到 `custom:` 提取模型，或主会话为离线 `custom:` 模型而提取模型为在线模型，压缩提取自动回退到主会话模型并保持现行语义；`applyExtraction` 返回 `ExtractionOutcome::{Applied(usize), Skipped(SkipReason)}` 区分正常写入与租约失效、`generation` 变化、存储实例不符、记忆关闭、库未打开等跳过原因。

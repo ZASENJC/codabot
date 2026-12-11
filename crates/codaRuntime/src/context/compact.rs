@@ -33,7 +33,8 @@ pub fn compactionPolicy(window: u64) -> CompactionPolicy {
 }
 
 pub fn exceedsCompactionThreshold(tokens: u64, window: u64) -> bool {
-    window < reserveTokens || tokens > window - reserveTokens
+    // 小窗口不能把整个窗口都预留给输出。大窗口沿用原来的 16K 上限。
+    tokens > window - reserveTokens.min(window / 4)
 }
 
 pub fn shouldCompactEarly(branch: &[Value], threshold: u64) -> bool {

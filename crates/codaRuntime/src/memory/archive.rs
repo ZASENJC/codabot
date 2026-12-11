@@ -1283,6 +1283,25 @@ fn applyParsedToTx(
         .map(|r| (r.id.clone(), r))
         .collect();
     let exportedFilter = readExportedIdsSet(tx, &target.digestKey)?;
+    // 文件同时包含条目和摘要。原样保留的旧摘要不能覆盖下方条目变更引起的失效。
+    let digest = MemoryStore::readDigestRow(tx, &target.digestKey)?;
+    if digest.as_ref().is_some_and(|d| d.archiveStale)
+        || store::readTargetClearedEpoch(tx, &target.digestKey)?
+            .is_some_and(|epoch| parsed.clearEpoch < epoch)
+    {
+        return Err(archiveConflictError());
+    }
+    let previousAbstract = digest.map(|d| {
+        d.l0Abstract
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect::<String>()
+    });
     let mut keptIds = HashSet::new();
 
     for bullet in &parsed.bullets {
@@ -1292,9 +1311,9 @@ fn applyParsedToTx(
             keptIds.insert(id.clone());
             let whyChanged = bullet.why.as_deref() != old.why.as_deref();
             if old.content != bullet.content || old.tier != bullet.tier || whyChanged {
-                let terms = searchTerms(&bullet.content).join(" ");
-                let clearVec = old.content != bullet.content;
-                if clearVec {
+                store::invalidateDigest(tx, &target.scope)?;
+                if old.content != bullet.content {
+                    let terms = searchTerms(&bullet.content).join(" ");
                     tx.execute(
                         "update memories set content = ?, terms = ?, tier = ?, why = ?, embedding = null, embeddingModel = null, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
                         params![bullet.content, terms, bullet.tier, bullet.why, id],
@@ -1307,6 +1326,15 @@ fn applyParsedToTx(
                 }
             }
         } else {
+            if let Some(id) = &bullet.id
+                && tx.query_row(
+                    "select exists(select 1 from memories where id = ? and scope = ? and invalidAt is not null)",
+                    params![id, target.scope],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Err(archiveConflictError());
+            }
             let why = if bullet.tier == "S" {
                 Some(bullet.why.as_deref().unwrap_or("用户在记忆档案中设定"))
             } else {
@@ -1345,22 +1373,17 @@ fn applyParsedToTx(
         } else if parsed.hasOverflowMarker {
             continue;
         }
-        let _ = store::invalidate(
+        store::invalidate(
             tx,
             &old.id,
             std::slice::from_ref(&target.scope),
             "用户编辑记忆档案移除",
-        );
+        )?;
     }
 
-    let prevL0: Option<String> = tx
-        .query_row(
-            "select l0Abstract from sessionDigests where botFile = ?",
-            [&target.digestKey],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if prevL0.as_deref() != Some(parsed.l0Abstract.as_str()) {
+    if previousAbstract.as_deref() != Some(parsed.l0Abstract.as_str())
+        && (!keptIds.is_empty() || !MemoryStore::listScopeActive(tx, &target.scope)?.is_empty())
+    {
         tx.execute(
             "insert into sessionDigests (botFile, botName, l0Abstract, embedding, embeddingModel) values (?, ?, ?, null, null) on conflict(botFile) do update set botName = case when excluded.botName != '' then excluded.botName else sessionDigests.botName end, l0Abstract = excluded.l0Abstract, embedding = null, embeddingModel = null",
             params![target.digestKey, storedLabel, parsed.l0Abstract],
@@ -1398,7 +1421,7 @@ pub(super) fn renderAndWriteInTx(
     };
     let storedLabel = storedLabelFor(target, effectiveName);
     tx.execute(
-        "insert into sessionDigests (botFile, botName, fileSha256, exportedIds) values (?, ?, ?, ?) on conflict(botFile) do update set botName = case when excluded.botName != '' then excluded.botName else sessionDigests.botName end, fileSha256 = excluded.fileSha256, exportedIds = excluded.exportedIds",
+        "insert into sessionDigests (botFile, botName, fileSha256, exportedIds) values (?, ?, ?, ?) on conflict(botFile) do update set botName = case when excluded.botName != '' then excluded.botName else sessionDigests.botName end, fileSha256 = excluded.fileSha256, exportedIds = excluded.exportedIds, archiveStale = 0",
         params![target.digestKey, storedLabel, rev, exportedJson],
     )?;
     Ok((markdown, rev))
@@ -1651,7 +1674,7 @@ impl MemoryStore {
 
     pub(crate) fn readDigestRow(db: &Connection, digestKey: &str) -> MemoryResult<Option<SessionDigest>> {
         db.query_row(
-            "select botFile, botName, l0Abstract, fileSha256, dirtySince, consolidatedAt from sessionDigests where botFile = ?",
+            "select botFile, botName, l0Abstract, fileSha256, dirtySince, consolidatedAt, archiveStale from sessionDigests where botFile = ?",
             [digestKey],
             |r| {
                 Ok(SessionDigest {
@@ -1661,6 +1684,7 @@ impl MemoryStore {
                     fileSha256: r.get(3)?,
                     dirtySince: r.get(4)?,
                     consolidatedAt: r.get(5)?,
+                    archiveStale: r.get(6)?,
                 })
             },
         )
@@ -1788,8 +1812,13 @@ impl MemoryStore {
 
         let diskHash = bytesHash(&bytes);
         let diskRev = hexHash(&bytes);
-        let knownRev = Self::readDigestRow(&tx, &target.digestKey)?.map(|d| d.fileSha256);
-        if knownRev.as_deref() == Some(diskRev.as_str()) {
+        let digest = Self::readDigestRow(&tx, &target.digestKey)?;
+        if let Some(digest) = digest.filter(|d| d.fileSha256 == diskRev) {
+            if digest.archiveStale {
+                let rendered = renderAndWriteInTx(&tx, &scoped, target, Some(&diskHash))?;
+                tx.commit()?;
+                return Ok(Some(rendered));
+            }
             if target.autoGitExclude {
                 ensureGitExclude(&target.rootDir, target.isScience);
             }
@@ -1940,19 +1969,30 @@ impl MemoryStore {
         }
         let scoped = ScopedFiles::openUnleased(&target.rootDir)?;
         let diskExists = scoped.stat(&target.archiveRelPath).is_ok();
-        let (hasEntries, clearEpoch) = {
+        let (hasEntries, clearEpoch, archiveStale, clearedAt) = {
             let state = self.lock()?;
             let db = state.db()?;
+            let digest = Self::readDigestRow(db, &target.digestKey)?;
             let has = !Self::listScopeActive(db, &target.scope)?.is_empty()
-                || Self::readDigestRow(db, &target.digestKey)?
-                    .is_some_and(|d| !d.l0Abstract.is_empty());
-            (has, store::readClearEpoch(db)?)
+                || digest.as_ref().is_some_and(|d| !d.l0Abstract.is_empty());
+            (
+                has,
+                store::readClearEpoch(db)?,
+                digest.is_some_and(|d| d.archiveStale),
+                store::readTargetClearedEpoch(db, &target.digestKey)?,
+            )
         };
 
         let (content, revision) = if diskExists || hasEntries || (!target.autoGitExclude) {
             if target.requiresWorkspaceLease() && target.assertWriteLease().is_err() {
                 // 工作区当前被他端占用时仅返回只读视图，不写磁盘也不反向改写库。
-                if let Some(bytes) = readArchiveDiskBytes(&scoped, &target.archiveRelPath)? {
+                if !archiveStale
+                    && let Some(bytes) = readArchiveDiskBytes(&scoped, &target.archiveRelPath)?
+                    && clearedAt.is_none_or(|epoch| {
+                        parseArchiveMarkdownStrict(&String::from_utf8_lossy(&bytes), target.isScience, true)
+                            .is_ok_and(|parsed| parsed.clearEpoch >= epoch)
+                    })
+                {
                     (
                         String::from_utf8_lossy(&bytes).into_owned(),
                         hexHash(&bytes),
@@ -2249,7 +2289,7 @@ impl MemoryStore {
                             "update memories set invalidAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), invalidReason = '用户在记忆面板中删除' where id = ?",
                             [id],
                         )?;
-                        store::markDirtyForScope(&tx, sc)?;
+                        store::invalidateDigest(&tx, sc)?;
                         if let Some((_, ref scoped, tgt, ref prevBytes)) = lockedArchive
                             && tgt.scope == *sc
                         {
@@ -2315,19 +2355,20 @@ impl MemoryStore {
                     });
                     let db = state.db.as_mut().ok_or_else(closed)?;
                     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    let terms = searchTerms(nextContent).join(" ");
                     if nextContent != existing.content {
+                        let terms = searchTerms(nextContent).join(" ");
                         tx.execute(
                             "update memories set content = ?, terms = ?, tier = ?, why = ?, embedding = null, embeddingModel = null, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
                             params![nextContent, terms, nextTier, nextWhy, id],
                         )?;
-                    } else {
+                        store::invalidateDigest(&tx, &existing.scope)?;
+                    } else if nextTier != existing.tier || nextWhy != existing.why.as_deref() {
                         tx.execute(
                             "update memories set tier = ?, why = ?, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
                             params![nextTier, nextWhy, id],
                         )?;
+                        store::invalidateDigest(&tx, &existing.scope)?;
                     }
-                    store::markDirtyForScope(&tx, &existing.scope)?;
                     let updated = tx.query_row(
                         &format!("select {} from memories m where m.id = ?", store::columns),
                         [id],

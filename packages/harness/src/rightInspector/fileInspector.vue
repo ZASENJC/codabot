@@ -894,10 +894,13 @@ onBeforeUnmount(() => {
   clearAllTabs();
 });
 
+// 只对外提供修改标记。已脏的标签继续输入时，也会生成新的标记。
+const dirtyRevision = computed(() => openTabs.value.filter(isTabDirty).length ? Symbol() : undefined);
 defineExpose({
   openFile,
   refreshQuietly,
   isDirty: () => openTabs.value.some(isTabDirty),
+  dirtyRevision,
 });
 </script>
 

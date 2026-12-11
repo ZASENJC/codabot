@@ -855,7 +855,9 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<DocLockRecord> {
-        let path = format!("/api/v1/docs/{}/lock", encodePathSegment(docId));
+        // 旧 Worker 忽略代次参数。续期和释放走新路径，避免误改新锁。
+        let action = if body["acquiredAt"].is_null() { "lock" } else { "renewLock" };
+        let path = format!("/api/v1/docs/{}/{action}", encodePathSegment(docId));
         let data = self
             .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
             .await?;
@@ -867,13 +869,14 @@ impl RemoteWorkspaceClient {
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         docId: &str,
+        acquiredAt: i64,
         cancel: &CancellationToken,
-    ) -> WorkResult<()> {
-        let path = format!("/api/v1/docs/{}/unlock", encodePathSegment(docId));
-        let _ = self
-            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&json!({})), cancel)
+    ) -> WorkResult<bool> {
+        let path = format!("/api/v1/docs/{}/releaseLock", encodePathSegment(docId));
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&json!({ "acquiredAt": acquiredAt })), cancel)
             .await?;
-        Ok(())
+        Ok(data["unlocked"].as_bool().unwrap_or(false))
     }
 
     pub async fn shareDoc(

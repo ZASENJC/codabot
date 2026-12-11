@@ -234,7 +234,7 @@ async function unwrap<T>(call: Promise<{ data: Envelope<T> }>): Promise<T> {
     if (axios.isAxiosError<{ code?: number; message?: string; data?: { conflict?: boolean; latest?: unknown } }>(err) && err.response?.status === 409) {
       const payload = err.response.data?.data;
       const latest = payload && typeof payload === "object" && "latest" in payload ? payload.latest : payload;
-      if (latest !== undefined) {
+      if (latest !== undefined && latest !== null) {
         throw new CasConflictError(latest, err.response.data?.message || "远端已有更新版本（409 冲突）");
       }
     }
@@ -360,11 +360,11 @@ export function deleteDoc(input: { workspaceId: string; docId: string; expectedR
   return unwrap(axios.post("/api/workspace/docs/delete", input, { headers: requestHeaders }));
 }
 
-export function lockDoc(input: { workspaceId: string; docId: string; force?: boolean }): Promise<{ lock: WorkspaceDocLock }> {
+export function lockDoc(input: { workspaceId: string; docId: string; force?: boolean; acquiredAt?: number }): Promise<{ lock: WorkspaceDocLock }> {
   return unwrap(axios.post("/api/workspace/docs/lock", input, { headers: requestHeaders }));
 }
 
-export function unlockDoc(input: { workspaceId: string; docId: string }): Promise<{ unlocked: boolean }> {
+export function unlockDoc(input: { workspaceId: string; docId: string; acquiredAt: number }): Promise<{ unlocked: boolean }> {
   return unwrap(axios.post("/api/workspace/docs/unlock", input, { headers: requestHeaders }));
 }
 

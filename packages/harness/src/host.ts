@@ -306,8 +306,8 @@ export type HarnessHost = {
   exitHarness(): Promise<unknown> | unknown;
   /** 离开 /harness 时页面是否留在后台（切到其他一级入口，对话照常进行、不必暂停）；不提供时按离开即卸载处理。 */
   staysInBackground?(): boolean;
-  /** 页面留在后台、独立 App 更新重启、关闭或删除 Harness 前由宿主调用的离开确认（有未保存修改或对话推进时确认）；返回 false 表示主人取消。 */
-  registerLeaveGuard?(guard: (() => Promise<boolean>) | null): void;
+  /** 卸载前确认文件、终端草稿和对话。更新时先用同一 id 征求同意，commit 时复核期间的输入变化；返回 false 时保留页面。 */
+  registerLeaveGuard?(guard: ((update?: { id: string; commit: boolean }, signal?: AbortSignal) => Promise<boolean>) | null): void;
   components: {
     agent: Component;
     settings: Component;

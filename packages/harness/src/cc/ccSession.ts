@@ -98,9 +98,16 @@ export interface CcSubagentView {
   meta?: HarnessConvMeta;
 }
 
+export interface CcDraft {
+  text: string;
+  files: File[];
+  quotes?: HarnessQuoteItem[];
+  deliveryUnknown?: boolean;
+}
+
 export type CcSendResult =
   | { ok: true; outcome: HarnessConvComposeOutcome }
-  | { ok: false; code: string; message: string };
+  | { ok: false; code: string; message: string; deliveryUnknown?: boolean };
 
 /** 中栏当前选中的 CC 会话与它的终端在新建过程中的阶段。 */
 export type CcStartPhase = "" | "connecting" | "opening" | "waiting" | "blocked" | "sending";
@@ -382,9 +389,32 @@ export function createCcStore(remote: RemoteSession) {
   // 正在发出（上传附件、等启动）的会话：只挡住这些会话的重复发送，别的会话照常可发
   const sendingKeys = reactive(new Set<string>());
   // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
-  const drafts = new Map<string, { text: string; files: File[]; quotes?: HarnessQuoteItem[] }>();
+  const drafts = reactive(new Map<string, CcDraft>());
+  const unsent = reactive(new Map<string, CcDraft[]>());
   // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
   const replacements = new Map<string, string>();
+
+  function replaceSession(previous: string, next: string) {
+    replacements.delete(next);
+    // CLI 换会话时原条目仍可作为历史打开，草稿、冲突和迟到的失败回执都留在原会话。
+    if (sessionById(previous)) {
+      replacements.delete(previous);
+      return;
+    }
+    const saved = drafts.get(previous);
+    const queue = unsent.get(previous) ?? [];
+    if (saved) {
+      if (drafts.has(next)) queue.push(saved);
+      else drafts.set(next, saved);
+      drafts.delete(previous);
+    }
+    if (queue.length) {
+      unsent.set(next, [...queue, ...(unsent.get(next) ?? [])]);
+      unsent.delete(previous);
+    }
+    for (const [key, value] of replacements) if (value === previous) replacements.set(key, next);
+    replacements.set(previous, next);
+  }
   // 新建会话发出的第一条消息：按会话记录，等 CC / agy 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = reactive(new Map<string, string>());
   // 从已连接远程主机自动发现的未入索引可读主会话（按本机工程目录分桶，仅存内存）。
@@ -759,8 +789,8 @@ export function createCcStore(remote: RemoteSession) {
       if (kept?.hasHistory === true) {
         remoteReadableIds[scanKey(kept.hostId, sessionAdapter(kept), kept.cwd)]?.ids.add(kept.lastSessionId ?? kept.sessionId);
       }
+      replaceSession(before.sessionId, successor.sessionId);
       if (activeSessionId.value === before.sessionId) {
-        replacements.set(before.sessionId, successor.sessionId);
         selectionSeq += 1;
         activeSessionId.value = successor.sessionId;
       }
@@ -1215,6 +1245,7 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 判断一条索引会话是否应出现在左栏：只保留确认可读（或正在发送/运行中）的会话，过滤无历史信息的空对话。 */
   function isSessionReadableForRail(session: HarnessCcSession): boolean {
+    if (drafts.has(session.sessionId) || unsent.has(session.sessionId)) return true;
     const adapter = sessionAdapter(session);
     const open = isOpen(session);
     const activeRun =
@@ -1599,7 +1630,9 @@ export function createCcStore(remote: RemoteSession) {
     try {
       return { ok: true, outcome: await api.composeInput(terminalId, body) };
     } catch (error) {
-      return { ok: false, code: api.errorCode(error), message: api.errorMessage(error, "发送失败") };
+      const code = api.errorCode(error);
+      const deliveryUnknown = !["PROMPT_NOT_EMPTY", "AWAITING_HUMAN", "AGENT_BUSY", "TERMINAL_NOT_FOUND", "SESSION_LIMIT"].includes(code);
+      return { ok: false, code, message: api.errorMessage(error, "发送失败"), deliveryUnknown };
     }
   }
 
@@ -1618,9 +1651,19 @@ export function createCcStore(remote: RemoteSession) {
    * 中栏发送：工作中按 CC 原生排队发出；斜杠命令原样作为命令发送。
    * `terminalId` 为发起发送时所在会话的终端：上传附件或等 CC 启动期间左栏可能已切到别的会话，不能发给届时选中的会话。
    */
-  function send(text: string, options: { terminalId: string; uploaded?: string[]; files?: string[]; clearPrompt?: boolean }): Promise<CcSendResult> {
+  function validTarget(sessionId: string, terminalId: string) {
+    const session = sessionById(sessionId);
+    const terminal = session && terminalOf(session);
+    return !!session && terminal?.terminalId === terminalId && terminal.status === "running" &&
+      terminal.hostId === session.hostId && !switching.has(sessionId) &&
+      (!terminal.agentSessionId || terminal.agentSessionId === (session.lastSessionId ?? sessionId));
+  }
+
+  function send(text: string, options: { sessionId: string; terminalId: string; uploaded?: string[]; files?: string[]; clearPrompt?: boolean }): Promise<CcSendResult> {
     const terminal = terminalsById.value.get(options.terminalId);
-    if (!terminal) return Promise.resolve({ ok: false, code: "TERMINAL_NOT_FOUND", message: "这个会话的终端已经关闭" });
+    if (!terminal || !validTarget(options.sessionId, options.terminalId)) {
+      return Promise.resolve({ ok: false, code: "TERMINAL_NOT_FOUND", message: "原终端已关闭或会话已变化，消息未发送" });
+    }
     const command = !options.uploaded?.length && !options.files?.length ? slashCommand(text) : undefined;
     const body: HarnessConvCompose = command
       ? { command, clearPrompt: options.clearPrompt }
@@ -1850,7 +1893,7 @@ export function createCcStore(remote: RemoteSession) {
     /** 终端开好后上传附件，返回远端路径。 */
     upload?: (terminalId: string) => Promise<string[]>;
     /** 会话已建好、第一条消息却没发出去（启动超时、CLI 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
-    onUnsent?: (sessionId: string) => void;
+    onUnsent?: (sessionId: string, deliveryUnknown?: boolean) => void;
   }): Promise<string | undefined> {
     const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
     const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
@@ -1889,10 +1932,10 @@ export function createCcStore(remote: RemoteSession) {
     if (input.replaces && input.replaces !== session.sessionId) {
       dropTps(input.replaces);
       delete conversations[input.replaces];
-      replacements.set(input.replaces, session.sessionId);
     }
     loadSeq += 1;
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
+    if (input.replaces && input.replaces !== key) replaceSession(input.replaces, key);
     if (mine === selectionSeq) activeSessionId.value = session.sessionId;
     void remote.refresh();
     if (!input.text.trim() && !input.upload) return session.sessionId;
@@ -1900,10 +1943,13 @@ export function createCcStore(remote: RemoteSession) {
     setStartPhase(key, "waiting");
     try {
       const started = await waitForStart(key);
-      if (started === "removed") return key;
-      const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
-      if (started !== "idle" || !terminalId) {
-        warnStartFailure(started === "gone" ? `远端的 ${cliName} 已退出，请在终端里查看原因` : `等待 ${cliName} 启动超时，请在终端里查看`);
+      if (started === "removed") {
+        if (replacements.has(key)) input.onUnsent?.(key);
+        return key;
+      }
+      const terminalId = session.terminalId;
+      if (started !== "idle" || !terminalId || !validTarget(key, terminalId)) {
+        warnStartFailure(started === "timeout" ? `等待 ${cliName} 启动超时，请在终端里查看` : "原终端已关闭或会话已变化，消息未发送");
         input.onUnsent?.(key);
         return key;
       }
@@ -1916,10 +1962,10 @@ export function createCcStore(remote: RemoteSession) {
         input.onUnsent?.(key);
         return key;
       }
-      const result = await send(input.text, { terminalId, uploaded });
+      const result = await send(input.text, { sessionId: key, terminalId, uploaded });
       if (!result.ok) {
         warnStartFailure(result.message, result.code);
-        input.onUnsent?.(key);
+        input.onUnsent?.(key, result.deliveryUnknown);
       }
       return key;
     } finally {
@@ -1933,7 +1979,7 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 续接已结束的会话（含从远端历史发现的只读会话）：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
 
-  function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
+  function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string, deliveryUnknown?: boolean) => void } = {}) {
     const session = sessionById(sessionId);
     if (!session) return Promise.resolve(undefined);
     return create({
@@ -2015,12 +2061,14 @@ export function createCcStore(remote: RemoteSession) {
     sendingKeys.delete(sessionId);
     delete conversations[sessionId];
     drafts.delete(sessionId);
+    unsent.delete(sessionId);
+    for (const [key, value] of replacements) if (key === sessionId || value === sessionId) replacements.delete(key);
     if (activeSessionId.value === sessionId) clearActive();
   }
 
   return {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
+    startPhase, sendingKeys, drafts, unsent, replacements, validTarget, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, cancelPendingSelect, remove, create, resume, openInTerminal, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected, liveTps,

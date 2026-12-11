@@ -1076,6 +1076,8 @@ const acpViewRef = ref<{
   scrollToBottom?: () => void;
 }>();
 const ccViewRef = ref<{
+  hasDraft: () => boolean;
+  draftRevision?: symbol;
   focusInput?: () => void;
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean;
   addQuote?: (quote: HarnessQuoteItem) => boolean;
@@ -3484,44 +3486,66 @@ async function activateDirectory(path: string, silent = false) {
   }
 }
 
+// 更新先征求同意，其他窗口确认期间的输入变化会撤销本轮同意。日常离开不复用更新的确认。
+const updateApproval = ref<string>();
+watch(
+  () => updateApproval.value && [
+    rightInspectorRef.value?.dirtyRevision(), ccViewRef.value?.draftRevision,
+    ccStore.unsent, ccStore.drafts, ccStore.sendingKeys, agentView.value?.isBusy(),
+  ],
+  (current, previous) => {
+    if (current && previous) updateApproval.value = undefined;
+  },
+  { deep: true, flush: "sync" },
+);
+async function leaveGuard(update?: { id: string; commit: boolean }, signal?: AbortSignal): Promise<boolean> {
+  if (update?.commit) {
+    if (signal?.aborted || pendingLeaveConfirm || updateApproval.value !== update.id) return false;
+  } else {
+    updateApproval.value = undefined;
+    if (update) updateApproval.value = update.id;
+    if (!(await confirmLeave()) || signal?.aborted) {
+      updateApproval.value = undefined;
+      return false;
+    }
+    if (update) return updateApproval.value === update.id;
+  }
+  updateApproval.value = undefined;
+  // 主窗在实际卸载时暂停，导航失败时继续工作。独立 App 和模块窗口重启时可能没有卸载回调。
+  if (isStandaloneApp && agentView.value?.isBusy()) agentView.value.stopAll?.();
+  return true;
+}
+
 let pendingLeaveConfirm: Promise<boolean> | null = null;
-// 页面要卸载（离开 /harness 不留在后台，或留在后台时关闭、删除 Harness 与更新重启）前：有未保存修改或仍有对话推进时确认。
+// 当前输入在组件内，切走的草稿、待取回消息与发送中的请求由本页共用的终端 store 保管。
 async function confirmLeave(): Promise<boolean> {
   if (pendingLeaveConfirm) return pendingLeaveConfirm;
   const dirty = Boolean(rightInspectorRef.value?.isDirty());
   const busy = Boolean(agentView.value?.isBusy());
-  if (!dirty && !busy) return true;
-  const message = dirty && busy
-    ? "右侧文件编辑器存在未保存修改，且当前仍有对话或会话目标正在推进中，离开 Harness 页面后将放弃未保存修改并立即暂停当前运行，是否继续？"
-    : dirty
-      ? "右侧文件编辑器存在未保存修改，离开 Harness 页面后将放弃这些修改，是否继续？"
-      : "当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？";
-  const confirmButtonText = dirty && busy
-    ? "放弃修改并暂停离开"
-    : dirty
-      ? "放弃修改并离开"
-      : "暂停并离开";
+  const drafts = ccStore.unsent.size || ccStore.drafts.size || ccStore.sendingKeys.size || ccViewRef.value?.hasDraft();
+  if (!dirty && !busy && !drafts) return true;
+  const message = [
+    dirty && "右侧文件编辑器中未保存的修改将丢失。",
+    drafts && "远程终端中未发送、待取回或正在发送的草稿不会保留。",
+    busy && "正在进行的对话或会话目标将暂停。",
+    "确定离开 Harness 吗？",
+  ].filter(Boolean).join("");
   pendingLeaveConfirm = confirmDialog
     .confirm(message, "离开页面", {
       type: "warning",
-      confirmButtonText,
+      confirmButtonText: dirty || drafts ? "放弃未保存内容并离开" : "暂停并离开",
       cancelButtonText: "留在当前页",
     })
     .then(() => true, () => false)
     .finally(() => {
       pendingLeaveConfirm = null;
     });
-  const confirmed = await pendingLeaveConfirm;
-  if (!confirmed) return false;
-  if (agentView.value?.isBusy()) {
-    agentView.value.stopAll?.();
-  }
-  return true;
+  return pendingLeaveConfirm;
 }
 if (hasRouter) {
   // 切到其他一级入口时页面留在后台，对话与会话目标照常推进，不必暂停。
-  onBeforeRouteLeave(async () => staysInBackground?.() || confirmLeave());
-  registerLeaveGuard?.(confirmLeave);
+  onBeforeRouteLeave(async () => staysInBackground?.() || leaveGuard());
+  registerLeaveGuard?.(leaveGuard);
   onBeforeUnmount(() => registerLeaveGuard?.(null));
 }
 
