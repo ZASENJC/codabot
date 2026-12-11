@@ -590,6 +590,19 @@ impl Shell for NativeShell {
     fn postWindowMessage(&self, target: &str, message: serde_json::Value) -> Result<(), String> {
         window::postWindowMessage(&self.app, target, &message)
     }
+    #[cfg(target_os = "macos")]
+    async fn notificationPermission(&self, request: bool) -> Result<&'static str, String> {
+        window::notify::permission(&self.app, request).await
+    }
+    #[cfg(target_os = "macos")]
+    async fn showNotification(
+        &self,
+        title: String,
+        body: Option<String>,
+        silent: bool,
+    ) -> Result<(), String> {
+        window::notify::show(&self.app, title, body, silent).await
+    }
     async fn autoStartStatus(&self) -> Result<AutoStartStatus, String> {
         let spec = self.autoStartSpec.clone();
         let state = tokio::task::spawn_blocking(move || autoStart::status(&spec))

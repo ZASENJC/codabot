@@ -1,4 +1,4 @@
-//! N4-C：外壳交互（窗口、剪贴板、开发者工具、音乐律动、协议链接、页面就绪、文件与目录对话框）。
+//! N4-C：外壳交互（窗口、剪贴板、开发者工具、音乐律动、协议链接、页面就绪、文件与目录对话框、系统通知）。
 //! 全部能力经 `Shell` trait 直接调用桌面外壳，不经 Bun。
 use super::{
     Caller, Control, Fail, ModuleWindowOpen, Out, StoreError, WindowBounds,
@@ -37,6 +37,8 @@ const saveTokenTtl: Duration = Duration::from_secs(5 * 60);
 const maxWindowMessageBytes: usize = 1024 * 1024;
 const maxWindowRouteChars: usize = 2048;
 const maxWindowTitleChars: usize = 128;
+const maxNotificationTitleChars: usize = 200;
+const maxNotificationBodyChars: usize = 1000;
 /// 窗口坐标与尺寸的合理上限（逻辑像素），挡住页面传来的离谱数值。
 const maxWindowCoordinate: f64 = 1_000_000.0;
 
@@ -47,6 +49,8 @@ pub(super) enum Op {
     ClipboardWrite,
     DevTools,
     MusicPulse,
+    NotificationPermission,
+    NotificationShow,
     OpenUrl,
     Ready,
     SaveFile,
@@ -72,6 +76,8 @@ impl Op {
             "/api/desktop/clipboard/write" if post => Self::ClipboardWrite,
             "/api/desktop/devtools" if post => Self::DevTools,
             "/api/desktop/musicpulse" if get => Self::MusicPulse,
+            "/api/desktop/notification/permission" if post => Self::NotificationPermission,
+            "/api/desktop/notification/show" if post => Self::NotificationShow,
             "/api/desktop/openurl" if post => Self::OpenUrl,
             "/api/desktop/ready" if post => Self::Ready,
             "/api/desktop/savefile" if post => Self::SaveFile,
@@ -92,7 +98,11 @@ impl Op {
     pub(super) fn noStore(self) -> bool {
         matches!(
             self,
-            Self::StartupGet | Self::StartupSet | Self::WindowList | Self::WorkspaceSelectDirectory
+            Self::NotificationPermission
+                | Self::StartupGet
+                | Self::StartupSet
+                | Self::WindowList
+                | Self::WorkspaceSelectDirectory
         )
     }
 }
@@ -1066,6 +1076,51 @@ pub(super) async fn handle(
                 Some(_) => return Err(invalidField("hold")),
             }
             .map_err(windowShellError)?;
+            Ok(Out::Data(Value::Null))
+        }
+        Op::NotificationPermission => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["request"])?;
+            let request = match input.get("request") {
+                None => false,
+                Some(Value::Bool(request)) => *request,
+                Some(_) => return Err(invalidField("request")),
+            };
+            let permission = control
+                .shell
+                .notificationPermission(request)
+                .await
+                .unwrap_or("unsupported");
+            Ok(Out::Data(json!({ "permission": permission })))
+        }
+        Op::NotificationShow => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["title", "body", "silent"])?;
+            let title = match input.get("title").and_then(Value::as_str).map(str::trim) {
+                Some(title)
+                    if !title.is_empty() && title.chars().count() <= maxNotificationTitleChars =>
+                {
+                    title.to_owned()
+                }
+                _ => return Err(invalidField("title")),
+            };
+            let body = match input.get("body") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(body)) if body.chars().count() <= maxNotificationBodyChars => {
+                    Some(body.trim().to_owned()).filter(|body| !body.is_empty())
+                }
+                Some(_) => return Err(invalidField("body")),
+            };
+            let silent = match input.get("silent") {
+                None => true,
+                Some(Value::Bool(silent)) => *silent,
+                Some(_) => return Err(invalidField("silent")),
+            };
+            control
+                .shell
+                .showNotification(title, body, silent)
+                .await
+                .map_err(|msg| TurnError::new(StatusCode::CONFLICT, msg))?;
             Ok(Out::Data(Value::Null))
         }
         Op::WindowList => Ok(Out::Data(

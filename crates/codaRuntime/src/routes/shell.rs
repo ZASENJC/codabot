@@ -129,6 +129,7 @@ pub struct ModuleWindowInfo {
 }
 
 const moduleWindowUnsupported: &str = "当前平台不支持独立窗口";
+const nativeNotificationUnsupported: &str = "当前外壳没有原生系统通知";
 
 /// 外壳提供的窗口、剪贴板、对话框、更新与账号变更通知。
 #[async_trait]
@@ -225,6 +226,20 @@ pub trait Shell: Send + Sync {
     /// 列出当前打开的模块独立窗口。
     fn listModuleWindows(&self) -> Vec<ModuleWindowInfo> {
         Vec::new()
+    }
+    /// 系统通知授权状态：`"granted"`、`"denied"` 或尚未决定的 `"default"`；`request` 为真且尚未决定时向系统申请。
+    /// 默认实现表示外壳不提供原生通知（页面改用网页通知接口）。
+    async fn notificationPermission(&self, _request: bool) -> Result<&'static str, String> {
+        Err(nativeNotificationUnsupported.to_owned())
+    }
+    /// 经系统通知中心弹出一条通知（尚未决定授权时先申请）；`silent` 为真时不带系统提示音，点按通知把窗口带到前台。
+    async fn showNotification(
+        &self,
+        _title: String,
+        _body: Option<String>,
+        _silent: bool,
+    ) -> Result<(), String> {
+        Err(nativeNotificationUnsupported.to_owned())
     }
     /// 把一条消息投递给目标窗口（`"main"` 或模块 ID），页面收到 `coda:window-message` 事件。
     fn postWindowMessage(&self, _target: &str, _message: Value) -> Result<(), String> {

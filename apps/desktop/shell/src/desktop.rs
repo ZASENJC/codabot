@@ -153,6 +153,8 @@ pub(crate) fn run(options: crate::LaunchOptions) {
             initDiagnostics(handle, &layout);
             #[cfg(target_os = "macos")]
             window::menu::install(handle)?;
+            #[cfg(target_os = "macos")]
+            window::notify::install(handle);
             #[cfg(not(debug_assertions))]
             let opened_by_url = {
                 let opened = handle.clone();
