@@ -31,7 +31,7 @@
 
 ## 立项设计
 
-- [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（[第八批性能对照](./codaDecouplingPlan.md#本批性能对照)，待实机验收）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、列表一致性、研讨保存和工具边界。
+- [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（[同步开发分支](./codaDecouplingPlan.md#第八批同步开发分支) · [第八批性能对照](./codaDecouplingPlan.md#本批性能对照)，待实机验收）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、列表一致性、研讨保存和工具边界。
 
 各立项的阶段状态以文档开头的状态行与 [文档地图](./docMap.md) 为准，这里只列主题。
 

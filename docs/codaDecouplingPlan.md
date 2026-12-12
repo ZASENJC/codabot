@@ -1,6 +1,6 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 第八批已复测，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第八批已复测并同步 dev，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
 **第八批修复了回合失败后无法释放、旧列表覆盖新状态和研讨历史并发写入问题。** Runtime 中原有 11 个超过 400 行的函数已拆开。[列表计算](#列表计算) 和[本批性能对照](#本批性能对照) 记录这一批的变化。[第七批三版本实测](#性能对照) 仍保留治理前的基线。
 
@@ -33,6 +33,15 @@
 | D7 | [f5a6ca07](https://github.com/ZASENJC/codabot/commit/f5a6ca077c15b8df0a83d6bbd2dcced48861a1c1)。安装器与管理路由共用[清单解析](../crates/codaRuntime/src/plugins/metadata.rs)，以前的两次配置树遍历合并为一次 | 对照已有第三方包的安装和更新 |
 
 **合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
+
+### 第八批同步开发分支
+
+[同步提交 e819ec24](https://github.com/ZASENJC/codabot/commit/e819ec242c61613cd4620904d341218723b585cd) 将 [dev 的 e2fa8ad4](https://github.com/ZASENJC/codabot/commit/e2fa8ad4d0da73ad84246df90167bbe670097945) 合入立项分支，保留两边提交历史。此处记录同步后的状态。下方的函数对照和性能数据保留同步前的固定版本，未把开发分支的 18 笔提交算入本批优化收益。
+
+- ACP 复用已有的回合开始广播返回请求 ID。只有同一请求、同一会话的开始事件可以确认一次超时发送已被接受。左栏保留刷新接手、关闭失效与重开的处理。
+- 研讨按块保存顺序、工具轨道和时间。合并后的存储层在同一处核对 16 MiB 上限和文件版本。冲突或超限保留旧文件并发送 `SESSION_SAVE_FAILED`。通用回合错误仍在 [turnError.rs](../crates/codaRuntime/src/turnError.rs) 映射。
+- 按原口径复扫 500 个 Runtime Rust 文件和 6,946 个函数，最长 375 行，仍有 59 个超过 200 行。三个核心对象的字段和固有函数数量未变。[历史消息](../crates/codaRuntime/src/history/work/messages.rs) 复用[实时工具轨迹分类](../crates/codaRuntime/src/events/lane.rs)，顶层显式依赖增至 285 条，未检出循环。
+- 合并适配分项首审各一次，未发现阻断问题。Windows 工作区及独立产品检查、Clippy、Harness、Science、共享契约与桌面 Web 类型检查通过，工作区仍排除仅适用 Linux 的 `coda-harness-agent`。本地复核 42 项 ACP 时序、24 组多字节轨迹和 48 组无效布局回退。超限时旧文件逐字节不变。重跑清单、MCP 调用、临时会话和宿主释放，结果与同步前一致。
 
 ### 第八批　处理乱序回执和失败收尾，拆开长流程
 
