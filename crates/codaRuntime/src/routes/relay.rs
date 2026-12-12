@@ -53,7 +53,7 @@ pub(super) async fn handle(
     };
     #[cfg(feature = "harness")]
     if matches!(op, Op::Config) && !link.relayEnabled() {
-        control.harnessRelay.reset();
+        { control.harnessRelay.reset(); control.botRelay.reset(); }
     }
     Ok((value, "成功"))
 }

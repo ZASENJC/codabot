@@ -170,14 +170,25 @@ pub(crate) async fn handle(
     let target = host
         .resolveHistory(context, &request.directory, action, request.file.as_deref())
         .await?;
-    tokio::task::spawn_blocking(move || execute(host.as_ref(), action, &target, request))
+    let mut response = tokio::task::spawn_blocking(move || execute(host.as_ref(), action, &target, request))
         .await
         .map_err(|_| {
             TurnError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "服务暂时不可用，请稍后再试",
             )
-        })?
+        })??;
+    if !matches!(context.source,crate::request::RequestSource::Local)
+        && let Some(messages)=response.get_mut("messages").and_then(Value::as_array_mut){
+        for message in messages{
+            for part in message.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten(){
+                if let Some(card)=part.pointer_mut("/tool/question"){
+                    crate::interactions::projectDeviceCard(card);
+                }
+            }
+        }
+    }
+    Ok(response)
 }
 
 fn execute(

@@ -160,6 +160,11 @@ impl Grants {
         scoped(profile, account, host, "trust").map(Self)
     }
 
+    /// 使用同一台设备的公钥，批准记录和签名动作与 Harness 隔离。
+    pub fn forBot(profile: &str, account: &DesktopAccountSnapshot, host: &str) -> Result<Self, VaultError> {
+        scoped(profile, account, host, "botTrust").map(Self)
+    }
+
     pub async fn list(&self) -> Result<Vec<Grant>, VaultError> {
         match self.0.loadSlotAsync("devices", "grants.v1").await {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| VaultError::Unavailable),

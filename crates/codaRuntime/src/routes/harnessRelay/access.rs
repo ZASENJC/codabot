@@ -51,6 +51,7 @@ pub(super) struct Client {
     pub key: String,
     pub ticket: String,
     pub cancel: CancellationToken,
+    pub watching: std::sync::Arc<std::sync::atomic::AtomicBool>,
     until: Instant,
 }
 
@@ -283,6 +284,7 @@ impl Manager {
         vault: &Grants,
         snapshot: &DesktopAccountSnapshot,
         proof: Proof,
+        allowRequest: bool,
     ) -> Result<Out, Fail> {
         let data: HarnessPairInput = serde_json::from_str(&proof.body).map_err(|_| bad())?;
         let name = data.name.trim();
@@ -309,6 +311,7 @@ impl Manager {
                 .clients
                 .entry(proof.key.clone())
                 .or_insert_with(|| Client {
+                    watching: Default::default(),
                     key: proof.key.clone(),
                     ticket: Uuid::new_v4().to_string(),
                     cancel: CancellationToken::new(),
@@ -320,6 +323,9 @@ impl Manager {
                 ticket: Some(client.ticket.clone()),
                 code: None
             })));
+        }
+        if !allowRequest {
+            return Ok(Out::Data(json!({"status":"unbound"})));
         }
         if let Some(pending) = state.pending.iter().find(|p| p.grant.key == proof.key) {
             return Ok(Out::Data(json!(RelayPair {

@@ -1,5 +1,6 @@
 //! 受信原生客户端单独使用的 Harness 接力。普通 ACP、VPS 与设备管理接口仍然只给电脑本机。
 mod access;
+mod bot;
 mod coda;
 mod kernels;
 mod terminal;
@@ -29,10 +30,22 @@ pub(super) enum Op {
     Pair,
     Command,
     Events,
+    BotState,
+    BotManage,
+    BotPair,
+    BotTurn,
+    BotAnswer,
+    BotSync,
 }
 impl Op {
     pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
         match (method.as_str(), path.to_ascii_lowercase().as_str()) {
+            ("GET", "/api/bot/relay/manage") => Some(Self::BotState),
+            ("POST", "/api/bot/relay/manage") => Some(Self::BotManage),
+            ("POST", "/api/bot/relay/pair") => Some(Self::BotPair),
+            ("POST", "/api/bot/relay/turn") => Some(Self::BotTurn),
+            ("POST", "/api/bot/relay/answer") => Some(Self::BotAnswer),
+            ("POST", "/api/bot/relay/sync") => Some(Self::BotSync),
             ("GET", "/api/harness/relay/manage") => Some(Self::State),
             ("POST", "/api/harness/relay/manage") => Some(Self::Manage),
             ("POST", "/api/harness/relay/pair") => Some(Self::Pair),
@@ -44,13 +57,13 @@ impl Op {
 }
 
 fn bad() -> Fail {
-    TurnError::bad("无效的 Harness 接力请求").into()
+    TurnError::bad("无效的可信设备请求").into()
 }
 fn expired() -> Fail {
     TurnError::busy("当前控制权已失效，请重新接管").into()
 }
 fn denied() -> Fail {
-    TurnError::forbidden("此设备尚未获准或授权已失效，请重新连接 Harness").into()
+    TurnError::forbidden("此设备尚未获准或授权已失效，请重新连接电脑").into()
 }
 
 #[derive(Deserialize)]
@@ -117,7 +130,11 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     guard::appRequest(caller)?;
-    let manage = matches!(op, Op::State | Op::Manage);
+    let bot = matches!(op, Op::BotState | Op::BotManage | Op::BotPair | Op::BotTurn | Op::BotAnswer | Op::BotSync);
+    if bot && (!routes.control.nativeBot || caller.agentOperation) {
+        return Err(denied());
+    }
+    let manage = matches!(op, Op::State | Op::Manage | Op::BotState | Op::BotManage);
     if manage {
         guard::strictLocalWith(caller, "请在电脑本机管理可信设备")?;
     } else if !matches!(caller.source, RequestSource::Relay(_)) || caller.agentOperation {
@@ -125,12 +142,12 @@ pub(super) async fn handle(
     }
     let control = &routes.control;
     let link = control.mobileLink.as_ref().ok_or_else(denied)?;
-    let manager = &control.harnessRelay;
-    let active = link.relayEnabled() && super::workbench::relayHarnessAvailable(control);
+    let manager = if bot { &control.botRelay } else { &control.harnessRelay };
+    let active = link.relayEnabled() && (bot || super::workbench::relayHarnessAvailable(control));
     if !active {
         manager.reset();
         if !manage {
-            return Err(TurnError::forbidden("请先在电脑上启用接力和 Harness 模块").into());
+            return Err(TurnError::forbidden("请先在电脑上启用接力和对应功能").into());
         }
     }
     let authority = control.account.as_ref().ok_or_else(denied)?;
@@ -144,13 +161,17 @@ pub(super) async fn handle(
         return Err(TurnError::new(StatusCode::UNAUTHORIZED, "请在电脑上登录").into());
     };
     let host = link.localDeviceId();
-    let vault = Grants::open(control.vaultProfile(), &snapshot, host).map_err(|_| unavailable())?;
+    let vault = if bot {
+        Grants::forBot(control.vaultProfile(), &snapshot, host)
+    } else {
+        Grants::open(control.vaultProfile(), &snapshot, host)
+    }.map_err(|_| unavailable())?;
     if parts.uri.query().is_some() {
         return Err(bad());
     }
     let bytes = to_bytes(
         body,
-        if op == Op::Command {
+        if matches!(op, Op::Command | Op::BotTurn | Op::BotAnswer | Op::BotSync) {
             4 * 1024 * 1024
         } else {
             8192
@@ -163,7 +184,7 @@ pub(super) async fn handle(
         .await
         .map_err(|_| denied())?;
     if manage {
-        let decision: Option<Decision> = (op == Op::Manage)
+        let decision: Option<Decision> = matches!(op, Op::Manage | Op::BotManage)
             .then(|| serde_json::from_slice(&bytes))
             .transpose()
             .map_err(|_| bad())?;
@@ -179,6 +200,10 @@ pub(super) async fn handle(
     }
     let proof: Proof = serde_json::from_slice(&bytes).map_err(|_| bad())?;
     let action = match op {
+        Op::BotPair => "botPair",
+        Op::BotTurn => "botTurn",
+        Op::BotAnswer => "botAnswer",
+        Op::BotSync => "botSync",
         Op::Pair => "pair",
         Op::Command => "command",
         Op::Events => "events",
@@ -187,10 +212,23 @@ pub(super) async fn handle(
     proof
         .verify(&snapshot, host, action)
         .map_err(|_| denied())?;
-    if op == Op::Pair {
-        return manager.pair(&vault, &snapshot, proof).await;
+    if op == Op::BotPair {
+        crate::continuity::claim(&control.data,&snapshot)?;
+    }
+    if matches!(op, Op::Pair | Op::BotPair) {
+        let mut proof=proof;
+        let mut explicit=true;
+        if op==Op::BotPair {
+            let mut request:Value=serde_json::from_str(&proof.body).map_err(|_|bad())?;
+            explicit=request.as_object_mut().ok_or_else(bad)?.remove("bind")==Some(Value::Bool(true));
+            proof.body=request.to_string();
+        }
+        return manager.pair(&vault, &snapshot, proof,explicit).await;
     }
     let client = manager.authorize(&snapshot, &proof)?;
+    if bot {
+        return bot::dispatch(routes, caller, &client, op, &snapshot, &proof.body).await;
+    }
     let request: Command = serde_json::from_str(&proof.body).map_err(|_| bad())?;
     if (op == Op::Events) != (request.action == "events") {
         return Err(bad());

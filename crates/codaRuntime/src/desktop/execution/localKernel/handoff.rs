@@ -28,6 +28,7 @@ fn visible(work: &WorkHistory, leaf: Option<&str>, file: &str) -> Result<Vec<Val
                 && m["goalRound"].is_null();
         }
         if !active
+            || m["syncSource"].is_string()
             || m["groupMessage"].is_object()
             || m["report"].is_object()
             || m["statusReply"] == true
@@ -74,9 +75,10 @@ impl Handoff {
         let lines = visible(work, history.leaf(), file)?;
         let branch = work.branch(history.leaf())?;
         let offline = branch.iter().any(|r| {
-            r["modelId"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("custom:"))
+            (r["customType"] == "codaSyncOrigin" && r["data"]["offline"] == true)
+                || r["modelId"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("custom:"))
                 || r["message"]["model"]
                     .as_str()
                     .is_some_and(|m| m.starts_with("custom:"))
@@ -85,7 +87,8 @@ impl Handoff {
             matches!(
                 r["customType"].as_str(),
                 Some(
-                    "codaGroupReport"
+                    "codaSyncDisplay"
+                        | "codaGroupReport"
                         | "codaGroupMsg"
                         | "codaGroupDirect"
                         | "codaRelay"

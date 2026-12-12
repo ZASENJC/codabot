@@ -1,10 +1,11 @@
 <template>
   <template v-if="settings">
-    <div class="settingSubTitle">Harness 可信设备</div>
+    <div class="settingSubTitle">{{ bot ? "Bot 主工作机" : "Harness 可信设备" }}</div>
     <div class="settingRow">
       <div class="settingRowText">
-        <div class="settingRowTitle">编程会话与远程终端</div>
-        <div class="settingRowDesc">在手机上打开 Harness 后核对校验码。只批准你自己的设备。受信设备可以查看、接管会话，使用已配置主机的终端。</div>
+        <div class="settingRowTitle">{{ bot ? "对话同步与单聊内核" : "编程会话与远程终端" }}</div>
+        <div v-if="bot" class="settingRowDesc">在 iPhone 或 iPad 的对话标题菜单里选择「绑定主工作机」。核对校验码后可同步单聊、群聊和附件，删除也会同步。</div>
+        <div v-else class="settingRowDesc">在手机上打开 Harness 后核对校验码。只批准你自己的设备。受信设备可以查看、接管会话，使用已配置主机的终端。</div>
         <div v-if="error" class="settingRowDesc" role="alert">{{ error }}</div>
       </div>
       <div class="settingRowControl">
@@ -56,7 +57,7 @@ import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import { peekDesktopAccount } from "@/lib/cloudClient";
 
-const props = defineProps<{ settings?: boolean }>();
+const props = defineProps<{ settings?: boolean; bot?: boolean }>();
 const empty: HarnessRelayState = { controls: [], devices: [], pending: [] };
 const state = shallowRef(empty);
 const error = ref("");
@@ -69,7 +70,9 @@ async function requestState(decision?: HarnessRelayDecision) {
   const current = new AbortController();
   request = current;
   try {
-    const { path, method } = decision ? clientApi.harnessRelayManageWrite : clientApi.harnessRelayManageRead;
+    const { path, method } = props.bot
+      ? decision ? clientApi.botRelayManageWrite : clientApi.botRelayManageRead
+      : decision ? clientApi.harnessRelayManageWrite : clientApi.harnessRelayManageRead;
     const result = await fetch(path, {
       method,
       headers: { "x-coda-desktop": "1", "x-coda-workspace": "1", "Content-Type": "application/json" },
@@ -110,8 +113,10 @@ async function decide(decision: HarnessRelayDecision) {
 async function approve(item: HarnessPairRequest) {
   try {
     await confirmDialog.confirm(
-      '确认两端都显示 ' + item.code + '。批准后，' + item.name + ' 可以查看本机编程会话、发起和接管任务、处理单次授权，并以远程账号的实际权限使用终端。',
-      "批准此设备使用 Harness？",
+      props.bot
+        ? '请核对手机上的校验码 ' + item.code + '。' + item.name + ' 将同步这台电脑的全部 Bot 对话和附件，删除会传播到另一端。获准后还能在单聊里调用电脑内核和模块工具，继承电脑的完全访问设置。'
+        : '确认两端都显示 ' + item.code + '。批准后，' + item.name + ' 可以查看本机编程会话、发起和接管任务、处理单次授权，并以远程账号的实际权限使用终端。',
+      props.bot ? "将这台电脑设为主工作机？" : "批准此设备使用 Harness？",
       { confirmButtonText: "校验码一致，批准", cancelButtonText: "取消", type: "warning" },
     );
   } catch { return; }
@@ -121,7 +126,8 @@ async function approve(item: HarnessPairRequest) {
 async function revoke(device: HarnessDevice) {
   try {
     await confirmDialog.confirm(
-      '撤销后，' + device.name + ' 将失去跟看和控制权限。已运行的任务不会被终止。',
+      props.bot ? '停止 ' + device.name + ' 的 Bot 同步和外部内核接力。已同步的对话保留在设备上。'
+        : '撤销后，' + device.name + ' 将失去跟看和控制权限。已运行的任务不会被终止。',
       "撤销设备授权？",
       { confirmButtonText: "撤销", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
     );

@@ -211,6 +211,7 @@
       </template>
 
       <template v-if="isDesktop && !isStandaloneApp">
+        <harnessRelay settings bot />
         <harnessRelay settings />
         <div class="settingSubTitle">远程控制 · 基础</div>
 

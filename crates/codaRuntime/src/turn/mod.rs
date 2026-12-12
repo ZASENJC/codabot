@@ -171,6 +171,7 @@ pub trait TurnExecution: Send + Sync {
 }
 
 pub struct TurnOutput {
+    deviceTurn:bool,
     writer: EventWriter,
     execution: Arc<dyn TurnExecution>,
     receipt: Option<Uuid>,
@@ -241,6 +242,9 @@ impl TurnOutput {
             .then_some(self.receipt)
             .flatten();
         self.execution.record(&event, receipt).await?;
+        if self.deviceTurn && event["type"]=="question"{
+            crate::interactions::projectDeviceCard(&mut event);
+        }
         if event["type"] == "userMessage"
             && let Some(id) = event["id"].as_str()
         {
@@ -646,8 +650,8 @@ impl Turns {
             Ok(input) => input,
             Err(err) => return context.error(err),
         };
-        if input.localKernel.is_some() && (!context.localDesktopPage || !context.localOwner || context.source != RequestSource::Local) {
-            return context.error(TurnError::forbidden("仅限本机桌面主人单聊"));
+        if input.localKernel.is_some() && !context.botKernelOwner() {
+            return context.error(TurnError::forbidden("仅限本机主人或已授权的主工作机接力"));
         }
         let paired = matches!(context.source, RequestSource::Paired(_));
         if paired && input.goal.is_some() {
@@ -859,6 +863,7 @@ impl Turns {
         }
         let execution = prepared.execution;
         let mut output = TurnOutput {
+            deviceTurn:request.context.botPermit.is_some(),
             writer: writer.clone(),
             execution: execution.clone(),
             receipt: request.input.clientRequestId,

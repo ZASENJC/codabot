@@ -218,6 +218,11 @@ async fn saveSettings(
                 }
                 RequestSource::Relay(_) => {
                     let restored = restricted::keepDeviceSecrets(&incoming, &currentStored)?;
+                    if restored.get("botPermissionMode") != currentStored.get("botPermissionMode")
+                        && (restored.get("botPermissionMode").and_then(Value::as_str)==Some("full")
+                            || currentStored.get("botPermissionMode").and_then(Value::as_str)==Some("full")) {
+                        return Err(StoreError::forbidden("完全访问只能在电脑本机切换"));
+                    }
                     for (section, field) in [
                         ("memory", "embeddingModelId"),
                         ("memory", "extractorModelId"),

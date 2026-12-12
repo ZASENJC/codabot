@@ -10,6 +10,8 @@
 
 本 crate 另带两个二进制：`codaUpdate`（已安装外壳的私有更新助手，由 `apps/desktop/shell/scripts/packageTauri.ts` 构建并随包发布）与 `pack`（发布工具，由 `apps/desktop/shell/scripts/release.ts` 调用，并行执行完整包 zstd 压缩与上一版基线拉取验签以生成完整包与增量补丁，不上传数据）。
 
+[设备证明](./src/credentials/harnessDevice.rs)提供主工作机与 Harness 的签名能力，批准记录分别保存。见[对话同步](../../docs/botContinuity.md)。
+
 ## 桌面外壳接线
 
 桌面只运行单个 Rust 宿主，不启动 Bun sidecar。

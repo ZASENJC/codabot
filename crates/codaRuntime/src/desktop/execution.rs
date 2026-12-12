@@ -432,7 +432,7 @@ impl Execution {
                 Arc::new(QuestionChannel::new(
                     hub.clone(),
                     owner.clone(),
-                    ctx.source.clone(),
+                    ctx.questionOrigin(),
                     sink.clone(),
                     signals.questionsReleased.clone(),
                     signals.cancelled.clone(),

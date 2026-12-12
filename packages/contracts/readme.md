@@ -4,6 +4,8 @@
 
 ## 公开入口
 
+主工作机的本机管理和受信设备入口从 C4 清单生成，调用位置见[对话同步](../../docs/botContinuity.md)。
+
 | 入口 | 源码 | 职责 |
 | --- | --- | --- |
 | `@coda/contracts/hostApi` | [src/hostApi.ts](./src/hostApi.ts) | C1 插件宿主能力门禁契约与参数校验 |

@@ -248,6 +248,8 @@ pub struct Control {
     kernels: harnessAcp::Kernels,
     #[cfg(feature = "harness")]
     harnessRelay: harnessRelay::Manager,
+    #[cfg(feature = "harness")]
+    botRelay: harnessRelay::Manager,
     #[cfg(any(feature = "harness", feature = "work"))]
     toolkits: toolkits::Toolkits,
     #[cfg(feature = "science")]
@@ -347,6 +349,8 @@ impl Control {
             kernels: harnessAcp::Kernels::default(),
             #[cfg(feature = "harness")]
             harnessRelay: harnessRelay::Manager::default(),
+            #[cfg(feature = "harness")]
+            botRelay: harnessRelay::Manager::default(),
             #[cfg(any(feature = "harness", feature = "work"))]
             toolkits,
             #[cfg(feature = "science")]
@@ -421,7 +425,7 @@ impl Control {
     /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
     pub async fn shutdownHarness(&self) {
         #[cfg(feature = "harness")]
-        self.harnessRelay.reset();
+        { self.harnessRelay.reset(); self.botRelay.reset(); }
         // 等最后一次端口发布完成，再删除工具包运行文件。
         if let Some(client) = self.remoteClient.get() {
             client.clearGatewayListeners();
@@ -629,6 +633,8 @@ impl Control {
     }
 
     #[allow(dead_code)]
+    pub(crate) fn botHost(&self) -> Arc<DesktopHost> { self.desktopHost.clone() }
+
     pub(crate) fn dataDir(&self) -> &std::path::Path {
         &self.data
     }

@@ -274,6 +274,14 @@ fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
     Value::Object(card)
 }
 
+/// 远端只显示本机专属授权的等待状态，电脑保留原始审批信息和选项。
+pub(crate) fn projectDeviceCard(card:&mut Value) {
+    if card["desktopOnly"] == true && card["answered"]!=true{
+        *card=json!({"type":"question","callId":card["callId"],"toolCallId":card["toolCallId"],
+            "title":"需要在电脑确认","question":"此项授权只能在主工作机处理","options":[],"permission":true,"desktopOnly":true});
+    }
+}
+
 /// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧、通用 questionSettled 事件并交付结果。
 fn settle(entry: Entry, result: Result<Value, String>, reason: SettleReason) -> Result<(), String> {
     let mut outcome = Ok(());
@@ -593,6 +601,12 @@ impl Interactions {
                 {
                     return Err(TurnError::forbidden("手机只能对本次操作作出决定"));
                 }
+            } else if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
+                if *desktopOnly {
+                    if !localOwner || !matches!(origin,Origin::Local){return Err(missing())}
+                } else {
+                    checkSource(&entry.origin,origin,missing(),"提问")?;
+                }
             } else if harnessEpoch.is_some() {
                 if !localOwner || !matches!(origin, Origin::Local) {
                     return Err(missing());
@@ -872,7 +886,13 @@ impl Asker for QuestionChannel {
             return Err("无效的提问".into());
         }
         let callId = Uuid::new_v4().to_string();
-        let card = cardEvent(&request, toolCallId, &callId);
+        let mut card = cardEvent(&request, toolCallId, &callId);
+        if matches!(&self.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) && isTrue(request.get("permission")){
+            card["desktopOnly"] = json!(!isTrue(request.get("relayOnce")));
+            if let Some(options)=card["options"].as_array_mut(){
+                options.retain(|item|matches!(item.as_str(),Some("允许"|"允许一次"|"拒绝")) || !isTrue(request.get("relayOnce")));
+            }
+        }
         let (reply, receiver) = oneshot::channel();
         let isPermission = isTrue(request.get("permission"));
         let deadline = if isPermission {

@@ -198,7 +198,7 @@ impl HistoryDirectory {
         History::document(&self.workspace, tree, bytes, selection, Some(disk))
     }
 
-    fn createWith(
+    pub(crate) fn createWith(
         &self,
         file: &str,
         parentFile: Option<&str>,

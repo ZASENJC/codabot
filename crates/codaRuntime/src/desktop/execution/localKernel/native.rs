@@ -167,7 +167,7 @@ impl LocalTurn<'_> {
         }
         let settings = self.exec.host.settings()?;
         ensure!(
-            settings["settings"]["botLocalKernels"][&self.exec.file] == self.kernel,
+            self.request.context.botPermit.is_some() || settings["settings"]["botLocalKernels"][&self.exec.file] == self.kernel,
             "内核选择已变化，请重新发送"
         );
         ensure!(
@@ -316,7 +316,7 @@ impl LocalTurn<'_> {
         let allow = p.options.iter().find(|o| o.kind == "allow_once");
         let mut optionId = None;
         if let (Some(channel), Some(once)) = (native.question, allow) {
-            let question = json!({"title":"外部内核请求授权","question":format!("{}\n{}",p.toolName,p.title),"options":["允许一次","拒绝"],"permission":true,"toolArgs":crate::approval::redactSecrets(&p.args)});
+            let question = json!({"title":"外部内核请求授权","question":format!("{}\n{}",p.toolName,p.title),"options":["允许一次","拒绝"],"permission":true,"relayOnce":true,"toolArgs":crate::approval::redactSecrets(&p.args)});
             let (answer, _) = channel
                 .askOwner(&id, question, &self.signals.cancelled)
                 .await

@@ -21,6 +21,12 @@ pub trait LocaleService: Send + Sync {
 }
 
 #[derive(Clone)]
+pub(crate) struct BotPermit {
+    pub(crate) peer: String,
+    pub(crate) revoked: tokio_util::sync::CancellationToken,
+}
+
+#[derive(Clone)]
 pub struct RequestContext {
     pub source: RequestSource,
     pub localOwner: bool,
@@ -28,18 +34,36 @@ pub struct RequestContext {
     #[cfg_attr(not(feature = "harness"), allow(dead_code))]
     pub(crate) localDesktopPage: bool,
     // 只能由验签并持有当前会话控制权的入口写入，绝不从页面、接力头或请求体读取。
+    // 仅限签名入口为已批准的同账号设备签发。普通接力不具有这个标记。
+    pub(crate) botPermit: Option<BotPermit>,
     pub(crate) harnessEpoch: Option<uuid::Uuid>,
     pub lease: Option<String>,
     pub language: Option<String>,
     locale: Arc<dyn LocaleService>,
 }
 impl RequestContext {
+    pub(crate) fn botKernelOwner(&self) -> bool {
+        self.localOwner && match &self.source {
+            RequestSource::Local => self.localDesktopPage,
+            RequestSource::Relay(_) => self.botPermit.as_ref().is_some_and(|p| !p.revoked.is_cancelled()),
+            RequestSource::Paired(_) => false,
+        }
+    }
+
+    pub(crate) fn questionOrigin(&self) -> RequestSource {
+        match &self.botPermit {
+            Some(p) => RequestSource::Relay(format!("botDevice:{}", p.peer)),
+            None => self.source.clone(),
+        }
+    }
+
     pub(crate) fn local(lease: Option<String>, locale: Arc<dyn LocaleService>) -> Self {
         Self {
             source: RequestSource::Local,
             localOwner: true,
             localDesktopPage: false,
             lease,
+            botPermit: None,
             harnessEpoch: None,
             language: None,
             locale,
@@ -56,6 +80,7 @@ impl RequestContext {
             localOwner,
             localDesktopPage: false,
             lease,
+            botPermit: None,
             harnessEpoch: None,
             language: None,
             locale,

@@ -43,9 +43,7 @@ impl Execution {
     ) -> Result<(), TurnError> {
         let ctx = &request.context;
         if self.host.isMobile()
-            || !ctx.localOwner
-            || !ctx.localDesktopPage
-            || ctx.source != RequestSource::Local
+            || !ctx.botKernelOwner()
             || request.entry != Entry::Bot
             || request.background.is_some()
             || request.input.sessionFile.as_deref() != Some(&self.file)
@@ -56,7 +54,7 @@ impl Execution {
                 .ok()
                 .is_none_or(|m| !m.is_object() || m["members"].is_array())
         {
-            return Err(TurnError::forbidden("仅限本机桌面主人单聊"));
+            return Err(TurnError::forbidden("仅限电脑本机或已批准的主工作机单聊"));
         }
         if let Some(from) = request.input.resendFrom.as_deref() {
             history.startResend(from).map_err(turnError)?;
@@ -129,7 +127,11 @@ impl LocalTurn<'_> {
             "agy" => "Antigravity 官方账号",
             _ => bail!("未知本地内核"),
         };
-        let file = format!("{}.json", self.kernel);
+        let file = if let Some(permit) = &self.request.context.botPermit {
+            format!("{}{}.json", self.kernel, hashToken(&permit.peer))
+        } else {
+            format!("{}.json", self.kernel)
+        };
         // 老版 true 只涵盖文字。首次传附件时补充授权，拒绝仍保留原有文字许可。
         let withAttachments = br#"{"version":2,"attachments":true}"#;
         if root.read(&file, 64).is_ok_and(|v| {
@@ -149,7 +151,7 @@ impl LocalTurn<'_> {
         let question = json!({
             "title":format!("允许「{name}」使用{channelName}？"),
             "question":format!("「{name}」将通过{channelName}对话。本次及后续发送的附件、必要的单聊记录（含之前的离线对话）、角色信息和按需检索的跨会话记忆可能交给模型服务，CLI 也可能保留历史。{mode}原生工具由 CLI 控制，继承完全访问时可直接读写文件和执行命令，不经 Coda 逐项审查。是否允许此 Bot 使用该通道？"),
-            "options":["允许","拒绝"],"permission":true,
+            "options":["允许","拒绝"],"permission":true,"relayOnce":true,
         });
         let (answer, _) = channel
             .askOwner(&id, question, &self.signals.cancelled)
@@ -214,7 +216,7 @@ impl LocalTurn<'_> {
         let directory = directory.to_string_lossy().into_owned();
         let settings = exec.host.settings()?;
         ensure!(
-            settings["settings"]["botLocalKernels"][&exec.file] == self.kernel,
+            ctx.botPermit.is_some() || settings["settings"]["botLocalKernels"][&exec.file] == self.kernel,
             "请先在此 Bot 输入栏选择对应内核"
         );
         let full = settings["settings"]["botPermissionMode"] == "full";
@@ -226,6 +228,7 @@ impl LocalTurn<'_> {
                 directory,
                 full,
                 resource.memory.is_some(),
+                ctx.botPermit.as_ref().map(|p| &p.peer),
                 if self.kernel == "codexCoda" {
                     input.modelId.as_deref()
                 } else {
@@ -250,8 +253,11 @@ impl LocalTurn<'_> {
             self.tx.clone(),
         );
         let consentRoot = ScopedFiles::openUnleased(root.parent().context("缺少授权目录")?)?;
-        self.authorize(&consentRoot, pages.question.as_deref(), &bot.name, full)
-            .await?;
+        let revoked = ctx.botPermit.as_ref().map(|p| p.revoked.clone()).unwrap_or_default();
+        tokio::select!{biased;
+            _=revoked.cancelled()=>bail!("主工作机授权已撤销"),
+            result=self.authorize(&consentRoot, pages.question.as_deref(), &bot.name, full)=>result?,
+        }
         let handoff = exec.withDirectHistory(|h| Handoff::load(&root, h, &work, &exec.file))?;
         let model = if let Some(id) = input
             .modelId
@@ -326,6 +332,7 @@ impl LocalTurn<'_> {
             question: pages.question.as_deref(),
         };
         let result = tokio::select! {biased;
+            _=revoked.cancelled()=>Err(anyhow!("主工作机授权已撤销")),
             _=cancel.cancelled()=>Err(anyhow!("回复已停止")),
             _=self.signals.leaseLost.cancelled()=>Err(anyhow!("工作区已被接管")),
             result=self.chat(&native)=>result,

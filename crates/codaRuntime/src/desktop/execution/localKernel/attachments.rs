@@ -6,16 +6,6 @@ use coda_docs::format::{FileKind, classifyFile, decodeTextBytes};
 const mib: usize = 1024 * 1024;
 const maxBatch: usize = 20 * mib;
 
-fn chatFile(path: &str) -> bool {
-    let Some(file) = path.strip_prefix("assets/chat/") else {
-        return false;
-    };
-    let (id, ext) = file.split_once('.').unwrap_or((file, ""));
-    Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
-        && ext.len() <= 16
-        && ext.bytes().all(|c| c.is_ascii_alphanumeric())
-}
-
 pub(super) fn withNames(text: &str, files: &[Value]) -> String {
     if files.is_empty() {
         return text.to_owned();
@@ -53,7 +43,7 @@ impl LocalTurn<'_> {
                 .context("缺少附件类型")?
                 .to_ascii_lowercase();
             ensure!(
-                chatFile(&path)
+                crate::continuity::uploadPath(&path)
                     && !name
                         .chars()
                         .any(|c| c.is_control() || matches!(c, '/' | '\\')),

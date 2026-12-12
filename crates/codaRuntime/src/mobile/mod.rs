@@ -4,6 +4,7 @@
 //! `DesktopHost`（`Platform::Phone` 纯聊天）、`RemoteClient` 与本机回环网关，替代旧 Bun `server.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod companion;
 mod exports;
 mod gateway;
 mod native;
@@ -267,6 +268,7 @@ impl Shell for MobileShell {
 pub struct MobileHost {
     bootstrapUrl: String,
     signer: signing::Signer,
+    companion: companion::Companion,
     lifecycle: Arc<MobileLifecycle>,
     activityHost: Arc<MobileActivityHost>,
     remoteClient: Arc<RemoteClient>,
@@ -467,6 +469,7 @@ impl MobileHost {
             return Ok(Arc::new(Self {
                 bootstrapUrl: String::new(),
                 signer: signing::Signer::default(),
+            companion: Default::default(),
                 lifecycle,
                 activityHost,
                 remoteClient,
@@ -522,6 +525,7 @@ impl MobileHost {
         Ok(Arc::new(Self {
             bootstrapUrl,
             signer: signing::Signer::default(),
+            companion: Default::default(),
             lifecycle,
             activityHost,
             remoteClient,
@@ -538,7 +542,7 @@ impl MobileHost {
 
     pub fn setLifecycle(&self, revision: i64, attached: bool) {
         if self.lifecycle.set(revision, attached) {
-            if !attached { self.signer.clear(); }
+            if !attached { self.signer.clear(); self.companion.clear(); }
             self.activityHost.changed();
         }
     }

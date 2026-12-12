@@ -45,6 +45,7 @@ flowchart TB
   phone -->|本机允许的端点| routes
   ios -->|本机 Bot| routes
   ios -->|设备接力| relay
+  ios <-->|已批准设备签名，合并单聊和群聊| desktop
   routes --> turn
   routes --> domains
   turn --> kernel
@@ -91,7 +92,7 @@ sequenceDiagram
   participant X as 工具执行器
   P->>D: POST /api/bot
   D->>T: 建立回合，准备会话与历史
-  alt 本机主人单聊选择外部内核
+  alt 本机主人或已授权 iOS 主工作机单聊选择外部内核
     T->>T: 校验来源、准备增量和只读回忆授权
     T->>CLI: Codex 或 agy 原生会话
     CLI-->>T: 流式回复，保存到当前单聊
@@ -122,7 +123,7 @@ sequenceDiagram
 | 回合结束后重开内容不同 | [驱动历史](../crates/codaRuntime/src/driver/history.rs) | [会话历史](../crates/codaRuntime/src/history/mod.rs) 与 [内核存档](../crates/codaKernel/src/session.rs) 区分回合内状态与持久化 |
 | 工具可见但无法调用 | [工具目录](../crates/codaRuntime/src/registry/tools.rs) | [审批](../crates/codaRuntime/src/approval/mod.rs) → [工具执行](../crates/codaRuntime/src/driver/tools.rs) |
 
-单聊切换与回忆见[本地内核立项](./botLocalKernelsDesign.md)。继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
+[单聊与群聊同步](./botContinuity.md)只在两端保存历史。单聊切换与回忆见[本地内核立项](./botLocalKernelsDesign.md)。继续深入可查[内核适配](../crates/codaKernel/readme.md)、[记忆与上下文](./memoryAndContext.md)和 [Runtime 依赖快照](./codaRuntimeDependencies.md)。跨层箭头表示排查顺序，精确函数签名与调用关系以当前源码为准。
 
 ## 产品和状态归属
 

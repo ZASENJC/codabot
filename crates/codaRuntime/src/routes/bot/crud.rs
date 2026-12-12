@@ -819,6 +819,8 @@ pub(super) async fn remove(
                     .values()
                     .any(|meta| meta.preset.as_deref() == Some("fish")))
             })?;
+            // 只有明确的角色删除落盘后才发布墓碑。缺档与自愈都不调用此入口。
+            crate::continuity::recordRemoved(&host,&file)?;
             if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
                 disableFishPetMarker(&dataDir);
             }

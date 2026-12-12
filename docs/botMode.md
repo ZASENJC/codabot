@@ -46,6 +46,8 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 工作区与会话
 
+同账号 iOS 和桌面可经[主工作机](./botContinuity.md)同步全部角色的单聊与群聊，手机只有在已授权主工作机的单聊中可以使用外部内核。
+
 桌面单聊输入栏默认使用 Coda，另可选本机 Codex、Codex 配合当前 Coda 模型或 Antigravity。原生账号先在相应 CLI 登录。主聊天记录连续，外部内核可发文字、图片、音频和文件，支持范围见[附件输入](./botLocalKernelsDesign.md#附件输入)。使用视频、提及或目标时切回 Coda。权限与数据交接见[单聊内核设计](./botLocalKernelsDesign.md)，其余入口沿用原有回合。
 
 - **顶层共用层与专属文件夹（参照 Grok Bot `gb-<uuid>` 架构）**：

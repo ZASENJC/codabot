@@ -65,6 +65,7 @@ pub(super) async fn handle(
 ) -> Reply {
     let hint = tenant(input)?;
     let account = authority(control)?;
+    // 状态查询覆盖已有登录的升级场景，登录回调覆盖首次授权。认领失败不能覆盖旧归属。
     let data = match op {
         Op::Status => view(&account.status().await.map_err(fail)?)?,
         Op::Start => view(&account.start(hint).await.map_err(fail)?)?,
@@ -79,7 +80,7 @@ pub(super) async fn handle(
                 }
             ) {
                 #[cfg(feature = "harness")]
-                control.harnessRelay.reset();
+                { control.harnessRelay.reset(); control.botRelay.reset(); }
                 control.shell.activateWindow();
                 control.shell.accountChanged().await;
                 if let Some(rc) = control.remoteClient() {
@@ -90,7 +91,7 @@ pub(super) async fn handle(
         }
         Op::Logout => {
             #[cfg(feature = "harness")]
-            control.harnessRelay.reset();
+            { control.harnessRelay.reset(); control.botRelay.reset(); }
             let result = account.logout().await;
             control.shell.accountChanged().await;
             if let Some(rc) = control.remoteClient() {
@@ -112,5 +113,10 @@ pub(super) async fn handle(
             )?
         }
     };
+    if control.nativeBot && matches!(op, Op::Status | Op::Poll)
+        && let Ok(view) = account.currentAccount().await
+        && let Some(snapshot) = view.snapshot {
+        let _ = crate::continuity::claim(&control.data, &snapshot);
+    }
     Ok((data, "成功"))
 }

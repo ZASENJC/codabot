@@ -24,7 +24,10 @@ impl MobileHost {
             }
             let req = if allowed == Some(Channel::Trusted) {
                 if !self.lifecycle.acceptingWork() {
-                    return TurnError::forbidden("请在前台使用 Harness 接力").response();
+                    return TurnError::forbidden("请在前台使用可信设备接力").response();
+                }
+                if path.starts_with("/api/bot/relay/") {
+                    return self.companionRequest(req, device).await.unwrap_or_else(TurnError::response);
                 }
                 match self.signer.prepare(&self.remoteClient, device, req).await {
                     Ok(request) => request,

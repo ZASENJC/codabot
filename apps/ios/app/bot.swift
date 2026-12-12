@@ -11,6 +11,15 @@ final class BotPage: ConversationPage {
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
     private let speech = SpeechInput()
+    private var kernelButton: UIButton?
+    private let kernels = [("codacli", "Coda", "sparkles"), ("codex", "Codex", "terminal"),
+                           ("codexCoda", "Codex · Coda 模型", "point.3.connected.trianglepath.dotted"), ("agy", "Antigravity", "orbit")]
+    private var kernelKey: String { "botLocalKernel." + (api.device ?? "") + "." + currentFile }
+    private var kernel: String {
+        guard api.device != nil, !room, let id = UserDefaults.standard.string(forKey: kernelKey),
+              kernels.contains(where: { $0.0 == id }) else { return "codacli" }
+        return id
+    }
     private var microphone: UIButton!
     private var dictation: UUID?
     private var heldMic = false
@@ -49,6 +58,10 @@ final class BotPage: ConversationPage {
         navigationItem.titleView = location
         paperclip = addTool("plus", "附件", leading: true) {}
         paperclip.showsMenuAsPrimaryAction = true
+        if api.device != nil {
+            kernelButton = addTool("cpu", "主工作机内核", leading: true) {}
+            kernelButton?.showsMenuAsPrimaryAction = true
+        }
         microphone = addTool("mic", "语音输入") { [weak self] in self?.dictate() }
         microphone.accessibilityHint = "轻点开始录音，或长按说话、松手转写"
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdMic))
@@ -76,13 +89,52 @@ final class BotPage: ConversationPage {
         queued.removeAll()
     }
 
+    func syncChanged(_ merged: Bool) {
+        guard isViewLoaded else { return }
+        updateLocation()
+        guard merged else { return }
+        sidebarList?.reload()
+        if !busy && !posting && queued.isEmpty && dictation == nil { reload() }
+    }
+
+    override func updateActions() {
+        super.updateActions()
+        kernelButton?.isEnabled = !busy && !posting && canWrite && dictation == nil
+    }
+
+    private func configureKernel() {
+        guard let button = kernelButton else { return }
+        button.isHidden = room
+        let selected = kernels.first { $0.0 == kernel } ?? kernels[0]
+        button.setImage(icon(selected.2), for: .normal)
+        button.accessibilityValue = selected.1
+        button.menu = UIMenu(title: "主工作机内核", children: kernels.map { entry in
+            UIAction(title: entry.1, image: icon(entry.2), state: selected.0 == entry.0 ? .on : .off) { [weak self] _ in
+                guard let self, !busy, !posting, !room else { return }
+                if entry.0 != "codacli", root?.continuity.ready != true {
+                    root?.bindBot(from: self)
+                    return
+                }
+                UserDefaults.standard.set(entry.0, forKey: kernelKey)
+                updateLocation()
+            }
+        })
+        modelButton.isHidden = kernel == "codex" || kernel == "agy"
+    }
+
     func updateLocation() {
         guard isViewLoaded else { return }
         let local = api.device == nil
         let device = root?.computer ?? [:]
+        configureKernel()
         var config = UIButton.Configuration.plain()
         config.title = current.text("name", "Coda")
         config.subtitle = local ? "本机" : "\(device.text("name", "电脑")) · \(device.flag("online", true) ? device.text("transport") == "lan" ? "内网" : "接力" : "离线")"
+        if !local && kernel != "codacli" {
+            config.subtitle = device.text("name", "电脑") + " · " + (kernels.first { $0.0 == kernel }?.1 ?? "Coda")
+        } else if local && root?.continuity.ready == true {
+            config.subtitle = "本机 · " + (root?.continuity.status ?? "")
+        }
         config.titleAlignment = .center
         config.titleLineBreakMode = .byTruncatingTail
         config.image = icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
@@ -98,9 +150,26 @@ final class BotPage: ConversationPage {
                 guard let self, let root else { return }
                 root.selectComputer(from: self) {}
             },
+            UIMenu(title: root?.continuity.status ?? "对话同步", options: .displayInline, children: syncActions()),
             UIAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() },
             UIAction(title: "设置", image: icon("gearshape")) { [weak self] _ in self?.settings() }
         ])
+    }
+
+    private func syncActions() -> [UIMenuElement] {
+        guard root?.continuity.ready == true else {
+            return [UIAction(title: "绑定主工作机", image: icon("desktopcomputer.and.arrow.down")) { [weak self] _ in
+                guard let self else { return }
+                root?.bindBot(from: self)
+            }]
+        }
+        return [
+            UIAction(title: "立即同步全部对话", image: icon("arrow.triangle.2.circlepath")) { [weak self] _ in self?.root?.continuity.refresh() },
+            UIAction(title: "解除绑定", image: icon("link.badge.minus")) { [weak self] _ in
+                guard let self else { return }
+                root?.continuity.forget(from: self)
+            }
+        ]
     }
 
     private func settings() {
@@ -395,7 +464,25 @@ final class BotPage: ConversationPage {
 
     override func submit() {
         guard hasInput, !currentFile.isEmpty else { return }
-        if modelId.isEmpty && !room { pickModel(); return }
+        let selected = kernel
+        if selected != "codacli" && root?.continuity.ready != true {
+            root?.bindBot(from: self)
+            return
+        }
+        if modelId.isEmpty && !room && (selected == "codacli" || selected == "codexCoda") { pickModel(); return }
+        if selected != "codacli" {
+            let mib = 1024 * 1024
+            guard files.reduce(0, { $0 + $1.data.count }) <= 20 * mib else { showError(ServiceError("每条消息的附件合计不能超过 20 MiB")); return }
+            for file in files {
+                let audio = file.mime.hasPrefix("audio/")
+                if file.mime.hasPrefix("video/") || (audio && selected == "codexCoda") {
+                    showError(ServiceError("当前内核通道不支持这个媒体类型，请切换内核再发送"))
+                    return
+                }
+                let limit = audio ? (selected == "agy" ? 16 : 12) : file.mime.hasPrefix("image/") ? 16 : 10
+                guard file.data.count <= limit * mib else { showError(ServiceError("\(file.name) 超过 \(limit) MiB 上限")); return }
+            }
+        }
         let file = currentFile, token = generation, message = field.text.trimmed
         let localFiles = files, group = room, model = modelId
         let requestId = UUID().uuidString.lowercased()
@@ -423,6 +510,7 @@ final class BotPage: ConversationPage {
             var problem: Error?
             defer {
                 self?.queued[file] = nil
+                if accepted { self?.root?.continuity.afterTurn() }
                 if !group { self?.endBackground() }
                 if self?.currentFile == file {
                     self?.posting = false
@@ -455,8 +543,9 @@ final class BotPage: ConversationPage {
                     _ = try await origin.json(.botGroupSend, body)
                     accepted = true
                 } else {
-                    body["modelId"] = model
-                    try await origin.stream(.bot, body) { [weak self] frame in
+                    if !model.isEmpty && !model.hasPrefix("custom:") || origin.device == nil { body["modelId"] = model }
+                    if selected != "codacli" { body["localKernel"] = selected }
+                    try await origin.stream(selected == "codacli" ? .bot : .botRelayTurn, body) { [weak self] frame in
                         if ["accepted", "userMessage"].contains(frame.text("type")) { accepted = true }
                         if frame.text("type") == "done" { completed = true }
                         if frame.text("type") == "error" {
@@ -499,7 +588,7 @@ final class BotPage: ConversationPage {
         var body = input
         body["directory"] = directory
         body["callId"] = q.text("callId")
-        _ = try await api.json(.agentAnswer, body)
+        _ = try await api.json(kernel == "codacli" ? .agentAnswer : .botRelayAnswer, body)
         if queued[currentFile] == nil && !room { observe() }
     }
 

@@ -146,7 +146,19 @@ pub(super) async fn handle(
     match op {
         Op::Connection => {
             requireLocalConnectionAccess(caller, false)?;
-            Ok(rawJson(StatusCode::OK, client.statusPayload()))
+            let mut status = client.statusPayload();
+            if control.desktopHost.isMobile() && caller.localOwner && !caller.agentOperation
+                && status["mode"] == "local" && status["manualDisconnect"] != true
+                && let Some(account) = &client.account
+                && let Ok(view) = account.currentAccount().await
+                && let Some(snapshot) = view.snapshot
+                && let Ok(store) = crate::continuity::claim(&control.data, &snapshot)
+                && let Ok(bytes) = store.read("primary", 256)
+                && let Ok(id) = String::from_utf8(bytes)
+                && uuid::Uuid::parse_str(&id).is_ok() {
+                status["botPrimaryDevice"] = serde_json::json!(id);
+            }
+            Ok(rawJson(StatusCode::OK, status))
         }
         Op::Devices => {
             requireLocalConnectionAccess(caller, false)?;

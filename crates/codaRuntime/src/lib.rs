@@ -11,6 +11,7 @@ pub(crate) mod botIdentity;
 pub(crate) mod browserProtocol;
 pub mod builtinTools;
 pub mod context;
+pub(crate) mod continuity;
 pub mod delegation;
 pub mod desktop;
 pub mod dispatch;

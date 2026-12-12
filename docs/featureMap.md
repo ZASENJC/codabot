@@ -69,6 +69,7 @@ flowchart TD
 
 | 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
 | --- | --- | --- | --- |
+| Bot 主工作机 对话合并 可信设备 | [手机](../apps/ios/app/botContinuity.swift) → [签名入口](../crates/codaRuntime/src/mobile/companion.rs) → [电脑](../crates/codaRuntime/src/routes/harnessRelay/bot.rs) → [合并](../crates/codaRuntime/src/continuity/merge.rs) | 账号归属、撤销、离线增量和删除冲突 | [对话同步](./botContinuity.md) |
 | Bot 外部内核 附件 图片 音频 文件 | [附件读取](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs) → [ACP](../crates/codaHarness/src/acp/prompt.rs) / [Codex](../crates/codaHarness/src/codex/hub.rs) | 核对能力、文件边界、回放与重发 | [输入矩阵](./botLocalKernelsDesign.md#附件输入) |
 | Bot 单聊 切换内核 Codex agy 回忆 | [内核选择](../apps/desktop/web/src/components/bot/kernelPicker.vue) → [发送](../apps/desktop/web/src/components/agent/conversation.vue) → [交接](../crates/codaRuntime/src/desktop/execution/localKernel.rs) → [回忆](../crates/codaRuntime/src/desktop/recall.rs) | 仅桌面本机，检查线程、授权与统一历史 | [设计](./botLocalKernelsDesign.md) |
 | Bot 单聊 消息发送 流式回复 | [`bot/botChat.vue`](../apps/desktop/web/src/components/bot/botChat.vue) → [`/api/bot`](../crates/codaRuntime/src/turn/mod.rs) → [`preflight`](../crates/codaRuntime/src/desktop/mod.rs) → [`lib/streamMux.ts`](../apps/desktop/web/src/lib/streamMux.ts) | 先确认会话和工作目录，再查流事件。切换会话后迟到回复应留在原会话。 | [botMode](./botMode.md) |

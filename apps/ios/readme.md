@@ -4,6 +4,8 @@
 
 ## 入口
 
+[主工作机](./app/botContinuity.swift)负责绑定和前台同步时机，Rust 维护授权与合并。见[对话同步](../../docs/botContinuity.md)。
+
 | 位置 | 职责 |
 | --- | --- |
 | `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |

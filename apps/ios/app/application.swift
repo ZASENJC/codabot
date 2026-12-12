@@ -69,6 +69,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
     private var columns: [UISplitViewController] = []
     private var botPage: BotPage!
     private var computerBot: BotPage?
+    let continuity = BotContinuity()
     private var connectionRefresh: Task<Void, Never>?
     private var openingModule: Task<Void, Never>?
 
@@ -106,7 +107,12 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         display()
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        continuity.changed = { [weak self] merged in
+            self?.botPage.syncChanged(merged)
+            self?.computerBot?.syncChanged(merged)
+        }
         refreshConnection()
+        NotificationCenter.default.addObserver(self, selector: #selector(pauseSync), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshConnection),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
     }
@@ -126,16 +132,47 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         page.updateLocation()
     }
 
+    @objc private func pauseSync() {
+        connectionRefresh?.cancel()
+        continuity.stop()
+    }
+
+    func bindBot(from page: UIViewController) {
+        guard let api = remote else {
+            selectComputer(from: page) { [weak self, weak page] in
+                guard let self, let page else { return }
+                bindBot(from: page)
+            }
+            return
+        }
+        continuity.request(api, from: page, host: computer.text("name", "电脑"))
+    }
+
     @objc private func refreshConnection() {
         connectionRefresh?.cancel()
         connectionRefresh = Task {
-            guard let status = try? await API().json(.connectionConnection), !Task.isCancelled else { return }
+            let api = API()
+            guard var status = try? await api.json(.connectionConnection), !Task.isCancelled else { return }
+            if let primary = status.text("botPrimaryDevice").nilIfEmpty, status.text("mode") == "local" {
+                do {
+                    _ = try await api.json(.connectionConnect, ["deviceId": primary])
+                    status = try await api.json(.connectionConnection)
+                    try api.validate()
+                    guard status.text("deviceId") == primary else { return }
+                } catch {
+                    // 不打断本机聊天，不覆盖手动断开。下次尝试从当前账号重读绑定。
+                    try? await Task.sleep(for: .seconds(45))
+                    if !Task.isCancelled && UIApplication.shared.applicationState == .active { refreshConnection() }
+                    return
+                }
+            }
             let value = status.text("kind") == "relay" ? status : [:]
             if value.text("deviceId") != computer.text("deviceId") {
                 switchComputer(value)
             } else {
                 computer = value
                 computerBot?.updateLocation()
+                continuity.connect(remote)
             }
         }
     }
@@ -234,6 +271,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         openingModule?.cancel()
         Native.disconnect()
         computer = device
+        continuity.connect(remote)
         connectionRefresh?.cancel()
         if selectedIndex != 0 { selectedIndex = 0 }
         if computerBot != nil {
@@ -267,6 +305,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         botPage = BotPage(root: self, api: API())
         switchComputer([:])
         showBot(botPage)
+        refreshConnection()
     }
 }
 

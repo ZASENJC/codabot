@@ -25,9 +25,13 @@ impl Signer {
         device: &str,
         req: Request,
     ) -> Result<Request, TurnError> {
-        let invalid = || TurnError::bad("无效的 Harness 接力请求");
+        let invalid = || TurnError::bad("无效的设备接力请求");
         let (mut parts, body) = req.into_parts();
         let action = match parts.uri.path() {
+            "/api/bot/relay/pair" => "botPair",
+            "/api/bot/relay/turn" => "botTurn",
+            "/api/bot/relay/answer" => "botAnswer",
+            "/api/bot/relay/sync" => "botSync",
             "/api/harness/relay/pair" => "pair",
             "/api/harness/relay/command" => "command",
             "/api/harness/relay/events" => "events",

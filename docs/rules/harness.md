@@ -11,7 +11,7 @@
 
 ## ACP 和本地内核
 
-- **Harness 可信接力**：仅 `/api/harness/relay/*` 允许已核验同账号的原生设备申请逐台授权。电脑本机核对校验码，可随时收回或撤销。只有持有获批设备私钥且控制当前会话的用户才能输入和处理单次授权。可用电脑内核已登录的原生模型和 Coda 账号模型。主机配置、SSH 凭据、内核登录、电脑自定义供应商和完全访问设置留在电脑。原始 ACP、VPS、MCP 接口不放宽，未经账号验证的配对设备不可用。
+- **Harness 可信接力**：Harness 仅经 `/api/harness/relay/*` 允许已核验同账号的原生设备申请逐台授权。与 [Bot 设备](./bot.md#主工作机与对话同步)分开批准和撤销。电脑本机核对校验码，可随时收回或撤销。只有持有获批设备私钥且控制当前会话的用户才能输入和处理单次授权。可用电脑内核已登录的原生模型和 Coda 账号模型。主机配置、SSH 凭据、内核登录、电脑自定义供应商和完全访问设置留在电脑。原始 ACP、VPS、MCP 接口不放宽，未经账号验证的配对设备不可用。
 
 
 - Harness 外部 ACP / 本地内核接入（`crates/codaHarness/src/acp/`、`crates/codaHarness/src/codex/`、`packages/harness/src/acp/`，设计见 `docs/harnessAcpDesign.md` 与 `docs/harnessDshDesign.md`）：原始 ACP 路由仅限桌面端 Coda Harness 会话面板，可信设备仅经上文独立接力接口访问（Bot 仅复用 Rust 适配，独立授权见 [Bot 单聊](./bot.md#单聊本地内核)），按供应商各建一个中枢（`agy`、`dsh`、`codex`，同一组路由以 `?vendor=` 区分，会话、设置与持久化文件互不相通）。
