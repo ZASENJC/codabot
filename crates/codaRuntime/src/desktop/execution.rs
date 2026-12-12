@@ -135,7 +135,7 @@ pub(super) struct Execution {
     pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
-    own: Weak<Self>,
+    pub(super) own: Weak<Self>,
     handles: Mutex<Option<DriverHandles>>,
     sink: Mutex<Option<mpsc::Sender<Value>>>,
     tracker: Mutex<EventTracker>,
@@ -1017,12 +1017,7 @@ impl Execution {
         let _ = emitter.history.set(handles.history.clone());
         catalog.attach(handles.clone())?;
         *self.handles.lock() = Some(handles);
-        let key = (self.workspace.clone(), self.file.clone());
-        if opts.manageRegistration
-            && let Some(arc) = self.own.upgrade()
-        {
-            self.host.registerRun(key.clone(), arc);
-        }
+        let registration = opts.manageRegistration.then(|| self.host.runs.register(self));
         if let Some(ref plan) = sidecarPlan {
             plan.onTurnStarted();
         }
@@ -1047,9 +1042,7 @@ impl Execution {
         if finished.is_ok() || !opts.manageRegistration {
             self.handles.lock().take();
         }
-        if opts.manageRegistration {
-            self.host.runs.lock().remove(&key);
-        }
+        drop(registration);
         self.pages.lock().take();
         if let Some(plan) = sidecarPlan {
             plan.finish(

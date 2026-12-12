@@ -243,7 +243,7 @@ fn buildListCards(
     let names = entries.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut bots = Vec::new();
     for file in &entries {
-        let active = host.active(home, file);
+        let active = host.runs.get(home, file);
         let view = active
             .as_ref()
             .map(|run| run.view())
@@ -270,14 +270,12 @@ fn buildListCards(
         } else {
             file.clone()
         };
-        let running = host.active(home, &thread).is_some();
-        let modified = if running {
+        let threadRun = host.runs.get(home, &thread);
+        let running = threadRun.is_some();
+        let modified = if let Some(run) = threadRun {
             if paired {
-                host.active(home, &thread)
-                    .map(|r| r.view())
-                    .transpose()
+                run.view()
                     .map_err(turnError)?
-                    .flatten()
                     .and_then(|(v, _)| v.summary(file)["modified"].as_str().map(str::to_owned))
             } else {
                 work.summary(file)["modified"].as_str().map(str::to_owned)
@@ -332,7 +330,7 @@ pub(crate) fn readBotSummary(
         host.internalClient(),
     )
     .map_err(turnError)?;
-    let active = host.active(home, file);
+    let active = host.runs.get(home, file);
     let view = active
         .as_ref()
         .map(|run| run.view())

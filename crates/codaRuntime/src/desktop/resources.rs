@@ -540,7 +540,8 @@ impl DesktopHost {
     pub(crate) fn botName(&self, file: &str, ctx: &RequestContext) -> Result<String> {
         let dir = canonicalDirectory(&self.bots).map_err(|e| anyhow::anyhow!(e.message))?;
         let active = self
-            .active(&dir, file)
+            .runs
+            .get(&dir, file)
             .map(|e| e.view())
             .transpose()?
             .flatten()

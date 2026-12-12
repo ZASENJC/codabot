@@ -53,7 +53,7 @@ impl DelegationHost for Children {
             .await
     }
     async fn parent(&self, file: &str, row: Value, event: Value) -> Result<()> {
-        if let Some(active) = self.exec.host.active(&self.exec.workspace, file) {
+        if let Some(active) = self.exec.host.runs.get(&self.exec.workspace, file) {
             if row["customType"] == "subAgentReport"
                 && let Some(queue) = active.steering()
             {

@@ -23,6 +23,7 @@ pub(crate) mod model;
 mod permissions;
 pub(crate) mod reads;
 mod resources;
+mod runs;
 mod single;
 #[cfg(feature = "harness")]
 mod syncGate;
@@ -49,6 +50,7 @@ use coda_core::{
 use coda_kernel::KernelError;
 use execution::Execution;
 use parking_lot::Mutex;
+use runs::ActiveRunSnapshot;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -60,16 +62,6 @@ use uuid::Uuid;
 // `runs` 与 `dispatch` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch` 的具体类型环，
 // 避免 rustc 在检查含 `&DesktopHost` 的 `async fn` 时于多路自反图上反复展开 `Send`/`Sync` 自动 trait 证明。
 type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
-type Runs = Arc<Mutex<HashMap<(PathBuf, String), AnyWeak>>>;
-
-#[derive(Clone, Debug)]
-#[cfg_attr(not(feature = "news"), allow(dead_code))]
-pub(crate) struct ActiveRunSnapshot {
-    pub workspace: PathBuf,
-    pub file: String,
-    pub startedAtMs: i64,
-    pub isBot: bool,
-}
 
 #[derive(Clone)]
 pub struct DesktopHost {
@@ -77,7 +69,7 @@ pub struct DesktopHost {
     bots: PathBuf,
     model: Option<ModelAuthority>,
     interactions: Arc<Interactions>,
-    runs: Runs,
+    runs: Arc<runs::RunRegistry>,
     sessionClient: String,
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
@@ -567,19 +559,6 @@ impl DesktopHost {
     pub(crate) fn settings(&self) -> Result<Value> {
         readJson(&self.data, "settings.json")
     }
-    fn upgradeRun(weak: &AnyWeak) -> Option<Arc<Execution>> {
-        weak.upgrade()?.downcast::<Execution>().ok()
-    }
-    fn registerRun(&self, key: (PathBuf, String), exec: Arc<Execution>) {
-        let erased: Arc<dyn std::any::Any + Send + Sync> = exec;
-        self.runs.lock().insert(key, Arc::downgrade(&erased));
-    }
-    fn active(&self, workspace: &Path, file: &str) -> Option<Arc<Execution>> {
-        self.runs
-            .lock()
-            .get(&(workspace.to_owned(), file.into()))
-            .and_then(Self::upgradeRun)
-    }
     fn shared(&self) -> Result<Vec<PathBuf>, TurnError> {
         let conf = self.settings().map_err(turnError)?;
         Ok(conf["mobileLink"]["directories"]
@@ -660,57 +639,27 @@ impl DesktopHost {
     }
     #[cfg_attr(not(feature = "news"), allow(dead_code))]
     pub(crate) fn activeRunsSnapshot(&self) -> Vec<ActiveRunSnapshot> {
-        let runs = self.runs.lock();
-        let mut out = Vec::new();
-        for ((workspace, file), weak) in runs.iter() {
-            if let Some(exec) = Self::upgradeRun(weak)
-                && !exec.childFile.load(std::sync::atomic::Ordering::Acquire)
-            {
-                out.push(ActiveRunSnapshot {
-                    workspace: workspace.clone(),
-                    file: file.clone(),
-                    startedAtMs: exec.startedAtMs,
-                    isBot: exec.isBot.load(std::sync::atomic::Ordering::Acquire),
-                });
-            }
-        }
-        out
+        self.runs.snapshot()
     }
     pub(crate) fn internalClient(&self) -> &str {
         &self.sessionClient
     }
-    pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
-        self.active(home, file).is_some()
-            || self.activity.isActive(file)
+    fn hasChatActivity(&self, file: &str) -> bool {
+        self.activity.isActive(file)
             || self
                 .existingGroupRooms()
                 .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
+    }
+    pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
+        self.runs.get(home, file).is_some() || self.hasChatActivity(file)
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn hasAnyActiveRuns(&self) -> bool {
-        self.runs
-            .lock()
-            .values()
-            .any(|weak| weak.upgrade().is_some())
+        self.runs.hasActive()
     }
 
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
-        if self.activity.isActive(file)
-            || self
-                .existingGroupRooms()
-                .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
-        {
-            return true;
-        }
-        let stem = file.strip_suffix(".jsonl").unwrap_or(file);
-        let qqPrefix = format!("qq/{stem}/");
-        let deviceThread = format!("devices/{file}");
-        let runs = self.runs.lock();
-        runs.iter().any(|((ws, key), weak)| {
-            ws == home
-                && weak.upgrade().is_some()
-                && (key == file || key == &deviceThread || key.starts_with(&qqPrefix))
-        })
+        self.hasChatActivity(file) || self.runs.hasBotThreads(home, file)
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn readSessionLastModelSync(
@@ -718,7 +667,7 @@ impl DesktopHost {
         home: &Path,
         file: &str,
     ) -> Option<(Option<String>, Option<String>)> {
-        if let Some(exec) = self.active(home, file)
+        if let Some(exec) = self.runs.get(home, file)
             && let Ok(Some((work, leaf, _))) = exec.activeSnapshot()
         {
             let targetLeaf = leaf.as_deref().or_else(|| work.lastLeaf());
@@ -770,7 +719,7 @@ impl DesktopHost {
         file: &str,
         name: &str,
     ) -> Result<String, TurnError> {
-        if let Some(active) = self.active(home, file)
+        if let Some(active) = self.runs.get(home, file)
             && let Some(writer) = active.writer()
         {
             writer

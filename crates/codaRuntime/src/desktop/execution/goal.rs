@@ -8,12 +8,10 @@ use crate::goal::{
 
 struct GoalRunGuard<'a> {
     execution: &'a Execution,
-    key: (PathBuf, String),
 }
 
 impl Drop for GoalRunGuard<'_> {
     fn drop(&mut self) {
-        self.execution.host.runs.lock().remove(&self.key);
         self.execution.goalRunning.store(false, Ordering::Release);
         self.execution.pages.lock().take();
         self.execution.handles.lock().take();
@@ -449,15 +447,10 @@ impl Execution {
             .appendHost(encodeGoalRow(initialEvent, GoalActor::Owner, &initialGoal))
             .map_err(turnError)?;
         *self.directHistory.lock() = Some(Arc::new(Mutex::new(history)));
-        let key = (self.workspace.clone(), self.file.clone());
         self.goalRunning.store(true, Ordering::Release);
-        if let Some(arc) = self.own.upgrade() {
-            self.host.registerRun(key.clone(), arc);
-        }
-        let _runGuard = GoalRunGuard {
-            execution: self,
-            key,
-        };
+        // 续跑全程只登记一次。守卫逆序释放，先撤销登记，再清理目标、页面与历史。
+        let _runGuard = GoalRunGuard { execution: self };
+        let _registration = self.host.runs.register(self);
 
         output
             .emit(goalEventFrame(
