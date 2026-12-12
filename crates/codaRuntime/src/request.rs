@@ -1,6 +1,8 @@
 //! 已核验的请求来源、租约与语言上下文。设备身份和页面权限由入口适配器判定。
 #![allow(non_snake_case)]
-use std::sync::Arc;
+mod locale;
+pub(crate) use locale::Language;
+use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestSource {
@@ -51,5 +53,27 @@ impl RequestContext {
     pub fn translate(&self, text: &str) -> String {
         self.locale
             .translate(self.language.as_deref().unwrap_or_default(), text)
+    }
+}
+
+/// 核对控制连接与本次调用所在目录，包括经宿主规范化后指向同一位置的路径。
+pub(crate) fn sameDirectory(actual: Option<&str>, expected: &str) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    let cleanActual = coda_core::path::normalizeDirectoryInput(actual);
+    let cleanExpected = coda_core::path::normalizeDirectoryInput(expected);
+    if cleanActual == cleanExpected {
+        return true;
+    }
+    match (
+        coda_core::path::canonicalizePath(Path::new(&cleanActual)),
+        coda_core::path::canonicalizePath(Path::new(&cleanExpected)),
+    ) {
+        (Ok(a), Ok(b)) => {
+            coda_core::path::isSameOrWithinPath(&a, &b)
+                && coda_core::path::isSameOrWithinPath(&b, &a)
+        }
+        _ => false,
     }
 }

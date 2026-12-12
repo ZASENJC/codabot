@@ -171,7 +171,7 @@ flowchart LR
 | Bot 纯策略与权限规则 | [packages/bot](../packages/bot/readme.md)，经 [policy/](../crates/codaRuntime/src/policy/mod.rs) 在 QuickJS 中执行 |
 | 工具统一注册（原生内置工具 + 自定义 v2 插件） | [registry/tools.rs](../crates/codaRuntime/src/registry/tools.rs)、[tools.rs](../crates/codaRuntime/src/tools.rs)、[plugins/](../crates/codaRuntime/src/plugins/mod.rs)、[builtinTools/](../crates/codaRuntime/src/builtinTools/mod.rs) |
 | 调用审查、授权卡与模型选择 | [approval/](../crates/codaRuntime/src/approval/mod.rs)、[interactions.rs](../crates/codaRuntime/src/interactions.rs) |
-| 工作台页面桥接 | [interactions.rs](../crates/codaRuntime/src/interactions.rs)、[registry/control.rs](../crates/codaRuntime/src/registry/control.rs)（`PageControl`） |
+| 工作台页面桥接 | [interactions.rs](../crates/codaRuntime/src/interactions.rs)、[pageControl.rs](../crates/codaRuntime/src/pageControl.rs)（连接与命令）、[mcpServer/control.rs](../crates/codaRuntime/src/mcpServer/control.rs)（HTTP 适配）、[registry/control.rs](../crates/codaRuntime/src/registry/control.rs)（画布适配） |
 | 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[registry/mcpSource.rs](../crates/codaRuntime/src/registry/mcpSource.rs)、[harnessToolkit/](../crates/codaRuntime/src/harnessToolkit/mod.rs)（远程工具包作用域授权） |
 | 内置工具、自定义插件、节点、团队与扩展规范 | [白皮书](./developerWhitepaper.md)、[原生工具与构建去 Bun 设计](./nativeToolsAndRustBuildDesign.md)、[工具脚手架](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
 

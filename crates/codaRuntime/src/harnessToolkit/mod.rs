@@ -259,7 +259,7 @@ impl ToolSource for ToolkitMcpSource {
             };
             let value = serde_json::to_value(crate::approval::redactResult(output.result))
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            Ok(crate::registry::mcpSource::toMcpCallToolResult(value))
+            Ok(crate::mcpServer::toMcpCallToolResult(value))
         })
     }
 

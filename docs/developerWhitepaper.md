@@ -90,7 +90,7 @@
 | `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 提取 `browserProbe.js`） | 移动端系统 WebView 浏览器能力预检脚本 |
 | `packages/contracts/src/{projectManifest,nodeMenu}.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 转译 `manifest.js`、`nodeMenu.js`） | 工程清单与节点菜单内嵌校验脚本 |
 | `packages/contracts`（Zod Schemas） | `exportContracts` + `cargo-typify` → `crates/codaContracts/src/generated.rs` | 改契约必须重跑导出命令并一并提交 TS、JSON Schema 与 Rust |
-| `packages/i18n` 语言词条 | `crates/codaRuntime/src/desktop/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
+| `packages/i18n` 语言词条 | `crates/codaRuntime/src/request/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
 | `crates/codaRuntime/assets/petSprites.json` | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
 | `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | `crates/codaHost/src/{service,ffmpeg}.rs`（**手工镜像**） | **改一侧必须手工同步另一侧**，未列名动作一律拒绝 |
 

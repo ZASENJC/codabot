@@ -26,6 +26,7 @@ pub mod interactions;
 pub mod memory;
 pub mod mobile;
 pub mod model;
+pub mod pageControl;
 pub mod policy;
 pub(crate) mod pricing;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]

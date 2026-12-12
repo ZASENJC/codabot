@@ -38,6 +38,10 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `turnError.rs` 集中定义执行错误和网关、存储、内核错误的映射。`turn::TurnError`、`driver::KernelFailure`、`driver::ToolStopped` 保留原公开路径。HTTP 和事件封装仍归入口层。`interactions` 共同定义提问接口与单次回答凭据，审批只消费通过来源核对的回答。
 
+## 页面控制与 MCP
+
+`pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

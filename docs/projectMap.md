@@ -198,7 +198,7 @@ flowchart BT
 | `plugins/` | 22 | `/api/{tools,nodes,ext,plugins}/*`、`/api/desktop/plugins/install` |
 | `bot/` | 21 | `/api/bot/*`（含群聊 `/api/bot/group/*`；另有 `turn/` 的回合端点） |
 | `music/` | 14 | `/api/ai/music/*` |
-| `mcp/`、`registry/control.rs` | 10 + 3 | `/api/mcp/*`（含页面控制 `/api/mcp/control/*`） |
+| `mcp/`、`mcpServer/control.rs`、`pageControl.rs` | 10 + 3 | `/api/mcp/*`（含页面控制 `/api/mcp/control/*`） |
 | `desktop.rs` | 13 | 剪贴板、打开链接、保存文件、选目录等 |
 | `ai/`、`usage.rs` | 9 + 2 | `/api/ai/{generate,models,media/*}`、`/api/usage/{daily,activity}` |
 | `skills/` | 10 | `/api/skills/*` |
@@ -456,7 +456,7 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 | `packages/bot/data/appOperations.json` | `codaRuntime/build.rs` → `OUT_DIR/appOperations.json` |
 | `packages/contracts/src/{projectManifest,nodeMenu}.ts`、`apps/desktop/web/src/lib/browserCapabilities.ts` | `codaRuntime/build.rs` + `coda-bundler` → `OUT_DIR/{manifest,nodeMenu,browserProbe}.js` |
 | `packages/contracts` | `exportContracts.ts` → `crates/codaContracts/src/generated.rs` |
-| `packages/i18n` 词条 | `include_str!` 进 `codaRuntime/src/desktop/locale.rs` |
+| `packages/i18n` 词条 | `include_str!` 进 `codaRuntime/src/request/locale.rs` |
 | `crates/codaRuntime/assets/petSprites.json` | `include_str!` 进 `codaRuntime/src/plugins/services/companion.rs` |
 | `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | 手工镜像到 `codaHost/src/{service,ffmpeg}.rs`，改一边要同步另一边 |
 

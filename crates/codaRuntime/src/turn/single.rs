@@ -196,7 +196,7 @@ impl SingleSessions {
                         && match (ws.as_deref(), workspaceId) {
                             (None, None) => true,
                             (Some(a), Some(b)) => {
-                                crate::registry::control::sameDirectory(Some(a), b)
+                                crate::request::sameDirectory(Some(a), b)
                             }
                             _ => false,
                         }

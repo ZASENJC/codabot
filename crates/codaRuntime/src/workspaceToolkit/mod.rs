@@ -271,7 +271,7 @@ impl ToolSource for WorkspaceMcpSource {
                 caller: Some(Arc::new(caller)),
             };
             match executeWorkspaceTool(&workCtx, WorkspaceToolCatalogMode::LocalMcp, &name, &Value::Object(arguments), &cancel).await {
-                Ok(value) => Ok(crate::registry::mcpSource::toMcpCallToolResult(toolPayload(value))),
+                Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(toolPayload(value))),
                 Err(err) => Ok(errorResult(format!("{} ({})", err.message, err.code))),
             }
         })

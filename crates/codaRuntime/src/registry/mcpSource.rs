@@ -1312,7 +1312,7 @@ impl ToolSource for NativeMcpSource {
                 .executeListed(&listing, tool, arguments, context, cancel)
                 .await
             {
-                Ok(value) => Ok(toMcpCallToolResult(value)),
+                Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(value)),
                 Err(msg) => Ok(CallToolResult::error(vec![ContentBlock::text(msg)])),
             }
         })
@@ -1440,55 +1440,6 @@ fn runTeamMcpDescriptor(teams: &[Value]) -> Value {
         },
         "executionMode": "sequential"
     })
-}
-
-/// 将任意工具结果映射为 MCP `CallToolResult`。
-pub(crate) fn toMcpCallToolResult(value: Value) -> CallToolResult {
-    if let Some(obj) = value.as_object()
-        && let Some(contentArr) = obj.get("content").and_then(Value::as_array)
-    {
-        let mut blocks = Vec::with_capacity(contentArr.len());
-        for part in contentArr {
-            match part["type"].as_str() {
-                Some("text") => {
-                    blocks.push(ContentBlock::text(
-                        part["text"].as_str().unwrap_or_default(),
-                    ));
-                }
-                Some("image") => {
-                    let data = part["data"].as_str().unwrap_or_default();
-                    let mime = part["mimeType"].as_str().unwrap_or("image/png");
-                    blocks.push(ContentBlock::image(data, mime));
-                }
-                _ => {
-                    blocks.push(ContentBlock::text(part.to_string()));
-                }
-            }
-        }
-        let isError = obj.get("isError").and_then(Value::as_bool);
-        let structured = obj
-            .get("structuredContent")
-            .cloned()
-            .or_else(|| obj.get("details").map(|d| json!({ "details": d })));
-        let mut res = if isError == Some(true) {
-            CallToolResult::error(blocks)
-        } else {
-            CallToolResult::success(blocks)
-        };
-        res.structured_content = structured;
-        return res;
-    }
-    let text = match &value {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-    let structured = match &value {
-        Value::Object(_) => value,
-        other => json!({ "result": other }),
-    };
-    let mut res = CallToolResult::success(vec![ContentBlock::text(text)]);
-    res.structured_content = Some(structured);
-    res
 }
 
 /// 对外 MCP 调用已通过 Bearer 鉴权（本机外部 Agent 显式发起），构造单次 `ApprovedCall` 以满足插件/工具桥执行契约，
