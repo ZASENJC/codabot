@@ -1970,6 +1970,16 @@ export function createCcStore(remote: RemoteSession) {
         return key;
       }
       const terminalId = session.terminalId;
+      // 首次线程认领可能早于终端索引的延迟刷新。重读后仍由 validTarget 核对原绑定。
+      const syncFirstThread = async () => {
+        if (adapter !== "codex" || input.resume || !terminalId) return;
+        const current = sessionById(key);
+        const thread = terminalsById.value.get(terminalId)?.agentSessionId;
+        if (current?.terminalId === terminalId && !current.lastSessionId && thread && thread !== key) {
+          await load();
+        }
+      };
+      if (started === "idle") await syncFirstThread();
       if (started !== "idle" || !terminalId || !validTarget(key, terminalId)) {
         warnStartFailure(started === "timeout" ? `等待 ${cliName} 启动超时，请在终端里查看` : "原终端已关闭或会话已变化，消息未发送");
         input.onUnsent?.(key);
@@ -1984,6 +1994,7 @@ export function createCcStore(remote: RemoteSession) {
         input.onUnsent?.(key);
         return key;
       }
+      if (input.upload) await syncFirstThread();
       const result = await send(input.text, { sessionId: key, terminalId, uploaded });
       if (!result.ok) {
         warnStartFailure(result.message, result.code);
