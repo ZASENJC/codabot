@@ -32,6 +32,19 @@ function sameRow(a: HarnessAgentHistory, b: HarnessAgentHistory) {
     && a.messageCount === b.messageCount && Boolean(a.archived) === Boolean(b.archived);
 }
 
+// 宿主会原地改行。只复制变动的行，未变的行沿用上一份独立快照。
+function snapshotHistory(history: HarnessAgentHistory[], previous?: HarnessAgentHistory[]) {
+  if (!previous || previous.length !== history.length) return history.map(row => ({ ...toRaw(row) }));
+  let snapshot = previous;
+  for (let i = 0; i < history.length; i++) {
+    const row = toRaw(history[i]);
+    if (sameRow(previous[i], row)) continue;
+    if (snapshot === previous) snapshot = previous.slice();
+    snapshot[i] = { ...row };
+  }
+  return snapshot;
+}
+
 // 独立刷新的左栏可能已新增、移除或修改其他会话，只应用两次宿主快照间的差异。
 function applyAgentChanges(
   current: HarnessAgentHistory[] | undefined,
@@ -484,10 +497,9 @@ export function useSessionProjection(options: ProjectionOptions) {
       return;
     }
     const previous = publishedDirectory === directory ? toRaw(agentState.history) : undefined;
-    // 宿主可能原地修改历史行。保留独立快照，标题和运行状态单独变化时跳过列表合并。
-    if (previous && previous.length === history.length && previous.every((row, i) => sameRow(row, toRaw(history[i])))) return;
+    const snapshot = snapshotHistory(history, previous);
+    if (snapshot === previous) return;
     const project = projectHistory(directory);
-    const snapshot = history.map(row => ({ ...toRaw(row) }));
     agentState.history = snapshot;
     publishedDirectory = directory;
     const current = sessionsByDirectory[directory];
