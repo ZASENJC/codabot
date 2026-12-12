@@ -10,6 +10,7 @@ pub(crate) mod inputs;
 mod locale;
 pub(crate) use locale::Language;
 mod mcpRun;
+pub(crate) mod operations;
 pub mod memory;
 pub(crate) mod model;
 #[cfg(feature = "bot")]
@@ -46,7 +47,7 @@ use std::{
 };
 use uuid::Uuid;
 
-// `runs`、`dispatch` 与 `OperationRouter` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch / ControlRoutes` 的具体类型环，
+// `runs` 与 `dispatch` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch` 的具体类型环，
 // 避免 rustc 在检查含 `&DesktopHost` 的 `async fn` 时于多路自反图上反复展开 `Send`/`Sync` 自动 trait 证明。
 type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
 type Runs = Arc<Mutex<HashMap<(PathBuf, String), AnyWeak>>>;
@@ -60,27 +61,7 @@ pub(crate) struct ActiveRunSnapshot {
     pub isBot: bool,
 }
 
-#[derive(Clone)]
-pub(crate) struct OperationRouter {
-    routes: AnyWeak,
-    shutdown: crate::turn::shutdown::Shutdown,
-}
-
-/// 仅在本次调用期间持有路由与准入守卫，不放入工具目录和后台回调。
-pub(crate) struct ActiveRoutes {
-    pub(crate) routes: Arc<crate::routes::ControlRoutes>,
-    _entry: tokio::sync::OwnedRwLockReadGuard<()>,
-}
-
-impl OperationRouter {
-    pub(crate) fn enter(&self) -> Result<ActiveRoutes, TurnError> {
-        let entry = self.shutdown.enter()?;
-        let routes = self.routes.upgrade()
-            .and_then(|value| value.downcast::<crate::routes::ControlRoutes>().ok())
-            .ok_or_else(crate::turn::shutdown::Shutdown::error)?;
-        Ok(ActiveRoutes { routes, _entry: entry })
-    }
-}
+pub(crate) use operations::OperationRouter;
 
 #[derive(Clone)]
 pub struct DesktopHost {
@@ -104,7 +85,7 @@ pub struct DesktopHost {
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     rooms: Weak<reads::RoomSlot>,
     // 未装配、显式无控制面（routes）和已装配三个状态，弱引用失效不能按未启用处理。
-    operationRouter: Arc<std::sync::OnceLock<Option<OperationRouter>>>,
+    operations: Arc<std::sync::OnceLock<Option<operations::Bindings>>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
     vaultProfile: Arc<std::sync::OnceLock<String>>,
@@ -173,37 +154,6 @@ impl DesktopHost {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
-    }
-
-    /// 桌面和移动端装配根持有强引用，宿主与工具目录仅保存弱句柄。
-    pub fn setOperationRouter(&self, control: Arc<crate::routes::ControlRoutes>) {
-        let Some(dispatch) = self.dispatch() else {
-            return;
-        };
-        let erased: Arc<dyn std::any::Any + Send + Sync> = control;
-        let _ = self.operationRouter.set(Some(OperationRouter {
-            routes: Arc::downgrade(&erased),
-            shutdown: dispatch.turns().shutdown.clone(),
-        }));
-    }
-
-    pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {
-        self.operationRouter.get()?.clone()
-    }
-
-    pub(crate) fn activeRoutes(&self) -> Result<ActiveRoutes, TurnError> {
-        self.operationRouter.get().and_then(Option::as_ref)
-            .ok_or_else(|| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "应用操作路由尚未就绪"))?
-            .enter()
-    }
-
-    /// 只有在线的路由才能确认未启用或无绑定；停服时不能按无待审项放行。
-    #[cfg(feature = "harness")]
-    pub(crate) fn harnessHubForGate(&self) -> Result<Option<Arc<coda_harness::remote::RemoteHub>>, TurnError> {
-        if matches!(self.operationRouter.get(), Some(None)) {
-            return Ok(None);
-        }
-        Ok(self.activeRoutes()?.routes.control().harnessHubForGate())
     }
 
     pub fn activity(&self) -> &Arc<crate::activity::ActivityRegistry> {
@@ -541,7 +491,7 @@ pub fn routes(
         None,
         None,
     )?;
-    let _ = host.operationRouter.set(None);
+    let _ = host.operations.set(None);
     Ok(dispatch)
 }
 
@@ -584,7 +534,7 @@ pub fn routesWithRegistry(
         activity: crate::activity::ActivityRegistry::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         rooms: Arc::downgrade(&rooms),
-        operationRouter: Arc::new(std::sync::OnceLock::new()),
+        operations: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
         vaultProfile: Arc::new(std::sync::OnceLock::new()),

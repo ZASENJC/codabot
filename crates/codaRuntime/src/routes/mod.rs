@@ -24,6 +24,7 @@ mod lease;
 pub mod mobileLink;
 pub(crate) mod music;
 pub(crate) mod ocr;
+mod operations;
 mod providers;
 mod relay;
 mod shell;
@@ -564,11 +565,7 @@ impl Control {
     #[cfg(feature = "harness")]
     fn toolkitPort(&self) -> impl Fn() -> Option<u16> + Send + Sync + 'static {
         let host = Arc::downgrade(&self.desktopHost);
-        move || {
-            let active = host.upgrade()?.activeRoutes().ok()?;
-            let port = active.routes.control().remoteClient()?.localGatewayPort();
-            (port != 0).then_some(port)
-        }
+        move || host.upgrade()?.activeToolkit().ok()?.target.port()
     }
 
     #[cfg(feature = "harness")]
@@ -578,7 +575,7 @@ impl Control {
                 let host = Arc::downgrade(&self.desktopHost);
                 crate::harnessToolkit::Toolkit::new(
                     self.data.clone(),
-                    move || Some(host.upgrade()?.activeRoutes().ok()?.routes.control().harnessHub()),
+                    move || Some(host.upgrade()?.activeToolkit().ok()?.target.hub()),
                     self.toolkitPort(),
                 )
             })
@@ -593,7 +590,7 @@ impl Control {
                 let owner = host.clone();
                 let data = self.data.clone();
                 crate::browserToolkit::BrowserToolkit::new(
-                    move || host.upgrade()?.activeRoutes().ok()?.routes.control().browserBridge(),
+                    move || host.upgrade()?.activeToolkit().ok()?.target.browser(),
                     move || owner.upgrade().is_some_and(|host| !host.isMobile())
                         && crate::builtinTools::isEnabled(&data, "browser"),
                     self.toolkitPort(),

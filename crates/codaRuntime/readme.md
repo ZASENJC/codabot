@@ -102,6 +102,10 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 画布操作声明归 `builtinTools/canvas.rs`。媒体描述符、权限裁剪和动作映射归 `builtinTools/mediaGeneration/operations.rs`。注册表复用它们并保留原有媒体导出及后备执行器。
 
+## 进程内应用操作
+
+`desktop/operations.rs` 按应用、远端团队与工具包分开定义能力。`routes/operations.rs` 实现并绑定三类弱句柄。调用前统一核对停服状态，应用请求仍经 `ControlRoutes::handleVerified`，远端网络等待只持有本次任务配置。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

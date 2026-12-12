@@ -115,20 +115,9 @@ impl DelegationHost for Children {
         let prompt = task["task"].as_str().context("缺少远端团队任务")?;
         let taskId = task.get("taskId").and_then(Value::as_str);
         let contextId = task.get("contextId").and_then(Value::as_str);
-        let (settings, vaultProfile) = {
-            let active = self.exec.host.activeRoutes()?;
-            let control = active.routes.control();
-            (control.settings().clone(), control.vaultProfile().to_owned())
-        };
-        crate::routes::teams::runRemoteTeam(
-            &settings,
-            &vaultProfile,
-            name,
-            prompt,
-            taskId,
-            contextId,
-            cancel,
-        )
-        .await
+        let call = self.exec.host.activeTeam()?.target.prepare(
+            name, prompt, taskId, contextId, cancel,
+        );
+        call.await
     }
 }
