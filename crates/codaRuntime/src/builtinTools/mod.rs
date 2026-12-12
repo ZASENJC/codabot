@@ -69,9 +69,10 @@ use crate::{
     interactions::{CommittedAnswer, PageInteractions},
     plugins::{
         CallKind, PluginRuntime, PluginServices, TrustedContext, WorkspaceAccess,
-        installer::{matchesBundledHash, sha256Hex, writeAtomicFile},
+        installer::{matchesBundledHash, sha256Hex},
         openPluginKv, validId,
     },
+    privateFile::writeAtomicFile,
 };
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;

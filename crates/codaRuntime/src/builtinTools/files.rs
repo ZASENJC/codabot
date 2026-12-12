@@ -13,7 +13,8 @@ use super::{
 use crate::{
     driver::toolResult,
     files::{FilePolicy, ImageOptions, WorkspaceMode},
-    plugins::installer::{matchesBundledHash, sha256Hex, writeAtomicFile},
+    plugins::installer::{matchesBundledHash, sha256Hex},
+    privateFile::writeAtomicFile,
 };
 use coda_contracts::HostFailure;
 use coda_core::origin::resolvePublicAddresses;

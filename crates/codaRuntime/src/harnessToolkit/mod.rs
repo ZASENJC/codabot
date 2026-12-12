@@ -101,7 +101,7 @@ impl Toolkit {
         }
         let info = json!({ "pid": std::process::id(), "url": format!("http://127.0.0.1:{port}/mcp"), "token": "" });
         if let Ok(bytes) = serde_json::to_vec(&info) {
-            let _ = crate::plugins::installer::writeAtomicFile(&self.runtimePath(), &bytes);
+            let _ = crate::privateFile::writeAtomicFile(&self.runtimePath(), &bytes);
         }
     }
 

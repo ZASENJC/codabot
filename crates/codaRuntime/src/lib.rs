@@ -29,6 +29,7 @@ pub mod model;
 pub mod pageControl;
 pub mod policy;
 pub(crate) mod pricing;
+pub(crate) mod privateFile;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
 pub(crate) mod productState;
 pub mod profile;

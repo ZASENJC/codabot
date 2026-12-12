@@ -221,7 +221,7 @@
 首轮验收的 7 个缺陷均已修复，修复只经 Linux 编译与静态检查（缺陷 #5 的 Windows 代码另做了 `x86_64-pc-windows-msvc` 交叉 `cargo check` / `clippy`），复验通过后把 §11 对应项改为复验结论：
 
 - **#4（高危，项 3）**：外部来源调用 `vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsExec` 曾绕过主人卡；现由执行器补弹（§7）。
-- **#5（中高，项 12）**：Windows 非用户目录安装下授权文件与运行信息文件曾被其他本机用户可读；现由 `plugins/installer.rs` 的 `writeAtomicFile` 设受保护 DACL（§5.1，卷不支持 ACL 时照常写入）。
+- **#5（中高，项 12）**：Windows 非用户目录安装下授权文件与运行信息文件曾被其他本机用户可读；现由 [私有文件写入模块](../crates/codaRuntime/src/privateFile.rs) 的 `writeAtomicFile` 设受保护 DACL（§5.1，卷不支持 ACL 时照常写入）。
 - **#1（中，项 1）**：关闭 `remoteToolkit` 曾断开已打开的 `agy` 会话；现只在 `agyPath` / `sandbox` / `fullAccess` 变化时重启进程（§6）。
 - **#2（中，项 2）**：`agy` 意外退出曾不吊销授权、不交还接管（§3.2）。
 - **#3（低中，项 3）**：待批超过 20 张时错误码曾丢失；现由 `RemoteCaller::askOwner` 直达收件箱，`TOO_MANY_APPROVALS`（429）与 `OWNER_UNAVAILABLE`（503）原样返回（§4）。

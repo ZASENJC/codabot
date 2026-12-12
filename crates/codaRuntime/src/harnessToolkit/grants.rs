@@ -255,7 +255,7 @@ impl GrantBook {
             .collect();
         grants.sort_by_key(|g| g.createdAt);
         let bytes = serde_json::to_vec_pretty(&StoreFile { version: 1, grants }).map_err(std::io::Error::other)?;
-        crate::plugins::installer::writeAtomicFile(&self.storePath(), &bytes)
+        crate::privateFile::writeAtomicFile(&self.storePath(), &bytes)
     }
 
     fn insert(&self, kind: GrantKind, name: String, subsets: Vec<Subset>, hosts: Option<Vec<String>>, localRoot: PathBuf) -> Option<(Arc<Grant>, Zeroizing<String>)> {

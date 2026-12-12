@@ -319,7 +319,7 @@ fn load(data: &Path) -> Result<State> {
 
 fn save(data: &Path, state: &State) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(state)?;
-    crate::plugins::installer::writeAtomicFile(&statePath(data), &bytes)
+    crate::privateFile::writeAtomicFile(&statePath(data), &bytes)
         .context("无法保存权限连接器数据")
 }
 

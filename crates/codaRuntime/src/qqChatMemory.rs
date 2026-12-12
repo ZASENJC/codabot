@@ -282,7 +282,7 @@ pub fn readMeta(dir: &Path) -> Option<ChatMeta> {
 
 fn writeMeta(dir: &Path, meta: &ChatMeta) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(meta)?;
-    crate::plugins::installer::writeAtomicFile(&dir.join(metaRel), &bytes)
+    crate::privateFile::writeAtomicFile(&dir.join(metaRel), &bytes)
         .context("无法写入 QQ 会话记忆信息")
 }
 

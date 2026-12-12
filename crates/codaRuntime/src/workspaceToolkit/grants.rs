@@ -219,7 +219,7 @@ impl GrantBook {
         grants.sort_by_key(|g| g.createdAt);
         let bytes = serde_json::to_vec_pretty(&StoreFile { version: 1, grants }).map_err(std::io::Error::other)?;
         std::fs::create_dir_all(&self.dir)?;
-        crate::plugins::installer::writeAtomicFile(&self.storePath(), &bytes)
+        crate::privateFile::writeAtomicFile(&self.storePath(), &bytes)
     }
 
     fn insert(
