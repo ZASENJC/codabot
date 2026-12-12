@@ -104,7 +104,7 @@ fn quietLocally(term: &Terminal) -> bool {
     let agent = term.agentView();
     match agent.adapter {
         Adapter::Generic => true,
-        // Codex 的后台终端在页脚上还认不出来（TV6 之前）：不自动结束
+        // Codex 的后台终端无法从页脚可靠判定，不自动结束
         Adapter::Codex => false,
         adapter => {
             agent.state == AgentState::Idle

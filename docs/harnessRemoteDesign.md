@@ -374,7 +374,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | 适配器 | 启动 | 状态判定 | 会话记录 |
 | --- | --- | --- | --- |
 | `claudeCode` | 侧边栏「新建 Claude Code 终端」以 `claude --session-id <uuid>` 启动，其余沿用用户默认（不加 `--dangerously-skip-permissions`） | 空闲：输入框（屏幕最后两条 `─` 分隔线之间）可见且底栏无「esc to interrupt」；忙碌：输入框上方 4 行或下方出现「esc to interrupt」（窄终端里底栏被截成 `esc to inter…` 时按 ≥5 字的前缀认），或输入框上方 12 行内有 spinner 行（行首 `·✢✳✶✻✽*` 之一 + 空格 + 不含括号与 `·` 的动词 + `…`，如 `✶ Spelunking… (3s · thinking)`；完成后的 `✻ Crunched for 12s` 没有 `…` 不算）；对话框按底部选项行匹配 | `~/.claude/projects/*/<sid>.jsonl`，经 `exec` 通道从偏移量增量读取 |
-| `codex` | 侧边栏「新建 Codex 终端」启动 `codex` | 同类屏幕特征，模式串单独维护 | `~/.codex/sessions/**/rollout-*.jsonl`，取启动时间之后创建、开头记录的 `cwd` 与终端工作目录一致的最新文件 |
+| `codex` | 侧边栏或中栏草稿启动 `codex`，续接用 `codex resume` | 同类屏幕特征，模式串单独维护 | 按终端状态栏线程号、实际进程打开的 rollout 或已知续接标识定位，见[远程 Codex](./harnessTermViewDesign.md#67-远程-codex) |
 | `agy` | 侧边栏「新建 Antigravity 终端」启动 `agy` | 输入框提示符 `>`（含各模式占位符及窄终端 `...` 截断）；忙碌：页脚出现「esc to cancel」；对话框按底部选项行匹配（信任工作区、登录方式、命令权限菜单、`/resume` 会话列表），另识别带左侧竖线与 `ctrl+k approve · alt+j manage` 快捷键条的内联权限横幅（输入框上方、状态槽内或占屏均兼容） | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（优先按该进程 `log/cli-*.log` 定位最新会话 UUID，绝不读取认证凭据文件；不带 `cwd`，工作树回退 tmux 窗格/起始目录） |
 | `generic` | 任意 shell 或程序 | 仅 `change` / `text` | 无 |
 

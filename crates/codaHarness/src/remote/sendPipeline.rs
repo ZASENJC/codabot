@@ -316,7 +316,33 @@ impl RemoteHub {
         if term.status() == super::api::TerminalStatus::Ended {
             return Err(endedError());
         }
-        let (lease, tookControl) = term.humanLease();
+        let adapter = term.agentView().adapter;
+        let owner = self.ccSessionOfTerminal(terminalId);
+        if adapter == Adapter::Generic || owner.as_ref().is_some_and(|s| s.adapter != adapter) {
+            return Err(RemoteError::conflict("AGENT_BUSY", "终端中的程序已切换，请重新接入会话"));
+        }
+        let codexThread = if adapter == Adapter::Codex || req.expectedSessionId.is_some() {
+            let Some(session) = owner.filter(|s| Some(&s.sessionId) == req.expectedSessionId.as_ref() && s.adapter == Adapter::Codex) else {
+                return Err(RemoteError::conflict("AGENT_BUSY", "终端会话已切换，请核对后重发"));
+            };
+            // 全新线程在输入框就绪后才显示 UUID。仅在本地索引仍是占位号时短暂等待首帧。
+            if session.lastSessionId.is_none() && session.hasHistory == Some(false) && term.agentSession().is_none() {
+                let mut frames = term.frameWatch();
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    while super::tracker::codexScreenId(&term).is_none() && term.agentSession().is_none() {
+                        if frames.changed().await.is_err() { break; }
+                    }
+                }).await;
+            }
+            let actual = super::tracker::codexScreenId(&term).or_else(|| term.agentSession());
+            let expected = session.lastSessionId.or_else(|| (session.hasHistory != Some(false)).then_some(session.sessionId));
+            if expected.is_some() && actual.is_some() && expected != actual {
+                return Err(RemoteError::conflict("AGENT_BUSY", "Codex 正在切换线程，请核对后重发"));
+            }
+            Some(expected.or(actual).ok_or_else(|| RemoteError::conflict("AGENT_BUSY", "等待 Codex 线程号，请在右栏确认终端状态"))?)
+        } else { None };
+        let (mut lease, tookControl) = term.humanLease();
+        lease.codexThread = codexThread;
         let grant = SendGrant { borrowed: false, dialogApproved: req.dialogFingerprint.clone() };
         let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: true };
         term.leaveScrollbackAsHarness(&lease).await?;
@@ -573,6 +599,16 @@ impl Flow<'_> {
     async fn write(&self, bytes: &[u8]) -> Result<(), RemoteError> {
         if bytes.is_empty() {
             return Ok(());
+        }
+        if self.human && self.adapter() == Adapter::Generic {
+            return Err(RemoteError::conflict("AGENT_BUSY", "终端已返回 Shell，输入已停止"));
+        }
+        // 状态栏不可见时不使用旧索引猜测，逐次核对实际持有记录的进程。
+        if let Some(expected) = self.lease.codexThread.as_deref()
+            && super::tracker::codexScreenId(self.term).is_none()
+            && super::tracker::codexProcessThread(self.hub, self.term).await.as_deref() != Some(expected)
+        {
+            return Err(RemoteError::conflict("AGENT_BUSY", "无法确认 Codex 当前线程，请在右栏终端继续操作"));
         }
         self.term.writeAsHarness(self.lease, bytes).await
     }
@@ -1102,6 +1138,9 @@ impl Flow<'_> {
     /// 重按回车只在消息仍留在输入框、且没有对话框时进行（回车绝不能落在对话框上）。
     fn canRepress(&self) -> bool {
         let obs = freshObs(self.term);
+        if self.adapter() == Adapter::Codex && obs.view.state != AgentState::Idle {
+            return false;
+        }
         obs.dialog.is_none() && obs.prompt.is_some_and(|p| !p.empty)
     }
 

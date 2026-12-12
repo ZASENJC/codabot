@@ -199,6 +199,16 @@
               </button>
             </div>
           </div>
+          <button
+            v-if="chatTerminal"
+            type="button"
+            class="barButton"
+            :disabled="attachingChat"
+            :title="`在中栏打开 ${agentName(chatTerminal)} 会话`"
+            :aria-label="`在中栏打开 ${agentName(chatTerminal)} 会话`"
+            @click="attachChat(chatTerminal)">
+            <icon-message :size="16" aria-hidden="true" />
+          </button>
           <div ref="menuRef" class="newMenu">
             <button
               type="button"
@@ -302,8 +312,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX, IconZoomIn, IconZoomOut, IconZoomReset } from "@tabler/icons-vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconMessage, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX, IconZoomIn, IconZoomOut, IconZoomReset } from "@tabler/icons-vue";
 import { resetTerminalFont, terminalFontDefault, terminalFontSize, zoomTerminalFont } from "./terminalFont";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
@@ -321,7 +331,7 @@ import persistenceDialog from "./persistenceDialog.vue";
 import { isLoopback } from "./ports/portMemory";
 import portPanel from "./ports/portPanel.vue";
 import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
-import { useRemoteSession, type RemotePanelView } from "./remoteSession";
+import { openTerminalChatKey, useRemoteSession, type RemotePanelView } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
 import { agentBadge, agentName } from "./agentBadge";
@@ -350,6 +360,22 @@ const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, p
 const filesOpened = ref(props.view === "files");
 watch(() => props.view, view => { if (view === "files") filesOpened.value = true; });
 const session = useRemoteSession();
+const openTerminalChat = inject(openTerminalChatKey, undefined);
+const attachingChat = ref(false);
+const chatTerminal = computed(() => {
+  const term = session.activeTerminal.value;
+  return openTerminalChat && term?.status === "running" && term.agent.adapter !== "generic" ? term : undefined;
+});
+
+async function attachChat(term: HarnessRemoteTerminal) {
+  if (attachingChat.value || !openTerminalChat) return;
+  attachingChat.value = true;
+  try {
+    await openTerminalChat(term.terminalId);
+  } finally {
+    attachingChat.value = false;
+  }
+}
 
 const connector = useConnectFlow(session);
 const syncStore = useSyncStore();

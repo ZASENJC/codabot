@@ -48,7 +48,8 @@ export function useSessionTerminals(actions: TerminalActions) {
       toast.warning("这个会话的终端已经结束");
       return;
     }
-    const cliName = sessionAdapter(session) === "agy" ? "Antigravity" : "Claude Code";
+    const adapter = sessionAdapter(session);
+    const cliName = adapter === "codex" ? "Codex" : adapter === "agy" ? "Antigravity" : "Claude Code";
     const working = terminal.agent.state === "working";
     const message = `${working ? `${cliName} 正在工作中，结束会中断当前回合。` : ""}结束后远端终端里的 ${cliName} 会退出，左栏照常保留这个会话，之后可用「打开终端」在原目录续接。`;
     try {

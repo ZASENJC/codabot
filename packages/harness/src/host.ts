@@ -104,7 +104,7 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，本机外部内核为 `"acp:agy"`、`"acp:dsh"` 或 `"acp:codex"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
+  /** 所属内核标识；缺省为 `codacli`，本机外部内核为 `"acp:agy"`、`"acp:dsh"` 或 `"acp:codex"`，远程 TUI 会话为 `"tui:claudeCode"`、`"tui:agy"` 或 `"tui:codex"`。 */
   kernel?: HarnessKernelId;
   /** 远程 TUI 会话是否在线已连接（所属主机已连接且远端终端处于运行态）。 */
   remoteConnected?: boolean;

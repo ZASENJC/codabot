@@ -6,7 +6,7 @@
 
 用户在同一工程中可以从 Harness 顶栏新建 Codex 草稿，选用自己的 Codex 环境或已在 Coda 中配置的模型。用户切回历史会话时，应能看到原来的消息、工具结果和待处理请求。项目多、对话长时，打开列表的开销不应跟随全部工程的消息和附件总量增长。
 
-本期交付桌面 Harness 的本机 Codex 入口，同时优化已接入的本机 Antigravity 和远程 Claude Code、Antigravity。远程 Codex 终端视图（TV6）、本机 Claude Code 新内核、线上 Web 和移动端入口均不在本期范围。产品归属见[产品系列设计](./productFamily.md)，现有 ACP 规则见[外部内核接入设计](./harnessAcpDesign.md)，远程交互见[终端会话视图](./harnessTermViewDesign.md)。
+本期交付桌面 Harness 的本机 Codex 入口，同时优化已接入的本机 Antigravity 和远程 Claude Code、Antigravity。远程 Codex 会话（`tui:codex`）复用[远程终端会话视图](./harnessTermViewDesign.md#67-远程-codex)，与本机线程隔离。本机 Claude Code 新内核、线上 Web 和移动端入口均不在本期范围。产品归属见[产品系列设计](./productFamily.md)，现有 ACP 规则见[外部内核接入设计](./harnessAcpDesign.md)，远程交互见[终端会话视图](./harnessTermViewDesign.md)。
 
 ## 2. 入口、进程与数据
 
@@ -51,6 +51,7 @@ Harness 通过 [Codex App Server](https://developers.openai.com/codex/app-server
 
 - `/model`、`/permissions`、`/status`、`/fork` 与 `/plan` 复用当前模型、权限、用量、分叉与协作模式控件。需要参数的操作单独在输入框上方展开，关闭后仍在原会话。
 - `POST /api/harness/acp/sessions/:sessionId/codex?vendor=codex` 由 Rust 按 `CodexAction` 分派，从已打开的会话取得工程和通道。没有本机终端启动、终端字节输入输出或任意 RPC 接口。
+- 远程会话由 SSH 侧边栏和中栏 `tui:codex` 协同，不使用本机账号、配置或模型桥。切换位置只会切换要使用的会话，不迁移历史。
 
 ## 3. 代码与契约边界
 

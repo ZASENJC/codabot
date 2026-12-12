@@ -48,7 +48,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ switchLocation: [] }>();
 const logos = { coda: "/logoMark.svg", agy: antigravityLogo, dsh: deepseekLogo, codex: codexLogo, claudeCode: claudeCodeLogo };
 const logo = computed(() => logos[props.kernel]);
-const switchable = computed(() => props.kernel === "agy");
+const switchable = computed(() => props.kernel === "agy" || props.kernel === "codex");
 const project = computed(() => props.directory?.split(/[\\/]/).filter(Boolean).pop() || props.directory);
 </script>
 

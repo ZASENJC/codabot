@@ -150,7 +150,7 @@ pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEnt
 }
 
 pub(super) fn sessionIdOf(path: &str) -> String {
-    if let Some(id) = transcript::agySessionIdOf(path) {
+    if let Some(id) = transcript::agySessionIdOf(path).or_else(|| transcript::codexSessionIdOf(path)) {
         return id.to_owned();
     }
     path.rsplit('/').next().and_then(|name| name.strip_suffix(".jsonl")).unwrap_or_default().to_owned()
@@ -199,6 +199,7 @@ impl RemoteHub {
     pub(super) async fn locateIndexedTranscript(&self, adapter: Adapter, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
         match adapter {
             Adapter::ClaudeCode => transcript::locateClaudeBySessionHint(self, hostId, id, cwd).await.filter(|tr| safePath(&tr.path)),
+            Adapter::Codex => transcript::locateCodexBySession(self, hostId, id, cwd).await.filter(|tr| safePath(&tr.path)),
             Adapter::Agy => transcript::locateAgyBySessionId(self, hostId, id).await.filter(|tr| safePath(&tr.path)),
             _ => None,
         }
@@ -219,8 +220,8 @@ impl RemoteHub {
         if !transcript::validSessionId(sessionId) {
             return Err(RemoteError::bad("会话标识无效"));
         }
-        if !matches!(lookup.adapter, Adapter::ClaudeCode | Adapter::Agy) {
-            return Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity"));
+        if !matches!(lookup.adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex) {
+            return Err(RemoteError::bad("中栏历史会话只支持 Claude Code、Codex 与 Antigravity"));
         }
         let cwd = match lookup.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             Some(c) if super::ccSessions::validCwd(c) => Some(c.to_owned()),
@@ -423,6 +424,9 @@ impl RemoteHub {
                     {
                         meta.title = Some(preview);
                     }
+                }
+                Format::Codex if meta.title.is_none() && scan.end == 0 => {
+                    meta.title = super::transcriptView::provisionalUserTitle(&entries);
                 }
                 Format::Claude if meta.title.is_none() => {
                     meta.title = transcript::readClaudeTitle(self, hostId, &path).await;

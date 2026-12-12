@@ -10,7 +10,7 @@ export const harnessAcpApiBase = "/api/harness/acp";
 export type AcpVendor = "agy" | "dsh" | "codex";
 
 /** 中栏内核：内置 Coda、本机外部内核（`agy` / `dsh` / `codex`，内核标识为 `acp:<供应商>`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "acp:codex" | "tui:claudeCode" | "tui:agy";
+export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "acp:codex" | "tui:claudeCode" | "tui:agy" | "tui:codex";
 
 /** 供应商能力：中栏据此显示或隐藏部件（回放、回合中追加输入、模式菜单、计划、提问表单、分叉、额度、认证）。 */
 export type AcpVendorFeatures = {

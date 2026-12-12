@@ -50,15 +50,16 @@ pub(crate) fn safePath(path: &str) -> bool {
     if !path.starts_with('/') || path.contains("/../") || path.chars().any(char::is_control) {
         return false;
     }
-    (path.contains("/projects/") && path.ends_with(".jsonl"))
+    transcript::codexSessionIdOf(path).is_some()
+        || (path.contains("/projects/") && path.ends_with(".jsonl"))
         || (path.contains("/.gemini/antigravity-cli/brain/") && path.ends_with("/.system_generated/logs/transcript.jsonl"))
 }
 
-/// 中栏可读的会话记录：Claude Code 或 Antigravity（`agy`）格式、路径位于允许的目录内。
+/// 中栏只读各 CLI 受管目录内的会话记录，Codex 还要核对日期目录和 rollout 文件名。
 pub(crate) async fn conversationRef(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
     tracker::transcriptFor(hub, term)
         .await
-        .filter(|tr| matches!(tr.format, Format::Claude | Format::Agy) && safePath(&tr.path))
+        .filter(|tr| safePath(&tr.path) && (tr.format != Format::Codex || transcript::codexSessionIdOf(&tr.path).is_some()))
 }
 
 struct CachedConv {
@@ -479,6 +480,11 @@ impl Follow<'_> {
                     Next::Tick
                 }
             };
+            if self.tr.format == Format::Codex &&
+                (self.term.agentView().adapter != Adapter::Codex ||
+                self.term.agentSession().as_deref() != transcript::codexSessionIdOf(&self.tr.path)) {
+                return;
+            }
             match next {
                 Next::Stdout(bytes) => {
                     self.buf.extend_from_slice(&bytes);
@@ -552,6 +558,10 @@ impl Follow<'_> {
                     self.needRelocate = false;
                     lastRelocate = Instant::now();
                     if let Some(found) = self.relocate().await {
+                        let _guard = self.term.ctx().locateLock.lock().await;
+                        if found.format == Format::Codex && tracker::codexScreenId(self.term).is_some_and(|id| transcript::codexSessionIdOf(&found.path) != Some(&id)) {
+                            return;
+                        }
                         tracker::adoptTranscript(self.hub, self.term, Some(found));
                         self.term.resetSessionTitle();
                         return;
@@ -604,7 +614,7 @@ impl Follow<'_> {
                     self.claudeTitleDue = None;
                 }
                 self.term.setSessionTitle(title);
-            } else if self.tr.format == Format::Claude
+            } else if matches!(self.tr.format, Format::Claude | Format::Codex)
                 && self.claudeAuthTitle.is_none()
                 && self.claudeProvisionalTitle.is_none()
                 && let Some(fallback) = provisionalUserTitle(&entries)
@@ -699,10 +709,14 @@ impl Follow<'_> {
     /// 按进程登记的会话核对是否换了文件（`/clear`、`/resume`、`/new`）；换了返回新文件。
     async fn relocate(&mut self) -> Option<TranscriptRef> {
         let adapter = self.term.agentView().adapter;
-        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex) {
             return None;
         }
         let hostId = self.term.hostId();
+        if adapter == Adapter::Codex && tracker::codexScreenId(self.term).is_some() {
+            // 跟踪器按状态栏线程号即时切换，无须再按 PID 轮询。
+            return None;
+        }
         if self.pid.is_none() {
             let snap = procTree::snapshot(self.hub, self.term).await.ok()?;
             let (found, proc) = snap.findAgent()?;
@@ -724,6 +738,11 @@ impl Follow<'_> {
                 let view = self.term.view();
                 let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
                 transcript::locateClaudeBySessionHint(self.hub, hostId, &sid, cwd).await.filter(|found| safePath(&found.path))
+            }
+            Adapter::Codex => {
+                let found = transcript::codexOfPid(self.hub,hostId,self.pid?).await;
+                if found.is_none() { self.pid = None; }
+                found.filter(|tr| tr.path != self.tr.path && safePath(&tr.path))
             }
             Adapter::Agy => {
                 let Some(sid) = transcript::agySessionOfPid(self.hub, hostId, self.pid?).await else {

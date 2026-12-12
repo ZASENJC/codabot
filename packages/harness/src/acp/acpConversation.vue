@@ -9,7 +9,7 @@
         :directory="needsSetup ? undefined : directory"
         :version="status?.binaryVersion || status?.agyVersion"
         :tier="needsSetup ? undefined : activeTierName"
-        @switchLocation="emit('switchToRemoteAgy')">
+        @switchLocation="switchRemote">
         <div v-if="store.loadingStatus.value && !status" class="acpProgress" role="status">
           <component :is="spinnerIcon" :size="16" />
           正在检测…
@@ -958,6 +958,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   switchToCoda: [];
   switchToRemoteAgy: [];
+  switchToRemoteCodex: [];
   sessionCreated: [sessionId: string];
   openFile: [path: string];
   /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
@@ -1034,6 +1035,10 @@ const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
 // 供应商（agy / dsh / codex）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
 const isDsh = computed(() => props.store.vendor === "dsh");
+function switchRemote() {
+  if (isCodex.value) emit("switchToRemoteCodex");
+  else emit("switchToRemoteAgy");
+}
 const isCodex = computed(() => props.store.vendor === "codex");
 const isGroupedModels = computed(() => isDsh.value || isCodex.value);
 const isPresetPermissions = computed(() => isDsh.value || isCodex.value);

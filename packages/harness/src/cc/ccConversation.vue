@@ -8,7 +8,7 @@
         :name="brandName"
         remote
         :localTitle="isAgy && !localAgyAvailable ? '配置本机 Antigravity' : `切换到本机 ${brandName}`"
-        @switchLocation="emit('switchToLocalAgy')">
+        @switchLocation="isCodex ? emit('switchToLocalCodex') : emit('switchToLocalAgy')">
         <div v-if="!remote.hosts.value.length" class="ccDraftEmpty">
           <actionButton variant="ink" size="medium" @click="emit('openRemote')">
             <icon-plus :size="16" aria-hidden="true" />
@@ -287,7 +287,14 @@
                     </template>
                   </dropdownMenu>
 
-                  <div class="ccModelSlot">
+                  <div v-if="isCodex" class="ccModelSlot">
+                    <button type="button" class="ccModelTrigger" :disabled="!session || ended"
+                      title="在远程终端使用 /model 选择模型和思考强度" @click="openTerminal">
+                      <img :src="codexLogo" alt="" class="ccModelIcon ccModelLogo" />
+                      <span class="ccModelName">{{ [liveModelRaw || "Codex", conv?.live?.effort || meta.effort].filter(Boolean).join(" · ") }}</span>
+                    </button>
+                  </div>
+                  <div v-else class="ccModelSlot">
                     <popoverPanel
                       v-model:visible="modelPopOpen"
                       trigger="click"
@@ -335,7 +342,7 @@
 
                 <!-- 右侧：思考强度（Coda 同款滑块，仅显示当前模型支持的档位；不支持时隐藏）、上下文用量、权限模式 -->
                 <thinkingSlider
-                  v-if="thinkingSlider && effortLevels.length"
+                  v-if="!isCodex && thinkingSlider && effortLevels.length"
                   :modelValue="effortValue"
                   :levels="effortLevels"
                   :allowDefault="effortAllowDefault"
@@ -346,7 +353,7 @@
                   {{ formatTokens(meta.contextTokens) }}
                 </span>
                 <popoverPanel
-                  v-if="session && !ended && currentMode"
+                  v-if="!isCodex && session && !ended && currentMode"
                   v-model:visible="modePopOpen"
                   trigger="click"
                   placement="top-end"
@@ -517,6 +524,7 @@ import {
   type CcStore,
 } from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
+import codexLogo from "../acp/codexLogo.svg";
 
 const props = withDefaults(
   defineProps<{
@@ -538,6 +546,7 @@ const emit = defineEmits<{
   openRemote: [];
   /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
   switchToLocalAgy: [];
+  switchToLocalCodex: [];
   sessionCreated: [sessionId: string];
   /** 草稿态选中的远程主机变化，供顶栏账号额度控件同步。 */
   draftHostChange: [hostId: string];
@@ -592,11 +601,12 @@ const { following: stickToBottom, scrollToEnd, pinToBottom, onScroll } = useBott
 const session = computed(() => props.store.activeSession.value);
 const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
 const isAgy = computed(() => effectiveAdapter.value === "agy");
-const brandName = computed(() => (isAgy.value ? "Antigravity" : "Claude Code"));
-const brandLogo = computed(() => (isAgy.value ? antigravityLogo : claudeCodeLogo));
+const isCodex = computed(() => effectiveAdapter.value === "codex");
+const brandName = computed(() => (isCodex.value ? "Codex" : isAgy.value ? "Antigravity" : "Claude Code"));
+const brandLogo = computed(() => (isCodex.value ? codexLogo : isAgy.value ? antigravityLogo : claudeCodeLogo));
 const historySectionLabel = computed(() => (isAgy.value ? "主机上的最近会话" : "目录中的最近会话"));
 const historyEmptyText = computed(() => (isAgy.value ? "这台主机暂无历史会话" : "此目录暂无历史会话"));
-const draftSlotKey = computed(() => props.store.activeSessionId.value || (isAgy.value ? "draft:agy" : ""));
+const draftSlotKey = computed(() => props.store.activeSessionId.value || (effectiveAdapter.value === "claudeCode" ? "" : `draft:${effectiveAdapter.value}`));
 const terminal = computed(() => props.store.activeTerminal.value);
 const conv = computed(() => props.store.activeConversation.value);
 const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
@@ -907,7 +917,7 @@ async function onModeCommand(mode: string) {
 
 /** 新建或续接时用的启动参数：新建按本工程上次的选择，续接按该会话上次的选择。 */
 const launchKey = (directory: string, adapter: HarnessCcAdapter) =>
-  adapter === "agy" ? `coda.harness.agy.launch:${directory}` : `coda.harness.cc.launch:${directory}`;
+  `coda.harness.${adapter === "claudeCode" ? "cc" : adapter}.launch:${directory}`;
 const launch = reactive<CcLaunchChoice>({});
 
 function restoreLaunch() {
@@ -1140,7 +1150,7 @@ const placeholder = computed(() => {
     return `向 ${brandName.value} 发送指令…`;
   }
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
-  if (working.value) return isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
+  if (working.value) return isCodex.value ? "发送给远端 Codex…" : isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
@@ -1383,7 +1393,7 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
     }
     stickToBottom.value = true;
     const outgoing: CcOutgoing = { text: message, rawText, quotes, files, terminalId, uploaded };
-    handleResult(sessionKey, await props.store.send(message, { terminalId, uploaded, clearPrompt }), outgoing);
+    handleResult(sessionKey, await props.store.send(message, { terminalId, sessionId: sessionKey, uploaded, clearPrompt }), outgoing);
   } finally {
     props.store.sendingKeys.delete(sendingKey);
   }

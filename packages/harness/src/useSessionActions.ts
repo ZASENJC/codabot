@@ -288,9 +288,9 @@ export function useSessionActions(options: SessionActions) {
   // 从左栏删除远程 TUI 会话时才结束运行中的终端，远端历史文件仍保留。
   async function closeCcSession(sessionId: string): Promise<boolean> {
     const item = ccStore.sessionById(sessionId);
-    const isAgy = sessionAdapter(item) === "agy";
-    const cliName = isAgy ? "Antigravity" : "Claude Code";
-    const historyHint = isAgy ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话";
+    const adapter = sessionAdapter(item);
+    const cliName = adapter === "codex" ? "Codex" : adapter === "agy" ? "Antigravity" : "Claude Code";
+    const historyHint = adapter === "agy" ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话";
     const running = Boolean(item && ccStore.isOpen(item));
     const message = running
       ? `删除后左栏不再列出这个会话，远端终端里的 ${cliName} 会一并结束。远端的会话记录保留，新建会话时可从「${historyHint}」续接。`

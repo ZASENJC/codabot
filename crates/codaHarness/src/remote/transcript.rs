@@ -107,7 +107,7 @@ fn blockText(block: &Value) -> Option<String> {
     }
 }
 
-fn contentText(content: &Value) -> String {
+pub(super) fn contentText(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(items) => items.iter().filter_map(blockText).collect::<Vec<_>>().join("\n"),
@@ -182,9 +182,9 @@ fn claudeAssistant(content: &Value) -> Vec<TranscriptEntry> {
 // ---- Codex ----
 
 /// Codex 在用户角色下注入的上下文消息，不是真人输入。
-fn isInjected(text: &str) -> bool {
+pub(super) fn isInjected(text: &str) -> bool {
     let t = text.trim_start();
-    ["<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", "# AGENTS.md", "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted"].iter().any(|p| t.starts_with(p))
+    ["<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", "# AGENTS.md", "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted", "<skill>", "<app_context>", "<local-command-caveat>", "<developer_instructions>"].iter().any(|p| t.starts_with(p))
 }
 
 fn codexEntries(rec: &Value) -> Vec<TranscriptEntry> {
@@ -799,7 +799,11 @@ pub(crate) async fn readSessionTitle(hub: &RemoteHub, hostId: &str, tr: &Transcr
             found.title.or(found.preview)
         }
         Format::Claude => readClaudeTitle(hub, hostId, &tr.path).await,
-        Format::Codex => None,
+        Format::Codex => {
+            let (_, _, data) = readTail(hub, hostId, &tr.path, 256 * 1024).await.ok()?;
+            let (entries, _) = super::transcriptView::mapChunkFor(Format::Codex, &data, 0, super::transcriptView::Limits::view, &mut super::convApi::ConvMeta::default());
+            super::transcriptView::provisionalUserTitle(&entries)
+        }
     }
 }
 
@@ -975,33 +979,68 @@ fn claudeProjectDir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-fn codexLocateScript(cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<String> {
-    if cwd.contains(['"', '\\', '\n']) {
+/// 只从受管 rollout 文件名提取末尾 UUID，日期前缀不属于线程标识。
+pub(crate) fn codexSessionIdOf(path: &str) -> Option<&str> {
+    let (_, rel) = path.rsplit_once("/sessions/")?;
+    let mut parts = rel.split('/');
+    for len in [4, 2, 2] {
+        let part = parts.next()?;
+        if part.len() != len || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let name = parts.next()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    if parts.next().is_some() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
         return None;
     }
-    let needle = shellQuote(&format!("\"cwd\":\"{cwd}\""));
-    let skipPaths = shellQuote(&cleanSkipList(excludePaths));
-    Some(format!(
-        "H=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
-[ -d \"$H/sessions\" ] || exit 0\n\
-nl='\n'\n\
-skip_paths={skipPaths}\n\
-(find \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null || find \"$H/sessions\" -name 'rollout-*.jsonl' -type f 2>/dev/null) | sort -r | head -n 40 | while IFS= read -r f; do\n\
-  [ -f \"$f\" ] || continue\n\
-  if [ -n \"$skip_paths\" ]; then case \"$nl$skip_paths$nl\" in *\"$nl$f$nl\"*) continue ;; esac; fi\n\
-  m=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null)\n\
-  [ -n \"$m\" ] && [ \"$m\" -ge {startedAt} ] || continue\n\
-  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\n\
-done\n\
-exit 0\n"
-    ))
+    let (prefix, id) = name.split_at_checked(name.len().checked_sub(36)?)?;
+    (prefix.ends_with('-') && uuid::Uuid::parse_str(id).is_ok()).then_some(id)
 }
 
-/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件（排除同机其他终端已认领文件）。
-pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64, excludePaths: &[String]) -> Option<TranscriptRef> {
-    let script = codexLocateScript(cwd, startedAt, excludePaths)?;
+fn codexRef(raw: &str) -> Option<TranscriptRef> {
+    let path = validPath(raw)?;
+    codexSessionIdOf(&path)?;
+    Some(TranscriptRef {
+        path,
+        format: Format::Codex,
+    })
+}
+
+pub(crate) async fn locateCodexBySession(hub: &RemoteHub, hostId: &str, id: &str, cwd: Option<&str>) -> Option<TranscriptRef> {
+    let id = uuid::Uuid::parse_str(id).ok()?.to_string();
+    let check = if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
+        let needle = shellQuote(&format!("\"cwd\":{}", serde_json::to_string(cwd).ok()?));
+        format!("head -c 16384 \"$f\" | head -n 1 | grep -qF -- {needle} || continue")
+    } else {
+        String::new()
+    };
+    let script = format!(
+        r#"H="${{CODEX_HOME:-$HOME/.codex}}"
+find "$H/sessions" -type f -name 'rollout-*-{id}.jsonl' 2>/dev/null | while IFS= read -r f; do
+  {check}
+  printf '%s\n' "$f"
+  break
+done
+exit 0"#
+    );
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
-    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
+    let tr = codexRef(&out.stdoutText())?;
+    (codexSessionIdOf(&tr.path) == Some(id.as_str())).then_some(tr)
+}
+
+/// 同一目录运行多个 TUI 时优先以该进程打开的真实文件为准，多个候选不猜测。
+pub(crate) async fn codexOfPid(hub: &RemoteHub, hostId: &str, pid: u32) -> Option<TranscriptRef> {
+    let script = format!(
+        r#"H="${{CODEX_HOME:-$HOME/.codex}}"
+for fd in /proc/{pid}/fd/*; do
+  f=$(readlink "$fd" 2>/dev/null) || continue
+  case "$f" in "$H"/sessions/*/rollout-*.jsonl) printf '%s\n' "$f";; esac
+done | sort -u
+exit 0"#
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(5), 8192).await.ok()?;
+    let text = out.stdoutText();
+    (text.lines().count() == 1).then(|| codexRef(&text)).flatten()
 }
 
 /// 从 `.../brain/<uuid>/.system_generated/logs/transcript.jsonl` 提取会话 UUID。
