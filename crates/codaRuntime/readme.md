@@ -203,6 +203,8 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 ## 路由与编译期内嵌要点
 
+[桌面路由](./src/routes/desktop.rs) 在分派前按入口核对调用来源，文件与目录选择共用路径规范化逻辑。[剪贴板](./src/routes/desktop/clipboard.rs) 负责文本、图片及原始响应，[自启设置](./src/routes/desktop/startup.rs) 负责读写、持久化和失败回滚。
+
 [ControlRoutes](./src/routes/mod.rs) 的 `serve` 组装请求来源和响应，`dispatchRoute` 在读取正文前执行统一的设备准入，再分派到专用处理器或 `jsonRoute`。各处理器继续检查本机限制、入参和业务权限。文件、音乐与其余路由共用 `Out`，流式输出直接交还原始响应。
 
 - **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`，统一借助 `coda_core::path` 规范化并兼容 WSL UNC）、`routes/files/fsPath.rs` 及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。其中 `GET` / `POST /api/desktop/startup`（`routes/desktop.rs`，`desktopPost` + `localOwner` 本机独占、`Control::startupLock` 串行化且写盘失败回滚系统自启项，同步登记于 `packages/contracts/frontendApi.json`）是 `settings.deviceLink.{autoStart, startHidden}` 与系统开机自启的唯一写入口，经 `Shell::{autoStartStatus, setAutoStart}` 同步平台状态；`PUT /api/settings/save` 对 `settings.deviceLink` 只做类型校验，任何来源（含配对与接力）传入的值都被忽略、落盘时始终保留磁盘原值，不经通用设置路由修改系统自启。
