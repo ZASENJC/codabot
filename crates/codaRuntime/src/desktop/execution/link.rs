@@ -36,7 +36,7 @@ pub(super) fn begin(
     };
     let messageId = request.input.linkMessageId.as_deref();
     let gone = || TurnError::new(StatusCode::CONFLICT, "联调未开启或已停止，来信无法投递");
-    let Some(hub) = host.harnessHubForGate() else {
+    let Some(hub) = host.harnessHubForGate()? else {
         return if messageId.is_some() { Err(gone()) } else { Ok(None) };
     };
     let directory = request

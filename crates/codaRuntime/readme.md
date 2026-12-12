@@ -4,6 +4,8 @@
 
 桌面与 Android 在 `Control::setRemoteClient` 中绑定远端切换和端口通知。客户端回调仅弱持有本次装配的 A2A 服务与工具包。端口已确定时立即通知，停服时先移除监听，再清理工具包运行文件。切换到其他电脑时仍停止本机 A2A 任务。
 
+`DesktopHost` 与应用操作执行器只保存控制路由的弱句柄。调用前取得当前实例的准入守卫与短期路由引用，应用操作仍走 `handleVerified`。完整宿主未就绪或进入停服时，同步审查和指令装配返回错误。仅创建分派器的 `desktop::routes` 明确不带控制面。
+
 客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 ## 产品特性门控

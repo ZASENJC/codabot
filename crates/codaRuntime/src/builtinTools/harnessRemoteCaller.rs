@@ -69,16 +69,15 @@ impl RemoteCaller {
         if !crate::routes::workbench::isHarnessEnabled(&ctx.runtime.config().dataRoot) {
             return Err(hostFailure(409, "CONFLICT", "Harness 模块已在设置中关闭，请在「设置 → 模块」开启后使用"));
         }
-        let Some(router) = host.operationRouter() else {
-            return Err(hostFailure(503, "SERVICE_UNAVAILABLE", "Harness 中枢尚未就绪"));
-        };
+        let active = host.activeRoutes()
+            .map_err(|err| hostFailure(503, "SERVICE_UNAVAILABLE", err.message))?;
         let asker: Option<Arc<dyn Asker>> = ctx.pages.and_then(|pages| {
             pages
                 .singleQuestion
                 .clone()
                 .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
         });
-        let hub = router.control().control().harnessHub();
+        let hub = active.routes.control().harnessHub();
         let linkHost = hub.linkRunHost(ctx.runId);
         Ok(Self {
             hub,

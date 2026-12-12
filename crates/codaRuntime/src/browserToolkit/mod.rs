@@ -104,8 +104,8 @@ impl BrowserToolkit {
 
     fn browserBridge(&self) -> Option<Arc<NativeBrowserBridge>> {
         self.desktop
-            .operationRouter()?
-            .control()
+            .activeRoutes().ok()?
+            .routes
             .control()
             .browserBridge()
     }
@@ -113,8 +113,8 @@ impl BrowserToolkit {
     fn gatewayPort(&self) -> Option<u16> {
         let port = self
             .desktop
-            .operationRouter()?
-            .control()
+            .activeRoutes().ok()?
+            .routes
             .control()
             .remoteClient()?
             .localGatewayPort();
