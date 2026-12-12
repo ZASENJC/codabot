@@ -1,8 +1,8 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 第五批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第六批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
-**五批改动后，Runtime 顶层模块间的显式依赖已经可以按单向顺序排列。** 保留单进程宿主和产品拆分。后续验收重点是关停时能否释放对象、重试时能否避免重复提交，以及工具是否只获得当前调用需要的能力。
+**Runtime 顶层模块间的显式依赖已按单向顺序排列，第六批继续简化回合工具目录和对外 MCP 调用。** 保留单进程宿主和产品拆分。后续验收重点是关停时能否释放对象、重试时能否避免重复提交，以及工具是否只获得当前调用需要的能力。
 
 | 要做的决定 | 建议 | 验收依据 |
 |---|---|---|
@@ -33,6 +33,28 @@
 | D7 | [f5a6ca07](https://github.com/ZASENJC/codabot/commit/f5a6ca077c15b8df0a83d6bbd2dcced48861a1c1)。安装器与管理路由共用[清单解析](../crates/codaRuntime/src/plugins/metadata.rs)，以前的两次配置树遍历合并为一次 | 对照已有第三方包的安装和更新 |
 
 **合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
+
+### 第六批　简化工具装配与调用
+
+本批以 [493a1de2](https://github.com/ZASENJC/codabot/commit/493a1de2e095fb4df921481b4e5faee2e500ca1d) 为起点，代码截至 [5ed27b90](https://github.com/ZASENJC/codabot/commit/5ed27b904c68296f47a1dd97c59703bae896df20)。原来新增一个工具需要同时关注声明、同名执行器、展示字段和权限入口。现在按下表定位改动。
+
+| 要改什么 | 先看哪里 | 需要保留的行为 |
+|---|---|---|
+| 文件工具可见的路径和技能 | [777501d5](https://github.com/ZASENJC/codabot/commit/777501d5d7ef1dbf75e060c664ae9d17c3ecd11d) · [文件策略快照](../crates/codaRuntime/src/files/mod.rs) | 13 处字段拼装收敛为 `asPolicy()`。各入口在原来的执行时点取新快照，内置与第三方的主目录授权仍有区别。 |
+| MCP 调用、页面目标和写租约 | [b0250487](https://github.com/ZASENJC/codabot/commit/b02504871132224c44c5b47d875f66f3ed92f759) · [分派](../crates/codaRuntime/src/desktop/mcpSource.rs)、[目标](../crates/codaRuntime/src/registry/mcpTarget.rs) | 工具按筛选后的插件来源绑定。需要工作区时取得确定的目录，协作空间允许没有工程。团队和工具共用一次性审批，产品状态分别传入。 |
+| 选择本回合的工具 | [7faedb89](https://github.com/ZASENJC/codabot/commit/7faedb8937272976e43f7292c8dc3e94c884b704) · [装配顺序](../crates/codaRuntime/src/desktop/catalog.rs)、[可见范围](../crates/codaRuntime/src/desktop/catalog/selection.rs) | 普通回合可以展开分组，团队成员受白名单限制，临时会话单独选择。群聊固定使用房间打开时的 Bot 根。画布调用保留页面实例绑定。 |
+| 工具标签与执行模式 | [5ed27b90](https://github.com/ZASENJC/codabot/commit/5ed27b904c68296f47a1dd97c59703bae896df20) · [登记](../crates/codaRuntime/src/desktop/catalog/register.rs)、[激活](../crates/codaRuntime/src/desktop/catalog/active.rs) | 每个名称只有一条执行器绑定，保留两个展示字段。动态展开时使用当前获准的声明。重名拒绝，原绑定不被替换。 |
+
+**规模变化**　按函数签名起始行到结束花括号计，含空行和注释。回合目录的 `assemble` 从 770 行缩至 36 行，桌面 MCP 的 `executeListed` 从 426 行缩至 70 行。将新增文件一起计入，Runtime 源目录净减少 172 行。两种扫描方法对 472 个 Rust 文件给出了相同的 284 条顶层引用，和上批逐条一致。函数行数只能反映主流程的阅读范围，不能推断运行速度。
+
+**本地验证**
+
+- Windows 工作区按规范排除 Linux 专用远端助手，另检查 Runtime 最小特性、仅 Bot 以及独立 Harness、Work 和 Science。Runtime 与桌面 Clippy 完成，Runtime 的 16 条警告都在本批未改动的文件中。契约清单核对 525 条路由、35 个协作空间工具和 63 条相关路由。
+- 在有、无插件运行时下各核对 28 个 MCP 调用。临时根路径归一化后，文件读写与建目录、只读拒绝、无效参数、页面切换、画布不符和取消后复用等返回结果与本批起点一致。另复核上批的 9 组工具清单和 31 个宿主实例释放场景。
+- 16 个临时会话场景覆盖创建、关闭、选用页面工具与文件工具、重复声明和不可用插件。20 组展示字段与重名处理对照覆盖缺省值、空值、执行模式和原绑定保留。
+- 独立审查指出群聊路径应沿用房间规范化后的目录。已按原语义修正并自查。未在运行中切换真实目录链接，未使用真实模型验证团队委派、群成员打断或动态展开。其他平台和外部客户端仍需实机验收。
+
+**回退**　按上述四笔提交的逆序撤销，先还原执行器绑定，再还原目录装配。工作区目标解析和文件策略各自与调用方在同一笔提交中变更。
 
 ### 第五批　拆开群聊、桌面、工具、插件和注册表
 
