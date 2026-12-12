@@ -713,6 +713,12 @@ impl Terminal {
         self.state.lock().lastHumanInput
     }
 
+    /// 经中栏或工具发出换会话的命令（`/clear`、`/new`、`/resume`）后按真人输入计时：跟读在 1.5 秒与 4 秒后按进程登记复核。
+    /// 新版 Claude Code 把 `/clear` 记在新文件里，旧文件里看不到这条命令，等不到跟读读到命令再定位。
+    pub(crate) fn noteSessionSwitch(&self) {
+        self.state.lock().lastHumanInput = Some(Instant::now());
+    }
+
     /// 距最近一次输入、改尺寸或接回已过去多久。
     pub(crate) fn idleFor(&self) -> Duration {
         self.state.lock().lastActivity.elapsed()

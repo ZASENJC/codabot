@@ -740,7 +740,7 @@ impl Follow<'_> {
     }
 }
 
-fn isSwitchCommand(name: &str) -> bool {
+pub(crate) fn isSwitchCommand(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ") || lower == "/new" || lower.starts_with("/new ")
 }

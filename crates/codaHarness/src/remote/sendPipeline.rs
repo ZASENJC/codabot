@@ -637,7 +637,11 @@ impl Flow<'_> {
             self.confirmEcho(&tailKey(command), base, echoBase).await?;
         }
         self.pause(submitDelay).await?;
-        self.write(b"\r").await
+        self.write(b"\r").await?;
+        if super::transcriptTail::isSwitchCommand(command) {
+            self.term.noteSessionSwitch();
+        }
+        Ok(())
     }
 
     async fn files(&mut self, paths: &[String]) -> Result<(), RemoteError> {
@@ -1049,7 +1053,7 @@ impl Flow<'_> {
 
     /// 提交后核对会话记录；消息仍留在输入框（回车被吞）时有限次重按回车。
     async fn verifySubmit(&mut self, sent: &str, baseline: Option<(TranscriptRef, u64)>) -> Result<(), RemoteError> {
-        let mut watch = SubmitWatch { sent: squash(sent), tr: baseline.as_ref().map(|b| b.0.clone()), from: baseline.map_or(0, |b| b.1), emptied: false };
+        let mut watch = SubmitWatch { sent: squash(sent), tr: baseline.as_ref().map(|b| b.0.clone()), from: baseline.map_or(0, |b| b.1), emptied: false, switched: false };
         for attempt in 0..=repressMax {
             let windowEnd = Instant::now() + repressGap;
             loop {
@@ -1062,6 +1066,9 @@ impl Flow<'_> {
                 }
                 self.pause(transcriptPoll).await?;
             }
+            if attempt == 0 {
+                self.followSwitch(&mut watch).await;
+            }
             if attempt < repressMax && self.canRepress() {
                 self.write(b"\r").await?;
             }
@@ -1070,6 +1077,18 @@ impl Flow<'_> {
             return Ok(());
         }
         Err(RemoteError::conflict("MESSAGE_NOT_SHOWN", "消息没有出现在远端会话记录里，请读屏确认"))
+    }
+
+    /// 首个窗口没等到消息：可能刚换过会话（`/clear`、`/new`、`/resume`，含真人在终端里换的），基线仍是旧文件。
+    /// 按进程登记复核一次，换了就改从新文件开头找；新文件里排在消息前的命令记录不算被改动。
+    async fn followSwitch(&self, watch: &mut SubmitWatch) {
+        super::tracker::relocateClaudeIfSwitched(self.hub, self.term).await;
+        let current = self.term.ctx().transcript();
+        if current.as_ref().map(|t| &t.path) != watch.tr.as_ref().map(|t| &t.path) {
+            watch.tr = current;
+            watch.from = 0;
+            watch.switched = true;
+        }
     }
 
     /// 重按回车只在消息仍留在输入框、且没有对话框时进行（回车绝不能落在对话框上）。
@@ -1090,7 +1109,7 @@ impl Flow<'_> {
         if let Some((_, after)) = users.iter().find(|(text, _)| squash(text).contains(&watch.sent)) {
             return Ok(Some(*after));
         }
-        if !users.is_empty() && !self.human {
+        if !users.is_empty() && !self.human && !watch.switched {
             return Err(RemoteError::conflict("MESSAGE_MANGLED", "会话记录里的用户消息与所发内容不一致（可能被改动或截断）"));
         }
         watch.from = next;
@@ -1132,6 +1151,8 @@ struct SubmitWatch {
     from: u64,
     /// 提交后输入框已清空（会话记录始终无法定位时的兜底依据）。
     emptied: bool,
+    /// 核对中途换到了新会话记录（从文件开头找）。
+    switched: bool,
 }
 
 #[cfg(test)]
