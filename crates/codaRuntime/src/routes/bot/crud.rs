@@ -1,29 +1,27 @@
 //! Bot 管理类路由（create / remove / avatar / persona / workspace / members / model / folder / dock / timer）。
-use super::{
+use crate::bot::{
     avatar::{
-        BotAvatarMutation, decodeBotAvatarBase64, maxAvatarBase64Length, maxCharacterCardBytes,
-        prepareCustomBotAvatar, pruneUnusedBotAvatars, resolveBotInputFile, saveBotAvatarValue,
-        writePreparedBotAvatar,
+        BotAvatarMutation, decodeBotAvatarBase64, maxAvatarBase64Length,
+        prepareCustomBotAvatar, writePreparedBotAvatar,
     },
+    characterCard::parseCharacterCardViaPolicy,
+    files::{normalizeBotWorkspace, resolveBotInputFile},
     registry::{
         BotMeta, BotPlugins, BotRegistry, CloudRelayIdentity,
         findBotPreset, forgetBot, isBuiltinBotAvatarId, isValidBotFile, isValidDockOrderItem,
-        isValidWordId, maxGroupMembers, maxPersonaLength, normalizeBotWorkspace, parseTimerInput,
-        isConnectorToolPlugin, pickBotAvatarViaPolicy,
+        isValidWordId, maxGroupMembers, maxPersonaLength, parseTimerInput,
+        isConnectorToolPlugin, pickBotAvatarViaPolicy, pruneUnusedBotAvatars, saveBotAvatarValue,
     },
 };
 use crate::{
     desktop::{DesktopHost, reads::storeId},
     dispatch::RequestSource,
     history::Selection,
-    policy::{BotPolicy, CharacterCardInput, ParsedCharacterCard, PolicyInput, PolicyOutput},
     routes::{Caller, Control, Fail, invalidField, resolveWorkspace, trimmed},
     turn::TurnError,
 };
 use axum::http::StatusCode;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use coda_core::storage::{LockKind, PathKey, WriteQueue};
-use coda_plugin_host::Cancellation;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -112,45 +110,6 @@ fn optBotFileArray(
             Ok(Some(out))
         }
         Some(_) => Err(invalidField(key)),
-    }
-}
-
-pub(crate) fn parseCharacterCardViaPolicy(
-    bytes: &[u8],
-    fileName: &str,
-) -> Result<ParsedCharacterCard, TurnError> {
-    let input = if fileName.to_ascii_lowercase().ends_with(".png")
-        || bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47])
-    {
-        CharacterCardInput::Bytes {
-            base64: STANDARD.encode(bytes),
-            fileName: Some(fileName.to_owned()),
-        }
-    } else {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => CharacterCardInput::Text {
-                text: text.to_owned(),
-                fileName: Some(fileName.to_owned()),
-            },
-            Err(_) => CharacterCardInput::Bytes {
-                base64: STANDARD.encode(bytes),
-                fileName: Some(fileName.to_owned()),
-            },
-        }
-    };
-    let policy = BotPolicy::start()
-        .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    match policy
-        .callBot(PolicyInput::ParseCharacterCard(input), Cancellation::new())
-        .map_err(|e| {
-            let status = u16::try_from(e.status)
-                .ok()
-                .and_then(|code| StatusCode::from_u16(code).ok())
-                .unwrap_or(StatusCode::BAD_REQUEST);
-            TurnError::new(status, e.message)
-        })? {
-        PolicyOutput::ParseCharacterCard(parsed) => Ok(parsed),
-        _ => Err(TurnError::bad("解析角色卡失败")),
     }
 }
 
@@ -337,8 +296,6 @@ pub(super) async fn create(
                 rawCardPath,
                 None,
                 "角色卡",
-                maxCharacterCardBytes,
-                "20MB",
             )?;
             let fileName = resolvedCardPath
                 .file_name()
@@ -981,8 +938,6 @@ pub(super) async fn avatarSave(
                     &filePath,
                     ws,
                     "头像图片",
-                    maxCharacterCardBytes,
-                    "20MB",
                 )?;
                 let prepared = prepareCustomBotAvatar(bytes, true)?;
                 saveBotAvatarValue(&store, &file, BotAvatarMutation::Custom(prepared))?;
@@ -1072,8 +1027,6 @@ pub(super) async fn personaSave(
                     &rawPath,
                     ws,
                     "角色卡",
-                    maxCharacterCardBytes,
-                    "20MB",
                 )?;
                 let fileName = cardPath
                     .file_name()

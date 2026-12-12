@@ -1,7 +1,7 @@
 //! N3-D：Coda 协作原生注册与执行器。
 //!
 //! 实现要点：
-//! - 复用 `DesktopHost`、`BotRegistryStore`、`routes/bot/{avatar,crud,registry}`；
+//! - 复用 `DesktopHost`、`BotRegistryStore`、`bot/{avatar,characterCard,files}`；
 //! - `messageBot` 通过原生 `runNativeBotTurn`（经 `NativeDispatch::background`）执行。
 #![allow(non_snake_case, non_upper_case_globals)]
 

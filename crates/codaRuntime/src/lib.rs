@@ -6,6 +6,7 @@
 //! 各批次只在自己的子模块内实现，跨模块接口经本文件的 `pub mod` 公开。
 pub mod activity;
 pub mod approval;
+pub(crate) mod bot;
 pub(crate) mod botIdentity;
 pub mod builtinTools;
 pub mod context;

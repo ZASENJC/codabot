@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     history::{HistoryDirectory, WorkHistory},
     profile::Workbench,
-    routes::bot::registry::{
+    bot::registry::{
         BotRegistry, cardsJson, defaultCodaName, isValidBotFile, registryToValue,
     },
 };

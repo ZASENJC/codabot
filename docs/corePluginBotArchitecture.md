@@ -34,7 +34,7 @@ flowchart TB
 | 层级 | 负责什么 | 桌面（Rust） | Android（Rust 手机本机 / 连接电脑） |
 | --- | --- | --- | --- |
 | Bot 核心 | 人设、提示词、发送者权限与工具审查规则 | `packages/bot`，构建期内嵌进 `crates/codaPluginHost`，由 `crates/codaRuntime/src/policy` 在 QuickJS 中执行 | 同左（连接电脑时走桌面宿主） |
-| Bot 宿主 | 登记、独立目录、协作、定时任务；把身份与工具装配为 profile | `crates/codaRuntime` 的 `profile.rs`、`routes/bot/`（`BotRegistryStore`、`BotScheduler`）、`registry/collab/` | 未连电脑运行 `crates/codaRuntime/src/mobile/`（`Platform::Phone` 纯聊天，不含群聊协作） |
+| Bot 宿主 | 登记、独立目录、协作、定时任务；把身份与工具装配为 profile | `crates/codaRuntime` 的 `profile.rs`、`bot/registry.rs`（`BotRegistryStore`）、`routes/bot/`（管理与 `BotScheduler`）、`registry/collab/` | 未连电脑运行 `crates/codaRuntime/src/mobile/`（`Platform::Phone` 纯聊天，不含群聊协作） |
 | 共享执行内核 | 运行模型循环，维护会话、上下文、取消和流式输出 | codacli（`crates/codaKernel`）+ `crates/codaRuntime` 的 `turn`、`driver`、`history`、`context` | 同左（`mobile` 回环网关驱动） |
 | 工具装配 | 汇聚原生内置工具与自定义 v2 插件，Bot 再应用绑定与审查 | `crates/codaRuntime` 的 `registry/tools.rs`、`builtinTools/` 与 `plugins/`（`PluginRuntime` 自定义 v2） | 手机本机工具目录为空；连接电脑时代理至桌面 |
 | 扩展能力 | 内置原生工具、自定义工具插件、画布节点、团队各自实现业务 | `codaRuntime::builtinTools`、`data/toolsV2`、`packages/nodes`、`packages/teams` | 手机本机不加载插件 |

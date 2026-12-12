@@ -5,15 +5,13 @@ use super::{
     CollabContext, botMembers, ensureStrictKeys, findBotInList, isGroupBot, listAllBots,
     normalizeBotLookupName, optTrimmedString, reqTrimmedString,
 };
-use crate::{
-    routes::bot::{
-        avatar::{BotAvatarMutation, prepareCustomBotAvatar, resolveBotInputFile, saveBotAvatarValue},
-        crud::parseCharacterCardViaPolicy,
-        registry::{
-            BotPlugins, CloudRelayIdentity, botAvatarIds, cardsJson, expandTildeDirectory,
-            findBotPreset, isCustomBotAvatar, maxGroupMembers, maxPersonaLength,
-            normalizeBotWorkspace, parseTimerInput,
-        },
+use crate::bot::{
+    avatar::{BotAvatarMutation, isCustomBotAvatar, prepareCustomBotAvatar},
+    characterCard::parseCharacterCardViaPolicy,
+    files::{expandTildeDirectory, normalizeBotWorkspace, resolveBotInputFile},
+    registry::{
+        BotPlugins, CloudRelayIdentity, botAvatarIds, cardsJson, findBotPreset,
+        isConnectorToolPlugin, maxGroupMembers, maxPersonaLength, parseTimerInput, saveBotAvatarValue,
     },
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -729,7 +727,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
             t.enabled
                 && t.loadError.is_none()
                 && !coreSet.contains(t.name.as_str())
-                && !crate::routes::bot::registry::isConnectorToolPlugin(&t.name)
+                && !isConnectorToolPlugin(&t.name)
                 && t.name != "mailbox"
         })
         .collect();
@@ -755,7 +753,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
                 .iter()
                 .filter(|t| t.enabled
                     && t.loadError.is_none()
-                    && crate::routes::bot::registry::isConnectorToolPlugin(&t.name))
+                    && isConnectorToolPlugin(&t.name))
                 .map(|t| t.name.as_str())
                 .collect::<Vec<_>>(),
             "bound": current,
@@ -803,7 +801,7 @@ pub(super) async fn execBotPlugins(ctx: &CollabContext, args: &Value) -> Result<
         .unwrap_or_default()
         .into_iter()
         .filter(|n| {
-            !coreSet.contains(n.as_str()) && !crate::routes::bot::registry::isConnectorToolPlugin(n)
+            !coreSet.contains(n.as_str()) && !isConnectorToolPlugin(n)
         })
         .collect();
     let reqSkills: Vec<String> = skillsArg.clone().unwrap_or_default();
@@ -1025,8 +1023,6 @@ pub(super) async fn execBotPersona(ctx: &CollabContext, args: &Value) -> Result<
                     rawPath,
                     botWorkspace.as_deref(),
                     "角色卡",
-                    20 * 1024 * 1024,
-                    "20MB",
                 )
                 .map_err(|e| anyhow!("{}", e.message))?;
                 let fileName = cardPath
@@ -1127,8 +1123,6 @@ pub(super) async fn execBotAvatar(ctx: &CollabContext, args: &Value) -> Result<V
                             &filePath,
                             workspace.as_deref(),
                             "头像图片",
-                            20 * 1024 * 1024,
-                            "20MB",
                         )
                         .map_err(|e| anyhow!("{}", e.message))?;
                         let prepared = prepareCustomBotAvatar(bytes, true)

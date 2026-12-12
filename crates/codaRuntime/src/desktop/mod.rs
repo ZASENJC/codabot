@@ -97,7 +97,7 @@ pub struct DesktopHost {
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     media: Option<Arc<crate::media::NativeMediaTasks>>,
-    botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
+    botRegistry: Arc<crate::bot::registry::BotRegistryStore>,
     activity: Arc<crate::activity::ActivityRegistry>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     // 未装配、显式无控制面（routes）和已装配三个状态，弱引用失效不能按未启用处理。
@@ -550,7 +550,7 @@ pub fn routesWithRegistry(
         "宿主数据根必须是绝对目录"
     );
     crate::builtinTools::migrateLegacyWorkspaceToolToFiles(&data, &bots);
-    let botRegistry = Arc::new(crate::routes::bot::BotRegistryStore::new(bots.clone()));
+    let botRegistry = Arc::new(crate::bot::registry::BotRegistryStore::new(bots.clone()));
     let host = Arc::new(DesktopHost {
         data: data.clone(),
         bots,
@@ -722,7 +722,7 @@ impl DesktopHost {
             self.client(context)
         }
     }
-    pub fn botRegistry(&self) -> &Arc<crate::routes::bot::BotRegistryStore> {
+    pub fn botRegistry(&self) -> &Arc<crate::bot::registry::BotRegistryStore> {
         &self.botRegistry
     }
     #[cfg_attr(not(feature = "news"), allow(dead_code))]
@@ -904,7 +904,7 @@ impl DesktopHost {
         &self,
         home: &Path,
         file: &str,
-        registry: Option<&crate::routes::bot::BotRegistry>,
+        registry: Option<&crate::bot::registry::BotRegistry>,
     ) -> Result<Option<Value>, TurnError> {
         reads::readBotSummary(self, home, file, registry)
     }
