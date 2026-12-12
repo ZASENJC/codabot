@@ -7,8 +7,8 @@
           <span v-if="item.author">{{ item.author }}</span>
           <span class="timeText">{{ formatEditionTime(item.publishedAt || item.fetchedAt) }}</span>
         </div>
-        <h1 class="articleTitle">{{ displayTitle }}</h1>
-        <p v-if="showOriginalSub" class="articleOriginalTitle">{{ item.originalTitle }}</p>
+        <h1 v-ascii-reveal="compact && 260" class="articleTitle">{{ displayTitle }}</h1>
+        <p v-if="showOriginalSub" v-ascii-reveal="compact && 340" class="articleOriginalTitle">{{ item.originalTitle }}</p>
 
         <div v-if="clusterLinks.length > 0" class="clusterBox">
           <button type="button" class="clusterToggle" @click="clusterOpen = !clusterOpen">
@@ -94,7 +94,7 @@
             <span>正在抽取并清洗正文…</span>
           </div>
 
-          <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" class="proseBody">
+          <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" v-ascii-reveal="compact && 420" class="proseBody">
             <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
           </div>
 
@@ -102,7 +102,7 @@
             <div class="fallbackReason">
               <span>{{ fallbackMessage }}</span>
             </div>
-            <p v-if="fallbackExcerpt" class="fallbackExcerpt">{{ fallbackExcerpt }}</p>
+            <p v-if="fallbackExcerpt" v-ascii-reveal="compact && 420" class="fallbackExcerpt">{{ fallbackExcerpt }}</p>
             <div class="fallbackActions" data-quote-skip="1">
               <component :is="actionButton" variant="secondary" size="small" @click="reloadArticle">
                 <icon-refresh :size="14" aria-hidden="true" />
@@ -201,6 +201,7 @@ import type { NewsArticleMode, NewsItem } from "@coda/contracts/news";
 import { buildUntrustedNewsDraft, formatEditionTime } from "../draft";
 import { useNewsHost } from "../host";
 import { commentaryKey, useNewsStore } from "../store";
+import { vAsciiReveal } from "./asciiReveal";
 import commentaryBox from "./commentaryBox.vue";
 import handoffMenu from "./handoffMenu.vue";
 
@@ -509,6 +510,10 @@ onBeforeUnmount(() => {
     font-weight: 600;
     line-height: var(--uiLineTitle);
     font-variation-settings: "ROND" var(--uiRondTitle);
+  }
+
+  &.compact :is(.articleTitle, .articleOriginalTitle, .proseBody, .fallbackExcerpt) {
+    position: relative;
   }
 
   &.compact .articleTitle {

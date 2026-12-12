@@ -1,5 +1,5 @@
 <template>
-  <section class="newsDrawer" aria-label="Coda News 伴随抽屉">
+  <section class="newsDrawer" :class="{ floating: !docked }" aria-label="Coda News 伴随抽屉">
     <header class="drawerTopbar">
       <div class="viewSwitch" role="tablist" aria-label="资讯视图">
         <button
@@ -67,7 +67,7 @@
     </div>
 
     <div class="drawerBody">
-      <div v-show="!showDetail" ref="listScrollRef" class="listPane">
+      <div ref="listScrollRef" class="listPane" :inert="showDetail" :class="{ covered: showDetail }">
         <editionView
           v-if="store.state.activeView === 'edition'"
           compact
@@ -176,8 +176,8 @@
         </div>
       </div>
 
-      <transition name="newsSlideX">
-        <div v-if="showDetail && activeItem" class="detailPane">
+      <transition name="newsExpand">
+        <div v-if="showDetail && activeItem" class="detailPane" :style="detailOrigin">
           <div class="detailBackRow">
             <button type="button" class="backBtn" @click="backToList">
               <icon-arrow-left :size="15" aria-hidden="true" />
@@ -192,7 +192,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconArrowLeft,
   IconLayoutSidebarRight,
@@ -274,11 +274,22 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-function openDetail(item: NewsItem) {
+const detailOrigin = ref<Record<string, string>>({});
+let sourceCard: HTMLElement | undefined;
+
+function openDetail(item: NewsItem, event: Event) {
+  sourceCard = event.currentTarget as HTMLElement;
+  const card = sourceCard.getBoundingClientRect();
+  const pane = listScrollRef.value!.getBoundingClientRect();
+  detailOrigin.value = {
+    "--newsTop": Math.max(0, card.top - pane.top) + "px",
+    "--newsBottom": Math.max(0, pane.bottom - card.bottom) + "px",
+  };
   void store.selectItem(item, { openDrawerDetail: true });
 }
 
 function backToList() {
+  void nextTick(() => sourceCard?.focus({ preventScroll: true }));
   store.state.drawerView = "list";
 }
 
@@ -320,6 +331,55 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   color: var(--uiTextPrimary);
+
+  &.floating {
+    --newsCardBg: var(--uiBgElevated);
+    --newsCardActiveBg: color-mix(in srgb, var(--uiBgElevated) 93%, var(--uiTextPrimary));
+
+    .viewSwitch,
+    .topbarActions,
+    .drawerFilters,
+    .drawerStatus,
+    :deep(.sectionHead),
+    :deep(.completionCard) {
+      background: var(--newsCardBg);
+      border-radius: var(--uiRadiusMd);
+      box-shadow: var(--uiShadowKnob);
+    }
+
+    .viewSwitch,
+    .topbarActions,
+    :deep(.sectionHead) {
+      padding: var(--uiSpace4);
+      border-radius: var(--uiRadiusFull);
+    }
+
+    .viewTab.active {
+      background: var(--uiFillDefault);
+    }
+
+    .drawerFilters,
+    :deep(.sectionHead) {
+      padding: var(--uiSpace10) var(--uiSpace12);
+    }
+
+    :deep(.sectionHead) {
+      align-self: flex-start;
+    }
+
+    :deep(.feedCard),
+    :deep(.editionHeader),
+    :deep(.emptyState),
+    :deep(.loadingState) {
+      box-shadow: var(--uiShadowFloat);
+    }
+
+    :deep(.feedCard:focus-visible) {
+      background: var(--newsCardActiveBg);
+      outline: 2px solid var(--uiBrand);
+      outline-offset: -2px;
+    }
+  }
 
   .drawerTopbar {
     display: flex;
@@ -392,7 +452,14 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: var(--uiSpace2);
+    margin: 0 calc(-1 * var(--uiSpace12));
+    padding: 0 var(--uiSpace12) var(--uiSpace16);
+    transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+    &.covered {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 
   .feedPane {
@@ -462,6 +529,12 @@ onBeforeUnmount(() => {
   }
 
   .detailPane {
+    position: absolute;
+    inset: var(--uiSpace8) var(--uiSpace12) var(--uiSpace12);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowFloat);
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -502,7 +575,27 @@ onBeforeUnmount(() => {
   }
 }
 
+.newsExpand-enter-active,
+.newsExpand-leave-active {
+  clip-path: inset(0 round var(--uiRadiusMd));
+  transition: clip-path var(--uiDurationFold) var(--uiEaseStandard), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+  pointer-events: none;
+}
+
+.newsExpand-enter-from,
+.newsExpand-leave-to {
+  clip-path: inset(var(--newsTop) 0 var(--newsBottom) round var(--uiRadiusMd));
+  opacity: 0;
+}
+
+.newsExpand-leave-active {
+  transition-duration: var(--uiDurationBase);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .newsExpand-enter-active,
+  .newsExpand-leave-active,
+  .newsDrawer .listPane,
   .newsDrawer .viewTab {
     transition: none;
   }

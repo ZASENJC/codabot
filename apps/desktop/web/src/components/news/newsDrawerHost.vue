@@ -258,15 +258,28 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     max-width: calc(100vw - var(--uiSpace24));
-    border-radius: var(--uiRadiusLg);
-    background: var(--uiMaterialGlass);
-    box-shadow: var(--uiShadowFloat);
-    overflow: hidden;
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    backdrop-filter: blur(20px) saturate(180%);
+    // 渐进虚化延伸到面板边界外，卡片间保留透明间隙。
+    &:not(.docked)::before,
+    &:not(.docked)::after {
+      content: "";
+      position: absolute;
+      inset: calc(-1 * var(--uiSpace12)) calc(-1 * var(--uiSpace12)) calc(-1 * var(--uiSpace12)) -96px;
+      z-index: -1;
+      pointer-events: none;
+      -webkit-backdrop-filter: blur(var(--newsBlur));
+      backdrop-filter: blur(var(--newsBlur));
+      mask-image: linear-gradient(to right, transparent var(--newsFade), black 156px);
+    }
 
-    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-      background: var(--uiBgElevated);
+    &::before {
+      --newsBlur: 6px;
+      --newsFade: 0px;
+    }
+
+    &::after {
+      --newsBlur: 18px;
+      --newsFade: 72px;
+      opacity: 0.9;
     }
 
     &.docked {
@@ -275,9 +288,7 @@ onBeforeUnmount(() => {
       border-radius: var(--uiRadiusLg) 0 0 0;
       border-left: 1px solid var(--uiBorderDefault);
       background: var(--uiBgSurface);
-      box-shadow: none;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
+      overflow: hidden;
     }
   }
 
@@ -322,8 +333,12 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-transparency: reduce) {
   .newsDrawerHost {
-    .edgeTrigger,
-    .drawerPanel {
+    .drawerPanel::before,
+    .drawerPanel::after {
+      display: none;
+    }
+
+    .edgeTrigger {
       background: var(--uiBgElevated);
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
@@ -333,7 +348,8 @@ onBeforeUnmount(() => {
 
 :global(html.macLiveResizing) .newsDrawerHost {
   .edgeTrigger,
-  .drawerPanel {
+  .drawerPanel::before,
+  .drawerPanel::after {
     transition: none !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
