@@ -136,10 +136,10 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                 return Err(fail(503, "SERVICE_UNAVAILABLE", "Coda 宿主尚未就绪"));
             };
             let action = text(&args, "action", 16)?;
-            let data = ctx.dataRoot.to_path_buf();
+            let permissions = host.permissionContext();
             match action {
                 "list" => {
-                    let state = store::manage(&data, host, None, "state", &Map::new())
+                    let state = store::manage(&permissions, None, "state", &Map::new())
                         .await
                         .map_err(|e| fail(503, "SERVICE_UNAVAILABLE", e.to_string()))?;
                     output(json!({ "grants": state["grants"], "pendingCount": state["pending"].as_array().map_or(0, |items| items.iter().filter(|item| item["status"] == "pending").count()) }))
@@ -148,7 +148,7 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                     let id = text(&args, "id", 64)?;
                     let mut input = Map::new();
                     input.insert("id".into(), json!(id));
-                    let result = store::manage(&data, host, None, "revoke", &input)
+                    let result = store::manage(&permissions, None, "revoke", &input)
                         .await
                         .map_err(|e| fail(400, "INVALID_INPUT", e.to_string()))?;
                     output(result)
@@ -172,7 +172,7 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                                 .as_deref()
                                 .ok_or_else(|| fail(400, "INVALID_INPUT", "当前对话不属于某个 Coda"))?;
                             GrantScope::Routine {
-                                coda: crate::desktop::reads::storeId(file),
+                                coda: crate::botIdentity::storeId(file),
                                 routineId: routineId.to_owned(),
                             }
                         }
@@ -195,7 +195,7 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                         }
                         _ => return Err(fail(400, "INVALID_INPUT", "例行任务授权必须列出风险编码")),
                     };
-                    let grant = store::grantFromConversation(&data, host, scope, tool, codes)
+                    let grant = store::grantFromConversation(&permissions, scope, tool, codes)
                         .await
                         .map_err(|e| fail(400, "INVALID_INPUT", e.to_string()))?;
                     output(json!({ "granted": grant }))

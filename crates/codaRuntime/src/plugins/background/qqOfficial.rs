@@ -4672,7 +4672,7 @@ impl QqOfficialBackground {
                 && isClaimCodeShape(&text)
             {
                 use crate::permissionConnector::ClaimOutcome;
-                let data = self.dataRoot.clone();
+                let permissions = self.desktopHost.permissionContext();
                 let owner = if !cfg.ownerOpenid.is_empty() {
                     cfg.ownerOpenid.clone()
                 } else {
@@ -4686,7 +4686,7 @@ impl QqOfficialBackground {
                 );
                 let outcome = tokio::task::spawn_blocking(move || {
                     crate::permissionConnector::tryClaim(
-                        &data,
+                        &permissions,
                         "qqOfficial",
                         &owner,
                         &group,
@@ -4781,10 +4781,10 @@ impl QqOfficialBackground {
             if chatType == "c2c"
                 && let Some(union) = unionId
             {
-                let data = self.dataRoot.clone();
+                let permissions = self.desktopHost.permissionContext();
                 let owner = effectiveOwner.to_owned();
                 let _ = tokio::task::spawn_blocking(move || {
-                    crate::permissionConnector::recordOwnerUnion(&data, "qqOfficial", &owner, &union);
+                    crate::permissionConnector::recordOwnerUnion(&permissions, "qqOfficial", &owner, &union);
                 })
                 .await;
             }
@@ -4793,7 +4793,7 @@ impl QqOfficialBackground {
         if chatType != "group" || senderId.is_empty() {
             return false;
         }
-        let data = self.dataRoot.clone();
+        let permissions = self.desktopHost.permissionContext();
         let (owner, group, member) = (
             effectiveOwner.to_owned(),
             targetId.to_owned(),
@@ -4801,7 +4801,7 @@ impl QqOfficialBackground {
         );
         tokio::task::spawn_blocking(move || {
             crate::permissionConnector::isGroupOwner(
-                &data,
+                &permissions,
                 "qqOfficial",
                 &owner,
                 &group,

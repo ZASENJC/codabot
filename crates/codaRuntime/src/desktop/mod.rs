@@ -12,6 +12,8 @@ pub(crate) use locale::Language;
 mod mcpRun;
 pub mod memory;
 pub(crate) mod model;
+#[cfg(feature = "bot")]
+mod permissions;
 pub(crate) mod reads;
 mod resources;
 mod single;

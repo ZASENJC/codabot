@@ -591,14 +591,7 @@ impl Execution {
             },
             _ => return None,
         };
-        crate::permissionConnector::DesktopStandingGrants::new(
-            self.host.data.clone(),
-            policy.clone(),
-            self.host.clone(),
-            file?,
-            source,
-        )
-        .map(|grants| grants as Arc<dyn crate::approval::StandingGrants>)
+        self.host.standingGrants(policy.clone(), file?, source)
     }
 
     #[cfg(not(feature = "bot"))]

@@ -348,8 +348,7 @@ impl BackgroundPlugins {
             // 停用时只读动作照常返回（面板显示已停用），其余动作由模块自己拒绝。
             let continuation: Arc<dyn crate::permissionConnector::Continuation> = self.clone();
             return crate::permissionConnector::manage(
-                &self.runtime.config().dataRoot,
-                &self.desktopHost,
+                &self.desktopHost.permissionContext(),
                 Some(continuation),
                 action,
                 &input,
