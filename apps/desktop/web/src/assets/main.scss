@@ -129,8 +129,8 @@ html {
       --uiBgApp: var(--uiBgCanvas);
     }
 
-    // Coda 与模块页面圆形切换期间：下层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
-    .harnessLayer.modeWipingOut {
+    // 共同父层持有圆心与半径，单屏前景模块从挂载首帧起在 Bot 圆内互补镂空。
+    .modeWipingOut > .harnessLayer:not(.background):not(.paned) {
       position: fixed;
       inset: 0;
       display: block;

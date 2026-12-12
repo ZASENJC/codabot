@@ -574,6 +574,8 @@ export function createRemoteSession() {
 }
 
 export type RemoteSession = ReturnType<typeof createRemoteSession>;
+/** 当前右栏的已运行终端由 Harness 页面接入中栏，复用同一条远程会话。 */
+export const openTerminalChatKey: InjectionKey<(terminalId: string) => Promise<void>> = Symbol("openTerminalChat");
 export const remoteSessionKey: InjectionKey<RemoteSession> = Symbol("harnessRemoteSession");
 
 export function useRemoteSession(): RemoteSession {

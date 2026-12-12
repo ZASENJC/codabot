@@ -81,6 +81,7 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
             .and_then(|p| p.get("audio"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        audioModels: Vec::new(),
         embeddedContext: promptCaps
             .and_then(|p| p.get("embeddedContext"))
             .and_then(Value::as_bool)

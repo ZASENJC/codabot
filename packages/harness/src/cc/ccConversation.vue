@@ -1,55 +1,47 @@
 <template>
   <div class="ccConversation">
-    <div ref="scrollRef" class="ccScroll" @scroll.passive="onScroll">
+    <div ref="scrollRef" class="ccScroll" :class="{ draftMode: !session }" @scroll.passive="onScroll">
       <!-- 草稿态：选执行位置（远程主机 + 远端目录），发出第一条时在那里新开终端运行原版 CLI（§6.2） -->
-      <div v-if="!session" class="ccDraft">
-        <div v-if="isAgy" class="ccLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-          <button
-            type="button"
-            class="ccLocationBtn"
-            :aria-pressed="false"
-            :title="localAgyAvailable ? '切换到本机官方 Antigravity (ACP)' : '查看本机官方 Antigravity (ACP) 配置'"
-            @click="emit('switchToLocalAgy')">
-            本机 (ACP)
-          </button>
-          <button type="button" class="ccLocationBtn active" :aria-pressed="true">
-            远程主机 (TUI)
-          </button>
-        </div>
-        <img :src="brandLogo" class="ccDraftLogo" alt="" aria-hidden="true" />
-        <h2 class="ccDraftTitle">在远程主机上运行 {{ brandName }}</h2>
-        <p v-if="isAgy" class="ccDraftSub">中栏显示远端终端里原版 Antigravity（<code>agy</code>）的会话，终端在右栏随时可看；不用 <code>agy -p</code>。</p>
-        <p v-else class="ccDraftSub">中栏显示远端终端里原版 Claude Code 的会话，终端在右栏随时可看；不用 <code>claude -p</code>。</p>
-
+      <sessionStart
+        v-if="!session"
+        :kernel="effectiveAdapter"
+        :name="brandName"
+        remote
+        :localTitle="isAgy && !localAgyAvailable ? '配置本机 Antigravity' : `切换到本机 ${brandName}`"
+        @switchLocation="isCodex ? emit('switchToLocalCodex') : emit('switchToLocalAgy')">
         <div v-if="!remote.hosts.value.length" class="ccDraftEmpty">
-          <span>还没有远程主机。</span>
-          <button type="button" class="ccLinkBtn" @click="emit('openRemote')">添加主机</button>
+          <actionButton variant="ink" size="medium" @click="emit('openRemote')">
+            <icon-plus :size="16" aria-hidden="true" />
+            添加远程主机
+          </actionButton>
         </div>
-        <div v-else class="ccPlace" role="group" aria-label="执行位置">
-          <label class="ccPlaceRow">
-            <span class="ccPlaceLabel">主机</span>
+        <div v-else class="ccPlace" role="group" aria-label="运行位置">
+          <div class="ccPlaceRow">
+            <span class="ccPlaceLabel"><icon-server :size="16" aria-hidden="true" />主机</span>
             <select v-model="draftHostId" class="ccSelect" aria-label="远程主机">
               <option v-for="host in remote.hosts.value" :key="host.hostId" :value="host.hostId">
                 {{ host.alias }}{{ hostConnected(host.hostId) ? "" : "（未连接）" }}
               </option>
             </select>
-            <span class="ccDot" :class="{ on: hostConnected(draftHostId) }" aria-hidden="true" />
-            <button v-if="draftHostId && !hostConnected(draftHostId)" type="button" class="ccLinkBtn" :disabled="connector.busy.value" @click="connector.connect(draftHostId)">
+            <span v-if="hostConnected(draftHostId)" class="ccConnected">
+              <icon-check :size="14" aria-hidden="true" />已连接
+            </span>
+            <actionButton v-else-if="draftHostId" variant="ink" size="small" :disabled="connector.busy.value" @click="connector.connect(draftHostId)">
               {{ connector.busy.value ? "连接中…" : "连接" }}
-            </button>
-          </label>
-          <label class="ccPlaceRow">
-            <span class="ccPlaceLabel">目录</span>
-            <input v-model.trim="draftCwd" class="ccInput" placeholder="远端绝对路径，如 /home/me/project" spellcheck="false" aria-label="远端目录" />
-            <button type="button" class="ccLinkBtn" :disabled="!hostConnected(draftHostId)" @click="pickerOpen = true">浏览…</button>
-          </label>
-          <p v-if="draftHint" class="ccPlaceHint">{{ draftHint }}</p>
+            </actionButton>
+          </div>
+          <div class="ccPlaceRow">
+            <span class="ccPlaceLabel"><icon-folder :size="16" aria-hidden="true" />目录</span>
+            <input v-model.trim="draftCwd" class="ccInput" placeholder="输入远程目录的绝对路径" spellcheck="false" aria-label="远端目录" :aria-invalid="Boolean(draftHint)" />
+            <actionButton variant="secondary" size="small" :disabled="!hostConnected(draftHostId)" @click="pickerOpen = true">浏览</actionButton>
+          </div>
+          <p v-if="draftHint" class="ccPlaceHint" role="status">{{ draftHint }}</p>
         </div>
 
         <!-- 接入已有终端与续接远端历史（TV5） -->
         <div v-if="hostConnected(draftHostId)" class="ccResume">
           <section v-if="attachable.length" class="ccResumeGroup" aria-label="可接入的终端">
-            <div class="ccResumeHead">这台主机上开着的 {{ brandName }} 终端</div>
+            <div class="ccResumeHead">运行中的终端</div>
             <button v-for="item in attachable" :key="item.terminalId" type="button" class="ccResumeItem" :disabled="busyResume" @click="attachExisting(item.terminalId)">
               <img :src="brandLogo" class="ccResumeLogo" alt="" aria-hidden="true" />
               <span class="ccResumeName" :title="item.title">{{ item.title }}</span>
@@ -59,12 +51,11 @@
           </section>
           <section v-if="isAgy || draftCwd.startsWith('/')" class="ccResumeGroup" :aria-label="historySectionLabel">
             <div class="ccResumeHead">
-              <span>{{ historySectionLabel }}</span>
+              <span>{{ historyState.loading || historyState.error || historyState.items.length ? historySectionLabel : historyEmptyText }}</span>
               <button type="button" class="ccLinkBtn" :disabled="historyState.loading" @click="loadHistory()">刷新</button>
             </div>
             <p v-if="historyState.loading && !historyState.items.length" class="ccResumeNote">正在读取…</p>
             <p v-else-if="historyState.error" class="ccResumeNote error">{{ historyState.error }}</p>
-            <p v-else-if="!historyState.items.length" class="ccResumeNote">{{ historyEmptyText }}</p>
             <button v-for="item in historyState.items.slice(0, historyShown)" :key="item.sessionId" type="button" class="ccResumeItem" :disabled="busyResume" @click="resumeHistory(item)">
               <span class="ccResumeName" :title="item.title || item.sessionId">{{ item.title || `会话 ${item.sessionId.slice(0, 8)}` }}</span>
               <span class="ccResumeMeta" :title="item.cwd || undefined">{{ historyMeta(item) }}</span>
@@ -72,7 +63,7 @@
             </button>
           </section>
         </div>
-      </div>
+      </sessionStart>
 
       <div v-else ref="messageListRef" class="ccMessageList" data-harness-quote-root="1">
         <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="store.loadOlder()">
@@ -308,7 +299,14 @@
                     </template>
                   </dropdownMenu>
 
-                  <div class="ccModelSlot">
+                  <div v-if="isCodex" class="ccModelSlot">
+                    <button type="button" class="ccModelTrigger" :disabled="!session || ended"
+                      title="在远程终端使用 /model 选择模型和思考强度" @click="openTerminal">
+                      <img :src="codexLogo" alt="" class="ccModelIcon ccModelLogo" />
+                      <span class="ccModelName">{{ [liveModelRaw || "Codex", conv?.live?.effort || meta.effort].filter(Boolean).join(" · ") }}</span>
+                    </button>
+                  </div>
+                  <div v-else class="ccModelSlot">
                     <popoverPanel
                       v-model:visible="modelPopOpen"
                       trigger="click"
@@ -356,7 +354,7 @@
 
                 <!-- 右侧：思考强度（Coda 同款滑块，仅显示当前模型支持的档位；不支持时隐藏）、上下文用量、权限模式 -->
                 <thinkingSlider
-                  v-if="thinkingSlider && effortLevels.length"
+                  v-if="!isCodex && thinkingSlider && effortLevels.length"
                   :modelValue="effortValue"
                   :levels="effortLevels"
                   :allowDefault="effortAllowDefault"
@@ -367,7 +365,7 @@
                   {{ formatTokens(meta.contextTokens) }}
                 </span>
                 <popoverPanel
-                  v-if="session && !ended && currentMode"
+                  v-if="!isCodex && session && !ended && currentMode"
                   v-model:visible="modePopOpen"
                   trigger="click"
                   placement="top-end"
@@ -475,6 +473,8 @@ import {
   IconCheck,
   IconChevronDown,
   IconCpu,
+  IconFolder,
+  IconServer,
   IconHistory,
   IconListCheck,
   IconMessageQuestion,
@@ -499,6 +499,7 @@ import {
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessQuoteItem } from "../host";
+import sessionStart from "../sessionStart.vue";
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
@@ -536,6 +537,7 @@ import {
   type CcStore,
 } from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
+import codexLogo from "../acp/codexLogo.svg";
 
 const props = withDefaults(
   defineProps<{
@@ -544,7 +546,7 @@ const props = withDefaults(
     store: CcStore;
     /** 草稿态目标 CLI（已有会话按会话自身 `adapter` 决定）。 */
     adapter?: HarnessCcAdapter;
-    /** 本机官方 agy 是否可用（用于草稿态「本机 (ACP)」按钮提示）。 */
+    /** 草稿态本机位置的按钮提示。 */
     localAgyAvailable?: boolean;
   }>(),
   { adapter: "claudeCode", localAgyAvailable: false },
@@ -557,6 +559,7 @@ const emit = defineEmits<{
   openRemote: [];
   /** 从远程 Antigravity 草稿态切换到本机 Antigravity (ACP)。 */
   switchToLocalAgy: [];
+  switchToLocalCodex: [];
   sessionCreated: [sessionId: string];
   /** 草稿态选中的远程主机变化，供顶栏账号额度控件同步。 */
   draftHostChange: [hostId: string];
@@ -611,11 +614,12 @@ const { following: stickToBottom, scrollToEnd, pinToBottom, onScroll } = useBott
 const session = computed(() => props.store.activeSession.value);
 const effectiveAdapter = computed<HarnessCcAdapter>(() => (session.value ? sessionAdapter(session.value) : props.adapter));
 const isAgy = computed(() => effectiveAdapter.value === "agy");
-const brandName = computed(() => (isAgy.value ? "Antigravity" : "Claude Code"));
-const brandLogo = computed(() => (isAgy.value ? antigravityLogo : claudeCodeLogo));
-const historySectionLabel = computed(() => (isAgy.value ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话"));
-const historyEmptyText = computed(() => (isAgy.value ? "这台主机上还没有 Antigravity 会话记录。" : "这个目录下还没有 Claude Code 会话记录。"));
-const draftSlotKey = computed(() => props.store.activeSessionId.value || (isAgy.value ? "draft:agy" : ""));
+const isCodex = computed(() => effectiveAdapter.value === "codex");
+const brandName = computed(() => (isCodex.value ? "Codex" : isAgy.value ? "Antigravity" : "Claude Code"));
+const brandLogo = computed(() => (isCodex.value ? codexLogo : isAgy.value ? antigravityLogo : claudeCodeLogo));
+const historySectionLabel = computed(() => (isAgy.value ? "主机上的最近会话" : "目录中的最近会话"));
+const historyEmptyText = computed(() => (isAgy.value ? "这台主机暂无历史会话" : "此目录暂无历史会话"));
+const draftSlotKey = computed(() => props.store.activeSessionId.value || (effectiveAdapter.value === "claudeCode" ? "" : `draft:${effectiveAdapter.value}`));
 const terminal = computed(() => props.store.activeTerminal.value);
 const conv = computed(() => props.store.activeConversation.value);
 const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
@@ -926,7 +930,7 @@ async function onModeCommand(mode: string) {
 
 /** 新建或续接时用的启动参数：新建按本工程上次的选择，续接按该会话上次的选择。 */
 const launchKey = (directory: string, adapter: HarnessCcAdapter) =>
-  adapter === "agy" ? `coda.harness.agy.launch:${directory}` : `coda.harness.cc.launch:${directory}`;
+  `coda.harness.${adapter === "claudeCode" ? "cc" : adapter}.launch:${directory}`;
 const launch = reactive<CcLaunchChoice>({});
 
 function restoreLaunch() {
@@ -1153,9 +1157,14 @@ const placeholder = computed(() => {
     if (working.value) return "针对引用内容输入回复，或在上方逐条填写，回车排队发送…";
     return "针对引用内容输入回复，或在上方逐条填写…";
   }
-  if (!session.value) return `在所选主机与目录启动 ${brandName.value} 并发送…`;
+  if (!session.value) {
+    if (!draftHostId.value) return "先添加远程主机";
+    if (!hostConnected(draftHostId.value)) return "连接主机后即可发送";
+    if (!draftCwd.value.startsWith("/")) return "先选择远程目录";
+    return `向 ${brandName.value} 发送指令…`;
+  }
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
-  if (working.value) return isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
+  if (working.value) return isCodex.value ? "发送给远端 Codex…" : isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
@@ -1219,13 +1228,9 @@ watch(
 );
 
 const draftReady = computed(() => hostConnected(draftHostId.value) && draftCwd.value.startsWith("/"));
-const draftHint = computed(() => {
-  if (!draftHostId.value) return "";
-  if (!hostConnected(draftHostId.value)) return "先连接主机，再发送第一条消息。";
-  if (!draftCwd.value) return "填写或浏览选择远端目录。";
-  if (!draftCwd.value.startsWith("/")) return "远端目录须是绝对路径。";
-  return "";
-});
+const draftHint = computed(() =>
+  draftCwd.value && !draftCwd.value.startsWith("/") ? "路径须以 / 开头" : "",
+);
 
 // —— 接入已有终端与续接远端历史（TV5） ——
 
@@ -1921,6 +1926,12 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   min-height: 0;
   overflow-y: auto;
   padding: var(--uiSpace16) var(--uiSpace24) var(--uiSpace8);
+
+  &.draftMode {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--uiSpace16);
+  }
 }
 
 .ccMessageList {
@@ -1932,130 +1943,65 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom, ha
   margin: 0 auto;
 }
 
-.ccDraft {
+.ccDraftEmpty {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--uiSpace10);
-  max-width: 520px;
-  margin: 12cqh auto 0;
-  text-align: center;
-}
-
-.ccDraftLogo {
-  width: 32px;
-  height: 32px;
-}
-
-.ccLocationSwitch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace2);
-  padding: var(--uiSpace2);
-  margin-bottom: var(--uiSpace4);
-  border-radius: var(--uiRadiusFull);
-  background: var(--uiFillDefault);
-}
-
-.ccLocationBtn {
-  height: 26px;
-  padding: 0 var(--uiSpace12);
-  border: none;
-  border-radius: var(--uiRadiusFull);
-  background: transparent;
-  color: var(--uiTextSecondary);
-  font: inherit;
-  font-size: var(--uiFontLabel);
-  cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-
-  &:hover:not(.active) {
-    color: var(--uiTextPrimary);
-  }
-
-  &.active {
-    background: var(--uiSegIndicator);
-    color: var(--uiTextPrimary);
-    font-weight: 500;
-    box-shadow: none;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--uiFocusRing, var(--uiBrand));
-    outline-offset: 1px;
-  }
-}
-
-.ccDraftTitle {
-  margin: 0;
-  color: var(--uiTextPrimary);
-  font-size: var(--uiFontTitleSm, 16px);
-  font-weight: 600;
-}
-
-.ccDraftSub,
-.ccDraftEmpty,
-.ccPlaceHint {
-  margin: 0;
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
-
-  code { font-family: var(--uiFontMono); }
+  justify-content: center;
 }
 
 .ccPlace {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
-  width: 100%;
-  margin-top: var(--uiSpace8);
-  text-align: left;
-}
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  container-type: inline-size;
 
-.ccPlaceRow {
-  display: flex;
-  align-items: center;
-  gap: var(--uiSpace8);
-  min-width: 0;
-}
+  .ccPlaceRow {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
 
-.ccPlaceLabel {
-  flex-shrink: 0;
-  width: 32px;
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontLabel);
-}
-
-.ccSelect,
-.ccInput {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  padding: 0 var(--uiSpace8);
-  border: 1px solid var(--uiBorderDefault);
-  border-radius: var(--uiRadiusSm);
-  background: var(--uiBgSurface);
-  color: var(--uiTextPrimary);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-
-  &:focus-visible {
-    outline: 2px solid var(--uiFocusRing, var(--uiBrand));
-    outline-offset: 1px;
+    @container (max-width: 300px) {
+      flex-wrap: wrap;
+      .ccPlaceLabel { width: 100%; }
+    }
   }
-}
 
-.ccInput { font-family: var(--uiFontMono); }
+  .ccPlaceLabel,
+  .ccConnected {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    flex-shrink: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+  }
 
-.ccDot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--uiRadiusFull);
-  background: var(--uiTextTertiary);
+  .ccConnected { color: var(--uiSuccessText); }
 
-  &.on { background: var(--uiSuccessIcon, var(--uiBrand)); }
+  .ccSelect,
+  .ccInput {
+    flex: 1;
+    min-width: 0;
+    height: var(--uiControlSm);
+    box-sizing: border-box;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
+    font: inherit;
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+    }
+  }
+
+  .ccInput { font-family: var(--uiFontMono); }
+  .ccPlaceHint { margin: 0; color: var(--uiWarningText); }
 }
 
 .ccLinkBtn {

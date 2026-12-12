@@ -42,7 +42,7 @@ export interface HostAdaptiveBudget {
   degraded: boolean;
 }
 
-const defaultAdapters: HarnessCcAdapter[] = ["claudeCode", "agy"];
+const defaultAdapters: HarnessCcAdapter[] = ["claudeCode", "agy", "codex"];
 const ewmaAlpha = 0.35;
 const maxBackoffMs = 4_000;
 const baseBackoffMs = 350;

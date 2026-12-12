@@ -6,7 +6,7 @@
       placement="bottom-end"
       :offset="6"
       :width="320"
-      :popperStyle="{ padding: '10px' }"
+      :popperStyle="{ padding: 'var(--uiSpace16)' }"
       panelLabel="账号额度详情">
       <template #reference>
         <button
@@ -18,100 +18,78 @@
           :aria-label="triggerAriaLabel">
           <component :is="spinnerIcon" v-if="isLoading" :size="12" class="quotaSpin" />
           <icon-gauge v-else :size="13" class="quotaGlyph" aria-hidden="true" />
-          <span v-if="pillSummary" class="quotaPct tabularNums">{{ pillSummary.percent }}%</span>
+          <span v-if="pillSummary" class="quotaPct tabularNums">{{ formatPercent(pillSummary.percent) }}</span>
           <span v-else class="quotaText">额度</span>
           <span v-if="triggerWarnDot && !isLoading" class="quotaDot" aria-hidden="true" />
         </button>
       </template>
 
-      <div class="quotaPopoverBody">
-        <div class="quotaHead">
-          <div class="quotaHeadLeft">
-            <span class="quotaSourceTitle" :title="sourceLabel">{{ sourceLabel }}</span>
-            <span v-if="displayTier" class="quotaTierTag" :title="displayTier">{{ displayTier }}</span>
+      <div class="quotaPopoverBody" :aria-busy="isLoading">
+        <header class="quotaHead">
+          <img :src="provider.logo" :class="{ monochrome: kernel === 'acp:codex' }" width="26" height="26" alt="" />
+          <div class="quotaIdentity">
+            <strong>{{ provider.name }}</strong>
+            <span :title="location">{{ location }}</span>
           </div>
+          <span v-if="displayTier" class="quotaTier" :title="displayTier">{{ displayTier }}</span>
           <button
+            v-if="canFetch"
             type="button"
             class="quotaRefreshBtn"
-            :disabled="isLoading || !canFetch"
-            :title="canFetch ? '刷新最新账号额度' : unavailableReason"
-            aria-label="刷新最新账号额度"
+            :disabled="isLoading"
+            title="刷新额度"
+            aria-label="刷新额度"
             @click="refresh(true)">
-            <icon-refresh :size="13" :class="{ quotaSpin: isLoading }" aria-hidden="true" />
+            <icon-refresh :size="16" :class="{ quotaSpin: isLoading }" aria-hidden="true" />
           </button>
-        </div>
+        </header>
 
-        <div v-if="!canFetch" class="quotaNotice muted" role="status">
-          <icon-info-circle :size="14" class="quotaNoticeIcon" aria-hidden="true" />
+        <div v-if="!canFetch" class="quotaNotice" role="status">
+          <icon-info-circle :size="16" aria-hidden="true" />
           <span>{{ unavailableReason }}</span>
         </div>
-
-        <div v-else-if="isLoading && !currentQuota" class="quotaLoadingState" role="status">
-          <component :is="spinnerIcon" :size="14" class="quotaSpin" />
-          <span>{{ loadingHint }}</span>
-        </div>
-
-        <div v-else-if="currentError && !currentQuota" class="quotaNotice danger" role="alert">
-          <icon-alert-triangle :size="14" class="quotaNoticeIcon" aria-hidden="true" />
-          <span>{{ currentError }}</span>
-        </div>
-
-        <template v-else-if="currentQuota">
-          <div v-if="currentError" class="quotaNotice danger" role="alert">
-            <icon-alert-triangle :size="14" class="quotaNoticeIcon" aria-hidden="true" />
+        <div v-else-if="isLoading && !currentQuota" class="quotaStatus" role="status">正在查询额度…</div>
+        <template v-else>
+          <div v-if="currentError" class="quotaNotice error" role="alert">
+            <icon-alert-triangle :size="16" aria-hidden="true" />
             <span>{{ currentError }}</span>
           </div>
-          <div v-else-if="currentQuota.notice" class="quotaNotice warn" role="status">
-            <icon-info-circle :size="14" class="quotaNoticeIcon" aria-hidden="true" />
+          <div v-else-if="currentQuota?.notice" class="quotaNotice" role="status">
+            <icon-info-circle :size="16" aria-hidden="true" />
             <span>{{ currentQuota.notice }}</span>
           </div>
 
-          <div v-if="currentQuota.groups.length" class="quotaGroups">
-            <section
-              v-for="group in currentQuota.groups"
-              :key="group.name"
-              class="quotaGroup"
-              :title="group.description || undefined">
-              <div v-if="currentQuota.groups.length > 1 || group.name !== displayTier" class="quotaGroupHead">
-                <span class="quotaGroupName" :title="formatGroupName(group.name)">{{ formatGroupName(group.name) }}</span>
+          <section v-for="(group, index) in groups" :key="`${index}:${group.name}`" class="quotaGroup">
+            <strong v-if="groups.length > 1 || group.name !== displayTier" class="groupName" :title="group.description">
+              {{ formatGroupName(group.name) }}
+            </strong>
+            <div v-for="bucket in group.buckets" :key="bucket.id" class="quotaBucket" :data-tone="bucket.tone">
+              <div class="bucketRow">
+                <span>{{ bucket.label }}</span>
+                <strong class="bucketValue">{{ bucket.value }}</strong>
               </div>
-              <div class="quotaBucketList">
-                <div
-                  v-for="bucket in group.buckets"
-                  :key="bucket.id"
-                  class="quotaBucket"
-                  :title="bucket.description || undefined">
-                  <div class="quotaBucketRow">
-                    <span class="quotaBucketName" :title="formatBucketName(bucket)">{{ formatBucketName(bucket) }}</span>
-                    <span class="quotaBucketVal tabularNums" :data-tone="bucketTone(bucket)">
-                      {{ bucketValueText(bucket) }}
-                    </span>
-                  </div>
-                  <div class="quotaTrack" role="progressbar" :aria-valuenow="remainingPercentOf(bucket) ?? 0" aria-valuemin="0" aria-valuemax="100">
-                    <div
-                      class="quotaFill"
-                      :data-tone="bucketTone(bucket)"
-                      :style="{ width: `${bucket.disabled ? 0 : (remainingPercentOf(bucket) ?? 0)}%` }" />
-                  </div>
-                  <div v-if="bucketSubText(bucket)" class="quotaBucketSub">
-                    {{ bucketSubText(bucket) }}
-                  </div>
-                </div>
+              <div
+                v-if="bucket.percent !== null"
+                class="quotaTrack"
+                role="progressbar"
+                :aria-label="`${group.name} ${bucket.label}剩余`"
+                :aria-valuenow="bucket.percent"
+                :aria-valuetext="bucket.value">
+                <div class="quotaFill" :style="{ transform: `scaleX(${bucket.percent / 100})` }" />
               </div>
-            </section>
+              <div v-if="bucket.detail" class="bucketDetail">{{ bucket.detail }}</div>
+            </div>
+          </section>
+          <pre v-if="!groups.length && currentQuota?.rawLines?.length" class="quotaRawBox">{{ currentQuota.rawLines.join("\n") }}</pre>
+          <div v-else-if="!groups.length && !currentError && !currentQuota?.notice" class="quotaStatus" role="status">
+            暂无额度数据
           </div>
-
-          <pre v-else-if="currentQuota.rawLines?.length" class="quotaRawBox">{{ currentQuota.rawLines.join("\n") }}</pre>
         </template>
 
-        <div v-else class="quotaEmptyState">
-          <span>点击右上角刷新查看当前账号额度</span>
-        </div>
-
-        <div class="quotaFoot">
-          <span class="quotaFootTime tabularNums">{{ footTimeText }}</span>
-          <span class="quotaFootMethod">{{ footMethodText }}</span>
-        </div>
+        <footer v-if="canFetch && currentQuota?.fetchedAt" class="quotaFoot">
+          <span v-if="currentError || currentQuota.cached">缓存数据</span>
+          <span>{{ formatFetchedAt(currentQuota.fetchedAt, nowTick) }}</span>
+        </footer>
       </div>
     </popoverPanel>
   </div>
@@ -121,6 +99,9 @@
 import { computed, reactive, ref, watch } from "vue";
 import { IconAlertTriangle, IconGauge, IconInfoCircle, IconRefresh } from "@tabler/icons-vue";
 import type { HarnessAccountQuota, HarnessKernelId, HarnessQuotaBucket } from "@coda/contracts/harnessAcp";
+import antigravityLogo from "../acp/antigravityLogo.svg";
+import codexLogo from "../acp/codexLogo.svg";
+import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import { createAcpApi } from "../acp/acpApi";
 import type { CcStore } from "../cc/ccSession";
 import { useHost } from "../host";
@@ -131,9 +112,10 @@ import {
   formatFetchedAt,
   formatGroupName,
   formatResetLabel,
+  preferGroupForModel,
   primaryPillSummary,
   remainingPercentOf,
-  usedPercentOf,
+  formatPercent,
 } from "./quotaFormat";
 
 // 本机外部内核额度：agy 与 codex 均走各自 `/api/harness/acp/usage?vendor=`。
@@ -141,7 +123,7 @@ const agyApi = createAcpApi("agy");
 const codexApi = createAcpApi("codex");
 
 const props = defineProps<{
-  kernel: Exclude<HarnessKernelId, "codacli" | "acp:dsh">;
+  kernel: Exclude<HarnessKernelId, "codacli" | "acp:dsh" | "tui:codex">;
   acpAvailable: boolean;
   acpAuthRequired: boolean;
   acpTier?: string;
@@ -165,137 +147,96 @@ interface QuotaSlot {
   quota: HarnessAccountQuota | null;
   loading: boolean;
   error: string;
-  seq: number;
 }
 
 const slots = reactive<Record<string, QuotaSlot>>({});
 
 function ensureSlot(key: string): QuotaSlot {
   if (!slots[key]) {
-    slots[key] = { quota: null, loading: false, error: "", seq: 0 };
+    slots[key] = { quota: null, loading: false, error: "" };
   }
   return slots[key]!;
 }
 
-const targetKey = computed(() => {
-  if (props.kernel === "acp:agy" || props.kernel === "acp:codex") return props.kernel;
-  return `${props.kernel}:${props.hostId || ""}`;
-});
-
-const currentSlot = computed(() => slots[targetKey.value]);
+const sources = {
+  "acp:agy": { name: "Antigravity", logo: antigravityLogo },
+  "acp:codex": { name: "Codex", logo: codexLogo },
+  "tui:agy": { name: "Antigravity", logo: antigravityLogo },
+  "tui:claudeCode": { name: "Claude Code", logo: claudeCodeLogo },
+};
+const local = computed(() => props.kernel.startsWith("acp:"));
+const provider = computed(() => sources[props.kernel]);
+const location = computed(() => local.value ? "本机" : props.hostAlias || "远程主机");
+const targetKey = computed(() => local.value ? props.kernel : `${props.kernel}:${props.hostId || ""}`);
+const canFetch = computed(() => local.value
+  ? props.acpAvailable && !props.acpAuthRequired
+  : Boolean(props.hostId) && props.hostConnected,
+);
+const currentSlot = computed(() => canFetch.value ? slots[targetKey.value] : undefined);
 const currentQuota = computed(() => currentSlot.value?.quota ?? null);
 const isLoading = computed(() => Boolean(currentSlot.value?.loading));
 const currentError = computed(() => currentSlot.value?.error ?? "");
-
-const canFetch = computed(() => {
-  if (props.kernel === "acp:agy" || props.kernel === "acp:codex") return props.acpAvailable && !props.acpAuthRequired;
-  return Boolean(props.hostId) && props.hostConnected;
-});
-
+const displayTier = computed(() => currentQuota.value?.tier || (local.value && canFetch.value ? props.acpTier : ""));
 const unavailableReason = computed(() => {
-  if (props.kernel === "acp:agy") {
-    if (!props.acpAvailable) return "未检测到本机官方 Antigravity CLI（agy）";
-    if (props.acpAuthRequired) return "尚未登录官方 Antigravity 账号，请先完成登录";
-  }
-  if (props.kernel === "acp:codex") {
-    if (!props.acpAvailable) return "未检测到本机官方 Codex CLI（codex）";
-    if (props.acpAuthRequired) return "尚未登录本机 Codex / ChatGPT 账号，请先完成登录";
-  }
-  if (!props.hostId) return "请先选择远程主机后再查看账号额度";
-  if (!props.hostConnected) return `远程主机${props.hostAlias ? `（${props.hostAlias}）` : ""}未连接，连接后可查看额度`;
-  return "";
+  if (!local.value) return props.hostId ? "连接主机后可查看额度" : "请先选择远程主机";
+  if (!props.acpAvailable) return `本机未检测到 ${provider.value.name}`;
+  return props.kernel === "acp:codex" ? "登录 ChatGPT 后可查看 Codex 额度" : "登录 Antigravity 后可查看额度";
 });
 
-const sourceLabel = computed(() => {
-  if (props.kernel === "acp:agy") return "本机 Antigravity";
-  if (props.kernel === "acp:codex") return "本机 Codex";
-  const prefix = props.hostAlias ? `${props.hostAlias} · ` : "远程 · ";
-  return props.kernel === "tui:agy" ? `${prefix}Antigravity` : `${prefix}Claude Code`;
+const orderedGroups = computed(() => {
+  const quota = currentQuota.value;
+  if (!quota) return [];
+  const first = preferGroupForModel(quota.groups, quota.source, props.activeModel ?? "");
+  if (!first || first === quota.groups[0]) return quota.groups;
+  return [first, ...quota.groups.filter(group => group !== first)];
 });
 
-const displayTier = computed(() => {
-  if (currentQuota.value?.tier) return currentQuota.value.tier;
-  if ((props.kernel === "acp:agy" || props.kernel === "acp:codex") && props.acpTier) return props.acpTier;
-  return "";
-});
+const groups = computed(() => orderedGroups.value
+  .filter(group => group.buckets.length)
+  .map(group => ({
+    ...group,
+    buckets: group.buckets.map(bucket => {
+      const percent = remainingPercentOf(bucket);
+      return {
+        id: bucket.id,
+        label: formatBucketName(bucket),
+        percent,
+        tone: bucketTone(bucket),
+        value: percent === null ? (bucket.disabled ? "未启用" : "暂无数据") : `剩余 ${formatPercent(percent)}`,
+        detail: bucketSubText(bucket),
+      };
+    }),
+  })));
 
 const pillSummary = computed(() => primaryPillSummary(currentQuota.value, props.activeModel ?? ""));
-
-const triggerWarnDot = computed(() => {
-  if (!canFetch.value && (props.kernel === "acp:agy" || props.kernel === "acp:codex") && props.acpAuthRequired) return true;
-  if (currentError.value) return true;
-  if (!pillSummary.value && Boolean(currentQuota.value?.notice)) return true;
-  return false;
-});
-
-const triggerTooltip = computed(() => {
-  const base = `${sourceLabel.value}账号额度`;
-  if (isLoading.value) return `${base}（正在查询…）`;
-  if (pillSummary.value) {
-    return `${base} · ${pillSummary.value.groupName} ${pillSummary.value.bucketName}剩余 ${pillSummary.value.percent}%（点击查看详情）`;
-  }
-  if (!canFetch.value && unavailableReason.value) return `${base} · ${unavailableReason.value}`;
-  return `${base}（点击查看详情）`;
-});
+const triggerWarnDot = computed(() => Boolean(
+  (local.value && props.acpAuthRequired) || currentError.value || currentQuota.value?.notice,
+));
 
 const triggerAriaLabel = computed(() => {
-  if (pillSummary.value) return `${sourceLabel.value}账号额度，当前最紧窗口剩余 ${pillSummary.value.percent}%`;
-  return `${sourceLabel.value}账号额度`;
+  const base = `${location.value} · ${provider.value.name} 账号额度`;
+  if (!canFetch.value) return `${base} · ${unavailableReason.value}`;
+  if (isLoading.value) return `${base} · 正在查询`;
+  const summary = pillSummary.value;
+  if (!summary) return base;
+  return `${base} · ${summary.groupName} · ${summary.bucketName}剩余 ${formatPercent(summary.percent)}`;
 });
-
-const loadingHint = computed(() =>
-  props.kernel === "tui:claudeCode"
-    ? "正在经空闲终端 /usage 读取 Claude Code 额度…"
-    : props.kernel === "acp:codex"
-      ? "正在读取 Codex 账号额度…"
-      : "正在读取 Antigravity 账号额度…",
+const triggerTooltip = computed(() =>
+  currentError.value ? `${triggerAriaLabel.value} · ${currentError.value}` : triggerAriaLabel.value,
 );
-
-const footMethodText = computed(() =>
-  props.kernel === "tui:claudeCode"
-    ? "经 /usage 读取"
-    : props.kernel === "acp:codex"
-      ? "经 codex rateLimits 读取"
-      : "经 agy usage 读取",
-);
-
-const footTimeText = computed(() => {
-  const fetchedAt = currentQuota.value?.fetchedAt;
-  if (!fetchedAt) return canFetch.value ? "点击刷新获取最新额度" : "未连接";
-  const base = formatFetchedAt(fetchedAt, nowTick.value);
-  return currentQuota.value?.cached ? `${base} · 缓存` : base;
-});
-
-function bucketValueText(bucket: HarnessQuotaBucket): string {
-  if (bucket.disabled) return "暂不可用";
-  const rem = remainingPercentOf(bucket);
-  if (rem === null) return "—";
-  if (props.kernel === "tui:claudeCode") {
-    const used = usedPercentOf(bucket);
-    return used !== null ? `剩余 ${rem}%（已用 ${used}%）` : `剩余 ${rem}%`;
-  }
-  return `剩余 ${rem}%`;
-}
 
 function bucketSubText(bucket: HarnessQuotaBucket): string {
   const reset = formatResetLabel(bucket, nowTick.value);
-  if (props.kernel === "tui:claudeCode") {
-    const parts = [bucket.description, reset].filter(Boolean);
-    return parts.join(" · ");
-  }
-  if (bucket.disabled && bucket.description) return bucket.description;
-  return reset;
+  return [bucket.description, reset].filter(Boolean).join(" · ");
 }
 
 async function refresh(force: boolean) {
-  if (!canFetch.value) return;
+  if (!canFetch.value || isLoading.value) return;
   const key = targetKey.value;
   const kernel = props.kernel;
   const hostId = props.hostId ?? "";
   const terminalId = props.terminalId;
   const slot = ensureSlot(key);
-  const seq = slot.seq + 1;
-  slot.seq = seq;
   slot.loading = true;
   slot.error = "";
 
@@ -312,16 +253,14 @@ async function refresh(force: boolean) {
               terminalId: kernel === "tui:claudeCode" ? terminalId : undefined,
               force,
             });
-    if (slot.seq !== seq) return;
     slot.quota = quota;
     slot.error = "";
     nowTick.value = Date.now();
   } catch (error) {
-    if (slot.seq !== seq) return;
     slot.error = errorMessage(error, "读取账号额度失败");
   } finally {
     if (trackCc) props.ccStore.markCheckingUsage(hostId, false);
-    if (slot.seq === seq) slot.loading = false;
+    slot.loading = false;
   }
 }
 
@@ -329,31 +268,30 @@ function onPopoverOpened() {
   nowTick.value = Date.now();
   if (!canFetch.value || isLoading.value) return;
   const existing = currentQuota.value;
-  const stale = !existing || !existing.groups.length || Date.now() - existing.fetchedAt >= staleThresholdMs;
+  const stale = !existing || currentError.value || !groups.value.length
+    || nowTick.value - existing.fetchedAt >= staleThresholdMs
+    || existing.groups.some(group => group.buckets.some(bucket => bucket.resetTime && Date.parse(bucket.resetTime) <= nowTick.value));
   if (stale) {
     void refresh(Boolean(existing));
   }
 }
 
-// 弹层打开时立即按需触发查询（不等进入动画结束，避免闪现空状态或被 reduced-motion 跳过）
-watch(popoverOpen, visible => {
-  if (visible) onPopoverOpened();
+// 仅在打开期间更新本地时间文案，不轮询供应商或远程终端。
+watch(popoverOpen, (visible, _, onCleanup) => {
+  if (!visible) return;
+  onPopoverOpened();
+  const clock = setInterval(() => { nowTick.value = Date.now(); }, 10_000);
+  onCleanup(() => clearInterval(clock));
 });
 
-// 切换内核或远程主机时收起弹层，避免错看上一账号的详情；若是从空主机补齐为具体主机，则直接触发查询
-watch(targetKey, (_next, prev) => {
-  if (prev && !prev.endsWith(":")) {
+watch([targetKey, canFetch], ([key, ready], [previous]) => {
+  // 删除整个槽位，断线前发出的请求即使晚到也只能写回旧对象。
+  if (!ready) delete slots[key];
+  if (previous !== key && !previous.endsWith(":")) {
     popoverOpen.value = false;
-  } else if (popoverOpen.value && canFetch.value) {
+  } else if (ready && popoverOpen.value) {
     onPopoverOpened();
   }
-});
-
-// 登录成功或远程主机重新连接后清掉旧错误提示，弹层开着时自动重查
-watch(canFetch, ready => {
-  const slot = slots[targetKey.value];
-  if (ready && slot?.error) slot.error = "";
-  if (ready && popoverOpen.value) onPopoverOpened();
 });
 </script>
 
@@ -431,57 +369,63 @@ watch(canFetch, ready => {
 .quotaPopoverBody {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace10);
+  gap: var(--uiSpace16);
   min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
+  max-height: min(540px, 68vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--uiTextPrimary);
-  -webkit-user-select: none;
-  user-select: none;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  font-variant-numeric: tabular-nums;
 
   .quotaHead {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--uiSpace8);
-    min-width: 0;
+    gap: var(--uiSpace10);
 
-    .quotaHeadLeft {
+    img {
+      object-fit: contain;
+      flex-shrink: 0;
+
+      &.monochrome {
+        .dark & { filter: invert(1); }
+      }
+    }
+
+    .quotaIdentity {
       display: flex;
-      align-items: center;
-      gap: var(--uiSpace6);
+      flex-direction: column;
+      flex: 1;
       min-width: 0;
-
-      .quotaSourceTitle {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--uiFontCaption);
-        font-weight: 600;
-        color: var(--uiTextPrimary);
-      }
-
-      .quotaTierTag {
-        flex-shrink: 0;
-        max-width: 140px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        padding: 1px var(--uiSpace6);
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
+      span {
         color: var(--uiTextSecondary);
-        font-size: 11px;
-        font-weight: 500;
+        font-size: var(--uiFontLabel);
       }
+    }
+
+    .quotaIdentity span,
+    .quotaTier {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .quotaTier {
+      max-width: 38%;
+      padding: var(--uiSpace2) var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
     }
 
     .quotaRefreshBtn {
       display: grid;
       place-items: center;
       flex-shrink: 0;
-      width: 24px;
-      height: 24px;
+      width: var(--uiControlDense);
+      height: var(--uiControlDense);
       padding: 0;
       border: 0;
       border-radius: var(--uiRadiusFull);
@@ -489,229 +433,99 @@ watch(canFetch, ready => {
       color: var(--uiTextSecondary);
       cursor: pointer;
 
-      &:hover:not(:disabled) {
-        background: var(--uiFillDefault);
-        color: var(--uiTextPrimary);
-      }
-
-      &:focus-visible {
-        outline: none;
-        background: var(--uiFocusPlate);
-        color: var(--uiTextPrimary);
-      }
-
-      &:disabled {
-        opacity: 0.4;
-        cursor: not-allowed;
-      }
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { background: var(--uiFocusPlate); outline: none; }
+      &:disabled { cursor: progress; }
     }
   }
 
-  .quotaNotice {
+  .quotaNotice,
+  .quotaStatus {
     display: flex;
     align-items: flex-start;
-    gap: var(--uiSpace6);
-    min-width: 0;
-    padding: var(--uiSpace8) var(--uiSpace10);
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace10);
     border-radius: var(--uiRadiusSm);
-    font-size: var(--uiFontCaption);
-    line-height: 1.45;
+    color: var(--uiTextSecondary);
+    background: var(--uiFillSubtle);
     overflow-wrap: anywhere;
-    -webkit-user-select: text;
-    user-select: text;
 
-    span {
-      min-width: 0;
-    }
-
-    &.muted {
-      background: var(--uiFillSubtle);
-      color: var(--uiTextSecondary);
-    }
-
-    &.warn {
-      background: var(--uiWarningTint);
-      color: var(--uiWarningText);
-    }
-
-    &.danger {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-    }
-
-    .quotaNoticeIcon {
-      flex-shrink: 0;
-      margin-top: 2px;
-    }
+    svg { flex-shrink: 0; margin-top: var(--uiSpace2); }
+    &.error { color: var(--uiDangerText); background: var(--uiDangerTint); }
   }
 
-  .quotaLoadingState,
-  .quotaEmptyState {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--uiSpace6);
-    padding: var(--uiSpace16) var(--uiSpace8);
-    color: var(--uiTextTertiary);
-    font-size: var(--uiFontCaption);
-  }
-
-  .quotaGroups {
+  .quotaGroup {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace10);
-    min-width: 0;
+    gap: var(--uiSpace12);
+    overflow-wrap: anywhere;
 
-    .quotaGroup {
+    .groupName {
+      font-size: var(--uiFontLabel);
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .quotaBucket {
+    --quotaColor: var(--uiBrand);
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+
+    &[data-tone="warning"] { --quotaColor: var(--uiWarningIcon); }
+    &[data-tone="danger"] { --quotaColor: var(--uiDangerIcon); }
+    &[data-tone="warning"] .bucketValue { color: var(--uiWarningText); }
+    &[data-tone="danger"] .bucketValue { color: var(--uiDangerText); }
+    &[data-tone="muted"] .bucketValue { color: var(--uiTextSecondary); font-weight: 400; }
+
+    .bucketRow {
       display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace6);
-      min-width: 0;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--uiSpace8);
+    }
 
-      .quotaGroupHead {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        min-width: 0;
+    .bucketValue { flex-shrink: 0; }
+    .quotaTrack {
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      overflow: hidden;
 
-        .quotaGroupName {
-          min-width: 0;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-          font-size: 11px;
-          font-weight: 600;
-          color: var(--uiTextTertiary);
-        }
-      }
-
-      .quotaBucketList {
-        display: flex;
-        flex-direction: column;
-        gap: var(--uiSpace8);
-        min-width: 0;
-
-        .quotaBucket {
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-          min-width: 0;
-
-          .quotaBucketRow {
-            display: flex;
-            align-items: baseline;
-            justify-content: space-between;
-            gap: var(--uiSpace8);
-            min-width: 0;
-
-            .quotaBucketName {
-              flex: 1 1 auto;
-              min-width: 0;
-              overflow: hidden;
-              text-overflow: ellipsis;
-              white-space: nowrap;
-              font-size: var(--uiFontCaption);
-              font-weight: 500;
-              color: var(--uiTextPrimary);
-            }
-
-            .quotaBucketVal {
-              flex-shrink: 0;
-              font-size: var(--uiFontCaption);
-              font-weight: 600;
-              color: var(--uiTextPrimary);
-
-              &[data-tone="warning"] {
-                color: var(--uiWarningText);
-              }
-
-              &[data-tone="danger"] {
-                color: var(--uiDangerText);
-              }
-
-              &[data-tone="muted"] {
-                color: var(--uiTextTertiary);
-                font-weight: 500;
-              }
-            }
-          }
-
-          .quotaTrack {
-            height: 5px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiFillDefault);
-            overflow: hidden;
-
-            .quotaFill {
-              height: 100%;
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiAccent);
-              transition: width var(--uiDurationBase) var(--uiEaseOutExpo);
-
-              &[data-tone="warning"] {
-                background: var(--uiWarningIcon);
-              }
-
-              &[data-tone="danger"] {
-                background: var(--uiDangerIcon);
-              }
-
-              &[data-tone="muted"] {
-                background: var(--uiTextTertiary);
-              }
-            }
-          }
-
-          .quotaBucketSub {
-            min-width: 0;
-            font-size: 11px;
-            line-height: 1.35;
-            color: var(--uiTextTertiary);
-            overflow-wrap: anywhere;
-          }
-        }
+      .quotaFill {
+        height: 100%;
+        border-radius: inherit;
+        background: var(--quotaColor);
+        transform-origin: left;
+        transition: transform var(--uiDurationBase) var(--uiEaseOutExpo);
       }
     }
+  }
+
+  .bucketDetail,
+  .quotaFoot {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .quotaRawBox {
     margin: 0;
     padding: var(--uiSpace8);
-    max-height: 180px;
-    overflow: auto;
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
     color: var(--uiTextSecondary);
     font-family: var(--uiFontMono);
-    font-size: 11px;
-    line-height: 1.45;
+    font-size: var(--uiFontLabel);
     white-space: pre-wrap;
-    word-break: break-word;
-    -webkit-user-select: text;
-    user-select: text;
+    overflow-wrap: anywhere;
   }
 
   .quotaFoot {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: var(--uiSpace8);
-    min-width: 0;
-    padding-top: var(--uiSpace6);
-    border-top: 1px solid var(--uiBorderSubtle);
-    font-size: 11px;
-    color: var(--uiTextTertiary);
-
-    .quotaFootTime {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .quotaFootMethod {
-      flex-shrink: 0;
-    }
+    font-size: var(--uiFontCaption);
   }
 }
 
@@ -726,6 +540,7 @@ watch(canFetch, ready => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .quotaPopoverBody .quotaBucket .quotaTrack .quotaFill { transition: none; }
   .quotaSpin {
     animation: none;
   }

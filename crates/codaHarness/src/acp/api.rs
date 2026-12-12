@@ -125,6 +125,8 @@ pub struct AcpPromptCapabilities {
     pub image: bool,
     #[serde(default)]
     pub audio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audioModels: Vec<String>,
     pub embeddedContext: bool,
 }
 
@@ -637,6 +639,8 @@ pub struct AcpSessionDetail {
     pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopReason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codexWriterBusy: Option<bool>,
     /// 模型路由插件状态（`dsh` 会话才有）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router: Option<AcpRouterStatus>,
@@ -684,6 +688,8 @@ pub struct AcpLiveTail {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum AcpStreamEvent {
+    #[serde(rename = "acp.codex.goal", rename_all = "camelCase")]
+    CodexGoal { sessionId: String, goal: serde_json::Value },
     #[serde(rename = "hello", rename_all = "camelCase")]
     Hello { streamId: String },
     #[serde(rename = "acp.status", rename_all = "camelCase")]

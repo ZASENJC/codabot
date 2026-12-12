@@ -10,7 +10,7 @@ export const harnessAcpApiBase = "/api/harness/acp";
 export type AcpVendor = "agy" | "dsh" | "codex";
 
 /** 中栏内核：内置 Coda、本机外部内核（`agy` / `dsh` / `codex`，内核标识为 `acp:<供应商>`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "acp:codex" | "tui:claudeCode" | "tui:agy";
+export type HarnessKernelId = "codacli" | "acp:agy" | "acp:dsh" | "acp:codex" | "tui:claudeCode" | "tui:agy" | "tui:codex";
 
 /** 供应商能力：中栏据此显示或隐藏部件（回放、回合中追加输入、模式菜单、计划、提问表单、分叉、额度、认证）。 */
 export type AcpVendorFeatures = {
@@ -101,6 +101,7 @@ export type AcpTierInfo = {
 export type AcpPromptCapabilities = {
   image: boolean;
   audio?: boolean;
+  audioModels?: string[];
   embeddedContext: boolean;
 };
 
@@ -380,6 +381,8 @@ export type AcpSessionDetail = {
   plan?: AcpPlanEntry[];
   focus?: string;
   stopReason?: string;
+  /** 其他 Codex 进程占用写入权，当前仅回放历史。 */
+  codexWriterBusy?: boolean;
   /** 模型路由插件状态（`dsh` 会话才有）。 */
   router?: AcpRouterStatus;
   /** 本会话经 `coda-browser` 工具包（含子代理调用）当前关联的受控浏览器会话 ID。 */
@@ -438,6 +441,7 @@ export type AcpStreamEvent =
       /** 受控浏览器会话 ID 变化（空串表示已关闭清空）。 */
       browserSessionId?: string;
     }
+  | { type: "acp.codex.goal"; sessionId: string; goal: CodexActionResult["goal"] }
   | { type: "acp.turn.start"; sessionId: string; promptId?: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
@@ -464,3 +468,47 @@ export type AcpStreamEvent =
   | { type: "acp.permission.resolved"; sessionId: string; requestId: string; optionId?: string; cancelled: boolean }
   | { type: "acp.elicit.requested"; elicit: AcpElicitRequest }
   | { type: "acp.elicit.resolved"; sessionId: string; requestId: string; action: string };
+
+export type CodexReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string }
+  | { type: "custom"; instructions: string };
+
+export type CodexAction =
+  | { action: "review"; target: CodexReviewTarget }
+  | { action: "compact" | "archive" | "turns" | "goal" | "clearGoal" | "plugins" | "hooks" | "reloadMcp" }
+  | { action: "mcp" | "processes"; cursor?: string }
+  | { action: "threads"; list: "history" | "archived" | "agents"; query?: string; cursor?: string }
+  | { action: "rename"; name: string }
+  | { action: "restore"; threadId: string }
+  | { action: "revert"; before: string; latest: string }
+  | { action: "setGoal"; objective: string; budget?: number }
+  | { action: "changeGoal"; status: "active" | "paused" | "complete" }
+  | { action: "terminate"; process: string };
+
+export type CodexItem = {
+  id?: string;
+  sessionId?: string;
+  name: string;
+  detail?: string;
+  model?: string;
+  installed?: boolean;
+  enabled?: boolean;
+  active?: boolean;
+  count?: number;
+};
+
+export type CodexActionResult = {
+  items?: CodexItem[];
+  nextCursor?: string | null;
+  latest?: string;
+  legacy?: boolean;
+  goal?: {
+    objective: string;
+    status: "active" | "paused" | "complete" | "blocked" | "usageLimited" | "budgetLimited";
+    tokenBudget?: number | null;
+    tokensUsed: number;
+    timeUsedSeconds: number;
+  } | null;
+};

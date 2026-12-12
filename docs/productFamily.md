@@ -148,11 +148,11 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 7`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、顶栏 Coda / Antigravity / DeepSeek / 远程 Claude Code 切换、会话斜线指令与对话回退、分支、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，以及独立顶栏的远程面：终端与远端文件），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
+  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 7`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、顶栏 Coda / Antigravity / DeepSeek / Codex（本机或远程）/ 远程 Claude Code 切换、会话斜线指令与对话回退、分支、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，以及独立顶栏的远程面：终端与远端文件），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层、`/api/modules/*` 与 `ModuleRuntime` 已退役，不得恢复；harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行，7.5）。
   - 远程 VPS 侧边栏、远程工具包、远程联调与远程终端会话视图已合入并默认开放（`crates/codaHarness/src/remote/`、`packages/harness/src/{remote,cc,rows}/`；路由清单见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)，系统钥匙串 `harnessSsh` 凭据作用域，可选远端助手 `crates/codaHarness/agent`）；原生工具组 `harnessRemote` 现有 24 个 `vps*` 工具，另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)）。首轮实机验收发现的 7 项缺陷已修复、待复验。
-  - 外部 ACP 内核（`agy` 与本机 DeepSeek Harness `dsh`）已合入并默认开放，按本机探测结果在顶栏切换条展示入口（7.12、7.14）。
+  - 外部 ACP 内核（`agy` 与本机 DeepSeek Harness `dsh`）已合入并默认开放，按本机探测结果在顶栏切换条展示入口（7.12、7.14）。本机 Codex 通过官方 app-server 接入，支持范围见[本机 Codex 设计](./harnessCodexDesign.md)。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
@@ -177,7 +177,7 @@ flowchart TB
   - 共享契约 `@coda/contracts/news`（`productModules.news`、`newsHostVersion = 2` 与 17 条 `/api/news/*` 前端登记路由）；
   - 云端聚合 `apps/news`（Cloudflare Worker `coda-news` 已上线 `news.codabot.app`，APAC D1 `coda-news-apac` + Read Replication + Workflows `NewsIngestWorkflow` + Cron，零 `@coda/*` 依赖，含每日快模型熔断与确定性离线回退，合规精选 X 仅经 `/admin/x/ingest` 入库）；
   - 本机原生引擎 `crates/codaNews`（`<data>/news/news.db` SQLite WAL、离线镜像、本地 RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` 防 SSRF、正文清洗与 `ModelAuthority` 三口吻伴读流缓存）及 `crates/codaRuntime/src/routes/news/`（含 `guard::strictLocalWith` 与 4 源只读 `agentPulse`）；
-  - 独立前端模块包 `packages/news`（`@coda/news`，`/news` 三栏刊物台 + 全局右侧伴随抽屉 `Cmd/Ctrl+Shift+N`、早晚报进度与收尾卡、`agentPulseBar` 一键跳回 Coda / Harness / 远程终端、`askCoda` / `sendToHarness` 只预填不发送草稿与 `MemoryStore` 沉淀）与 `apps/desktop/web` 桌面内置宿主接线（`--mode web` 严格不打包）。
+  - 独立前端模块包 `packages/news`（`@coda/news`，`/news` 三栏刊物台 + 全局伴随抽屉 `Cmd/Ctrl+Shift+N`、早晚报进度与收尾卡、`agentPulseBar` 一键跳回 Coda / Harness / 远程终端、`askCoda` / `sendToHarness` 只预填不发送草稿与 `MemoryStore` 沉淀）与 `apps/desktop/web` 桌面内置宿主接线（`--mode web` 严格不打包）。
 - **目标**：
   - N1 本地运行时联调冒烟与双平台实机点测；N2 补齐 Ed25519 按需下载签名包链路（`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`）、`@coda/bot` `"news"` 折叠工具组（对外 MCP 同构且标注 `untrusted`）及 `routine` 每日早晚报推送；N3 再评估跨设备同步、Android 轻量早晚报与独立 App 必要性。
 
@@ -229,7 +229,7 @@ flowchart TB
 | H0–H3 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与工作树镜像 | 用户拍板 `H-D1`～`H-D23` | 已合入并默认开放；两端改动全部手动同步（已移除实时双向与写者令牌）；真实线路、外壳拖出、aarch64 远端助手与跨服务器跳板链等待实机验收（7.11） |
 | T0–T4 | Coda Harness 远程工具包开放 | 用户拍板 `T-D1`～`T-D10` | 已合入；首轮 macOS / Windows 实机验收发现的 7 项缺陷已修复、待复验（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11） |
 | L0–L4 | Coda Harness 远程联调 | H2b 完成 | 已合入并默认开放（含 `L-D13` 三种本机命令授权模式）；双平台实机验收待做（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)） |
-| TV0–TV6 | Coda Harness 远程终端会话视图（中栏远程 Claude Code 内核） | H1b 完成 | TV0–TV5 已合入；TV6（Codex）未开始，实机验收待做（[`harnessTermViewDesign.md`](./harnessTermViewDesign.md)） |
+| TV0–TV6 | Coda Harness 远程终端会话视图（中栏远程 Claude Code、Codex 与 Antigravity 内核） | H1b 完成 | TV0–TV5 已合入；TV6（Codex）已接线，实机验收待做（[`harnessTermViewDesign.md`](./harnessTermViewDesign.md)） |
 | A0–A3 | Coda Harness 外部 ACP 内核接入（`agy`） | 用户拍板 `A-D1`～`A-D10` | 已合入并默认开放（含 `A-D12` 完全访问与按工程目录隔离 `ConnPool`）；macOS 界面点测与 Windows 专项待实机复验（7.12） |
 | DS0–DS4 | Coda Harness 本机 DeepSeek Harness 内核接入 | 用户拍板 Q1–Q8 | DS1–DS3 已合入（支持版本 `0.2.2-rc.5`、`0.2.2-rc.4`）；DS4 macOS / Windows 实机与真实账号模型验收待做（7.14） |
 | N0–N3 | Coda News | 用户拍板 `N-D1`～`N-D12` | N1 桌面内置模块 MVP 已合入，云端 Worker（`news.codabot.app`）已部署上线（APAC D1 + 读副本 + Workflows），多平台安装包 GUI 验收待做；N2 待做：`BundleKind::News`、`packNews.ts`、`lib/newsInstalled.ts`、设置页三态管理与不可信标注工具组（7.13） |
@@ -320,7 +320,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.13 N0：Coda News 立项摘要
 
-唯一以 [`newsDesign.md`](./newsDesign.md) 为准。要点（`N-D1`～`N-D12`）：AI 编程间隙的科技/AI 资讯伴侣，`/news` 三栏刊物台 + 全局右侧伴随抽屉（`Cmd/Ctrl+Shift+N`）双形态；云端 `apps/news`（零 `@coda/*` 依赖的公开只读 Worker + D1 + Cron，X 热点只经云端合规渠道入库）+ 本机 `crates/codaNews`（SQLite 离线镜像、RSS/OPML、`NewsOutbound` SSRF 防护、正文清洗与三口吻伴读）；资讯内容一律视为不可信输入，`askCoda` / `sendToHarness` 只预填草稿不发送；N1 只做 Coda Bot 桌面内置模块，N2 补签名包、`"news"` 工具组与早晚报推送，N3 再评估跨设备与独立 App。
+唯一以 [`newsDesign.md`](./newsDesign.md) 为准。要点（`N-D1`～`N-D12`）：AI 编程间隙的科技/AI 资讯伴侣，`/news` 三栏刊物台 + 全局伴随抽屉（`Cmd/Ctrl+Shift+N`）双形态；云端 `apps/news`（零 `@coda/*` 依赖的公开只读 Worker + D1 + Cron，X 热点只经云端合规渠道入库）+ 本机 `crates/codaNews`（SQLite 离线镜像、RSS/OPML、`NewsOutbound` SSRF 防护、正文清洗与三口吻伴读）；资讯内容一律视为不可信输入，`askCoda` / `sendToHarness` 只预填草稿不发送；N1 只做 Coda Bot 桌面内置模块，N2 补签名包、`"news"` 工具组与早晚报推送，N3 再评估跨设备与独立 App。
 
 ### 7.14 DS0：Coda Harness 本机 DeepSeek Harness 内核接入立项摘要
 

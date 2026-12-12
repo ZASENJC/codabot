@@ -126,6 +126,7 @@ declare module 'vue' {
     ModeSwitch: typeof import('./../components/bot/modeSwitch.vue')['default']
     ModuleMark: typeof import('./../components/layout/moduleMark.vue')['default']
     Modules: typeof import('./../components/settings/panels/modules.vue')['default']
+    News: typeof import('./../components/settings/panels/news.vue')['default']
     NewsDrawerHost: typeof import('./../components/news/newsDrawerHost.vue')['default']
     NewsMark: typeof import('./../components/bot/newsMark.vue')['default']
     NodeFocusCard: typeof import('./../components/builtinTools/canvas/nodeFocusCard.vue')['default']

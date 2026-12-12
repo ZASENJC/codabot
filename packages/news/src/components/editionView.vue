@@ -42,7 +42,7 @@
               :item="item"
               :selected="item.id === selectedItemId"
               :compact="compact"
-              @select="emit('select', $event)"
+              @select="(item, event) => emit('select', item, event)"
               @toggleBookmark="emit('toggleBookmark', $event)"
               @toggleReadLater="emit('toggleReadLater', $event)"
               @dismiss="emit('dismiss', $event)"
@@ -98,7 +98,7 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{
-  select: [item: NewsItem];
+  select: [item: NewsItem, event: Event];
   toggleBookmark: [item: NewsItem];
   toggleReadLater: [item: NewsItem];
   dismiss: [item: NewsItem];

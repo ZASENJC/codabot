@@ -14,7 +14,7 @@ export function acpDirectoryOf(store: AcpSessionStore, sessionId: string): strin
   return undefined;
 }
 
-export const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy";
+export const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy" || kernel === "tui:codex";
 
 // 文件键已包含外部内核前缀。元组编码只用于内存索引，不解析目录中的分隔符。
 const sessionKey = (directory: string, file: string) => JSON.stringify([directory, file]);
@@ -217,7 +217,7 @@ export function useSessionProjection(options: ProjectionOptions) {
     if (isRemoteTuiKernel(activeKernel.value)) {
       const sessionId = ccStore.activeSessionId.value;
       if (!sessionId) return undefined;
-      const adapter = ccStore.activeSession.value ? sessionAdapter(ccStore.activeSession.value) : activeKernel.value === "tui:agy" ? "agy" : "claudeCode";
+      const adapter = ccStore.activeSession.value ? sessionAdapter(ccStore.activeSession.value) : activeKernel.value === "tui:codex" ? "codex" : activeKernel.value === "tui:agy" ? "agy" : "claudeCode";
       return tuiFileKey(adapter, sessionId);
     }
     return agentState.sessionFile;

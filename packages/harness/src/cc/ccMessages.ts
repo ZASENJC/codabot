@@ -9,6 +9,11 @@ type EntryOf<K extends Kind> = Extract<HarnessConvEntry, { kind: K }>;
 
 // 远程 TUI（Claude Code / Antigravity）工具名 → ACP 的 ToolKind（决定图标与展示形式）。
 const toolKinds: Record<string, string> = {
+  exec_command: "execute",
+  write_stdin: "execute",
+  apply_patch: "edit",
+  web_search: "search",
+  view_image: "read",
   Bash: "execute",
   BashOutput: "execute",
   KillShell: "execute",
@@ -84,6 +89,7 @@ function questionArgs(input: Record<string, unknown>): unknown {
 }
 
 function toolTitle(name: string, input: Record<string, unknown>): string {
+  if (name === "exec_command") return text(input.cmd) || text(input.command) || name;
   if (name === "Bash") return text(input.description) || name;
   if (name === "Task" || name === "Agent") return text(input.description) || name;
   if (name === "run_command") return text(input.toolSummary) || name;

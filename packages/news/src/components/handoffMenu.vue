@@ -8,6 +8,7 @@
 
       <component
         :is="popoverPanel"
+        popperClass="newsDrawerOverlay"
         v-if="harnessAvailable"
         v-model:visible="harnessPickerOpen"
         placement="top-start"

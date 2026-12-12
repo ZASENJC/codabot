@@ -1,5 +1,5 @@
 <template>
-  <section class="newsDrawer" aria-label="Coda News 伴随抽屉">
+  <section class="newsDrawer" :class="{ floating: !docked }" aria-label="Coda News 伴随抽屉">
     <header class="drawerTopbar">
       <div class="viewSwitch" role="tablist" aria-label="资讯视图">
         <button
@@ -33,11 +33,11 @@
           variant="ghost"
           size="compact"
           iconOnly
-          :aria-label="docked ? '切回悬浮抽屉' : '停靠到右侧'"
-          :title="docked ? '切回悬浮抽屉' : '停靠到右侧'"
+          :aria-label="docked ? '切回悬浮抽屉' : leftSide ? '停靠到左侧' : '停靠到右侧'"
+          :title="docked ? '切回悬浮抽屉' : leftSide ? '停靠到左侧' : '停靠到右侧'"
           @click="emit('toggleDock')">
-          <icon-layout-sidebar-right-collapse v-if="docked" :size="15" aria-hidden="true" />
-          <icon-layout-sidebar-right v-else :size="15" aria-hidden="true" />
+          <icon-layout-sidebar-right-collapse v-if="docked" :class="{ mirrored: leftSide }" :size="15" aria-hidden="true" />
+          <icon-layout-sidebar-right v-else :class="{ mirrored: leftSide }" :size="15" aria-hidden="true" />
         </component>
         <component
           :is="actionButton"
@@ -67,7 +67,7 @@
     </div>
 
     <div class="drawerBody">
-      <div v-show="!showDetail" ref="listScrollRef" class="listPane">
+      <div ref="listScrollRef" class="listPane" :inert="showDetail" :class="{ covered: showDetail }">
         <editionView
           v-if="store.state.activeView === 'edition'"
           compact
@@ -176,7 +176,10 @@
         </div>
       </div>
 
-      <transition name="newsSlideX">
+      <transition name="newsExpand" @enter="startExpansion" @beforeLeave="alignSurface">
+        <div v-if="showDetail" class="detailSurface" aria-hidden="true" />
+      </transition>
+      <transition name="newsRead">
         <div v-if="showDetail && activeItem" class="detailPane">
           <div class="detailBackRow">
             <button type="button" class="backBtn" @click="backToList">
@@ -192,7 +195,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconArrowLeft,
   IconLayoutSidebarRight,
@@ -212,6 +215,7 @@ import feedCard from "../components/feedCard.vue";
 defineProps<{
   docked?: boolean;
   canDock?: boolean;
+  leftSide?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -274,12 +278,41 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-function openDetail(item: NewsItem) {
+let sourceCard: HTMLElement | undefined;
+let sourceBounds: DOMRect | undefined;
+
+function openDetail(item: NewsItem, event: Event) {
+  sourceCard = event.currentTarget as HTMLElement;
+  sourceBounds = sourceCard.getBoundingClientRect();
   void store.selectItem(item, { openDrawerDetail: true });
 }
 
+// 只移动卡片底板，阅读器始终按最终宽度排版。返回时重新测量，兼容拖宽和窗口缩放。
+function alignSurface(surface: Element) {
+  if (!(surface instanceof HTMLElement) || !sourceBounds) return;
+  const parent = surface.offsetParent;
+  if (!parent || !surface.offsetWidth || !surface.offsetHeight) return;
+  const bounds = parent.getBoundingClientRect();
+  const x = sourceBounds.left - bounds.left - surface.offsetLeft;
+  const y = sourceBounds.top - bounds.top - surface.offsetTop;
+  const sx = sourceBounds.width / surface.offsetWidth;
+  const sy = sourceBounds.height / surface.offsetHeight;
+  surface.style.setProperty("--newsOrigin", `translate(${x}px, ${y}px) scale(${sx}, ${sy})`);
+}
+
+function startExpansion(surface: Element) {
+  if (!(surface instanceof HTMLElement)) return;
+  // 先提交卡片原位，避免首次测量把完整底板当作动画起点。
+  surface.style.transition = "none";
+  alignSurface(surface);
+  void surface.offsetWidth;
+  surface.style.removeProperty("transition");
+}
+
 function backToList() {
+  if (sourceCard?.isConnected) sourceBounds = sourceCard.getBoundingClientRect();
   store.state.drawerView = "list";
+  void nextTick(() => sourceCard?.focus({ preventScroll: true }));
 }
 
 function toggleBookmark(item: NewsItem) {
@@ -320,6 +353,87 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   color: var(--uiTextPrimary);
+
+  &.floating {
+    --newsCardBg: var(--uiBgElevated);
+    --newsCardActiveBg: color-mix(in srgb, var(--uiBgElevated) 93%, var(--uiTextPrimary));
+
+    .drawerFilters,
+    .drawerStatus,
+    :deep(.sectionHead),
+    :deep(.completionCard) {
+      background: var(--newsCardBg);
+      border-radius: var(--uiRadiusMd);
+      box-shadow: var(--uiShadowKnob);
+    }
+
+    :deep(.sectionHead) {
+      padding: var(--uiSpace4);
+      border-radius: var(--uiRadiusFull);
+    }
+
+    .drawerTopbar {
+      margin: 0 var(--uiSpace12);
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusMd);
+      background: var(--newsCardBg);
+    }
+
+    .viewSwitch {
+      background: transparent;
+      padding: 0;
+    }
+
+    .viewTab {
+      position: relative;
+      height: 32px;
+      padding: 0 var(--uiSpace8);
+      font-size: var(--uiFontBodySm);
+      white-space: nowrap;
+
+      &:hover {
+        color: var(--uiTextPrimary);
+      }
+
+      &.active:not(:focus-visible) {
+        background: transparent;
+      }
+
+      &.active::after {
+        content: "";
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 16px;
+        height: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+      }
+    }
+
+    .drawerFilters,
+    :deep(.sectionHead) {
+      padding: var(--uiSpace10) var(--uiSpace12);
+    }
+
+    :deep(.sectionHead) {
+      align-self: flex-start;
+    }
+
+    :deep(.feedCard),
+    :deep(.editionHeader),
+    :deep(.emptyState),
+    :deep(.loadingState) {
+      box-shadow: var(--uiShadowFloat);
+    }
+
+    :deep(.feedCard:focus-visible) {
+      background: var(--newsCardActiveBg);
+      outline: 2px solid var(--uiBrand);
+      outline-offset: -2px;
+    }
+  }
 
   .drawerTopbar {
     display: flex;
@@ -371,6 +485,10 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace2);
   }
 
+  .mirrored {
+    transform: scaleX(-1);
+  }
+
   .pulseWrap {
     padding: 0 var(--uiSpace12);
 
@@ -392,7 +510,14 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: var(--uiSpace2);
+    margin: 0 calc(-1 * var(--uiSpace12));
+    padding: 0 var(--uiSpace12) var(--uiSpace16);
+    transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+    &.covered {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 
   .feedPane {
@@ -461,7 +586,22 @@ onBeforeUnmount(() => {
     padding-top: var(--uiSpace6);
   }
 
+  .detailSurface,
   .detailPane {
+    position: absolute;
+    inset: var(--uiSpace8) var(--uiSpace12) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+  }
+
+  .detailSurface {
+    transform-origin: top left;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowFloat);
+    pointer-events: none;
+  }
+
+  .detailPane {
+    padding: var(--uiSpace12);
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -502,7 +642,36 @@ onBeforeUnmount(() => {
   }
 }
 
+.newsExpand-enter-active,
+.newsExpand-leave-active {
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+}
+
+.newsExpand-enter-from,
+.newsExpand-leave-to {
+  transform: var(--newsOrigin, none);
+}
+
+.newsRead-enter-active {
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects) var(--uiDurationFast);
+}
+
+.newsRead-leave-active {
+  pointer-events: none;
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.newsRead-enter-from,
+.newsRead-leave-to {
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .newsExpand-enter-active,
+  .newsExpand-leave-active,
+  .newsRead-enter-active,
+  .newsRead-leave-active,
+  .newsDrawer .listPane,
   .newsDrawer .viewTab {
     transition: none;
   }
