@@ -164,6 +164,23 @@ impl Profile {
         self
     }
 
+    /// MCP 与 A2A 团队复用工作区已解析的产品、记忆开关，只改变团队实际拥有的页面通道。
+    pub(crate) fn forTeam(self, localClient: bool, canvas: bool) -> Self {
+        Self {
+            platform: Platform::Desktop,
+            entry: Entry::Work {
+                device: Device::Local,
+                localClient,
+                child: false,
+                bridges: PageBridges {
+                    canvas,
+                    ..Default::default()
+                },
+            },
+            ..self
+        }
+    }
+
     /// Work 子文件沿用父页面、设备、工作区与记忆授权，只增加向父回合上报的身份。
     pub(crate) fn workChild(&self) -> Self {
         let mut child = self.clone();

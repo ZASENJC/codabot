@@ -19,6 +19,7 @@ mod mcpSource;
 pub(crate) mod operations;
 pub mod memory;
 pub(crate) mod model;
+mod modules;
 #[cfg(feature = "bot")]
 mod permissions;
 pub(crate) mod reads;
@@ -186,20 +187,12 @@ impl DesktopHost {
         &self.bots
     }
 
-    pub(crate) fn memoryStore(&self) -> &Arc<crate::memory::MemoryStore> {
-        &self.memory
-    }
-
     pub(crate) fn plugins(&self) -> Option<&Arc<crate::plugins::PluginRuntime>> {
         self.plugins.as_ref()
     }
 
     pub(crate) fn mcpClients(&self) -> Option<&Arc<crate::mcpClient::McpClients>> {
         self.mcp.as_ref()
-    }
-
-    pub(crate) fn sessionClient(&self) -> &str {
-        &self.sessionClient
     }
 
     pub(crate) fn userHomeDir(&self) -> Option<PathBuf> {

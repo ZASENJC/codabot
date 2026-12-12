@@ -9,7 +9,7 @@ use crate::{
     dispatch::RequestContext,
     history::{History, Selection},
     policy::BotPolicy,
-    profile::{Device, Entry as ProfileEntry, PageBridges, Platform, Profile, Workbench},
+    profile::Workbench,
     registry::{
         control::{ConnectionSnapshot, PageControlCanvasCaller},
         mcpSource::{McpScope, makeMcpApprovedCall},
@@ -317,28 +317,9 @@ impl DesktopHost {
         let hasCanvas = canvasBinding.is_some();
         *exec.mcpCanvas.lock() = canvasBinding;
 
-        let workbench = self.workbench()?;
-        let science = self.science()?;
-        let conf = self.settings()?;
-        let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
-        resources.profile = Profile::new(
-            Platform::Desktop,
-            ProfileEntry::Work {
-                device: Device::Local,
-                localClient: true,
-                child: false,
-                bridges: PageBridges {
-                    canvas: hasCanvas,
-                    question: false,
-                    workbench: false,
-                    harness: false,
-                },
-            },
-            workbench,
-            memoryEnabled,
-        )
-        .withScience(science);
+        let workbench = resources.profile.workbench();
+        resources.profile = resources.profile.forTeam(true, hasCanvas);
         exec.setInherited(resources);
         let (tx, mut rx) = mpsc::channel(256);
         exec.setSink(tx);
@@ -423,28 +404,8 @@ impl DesktopHost {
         let hasCanvas = canvasBinding.is_some();
         *exec.mcpCanvas.lock() = canvasBinding;
 
-        let workbench = self.workbench()?;
-        let science = self.science()?;
-        let conf = self.settings()?;
-        let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
-        resources.profile = Profile::new(
-            Platform::Desktop,
-            ProfileEntry::Work {
-                device: Device::Local,
-                localClient: false,
-                child: false,
-                bridges: PageBridges {
-                    canvas: hasCanvas,
-                    question: false,
-                    workbench: false,
-                    harness: false,
-                },
-            },
-            workbench,
-            memoryEnabled,
-        )
-        .withScience(science);
+        resources.profile = resources.profile.forTeam(false, hasCanvas);
         exec.setInherited(resources);
         let (tx, mut rx) = mpsc::channel(256);
         exec.setSink(tx);

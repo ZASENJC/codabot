@@ -34,7 +34,7 @@ impl DesktopHost {
     pub(super) fn roomServices(&self) -> RoomServices {
         RoomServices {
             botsHome: self.botsDir().to_path_buf(),
-            sessionClient: self.sessionClient().to_owned(),
+            sessionClient: self.internalClient().to_owned(),
             activity: self.activity().clone(),
             interactions: self.interactions().clone(),
             snapshotImage: inputs::snapshotImage,
@@ -123,8 +123,7 @@ impl RoomAdapter for DesktopHost {
                 .await?;
         let conf = self.settings()?;
         let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
-        let workbench = self.workbench()?;
-        let science = self.science()?;
+        let (workbench, science) = self.moduleStates(&conf)?;
         let meta = self.readBotMeta(&request.member.file)?;
         let seat = if meta["isDefault"] == true {
             BotSeat::Default
@@ -268,17 +267,8 @@ async fn memberMemory(
     .context("初始化策略池失败")??;
     let roomsList = [(request.groupFile(), groupName)];
     let memoryCtx = memAccessOpt.map(|acc| {
-        let convert = |scopes: Vec<crate::policy::MemoryScope>| {
-            scopes
-                .into_iter()
-                .map(|s| match s {
-                    crate::policy::MemoryScope::Owner => crate::memory::MemoryScope::Owner,
-                    crate::policy::MemoryScope::SelfMemory => crate::memory::MemoryScope::Agent,
-                    crate::policy::MemoryScope::Room => crate::memory::MemoryScope::Room,
-                })
-                .collect::<Vec<_>>()
-        };
-        MemoryContext::forBot(
+        super::resources::botMemoryContext(
+            botsHome,
             crate::memory::BotMemoryBinding {
                 botFile: memberFile,
                 botName: memberName,
@@ -288,20 +278,18 @@ async fn memberMemory(
                 externalConnector: false,
                 allowPinned: profile.ownerMemory(),
             },
-            &convert(acc.read),
-            &convert(acc.write),
+            acc,
         )
-        .withBotHome(botsHome, memberFile, memberName, false)
     });
 
     // 受限或禁记忆回合不读置顶内容。
     let pinned = if profile.ownerMemory() {
         let pinnedSelf = host
-            .memoryStore()
+            .memory()
             .pinnedMemories(&format!("agent:{memberFile}"))
             .unwrap_or_default();
         let pinnedRoom = host
-            .memoryStore()
+            .memory()
             .pinnedMemories(&format!("room:{}", request.groupFile()))
             .unwrap_or_default();
         (!pinnedSelf.is_empty() || !pinnedRoom.is_empty()).then_some(PinnedMemory {
@@ -396,7 +384,7 @@ impl MemberCatalog {
                 profile: self.profile,
                 target,
                 fileGrant: self.fileGrant,
-                memory: self.memory.map(|m| (host.memoryStore().clone(), m)),
+                memory: self.memory.map(|m| (host.memory().clone(), m)),
                 model,
                 policy: self.policy,
                 pages: tools.pages,
@@ -469,7 +457,7 @@ struct MemberModelConfig {
 /// 读取成员主会话记录的自身模型、思考强度、上下文与输出上限（G-4），若未选过则回退设置默认模型。
 async fn readMemberModelConfig(host: &DesktopHost, memberFile: &str) -> Result<MemberModelConfig> {
     let botsHome = host.botsDir().to_path_buf();
-    let sessionClient = host.sessionClient().to_owned();
+    let sessionClient = host.internalClient().to_owned();
     let file = memberFile.to_owned();
     let parsed = tokio::task::spawn_blocking(move || -> Result<Option<MemberModelConfig>> {
         let dirStr = botsHome.to_str().context("Bot 目录路径无效")?;

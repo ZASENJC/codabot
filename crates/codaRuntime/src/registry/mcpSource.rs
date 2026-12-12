@@ -71,14 +71,12 @@ impl McpCatalog {
         data: &Path,
         bundleTools: Option<&Path>,
         plugins: Option<&Arc<PluginRuntime>>,
-        workbench: Workbench,
-        science: ScienceState,
+        profile: &Profile,
+        conf: &Value,
         hasNativeMedia: bool,
     ) -> Result<McpCatalogListing> {
-        let profile =
-            Profile::new(Platform::Desktop, Entry::Mcp, workbench, false).withScience(science);
-        let conf = crate::settings::readJson(data, "settings.json")?;
-        let mode = resolveWorkspaceMode(data, bundleTools, &conf)?;
+        let workbench = profile.workbench();
+        let mode = resolveWorkspaceMode(data, bundleTools, conf)?;
 
         let mut discovered = Discovered::new(mode);
         let catalog = &mut discovered.catalog;
@@ -88,7 +86,7 @@ impl McpCatalog {
             catalog.tools.push(registrationFromRaw(Source::Mcp, &raw)?);
         }
         #[cfg(feature = "science")]
-        if science != ScienceState::Missing {
+        if profile.science() != ScienceState::Missing {
             for desc in scienceMcpDescriptors() {
                 let raw = serde_json::to_value(desc)?;
                 catalog.tools.push(registrationFromRaw(Source::Mcp, &raw)?);
@@ -102,7 +100,7 @@ impl McpCatalog {
                 data,
                 bundleTools,
                 plugins,
-                &conf,
+                conf,
                 hasNativeMedia,
             )
             .await;
@@ -143,7 +141,7 @@ impl McpCatalog {
             }
         }
         if discovered.nativeMedia {
-            let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
+            let perms = crate::registry::media::MediaPermissions::fromConf(conf);
             for raw in crate::registry::media::mediaDescriptors(perms) {
                 catalog.tools.push(registrationFromRaw(
                     Source::Plugin("mediaGeneration".into()),
@@ -165,7 +163,7 @@ impl McpCatalog {
             .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
 
         let policy = self.policy()?;
-        let filtered = crate::tools::mcpTools(&profile, &catalog, &policy, Cancellation::new())?;
+        let filtered = crate::tools::mcpTools(profile, &catalog, &policy, Cancellation::new())?;
 
         let mut tools = Vec::with_capacity(filtered.tools.len());
         for reg in filtered.tools {

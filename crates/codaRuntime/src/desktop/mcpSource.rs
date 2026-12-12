@@ -11,6 +11,7 @@ use crate::profile::Workbench;
 use crate::science::toolBridge::isScienceToolName;
 use crate::{
     mcpServer::{CallContext, SourceFuture, ToolSource},
+    profile::{Entry, Platform, Profile},
     registry::{
         control::PageControl,
         mcpSource::{ListedTool, McpCatalog, McpCatalogListing},
@@ -73,13 +74,17 @@ impl DesktopHost {
 impl NativeMcpSource {
     async fn assembleListing(&self) -> Result<McpCatalogListing> {
         let host = &self.desktop;
+        let conf = host.settings()?;
+        let (workbench, science) = host.moduleStates(&conf)?;
+        let profile =
+            Profile::new(Platform::Desktop, Entry::Mcp, workbench, false).withScience(science);
         self.catalog
             .assembleListing(
                 &host.data,
                 host.bundleTools.as_deref(),
                 host.plugins.as_ref(),
-                host.workbench()?,
-                host.science()?,
+                &profile,
+                &conf,
                 host.nativeMedia().is_some(),
             )
             .await
