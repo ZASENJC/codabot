@@ -19,7 +19,9 @@ Tauri 主进程通过本 crate 链接 codacli 的 `coda::EmbeddedEngine`。`Carg
 
 `Kernel::new(workspace, files, model, tools)` 接受受限的 `ScopedFiles` 和两个宿主回调。`createSession`、`resumeSession` 在 blocking worker 中操作已授权会话子目录。`resumeMemory` 和 `memorySnapshot` 供跨回合的临时会话传递原始 C3；`selectRoot` 从显式空 leaf 分岔。单个会话上限 128 MiB。
 
-`SessionStore::append` 在同一事务中校验期望 leaf、验证整批新行并按原文件 SHA-256 执行 Atomic CAS。B2 租约和统一 WriteQueue 同时有效。失败的提交保留原 leaf、原文件及其他分支。
+`SessionStore::append` 在记录锁内核对期望 leaf、验证整批新行，并为宿主行、重发回滚锚点和中断核实决议保留空间。整批保存成功才发布新 leaf 与工具意图。普通磁盘会话沿用主件 SHA-256 原子 CAS。
+
+受管大历史磁盘回合由宿主在 `resumeLocked` 并选好分支后绑定 `HistoryWriter`。原生提交和 `publishHost` 在同一把记录锁下调用写者，由宿主持有会话占用并核对租约、主件与日志版本。`diskRevision` 始终返回物理主件摘要。`historySnapshot` 只含原生树，活动视图由宿主接上宿主行。`closeHistory` 返回原生末叶和已合并宿主行的主件，宿主据此选择最终叶。日志与回退流程见 [codaRuntime](../codaRuntime/readme.md)。
 
 运行中追加失败时，宿主按当次运行还原已知存储错误码（大小上限、版本冲突、失租、权限、磁盘空间或写入错误），其他原因保留 `SESSION_APPEND`。输入批次保存失败时该批未发送给模型；工具结果保存失败时操作可能已生效，需先核实实际结果，不自动重放工具。错误提示不包含文件路径、工具参数或底层错误正文。
 

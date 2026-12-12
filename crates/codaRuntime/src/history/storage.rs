@@ -23,14 +23,24 @@ pub struct HistoryDirectory {
     lease: Leases,
 }
 
+#[derive(Clone)]
 pub(super) struct Disk {
     pub(super) files: ScopedFiles,
     pub(super) lease: Leases,
     pub(super) guard: Arc<WriteGuard>,
     pub(super) file: String,
-    revision: [u8; 32],
+    pub(super) revision: [u8; 32],
+    scope: String,
     // 待转换原件只在首次实际写入时备份；读取列表和详情不触发迁移。
     original: Option<Vec<u8>>,
+}
+
+fn historyKeys(directory: &PathKey, file: &str) -> [PathKey; 3] {
+    [
+        directory.joinParts(&[file]),
+        directory.joinParts(&[&format!("{file}.pending")]),
+        directory.joinParts(&[&format!("{file}.resend")]),
+    ]
 }
 
 pub(super) fn validFile(file: &str) -> bool {
@@ -43,6 +53,19 @@ pub(super) fn validFile(file: &str) -> bool {
 }
 
 impl Disk {
+    /// 与整轮 Owner 共用 scope。短写锁覆盖一次发布或合并，读者只会拿到同一批快照。
+    pub(super) fn lockJournal(&self) -> Result<WriteGuard> {
+        let guard = WriteQueue::global().acquireLocal(
+            &historyKeys(self.files.rootKey(), &self.file),
+            LockKind::Write,
+            false,
+            Some(&self.scope),
+            None,
+        )?;
+        self.lease.renew()?;
+        Ok(guard)
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         self.lease.renew()?;
         if sha(&self.files.read(&self.file, limit)?) != self.revision {
@@ -131,12 +154,9 @@ impl HistoryDirectory {
             }
             other => other?,
         };
-        // 整轮持有的是单写者占有：排斥 Bun 与其他 scope 对本文件（及其祖先目录删除、移动）的写，
-        // 不排斥读。会话文件只经临时文件加 rename 整份发布，读者拿到的永远是完整快照；
-        // 若用 Write，回合内 Bun 对祖先目录的 mkdir、对 sessions 的 readdir 都会排到回合结束，
-        // 而回合又在等 Bun 绑定工具，两边互等直到 bindTimeout。
+        // 整轮占有主件与两份日志，阻止并发修改和目录拆搬。发布之间仍允许列表和跨会话读取。
         let guard = WriteQueue::global().acquireLocal(
-            &[self.rootKey.joinParts(&[file])],
+            &historyKeys(&self.rootKey, file),
             LockKind::Owner,
             true,
             Some(&scope),
@@ -147,6 +167,7 @@ impl HistoryDirectory {
             files,
             lease: self.lease.clone(),
             guard: Arc::new(guard),
+            scope,
             file: file.into(),
             revision: [0; 32],
             original: None,
@@ -156,6 +177,7 @@ impl HistoryDirectory {
     /// 管理/运行写者的唯一入口。先恢复日志，随后才允许选择叶或开始下一轮。
     pub fn take(&self, file: &str, selection: Selection<'_>) -> Result<History> {
         let mut disk = self.locked(file, false)?;
+        let guard = disk.lockJournal()?;
         let mut source = disk.files.read(file, limit)?;
         if let Some(journal) = pending::load(&disk.files, file)? {
             source = pending::recover(&disk.files, file, &self.workspace, &source, &journal)?;
@@ -163,6 +185,7 @@ impl HistoryDirectory {
         if let Some(marker) = super::resend::Marker::load(&disk.files, file)? {
             source = marker.recover(&disk.files, file, &source, &self.workspace)?;
         }
+        drop(guard);
         let checked = legacy::inspect(&source, &self.workspace)?;
         let tree = checked.tree.ok_or(KernelError("HISTORY_READONLY"))?;
         disk.revision = sha(&source);
@@ -298,20 +321,23 @@ impl HistoryDirectory {
             return Err(KernelError("INVALID_SESSION_FILE"));
         }
         let scope = uid();
-        let _guard = WriteQueue::global().acquireLocal(
-            &[self.rootKey.joinParts(&[file])],
+        let guard = WriteQueue::global().acquireLocal(
+            &historyKeys(&self.rootKey, file),
             LockKind::Read,
-            true,
+            false,
             Some(&scope),
             None,
         )?;
         let files = self.lease.scopeInQueue(&self.directory, Some(&scope))?;
         let source = files.read(file, limit)?;
-        let source = match pending::load(&files, file)? {
+        let journal = pending::load(&files, file)?;
+        let marker = super::resend::Marker::load(&files, file)?;
+        drop(guard);
+        let source = match journal {
             Some(journal) => pending::view(&self.workspace, &source, &journal)?,
             None => source,
         };
-        match super::resend::Marker::load(&files, file)? {
+        match marker {
             Some(marker) => marker.view(&source, &self.workspace),
             None => Ok(source),
         }
@@ -447,12 +473,10 @@ pub fn convertHistoryFile(
     }
 
     let parts: Vec<&str> = relDir.split('/').collect();
-    let fileKey = PathKey::resolve(workspace)?
-        .joinParts(&parts)
-        .joinParts(&[file]);
+    let directory = PathKey::resolve(workspace)?.joinParts(&parts);
     let scope = uid();
     let _guard = WriteQueue::global().acquireLocal(
-        &[fileKey],
+        &historyKeys(&directory, file),
         LockKind::Write,
         true,
         Some(&scope),

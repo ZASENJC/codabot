@@ -212,12 +212,20 @@ fn metadata(card: &mut Value, meta: &Value, paired: bool, workbench: bool, names
 }
 
 fn statModified(files: &ScopedFiles, rel: &str) -> Result<Option<String>, TurnError> {
-    match files.stat(rel) {
-        Ok(v) => Ok(DateTime::<Utc>::from_timestamp_millis(v.modifiedMs as i64)
-            .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))),
+    let modified = |path: &str| match files.stat(path) {
+        Ok(v) => Ok(Some(v.modifiedMs)),
         Err(e) if e.code() == "ENOENT" => Ok(None),
         Err(e) => Err(turnError(e)),
-    }
+    };
+    // 先查日志再查主件，收尾时日志可能已合并并删除。孤立日志不构成会话。
+    let pending = modified(&format!("{rel}.pending"))?;
+    let resend = modified(&format!("{rel}.resend"))?;
+    let Some(main) = modified(rel)? else {
+        return Ok(None);
+    };
+    let latest = main.max(pending.unwrap_or_default()).max(resend.unwrap_or_default());
+    Ok(DateTime::<Utc>::from_timestamp_millis(latest as i64)
+        .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)))
 }
 
 fn buildListCards(

@@ -216,7 +216,7 @@ impl QueueState {
     }
 
     /// Check same-`scopeId` reentrancy rules and return which requested items still need
-    /// external conflict checks (i.e. are not already covered by an outer lock of the same scope).
+    /// external conflict checks. None means an Owner must wait for current readers.
     ///
     /// Rules (Gate 2):
     /// - Same scope holds covering `Write` (`held.path.isPrefixOf(target)`): `Read` and `Write`
@@ -229,13 +229,14 @@ impl QueueState {
         &self,
         items: &'a [LockItem],
         scopeId: Option<&str>,
-    ) -> Result<Vec<&'a LockItem>, StorageError> {
+    ) -> Result<Option<Vec<&'a LockItem>>, StorageError> {
         let Some(sid) = scopeId else {
-            return Ok(items.iter().collect());
+            return Ok(Some(items.iter().collect()));
         };
         let mut uncovered = Vec::new();
         for item in items {
             let mut coveredByWrite = false;
+            let mut coveredByOwner = false;
             let mut coveredByRead = false;
             let mut selfConflict = false;
 
@@ -245,10 +246,10 @@ impl QueueState {
                 }
                 for held in &hold.items {
                     if held.path.isPrefixOf(&item.path) {
-                        if held.kind.writes() {
-                            coveredByWrite = true;
-                        } else {
-                            coveredByRead = true;
+                        match held.kind {
+                            LockKind::Write => coveredByWrite = true,
+                            LockKind::Owner => coveredByOwner = true,
+                            LockKind::Read => coveredByRead = true,
                         }
                     } else if held.path.overlaps(&item.path) && held.kind.conflicts(item.kind) {
                         selfConflict = true;
@@ -259,18 +260,33 @@ impl QueueState {
             if coveredByWrite {
                 continue;
             }
+            if selfConflict {
+                return Err(StorageError::Busy);
+            }
             if coveredByRead {
                 if item.kind.writes() {
                     return Err(StorageError::Busy);
                 }
                 continue;
             }
-            if selfConflict {
-                return Err(StorageError::Busy);
+            if coveredByOwner {
+                // Owner 允许其他 scope 读取。发布前须等它们退出，但不能在被本 Owner
+                // 挡住的外部写者后排队，否则整轮无法结束。同 scope 的 Write 仍优先重入。
+                if item.kind == LockKind::Write
+                    && self.active.iter().any(|hold| {
+                        hold.scopeId.as_deref() != Some(sid)
+                            && hold.items.iter().any(|held| {
+                                held.kind == LockKind::Read && held.path.overlaps(&item.path)
+                            })
+                    })
+                {
+                    return Ok(None);
+                }
+                continue;
             }
             uncovered.push(item);
         }
-        Ok(uncovered)
+        Ok(Some(uncovered))
     }
 
     fn canGrant(
@@ -279,7 +295,9 @@ impl QueueState {
         scopeId: Option<&str>,
         earlierWaiters: usize,
     ) -> Result<bool, StorageError> {
-        let uncovered = self.classifyScope(items, scopeId)?;
+        let Some(uncovered) = self.classifyScope(items, scopeId)? else {
+            return Ok(false);
+        };
         if uncovered.is_empty() {
             return Ok(true);
         }

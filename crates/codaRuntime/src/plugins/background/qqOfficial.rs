@@ -710,109 +710,6 @@ fn extractAttachmentNotes(d: &Value) -> Vec<String> {
     notes
 }
 
-fn parseSessionModelField(model: &Value) -> Option<String> {
-    if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(id.to_owned());
-    }
-    let id = model["modelId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let key = match model["customProviderId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(provider) => format!("custom:{provider}:{id}"),
-        None => id.to_owned(),
-    };
-    Some(key)
-}
-
-fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<String>) {
-    let path = home.join(".agent").join("sessions").join(botFile);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, None);
-    };
-    let mut modelId: Option<String> = None;
-    let mut fallbackModelId: Option<String> = None;
-    let mut thinkingLevel: Option<String> = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        match row["type"].as_str() {
-            Some("model") => {
-                if let Some(id) = parseSessionModelField(&row["model"]) {
-                    modelId = Some(id);
-                }
-            }
-            Some("model_change") => {
-                if let Some(id) = row["modelId"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    modelId = Some(id.to_owned());
-                }
-            }
-            Some("usage") => {
-                if let Some(id) = parseSessionModelField(&row["model"]) {
-                    fallbackModelId = Some(id);
-                }
-            }
-            Some("message") => {
-                if row["message"]["role"].as_str() == Some("assistant")
-                    && let Some(id) = row["message"]["model"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                {
-                    fallbackModelId = Some(id.to_owned());
-                }
-            }
-            Some("custom") if row["name"].as_str() == Some("codaReasoning") => {
-                thinkingLevel = row["data"]["value"]["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-            Some("custom") if row["customType"].as_str() == Some("codaReasoning") => {
-                thinkingLevel = row["data"]["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-            Some("thinkingLevel") => {
-                if let Some(level) = row["level"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    thinkingLevel = Some(level.to_owned());
-                }
-            }
-            Some("thinking_level_change") => {
-                if let Some(level) = row["thinkingLevel"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    thinkingLevel = Some(level.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (modelId.or(fallbackModelId), thinkingLevel)
-}
-
 fn isKnownNativeReasoningModel(modelId: &str) -> bool {
     let lower = modelId.to_ascii_lowercase();
     [
@@ -5352,10 +5249,7 @@ impl QqOfficialBackground {
         let fallbacksOwned = fallbackFiles.to_vec();
         let settings = self.settings.clone();
         let (matchedCandidate, firstRecorded) = tokio::task::spawn_blocking(move || {
-            let readSession = |file: &str| {
-                host.readSessionLastModelSync(&homeOwned, file)
-                    .unwrap_or_else(|| readSessionLastModel(&homeOwned, file))
-            };
+            let readSession = |file: &str| host.readSessionLastModelSync(&homeOwned, file).unwrap_or_default();
             let readBotLastModel = || -> (Option<String>, Option<String>) {
                 let Ok(root) = settings.read() else {
                     return (None, None);

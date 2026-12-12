@@ -1004,15 +1004,17 @@ impl DesktopHost {
         file: &str,
     ) -> Option<(Option<String>, Option<String>)> {
         if let Some(exec) = self.active(home, file)
-            && let Ok(Some((work, leaf, _))) = exec.activeSnapshot()
+            && let Some((work, leaf, _)) = exec.activeSnapshot().ok()?
         {
             let targetLeaf = leaf.as_deref().or_else(|| work.lastLeaf());
-            if let Ok(sel) = work.lastSelection(targetLeaf) {
-                return Some(sel);
-            }
+            return work.lastSelection(targetLeaf).ok();
         }
         let dir = self.openSessionsDirectorySync(home).ok()?;
         let view = dir.read(file).ok()?;
+        // 损坏或只能展示的历史不能用来选择后台回合的模型。
+        if view.readonlyReason.is_some() {
+            return None;
+        }
         view.work.lastSelection(view.work.lastLeaf()).ok()
     }
     pub(crate) fn openSessionsDirectorySync(

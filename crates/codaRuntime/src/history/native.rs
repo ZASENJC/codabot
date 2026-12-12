@@ -1,9 +1,9 @@
 use super::{
-    History, Result, Selection, WorkHistory, conflict, invalid, legacy, limit, pending, readonly,
+    Disk, History, Result, Selection, WorkHistory, conflict, invalid, legacy, limit, pending, readonly,
     sha,
 };
 use coda_kernel::{
-    Kernel, KernelError, SessionFile,
+    HistoryWriter, Kernel, KernelError, SessionFile,
     embedded::{ModelTransport, ToolHost},
 };
 use parking_lot::RwLock;
@@ -38,12 +38,13 @@ impl HistoryReader {
     }
 }
 
-/// 内核运行期间只有原生 Store 写主文件。实时宿主行先写同目录的 pending，最终挂到原生末叶。
+/// 内核保留原生树，活动视图只在其末叶挂一次宿主行。大文件的两段提交共用同一个写者。
 /// 调用方先等待内核终态再调用 finish；失去最终快照的内存会话必须丢弃。
 pub struct NativeTurn<'a> {
     doc: &'a mut History,
     kernel: Kernel,
     pending: Vec<Value>,
+    managed: bool,
     journal: Option<Vec<u8>>,
     decisionBytes: usize,
     finished: bool,
@@ -80,11 +81,37 @@ impl History {
         if leaf.is_none() {
             kernel.selectRoot(&self.id)?;
         }
+        let managed = if let Some(disk) = &self.disk
+            && self.bytes.len() >= 8 * 1024 * 1024
+        {
+            kernel.setHistoryWriter(
+                &self.id,
+                Box::new(TurnWriter {
+                    disk: disk.clone(),
+                    workspace: self.workspace.clone(),
+                    base: pending::Baseline {
+                        sessionId: self.id.clone(),
+                        leaf: self.leaf.clone(),
+                        offset: self.bytes.len(),
+                        revision: disk.revision,
+                        entries: self.tree.entries().len(),
+                    },
+                    journal: None,
+                    nativeCount: 0,
+                    host: Vec::new(),
+                    full: false,
+                }),
+            )?;
+            true
+        } else {
+            false
+        };
         kernel.reserveHistory(&self.id, self.reserved())?;
         Ok(NativeTurn {
             doc: self,
             kernel,
             pending: Vec::new(),
+            managed,
             journal: None,
             decisionBytes: 0,
             finished: false,
@@ -120,7 +147,7 @@ impl NativeTurn<'_> {
         self.appendChecked(body, None)
     }
 
-    /// 串行派发尚未开始，内核不会再推进主件。核对本轮原生意图所在的完整磁盘版本。
+    /// 受管写者在内核记录锁下同时核对基线和本轮意图所在的日志。小会话仍按主件摘要核对。
     pub(crate) fn appendToolStart(&mut self, body: Value) -> Result<()> {
         let revision = self.kernel.diskRevision(&self.doc.id)?.ok_or(readonly)?;
         self.appendChecked(body, Some(&revision))?;
@@ -153,15 +180,18 @@ impl NativeTurn<'_> {
         };
         self.pending.push(row);
         let saved = (|| {
-            // 先在内核记录锁下占位，再写日志。ACT: 日志写失败时不回退预留，多占的位置只收紧内核额度，下次追加按实际行数重算。
             let reserve = self
                 .doc
                 .reserved()
                 .saturating_add(decisionBytes)
                 .saturating_add(mergedSize(&self.pending));
+            if self.managed {
+                return self.kernel.publishHost(&self.doc.id, reserve, &self.pending);
+            }
+            // ACT: 小会话日志写失败时不回退预留，多占的位置只收紧内核额度，下次追加按实际行数重算。
             self.kernel.reserveHistory(&self.doc.id, reserve)?;
             if let Some(disk) = &self.doc.disk {
-                disk.lease.renew()?;
+                let _guard = disk.lockJournal()?;
                 self.journal = Some(pending::save(
                     disk,
                     &self.doc.id,
@@ -184,43 +214,24 @@ impl NativeTurn<'_> {
         Ok(id)
     }
 
-    fn merged(&self, bytes: &[u8], leaf: Option<&str>) -> Result<(SessionFile, Option<String>)> {
-        if bytes.len() > limit || !bytes.starts_with(&self.doc.bytes) {
-            return Err(conflict);
-        }
-        let mut tree = SessionFile::read(bytes).map_err(|_| invalid)?;
-        let mut leaf = leaf.map(str::to_owned);
-        if let Some(id) = leaf.as_deref() {
-            tree.selectedLeaf(Some(id)).map_err(|_| conflict)?;
-        }
-        let mut size = bytes.len();
-        for row in &self.pending {
-            let mut next = row.clone();
-            next["parentId"] = serde_json::json!(leaf);
-            let line = next.to_string();
-            size = size.saturating_add(line.len() + 1);
-            if size > limit {
-                return Err(KernelError("EFBIG"));
-            }
-            tree.append(&line).map_err(|_| conflict)?;
-            leaf = Some(row["id"].as_str().ok_or(invalid)?.to_owned());
-        }
-        legacy::audit(&tree, &self.doc.workspace)?;
-        Ok((tree, leaf))
-    }
-
     /// 运行中可给页面或上下文读取带 pending 的快照，内核仍持有唯一可写主树。
     pub fn view(&self) -> Result<(WorkHistory, Option<String>)> {
         let (leaf, bytes) = self.kernel.historySnapshot(&self.doc.id)?;
-        let (tree, leaf) = self.merged(&bytes, leaf.as_deref())?;
+        if !bytes.starts_with(&self.doc.bytes) {
+            return Err(conflict);
+        }
+        let (tree, leaf) = merged(&self.doc.workspace, &bytes, leaf.as_deref(), &self.pending)?;
         Ok((WorkHistory::fromCoda(&tree)?, leaf))
     }
 
     pub fn finish(mut self) -> Result<()> {
         let (leaf, native) = self.kernel.closeHistory(&self.doc.id)?;
-        let revision = sha(&native);
-        let bytes = if let Some(disk) = &self.doc.disk {
-            disk.lease.renew()?;
+        let bytes = if self.managed {
+            // closeHistory 已在唯一写者内合并日志，不能再次挂接活动视图的宿主行。
+            native
+        } else if let Some(disk) = &self.doc.disk {
+            let revision = sha(&native);
+            let _guard = disk.lockJournal()?;
             if let Some(journal) = &self.journal {
                 let sealed = pending::seal(&disk.files, &disk.file, journal, revision)?;
                 let source = disk.files.read(&disk.file, limit)?;
@@ -241,7 +252,7 @@ impl NativeTurn<'_> {
                 native
             }
         } else {
-            let (tree, _) = self.merged(&native, leaf.as_deref())?;
+            let (tree, _) = merged(&self.doc.workspace, &native, leaf.as_deref(), &self.pending)?;
             super::snapshot(&tree)?
         };
         if !bytes.starts_with(&self.doc.bytes) {
@@ -274,5 +285,143 @@ impl Drop for NativeTurn<'_> {
             // 未来的写者须从已提交的盘档和日志重新接管。内存没有第二份权威快照。
             self.doc.unavailable = true;
         }
+    }
+}
+
+fn merged(
+    workspace: &str,
+    bytes: &[u8],
+    leaf: Option<&str>,
+    host: &[Value],
+) -> Result<(SessionFile, Option<String>)> {
+    if bytes.len() > limit {
+        return Err(conflict);
+    }
+    let mut tree = SessionFile::read(bytes).map_err(|_| invalid)?;
+    let mut leaf = leaf.map(str::to_owned);
+    if let Some(id) = leaf.as_deref() {
+        tree.selectedLeaf(Some(id)).map_err(|_| conflict)?;
+    }
+    let mut size = bytes.len();
+    for row in host {
+        let mut next = row.clone();
+        next["parentId"] = serde_json::json!(leaf);
+        let line = next.to_string();
+        size = size.saturating_add(line.len() + 1);
+        if size > limit {
+            return Err(KernelError("EFBIG"));
+        }
+        tree.append(&line).map_err(|_| conflict)?;
+        leaf = Some(row["id"].as_str().ok_or(invalid)?.to_owned());
+    }
+    legacy::audit(&tree, workspace)?;
+    Ok((tree, leaf))
+}
+
+/// 只在内核记录锁内调用。disk.revision 始终指向物理主件，日志仅记录已经发布的两段。
+struct TurnWriter {
+    disk: Disk,
+    workspace: String,
+    base: pending::Baseline,
+    journal: Option<Vec<u8>>,
+    nativeCount: usize,
+    host: Vec<Value>,
+    full: bool,
+}
+
+impl TurnWriter {
+    fn flush(&self) -> Result<Vec<u8>> {
+        let disk = &self.disk;
+        let source = disk.files.read(&disk.file, limit)?;
+        if sha(&source) != disk.revision {
+            return Err(conflict);
+        }
+        let Some(journal) = &self.journal else {
+            if pending::load(&disk.files, &disk.file)?.is_some() {
+                return Err(conflict);
+            }
+            return Ok(source);
+        };
+        pending::recover(&disk.files, &disk.file, &self.workspace, &source, journal)
+    }
+
+    fn commit(&mut self, tree: &SessionFile, leaf: Option<&str>, nativeBytes: usize) -> Result<()> {
+        let _guard = self.disk.lockJournal()?;
+        if !self.full {
+            let count = tree
+                .entries()
+                .len()
+                .checked_sub(self.base.entries)
+                .ok_or(conflict)?;
+            if count == 0 && self.host.is_empty() {
+                return self.flush().map(drop);
+            }
+            let tail = nativeBytes.checked_sub(self.base.offset).ok_or(conflict)?;
+            if tail.saturating_add(mergedSize(&self.host)) <= 1024 * 1024
+                && let Some(journal) = pending::publishIncremental(
+                    &self.disk.files,
+                    &self.disk.file,
+                    &self.base,
+                    tree,
+                    &self.host,
+                    self.journal.as_deref(),
+                    self.nativeCount,
+                )?
+            {
+                self.journal = Some(journal);
+                self.nativeCount = count;
+                return Ok(());
+            }
+            // 先固化上一批。即使下一次整份 CAS 失败，旧叶和宿主行也仍可从新主件恢复。
+            if self.journal.is_some() {
+                let bytes = self.flush()?;
+                self.disk.saved(&bytes);
+                self.journal = None;
+            }
+            self.full = true;
+        }
+        if pending::load(&self.disk.files, &self.disk.file)?.is_some() {
+            return Err(conflict);
+        }
+        let native = super::snapshot(tree)?;
+        if self.host.is_empty() {
+            legacy::audit(tree, &self.workspace)?;
+            return self.disk.save(&native);
+        }
+        // 原生树不含宿主行。每次整份发布时按新的原生末叶重挂，保持同一回合的行序。
+        let (tree, _) = merged(&self.workspace, &native, leaf, &self.host)?;
+        self.disk.save(&super::snapshot(&tree)?)
+    }
+}
+
+impl HistoryWriter for TurnWriter {
+    fn revision(&self) -> [u8; 32] {
+        self.disk.revision
+    }
+
+    fn save(
+        &mut self,
+        tree: &SessionFile,
+        leaf: Option<&str>,
+        nativeBytes: usize,
+        host: Option<&[Value]>,
+    ) -> Result<()> {
+        if let Some(rows) = host {
+            let (row, previous) = rows.split_last().ok_or(conflict)?;
+            if previous != self.host.as_slice() {
+                return Err(conflict);
+            }
+            self.host.push(row.clone());
+        }
+        let result = self.commit(tree, leaf, nativeBytes);
+        if result.is_err() && host.is_some() {
+            self.host.pop();
+        }
+        result
+    }
+
+    fn finish(&mut self) -> Result<Vec<u8>> {
+        let _guard = self.disk.lockJournal()?;
+        self.flush()
     }
 }

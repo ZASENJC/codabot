@@ -39,6 +39,10 @@ pub(super) fn viewValue(s: &str) -> Result<Value> {
 
 pub(super) use raw::auditValue as indexedValue;
 
+pub(super) fn auditEntry(entry: &Value) -> Result<()> {
+    replay::entry(entry)
+}
+
 pub(super) fn entryIds(entry: &Value) -> Result<()> {
     replay::entryIds(entry)
 }

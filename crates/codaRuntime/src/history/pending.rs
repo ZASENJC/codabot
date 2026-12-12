@@ -1,4 +1,4 @@
-//! 原生回合的宿主行日志。所有磁盘变更由调用方持有会话主文件锁。
+//! 原生回合的 v1 日志。调用方在同一写锁下核对主件与日志并原子发布。
 
 use super::legacy::{audit, strictValue};
 use super::{Result, conflict, invalid, limit, readonly, sha};
@@ -24,10 +24,7 @@ pub(super) fn load(files: &ScopedFiles, file: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn checkRevision(files: &ScopedFiles, name: &str, expected: [u8; 32]) -> Result<()> {
-    if sha(&files.read(name, limit)?) != expected {
-        return Err(conflict);
-    }
-    Ok(())
+    Ok(files.checkRevision(name, limit, &expected)?)
 }
 
 // 日志允许 UTF-8 BOM（与 TS 的 TextDecoder 一致）。历史 JSONL 的每一行都严格解码。
@@ -183,6 +180,22 @@ struct Tail {
 }
 
 fn checkTail(tree: &SessionFile, source: &[u8], record: &Journal<'_>) -> Result<Tail> {
+    // 旧版 refresh 会把连续的原生行纳入基线，首个宿主行仍指向刷新前的叶。
+    // 仅纯宿主批次可沿该后缀重挂。原生意图和回执不能由旧宿主映射无损得到。
+    let original = record.rows[0]["parentId"].as_str();
+    checkParents(record.rows, original)?;
+    let refresh = original != record.leaf;
+    if refresh
+        && (record.leaf.is_none()
+            || !record.rows.iter().all(|row| {
+                super::legacy::restorePiEntry(row)
+                    .and_then(|pi| super::legacy::convertPiEntry(&pi))
+                    .is_ok_and(|restored| restored == *row)
+            }))
+    {
+        return Err(conflict);
+    }
+    let mut refreshedLeaf: Option<String> = None;
     let mut tail = Tail {
         leaf: record.leaf.map(str::to_owned),
         nativeEnd: record.offset,
@@ -200,6 +213,12 @@ fn checkTail(tree: &SessionFile, source: &[u8], record: &Journal<'_>) -> Result<
                 return Err(conflict);
             }
             foundLeaf |= Some(id) == record.leaf;
+            if refresh {
+                let parent = row["parentId"].as_str();
+                refreshedLeaf = (parent == original
+                    || (refreshedLeaf.is_some() && parent == refreshedLeaf.as_deref()))
+                .then(|| id.to_owned());
+            }
         } else if tail.matched == 0 && !record.ids.contains(id) {
             if row["parentId"].as_str() != tail.leaf.as_deref() {
                 return Err(conflict);
@@ -216,14 +235,21 @@ fn checkTail(tree: &SessionFile, source: &[u8], record: &Journal<'_>) -> Result<
         }
         // 整批宿主行已匹配后，后续合法行也属于源文件，恢复时逐字节保留。
     }
-    if !foundLeaf || (tail.matched != 0 && tail.matched != record.rows.len()) {
-        return Err(conflict);
-    }
-    if record
-        .finalRevision
-        .is_some_and(|expected| sha(&source[..tail.nativeEnd]) != expected)
+    if !foundLeaf
+        || (refresh && refreshedLeaf.as_deref() != record.leaf)
+        || (tail.matched != 0 && tail.matched != record.rows.len())
     {
         return Err(conflict);
+    }
+    if let Some(expected) = record.finalRevision {
+        let revision = if tail.nativeEnd == record.offset {
+            record.revision // mergedTree 已校验过整个物理前缀。
+        } else {
+            sha(&source[..tail.nativeEnd])
+        };
+        if revision != expected {
+            return Err(conflict);
+        }
     }
     Ok(tail)
 }
@@ -328,9 +354,9 @@ pub(super) fn recover(
     if merged.len() != source.len() {
         checkRevision(files, &name, revision)?;
         files.write(file, &merged, WriteMode::Atomic, Some(&sha(source)))?;
-    } else {
-        checkRevision(files, file, sha(source))?;
     }
+    // 合并已发布但日志还在时，checkTail 必须整批匹配。两件都复核后才可清理。
+    checkRevision(files, file, sha(&merged))?;
     checkRevision(files, &name, revision)?;
     files.remove(&name, false)?;
     Ok(merged)
@@ -342,6 +368,8 @@ struct NewJournal<'a> {
     sessionId: &'a str,
     offset: usize,
     sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finalSha256: Option<&'a str>,
     leaf: Option<&'a str>,
     rows: &'a [Value],
 }
@@ -352,6 +380,155 @@ fn fitsDepth(v: &Value, remaining: usize) -> bool {
         Value::Array(a) => remaining > 0 && a.iter().all(|v| fitsDepth(v, remaining - 1)),
         Value::Object(o) => remaining > 0 && o.values().all(|v| fitsDepth(v, remaining - 1)),
         _ => true,
+    }
+}
+
+/// 固定于 beginNative 的已审计主件。两段行数只在进程内区分，旧版仍按整个 rows 回放。
+pub(super) struct Baseline {
+    pub(super) sessionId: String,
+    pub(super) leaf: Option<String>,
+    pub(super) offset: usize,
+    pub(super) revision: [u8; 32],
+    pub(super) entries: usize,
+}
+
+fn checkParents<'a>(rows: &'a [Value], mut parent: Option<&'a str>) -> Result<()> {
+    for row in rows {
+        if row["parentId"].as_str() != parent {
+            return Err(conflict);
+        }
+        parent = Some(row["id"].as_str().ok_or(badJournal)?);
+    }
+    Ok(())
+}
+
+fn incrementalRevision(
+    bytes: &[u8],
+    oldNativeCount: usize,
+    record: &Journal<'_>,
+    nativeCount: usize,
+) -> Result<[u8; 32]> {
+    let value = decode(bytes)?;
+    let old = Journal::parse(&value)?;
+    let (oldNative, oldHost) = old.rows.split_at_checked(oldNativeCount).ok_or(conflict)?;
+    let (native, host) = record.rows.split_at(nativeCount);
+    checkParents(old.rows, old.leaf)?;
+    // 两条父链都从固定叶连续增长。原生行插到宿主段之前时，仅首个宿主行的父节点可变。
+    if old.sessionId != record.sessionId
+        || old.offset != record.offset
+        || old.revision != record.revision
+        || old.finalRevision != record.finalRevision
+        || old.leaf != record.leaf
+        || oldNative.len() > native.len()
+        || oldHost.len() > host.len()
+        || !oldNative
+            .iter()
+            .zip(native)
+            .all(|(a, b)| sameValue(a, b, false))
+        || !oldHost.iter().zip(host).enumerate().all(|(i, (a, b))| {
+            if i == 0 {
+                matchesRow(a, b, a["parentId"].as_str())
+            } else {
+                sameValue(a, b, false)
+            }
+        })
+    {
+        return Err(conflict);
+    }
+    Ok(sha(bytes))
+}
+
+/// None 仅表示无法用有界的 v1 日志无损承载。调用方先合并已发布批次，再切换整份 CAS。
+pub(super) fn publishIncremental(
+    files: &ScopedFiles,
+    file: &str,
+    base: &Baseline,
+    native: &SessionFile,
+    hostRows: &[Value],
+    previous: Option<&[u8]>,
+    oldNativeCount: usize,
+) -> Result<Option<Vec<u8>>> {
+    if native.entries().len() < base.entries || (previous.is_none() && oldNativeCount != 0) {
+        return Err(conflict);
+    }
+    let mut rows = Vec::new();
+    for line in native.entries().skip(base.entries) {
+        let row = match strictValue(line) {
+            Err(KernelError("resource_limit")) => return Ok(None),
+            other => other?,
+        };
+        if !fitsDepth(&row, 254)
+            || serde_json::to_vec(&row).map_err(|_| badJournal)? != line.as_bytes()
+        {
+            return Ok(None);
+        }
+        rows.push(row);
+    }
+    let count = rows.len();
+    if !hostRows.iter().all(|row| fitsDepth(row, 254)) {
+        return Ok(None);
+    }
+    checkParents(hostRows, base.leaf.as_deref())?;
+    rows.extend_from_slice(hostRows);
+    if count > 0 && !hostRows.is_empty() {
+        rows[count]["parentId"] = rows[count - 1]["id"].clone();
+    }
+    let revision = hex(base.revision);
+    let journal = NewJournal {
+        version: 1,
+        sessionId: &base.sessionId,
+        offset: base.offset,
+        sha256: revision.clone(),
+        finalSha256: Some(&revision),
+        leaf: base.leaf.as_deref(),
+        rows: &rows,
+    };
+    let bytes = match encode(&journal, 1024 * 1024) {
+        Err(tooLarge) => return Ok(None),
+        other => other?,
+    };
+    let value = decode(&bytes)?;
+    let record = Journal::parse(&value)?;
+    checkParents(record.rows, record.leaf)?;
+    let expected = previous
+        .map(|old| incrementalRevision(old, oldNativeCount, &record, count))
+        .transpose()?;
+    // 原生树已由 SessionFile::append 核过引用。无跨行引用的宿主行只需核对重复 ID 和回放约束。
+    if record.rows.iter().any(|row| row["type"] == "contextEdit")
+        || hostRows.iter().any(|row| {
+            ["targetId", "fromId", "firstKeptEntryId"]
+                .iter()
+                .any(|key| row.get(*key).is_some())
+        })
+    {
+        let source = files.read(file, limit)?;
+        if source.len() != base.offset {
+            return Err(conflict);
+        }
+        mergedTree(None, &source, &record, true)?;
+    } else {
+        for row in record.rows {
+            super::legacy::auditEntry(row)?;
+        }
+        for row in hostRows {
+            if native
+                .selectedLeaf(Some(row["id"].as_str().ok_or(badJournal)?))
+                .is_ok()
+            {
+                return Err(conflict);
+            }
+        }
+        checkRevision(files, file, base.revision)?;
+    }
+    let mode = if expected.is_some() {
+        WriteMode::Atomic
+    } else {
+        WriteMode::Exclusive
+    };
+    match files.write(&path(file), &bytes, mode, expected.as_ref()) {
+        Err(e) if e.code() == "EEXIST" => Err(conflict),
+        Err(e) => Err(e.into()),
+        Ok(()) => Ok(Some(bytes)),
     }
 }
 
@@ -405,6 +582,7 @@ pub(super) fn save(
         sessionId: id,
         offset: source.len(),
         sha256: hex(sha(source)),
+        finalSha256: None,
         leaf,
         rows,
     };

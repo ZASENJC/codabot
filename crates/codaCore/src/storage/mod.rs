@@ -456,11 +456,11 @@ impl ScopedFiles {
         })
     }
 
-    pub fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>, StorageError> {
+    fn openRead(&self, relative: &str) -> Result<(WriteGuard, File), StorageError> {
         let parts = components(relative)?;
         let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard = WriteQueue::global().acquireLocal(
+        let guard = WriteQueue::global().acquireLocal(
             &[key],
             LockKind::Read,
             false,
@@ -468,9 +468,24 @@ impl ScopedFiles {
             None,
         )?;
         let parent = descend(&self.dir, parents)?;
+        Ok((guard, openFile(&parent, name, false)?))
+    }
+
+    /// 用与写入 CAS 相同的字节摘要校验已持锁的基线，无需把整个文件读进内存。
+    pub fn checkRevision(
+        &self,
+        relative: &str,
+        limit: usize,
+        expected: &[u8; 32],
+    ) -> Result<(), StorageError> {
+        let (_guard, file) = self.openRead(relative)?;
+        verifyDigest(file, limit as u64, expected)
+    }
+
+    pub fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>, StorageError> {
+        let (_guard, file) = self.openRead(relative)?;
         let mut bytes = Vec::new();
-        openFile(&parent, name, false)?
-            .take((limit as u64).saturating_add(1))
+        file.take((limit as u64).saturating_add(1))
             .read_to_end(&mut bytes)?;
         if bytes.len() > limit {
             return Err(StorageError::TooLarge);
@@ -572,25 +587,14 @@ impl ScopedFiles {
         let dir = descend(&self.dir, parents)?;
 
         if let Some(revision) = expected {
-            let mut file = openFile(&dir, name, false).map_err(|e| {
+            let file = openFile(&dir, name, false).map_err(|e| {
                 if e.code() == "ENOENT" {
                     StorageError::Stale
                 } else {
                     e
                 }
             })?;
-            let mut sha = Context::new(&SHA256);
-            let mut buf = [0; 16384];
-            loop {
-                let n = file.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                sha.update(&buf[..n]);
-            }
-            if sha.finish().as_ref() != revision {
-                return Err(StorageError::Stale);
-            }
+            verifyDigest(file, u64::MAX, revision)?;
         }
         if mode == WriteMode::Append {
             let mut file = openFile(&dir, name, true)?;
@@ -1041,6 +1045,28 @@ fn checkLeaf(dir: &Dir, name: &str) -> Result<(), StorageError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
+}
+
+fn verifyDigest(file: File, limit: u64, expected: &[u8; 32]) -> Result<(), StorageError> {
+    let mut reader = file.take(limit.saturating_add(1));
+    let mut sha = Context::new(&SHA256);
+    let mut buf = [0; 16384];
+    let mut size = 0;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > limit {
+            return Err(StorageError::TooLarge);
+        }
+        sha.update(&buf[..n]);
+    }
+    if sha.finish().as_ref() != expected {
+        return Err(StorageError::Stale);
+    }
+    Ok(())
 }
 
 fn openFile(dir: &Dir, name: &str, append: bool) -> Result<File, StorageError> {
