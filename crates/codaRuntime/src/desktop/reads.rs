@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 #[cfg_attr(not(feature = "bot"), allow(dead_code))]
 mod bots;
+mod models;
 mod settings;
 pub(crate) use bots::{listBotSummaries, readBotSummary, storeId};
 pub(super) use bots::summary;

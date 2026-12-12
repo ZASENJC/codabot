@@ -1,10 +1,10 @@
 //! 一次产品回合共享一个绑定。宿主提供可信设备来源和经项目契约验证的清单，
 //! 模型权威自己读取权益、供应商或本机桥接，密钥不参与可序列化的模型描述。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod catalog;
 mod embedding;
-#[path = "../desktop/reads/models.rs"]
-mod list;
 mod routes;
+pub(crate) use catalog::{CatalogError, official};
 pub(crate) use embedding::CustomEmbedder;
 #[cfg(feature = "science")]
 pub(crate) use embedding::embedTexts;
