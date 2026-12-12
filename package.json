@@ -44,6 +44,7 @@
     "packages/ext/*"
   ],
   "scripts": {
+    "map": "bun docs/featureMap.ts",
     "dev": "bun run dev:desktop",
     "dev:web": "bun run --cwd apps/desktop/web dev",
     "dev:webWorkbench": "bun run --cwd apps/desktop/web dev:web",

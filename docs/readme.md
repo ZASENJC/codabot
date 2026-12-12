@@ -16,6 +16,7 @@
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息；各立项的当前状态也以它为索引。
+- [功能架构地图](./featureMap.md) · [查询命令](./featureMap.ts) — 用 `bun run map 文档保存` 从功能名、API 或路径定位代码，按需列出本地依赖、包和工具。
 - [项目地图](./projectMap.md)：按源码整理的仓库全景（目录职责、crate 依赖、前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。

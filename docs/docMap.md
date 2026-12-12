@@ -14,6 +14,8 @@
 
 ## 第 2 步：按任务类型补读
 
+从功能名定位源码时，先查[功能架构地图](./featureMap.md)或运行 `bun run map 关键词`。跨模块改动结合[项目全景](./projectMap.md)看边界，再按下表补读领域规范。
+
 | 任务 | 依次阅读 | 读完应当知道 |
 | --- | --- | --- |
 | Coda Harness 会话指令 | [会话指令设计](./harnessSlashCommandsDesign.md) → [Harness 模块说明](../packages/harness/readme.md) | 桌面入口已实现。查看工程技能与七个面板动作、ACP 动态命令、同名分派和草稿恢复的验收场景。 |

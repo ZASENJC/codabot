@@ -2,12 +2,13 @@
 
 本文按源码整理仓库的整体结构、各部分的职责与相互关系，帮助新会话快速找到入口。它是**某一时刻的快照**，规则以 [`AGENTS.md`](../AGENTS.md) 为准，阅读顺序以 [`docMap.md`](./docMap.md) 为准；与源码冲突时以源码为准。
 
+**按功能查源码** → [功能架构地图](./featureMap.md) · `bun run map 关键词` · 反查 API 用 `bun run map --routes 路径`。
+
 ## 0. 快照信息
 
 | 项 | 值 |
 | --- | --- |
-| 分支 | `dev` |
-| 提交 | 2026-12-13 `51c10bcb`（已含 Runtime 宿主解耦和会话一致性修复、纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4、宿主机桌面远控 RD1a/RD1b/RD1c-1、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy` 与本机 DeepSeek Harness `dsh`、对话回退与分支、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」、桌面静默更新与 Rust 新后端客户端适配） |
+| 基线 | `dev` 的 `51c10bcb`，在 [#113](https://github.com/ZASENJC/codabot/pull/113) 的 `8b16233c` 补录文档引擎、工具与路由。其余规模数据保留基线口径，当前目录以查询命令为准。 |
 | 版本 | `0.2.8`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；产品线进度见第 11 节 |
 
@@ -22,6 +23,8 @@ flowchart TB
   end
   web["统一前端 Vue 3<br/>apps/desktop/web"]
   workbench["Work 工作台签名包<br/>packages/workbench"]
+  editors["原生文档编辑界面<br/>packages/docEditors"]
+  web --> editors
   kernelRepo["codacli 内核<br/>codacli 仓库（git 依赖）"]
 
   subgraph cloud["本仓云端与边缘服务"]
@@ -95,6 +98,7 @@ flowchart BT
   news["coda-news<br/>News 本地引擎"]
   mobile["coda-mobile<br/>移动端协议与桥"]
   remoteDesktop["coda-remote-desktop<br/>桌面远控媒体进程"]
+  docs["coda-docs<br/>文档读写与会话"]
   runtime["coda-runtime<br/>回合 · 工具 · 路由 · MCP"]
   shell["coda-desktop<br/>Tauri 外壳"]
   nhc["codacli<br/>coda + coda-protocol"]
@@ -117,6 +121,11 @@ flowchart BT
   news --> contracts
   news --> core
   mobile -. relay feature .-> core
+  docs --> core
+  work --> docs
+  science --> docs
+  runtime --> docs
+  shell -->|桌面| docs
   runtime --> contracts
   runtime --> core
   runtime --> host
@@ -143,7 +152,7 @@ flowchart BT
 | `coda-bundler`（`crates/codaBundler`） | 2 文件，约 1.1k 行 | 编译期纯 Rust `oxc` TS 去类型转译与白名单 ESM 打包（供 `coda-runtime`、`coda-work` 的 `build.rs` 与 `packages/bot/buildPolicy.rs` 调用） |
 | `coda-contracts`（`crates/codaContracts`） | 2 文件，约 6.2k 行 | `generated.rs` 由 `packages/contracts/scripts/exportContracts.ts` 生成：`HostCall`、`KernelEvent`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV*` 等约 174 个类型 |
 | `coda-core`（`crates/codaCore`） | 49 文件，约 35.4k 行 | 按 feature 拆分（见下表）；另有 bin `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
-| `coda-docs`（`crates/codaDocs`） | 6 文件，约 1.4k 行 | 通用原生文档引擎基础能力层（D0a `read`/`desktopWorker`）：24 种格式分类与零解压魔数探测、隔离抽取子进程 `--coda-doc-extract-worker`、32 MiB 进程内缓存及 Science PDF 探测 / 文本层 / DOI 抽取 |
+| [coda-docs](../crates/codaDocs/readme.md) | 83 个 Rust 源文件 | 文件识别与提取、Word / Excel / PDF / PPT、会话版本和原件备份、隔离子进程。编辑器在 [docEditors](../packages/docEditors/readme.md)，格式与裁剪见[文档设计](./codaDocsDesign.md)。 |
 | `coda-host`（`crates/codaHost`） | 14 文件，约 7.4k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.8k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
@@ -153,7 +162,7 @@ flowchart BT
 | `coda-news`（`crates/codaNews`） | 8 文件，约 4.7k 行 | Coda News 本机引擎：`<data>/news/news.db` SQLite WAL、云端离线镜像、RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` 防 SSRF、正文清洗与三口吻 AI 伴读缓存 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 4.1k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
 | `coda-remote-desktop`（`crates/codaRemoteDesktop`） | 12 文件，约 9k 行 | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI 采集、MF H.264 编解码、STUN 反射探测、`str0m` WebRTC 推流与 `SendInput` 键鼠注入，仅桌面 `product-bot` 可选链接） |
-| `coda-runtime`（`crates/codaRuntime`） | 411 文件，约 209k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、122 个路由文件（3.3、3.4） |
+| `coda-runtime`（`crates/codaRuntime`） | 503 个 Rust 源文件 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、131 个路由源文件（3.3、3.4） |
 | `coda-desktop`（`apps/desktop/shell`） | 25 文件，约 6.8k 行 | Tauri 2 外壳与组合根（3.5） |
 
 `coda-core` 的 feature 与模块：
@@ -181,7 +190,7 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口（含对话回退 `rewind` 与分支 `fork`） |
-| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；完整构建含 18 个工具组及界面插件 notionImport（含 `files.rs` 经 `coda-docs` 异步抽取文档、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；完整构建含 18 个工具组及界面插件 notionImport（含 `documents.rs` 文档会话、`files.rs` 经 `coda-docs` 异步抽取文档、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer`、`harnessToolkit`（仅 `harness` feature） | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp）；`harnessToolkit` 把远程 VPS 工具包经 `/mcp` 开放给 agy 会话（ACP 注入）与主人签发的对外 MCP 授权（`coda_hrt_` 令牌、作用域、外部授权卡、外传密钥扫描） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
@@ -189,11 +198,12 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 518 条前端登记路由（`packages/contracts/frontendApi.json`，下表按其 `source` 统计）。
+[前端接口清单](../packages/contracts/frontendApi.json)登记 536 条路由。下表为主要分区，按当前方法和来源文件查询用 `bun run map --routes`。原生入口见 [routes](../crates/codaRuntime/src/routes/mod.rs) 和 [dispatch](../crates/codaRuntime/src/dispatch.rs)。
 
 | 位置 | 条数 | 前缀 |
 | --- | --- | --- |
 | `account.rs`、`avatar.rs`、`providers.rs`、`fetchModels.rs`、`relay.rs`、`lease.rs`、`settings/` | 6 + 2 + 3 + 2 + 2 + 3 + 16 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`（含记忆与个性化）、`/api/audioTranscription/config` |
+| [docs/](../crates/codaRuntime/src/routes/docs/mod.rs) | 11 | `/api/docs/*`（打开、修改、预览、保存、导出、关闭等） |
 | `files/` | 20 | `/api/workspaces/*`（含工程「库」`/api/workspaces/files/library/*`） |
 | `plugins/` | 22 | `/api/{tools,nodes,ext,plugins}/*`、`/api/desktop/plugins/install` |
 | `bot/` | 21 | `/api/bot/*`（含群聊 `/api/bot/group/*`；另有 `turn/` 的回合端点） |
@@ -352,6 +362,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
 | `files`（原 `workspace`，R3a 原生迁移） | read、write、edit、ls、glob、grep、downloadImage | `codaRuntime::builtinTools::files`（含 `migrateLegacyWorkspaceToolToFiles` 启动迁移） |
+| [documents](../crates/codaRuntime/src/builtinTools/documents.rs)（`docsSession`） | docInspect、docRead、docRender、docEdit、docCreate、docProposeChanges | [共享编辑器](../packages/docEditors/src/index.ts) |
 | `workspace`（Work 协作空间，35 工具） | 唯一目录在 `crates/codaWork/src/toolCatalog.rs`（覆盖空间、文档、知识库/审稿、TODO、调研与 CF 部署等 35 个小驼峰工具） | `codaRuntime::builtinTools::workspace`、`workspace/{cfDeployCard,openWorkspaceCard,workspaceApprovalStack}.vue` |
 | `notionImport`（仅 `work` feature） | 只提供设置页启停与本机导入，不向模型或 MCP 注册工具 | `codaRuntime::builtinTools::notionImport` |
 | askUser | askUser | `askUser/questionCard.vue` |
