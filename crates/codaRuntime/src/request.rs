@@ -79,3 +79,6 @@ pub(crate) fn sameDirectory(actual: Option<&str>, expected: &str) -> bool {
         _ => false,
     }
 }
+
+/// 宿主按当前请求的工作区授权规则解析并规范化目录。
+pub type ResolveDirectory = Arc<dyn Fn(&str) -> Result<std::path::PathBuf, String> + Send + Sync>;

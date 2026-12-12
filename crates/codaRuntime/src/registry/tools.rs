@@ -1,12 +1,13 @@
 //! 一份原生宿主工具注册与执行器，同时供 Coda/Work 原生回合与对外 `/mcp` 复用。
 //! 含 `runtimeInfo`、`workspaceFiles`、文档四件套、应用操作、`listProjects`、`openInHarness`、`workbench`、
 //! `getAppState`、`openProject`、`getSettings`、`updateSettings` 与 `runAgent`。
-use super::control::PageControl;
+pub use crate::request::ResolveDirectory;
 use crate::{
     approval::ApprovedCall,
     driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
     files::{FilePolicy, WorkspaceFiles},
     interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
+    pageControl::PageControl,
     profile::Workbench,
     tools::{Registration, Source},
 };
@@ -564,9 +565,6 @@ impl ApprovedExecutor for WorkspaceFilesExecutor {
         .await?
     }
 }
-
-/// 按当前请求的工作区授权规则解析并规范化目录。
-pub type ResolveDirectory = Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>;
 
 /// Coda 的 `listProjects` 与 `openInHarness` 原生执行器。
 pub struct HarnessExecutor {

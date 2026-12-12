@@ -5,14 +5,14 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::{
-    desktop::model::official,
     media::tasks::readProjectManifestAllowOffline,
     memory::MemoryStore,
     model::{
         BoundModel, CatalogDefaults, ModelAuthority, ModelInputs, ModelSelection, ProjectBinding,
-        ProviderCatalog, embedTexts,
+        ProviderCatalog, embedTexts, official,
     },
-    turn::TurnError,
+    request::RequestSource,
+    turnError::TurnError,
 };
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -485,10 +485,8 @@ pub fn extractReplyTextAndThinking(reply: &ModelReply) -> (String, Option<String
     (textOut, thinking)
 }
 
-pub fn relayIdentityFromSource(
-    source: &crate::dispatch::RequestSource,
-) -> Option<(Tenant, String)> {
-    let crate::dispatch::RequestSource::Relay(raw) = source else {
+pub fn relayIdentityFromSource(source: &RequestSource) -> Option<(Tenant, String)> {
+    let RequestSource::Relay(raw) = source else {
         return None;
     };
     let (tenantRaw, userId) = raw.split_once(':')?;
