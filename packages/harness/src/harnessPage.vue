@@ -191,7 +191,7 @@
                 class="barIconBtn"
                 aria-label="返回父 Agent"
                 title="返回父 Agent"
-                @click="agentView?.backToParent?.()">
+                @click="!switchingDirectory && agentView?.backToParent?.()">
                 <icon-arrow-left :size="16" aria-hidden="true" />
               </button>
               <span
@@ -792,7 +792,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRef, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
@@ -817,8 +817,10 @@ import {
   type HarnessAgentHistory,
   type HarnessAgentState,
   type HarnessProject,
+  type HarnessNewsDraft,
   type HarnessPulseTarget,
   type HarnessQuoteItem,
+  type HarnessToast,
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
@@ -971,10 +973,52 @@ const sessionsByDirectory = reactive<Record<string, HarnessAgentHistory[]>>({});
 const loadingDirectories = reactive<Record<string, boolean>>({});
 const sessionLoadSeq = new Map<string, number>();
 
-type PendingProjectAction =
+type ProjectAction =
   | { kind: "select"; directory: string; file: string }
-  | { kind: "newChat"; directory: string };
-const pendingProjectAction = ref<PendingProjectAction | null>(null);
+  | { kind: "newChat" | "remove"; directory: string }
+  | { kind: "open"; directory: string; silent: boolean };
+
+type NavigationResult = "done" | "busy" | "cancelled" | "failed";
+
+// 每页只接受一个切换。持有请求直到选中目标会话，避免确认、历史加载或外部预取期间被覆盖。
+function useProjectNavigation(
+  run: (action: ProjectAction, signal: AbortSignal) => Promise<NavigationResult>,
+  toast: HarnessToast,
+) {
+  const pending = shallowRef<ProjectAction>();
+  const switchingDirectory = computed(() => Boolean(pending.value));
+  const lifetime = new AbortController();
+  let result: Promise<NavigationResult>;
+
+  function navigate(action: ProjectAction): Promise<NavigationResult> {
+    if (lifetime.signal.aborted || !action.directory) return Promise.resolve("cancelled");
+    const active = pending.value;
+    if (active) {
+      if (active.kind === action.kind && active.directory === action.directory
+        && (active.kind !== "open" || (action.kind === "open" && active.silent === action.silent))
+        && (active.kind !== "select" || (action.kind === "select" && active.file === action.file))) return result;
+      toast.info("正在打开工程或会话，请稍后重试");
+      return Promise.resolve("busy");
+    }
+    result = Promise.resolve().then(() => lifetime.signal.aborted ? "cancelled" as const : run(action, lifetime.signal))
+      .catch(error => {
+        if (lifetime.signal.aborted) return "cancelled" as const;
+        toast.error(error instanceof Error ? error.message : "打开工程或会话失败");
+        return "failed" as const;
+      })
+      .finally(() => {
+        if (pending.value === action) pending.value = undefined;
+      });
+    pending.value = action;
+    return result;
+  }
+
+  onBeforeUnmount(() => {
+    lifetime.abort();
+    pending.value = undefined;
+  });
+  return { navigate, pending, switchingDirectory };
+}
 
 function consumePendingDirectory(): string {
   if (!pendingDirectory?.value) return "";
@@ -1332,7 +1376,7 @@ const agentView = ref<AgentHandle>();
 const directoryPickerRef = ref<WorkspacePickerHandle>();
 const rightInspectorRef = ref<InstanceType<typeof harnessInspectorPanel>>();
 
-const switchingDirectory = ref(false);
+const { navigate, pending: pendingProjectAction, switchingDirectory } = useProjectNavigation(runProjectAction, toast);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 const searchModalVisible = ref(false);
@@ -2464,9 +2508,9 @@ async function onOpenSessionTerminal(directory: string, file: string) {
     toast.warning(`${alias || "主机"} 未连接，连上后才能打开终端`);
     return;
   }
-  await selectProjectSession(directory, file);
+  if (await selectProjectSession(directory, file) !== "done") return;
   const target = await ccStore.openInTerminal(tui.sessionId);
-  if (target) openCcTerminal(target.hostId, target.terminalId);
+  if (target && directory === currentDirectory.value && displaySessionFile.value === file) openCcTerminal(target.hostId, target.terminalId);
 }
 
 function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
@@ -2620,16 +2664,9 @@ watch(() => syncStore.toolProject.value, async event => {
 });
 
 // 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
-const openWorkspaceHook = async (directory: string) => {
-  if (switchingDirectory.value) return false;
-  await activateDirectory(directory);
-  return currentDirectory.value === directory;
-};
-const openSessionHook = async (directory: string, file: string) => {
-  if (switchingDirectory.value) return false;
-  await selectProjectSession(directory, file);
-  return currentDirectory.value === directory;
-};
+const openWorkspaceHook = async (directory: string) => await activateDirectory(directory) === "done";
+const openSessionHook = async (directory: string, file: string) => await selectProjectSession(directory, file) === "done";
+
 const sendHook = (text: string) => agentView.value?.send?.(text) ?? false;
 syncStore.hooks.openWorkspace = openWorkspaceHook;
 syncStore.hooks.openSession = openSessionHook;
@@ -2643,18 +2680,15 @@ const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
     ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
     : null),
   // 与左栏点选同一条路：跨工程时等新工程的历史载完再选中，停在 agy 会话时切回 codacli
-  openSession: async (directory, file) => {
-    if (switchingDirectory.value) return false;
-    await selectProjectSession(directory, file);
-    return currentDirectory.value === directory;
-  },
+  openSession: openSessionHook,
 };
+
 const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
-  if (directory && isAcpKernel(activeKernel.value) && !pendingProjectAction.value) {
+  if (directory && isAcpKernel(activeKernel.value) && pendingProjectAction.value?.kind !== "select" && pendingProjectAction.value?.kind !== "newChat") {
     void prepareAcpDraft(directory);
   }
 }, { immediate: true });
@@ -2786,7 +2820,7 @@ for (const store of allAcpStores) {
       for (const project of displayProjects.value) {
         void store.loadDirectorySessions(project.directory);
       }
-      if (activeKernel.value === store.kernel && currentDirectory.value && !store.activeSessionId.value) {
+      if (activeKernel.value === store.kernel && currentDirectory.value && !store.activeSessionId.value && pendingProjectAction.value?.kind !== "select") {
         void prepareAcpDraft(currentDirectory.value, store);
       }
     },
@@ -2870,7 +2904,7 @@ function commitTitleEdit(event: Event) {
 
 function selectSubAgentFromPopover(file: string) {
   subAgentsVisible.value = false;
-  void agentView.value?.selectConversation?.(file);
+  onSelectSession(file);
 }
 
 function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
@@ -2952,6 +2986,7 @@ function selectAgyKernel() {
 }
 
 function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
+  if (switchingDirectory.value) return;
   if (rememberAgyPreference && (target === "acp:agy" || target === "tui:agy")) {
     preferredAgyKernel.value = target;
   }
@@ -2978,9 +3013,13 @@ function focusActiveInput() {
   else agentView.value?.focusInput?.();
 }
 
-async function onNewChat() {
-  if (!currentDirectory.value) return;
-  if (effectiveNarrow.value && rightDrawerOpen.value && !(await closeRightDrawer())) return;
+function onNewChat() {
+  return navigate({ kind: "newChat", directory: currentDirectory.value });
+}
+
+async function createChat(signal: AbortSignal): Promise<NavigationResult> {
+  if (effectiveNarrow.value && rightDrawerOpen.value && !(await closeRightDrawer())) return "cancelled";
+  if (signal.aborted) return "cancelled";
   searchModalVisible.value = false;
   leftDrawerOpen.value = false;
   subAgentsVisible.value = false;
@@ -2998,8 +3037,9 @@ async function onNewChat() {
     await agentView.value?.newConversation?.();
   }
   await nextTick();
-  if (!isPageActive() || !samePath(currentDirectory.value, directory) || activeKernel.value !== kernel) return;
-  focusActiveInput();
+  if (signal.aborted || currentDirectory.value !== directory || activeKernel.value !== kernel) return "cancelled";
+  if (isPageActive()) focusActiveInput();
+  return "done";
 }
 
 function onNewChatFromDrawer() {
@@ -3008,14 +3048,7 @@ function onNewChatFromDrawer() {
 }
 
 function onNewChatInProject(directory: string) {
-  if (!directory) return;
-  if (directory === currentDirectory.value) {
-    pendingProjectAction.value = null;
-    void onNewChat();
-    return;
-  }
-  pendingProjectAction.value = { kind: "newChat", directory };
-  void activateDirectory(directory);
+  void navigate({ kind: "newChat", directory });
 }
 
 function onNewChatInProjectFromDrawer(directory: string) {
@@ -3024,7 +3057,7 @@ function onNewChatInProjectFromDrawer(directory: string) {
 }
 
 function onRefreshSessions() {
-  void agentView.value?.loadHistory?.(false);
+  void agentView.value?.loadHistory?.(!agentState.initialized);
   void ccStore.load();
   refreshAllProjectSessions();
   syncAllBoundRemoteHistory(true);
@@ -3040,23 +3073,29 @@ function onRefreshSessions() {
 }
 
 function onSelectSession(file: string) {
+  void selectProjectSession(currentDirectory.value, file);
+}
+
+async function selectSession(file: string, signal: AbortSignal): Promise<NavigationResult> {
   const tui = parseTuiFileKey(file);
+  const acp = parseAcpTarget(file);
   if (tui) {
     activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
     ccStore.select(tui.sessionId);
     remoteSession.start();
-    void nextTick(() => ccViewRef.value?.scrollToBottom?.());
-    return;
-  }
-  const acp = parseAcpTarget(file);
-  if (acp && currentDirectory.value) {
+  } else if (acp) {
     activeKernel.value = acp.kernel;
-    void acp.store.openSession(currentDirectory.value, acp.sessionId);
-    void nextTick(() => acpViewRef.value?.scrollToBottom?.());
-    return;
+    if (!await acp.store.openSession(currentDirectory.value, acp.sessionId)) return "failed";
+  } else {
+    activeKernel.value = "codacli";
+    await agentView.value?.selectConversation?.(file);
   }
-  activeKernel.value = "codacli";
-  void agentView.value?.selectConversation?.(file);
+  await nextTick();
+  if (signal.aborted) return "cancelled";
+  if (displaySessionFile.value !== file) return "failed";
+  if (tui) ccViewRef.value?.scrollToBottom?.();
+  if (acp) acpViewRef.value?.scrollToBottom?.();
+  return "done";
 }
 
 function onSelectSessionFromDrawer(file: string) {
@@ -3068,18 +3107,8 @@ function onSelectProjectSession(directory: string, file: string) {
   void selectProjectSession(directory, file);
 }
 
-async function selectProjectSession(directory: string, file: string) {
-  if (!directory || !file) return;
-  if (directory === currentDirectory.value) {
-    pendingProjectAction.value = null;
-    onSelectSession(file);
-    return;
-  }
-  pendingProjectAction.value = { kind: "select", directory, file };
-  // ACP 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
-  const acp = parseAcpTarget(file);
-  if (acp) acp.store.prefetchSession(directory, acp.sessionId);
-  await activateDirectory(directory);
+function selectProjectSession(directory: string, file: string) {
+  return file ? navigate({ kind: "select", directory, file }) : Promise.resolve("failed" as const);
 }
 
 function onSelectProjectSessionFromDrawer(directory: string, file: string) {
@@ -3448,40 +3477,70 @@ async function confirmProjectSwitch(): Promise<boolean> {
   return Boolean(confirmed);
 }
 
-let pendingSwitchConfirm: Promise<boolean> | null = null;
-async function activateDirectory(path: string, silent = false) {
-  if (!path || switchingDirectory.value || pendingSwitchConfirm) return;
-  if (!silent && path !== currentDirectory.value) {
-    pendingSwitchConfirm = confirmProjectSwitch().finally(() => {
-      pendingSwitchConfirm = null;
-    });
-    const ok = await pendingSwitchConfirm;
-    if (!ok) {
-      pendingProjectAction.value = null;
-      return;
-    }
-  }
-  switchingDirectory.value = true;
+function activateDirectory(directory: string, silent = false) {
+  return navigate({ kind: "open", directory, silent });
+}
+
+async function openDirectory(directory: string, silent: boolean, signal: AbortSignal): Promise<NavigationResult> {
   try {
-    const opened = await workspaceStore.addProject(path);
+    const opened = await workspaceStore.addProject(directory, undefined, signal);
+    if (signal.aborted) return "cancelled";
     if (opened.project.directory !== currentDirectory.value && agentView.value?.isBusy()) {
       agentView.value.stopAll?.();
     }
     currentDirectory.value = opened.project.directory;
-    if (pendingProjectAction.value && samePath(pendingProjectAction.value.directory, path)) {
-      pendingProjectAction.value = { ...pendingProjectAction.value, directory: opened.project.directory };
-    }
+    return "done";
   } catch (error) {
-    pendingProjectAction.value = null;
-    if (silent) {
-      if (currentDirectory.value && agentView.value?.isBusy()) agentView.value.stopAll?.();
-      currentDirectory.value = "";
-    } else {
-      toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
-    }
-  } finally {
-    switchingDirectory.value = false;
+    if (signal.aborted) return "cancelled";
+    if (!silent) throw error;
+    if (currentDirectory.value && agentView.value?.isBusy()) agentView.value.stopAll?.();
+    currentDirectory.value = "";
+    return "failed";
   }
+}
+
+async function waitForHistory(signal: AbortSignal) {
+  // 等子组件先切到新工程并发布 loading。载入失败也会结束 loading，但 initialized 仍为 false。
+  await nextTick();
+  if (signal.aborted) return false;
+  const loading = () => agentState.loading || agentState.historyLoading;
+  if (loading()) {
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        stop();
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      const stop = watch(loading, busy => { if (!busy) finish(); }, { flush: "post" });
+      signal.addEventListener("abort", finish, { once: true });
+    });
+  }
+  return !signal.aborted && agentState.initialized;
+}
+
+async function runProjectAction(action: ProjectAction, signal: AbortSignal): Promise<NavigationResult> {
+  if (action.kind === "remove") return removeProject(action.directory, signal);
+  // 使用宿主目录原值，避免把 Unix 文件名中的反斜杠当成路径分隔符。
+  const switching = action.directory !== currentDirectory.value;
+  if (switching || action.kind === "open") {
+    const silent = action.kind === "open" && action.silent;
+    if (switching && !silent && !(await confirmProjectSwitch())) return "cancelled";
+    if (signal.aborted) return "cancelled";
+    if (action.kind === "select") {
+      const acp = parseAcpTarget(action.file);
+      if (acp) void acp.store.prefetchSession(action.directory, acp.sessionId);
+    }
+    const result = await openDirectory(action.directory, silent, signal);
+    if (action.kind === "open" || result !== "done") return result;
+  }
+  if (signal.aborted) return "cancelled";
+  const external = action.kind === "select"
+    ? isAcpFileKey(action.file) || parseTuiFileKey(action.file)
+    : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
+  if (!external && (switching || action.kind === "select") && !(await waitForHistory(signal))) {
+    return signal.aborted ? "cancelled" : "failed";
+  }
+  return action.kind === "select" ? selectSession(action.file, signal) : createChat(signal);
 }
 
 let pendingLeaveConfirm: Promise<boolean> | null = null;
@@ -3527,7 +3586,6 @@ if (hasRouter) {
 
 function selectProjectDirectory(value: string) {
   if (value && value !== currentDirectory.value) {
-    pendingProjectAction.value = null;
     void activateDirectory(value);
   }
 }
@@ -3563,66 +3621,63 @@ function removeProjectRecord(directory: string) {
   dismissArchiveToast(directory);
 }
 
-let pendingRemoveProject: Promise<void> | null = null;
-// 仅从 Coda Harness 工程列表移除记录，绝不删除本机磁盘上的任何项目文件。
-async function onRemoveProject(directory: string) {
-  if (!directory || !workspaceStore.removeProject || switchingDirectory.value || pendingRemoveProject) return;
-  const job = (async () => {
-    const name = displayProjects.value.find(item => item.directory === directory)?.name || projectBaseName(directory);
-    const isCurrent = directory === currentDirectory.value;
-    const dirty = isCurrent && Boolean(rightInspectorRef.value?.isDirty());
-    const busy = isCurrent && Boolean(agentView.value?.isBusy());
-    const warnings: string[] = [];
-    if (dirty && busy) {
-      warnings.push("当前工程的右侧文件编辑器有未保存修改，且有对话或会话目标正在推进中，移除将放弃未保存修改并立即暂停当前运行。");
-    } else if (dirty) {
-      warnings.push("当前工程的右侧文件编辑器有未保存修改，移除将放弃这些修改。");
-    } else if (busy) {
-      warnings.push("当前工程仍有对话或会话目标正在推进中，移除将立即暂停当前运行。");
-    }
-    const message = [
-      `确定将项目「${name}」从 Coda 移除吗？仅移除其在 Coda 中的项目记录，不会删除电脑上的本地文件。`,
-      ...warnings,
-    ].join("\n\n");
-    const confirmed = await confirmDialog
-      .confirm(message, "移除项目", {
-        type: "warning",
-        confirmButtonText: "移除项目",
-        cancelButtonText: "取消",
-      })
-      .catch(() => null);
-    if (!confirmed) return;
+function onRemoveProject(directory: string) {
+  if (workspaceStore.removeProject) void navigate({ kind: "remove", directory });
+}
 
-    if (directory !== currentDirectory.value) {
-      removeProjectRecord(directory);
-      return;
-    }
+// 仅移除工程列表记录。切到后继目录仍在本次移除操作内，不再次申请切换。
+async function removeProject(directory: string, signal: AbortSignal): Promise<NavigationResult> {
+  const name = displayProjects.value.find(item => item.directory === directory)?.name || projectBaseName(directory);
+  const isCurrent = directory === currentDirectory.value;
+  const dirty = isCurrent && Boolean(rightInspectorRef.value?.isDirty());
+  const busy = isCurrent && Boolean(agentView.value?.isBusy());
+  const warnings: string[] = [];
+  if (dirty && busy) {
+    warnings.push("当前工程的右侧文件编辑器有未保存修改，且有对话或会话目标正在推进中，移除将放弃未保存修改并立即暂停当前运行。");
+  } else if (dirty) {
+    warnings.push("当前工程的右侧文件编辑器有未保存修改，移除将放弃这些修改。");
+  } else if (busy) {
+    warnings.push("当前工程仍有对话或会话目标正在推进中，移除将立即暂停当前运行。");
+  }
+  const message = [
+    `确定将项目「${name}」从 Coda 移除吗？仅移除其在 Coda 中的项目记录，不会删除电脑上的本地文件。`,
+    ...warnings,
+  ].join("\n\n");
+  const confirmed = await confirmDialog
+    .confirm(message, "移除项目", {
+      type: "warning",
+      confirmButtonText: "移除项目",
+      cancelButtonText: "取消",
+    })
+    .catch(() => null);
+  if (!confirmed || signal.aborted) return "cancelled";
 
-    pendingProjectAction.value = null;
-    const nextProject = displayProjects.value.find(item => item.directory !== directory);
-    if (nextProject) {
-      if (activeAcpStore.value) activeAcpStore.value.clearActiveDraft();
-      else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
-      await activateDirectory(nextProject.directory, true);
-      if (currentDirectory.value === directory) {
-        if (agentView.value?.isBusy()) agentView.value.stopAll?.();
-        currentDirectory.value = "";
-      }
-      removeProjectRecord(directory);
-      return;
-    }
-
-    if (agentView.value?.isBusy()) agentView.value.stopAll?.();
-    for (const store of allAcpStores) store.clearActiveDraft();
-    ccStore.clearActive();
-    currentDirectory.value = "";
-    leftDrawerOpen.value = false;
+  if (directory !== currentDirectory.value) {
     removeProjectRecord(directory);
-  })();
-  pendingRemoveProject = job.finally(() => {
-    if (pendingRemoveProject === job) pendingRemoveProject = null;
-  });
-  await pendingRemoveProject;
+    return "done";
+  }
+
+  const nextProject = displayProjects.value.find(item => item.directory !== directory);
+  if (nextProject) {
+    if (activeAcpStore.value) activeAcpStore.value.clearActiveDraft();
+    else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
+    await openDirectory(nextProject.directory, true, signal);
+    if (signal.aborted) return "cancelled";
+    if (currentDirectory.value === directory) {
+      if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+      currentDirectory.value = "";
+    }
+    removeProjectRecord(directory);
+    return "done";
+  }
+
+  if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+  for (const store of allAcpStores) store.clearActiveDraft();
+  ccStore.clearActive();
+  currentDirectory.value = "";
+  leftDrawerOpen.value = false;
+  removeProjectRecord(directory);
+  return "done";
 }
 
 async function pickProjectDirectory() {
@@ -3782,44 +3837,16 @@ function applyPulseTarget(target: HarnessPulseTarget) {
     });
     return;
   }
-  if (target.source === "acp" || target.requestId) {
-    // 脉搏条目带供应商（旧宿主不带时按 agy），据此选中枢，免得用 agy 去开 dsh 的会话。
-    const pulseStore = acpStores[target.vendor ?? "agy"];
-    if (target.directory && !samePath(target.directory, currentDirectory.value)) {
-      pendingProjectAction.value = target.sessionId
-        ? { kind: "select", directory: target.directory, file: pulseStore.fileKey(target.sessionId) }
-        : null;
-      if (target.sessionId) void pulseStore.prefetchSession(target.directory, target.sessionId);
-      void activateDirectory(target.directory);
-      return;
-    }
-    activeKernel.value = pulseStore.kernel;
-    if (target.sessionId && currentDirectory.value) {
-      void pulseStore.openSession(currentDirectory.value, target.sessionId);
-    }
-    if (inspectorMaximized.value && !maximizedChatOpen.value) {
-      maximizedChatOpen.value = true;
-    }
-    return;
+  const directory = target.directory || currentDirectory.value;
+  const pulseStore = target.source === "acp" || target.requestId ? acpStores[target.vendor ?? "agy"] : null;
+  if (target.sessionId && directory) {
+    void selectProjectSession(directory, pulseStore ? pulseStore.fileKey(target.sessionId) : target.sessionId);
+  } else if (directory && directory !== currentDirectory.value) {
+    void activateDirectory(directory);
+  } else if (!switchingDirectory.value) {
+    activeKernel.value = pulseStore?.kernel ?? "codacli";
   }
-  if (target.directory && !samePath(target.directory, currentDirectory.value)) {
-    pendingProjectAction.value = target.sessionId
-      ? { kind: "select", directory: target.directory, file: target.sessionId }
-      : null;
-    void activateDirectory(target.directory);
-    return;
-  }
-  activeKernel.value = "codacli";
-  if (target.sessionId && currentDirectory.value) {
-    if (agentState.initialized && !agentState.loading && !agentState.historyLoading) {
-      void agentView.value?.selectConversation?.(target.sessionId);
-    } else {
-      pendingProjectAction.value = { kind: "select", directory: currentDirectory.value, file: target.sessionId };
-    }
-  }
-  if (inspectorMaximized.value && !maximizedChatOpen.value) {
-    maximizedChatOpen.value = true;
-  }
+  if (inspectorMaximized.value && !maximizedChatOpen.value) maximizedChatOpen.value = true;
 }
 
 // 留在后台时不提前切换工程：等真正切到 Harness（导航可能被别的页面取消）再处理。
@@ -3828,13 +3855,16 @@ watch(
   dir => {
     if (!dir) return;
     if (pendingDirectory) pendingDirectory.value = undefined;
-    pendingProjectAction.value = null;
     void activateDirectory(dir);
   },
 );
 
 watch(
-  () => (appMode.value !== "harness" || !mountedReady.value ? undefined : pendingPulseTarget?.value),
+  () => {
+    const action = pendingProjectAction.value;
+    if (appMode.value !== "harness" || !mountedReady.value || (action?.kind === "open" && action.silent)) return;
+    return pendingPulseTarget?.value;
+  },
   target => {
     if (!target) return;
     if (pendingPulseTarget) pendingPulseTarget.value = undefined;
@@ -3844,7 +3874,7 @@ watch(
 );
 
 let applyingNewsDraftKey = "";
-let failedNewsDraftDirKey = "";
+let openingNewsDraft: HarnessNewsDraft | undefined;
 let warnedEmptyNewsDraftKey = "";
 let retriedNewsDraftConvKey = "";
 let warnedLockedNewsDraftKey = "";
@@ -3882,19 +3912,20 @@ watch(
     acpView,
     ccView,
   ]) => {
-    if (!ready || !draft) return;
+    if (!ready || !draft || switching) return;
     const draftKey = draft.requestId ?? draft.prompt;
-    if (draft.directory && !samePath(dir, draft.directory)) {
-      if (switching) return;
-      const failKey = `${draftKey}:${draft.directory}`;
-      if (failedNewsDraftDirKey === failKey) {
-        if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
-        return;
-      }
-      await activateDirectory(draft.directory);
-      if (!samePath(currentDirectory.value, draft.directory)) {
-        failedNewsDraftDirKey = failKey;
-        if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
+    if (draft.directory && dir !== draft.directory) {
+      // 释放导航时 watcher 可能先于 await 续体运行。失败或取消也只处理一次。
+      if (openingNewsDraft === draft) return;
+      openingNewsDraft = draft;
+      const result = await activateDirectory(draft.directory);
+      if (openingNewsDraft === draft) openingNewsDraft = undefined;
+      if (pendingNewsDraft?.value === draft) {
+        if (result === "done" && draft.directory !== currentDirectory.value) {
+          pendingNewsDraft.value = { ...draft, directory: currentDirectory.value };
+        } else if (result !== "done" && result !== "busy") {
+          pendingNewsDraft.value = undefined;
+        }
       }
       return;
     }
@@ -3908,13 +3939,14 @@ watch(
     if (inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;
     }
+    const stillCurrent = () => pendingNewsDraft?.value === draft && !switchingDirectory.value && activeKernel.value === kernel && currentDirectory.value === dir;
     if (isAcpKernel(kernel)) {
       if (!acpAvail || acpAuth === "authRequired" || acpLoading || !acpView?.fillPrompt) return;
       if (applyingNewsDraftKey === draftKey) return;
       applyingNewsDraftKey = draftKey;
       try {
         await nextTick();
-        if (pendingNewsDraft?.value !== draft || activeKernel.value !== kernel) return;
+        if (!stillCurrent()) return;
         if (acpViewRef.value?.fillPrompt?.(draft.prompt, { append: true })) {
           if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
         }
@@ -3929,7 +3961,7 @@ watch(
       applyingNewsDraftKey = draftKey;
       try {
         await nextTick();
-        if (pendingNewsDraft?.value !== draft || !isRemoteTuiKernel(activeKernel.value)) return;
+        if (!stillCurrent()) return;
         const applied = Boolean(ccViewRef.value?.fillPrompt?.(draft.prompt, { append: true }));
         if (applied && pendingNewsDraft?.value === draft) {
           pendingNewsDraft.value = undefined;
@@ -3954,14 +3986,14 @@ watch(
         await nextTick();
       }
       await nextTick();
-      if (pendingNewsDraft?.value !== draft || activeKernel.value !== "codacli") return;
+      if (!stillCurrent()) return;
       let applied = Boolean(await agentView.value?.fillPrompt?.(draft.prompt, { append: true }));
-      if (!applied && !openedNew && retriedNewsDraftConvKey !== draftKey) {
+      if (!applied && !openedNew && retriedNewsDraftConvKey !== draftKey && stillCurrent()) {
         openedNew = true;
         retriedNewsDraftConvKey = draftKey;
         await codacliView.newConversation?.();
         await nextTick();
-        if (pendingNewsDraft?.value !== draft || activeKernel.value !== "codacli") return;
+        if (!stillCurrent()) return;
         applied = Boolean(await agentView.value?.fillPrompt?.(draft.prompt, { append: true }));
       }
       if (applied && pendingNewsDraft?.value === draft) {
@@ -4003,40 +4035,6 @@ watch(() => [agentState.sessionFile, agentState.parentFile], () => {
   editingTitle.value = false;
   subAgentsVisible.value = false;
 });
-
-watch(
-  () => [pendingProjectAction.value, currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
-  ([action, dir, initialized, loading, historyLoading]) => {
-    if (!action || !samePath(dir, action.directory)) return;
-    // 外部内核会话与新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
-    const externalAction = action.kind === "select"
-      ? Boolean(isAcpFileKey(action.file) || parseTuiFileKey(action.file))
-      : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
-    if (!externalAction && (!initialized || loading || historyLoading)) return;
-    pendingProjectAction.value = null;
-    if (action.kind === "select") {
-      const acp = parseAcpTarget(action.file);
-      const tui = parseTuiFileKey(action.file);
-      if (tui) {
-        activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
-        ccStore.select(tui.sessionId);
-        remoteSession.start();
-        void nextTick(() => ccViewRef.value?.scrollToBottom?.());
-      } else if (acp) {
-        activeKernel.value = acp.kernel;
-        void acp.store.openSession(dir, acp.sessionId);
-        void nextTick(() => acpViewRef.value?.scrollToBottom?.());
-      } else {
-        activeKernel.value = "codacli";
-        if (agentState.sessionFile !== action.file) {
-          void agentView.value?.selectConversation?.(action.file);
-        }
-      }
-    } else {
-      void onNewChat();
-    }
-  },
-);
 
 watch(
   () => displayProjects.value.map(item => item.directory).join("\n"),
@@ -4163,11 +4161,11 @@ onMounted(() => {
     && !initialPulse.terminalId
     && !initialPulse.hostId
     && initialPulse.directory
-    && !samePath(initialPulse.directory, currentDirectory.value),
+    && initialPulse.directory !== currentDirectory.value,
   );
   const initialDraftHasOtherDir = Boolean(
     pendingNewsDraft?.value?.directory
-    && !samePath(pendingNewsDraft.value.directory, currentDirectory.value),
+    && pendingNewsDraft.value.directory !== currentDirectory.value,
   );
   if (currentDirectory.value && !initialPulseHasOtherLocalDir && !initialDraftHasOtherDir) {
     void activateDirectory(currentDirectory.value, true);
