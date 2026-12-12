@@ -113,7 +113,11 @@ async fn runGitWithOptions(
 ) -> Result<GitOutput, GitRunError> {
     // `--literal-pathspecs` 经环境变量 GIT_LITERAL_PATHSPECS 传给子进程：`git switch` 会触发 post-checkout 等钩子，
     // 钩子里的通配 pathspec 会因此静默失配，所以切换分支不加（switch 只带分支名参数，不需要字面路径）。
-    let literal = if args.first() == Some(&"switch") { None } else { Some("--literal-pathspecs") };
+    let literal = if args.first() == Some(&"switch") {
+        None
+    } else {
+        Some("--literal-pathspecs")
+    };
     let safetyArgs = literal.into_iter().chain([
         "-c",
         "core.quotepath=false",
@@ -132,7 +136,9 @@ async fn runGitWithOptions(
             .arg(distro)
             .arg("--cd")
             .arg(linuxPath)
-            .arg("--")
+            // `--exec` 直接执行 env → git、不经发行版默认 shell：`--` 会把剩余参数拼成一行交给 shell 解释，
+            // 文件名里的 `$(…)`、分支名里的 `;` 等会被当成命令执行
+            .arg("--exec")
             .arg("env");
         if disableOptionalLocks {
             wsl.arg("GIT_OPTIONAL_LOCKS=0");
@@ -989,6 +995,16 @@ fn isValidBranchName(name: &str) -> bool {
     }
     if name.bytes().any(|b| {
         b < 0x20 || b == 0x7f || matches!(b, b' ' | b'\t' | b'~' | b'^' | b':' | b'?' | b'*' | b'[')
+    }) {
+        return false;
+    }
+    // 纵深防御：git 允许、但在 shell 里有特殊含义的字符一律拒绝（WSL 工程经 wsl.exe 调 git，
+    // 已改为 `--exec` 不经 shell，这里再挡一层）
+    if name.bytes().any(|b| {
+        matches!(
+            b,
+            b'$' | b'`' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')' | b'\'' | b'"'
+        )
     }) {
         return false;
     }
