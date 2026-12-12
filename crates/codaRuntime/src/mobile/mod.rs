@@ -426,8 +426,6 @@ impl MobileHost {
             desktopHost.clone(),
             true,
         );
-        let a2aControl = controlCore.clone();
-        remoteClient.setA2aShutdown(Arc::new(move || a2aControl.shutdownA2a()));
         controlCore.setRemoteClient(remoteClient.clone());
 
         let innerRoutes: Arc<dyn NativeRoutes> = dispatch.clone();

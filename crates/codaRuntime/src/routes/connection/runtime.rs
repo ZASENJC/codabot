@@ -284,19 +284,25 @@ impl RemoteClient {
     }
 
     pub fn setLocalGatewayPort(&self, port: u16) {
+        let listeners = self.gatewayListeners.lock();
         self.localGatewayPort.store(port, Ordering::Release);
-        for listener in self.gatewayListeners.lock().iter() {
+        for listener in listeners.iter() {
             listener(port);
         }
     }
 
     /// 公开入口端口确定时回调（远程工具包据此写运行信息文件）；端口已确定时立即回调一次。
     pub fn onLocalGatewayPort(&self, listener: GatewayListener) {
+        let mut listeners = self.gatewayListeners.lock();
         let port = self.localGatewayPort();
         if port != 0 {
             listener(port);
         }
-        self.gatewayListeners.lock().push(listener);
+        listeners.push(listener);
+    }
+
+    pub(crate) fn clearGatewayListeners(&self) {
+        self.gatewayListeners.lock().clear();
     }
 
     /// 本机公开入口端口（尚未启动为 0）；远程工具包给 ACP 注入的 stdio 桥据此连回 `/mcp`。
@@ -357,6 +363,7 @@ impl RemoteClient {
     }
 
     pub fn shutdown(&self) {
+        self.clearGatewayListeners();
         if let Some(task) = self.heartbeatTask.lock().take() {
             task.abort();
         }

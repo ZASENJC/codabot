@@ -413,6 +413,10 @@ impl Control {
 
     /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
     pub async fn shutdownHarness(&self) {
+        // 等最后一次端口发布完成，再删除工具包运行文件。
+        if let Some(client) = self.remoteClient.get() {
+            client.clearGatewayListeners();
+        }
         #[cfg(feature = "harness")]
         if let Some(hub) = self.harnessRemote.get() {
             hub.shutdown().await;
@@ -609,15 +613,30 @@ impl Control {
 
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
     pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
+        // Control 已持有客户端。客户端的回调只能借用当前实例的服务。
         #[cfg(feature = "harness")]
         {
-            let toolkit = self.harnessToolkit();
-            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+            let toolkit = Arc::downgrade(&self.harnessToolkit());
+            client.onLocalGatewayPort(Box::new(move |port| {
+                if let Some(toolkit) = toolkit.upgrade() {
+                    toolkit.publishEndpoint(port);
+                }
+            }));
         }
         #[cfg(feature = "work")]
         {
-            let toolkit = self.workspaceToolkit();
-            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+            let server = Arc::downgrade(&self.a2aServer);
+            client.setA2aShutdown(Arc::new(move || {
+                if let Some(server) = server.upgrade() {
+                    server.shutdown();
+                }
+            }));
+            let toolkit = Arc::downgrade(&self.workspaceToolkit());
+            client.onLocalGatewayPort(Box::new(move |port| {
+                if let Some(toolkit) = toolkit.upgrade() {
+                    toolkit.publishEndpoint(port);
+                }
+            }));
         }
         let _ = self.remoteClient.set(client);
     }
