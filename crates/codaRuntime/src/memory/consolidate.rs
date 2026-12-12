@@ -1,3 +1,4 @@
+//! 记忆整理的候选快照、合并与原子写回。调度和模型绑定由宿主提供。
 use super::archive::{
     ArchiveTarget, ensureGitExclude, hexHash, listTargetSkillsFromDisk, openArchiveLocked,
     readArchiveDiskBytes, verifyAndRenderArchiveInTx,
@@ -6,19 +7,16 @@ use super::store::{self, HighTierMeta};
 use super::*;
 use crate::{
     approval::redactSecrets,
-    desktop::{DesktopHost, model::official},
-    media::tasks::readProjectManifestAllowOffline,
-    model::{CatalogDefaults, ModelInputs, ModelSelection, ProjectBinding, ProviderCatalog},
+    model::BoundModel,
     policy::{BotPolicy, PolicyInput, PolicyOutput},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use coda_core::{
     lease::Leases,
-    model::DeviceAccess,
     storage::{ScopedFiles, StorageError, WriteMode},
 };
 use coda_kernel::embedded::{
-    Block, BoxFuture, CancellationToken, Content, Message, ModelRequest, ModelSettings,
+    Block, CancellationToken, Content, Message, ModelRequest, ModelSettings,
     ModelTransport, RequestPurpose,
 };
 use coda_plugin_host::Cancellation;
@@ -26,12 +24,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 const stateFileName: &str = "consolidatorState.json";
@@ -39,13 +34,13 @@ const minHitCountForPromotion: i64 = 3;
 
 static consolidating: AtomicBool = AtomicBool::new(false);
 
-struct ConsolidateGuard;
+pub(crate) struct ConsolidateGuard(());
 impl ConsolidateGuard {
-    fn acquire() -> Option<Self> {
+    pub(crate) fn acquire() -> Option<Self> {
         consolidating
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
-            .map(|_| Self)
+            .map(|_| Self(()))
     }
 }
 impl Drop for ConsolidateGuard {
@@ -78,7 +73,7 @@ pub fn readConsolidatorStatus(memoryDir: &Path) -> ConsolidatorStatus {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-fn writeConsolidatorStatus(
+pub(crate) fn writeConsolidatorStatus(
     memoryDir: &Path,
     target: Option<&ArchiveTarget>,
     status: &ConsolidatorStatus,
@@ -118,82 +113,6 @@ fn writeConsolidatorStatus(
         other => other.into(),
     })?;
     Ok(())
-}
-
-fn intervalDuration(interval: &str) -> Option<chrono::Duration> {
-    match interval {
-        "daily" => Some(chrono::Duration::hours(24)),
-        "every3d" => Some(chrono::Duration::hours(72)),
-        "weekly" => Some(chrono::Duration::days(7)),
-        "biweekly" => Some(chrono::Duration::days(14)),
-        "manual" => None,
-        _ => Some(chrono::Duration::days(7)),
-    }
-}
-
-/// 后台整理与 QQ 群聊记录提炼共用的模型绑定输入（不在任何对话回合里）。
-pub(crate) struct ConsolidationModelInputs {
-    home: PathBuf,
-    modelId: String,
-    localOwner: bool,
-}
-
-impl ConsolidationModelInputs {
-    pub(crate) fn new(home: PathBuf, modelId: String, localOwner: bool) -> Self {
-        Self {
-            home,
-            modelId,
-            localOwner,
-        }
-    }
-}
-
-impl ModelInputs for ConsolidationModelInputs {
-    fn current(&self) -> BoxFuture<'_, anyhow::Result<ModelSelection>> {
-        Box::pin(async {
-            let modelId = self.modelId.clone();
-            let provider = modelId
-                .strip_prefix("custom:")
-                .map(|rest| -> anyhow::Result<String> {
-                    let (id, model) = rest
-                        .split_once(':')
-                        .ok_or_else(|| anyhow::anyhow!("自定义模型标识无效"))?;
-                    anyhow::ensure!(!id.is_empty() && !model.is_empty(), "自定义模型标识无效");
-                    Ok(id.to_owned())
-                })
-                .transpose()?;
-            let project = match readProjectManifestAllowOffline(&self.home) {
-                Ok(proj) => ProjectBinding {
-                    projectId: proj.projectId,
-                    cloud: proj.origin == "cloud",
-                    siteId: proj.boundSiteId,
-                    userId: proj.userId,
-                },
-                Err(_) => ProjectBinding {
-                    projectId: Uuid::nil().to_string(),
-                    cloud: false,
-                    siteId: None,
-                    userId: None,
-                },
-            };
-            Ok(ModelSelection {
-                modelId,
-                customProviderId: provider,
-                project,
-                device: if self.localOwner {
-                    DeviceAccess::LocalOwner
-                } else {
-                    DeviceAccess::Remote
-                },
-            })
-        })
-    }
-    fn official(&self, upstream: &str) -> CatalogDefaults {
-        official(upstream)
-    }
-    fn providerCatalog(&self, _: &str, _: &str, _: u64, _: &str) -> ProviderCatalog {
-        ProviderCatalog::default()
-    }
 }
 
 #[derive(Deserialize)]
@@ -242,71 +161,13 @@ fn deterministicAbstract(target: &ArchiveTarget, entries: &[MemoryEntry]) -> Str
     merged.chars().take(160).collect()
 }
 
-async fn resolveConsolidationModelId(
-    host: &DesktopHost,
-    configured: Option<&str>,
-    localOwner: bool,
-) -> Result<Option<String>, MemoryError> {
-    if let Some(explicit) = configured.map(jsTrim).filter(|s| !s.is_empty()) {
-        if explicit.starts_with("custom:") && !localOwner {
-            return Err(MemoryError::new(
-                403,
-                "远端连接不能调用本机自定义记忆整理模型",
-            ));
-        }
-        return Ok(Some(explicit.to_owned()));
-    }
-    if let Ok(settings) = crate::desktop::readJson(host.dataDir(), "settings.json")
-        && let Some(lastId) = settings["settings"]["botLastModel"]["modelId"]
-            .as_str()
-            .map(jsTrim)
-            .filter(|s| !s.is_empty())
-        && (!lastId.starts_with("custom:") || localOwner)
-    {
-        return Ok(Some(lastId.to_owned()));
-    }
-    if let Some(authority) = host.model()
-        && let Ok(res) = authority.account().listGatewayModels(None, false).await
-    {
-        let found = res
-            .modelIds
-            .into_iter()
-            .find(|id| !crate::model::isEmbedding(id));
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    Ok(None)
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn runLlmConsolidation(
-    host: &DesktopHost,
-    manifestDir: &Path,
-    modelId: &str,
-    localOwner: bool,
+    bound: BoundModel,
     target: &ArchiveTarget,
     prevAbstract: &str,
     entries: &[MemoryEntry],
     cancel: CancellationToken,
 ) -> Option<LlmConsolidationOutput> {
-    if cancel.is_cancelled() {
-        return None;
-    }
-    let authority = host.model()?;
-    let inputs: Arc<dyn ModelInputs> = Arc::new(ConsolidationModelInputs {
-        home: manifestDir.to_path_buf(),
-        modelId: modelId.to_owned(),
-        localOwner,
-    });
-    let bound = tokio::time::timeout(
-        Duration::from_secs(20),
-        authority.open(inputs, &manifestDir.to_string_lossy(), &cancel),
-    )
-    .await
-    .ok()?
-    .ok()?;
-
     let candidateJson: Vec<Value> = entries
         .iter()
         .take(60)
@@ -823,439 +684,101 @@ impl MemoryStore {
         tx.commit()?;
         Ok(true)
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-async fn consolidateSingleTarget(
-    host: &DesktopHost,
-    store: &Arc<MemoryStore>,
-    manifestDir: &Path,
-    target: &ArchiveTarget,
-    botHome: Option<&Path>,
-    modelId: Option<&str>,
-    localOwner: bool,
-    cancel: &CancellationToken,
-) -> MemoryResult<bool> {
-    if cancel.is_cancelled() || !targetStillExistsOnDisk(target, botHome) {
-        return Ok(false);
-    }
-    if target.requiresWorkspaceLease() {
-        target.assertWriteLease()?;
-    }
-
-    let diskExists = ScopedFiles::openUnleased(&target.rootDir)
-        .ok()
-        .is_some_and(|sc| sc.stat(&target.archiveRelPath).is_ok());
-    if diskExists {
-        store.reconcileTargetArchive(target)?;
-    }
-
-    let (prevAbstract, entries, snapshot) = {
-        let state = store.lock()?;
-        if !state.settings.enabled {
+    /// 在取得非空快照并释放库锁后才轮询宿主提供的模型绑定。绑定不可用时沿用确定性摘要。
+    pub(crate) async fn consolidateSingleTarget(
+        &self,
+        target: &ArchiveTarget,
+        botHome: Option<&Path>,
+        openModel: impl Future<Output = Option<BoundModel>> + Send,
+        cancel: &CancellationToken,
+    ) -> MemoryResult<bool> {
+        if cancel.is_cancelled() || !targetStillExistsOnDisk(target, botHome) {
             return Ok(false);
         }
-        let db = state.db()?;
-        let prev: String = db
-            .query_row(
-                "select l0Abstract from sessionDigests where botFile = ?",
-                [&target.digestKey],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_default();
-        let rows = MemoryStore::listScopeActive(db, &target.scope)?;
-        let entriesById = rows
-            .iter()
-            .map(|e| {
-                (
-                    e.id.clone(),
-                    EntrySnapshot {
-                        content: e.content.clone(),
-                        tier: e.tier.clone(),
-                        why: e.why.clone(),
-                        updatedAt: e.updatedAt.clone(),
-                    },
-                )
-            })
-            .collect();
-        let snap = ConsolidationSnapshot {
-            disableOrClearGeneration: state.settings.disableOrClearGeneration,
-            clearEpoch: store::readClearEpoch(db)?,
-            entriesById,
-        };
-        (prev, rows, snap)
-    };
-
-    let llmOut = if !entries.is_empty()
-        && let Some(mId) = modelId
-    {
-        runLlmConsolidation(
-            host,
-            manifestDir,
-            mId,
-            localOwner,
-            target,
-            &prevAbstract,
-            &entries,
-            cancel.clone(),
-        )
-        .await
-    } else {
-        None
-    };
-
-    if cancel.is_cancelled() {
-        return Ok(false);
-    }
-
-    let applied = store.applyConsolidationResult(target, &snapshot, llmOut.as_ref(), botHome)?;
-    if !applied {
-        return Ok(false);
-    }
-
-    if !cancel.is_cancelled()
-        && targetStillExistsOnDisk(target, botHome)
-        && store.matchesConsolidationSnapshot(&snapshot)
-        && let Some(ref out) = llmOut
-        && let Some(ref skillDraft) = out.skill
-        && let Err(err) = maybeWriteTargetSopSkill(target, skillDraft)
-        && target.requiresWorkspaceLease()
-        && target.assertWriteLease().is_err()
-    {
-        return Err(err);
-    }
-
-    if !cancel.is_cancelled() && targetStillExistsOnDisk(target, botHome) {
         if target.requiresWorkspaceLease() {
             target.assertWriteLease()?;
         }
-        let _ = store.syncSkillIndexForTarget(target);
-    }
-    Ok(true)
-}
 
-/// 由 `BotScheduler` 独立后台单飞任务调用：仅当记忆开启、非手动模式、无活跃对话且已满设定周期时静默执行。
-pub async fn tickIfDue(host: &Arc<DesktopHost>, startedAt: Instant, cancel: CancellationToken) {
-    if cancel.is_cancelled()
-        || isConsolidating()
-        || host.hasAnyActiveRuns()
-        || startedAt.elapsed() < Duration::from_secs(120)
-    {
-        return;
-    }
-    let store = host.memory();
-    let Ok(config) = store.currentConfig() else {
-        return;
-    };
-    if !config.enabled {
-        return;
-    }
-    let Some(interval) = intervalDuration(&config.consolidationInterval) else {
-        return;
-    };
-    let isDue = |memoryDir: &std::path::Path| {
-        readConsolidatorStatus(memoryDir)
-            .lastRunAt
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_none_or(|last| Utc::now() - last.with_timezone(&Utc) >= interval)
-    };
-    if isDue(store.memoryDirectory()) {
-        let _ = runConsolidationWithCancel(host.clone(), None, true, None, cancel.clone()).await;
-    }
-    // QQ 会话独立记忆库按各自的上次整理时间排期（docs/imConnectorDesign.md §7.5）。
-    #[cfg(feature = "bot")]
-    {
-        let hostForTargets = host.clone();
-        let targets = tokio::task::spawn_blocking(move || {
-            crate::qqChatMemory::consolidationTargets(&hostForTargets)
-        })
-        .await
-        .unwrap_or_default();
-        for (chatStore, target) in targets {
-            if cancel.is_cancelled() || host.hasAnyActiveRuns() {
-                break;
-            }
-            if isDue(chatStore.memoryDirectory()) {
-                let _ = runTargetConsolidation(host.clone(), chatStore, target, true).await;
-            }
+        let diskExists = ScopedFiles::openUnleased(&target.rootDir)
+            .ok()
+            .is_some_and(|sc| sc.stat(&target.archiveRelPath).is_ok());
+        if diskExists {
+            self.reconcileTargetArchive(target)?;
         }
-    }
-}
 
-/// 针对单个显式 `ArchiveTarget`（如 Harness 工作区或 Science 独立论文工作区）执行立即整理（共用同一整理引擎）。
-pub async fn runTargetConsolidation(
-    host: Arc<DesktopHost>,
-    store: Arc<MemoryStore>,
-    target: ArchiveTarget,
-    localOwner: bool,
-) -> MemoryResult<Value> {
-    if target.requiresWorkspaceLease() {
-        target.assertWriteLease()?;
-    }
-    let Some(_guard) = ConsolidateGuard::acquire() else {
-        return Ok(json!({
-            "running": true,
-            "started": false,
-            "status": readConsolidatorStatus(store.memoryDirectory()),
-        }));
-    };
-
-    let config = store.currentConfig()?;
-    configCheck(&config)?;
-
-    let promotedCount =
-        store.promoteFrequentEphemerals(Some(&target.scope), target.leaseClient.as_deref())?;
-    let modelId =
-        resolveConsolidationModelId(&host, config.consolidationModel.as_deref(), localOwner).await?;
-    let manifestDir = target.rootDir.clone();
-    let cancel = CancellationToken::new();
-
-    let mut lastError: Option<String> = None;
-    let mut consolidatedSessions = 0usize;
-    match consolidateSingleTarget(
-        &host,
-        &store,
-        &manifestDir,
-        &target,
-        None,
-        modelId.as_deref(),
-        localOwner,
-        &cancel,
-    )
-    .await
-    {
-        Ok(true) => consolidatedSessions = 1,
-        Ok(false) => {}
-        Err(err) => {
-            if target.requiresWorkspaceLease() && target.assertWriteLease().is_err() {
-                return Err(err);
+        let (prevAbstract, entries, snapshot) = {
+            let state = self.lock()?;
+            if !state.settings.enabled {
+                return Ok(false);
             }
-            lastError = Some(err.message);
-        }
-    }
-
-    if target.requiresWorkspaceLease() {
-        target.assertWriteLease()?;
-    }
-    let prunedCount = store.pruneExpiredEphemeralWithLease(target.leaseClient.as_deref())?;
-    if target.requiresWorkspaceLease() {
-        target.assertWriteLease()?;
-    }
-    if let Some(authority) = host.model() {
-        store.spawnIndexMemories(authority, localOwner, target.leaseClient.clone());
-    }
-
-    if target.requiresWorkspaceLease() {
-        target.assertWriteLease()?;
-    }
-    let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut nextStatus = readConsolidatorStatus(store.memoryDirectory());
-    if target.ownsStore() || nextStatus.lastRunAt.is_none() {
-        nextStatus.lastRunAt = Some(nowIso);
-    }
-    nextStatus.lastSessionCount = consolidatedSessions;
-    nextStatus.lastPromotedCount = promotedCount;
-    nextStatus.lastPrunedCount = prunedCount;
-    nextStatus.lastError = lastError;
-    writeConsolidatorStatus(store.memoryDirectory(), Some(&target), &nextStatus)?;
-
-    Ok(json!({
-        "running": false,
-        "started": true,
-        "consolidatedSessions": consolidatedSessions,
-        "promotedCount": promotedCount,
-        "prunedCount": prunedCount,
-        "status": nextStatus,
-    }))
-}
-
-/// 执行全局或指定 Bot 会话 / 工作区的记忆整理（单飞互斥）。
-pub async fn runConsolidation(
-    host: Arc<DesktopHost>,
-    targetBotFile: Option<String>,
-    localOwner: bool,
-    leaseClient: Option<String>,
-) -> MemoryResult<Value> {
-    runConsolidationWithCancel(
-        host,
-        targetBotFile,
-        localOwner,
-        leaseClient,
-        CancellationToken::new(),
-    )
-    .await
-}
-
-async fn runConsolidationWithCancel(
-    host: Arc<DesktopHost>,
-    targetBotFile: Option<String>,
-    localOwner: bool,
-    leaseClient: Option<String>,
-    cancel: CancellationToken,
-) -> MemoryResult<Value> {
-    let Some(_guard) = ConsolidateGuard::acquire() else {
-        return Ok(json!({
-            "running": true,
-            "started": false,
-            "status": readConsolidatorStatus(host.memory().memoryDirectory()),
-        }));
-    };
-
-    let store = host.memory().clone();
-    let config = store.currentConfig()?;
-    configCheck(&config)?;
-
-    let hostForBots = host.clone();
-    let (botHome, allBots) = tokio::task::spawn_blocking(move || -> MemoryResult<_> {
-        let home = hostForBots
-            .ensureBotHome()
-            .map_err(|e| MemoryError::new(e.status.as_u16(), e.message))?;
-        let summaries = hostForBots
-            .listBotSummariesSync(&home, false)
-            .map_err(|e| MemoryError::new(e.status.as_u16(), e.message))?;
-        let singleBots: Vec<(String, String)> = summaries
-            .into_iter()
-            .filter(|b| b.get("members").is_none())
-            .filter_map(|b| {
-                let file = b["file"].as_str()?.to_owned();
-                let name = b["name"].as_str().unwrap_or("对话").to_owned();
-                Some((file, name))
-            })
-            .collect();
-        Ok((home, singleBots))
-    })
-    .await
-    .map_err(|_| MemoryError::new(503, "读取会话列表失败"))??;
-
-    let scopeFilter = targetBotFile.as_deref().map(|f| {
-        if f == "__shared__" {
-            "owner".to_owned()
-        } else if f.starts_with("workspace:") {
-            f.to_owned()
-        } else {
-            format!("agent:{f}")
-        }
-    });
-    let promotedCount =
-        store.promoteFrequentEphemerals(scopeFilter.as_deref(), leaseClient.as_deref())?;
-
-    let targets: Vec<ArchiveTarget> = if let Some(ref onlyFile) = targetBotFile {
-        if onlyFile == "__shared__" {
-            vec![ArchiveTarget::sharedOwner(&botHome)]
-        } else if onlyFile.starts_with("workspace:") {
-            let Some(wsTarget) = store.resolveWorkspaceArchiveTarget(onlyFile) else {
-                return Err(MemoryError::new(404, "指定的工作区未登记或目录不存在"));
+            let db = state.db()?;
+            let prev: String = db
+                .query_row(
+                    "select l0Abstract from sessionDigests where botFile = ?",
+                    [&target.digestKey],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let rows = MemoryStore::listScopeActive(db, &target.scope)?;
+            let entriesById = rows
+                .iter()
+                .map(|e| {
+                    (
+                        e.id.clone(),
+                        EntrySnapshot {
+                            content: e.content.clone(),
+                            tier: e.tier.clone(),
+                            why: e.why.clone(),
+                            updatedAt: e.updatedAt.clone(),
+                        },
+                    )
+                })
+                .collect();
+            let snap = ConsolidationSnapshot {
+                disableOrClearGeneration: state.settings.disableOrClearGeneration,
+                clearEpoch: store::readClearEpoch(db)?,
+                entriesById,
             };
-            let leased = wsTarget.withLease(leaseClient.clone());
-            leased.assertWriteLease()?;
-            vec![leased]
-        } else {
-            let Some((_, name)) = allBots.iter().find(|(f, _)| f == onlyFile) else {
-                return Err(MemoryError::new(404, "指定的会话不存在"));
-            };
-            vec![ArchiveTarget::botSession(&botHome, onlyFile, name)]
-        }
-    } else {
-        store
-            .collectDirtyTargets(&botHome, &allBots)?
-            .into_iter()
-            .map(|t| {
-                if t.requiresWorkspaceLease() {
-                    t.withLease(leaseClient.clone())
-                } else {
-                    t
-                }
-            })
-            .collect()
-    };
+            (prev, rows, snap)
+        };
 
-    let modelId =
-        resolveConsolidationModelId(&host, config.consolidationModel.as_deref(), localOwner).await?;
-
-    let mut consolidatedSessions = 0usize;
-    let mut lastError: Option<String> = None;
-
-    for target in targets {
-        if cancel.is_cancelled() {
-            break;
-        }
-        if let Some(botFile) = target.scope.strip_prefix("agent:")
-            && host.hasActiveBotThreads(&botHome, botFile)
+        let llmOut = if !entries.is_empty()
+            && let Some(bound) = openModel.await
         {
-            continue;
+            runLlmConsolidation(bound, target, &prevAbstract, &entries, cancel.clone()).await
+        } else {
+            None
+        };
+
+        if cancel.is_cancelled() {
+            return Ok(false);
         }
-        if targetBotFile.is_none()
+
+        let applied = self.applyConsolidationResult(target, &snapshot, llmOut.as_ref(), botHome)?;
+        if !applied {
+            return Ok(false);
+        }
+
+        if !cancel.is_cancelled()
+            && targetStillExistsOnDisk(target, botHome)
+            && self.matchesConsolidationSnapshot(&snapshot)
+            && let Some(ref out) = llmOut
+            && let Some(ref skillDraft) = out.skill
+            && let Err(err) = maybeWriteTargetSopSkill(target, skillDraft)
             && target.requiresWorkspaceLease()
             && target.assertWriteLease().is_err()
         {
-            // 全局整理遇到被其他客户端占用的工程时自动跳过，不中断其他目标。
-            continue;
+            return Err(err);
         }
-        let manifestDir = if target.digestKey.starts_with("workspace:") {
-            target.rootDir.as_path()
-        } else {
-            botHome.as_path()
-        };
-        match consolidateSingleTarget(
-            &host,
-            &store,
-            manifestDir,
-            &target,
-            Some(&botHome),
-            modelId.as_deref(),
-            localOwner,
-            &cancel,
-        )
-        .await
-        {
-            Ok(true) => consolidatedSessions += 1,
-            Ok(false) => {}
-            Err(err) => {
-                if targetBotFile.is_some()
-                    && target.requiresWorkspaceLease()
-                    && target.assertWriteLease().is_err()
-                {
-                    return Err(err);
-                }
-                lastError = Some(err.message);
+
+        if !cancel.is_cancelled() && targetStillExistsOnDisk(target, botHome) {
+            if target.requiresWorkspaceLease() {
+                target.assertWriteLease()?;
             }
+            let _ = self.syncSkillIndexForTarget(target);
         }
+        Ok(true)
     }
-
-    let prunedCount = store.pruneExpiredEphemeral()?;
-    let pruneStore = store.clone();
-    let _ = tokio::task::spawn_blocking(move || pruneStore.pruneOrphanExtractionCursors()).await;
-
-    if let Some(authority) = host.model() {
-        store.spawnIndexMemories(authority, localOwner, None);
-    }
-
-    let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let mut nextStatus = readConsolidatorStatus(store.memoryDirectory());
-    if targetBotFile.is_none() || nextStatus.lastRunAt.is_none() {
-        nextStatus.lastRunAt = Some(nowIso);
-    }
-    nextStatus.lastSessionCount = consolidatedSessions;
-    nextStatus.lastPromotedCount = promotedCount;
-    nextStatus.lastPrunedCount = prunedCount;
-    nextStatus.lastError = lastError;
-    let _ = writeConsolidatorStatus(store.memoryDirectory(), None, &nextStatus);
-
-    Ok(json!({
-        "running": false,
-        "started": true,
-        "consolidatedSessions": consolidatedSessions,
-        "promotedCount": promotedCount,
-        "prunedCount": prunedCount,
-        "status": nextStatus,
-    }))
-}
-
-fn configCheck(config: &MemoryConfig) -> MemoryResult<()> {
-    if !config.enabled {
-        return Err(MemoryError::new(403, "本地记忆已关闭，请先开启记忆开关"));
-    }
-    Ok(())
 }

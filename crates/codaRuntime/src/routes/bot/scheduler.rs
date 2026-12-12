@@ -175,7 +175,7 @@ async fn runTick(
         let hostClone = host.clone();
         let childCancel = cancel.child_token();
         *memoryTask = Some(tokio::spawn(async move {
-            crate::memory::tickIfDue(&hostClone, startedAt, childCancel).await;
+            crate::desktop::memory::tickIfDue(&hostClone, startedAt, childCancel).await;
         }));
     }
     if cancel.is_cancelled() {

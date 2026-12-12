@@ -50,6 +50,10 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 科研工具直接使用页面控制和当前请求提供的目录解析器。`registry::tools::ResolveDirectory` 保留兼容导出。
 
+## 记忆整理
+
+`desktop::memory::{tickIfDue, runConsolidation, runTargetConsolidation}` 负责周期、目标枚举和模型选择。`memory::consolidate` 在锁内读取快照，释放锁后才为非空目标请求模型，提交前复核版本和租约。旧的调度调用点需从 `memory` 改为 `desktop::memory`。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

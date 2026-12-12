@@ -468,7 +468,7 @@ pub(super) async fn consolidate(
 
     if matches!(kindOpt, Some("workspace" | "science" | "qqChat")) {
         let (store, target) = resolveTargetAndStore(control, caller, lease, input)?;
-        let out = crate::memory::runTargetConsolidation(
+        let out = crate::desktop::memory::runTargetConsolidation(
             control.desktopHost.clone(),
             store,
             target,
@@ -496,7 +496,7 @@ pub(super) async fn consolidate(
         }
         _ => return Err(invalidField("botFile")),
     };
-    let out = crate::memory::runConsolidation(
+    let out = crate::desktop::memory::runConsolidation(
         control.desktopHost.clone(),
         botFile,
         localOwner,

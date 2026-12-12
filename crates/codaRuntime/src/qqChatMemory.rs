@@ -807,7 +807,7 @@ async fn extractGroupBatch(host: Arc<DesktopHost>, targetId: &str, lines: &[Stri
     let authority = host.model().context("模型服务还没就绪")?;
     let cancel = CancellationToken::new();
     let inputs: Arc<dyn crate::model::ModelInputs> = Arc::new(
-        crate::memory::consolidate::ConsolidationModelInputs::new(dir.clone(), modelId, true),
+        crate::desktop::memory::ConsolidationModelInputs::new(dir.clone(), modelId, true),
     );
     let model = Arc::new(
         tokio::time::timeout(

@@ -1,3 +1,8 @@
+mod consolidate;
+#[cfg(feature = "bot")]
+pub(crate) use consolidate::ConsolidationModelInputs;
+pub use consolidate::{runConsolidation, runTargetConsolidation, tickIfDue};
+
 use crate::{
     memory::{ExtractionMode, ExtractionOutcome, MemoryContext, MemoryExtraction, MemoryStore},
     model::BoundModel,
