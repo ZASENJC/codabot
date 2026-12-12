@@ -1,8 +1,8 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 第六批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第七批已实测，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
-**Runtime 顶层模块间的显式依赖已按单向顺序排列，第六批继续简化回合工具目录和对外 MCP 调用。** 保留单进程宿主和产品拆分。后续验收重点是关停时能否释放对象、重试时能否避免重复提交，以及工具是否只获得当前调用需要的能力。
+**第七批修复了旧会话回执覆盖新状态的问题。主要性能收益来自批量定位日志、按分支统计和减少工具装配时的重复工作。** [三版本实测](#性能对照) 同时列出变化较小的启动、内存和缓存命中路径。运行时仍采用单进程宿主，产品按特性裁剪。
 
 | 要做的决定 | 建议 | 验收依据 |
 |---|---|---|
@@ -33,6 +33,70 @@
 | D7 | [f5a6ca07](https://github.com/ZASENJC/codabot/commit/f5a6ca077c15b8df0a83d6bbd2dcced48861a1c1)。安装器与管理路由共用[清单解析](../crates/codaRuntime/src/plugins/metadata.rs)，以前的两次配置树遍历合并为一次 | 对照已有第三方包的安装和更新 |
 
 **合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
+
+### 第七批　会话一致性、回合拆分和实测
+
+本轮从 [0ccacf13](https://github.com/ZASENJC/codabot/commit/0ccacf13440979615531f6a3ad9467ec8bdc3c38) 到 [c53c93e8](https://github.com/ZASENJC/codabot/commit/c53c93e8240374cf19250cf2c9b925f44869f90b)。下表的行数按函数签名至同缩进结束括号计，包含注释和空行。改动涉及 46 份 Rust 或 TypeScript 源文件，新增 3,471 行、删除 3,247 行，净增 224 行。拆分后仍需维护新增模块。
+
+| 入口 | 本轮前 | 本轮后 | 新的职责边界 |
+|---|---:|---:|---|
+| `Execution::driveWith` | 470 | 54 | [主循环](../crates/codaRuntime/src/desktop/execution.rs) 管理登记、启动、事件和收尾。[准备阶段](../crates/codaRuntime/src/desktop/execution/preparation.rs) 的 `openTurn` 仍有 234 行，主要用于装配工具目录和驱动。 |
+| `DesktopHost::resources` | 266 | 72 | [入口和记忆](../crates/codaRuntime/src/desktop/resources.rs) 复用本次会话视图和设置。[活动执行表](../crates/codaRuntime/src/desktop/runs.rs) 按登记身份回收，旧任务退出不能删除后继任务。 |
+| `ControlRoutes::serve` | 180 | 63 | [路由](../crates/codaRuntime/src/routes/mod.rs) 分开准入、专用返回与 JSON 分派。外部内核与工具包自行管理实例，`Control` 字段由 52 个减至 46 个。 |
+| `McpCatalog::assembleListing` | 130 | 77 | [筛选后的注册项](../crates/codaRuntime/src/registry/mcpSource.rs) 同时服务列举与执行。单次调用只生成命中项的参数结构，等待执行前释放无关插件。 |
+| `AcpHub::listSessions` | 132 | 26 | [列表查询](../crates/codaHarness/src/acp/dshLog.rs) 按批次定位，按输入位置保序，未命中不写入负缓存。 |
+| `AcpHub::handleSessionUpdate` | 315 | 48 | [单会话投影](../crates/codaHarness/src/acp/hub/session.rs) 处理消息和配置。[Hub](../crates/codaHarness/src/acp/hub.rs) 校验接收连接并排序广播。 |
+| `AcpHub::promptSession` | 233 | 100 | 同一轮追加输入共享回合标识，旧回执不能结算重开后的同名会话。 |
+
+`DesktopHost` 和 `AcpHub` 的字段数分别保持在 27 和 24。ACP 主文件从 4,856 行减至 4,023 行，同时增加了 822 行的单会话模块。为了在载入前绑定接收连接，并在回复时核实其身份，`loadSessionOnConn` 从 168 行增至 201 行。Runtime 的 56 个顶层模块间仍是原有 284 条显式引用，未形成环。详见[依赖索引](./codaRuntimeDependencies.md)。
+
+**关键行为**
+
+- [Harness 历史列表](../packages/harness/src/useSessionProjection.ts) 按项目实例和成功的编辑顺序处理异步结果。旧列表只补齐没有冲突的进度，不能恢复已删行。下一次正常刷新允许剪枝后计数降低。标题和运行状态变化可复用原投影。
+- 回合装配、文件策略和工具执行前审查各自复用一次读取的设置。在新的授权、展开或执行时重新核对。打开文档的路径只去重一次，临时会话仍比较工具名称、说明和参数。
+- 普通回合独占的历史视图可复用，目标续跑允许并发写入，每次重新加锁后重新核对。模型或推理参数写入后验证新叶。统计事件直接[汇总选中分支](../crates/codaRuntime/src/history/work/mod.rs)，无需生成所有消息。仓内未再使用的 `WorkHistory::loadedToolGroups` 已移除，工具组统一由 `tools::loadedToolGroups` 解析。
+
+#### 性能对照
+
+在同一台 Windows x64 机器比较三个固定版本。**治理前**采用分支对应的 dev 提交 [0888f355](https://github.com/ZASENJC/codabot/commit/0888f3552fcdc4c3df57eafd5c5ed92e8cce9244)。**本轮前**为第六批末尾的 [0ccacf13](https://github.com/ZASENJC/codabot/commit/0ccacf13440979615531f6a3ad9467ec8bdc3c38)。**本轮后**为 [c53c93e8](https://github.com/ZASENJC/codabot/commit/c53c93e8240374cf19250cf2c9b925f44869f90b)。变化率按本轮前后未经四舍五入的中位数计算。表中每格为中位数 / P95，数值越低越好。P95 采用最近秩法，样本数为每个版本的样本数。
+
+| 场景 | 治理前 | 本轮前 | 本轮后 | 中位数变化 | 次数 |
+|---|---:|---:|---:|---:|---:|
+| 启动至原生宿主就绪（ms） | 136.14 / 172.97 | 136.00 / 144.98 | 134.98 / 140.60 | -0.7% | 30 |
+| 首次工具列举（ms） | 71.13 / 74.14 | 71.63 / 74.36 | 68.29 / 72.03 | -4.7% | 30 |
+| 就绪工作集（MiB） | 29.27 / 29.48 | 28.23 / 28.35 | 28.18 / 28.29 | -0.2% | 30 |
+| 就绪私有内存（MiB） | 10.17 / 10.39 | 9.90 / 10.20 | 9.81 / 9.91 | -1.0% | 30 |
+| 就绪前峰值工作集（MiB） | 30.07 / 30.23 | 29.05 / 29.23 | 28.48 / 28.61 | -2.0% | 30 |
+| DSH 首次定位（ms） | 101.65 / 108.76 | 103.61 / 112.62 | 16.44 / 18.79 | -84.1% | 48 |
+| DSH 已命中路径（ms） | 9.37 / 10.56 | 9.40 / 11.47 | 9.22 / 11.90 | -2.0% | 180 |
+| DSH 全部缺失（ms） | 173.22 / 183.15 | 171.71 / 181.91 | 4.80 / 5.79 | -97.2% | 60 |
+| MCP 列举，空设置（ms） | 19.60 / 21.49 | 19.33 / 21.04 | 16.55 / 17.70 | -14.4% | 180 |
+| MCP 列举，大设置（ms） | 23.03 / 24.59 | 23.06 / 24.91 | 18.29 / 20.02 | -20.7% | 180 |
+| MCP 读取，空设置（ms） | 94.24 / 99.38 | 97.25 / 103.07 | 89.85 / 95.51 | -7.6% | 180 |
+| MCP 读取，大设置（ms） | 100.49 / 107.22 | 105.06 / 111.11 | 93.23 / 97.63 | -11.3% | 180 |
+| 分支统计，20 条消息（ms） | 未测 | 0.501 / 0.631 | 0.044 / 0.048 | -91.3% | 300 |
+| 分支统计，1,000 条消息（ms） | 未测 | 24.519 / 26.125 | 1.825 / 2.142 | -92.6% | 300 |
+
+**如何解读**　最明显的改善发生在批量找日志与历史统计。12 轮中，新 ID 查询、缺失查询和四种 MCP 列举或读取场景的轮内中位数均低于本轮前。已命中路径只在 7 轮中更快，合并样本的 P95 从 11.47 ms 增至 11.90 ms。该路径暂按持平看待。原生宿主启动和就绪工作集的变化很小。没有测量 WebView 可交互时间、完整 GUI 内存或真实模型首字延迟。
+
+**编译与链接**　Windows x64、Rust 1.100.0、8 个构建任务。第三方依赖已预热，开发档关闭调试符号、启用增量编译。每次仅清理 `coda-runtime`、`coda-harness` 和 `coda-desktop`，计时执行 `cargo build --locked --offline -p coda-desktop --bin coda-desktop --no-default-features --features product-harness`。每版 3 次成功样本，中位数与范围分别为治理前 152.75 秒（151.85–161.29）、本轮前 129.37 秒（129.06–129.65）、本轮后 128.17 秒（128.17–135.13）。本轮中位数减少 0.9%。各版在不同时间段测量，样本有限，不能据此认定编译提速。dev 额外重建第四个包的预热样本未入表。交替复核时，旧版本一次额外构建在链接阶段返回 1318，未计入耗时。该项只覆盖独立 Harness 桌面构建。
+
+**计时范围**
+
+- 运行时使用 Windows 开发构建、关闭调试符号。三个版本各预热一次，之后轮换六种执行顺序。启动采样使用独立新进程和临时数据目录，从创建进程到初始化宿主、打开记忆库并列出首份工具清单。为对齐功能集，三版都关闭媒体生成插件，核对相同的 91 个工具名和顺序。该时段包含临时设置与工作区的初始化。内存为就绪时刻的单进程计数。在这个关闭场景中，治理前的插件和记忆库各剩一份强引用。本轮前和本轮后，宿主、分派器、插件和记忆库的强引用计数都归零。这项改善已在前六批实现。
+- MCP 与 DSH 分 12 轮执行，每轮使用新进程。MCP 先预热，再各列举和读取本地小文件 15 次，设置分别为 2 字节和 72,000 字节。DSH 每次从 32 个工程、128 个候选里取前 10 条并核对标题、顺序和分页。每轮用 4 批新 ID、15 次已定位查询、5 次全部缺失查询。文件创建不计时。首次定位指本进程没有该 ID 的路径缓存，系统文件缓存仍可能命中。
+- 第一版 [50af3f03](https://github.com/ZASENJC/codabot/commit/50af3f032e5d3ae71a3eea611a25aa6b6c50ad65) 的缓存命中中位数从 9.16 ms 升至 9.39 ms，12 轮中有 10 轮变慢。改为按目录隔离缓存、按位置回填后，重新运行三版本整组测量，主表只使用这次完整复测。独立三版本合并回放因离线依赖版本冲突未运行，当前测量没有覆盖真实 CLI 活跃会话合并。
+- 分支统计使用事先建立索引的相同历史，核对选中叶、空分支、模型选择和旁支统计。前后版本交替 10 轮，每轮预热 4 次、计时 30 次。不含读盘、消息绘制或推理。
+- 前端在 Bun 1.4.0、Vue 3.5.42 中以 1,000 条会话交替测 12 轮，每版每场景 960 次。只更新标题时，同步计算列表的中位数 / P95 从 0.3035 / 0.5003 ms 降到 0.0242 / 0.0421 ms。改名一行时从 0.3422 / 0.5484 ms 降到 0.0427 / 0.0726 ms。统计范围是收到状态变化到读出显示列表，未计网络与渲染。
+
+#### 验证与回退
+
+- Windows 工作区按现有规范排除 Linux 远端助手。默认、最小、仅 Bot 和独立 Harness、Work、Science 编译检查通过。Runtime、Harness 和桌面 Clippy 完成，Runtime 仍有 16 条已有警告。Harness 的 Vue 类型检查使用现有依赖。临时工作树的冻结安装无法完成依赖链接。默认 Bot 桌面链接缺少 `delayimp.lib`，未计入构建对照。清单核对覆盖 525 条接口、35 个协作工具及其 63 条路由。
+- [50af3f03](https://github.com/ZASENJC/codabot/commit/50af3f032e5d3ae71a3eea611a25aa6b6c50ad65) 的 56 组 MCP 调用与 16 组临时会话结果均与本轮起点一致。路径按临时根归一化。9 组工具清单仅规范化 JSON 对象键序后逐字段一致，31 个隔离宿主按预期释放。216 组历史对照覆盖模型切换、推理档、组恢复、统计、上下文更新与续跑期间插入记录。
+- 前端完成 65 项乱序重放。隔离运行真实的状态投影和登记代码，使用进程内连接标记，覆盖 300 次开始与断连竞争、128 组同名连接替换和 128 组活动登记替换。真实供应商流、外部账号、跨设备中断、实际渲染及非 Windows 平台仍待验收。
+- Harness 和 ACP 各首审一次、定向复审一次。三项阻断问题已修复，分别为首轮消息数丢失、断连早于开始广播、旧连接的增量覆盖新会话。其余代码分项首审一次。未选中插件的持有时间、重复遍历分支、重复的工具组读取和迟到缓存写入已修复并自查。
+- 控制路由与内核装配分别见 [c9cb597c](https://github.com/ZASENJC/codabot/commit/c9cb597c30fce64c4fecfd20a1e39e6c074bf10c)、[90fd643a](https://github.com/ZASENJC/codabot/commit/90fd643aed3f19f4e604be52f9f8e1d23117915a)。桌面资源与文件策略分别见 [63b6de1f](https://github.com/ZASENJC/codabot/commit/63b6de1f100954ebe50b71631c7f0c2945e38890)、[1bf050d6](https://github.com/ZASENJC/codabot/commit/1bf050d65756633ee73cbc3df186f448f975fa8f)。
+- 缓存优化可先回退 [c53c93e8](https://github.com/ZASENJC/codabot/commit/c53c93e8240374cf19250cf2c9b925f44869f90b)，保留 [123bf20f](https://github.com/ZASENJC/codabot/commit/123bf20f921b98dfb2d70fc7db055b1227ab348e) 的批量查找。执行流程依次回退 [50af3f03](https://github.com/ZASENJC/codabot/commit/50af3f032e5d3ae71a3eea611a25aa6b6c50ad65)、[6ad9d818](https://github.com/ZASENJC/codabot/commit/6ad9d818dcaa7ba82e03644a996f8fcf4805860b)、[b11a483a](https://github.com/ZASENJC/codabot/commit/b11a483a1efb763ffdf699f679c79622217406df)。MCP 工具选择和设置读取对应 [43b94fed](https://github.com/ZASENJC/codabot/commit/43b94fed12fbe6ca853aa823ad8fe80f26a0a575) 与 [9684ccd1](https://github.com/ZASENJC/codabot/commit/9684ccd12813e8d29c75c50da5bf69f596b80741)。回退 [9ad36ddf](https://github.com/ZASENJC/codabot/commit/9ad36ddffde102aa29749acc393aeedcbcb8caed)、[b358c29f](https://github.com/ZASENJC/codabot/commit/b358c29f7a0f62f9288d070d99c43d6d6fd5b036) 或 [2ccb4b1d](https://github.com/ZASENJC/codabot/commit/2ccb4b1d967b401cfaaac6269fa328962d7e121d) 时，重点核对迟到回执、同名重开与取消。
 
 ### 第六批　简化工具装配与调用
 
