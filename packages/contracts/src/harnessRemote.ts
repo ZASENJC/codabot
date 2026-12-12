@@ -459,6 +459,10 @@ export interface HarnessRemoteSubscribe {
   sync: boolean;
   /** 订阅中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立，至多 16 个（设计 harnessTermViewDesign §4.3）。 */
   conversation?: string[];
+  /** 显式要求服务端对已在订阅集内的终端重新发送 `term.snapshot`（视图挂载或输出缺口重同步时使用）。 */
+  resync?: string[];
+  /** 前端单调递增的订阅请求序号；服务端丢弃不大于已应用序号的乱序旧请求。 */
+  seq?: number;
 }
 
 /**
@@ -1015,6 +1019,8 @@ export interface HarnessSyncReviewItem {
   category: "exec" | "agent";
   kind: HarnessSyncChangeKind;
   at: number;
+  /** 当前待审版本标记，确认时原样回传以绑定主人查看的内容。 */
+  version: string;
   /** 远端是否已提交这份内容（远端工作区与 HEAD 一致且仍是落地时的内容）；查不到时省略。 */
   committed?: boolean;
 }
@@ -1063,9 +1069,19 @@ export interface HarnessSyncResolveConflictRequest {
   action: "keepLocal" | "takeRemote" | "resolved";
 }
 
+export interface HarnessSyncApproveItem {
+  relPath: string;
+  version: string;
+}
+
 export interface HarnessSyncApproveRequest {
-  relPaths?: string[];
-  all?: boolean;
+  items: HarnessSyncApproveItem[];
+}
+
+export interface HarnessSyncApproveResult {
+  status: HarnessSyncStatus;
+  approved: string[];
+  stale: string[];
 }
 
 export interface HarnessSyncConflictOriginsRequest {
@@ -1331,6 +1347,7 @@ export type HarnessToolkitGrantIssued = {
 export type HarnessRemoteErrorCode =
   | "HOST_NOT_FOUND"
   | "HOST_ALIAS_EXISTS"
+  | "HOST_HAS_BINDINGS"
   | "HOST_KEY_CHANGED"
   | "AUTH_FAILED"
   | "AUTH_UNAVAILABLE"

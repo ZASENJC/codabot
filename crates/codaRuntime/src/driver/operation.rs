@@ -12,9 +12,86 @@ use tokio::sync::Mutex;
 
 #[derive(Clone, Debug)]
 struct ModelFailureSnapshot {
+    status: Option<u16>,
     code: Option<String>,
     message: Option<String>,
     noCharge: bool,
+}
+
+fn failureSnapshot(err: &anyhow::Error) -> Option<ModelFailureSnapshot> {
+    if let Some(detail) = coda_kernel::transport::proxyFailureDetail(err) {
+        let status = detail.status.as_u16();
+        let mut mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+            status,
+            detail.code,
+            detail.message,
+            detail.retryAfterSecs,
+        );
+        if status >= 500 {
+            mapped = Some(match mapped {
+                Some(msg)
+                    if msg != "服务暂时不可用，请稍后再试"
+                        && msg != "模型上游暂时异常，请稍后再试" =>
+                {
+                    if msg.contains(&format!("HTTP {status}")) {
+                        msg
+                    } else {
+                        format!("{msg}（HTTP {status}），请稍后重试或切换模型")
+                    }
+                }
+                _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
+            });
+        } else if mapped.is_none() {
+            mapped = detail
+                .message
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some(format!("模型代理返回 HTTP {status}")));
+        }
+        return Some(ModelFailureSnapshot {
+            status: Some(status),
+            code: detail.code.map(str::to_owned),
+            message: mapped,
+            noCharge: detail.noCharge,
+        });
+    }
+    use coda_kernel::transport::{TransportFailureKind, transportFailureKind};
+    transportFailureKind(err).map(|kind| {
+        let (status, code, message) = match kind {
+            TransportFailureKind::OutputTruncated => (
+                502,
+                "MODEL_OUTPUT_TRUNCATED",
+                "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试",
+            ),
+            TransportFailureKind::StreamIdleTimeout => (
+                504,
+                "MODEL_STREAM_TIMEOUT",
+                "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型",
+            ),
+            TransportFailureKind::StreamTimeout => (
+                504,
+                "MODEL_STREAM_TIMEOUT",
+                "模型单次回复总时长超时（超过 60 分钟），请精简任务或切换模型重试",
+            ),
+            TransportFailureKind::ContentRefused => (
+                502,
+                "MODEL_CONTENT_REFUSED",
+                "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试",
+            ),
+            TransportFailureKind::InvalidStreamResponse => (
+                502,
+                "MODEL_INVALID_RESPONSE",
+                "模型返回了不完整或无法解析的响应，请稍后重试或切换模型",
+            ),
+        };
+        ModelFailureSnapshot {
+            status: Some(status),
+            code: Some(code.to_owned()),
+            message: Some(message.to_owned()),
+            noCharge: false,
+        }
+    })
 }
 
 pub(super) struct Transport {
@@ -71,21 +148,11 @@ impl e::ModelTransport for Transport {
                 op.delivered().await?;
             }
             *self.lastModelFailure.lock() = None;
-            let result = self.get()?.complete(req, emit, cancel).await;
-            if let Err(ref err) = result
-                && let Some(detail) = coda_kernel::transport::proxyFailureDetail(err)
-            {
-                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
-                    detail.status.as_u16(),
-                    detail.code,
-                    detail.message,
-                    detail.retryAfterSecs,
-                );
-                *self.lastModelFailure.lock() = Some(ModelFailureSnapshot {
-                    code: detail.code.map(str::to_owned),
-                    message: mapped,
-                    noCharge: detail.noCharge,
-                });
+            let boundary = self.get()?;
+            let result = boundary.complete(req, emit, cancel).await;
+            if let Err(ref err) = result {
+                *self.lastModelFailure.lock() = failureSnapshot(err)
+                    .or_else(|| boundary.withFailure(failureSnapshot).flatten());
             }
             result
         })
@@ -103,6 +170,7 @@ pub(super) struct Operation {
     cancel: CancellationToken,
     cursor: Mutex<Option<String>>,
     terminal: Arc<parking_lot::Mutex<Vec<Value>>>,
+    attempt: std::sync::atomic::AtomicUsize,
 }
 impl Operation {
     pub(super) fn new(driver: &Driver, options: RunOptions) -> Result<Self> {
@@ -119,6 +187,7 @@ impl Operation {
             cancel: driver.cancel.clone(),
             cursor: Mutex::new(leaf),
             terminal: driver.terminal.clone(),
+            attempt: std::sync::atomic::AtomicUsize::new(0),
         })
     }
     async fn delivered(&self) -> Result<()> {
@@ -138,19 +207,24 @@ impl Operation {
     }
     async fn consume(
         &self,
+        runId: &str,
         boundary: &RequestBoundary,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<RunFrame>,
+        sawInputDelivered: &mut bool,
     ) -> Result<()> {
         let mut mapper = EventMapper::new(self.target);
         let mut error = None;
+        let mut lastStatus = None;
         let mut lastNoCharge = false;
         let mut aborted = false;
         loop {
-            let mut frame = tokio::select! {biased;_=self.cancel.cancelled(),if !aborted=>{aborted=true;mapper.markCancelled();self.kernel.abort(&self.session,&self.options.run_id).await;continue;},frame=rx.recv()=>frame.ok_or(KernelError("KERNEL_WORKER"))?};
+            let mut frame = tokio::select! {biased;_=self.cancel.cancelled(),if !aborted=>{aborted=true;mapper.markCancelled();self.kernel.abort(&self.session,runId).await;continue;},frame=rx.recv()=>frame.ok_or(KernelError("KERNEL_WORKER"))?};
             if !boundary.observeFrame(&mut frame).await? {
                 continue;
             }
             if let RunFrame::Event(KernelEvent::Error { code, message }) = &mut frame {
+                lastStatus = None;
+                lastNoCharge = false;
                 if matches!(code.as_str(), "TOOL_DENIED" | "TOOL_EXECUTION")
                     && let Some(reason) = self.handles.callbacks.toolFailure.lock().take()
                 {
@@ -159,16 +233,26 @@ impl Operation {
                     if let Some(mapped) = failure.message {
                         *message = mapped;
                     }
-                    if let Some(errCode) = failure.code
-                        && (code.is_empty()
+                    if let Some(errCode) = failure.code {
+                        if (code.is_empty()
                             || matches!(
                                 code.as_str(),
-                                "MODEL_COMPLETE" | "MODEL_ERROR" | "UPSTREAM_ERROR" | "INTERNAL_ERROR"
+                                "MODEL_COMPLETE"
+                                    | "MODEL_ERROR"
+                                    | "UPSTREAM_ERROR"
+                                    | "INTERNAL_ERROR"
                             ))
-                        && let Ok(parsedCode) = errCode.try_into()
+                            && let Ok(parsedCode) = errCode.try_into()
+                        {
+                            *code = parsedCode;
+                        }
+                    } else if code.as_str() == "MODEL_COMPLETE"
+                        && let Ok(parsedCode) = "UPSTREAM_ERROR".try_into()
                     {
+                        // 代理返回 5xx/429 且无 JSON code 时避免内核泛化代号 MODEL_COMPLETE 在映射层覆盖 HTTP 文案。
                         *code = parsedCode;
                     }
+                    lastStatus = failure.status;
                     lastNoCharge = failure.noCharge;
                 }
             }
@@ -187,7 +271,13 @@ impl Operation {
                             message: "工具授权未能完成，本次回复已停止，请重新发送".into(),
                         }
                         .into(),
-                        other => anyhow!("{other}: {message}"),
+                        other => KernelFailure {
+                            code: other.to_owned(),
+                            message: message.clone(),
+                            status: lastStatus,
+                            noCharge: lastNoCharge,
+                        }
+                        .into(),
                     });
                     None
                 }
@@ -195,6 +285,7 @@ impl Operation {
                 _ => None,
             };
             if done.is_some()
+                && boundary.retryableOverflow()
                 && error.as_ref().is_some_and(|e: &anyhow::Error| {
                     e.downcast_ref::<KernelError>() == Some(&KernelError("MODEL_CONTEXT_LIMIT"))
                 })
@@ -211,12 +302,16 @@ impl Operation {
             {
                 mapper.rememberImageResult(call_id, raw);
             }
+            let isInputDelivered = matches!(frame, RunFrame::InputDelivered(_));
             let mut cursor = self.cursor.lock().await;
             let events = self
                 .handles
                 .steering
                 .publicFrames(frame, &mut mapper, &mut cursor)
                 .map_err(|e| anyhow!(e.message))?;
+            if isInputDelivered {
+                *sawInputDelivered = true;
+            }
             for mut event in events {
                 if done.is_some()
                     && matches!(
@@ -283,22 +378,56 @@ impl PromptHost for Operation {
         boundary: Arc<RequestBoundary>,
         _: &'a str,
     ) -> e::BoxFuture<'a, Result<KernelOutcome<()>>> {
+        struct SuppressGuard<'a> {
+            history: &'a DriverHistory,
+            armed: bool,
+        }
+        impl Drop for SuppressGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.history.clearSuppressNextUser();
+                }
+            }
+        }
         Box::pin(async move {
             *self.transport.active.write() = Some(boundary.clone());
-            let id = self.options.run_id.as_str();
+            let attempt = self.attempt.fetch_add(1, Ordering::AcqRel);
+            let mut options = self.options.clone();
+            let mut suppressGuard = SuppressGuard {
+                history: &self.handles.history,
+                armed: false,
+            };
+            if attempt > 0 {
+                let nextId = uuid::Uuid::new_v4().to_string();
+                options.run_id = nextId.try_into()?;
+                *self.handles.callbacks.activeRun.write() = options.run_id.to_string();
+                if self.handles.history.hasDeliveredInitialUser() {
+                    self.handles.history.suppressNextUser();
+                    suppressGuard.armed = true;
+                }
+            }
+            let id = options.run_id.to_string();
             let mut rx = self
                 .handles
                 .steering
-                .startRun(self.options.clone(), self.max)
+                .startRun(options, self.max)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
-            let result = self.consume(&boundary, &mut rx).await;
+            let mut sawInputDelivered = false;
+            let result = self
+                .consume(&id, &boundary, &mut rx, &mut sawInputDelivered)
+                .await;
+            if sawInputDelivered {
+                suppressGuard.armed = false;
+            }
+            // 未观测到本次尝试的 InputDelivered 即失败或取消时立即复位，防止误吞后续用户/插话消息。
+            drop(suppressGuard);
             if result.is_err() {
-                self.kernel.abort(&self.session, id).await;
+                self.kernel.abort(&self.session, &id).await;
             }
             self.handles
                 .steering
-                .unbind(id)
+                .unbind(&id)
                 .await
                 .map_err(|e| anyhow!(e.message))?;
             self.handles.history.view()?;

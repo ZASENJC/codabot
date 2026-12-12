@@ -138,9 +138,7 @@ impl DesktopHost {
     }
 
     #[cfg(feature = "work")]
-    pub fn workspaceHub(
-        &self,
-    ) -> coda_work::WorkResult<Arc<crate::workspaceCollab::WorkspaceHub>> {
+    pub fn workspaceHub(&self) -> coda_work::WorkResult<Arc<crate::workspaceCollab::WorkspaceHub>> {
         if let Some(existing) = self.workspaceHub.get() {
             return Ok(existing.clone());
         }
@@ -176,7 +174,10 @@ impl DesktopHost {
     /// 信任门用的 Harness 中枢：未启用或没有任何同步绑定时返回 `None`，不会为此创建中枢。
     #[cfg(feature = "harness")]
     pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
-        self.operationRouter()?.control().control().harnessHubForGate()
+        self.operationRouter()?
+            .control()
+            .control()
+            .harnessHubForGate()
     }
 
     pub fn activity(&self) -> &Arc<crate::activity::ActivityRegistry> {
@@ -344,7 +345,9 @@ impl DesktopHost {
             .ok()
     }
 
-    pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
+    pub(crate) fn account(
+        &self,
+    ) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
         self.model.as_ref().map(ModelAuthority::account)
     }
 
@@ -381,9 +384,11 @@ impl DesktopHost {
             anyhow::bail!("论文工作区科研目录不能是符号链接");
         }
         let store = Arc::new(
-            crate::memory::MemoryStore::openWorkspaceAfterDrain(&sciRoot, canonical.clone(), || {
-                Ok(())
-            })
+            crate::memory::MemoryStore::openWorkspaceAfterDrain(
+                &sciRoot,
+                canonical.clone(),
+                || Ok(()),
+            )
             .map_err(|e| anyhow::anyhow!(e.message))?,
         );
         store
@@ -419,7 +424,8 @@ impl DesktopHost {
             }
         }
         let store = Arc::new(
-            crate::memory::MemoryStore::openQqChat(chatDir).map_err(|e| anyhow::anyhow!(e.message))?,
+            crate::memory::MemoryStore::openQqChat(chatDir)
+                .map_err(|e| anyhow::anyhow!(e.message))?,
         );
         store
             .configureQqChat(memCfg, vector)
@@ -458,9 +464,7 @@ impl DesktopHost {
     }
 
     #[cfg(feature = "science")]
-    pub(crate) fn scienceOutbound(
-        &self,
-    ) -> Result<Arc<coda_science::outbound::ScienceOutbound>> {
+    pub(crate) fn scienceOutbound(&self) -> Result<Arc<coda_science::outbound::ScienceOutbound>> {
         if let Some(existing) = self.scienceOutbound.get() {
             return Ok(existing.clone());
         }
@@ -566,12 +570,48 @@ pub fn routesWithRegistry(
     Ok((dispatch, host))
 }
 
-fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
+pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     let error = error.into();
     if let Some(te) = error.downcast_ref::<TurnError>() {
         return te.clone();
     }
+    if let Some(kind) = coda_kernel::transport::transportFailureKind(&error) {
+        use coda_kernel::transport::TransportFailureKind;
+        let (status, code, message) = match kind {
+            TransportFailureKind::OutputTruncated => (
+                StatusCode::BAD_GATEWAY,
+                "MODEL_OUTPUT_TRUNCATED",
+                "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试",
+            ),
+            TransportFailureKind::StreamIdleTimeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "MODEL_STREAM_TIMEOUT",
+                "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型",
+            ),
+            TransportFailureKind::StreamTimeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "MODEL_STREAM_TIMEOUT",
+                "模型单次回复总时长超时（超过 60 分钟），请精简任务或切换模型重试",
+            ),
+            TransportFailureKind::ContentRefused => (
+                StatusCode::BAD_GATEWAY,
+                "MODEL_CONTENT_REFUSED",
+                "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试",
+            ),
+            TransportFailureKind::InvalidStreamResponse => (
+                StatusCode::BAD_GATEWAY,
+                "MODEL_INVALID_RESPONSE",
+                "模型返回了不完整或无法解析的响应，请稍后重试或切换模型",
+            ),
+        };
+        return TurnError {
+            status,
+            message: message.into(),
+            code: Some(code.into()),
+        };
+    }
     let proxy = coda_kernel::transport::proxyFailureStatus(&error);
+    let kernelFailure = error.downcast_ref::<crate::driver::KernelFailure>();
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)
@@ -580,11 +620,12 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             error
                 .downcast_ref::<crate::driver::ToolStopped>()
                 .map(|e| e.code)
-        });
+        })
+        .or_else(|| kernelFailure.map(|e| e.code.as_str()));
     let status = match code {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
-        Some("TOOL_REVIEW") => 409,
+        Some("TOOL_REVIEW" | "REQUEST_LIMIT") => 409,
         Some("ENOENT" | "MODEL_OFFLINE") => 404,
         Some(
             "EEXIST"
@@ -595,12 +636,43 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "leaseHeld"
             | "leaseLost"
             | "HISTORY_READONLY"
-            | "MODEL_GRANT_CHANGED",
+            | "MODEL_GRANT_CHANGED"
+            | "SESSION_BUSY"
+            | "DUPLICATE_RUN"
+            | "EMPTY_SESSION"
+            | "INCOMPLETE_TOOL_TURN",
         ) => 409,
         Some("EACCES" | "EPERM") => 403,
-        Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE" | "ENDPOINT_NOT_SUPPORTED") => 400,
-        Some("EFBIG") => 413,
-        Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => 502,
+        Some(
+            "EINVAL"
+            | "INVALID_RESEND_TARGET"
+            | "INVALID_SESSION_FILE"
+            | "INVALID_MEDIA_PATH"
+            | "UNSUPPORTED_SYSTEM_HISTORY"
+            | "ENDPOINT_NOT_SUPPORTED"
+            | "MODEL_CONTEXT_LIMIT"
+            | "MODEL_RESPONSES_MIN_OUTPUT"
+            | "MODEL_THINKING_BUDGET"
+            | "MODEL_VISION_UNSUPPORTED"
+            | "MODEL_IMAGE_FORMAT"
+            | "MODEL_IMAGE_ROLE",
+        ) => 400,
+        Some("EFBIG" | "MODEL_IMAGES_TOO_LARGE" | "SESSION_TOO_LARGE") => 413,
+        Some("upstream_rate_limited" | "rate_limited" | "too_many_concurrent_requests") => 429,
+        Some("ABORTED" | "CANCELLED") => 499,
+        Some("ENOSPC") => 507,
+        Some("EIO" | "SESSION_WRITE") => 500,
+        Some("MODEL_STREAM_TIMEOUT") => 504,
+        Some(
+            "INVALID_TOOL_ARGUMENTS"
+            | "UNDECLARED_TOOL"
+            | "MODEL_COMPLETE"
+            | "MODEL_OUTPUT_TRUNCATED"
+            | "MODEL_CONTENT_REFUSED"
+            | "MODEL_INVALID_RESPONSE"
+            | "EMBEDDED_ENGINE"
+            | "KERNEL_WORKER",
+        ) => 502,
         _ => error
             .downcast_ref::<StorageError>()
             .map(StorageError::status)
@@ -619,30 +691,115 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                     .downcast_ref::<coda_core::offlineProviders::OfflineProviderError>()
                     .map(|e| e.status())
             })
+            .or_else(|| kernelFailure.and_then(|e| e.status))
             .or_else(|| proxy.map(|(s, _)| s.as_u16()))
             .unwrap_or(503),
     };
+    let kernelMessage = kernelFailure
+        .map(|e| e.message.trim())
+        .filter(|s| !s.is_empty());
     let proxyDetail = coda_kernel::transport::proxyFailureDetail(&error);
     let resolvedCode = code.or_else(|| proxyDetail.and_then(|d| d.code));
     let message = match resolvedCode {
+        Some("REQUEST_LIMIT") => format!(
+            "本轮已连续请求模型 {} 次仍未做完，先停在这里；发送「继续」可接着做",
+            crate::goal::maxRequestsPerRound
+        ),
+        Some("MODEL_COMPLETE") => "模型生成过程中断，请稍后重试或切换模型".into(),
+        Some("MODEL_OUTPUT_TRUNCATED") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
+            "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试".into()
+        }),
+        Some("MODEL_STREAM_TIMEOUT") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
+            "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型".into()
+        }),
+        Some("MODEL_CONTENT_REFUSED") => kernelMessage
+            .map(str::to_owned)
+            .unwrap_or_else(|| "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试".into()),
+        Some("MODEL_INVALID_RESPONSE") => kernelMessage
+            .map(str::to_owned)
+            .unwrap_or_else(|| "模型返回了不完整或无法解析的响应，请稍后重试或切换模型".into()),
+        Some("ENOSPC") => kernelMessage
+            .filter(|s| *s != "ENOSPC")
+            .map(str::to_owned)
+            .unwrap_or_else(|| "磁盘空间不足，无法写入会话文件。".into()),
+        Some("EIO" | "SESSION_WRITE") => kernelMessage
+            .filter(|s| !matches!(*s, "EIO" | "SESSION_WRITE"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| "写入会话文件失败，请检查磁盘状态后重试。".into()),
+        Some("INVALID_MEDIA_PATH") => kernelMessage
+            .filter(|s| *s != "INVALID_MEDIA_PATH")
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                "会话中的媒体引用路径无效或越出工作区，已拒绝读取。请保留原会话并新建对话。".into()
+            }),
+        Some("UNSUPPORTED_SYSTEM_HISTORY") => {
+            "会话仅可读取（旧会话的系统提示分段或工具声明格式无法完整回放）。请新建会话继续。"
+                .into()
+        }
+        Some("MODEL_CONTEXT_LIMIT") => {
+            "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型".into()
+        }
+        Some("MODEL_RESPONSES_MIN_OUTPUT") => {
+            "所选协议至少需要 16 个输出 token，请提高输出上限或压缩对话".into()
+        }
+        Some("MODEL_THINKING_BUDGET") => {
+            "剩余输出预算不足以启用思考，请关闭思考、压缩对话或提高输出上限".into()
+        }
+        Some("MODEL_VISION_UNSUPPORTED") => {
+            "所选模型未声明图像输入能力，请选择支持图片的模型或新建纯文字对话".into()
+        }
+        Some("MODEL_IMAGE_FORMAT") => {
+            "该格式不能作为模型图片输入，请改用 PNG、JPEG、WebP 或 GIF".into()
+        }
+        Some("MODEL_IMAGES_TOO_LARGE") => "本轮图片超过请求大小上限，请减少图片或新建对话".into(),
+        Some("MODEL_IMAGE_ROLE") => "仅支持用户消息或工具结果中的图片".into(),
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
             "模型返回了无效的工具调用，请重试或切换模型".into()
         }
         Some("MODEL_OFFLINE") => "模型已下线，请重选".into(),
         Some("ENDPOINT_NOT_SUPPORTED") => "该模型不支持当前协议".into(),
-        _ => coda_core::desktopAccount::mapGatewayErrorMessage(
-            status,
-            resolvedCode,
-            proxyDetail.and_then(|d| d.message),
-            proxyDetail.and_then(|d| d.retryAfterSecs),
-        )
-        .unwrap_or_else(|| {
-            if status >= 500 {
-                "服务暂时不可用，请稍后再试".into()
+        _ => {
+            if let Some(msg) = kernelMessage
+                .filter(|s| kernelFailure.is_some_and(|kf| kf.status.is_some()) || !s.is_ascii())
+            {
+                msg.to_owned()
             } else {
-                error.to_string()
+                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
+                    status,
+                    resolvedCode,
+                    proxyDetail.and_then(|d| d.message),
+                    proxyDetail.and_then(|d| d.retryAfterSecs),
+                );
+                if proxyDetail.is_some() && status >= 500 {
+                    match mapped {
+                        Some(msg)
+                            if msg != "服务暂时不可用，请稍后再试"
+                                && msg != "模型上游暂时异常，请稍后再试" =>
+                        {
+                            if msg.contains(&format!("HTTP {status}")) {
+                                msg
+                            } else {
+                                format!("{msg}（HTTP {status}），请稍后重试或切换模型")
+                            }
+                        }
+                        _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
+                    }
+                } else {
+                    // 只有带状态码的内核模型失败才说「模型服务」；会话写盘、读历史等普通错误也会走到这里（无状态码时按 503 计），
+                    // 说成模型异常会把人引去换模型
+                    let modelFailure = kernelFailure.is_some_and(|kf| kf.status.is_some());
+                    mapped.unwrap_or_else(|| {
+                        if status >= 500 && modelFailure {
+                            format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型")
+                        } else if status >= 500 {
+                            "服务暂时不可用，请稍后再试".into()
+                        } else {
+                            error.to_string()
+                        }
+                    })
+                }
             }
-        }),
+        }
     };
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
@@ -716,7 +873,11 @@ impl DesktopHost {
             .filter_map(|v| canonicalDirectory(Path::new(v)).ok())
             .collect())
     }
-    pub(crate) fn resolveWorkspace(&self, context: &RequestContext, path: &str) -> Result<PathBuf, TurnError> {
+    pub(crate) fn resolveWorkspace(
+        &self,
+        context: &RequestContext,
+        path: &str,
+    ) -> Result<PathBuf, TurnError> {
         let cleaned = coda_core::path::normalizeDirectoryInput(path);
         let dir = canonicalDirectory(Path::new(&cleaned))?;
         if context.localOwner && !matches!(context.source, RequestSource::Paired(_)) {
@@ -758,7 +919,11 @@ impl DesktopHost {
     }
     /// `~/.coda` 由本进程各 Coda 会话、后台任务与附件上传共用，固定使用宿主级 `sessionClient`；
     /// Work 工程仍使用页面传入的 `x-coda-lease`（`clientId()`）与单端占用保持一致。
-    pub(super) fn workspaceClient<'a>(&'a self, dir: &Path, context: &'a RequestContext) -> &'a str {
+    pub(super) fn workspaceClient<'a>(
+        &'a self,
+        dir: &Path,
+        context: &'a RequestContext,
+    ) -> &'a str {
         if self.isBotHome(dir) {
             &self.sessionClient
         } else {
@@ -807,7 +972,10 @@ impl DesktopHost {
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn hasAnyActiveRuns(&self) -> bool {
-        self.runs.lock().values().any(|weak| weak.upgrade().is_some())
+        self.runs
+            .lock()
+            .values()
+            .any(|weak| weak.upgrade().is_some())
     }
 
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
@@ -1018,8 +1186,11 @@ impl TurnHost for DesktopHost {
         if self.isGroupBotFile(&file) {
             return Err(TurnError::bad("群聊请通过 /api/bot/group/send 发送消息"));
         }
-        Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
-            .map_err(turnError)?;
+        Leases::assertWrite(
+            &workspace,
+            Some(self.workspaceClient(&workspace, &request.context)),
+        )
+        .map_err(turnError)?;
         if let Some(goalInput) = &request.input.goal {
             self.preflightGoal(request, &workspace, &file, goalInput)?;
         }

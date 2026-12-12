@@ -60,6 +60,9 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] 
 [target.'cfg(target_os = "ios")'.dependencies]
 coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2"
+
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 winreg = "0.56"
@@ -135,5 +138,17 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
   "CAMediaTimingFunction",
   "CATransaction",
   "CATransform3D",
+] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
 ] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-app-kit", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKWebView"] }

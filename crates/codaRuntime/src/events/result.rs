@@ -91,22 +91,29 @@ fn unpackUsage(value: &Value) -> Option<Value> {
 
 pub(super) fn publicErrorMessage(code: &str, message: &str) -> String {
     match code {
-        "COMPACTION_MODEL" | "COMPACTION_SUMMARY" => "回合内压缩未能生成摘要，本轮已停止。",
-        "COMPACTION_PREFLIGHT" => "回合内摘要未通过模型预检，请使用更大窗口或手动压缩后继续。",
-        "C3_INVALID_JSON" => "内核收到无法解析的 JSON 数据。",
-        "C3_INVALID_CONTENT" => "内核收到包含无效 Unicode 字符的内容。",
-        "C3_INVALID_IDENTIFIER" => "内核收到包含无效 Unicode 字符的标识。",
+        "COMPACTION_MODEL" | "COMPACTION_SUMMARY" => "回合内压缩未能生成摘要，本轮已停止。".into(),
+        "COMPACTION_PREFLIGHT" => {
+            "回合内摘要未通过模型预检，请使用更大窗口或手动压缩后继续。".into()
+        }
+        "C3_INVALID_JSON" => "内核收到无法解析的 JSON 数据。".into(),
+        "C3_INVALID_CONTENT" => "内核收到包含无效 Unicode 字符的内容。".into(),
+        "C3_INVALID_IDENTIFIER" => "内核收到包含无效 Unicode 字符的标识。".into(),
         "UNSUPPORTED_SYSTEM_HISTORY" => {
             "会话仅可读取（旧会话的系统提示分段或工具声明格式无法完整回放）。请新建会话继续。"
+                .into()
         }
         "UNSUPPORTED_HOST_PROJECTION" => {
-            "会话仅可读取（旧会话含有无法回放的用户图片附件记录）。请新建会话继续。"
+            "会话仅可读取（旧会话含有无法回放的用户图片附件记录）。请新建会话继续。".into()
         }
         "UNSUPPORTED_IMAGE_REFERENCE" => {
-            "会话仅可读取（旧会话含有当前内核无法回放的图片引用）。请新建会话继续。"
+            "会话仅可读取（旧会话含有当前内核无法回放的图片引用）。请新建会话继续。".into()
         }
-        _ if message.is_empty() => code,
-        _ => message,
+        "REQUEST_LIMIT" => format!(
+            "本轮已连续请求模型 {} 次仍未做完，先停在这里；发送「继续」可接着做",
+            crate::goal::maxRequestsPerRound
+        ),
+        "MODEL_COMPLETE" => "模型生成过程中断，请稍后重试或切换模型".into(),
+        _ if message.is_empty() => code.into(),
+        _ => message.into(),
     }
-    .into()
 }

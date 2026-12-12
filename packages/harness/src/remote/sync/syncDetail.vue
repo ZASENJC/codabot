@@ -36,13 +36,13 @@
       <section v-else-if="tab === 'review'" class="pane">
         <div class="paneHead">
           <p class="paneHint">远端改动了可执行配置或 Agent 指令文件；确认前本机构建和 Agent 会提示风险。</p>
-          <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.reviews.length" @click="approve({ all: true })">全部确认</button>
+          <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.reviews.length" @click="approveItems(pending?.reviews ?? [], true)">全部确认</button>
         </div>
         <template v-if="pending?.reviews.length">
         <template v-for="group in reviewGroups" :key="group.key">
         <div v-if="group.title" class="groupHead">
           <span class="groupTitle" :title="group.hint">{{ group.title }} · {{ group.items.length }}</span>
-          <button v-if="reviewGroups.length > 1" type="button" class="chip" :disabled="Boolean(busy)" @click="approve({ relPaths: group.items.map(item => item.relPath) })">确认这 {{ group.items.length }} 项</button>
+          <button v-if="reviewGroups.length > 1" type="button" class="chip" :disabled="Boolean(busy)" @click="approveItems(group.items)">确认这 {{ group.items.length }} 项</button>
         </div>
         <ul class="rows">
           <li v-for="item in group.items" :key="item.relPath" class="rowBlock">
@@ -52,7 +52,7 @@
                 <span class="rowPath" dir="ltr">{{ item.relPath }}</span>
                 <span class="rowMeta">{{ kindTexts[item.kind] }} {{ formatTime(item.at) }}</span>
               </button>
-              <button type="button" class="chip" :disabled="Boolean(busy)" @click="approve({ relPaths: [item.relPath] })">确认</button>
+              <button type="button" class="chip" :disabled="Boolean(busy)" @click="approveItems([item])">确认</button>
             </div>
             <diffView v-if="openKey === `review:${item.relPath}` && diff" :diff="diff" />
             <p v-else-if="openKey === `review:${item.relPath}` && diffBusy" class="paneHint">读取对比…</p>
@@ -127,6 +127,7 @@ import type {
   HarnessSyncConflictReason,
   HarnessSyncDiff,
   HarnessSyncPending,
+  HarnessSyncReviewItem,
   HarnessSyncTrashBatch,
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
@@ -161,6 +162,8 @@ const loadError = ref("");
 const openKey = ref("");
 const diff = ref<HarnessSyncDiff | null>(null);
 const diffBusy = ref(false);
+let loadSeq = 0;
+let diffSeq = 0;
 
 const mergeTitle = computed(() =>
   (status.value?.merges.recent ?? []).slice(-5).reverse().map((item) => `${item.relPath} +${item.added} −${item.removed}（${formatTime(item.at)}）`).join("\n"),
@@ -177,12 +180,25 @@ async function load() {
   const id = bindingId.value;
   const current = tab.value;
   if (!id || !current) return;
+  const seq = ++loadSeq;
   try {
-    if (current === "push" || current === "review") pending.value = await getPending(id);
-    else if (current === "conflict") { conflicts.value = await listConflicts(id); void loadOrigins(id); }
-    else trash.value = await listTrash(id);
+    if (current === "push" || current === "review") {
+      const next = await getPending(id);
+      if (seq !== loadSeq || bindingId.value !== id || tab.value !== current) return;
+      pending.value = next;
+    } else if (current === "conflict") {
+      const next = await listConflicts(id);
+      if (seq !== loadSeq || bindingId.value !== id || tab.value !== current) return;
+      conflicts.value = next;
+      void loadOrigins(id, seq, next);
+    } else {
+      const next = await listTrash(id);
+      if (seq !== loadSeq || bindingId.value !== id || tab.value !== current) return;
+      trash.value = next;
+    }
     loadError.value = "";
   } catch (error) {
+    if (seq !== loadSeq || bindingId.value !== id || tab.value !== current) return;
     loadError.value = isNotReady(error) ? "同步功能尚未就绪" : syncErrorText(error, "读取失败");
   }
 }
@@ -191,24 +207,48 @@ function switchTab(next: DetailTab) {
   store.detail.value = { bindingId: bindingId.value, tab: next };
 }
 
-// 打开、切换页签或计数变化时刷新列表；切换页签时收起对比。
-watch([bindingId, tab], () => { openKey.value = ""; diff.value = null; void load(); }, { immediate: true });
-watch(() => JSON.stringify(status.value?.counts), () => { if (bindingId.value) void load(); });
+// 打开、切换绑定或页签时收起对比；切换绑定时清空旧列表并推进请求序号，丢弃过期响应。
+watch([bindingId, tab], ([nextId, nextTab], [prevId] = ["", undefined]) => {
+  diffSeq += 1;
+  openKey.value = "";
+  diff.value = null;
+  diffBusy.value = false;
+  if (nextId !== prevId) {
+    loadSeq += 1;
+    pending.value = null;
+    conflicts.value = [];
+    origins.value = {};
+    trash.value = [];
+    loadError.value = "";
+  }
+  if (nextId && nextTab) void load();
+}, { immediate: true });
+watch(() => JSON.stringify(status.value?.counts), () => { if (bindingId.value && tab.value) void load(); });
 
 async function toggleDiff(source: "review" | "conflict" | "push", relPath: string) {
+  const id = bindingId.value;
   const key = `${source}:${relPath}`;
-  if (openKey.value === key) { openKey.value = ""; diff.value = null; return; }
+  if (openKey.value === key) {
+    diffSeq += 1;
+    openKey.value = "";
+    diff.value = null;
+    diffBusy.value = false;
+    return;
+  }
+  const seq = ++diffSeq;
   openKey.value = key;
   diff.value = null;
   diffBusy.value = true;
   try {
-    const result = await getDiff(bindingId.value, { relPath, source });
-    if (openKey.value === key) diff.value = result;
+    const result = await getDiff(id, { relPath, source });
+    if (seq === diffSeq && bindingId.value === id && openKey.value === key) diff.value = result;
   } catch (error) {
-    toast.error(syncErrorText(error, "读取对比失败"));
-    if (openKey.value === key) openKey.value = "";
+    if (seq === diffSeq && bindingId.value === id && openKey.value === key) {
+      toast.error(syncErrorText(error, "读取对比失败"));
+      openKey.value = "";
+    }
   } finally {
-    diffBusy.value = false;
+    if (seq === diffSeq) diffBusy.value = false;
   }
 }
 
@@ -233,29 +273,50 @@ const reviewGroups = computed(() => {
   ].filter(group => group.items.length);
 });
 
-async function approve(request: { relPaths?: string[]; all?: boolean }) {
-  const result = await run("approve", () => approveReview(bindingId.value, request), "确认失败");
-  if (result) { store.apply(result); await load(); }
+async function approveItems(list: HarnessSyncReviewItem[], expectEmpty = false) {
+  if (!list.length) return;
+  const id = bindingId.value;
+  const items = list.map(item => ({ relPath: item.relPath, version: item.version }));
+  const result = await run("approve", () => approveReview(id, { items }), "确认失败");
+  if (!result) return;
+  store.apply(result.status);
+  if (result.stale.length || (expectEmpty && result.status.counts.pendingReview > 0)) {
+    toast.warning("内容已变化，请重新查看");
+    if (bindingId.value === id) {
+      diffSeq += 1;
+      openKey.value = "";
+      diff.value = null;
+      diffBusy.value = false;
+    }
+  }
+  if (bindingId.value === id) await load();
 }
 
 async function settle(relPath: string, action: "keepLocal" | "takeRemote" | "resolved") {
   const result = await run("conflict", () => resolveConflict(bindingId.value, { relPath, action }), "处理冲突失败");
   if (!result) return;
   store.apply(result);
+  diffSeq += 1;
   openKey.value = "";
   diff.value = null;
+  diffBusy.value = false;
   await load();
 }
 
 // —— 冲突两端的来历：修改时间、远端是否已提交、本机版本最接近的远端提交；只是提示，读不到不影响处理 ——
-async function loadOrigins(id: string) {
-  const relPaths = conflicts.value.map(item => item.relPath).slice(0, 30);
-  if (!relPaths.length) { origins.value = {}; return; }
+async function loadOrigins(id: string, seq: number, listItems: HarnessSyncConflict[]) {
+  const relPaths = listItems.map(item => item.relPath).slice(0, 30);
+  if (!relPaths.length) {
+    if (seq === loadSeq && bindingId.value === id && tab.value === "conflict") origins.value = {};
+    return;
+  }
   try {
     const list = await getConflictOrigins(id, { relPaths });
-    if (bindingId.value === id) origins.value = Object.fromEntries(list.map(item => [item.relPath, item]));
+    if (seq === loadSeq && bindingId.value === id && tab.value === "conflict") {
+      origins.value = Object.fromEntries(list.map(item => [item.relPath, item]));
+    }
   } catch {
-    origins.value = {};
+    if (seq === loadSeq && bindingId.value === id && tab.value === "conflict") origins.value = {};
   }
 }
 

@@ -15,7 +15,9 @@ export function useFileDrop(session: RemoteSession) {
     const element = document.elementFromPoint(event.x / ratio, event.y / ratio);
     const id = element?.closest<HTMLElement>("[data-terminal-id]")?.dataset.terminalId ?? "";
     const terminal = session.terminals.value.find(item => item.terminalId === id);
-    return terminal && terminal.status !== "ended" ? terminal : undefined;
+    if (!terminal || terminal.status === "ended" || terminal.status === "reconnecting") return undefined;
+    if (terminal.hostId !== session.selectedHostId.value || session.hostStates.value[terminal.hostId]?.status !== "connected") return undefined;
+    return terminal;
   }
 
   async function drop(event: HarnessFileDropEvent) {
@@ -26,7 +28,15 @@ export function useFileDrop(session: RemoteSession) {
       toast.warning("放进当前目录仅支持持久（tmux）终端，请先使用持久会话");
       return;
     }
-    const message = await uploadLocalPaths(terminal.terminalId, event.paths, keep);
+    if (terminal.control.kind === "harness" || session.isControlBusy(terminal.terminalId)) {
+      const ok = await session.ensureHumanControl(terminal.terminalId);
+      if (!ok) return;
+    }
+    // 收回控制期间终端可能已结束、重连或切换主机，上传前再次核对。
+    const current = session.terminals.value.find(item => item.terminalId === terminal.terminalId);
+    if (!current || current.status === "ended" || current.status === "reconnecting") return;
+    if (current.hostId !== session.selectedHostId.value || session.hostStates.value[current.hostId]?.status !== "connected") return;
+    const message = await uploadLocalPaths(current.terminalId, event.paths, keep);
     if (message) toast.error(message);
   }
 

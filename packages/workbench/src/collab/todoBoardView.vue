@@ -2118,8 +2118,9 @@ function jumpToLinkedDoc() {
   .spacer { flex: 1; }
 }
 
+// 页面布局：不分屏时按视口，分屏时按所在分区宽度（容器查询，docs/moduleSplitDesign.md §4.3）；传送到 body 的弹窗仍按视口。
 @media (max-width: 780px) {
-  .kanbanBoard {
+  :where(:root:not(.moduleSplit)) .kanbanBoard {
     grid-template-columns: 1fr;
     overflow-y: auto;
   }
@@ -2127,6 +2128,13 @@ function jumpToLinkedDoc() {
   .gridTwo,
   .gridThree {
     grid-template-columns: 1fr;
+  }
+}
+
+@container codaPane (max-width: 780px) {
+  .kanbanBoard {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
   }
 }
 </style>

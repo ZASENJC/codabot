@@ -1971,7 +1971,17 @@ onBeforeUnmount(() => {
   margin-top: var(--uiSpace4);
 }
 
+// 页面布局：不分屏时按视口，分屏时按所在分区宽度（容器查询，docs/moduleSplitDesign.md §4.3）。
 @media (max-width: 960px) {
+  :where(:root:not(.moduleSplit)) {
+    .designWorkspace,
+    .twoCol {
+      grid-template-columns: 1fr;
+    }
+  }
+}
+
+@container codaPane (max-width: 960px) {
   .designWorkspace,
   .twoCol {
     grid-template-columns: 1fr;

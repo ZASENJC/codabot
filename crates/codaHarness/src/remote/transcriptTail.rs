@@ -6,7 +6,7 @@
 use super::api::{Adapter, AgentState, Event, TerminalStatus};
 use super::convApi::{ConvBody, ConvEntry, ConvMeta, ConvPage};
 use super::execStream::{ExecStream, StreamClass, StreamItem};
-use super::hubConversation::{keepLast, sessionIdOf};
+use super::hubConversation::{pageCut, sessionIdOf};
 use super::procTree;
 use super::remoteShell::shellQuote;
 use super::terminal::{Terminal, TitleSource};
@@ -71,6 +71,34 @@ struct CachedConv {
     /// 仅当当前有活跃 `tail -F` 实时跟读同一文件且无偏移缺口时为真。
     live: bool,
     lastUsed: Instant,
+}
+
+impl CachedConv {
+    fn lastPage(&self, limit: usize) -> Option<ConvPage> {
+        if self.entries.len() < limit && self.hasMore {
+            return None;
+        }
+        let cut = pageCut(&self.entries, limit);
+        let start = if self.entries.len() > limit {
+            self.entries.get(cut)?.offset
+        } else {
+            self.startOffset
+        };
+        Some(self.pageFrom(start, cut))
+    }
+
+    fn pageFrom(&self, startOffset: u64, first: usize) -> ConvPage {
+        ConvPage {
+            sessionId: sessionIdOf(&self.path),
+            path: self.path.clone(),
+            startOffset,
+            endOffset: self.endOffset,
+            hasMore: startOffset > 0,
+            entries: self.entries[first..].to_vec(),
+            meta: self.meta.clone(),
+            cachedAt: None,
+        }
+    }
 }
 
 struct FollowMark {
@@ -145,23 +173,12 @@ impl ConvTails {
     pub(crate) fn cachedPage(&self, terminalId: &str, path: &str, limit: usize) -> Option<ConvPage> {
         let mut st = self.state.lock();
         let entry = st.cache.get_mut(terminalId)?;
-        if !entry.live || entry.path != path || (entry.entries.len() < limit && entry.hasMore) {
+        if !entry.live || entry.path != path {
             return None;
         }
+        let page = entry.lastPage(limit)?;
         entry.lastUsed = Instant::now();
-        let trimmed = entry.entries.len() > limit;
-        let entries = keepLast(entry.entries.clone(), limit);
-        let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
-        Some(ConvPage {
-            sessionId: sessionIdOf(path),
-            path: path.to_owned(),
-            startOffset,
-            endOffset: entry.endOffset,
-            hasMore: startOffset > 0,
-            entries,
-            meta: entry.meta.clone(),
-            cachedAt: None,
-        })
+        Some(page)
     }
 
     /// 若 `tail -F` 正紧跟该文件：
@@ -174,35 +191,15 @@ impl ConvTails {
             return None;
         }
         entry.lastUsed = Instant::now();
-        if after >= entry.startOffset && after <= entry.endOffset {
-            let entries: Vec<ConvEntry> = entry.entries.iter().filter(|e| e.offset >= after).cloned().collect();
-            return Some(ConvPage {
-                sessionId: sessionIdOf(path),
-                path: path.to_owned(),
-                startOffset: after,
-                endOffset: entry.endOffset,
-                hasMore: after > 0,
-                entries,
-                meta: entry.meta.clone(),
-                cachedAt: None,
-            });
+        if after < entry.startOffset {
+            return entry.lastPage(limit);
         }
-        if after < entry.startOffset && (entry.entries.len() >= limit || !entry.hasMore) {
-            let trimmed = entry.entries.len() > limit;
-            let entries = keepLast(entry.entries.clone(), limit);
-            let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
-            return Some(ConvPage {
-                sessionId: sessionIdOf(path),
-                path: path.to_owned(),
-                startOffset,
-                endOffset: entry.endOffset,
-                hasMore: startOffset > 0,
-                entries,
-                meta: entry.meta.clone(),
-                cachedAt: None,
-            });
+        if after > entry.endOffset {
+            return None;
         }
-        None
+        // 缓存按文件偏移顺序追加，相同偏移的多条记录一起返回。
+        let first = entry.entries.partition_point(|e| e.offset < after);
+        Some(entry.pageFrom(after, first))
     }
 
     /// 首次拉末页完成后填充内存热缓存；若已有活跃 `tail -F` 覆盖到该偏移且已先推了新条目，保留新条目并标为 `live`。
@@ -215,10 +212,14 @@ impl ConvTails {
         let now = Instant::now();
         let merged = match st.cache.get(terminalId) {
             Some(existing) if existing.path == page.path && existing.endOffset >= page.endOffset && existing.startOffset <= page.endOffset => {
-                let mut combined = page.entries.clone();
-                combined.extend(existing.entries.iter().filter(|e| e.offset >= page.endOffset).cloned());
-                let trimmed = combined.len() > cacheEntriesMax;
-                let kept = keepLast(combined, cacheEntriesMax);
+                let first = existing.entries.partition_point(|e| e.offset < page.endOffset);
+                let newer = &existing.entries[first..];
+                let trimmed = page.entries.len() + newer.len() > cacheEntriesMax;
+                let retain = cacheEntriesMax.saturating_sub(newer.len());
+                let older = &page.entries[pageCut(&page.entries, retain)..];
+                let mut kept = Vec::with_capacity(older.len() + newer.len());
+                kept.extend_from_slice(older);
+                kept.extend_from_slice(newer);
                 // 只保留了本页与其后的缓存条目，覆盖范围从本页起点算，不能沿用更早的缓存起点（否则 `cachedAfter` 会漏掉中间条目）。
                 let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
                 CachedConv {
@@ -234,7 +235,7 @@ impl ConvTails {
             }
             _ => {
                 let trimmed = page.entries.len() > cacheEntriesMax;
-                let kept = keepLast(page.entries.clone(), cacheEntriesMax);
+                let kept = page.entries[pageCut(&page.entries, cacheEntriesMax)..].to_vec();
                 let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
                 CachedConv {
                     path: page.path.clone(),
@@ -267,9 +268,10 @@ impl ConvTails {
     ) {
         let mut st = self.state.lock();
         let now = Instant::now();
-        if reset {
+        let sameFile = st.cache.get(terminalId).is_some_and(|entry| entry.path == path);
+        if reset || (!sameFile && fromOffset == 0) {
             let trimmed = entries.len() > cacheEntriesMax;
-            let kept = keepLast(entries.to_vec(), cacheEntriesMax);
+            let kept = entries[pageCut(entries, cacheEntriesMax)..].to_vec();
             let startOffset = if trimmed { kept[0].offset } else { 0 };
             st.cache.insert(
                 terminalId.to_owned(),
@@ -287,52 +289,36 @@ impl ConvTails {
             trimCache(&mut st.cache);
             return;
         }
-        match st.cache.get_mut(terminalId) {
-            Some(existing) if existing.path == path => {
-                if fromOffset > existing.endOffset {
-                    st.cache.remove(terminalId);
-                    return;
-                }
-                for entry in entries {
-                    if entry.offset >= existing.endOffset {
-                        existing.entries.push(entry.clone());
-                    }
-                }
-                existing.endOffset = existing.endOffset.max(nextOffset);
-                if let Some(newer) = meta {
-                    existing.meta = mergeNewerMeta(&existing.meta, newer);
-                }
-                if existing.entries.len() > cacheEntriesMax {
-                    existing.entries = keepLast(std::mem::take(&mut existing.entries), cacheEntriesMax);
-                    existing.startOffset = existing.entries[0].offset;
-                    existing.hasMore = existing.startOffset > 0;
-                }
-                if liveStream {
-                    existing.live = true;
-                }
-                existing.lastUsed = now;
-            }
-            _ if fromOffset == 0 => {
-                let trimmed = entries.len() > cacheEntriesMax;
-                let kept = keepLast(entries.to_vec(), cacheEntriesMax);
-                let startOffset = if trimmed { kept[0].offset } else { 0 };
-                st.cache.insert(
-                    terminalId.to_owned(),
-                    CachedConv {
-                        path: path.to_owned(),
-                        startOffset,
-                        endOffset: nextOffset,
-                        hasMore: startOffset > 0,
-                        entries: kept,
-                        meta: meta.cloned().unwrap_or_default(),
-                        live: liveStream,
-                        lastUsed: now,
-                    },
-                );
-                trimCache(&mut st.cache);
-            }
-            _ => {}
+        let Some(existing) = st.cache.get_mut(terminalId).filter(|entry| entry.path == path) else {
+            return;
+        };
+        if fromOffset > existing.endOffset {
+            st.cache.remove(terminalId);
+            return;
         }
+        let first = entries.partition_point(|entry| entry.offset < existing.endOffset);
+        let fresh = &entries[first..];
+        if !fresh.is_empty() {
+            let trimmed = existing.entries.len() + fresh.len() > cacheEntriesMax;
+            // 先淘汰旧条目，再追加，避免缓存满后每次都重新分配整页。
+            let retain = cacheEntriesMax.saturating_sub(fresh.len());
+            let cut = pageCut(&existing.entries, retain);
+            if cut > 0 {
+                existing.entries.drain(..cut);
+            }
+            let start = pageCut(fresh, cacheEntriesMax);
+            existing.entries.extend_from_slice(&fresh[start..]);
+            if trimmed {
+                existing.startOffset = existing.entries[0].offset;
+                existing.hasMore = existing.startOffset > 0;
+            }
+        }
+        existing.endOffset = existing.endOffset.max(nextOffset);
+        if let Some(newer) = meta {
+            existing.meta = mergeNewerMeta(&existing.meta, newer);
+        }
+        existing.live |= liveStream;
+        existing.lastUsed = now;
     }
 
     /// 活跃 `tail -F` 流已成功打开并从 `startOffset` 开始跟读：若已有同文件且偏移对齐的缓存，立刻标为 `live`。
@@ -754,7 +740,7 @@ impl Follow<'_> {
     }
 }
 
-fn isSwitchCommand(name: &str) -> bool {
+pub(crate) fn isSwitchCommand(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ") || lower == "/new" || lower.starts_with("/new ")
 }

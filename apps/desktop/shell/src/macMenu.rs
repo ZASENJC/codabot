@@ -1,7 +1,7 @@
-use super::{Navigation, activate, splash::Splash};
+use super::{Navigation, activate, focusWindow, focusedPageWindow, splash::Splash};
 use crate::navigation::PagePhase;
 use tauri::{
-    AppHandle, Manager,
+    AppHandle, Manager, WebviewWindow,
     menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID},
 };
 
@@ -115,13 +115,23 @@ fn dispatch_page_command(app: &AppHandle, command: &str) {
     if port == 0 || !matches!(navigation.policy.phase(), PagePhase::Ready { .. }) {
         return;
     }
-    if let Some(main) = app.get_webview_window("main") {
-        activate(app);
+    if let Some(target) = commandTarget(app) {
         let origin = format!("http://127.0.0.1:{port}");
-        let _ = main.eval(format!(
+        let _ = target.eval(format!(
             "(()=>{{const q=new URLSearchParams(location.search);if(location.origin!=='{origin}'||location.pathname!=='/'||q.get('desktop')!=='1')return;window.dispatchEvent(new CustomEvent('coda:menu-command',{{detail:'{command}'}}));}})();"
         ));
     }
+}
+
+// 菜单命令发往当前聚焦的窗口：模块独立窗口聚焦时发给它，否则发给主窗口（并照旧把主窗口带到前台）。
+fn commandTarget(app: &AppHandle) -> Option<WebviewWindow> {
+    let target = focusedPageWindow(app)?;
+    if target.label() == "main" {
+        activate(app);
+    } else {
+        focusWindow(&target);
+    }
+    Some(target)
 }
 
 fn reload_main_page(app: &AppHandle) {
@@ -132,10 +142,9 @@ fn reload_main_page(app: &AppHandle) {
     if port == 0 {
         return;
     }
-    if let Some(main) = app.get_webview_window("main") {
-        activate(app);
+    if let Some(target) = commandTarget(app) {
         let origin = format!("http://127.0.0.1:{port}");
-        let _ = main.eval(format!(
+        let _ = target.eval(format!(
             "(()=>{{const q=new URLSearchParams(location.search);if(location.origin!=='{origin}'||location.pathname!=='/'||q.get('desktop')!=='1')return;location.reload();}})();"
         ));
     }

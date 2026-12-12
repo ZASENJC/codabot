@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import type { HarnessRemoteEvent, HarnessToolkitApproval } from "@coda/contracts/harnessRemote";
+import { tryUseHost } from "../../host";
 import { errorMessage } from "../remoteApi";
 import { answerToolkitApproval } from "./toolkitApi";
 
@@ -22,6 +23,12 @@ function handleEvent(event: HarnessRemoteEvent) {
   if (event.type === "toolkit.approval") {
     if (!approvals.value.some(item => item.approvalId === event.approval.approvalId)) {
       approvals.value = [...approvals.value, event.approval].sort((a, b) => a.createdAt - b.createdAt);
+      tryUseHost()?.notifyAttention?.({
+        kind: "approval",
+        title: "远程工具包请求授权",
+        body: event.approval.title,
+        dedupeKey: `remote:${event.approval.approvalId}`,
+      });
     }
   } else if (event.type === "toolkit.approvalResolved") {
     remove(event.approvalId);

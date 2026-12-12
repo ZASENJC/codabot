@@ -13,6 +13,7 @@
     "./agent/mentionSources": "./src/agent/mentionSources.ts",
     "./singleAgent/types": "./src/singleAgent/types.ts",
     "./desktop": "./src/desktop.ts",
+    "./pane": "./src/pane.ts",
     "./productModules": "./src/productModules.ts",
     "./harnessAcp": "./src/harnessAcp.ts",
     "./harnessRemote": "./src/harnessRemote.ts",

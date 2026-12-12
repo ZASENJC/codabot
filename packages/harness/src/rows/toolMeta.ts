@@ -138,6 +138,14 @@ const exactToolLabels: Record<string, string> = {
   job_list: "后台任务",
   job_output: "后台输出",
   job_kill: "停止后台任务",
+  // Codex（codex app-server）的原生工具。
+  exec_command: "运行命令",
+  write_stdin: "向终端写入",
+  apply_patch: "编辑文件",
+  web_search: "搜索网页",
+  view_image: "查看图片",
+  request_permissions: "申请权限",
+  request_user_input: "提问",
 };
 
 // dsh 工具按名称给图标（类型是 other，按类型取不到）；`bash` 走终端判断，不在此列。
@@ -153,6 +161,11 @@ const leafIcons: Record<string, Component> = {
   job_list: IconTerminal2,
   job_output: IconTerminal2,
   job_kill: IconTerminal2,
+  exec_command: IconTerminal2,
+  write_stdin: IconTerminal2,
+  apply_patch: IconFileDiff,
+  web_search: IconWorld,
+  view_image: IconFileText,
 };
 
 function canonicalToolLeaf(raw: string): string {

@@ -444,6 +444,11 @@ async function runFileCommand(command: unknown) {
       @media (max-width: 640px), (pointer: coarse) {
         gap: var(--uiSpace8);
       }
+
+      // 详情也会在弹窗（传送到 body）里显示，视口查询保留；页面内停靠在窄分区时补按分区宽度判断。
+      @container codaPane (max-width: 640px) {
+        gap: var(--uiSpace8);
+      }
     }
   }
 
@@ -677,6 +682,10 @@ async function runFileCommand(command: unknown) {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+        min-height: 44px;
+      }
+
+      @container codaPane (max-width: 640px) {
         min-height: 44px;
       }
 

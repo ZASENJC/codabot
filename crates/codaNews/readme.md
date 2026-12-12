@@ -6,7 +6,7 @@ Coda News 的原生 Rust 资讯引擎 crate，负责 `<data>/news/news.db` SQLit
 
 | 模块 | 职责与公开接口 |
 | --- | --- |
-| `lib` / `error` | 与 `@coda/contracts/news` 1:1 对应的 camelCase DTO、`newsSpec`（`expectedHostVersion = 1`）、`isNewsRoutePath()` 路由判定与统一 `NewsError` 状态码映射 |
+| `lib` / `error` | 与 `@coda/contracts/news` 1:1 对应的 camelCase DTO、`newsSpec`（`expectedHostVersion = 2`）、`isNewsRoutePath()` 路由判定与统一 `NewsError` 状态码映射 |
 | `db` | `NewsDb`（`Send + Sync + Clone`，仅存 `dataRoot` 并于 `tokio::task::spawn_blocking` 内打开 `SQLITE_OPEN_NOFOLLOW` + WAL / UNC 锁连接），管理 `cloud_channels`、`cloud_editions`、`cloud_items`（30 天及最近 14 期保留窗口）、`local_sources`、`local_items`、`item_states`、`article_cache`（64 MiB / 500 条 LRU）与 `ai_cache` |
 | `outbound` | `NewsOutbound`（`rustls` + `ring` + 平台证书校验）：`fetchPublic` 强制 `https://`、禁凭据 URL、复用 `coda_core::origin::resolvePublicAddresses` 锁定公网单播 IP、手工限跳最多 5 跳重验、4 MiB 体积上限与 `CancellationToken`；`fetchCloud` 仅在显式配置本机回环地址时允许直连无重定向联调，否则严格委托 `fetchPublic` |
 | `cloudSync` | `resolveCloudBaseUrl`、`syncCloud`（15 秒防抖、`ETag`/`If-Modified-Since` 条件请求与离线镜像回退）与 `refreshAll`/`refreshSource` |

@@ -210,6 +210,56 @@ export function updateGeneralSettings(patch: Omit<Partial<typeof generalSettings
   settings.value = { ...settings.value, general: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
 }
 
+export type NotificationDeliveryMode = "unfocused" | "always" | "off";
+export type NotificationSoundStyle = "off" | "glass" | "marimba" | "rhodes" | "system";
+
+const notificationDeliveryModeSet = new Set<string>(["unfocused", "always", "off"]);
+const notificationSoundStyleSet = new Set<string>(["off", "glass", "marimba", "rhodes", "system"]);
+
+export const defaultNotificationSettings = {
+  doneMode: "unfocused" as NotificationDeliveryMode,
+  approvalEnabled: true,
+  askEnabled: true,
+  soundStyle: "glass" as NotificationSoundStyle,
+};
+
+export const notificationSettings = computed(() => {
+  const raw = settings.value.notifications;
+  const item = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const legacySystemOff = item.systemEnabled === false;
+  const doneMode = typeof item.doneMode === "string" && notificationDeliveryModeSet.has(item.doneMode)
+    ? item.doneMode as NotificationDeliveryMode
+    : (legacySystemOff ? "off" : defaultNotificationSettings.doneMode);
+  const approvalEnabled = typeof item.approvalEnabled === "boolean"
+    ? item.approvalEnabled
+    : !legacySystemOff;
+  const askEnabled = typeof item.askEnabled === "boolean"
+    ? item.askEnabled
+    : !legacySystemOff;
+  const rawStyle = item.soundEnabled === false && item.soundStyle !== "off"
+    ? "off"
+    : (typeof item.soundStyle === "string" && notificationSoundStyleSet.has(item.soundStyle)
+      ? item.soundStyle as NotificationSoundStyle
+      : defaultNotificationSettings.soundStyle);
+  return {
+    doneMode,
+    approvalEnabled,
+    askEnabled,
+    soundStyle: rawStyle,
+  };
+});
+
+export function updateNotificationSettings(patch: Partial<typeof defaultNotificationSettings>) {
+  const current = notificationSettings.value;
+  settings.value = {
+    ...settings.value,
+    notifications: {
+      ...current,
+      ...patch,
+    },
+  };
+}
+
 export const privacySettings = computed(() => {
   const raw = settings.value.privacy;
   const privacy = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -656,10 +706,26 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
         settings.value = { ...settings.value, general };
       } finally { applyingSettings = false; }
     }
+    // 模块独立窗口与主窗口各有一份设置：保存成功后通知其他窗口重新拉取（lib/moduleWindows.ts 转发）。
+    window.dispatchEvent(new Event("coda:settings-saved"));
     return true;
   });
   saveQueue = saving.then(() => {}, () => {});
   return saving;
+}
+
+// 别的窗口保存了设置：排在本页保存队列之后重新读取，整份替换且不触发自动保存。
+export function reloadSettings() {
+  const reloading = saveQueue.then(async () => {
+    if (!settingsReady || isGuest()) return;
+    const { data } = await axios.get("/api/settings/get", { headers: { "Cache-Control": "no-cache", "x-coda-workspace": "1" } });
+    if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) return;
+    applyingSettings = true;
+    try { settings.value = data.data; }
+    finally { applyingSettings = false; }
+  });
+  saveQueue = reloading.then(() => {}, () => {});
+  return reloading;
 }
 
 watch(settings, () => {

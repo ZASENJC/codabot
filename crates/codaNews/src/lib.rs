@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Coda News 前端模块包规格（与 `@coda/contracts/desktop` 的 `newsHostVersion = 1` 同步；N1 内置加载）。
 pub const newsSpec: coda_core::update::ModuleSpec<'static> = coda_core::update::ModuleSpec {
     kind: "news",
-    expectedHostVersion: 1,
+    expectedHostVersion: 2,
     jsName: "news.js",
     cssName: "news.css",
 };
@@ -656,7 +656,7 @@ pub struct NewsPulseTarget {
     pub approvalId: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requestId: Option<String>,
-    /// ACP 条目所属的供应商（`agy` / `dsh`）；其他来源为空。
+    /// ACP 条目所属的供应商（`agy` / `dsh` / `codex`）；其他来源为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
 }

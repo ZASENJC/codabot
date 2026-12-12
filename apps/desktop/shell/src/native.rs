@@ -14,9 +14,10 @@ use coda_runtime::{
     mcpServer::McpHost,
     plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
-        AutoStartStatus, BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame,
-        NativeLink, NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell,
-        UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        AutoStartStatus, BotScheduler, Control, ControlRoutes, LocalUpdateInfo, ModuleWindowInfo,
+        ModuleWindowOpen, MusicPulseFrame, NativeLink, NativeLinkConfig, RemoteClient,
+        RemoteClientConfig, SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
+        WorkbenchSource,
     },
 };
 use std::io;
@@ -560,7 +561,47 @@ impl Shell for NativeShell {
         self.scienceSource
     }
     fn setRemoteMode(&self, remote: bool) {
-        self.app.state::<window::Navigation>().set_remote(remote);
+        let navigation = self.app.state::<window::Navigation>();
+        let changed = navigation.remote() != remote;
+        navigation.set_remote(remote);
+        if changed {
+            window::closeModuleWindows(&self.app);
+        }
+    }
+    async fn openModuleWindow(&self, request: ModuleWindowOpen) -> Result<(), String> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || window::openModuleWindow(&app, &request))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    fn focusModuleWindow(&self, module: &str) -> Result<(), String> {
+        window::focusModuleWindow(&self.app, module)
+    }
+    fn closeModuleWindow(&self, module: &str) -> Result<(), String> {
+        window::closeModuleWindow(&self.app, module)
+    }
+    fn holdModuleWindowClose(&self, module: &str, hold: bool) -> Result<(), String> {
+        window::holdModuleWindowClose(&self.app, module, hold);
+        Ok(())
+    }
+    fn listModuleWindows(&self) -> Vec<ModuleWindowInfo> {
+        window::listModuleWindows(&self.app)
+    }
+    fn postWindowMessage(&self, target: &str, message: serde_json::Value) -> Result<(), String> {
+        window::postWindowMessage(&self.app, target, &message)
+    }
+    #[cfg(target_os = "macos")]
+    async fn notificationPermission(&self, request: bool) -> Result<&'static str, String> {
+        window::notify::permission(&self.app, request).await
+    }
+    #[cfg(target_os = "macos")]
+    async fn showNotification(
+        &self,
+        title: String,
+        body: Option<String>,
+        silent: bool,
+    ) -> Result<(), String> {
+        window::notify::show(&self.app, title, body, silent).await
     }
     async fn autoStartStatus(&self) -> Result<AutoStartStatus, String> {
         let spec = self.autoStartSpec.clone();

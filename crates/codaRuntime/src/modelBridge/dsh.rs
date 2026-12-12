@@ -3,6 +3,7 @@
 
 use super::{
     catalog::{self, Computed},
+    codex::Codex,
     failure::Failure,
     generate,
     inputs::DirInputs,
@@ -16,7 +17,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use coda_harness::acp::dshHost::{BoxFuture as HostFuture, DshLiveEvent, DshLiveKind, DshModelHost, DshPluginEvent, DshTicket};
+use coda_harness::{
+    acp::dshHost::{BoxFuture as HostFuture, DshLiveEvent, DshLiveKind, DshModelHost, DshPluginEvent, DshTicket},
+    codex::host::{BoxFuture as CodexHostFuture, CodexBridgeTicket, CodexCodaCatalog, CodexModelHost},
+};
 use coda_kernel::{KernelError, embedded::BoxFuture};
 use futures_util::stream;
 use parking_lot::Mutex;
@@ -159,10 +163,10 @@ pub(super) struct Dsh {
 }
 
 impl Dsh {
-    pub fn new(model: Option<ModelAuthority>) -> Arc<Self> {
+    pub fn new(model: Option<ModelAuthority>, server: Arc<Server>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             model,
-            server: Arc::new(Server::default()),
+            server,
             regs: Mutex::new(HashMap::new()),
             poller: AtomicBool::new(false),
             stop: CancellationToken::new(),
@@ -196,7 +200,12 @@ impl Dsh {
         reg.state.lock().sinks.clear();
     }
 
-    async fn register(self: &Arc<Self>, directory: String, events: Arc<dyn Fn(DshPluginEvent) + Send + Sync>) -> Result<DshTicket, String> {
+    async fn register(
+        self: &Arc<Self>,
+        directory: String,
+        events: Arc<dyn Fn(DshPluginEvent) + Send + Sync>,
+        entrances: Vec<Arc<dyn Entrance>>,
+    ) -> Result<DshTicket, String> {
         let Some(model) = &self.model else {
             return Err("本机还没有接入 Coda 账号与模型服务，无法使用 Coda 模型".to_owned());
         };
@@ -208,8 +217,7 @@ impl Dsh {
             return Err("同时运行的 dsh 进程过多".to_owned());
         }
         let computed = catalog::compute(model, &path, None).await.unwrap_or_else(Computed::unavailable);
-        let entrance: Arc<dyn Entrance> = self.clone();
-        let port = self.server.listen(vec![entrance]).await?;
+        let port = self.server.listen(entrances).await?;
         let id = Uuid::new_v4().simple().to_string();
         let bootstrap = randomToken()?;
         let imageModel = computed.imageModel.clone();
@@ -635,32 +643,43 @@ impl Entrance for Dsh {
     }
 }
 
-/// 面向 `AcpHub` 的模型桥；由 `Control` 懒创建，进程内一份。
+/// 面向 `AcpHub` / `CodexHub` 的统一模型桥；由 `Control` 懒创建，进程内一份，共用同一回环监听端口。
 pub struct ModelBridge {
     dsh: Arc<Dsh>,
+    codex: Arc<Codex>,
 }
 
 impl ModelBridge {
     pub fn new(model: Option<ModelAuthority>) -> Arc<Self> {
-        Arc::new(Self { dsh: Dsh::new(model) })
+        let server = Arc::new(Server::default());
+        Arc::new(Self {
+            dsh: Dsh::new(model.clone(), server.clone()),
+            codex: Codex::new(model, server),
+        })
+    }
+
+    fn entrances(&self) -> Vec<Arc<dyn Entrance>> {
+        vec![self.dsh.clone(), self.codex.clone()]
     }
 
     /// 停监听、吊销全部令牌并取消在途生成。
     pub fn shutdown(&self) {
         self.dsh.shutdown();
+        self.codex.shutdown();
     }
 }
 
 impl Drop for ModelBridge {
     fn drop(&mut self) {
-        self.dsh.shutdown();
+        self.shutdown();
     }
 }
 
 impl DshModelHost for ModelBridge {
     fn register(&self, directory: String, events: Arc<dyn Fn(DshPluginEvent) + Send + Sync>) -> HostFuture<'_, Result<DshTicket, String>> {
         let dsh = self.dsh.clone();
-        Box::pin(async move { dsh.register(directory, events).await })
+        let entrances = self.entrances();
+        Box::pin(async move { dsh.register(directory, events, entrances).await })
     }
     fn revoke(&self, ticketId: &str) {
         self.dsh.revoke(ticketId);
@@ -671,5 +690,20 @@ impl DshModelHost for ModelBridge {
     }
     fn refreshCatalog(&self, ticketId: &str) {
         self.dsh.refreshCatalog(ticketId);
+    }
+}
+
+impl CodexModelHost for ModelBridge {
+    fn register(&self, directory: String) -> CodexHostFuture<'_, Result<CodexBridgeTicket, String>> {
+        let codex = self.codex.clone();
+        let entrances = self.entrances();
+        Box::pin(async move { codex.register(directory, entrances).await })
+    }
+    fn revoke(&self, ticketId: &str) {
+        self.codex.revoke(ticketId);
+    }
+    fn catalog(&self, directory: String) -> CodexHostFuture<'_, CodexCodaCatalog> {
+        let codex = self.codex.clone();
+        Box::pin(async move { codex.catalog(&directory).await })
     }
 }

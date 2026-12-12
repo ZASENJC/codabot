@@ -453,7 +453,9 @@ type OutlineHeading = {
   line?: number;
 };
 
-const { toast, appMode } = useScienceHost();
+const { toast, appMode, pane } = useScienceHost();
+// 选区工具条是显示类状态：分屏时 Science 在屏上就保留（不论是否活动分区），单屏时等同于 Science 在前台。
+const pageVisible = () => pane?.isVisible() ?? (!appMode || appMode.value === "science");
 
 const props = withDefaults(defineProps<{
   directory: string;
@@ -916,7 +918,7 @@ function repositionSelectionBar() {
   selectionScrollFrame = null;
   if (!selectionBar.open) return;
   const current = editor.value;
-  if (!current || effectiveSourceMode.value || current.state.selection.empty || (appMode && appMode.value !== "science")) {
+  if (!current || effectiveSourceMode.value || current.state.selection.empty || !pageVisible()) {
     clearSelectionBar();
     return;
   }
@@ -969,12 +971,9 @@ function onGlobalFocusIn(event: FocusEvent) {
   }
 }
 
-watch(
-  () => appMode?.value,
-  next => {
-    if (next && next !== "science") clearSelectionBar();
-  },
-);
+watch(pageVisible, visible => {
+  if (!visible) clearSelectionBar();
+});
 
 watch(
   () => [props.directory, props.path, props.loading, effectiveSourceMode.value] as const,

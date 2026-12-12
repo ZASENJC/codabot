@@ -51,6 +51,32 @@ pub(crate) struct TransferInfo {
     pub started: Instant,
 }
 
+/// 保证传输进度指示在正常结束、出错、超时或 future 被取消丢弃时必定清空并通知界面。
+pub(crate) struct TransferGuard<'a>(&'a Arc<Runtime>);
+
+impl<'a> TransferGuard<'a> {
+    pub(crate) fn start(rt: &'a Arc<Runtime>, info: TransferInfo) -> Self {
+        rt.st.lock().transfer = Some(info);
+        rt.emit();
+        Self(rt)
+    }
+}
+
+impl Drop for TransferGuard<'_> {
+    fn drop(&mut self) {
+        let cleared = self.0.st.lock().transfer.take().is_some();
+        if cleared {
+            self.0.emit();
+        }
+    }
+}
+
+/// 待审条目的版本标记：只取和远端内容有关的审阅类型、基准摘要与单调时间戳，确认请求据此绑定展示过的版本。
+/// 不含本机 mtime / 大小：本机编辑器保存、格式化或切分支碰到文件时后台检测会改写它们，带上就会让已展示的卡片永远确认不了。
+pub(crate) fn reviewVersion(row: &super::db::FileRow) -> String {
+    format!("{}:{}:{}", row.reviewKind.as_deref().unwrap_or(""), row.baseSha.as_deref().unwrap_or(""), row.reviewAt.unwrap_or(0))
+}
+
 pub(crate) struct RtState {
     pub state: SyncState,
     pub pause: Option<SyncPause>,
@@ -259,12 +285,16 @@ impl Runtime {
         let items = self.db.reviews().unwrap_or_default();
         let list = items
             .into_iter()
-            .map(|r| SyncReviewItem {
-                relPath: r.relPath,
-                category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
-                kind: changeKind(r.reviewKind.as_deref()),
-                at: r.reviewAt.unwrap_or(0),
-                committed: None,
+            .map(|r| {
+                let version = reviewVersion(&r);
+                SyncReviewItem {
+                    relPath: r.relPath,
+                    category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
+                    kind: changeKind(r.reviewKind.as_deref()),
+                    at: r.reviewAt.unwrap_or(0),
+                    version,
+                    committed: None,
+                }
             })
             .collect();
         *self.reviews.lock() = list;

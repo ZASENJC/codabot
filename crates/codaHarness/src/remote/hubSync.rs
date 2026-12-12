@@ -3,7 +3,7 @@
 
 use super::sync::{conflictOrigin, handoff, history, preflight, resolve, worktree, worktreeProject};
 use super::syncApi::{
-    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
+    SyncApproveRequest, SyncApproveResult, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
     SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
     SyncTrashBatch, SyncWorktreeDismissRequest, SyncWorktreeList, SyncWorktreeSwitchRequest, SyncWorktreeSwitchResult, SyncArchiveRequest, SyncArchiveResult,
     SyncWorktreeProjectRequest, SyncWorktreeProjectResult, SyncWorktreeProjectSource,
@@ -55,7 +55,16 @@ impl RemoteHub {
         if self.connections.epoch(&rt.binding().hostId).is_none() {
             return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
         }
-        handoff::handoff(&self.arcSelf()?, &rt, request).await
+        handoff::handoff(&self.arcSelf()?, &rt, request, None).await
+    }
+
+    /// 工具推回入口：在同步屏障内核对主人批准的完整待推回清单与内容指纹。
+    pub async fn handoffApproved(&self, bindingId: &str, request: SyncHandoffRequest, approved: handoff::ApprovedPush) -> Result<SyncHandoffResult, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        if self.connections.epoch(&rt.binding().hostId).is_none() {
+            return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
+        }
+        handoff::handoff(&self.arcSelf()?, &rt, request, Some(approved)).await
     }
 
     pub async fn resolvePause(&self, bindingId: &str, request: SyncResolvePauseRequest) -> Result<SyncStatus, RemoteError> {
@@ -70,10 +79,9 @@ impl RemoteHub {
         Ok(rt.snapshot())
     }
 
-    pub async fn approveReview(&self, bindingId: &str, request: SyncApproveRequest) -> Result<SyncStatus, RemoteError> {
+    pub async fn approveReview(&self, bindingId: &str, request: SyncApproveRequest) -> Result<SyncApproveResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
-        resolve::approve(&rt, request)?;
-        Ok(rt.snapshot())
+        resolve::approve(&rt, request).await
     }
 
     pub async fn restoreTrash(&self, bindingId: &str, request: SyncRestoreRequest) -> Result<SyncRestoreResult, RemoteError> {

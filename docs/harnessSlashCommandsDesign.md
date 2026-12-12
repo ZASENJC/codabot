@@ -4,7 +4,7 @@
 
 ## 分工
 
-- 独立 CLI 在 NoHumanCode 实现终端输入、会话恢复与分叉、只读审查、规划模式、管道输入和诊断。交互语法与权限边界见 [CLI 使用说明](https://github.com/Waitforw1nd/NoHumanCode/blob/075ee6b27039c705df691c5f8ee647f0f7526435/README.md)。
+- 独立 CLI 在 codacli 仓库实现终端输入、会话恢复与分叉、只读审查、规划模式、管道输入和诊断。交互语法与权限边界见 [CLI 使用说明](https://github.com/Waitforw1nd/codacli/blob/075ee6b27039c705df691c5f8ee647f0f7526435/README.md)。
 - 桌面 Harness 提供面板动作，内置会话经宿主的可选接口取得这些动作。技能选择沿用原有的 `/skill:<名称>` 草稿格式。动作清单与实现入口见 [Harness 模块说明](../packages/harness/readme.md)。
 - 外部 ACP 会话采用内核经 ACP 下发的命令和参数提示（目前只有 Antigravity 通告命令，DeepSeek Harness 不通告）；远程 TUI 会话的斜杠命令原样发给远端 CLI。桌面动作与内核命令同名时保留两个选项，标明来源，先展示与输入完全匹配的名称。
 

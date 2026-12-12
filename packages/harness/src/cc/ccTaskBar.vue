@@ -938,7 +938,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  max-height: min(46vh, 316px);
+  max-height: min(46cqh, 316px);
   overflow: hidden;
   padding: var(--uiSpace8);
   border-radius: var(--uiRadiusMd);

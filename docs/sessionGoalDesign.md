@@ -27,7 +27,7 @@
 
 | 编号 | 议题 | 决定 | 落实章节 |
 | --- | --- | --- | --- |
-| `G-D1` | 内核零侵入 | 全部在本仓库 Rust 宿主与前端实现，不改 `codacli`（`NoHumanCode`）内核与 C3 线协议；每轮复用现有 `Driver`、`codaKernel::EmbeddedEngine`、`autoCompact`、`Steering` 与 `TurnApproval`，在 `Execution::run` 内编排多轮 | §2、§4.1 |
+| `G-D1` | 内核零侵入 | 全部在本仓库 Rust 宿主与前端实现，不改 `codacli` 内核与 C3 线协议；每轮复用现有 `Driver`、`codaKernel::EmbeddedEngine`、`autoCompact`、`Steering` 与 `TurnApproval`，在 `Execution::run` 内编排多轮 | §2、§4.1 |
 | `G-D2` | 建目标只经主人界面 | 不提供模型可调用的建目标工具。主人在输入框打开「设为目标」并在确认弹窗中确认后发送，请求体携带 `goal: {action: "start"}`，宿主以本条消息正文为目标描述（`objective`）建立目标。任何权限模式都不能免去这一步 | §3.1、§5.1 |
 | `G-D3` | 续跑只由显式触发拉起 | 只有带 `goal.action = "start"` 或 `"resume"` 的请求会进入续跑循环；不带 `goal` 的普通消息、`resendFrom` 重发、例行任务、转达一律只跑 1 轮。磁盘上读到的未终结目标在没有显式触发时一律视为暂停 | §3.3、§4.1 |
 | `G-D4` | 模型工具面最小化 | 只新增一个宿主工具 `updateGoal`，`action` 仅 `complete` / `blocked`，只在续跑模式的回合内可见；不提供 `createGoal`、`getGoal`，目标当前内容经运行时上下文与续跑提示给出 | §3.2、§5.3 |

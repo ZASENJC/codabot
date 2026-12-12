@@ -8,7 +8,7 @@
 //! 行通道 64 行，单行 ≤ 约 64 KiB（输出按 48 KiB 原始字节分块）。冲刷任务手中还会持有一批同量级数据。
 
 use super::RemoteError;
-use super::api::Event;
+use super::api::{Event, Subscribe};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as base64Std;
 use bytes::Bytes;
@@ -46,6 +46,7 @@ struct Subscription {
 struct StreamInner {
     closed: bool,
     sync: bool,
+    lastSubSeq: u64,
     control: VecDeque<Bytes>,
     subs: HashMap<String, Subscription>,
     /// 订阅了中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立。
@@ -189,13 +190,6 @@ impl StreamRegistry {
         }
     }
 
-    /// 用 `ids` 替换该流的中栏会话订阅集。
-    pub(crate) fn setConversation(&self, streamId: &str, ids: &[String]) -> Result<(), RemoteError> {
-        let shared = self.get(streamId)?;
-        shared.inner.lock().conv = ids.iter().cloned().collect();
-        Ok(())
-    }
-
     /// 是否还有流订阅着该终端的中栏会话（跟读任务据此决定是否继续）。
     pub(crate) fn wantsConversation(&self, terminalId: &str) -> bool {
         self.streams.read().values().any(|s| {
@@ -250,20 +244,44 @@ impl StreamRegistry {
             .ok_or_else(|| RemoteError::notFound("STREAM_NOT_FOUND", "事件流不存在或已关闭"))
     }
 
-    /// 用 `ids` 替换该流的终端订阅集，返回新增的终端（等待其快照）；被移除的终端丢弃缓冲。
-    pub(crate) fn setTerminals(&self, streamId: &str, ids: &[String], sync: bool) -> Result<Vec<String>, RemoteError> {
+    /// 原子替换该流的终端画面订阅、中栏会话订阅与同步开关，按单调 `seq` 丢弃乱序旧请求；
+    /// 返回需要补发 `term.snapshot` 的终端（新订阅或命中 `resync` 的已订阅终端）。
+    pub(crate) fn applySubscribe(&self, streamId: &str, request: &Subscribe) -> Result<Option<Vec<String>>, RemoteError> {
         let shared = self.get(streamId)?;
         let mut inner = shared.inner.lock();
-        inner.sync = sync;
-        inner.subs.retain(|id, _| ids.contains(id));
-        let mut added = Vec::new();
-        for id in ids {
-            if !inner.subs.contains_key(id) {
-                inner.subs.insert(id.clone(), Subscription::default());
-                added.push(id.clone());
+        if let Some(seq) = request.seq {
+            if seq == 0 || seq <= inner.lastSubSeq {
+                return Ok(None);
+            }
+            inner.lastSubSeq = seq;
+        }
+        inner.sync = request.sync;
+        inner.conv = request.conversation.iter().cloned().collect();
+        let wanted: HashSet<&str> = request.terminals.iter().map(String::as_str).collect();
+        let resync: HashSet<&str> = request.resync.iter().map(String::as_str).collect();
+        inner.subs.retain(|id, _| wanted.contains(id.as_str()));
+        let mut needSnapshot = Vec::new();
+        let mut seen = HashSet::new();
+        for id in &request.terminals {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            match inner.subs.get_mut(id) {
+                Some(sub) => {
+                    if resync.contains(id.as_str()) {
+                        sub.live = false;
+                        sub.out.clear();
+                        sub.snapshot = None;
+                        needSnapshot.push(id.clone());
+                    }
+                }
+                None => {
+                    inner.subs.insert(id.clone(), Subscription::default());
+                    needSnapshot.push(id.clone());
+                }
             }
         }
-        Ok(added)
+        Ok(Some(needSnapshot))
     }
 
     /// 送出快照并使该订阅进入实时状态；调用方须在持有终端状态锁时调用，保证快照与后续输出无缺口。

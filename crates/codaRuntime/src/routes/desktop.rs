@@ -1,9 +1,9 @@
-//! N4-C：外壳交互（窗口、剪贴板、开发者工具、音乐律动、协议链接、页面就绪、文件与目录对话框）。
+//! N4-C：外壳交互（窗口、剪贴板、开发者工具、音乐律动、协议链接、页面就绪、文件与目录对话框、系统通知）。
 //! 全部能力经 `Shell` trait 直接调用桌面外壳，不经 Bun。
 use super::{
-    Caller, Control, Fail, Out, StoreError,
+    Caller, Control, Fail, ModuleWindowOpen, Out, StoreError, WindowBounds,
     files::fsPath,
-    guard, invalidField, queryMap, settings, text,
+    guard, invalidField, isModuleWindowId, queryMap, settings, text,
 };
 use crate::turn::TurnError;
 use axum::{
@@ -34,6 +34,13 @@ const maxSaveFileBytes: usize = 100 * 1024 * 1024;
 const maxClipboardFileBytes: u64 = 100 * 1024 * 1024;
 const maxClipboardTextBytes: usize = 3 * 1024 * 1024;
 const saveTokenTtl: Duration = Duration::from_secs(5 * 60);
+const maxWindowMessageBytes: usize = 1024 * 1024;
+const maxWindowRouteChars: usize = 2048;
+const maxWindowTitleChars: usize = 128;
+const maxNotificationTitleChars: usize = 200;
+const maxNotificationBodyChars: usize = 1000;
+/// 窗口坐标与尺寸的合理上限（逻辑像素），挡住页面传来的离谱数值。
+const maxWindowCoordinate: f64 = 1_000_000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
@@ -42,6 +49,8 @@ pub(super) enum Op {
     ClipboardWrite,
     DevTools,
     MusicPulse,
+    NotificationPermission,
+    NotificationShow,
     OpenUrl,
     Ready,
     SaveFile,
@@ -49,6 +58,11 @@ pub(super) enum Op {
     SelectSaveFile,
     StartupGet,
     StartupSet,
+    WindowClose,
+    WindowFocus,
+    WindowList,
+    WindowOpen,
+    WindowPost,
     WorkspaceSelectDirectory,
 }
 
@@ -62,6 +76,8 @@ impl Op {
             "/api/desktop/clipboard/write" if post => Self::ClipboardWrite,
             "/api/desktop/devtools" if post => Self::DevTools,
             "/api/desktop/musicpulse" if get => Self::MusicPulse,
+            "/api/desktop/notification/permission" if post => Self::NotificationPermission,
+            "/api/desktop/notification/show" if post => Self::NotificationShow,
             "/api/desktop/openurl" if post => Self::OpenUrl,
             "/api/desktop/ready" if post => Self::Ready,
             "/api/desktop/savefile" if post => Self::SaveFile,
@@ -69,6 +85,11 @@ impl Op {
             "/api/desktop/selectsavefile" if post => Self::SelectSaveFile,
             "/api/desktop/startup" if get => Self::StartupGet,
             "/api/desktop/startup" if post => Self::StartupSet,
+            "/api/desktop/window/close" if post => Self::WindowClose,
+            "/api/desktop/window/focus" if post => Self::WindowFocus,
+            "/api/desktop/window/list" if get => Self::WindowList,
+            "/api/desktop/window/open" if post => Self::WindowOpen,
+            "/api/desktop/window/post" if post => Self::WindowPost,
             "/api/workspaces/selectdirectory" if post => Self::WorkspaceSelectDirectory,
             _ => return None,
         })
@@ -77,7 +98,11 @@ impl Op {
     pub(super) fn noStore(self) -> bool {
         matches!(
             self,
-            Self::StartupGet | Self::StartupSet | Self::WorkspaceSelectDirectory
+            Self::NotificationPermission
+                | Self::StartupGet
+                | Self::StartupSet
+                | Self::WindowList
+                | Self::WorkspaceSelectDirectory
         )
     }
 }
@@ -515,6 +540,68 @@ fn startupShellError(status: StatusCode, fallback: &str, msg: String) -> Fail {
     TurnError::new(status, text).into()
 }
 
+/// 模块独立窗口 ID（`work` / `harness` / `science` / `news`）；`allowMain` 时另接受 `"main"`。
+fn windowTarget<'a>(input: &'a Map<String, Value>, key: &str, allowMain: bool) -> Result<&'a str, Fail> {
+    match input.get(key).and_then(Value::as_str) {
+        Some(id) if isModuleWindowId(id) || (allowMain && id == "main") => Ok(id),
+        _ => Err(invalidField(key)),
+    }
+}
+
+/// 窗口路由：以 `/` 开头、不超过 2048 个字符、不含控制字符。
+fn validWindowRoute(route: &str) -> bool {
+    route.starts_with('/')
+        && route.chars().count() <= maxWindowRouteChars
+        && !hasExtendedControlChars(route)
+}
+
+fn windowBounds(value: Option<&Value>) -> Result<Option<WindowBounds>, Fail> {
+    let raw = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(raw) => raw,
+    };
+    let fields = raw.as_object().ok_or_else(|| invalidField("bounds"))?;
+    super::strictObject(fields, &["x", "y", "width", "height"]).map_err(|_| invalidField("bounds"))?;
+    let bounds: WindowBounds =
+        serde_json::from_value(raw.clone()).map_err(|_| invalidField("bounds"))?;
+    let inRange = |v: f64| v.is_finite() && v.abs() <= maxWindowCoordinate;
+    let valid = inRange(bounds.x)
+        && inRange(bounds.y)
+        && inRange(bounds.width)
+        && inRange(bounds.height)
+        && bounds.width > 0.0
+        && bounds.height > 0.0;
+    valid.then_some(Some(bounds)).ok_or_else(|| invalidField("bounds"))
+}
+
+fn parseModuleWindowOpen(input: &Map<String, Value>) -> Result<ModuleWindowOpen, Fail> {
+    super::strictObject(input, &["module", "title", "route", "bounds"])?;
+    let module = windowTarget(input, "module", false)?.to_owned();
+    let title = match input.get("title").and_then(Value::as_str) {
+        Some(title)
+            if title.chars().count() <= maxWindowTitleChars && !hasExtendedControlChars(title) =>
+        {
+            title.to_owned()
+        }
+        _ => return Err(invalidField("title")),
+    };
+    let route = match input.get("route").and_then(Value::as_str) {
+        Some(route) if validWindowRoute(route) => route.to_owned(),
+        _ => return Err(invalidField("route")),
+    };
+    let bounds = windowBounds(input.get("bounds"))?;
+    Ok(ModuleWindowOpen {
+        module,
+        title,
+        route,
+        bounds,
+    })
+}
+
+fn windowShellError(msg: String) -> Fail {
+    TurnError::new(StatusCode::CONFLICT, msg).into()
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -752,7 +839,7 @@ pub(super) async fn handle(
         _ => {}
     }
 
-    // 其余全部是 POST /api/desktop/*：沿用 desktopRequest 守卫。
+    // 其余是 POST /api/desktop/* 与 GET /api/desktop/window/list：沿用 desktopRequest 守卫。
     guard::desktopPost(caller)?;
 
     match op {
@@ -957,6 +1044,102 @@ pub(super) async fn handle(
             }
             let token = control.saveDialog.issueToken(path);
             Ok(Out::Data(json!({ "token": token })))
+        }
+        Op::WindowOpen => {
+            let input = super::input(parts, body).await?;
+            let request = parseModuleWindowOpen(&input)?;
+            control
+                .shell
+                .openModuleWindow(request)
+                .await
+                .map_err(windowShellError)?;
+            Ok(Out::Data(Value::Null))
+        }
+        Op::WindowFocus => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["module"])?;
+            let module = windowTarget(&input, "module", true)?;
+            control
+                .shell
+                .focusModuleWindow(module)
+                .map_err(windowShellError)?;
+            Ok(Out::Data(Value::Null))
+        }
+        Op::WindowClose => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["module", "hold"])?;
+            let module = windowTarget(&input, "module", false)?;
+            // `hold`：页面接手 / 放弃关闭请求（true 时走离开流程期间重复点关闭不再强制关窗，false 时清除），不关闭窗口。
+            match input.get("hold") {
+                None => control.shell.closeModuleWindow(module),
+                Some(Value::Bool(hold)) => control.shell.holdModuleWindowClose(module, *hold),
+                Some(_) => return Err(invalidField("hold")),
+            }
+            .map_err(windowShellError)?;
+            Ok(Out::Data(Value::Null))
+        }
+        Op::NotificationPermission => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["request"])?;
+            let request = match input.get("request") {
+                None => false,
+                Some(Value::Bool(request)) => *request,
+                Some(_) => return Err(invalidField("request")),
+            };
+            let permission = control
+                .shell
+                .notificationPermission(request)
+                .await
+                .unwrap_or("unsupported");
+            Ok(Out::Data(json!({ "permission": permission })))
+        }
+        Op::NotificationShow => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["title", "body", "silent"])?;
+            let title = match input.get("title").and_then(Value::as_str).map(str::trim) {
+                Some(title)
+                    if !title.is_empty() && title.chars().count() <= maxNotificationTitleChars =>
+                {
+                    title.to_owned()
+                }
+                _ => return Err(invalidField("title")),
+            };
+            let body = match input.get("body") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(body)) if body.chars().count() <= maxNotificationBodyChars => {
+                    Some(body.trim().to_owned()).filter(|body| !body.is_empty())
+                }
+                Some(_) => return Err(invalidField("body")),
+            };
+            let silent = match input.get("silent") {
+                None => true,
+                Some(Value::Bool(silent)) => *silent,
+                Some(_) => return Err(invalidField("silent")),
+            };
+            control
+                .shell
+                .showNotification(title, body, silent)
+                .await
+                .map_err(|msg| TurnError::new(StatusCode::CONFLICT, msg))?;
+            Ok(Out::Data(Value::Null))
+        }
+        Op::WindowList => Ok(Out::Data(
+            json!({ "windows": control.shell.listModuleWindows() }),
+        )),
+        Op::WindowPost => {
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["target", "message"])?;
+            let target = windowTarget(&input, "target", true)?;
+            let message = input.get("message").ok_or_else(|| invalidField("message"))?;
+            let encodedLen = serde_json::to_vec(message).map_or(usize::MAX, |bytes| bytes.len());
+            if encodedLen > maxWindowMessageBytes {
+                return Err(TurnError::new(StatusCode::PAYLOAD_TOO_LARGE, "窗口消息过大").into());
+            }
+            control
+                .shell
+                .postWindowMessage(target, message.clone())
+                .map_err(windowShellError)?;
+            Ok(Out::Data(Value::Null))
         }
         Op::MusicPulse
         | Op::StartupGet

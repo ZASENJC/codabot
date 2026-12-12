@@ -6,30 +6,50 @@
       :key="entry.id"
       type="button"
       class="entryButton"
-      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id }"
+      :class="{ active: appMode === entry.id, loading: loadingMode === entry.id, onPane: isSplit && paneModules.includes(entry.id), inWindow: windowModules.includes(entry.id as WindowModule) }"
       :aria-current="appMode === entry.id ? 'page' : undefined"
       :aria-busy="loadingMode === entry.id ? 'true' : undefined"
       :aria-label="entryAriaLabel(entry.id, entry.label)"
-      @click="switchTo(entry.id, $event.currentTarget as HTMLElement)">
+      aria-haspopup="menu"
+      @pointerdown="beginModuleDrag($event, entry.id, 'rail')"
+      @click="!consumeDragClick() && switchTo(entry.id, $event.currentTarget as HTMLElement)"
+      @contextmenu.prevent="openEntryMenu(entry.id, $event.currentTarget as HTMLElement)">
       <spinnerIcon v-if="loadingMode === entry.id" :size="18" />
       <botAvatar v-else-if="entry.id === 'bot'" neutral :size="20" />
       <workMark v-else-if="entry.id === 'work'" :size="20" />
       <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
       <scienceMark v-else-if="entry.id === 'science'" :size="20" />
       <newsMark v-else :size="20" />
+      <span v-if="windowModules.includes(entry.id as WindowModule)" class="windowDot" aria-hidden="true" />
       <span class="entryTooltip" aria-hidden="true">
         <span class="entryTooltipLabel">{{ loadingMode === entry.id ? `正在加载 ${entry.label}…` : entry.label }}</span>
         <kbd v-if="loadingMode !== entry.id && entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
       </span>
     </button>
+    <!-- 入口右键菜单（键盘菜单键 / Shift+F10 同样打开）：分屏、关闭分区与退出分屏（docs/moduleSplitDesign.md §2.1）。 -->
+    <dropdownMenu ref="entryMenu" trigger="contextmenu" virtualTriggering :virtualRef="entryMenuAnchor" placement="right-start" :menuLabel="entryMenuLabel" @command="runEntryCommand">
+      <template #dropdown>
+        <dropdownItem v-for="item in entryMenuItems" :key="item.command" :command="item.command" :icon="item.icon" :disabled="item.disabled" :divided="item.divided">
+          {{ item.label }}
+        </dropdownItem>
+      </template>
+    </dropdownMenu>
   </nav>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
+import { IconAppWindow, IconArrowBackUp, IconLayoutBottombar, IconLayoutSidebarRight, IconSquare, IconX } from "@tabler/icons-vue";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
-import { enterMode, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
+import { closePane, enterMode, exitSplit, loadingMode, modeLabel, onCoda } from "@/lib/modeRoute";
+import { isSplit, maxPanes, paneCount, paneModules, railInset, splitLayout } from "@/lib/moduleLayout";
+import { splitWith } from "@/lib/moduleSplit";
+import { beginModuleDrag, consumeDragClick } from "@/lib/moduleDrag";
+import { moduleWindowsSupported, openInWindow, recallToMain } from "@/lib/moduleWindows";
+import { windowModules, type WindowModule } from "@/lib/windowHandoff";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -67,6 +87,8 @@ function entryHint(id: AppMode) {
 function entryAriaLabel(id: AppMode, label: string) {
   if (loadingMode.value === id) return `正在加载 ${label}…`;
   if (appMode.value === id) return `${label}（当前）`;
+  if (isSplit.value && paneModules.value.includes(id)) return `切换到 ${label}（在分区中）`;
+  if (windowModules.value.includes(id as WindowModule)) return `切换到 ${label}（在独立窗口中）`;
   const hint = entryHint(id);
   return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
 }
@@ -102,6 +124,67 @@ function toggle() {
   void switchTo(target, targetButton ?? navElement.value);
 }
 
+// 入口右键菜单：不在屏上的模块可向右 / 向下分屏；在分区里的模块可关闭其分区；分屏时都可退出分屏（只留当前活动分区）；
+// Coda 以外的模块可在新窗口打开，已在独立窗口的可收回到主窗口（docs/moduleSplitDesign.md §2.1、§2.6）。
+type EntryCommand = "splitRight" | "splitDown" | "closePane" | "exitSplit" | "openWindow" | "recall";
+type EntryMenuItem = { command: EntryCommand; label: string; icon: Component; disabled?: boolean; divided?: boolean };
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
+const entryMenu = ref<DropdownMenuHandle>();
+const entryMenuAnchor = shallowRef<{ getBoundingClientRect: () => DOMRect }>({ getBoundingClientRect: () => new DOMRect() });
+const menuEntry = ref<AppMode>();
+const entryMenuLabel = computed(() => (menuEntry.value ? modeLabel(menuEntry.value) : undefined));
+
+function entryMenuItemsFor(id: AppMode | undefined): EntryMenuItem[] {
+  if (!id) return [];
+  const items: EntryMenuItem[] = [];
+  if (id !== "bot" && windowModules.value.includes(id)) {
+    return [{ command: "recall", label: "收回到主窗口", icon: IconArrowBackUp }];
+  }
+  const onScreen = id === appMode.value || (isSplit.value && paneModules.value.includes(id));
+  if (!onScreen) {
+    const full = paneCount(splitLayout.value) >= maxPanes;
+    const busy = Boolean(loadingMode.value);
+    items.push(
+      { command: "splitRight", label: "向右分屏", icon: IconLayoutSidebarRight, disabled: full || busy },
+      { command: "splitDown", label: "向下分屏", icon: IconLayoutBottombar, disabled: full || busy },
+    );
+  } else if (isSplit.value) {
+    items.push({ command: "closePane", label: "关闭此分区", icon: IconX });
+  }
+  if (id !== "bot" && moduleWindowsSupported) {
+    items.push({ command: "openWindow", label: "在新窗口打开", icon: IconAppWindow, disabled: Boolean(loadingMode.value), divided: items.length > 0 });
+  }
+  if (isSplit.value) items.push({ command: "exitSplit", label: "退出分屏", icon: IconSquare, divided: items.length > 0 });
+  return items;
+}
+const entryMenuItems = computed(() => entryMenuItemsFor(menuEntry.value));
+
+function openEntryMenu(id: AppMode, button: HTMLElement) {
+  if (!entryMenuItemsFor(id).length) return;
+  menuEntry.value = id;
+  const rect = button.getBoundingClientRect();
+  entryMenu.value?.handleClose();
+  entryMenuAnchor.value = { getBoundingClientRect: () => rect };
+  void nextTick(() => entryMenu.value?.handleOpen());
+}
+
+async function runEntryCommand(command: EntryCommand) {
+  const id = menuEntry.value;
+  if (!id) return;
+  try {
+    if (command === "splitRight") await splitWith(id, "right");
+    else if (command === "splitDown") await splitWith(id, "bottom");
+    else if (command === "closePane") await closePane(id);
+    else if (command === "openWindow") { if (id !== "bot") await openInWindow(id); }
+    else if (command === "recall") { if (id !== "bot" && await recallToMain(id)) await enterMode(id); }
+    else await exitSplit();
+  } catch (error) {
+    if (!isNavigationFailure(error, NavigationFailureType.cancelled) && !isNavigationFailure(error, NavigationFailureType.aborted)) {
+      toast.error(error instanceof Error && error.message.trim() ? error.message.trim() : "分屏操作未完成，请重试");
+    }
+  }
+}
+
 let unmounted = false;
 function syncRailVariables() {
   if (unmounted) return;
@@ -109,10 +192,13 @@ function syncRailVariables() {
   rootStyle.setProperty("--modeSwitchWidth", "44px");
   if (!hasAvailableModules.value) {
     rootStyle.setProperty("--modeSwitchRailOffset", "0px");
+    railInset.value = 0;
     return;
   }
   const rect = navElement.value?.getBoundingClientRect();
   const width = rect && rect.width > 0 ? Math.ceil(rect.width) : 44;
+  // 分屏时导航轨单独占的左侧列：导航轨右缘 + 12（同 --modeSwitchRailOffset）。
+  railInset.value = rect && rect.width > 0 ? Math.ceil(rect.right) + 12 : 0;
   rootStyle.setProperty(
     "--modeSwitchRailOffset",
     `calc(max(var(--uiSpace16), env(safe-area-inset-left)) + ${width}px + var(--uiSpace12))`,
@@ -144,6 +230,7 @@ switchEntryCommands.forEach((command, index) => useMenuCommand(command, () => {
 onBeforeUnmount(() => {
   unmounted = true;
   resizeObserver?.disconnect();
+  railInset.value = 0;
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });
@@ -221,6 +308,11 @@ useMenuCommand("new", () => {
       background: var(--uiFillSubtle);
     }
 
+    // 分屏时在其他分区里的模块：比普通入口略亮，与当前活动分区的高亮胶囊区分。
+    &.onPane:not(.active) {
+      color: var(--uiTextPrimary);
+    }
+
     &.loading {
       background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
@@ -272,6 +364,24 @@ useMenuCommand("new", () => {
       line-height: var(--uiLineCaption);
     }
   }
+}
+
+// 拖动入口时（指针捕获让被拖的入口一直处于 :hover）不显示提示胶囊，免得它挂在导航轨旁边。
+// 祖先选择器直接写：scoped 只给最后一段加属性；写成 :global(html.x) .y 时 Vue 会丢掉后半段，规则落到整个 html 上。
+html.moduleDragging .modeSwitch .entryButton .entryTooltip {
+  opacity: 0;
+}
+
+// 模块在独立窗口中：入口右下角一个小点（品牌色），点入口把那个窗口带到前台。
+.modeSwitch .entryButton .windowDot {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrand);
+  pointer-events: none;
 }
 
 @media (max-width: 640px), (hover: none) and (pointer: coarse) {

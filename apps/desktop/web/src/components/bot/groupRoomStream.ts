@@ -3,7 +3,8 @@ import type { AgentQuestion, AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage, GroupMessageReplyTo } from "@/components/agent/types";
 import { clientId } from "@/lib/projectLease";
 import { isRemoteConnection } from "@/lib/platform";
-import { botRequest, setLiveBotActivity } from "./botState";
+import { notifyAttention } from "@/lib/notifications";
+import { botRequest, markGroupDoneNotified, setLiveBotActivity, trackLiveGroupRoom } from "./botState";
 
 export type GroupMemberPhase =
   | "idle"
@@ -325,6 +326,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         const memberFile = String(event.memberFile ?? "");
         const m = members.value.find(x => x.memberFile === memberFile);
         if (m && (!event.runId || m.runId === event.runId)) {
+          const wasBusy = m.phase === "streaming" || m.phase === "runningTool" || m.phase === "thinking";
           m.phase = m.queueLen > 0 ? "queued" : "idle";
           m.streamText = "";
           m.stepDraftText = "";
@@ -332,6 +334,14 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
           m.runId = undefined;
           m.segmentId = undefined;
           syncDockActivity();
+          if (wasBusy && !members.value.some(x => x.phase === "streaming" || x.phase === "runningTool" || x.phase === "thinking")) {
+            markGroupDoneNotified(groupFile());
+            notifyAttention({
+              kind: "done",
+              title: `${m.name} 已完成回复`,
+              dedupeKey: `groupDone:${groupFile()}:${String(event.runId ?? m.memberFile)}`,
+            });
+          }
         }
         break;
       }
@@ -376,7 +386,15 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         };
         const idx = pendingCards.value.findIndex(c => c.callId === callId);
         if (idx >= 0) pendingCards.value.splice(idx, 1, card);
-        else pendingCards.value.push(card);
+        else {
+          pendingCards.value.push(card);
+          notifyAttention({
+            kind: event.permission ? "approval" : "ask",
+            title: event.permission ? `${card.memberName} 请求授权` : `${card.memberName} 向你提问`,
+            body: card.question.question || card.question.title,
+            dedupeKey: `q:${callId}`,
+          });
+        }
         break;
       }
       case "questionSettled": {
@@ -438,6 +456,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
     // 以后由服务端在 roomSync 里下发删除记录，再改回按 latestSeq 增量追平。
     const url = `/api/bot/group/events?file=${encodeURIComponent(groupFile())}&sinceSeq=0`;
     let retry = true;
+    let trackedRoom: string | undefined;
     try {
       const response = await fetch(url, {
         headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() },
@@ -455,6 +474,9 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
         throw new Error(`HTTP ${response.status}`);
       }
       connected.value = true;
+      // 只在房间流连着时由它发群聊完成提醒；断开、重连或被拒期间交回 loadBots 按群卡补发。
+      trackedRoom = groupFile();
+      trackLiveGroupRoom(trackedRoom, true);
       streamError.value = null;
       reconnectDelayMs = reconnectBaseMs;
       const reader = response.body.getReader();
@@ -480,6 +502,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
       // 服务端错误或网络中断：按退避自动重连，重连时整量同步。
     } finally {
       connected.value = false;
+      if (trackedRoom) trackLiveGroupRoom(trackedRoom, false);
       if (retry && !disposed && streamController === controller) {
         reconnectTimer = setTimeout(() => { void connect(); }, reconnectDelayMs);
         reconnectDelayMs = Math.min(reconnectMaxMs, reconnectDelayMs * 2);

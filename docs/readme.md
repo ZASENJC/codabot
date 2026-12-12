@@ -20,6 +20,7 @@
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
+- [Coda Harness Linux 端测试规范](./harnessLinuxTestSpec.md)与[空白执行记录表](./harnessLinuxTestRecord.md)：桌面安装、本机与远程内核、性能对照和缺陷复测。
 - [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体的模块划分、共享运行时、模块切换与权限边界。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：内核、插件接入、工具调用审查时序与数据边界。
 - [上下文压缩与记忆系统](./memoryAndContext.md)：上下文压缩、长期记忆与向量混合检索现状。
@@ -36,12 +37,15 @@
 - [Coda for Science](./scienceDesign.md)：双安装形态、嵌入 Coda Bot、论文工作区、学术信源、多模型圆桌与绘图留痕。
 - [Coda for Work 协作空间](./workWorkspaceDesign.md)、[协作空间工具包](./workWorkspaceToolkitDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：离线本地与自建 `apps/workspace` 双形态、协作空间原生工具及三个 MCP 出口。
 - [Coda 通用原生文档引擎总纲](./codaDocsDesign.md)（附 [D0a–D0c 底座与读取修复](./codaDocsCoreDesign.md)、[D1 / D4 PDF](./codaDocsPdfDesign.md)、[D2 Word](./codaDocsWordDesign.md)、[D3 Excel](./codaDocsExcelDesign.md)、[D5 PPT](./codaDocsPptDesign.md)）：纯 Rust + 许可白名单依赖的 Word / Excel / PDF / PPT 读取、查看、编辑与生成底层模块（`crates/codaDocs`）及共享前端包 `@coda/doc-editors`，能力归 Coda for Work 并服务全仓各模块；v1 只交付桌面三端（立项设计定稿，D0a–D5 未开工）。
+- [模块分屏与独立窗口](./moduleSplitDesign.md)：从左侧一级入口导航轨把模块拖到页面里左右 / 上下分屏（分区尺寸可调），或拖出窗口单独显示；仅桌面 Coda Bot（MS0–MS3 已在立项分支实现，未合入 `dev`）。
 - [Coda Harness 远程 VPS 侧边栏](./harnessRemoteDesign.md)：真实 TUI 操控、文件与端口、工作树镜像同步。
 - [Coda Harness 远程工具包开放](./harnessRemoteToolkitDesign.md)：侧栏 VPS 能力做成工具，开放给 codacli、ACP 内核与对外 MCP。
 - [Coda Harness 远程联调](./harnessRemoteLinkDesign.md)：远端 Agent 读写本机同步工作区、请求本机命令。
 - [Coda Harness 远程终端会话视图](./harnessTermViewDesign.md)：中栏以对话形式查看并操作远程终端里的原生 TUI 会话。
-- [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机内核。
+- [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机 ACP 内核。
+- [Coda Harness 本机 Codex CLI 与会话性能优化](./harnessCodexDesign.md)：原生与 Coda 模型通道、会话恢复、Claude Code 与 Antigravity 性能优化和跨平台验收。
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：技能与面板动作搜索、ACP 命令来源与键盘交互。
+- [Coda Harness 问题修复计划](./harnessFixPlan.md)：五路只读审查汇总的 6 个工作流 48 条修复与执行规则。
 - [受控浏览器安全与能力加固](./browserUseDesign.md)：网页污点、外传闸门、敏感输入交还主人与远程接管面板。
 - [Coda Bot 分层记忆与周期整理](./tieredMemoryDesign.md)：高低熵分层、周期整理、遗忘与旁路提取。
 - [Coda Bot 群聊架构（无主持）](./botGroupChatDesign.md)：显式 `@` 直达与未 `@` 全员并行自决。

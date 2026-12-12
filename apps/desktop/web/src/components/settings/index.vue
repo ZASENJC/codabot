@@ -155,6 +155,7 @@ const settingsTabs: SettingsTab[] = ([
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
+      ...(isMobile ? [] : [part("notifications", "通知与声音", () => import("./panels/notifications.vue"))]),
       ...(isMobile ? [] : [part("shortcuts", "快捷键", () => import("./panels/shortcuts.vue"))]),
       ...(showWorkInGeneral ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),

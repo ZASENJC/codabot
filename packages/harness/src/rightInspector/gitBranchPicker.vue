@@ -14,10 +14,10 @@
           type="button"
           class="branchTriggerBtn"
           :class="[variant, { open: popoverOpen, hasChanges: (changedCount ?? 0) > 0 }]"
-          :disabled="switching"
+          :disabled="busy"
           :title="tooltip || `Git 分支：${branch || 'HEAD'}（点击切换分支）`"
           :aria-label="`切换 Git 分支，当前 ${branch || 'HEAD'}`">
-          <component :is="spinnerIcon" v-if="switching" :size="13" class="spin" />
+          <component :is="spinnerIcon" v-if="busy" :size="13" class="spin" />
           <icon-git-branch v-else :size="13" aria-hidden="true" />
           <span class="branchText">{{ branch || "HEAD" }}</span>
           <span v-if="(ahead ?? 0) > 0" class="syncDelta tabularNums">↑{{ ahead }}</span>
@@ -63,7 +63,7 @@
               role="option"
               class="branchItem"
               :class="{ current: item.current, occupied: item.inOtherWorktree }"
-              :disabled="switching || item.inOtherWorktree"
+              :disabled="busy || item.inOtherWorktree"
               :aria-selected="item.current"
               :title="item.inOtherWorktree ? `${item.name}（已在其他 worktree 检出）` : item.name"
               @click="switchTo(item.name, false)">
@@ -82,7 +82,7 @@
               type="button"
               role="option"
               class="branchItem"
-              :disabled="switching"
+              :disabled="busy"
               :title="`检出并跟踪远程分支 ${item.name}`"
               @click="switchTo(item.name, false)">
               <icon-git-branch :size="14" class="itemIcon" aria-hidden="true" />
@@ -90,6 +90,10 @@
               <span class="itemTag">远程</span>
             </button>
           </template>
+
+          <p v-if="remoteTruncated" class="branchHint">
+            远端分支较多，仅展示最近提交的前 500 条
+          </p>
 
           <p v-if="!localBranches.length && !remoteBranches.length && !canCreateBranch" class="branchEmpty">
             {{ filterQuery.trim() ? "没有匹配的分支" : "暂无可切换分支" }}
@@ -99,7 +103,7 @@
             v-if="canCreateBranch"
             type="button"
             class="branchItem createItem"
-            :disabled="switching"
+            :disabled="busy"
             @click="switchTo(trimmedQuery, true)">
             <icon-plus :size="14" class="itemIcon" aria-hidden="true" />
             <span class="itemName">创建并切换到「{{ trimmedQuery }}」</span>
@@ -171,8 +175,11 @@ const popoverOpen = ref(false);
 const filterQuery = ref("");
 const filterRef = ref<{ focus?: () => void }>();
 const branches = ref<GitBranchEntry[]>([]);
+const remoteTruncated = ref(false);
 const loading = ref(false);
+const checking = ref(false);
 const switching = ref(false);
+const busy = computed(() => switching.value || checking.value);
 const loadError = ref("");
 let loadAbort: AbortController | undefined;
 
@@ -207,7 +214,7 @@ function isPlausibleBranchName(raw: string): boolean {
 }
 
 const canCreateBranch = computed(() => {
-  if (props.isGuidePreview) return false;
+  if (props.isGuidePreview || loading.value || Boolean(loadError.value)) return false;
   const candidate = trimmedQuery.value;
   return isPlausibleBranchName(candidate) && !localNameSet.value.has(candidate);
 });
@@ -220,6 +227,7 @@ async function loadBranches() {
       { name: "main", kind: "local", current: false },
       { name: "feat/harness-three-column", kind: "local", current: false },
     ];
+    remoteTruncated.value = false;
     loadError.value = "";
     return;
   }
@@ -232,6 +240,7 @@ async function loadBranches() {
     const res = await fetchGitBranches(props.directory, controller.signal);
     if (controller.signal.aborted) return;
     branches.value = res.branches;
+    remoteTruncated.value = Boolean(res.remoteTruncated);
   } catch (error) {
     if (isAbortError(error)) return;
     loadError.value = error instanceof Error ? error.message : "读取分支列表失败";
@@ -241,7 +250,7 @@ async function loadBranches() {
 }
 
 async function switchTo(targetBranch: string, create: boolean) {
-  if (!targetBranch || switching.value) return;
+  if (!targetBranch || busy.value) return;
   if (!create && targetBranch === props.branch) {
     popoverOpen.value = false;
     return;
@@ -250,13 +259,20 @@ async function switchTo(targetBranch: string, create: boolean) {
     popoverOpen.value = false;
     return;
   }
+  const targetDir = props.directory;
   if (props.beforeCheckout) {
-    const ok = await props.beforeCheckout();
-    if (!ok) return;
+    checking.value = true;
+    let ok = false;
+    try {
+      ok = await props.beforeCheckout();
+    } finally {
+      checking.value = false;
+    }
+    if (!ok || targetDir !== props.directory) return;
   }
   switching.value = true;
   try {
-    const result = await checkoutGitBranch(props.directory, targetBranch, {
+    const result = await checkoutGitBranch(targetDir, targetBranch, {
       create,
       lease: leaseClientId?.(),
     });
@@ -271,6 +287,7 @@ async function switchTo(targetBranch: string, create: boolean) {
 }
 
 function onEnterSearch() {
+  if (loading.value || Boolean(loadError.value)) return;
   const firstLocal = localBranches.value.find(item => !item.inOtherWorktree);
   if (firstLocal && firstLocal.name.toLowerCase() === normalizedQuery.value) {
     void switchTo(firstLocal.name, false);
@@ -308,6 +325,7 @@ watch(
   () => {
     popoverOpen.value = false;
     branches.value = [];
+    remoteTruncated.value = false;
     loadError.value = "";
   },
 );
@@ -459,6 +477,13 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace14) var(--uiSpace8);
     color: var(--uiTextTertiary);
     font-size: var(--uiFontCaption);
+  }
+
+  .branchHint {
+    margin: var(--uiSpace4) 0 0;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    color: var(--uiTextTertiary);
+    font-size: 11px;
   }
 
   .branchError {

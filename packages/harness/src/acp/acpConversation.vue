@@ -5,7 +5,7 @@
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
+        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : isCodex ? "正在检测本机官方 Codex CLI（codex）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
       </div>
 
       <!-- DeepSeek Harness 引导卡：未安装 / 不可用，或版本不在支持表内 -->
@@ -16,23 +16,23 @@
 
       <!-- 未安装 / 不可用引导卡 -->
       <div v-else-if="status && !status.available" class="acpCenterCard">
-        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+        <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
           <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
           <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
         </div>
         <div class="acpCardHead">
           <icon-terminal-2 :size="20" aria-hidden="true" />
-          <h3>未检测到官方 Antigravity CLI（agy）</h3>
+          <h3>{{ isCodex ? "未检测到官方 Codex CLI（codex）" : "未检测到官方 Antigravity CLI（agy）" }}</h3>
         </div>
         <p class="acpCardDesc">
-          {{ status.error || "请先在本机安装官方 Antigravity CLI（确保 agy 在 PATH 中），或在下方指定 agy 可执行文件的绝对路径。" }}
+          {{ status.error || (isCodex ? "请先在本机安装官方 Codex CLI（确保 codex 在 PATH 中），或在下方指定 codex 可执行文件的绝对路径。" : "请先在本机安装官方 Antigravity CLI（确保 agy 在 PATH 中），或在下方指定 agy 可执行文件的绝对路径。") }}
         </p>
         <div class="acpPathRow">
           <textInput
             v-model="pathDraft"
             size="small"
-            placeholder="例如 /opt/homebrew/bin/agy 或 C:\...\agy.exe"
-            aria-label="agy 可执行文件绝对路径" />
+            :placeholder="isCodex ? '例如 /opt/homebrew/bin/codex 或 C:\\...\\codex.exe' : '例如 /opt/homebrew/bin/agy 或 C:\\...\\agy.exe'"
+            :aria-label="`${binaryName} 可执行文件绝对路径`" />
           <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
             保存并重检
           </actionButton>
@@ -47,28 +47,48 @@
         </div>
       </div>
 
-      <!-- 已安装但未登录官方认证引导卡（C-3：凭据零接触，完全委派 agy） -->
+      <!-- 已安装但未登录官方认证引导卡（凭据零接触，完全委派本机官方 CLI） -->
       <div v-else-if="status && features.auth && status.authState === 'authRequired'" class="acpAuthStage">
-        <div class="acpAuthCard" role="region" aria-label="登录官方 Antigravity 账号">
-          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+        <div class="acpAuthCard" role="region" :aria-label="isCodex ? '登录 Codex 或启用 Coda 模型' : '登录官方 Antigravity 账号'">
+          <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
             <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
             <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
           </div>
           <div class="acpAuthIconBox" aria-hidden="true">
-            <modelIcon v-if="modelIcon" model="gemini" :size="24" />
+            <modelIcon v-if="modelIcon" :model="isCodex ? 'codex' : 'gemini'" :size="24" />
             <icon-sparkles v-else :size="22" />
             <span class="acpAuthWarnBadge" />
           </div>
 
           <div class="acpAuthStatusPill">
             <span class="acpAuthStatusDot" aria-hidden="true" />
-            <span>{{ status.agyVersion ? `已检测到本机 agy ${status.agyVersion} · 尚未登录` : "已检测到本机 agy · 尚未登录" }}</span>
+            <span v-if="isCodex">{{ status.binaryVersion ? `已检测到本机 codex ${status.binaryVersion} · 尚未登录` : "已检测到本机 codex · 尚未登录" }}</span>
+            <span v-else>{{ status.agyVersion ? `已检测到本机 agy ${status.agyVersion} · 尚未登录` : "已检测到本机 agy · 尚未登录" }}</span>
           </div>
 
-          <h3 class="acpAuthTitle">登录官方 Antigravity 账号</h3>
+          <h3 class="acpAuthTitle">{{ isCodex ? "登录 Codex 账号或使用 Coda 模型" : "登录官方 Antigravity 账号" }}</h3>
           <p class="acpAuthDesc">
-            登录完成后即可在 Coda Harness 中直接使用官方 Antigravity 内核与工具链。认证全程由本机官方 <code>agy</code> 完成，Coda 不会读取或保存你的账号凭据。
+            <template v-if="isCodex">
+              登录 ChatGPT / Codex 账号即可使用 Codex 原生模型与工具链，也可在 Coda 设置中登录 Coda 账号或添加自定义供应商经本机模型桥调用。认证全程由本机 <code>codex</code> 完成，Coda 不会读取或保存你的账号凭据。
+            </template>
+            <template v-else>
+              登录完成后即可在 Coda Harness 中直接使用官方 Antigravity 内核与工具链。认证全程由本机官方 <code>agy</code> 完成，Coda 不会读取或保存你的账号凭据。
+            </template>
           </p>
+
+          <div v-if="isCodex && store.authChallenge.value" class="acpAuthChallengeBox">
+            <template v-if="store.authChallenge.value.userCode">
+              <span class="acpAuthChallengeLabel">一次性设备码</span>
+              <code class="acpAuthChallengeCode">{{ store.authChallenge.value.userCode }}</code>
+            </template>
+            <button
+              v-if="store.authChallenge.value.authUrl || store.authChallenge.value.verificationUrl"
+              type="button"
+              class="acpAuthTextLink"
+              @click="openAuthChallengeUrl">
+              在浏览器中打开登录页面
+            </button>
+          </div>
 
           <div class="acpAuthPrimaryList">
             <actionButton
@@ -81,7 +101,7 @@
               <component :is="spinnerIcon" v-if="store.authenticating.value && activeAuthMethod === primaryOauthMethod.id" class="acpSpin" :size="15" />
               <span>{{ authMethodLabel(primaryOauthMethod.id, primaryOauthMethod.name) }}</span>
             </actionButton>
-            <div v-if="secondaryAuthMethods.length" class="acpAuthSecondaryRow">
+            <div v-if="secondaryAuthMethods.length || isCodex" class="acpAuthSecondaryRow">
               <actionButton
                 v-for="method in secondaryAuthMethods"
                 :key="method.id"
@@ -93,12 +113,28 @@
                 <component :is="spinnerIcon" v-if="store.authenticating.value && activeAuthMethod === method.id" class="acpSpin" :size="14" />
                 <span>{{ authMethodShortLabel(method.id, method.name) }}</span>
               </actionButton>
+              <actionButton
+                v-if="isCodex"
+                class="acpAuthSecondaryBtn"
+                variant="default"
+                size="small"
+                @click="onOpenSettings('account')">
+                登录 Coda 账号
+              </actionButton>
+              <actionButton
+                v-if="isCodex"
+                class="acpAuthSecondaryBtn"
+                variant="default"
+                size="small"
+                @click="onOpenSettings('providers')">
+                添加自定义供应商
+              </actionButton>
             </div>
           </div>
 
           <div class="acpAuthFooter">
             <span class="acpAuthFootHint">
-              已在终端执行 <code>agy --login</code>？
+              已在终端执行 <code>{{ isCodex ? "codex login" : "agy --login" }}</code>？
               <button
                 type="button"
                 class="acpAuthTextLink"
@@ -132,6 +168,17 @@
             DeepSeek Harness 在本机运行，可以读写本机文件；工具权限按盾牌菜单与授权卡执行。
           </p>
           <dshNoModels v-if="noUsableModels" :router="session?.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
+        </template>
+        <template v-else-if="isCodex">
+          <div class="acpBadgeLine">
+            <span class="acpEnginePill">Codex · app-server</span>
+            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">codex {{ status.binaryVersion }}</span>
+            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
+          </div>
+          <h3 class="acpEmptyTitle">使用本机 Codex 内核开始编程</h3>
+          <p class="acpEmptySub">
+            直接调用本机官方 <code>codex app-server</code> 与原生工具链，同时支持 Codex 原生模型与 Coda 账号 / 自定义模型；权限按盾牌菜单与授权卡执行。
+          </p>
         </template>
         <template v-else>
           <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
@@ -226,11 +273,26 @@
             :key="elicit.requestId"
             data-quote-skip="1"
             :elicit="elicit"
+            :vendorLabel="vendorLabel"
             :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
         </template>
 
-        <!-- 会话里没有能选的模型：给出登录 Coda、添加供应商与 dsh 登录的入口 -->
-        <dshNoModels v-if="noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
+        <!-- 会话里没有能选的模型：dsh 展示专用引导卡；codex 给出登录 ChatGPT / Coda / 自定义供应商入口 -->
+        <dshNoModels v-if="isDsh && noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
+        <div v-else-if="isCodex && noUsableModels && !busy" class="acpCenterCard" data-quote-skip="1">
+          <div class="acpCardHead">
+            <h3>当前没有可用模型</h3>
+          </div>
+          <p class="acpCardDesc">请使用 ChatGPT 账号登录本机 Codex，或在 Coda 中登录账号 / 配置自定义供应商。</p>
+          <div class="acpCardActions">
+            <actionButton size="small" variant="ink" :loading="activeAuthMethod === 'chatgpt'" @click="onAuthenticate('chatgpt')">
+              使用 ChatGPT 登录
+            </actionButton>
+            <actionButton size="small" @click="emit('openSettings', 'account')">登录 Coda 账号</actionButton>
+            <actionButton size="small" @click="emit('openSettings', 'providers')">添加自定义供应商</actionButton>
+            <actionButton size="small" @click="recheckModels">重新检测</actionButton>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -449,10 +511,16 @@
                         <span class="harnessPlusShortcut acpToolkitState">{{ (status?.browserToolkit ?? true) ? "开" : "关" }}</span>
                       </dropdownItem>
                       <dropdownItem
+                        v-if="isCodex && features.auth && !status?.capabilities?.logout"
+                        command="loginCodex"
+                        :icon="IconLogin">
+                        <span class="harnessPlusItemLabel">登录 Codex / ChatGPT 账号</span>
+                      </dropdownItem>
+                      <dropdownItem
                         v-if="features.auth && status?.capabilities?.logout && status?.authState === 'authenticated'"
                         command="logout"
                         :icon="IconLogout">
-                        <span class="harnessPlusItemLabel">退出 Antigravity 账号</span>
+                        <span class="harnessPlusItemLabel">退出 {{ vendorLabel }} 账号</span>
                       </dropdownItem>
                     </template>
                   </dropdownMenu>
@@ -473,7 +541,7 @@
                           class="acpModelTrigger"
                           :class="{ isOpen: modelPopOpen }"
                           :disabled="store.loadingSession.value"
-                          :title="isDsh ? (currentModelStale ? '所选模型已不可用，请重选' : '选择模型：Coda 账号模型、自定义模型与 DeepSeek Harness 自带模型') : '依 Antigravity 官方 ACP 规范，显示当前账号可用模型'"
+                          :title="isGroupedModels ? (currentModelStale ? '所选模型已不可用，请重选' : `选择模型：Coda 账号模型、自定义模型与 ${vendorLabel} 自带模型`) : '依 Antigravity 官方 ACP 规范，显示当前账号可用模型'"
                           :aria-label="`当前模型：${currentOptionLabel(modelOption)}${currentModelStale ? '（已不可用，请重选）' : ''}`">
                           <modelIcon v-if="modelIcon" :model="modelIconId(modelOption.currentValue)" :size="15" class="acpModelIcon" />
                           <icon-sparkles v-else :size="15" class="acpModelIcon" aria-hidden="true" />
@@ -483,14 +551,17 @@
                         </button>
                       </template>
                       <acpModelMenu
-                        v-if="isDsh"
+                        v-if="isGroupedModels"
                         :option="modelOption"
                         :router="session?.router"
+                        :vendor="store.vendor"
+                        :codexLoginNeeded="isCodex && !status?.capabilities?.logout"
                         :refreshing="store.refreshingCatalog.value"
-                        ariaLabel="DeepSeek Harness 模型列表"
+                        :ariaLabel="`${vendorLabel} 模型列表`"
                         footText="Coda 模型随登录与供应商变化，会自动更新"
                         @pick="pickConfigOption(modelOption.id, $event, 'model')"
-                        @openSettings="onOpenSettings" />
+                        @openSettings="onOpenSettings"
+                        @loginCodex="onCodexQuickLogin" />
                       <div v-else class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 模型列表">
                         <button
                           v-for="choice in modelOption.options"
@@ -696,9 +767,9 @@
                     </actionButton>
                   </template>
                   <div class="acpOptionMenu acpPermissionMenu">
-                    <!-- DeepSeek Harness：模型路由插件上报的权限预设，完全访问单独放在下方、须确认；没有预设时只读 -->
-                    <template v-if="isDsh">
-                      <div v-if="modeOption && features.modes" class="acpOptionGroup" role="radiogroup" aria-label="DeepSeek Harness 权限预设">
+                    <!-- DeepSeek Harness / Codex：会话级权限预设，完全访问单独放在下方、须确认 -->
+                    <template v-if="isPresetPermissions">
+                      <div v-if="modeOption && features.modes" class="acpOptionGroup" role="radiogroup" :aria-label="`${vendorLabel} 权限预设`">
                         <button
                           v-for="choice in dshPresetChoices"
                           :key="choice.value"
@@ -730,7 +801,7 @@
                           <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
                         </button>
                       </div>
-                      <p v-if="!modeOption || !features.modes" class="acpOptionFoot acpOptionFootAlone">由 DeepSeek Harness 决定：没有可切换的权限预设，工具权限按它自己的规则与授权卡执行。</p>
+                      <p v-if="!modeOption || !features.modes" class="acpOptionFoot acpOptionFootAlone">由 {{ vendorLabel }} 决定：没有可切换的权限预设，工具权限按它自己的规则与授权卡执行。</p>
                     </template>
                     <template v-else>
                       <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" :aria-label="`${vendorLabel} 会话模式`">
@@ -840,7 +911,7 @@
       <div class="acpPathDialogBody">
         <div class="acpPathCurrent">
           <span class="acpPathLabel">当前生效路径</span>
-          <code class="acpPathVal">{{ (isDsh ? status?.binaryPath : status?.agyPath) || "自动探测" }}</code>
+          <code class="acpPathVal">{{ (isDsh || isCodex ? status?.binaryPath : status?.agyPath) || "自动探测" }}</code>
         </div>
         <textInput
           v-model="pathDraft"
@@ -893,6 +964,7 @@ import {
   IconChevronDown,
   IconGitFork,
   IconListCheck,
+  IconLogin,
   IconLogout,
   IconMusic,
   IconPaperclip,
@@ -1011,8 +1083,11 @@ async function saveEditedDraftImage(payload: { blob: Blob; mimeType: string }) {
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
-// 供应商（agy / dsh）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
+// 供应商（agy / dsh / codex）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
 const isDsh = computed(() => props.store.vendor === "dsh");
+const isCodex = computed(() => props.store.vendor === "codex");
+const isGroupedModels = computed(() => isDsh.value || isCodex.value);
+const isPresetPermissions = computed(() => isDsh.value || isCodex.value);
 const vendorLabel = computed(() => acpVendorLabels[props.store.vendor]);
 const binaryName = computed(() => props.store.vendor);
 // 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
@@ -1129,29 +1204,46 @@ const extraConfigOptions = computed(() =>
   configOptions.value.filter(opt => opt !== modelOption.value && opt !== thinkingOption.value && opt !== modeOption.value),
 );
 
-// 模型弹层分区：用来判断所选模型是否已不在 Coda 目录、会话里还有没有能选的模型（`dsh`）。
+// 模型弹层分区：用来判断所选模型是否已不在 Coda 目录、会话里还有没有能选的模型（`dsh` / `codex`）。
 const modelSections = computed(() =>
-  isDsh.value && modelOption.value ? groupModelChoices(modelOption.value, session.value?.router) : [],
+  isGroupedModels.value && modelOption.value
+    ? groupModelChoices(
+        modelOption.value,
+        session.value?.router,
+        props.store.vendor,
+        isCodex.value && !status.value?.capabilities?.logout,
+      )
+    : [],
 );
 const currentModelStale = computed(() => modelSections.value.some(section => section.rows.some(row => row.stale)));
 const noUsableModels = computed(() =>
-  isDsh.value
+  isGroupedModels.value
   && isReady.value
   && Boolean(session.value)
   && !props.store.loadingSession.value
   && !hasUsableModel(modelSections.value),
 );
-// `dsh` 的模型选项值是 JSON 编码的 ["路由","模型"]：图标按真实模型 ID 取，发回后端仍用原值。
-const modelIconId = (value: string) => (isDsh.value ? modelIconName(value) : value);
+// `dsh` / `codex` 的模型选项值是 JSON 编码的 ["路由","模型"]：图标按真实模型 ID 取，发回后端仍用原值。
+const modelIconId = (value: string) => (isGroupedModels.value ? modelIconName(value) : value);
 
 function recheckModels() {
   if (session.value) void props.store.refreshCatalog(session.value.sessionId);
 }
 
-// 打开模型弹层时顺带让后端重算一次模型目录（`dsh`）。
+// 打开模型弹层时顺带让后端重算一次模型目录（`dsh` / `codex`）。
 watch(modelPopOpen, open => {
-  if (open && isDsh.value && session.value) void props.store.refreshCatalog(session.value.sessionId);
+  if (open && isGroupedModels.value && session.value) void props.store.refreshCatalog(session.value.sessionId);
 });
+
+function onCodexQuickLogin() {
+  modelPopOpen.value = false;
+  void onAuthenticate("chatgpt");
+}
+
+function openAuthChallengeUrl() {
+  const url = props.store.authChallenge.value?.authUrl || props.store.authChallenge.value?.verificationUrl;
+  if (url) void useHost().remote.openExternal(url).catch(() => undefined);
+}
 
 function onOpenSettings(panel: "account" | "providers") {
   modelPopOpen.value = false;
@@ -1287,9 +1379,9 @@ const showSlashEntry = computed(() => !isDsh.value || Boolean(session.value?.com
 
 const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
 const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
-// dsh 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
+// dsh / codex 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
 const dshSendBlock = computed(() => {
-  if (!isDsh.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
+  if (!isGroupedModels.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
   if (noUsableModels.value) return session.value.router?.state === "pending" ? "正在连接 Coda 模型路由…" : "还没有可用的模型";
   if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";
   return "";
@@ -1381,9 +1473,9 @@ function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
 
-// dsh 的强度选项：空值项（"Provider default"）显示「默认」，英文档位名（off / low / xhigh…）换成滑块用的中文档位名；其余原样。
+// dsh / codex 的强度选项：空值项显示「默认」，英文档位名（off / low / xhigh…）换成滑块用的中文档位名；其余原样。
 function thinkingChoiceLabel(choice: AcpConfigChoice): string {
-  if (!isDsh.value) return choice.name;
+  if (!isGroupedModels.value) return choice.name;
   if (!choice.value.trim()) return "默认";
   const level = normalizeThinkingLevel(choice.value);
   return level && /^[a-z][a-z\s_-]*$/i.test(choice.name) ? thinkingLevelLabels[level] : choice.name;
@@ -1411,9 +1503,10 @@ const modeCopies: Record<string, { label: string; description: string }> = {
   "accept-edits": { label: "自动接受编辑", description: "工作区里的文件改动直接通过，运行命令仍会询问" },
   auto: { label: "自动", description: "编辑直接通过，命令在沙盒里运行，要出沙盒时由审查器判断；需终端沙盒与个人账号" },
   plan: { label: "规划", description: "先分析并列出步骤，再动手写代码" },
-  // DeepSeek Harness 的权限预设（显示名由 Coda 自配，预设表里没有描述）；用户自定义的预设按后端给的名称显示。
+  // DeepSeek Harness / Codex 的权限预设；用户自定义的预设按后端给的名称显示。
   "read-only": { label: "只读", description: "只能读文件，写文件会被沙箱拦下" },
-  "workspace-write": { label: "工作区可写", description: "工作区内读写与命令直接执行，越界操作被沙箱拦下后再向你申请" },
+  "workspace-write": { label: "工作区可写", description: "工作区内读写与命令按规则执行，越界操作被沙箱拦下后再向你申请" },
+  "workspace-auto": { label: "工作区自动放行", description: "工作区内读写与命令直接执行，不再逐次询问，仍受工作区沙箱约束" },
   "danger-full-access": { label: "完全访问", description: "不再限制也不再询问，工具调用直接执行" },
 };
 
@@ -1427,6 +1520,7 @@ function modeIcon(value: string) {
   if (isBroadMode(v)) return IconShieldOff;
   if (v === "read-only") return IconShieldLock;
   if (v === "workspace-write") return IconShieldCheck;
+  if (v === "workspace-auto") return IconShieldBolt;
   if (v === "plan") return IconListCheck;
   if (v === "auto") return IconShieldBolt;
   if (v.includes("auto") || v.includes("accept")) return IconShieldCheck;
@@ -1434,10 +1528,10 @@ function modeIcon(value: string) {
 }
 
 const sandbox = computed(() => Boolean(status.value?.sandbox));
-// agy 的完全访问是进程启动参数；dsh 的是会话权限预设（盾牌显示插件上报的实际预设，不推测）。
+// agy 的完全访问是进程启动参数；dsh / codex 的是会话权限预设。
 const dshFullAccessPreset = "danger-full-access";
 const fullAccess = computed(() =>
-  isDsh.value ? modeOption.value?.currentValue === dshFullAccessPreset : Boolean(status.value?.fullAccess),
+  isPresetPermissions.value ? modeOption.value?.currentValue === dshFullAccessPreset : Boolean(status.value?.fullAccess),
 );
 const dshPresetChoices = computed(() => modeOption.value?.options.filter(choice => choice.value !== dshFullAccessPreset) ?? []);
 const dshFullAccessChoice = computed(() => modeOption.value?.options.find(choice => choice.value === dshFullAccessPreset));
@@ -1445,7 +1539,7 @@ const permissionWarn = computed(() => fullAccess.value || isBroadMode(modeOption
 const permissionSummary = computed(() => {
   const option = modeOption.value;
   const current = option?.options.find(choice => choice.value === option.currentValue);
-  if (isDsh.value) return current ? modeCopy(current).label : "由 DeepSeek Harness 决定";
+  if (isPresetPermissions.value) return current ? modeCopy(current).label : `由 ${vendorLabel.value} 决定`;
   const mode = current ? modeCopy(current).label : "按 agy 本机规则";
   return fullAccess.value ? `完全访问（会话模式：${mode}）` : mode;
 });
@@ -1558,6 +1652,10 @@ function onPlusCommand(command: string | number) {
   }
   if (command === "fork") {
     if (session.value) void props.store.forkSession(session.value.sessionId);
+    return;
+  }
+  if (command === "loginCodex") {
+    void onAuthenticate("chatgpt");
     return;
   }
   if (command === "logout") {
@@ -1723,6 +1821,8 @@ function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-business") return "使用 Gemini Enterprise 登录";
   if (id === "terminal-login") return "终端贴码登录";
   if (id === "gemini-api-key") return "使用环境变量 GEMINI_API_KEY";
+  if (id === "chatgpt") return "使用 ChatGPT 账号登录（浏览器）";
+  if (id === "chatgptDeviceCode") return "设备码登录（Device Code）";
   return fallback;
 }
 
@@ -1730,6 +1830,7 @@ function authMethodShortLabel(id: string, fallback: string): string {
   if (id === "oauth-business") return "Gemini Enterprise";
   if (id === "terminal-login") return "终端贴码登录";
   if (id === "gemini-api-key") return "GEMINI_API_KEY";
+  if (id === "chatgptDeviceCode") return "设备码登录";
   return fallback;
 }
 
@@ -1744,7 +1845,7 @@ async function onAuthenticate(methodId: string) {
 
 async function onLogout() {
   const confirmed = await confirmDialog
-    .confirm("退出后需要重新完成官方登录才能继续使用本机 Antigravity 内核。", "退出 Antigravity 账号", {
+    .confirm(`退出后需要重新完成官方登录才能继续使用本机 ${vendorLabel.value} 账号模型。`, `退出 ${vendorLabel.value} 账号`, {
       type: "warning",
       confirmButtonText: "退出登录",
       cancelButtonText: "取消",
@@ -1756,7 +1857,7 @@ async function onLogout() {
 
 async function applyPathSettings() {
   const path = pathDraft.value.trim();
-  await props.store.saveSettings(isDsh.value ? { path } : { agyPath: path });
+  await props.store.saveSettings(isDsh.value || isCodex.value ? { path } : { agyPath: path });
   pathDialogOpen.value = false;
   if (props.directory && status.value?.available && status.value.authState === "authenticated") {
     void props.store.loadDirectorySessions(props.directory);
@@ -1950,7 +2051,7 @@ function updateDraftQuoteReply(id: string, reply: string) {
 
 function addQuote(quote: HarnessQuoteItem): boolean {
   if (!isReady.value || props.store.loadingSession.value) {
-    toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
+    toast.warning(`当前 ${vendorLabel.value} 会话尚未就绪，请稍后再试`);
     return false;
   }
   const key = quoteDedupKey(quote);
@@ -2031,7 +2132,7 @@ async function submitDraft() {
     emit("sessionCreated", targetSessionId);
   }
   // 首条提示词前确认已套用本工程记住的模型与强度（建会话时没套上的补一次；主人自己选过的不覆盖）。
-  if (isDsh.value && props.store.isDraft(targetSessionId)) await props.store.applyRememberedChoice(targetSessionId);
+  if (isGroupedModels.value && props.store.isDraft(targetSessionId)) await props.store.applyRememberedChoice(targetSessionId);
   const sentTarget: AcpDraftTarget = {
     vendor: props.store.vendor,
     directory: session.value?.directory || props.directory,
@@ -2216,8 +2317,10 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
         gap: var(--uiSpace8);
         width: 100%;
 
+        // 按文字宽度伸展、不在按钮内折行：登录方式名称较长（如 agy 新增的 Agent Platform）时整行换行，避免文字溢出胶囊。
         .acpAuthSecondaryBtn {
-          flex: 1 1 0;
+          flex: 1 1 auto;
+          white-space: nowrap;
           justify-content: center;
           background: var(--uiFillSubtle);
 
@@ -2332,6 +2435,29 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     display: flex;
     flex-wrap: wrap;
     gap: var(--uiSpace8);
+  }
+
+  .acpAuthChallengeBox {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    padding: var(--uiSpace10) var(--uiSpace12);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+
+    .acpAuthChallengeLabel {
+      font-size: var(--uiFontCaption);
+      color: var(--uiTextSecondary);
+    }
+
+    .acpAuthChallengeCode {
+      font-family: var(--uiFontMono);
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      color: var(--uiTextPrimary);
+      user-select: all;
+    }
   }
 
   .acpEmptyState {

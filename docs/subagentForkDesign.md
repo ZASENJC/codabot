@@ -33,7 +33,7 @@
 
 ### 1.4 不做
 
-- 不改 `codacli`（NoHumanCode）内核、内核 `ModelRequest` 类型与 C3 线协议，也不改 `Session::push` 的引用校验；快照复制、过滤与引用改写全部在宿主侧完成（`F-D11`），缓存键映射只在本仓库 `crates/codaKernel` 传输适配层做（`F-D7`）。
+- 不改 `codacli` 内核、内核 `ModelRequest` 类型与 C3 线协议，也不改 `Session::push` 的引用校验；快照复制、过滤与引用改写全部在宿主侧完成（`F-D11`），缓存键映射只在本仓库 `crates/codaKernel` 传输适配层做（`F-D7`）。
 - 不给 Bot 单聊、群聊、例行任务、外部连接器、Coda 对话、对外 `/mcp` 增加委派能力。
 - 不做分叉的分叉，分叉子代理也不能再委派任何子代理；分叉只能由顶层 Work 回合（`Entry::Work { child: false }`）发起（`F-D6`）。
 - 不为对齐缓存而在子回合放开任何对子回合关闭的工具（含 `harnessRemote`）。

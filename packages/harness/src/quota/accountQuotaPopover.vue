@@ -136,8 +136,9 @@ import {
   usedPercentOf,
 } from "./quotaFormat";
 
-// 账号额度只有 agy 提供（`vendorFeatures.usage`）。
+// 本机外部内核额度：agy 与 codex 均走各自 `/api/harness/acp/usage?vendor=`。
 const agyApi = createAcpApi("agy");
+const codexApi = createAcpApi("codex");
 
 const props = defineProps<{
   kernel: Exclude<HarnessKernelId, "codacli" | "acp:dsh">;
@@ -177,7 +178,7 @@ function ensureSlot(key: string): QuotaSlot {
 }
 
 const targetKey = computed(() => {
-  if (props.kernel === "acp:agy") return "acp:agy";
+  if (props.kernel === "acp:agy" || props.kernel === "acp:codex") return props.kernel;
   return `${props.kernel}:${props.hostId || ""}`;
 });
 
@@ -187,7 +188,7 @@ const isLoading = computed(() => Boolean(currentSlot.value?.loading));
 const currentError = computed(() => currentSlot.value?.error ?? "");
 
 const canFetch = computed(() => {
-  if (props.kernel === "acp:agy") return props.acpAvailable && !props.acpAuthRequired;
+  if (props.kernel === "acp:agy" || props.kernel === "acp:codex") return props.acpAvailable && !props.acpAuthRequired;
   return Boolean(props.hostId) && props.hostConnected;
 });
 
@@ -196,6 +197,10 @@ const unavailableReason = computed(() => {
     if (!props.acpAvailable) return "未检测到本机官方 Antigravity CLI（agy）";
     if (props.acpAuthRequired) return "尚未登录官方 Antigravity 账号，请先完成登录";
   }
+  if (props.kernel === "acp:codex") {
+    if (!props.acpAvailable) return "未检测到本机官方 Codex CLI（codex）";
+    if (props.acpAuthRequired) return "尚未登录本机 Codex / ChatGPT 账号，请先完成登录";
+  }
   if (!props.hostId) return "请先选择远程主机后再查看账号额度";
   if (!props.hostConnected) return `远程主机${props.hostAlias ? `（${props.hostAlias}）` : ""}未连接，连接后可查看额度`;
   return "";
@@ -203,20 +208,21 @@ const unavailableReason = computed(() => {
 
 const sourceLabel = computed(() => {
   if (props.kernel === "acp:agy") return "本机 Antigravity";
+  if (props.kernel === "acp:codex") return "本机 Codex";
   const prefix = props.hostAlias ? `${props.hostAlias} · ` : "远程 · ";
   return props.kernel === "tui:agy" ? `${prefix}Antigravity` : `${prefix}Claude Code`;
 });
 
 const displayTier = computed(() => {
   if (currentQuota.value?.tier) return currentQuota.value.tier;
-  if (props.kernel === "acp:agy" && props.acpTier) return props.acpTier;
+  if ((props.kernel === "acp:agy" || props.kernel === "acp:codex") && props.acpTier) return props.acpTier;
   return "";
 });
 
 const pillSummary = computed(() => primaryPillSummary(currentQuota.value, props.activeModel ?? ""));
 
 const triggerWarnDot = computed(() => {
-  if (!canFetch.value && props.kernel === "acp:agy" && props.acpAuthRequired) return true;
+  if (!canFetch.value && (props.kernel === "acp:agy" || props.kernel === "acp:codex") && props.acpAuthRequired) return true;
   if (currentError.value) return true;
   if (!pillSummary.value && Boolean(currentQuota.value?.notice)) return true;
   return false;
@@ -238,11 +244,19 @@ const triggerAriaLabel = computed(() => {
 });
 
 const loadingHint = computed(() =>
-  props.kernel === "tui:claudeCode" ? "正在经空闲终端 /usage 读取 Claude Code 额度…" : "正在读取 Antigravity 账号额度…",
+  props.kernel === "tui:claudeCode"
+    ? "正在经空闲终端 /usage 读取 Claude Code 额度…"
+    : props.kernel === "acp:codex"
+      ? "正在读取 Codex 账号额度…"
+      : "正在读取 Antigravity 账号额度…",
 );
 
 const footMethodText = computed(() =>
-  props.kernel === "tui:claudeCode" ? "经 /usage 读取" : "经 agy usage 读取",
+  props.kernel === "tui:claudeCode"
+    ? "经 /usage 读取"
+    : props.kernel === "acp:codex"
+      ? "经 codex rateLimits 读取"
+      : "经 agy usage 读取",
 );
 
 const footTimeText = computed(() => {
@@ -292,10 +306,12 @@ async function refresh(force: boolean) {
     const quota =
       kernel === "acp:agy"
         ? await agyApi.fetchAcpUsage(force)
-        : await fetchHostUsage(hostId, kernel === "tui:agy" ? "agy" : "claudeCode", {
-            terminalId: kernel === "tui:claudeCode" ? terminalId : undefined,
-            force,
-          });
+        : kernel === "acp:codex"
+          ? await codexApi.fetchAcpUsage(force)
+          : await fetchHostUsage(hostId, kernel === "tui:agy" ? "agy" : "claudeCode", {
+              terminalId: kernel === "tui:claudeCode" ? terminalId : undefined,
+              force,
+            });
     if (slot.seq !== seq) return;
     slot.quota = quota;
     slot.error = "";

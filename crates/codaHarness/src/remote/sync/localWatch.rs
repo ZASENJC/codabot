@@ -73,9 +73,10 @@ impl LocalWatch {
             };
             let _ = tx.send(msg);
         };
-        let mut watcher = notify::recommended_watcher(handler).ok()?;
+        let watcher = notify::recommended_watcher(handler).ok()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
+            let mut watcher = watcher;
             let _ = filter;
             if watcher.watch(&base, RecursiveMode::Recursive).is_err() {
                 return None;
@@ -149,6 +150,7 @@ impl LocalWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     use std::time::Duration;
 
     #[test]

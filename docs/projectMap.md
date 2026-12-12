@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev` |
 | 提交 | 2026-12-10 `84d2d5aa`（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4、宿主机桌面远控 RD1a/RD1b/RD1c-1、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy` 与本机 DeepSeek Harness `dsh`、对话回退与分支、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」、桌面静默更新与 Rust 新后端客户端适配） |
-| 版本 | `0.2.4`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.2.7`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；产品线进度见第 11 节 |
 
 ## 1. 全景
@@ -22,7 +22,7 @@ flowchart TB
   end
   web["统一前端 Vue 3<br/>apps/desktop/web"]
   workbench["Work 工作台签名包<br/>packages/workbench"]
-  kernelRepo["codacli 内核<br/>NoHumanCode（git 依赖）"]
+  kernelRepo["codacli 内核<br/>codacli 仓库（git 依赖）"]
 
   subgraph cloud["本仓云端与边缘服务"]
     lite["线上 Web 后端<br/>web.codabot.app<br/>apps/lite"]
@@ -97,7 +97,7 @@ flowchart BT
   remoteDesktop["coda-remote-desktop<br/>桌面远控媒体进程"]
   runtime["coda-runtime<br/>回合 · 工具 · 路由 · MCP"]
   shell["coda-desktop<br/>Tauri 外壳"]
-  nhc["NoHumanCode<br/>coda + coda-protocol"]
+  nhc["codacli<br/>coda + coda-protocol"]
 
   core -. model feature .-> contracts
   host --> contracts
@@ -134,7 +134,7 @@ flowchart BT
   shell -. product-bot .-> remoteDesktop
 ```
 
-`coda-kernel` 依赖 `https://github.com/ZASENJC/NoHumanCode` 固定提交 `c4110f14`（fork 的嵌入内核分支，上游合并后改回 `Waitforw1nd/NoHumanCode`）。
+`coda-kernel` 依赖 `https://github.com/ZASENJC/NoHumanCode` 固定提交 `c4110f14`（fork 的嵌入内核分支，上游合并后改回 `Waitforw1nd/codacli`）。
 
 ### 3.2 各 crate
 
@@ -146,8 +146,8 @@ flowchart BT
 | `coda-host`（`crates/codaHost`） | 14 文件，约 7.4k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.8k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
-| `coda-work`（`crates/codaWork`） | 16 文件，约 12.0k 行 | Coda for Work 专属后端：工作台规格（`expectedHostVersion: 8`）、离线协作空间 SQLite FTS5、CF 一键部署器与 35 个协作空间工具 |
-| `coda-harness`（`crates/codaHarness`） | 126 文件，约 50.6k 行（另有 `agent/` 11 文件，约 1.9k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 6`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、远程 Claude Code 会话视图、`sync/` 工作树镜像同步引擎（只检测、手动同步，三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（按供应商各一个：官方 `agy acp` 与本机 DeepSeek Harness `dsh --profile acp`，`dshLog.rs` 只读 `dsh` 会话日志；按工程目录隔离 `ConnPool`、合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流），`assets/dsh/codaModelRouter.mjs` 是内嵌的「Coda 模型路由」插件。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
+| `coda-work`（`crates/codaWork`） | 16 文件，约 12.0k 行 | Coda for Work 专属后端：工作台规格（`expectedHostVersion: 9`）、离线协作空间 SQLite FTS5、CF 一键部署器与 35 个协作空间工具 |
+| `coda-harness`（`crates/codaHarness`） | 126 文件，约 50.6k 行（另有 `agent/` 11 文件，约 1.9k 行） | Coda Harness 专属后端：`harnessSpec`（`expectedHostVersion: 7`）、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线、远程 Claude Code 会话视图、`sync/` 工作树镜像同步引擎（只检测、手动同步，三方自动合并、熔断与待审、回收目录、`git bundle` 回流）、SFTP 远端文件栏与拖出暂存、`syncTools.rs` 同步工具与信任门、`gitReview.rs` 远端 Git 只读审阅、`helper/` 可选会话级远端助手、多跳 `ProxyJump`）；`acp/` 为外部 ACP 内核中枢 `AcpHub`（按供应商各一个：官方 `agy acp` 与本机 DeepSeek Harness `dsh --profile acp`，`dshLog.rs` 只读 `dsh` 会话日志；按工程目录隔离 `ConnPool`、合规参数白名单、如实申报 `Coda Harness`、`supervisor::processGroup` 托管、双向 JSON-RPC、历史回放与多路复用事件流），`assets/dsh/codaModelRouter.mjs` 是内嵌的「Coda 模型路由」插件。`agent/`（`coda-harness-agent`，二进制 `codaHarnessAgent`）是独立的远端助手 workspace 成员，不依赖 `coda-harness`，经根 `Cargo.toml` 的 `[profile.agent]` 构建 musl 静态二进制 |
 | `coda-science`（`crates/codaScience`） | 23 文件，约 22.2k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
 | `coda-news`（`crates/codaNews`） | 8 文件，约 4.7k 行 | Coda News 本机引擎：`<data>/news/news.db` SQLite WAL、云端离线镜像、RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` 防 SSRF、正文清洗与三口吻 AI 伴读缓存 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 4.1k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
@@ -288,10 +288,10 @@ sequenceDiagram
 
 ### 4.2 `packages/workbench`、`packages/harness`、`packages/science` 与 `packages/news`
 
-- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 8`，含系统文件拖放 `onFileDrop`、工作区文件 `importLocal` 与工程「库」接口 `listLibrary` / `renameLibraryItem` / `recordLibraryImports` / `exportLibraryItems`、`isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard`；画布不再内嵌 Harness，已去掉 `embeddedHarness` 与 `harnessAvailable`）。
-- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`rows/`（`agy` 与 `CC` 共用的消息/工具行及输入浮岛 `composerStyle.scss` / `composerExpand.ts`）、`cc/`（中栏远程 Claude Code 内核对话视图）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥、`pendingPulseTarget`、`pendingNewsDraft` 与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，按本机 `agy` / `dsh` 探测结果开放，含 `dsh` 引导与无模型提示）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
-- `@coda/news`：exports 只有 `.`（`installNews`、`loadNewsPage`、`loadNewsDrawer`、`newsPage`、`newsDrawer`）。构建为 IIFE（全局 `codaNews`），输出 `build/news/`；`src/` 包含 `page/newsPage.vue`（`/news` 三栏刊物台）、`drawer/newsDrawer.vue`（全局右侧伴随抽屉）、`components/`（`editionView.vue`、`feedCard.vue`、`articleReader.vue`、`commentaryBox.vue`、`agentPulseBar.vue`、`handoffMenu.vue`、`sourceManagerDialog.vue`）、`store.ts`、`api.ts`、`draft.ts` 与 `host.ts`（`NewsHost`，`newsHostVersion = 1`）。
-- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 8`、`harnessHostVersion = 6`、`scienceHostVersion = 5`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
+- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 9`，含系统文件拖放 `onFileDrop`、工作区文件 `importLocal` 与工程「库」接口 `listLibrary` / `renameLibraryItem` / `recordLibraryImports` / `exportLibraryItems`、`isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard`；画布不再内嵌 Harness，已去掉 `embeddedHarness` 与 `harnessAvailable`）。
+- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`rows/`（`agy` 与 `CC` 共用的消息/工具行及输入浮岛 `composerStyle.scss` / `composerExpand.ts`）、`cc/`（中栏远程 Claude Code 内核对话视图）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 7`，含通用 `remote` 与 `acp` 桥、`pendingPulseTarget`、`pendingNewsDraft` 与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，按本机 `agy` / `dsh` 探测结果开放，含 `dsh` 引导与无模型提示）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
+- `@coda/news`：exports 只有 `.`（`installNews`、`loadNewsPage`、`loadNewsDrawer`、`newsPage`、`newsDrawer`）。构建为 IIFE（全局 `codaNews`），输出 `build/news/`；`src/` 包含 `page/newsPage.vue`（`/news` 三栏刊物台）、`drawer/newsDrawer.vue`（全局右侧伴随抽屉）、`components/`（`editionView.vue`、`feedCard.vue`、`articleReader.vue`、`commentaryBox.vue`、`agentPulseBar.vue`、`handoffMenu.vue`、`sourceManagerDialog.vue`）、`store.ts`、`api.ts`、`draft.ts` 与 `host.ts`（`NewsHost`，`newsHostVersion = 2`）。
+- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 9`、`harnessHostVersion = 7`、`scienceHostVersion = 6`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
 
 ### 4.3 页面与后端的连接方式
 

@@ -128,6 +128,7 @@ import goalStatusBar from "@/components/bot/goalStatusBar.vue";
 import { isGoalTerminal, maxGoalObjectiveChars, minGoalObjectiveChars } from "@/components/bot/goalDisplay";
 import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
+import { notifyAttention } from "@/lib/notifications";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
@@ -299,10 +300,27 @@ function applyEvent(event: AgentEvent) {
 }
 
 function receiveEvent(event: AgentEvent) {
+  const wasRunning = remoteRunning.value;
   if (event.type === "done" || event.type === "error") {
     remoteRunning.value = false;
     compacting.value = false;
   } else if (["userMessage", "text", "thinking", "tool"].includes(event.type)) remoteRunning.value = true;
+  if (event.type === "question" && !event.answered) {
+    notifyAttention({
+      kind: event.permission ? "approval" : "ask",
+      title: event.permission ? "需要你授权确认" : "Coda 向你提问",
+      body: event.question || event.title,
+      dedupeKey: `q:${event.callId}`,
+    });
+  } else if (event.type === "done" && wasRunning && !(event as { cancelled?: boolean }).cancelled) {
+    const file = latestSessionFile ?? props.sessionFile;
+    const botName = scope.kind === "bot" && file ? findBot(file)?.name : undefined;
+    notifyAttention({
+      kind: "done",
+      title: botName ? `${botName} 已完成回复` : "任务已完成",
+      dedupeKey: file ? `done:${file}` : undefined,
+    });
+  }
   applyEvent(event);
 }
 
@@ -903,7 +921,17 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         scope += `${toolEvent.file}/`;
         toolEvent = toolEvent.event;
       }
-      if (toolEvent.type === "question") pendingQuestions.set(`${scope}${toolEvent.toolCallId}`, toolEvent.callId);
+      if (toolEvent.type === "question") {
+        pendingQuestions.set(`${scope}${toolEvent.toolCallId}`, toolEvent.callId);
+        if (!toolEvent.answered) {
+          notifyAttention({
+            kind: toolEvent.permission ? "approval" : "ask",
+            title: toolEvent.permission ? "需要你授权确认" : "Coda 向你提问",
+            body: toolEvent.question || toolEvent.title,
+            dedupeKey: `q:${toolEvent.callId}`,
+          });
+        }
+      }
       if (toolEvent.type === "tool" && toolEvent.tool.status !== "running") pendingQuestions.delete(`${scope}${toolEvent.tool.id}`);
       if (toolEvent.type === "canvasCall") {
         if (handledCanvasCalls.has(toolEvent.callId)) throw new Error("收到重复的工作台调用");
@@ -991,6 +1019,16 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     }
     if (source && !accepted && !forwarded) throw new Error("服务端未确认重发，请重新打开对话后重试");
     finishStats("success");
+    if (!forwarded) {
+      const file = latestSessionFile ?? props.sessionFile;
+      const botName = scope.kind === "bot" && file ? findBot(file)?.name : undefined;
+      notifyAttention({
+        kind: "done",
+        title: botName ? `${botName} 已完成回复` : "任务已完成",
+        body: currentReply.content,
+        dedupeKey: `done:${file ?? clientRequestId}`,
+      });
+    }
     emit("sent", mentionPlainText(stripLeadingQuotes(prompt) || prompt, mentions) || attachments[0]?.name || (goalRequest ? "继续会话目标" : "新对话"));
   } catch (error) {
     // 后台生成：服务端已接下这轮 Coda 回复，连接断开或页面卸载时不报错也不算取消，改由读取会话续上进度。

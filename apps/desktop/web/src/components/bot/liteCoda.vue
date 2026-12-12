@@ -77,6 +77,7 @@ import imageGenCard from "@/components/ui/imageGenCard.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
+import { paneContext } from "@/lib/paneContext";
 import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
@@ -253,6 +254,9 @@ async function poll() {
   schedulePoll();
 }
 onMounted(() => window.addEventListener("coda:viewport-resize", onViewportResize));
+// 拖动分隔条改变分区高度时没有视口事件，时间线同样要贴住底部。
+const pane = paneContext("bot");
+watch(() => pane.size(), onViewportResize);
 onBeforeUnmount(() => {
   stopped = true;
   clearTimeout(pollTimer);
@@ -469,7 +473,16 @@ void load();
     }
   }
 
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）。
   @media (max-width: 760px) {
+    :where(:root:not(.moduleSplit)) & {
+      --heroSize: 90px;
+
+      .composer .inputBar .modelSelect { width: 120px; }
+    }
+  }
+
+  @container codaPane (max-width: 760px) {
     --heroSize: 90px;
 
     .composer .inputBar .modelSelect { width: 120px; }

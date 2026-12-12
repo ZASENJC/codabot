@@ -10,7 +10,7 @@ use super::ptyChannel::claudeEfforts;
 use super::keys::{encodeClaudeInline, guardLeading, isNavKey, keyBytes, repeatMax, sanitize, shouldUseClaudeInline, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
 use super::tracker::transcriptFor;
-use super::transcript::{TranscriptRef, fileSize, readUsers};
+use super::transcript::{TranscriptRef, fileSize, readUsers, verifyChunk};
 use super::uploads::pasteWord;
 use super::{RemoteError, RemoteHub};
 use crate::quota::{ClaudeUsageScreenState, inspectClaudeUsageScreen};
@@ -637,7 +637,11 @@ impl Flow<'_> {
             self.confirmEcho(&tailKey(command), base, echoBase).await?;
         }
         self.pause(submitDelay).await?;
-        self.write(b"\r").await
+        self.write(b"\r").await?;
+        if super::transcriptTail::isSwitchCommand(command) {
+            self.term.noteSessionSwitch();
+        }
+        Ok(())
     }
 
     async fn files(&mut self, paths: &[String]) -> Result<(), RemoteError> {
@@ -1036,11 +1040,11 @@ impl Flow<'_> {
         if self.adapter() == Adapter::Generic {
             return Ok(());
         }
-        let from = baseline.as_ref().map(|b| b.1);
-        match self.verifySubmit(sent, baseline).await {
-            // 回车已经送出：真人收回只打断核对，这条消息按已执行计，回复从发送前的位置读起
+        let mut watch = SubmitWatch { sent: squash(sent), base: baseline.as_ref().map(|b| b.1), tr: baseline.as_ref().map(|b| b.0.clone()), from: baseline.map_or(0, |b| b.1), emptied: false, switched: false };
+        match self.verifySubmit(&mut watch).await {
+            // 回车已经送出：真人收回只打断核对，这条消息按已执行计，回复从发送前的位置读起（核对中换过会话时按新文件计）
             Err(e) if isReclaimed(&e) => {
-                self.offset = from;
+                self.offset = watch.base;
                 Ok(())
             }
             other => other,
@@ -1048,12 +1052,11 @@ impl Flow<'_> {
     }
 
     /// 提交后核对会话记录；消息仍留在输入框（回车被吞）时有限次重按回车。
-    async fn verifySubmit(&mut self, sent: &str, baseline: Option<(TranscriptRef, u64)>) -> Result<(), RemoteError> {
-        let mut watch = SubmitWatch { sent: squash(sent), tr: baseline.as_ref().map(|b| b.0.clone()), from: baseline.map_or(0, |b| b.1), emptied: false };
+    async fn verifySubmit(&mut self, watch: &mut SubmitWatch) -> Result<(), RemoteError> {
         for attempt in 0..=repressMax {
             let windowEnd = Instant::now() + repressGap;
             loop {
-                if let Some(after) = self.poll(&mut watch).await? {
+                if let Some(after) = self.poll(watch).await? {
                     self.offset = Some(after);
                     return Ok(());
                 }
@@ -1061,6 +1064,12 @@ impl Flow<'_> {
                     break;
                 }
                 self.pause(transcriptPoll).await?;
+            }
+            if attempt == 0
+                && let Some(after) = self.followSwitch(watch).await?
+            {
+                self.offset = Some(after);
+                return Ok(());
             }
             if attempt < repressMax && self.canRepress() {
                 self.write(b"\r").await?;
@@ -1070,6 +1079,24 @@ impl Flow<'_> {
             return Ok(());
         }
         Err(RemoteError::conflict("MESSAGE_NOT_SHOWN", "消息没有出现在远端会话记录里，请读屏确认"))
+    }
+
+    /// 首个窗口没等到消息：可能刚换过会话（`/clear`、`/new`、`/resume`，含真人在终端里换的），基线仍是旧文件。
+    /// 按进程登记复核一次；换了就只认新文件里最后一条用户消息（消息须已离开输入框且与所发相符），不往前翻：
+    /// `/resume` 续写原会话文件，历史里同文的旧消息不能当成这一条。没认到就从新文件末尾接着核对。
+    async fn followSwitch(&self, watch: &mut SubmitWatch) -> Result<Option<u64>, RemoteError> {
+        super::tracker::relocateClaudeIfSwitched(self.hub, self.term).await;
+        let Some(current) = self.term.ctx().transcript() else { return Ok(None) };
+        if watch.tr.as_ref().is_some_and(|t| t.path == current.path) {
+            return Ok(None);
+        }
+        let Some(size) = fileSize(self.hub, self.term.hostId(), &current.path).await else { return Ok(None) };
+        let (users, next) = readUsers(self.hub, self.term.hostId(), &current, size.saturating_sub(verifyChunk as u64), self.human).await?;
+        watch.tr = Some(current);
+        watch.from = next;
+        watch.base = Some(next);
+        watch.switched = true;
+        Ok(users.last().filter(|(text, _)| watch.emptied && squash(text).contains(&watch.sent)).map(|(_, after)| *after))
     }
 
     /// 重按回车只在消息仍留在输入框、且没有对话框时进行（回车绝不能落在对话框上）。
@@ -1090,7 +1117,7 @@ impl Flow<'_> {
         if let Some((_, after)) = users.iter().find(|(text, _)| squash(text).contains(&watch.sent)) {
             return Ok(Some(*after));
         }
-        if !users.is_empty() && !self.human {
+        if !users.is_empty() && !self.human && !watch.switched {
             return Err(RemoteError::conflict("MESSAGE_MANGLED", "会话记录里的用户消息与所发内容不一致（可能被改动或截断）"));
         }
         watch.from = next;
@@ -1128,10 +1155,14 @@ struct PromptBase {
 /// 提交后核对会话记录的状态。
 struct SubmitWatch {
     sent: String,
+    /// 真人收回时回复的起读位置（`tr` 所指文件里的偏移）。
+    base: Option<u64>,
     tr: Option<TranscriptRef>,
     from: u64,
     /// 提交后输入框已清空（会话记录始终无法定位时的兜底依据）。
     emptied: bool,
+    /// 核对中途换到了新会话记录（此后不再报 `MESSAGE_MANGLED`，未认到只会超时报 `MESSAGE_NOT_SHOWN`）。
+    switched: bool,
 }
 
 #[cfg(test)]

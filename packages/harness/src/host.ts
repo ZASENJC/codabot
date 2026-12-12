@@ -1,10 +1,11 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
+import type { PaneContext } from "@coda/contracts/pane";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 
-// Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
+// Coda Harness 对宿主的全部依赖（harnessHostVersion = 7）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
 
 export type HarnessProject = {
@@ -103,7 +104,7 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，本机外部 ACP 为 `"acp:agy"` 或 `"acp:dsh"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
+  /** 所属内核标识；缺省为 `codacli`，本机外部内核为 `"acp:agy"`、`"acp:dsh"` 或 `"acp:codex"`，远程 TUI 会话为 `"tui:claudeCode"` 或 `"tui:agy"`。 */
   kernel?: HarnessKernelId;
   /** 远程 TUI 会话是否在线已连接（所属主机已连接且远端终端处于运行态）。 */
   remoteConnected?: boolean;
@@ -236,7 +237,7 @@ export type HarnessPulseTarget = {
   approvalId?: string;
   requestId?: string;
   /** ACP 条目所属的供应商；缺省按 `agy`（旧宿主不带）。 */
-  vendor?: "agy" | "dsh";
+  vendor?: "agy" | "dsh" | "codex";
 };
 
 export type HarnessNewsDraft = {
@@ -288,6 +289,8 @@ export type HarnessHost = {
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
+  /** 模块分区上下文（docs/moduleSplitDesign.md MS-D7）：活动分区与可用区域尺寸；取代 window.innerWidth / 视口媒体查询，window 级快捷键只在活动时响应。不提供时按整个视口、始终活动处理。 */
+  pane?: PaneContext;
   appMode: Readonly<Ref<PrimaryEntryId>>;
   /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）；页面只在前台时响应。 */
   useMenuCommand(command: AppShortcutId, handler: () => void): void;
@@ -298,10 +301,12 @@ export type HarnessHost = {
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;
+  /** 宿主通知与提示音入口（任务完成、提问、授权）；未提供时静默忽略。 */
+  notifyAttention?(notice: { kind: "done" | "ask" | "approval"; title?: string; body?: string; dedupeKey?: string }): void;
   exitHarness(): Promise<unknown> | unknown;
   /** 离开 /harness 时页面是否留在后台（切到其他一级入口，对话照常进行、不必暂停）；不提供时按离开即卸载处理。 */
   staysInBackground?(): boolean;
-  /** 页面留在后台时关闭、删除 Harness 或更新重启前由宿主调用的离开确认（仍有对话推进时确认后暂停）；返回 false 表示主人取消。 */
+  /** 页面留在后台、独立 App 更新重启、关闭或删除 Harness 前由宿主调用的离开确认（有未保存修改或对话推进时确认）；返回 false 表示主人取消。 */
   registerLeaveGuard?(guard: (() => Promise<boolean>) | null): void;
   components: {
     agent: Component;
@@ -353,5 +358,9 @@ export function installHarness(host: HarnessHost) {
 
 export function useHost(): HarnessHost {
   if (!installed) throw new Error("Harness 宿主尚未安装");
+  return installed;
+}
+
+export function tryUseHost(): HarnessHost | undefined {
   return installed;
 }

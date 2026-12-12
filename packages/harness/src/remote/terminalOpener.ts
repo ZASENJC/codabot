@@ -30,7 +30,7 @@ export function useTerminalOpener(session: RemoteSession) {
       cwd: attachSession ? undefined : startDirectory(host), attachSession,
     });
     session.upsertTerminal(terminal);
-    session.activeTerminalId.value = terminal.terminalId;
+    session.selectTerminal(terminal.terminalId);
     return terminal;
   }
 
@@ -150,7 +150,7 @@ export function useTerminalOpener(session: RemoteSession) {
   function attach(name: string, terminalId?: string) {
     const host = session.selectedHost.value;
     if (terminalId && session.terminals.value.some(item => item.terminalId === terminalId)) {
-      session.activeTerminalId.value = terminalId;
+      session.selectTerminal(terminalId);
       return;
     }
     // 接入后重读一次：会话已不存在时列表随之更新。

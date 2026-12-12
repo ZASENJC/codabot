@@ -16,7 +16,7 @@ use super::transcript::validSessionId;
 use super::transcriptTail::conversationRef;
 use super::transcriptView::agyTitleFromContent;
 use super::{RemoteError, RemoteHub};
-use parking_lot::Mutex;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -685,7 +685,10 @@ impl<'a> ResumeSlot<'a> {
         // 按索引条目的会话号占位：同一条会话一处用 `sessionId`、一处用 `lastSessionId` 续接时也算同一个
         let indexed = hub
             .ccIndex
-            .with(|list| list.iter().find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume))).map(|s| s.sessionId.clone()))?;
+            .cached()?
+            .iter()
+            .find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume)))
+            .map(|s| s.sessionId.clone());
         let key = format!("{hostId}/{}", indexed.as_deref().unwrap_or(resume));
         if !hub.ccResuming.lock().insert(key.clone()) {
             return Err(RemoteError::new(409, Some("CC_SESSION_OPEN"), "这个会话正在续接，请稍候"));
@@ -737,22 +740,28 @@ impl CcIndex {
         Self { dir, cache: Mutex::new(None) }
     }
 
-    fn with<T>(&self, change: impl FnOnce(&mut Vec<CcSession>) -> T) -> Result<T, RemoteError> {
+    fn cached(&self) -> Result<MappedMutexGuard<'_, Vec<CcSession>>, RemoteError> {
         let mut cache = self.cache.lock();
         if cache.is_none() {
             let file: IndexFile = readJson(&self.dir, fileName)?;
             // 终端编号只在本次运行内有效
             *cache = Some(file.sessions.into_iter().map(|s| CcSession { terminalId: None, ..s }).collect());
         }
-        let list = cache.as_mut().expect("loaded");
-        let before = list.clone();
-        let out = change(list);
-        if *list != before {
+        Ok(MutexGuard::map(cache, |value| value.as_mut().expect("loaded")))
+    }
+
+    fn with<T>(&self, change: impl FnOnce(&mut Vec<CcSession>) -> T) -> Result<T, RemoteError> {
+        let mut cache = self.cached()?;
+        let mut list = cache.clone();
+        let out = change(&mut list);
+        if list != *cache {
             list.sort_by_key(|s| std::cmp::Reverse(s.updatedAt));
             list.truncate(sessionsMax);
-            let persisted: Vec<CcSession> = list.iter().map(|s| CcSession { terminalId: None, ..s.clone() }).collect();
+            let persisted = list.iter().map(|s| CcSession { terminalId: None, ..s.clone() }).collect();
             let bytes = serde_json::to_vec_pretty(&IndexFile { sessions: persisted }).map_err(|_| RemoteError::new(500, None, "写入中栏会话索引失败"))?;
             writeBytes(&self.dir, fileName, &bytes)?;
+            // 落盘成功才替换缓存，写入失败时读者仍看到上一个完整版本。
+            *cache = list;
         }
         Ok(out)
     }
@@ -761,12 +770,19 @@ impl CcIndex {
 impl RemoteHub {
     /// 索引里的会话，各自认领当前接入的终端：已记的终端还在就沿用，否则按 tmux 会话名在本机已打开的终端里找。
     fn claimTerminals(&self, list: &mut [CcSession]) {
+        let mut byHost = HashMap::new();
         for item in list.iter_mut() {
             let existing = item.terminalId.as_deref().and_then(|id| self.terminals.find(id)).filter(|t| t.status() != TerminalStatus::Ended);
             let term = match existing {
                 Some(t) => Some(t),
                 None => {
-                    item.terminalId = item.tmuxSession.as_deref().and_then(|name| self.terminals.sessionTerminals(&item.hostId).remove(name));
+                    item.terminalId = item.tmuxSession.as_deref().and_then(|name| {
+                        byHost
+                            .entry(item.hostId.as_str())
+                            .or_insert_with(|| self.terminals.sessionTerminals(&item.hostId))
+                            .get(name)
+                            .cloned()
+                    });
                     item.terminalId.as_deref().and_then(|id| self.terminals.find(id))
                 }
             };
@@ -838,36 +854,38 @@ impl RemoteHub {
 
     /// `GET /cc/sessions`：全部中栏 CC 会话（新的在前）；标题跟随会话记录的 `ai-title` 由前端回写。
     pub fn ccSessions(&self) -> Result<CcSessionList, RemoteError> {
-        let sessions = self.ccIndex.with(|list| {
-            self.claimTerminals(list);
-            list.clone()
-        })?;
+        // 终端编号仅本次运行有效，查询时在返回值上认领，不触发索引落盘。
+        let mut sessions = self.ccIndex.cached()?.clone();
+        self.claimTerminals(&mut sessions);
         Ok(CcSessionList { sessions })
     }
 
     /// 按受管 tmux 会话名反查索引里的 CC 会话（Coda 重启自动接回时直接透传已知 `sessionId` 与 `cwd`，省去 4 轮进程探测）。
     pub(crate) fn ccSessionByTmux(&self, hostId: &str, tmuxSession: &str) -> Option<CcSession> {
         self.ccIndex
-            .with(|list| list.iter().find(|s| s.hostId == hostId && s.tmuxSession.as_deref() == Some(tmuxSession)).cloned())
-            .ok()
-            .flatten()
+            .cached()
+            .ok()?
+            .iter()
+            .find(|s| s.hostId == hostId && s.tmuxSession.as_deref() == Some(tmuxSession))
+            .cloned()
     }
 
     /// 按受管 tmux 会话名取索引里已记录的非占位会话标题（供后台受管会话标签展示，零额外 SSH）。
     pub(crate) fn ccTitleByTmux(&self, hostId: &str, tmuxSession: &str) -> Option<String> {
-        self.ccSessionByTmux(hostId, tmuxSession)
-            .map(|s| s.title)
-            .filter(|t| !super::terminal::isDefaultTitle(t))
+        self.ccIndex
+            .cached()
+            .ok()?
+            .iter()
+            .find(|s| s.hostId == hostId && s.tmuxSession.as_deref() == Some(tmuxSession))
+            .filter(|s| !super::terminal::isDefaultTitle(&s.title))
+            .map(|s| s.title.clone())
     }
 
     /// 索引里的一项（带上当前接入的终端）。
     pub(crate) fn ccSession(&self, sessionId: &str) -> Result<CcSession, RemoteError> {
-        self.ccIndex
-            .with(|list| {
-                self.claimTerminals(list);
-                list.iter().find(|s| s.sessionId == sessionId).cloned()
-            })?
-            .ok_or_else(notFound)
+        let mut item = self.ccIndex.cached()?.iter().find(|s| s.sessionId == sessionId).cloned().ok_or_else(notFound)?;
+        self.claimTerminals(std::slice::from_mut(&mut item));
+        Ok(item)
     }
 
     /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id` / `--resume`）或 `agy`（新建 / `--conversation`，可带 `--model` / `--effort`），登记索引。
@@ -960,11 +978,11 @@ impl RemoteHub {
     /// 接不回、删不掉的孤儿。终端仍接着返回 `CC_SESSION_OPEN`；Coda 重启后还没接回、但远端受管会话仍在（会话命令即 CC，
     /// 程序退出会话就结束）返回 `CC_SESSION_ALIVE`。远端状态暂时查不到时照常续接（打开终端本身会报连接错误）。
     async fn ccCheckResumable(&self, hostId: &str, resume: &str) -> Result<(), RemoteError> {
-        let previous = self.ccIndex.with(|list| {
-            self.claimTerminals(list);
-            list.iter().find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume))).cloned()
-        })?;
-        let Some(previous) = previous else { return Ok(()) };
+        let previous = self.ccIndex.cached()?.iter()
+            .find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume)))
+            .cloned();
+        let Some(mut previous) = previous else { return Ok(()) };
+        self.claimTerminals(std::slice::from_mut(&mut previous));
         if previous.terminalId.is_some() {
             return Err(RemoteError::new(409, Some("CC_SESSION_OPEN"), "这个会话的终端还开着，直接在中栏接着发消息即可"));
         }

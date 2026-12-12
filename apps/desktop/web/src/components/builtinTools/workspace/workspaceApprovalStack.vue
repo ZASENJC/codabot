@@ -42,6 +42,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { IconChevronRight, IconShieldCheck } from "@tabler/icons-vue";
 import type { WorkspaceToolkitApproval, WorkspaceToolkitEvent } from "@coda/contracts/workspace";
 import actionButton from "@/components/ui/actionButton.vue";
+import { notifyAttention } from "@/lib/notifications";
 
 // 协作空间外部授权收件箱（设计 workWorkspaceToolkitDesign §4）：本机 MCP、外部 Agent 授权与 agy 会话调用
 // 删除、历史覆盖恢复、公开分享、开启调研、CSV 导入与本机文件上传时，主人授权卡只在这里作答。
@@ -74,6 +75,12 @@ function handleEvent(event: WorkspaceToolkitEvent) {
   } else if (event.type === "approval") {
     if (!approvals.value.some(item => item.approvalId === event.approval.approvalId)) {
       approvals.value = [...approvals.value, event.approval].sort((a, b) => a.createdAt - b.createdAt);
+      notifyAttention({
+        kind: "approval",
+        title: "协作空间请求授权",
+        body: event.approval.title,
+        dedupeKey: `ws:${event.approval.approvalId}`,
+      });
     }
   } else if (event.type === "approvalResolved") {
     remove(event.approvalId);

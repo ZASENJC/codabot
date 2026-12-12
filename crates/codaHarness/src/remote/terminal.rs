@@ -713,6 +713,12 @@ impl Terminal {
         self.state.lock().lastHumanInput
     }
 
+    /// 经中栏或工具发出换会话的命令（`/clear`、`/new`、`/resume`）后按真人输入计时：跟读在 1.5 秒与 4 秒后按进程登记复核。
+    /// 新版 Claude Code 把 `/clear` 记在新文件里，旧文件里看不到这条命令，等不到跟读读到命令再定位。
+    pub(crate) fn noteSessionSwitch(&self) {
+        self.state.lock().lastHumanInput = Some(Instant::now());
+    }
+
     /// 距最近一次输入、改尺寸或接回已过去多久。
     pub(crate) fn idleFor(&self) -> Duration {
         self.state.lock().lastActivity.elapsed()
@@ -749,7 +755,7 @@ impl Terminal {
         }
     }
 
-    /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入。
+    /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入，接管期间先收回控制权再写入。
     pub async fn pasteText(&self, text: &str) -> Result<(), RemoteError> {
         let gate = self.inputGate.clone().lock_owned().await;
         let bracketed = {
@@ -759,6 +765,7 @@ impl Terminal {
             }
             st.screen.bracketedPaste()
         };
+        let _ = self.reclaim();
         let mut bytes = Vec::with_capacity(text.len() + 12);
         if bracketed {
             bytes.extend_from_slice(b"\x1b[200~");
@@ -1127,17 +1134,19 @@ impl TerminalRegistry {
         Ok(())
     }
 
-    /// 替换某条流的终端订阅集；新增的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
-    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
-        let added = self.streams.setTerminals(streamId, &request.terminals, request.sync)?;
-        self.streams.setConversation(streamId, &request.conversation)?;
-        for id in added {
+    /// 替换某条流的终端订阅集与中栏订阅集；新增或要求重同步的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
+    /// 若请求因序号过期而被丢弃则返回 `Ok(false)`。
+    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<bool, RemoteError> {
+        let Some(needSnapshot) = self.streams.applySubscribe(streamId, &request)? else {
+            return Ok(false);
+        };
+        for id in needSnapshot {
             match self.find(&id) {
                 Some(term) => term.attachStream(streamId),
                 None => self.streams.dropSubscription(streamId, &id),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// 关闭全部终端（应用退出）。

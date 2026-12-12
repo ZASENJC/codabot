@@ -296,7 +296,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconChevronDown,
@@ -372,6 +372,7 @@ const textareaRef = ref<HTMLTextAreaElement>();
 
 let dirLoadSeq = 0;
 let dirAbort: AbortController | undefined;
+const tabLoadSeq = new WeakMap<OpenFileTab, number>();
 
 const showSplitPane = computed(() => Boolean(props.maximized || props.wideSplit));
 const activeTab = computed(() => openTabs.value.find(tab => tab.path === activeTabPath.value) ?? null);
@@ -534,8 +535,15 @@ function onDirPopoverOpened() {
   popoverDirRef.value?.focusFilter?.();
 }
 
-async function loadTabContent(tab: OpenFileTab, dir: string) {
+async function loadTabContent(tab: OpenFileTab, dir: string, options?: { quiet?: boolean }) {
+  const quiet = Boolean(options?.quiet);
+  const seq = (tabLoadSeq.get(tab) ?? 0) + 1;
+  tabLoadSeq.set(tab, seq);
+  const isStale = () => tabLoadSeq.get(tab) !== seq || dir !== props.directory || !openTabs.value.includes(tab);
+  const isUserEditing = () => quiet && (isTabDirty(tab) || tab.saving);
+
   if (props.isGuidePreview) {
+    if (quiet) return;
     tab.kind = "text";
     tab.content = `// Preview: ${tab.path}\npub fn resolveWorkspace() -> bool {\n    true\n}\n`;
     tab.savedContent = tab.content;
@@ -545,9 +553,12 @@ async function loadTabContent(tab: OpenFileTab, dir: string) {
     return;
   }
 
-  tab.loading = true;
-  tab.error = "";
-  releaseTabResources(tab);
+  // 静默刷新不置 loading 也不提前释放资源，避免卸载编辑器造成闪烁与阅读位置丢失。
+  if (!quiet) {
+    tab.loading = true;
+    tab.error = "";
+    releaseTabResources(tab);
+  }
   const files = useWorkspaceFiles(dir);
   try {
     const mediaKind = mediaKindForPath(tab.path);
@@ -555,10 +566,16 @@ async function loadTabContent(tab: OpenFileTab, dir: string) {
       const handle = files.acquireUrl(tab.path);
       try {
         const url = await handle.url;
-        if (dir !== props.directory || !openTabs.value.includes(tab)) {
+        if (isStale() || isUserEditing()) {
           handle.release();
           return;
         }
+        if (quiet && tab.kind === "media" && tab.mediaKind === mediaKind && tab.mediaUrl === url) {
+          handle.release();
+          tab.error = "";
+          return;
+        }
+        releaseTabResources(tab);
         tab.kind = "media";
         tab.mediaKind = mediaKind;
         tab.mediaUrl = url;
@@ -566,6 +583,7 @@ async function loadTabContent(tab: OpenFileTab, dir: string) {
         tab.content = "";
         tab.savedContent = "";
         tab.snapshot = null;
+        tab.error = "";
         return;
       } catch (error) {
         handle.release();
@@ -574,33 +592,75 @@ async function loadTabContent(tab: OpenFileTab, dir: string) {
     }
 
     const stat = await files.stat(tab.path);
-    if (dir !== props.directory || !openTabs.value.includes(tab)) return;
+    if (isStale() || isUserEditing()) return;
     if (stat.size > maxEditableBytes) {
+      releaseTabResources(tab);
       tab.kind = "tooLarge";
       tab.content = "";
       tab.savedContent = "";
       tab.snapshot = null;
+      tab.error = "";
       return;
     }
 
     const snapshot = await files.readTextSnapshot(tab.path, { maxBytes: maxEditableBytes });
-    if (dir !== props.directory || !openTabs.value.includes(tab)) return;
+    if (isStale() || isUserEditing()) return;
     if (snapshot.text.includes("\0")) {
+      releaseTabResources(tab);
       tab.kind = "binary";
       tab.content = "";
       tab.savedContent = "";
       tab.snapshot = null;
+      tab.error = "";
       return;
     }
+
+    // 磁盘文本未变化时仅刷新版本快照与基线，不触碰编辑器 DOM。
+    if (quiet && tab.kind === "text" && tab.content === snapshot.text) {
+      tab.snapshot = snapshot;
+      tab.savedContent = snapshot.text;
+      tab.error = "";
+      return;
+    }
+
+    const prevEl = quiet && tab.kind === "text" && activeTabPath.value === tab.path ? textareaRef.value : undefined;
+    const prevScrollTop = prevEl?.scrollTop ?? 0;
+    const prevScrollLeft = prevEl?.scrollLeft ?? 0;
+    const wasFocused = Boolean(prevEl && document.activeElement === prevEl);
+    const prevStart = prevEl?.selectionStart ?? 0;
+    const prevEnd = prevEl?.selectionEnd ?? 0;
+    const prevDir = prevEl?.selectionDirection ?? "none";
+
+    releaseTabResources(tab);
     tab.kind = "text";
     tab.snapshot = snapshot;
     tab.content = snapshot.text;
     tab.savedContent = snapshot.text;
+    tab.error = "";
+
+    if (prevEl) {
+      await nextTick();
+      if (isStale() || isUserEditing() || activeTabPath.value !== tab.path) return;
+      const nextEl = textareaRef.value;
+      if (nextEl) {
+        if (wasFocused) {
+          const len = nextEl.value.length;
+          nextEl.setSelectionRange(Math.min(prevStart, len), Math.min(prevEnd, len), prevDir);
+        }
+        nextEl.scrollTop = prevScrollTop;
+        nextEl.scrollLeft = prevScrollLeft;
+        syncGutterScroll();
+      }
+    }
   } catch (error) {
-    if (dir !== props.directory) return;
-    tab.error = error instanceof Error ? error.message : "读取文件失败";
+    if (isStale() || isUserEditing()) return;
+    if (!quiet) {
+      tab.error = error instanceof Error ? error.message : "读取文件失败";
+    }
   } finally {
-    tab.loading = false;
+    if (!quiet && tabLoadSeq.get(tab) === seq) {
+      tab.loading = false;
+    }
   }
 }
 
@@ -793,12 +853,14 @@ async function openExternal(path: string) {
 async function refreshQuietly() {
   const dir = props.directory;
   if (!dir || props.isGuidePreview) return;
-  await loadDirectory(currentDirPath.value);
   const current = activeTab.value;
+  const dirTask = loadDirectory(currentDirPath.value);
   // 图片编辑器开着时不重载当前标签：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
-  if (current && !isTabDirty(current) && !current.loading && !imageEditorOpen.value) {
-    await loadTabContent(current, dir);
+  if (current && !isTabDirty(current) && !current.loading && !current.saving && !imageEditorOpen.value) {
+    await Promise.all([dirTask, loadTabContent(current, dir, { quiet: true })]);
+    return;
   }
+  await dirTask;
 }
 
 watch(

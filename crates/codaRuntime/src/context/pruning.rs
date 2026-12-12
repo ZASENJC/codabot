@@ -1,12 +1,60 @@
 use super::{ProjectionHost, ProjectionOptions, checkCancellation};
 use anyhow::{Result, anyhow};
-use coda_kernel::embedded::CancellationToken;
+use coda_kernel::embedded::{CancellationToken, Content, Message, ToolResult};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::HashMap};
 
 const minLength: usize = 1200;
 const keepLength: usize = 200;
 const protectRecent: usize = 48_000;
+const compactionNoticeMarker: &str = "\n[Earlier tool output: about ";
+const omittedToolPlaceholder: &str = "[Earlier tool output omitted to fit context window]";
+const omittedImagePlaceholder: &str = "[image omitted for compaction]";
+
+fn utf16Len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn pruneText(text: &str, keep: usize) -> String {
+    // JS slice 在第 200 个单元可能只留下高代理项。向前退到完整字符，避免已保存的边界阻塞重开。
+    let mut kept = 0;
+    let mut end = 0;
+    for ch in text.chars() {
+        if kept + ch.len_utf16() > keep {
+            break;
+        }
+        kept += ch.len_utf16();
+        end += ch.len_utf8();
+    }
+    let prefix = &text[..end];
+    let omitted = utf16Len(text) - kept;
+    format!(
+        "{prefix}{compactionNoticeMarker}{omitted} characters omitted to save context; call the tool again if you need it]"
+    )
+}
+
+fn selectPruneIndex(
+    lengths: &[Option<usize>],
+    savedIndex: Option<usize>,
+    end: usize,
+    minSaving: usize,
+) -> Option<usize> {
+    let mut kept = 0;
+    let mut saving = 0;
+    let mut next = None;
+    for index in (savedIndex.map_or(0, |i| i + 1)..end).rev() {
+        let Some(len) = lengths[index] else {
+            continue;
+        };
+        if kept < protectRecent {
+            kept += len;
+        } else if len > minLength {
+            saving += len - keepLength;
+            next = next.or(Some(index));
+        }
+    }
+    (saving >= minSaving).then_some(next).flatten()
+}
 
 fn textParts(message: &Value) -> impl Iterator<Item = &str> {
     message["content"]
@@ -21,7 +69,7 @@ fn textParts(message: &Value) -> impl Iterator<Item = &str> {
 }
 
 fn textLength(message: &Value) -> usize {
-    textParts(message).map(|s| s.encode_utf16().count()).sum()
+    textParts(message).map(utf16Len).sum()
 }
 
 fn findBoundary(messages: &[Cow<'_, Value>], id: &str) -> Option<usize> {
@@ -32,21 +80,7 @@ fn findBoundary(messages: &[Cow<'_, Value>], id: &str) -> Option<usize> {
 
 fn pruneMessage(message: &mut Cow<'_, Value>) {
     let text = textParts(message).collect::<Vec<_>>().join("\n");
-    // JS slice 在第 200 个单元可能只留下高代理项。向前退到完整字符，避免已保存的边界阻塞重开。
-    let mut kept = 0;
-    let mut end = 0;
-    for ch in text.chars() {
-        if kept + ch.len_utf16() > keepLength {
-            break;
-        }
-        kept += ch.len_utf16();
-        end += ch.len_utf8();
-    }
-    let prefix = &text[..end];
-    let omitted = text.encode_utf16().count() - kept;
-    let note = format!(
-        "{prefix}\n[Earlier tool output: about {omitted} characters omitted to save context; call the tool again if you need it]"
-    );
+    let note = pruneText(&text, keepLength);
     let mut blocks = vec![json!({"type":"text", "text": note})];
     blocks.extend(
         message["content"]
@@ -77,30 +111,21 @@ pub(super) fn prune(
         .iter()
         .rposition(|m| m["role"] == "user")
         .unwrap_or(messages.len());
-    let mut kept = 0;
-    let mut saving = 0;
-    let mut next = None;
-    for index in (boundary.map_or(0, |i| i + 1)..end).rev() {
-        let message = &messages[index];
-        if message["role"] != "toolResult" {
-            continue;
-        }
-        let len = textLength(message);
-        if kept < protectRecent {
-            kept += len;
-        } else if len > minLength {
-            saving += len - keepLength;
-            next = next.or_else(|| message["toolCallId"].as_str());
-        }
-    }
+    let lengths: Vec<_> = messages
+        .iter()
+        .map(|m| (m["role"] == "toolResult").then(|| textLength(m)))
+        .collect();
     let cold = messages
         .iter()
         .rev()
         .find(|m| m["role"] == "assistant")
         .and_then(|m| m["timestamp"].as_f64())
         .is_some_and(|t| nowMs as f64 - t > 300_000.0);
-    if let Some(id) =
-        next.filter(|id| !id.is_empty() && saving >= if cold { 8_000 } else { 80_000 })
+    let minSaving = if cold { 8_000 } else { 80_000 };
+    if let Some(nextIdx) = selectPruneIndex(&lengths, boundary, end, minSaving)
+        && let Some(id) = messages[nextIdx]["toolCallId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
     {
         checkCancellation(cancel)?;
         host.appendCustom("codaPrune", json!({"toolCallId":id}))?;
@@ -114,6 +139,145 @@ pub(super) fn prune(
         }
     }
     Ok(())
+}
+
+fn toolTextLen(result: &ToolResult) -> usize {
+    result
+        .content
+        .iter()
+        .filter_map(|p| match p {
+            Content::Text { text } => Some(utf16Len(text)),
+            _ => None,
+        })
+        .sum()
+}
+
+fn joinedToolText(result: &ToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|p| match p {
+            Content::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn replaceToolText(result: &mut ToolResult, text: String) {
+    let mut content = vec![Content::Text { text }];
+    content.extend(
+        result
+            .content
+            .iter()
+            .filter(|p| !matches!(p, Content::Text { .. }))
+            .cloned(),
+    );
+    result.content = content;
+}
+
+/// 压缩请求复用旧工具输出裁剪逻辑，只修改请求副本，不产生写盘/进度/卸载等生成副作用。
+pub(in crate::context) fn pruneCompactionMessages(
+    messages: &mut [Message],
+    savedBoundaryId: Option<&str>,
+) {
+    let savedIndex = savedBoundaryId.filter(|id| !id.is_empty()).and_then(|id| {
+        messages
+            .iter()
+            .position(|m| matches!(m, Message::Tool { call_id, .. } if call_id == id))
+    });
+    let end = messages
+        .iter()
+        .rposition(|m| matches!(m, Message::User { .. }))
+        .unwrap_or(messages.len());
+    let lengths: Vec<_> = messages
+        .iter()
+        .map(|m| match m {
+            Message::Tool { result, .. } => Some(toolTextLen(result)),
+            _ => None,
+        })
+        .collect();
+    let boundary = selectPruneIndex(&lengths, savedIndex, end, 0).or(savedIndex);
+    if let Some(index) = boundary {
+        for message in &mut messages[..=index] {
+            if let Message::Tool { result, .. } = message
+                && toolTextLen(result) > minLength
+            {
+                let text = joinedToolText(result);
+                replaceToolText(result, pruneText(&text, keepLength));
+            }
+        }
+    }
+}
+
+pub(in crate::context) fn shortenOldestTools(
+    messages: &mut [Message],
+    minSavedChars: usize,
+) -> bool {
+    let mut saved = 0usize;
+    for message in messages {
+        let Message::Tool { result, .. } = message else {
+            continue;
+        };
+        let len = toolTextLen(result);
+        let alreadyShortened = matches!(
+            result.content.first(),
+            Some(Content::Text { text }) if text.contains(compactionNoticeMarker) && len <= 400
+        );
+        if len <= keepLength || alreadyShortened {
+            continue;
+        }
+        let text = joinedToolText(result);
+        replaceToolText(result, pruneText(&text, keepLength));
+        saved += len.saturating_sub(toolTextLen(result));
+        if saved >= minSavedChars {
+            return true;
+        }
+    }
+    saved > 0
+}
+
+pub(in crate::context) fn collapseOldestTools(
+    messages: &mut [Message],
+    minSavedChars: usize,
+    dropImages: bool,
+) -> bool {
+    let placeholderLen = utf16Len(omittedToolPlaceholder);
+    let mut saved = 0usize;
+    for message in messages {
+        let Message::Tool { result, .. } = message else {
+            continue;
+        };
+        let len = toolTextLen(result);
+        let hasImages = dropImages
+            && result
+                .content
+                .iter()
+                .any(|p| matches!(p, Content::Image { .. }));
+        let canShrinkText = len > placeholderLen
+            && !matches!(
+                result.content.first(),
+                Some(Content::Text { text }) if text == omittedToolPlaceholder
+            );
+        if canShrinkText {
+            replaceToolText(result, omittedToolPlaceholder.to_owned());
+            saved += len.saturating_sub(placeholderLen);
+        }
+        if hasImages {
+            for part in &mut result.content {
+                if matches!(part, Content::Image { .. }) {
+                    *part = Content::Text {
+                        text: omittedImagePlaceholder.to_owned(),
+                    };
+                    saved += 4_800;
+                }
+            }
+        }
+        if saved >= minSavedChars {
+            return true;
+        }
+    }
+    saved > 0
 }
 
 fn progressKey(row: &Value) -> Option<(String, u64)> {

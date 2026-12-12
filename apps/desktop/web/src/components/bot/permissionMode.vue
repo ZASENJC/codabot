@@ -106,7 +106,12 @@ async function choose(value: PermissionMode) {
 
   &.full { color: var(--uiWarningIcon); }
   &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+  // 窄布局：不分屏时看视口，分屏时看分区宽度（codaPane 容器查询）。
   @media (max-width: 640px) {
+    :where(:root:not(.moduleSplit)) &:not(.capsule) { width: 40px; height: 40px; }
+  }
+
+  @container codaPane (max-width: 640px) {
     &:not(.capsule) { width: 40px; height: 40px; }
   }
 }

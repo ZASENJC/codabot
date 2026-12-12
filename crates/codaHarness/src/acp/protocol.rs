@@ -42,7 +42,40 @@ pub enum InboundMessage {
         stderr: String,
     },
 }
-type PendingMap = Arc<Mutex<HashMap<u64, PendingWaiter>>>;
+struct PendingState {
+    closed: bool,
+    waiters: HashMap<u64, PendingWaiter>,
+}
+
+type PendingMap = Arc<Mutex<PendingState>>;
+
+struct PendingGuard<'a> {
+    pending: &'a PendingMap,
+    id: u64,
+    active: bool,
+}
+
+impl<'a> PendingGuard<'a> {
+    fn new(pending: &'a PendingMap, id: u64) -> Self {
+        Self {
+            pending,
+            id,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.pending.lock().waiters.remove(&self.id);
+        }
+    }
+}
 
 pub struct AcpConnection {
     process: Arc<ManagedAcpProcess>,
@@ -62,7 +95,10 @@ impl AcpConnection {
         let (process, mut stdoutRx) =
             ManagedAcpProcess::spawn(&spec.program, &spec.args, &spec.env, cwd.or(spec.workDir.as_deref()))?;
         let process = Arc::new(process);
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(Mutex::new(PendingState {
+            closed: false,
+            waiters: HashMap::new(),
+        }));
         let conn = Arc::new(Self {
             process: process.clone(),
             label,
@@ -105,7 +141,7 @@ impl AcpConnection {
                             .as_u64()
                             .or_else(|| id.as_str().and_then(|s| s.parse::<u64>().ok()));
                         if let Some(reqId) = reqId
-                            && let Some(waiter) = pending.lock().remove(&reqId)
+                            && let Some(waiter) = pending.lock().waiters.remove(&reqId)
                         {
                             let result = if let Some(err) = obj.get("error").and_then(Value::as_object) {
                                 let code = err
@@ -135,7 +171,11 @@ impl AcpConnection {
 
             connRef.closed.store(true, Ordering::SeqCst);
             let stderr = process.stderrSummary();
-            let waiters: Vec<_> = pending.lock().drain().map(|(_, tx)| tx).collect();
+            let waiters: Vec<_> = {
+                let mut state = pending.lock();
+                state.closed = true;
+                state.waiters.drain().map(|(_, tx)| tx).collect()
+            };
             for tx in waiters {
                 let _ = tx.send(Err(JsonRpcError {
                     code: -32099,
@@ -171,9 +211,6 @@ impl AcpConnection {
             });
         }
         let id = self.nextId.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
-
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -185,8 +222,22 @@ impl AcpConnection {
             message: format!("编码 ACP 请求失败：{err}"),
             data: None,
         })?;
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut state = self.pending.lock();
+            if state.closed || self.isClosed() {
+                return Err(JsonRpcError {
+                    code: -32099,
+                    message: format!("{} 连接已关闭", self.label),
+                    data: None,
+                });
+            }
+            state.waiters.insert(id, tx);
+        }
+        let mut guard = PendingGuard::new(&self.pending, id);
+
         if let Err(err) = self.process.sendLine(line) {
-            self.pending.lock().remove(&id);
             return Err(JsonRpcError {
                 code: -32099,
                 message: err.to_owned(),
@@ -198,7 +249,6 @@ impl AcpConnection {
             Some(dur) => match tokio::time::timeout(dur, rx).await {
                 Ok(res) => res,
                 Err(_) => {
-                    self.pending.lock().remove(&id);
                     return Err(JsonRpcError {
                         code: -32098,
                         message: format!("ACP 请求 {method} 超时"),
@@ -208,6 +258,7 @@ impl AcpConnection {
             },
             None => rx.await,
         };
+        guard.disarm();
 
         awaited.unwrap_or_else(|_| Err(JsonRpcError {
             code: -32099,
@@ -272,6 +323,7 @@ impl AcpConnection {
 
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.pending.lock().closed = true;
         self.process.shutdown();
     }
 }

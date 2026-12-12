@@ -82,6 +82,7 @@ import {
 // 提交时按表单自己的键与值回给内核，跳过回 `decline`；回复中整张卡禁用，失败时由调用方提示、卡片保留。
 const props = defineProps<{
   elicit: AcpElicitRequest;
+  vendorLabel?: string;
   reply: (action: "accept" | "decline", content?: Record<string, unknown>) => Promise<void>;
 }>();
 
@@ -94,9 +95,12 @@ const busy = ref(false);
 const ready = computed(() => canSubmitElicit(fields.value, values));
 
 const questionCount = computed(() => fields.value.filter(field => field.choices.length).length);
-const heading = computed(() => (questionCount.value > 1 ? `Antigravity 有 ${questionCount.value} 个问题` : "Antigravity 提问"));
-// ACT: `agy` 的 message 只是「The agent has N questions.」这类套话，标题已说明，不再重复；其他内核的说明照常显示。
-const genericMessage = /^the agent has (?:a|an|\d+) questions?\.?$/iu;
+const heading = computed(() => {
+  const label = props.vendorLabel || "Antigravity";
+  return questionCount.value > 1 ? `${label} 有 ${questionCount.value} 个问题` : `${label} 提问`;
+});
+// ACT: `agy` / `codex` 的默认套话消息与标题重复，不再重复显示；其他内核的说明照常显示。
+const genericMessage = /^(?:the agent has (?:a|an|\d+) questions?\.?|codex 有 \d+ 个问题)$/iu;
 const note = computed(() => {
   const message = props.elicit.message.trim();
   if (!fields.value.length) return message ? `${message}（这个提问的表单无法在这里填写，只能跳过）` : "这个提问的表单无法在这里填写，只能跳过。";

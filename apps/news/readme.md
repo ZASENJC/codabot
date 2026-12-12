@@ -49,4 +49,4 @@ bun run typecheck  # 类型检查（需先在仓库根目录执行 bun install�
 
 ## 表结构变更
 
-表结构迁移位于 `migrations/`（`m001Init.sql` 使用 `STRICT` 表：`sources`、`clusters`、`items`、`editions`、`curated_x_items`、`daily_llm_usage`、`meta`）。新增变更时添加 `m<序号><说明>.sql`，不修改已应用的迁移文件。
+表结构迁移位于 `migrations/`（`m001Init.sql` 使用 `STRICT` 表：`sources`、`clusters`、`items`、`editions`、`curated_x_items`、`daily_llm_usage`、`meta`）。新增变更时添加 `m<序号><说明>.sql`，不修改已应用的迁移文件。`m002DailyBriefSources.sql` 补入每日 AI 简报信源橘鸦 AI 早报与 TLDR AI（`INSERT OR IGNORE`，不改已有信源的启停）；标题只有日期的日报入库时改为「来源 月-日｜摘要第一条」。

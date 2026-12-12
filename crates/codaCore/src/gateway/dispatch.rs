@@ -33,6 +33,8 @@ fn localWhenConnected(method: &Method, path: &str) -> bool {
         || lower.starts_with("/api/connection/")
         || lower.starts_with("/api/desktop/account/")
         || lower.starts_with("/api/desktop/providers/")
+        // 模块独立窗口是本机界面，连接另一台电脑时同样由本机外壳处理。
+        || lower.starts_with("/api/desktop/window/")
         || (matches!(*method, Method::GET | Method::HEAD) && lower == "/api/desktop/update")
         || (method == Method::POST
             && matches!(

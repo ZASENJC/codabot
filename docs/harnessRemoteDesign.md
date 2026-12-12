@@ -271,7 +271,7 @@ flowchart TB
 
 回环网关只提供 HTTP/1.1（`crates/codaCore/src/gateway.rs`），WebView 对同一主机最多 6 个并发连接；若每个终端一条流，加上同步事件与对话流，开到第 4–5 个终端时输入请求会排队。因此：
 
-- **一条流承载全部事件**：每个页面只开 `GET /api/harness/remote/events`。前端以 `fetch` 流读取（可带宿主请求头，不用 `EventSource`），首个事件返回 `streamId`；`POST /api/harness/remote/events/:streamId/subscribe`（`{ terminals: string[], sync: boolean }`）增减订阅。事件类型：
+- **一条流承载全部事件**：每个页面只开 `GET /api/harness/remote/events`。前端以 `fetch` 流读取（可带宿主请求头，不用 `EventSource`），首个事件返回 `streamId`；`POST /api/harness/remote/events/:streamId/subscribe`（`{ terminals: string[], sync: boolean, conversation?: string[], resync?: string[], seq?: number }`）原子更新订阅，服务端按单调 `seq` 丢弃乱序过期请求并对新订阅或命中 `resync` 的已订阅终端补发 `term.snapshot`，前端丢弃过期意向并在临时失败时有限次指数退避重试。事件类型：
   - `term.snapshot`：整屏快照（`vt100` `contents_formatted()` 与光标、模式状态），订阅或重连时先发；
   - `term.output`：`seq` + base64 原始字节，约 16ms 合批；
   - `term.state`：适配器状态、控制权、尺寸；
@@ -333,8 +333,8 @@ flowchart TB
 
 ### 4.6 远端写入范围与痕迹清理（`H-D14`）
 
-- Coda 在远端写入的位置只限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（`uploads/`、`trash/`、可选助手 `agent/<版本>/`、`BROWSER` 转交脚本 `bin/browser`；远程联调开启时另有套接字目录 `run/` 与 `bin/coda-local`、`bin/coda-launch` 两个包装脚本）与受管 tmux socket；镜像绑定目录内的写入，以及真人经文件栏或按住 Option / Alt 拖入的文件，属于用户授权的内容，不计入。目录权限 `0700`、文件 `0600`。
-- 每次连接成功后与连接期间每小时执行一次清扫：删除对应会话已不存在的上传目录、存活会话中最后使用超过 24 小时的上传文件（可调）、超过保留期的远端回收内容。
+- Coda 在远端写入的位置只限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/`（`uploads/`、`trash/`、`sync/<bindingId>/stage/` 推回暂存区、可选助手 `agent/<版本>/`、`BROWSER` 转交脚本 `bin/browser`；远程联调开启时另有套接字目录 `run/` 与 `bin/coda-local`、`bin/coda-launch` 两个包装脚本）与受管 tmux socket；镜像绑定目录内的写入，以及真人经文件栏或按住 Option / Alt 拖入的文件，属于用户授权的内容，不计入。目录权限 `0700`、文件 `0600`。
+- 每次连接成功后与连接期间每小时执行一次清扫：删除对应会话已不存在的上传目录、存活会话中最后使用超过 24 小时的上传文件（可调）、超过保留期的远端回收内容，以及 `sync/*/stage/` 内超过 24 小时的残留推回暂存批次（限定在缓存根目录内、不跟随符号链接）。
 - 主机设置展示远端痕迹占用，并提供「清理远端痕迹」（若会结束受管 tmux 会话则另行确认）。
 
 ---
@@ -404,8 +404,8 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **交给 Harness**：在对话中讨论后，Harness 调用 `vpsTerminalTakeover` 申请接管，弹授权卡（展示主机、终端与本次接管目标）；主人允许后进入「Harness 接管中」，侧边栏该 Tab 加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」。
 - **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `agy` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
-- **立即收回**：接管期间真人在该终端按下任意键（纯修饰键与复制快捷键除外）或点「收回」，控制权立即回到「我控制」：
-  - 触发收回的那一下按键**只用于收回，不发往远端**，之后的按键照常送达；远端正在运行的任务（如 Claude Code 正在执行的回合）继续运行，不发送 `Esc`、`Ctrl+C` 等任何中断；
+- **立即收回**：接管期间真人在该终端按下任意键（纯修饰键与复制快捷键除外）、粘贴图片、拖入文件或点「收回」，控制权立即回到「我控制」：
+  - 触发收回的那一下按键**只用于收回，不发往远端**，之后的按键照常送达；粘贴图片与拖入文件先经 `controlGate` 与后端收回控制权后再上传写入；远端正在运行的任务（如 Claude Code 正在执行的回合）继续运行，不发送 `Esc`、`Ctrl+C` 等任何中断；
   - Harness 尚未执行的动作全部取消；正在进行的粘贴立即停止，已进入输入框的文字保留且不再按回车，由真人决定；
   - Harness 当前工具调用返回 `CONTROL_RECLAIMED { applied }`（`vpsTerminalWait` 返回 `reason: "controlReclaimed"`），并在对话中说明交还时的进度；之后 Harness 仍可读画面与会话记录，但再发送须借用授权或重新申请接管，不能自行恢复接管。
 - **不触发收回**：点击、滚动、选中文字、焦点事件、鼠标上报与终端查询应答都不算收回（§4.2 `origin`）。
@@ -425,7 +425,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 远端 CLI 读不到本机的文件与剪贴板图片，因此：
 
-- **入口**：把文件拖到终端区域，或在终端内粘贴图片；本地 Harness 经 `vpsTerminalSend` 的 `files`（本地工作区相对路径）发送。拖放经宿主转发的系统拖放事件取得本机路径（§7.2）。
+- **入口**：把文件拖到终端区域，或在终端内粘贴图片（接管期间均先经 `controlGate` 与后端收回控制权后再上传写入，重连中拦截；本地 Harness 经 `vpsTerminalSend` 的 `files` 发送，传 `paste: false` 走自身租约）。拖放经宿主转发的系统拖放事件取得本机路径（§7.2）。
 - **上传**：经 SFTP 直传——拖入的文件从本机路径流式读取，粘贴的图片从内存上传，本机不生成临时副本。默认放到远端 `~/.cache/coda-harness/uploads/<terminalId>/<sha256 前 8 位>-<原文件名>`（文件名清洗后使用；目录 `0700`、文件 `0600`），单个文件上限 200 MiB、单终端配额 1 GiB（可调，超出按最久未用淘汰）；大文件上传按 §6.12 调优并发并受前台优先约束。上传目录在项目目录之外，不会被同步或提交。
 - **放进当前目录**：按住 Option / Alt 拖入时改为上传到终端当前所在目录（tmux 取 `#{pane_current_path}`），作为正式文件长期保留、不参与自动清理，重名时弹窗确认。
 - **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，在 `agy` 适配器下等待输入框上方出现更大的 `N media attached` 确认，未确认则保留文字路径并提示。
@@ -456,7 +456,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **「本机改动未推回」蓝色提醒卡**：待推回非空时出现，按钮「查看」打开详情的待推回页，**「推回远端」** 经同步屏障推送（`handoff to: "remote"`：先把远端改动同步到本机、检查冲突，再推回并核对一致），右上角「暂不推回」收起，待推回数变化时重新出现。
 - **同步屏障**（`vpsSyncHandoff` 与上述按钮共用）：绑定已停止或在等主人确认（熔断、分支切换）时拒绝；否则排他执行一轮完整同步（熔断照常检查，超限即停下等确认）→ `to: "remote"` 时推送待推回 → 双端哈希核对一致；存在未决冲突时返回冲突清单而不覆写。「同步并在本地构建」（§6.11）与远程联调的本地构建（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)）同样先过屏障。
 - **停止记忆**：状态条「停止同步」把用户暂停写进状态库（`meta.userPaused`），重启 Coda、重新连接主机后保持停止（只在界面显示「已停止」，不检测改动）；点「恢复同步」才重新检测。没有被停止的绑定在 Coda 重启或主机重连后自动继续检测（只检测，仍不自动同步），不再有「重新连接后自动恢复」选项。
-- **本地 Harness 与 Agent**：对话里的 Harness / agy 只能经 `vpsSyncHandoff` 显式同步：`to: "local"` 直接执行，`to: "remote"` 每次弹主人授权卡；本机 `write` / `edit` 写镜像目录只会进入待推回，不再申请写者。
+- **本地 Harness 与 Agent**：对话里的 Harness / agy 只能经 `vpsSyncHandoff` 显式同步：`to: "local"` 直接执行，`to: "remote"` 经工具推回时把主人确认过的完整未截断待推回清单与内容指纹（普通文件 ≤ 4 MiB 算 SHA-256，超出退化核对大小/修改时间/可执行位；预览为空时同样传空清单）传入屏障；`pushPending` 在远端未变检查前后逐项核对，一旦对账后新出现待推回、原本为空变为非空或内容变化，拒绝推送并返回 `409 SYNC_PENDING_CHANGED`（工具最多重新预览并弹卡一次）。真人在同步面板点击「推回远端」仍按当前待推回直接推送，无需批准清单。本机 `write` / `edit` 写镜像目录只会进入待推回，不再申请写者。
 
 ### 6.3 三档同步过滤模式（`H-D6`）
 
@@ -490,7 +490,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 ### 6.6 可恢复性与冲突处理（`H-D15`）
 
-- **回收目录**：本机覆盖或删除前，旧版本移入 `<data>/harness/syncBindings/<bindingId>/trash/<日期>/`；远端移入 `~/.cache/coda-harness/trash/<bindingId>/<日期>/`。默认保留 7 天并设配额，按 §4.6 清扫；侧边栏可按批次恢复。
+- **回收目录**：本机覆盖或删除前，旧版本移入 `<data>/harness/syncBindings/<bindingId>/trash/<日期>/`；远端移入 `~/.cache/coda-harness/trash/<bindingId>/<日期>/`。默认保留 7 天，本机回收目录另设 2 GiB 配额，超限时从最旧批次开始淘汰且永不删除最新一批（单批自身超配额时仍保留）；远端按 §4.6 清扫；侧边栏可按批次恢复。
 - **冲突副本不进工作树**：双边改动同一文件时，本机工作树保留本机版本，远端版本存入 `<data>/…/conflicts/`（不会被编译器或打包器扫到，也不会被同步回远端），侧边栏标黄并提供 diff 与「保留本机 / 采纳远端 / 手动合并完成」。
 - **冲突来历**（`sync/conflictOrigin.rs`，`POST .../conflictOrigins`，一次至多 30 项，只读）：同步详情「冲突」页为每项列出「本机 修改于 <时间>」与「远端 已提交 <分支>@<提交> · <提交时间>」（远端未提交为「未提交 · 修改于 <时间>」），两端时间相差超过 1 分钟的较新一端标「较新」，并把对应的「保留本机 / 采纳远端」设为推荐按钮；展开时给出远端该文件最近 12 个提交版本里与本机版本最接近的一个（「完全相同」或「相差 N 行」，它早于远端最近的提交时提示「本机像是旧版本」）。有两项以上远端较新时顶部给「采纳远端较新的 N 项」，确认后逐项采纳远端（本机版本进回收目录）。时间只作提示：本机时间是文件最后写入本机的时间（从远端同步来的即当时的落地时间），两台机器的时钟可能有误差；来历读取失败不影响处理冲突。
 - **自动合并**：≤ 1 MiB 的文本文件在 `base/` 保存基准内容，双边改动不重叠时自动三方合并并记入同步日志；重叠时才进入冲突。
@@ -514,7 +514,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **可执行配置清单**：`package.json`、各语言锁文件（`bun.lock`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`）、`Cargo.toml`、`build.rs`、`.cargo/config*`、`rust-toolchain*`、`Makefile`、`CMakeLists.txt`、`.npmrc`、`.yarnrc*`、`bunfig.toml`、`.envrc`、`.tool-versions`、`pyproject.toml`、`setup.py`、`requirements*.txt`、`.pre-commit-config.yaml`、`.vscode/**`、`.idea/**`、`.devcontainer/**`（可在设置中扩展）。
 - **Agent 指令文件清单**：`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`.cursor/**`、`.cursorrules`、`**/SKILL.md`。
-- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。
+- **待审效果**：远端改动命中上述清单时，`state.db` 将其标为「待审」，侧边栏显示「待审 N」；本地 Harness 在该工作区运行 shell、构建或安装类命令前，或加载被改动的指令文件前，`reviewToolCall()` 弹出 diff 确认卡，主人确认后清除待审。同步落在工程子目录时，在工程根目录（或其他包含该子目录的目录）运行命令同样先弹卡，卡片注明「子目录 <名>/」，路径相对该子目录；工程根目录自己的指令文件不属于同步，不会被扣下。本机编辑器与终端不受拦截，状态条持续提示。无论同步详情（含「全部确认」与分组确认）还是 `reviewToolCall()` 放行，确认请求都逐项携带展示时的版本标记（`version`），后端在绑定操作锁下只清除版本仍匹配的待审项并返回未匹配的 `stale` 路径；若确认期间远端又改写待审文件，详情页提示「内容已变化，请重新查看」并重拉列表，工具确认门直接拒绝放行。
 
 - **本机 git 例外（`H-D23`）**：远端写入的受控文件落地后，若同步根是本机 git 工作树的根目录，就拿落地内容与本机可信提交里同一路径的版本比对（`git hash-object --no-filters` 对 `git cat-file --batch-check <提交>:<路径>`）：可信提交只有本机 git 从远程（origin 等）取到的 `refs/remotes/*`（按提交时间取最新 24 个，Coda 自己的 `coda-remote/*`、`coda-local/*` 除外）与首次按 git 对齐前本机检出的提交（状态库 `trustHead`）。相同即视为本机早已有这份内容，不列待审；被本机 git 跟随移动过的分支、Coda 从远端主机取入的提交都不算可信来源。删除与自动合并的结果照常待审。
 - **按提交分组确认**：同步详情「待审」页读取待审项时顺带在远端查一次 `git status` 与内容摘要，把远端工作区与 `HEAD` 一致且仍是落地内容的标为「远端已提交（`<分支>@<提交>`）」，其余为「远端未提交的改动」，每组可一次确认。
@@ -639,7 +639,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | `vpsAgentTranscript` | 增量读取原生 TUI 会话自身的会话记录 | `terminalId`、`sinceOffset?`、`limit?`；返回规范化条目（角色、文字、工具调用摘要）与 `nextOffset`，截断并脱敏 | 只读（自动放行）；污点源 |
 | `vpsExec` | 经同一连接非交互执行命令（探测环境、查远端 `git status` 等），不干扰 TUI | `hostId`、`command`、`cwd?`、`timeoutMs?`；返回脱敏截断的 `stdout`、`stderr` 与 `exitCode` | 远端命令执行（同 `shell` 分级，消费一次性 `ApprovedCall`）；命令内容受外传闸门约束；输出为污点源 |
 | `vpsSyncStatus` | 查询绑定状态、待同步的远端改动（`counts.incoming`）与新提交数、待推回、熔断、冲突与待审清单 | `bindingId?` / `directory?` | 只读（自动放行） |
-| `vpsSyncHandoff` | 手动同步（同步屏障）：`to: "local"` 把远端改动同步到本机并核对一致，`to: "remote"`（缺省）再推回本机待推回改动 | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`；存在未决冲突时返回冲突清单而不覆写 | `to: "local"` 按工作区写入过审；推回每次弹主人授权卡，内容受外传闸门约束 |
+| `vpsSyncHandoff` | 手动同步（同步屏障）：`to: "local"` 把远端改动同步到本机并核对一致，`to: "remote"`（缺省）再推回本机待推回改动 | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`（下限 1000ms）；存在未决冲突时返回冲突清单而不覆写；工具路径推回在屏障内核对主人批准清单，不符返回 `SYNC_PENDING_CHANGED` | `to: "local"` 按工作区写入过审；`to: "remote"` 经屏障核对完整批准清单并每次弹卡（最多重弹一次），内容受外传闸门约束 |
 | `vpsWorktreeOpen` | 在来源绑定的远端仓库新建工作树（或打开已有的远端工作树），并在本机主克隆旁建立同名工作树工程与新的同步绑定（§3.4） | `bindingId?` / `directory?`（来源绑定，二选一）、`branch?` / `path?`（二选一）、`base?`；返回新 `bindingId`、`localDirectory`、`remotePath` 与本机检出情况；对话留在原工程，可用 `vpsTerminalOpen` 以 `remotePath` 为 `cwd` 在新分支上工作 | **每次弹授权卡**（说明两端将新建什么）；打开已有远端工作树（`path`）时结果里的分支名取自远端，该次结果计为污点源 |
 | `vpsWorktreeArchive` | 归档工作树工程：停止同步、本机未同步文件与会话并入主工程、删除本机工作树；`scope: "both"` 时远端工作树一并删除（分支与提交两端保留） | `bindingId?` / `directory?`、`scope: "local" \| "both"`、`stashRemote?`；不能归档本对话所在的工程（`ARCHIVE_SELF`）；完成后广播 `sync.worktreeArchived`（`source: "tool"`），界面据此把它移出左侧工程列表 | **每次弹授权卡** |
 | `vpsHostConnect` | 连接或断开已保存的主机 | `hostId`、`action: "connect" \| "disconnect"`；指纹未信任或需要录入凭据时返回 `NEEDS_OWNER`（只由主人在侧边栏处理） | 连接自动放行；断开**每次弹授权卡** |

@@ -13,7 +13,7 @@ import type {
   AcpVendorFeatures,
   HarnessKernelId,
 } from "@coda/contracts/harnessAcp";
-import { useHost, type HarnessAgentHistory } from "../host";
+import { tryUseHost, useHost, type HarnessAgentHistory } from "../host";
 import { createLiveTpsMeter, estimateJsonTokens, estimateTokens, type LiveTpsMeter } from "../rows/liveTps";
 import { focusFromTool, planEntriesFromTool, toolState } from "../rows/toolMeta";
 import { createAcpApi } from "./acpApi";
@@ -25,9 +25,9 @@ import { findEffortOption, findModelOption, isEffortOption, isModelOption, readR
 export const acpDefaultHistoryLimit = 10;
 export const acpExpandedHistoryLimit = 100;
 
-export const acpVendors: readonly AcpVendor[] = ["agy", "dsh"];
+export const acpVendors: readonly AcpVendor[] = ["agy", "dsh", "codex"];
 /** 供应商在界面文案里的名字。 */
-export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness" };
+export const acpVendorLabels: Record<AcpVendor, string> = { agy: "Antigravity", dsh: "DeepSeek Harness", codex: "Codex" };
 
 export type AcpKernelId = Extract<HarnessKernelId, `acp:${AcpVendor}`>;
 
@@ -36,7 +36,7 @@ export function acpKernelOf(vendor: AcpVendor): AcpKernelId {
   return `acp:${vendor}`;
 }
 
-/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh`）。 */
+/** 是否本机外部 ACP 内核（`acp:agy` / `acp:dsh` / `acp:codex`）。 */
 export function isAcpKernel(kernel: HarnessKernelId | undefined): kernel is AcpKernelId {
   return acpVendors.some(vendor => kernel === acpKernelOf(vendor));
 }
@@ -199,6 +199,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const status = ref<AcpStatusResponse | null>(null);
   const loadingStatus = ref(false);
   const authenticating = ref(false);
+  const authChallenge = ref<{ authUrl?: string; userCode?: string; verificationUrl?: string } | null>(null);
   const loadingSession = ref(false);
   const streamOnline = ref(false);
   const activeSessionId = ref("");
@@ -242,6 +243,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
   const loadingMoreByDirectory = reactive<Record<string, boolean>>({});
   const directoryLoadSeq = new Map<string, number>();
+  // 刚经显式刷新/展开从 unknown 建连并拉完列表的目录：短时一次性跳过紧随其后的 authState watch 自动重拉。
+  const justLoadedUnknownDirs = new Map<string, number>();
+  const unknownListDedupMs = 5_000;
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
   // 回合已结束，但 agy 还有后台命令在跑或自己在接着输出的会话。
@@ -487,6 +491,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       case "acp.status":
         status.value = event.status;
+        if (event.status.authState === "authenticated" && (vendor !== "codex" || event.status.capabilities?.logout)) {
+          authChallenge.value = null;
+        }
         return;
       case "acp.session.updated": {
         flushPendingDeltas(event.sessionId);
@@ -655,6 +662,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         }
         markRunning(event.sessionId, false);
         if (!backgroundIds.value.has(event.sessionId)) clearMeter(event.sessionId);
+        if (event.stopReason !== "cancelled") {
+          tryUseHost()?.notifyAttention?.({
+            kind: "done",
+            title: `${label} 已完成回复`,
+            body: detail?.title,
+            dedupeKey: `acpDone:${vendor}:${event.sessionId}`,
+          });
+        }
         options.onTurnSettled?.(event.sessionId);
         afterTurn(event.sessionId);
         autoSent.delete(event.sessionId);
@@ -694,6 +709,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail && !detail.pendingPermissions.some(p => p.requestId === event.permission.requestId)) {
           detail.pendingPermissions.push(event.permission);
         }
+        tryUseHost()?.notifyAttention?.({
+          kind: "approval",
+          title: `${label} 请求授权`,
+          body: event.permission.title,
+          dedupeKey: `acpPerm:${vendor}:${event.permission.requestId}`,
+        });
         return;
       }
       case "acp.permission.resolved": {
@@ -710,6 +731,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (detail && !detail.pendingElicitations.some(e => e.requestId === event.elicit.requestId)) {
           detail.pendingElicitations.push(event.elicit);
         }
+        tryUseHost()?.notifyAttention?.({
+          kind: "ask",
+          title: `${label} 向你提问`,
+          body: event.elicit.message,
+          dedupeKey: `acpElicit:${vendor}:${event.elicit.requestId}`,
+        });
         return;
       }
       case "acp.elicit.resolved": {
@@ -802,11 +829,25 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     try {
       const res = await api.triggerAcpAuth(methodId);
       status.value = res.status;
-      if (res.ok) toast.success("Antigravity 账号登录成功");
+      if (res.authUrl || res.userCode || res.verificationUrl) {
+        authChallenge.value = {
+          authUrl: res.authUrl,
+          userCode: res.userCode,
+          verificationUrl: res.verificationUrl,
+        };
+        const urlToOpen = res.authUrl || res.verificationUrl;
+        if (urlToOpen) {
+          void useHost().remote.openExternal(urlToOpen).catch(() => undefined);
+        }
+        toast.info(res.userCode ? `已生成登录设备码 ${res.userCode}，请在浏览器完成授权` : `已在浏览器打开 ${label} 登录页面，完成后将自动同步状态`);
+        return false;
+      }
+      authChallenge.value = null;
+      if (res.ok) toast.success(`${label} 账号登录成功`);
       else toast.warning("登录尚未完成，请检查浏览器或终端提示");
       return res.ok;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Antigravity 登录失败");
+      toast.error(error instanceof Error ? error.message : `${label} 登录失败`);
       return false;
     } finally {
       authenticating.value = false;
@@ -818,23 +859,38 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     try {
       const next = await api.logoutAcp();
       status.value = next;
-      toast.success("已退出 Antigravity 官方账号");
+      authChallenge.value = null;
+      toast.success(`已退出 ${label} 账号`);
       return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "退出 Antigravity 账号失败");
+      toast.error(error instanceof Error ? error.message : `退出 ${label} 账号失败`);
       return false;
     } finally {
       authenticating.value = false;
     }
   }
 
-  async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
+  async function loadDirectorySessions(
+    directory: string,
+    options: { limit?: number; expand?: boolean; force?: boolean; allowUnknown?: boolean } = {},
+  ) {
     if (!directory) return;
-    if (!status.value?.available || status.value.authState !== "authenticated" || versionBlocked.value) return;
+    if (!status.value?.available || versionBlocked.value || status.value.authState === "authRequired") return;
+    if (status.value.authState !== "authenticated" && !options.allowUnknown) return;
+    if (options.allowUnknown) {
+      justLoadedUnknownDirs.delete(directory);
+    } else {
+      const loadedAt = justLoadedUnknownDirs.get(directory);
+      if (loadedAt !== undefined) {
+        justLoadedUnknownDirs.delete(directory);
+        if (Date.now() - loadedAt < unknownListDedupMs) return;
+      }
+    }
     const limit = options.expand
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
     if (options.expand && !options.force && (loadedLimitByDirectory[directory] ?? 0) >= limit) return;
+    const wasUnknown = status.value.authState === "unknown";
     const seq = (directoryLoadSeq.get(directory) ?? 0) + 1;
     directoryLoadSeq.set(directory, seq);
     const beforeSeq = stateEventSeq;
@@ -874,9 +930,22 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       sessionsByDirectory[directory] = liveExtras.length ? [...liveExtras, ...res.sessions] : res.sessions;
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
-      if (res.sessions.some(item => item.running || item.background)) start();
+      if (wasUnknown || status.value?.authState === "unknown") {
+        justLoadedUnknownDirs.set(directory, Date.now());
+        if (status.value && status.value.authState === "unknown") {
+          status.value = { ...status.value, authState: "authenticated", connected: true };
+        }
+        start();
+        void refreshStatus(false);
+      } else if (res.sessions.some(item => item.running || item.background)) {
+        start();
+      }
     } catch (error) {
       // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
+      if ((error as { code?: string } | null)?.code === "ACP_AUTH_REQUIRED" && status.value) {
+        status.value = { ...status.value, authState: "authRequired" };
+        void refreshStatus(true);
+      }
       void handleVersionRejected(error);
       if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
         sessionsByDirectory[directory] = [];
@@ -1159,9 +1228,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
   }
 
-  /** 打开模型弹层时让后端重算目录（`dsh` 的 Coda 模型随登录与供应商变化）；新目录经会话更新事件推回，失败不打扰。 */
+  /** 打开模型弹层时让后端重算目录（`dsh` / `codex` 的 Coda 模型随登录与供应商变化）；新目录经会话更新事件推回，失败不打扰。 */
   async function refreshCatalog(sessionId: string) {
-    if (vendor !== "dsh" || refreshingCatalog.value) return;
+    if ((vendor !== "dsh" && vendor !== "codex") || refreshingCatalog.value) return;
     refreshingCatalog.value = true;
     try {
       await api.refreshAcpModels(sessionId);
@@ -1359,6 +1428,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     refreshingCatalog,
     loadingStatus,
     authenticating,
+    authChallenge,
     loadingSession,
     streamOnline,
     activeSessionId,

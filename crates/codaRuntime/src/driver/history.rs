@@ -16,6 +16,9 @@ pub struct DriverHistory(Arc<Channel>);
 struct Channel {
     sender: Sender<Command>,
     delivered: parking_lot::Mutex<std::collections::HashSet<String>>,
+    initialUserDelivered: AtomicBool,
+    initialUserText: parking_lot::Mutex<Option<String>>,
+    suppressNextUser: AtomicBool,
     closed: AtomicBool,
     repairing: AtomicBool,
     workspace: Arc<str>,
@@ -94,6 +97,9 @@ impl DriverHistory {
             Self(Arc::new(Channel {
                 sender: tx,
                 delivered: parking_lot::Mutex::new(delivered),
+                initialUserDelivered: AtomicBool::new(false),
+                initialUserText: parking_lot::Mutex::new(None),
+                suppressNextUser: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
                 repairing: AtomicBool::new(false),
                 workspace: kernel.workspaceRoot().into(),
@@ -118,6 +124,15 @@ impl DriverHistory {
     pub(super) fn prepareRepair(&self) {
         self.0.repairing.store(true, Ordering::Release);
     }
+    pub(super) fn hasDeliveredInitialUser(&self) -> bool {
+        self.0.initialUserDelivered.load(Ordering::Acquire)
+    }
+    pub(super) fn suppressNextUser(&self) {
+        self.0.suppressNextUser.store(true, Ordering::Release);
+    }
+    pub(super) fn clearSuppressNextUser(&self) {
+        self.0.suppressNextUser.store(false, Ordering::Release);
+    }
     pub(super) fn finish(&self) -> Result<History> {
         let history = self.call(Command::Close)?;
         self.0.closed.store(true, Ordering::Release);
@@ -131,7 +146,13 @@ fn marked(
     body: &mut Value,
 ) -> crate::history::Result<Option<String>> {
     let key = id.to_string();
-    if let Some(row) = view.rows().iter().find(|r| r["codaSteeringId"] == key) {
+    // `WorkHistory::rows()` 经 `restorePiEntry` 展开 `metadata.pi.entry`，同时兼容未展开的原始行路径。
+    if let Some(row) = view.rows().iter().find(|r| {
+        r["codaSteeringId"] == key
+            || r.pointer("/metadata/pi/entry/codaSteeringId")
+                .and_then(Value::as_str)
+                == Some(key.as_str())
+    }) {
         return row["id"]
             .as_str()
             .map(|s| Some(s.into()))
@@ -189,7 +210,14 @@ impl SteeringHistory for SteeringLog {
         };
         let body = match input {
             e::SteeringMessage::User { content } => {
-                json!({"type":"message","message":{"role":"user","content":parts(content)?}})
+                json!({
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": parts(content)?,
+                        "timestamp": chrono::Utc::now().timestamp_millis(),
+                    }
+                })
             }
             e::SteeringMessage::Custom(custom) => {
                 json!({"type":"custom_message","customType":custom.custom_type,"display":custom.display,"details":custom.details,"content":parts(&custom.content)?})
@@ -224,7 +252,32 @@ impl SteeringHistory for SteeringLog {
                 })
             };
             if row["type"] == "message" && row["message"]["role"] == "user" {
-                let mut event = json!({"type":"userMessage","id":row["id"],"content":text(&row["message"]["content"])});
+                delivered.insert(id.into());
+                let contentText = text(&row["message"]["content"]);
+                // 双保险：仅抑制非插话（无 codaSteeringId）且正文匹配首条初始用户消息的重复投递行。
+                let isSteeringRow = row.get("codaSteeringId").is_some()
+                    || row.pointer("/metadata/pi/entry/codaSteeringId").is_some();
+                let matchesInitial = !isSteeringRow
+                    && self.history.0.initialUserText.lock().as_deref()
+                        == Some(contentText.as_str());
+                if matchesInitial
+                    && self
+                        .history
+                        .0
+                        .suppressNextUser
+                        .swap(false, Ordering::AcqRel)
+                {
+                    continue;
+                }
+                if !self
+                    .history
+                    .0
+                    .initialUserDelivered
+                    .swap(true, Ordering::AcqRel)
+                {
+                    *self.history.0.initialUserText.lock() = Some(contentText.clone());
+                }
+                let mut event = json!({"type":"userMessage","id":row["id"],"content":contentText});
                 if let Some(original) = rows.iter().rev().find(|r| {
                     r["customType"] == "codaUserMessage" && r["data"]["messageId"] == row["id"]
                 }) {
@@ -234,7 +287,6 @@ impl SteeringHistory for SteeringLog {
                         }
                     }
                 }
-                delivered.insert(id.into());
                 events.push(event);
             } else if row["type"] == "custom_message"
                 && matches!(

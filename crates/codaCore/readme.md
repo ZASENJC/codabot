@@ -70,7 +70,7 @@ while let Some(chunk) = response.next().await? {
 
 `response.status` 只含数字；`next()` 返回 `Result<Option<ModelChunk>, ModelError>`。只交文字、思考、工具索引/ID/函数名/参数片段、结束原因与整数用量（`input/output` 是原始 prompt/completion；`cacheRead()/cacheWrite()` 为 cache 子项）。须同时有结束原因与 `[DONE]` 才算正常结束，提前 EOF、含 `error` 的数据帧或无效格式都不是成功。工具片段只是不可信数据：E 聚合、校验 C3、核对已声明的工具与权限，再由 D/E 做既有审查，**不要按 `finish` 或单个 delta 直接执行**。错误只用 `ModelError::status()/code()`，不含原始上游头、正文或令牌。同一文字/思考/单个工具字段里原样回显的秘密会被拒绝，即使分成多帧；但不能把上游对已收秘密的任何重编码或故意拆入不同字段视为安全。
 
-共用 8 个出站槽位。序列化请求与整段 SSE 各最多 16 MiB；单行和单事件合并的 `data` 各限 1 MiB，注释与其他字段计入整段总量。响应头及空闲读取各 120 秒，整个流 600 秒。`send` 只走 chat/completions；OpenAI Responses、Anthropic Messages 与文件上传/删除由 `modelProxy`（`onlineRouter` / `customRouter`，以常量时间校验 `x-coda-vault-proxy-token`）经 `ModelGateway::preflightCall` 统一预检后按 `ModelProtocol` 转发，并负责主动取消与上游错误脱敏；Magpie 桥接为 `modelProxy::MagpieBridge`。不做 Gemini、媒体代理、SSO 迁移或收费校验。
+共用 8 个出站槽位。序列化请求与整段 SSE 各最多 16 MiB；单行和单事件合并的 `data` 各限 1 MiB，注释与其他字段计入整段总量。响应头及空闲读取各 120 秒（经 `ProxyModelFrames` 读取已由代理过滤的流时单次空闲读取上限为 300 秒，与代理一致），整个流 600 秒。`send` 只走 chat/completions；OpenAI Responses、Anthropic Messages 与文件上传/删除由 `modelProxy`（`onlineRouter` / `customRouter`，以常量时间校验 `x-coda-vault-proxy-token`）经 `ModelGateway::preflightCall` 统一预检后按 `ModelProtocol` 转发，并负责主动取消与上游错误脱敏；Magpie 桥接为 `modelProxy::MagpieBridge`。不做 Gemini、媒体代理、SSO 迁移或收费校验。
 
 ## B3 后半：公开原生 OIDC 客户端
 

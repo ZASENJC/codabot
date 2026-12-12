@@ -21,7 +21,7 @@ import { buildEnvironment, desktopTarget, parseVersion, projectDir, sha256File }
 import { loadSigningKey, signPayload } from "./updateSigning";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
 
-// 从本机 Cargo git 缓存定位与 Cargo.lock 锁定提交一致的 NoHumanCode 源码目录。
+// 从本机 Cargo git 缓存定位与 Cargo.lock 锁定提交一致的 codacli 源码目录。
 function findCachedKernelSource(kernel: KernelInfo): string | undefined {
   const cargoHome = process.env.CARGO_HOME?.trim() || join(homedir(), ".cargo");
   const checkoutsRoot = join(cargoHome, "git", "checkouts");

@@ -33,23 +33,35 @@ export function createControlGate(options: ControlGateOptions) {
     for (const item of items) options.send(item.origin, item.encoding, item.data);
   }
 
-  function settle() {
-    reclaiming = undefined;
+  function settle(promise: Promise<void>) {
+    if (reclaiming === promise) reclaiming = undefined;
     flush();
   }
 
   // 首次真人输入：单独发送并以回执为准，不在前端自行吞键。
   function probeWith(origin: HarnessRemoteInputOrigin, encoding: Encoding, data: string) {
-    reclaiming = options.sendAlone(origin, encoding, data).then(() => undefined).finally(settle);
+    const promise = options.sendAlone(origin, encoding, data)
+      .then(() => undefined, () => undefined)
+      .finally(() => settle(promise));
+    reclaiming = promise;
   }
 
-  function startReclaim() {
-    if (reclaiming) return reclaiming;
-    reclaiming = options.reclaim().then(
+  async function reclaimNow(): Promise<boolean> {
+    if (reclaiming) {
+      await reclaiming;
+      if (!options.isHarness()) return true;
+    }
+    let failed = false;
+    const promise = options.reclaim().then(
       () => undefined,
-      error => options.onReclaimError(error instanceof Error && error.message ? error.message : "收回控制权失败"),
-    ).finally(settle);
-    return reclaiming;
+      error => {
+        failed = true;
+        options.onReclaimError(error instanceof Error && error.message ? error.message : "收回控制权失败");
+      },
+    ).finally(() => settle(promise));
+    reclaiming = promise;
+    await promise;
+    return !failed && !options.isHarness();
   }
 
   return {
@@ -70,10 +82,8 @@ export function createControlGate(options: ControlGateOptions) {
       options.send(origin, encoding, data);
       return false;
     },
-    // 「收回」按钮：与按键共用同一条在途收回，期间的按键照常缓冲后送达。
-    reclaimNow() {
-      return startReclaim();
-    },
+    // 「收回」按钮或上传前收回：与按键共用同一条在途收回，期间的按键照常缓冲后送达。
+    reclaimNow,
     get busy() {
       return !!reclaiming;
     },
