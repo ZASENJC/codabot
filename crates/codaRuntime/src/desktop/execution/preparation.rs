@@ -1,7 +1,10 @@
 //! 回合准备。保留调用方的历史锁和授权边界，装配目录之前只留下本轮需要的值。
 use super::*;
 use crate::{
-    desktop::{children::Children, resources::Resources},
+    desktop::{
+        children::{Children, Parent},
+        resources::Resources,
+    },
     history::{
         HistoryReader,
         work::{branchStats, modelSelection},
@@ -295,7 +298,7 @@ impl Execution {
     ) -> Result<(Delegation, Option<HistoryReader>)> {
         let (directory, _) = self.directory(ctx)?;
         let children = Arc::new(Children::new(
-            self.own.upgrade().context("会话已结束")?,
+            Parent::Turn(self.own.clone()),
             ctx.clone(),
             opts.modelId.into(),
             opts.thinking.map(str::to_owned),

@@ -1,7 +1,7 @@
 //! 对外 `/mcp` 的 `runAgent` 与 `runTeam` 原生入口，复用同一套 `Execution`、`Delegation` 与原生团队运行器。
 use super::{
     DesktopHost,
-    children::Children,
+    children::{Children, Parent},
     execution::{DriveOptions, Execution, McpCanvasBinding},
 };
 use crate::{
@@ -322,7 +322,7 @@ impl DesktopHost {
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
         let children = Arc::new(Children::new(
-            exec.clone(),
+            Parent::Team(exec.clone()),
             ctx,
             resolvedModelId.clone(),
             thinking.clone(),
@@ -408,7 +408,7 @@ impl DesktopHost {
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
         let children = Arc::new(Children::new(
-            exec,
+            Parent::Team(exec),
             ctx,
             modelId.to_owned(),
             thinkingLevel.map(str::to_owned),
