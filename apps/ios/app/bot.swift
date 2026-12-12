@@ -7,6 +7,8 @@ final class BotPage: ConversationPage {
     private var directory = ""
     private var draft: [String: (String, [Attachment])] = [:]
     private var files: [Attachment] = []
+    private var importing = false
+    private weak var attachmentPicker: UIViewController?
     private var queued: [String: Task<Void, Never>] = [:]
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
@@ -16,6 +18,7 @@ final class BotPage: ConversationPage {
     private var heldMic = false
     private var finishingSpeech: Task<Void, Never>?
     private var paperclip: UIButton!
+    private let attachmentStrip = AttachmentStrip()
     private var generation = UUID()
     private var latestSequence = 0
     private var roomMembers: [Record] = []
@@ -24,7 +27,7 @@ final class BotPage: ConversationPage {
     private var room: Bool { current["members"] is [String] }
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
-    override var hasInput: Bool { !posting && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
+    override var hasInput: Bool { !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
     private var selectionKey: String { "bot." + (api.device ?? "local") }
 
     init(root: RootTabs, api: API) {
@@ -49,6 +52,22 @@ final class BotPage: ConversationPage {
         navigationItem.titleView = location
         paperclip = addTool("plus", "附件", leading: true) {}
         paperclip.showsMenuAsPrimaryAction = true
+        composer.insertArrangedSubview(attachmentStrip, at: 0)
+        attachmentStrip.preview = { [weak self] path in
+            guard let self, let file = files.first(where: { $0.path == path }) else { return }
+            withAttachmentContext { [weak self] token in
+                let page = try await Preview.make(file.data, name: file.name)
+                guard let self, token == generation, files.contains(where: { $0.path == path }),
+                      viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+                present(page, animated: true)
+            }
+        }
+        attachmentStrip.remove = { [weak self] path in
+            guard let self, let index = files.firstIndex(where: { $0.path == path }) else { return }
+            files.remove(at: index)
+            configureAttachments()
+            updateActions()
+        }
         microphone = addTool("mic", "语音输入") { [weak self] in self?.dictate() }
         microphone.accessibilityHint = "轻点开始录音，或长按说话、松手转写"
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdMic))
@@ -70,6 +89,9 @@ final class BotPage: ConversationPage {
 
     override func stopWatching() {
         super.stopWatching()
+        attachmentPicker = nil
+        importing = false
+        generation = UUID()
         stopSpeech()
         restoring?.cancel()
         queued.values.forEach { $0.cancel() }
@@ -136,6 +158,8 @@ final class BotPage: ConversationPage {
         roomMembers = []
         posting = false
         field.text = draft[currentFile]?.0 ?? ""
+        attachmentPicker = nil
+        importing = false
         files = draft[currentFile]?.1 ?? []
         configureAttachments()
         UserDefaults.standard.set(currentFile, forKey: selectionKey)
@@ -503,36 +527,81 @@ final class BotPage: ConversationPage {
         if queued[currentFile] == nil && !room { observe() }
     }
 
-    func attach(_ item: Attachment) throws {
-        guard files.count < 8, files.reduce(0, { $0 + $1.data.count }) + item.data.count <= 60 * 1024 * 1024 else {
-            throw ServiceError("每次最多选择 8 个附件，总计不超过 60 MB")
+    override func updateActions() {
+        super.updateActions()
+        paperclip?.isEnabled = canWrite && !posting && !importing && files.count < Attachment.countLimit
+    }
+
+    func presentAttachmentPicker(_ picker: UIViewController) {
+        guard paperclip.isEnabled else { return }
+        attachmentPicker = picker
+        present(picker, animated: true)
+    }
+
+    private func withAttachmentContext(_ action: @escaping @MainActor (UUID) async throws -> Void) {
+        let token = generation
+        performTask { [weak self] in
+            guard self?.generation == token else { return }
+            do { try await action(token) }
+            catch {
+                if self?.generation == token { throw error }
+            }
         }
-        files.append(item)
-        configureAttachments()
+    }
+
+    func importAttachments<Selection>(from picker: UIViewController, items: [Selection],
+                                      load: @escaping (Selection) async throws -> Attachment) {
+        guard attachmentPicker === picker else { return }
+        attachmentPicker = nil
+        guard !items.isEmpty, !importing, !posting else { return }
+        guard files.count + items.count <= Attachment.countLimit else {
+            showError(ServiceError("每次最多选择 \(Attachment.countLimit) 个附件"))
+            return
+        }
+        importing = true
         updateActions()
+        withAttachmentContext { [self] token in
+            defer {
+                if token == generation {
+                    importing = false
+                    configureAttachments()
+                    updateActions()
+                }
+            }
+            // 选中的一批按原顺序加入。读取失败或会话已切换时，不改动已有草稿。
+            var batch: [Attachment] = []
+            var bytes = 0
+            for selection in items {
+                guard token == generation else { return }
+                let file = try await load(selection)
+                guard token == generation else { return }
+                bytes += file.data.count
+                guard files.count + items.count <= Attachment.countLimit,
+                      files.reduce(bytes, { $0 + $1.data.count }) <= Attachment.byteLimit else {
+                    throw ServiceError("每次最多选择 \(Attachment.countLimit) 个附件，总计不超过 60 MB")
+                }
+                batch.append(file)
+            }
+            files.append(contentsOf: batch)
+        }
     }
 
     private func configureAttachments() {
-        paperclip.menu = UIMenu(children: [
-            UIAction(title: "照片", image: icon("photo")) { [weak self] _ in self?.pickPhoto() },
-            UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile() }
-        ] + files.map { file in
-            UIAction(title: "移除 \(file.name)", image: icon("minus.circle")) { [weak self] _ in
-                self?.files.removeAll { $0.path == file.path }
-                self?.configureAttachments()
-                self?.updateActions()
-            }
-        })
-        paperclip.setImage(icon(files.isEmpty ? "plus" : "\(files.count).circle.fill"), for: .normal)
+        let remaining = max(0, Attachment.countLimit - files.count)
+        paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room)
         paperclip.accessibilityValue = "\(files.count) 个附件"
+        attachmentStrip.display(files)
     }
 
     override func openFile(_ file: Record) {
         let path = file.text("path")
         guard path.hasPrefix("assets/"), !path.contains(".."), !path.contains("\\") else { return }
-        performTask { [self] in
+        withAttachmentContext { [self] token in
             let bytes = try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": path])
-            present(try Preview.make(bytes, name: file.text("name", "附件")), animated: true)
+            guard generation == token else { return }
+            let page = try await Preview.make(bytes, name: file.text("name", "附件"))
+            guard generation == token, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+            present(page, animated: true)
         }
     }
 
