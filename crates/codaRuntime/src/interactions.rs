@@ -38,7 +38,7 @@ pub struct Owner {
 }
 
 /// 由认证连接适配器提供，不从请求正文推导。
-pub use crate::dispatch::RequestSource as Origin;
+pub use crate::request::RequestSource as Origin;
 mod answer;
 pub use answer::{AnswerInput, parseAnswerBody};
 pub(crate) use answer::{resolveAnswer, validUuid};

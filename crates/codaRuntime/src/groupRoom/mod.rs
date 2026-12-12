@@ -16,7 +16,7 @@ pub mod writer;
 use crate::{
     approval::LocalFingerprints,
     desktop::DesktopHost,
-    dispatch::RequestSource,
+    request::RequestSource,
     events::{SnapshotBus, openSnapshotStream},
     history::roomMessage::{
         RoomMsgKind, RoomMsgValue, RoomReplyTo, RoomSpeaker, RoomSummaryRecord, RoomTimerMeta,
@@ -140,7 +140,7 @@ impl GroupRoom {
     }
 
     pub fn groupDisplayName(&self) -> String {
-        let ctx = crate::dispatch::RequestContext::local(
+        let ctx = crate::request::RequestContext::local(
             None,
             Arc::new(crate::desktop::Language),
         );

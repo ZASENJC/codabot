@@ -1,4 +1,4 @@
-use crate::dispatch::LocaleService;
+use crate::request::LocaleService;
 use serde_json::Value;
 use std::sync::LazyLock;
 

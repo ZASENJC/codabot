@@ -43,6 +43,7 @@ pub(crate) mod workspaceToolkit;
 pub mod media;
 pub mod mcpClient;
 pub(crate) mod loopback;
+pub(crate) mod request;
 pub mod routes;
 pub mod plugins;
 pub mod registry;

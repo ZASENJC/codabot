@@ -2,7 +2,7 @@
 use crate::context::projection::{ProjectionHost, ProjectionOptions};
 use crate::{
     approval::TurnApproval,
-    dispatch::RequestContext,
+    request::RequestContext,
     driver::{Driver, DriverConfig, DriverHistory, DriverHost, DriverTools},
     events::EventTarget,
     history::{History, Selection},

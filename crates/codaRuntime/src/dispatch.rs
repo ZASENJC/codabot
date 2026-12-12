@@ -3,6 +3,7 @@
 use crate::desktop::{DesktopHost, reads};
 use crate::groupRoom::{GroupRoom, GroupRoomHub};
 use crate::management::{self, ManagementHost, WorkAction};
+pub use crate::request::{LocaleService, RequestContext, RequestSource};
 use crate::turn::{Entry, TurnError, Turns, shutdown::Shutdown, single::SingleSessions};
 use axum::{
     body::to_bytes,
@@ -17,56 +18,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 const maxJsonBytes: usize = 100 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RequestSource {
-    Local,
-    /// 由完成认证的连接适配器传入稳定的会话归属标识。
-    Relay(String),
-    Paired(String),
-}
-
-/// 由宿主连接已有语言资源，沿用设备默认语言和既有翻译字典。
-pub trait LocaleService: Send + Sync {
-    fn resolve(&self, acceptLanguage: Option<&str>) -> String;
-    fn translate(&self, locale: &str, text: &str) -> String;
-}
-
-#[derive(Clone)]
-pub struct RequestContext {
-    pub source: RequestSource,
-    pub localOwner: bool,
-    pub lease: Option<String>,
-    pub language: Option<String>,
-    locale: Arc<dyn LocaleService>,
-}
 impl RequestContext {
-    pub(crate) fn local(lease: Option<String>, locale: Arc<dyn LocaleService>) -> Self {
-        Self {
-            source: RequestSource::Local,
-            localOwner: true,
-            lease,
-            language: None,
-            locale,
-        }
-    }
-    pub(crate) fn withSource(
-        source: RequestSource,
-        localOwner: bool,
-        lease: Option<String>,
-        locale: Arc<dyn LocaleService>,
-    ) -> Self {
-        Self {
-            source,
-            localOwner,
-            lease,
-            language: None,
-            locale,
-        }
-    }
-    pub fn translate(&self, text: &str) -> String {
-        self.locale
-            .translate(self.language.as_deref().unwrap_or_default(), text)
-    }
     pub(crate) fn error(&self, mut err: TurnError) -> Response {
         err.message = self.translate(&err.message);
         err.response()
@@ -207,13 +159,13 @@ impl NativeDispatch {
                 RequestSource::Relay(_) => true,
                 RequestSource::Paired(_) => false,
             };
-        let context = RequestContext {
+        let mut context = RequestContext::withSource(
             source,
             localOwner,
-            lease: read("x-coda-lease").map(str::to_owned),
-            language: Some(language.clone()),
-            locale: self.locale.clone(),
-        };
+            read("x-coda-lease").map(str::to_owned),
+            self.locale.clone(),
+        );
+        context.language = Some(language.clone());
         let route = Route::lookup(
             request.method(),
             request.uri().path(),
@@ -400,13 +352,7 @@ impl NativeDispatch {
             Ok(guard) => guard,
             Err(err) => return err.response(),
         };
-        let context = RequestContext {
-            source: RequestSource::Local,
-            localOwner: false,
-            lease: None,
-            language: None,
-            locale: self.locale.clone(),
-        };
+        let context = RequestContext::withSource(RequestSource::Local, false, None, self.locale.clone());
         self.turns.background(context, request).await
     }
 }

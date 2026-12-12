@@ -24,7 +24,7 @@ use crate::{
     approval::{InitialTurnGuard, TurnApproval},
     context::projection::{ProjectionHost, ProjectionOptions},
     desktop::catalog,
-    dispatch::{RequestContext, RequestSource},
+    request::{RequestContext, RequestSource},
     driver::{Driver, DriverConfig, DriverHistory, DriverHost},
     events::{EventTarget, ThinkingStreamFilter},
     files::FileGrant,

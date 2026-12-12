@@ -9,7 +9,7 @@ pub use paired::PairedRoots;
 pub mod single;
 
 use crate::{
-    dispatch::{RequestContext, RequestSource},
+    request::{RequestContext, RequestSource},
     events::{self, EventWriter, StreamKind},
 };
 use async_trait::async_trait;

@@ -47,12 +47,9 @@ pub(crate) fn syncGateFor(host: DesktopHost) -> Arc<dyn SyncGate> {
 }
 
 /// 工作区根目录下有待审改动、因此本回合不载入的 Agent 指令文件名。
-pub(crate) fn withheldInstructions(
-    host: &DesktopHost,
-    workspace: &Path,
-) -> Result<Vec<String>, crate::turn::TurnError> {
-    let (Some(hub), Some(dir)) = (host.harnessHubForGate()?, workspace.to_str()) else {
-        return Ok(Vec::new());
+pub(crate) fn withheldInstructions(hub: Option<&RemoteHub>, workspace: &Path) -> Vec<String> {
+    let (Some(hub), Some(dir)) = (hub, workspace.to_str()) else {
+        return Vec::new();
     };
-    Ok(hub.withheldInstructionFiles(dir, autoLoadedInstructions))
+    hub.withheldInstructionFiles(dir, autoLoadedInstructions)
 }
