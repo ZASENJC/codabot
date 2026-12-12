@@ -157,19 +157,26 @@ impl NativeMcpSource {
     }
 
     pub(super) async fn science(&self, mut call: McpCall<'_>) -> Result<Value, String> {
-        let science = self.desktop.science().map_err(|e| e.to_string())?;
-        if science == ScienceState::Missing {
-            return Err("Coda for Science 模块尚未下载或已删除".into());
-        }
-        if call.name == "openScienceProject" && science != ScienceState::Enabled {
-            return Err("Coda for Science 模块已在设置中关闭，不能打开科研工作区".into());
-        }
-        let target = self.scienceTarget(&mut call)?;
-        let reviewDir = target.directory.as_deref().unwrap_or(&self.desktop.data);
-        let review = self
-            .desktop
-            .mcpReview(reviewDir)
-            .map_err(|e| e.to_string())?;
+        let (target, review, science) = {
+            let roots = self.desktop.catalogRoots();
+            let conf = roots.conf().map_err(|e| e.to_string())?;
+            let science = self
+                .desktop
+                .scienceState(Some(&conf))
+                .map_err(|e| e.to_string())?;
+            if science == ScienceState::Missing {
+                return Err("Coda for Science 模块尚未下载或已删除".into());
+            }
+            if call.name == "openScienceProject" && science != ScienceState::Enabled {
+                return Err("Coda for Science 模块已在设置中关闭，不能打开科研工作区".into());
+            }
+            let target = self.scienceTarget(&mut call)?;
+            let reviewDir = target.directory.as_deref().unwrap_or(&self.desktop.data);
+            let review = roots
+                .mcpReview(reviewDir, &conf)
+                .map_err(|e| e.to_string())?;
+            (target, review, science)
+        };
         let policy = self.catalog.policy().map_err(|e| e.to_string())?;
         let (_approval, approved) = makeMcpApprovedCall(
             policy,

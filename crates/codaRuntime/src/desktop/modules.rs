@@ -73,7 +73,7 @@ impl DesktopHost {
         Ok(Workbench::Missing)
     }
 
-    fn scienceState(
+    pub(super) fn scienceState(
         &self,
         #[cfg_attr(not(feature = "science"), allow(unused_variables))] conf: Option<&Value>,
     ) -> Result<ScienceState> {

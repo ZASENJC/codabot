@@ -67,7 +67,7 @@ impl NativeMcpSource {
         let snapshot = self
             .desktop
             .catalogRoots()
-            .workspacePolicy(&ws.directory, &self.pageControl)
+            .workspacePolicy(&ws.directory, || self.pageControl.openDocuments())
             .map_err(|e| e.to_string())?;
         let name = call.name.to_owned();
         let args = call.args;
@@ -152,7 +152,7 @@ impl NativeMcpSource {
         let files = Arc::new(WorkspaceFiles::open(grant)?);
         let roots = self.desktop.catalogRoots();
         let control = self.pageControl.clone();
-        let policy = Arc::new(move || roots.workspacePolicy(&dir, &control));
+        let policy = Arc::new(move || roots.workspacePolicy(&dir, || control.openDocuments()));
         Ok(WorkspaceAccess {
             files,
             policy,
@@ -223,12 +223,19 @@ impl NativeMcpSource {
             }
             McpPlugin::Native(plugin) => runtime.executor(plugin, trusted, pages, workspaceAccess),
         };
-        let review = self
-            .desktop
-            .mcpReview(&ws.directory)
-            .map_err(|e| e.to_string())?;
+        let (review, science) = {
+            let roots = self.desktop.catalogRoots();
+            let conf = roots.conf().map_err(|e| e.to_string())?;
+            let review = roots
+                .mcpReview(&ws.directory, &conf)
+                .map_err(|e| e.to_string())?;
+            let science = self
+                .desktop
+                .scienceState(Some(&conf))
+                .map_err(|e| e.to_string())?;
+            (review, science)
+        };
         let policy = self.catalog.policy().map_err(|e| e.to_string())?;
-        let science = self.desktop.science().map_err(|e| e.to_string())?;
         let (_approval, approved) = makeMcpApprovedCall(
             policy,
             review,

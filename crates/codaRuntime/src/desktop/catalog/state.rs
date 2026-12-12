@@ -31,7 +31,7 @@ pub(crate) struct Roots {
     pub protected: Vec<PathBuf>,
 }
 impl Roots {
-    pub(super) fn conf(&self) -> Result<Value> {
+    pub(in crate::desktop) fn conf(&self) -> Result<Value> {
         let data = ScopedFiles::openUnleased(&self.data)?;
         let value = readOptionalJson(&data, "settings.json")?.unwrap_or_else(|| json!({}));
         ensure!(value.is_object(), "设置结构无效");
@@ -79,24 +79,38 @@ impl Roots {
             id,
         )
     }
-    /// 每次调用都重新取设置，后续步骤只使用该次快照。
+
+    #[cfg(any(feature = "harness", feature = "science"))]
     pub(crate) fn workspaceReview(&self, cwd: &Path) -> Result<TrustedReviewContext> {
+        self.workspaceContext(cwd, &self.conf()?)
+    }
+
+    /// 外部工具执行前重新读取的配置同时用于模块准入和本次审查。
+    pub(in crate::desktop) fn mcpReview(
+        &self,
+        cwd: &Path,
+        conf: &Value,
+    ) -> Result<TrustedReviewContext> {
+        let mut review = self.workspaceContext(cwd, conf)?;
+        review.mode = PermissionMode::Full;
+        Ok(review)
+    }
+
+    fn workspaceContext(&self, cwd: &Path, conf: &Value) -> Result<TrustedReviewContext> {
         let home = std::env::home_dir().context("缺少用户主目录")?;
-        Ok(self
-            .review(&self.conf()?, &home, cwd, false, false)?
-            .intoContext())
+        Ok(self.review(conf, &home, cwd, false, false)?.intoContext())
     }
 
     pub(in crate::desktop) fn workspacePolicy(
         &self,
         cwd: &Path,
-        control: &crate::pageControl::PageControl,
+        openDocuments: impl FnOnce() -> Vec<PathBuf>,
     ) -> Result<FilePolicySnapshot> {
         let conf = crate::settings::readJson(&self.data, "settings.json")?;
         let mode = self.mode(&conf)?;
         let home = std::env::home_dir().context("缺少用户主目录")?;
         let review = self.review(&conf, &home, cwd, false, false)?;
-        Ok(review.filePolicy(mode, control.openDocuments()))
+        Ok(review.filePolicy(mode, openDocuments()))
     }
 
     /// 只有 App 内主人会话可在本轮的保护范围里排除 settings.json。

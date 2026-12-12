@@ -345,7 +345,8 @@ impl DesktopHost {
         )
         .withTeams(teams);
 
-        let review = self.mcpReview(cwd)?;
+        let roots = self.catalogRoots();
+        let review = roots.mcpReview(cwd, &roots.conf()?)?;
         let target = RunTarget {
             sessionId: format!("mcp-team:{}", Uuid::new_v4()),
             runId: Uuid::new_v4().to_string(),

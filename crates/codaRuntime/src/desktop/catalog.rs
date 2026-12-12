@@ -47,7 +47,7 @@ pub(super) struct CatalogInput {
     pub standing: Option<Arc<dyn crate::approval::StandingGrants>>,
     pub roots: Roots,
     pub file: Option<String>,
-    pub openDocuments: Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync>,
+    pub openDocuments: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     pub profile: Profile,
     pub target: RunTarget,
     pub fileGrant: FileGrant,
@@ -116,15 +116,6 @@ impl DesktopHost {
             bundle: self.bundleTools.clone(),
             protected: self.protectedRoots.clone(),
         }
-    }
-
-    pub(super) fn mcpReview(
-        &self,
-        cwd: &std::path::Path,
-    ) -> Result<crate::policy::TrustedReviewContext> {
-        let mut review = self.catalogRoots().workspaceReview(cwd)?;
-        review.mode = crate::policy::PermissionMode::Full;
-        Ok(review)
     }
 }
 
@@ -245,7 +236,7 @@ impl Workspace {
                 );
                 let conf = roots.conf()?;
                 let review = roots.review(&conf, &home, &cwd, bot, settingsEditable)?;
-                Ok(review.filePolicy(roots.mode(&conf)?, docs()?))
+                Ok(review.filePolicy(roots.mode(&conf)?, docs()))
             })
         };
         Ok((

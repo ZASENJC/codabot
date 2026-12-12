@@ -342,13 +342,13 @@ impl DesktopHost {
                 .await?,
         ))
     }
-    pub(crate) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
+    pub(super) fn openDocuments(&self) -> Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync> {
         let pageControl = self.pageControl.clone();
         Arc::new(move || {
-            Ok(pageControl
+            pageControl
                 .as_ref()
                 .map(|control| control.openDocuments())
-                .unwrap_or_default())
+                .unwrap_or_default()
         })
     }
 
