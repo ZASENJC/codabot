@@ -8,6 +8,7 @@
 //! - 历史伙伴音乐任务只查不重发；
 //! - 接力来源严禁使用离线自定义供应商模型。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod execution;
 use super::{
     compat::{
         CompatBackend, CompatTransport, MusicOutcome, MusicRecoverId, ReportTaskFn,
@@ -187,25 +188,11 @@ struct ActiveReservation {
     requestId: String,
     id: u64,
     token: CancellationToken,
-    armed: bool,
-}
-
-impl ActiveReservation {
-    fn token(&self) -> CancellationToken {
-        self.token.clone()
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
 }
 
 impl Drop for ActiveReservation {
     fn drop(&mut self) {
-        if self.armed {
-            self.engine
-                .releaseActive(&self.dir, &self.requestId, self.id);
-        }
+        self.engine.releaseActive(&self.dir, &self.requestId, self.id);
     }
 }
 
@@ -1147,7 +1134,6 @@ impl MediaTaskEngine {
         self: &Arc<Self>,
         dir: &Path,
         requestId: &str,
-        parentCancel: Option<&CancellationToken>,
     ) -> Result<ActiveReservation, MediaFailure> {
         let key = (dir.to_path_buf(), requestId.to_owned());
         let reservation = {
@@ -1159,10 +1145,7 @@ impl MediaTaskEngine {
                 return Err(MediaFailure::conflict("任务正在处理中，请稍后再查询"));
             }
             let id = self.nextTaskSeq.fetch_add(1, Ordering::AcqRel);
-            let token = match parentCancel {
-                Some(parent) => parent.child_token(),
-                None => CancellationToken::new(),
-            };
+            let token = CancellationToken::new();
             guard.insert(
                 key,
                 ActiveTask {
@@ -1176,7 +1159,6 @@ impl MediaTaskEngine {
                 requestId: requestId.to_owned(),
                 id,
                 token,
-                armed: true,
             }
         };
         self.background.notifyChanged();
@@ -1215,652 +1197,6 @@ impl MediaTaskEngine {
         if removed {
             self.background.notifyChanged();
         }
-    }
-
-    fn spawnTaskExecution(
-        self: &Arc<Self>,
-        directory: PathBuf,
-        project: DesktopProjectInfo,
-        requestId: String,
-        recovery: bool,
-        allowCustom: bool,
-        mut reservation: ActiveReservation,
-    ) {
-        let engine = Arc::clone(self);
-        let cancel = reservation.token();
-        // 把预留所有权移入后台任务：后台任务结束或被 abort 时由 Drop 自动释放。
-        let bgReservation = ActiveReservation {
-            engine: Arc::clone(self),
-            dir: reservation.dir.clone(),
-            requestId: reservation.requestId.clone(),
-            id: reservation.id,
-            token: cancel.clone(),
-            armed: true,
-        };
-        reservation.disarm();
-        tokio::spawn(async move {
-            let _reservationGuard = bgReservation;
-            if engine.stopped.is_cancelled() {
-                return;
-            }
-            let bgGuard = match engine.background.enter().await {
-                Ok(guard) => Some(guard),
-                Err(err) => {
-                    let _ = engine
-                        .finalizeTaskOutcome(
-                            &directory,
-                            &requestId,
-                            Err(MediaFailure::unavailable(err.message)),
-                            &cancel,
-                        )
-                        .await;
-                    return;
-                }
-            };
-            let outcome = engine
-                .runLocalTask(&directory, &project, &requestId, recovery, allowCustom, &cancel)
-                .await;
-            let _ = engine
-                .finalizeTaskOutcome(&directory, &requestId, outcome, &cancel)
-                .await;
-            drop(bgGuard);
-        });
-    }
-
-    async fn finalizeTaskOutcome(
-        &self,
-        directory: &Path,
-        requestId: &str,
-        outcome: Result<(Value, bool), MediaFailure>,
-        cancel: &CancellationToken,
-    ) -> Result<(), MediaFailure> {
-        // 宿主关闭不是用户撤销，保留最近的队列/上游记录，下次只按原标识查询结果。
-        if self.stopped.is_cancelled() {
-            return Ok(());
-        }
-        let ws = self.workspaceState(directory).await?;
-        let isMusic;
-        let hasUpstream;
-        {
-            let mut map = ws.tasks.lock().await;
-            let Some(task) = map.get_mut(requestId) else {
-                return Ok(());
-            };
-            isMusic = task.kind.as_deref() == Some("music");
-            hasUpstream = task.upstreamTaskId.is_some();
-            match &outcome {
-                Ok((payload, _)) => {
-                    task.state = "succeeded".into();
-                    task.result = Some(envelopeSuccess(payload.clone()));
-                    task.updatedAt = nowMillis();
-                }
-                Err(err) => {
-                    if cancel.is_cancelled() {
-                        task.state = "unknown".into();
-                        task.result = Some(envelopeError(
-                            499,
-                            "任务已取消，结果待确认，请勿重复提交",
-                        ));
-                    } else {
-                        let rejected = err.isRejected();
-                        task.state = if rejected { "failed" } else { "unknown" }.into();
-                        task.result = Some(envelopeError(err.status, err.clientMessage()));
-                    }
-                    task.updatedAt = nowMillis();
-                }
-            }
-        }
-
-        if isMusic {
-            let dirClone = directory.to_path_buf();
-            let reqId = requestId.to_owned();
-            let recordUpdate = match &outcome {
-                Ok(_) => ("succeeded".to_owned(), None),
-                Err(_) if cancel.is_cancelled() => ("stopped".to_owned(), None),
-                Err(err) => {
-                    let rejected = err.isRejected();
-                    if rejected && !hasUpstream {
-                        (
-                            "failed".to_owned(),
-                            Some((err.status, err.clientMessage().to_owned())),
-                        )
-                    } else if rejected {
-                        ("failed".to_owned(), None)
-                    } else {
-                        ("unknown".to_owned(), None)
-                    }
-                }
-            };
-            let _ = self.writeBlocking(move || {
-                updateMusicRecordSync(&dirClone, &reqId, &recordUpdate.0, recordUpdate.1)
-            })
-            .await;
-        }
-
-        if self.saveWorkspace(directory).await.is_err() {
-            let mut map = ws.tasks.lock().await;
-            if let Some(task) = map.get_mut(requestId) {
-                task.state = "unknown".into();
-                task.result = Some(envelopeError(
-                    503,
-                    "任务结果保存失败，结果待确认，请勿重复提交",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    async fn runLocalTask(
-        self: &Arc<Self>,
-        directory: &Path,
-        project: &DesktopProjectInfo,
-        requestId: &str,
-        recovery: bool,
-        allowCustom: bool,
-        cancel: &CancellationToken,
-    ) -> Result<(Value, bool), MediaFailure> {
-        if cancel.is_cancelled() {
-            return Err(MediaFailure::new(499, "任务已取消"));
-        }
-        let ws = self.workspaceState(directory).await?;
-        let taskSnapshot = {
-            let map = ws.tasks.lock().await;
-            map.get(requestId)
-                .cloned()
-                .ok_or_else(|| MediaFailure::new(404, "任务不存在"))?
-        };
-        let rawModel = taskSnapshot
-            .model
-            .clone()
-            .ok_or_else(|| MediaFailure::conflict("任务缺少模型信息"))?;
-        let rawRequest = taskSnapshot
-            .request
-            .clone()
-            .ok_or_else(|| MediaFailure::conflict("任务缺少请求信息"))?;
-        let customProviderId = taskSnapshot.customProviderId.clone().or_else(|| {
-            rawModel["customProviderId"]
-                .as_str()
-                .map(str::to_owned)
-        });
-        let useCustom = customProviderId.is_some();
-        if useCustom && !allowCustom {
-            return Err(
-                MediaFailure::forbidden("接力连接仅可使用当前登录账号有权限的模型").terminal(),
-            );
-        }
-
-        let (runModel, runRequest, backend, onlineSnapshot) = if let Some(ref providerId) = customProviderId {
-            let Some((_, upstreamId, customModel)) = self
-                .resolveCustomMediaModel(&taskSnapshot.modelId, &taskSnapshot.mediaType, Some(providerId))
-                .await
-            else {
-                return Err(
-                    MediaFailure::conflict("原自定义供应商已停用或模型已移除，无法执行该媒体任务")
-                        .terminal(),
-                );
-            };
-            if recovery && taskSnapshot.upstreamTaskId.is_none() {
-                return Err(MediaFailure::conflict(
-                    "自定义供应商异步任务未记录上游任务标识，结果待确认，请勿重复提交",
-                ));
-            }
-            (
-                upstreamCustomModel(customModel, &upstreamId),
-                upstreamRequest(rawRequest, &upstreamId),
-                CompatBackend::Custom {
-                    providers: Arc::clone(&self.providers),
-                    providerId: providerId.clone(),
-                },
-                None,
-            )
-        } else {
-            let session = self
-                .projectSession(project)
-                .await?
-                .ok_or_else(|| MediaFailure::new(401, "尚未登录账号"))?;
-            let expectedUser = taskSnapshot.userId.as_deref().or(project.userId.as_deref());
-            if expectedUser.is_none()
-                || taskSnapshot.projectId != project.projectId
-                || taskSnapshot.siteId != session.tenant.asStr()
-                || expectedUser != Some(session.userId.as_str())
-            {
-                return Err(MediaFailure::conflict("该任务由其他账号提交，请切回原账号后查询"));
-            }
-            let authority = self
-                .account
-                .clone()
-                .ok_or_else(|| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?;
-            (
-                rawModel,
-                rawRequest,
-                CompatBackend::Online {
-                    account: authority,
-                    snapshot: session.clone(),
-                },
-                Some(session),
-            )
-        };
-
-        let mut currentUpstreamTaskId = taskSnapshot.upstreamTaskId.clone();
-
-        // 在线视频恢复（尚未记录 upstreamTaskId 时向网关查询 requestId 绑定）
-        if !useCustom
-            && recovery
-            && taskSnapshot.mediaType == "video"
-            && currentUpstreamTaskId.is_none()
-        {
-            if taskSnapshot.kind.as_deref() == Some("music")
-                || runRequest.get("kind").is_some()
-                || runRequest["modelId"].as_str() != Some(taskSnapshot.modelId.as_str())
-                || runModel["modelId"].as_str() != Some(taskSnapshot.modelId.as_str())
-                || runModel["type"].as_str() != Some("video")
-            {
-                return Err(MediaFailure::conflict("原视频任务记录不匹配"));
-            }
-            let authority = self
-                .account
-                .as_ref()
-                .ok_or_else(|| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?;
-            let snap = onlineSnapshot.as_ref().expect("online snapshot");
-            authority.assertAccountSnapshot(snap).await.map_err(|_| {
-                MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-            })?;
-            let found = authority
-                .gatewayVideoRequest(&taskSnapshot.requestId, &taskSnapshot.modelId, Some(snap.tenant))
-                .await
-                .map_err(|err| {
-                    let mut f = MediaFailure::new(
-                        err.status(),
-                        if err.status() >= 500 {
-                            "服务暂时不可用，请稍后再试"
-                        } else {
-                            err.message()
-                        },
-                    );
-                    if err.upstreamTerminal() {
-                        f.upstreamTerminal = true;
-                    }
-                    f
-                })?;
-            if cancel.is_cancelled() {
-                return Err(MediaFailure::new(499, "任务已取消"));
-            }
-            authority.assertAccountSnapshot(snap).await.map_err(|_| {
-                MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-            })?;
-            let dirClone = directory.to_path_buf();
-            let refreshedProj =
-                tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirClone))
-                    .await
-                    .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-            if refreshedProj.origin == "cloud"
-                && (refreshedProj.siteId.asStr() != taskSnapshot.siteId
-                    || refreshedProj.userId.as_deref() != Some(snap.userId.as_str()))
-            {
-                return Err(MediaFailure::conflict("工程绑定的账号已切换，请切回原账号"));
-            }
-            let Some(tid) = found else {
-                return Err(MediaFailure::conflict(
-                    "原视频任务是否已创建尚未确认，请勿重复提交",
-                ));
-            };
-            currentUpstreamTaskId = Some(tid.clone());
-            {
-                let mut map = ws.tasks.lock().await;
-                if let Some(t) = map.get_mut(requestId) {
-                    t.upstreamTaskId = Some(tid);
-                    t.updatedAt = nowMillis();
-                }
-            }
-            self.saveWorkspace(directory).await?;
-        }
-
-        let sharedUpstream = Arc::new(Mutex::new(currentUpstreamTaskId.clone()));
-        let reportEngine = Arc::clone(self);
-        let reportDir = directory.to_path_buf();
-        let reportReqId = requestId.to_owned();
-        let reportUpstream = Arc::clone(&sharedUpstream);
-        let reportWorkspace = ws.clone();
-        let reportTask: ReportTaskFn = Arc::new(move |tid: String| {
-            // 收到上游标识时即登记本地提交。等待同工作区前一笔落盘不丢失此次标识。
-            let permit = reportEngine.writePermit();
-            let ws = reportWorkspace.clone();
-            let dir = reportDir.clone();
-            let rid = reportReqId.clone();
-            let up = Arc::clone(&reportUpstream);
-            Box::pin(async move {
-                let permit = permit?;
-                *up.lock() = Some(tid.clone());
-                {
-                    let mut map = ws.tasks.lock().await;
-                    if let Some(t) = map.get_mut(&rid) {
-                        t.upstreamTaskId = Some(tid);
-                        t.updatedAt = nowMillis();
-                    }
-                }
-                Self::saveSnapshot(dir, ws, permit).await
-            })
-        });
-
-        let endpointStyle = if useCustom {
-            Some("auto")
-        } else {
-            Some("unified")
-        };
-        let transport = CompatTransport {
-            backend,
-            requestId: requestId.to_owned(),
-            cancel: cancel.clone(),
-            reportTask: Some(reportTask),
-            outputSizeLimit: maxMediaSize,
-        };
-
-        let vendor = resolveModelVendor(
-            runModel["modelId"].as_str().unwrap_or_default(),
-            &taskSnapshot.mediaType,
-            runModel["protocol"].as_str(),
-            runModel["vendor"].as_str(),
-        );
-        let isMusicTask = taskSnapshot.kind.as_deref() == Some("music")
-            || (taskSnapshot.mediaType == "audio"
-                && vendor != "seedAudio"
-                && runModel["protocol"].as_str() == Some("newApiMusicAsync"));
-        let accountOpt = self.account.clone();
-        let snapOpt = onlineSnapshot.clone();
-        let mediaTypeStr = taskSnapshot.mediaType.clone();
-        let reqIdOwned = requestId.to_owned();
-        let cancelClone = cancel.clone();
-        let upForFetch = Arc::clone(&sharedUpstream);
-
-        let fetcher: AssetFetcher<'_> = Box::new(move |rawUrl: &str, maxBytes: usize| {
-            let urlStr = rawUrl.to_owned();
-            let account = accountOpt.clone();
-            let snap = snapOpt.clone();
-            let mType = mediaTypeStr.clone();
-            let rid = reqIdOwned.clone();
-            let c = cancelClone.clone();
-            let up = Arc::clone(&upForFetch);
-            Box::pin(async move {
-                let isAsync = !useCustom
-                    && (isMusicTask
-                        || mType == "video"
-                        || (mType == "audio" && vendor == "seedAudio" && up.lock().is_some()));
-                if !isAsync {
-                    if let (Some(acc), Some(s)) = (&account, &snap) {
-                        acc.assertAccountSnapshot(s).await.map_err(|_| {
-                            MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                        })?;
-                    }
-                    let res = fetchPublicHttpsAsset(&urlStr, maxBytes, &c).await?;
-                    if let (Some(acc), Some(s)) = (&account, &snap) {
-                        acc.assertAccountSnapshot(s).await.map_err(|_| {
-                            MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                        })?;
-                    }
-                    return Ok(res);
-                }
-                let Some(acc) = &account else {
-                    return Err(MediaFailure::unavailable("服务暂时不可用，请稍后再试"));
-                };
-                let Some(s) = &snap else {
-                    return Err(MediaFailure::new(401, "尚未登录账号"));
-                };
-                acc.assertAccountSnapshot(s).await.map_err(|_| {
-                    MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                })?;
-                let policy = acc
-                    .gatewayDownloadPolicy(&rid, Some(s.tenant))
-                    .await
-                    .map_err(|e| {
-                        MediaFailure::new(
-                            e.status(),
-                            if e.status() >= 500 {
-                                "服务暂时不可用，请稍后再试"
-                            } else {
-                                e.message()
-                            },
-                        )
-                    })?;
-                let expectedType = if isMusicTask { "music" } else { mType.as_str() };
-                let recordedUpstream = up.lock().clone();
-                if policy.mediaType != expectedType
-                    || recordedUpstream.as_deref() != Some(policy.taskId.as_str())
-                {
-                    return Err(MediaFailure::badGateway("生成素材下载策略与任务不匹配"));
-                }
-                acc.assertAccountSnapshot(s).await.map_err(|_| {
-                    MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                })?;
-                let parsedUrl = url::Url::parse(&urlStr)
-                    .map_err(|_| MediaFailure::bad("生成结果必须使用 HTTPS 地址"))?;
-                let urlOrigin = parsedUrl.origin().ascii_serialization();
-                if !policy.origins.iter().any(|o| o == &urlOrigin) {
-                    return Err(MediaFailure::forbidden(
-                        "生成素材下载来源未获允许，请联系管理员",
-                    ));
-                }
-                let host = parsedUrl.host_str().unwrap_or("unknown").to_owned();
-                let res = fetchPublicHttpsAsset(&urlStr, maxBytes, &c)
-                    .await
-                    .map_err(|err| {
-                        if err.status == 409 {
-                            return err;
-                        }
-                        let st = if err.status == 403 { 403 } else { 503 };
-                        MediaFailure::new(
-                            st,
-                            format!(
-                                "生成素材下载失败（{host}：{}），请检查网络后查询原任务",
-                                err.message
-                            ),
-                        )
-                    })?;
-                acc.assertAccountSnapshot(s).await.map_err(|_| {
-                    MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                })?;
-                Ok(res)
-            })
-        });
-
-        // 音乐分支
-        if runRequest.get("kind").and_then(Value::as_str) == Some("music") {
-            let outcome = if recovery {
-                let id = match currentUpstreamTaskId.as_deref() {
-                    Some(tid) => MusicRecoverId::TaskId(tid),
-                    None => MusicRecoverId::RequestId(requestId),
-                };
-                recoverCompatMusic(&transport, &runModel, id, endpointStyle).await?
-            } else {
-                executeCompatMusic(
-                    &transport,
-                    &runModel,
-                    requestId,
-                    &runRequest["input"],
-                    endpointStyle,
-                )
-                .await?
-            };
-            let op = runRequest["input"]["op"].as_str().unwrap_or_default();
-            if matches!(op, "lyrics" | "boost_style") {
-                return match outcome {
-                    MusicOutcome::Text { operation, versions } if operation == op => Ok((
-                        json!({ "kind": "text", "operation": operation, "versions": versions }),
-                        true,
-                    )),
-                    _ => Err(MediaFailure::bad("音乐任务返回了错误的结果类型")),
-                };
-            }
-            let MusicOutcome::Media { assets } = outcome else {
-                return Err(MediaFailure::bad("音乐任务返回了错误的结果类型"));
-            };
-            if assets.is_empty() {
-                return Err(MediaFailure::bad("模型服务未返回生成结果"));
-            }
-            let saved = self
-                .downloadAndSaveAssets(
-                    directory,
-                    project,
-                    &assets,
-                    None,
-                    &fetcher,
-                    cancel,
-                    !useCustom,
-                    onlineSnapshot.as_ref(),
-                )
-                .await?;
-            return Ok((json!({ "kind": "media", "assets": saved }), true));
-        }
-
-        // 普通图片 / 视频 / 语音分支
-        let rawAssets = match taskSnapshot.mediaType.as_str() {
-            "image" => {
-                let reqMap = runRequest
-                    .as_object()
-                    .ok_or_else(|| MediaFailure::bad("图片请求无效"))?;
-                let (images, mask) =
-                    readImageRefs(directory, reqMap, cancel).await?;
-                executeCompatImage(&transport, &runModel, reqMap, &images, mask.as_ref()).await?
-            }
-            "video" => {
-                if recovery {
-                    let tid = currentUpstreamTaskId
-                        .as_deref()
-                        .ok_or_else(|| MediaFailure::conflict("原视频任务标识缺失"))?;
-                    recoverCompatVideo(&transport, &runModel, tid, endpointStyle).await?
-                } else {
-                    let reqMap = runRequest
-                        .as_object()
-                        .ok_or_else(|| MediaFailure::bad("视频请求无效"))?;
-                    let compatReq = readVideoRefs(directory, reqMap, cancel).await?;
-                    executeCompatVideo(&transport, &runModel, reqMap, &compatReq, endpointStyle)
-                        .await?
-                }
-            }
-            "audio" => {
-                if recovery {
-                    let tid = currentUpstreamTaskId
-                        .as_deref()
-                        .ok_or_else(|| MediaFailure::conflict("原音频任务标识缺失"))?;
-                    recoverCompatAudio(&transport, &runModel, tid, endpointStyle).await?
-                } else {
-                    let reqMap = runRequest
-                        .as_object()
-                        .ok_or_else(|| MediaFailure::bad("音频请求无效"))?;
-                    let (images, audios) = readAudioRefs(directory, reqMap, cancel).await?;
-                    executeCompatAudio(&transport, &runModel, reqMap, &images, &audios, endpointStyle)
-                        .await?
-                }
-            }
-            _ => return Err(MediaFailure::bad("不支持的媒体类型")),
-        };
-
-        if rawAssets.is_empty() {
-            return Err(MediaFailure::bad("模型服务未返回生成结果"));
-        }
-        let checkAccount = !useCustom
-            && (taskSnapshot.mediaType == "video"
-                || (taskSnapshot.mediaType == "audio"
-                    && vendor == "seedAudio"
-                    && sharedUpstream.lock().is_some()));
-        let saved = self
-            .downloadAndSaveAssets(
-                directory,
-                project,
-                &rawAssets,
-                Some(&taskSnapshot.mediaType),
-                &fetcher,
-                cancel,
-                checkAccount,
-                onlineSnapshot.as_ref(),
-            )
-            .await?;
-        Ok((Value::Array(saved), false))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn downloadAndSaveAssets(
-        &self,
-        directory: &Path,
-        project: &DesktopProjectInfo,
-        assets: &[RawMediaAsset],
-        fixedMediaType: Option<&str>,
-        fetcher: &AssetFetcher<'_>,
-        cancel: &CancellationToken,
-        checkSession: bool,
-        onlineSnapshot: Option<&DesktopAccountSnapshot>,
-    ) -> Result<Vec<Value>, MediaFailure> {
-        let dirClone = directory.to_path_buf();
-        let pid = project.projectId.clone();
-        let cloud = project.origin == "cloud";
-        let bound = project.boundSiteId.map(|t| t.asStr().to_owned());
-        // 同一批素材的保存与补偿共享资格。网络等待可撤销，已经启动的磁盘保存必须等到结束。
-        let batch = self.writePermit()?;
-        let output = Arc::new(AsyncMutex::new(
-            Self::writeAdmitted(batch.clone(), move || WorkspaceOutput::prepare(dirClone, pid, cloud, bound))
-                .await?,
-        ));
-        let mut results = Vec::with_capacity(assets.len());
-        let checkAccount = || async {
-            if checkSession
-                && let (Some(acc), Some(snap)) = (&self.account, onlineSnapshot)
-            {
-                tokio::select! {
-                    biased;
-                    _ = self.stopped.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
-                    _ = cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
-                    result = acc.assertAccountSnapshot(snap) => result.map_err(|_| {
-                        MediaFailure::conflict("提交任务的账号已切换，请切回原账号后查询")
-                    })?,
-                };
-            }
-            Ok::<(), MediaFailure>(())
-        };
-        let saveStep: Result<(), MediaFailure> = async {
-            for asset in assets {
-                let expectedType = fixedMediaType.unwrap_or_else(|| asset.mediaType());
-                let decoded = tokio::select! {
-                    biased;
-                    _ = self.stopped.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
-                    _ = cancel.cancelled() => return Err(MediaFailure::new(499, "任务已取消")),
-                    result = decodeMediaAsset(asset, expectedType, maxMediaSize, fetcher) => result?,
-                };
-                checkAccount().await?;
-                if self.stopped.is_cancelled() || cancel.is_cancelled() {
-                    return Err(MediaFailure::new(499, "任务已取消"));
-                }
-                let outClone = Arc::clone(&output);
-                let saved = Self::writeAdmitted(batch.clone(), move || {
-                    let mut guard = outClone.blocking_lock();
-                    guard.save(&decoded)
-                })
-                .await?;
-                checkAccount().await?;
-                let mut obj = Map::new();
-                obj.insert("path".into(), json!(saved.relativePath));
-                obj.insert("mimeType".into(), json!(saved.mimeType));
-                obj.insert("mediaType".into(), json!(saved.mediaType));
-                if let Some(musicMeta) = asset.musicMeta() {
-                    obj.insert("music".into(), musicMeta.clone());
-                }
-                results.push(Value::Object(obj));
-            }
-            if self.stopped.is_cancelled() || cancel.is_cancelled() {
-                return Err(MediaFailure::new(499, "任务已取消"));
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(err) = saveStep {
-            let outClone = Arc::clone(&output);
-            let _ = Self::writeAdmitted(batch, move || {
-                let mut guard = outClone.blocking_lock();
-                guard.rollback();
-                Ok(())
-            })
-            .await;
-            return Err(err);
-        }
-        Ok(results)
     }
 
     /// 对应 `submitDesktopMedia`。返回 `(taskId, created)`。
@@ -1903,10 +1239,10 @@ impl MediaTaskEngine {
             return Err(MediaFailure::bad("无效的任务标识"));
         }
         let dir = canonicalDir(directory)?;
-        let mut reservation = self.reserveActive(&dir, requestId, None).map_err(|_| {
+        let mut reservation = self.reserveActive(&dir, requestId).map_err(|_| {
             MediaFailure::conflict("请求标识正在用于媒体任务，请查询原任务")
         })?;
-        let taskToken = reservation.token();
+        let taskToken = reservation.token.clone();
         let dirForProj = dir.clone();
         let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
@@ -1943,14 +1279,7 @@ impl MediaTaskEngine {
                     }
                 }
                 self.saveWorkspace(&dir).await?;
-                self.spawnTaskExecution(
-                    dir.clone(),
-                    project,
-                    requestId.to_owned(),
-                    true,
-                    allowCustom,
-                    reservation,
-                );
+                reservation.spawn(project, true, allowCustom);
             }
             return Ok((requestId.to_owned(), false));
         }
@@ -2075,14 +1404,7 @@ impl MediaTaskEngine {
                 t.updatedAt = nowMillis();
             }
         }
-        self.spawnTaskExecution(
-            dir.clone(),
-            project,
-            requestId.to_owned(),
-            false,
-            allowCustom,
-            reservation,
-        );
+        reservation.spawn(project, false, allowCustom);
         Ok((requestId.to_owned(), true))
     }
 
@@ -2114,10 +1436,10 @@ impl MediaTaskEngine {
         {
             return Err(MediaFailure::conflict("请求标识已有媒体任务，请查询原任务"));
         }
-        let reservation = self.reserveActive(&dir, requestId, None).map_err(|_| {
+        let reservation = self.reserveActive(&dir, requestId).map_err(|_| {
             MediaFailure::conflict("请求标识已有媒体任务，请查询原任务")
         })?;
-        let taskToken = reservation.token();
+        let taskToken = reservation.token.clone();
         self.pendingMusic.lock().insert(pendingKey.clone());
         let _pendingGuard = PendingMusicGuard {
             engine: Arc::clone(self),
@@ -2295,14 +1617,7 @@ impl MediaTaskEngine {
                 t.updatedAt = nowMillis();
             }
         }
-        self.spawnTaskExecution(
-            dir.clone(),
-            project,
-            requestId.to_owned(),
-            false,
-            allowCustom,
-            reservation,
-        );
+        reservation.spawn(project, false, allowCustom);
         Ok(json!({ "taskId": requestId }))
     }
 
@@ -2437,7 +1752,7 @@ impl MediaTaskEngine {
                 if !cooledDown {
                     continue;
                 }
-                let Ok(reservation) = self.reserveActive(&dir, reqId, None) else {
+                let Ok(reservation) = self.reserveActive(&dir, reqId) else {
                     continue;
                 };
                 {
@@ -2449,14 +1764,7 @@ impl MediaTaskEngine {
                     }
                 }
                 if self.saveWorkspace(&dir).await.is_ok() {
-                    self.spawnTaskExecution(
-                        dir.clone(),
-                        proj.clone(),
-                        reqId.clone(),
-                        true,
-                        allowCustom,
-                        reservation,
-                    );
+                    reservation.spawn(proj.clone(), true, allowCustom);
                 }
             }
         }
@@ -2591,7 +1899,7 @@ impl MediaTaskEngine {
             if !validForRecover {
                 return Err(MediaFailure::conflict("结果待确认，请查询原请求；勿重复提交"));
             }
-            let reservation = self.reserveActive(&dir, requestId, None)?;
+            let reservation = self.reserveActive(&dir, requestId)?;
             let prevState = task.state.clone();
             let prevResult = task.result.clone();
             let prevUpdated = task.updatedAt;
@@ -2631,14 +1939,7 @@ impl MediaTaskEngine {
                 .await;
                 return Err(err);
             }
-            self.spawnTaskExecution(
-                dir,
-                project,
-                requestId.to_owned(),
-                true,
-                allowCustom,
-                reservation,
-            );
+            reservation.spawn(project, true, allowCustom);
             return Ok(json!({ "taskId": requestId }));
         }
         let dirClone = dir.clone();
