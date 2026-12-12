@@ -131,6 +131,8 @@ pub(crate) fn run(options: crate::LaunchOptions) {
         .manage(window::Navigation::default())
         .manage(window::splash::Splash::default())
         .manage(update::Updater::new(&layout, transaction));
+    #[cfg(windows)]
+    let builder = window::chrome::configure(builder);
     let builder = if smoke {
         builder
     } else {

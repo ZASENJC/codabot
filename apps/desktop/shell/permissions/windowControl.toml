@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-window-control"
+description = "Control the calling desktop window only."
+commands.allow = ["windowControl"]

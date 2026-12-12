@@ -1284,7 +1284,6 @@ dependencies = [
  "tracing",
  "uuid",
  "webkit2gtk",
- "webview2-com",
  "winreg",
 ]
 

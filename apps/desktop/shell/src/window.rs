@@ -23,7 +23,7 @@ use tauri_plugin_opener::OpenerExt;
 
 #[cfg(windows)]
 #[path = "winChrome.rs"]
-mod chrome;
+pub(super) mod chrome;
 #[cfg(target_os = "macos")]
 #[path = "macChrome.rs"]
 mod chrome;
@@ -927,6 +927,10 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             let url = navigateUrl(port, remote)?;
             state.protocolReady.store(false, Ordering::Release);
             state.remote.store(remote, Ordering::Release);
+            #[cfg(windows)]
+            if state.port() != port {
+                chrome::allowControls(app, port)?;
+            }
             state.policy.approve_loopback(port)?;
             // 发布前启动检查（smokeLaunch.ts）从 stdout 读取这一行拿端口，保留终端输出。
             #[allow(clippy::disallowed_macros)]

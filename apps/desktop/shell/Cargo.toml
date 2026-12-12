@@ -65,7 +65,6 @@ coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }
 webkit2gtk = "2"
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39"
 winreg = "0.56"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
