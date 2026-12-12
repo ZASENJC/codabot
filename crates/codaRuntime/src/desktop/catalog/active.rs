@@ -153,6 +153,31 @@ impl Live {
             },
         ))
     }
+    fn verifyPlugin(&self, id: &str) -> Result<()> {
+        let roots = &self.probe.roots;
+        if crate::builtinTools::BuiltinToolRegistry::contains(id) {
+            ensure!(
+                crate::builtinTools::isEnabled(&roots.data, id),
+                "插件已停用"
+            );
+        } else if let Some(gate) = &self.native
+            && let Some((instance, generation)) = gate.plugins.get(id)
+        {
+            gate.runtime
+                .verify(instance, *generation)
+                .map_err(anyhow::Error::msg)?;
+        } else {
+            let (_, builtin) = roots.plugin(id)?.context("插件已停用")?;
+            if matches!(
+                self.registered.catalog.plugins.get(id),
+                Some(PluginState::Ready { builtin: true, .. })
+            ) {
+                ensure!(builtin, "内置工具发行身份已变更");
+            }
+        }
+        Ok(())
+    }
+
     fn revision(&self, target: &RunTarget, name: &str) -> Result<u64> {
         ensure!(*target == self.probe.target, "工具不属于当前运行");
         ensure!(
@@ -170,45 +195,12 @@ impl Live {
                 .context("工具未激活")?;
             (active.snapshot.revision, item.source.clone())
         };
-        if let Source::Plugin(ref id) = source
-            && crate::builtinTools::BuiltinToolRegistry::contains(id)
-        {
-            ensure!(
-                crate::builtinTools::isEnabled(&self.probe.roots.data, id),
-                "插件已停用"
-            );
+        if let Source::Plugin(id) = &source {
+            self.verifyPlugin(id)?;
             if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
+                let roots = &self.probe.roots;
                 ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
-                    "工作区已只读"
-                );
-            }
-        } else if let Source::Plugin(ref id) = source
-            && let Some((gate, (instance, generation))) = self
-                .native
-                .as_ref()
-                .and_then(|gate| gate.plugins.get(id).map(|entry| (gate, entry)))
-        {
-            gate.runtime
-                .verify(instance, *generation)
-                .map_err(anyhow::Error::msg)?;
-            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
-                ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
-                    "工作区已只读"
-                );
-            }
-        } else if let Source::Plugin(ref id) = source {
-            let (_, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
-            if matches!(
-                self.registered.catalog.plugins.get(id),
-                Some(PluginState::Ready { builtin: true, .. })
-            ) {
-                ensure!(builtin, "内置工具发行身份已变更");
-            }
-            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
-                ensure!(
-                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
+                    roots.mode(&roots.conf()?)? == WorkspaceMode::ReadWrite,
                     "工作区已只读"
                 );
             }
@@ -319,12 +311,16 @@ impl ApprovalHost for Live {
         self.revision(target, name).ok()
     }
     async fn reviewContext(&self) -> Result<TrustedReviewContext> {
-        let mut context = self.probe.roots.review(
-            &self.home,
-            &self.cwd,
-            self.file.is_some(),
-            self.settingsEditable,
-        )?;
+        let roots = &self.probe.roots;
+        let mut context = roots
+            .review(
+                &roots.conf()?,
+                &self.home,
+                &self.cwd,
+                self.file.is_some(),
+                self.settingsEditable,
+            )?
+            .intoContext();
         if let Some((team, _)) = self.delegation.as_ref().and_then(|d| d.teamMember()) {
             context.isBuiltinTeamContext = context
                 .builtinNames

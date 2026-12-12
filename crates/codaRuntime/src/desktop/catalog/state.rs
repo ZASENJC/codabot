@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    policy::{PermissionMode, TrustedReviewContext, collectProtectedPaths},
+    policy::{
+        BuiltinKind, PermissionMode, ProtectedSnapshot, TrustedReviewContext, collectProtectedPaths,
+    },
     settings::readOptionalJson,
 };
 use coda_core::storage::ScopedFiles;
@@ -70,24 +72,42 @@ impl Roots {
         crate::registry::tools::resolveWorkspaceMode(&self.data, self.bundle.as_deref(), conf)
     }
     pub(super) fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
-        crate::plugins::installedTool(crate::builtinTools::catalog, &self.data, self.bundle.as_deref(), id)
+        crate::plugins::installedTool(
+            crate::builtinTools::catalog,
+            &self.data,
+            self.bundle.as_deref(),
+            id,
+        )
     }
-    /// 共用目录快照，具体入口仍在自己的审批上下文里选择权限模式。
+    /// 每次调用都重新取设置，后续步骤只使用该次快照。
     pub(crate) fn workspaceReview(&self, cwd: &Path) -> Result<TrustedReviewContext> {
         let home = std::env::home_dir().context("缺少用户主目录")?;
-        self.review(&home, cwd, false, false)
+        Ok(self
+            .review(&self.conf()?, &home, cwd, false, false)?
+            .intoContext())
     }
 
-    /// `settingsEditable`：App 里主人的对话可以改 `settings.json`（见 `Profile::editsSettings`），
-    /// 其余回合把它当受保护路径。
-    pub(super) fn review(
+    pub(in crate::desktop) fn workspacePolicy(
         &self,
-        home: &Path,
         cwd: &Path,
+        control: &crate::pageControl::PageControl,
+    ) -> Result<FilePolicySnapshot> {
+        let conf = crate::settings::readJson(&self.data, "settings.json")?;
+        let mode = self.mode(&conf)?;
+        let home = std::env::home_dir().context("缺少用户主目录")?;
+        let review = self.review(&conf, &home, cwd, false, false)?;
+        Ok(review.filePolicy(mode, control.openDocuments()))
+    }
+
+    /// 只有 App 内主人会话可在本轮的保护范围里排除 settings.json。
+    pub(super) fn review<'a>(
+        &self,
+        conf: &Value,
+        home: &'a Path,
+        cwd: &'a Path,
         bot: bool,
         settingsEditable: bool,
-    ) -> Result<TrustedReviewContext> {
-        let conf = self.conf()?;
+    ) -> Result<Review<'a>> {
         let mode = conf
             .pointer("/settings/botPermissionMode")
             .map(|v| serde_json::from_value(v.clone()))
@@ -101,21 +121,64 @@ impl Roots {
             bot,
             settingsEditable,
         )?;
+        Ok(Review {
+            mode,
+            protected,
+            workspace: cwd.to_str().context("工作目录无效")?,
+            home: home.to_str().context("用户目录无效")?,
+        })
+    }
+}
+
+/// 路径与权限检查只做一次。文件 I/O 不需要构造完整只读操作表。
+pub(super) struct Review<'a> {
+    mode: PermissionMode,
+    protected: ProtectedSnapshot,
+    home: &'a str,
+    workspace: &'a str,
+}
+
+impl Review<'_> {
+    pub(super) fn filePolicy(
+        mut self,
+        mode: WorkspaceMode,
+        openDocuments: Vec<PathBuf>,
+    ) -> FilePolicySnapshot {
+        FilePolicySnapshot {
+            mode,
+            protectedPaths: self
+                .protected
+                .paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            openDocuments,
+            builtinSkills: self
+                .protected
+                .builtinNames
+                .remove(&BuiltinKind::Skill)
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+
+    pub(super) fn intoContext(self) -> TrustedReviewContext {
         let readonlyOperations = crate::registry::operations::appOperations()
             .iter()
             .filter(|op| op.readOnly)
             .map(|op| op.name.clone())
             .collect();
-        Ok(TrustedReviewContext {
-            mode,
-            workspace: Some(cwd.to_str().context("工作目录无效")?.into()),
-            home: home.to_str().context("用户目录无效")?.into(),
-            protectedPluginPaths: protected.paths,
+        TrustedReviewContext {
+            mode: self.mode,
+            workspace: Some(self.workspace.to_owned()),
+            home: self.home.to_owned(),
+            protectedPluginPaths: self.protected.paths,
             isBuiltinTeamContext: false,
             readonlyOperations,
-            builtinNames: protected.builtinNames,
+            builtinNames: self.protected.builtinNames,
             tainted: false,
             remoteOrigin: false,
-        })
+        }
     }
 }

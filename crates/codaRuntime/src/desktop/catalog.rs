@@ -128,29 +128,6 @@ impl DesktopHost {
     }
 }
 
-/// 普通回合和对外 MCP 使用相同的受保护路径与技能集合。各入口负责取得当前模式和打开的文档。
-pub(super) fn filePolicy(
-    mut review: crate::policy::TrustedReviewContext,
-    mode: WorkspaceMode,
-    openDocuments: Vec<PathBuf>,
-) -> FilePolicySnapshot {
-    FilePolicySnapshot {
-        mode,
-        protectedPaths: review
-            .protectedPluginPaths
-            .into_iter()
-            .map(PathBuf::from)
-            .collect(),
-        openDocuments,
-        builtinSkills: review
-            .builtinNames
-            .remove(&crate::policy::BuiltinKind::Skill)
-            .into_iter()
-            .flatten()
-            .collect(),
-    }
-}
-
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
     pub approval: Arc<TurnApproval>,
@@ -205,7 +182,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn open(input: &CatalogInput) -> Result<Self> {
+    fn open(input: &CatalogInput) -> Result<(Self, Value)> {
         let roots = &input.roots;
         let grant = &input.fileGrant;
         ensure!(
@@ -222,7 +199,14 @@ impl Workspace {
         let files = Arc::new(WorkspaceFiles::open(grant.clone()).map_err(anyhow::Error::msg)?);
         let cwd = files.cwd();
         let settingsEditable = input.profile.editsSettings();
-        roots.review(&home, &cwd, grant.botStoreId.is_some(), settingsEditable)?;
+        let conf = roots.conf()?;
+        roots.review(
+            &conf,
+            &home,
+            &cwd,
+            grant.botStoreId.is_some(),
+            settingsEditable,
+        )?;
         let claims = roots.claims(input.file.as_deref())?;
         if let Some(file) = input.file.as_deref() {
             let canonWorkspace = coda_core::path::canonicalizePath(&grant.workspace)?;
@@ -259,17 +243,21 @@ impl Workspace {
                     workspaceAvailable,
                     "此对话未提供工作目录，无法使用文件或媒体操作"
                 );
-                let review = roots.review(&home, &cwd, bot, settingsEditable)?;
-                Ok(filePolicy(review, roots.mode(&roots.conf()?)?, docs()?))
+                let conf = roots.conf()?;
+                let review = roots.review(&conf, &home, &cwd, bot, settingsEditable)?;
+                Ok(review.filePolicy(roots.mode(&conf)?, docs()?))
             })
         };
-        Ok(Self {
-            files,
-            policy,
-            cwd,
-            home,
-            claims,
-        })
+        Ok((
+            Self {
+                files,
+                policy,
+                cwd,
+                home,
+                claims,
+            },
+            conf,
+        ))
     }
 }
 
@@ -304,8 +292,7 @@ async fn assemble(
     cancel: &CancellationToken,
 ) -> Result<OpenedCatalog> {
     ensure!(!cancel.is_cancelled(), "运行已取消");
-    let workspace = Workspace::open(&input)?;
-    let conf = input.roots.conf()?;
+    let (workspace, conf) = Workspace::open(&input)?;
     let mode = input.roots.mode(&conf)?;
     input.validateCollaboration(single.is_some())?;
 

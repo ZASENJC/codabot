@@ -2,7 +2,6 @@
 use super::{McpCall, NativeMcpSource};
 use crate::{
     approval::{redactResult, redactSecrets},
-    desktop::catalog,
     driver::{ApprovedExecutor, toolResult},
     files::{FileGrant, ImageOptions, WorkspaceFiles},
     interactions::{CanvasCaller, PageInteractions},
@@ -15,7 +14,6 @@ use crate::{
         mcpSource::{McpPlugin, McpScope, makeMcpApprovedCall},
         mcpTarget::McpWorkspace,
         media::{MediaPermissions, executeMediaTool},
-        tools::resolveWorkspaceMode,
     },
     settings::readJson,
 };
@@ -66,19 +64,11 @@ impl NativeMcpSource {
             ws.checkWrite()?;
         }
         let grant = self.grant(&ws, true);
-        let conf = readJson(&self.desktop.data, "settings.json").map_err(|e| e.to_string())?;
-        let mode = resolveWorkspaceMode(
-            &self.desktop.data,
-            self.desktop.bundleTools.as_deref(),
-            &conf,
-        )
-        .map_err(|e| e.to_string())?;
-        let docs = self.pageControl.openDocuments();
-        let review = self
+        let snapshot = self
             .desktop
-            .mcpReview(&ws.directory)
+            .catalogRoots()
+            .workspacePolicy(&ws.directory, &self.pageControl)
             .map_err(|e| e.to_string())?;
-        let snapshot = catalog::filePolicy(review, mode, docs);
         let name = call.name.to_owned();
         let args = call.args;
         let cancel = call.cancel.clone();
@@ -162,12 +152,7 @@ impl NativeMcpSource {
         let files = Arc::new(WorkspaceFiles::open(grant)?);
         let roots = self.desktop.catalogRoots();
         let control = self.pageControl.clone();
-        let policy = Arc::new(move || {
-            let conf = readJson(&roots.data, "settings.json")?;
-            let mode = roots.mode(&conf)?;
-            let review = roots.workspaceReview(&dir)?;
-            Ok(catalog::filePolicy(review, mode, control.openDocuments()))
-        });
+        let policy = Arc::new(move || roots.workspacePolicy(&dir, &control));
         Ok(WorkspaceAccess {
             files,
             policy,
