@@ -6,11 +6,11 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统编辑器和通用列表 |
+| `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统菜单定位、编辑器和通用列表 |
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消与宿主生命周期 |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
-| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 模块网格、可排序底栏、输入与录音动效、像素状态 |
-| `app/providerEditor.swift` | 本机供应商配置、读取模型目录和确认单个模型测试 |
+| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 原生标签栏、模块菜单和拖放编辑、输入与录音动效、像素状态 |
+| `app/modelMenu.swift`、`app/providerEditor.swift` | 原生模型选择、供应商配置、读取模型目录和确认单个模型测试 |
 | `app/bot.swift`、`app/conversation.swift`、`app/attachments.swift`、`app/settings.swift` | 角色、房间、模型、附件、语音、授权卡、记忆与账号 |
 | `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
 | `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |

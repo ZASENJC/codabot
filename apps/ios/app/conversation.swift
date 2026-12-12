@@ -253,12 +253,14 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     let send = UIButton(configuration: .filled())
     let stop = UIButton(type: .system)
     let modelButton = UIButton(type: .system)
+    private let modelMenu = ModelPicker()
     lazy var surface = ComposerSurface(input: composer)
     var lines: [Line] = []
     private var displayed: [Line] = []
     private var displayedAvatar = ""
     var avatar = "codaAvatar"
     var modelId = ""
+    private var changingModel = false
     var catalog: [ClientModel] = []
     var busy = false {
         didSet {
@@ -334,7 +336,11 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         modelButton.titleLabel?.lineBreakMode = .byTruncatingTail
         modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelButton.setTitle("选择模型", for: .normal)
-        modelButton.addAction(UIAction { [weak self] _ in self?.pickModel() }, for: .touchUpInside)
+        modelButton.addAction(UIAction { [weak self] _ in self?.pickModel() }, for: .primaryActionTriggered)
+        modelMenu.menu = UIMenu(children: [ModelMenu.deferred { [weak self] in
+            guard let self, canWrite, !busy else { return [] }
+            return try await modelActions()
+        }])
         tools.addArrangedSubview(UIView())
         tools.addArrangedSubview(modelButton)
         stop.setImage(icon("stop.circle.fill"), for: .normal)
@@ -364,6 +370,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         panel.spacing = 6
         for sub in [table, panel] { sub.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(sub) }
         let safe = view.safeAreaLayoutGuide
+        view.addSubview(modelMenu)
+        modelMenu.align(above: modelButton)
         let bottom = panel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6)
         bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -419,9 +427,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         stop.isHidden = !busy
         stop.isEnabled = canWrite
         send.isHidden = busy && !allowAppend
-        send.isEnabled = hasInput && canWrite && (!busy || allowAppend)
+        send.isEnabled = hasInput && canWrite && !changingModel && (!busy || allowAppend)
         field.isEditable = canWrite && !surface.listening
-        modelButton.isEnabled = !busy && canWrite
+        modelButton.isEnabled = !busy && canWrite && !changingModel
         placeholder.isHidden = !field.text.isEmpty
         surface.light.set(active: busy || field.isFirstResponder || surface.listening, listening: surface.listening)
     }
@@ -450,15 +458,27 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         modelId = id
         modelButton.setTitle(modelName(id), for: .normal)
     }
+    var modelContext: String { "" }
     func pickModel() {
-        performTask { [self] in
-            catalog = try await api.models()
-            guard !catalog.isEmpty else { throw ServiceError("暂无可用模型，请先登录或添加供应商") }
-            choose("选择模型", rows: catalog.map { m in
-                Item(m.label, m.providerLabel, id: m.modelId)
-            }, selected: [modelId]) { [weak self] ids in
-                guard let self, let id = ids.first else { return }
-                performTask { try await self.selectModel(id) }
+        guard modelButton.isEnabled, !modelButton.isHidden else { return }
+        modelMenu.reveal()
+    }
+    func modelActions() async throws -> [UIMenuElement] {
+        let context = modelContext
+        let models = try await api.models()
+        guard context == modelContext, canWrite, !busy else { return [] }
+        guard !models.isEmpty else {
+            throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号当前没有可用模型")
+        }
+        catalog = models
+        return ModelMenu.choices(models, selected: modelId) { [weak self] id in
+            guard let self, context == modelContext, !changingModel, !busy, canWrite, id != modelId else { return }
+            changingModel = true
+            updateActions()
+            performTask {
+                defer { self.changingModel = false; self.updateActions() }
+                guard context == self.modelContext, self.canWrite, !self.busy else { return }
+                try await self.selectModel(id)
             }
         }
     }
