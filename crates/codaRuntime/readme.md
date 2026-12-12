@@ -94,7 +94,7 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 ### 回合错误与提问
 
-[研讨历史](./src/routes/science/sessions.rs) 在提交时核对文件版本，超过 16 MiB 时保留原件。保存失败通过现有错误事件返回。并发追加与旧圆桌迁移遵循[科研设计](../../docs/scienceDesign.md#42-锁并发与轻量混合检索底座)。
+[研讨历史](./src/routes/science/sessions.rs) 在提交时核对文件版本，超过 16 MiB 时保留原件。保存失败通过现有错误事件返回。席位追问在调用模型前核对轮次，保存时沿用发起版本，归档处理、并发追加与旧圆桌迁移遵循[科研设计](../../docs/scienceDesign.md#42-锁并发与轻量混合检索底座)。
 
 [科研单模型入口](./src/routes/science/chat.rs) 和[圆桌入口](./src/routes/science/roundtable.rs) 共用会话载入、用户消息和运行登记。单模型的模型请求、审批与工具结果见 [toolCalls](./src/routes/science/chat/toolCalls.rs)。[轨迹记录](./src/routes/science/chat/trajectory.rs) 按轮次保存文本、思考与工具块的顺序和时间。圆桌的事件顺序及中断快照见 [events](./src/routes/science/roundtable/events.rs)。
 

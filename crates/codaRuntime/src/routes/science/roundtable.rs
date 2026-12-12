@@ -12,7 +12,7 @@ use super::{
     requireModelAuthority, resolveAuthorizedDir,
     roundtableLookup::{RoundtableChatClient, RoundtableLookupEnv},
     sendNdjsonEvent,
-    sessions::{persist, saveFollowUp, validateSessionId},
+    sessions::{loadFollowUpSession, persist, saveFollowUp, validateSessionId},
 };
 use crate::{
     routes::{Caller, Control, Fail, Out, invalidField, trimmed},
@@ -886,6 +886,16 @@ pub(super) async fn followUp(
 
     let authority = requireModelAuthority(control)?.clone();
 
+    let stored = tokio::task::spawn_blocking({
+        let dir = dir.clone();
+        let sessionId = sessionId.clone();
+        let roundId = roundId.clone();
+        move || loadFollowUpSession(&dir, &sessionId, &roundId)
+    })
+    .await
+    .map_err(|_| crate::routes::unavailable())?
+    .map_err(mapScienceError)?;
+
     let chatClient = Arc::new(RoundtableChatClient::new(roundtableLookupEnv(
         control,
         caller,
@@ -986,7 +996,7 @@ pub(super) async fn followUp(
                     "createdAt": record.createdAt,
                 });
                 if let Err(event) = persist(move || {
-                    saveFollowUp(&dir, leaseOwned.as_deref(), &sessionId, &roundId, fuJson)
+                    saveFollowUp(&dir, leaseOwned.as_deref(), stored, &roundId, fuJson)
                 })
                 .await
                 {

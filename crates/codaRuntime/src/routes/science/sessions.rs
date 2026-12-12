@@ -220,17 +220,10 @@ fn mergePublishedRound(rows: &mut [Value], user: &Value, reply: &Value) -> Scien
     Ok(true)
 }
 
-pub(super) fn saveFollowUp(
-    dir: &Path,
-    lease: Option<&str>,
-    sessionId: &str,
+fn followUpEntries<'a>(
+    stored: &'a mut StoredScienceSession,
     roundId: &str,
-    followUp: Value,
-) -> ScienceResult<()> {
-    let mut stored = loadStoredSession(dir, sessionId)?;
-    if stored.session.archived {
-        return Err(ScienceError::conflict("ESTALE", "研讨会话已归档，请先恢复"));
-    }
+) -> ScienceResult<&'a mut Vec<Value>> {
     let round = stored
         .messages
         .iter_mut()
@@ -238,18 +231,55 @@ pub(super) fn saveFollowUp(
         .filter_map(|msg| msg.get_mut("roundtable").and_then(Value::as_object_mut))
         .find(|round| round.get("roundId").and_then(Value::as_str) == Some(roundId))
         .ok_or_else(|| ScienceError::notFound("目标圆桌轮次不存在"))?;
-    let items = round
+    round
         .entry("followUps")
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or_else(|| ScienceError::bad("圆桌追问记录格式无效"))?;
-    // 仅存旧圆桌文件时，核心层可能已经写入本次追问。沿用该条目的位置并补齐引用。
-    if let Some(item) = items.iter_mut().find(|item| item["id"] == followUp["id"]) {
-        *item = followUp;
-    } else {
-        items.push(followUp);
+        .ok_or_else(|| ScienceError::bad("圆桌追问记录格式无效"))
+}
+
+/// 先确认可接续的轮次，保留生成开始时的版本。此时不恢复归档，也不写文件。
+pub(super) fn loadFollowUpSession(
+    dir: &Path,
+    sessionId: &str,
+    roundId: &str,
+) -> ScienceResult<StoredScienceSession> {
+    let mut stored = loadStoredSession(dir, sessionId)?;
+    followUpEntries(&mut stored, roundId)?;
+    Ok(stored)
+}
+
+pub(super) fn saveFollowUp(
+    dir: &Path,
+    lease: Option<&str>,
+    mut stored: StoredScienceSession,
+    roundId: &str,
+    followUp: Value,
+) -> ScienceResult<()> {
+    let save = |session: &mut StoredScienceSession| {
+        let entries = followUpEntries(session, roundId)?;
+        if let Some(item) = entries.iter_mut().find(|item| item["id"] == followUp["id"]) {
+            item.clone_from(&followUp);
+        } else {
+            entries.push(followUp.clone());
+        }
+        saveStoredSession(dir, lease, session)
+    };
+
+    // 与新回合一致，原本已归档的会话随回复一次写回并恢复。生成期间的新归档不能被覆盖。
+    if stored.revision.is_some() {
+        match save(&mut stored) {
+            Err(err) if err.code == "ESTALE" => (),
+            result => return result,
+        }
     }
-    saveStoredSession(dir, lease, &mut stored)
+
+    // 只有旧圆桌时，核心层已先记下本条追问。重新投影后按 ID 补齐引用，保留同时追加的记录。
+    let mut current = loadStoredSession(dir, &stored.session.sessionId)?;
+    if current.session.archived || (stored.revision.is_some() && current.revision.is_none()) {
+        return Err(ScienceError::conflict("ESTALE", "研讨会话已更改，请刷新后核对本轮记录"));
+    }
+    save(&mut current)
 }
 
 /// 流已开始，保存失败须通过原有错误事件返回，不能再发送成功终态。
