@@ -97,7 +97,7 @@ const browserReadme: &str = r#"# 网页浏览器（`browser`）
 
 - **Agent 工具 `browser`**：
   - 支持高层委派动作 `task`（默认由轻量控制模型 `gemini-4-hydrogen` 在隔离操作循环中完成多步浏览与交互，不打断主对话前缀缓存、复用父回合外传闸门与实时画面），以及基础动作（`action`）：打开/导航 `HTTP(S)` 地址、获取交互元素快照（`snapshot`）、分页读取页面正文（`read`）、按快照元素引用 `ref` 点击（`click`）/悬停（`hover`）/填入文本（`type`）、按键（`pressKey`）、滚动（`scroll`）、标签页列表/新建/切换/关闭（`tabs`/`newTab`/`selectTab`/`closeTab`）、截图与关闭会话。
-  - 参数包含：`action`、可选 `task`（`action: "task"` 目标说明）、`maxSteps`（`action: "task"` 最大步数，`1`–`30`，默认 `16`）、`browserSessionId`、`url`、`ref`、`text`、`key`、`direction`（`up`/`down`/`left`/`right`）、`amount`（`1`–`10000`，默认 `600`）、`tabId`、`offset`（分页起点）。
+  - 参数包含：`action`、可选 `task`（`action: "task"` 目标说明）、`maxSteps`（浏览器动作尝试次数上限，同轮多次调用逐次计数，失败也计入，`1`–`30`，默认 `16`）、`browserSessionId`、`url`、`ref`、`text`、`key`、`direction`（`up`/`down`/`left`/`right`）、`amount`（`1`–`10000`，默认 `600`）、`tabId`、`offset`（分页起点）。
 
 ## 配置规则
 
@@ -204,7 +204,7 @@ pub(crate) fn browserPluginParameters() -> Value {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": browserAgent::maxAllowedSteps,
-                "description": "Maximum browser controller steps for action=\"task\". Default 16."
+                "description": "Maximum browser action attempts for action=\"task\". Each action counts, including failures and actions in the same batch. Default 16."
             }),
         );
     }
