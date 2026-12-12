@@ -1623,6 +1623,11 @@ provide(agentScopeKey, {
   surface: "harness",
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
+  beginHistoryRead: projection.beginAgentHistoryRead,
+  beginRename(directory, file) {
+    const commit = projection.beginSessionChange(directory, file);
+    return name => commit({ name });
+  },
   openBrowserInSidebar,
 });
 

@@ -21,41 +21,75 @@ const sessionKey = (directory: string, file: string) => JSON.stringify([director
 type SessionEntry = { directory: string; file: string; hostId?: string; cwd?: string };
 type SessionChange = { name: string } | { archived: boolean } | null;
 type ProjectHistory = {
-  load?: { controller: AbortController; changed: boolean };
+  load?: AbortController;
+  lastList: number;
+  lastEdit: number;
   edits: Map<string, number>;
 };
 
-// 宿主也会在标题、运行状态变化时重发历史，并可能原地修改某一行。
-function sameHistory(previous: HarnessAgentHistory[], history: HarnessAgentHistory[]) {
-  return previous.length === history.length && previous.every((a, i) => {
-    const b = toRaw(history[i]);
-    return a.file === b.file && a.name === b.name && a.modified === b.modified
-      && a.messageCount === b.messageCount && a.archived === b.archived;
-  });
+function sameRow(a: HarnessAgentHistory, b: HarnessAgentHistory) {
+  return a.file === b.file && a.name === b.name && a.modified === b.modified
+    && a.messageCount === b.messageCount && Boolean(a.archived) === Boolean(b.archived);
 }
 
-// 本地快照决定成员、顺序、名称和归档。首轮结束后，只有列表响应知道已落盘的消息数。
-function mergeHistoryProgress(
+// 独立刷新的左栏可能已新增、移除或修改其他会话，只应用两次宿主快照间的差异。
+function applyAgentChanges(
+  current: HarnessAgentHistory[] | undefined,
+  previous: HarnessAgentHistory[] | undefined,
+  incoming: HarnessAgentHistory[],
+) {
+  if (!previous || !current || current === previous) return incoming;
+  // 通常只改一行。遇到增删或换序时再按文件配对。
+  const before = new Map<string, HarnessAgentHistory>();
+  const after = new Map<string, HarnessAgentHistory>();
+  for (let i = 0; i < Math.max(previous.length, incoming.length); i++) {
+    const a = previous[i];
+    const b = incoming[i];
+    if (a && b && sameRow(a, b)) continue;
+    if (a) before.set(a.file, a);
+    if (b) after.set(b.file, b);
+  }
+  const kept: HarnessAgentHistory[] = [];
+  for (const row of current) {
+    const prior = before.get(row.file);
+    const next = after.get(row.file);
+    if (next) after.delete(row.file);
+    if (!prior) {
+      kept.push(row);
+    } else if (next) {
+      kept.push(sameRow(prior, next) ? row : {
+        ...row,
+        name: prior.name === next.name ? row.name : next.name,
+        archived: Boolean(prior.archived) === Boolean(next.archived) ? row.archived : next.archived,
+        messageCount: prior.messageCount === next.messageCount ? row.messageCount : next.messageCount,
+        modified: prior.modified === next.modified ? row.modified : next.modified,
+      });
+    }
+  }
+  // 只有宿主新增且左栏缺失的会话才前插。已被左栏移除的旧会话不能重新出现。
+  const created = [...after.values()].filter(row => !before.has(row.file));
+  if (created.length) return [...created, ...kept];
+  return current.length === kept.length && kept.every((row, i) => row === current[i]) ? current : kept;
+}
+
+// 与本地修改并发的旧列表只能补齐首轮落盘进度。后续正常刷新仍允许剪枝后计数减少。
+function fillLateProgress(
   local: HarnessAgentHistory[],
   previous: HarnessAgentHistory[] | undefined,
-  other: HarnessAgentHistory[] | undefined,
-  source: "lateList" | "agent",
+  listed: HarnessAgentHistory[],
 ) {
-  if (!local.length || !other?.length || previous === other) return local;
-  const lateList = source === "lateList";
+  if (!local.length || !listed.length) return local;
   const before = new Map(previous?.map(row => [row.file, row]));
-  const updates = new Map(other.map(row => [row.file, row]));
+  const updates = new Map(listed.map(row => [row.file, row]));
   return local.map(row => {
     const update = updates.get(row.file);
     if (!update || (update.messageCount === row.messageCount && update.modified === row.modified)) return row;
     const prior = before.get(row.file);
-    // 宿主只改了其他字段时沿用最近一次列表进度，包括剪枝后已减少的计数。
-    // 仅与本地修改并发的旧列表不能回退进度，下一次正常刷新仍可完整替换。
     let { messageCount, modified } = row;
-    if ((!prior || prior.messageCount === messageCount) && (!lateList || update.messageCount > messageCount)) {
+    if ((!prior || prior.messageCount === messageCount) && update.messageCount > messageCount) {
       messageCount = update.messageCount;
     }
-    if ((!prior || prior.modified === modified) && (!lateList || Date.parse(update.modified) > Date.parse(modified))) {
+    if ((!prior || prior.modified === modified) && Date.parse(update.modified) > Date.parse(modified)) {
       modified = update.modified;
     }
     return messageCount === row.messageCount && modified === row.modified ? row : { ...row, messageCount, modified };
@@ -85,7 +119,7 @@ export function useSessionProjection(options: ProjectionOptions) {
   const loadingDirectories = reactive<Record<string, boolean>>({});
   const projects = new Map<string, ProjectHistory>();
   let publishedDirectory: string | undefined;
-  let editSequence = 0;
+  let sequence = 0;
 
   const agentState = reactive<HarnessAgentState>({
     name: "新对话",
@@ -152,7 +186,7 @@ export function useSessionProjection(options: ProjectionOptions) {
 
   const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
     currentDirectory.value
-      ? displaySessionsByDirectory.value[currentDirectory.value] ?? mergeDirectoryHistory(currentDirectory.value, agentState.history)
+      ? displaySessionsByDirectory.value[currentDirectory.value] ?? []
       : isGuidePreview.value
         ? previewHistory
         : [],
@@ -301,8 +335,7 @@ export function useSessionProjection(options: ProjectionOptions) {
     }
     // 切换工程会中止原工程的 codacli 流，不误标为完成。
     if (directory !== currentDirectory.value) return false;
-    const matched = sessionsByDirectory[directory]?.find(item => item.file === file)
-      ?? agentState.history.find(item => item.file === file);
+    const matched = sessionsByDirectory[directory]?.find(item => item.file === file);
     return Boolean(matched && !matched.archived);
   }
 
@@ -331,14 +364,14 @@ export function useSessionProjection(options: ProjectionOptions) {
   function projectHistory(directory: string): ProjectHistory {
     let project = projects.get(directory);
     if (!project) {
-      project = { edits: new Map() };
+      project = { lastList: 0, lastEdit: 0, edits: new Map() };
       projects.set(directory, project);
     }
     return project;
   }
 
   function forgetDirectory(directory: string) {
-    projects.get(directory)?.load?.controller.abort();
+    projects.get(directory)?.load?.abort();
     projects.delete(directory);
     if (publishedDirectory === directory) publishedDirectory = undefined;
     delete sessionsByDirectory[directory];
@@ -349,14 +382,14 @@ export function useSessionProjection(options: ProjectionOptions) {
   // 在发起操作时绑定工程实例。重开同名目录后，旧操作回执不能再修改新列表。
   function beginSessionChange(directory: string, file: string) {
     const project = projectHistory(directory);
-    const sequence = ++editSequence;
+    const started = ++sequence;
     return (change: SessionChange) => {
       if (projects.get(directory) !== project) return false;
       // 只用已成功的修改裁掉迟到回执。改名和归档互不覆盖，删除同时结束两者。
       const keys = change ? [("name" in change ? "name:" : "archive:") + file] : ["name:" + file, "archive:" + file];
-      if (keys.some(key => (project.edits.get(key) ?? 0) > sequence)) return false;
-      for (const key of keys) project.edits.set(key, sequence);
-      if (project.load) project.load.changed = true;
+      if (keys.some(key => (project.edits.get(key) ?? 0) > started)) return false;
+      for (const key of keys) project.edits.set(key, started);
+      project.lastEdit = ++sequence;
       const rows = sessionsByDirectory[directory];
       const index = rows?.findIndex(item => item.file === file) ?? -1;
       if (index < 0) return true;
@@ -370,12 +403,41 @@ export function useSessionProjection(options: ProjectionOptions) {
     };
   }
 
+  // 宿主与左栏共用请求顺序。成功的较新列表可以替换旧缓存，失败的请求不拦截其他结果。
+  function beginHistoryRead(directory: string) {
+    const project = projectHistory(directory);
+    const started = ++sequence;
+    const previous = sessionsByDirectory[directory];
+    return (listed: HarnessAgentHistory[]) => {
+      if (projects.get(directory) !== project) return;
+      const current = sessionsByDirectory[directory];
+      if (project.lastList > started) return current;
+      project.lastList = started;
+      const next = project.lastEdit > started && current ? fillLateProgress(current, previous, listed) : listed;
+      sessionsByDirectory[directory] = next;
+      return next;
+    };
+  }
+
+  function beginAgentHistoryRead(directory: string) {
+    const accept = beginHistoryRead(directory);
+    return (listed: HarnessAgentHistory[]) => {
+      if (directory !== currentDirectory.value) return;
+      const rows = accept(listed);
+      if (!rows) return;
+      // 先记录宿主即将收到的基线，再交出可原地修改的副本。
+      publishedDirectory = directory;
+      agentState.history = rows;
+      return rows.map(row => ({ ...row }));
+    };
+  }
+
   async function loadProjectSessions(directory: string) {
     if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
     const project = projectHistory(directory);
-    project.load?.controller.abort();
-    const previous = sessionsByDirectory[directory];
-    const request = { controller: new AbortController(), changed: false };
+    project.load?.abort();
+    const accept = beginHistoryRead(directory);
+    const request = new AbortController();
     project.load = request;
     const current = () => projects.get(directory)?.load === request;
     loadingDirectories[directory] = true;
@@ -383,15 +445,10 @@ export function useSessionProjection(options: ProjectionOptions) {
       const { data } = await axios.get<{ code: number; data?: HarnessAgentHistory[]; message?: string }>("/api/agent/list", {
         params: { directory },
         headers: { "x-coda-workspace": "1" },
-        signal: request.controller.signal,
+        signal: request.signal,
       });
       if (!current()) return;
-      if (data.code === 200 && Array.isArray(data.data)) {
-        const currentRows = sessionsByDirectory[directory];
-        sessionsByDirectory[directory] = request.changed && currentRows
-          ? mergeHistoryProgress(currentRows, previous, data.data, "lateList")
-          : data.data;
-      }
+      if (data.code === 200 && Array.isArray(data.data)) accept(data.data);
       for (const store of allAcpStores) void store.loadDirectorySessions(directory);
     } catch {
       if (current() && !(directory in sessionsByDirectory)) {
@@ -412,8 +469,13 @@ export function useSessionProjection(options: ProjectionOptions) {
     }
   }
 
-  function onAgentStateChange({ history, ...state }: HarnessAgentState) {
+  function onAgentStateChange({ history, runningFiles, ...state }: HarnessAgentState) {
     Object.assign(agentState, state);
+    // 宿主每次通知都复制运行文件列表，内容没变时不让整份左栏重新计算。
+    const running = agentState.runningFiles;
+    if (running.length !== runningFiles.length || running.some((file, i) => file !== runningFiles[i])) {
+      agentState.runningFiles = [...runningFiles];
+    }
     const directory = currentDirectory.value;
     // 切换工程加载中不覆写已缓存列表，避免目标工程会话列表闪烁消失。
     if (!directory || (!state.initialized && (state.loading || state.historyLoading || !history.length))) {
@@ -422,15 +484,17 @@ export function useSessionProjection(options: ProjectionOptions) {
       return;
     }
     const previous = publishedDirectory === directory ? toRaw(agentState.history) : undefined;
-    if (previous && sameHistory(previous, history)) return;
+    // 宿主可能原地修改历史行。保留独立快照，标题和运行状态单独变化时跳过列表合并。
+    if (previous && previous.length === history.length && previous.every((row, i) => sameRow(row, toRaw(history[i])))) return;
     const project = projectHistory(directory);
-    if (project.load) project.load.changed = true;
     const snapshot = history.map(row => ({ ...toRaw(row) }));
     agentState.history = snapshot;
     publishedDirectory = directory;
-    sessionsByDirectory[directory] = previous
-      ? mergeHistoryProgress(snapshot, previous, sessionsByDirectory[directory], "agent")
-      : snapshot;
+    const current = sessionsByDirectory[directory];
+    const next = applyAgentChanges(current, previous, snapshot);
+    if (next === current) return;
+    project.lastEdit = ++sequence;
+    sessionsByDirectory[directory] = next;
   }
 
   watch(
@@ -452,7 +516,7 @@ export function useSessionProjection(options: ProjectionOptions) {
   });
 
   return {
-    agentState, onAgentStateChange, beginSessionChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions, forgetDirectory,
+    agentState, onAgentStateChange, beginAgentHistoryRead, beginSessionChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions, forgetDirectory,
     displaySessionsByDirectory, displayHistory, displaySessionFile, displaySessionName, displayRunningFiles, isAnySessionRunning,
     activeAcpStore, isCurrentSessionDraft, hasListedUnread, sessionRunning, sessionUnread, clearUnreadSession, parseAcpTarget,
   };

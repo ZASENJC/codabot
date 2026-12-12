@@ -111,10 +111,19 @@ export function useSessionActions(options: SessionActions) {
   const { beginSessionChange, displaySessionFile, sessionRunning, agentState, clearUnreadSession, parseAcpTarget, isCurrentSessionDraft } = projection;
   const archiveToasts = new Map<string, { close(): void }>();
 
+  function knownToAgent(file: string) {
+    return agentState.sessionFile === file || agentState.history.some(item => item.file === file);
+  }
+
   async function onRenameProjectSession(directory: string, file: string, name: string) {
     if (!directory || !file) return;
-    if (directory === currentDirectory.value) {
-      void agentView.value?.renameConversation?.(file, name);
+    // 左栏单独刷新后，当前工程也可能有宿主尚未载入的会话。
+    if (directory === currentDirectory.value && knownToAgent(file) && agentView.value?.renameConversation) {
+      void agentView.value.renameConversation(file, name);
+      return;
+    }
+    if (!/^[\w-]+\.jsonl$/.test(file)) {
+      toast.error("对话文件名无效");
       return;
     }
     const nextName = name.trim();
@@ -233,11 +242,8 @@ export function useSessionActions(options: SessionActions) {
     }
 
     const commit = beginSessionChange(directory, file);
-    const knownToAgent = directory === currentDirectory.value
-      && (agentState.history.some(item => item.file === file)
-        || agentState.sessionFile === file
-        || agentState.parentFile === file);
-    if (knownToAgent && agentView.value?.archiveConversation) {
+    const useAgent = directory === currentDirectory.value && (knownToAgent(file) || agentState.parentFile === file);
+    if (useAgent && agentView.value?.archiveConversation) {
       dismissArchiveToast(directory, file);
       const ok = await agentView.value.archiveConversation(file, archived);
       if (ok === false || !commit({ archived })) return;
