@@ -19,7 +19,7 @@
       :title="shortcutLabel ? `Coda News（${shortcutLabel}）` : 'Coda News'"
       @click="openDrawer">
       <icon-news :size="16" aria-hidden="true" />
-      <span v-if="newsHasUnread" class="unreadDot" aria-hidden="true" />
+      <span v-if="newsHasUnread ?? probeHasUnread" class="unreadDot" aria-hidden="true" />
     </button>
 
     <!-- 模糊独立于面板透明度，否则 WebKit 会先隔离背景，等面板完全显现才突然虚化。 -->
@@ -237,7 +237,8 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-// 首次打开抽屉或全页后，@coda/news 的常驻 store 接管同步，离开 /news 也无需宿主再探测。
+// 仅在模块首次成功回报未读状态前使用宿主探测值。
+const probeHasUnread = ref(false);
 const unreadProbeIntervalMs = 30 * 60_000;
 const newsHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 
@@ -255,7 +256,7 @@ async function probeUnread(signal: AbortSignal) {
     if (signal.aborted) return;
     const edition = payload?.data?.edition;
     if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
-      newsHasUnread.value = edition.readCount < edition.itemCount;
+      probeHasUnread.value = edition.readCount < edition.itemCount;
     }
   } catch {
     // 提示点只是辅助，探测失败保持原状。
@@ -263,10 +264,8 @@ async function probeUnread(signal: AbortSignal) {
 }
 
 if (!isRemoteConnection) {
-  let moduleTookOver = false;
-  watch([newsDrawerEnabled, drawerMounted, onNews], ([enabled, mounted, active], _, onCleanup) => {
-    if (mounted || active) moduleTookOver = true;
-    if (!enabled || moduleTookOver) return;
+  watch([newsDrawerEnabled, newsHasUnread], ([enabled, unread], _, onCleanup) => {
+    if (!enabled || unread !== undefined) return;
     const controller = new AbortController();
     const probe = async () => {
       await probeUnread(controller.signal);

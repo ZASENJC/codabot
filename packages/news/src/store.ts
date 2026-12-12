@@ -134,6 +134,7 @@ let pulseRetryResolve: (() => void) | undefined;
 let pulseLoopRunning = false;
 
 function syncHostUnread() {
+  if (autoSyncTimer === undefined) return;
   tryUseNewsHost()?.setHasUnread?.(state.unread.editionUnread > 0);
 }
 
@@ -281,11 +282,11 @@ async function bootstrap(force = false): Promise<void> {
         state.selectedModelId = host.defaultModelId.value;
       }
       state.bootstrapped = true;
-      syncHostUnread();
       if (!autoSyncTimer) {
         autoSyncTimer = setInterval(() => void syncCloudIfStale(), autoSyncCheckMs);
         void syncCloudIfStale();
       }
+      syncHostUnread();
     } catch (error) {
       if (seq !== bootstrapSeq) return;
       state.bootstrapError = error instanceof Error ? error.message : "加载资讯数据失败";
