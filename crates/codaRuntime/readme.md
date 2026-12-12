@@ -46,6 +46,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `request::ConnectorTurn` 只承载已核对的连接器会话标识，`delegation::background` 保留旧导出。设备访问级别、主人身份和来源审查仍在入口与回合策略中判定。
 
+工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

@@ -1,9 +1,8 @@
 //! 按登记的工程目录得出模型授权输入：有 `.coda.json` 的目录按清单绑定（云端工程由 `BoundModel` 复核站点与账号），
 //! 没有清单的按「不在工程内」处理（与判断模型、`/api/ai/generate` 不在工程内的生成相同）；设备访问级别固定 `LocalOwner`。
 
-use crate::{
-    desktop::model::{official, project},
-    model::{CatalogDefaults, ModelInputs, ModelSelection, ProjectBinding, ProviderCatalog},
+use crate::model::{
+    CatalogDefaults, ModelInputs, ModelSelection, ProjectBinding, ProviderCatalog, official, project,
 };
 use anyhow::{Context, ensure};
 use coda_core::{model::DeviceAccess, oidc::Tenant, storage::ScopedFiles};

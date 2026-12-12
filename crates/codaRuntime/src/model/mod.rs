@@ -3,7 +3,9 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod catalog;
 mod embedding;
+mod project;
 mod routes;
+pub(crate) use project::project;
 pub(crate) use catalog::{CatalogError, official};
 pub(crate) use embedding::CustomEmbedder;
 #[cfg(feature = "science")]
