@@ -1,19 +1,14 @@
 //! Harness 远程工具包对外开放（设计 harnessRemoteToolkitDesign §3–§7，仅 `harness` feature）：
 //! 同一份 `vps*` 执行器（`builtinTools::harnessRemote`）经三个出口使用——Coda 回合、ACP 会话（agy）与对外 MCP 授权。
-//! - [`Toolkit`]：授权登记（[`grants`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）与 ACP 注入（[`McpInjector`]）；
+//! - [`Toolkit`]：授权登记（[`crate::harnessAccess`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）与 ACP 注入（[`McpInjector`]）；
 //! - 外部来源的主人授权卡走 Coda 桌面的外部授权收件箱（`coda_harness::remote::toolkit`，由 `RemoteCaller::askOwner` 直接调用）；
 //! - [`ToolkitMcpSource`]：授权会话的 MCP 工具来源，只列授权子集内的工具。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-mod grants;
-mod secrets;
-
-pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset, tokenPrefix};
-pub(crate) use secrets::secretHits;
-
 use crate::{
     builtinTools::{RemoteCaller, runExternal, toolkitInstructions, toolkitSpecs},
     desktop::DesktopHost,
+    harnessAccess::{Grant, GrantBook, GrantKind},
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
         access::{GrantAdmission, GrantAuthority},
@@ -199,8 +194,8 @@ impl ToolkitMcpSource {
     /// 租约键与结束令牌（§3.1）：ACP 授权随 agy 会话（授权吊销即结束）；对外 MCP 授权随 MCP 会话。
     fn lease(&self, context: &CallContext) -> (String, CancellationToken) {
         match self.grant.kind {
-            grants::GrantKind::Acp => (format!("acp:{}", self.grant.grantId), self.grant.revoked.clone()),
-            grants::GrantKind::Client => (format!("mcp:{}:{}", self.grant.grantId, context.sessionId), context.ended.clone()),
+            GrantKind::Acp => (format!("acp:{}", self.grant.grantId), self.grant.revoked.clone()),
+            GrantKind::Client => (format!("mcp:{}:{}", self.grant.grantId, context.sessionId), context.ended.clone()),
         }
     }
 }

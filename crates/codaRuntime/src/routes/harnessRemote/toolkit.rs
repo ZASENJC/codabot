@@ -4,7 +4,7 @@
 
 use super::{Control, Fail, Out, data, invalidBody, ok, remoteFail};
 use crate::{
-    harnessToolkit::{ClientGrantSpec, GrantView, Subset},
+    harnessAccess::{ClientGrantSpec, GrantView, Subset},
     turn::TurnError,
 };
 use axum::http::StatusCode;

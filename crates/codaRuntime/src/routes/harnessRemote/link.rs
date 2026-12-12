@@ -243,7 +243,7 @@ impl LinkHost for RuntimeLinkHost {
     }
 
     fn secretHits(&self, text: &str) -> Vec<String> {
-        crate::harnessToolkit::secretHits([text])
+        crate::harnessAccess::secretHits([text])
     }
 
     fn run(&self, request: LinkRunRequest, output: &mut dyn FnMut(&[u8]), cancelled: &dyn Fn() -> bool) -> LinkRunOutcome {

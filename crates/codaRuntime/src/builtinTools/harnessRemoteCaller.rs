@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     approval::{Asker, TurnGuard},
-    harnessToolkit::{Grant, secretHits},
+    harnessAccess::{Grant, secretHits},
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_harness::remote::{RemoteError, RemoteHub, toolkit::ApprovalAsk};

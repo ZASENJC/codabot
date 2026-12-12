@@ -807,7 +807,7 @@ impl Control {
             });
         // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）、受控浏览器工具包与协作空间工具包（workWorkspaceToolkitDesign §5）。
         #[cfg(feature = "harness")]
-        access.addGrantAuthority(crate::harnessToolkit::tokenPrefix, self.harnessToolkit());
+        access.addGrantAuthority(crate::harnessAccess::tokenPrefix, self.harnessToolkit());
         #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
         access.addGrantAuthority(crate::browserToolkit::tokenPrefix, self.browserToolkit());
         #[cfg(feature = "work")]

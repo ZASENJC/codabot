@@ -5,6 +5,9 @@
 //! 令牌明文只在签发时出现一次（ACP 授权直接经 agy 子进程环境变量交给 stdio 桥），不落盘、不进日志。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod secrets;
+pub(crate) use secrets::secretHits;
+
 use base64::Engine;
 use parking_lot::Mutex;
 use ring::rand::{SecureRandom, SystemRandom};
