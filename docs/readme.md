@@ -31,6 +31,8 @@
 
 ## 立项设计
 
+- [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（规划中）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、导航与工具边界。
+
 各立项的阶段状态以文档开头的状态行与 [文档地图](./docMap.md) 为准，这里只列主题。
 
 - [内置工具原生 Rust 化与客户端构建链去 Bun](./nativeToolsAndRustBuildDesign.md)：内置工具原生化与 `build.rs` 去 Bun（已完成），`cargo xtask` 构建发版编排（规划中）。
