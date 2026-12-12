@@ -2850,6 +2850,9 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
                 && tool.toolCallId == incoming.toolCallId
             {
                 tool.status = incoming.status;
+                tool.startedAt = tool.startedAt.or(incoming.startedAt);
+                tool.endedAt = incoming.endedAt.or(tool.endedAt);
+                tool.lane = incoming.lane.or_else(|| tool.lane.take());
                 if !incoming.title.is_empty() {
                     tool.title = incoming.title;
                 }

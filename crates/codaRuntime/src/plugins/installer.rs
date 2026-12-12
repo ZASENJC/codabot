@@ -65,7 +65,7 @@ pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
     mutex.lock_owned().await
 }
 
-const coreBotTools: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
+const coreBotTools: &[&str] = &["files", "documents", "askUser", "canvas", "pluginBuilder"];
 
 impl From<compiler::CompilerError> for InstallerError {
     fn from(value: compiler::CompilerError) -> Self {
@@ -476,6 +476,12 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "openProject",
         "getSettings",
         "updateSettings",
+        "docInspect",
+        "docRead",
+        "docRender",
+        "docEdit",
+        "docCreate",
+        "docProposeChanges",
     ];
     names.into_iter().map(str::to_owned).collect()
 }

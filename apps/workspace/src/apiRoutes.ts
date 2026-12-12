@@ -9,6 +9,7 @@ import {
 import { readMetaMap } from "./bootstrap";
 import { newId, randomToken, sha256Hex } from "./crypto";
 import {
+  approveProposal,
   createDocument,
   ensureSpaceExists,
   getActiveDocLock,
@@ -24,10 +25,11 @@ import {
   type DocLockRow,
   type DocumentRow,
   type KbProposalRow,
+  type ProposalApproval,
   type SurveyRow,
   type TodoRow,
 } from "./domainOps";
-import { deleteDocumentFts, upsertDocumentFts } from "./fts";
+import { documentFtsStatements } from "./fts";
 import {
   ApiError,
   asBoolean,
@@ -255,6 +257,47 @@ async function handleMemberUpdate(request: Request, env: Env, actor: Authenticat
   });
 }
 
+// D1 条件更新命中零行不会回滚。历史与索引先检查同一个旧版本，批内最后才推进版本。
+async function commitDocument(
+  env: Env,
+  member: AuthenticatedMember,
+  doc: DocumentRow,
+  expectedRevision: number,
+  changeSummary: string,
+  now: number,
+  approval?: ProposalApproval,
+): Promise<DocumentRow> {
+  if (doc.revision !== expectedRevision) {
+    const latest = await getDocumentById(env.DB, doc.id);
+    if (!latest) throw new ApiError(404, "文档不存在或已删除");
+    throw new ApiError(409, "文档版本冲突，请先比对最新版本后合并", { conflict: true, latest: sanitizeDocument(latest) });
+  }
+  const revId = newId("rev");
+  const results = await env.DB.batch<DocumentRow>([
+    env.DB.prepare(
+      `INSERT INTO docRevisions (id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt)
+       SELECT ?, id, revision + 1, ?, ?, ?, ?, ?, ? FROM documents
+       WHERE id = ? AND revision = ? AND deletedAt IS NULL
+       AND (? IS NULL OR EXISTS (SELECT 1 FROM kbProposals WHERE id = ? AND status = 'pending'))`,
+    ).bind(revId, doc.title, doc.contentMd, changeSummary, member.id, member.displayName, now, doc.id, expectedRevision,
+      approval?.proposalId ?? null, approval?.proposalId ?? null),
+    ...approveProposal(env.DB, approval, doc.id, revId, expectedRevision, member.id, now),
+    ...documentFtsStatements(env.DB, doc, expectedRevision, revId),
+    env.DB.prepare(
+      `UPDATE documents SET parentId = ?, docType = ?, title = ?, contentMd = ?, contentJson = ?, metaJson = ?,
+         revision = revision + 1, updatedBy = ?, updatedAt = ?
+       WHERE id = ? AND revision = ? AND deletedAt IS NULL
+       AND EXISTS (SELECT 1 FROM docRevisions WHERE id = ? AND docId = documents.id) RETURNING *`,
+    ).bind(doc.parentId, doc.docType, doc.title, doc.contentMd, doc.contentJson, doc.metaJson, member.id, now, doc.id, expectedRevision, revId),
+  ]);
+  const saved = results.at(-1)?.results[0];
+  if (saved) return saved;
+  const latest = await getDocumentById(env.DB, doc.id);
+  if (!latest) throw new ApiError(404, "文档不存在或已删除");
+  if (approval && latest.revision === expectedRevision) throw new ApiError(409, "提案状态已变化，请刷新后重试");
+  throw new ApiError(409, "文档版本冲突，请先比对最新版本后合并", { conflict: true, latest: sanitizeDocument(latest) });
+}
+
 async function handleDocSave(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
   requireRole(member, ["owner", "admin", "editor"]);
   const body = await readJsonBody(request);
@@ -274,7 +317,7 @@ async function handleDocSave(request: Request, env: Env, member: AuthenticatedMe
   const nextContentJson =
     body.contentJson !== undefined && body.contentJson !== null
       ? safeJsonStringify(body.contentJson, "{}")
-      : existing.contentJson;
+      : nextContentMd === existing.contentMd ? existing.contentJson : "{}";
   const nextMetaJson =
     body.metaJson !== undefined && body.metaJson !== null
       ? safeJsonStringify(body.metaJson, "{}")
@@ -290,64 +333,11 @@ async function handleDocSave(request: Request, env: Env, member: AuthenticatedMe
     throw new ApiError(400, "parentId 不能指向文档自身");
   }
 
-  const updateRes = await env.DB
-    .prepare(
-      `UPDATE documents SET
-         parentId = ?, docType = ?, title = ?, contentMd = ?, contentJson = ?, metaJson = ?,
-         revision = revision + 1, updatedBy = ?, updatedAt = ?
-       WHERE id = ? AND revision = ? AND deletedAt IS NULL`,
-    )
-    .bind(
-      nextParentId,
-      nextDocType,
-      nextTitle,
-      nextContentMd,
-      nextContentJson,
-      nextMetaJson,
-      member.id,
-      now,
-      docId,
-      expectedRevision,
-    )
-    .run();
-
-  if ((updateRes.meta.changes ?? 0) === 0) {
-    const latest = await getDocumentById(env.DB, docId);
-    if (!latest) {
-      throw new ApiError(404, "文档不存在或已删除");
-    }
-    throw new ApiError(409, "文档版本冲突，请先比对最新版本后合并", {
-      conflict: true,
-      latest: sanitizeDocument(latest),
-    });
-  }
-
-  const latest = await getDocumentById(env.DB, docId);
-  if (!latest) {
-    throw new ApiError(500, "保存文档后读取失败");
-  }
-
-  await env.DB
-    .prepare(
-      `INSERT INTO docRevisions (
-        id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      newId("rev"),
-      docId,
-      latest.revision,
-      latest.title,
-      latest.contentMd,
-      changeSummary,
-      member.id,
-      member.displayName,
-      now,
-    )
-    .run();
-
-  await upsertDocumentFts(env.DB, latest);
-  return jsonOk(sanitizeDocument(latest));
+  const saved = await commitDocument(env, member, {
+    ...existing, parentId: nextParentId, docType: nextDocType, title: nextTitle,
+    contentMd: nextContentMd, contentJson: nextContentJson, metaJson: nextMetaJson,
+  }, expectedRevision, changeSummary, now);
+  return jsonOk(sanitizeDocument(saved));
 }
 
 async function handleDocDelete(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
@@ -361,16 +351,14 @@ async function handleDocDelete(request: Request, env: Env, member: Authenticated
   }
 
   const now = Date.now();
-  const res =
-    expectedRevision !== undefined
-      ? await env.DB
-          .prepare("UPDATE documents SET deletedAt = ?, publicSlug = NULL, updatedBy = ?, updatedAt = ? WHERE id = ? AND revision = ? AND deletedAt IS NULL")
-          .bind(now, member.id, now, docId, expectedRevision)
-          .run()
-      : await env.DB
-          .prepare("UPDATE documents SET deletedAt = ?, publicSlug = NULL, updatedBy = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL")
-          .bind(now, member.id, now, docId)
-          .run();
+  const revision = expectedRevision ?? existing.revision;
+  const guard = "EXISTS (SELECT 1 FROM documents WHERE id = ? AND revision = ? AND deletedAt IS NULL)";
+  const [, , res] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM documentsFts WHERE docId = ? AND ${guard}`).bind(docId, docId, revision),
+    env.DB.prepare(`DELETE FROM docLocks WHERE docId = ? AND ${guard}`).bind(docId, docId, revision),
+    env.DB.prepare(`UPDATE documents SET deletedAt = ?, publicSlug = NULL, updatedBy = ?, updatedAt = ?, revision = revision + 1
+                    WHERE id = ? AND revision = ? AND deletedAt IS NULL`).bind(now, member.id, now, docId, revision),
+  ]);
 
   if ((res.meta.changes ?? 0) === 0) {
     const latest = await getDocumentById(env.DB, docId);
@@ -380,8 +368,6 @@ async function handleDocDelete(request: Request, env: Env, member: Authenticated
     });
   }
 
-  await deleteDocumentFts(env.DB, docId);
-  await env.DB.prepare("DELETE FROM docLocks WHERE docId = ?").bind(docId).run();
   return jsonOk({ id: docId, deletedAt: now });
 }
 
@@ -390,52 +376,46 @@ async function handleDocLock(request: Request, env: Env, member: AuthenticatedMe
   const body = await readJsonBody(request, maxJsonBodyBytes, true);
   const force = body.force !== undefined ? asBoolean(body.force, "force") : false;
 
-  const doc = await getDocumentById(env.DB, docId);
-  if (!doc) {
-    throw new ApiError(404, "文档不存在或已删除");
+  const acquiredAt = asOptionalInteger(body.acquiredAt, "acquiredAt", 1);
+  if (acquiredAt === undefined && new URL(request.url).pathname.endsWith("/renewLock")) {
+    throw new ApiError(400, "续期需提供 acquiredAt");
   }
-
+  if (acquiredAt !== undefined && force) throw new ApiError(400, "续期不能强制接管");
   const now = Date.now();
-  const existingLock = await getActiveDocLock(env.DB, docId, now);
-  if (existingLock && existingLock.holderId !== member.id && !force) {
-    throw new ApiError(409, `文档正由 ${existingLock.holderName} 编辑中`, {
-      conflict: true,
-      lock: existingLock,
-    });
-  }
-
   const expiresAt = now + docLockTtlMs;
-  await env.DB
-    .prepare(
-      `INSERT INTO docLocks (docId, holderId, holderName, acquiredAt, expiresAt)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(docId) DO UPDATE SET
-         holderId = excluded.holderId,
-         holderName = excluded.holderName,
-         acquiredAt = excluded.acquiredAt,
-         expiresAt = excluded.expiresAt`,
-    )
-    .bind(docId, member.id, member.displayName, now, expiresAt)
-    .run();
-
-  const lock: DocLockRow = {
-    docId,
-    holderId: member.id,
-    holderName: member.displayName,
-    acquiredAt: now,
-    expiresAt,
-  };
-  return jsonOk({ lock });
+  const statement = acquiredAt === undefined
+    ? env.DB.prepare(
+        `INSERT INTO docLocks (docId, holderId, holderName, acquiredAt, expiresAt)
+         SELECT id, ?, ?, ?, ? FROM documents WHERE id = ? AND deletedAt IS NULL
+         ON CONFLICT(docId) DO UPDATE SET
+           holderId = excluded.holderId, holderName = excluded.holderName,
+           acquiredAt = max(docLocks.acquiredAt + 1, excluded.acquiredAt), expiresAt = excluded.expiresAt
+         WHERE docLocks.expiresAt <= excluded.acquiredAt OR ?
+         RETURNING *`,
+      ).bind(member.id, member.displayName, now, expiresAt, docId, force ? 1 : 0)
+    : env.DB.prepare(
+        `UPDATE docLocks SET expiresAt = max(expiresAt, ?)
+         WHERE docId = ? AND holderId = ? AND acquiredAt = ? AND expiresAt > ?
+           AND EXISTS (SELECT 1 FROM documents WHERE id = ? AND deletedAt IS NULL)
+         RETURNING *`,
+      ).bind(expiresAt, docId, member.id, acquiredAt, now, docId);
+  const lock = await statement.first<DocLockRow>();
+  if (lock) return jsonOk({ lock });
+  if (!await getDocumentById(env.DB, docId)) throw new ApiError(404, "文档不存在或已删除");
+  throw new ApiError(409, "编辑锁已变更或过期，请重新获取", {
+    conflict: true, lock: await getActiveDocLock(env.DB, docId),
+  });
 }
 
-async function handleDocUnlock(env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
+async function handleDocUnlock(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
   requireRole(member, ["owner", "admin", "editor"]);
-  const existingLock = await getActiveDocLock(env.DB, docId);
-  if (existingLock && existingLock.holderId !== member.id && member.role !== "owner" && member.role !== "admin") {
-    throw new ApiError(403, "仅锁持有者或管理员可释放编辑锁");
-  }
-  await env.DB.prepare("DELETE FROM docLocks WHERE docId = ?").bind(docId).run();
-  return jsonOk({ docId, unlocked: true });
+  const body = await readJsonBody(request);
+  const acquiredAt = asInteger(body.acquiredAt, "acquiredAt", 1);
+  // 保留失效行，让同一毫秒内释放再获取也能生成严格递增的代次。
+  const result = await env.DB.prepare(
+    "UPDATE docLocks SET expiresAt = 0 WHERE docId = ? AND holderId = ? AND acquiredAt = ? AND expiresAt > ?",
+  ).bind(docId, member.id, acquiredAt, Date.now()).run();
+  return jsonOk({ docId, unlocked: result.meta.changes === 1 });
 }
 
 async function handleDocRestore(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
@@ -454,63 +434,22 @@ async function handleDocRestore(request: Request, env: Env, member: Authenticate
     throw new ApiError(404, "文档不存在或已删除");
   }
 
-  const revRow = revisionId
-    ? await env.DB
-        .prepare("SELECT * FROM docRevisions WHERE id = ? AND docId = ? LIMIT 1")
-        .bind(revisionId, docId)
-        .first<{ id: string; revision: number; title: string; contentMd: string }>()
-    : await env.DB
-        .prepare("SELECT * FROM docRevisions WHERE docId = ? AND revision = ? ORDER BY createdAt DESC LIMIT 1")
-        .bind(docId, targetRevision)
-        .first<{ id: string; revision: number; title: string; contentMd: string }>();
-
+  const rows = await (revisionId
+    ? env.DB.prepare("SELECT * FROM docRevisions WHERE id = ? AND docId = ?").bind(revisionId, docId)
+    : env.DB.prepare("SELECT * FROM docRevisions WHERE docId = ? AND revision = ? LIMIT 2").bind(docId, targetRevision)
+  ).all<{ id: string; revision: number; title: string; contentMd: string }>();
+  if (rows.results.length > 1) throw new ApiError(409, "存在同号历史快照，请先核对历史记录并按快照 ID 恢复");
+  const revRow = rows.results[0];
   if (!revRow) {
     throw new ApiError(404, "目标历史版本不存在");
   }
 
   const checkRevision = expectedRevision ?? existingDoc.revision;
   const now = Date.now();
-  const updateRes = await env.DB
-    .prepare(
-      `UPDATE documents SET
-         title = ?, contentMd = ?, revision = revision + 1, updatedBy = ?, updatedAt = ?
-       WHERE id = ? AND revision = ? AND deletedAt IS NULL`,
-    )
-    .bind(revRow.title, revRow.contentMd, member.id, now, docId, checkRevision)
-    .run();
-
-  if ((updateRes.meta.changes ?? 0) === 0) {
-    const latest = await getDocumentById(env.DB, docId);
-    throw new ApiError(409, "文档版本冲突，请刷新后重试恢复", {
-      conflict: true,
-      latest: latest ? sanitizeDocument(latest) : null,
-    });
-  }
-
-  const latest = await getDocumentById(env.DB, docId);
-  if (!latest) throw new ApiError(500, "恢复版本后读取文档失败");
-
-  await env.DB
-    .prepare(
-      `INSERT INTO docRevisions (
-        id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      newId("rev"),
-      docId,
-      latest.revision,
-      latest.title,
-      latest.contentMd,
-      `从历史版本 v${revRow.revision} 恢复`,
-      member.id,
-      member.displayName,
-      now,
-    )
-    .run();
-
-  await upsertDocumentFts(env.DB, latest);
-  return jsonOk(sanitizeDocument(latest));
+  const restored = await commitDocument(env, member, {
+    ...existingDoc, title: revRow.title, contentMd: revRow.contentMd, contentJson: "{}",
+  }, checkRevision, `从历史版本 v${revRow.revision} 恢复`, now);
+  return jsonOk(sanitizeDocument(restored));
 }
 
 async function handleDocShare(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
@@ -605,27 +544,8 @@ async function handleDocVerify(request: Request, env: Env, member: Authenticated
   const nextMetaJson = JSON.stringify(meta);
   const checkRev = expectedRevision ?? doc.revision;
 
-  const res = await env.DB
-    .prepare(
-      `UPDATE documents SET metaJson = ?, revision = revision + 1, updatedBy = ?, updatedAt = ?
-       WHERE id = ? AND revision = ? AND deletedAt IS NULL`,
-    )
-    .bind(nextMetaJson, member.id, now, docId, checkRev)
-    .run();
-
-  if ((res.meta.changes ?? 0) === 0) {
-    const latest = await getDocumentById(env.DB, docId);
-    throw new ApiError(409, "文档版本冲突，请刷新后重试核验", {
-      conflict: true,
-      latest: latest ? sanitizeDocument(latest) : null,
-    });
-  }
-
-  const latest = await getDocumentById(env.DB, docId);
-  if (latest) {
-    await upsertDocumentFts(env.DB, latest);
-  }
-  return jsonOk(latest ? sanitizeDocument(latest) : null);
+  const saved = await commitDocument(env, member, { ...doc, metaJson: nextMetaJson }, checkRev, "核验知识库词条", now);
+  return jsonOk(sanitizeDocument(saved));
 }
 
 async function handleKbProposalReview(
@@ -693,6 +613,7 @@ async function handleKbProposalReview(
     });
   }
 
+  const approval = { proposalId, flagsJson: JSON.stringify(effectiveFlags), reviewNote };
   let publishedDoc: DocumentRow;
   if (proposal.targetDocId) {
     const targetDoc = await getDocumentById(env.DB, proposal.targetDocId);
@@ -702,48 +623,9 @@ async function handleKbProposalReview(
     const expectedBaseRevision =
       asOptionalInteger(body.baseRevision, "baseRevision", 1) ?? proposal.baseRevision ?? targetDoc.revision;
 
-    const updateRes = await env.DB
-      .prepare(
-        `UPDATE documents SET
-           docType = 'runbook', title = ?, contentMd = ?, metaJson = ?,
-           revision = revision + 1, updatedBy = ?, updatedAt = ?
-         WHERE id = ? AND revision = ? AND deletedAt IS NULL`,
-      )
-      .bind(finalTitle, finalMd, finalMetaJson, member.id, now, targetDoc.id, expectedBaseRevision)
-      .run();
-
-    if ((updateRes.meta.changes ?? 0) === 0) {
-      const latest = await getDocumentById(env.DB, targetDoc.id);
-      throw new ApiError(409, "目标知识库文档版本冲突，请先合并最新内容", {
-        conflict: true,
-        latest: latest ? sanitizeDocument(latest) : null,
-      });
-    }
-
-    const updated = await getDocumentById(env.DB, targetDoc.id);
-    if (!updated) throw new ApiError(500, "发布知识库修订后读取失败");
-    publishedDoc = updated;
-
-    await env.DB
-      .prepare(
-        `INSERT INTO docRevisions (
-          id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        newId("rev"),
-        publishedDoc.id,
-        publishedDoc.revision,
-        publishedDoc.title,
-        publishedDoc.contentMd,
-        `审核发布提案 ${proposalId}`,
-        member.id,
-        member.displayName,
-        now,
-      )
-      .run();
-
-    await upsertDocumentFts(env.DB, publishedDoc);
+    publishedDoc = await commitDocument(env, member, {
+      ...targetDoc, docType: "runbook", title: finalTitle, contentMd: finalMd, contentJson: "{}", metaJson: finalMetaJson,
+    }, expectedBaseRevision, `审核发布提案 ${proposalId}`, now, approval);
   } else {
     publishedDoc = await createDocument(env.DB, {
       spaceId: proposal.spaceId,
@@ -754,18 +636,9 @@ async function handleKbProposalReview(
       authorId: member.id,
       authorName: member.displayName,
       changeSummary: `审核发布新词条 ${proposalId}`,
+      approval,
     });
   }
-
-  await env.DB
-    .prepare(
-      `UPDATE kbProposals SET
-         status = 'approved', secretScanFlagsJson = ?, reviewedBy = ?, reviewNote = ?,
-         publishedDocId = ?, reviewedAt = ?
-       WHERE id = ?`,
-    )
-    .bind(JSON.stringify(effectiveFlags), member.id, reviewNote, publishedDoc.id, now, proposalId)
-    .run();
 
   const updatedProposal = await env.DB.prepare("SELECT * FROM kbProposals WHERE id = ? LIMIT 1").bind(proposalId).first();
   return jsonOk({ proposal: updatedProposal, document: sanitizeDocument(publishedDoc) });
@@ -1089,8 +962,8 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
         : (typeof doc.updatedAt === "number" ? doc.updatedAt : Date.now()),
       deletedAt: typeof doc.deletedAt === "number" ? doc.deletedAt : null,
     };
-    await env.DB
-      .prepare(
+    await env.DB.batch([
+      env.DB.prepare(
         `INSERT INTO documents (
           id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson,
           publicSlug, publicConfigJson, updatedBy, updatedAt, createdAt, deletedAt
@@ -1118,12 +991,9 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
         docRow.updatedAt,
         docRow.createdAt,
         docRow.deletedAt,
-      )
-      .run();
-
-    if (!docRow.deletedAt) {
-      await upsertDocumentFts(env.DB, docRow);
-    }
+      ),
+      ...documentFtsStatements(env.DB, docRow, docRow.revision),
+    ]);
   }
 
   for (const rev of docRevisions) {
@@ -1544,11 +1414,11 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
   if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/delete$/)) && method === "POST") {
     return handleDocDelete(request, env, member, params[0]!);
   }
-  if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/lock$/)) && method === "POST") {
+  if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/(?:lock|renewLock)$/)) && method === "POST") {
     return handleDocLock(request, env, member, params[0]!);
   }
-  if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/unlock$/)) && method === "POST") {
-    return handleDocUnlock(env, member, params[0]!);
+  if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/(?:unlock|releaseLock)$/)) && method === "POST") {
+    return handleDocUnlock(request, env, member, params[0]!);
   }
   if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/revisions$/)) && method === "GET") {
     const doc = await getDocumentById(env.DB, params[0]!);

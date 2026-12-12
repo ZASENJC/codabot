@@ -316,7 +316,9 @@ function deletionRisk(command: string, home?: string, workspace?: string): { blo
 }
 
 const readOnlyGitSubcommands = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "cat-file", "grep"]);
-const gitFlagWithArg = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+// -c、--config-env 能注入 core.fsmonitor 等会运行外部程序的配置，--exec-path 能换掉 git 子命令程序：带上就不算只读。
+const gitExecConfigFlag = /^(?:-c|--config-env|--exec-path)/;
+const gitFlagWithArg = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 const inspectionSimpleReadOnly = new Set([
   "ls", "pwd", "cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "echo",
   "whoami", "which", "stat", "du", "df", "file", "cut", "tr", "diff", "cmp", "basename",
@@ -374,7 +376,8 @@ function tokenizeInspectionSegments(command: string): string[][] | undefined {
       i++;
       continue;
     }
-    if (ch === "#") {
+    // 与 bash 一致：# 只在词首才开始注释，词中的 # 是普通字符（如 a#;rm 里 ; 之后仍是新命令）。
+    if (ch === "#" && !hasToken) {
       while (i < source.length && source[i] !== "\n") i++;
       push();
       segments.push([]);
@@ -385,10 +388,12 @@ function tokenizeInspectionSegments(command: string): string[][] | undefined {
       segments.push([]);
       continue;
     }
-    if (/\s/.test(ch)) {
+    // bash 只把空格与制表符当词边界（换行已在上面分段）；\r、\v、不换行空格等在 bash 里是普通字符，无法确认只读。
+    if (ch === " " || ch === "\t") {
       push();
       continue;
     }
+    if (/\s/.test(ch)) return undefined;
     hasToken = true;
     current += ch;
   }
@@ -418,6 +423,7 @@ function isConfirmedReadOnlyInspection(command: string): boolean {
       let idx = 0;
       while (idx < rest.length) {
         const token = rest[idx]!;
+        if (gitExecConfigFlag.test(token.replace(/\\/g, ""))) return false;
         if (gitFlagWithArg.has(token)) {
           idx += 2;
           continue;

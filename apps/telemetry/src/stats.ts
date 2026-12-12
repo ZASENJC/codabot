@@ -1,6 +1,6 @@
 // GET /stats?days=7|30|90：管理后台「使用统计」页的汇总数据，只返回聚合后的数字，不返回会话或匿名 ID。
 // 只认 Authorization: Bearer <STATS_SECRET>，由管理后台服务端转发管理员请求时携带；浏览器不直接访问。
-// 日期一律按北京时间（UTC+8）切日。一个会话按最后一次上报所在的那天计入活跃，跨零点的会话只算一天。
+// 日期按北京时间切日。新客户端每日换会话，结算补报排除在线，后台心跳只计入在线。
 // 汇总数据由每小时定时任务预计算并写入 D1 statsSnapshots，请求侧优先命中本机房缓存或 D1 读副本快照，仅在缺失或过期时回源重算。
 
 import type { D1PreparedStatement, D1QueryExecutor, Env, ExecutionContext } from "./bindings";
@@ -10,6 +10,8 @@ const offsetMs = 8 * 3_600_000;
 const liveWindowMs = 120_000;
 const liveCacheSeconds = 30;
 const summaryCacheSeconds = 300;
+// 汇总口径变化时同时让机房缓存与 D1 旧快照失效，独立于上报协议版本。
+const summaryVersion = 2;
 const snapshotMaxAgeMs = 65 * 60_000;
 const allowedDays = [7, 30, 90] as const;
 const distributionFields = ["client", "appVersion", "platform", "language"] as const;
@@ -17,7 +19,8 @@ const distributionLimit = 10;
 
 type Row = Record<string, unknown>;
 type SnapshotRow = { day: number; generatedAt: number; payload: string };
-type AgentTotals = { started: number; success: number; failed: number; cancelled: number; durationMs: { success: number; failed: number; cancelled: number } };
+type Outcomes = { success: number; failed: number; cancelled: number; paused: number; blocked: number };
+type AgentTotals = Outcomes & { started: number; durationMs: Outcomes };
 
 const dayOf = (column: string) => `((${column} + ${offsetMs}) / ${dayMs})`;
 const dateOf = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10);
@@ -42,33 +45,36 @@ async function secretMatches(given: string, expected: string): Promise<boolean> 
   return diff === 0;
 }
 
-const agentColumns = ["coda", "work"].flatMap(scope =>
-  ["started", "success", "failed", "cancelled"].map(key => `sum(json_extract(agent, '$.${scope}.${key}')) AS ${scope}_${key}`)
-    .concat(["success", "failed", "cancelled"].map(key => `sum(json_extract(agent, '$.${scope}.durationMs.${key}')) AS ${scope}_ms_${key}`)),
+const agentColumns = ["coda", "work", "harness"].flatMap(scope =>
+  ["started", "success", "failed", "cancelled", "paused", "blocked"].map(key => `sum(json_extract(agent, '$.${scope}.${key}')) AS ${scope}_${key}`)
+    .concat(["success", "failed", "cancelled", "paused", "blocked"].map(key => `sum(json_extract(agent, '$.${scope}.durationMs.${key}')) AS ${scope}_ms_${key}`)),
 ).join(", ");
 
-function agentTotals(row: Row | undefined, scope: "coda" | "work"): AgentTotals {
+function agentTotals(row: Row | undefined, scope: "coda" | "work" | "harness"): AgentTotals {
   const read = (key: string) => num(row?.[`${scope}_${key}`]);
   return {
-    started: read("started"), success: read("success"), failed: read("failed"), cancelled: read("cancelled"),
-    durationMs: { success: read("ms_success"), failed: read("ms_failed"), cancelled: read("ms_cancelled") },
+    started: read("started"), success: read("success"), failed: read("failed"), cancelled: read("cancelled"), paused: read("paused"), blocked: read("blocked"),
+    durationMs: { success: read("ms_success"), failed: read("ms_failed"), cancelled: read("ms_cancelled"), paused: read("ms_paused"), blocked: read("ms_blocked") },
   };
 }
 
-const liveQuery = "SELECT count(DISTINCT anonymousId) AS users, count(*) AS sessions FROM sessions WHERE lastReceivedAt >= ?1";
+const liveQuery = "SELECT count(DISTINCT anonymousId) AS users, count(*) AS sessions FROM sessions WHERE lastReceivedAt >= ?1 AND settledSessionAt IS NULL";
 const snapshotQuery = "SELECT day, generatedAt, payload FROM statsSnapshots WHERE days = ?1";
 const upsertSnapshotQuery = `
 INSERT INTO statsSnapshots (days, day, generatedAt, payload) VALUES (?1, ?2, ?3, ?4)
-ON CONFLICT (days) DO UPDATE SET day = excluded.day, generatedAt = excluded.generatedAt, payload = excluded.payload`;
+ON CONFLICT (days) DO UPDATE SET day = excluded.day, generatedAt = excluded.generatedAt, payload = excluded.payload
+WHERE excluded.generatedAt >= statsSnapshots.generatedAt`;
 
-// 每个匿名 ID 的活跃日取各会话首次与最后一次上报所在日；首个活跃日即为新用户日，次日、第 7 天再出现记为留存。
-// 命中覆盖索引 sessionsAnonymousId (anonymousId, firstReceivedAt, lastReceivedAt)，单次顺序扫描且零回表。
+// 跨日结算和首包延迟按收集端校正后的日期归属。首个活跃日即为新用户日。
+const activityTime = "coalesce(settledSessionAt, firstReceivedAt)";
+const activeSession = `(activitySamples > 0 OR json_extract(agent, '$.coda.started') > 0
+  OR json_extract(agent, '$.work.started') > 0 OR json_extract(agent, '$.harness.started') > 0)`;
 const cohortQuery = `
 WITH perUser AS (
   SELECT
-    min(min(${dayOf("firstReceivedAt")}, ${dayOf("lastReceivedAt")})) AS f,
-    ',' || group_concat(DISTINCT ${dayOf("firstReceivedAt")}) || ',' || group_concat(DISTINCT ${dayOf("lastReceivedAt")}) || ',' AS days
-  FROM sessions
+    min(${dayOf(activityTime)}) AS f,
+    ',' || group_concat(DISTINCT ${dayOf(activityTime)}) || ',' AS days
+  FROM sessions WHERE ${activeSession}
   GROUP BY anonymousId
 )
 SELECT f AS day, count(*) AS newUsers,
@@ -79,8 +85,8 @@ FROM perUser WHERE f >= ?1 GROUP BY f`;
 // 画布按每个匿名 ID 最近一次上报的快照计，同一块画布不会因多次打开被重复计数。
 const latestCanvas = `
 WITH latest AS (
-  SELECT canvas, row_number() OVER (PARTITION BY anonymousId ORDER BY lastReceivedAt DESC) AS rn
-  FROM sessions WHERE lastReceivedAt >= ?1 AND canvas IS NOT NULL
+  SELECT canvas, row_number() OVER (PARTITION BY anonymousId ORDER BY ${dayOf(activityTime)} DESC, lastReceivedAt DESC) AS rn
+  FROM sessions WHERE ${activityTime} >= ?1 AND ${activeSession} AND canvas IS NOT NULL
 )`;
 
 function liveStats(row: Row | undefined) {
@@ -99,19 +105,20 @@ async function computeStats(db: D1QueryExecutor, days: number, now: number, toda
   const statement = (query: string, ...values: unknown[]): D1PreparedStatement => db.prepare(query).bind(...values);
   const results = await db.batch([
     statement(liveQuery, now - liveWindowMs),
-    statement(`SELECT ${dayOf("lastReceivedAt")} AS day, count(DISTINCT anonymousId) AS users, count(*) AS sessions,
+    statement(`SELECT ${dayOf(activityTime)} AS day, count(DISTINCT anonymousId) AS users, count(*) AS sessions,
       sum(activeDurationSeconds) AS activeSeconds, ${agentColumns}
-      FROM sessions WHERE lastReceivedAt >= ?1 GROUP BY day`, since),
+      FROM sessions WHERE ${activityTime} >= ?1 AND ${activeSession} GROUP BY day`, since),
     statement(cohortQuery, firstDay - 7),
     ...distributionFields.map(field => statement(`SELECT ${field} AS key, count(DISTINCT anonymousId) AS users, count(*) AS sessions
-      FROM sessions WHERE lastReceivedAt >= ?1 GROUP BY ${field} ORDER BY users DESC, sessions DESC LIMIT ${distributionLimit}`, since)),
+      FROM sessions WHERE ${activityTime} >= ?1 AND ${activeSession} GROUP BY ${field} ORDER BY users DESC, sessions DESC LIMIT ${distributionLimit}`, since)),
     statement(`SELECT e.key AS key, sum(e.value) AS total, count(DISTINCT s.anonymousId) AS users
-      FROM sessions s, json_each(s.events) e WHERE s.lastReceivedAt >= ?1 AND e.value > 0 GROUP BY e.key`, since),
+      FROM sessions s, json_each(s.events) e WHERE ${activityTime} >= ?1 AND ${activeSession} AND e.value > 0 GROUP BY e.key`, since),
     statement(`SELECT count(DISTINCT anonymousId) AS users,
       count(DISTINCT CASE WHEN json_extract(events, '$."page.coda"') > 0 OR json_extract(agent, '$.coda.started') > 0 THEN anonymousId END) AS codaUsers,
       count(DISTINCT CASE WHEN json_extract(events, '$."page.home"') > 0 OR json_extract(events, '$."page.workspace"') > 0
         OR json_extract(agent, '$.work.started') > 0 THEN anonymousId END) AS workUsers,
-      ${agentColumns} FROM sessions WHERE lastReceivedAt >= ?1`, since),
+      count(DISTINCT CASE WHEN json_extract(agent, '$.harness.started') > 0 THEN anonymousId END) AS harnessUsers,
+      ${agentColumns} FROM sessions WHERE ${activityTime} >= ?1 AND ${activeSession}`, since),
     statement(`${latestCanvas} SELECT count(*) AS canvases, avg(json_extract(canvas, '$.nodeCount')) AS avgNodes,
       avg(json_extract(canvas, '$.edgeCount')) AS avgEdges FROM latest WHERE rn = 1`, since),
     statement(`${latestCanvas} SELECT t.key AS key, sum(t.value) AS nodes, count(*) AS canvases
@@ -129,14 +136,15 @@ async function computeStats(db: D1QueryExecutor, days: number, now: number, toda
     const cohort = cohortByDay.get(day);
     const coda = agentTotals(row, "coda");
     const work = agentTotals(row, "work");
+    const harness = agentTotals(row, "harness");
     return {
       date: dateOf(day),
       users: num(row?.users), sessions: num(row?.sessions), activeSeconds: num(row?.activeSeconds),
       newUsers: num(cohort?.newUsers),
       // 次日留存只在次日已完整过去时给出，否则为 null。
       retainedNextDay: day + 1 < today ? num(cohort?.retained1) : null,
-      agentStarted: { coda: coda.started, work: work.started },
-      agentSuccess: { coda: coda.success, work: work.success },
+      agentStarted: { coda: coda.started, work: work.started, harness: harness.started },
+      agentSuccess: { coda: coda.success, work: work.success, harness: harness.success },
     };
   });
 
@@ -157,6 +165,7 @@ async function computeStats(db: D1QueryExecutor, days: number, now: number, toda
   return {
     live: liveStats(live![0]),
     summary: {
+      summaryVersion,
       timeZone: "Asia/Shanghai",
       days,
       today: dateOf(today),
@@ -167,14 +176,14 @@ async function computeStats(db: D1QueryExecutor, days: number, now: number, toda
         distributions[index]!.map(row => ({ key: String(row.key ?? ""), users: num(row.users), sessions: num(row.sessions) })),
       ])),
       features: {
-        users: num(featureRow?.users), codaUsers: num(featureRow?.codaUsers), workUsers: num(featureRow?.workUsers),
+        users: num(featureRow?.users), codaUsers: num(featureRow?.codaUsers), workUsers: num(featureRow?.workUsers), harnessUsers: num(featureRow?.harnessUsers),
         events: events!.map(row => ({ key: String(row.key), total: num(row.total), users: num(row.users) })),
       },
       canvas: {
         canvases: num(canvasRow?.canvases), avgNodes: num(canvasRow?.avgNodes), avgEdges: num(canvasRow?.avgEdges),
         nodeTypes: nodeTypes!.map(row => ({ key: String(row.key), nodes: num(row.nodes), canvases: num(row.canvases) })),
       },
-      agent: { coda: agentTotals(featureRow, "coda"), work: agentTotals(featureRow, "work") },
+      agent: { coda: agentTotals(featureRow, "coda"), work: agentTotals(featureRow, "work"), harness: agentTotals(featureRow, "harness") },
     },
   };
 }
@@ -211,10 +220,11 @@ export async function handleStats(request: Request, env: Env, ctx: ExecutionCont
   const today = Math.floor((now + offsetMs) / dayMs);
   // 缓存键不含密钥且按北京时间自然日切分（零点自动换新）；完整响应缓存 30 秒，历史聚合部分缓存 5 分钟。
   // 跨机房缓存未命中时优先复用 D1 读副本里的每小时预汇总快照，仅查一次覆盖索引实时在线。
-  const responseKey = new Request(`https://telemetry.internal/stats?days=${days}&day=${today}`);
+  const cacheParams = `days=${days}&day=${today}&v=${summaryVersion}`;
+  const responseKey = new Request(`https://telemetry.internal/stats?${cacheParams}`);
   const cached = await caches.default.match(responseKey);
   if (cached) return json(200, await cached.text());
-  const summaryKey = new Request(`https://telemetry.internal/stats/summary?days=${days}&day=${today}`);
+  const summaryKey = new Request(`https://telemetry.internal/stats/summary?${cacheParams}`);
   const readDb = readExecutor(env);
   try {
     const cachedSummary = await caches.default.match(summaryKey);
@@ -236,10 +246,12 @@ export async function handleStats(request: Request, env: Env, ctx: ExecutionCont
     if (snapshot && snapshot.day === today && now - snapshot.generatedAt < snapshotMaxAgeMs) {
       try {
         const summary = JSON.parse(snapshot.payload) as Record<string, unknown>;
-        const body = JSON.stringify({ generatedAt: now, ...summary, live: liveStats(liveBatch?.results[0]) });
-        putCache(ctx, summaryKey, snapshot.payload, summaryCacheSeconds);
-        putCache(ctx, responseKey, body, liveCacheSeconds);
-        return json(200, body);
+        if (summary.summaryVersion === summaryVersion) {
+          const body = JSON.stringify({ generatedAt: now, ...summary, live: liveStats(liveBatch?.results[0]) });
+          putCache(ctx, summaryKey, snapshot.payload, summaryCacheSeconds);
+          putCache(ctx, responseKey, body, liveCacheSeconds);
+          return json(200, body);
+        }
       } catch {
         // 快照损坏时回退现场重算并覆盖写回。
       }

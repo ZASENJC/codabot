@@ -1,6 +1,6 @@
 # Coda 原生 Excel 表格与公式引擎（D3：`codaDocs::excel` + `formula`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：阶段号改为 D3；公式后端先评估 `IronCalc`，旧格式只读与新建分别评估 `calamine` / `rust_xlsxwriter`；单元格改为 16 字节紧凑记录与自适应分块；写回改为按行局部替换、新字符串写成 `inlineStr`、删除 `calcChain.xml` 并置 `fullCalcOnLoad`；不覆盖算不了的缓存值；补共享公式、数组公式、易变函数、1904 日期系统与中文数字格式；P0 函数实数 100 个；基准移出仓库；移动端后续适配），尚未开始实施。前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c。
+> 状态（2026-12-12）：**D3 原生 Excel 表格与公式引擎已实施**（`codaDocs::excel` + `formula` 16 字节 NaN-boxed 紧凑网格、100 个 P0 函数增量依赖图公式引擎、`calamine 0.40` 旧格式只读、`rust_xlsxwriter 0.105` 流式写出、按行局部写回、`EXVP` 视口二进制帧、`/api/docs/{readRange,patch,export,create}` 与 Agent `documents` Excel/CSV 读写建表、`@coda/doc-editors/{excel,viewer/excel}` HiDPI Canvas 编辑器与只读预览、`ext-excel` 及 Work 协作空间调研 `.xlsx` 导入导出；待三端实机 GUI 验收）。前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、局部写回、安全写回与二进制帧服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
@@ -21,7 +21,7 @@
 
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
-| `CDE-D1` | 公式后端 | 会话与引擎之间以 `FormulaBackend` 隔离；D3 前 spike 评估 `IronCalc`（MIT / Apache-2.0，自带 xlsx 读写）：百万格内存、增量重算时延、P0 函数覆盖、中文本地化，以及能否配合本文的按行局部写回；达标则采用（网格存储随之用其模型），不达标按 §2.2 与 §3 自研 |
+| `CDE-D1` | 公式后端 | 会话与引擎之间以 `FormulaBackend` 隔离；**D3 Spike 结论**：核查 `ironcalc_base 0.9.1` 后排除采用（其每次编辑全工作簿全量重算、缺少增量依赖图；采用多层 `HashMap` 单元格存储，内存开销高于 16 字节紧凑块；缺少中文 `[DBNum1..3]` 与 1904 日期兼容；且会在重算时覆盖未支持公式的缓存 `<v>`，违背 `CDE-D5`）。据此按 §2.2 与 §3 自研 16 字节 NaN-boxed 紧凑网格与 100 个 P0 函数增量公式引擎，并引入纯 Rust 零 C 依赖的 `calamine 0.40`（MIT，旧格式只读）与 `rust_xlsxwriter 0.105`（MIT / Apache-2.0，`constant_memory` 流式新建/导出） |
 | `CDE-D2` | 紧凑网格 | 不用二维稠密数组；单元格为 16 字节紧凑记录（NaN-boxing 值 + 样式 ID + 可空公式 ID），稀疏 / 稠密自适应分块，分块形状按表的宽窄选择；字符串池与样式表去重 |
 | `CDE-D3` | 按行局部写回 | 已有 `.xlsx` / `.xlsm` 只替换改过的 `<row>` 字节区间，未改的 Sheet、行、图表、透视表与宏原样拷贝；新字符串写成 `inlineStr`，不重写 `sharedStrings.xml`；新建与导出走流式写出（先评估 `rust_xlsxwriter`） |
 | `CDE-D4` | 重算标记 | 改过公式或公式的输入时删除 `xl/calcChain.xml`（含对应关系与内容类型），并在 `workbook.xml` 的 `calcPr` 置 `fullCalcOnLoad="1"`，由 Excel 打开时重建与重算 |
@@ -196,7 +196,7 @@ P0 合计 100 个，P1 合计 14 个。
 
 1. **Work 文件面板**：预览与编辑电子表格与 CSV。
 2. **Work 协作空间**：[`surveyView.vue`](../packages/workbench/src/collab/surveyView.vue) 在 CSV 之外新增「导入 `.xlsx`」与「导出 `.xlsx`」（「原始样本」Sheet + 带汇总公式的「统计概览」Sheet）；Excel 附件弹窗内联浏览。
-3. **Coda Bot 对话**：`.xlsx` / `.csv` 链接与附件卡片呼出只读预览，可「在 Work 中编辑」或用系统默认应用打开。
+3. **Coda Bot 对话**：`.xlsx` / `.csv` 链接与附件卡片呼出只读预览，可「在 Work 中编辑」或用系统默认应用打开。单元格详情随选格切换取消旧请求，获取新详情前清空旧公式和待选引用。引用方式见[总纲 §5.1](./codaDocsDesign.md#51-在-bot-预览中提问)。
 4. **Agent 工具**：`docInspect`（Sheet 名、行列规模、表头预览、合并区与公式数、未重算单元格数）、`docRead`（按 Sheet 与区域读取格式化值与公式文本）、`docEdit`（批量写单元格 / 公式、设样式、增删行列，返回重算后的受影响值与未能重算的单元格）、`docCreate`（生成带表头样式、冻结首行、列宽自适应与汇总公式的 `.xlsx`）。
 
 ---

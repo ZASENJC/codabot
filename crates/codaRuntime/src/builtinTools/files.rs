@@ -57,7 +57,7 @@ const filesReadme: &str = "\
 
 ## 接口与能力
 
-- 始终提供只读工具：`read`、`ls`、`glob`、`grep`。
+- 始终提供只读工具：`read`（支持纯文本/代码、图片及桌面端 Office/OpenDocument/RTF/EPUB/PDF 文本层抽取并按行分页）、`ls`、`glob`、`grep`。
 - 非只读模式（`readOnly: false`）额外提供：`write`、`edit`、`downloadImage`（顺序执行，最大 20 MB，校验公网 HTTPS 与图片魔数，拒绝 SVG 与私网/本机地址）。
 
 ## 配置规则
@@ -238,22 +238,27 @@ impl BuiltinToolPlugin for FilesBuiltinToolPlugin {
             let nameOwned = toolName.to_owned();
             let cancel = ctx.cancel.clone();
             let argsValue = Value::Object(args);
-            let value = tokio::task::spawn_blocking(move || {
-                let policy = policySnapshot.asPolicy();
-                files.execute(
-                    &nameOwned,
-                    &argsValue,
-                    &policy,
-                    &ImageOptions {
+            let value = files
+                .executeAsync(
+                    nameOwned,
+                    argsValue,
+                    policySnapshot,
+                    ImageOptions {
                         vision,
                         ..Default::default()
                     },
-                    &cancel,
+                    cancel,
                 )
-            })
-            .await
-            .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?
-            .map_err(|msg| hostFailure(400, "INVALID_INPUT", &msg))?;
+                .await
+                .map_err(|msg| {
+                    if msg == "Operation aborted" {
+                        hostFailure(499, "CANCELLED", "操作已取消")
+                    } else if msg == "服务暂时不可用，请稍后再试" {
+                        hostFailure(503, "SERVICE_UNAVAILABLE", &msg)
+                    } else {
+                        hostFailure(400, "INVALID_INPUT", &msg)
+                    }
+                })?;
 
             let result = toolResult(value)
                 .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;

@@ -11,7 +11,6 @@ const maxPauseSummaryUtf16: usize = 500;
 
 #[derive(Clone, Debug)]
 pub struct RoundOutcome {
-    pub requestsUsed: u32,
     pub hadNonReadOnlySuccess: bool,
     pub turnError: Option<String>,
     pub ownerDenied: bool,
@@ -76,12 +75,6 @@ impl GoalRunner {
         if self.goal.status.isTerminal() {
             return RoundDecision::Terminal;
         }
-        if !outcome.isRoundZero {
-            self.goal.segmentRequests = self
-                .goal
-                .segmentRequests
-                .saturating_add(outcome.requestsUsed);
-        }
         if outcome.cancelled {
             let reason = if outcome.pageDetached {
                 PauseReason::PageDetached
@@ -106,6 +99,16 @@ impl GoalRunner {
                 summary: None,
             };
         }
+        let remaining = self
+            .goal
+            .maxGoalRequests
+            .saturating_sub(self.goal.segmentRequests);
+        if remaining == 0 {
+            return RoundDecision::Pause {
+                reason: PauseReason::RequestBudgetReached,
+                summary: None,
+            };
+        }
         if outcome.hadNonReadOnlySuccess {
             self.consecutiveNoProgress = 0;
         } else if !outcome.isRoundZero {
@@ -116,16 +119,6 @@ impl GoalRunner {
                     summary: None,
                 };
             }
-        }
-        let remaining = self
-            .goal
-            .maxGoalRequests
-            .saturating_sub(self.goal.segmentRequests);
-        if remaining == 0 {
-            return RoundDecision::Pause {
-                reason: PauseReason::RequestBudgetReached,
-                summary: None,
-            };
         }
         if self.goal.segmentRounds >= self.goal.maxGoalRounds {
             return RoundDecision::Pause {
@@ -153,52 +146,20 @@ pub fn continuationPrompt(
     )
 }
 
-fn isAssistantMessageRow(row: &Value) -> bool {
-    row["type"].as_str() == Some("message") && row["message"]["role"].as_str() == Some("assistant")
-}
-
-pub(crate) fn countAssistantMessagesSince(branch: &[&Value], startIndex: usize) -> u32 {
-    branch
-        .get(startIndex..)
-        .unwrap_or(&[])
-        .iter()
-        .filter(|row| isAssistantMessageRow(row))
-        .count()
-        .try_into()
-        .unwrap_or(u32::MAX)
-}
-
 pub fn summarizeRoundFromBranch(
     branch: &[&Value],
     startIndex: usize,
     readOnlyTools: &HashSet<String>,
-) -> (u32, bool) {
-    let slice = branch.get(startIndex..).unwrap_or(&[]);
-    let mut requestsUsed: u32 = 0;
-    let mut hadNonReadOnlySuccess = false;
-    for row in slice {
-        if row["type"].as_str() != Some("message") {
-            continue;
-        }
+) -> bool {
+    branch.get(startIndex..).unwrap_or(&[]).iter().any(|row| {
         let message = &row["message"];
-        match message["role"].as_str() {
-            Some("assistant") => {
-                requestsUsed = requestsUsed.saturating_add(1);
-            }
-            Some("toolResult")
-                if !hadNonReadOnlySuccess
-                    && message["isError"].as_bool() != Some(true)
-                    && let Some(name) = message["toolName"].as_str()
-                    && !name.is_empty()
-                    && name != updateGoalToolName
-                    && !readOnlyTools.contains(name) =>
-            {
-                hadNonReadOnlySuccess = true;
-            }
-            _ => {}
-        }
-    }
-    (requestsUsed, hadNonReadOnlySuccess)
+        row["type"] == "message"
+            && message["role"] == "toolResult"
+            && message["isError"].as_bool() != Some(true)
+            && message["toolName"].as_str().is_some_and(|name| {
+                !name.is_empty() && name != updateGoalToolName && !readOnlyTools.contains(name)
+            })
+    })
 }
 
 pub fn sanitizePauseSummary(raw: &str) -> String {

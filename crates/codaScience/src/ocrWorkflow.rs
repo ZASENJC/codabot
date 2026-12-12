@@ -958,7 +958,9 @@ pub async fn runOcrWorkflow(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ScienceError::bad("缺少工作区文稿或知识卡片路径"))?;
                 let content = if let Ok(canon) = crate::manuscript::canonicalRelativePath(rel) {
-                    crate::manuscript::readEditableManuscriptText(&root, &canon)?.0
+                    crate::manuscript::readEditableManuscriptTextAsync(&root, &canon, cancel)
+                        .await?
+                        .0
                 } else {
                     readWorkspaceText(&root, rel, maxWorkspaceReadBytes)?
                 };

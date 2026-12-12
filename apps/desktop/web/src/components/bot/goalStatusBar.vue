@@ -30,7 +30,7 @@
           class="goalActionButton"
           variant="ink"
           compactTouch
-          :disabled="actionsDisabled"
+          :disabled="actionsDisabled || resumeDisabled"
           aria-label="继续推进会话目标"
           @click="emit('resume', goal.maxGoalRounds)">
           <icon-player-play :size="14" aria-hidden="true" />
@@ -65,6 +65,7 @@
       :goal="goal"
       :cancelling="cancelling"
       :actionsDisabled="actionsDisabled"
+      :resumeDisabled="resumeDisabled"
       @stop="emit('stop')"
       @resume="emit('resume', $event)"
       @cancel="emit('cancel')" />
@@ -91,6 +92,7 @@ const props = defineProps<{
   busy?: boolean;
   cancelling?: boolean;
   disabled?: boolean;
+  resumeDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{

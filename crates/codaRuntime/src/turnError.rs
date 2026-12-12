@@ -130,6 +130,16 @@ pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                 .map(|e| e.code)
         })
         .or_else(|| kernelFailure.map(|e| e.code.as_str()));
+    if let Some(recovery) = [
+        "TOOL_RECOVERY_REQUIRED",
+        "TOOL_RECOVERY_CONFLICT",
+        "TOOL_ALREADY_APPLIED",
+    ]
+    .into_iter()
+    .find(|value| Some(*value) == code)
+    {
+        return historyError(KernelError(recovery));
+    }
     let status = match code {
         // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
         Some("TOOL_DENIED") => 403,
@@ -313,4 +323,34 @@ pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         message,
         code: resolvedCode.map(str::to_owned),
     }
+}
+
+pub fn historyError(err: KernelError) -> TurnError {
+    let (status, message) = match err.0 {
+        "ENOENT" => (404, "会话不存在"),
+        "UNKNOWN_LEAF" => (404, "所选会话分支不存在"),
+        "INVALID_DELETE_TARGET" | "INVALID_REWIND_TARGET" | "INVALID_FORK_TARGET"
+        | "INVALID_RESEND_TARGET" => (400, "消息不在当前对话中，请重新打开对话"),
+        "EINVAL" | "INVALID_SESSION_DIRECTORY" | "INVALID_SESSION_FILE" | "ENOTDIR" => {
+            (400, "会话文件无效")
+        }
+        "INVALID_SESSION_NAME" => (400, "会话名称无效"),
+        "EACCES" => (403, "没有访问此会话的权限"),
+        "HISTORY_READONLY" => (409, "历史记录只读，无法修改"),
+        "TOOL_RECOVERY_REQUIRED" => (409, "上次工具执行结果待核实，请主人核实后再继续"),
+        "TOOL_RECOVERY_CONFLICT" => (409, "核实记录已变化，请刷新会话后重试"),
+        "TOOL_ALREADY_APPLIED" => (409, "该操作已核实生效，请从核实后的消息继续或新建会话"),
+        "leaseLost" | "leaseHeld" => (409, "工作区占用已变化，请重新打开工程"),
+        "ESTALE" | "EBUSY" | "EEXIST" | "SESSION_BUSY" => {
+            (409, "会话正在使用或已变化，请重新打开对话")
+        }
+        "EFBIG" => (413, "会话文件过大"),
+        "TOO_MANY_LOCKS" => (429, "请求过于频繁"),
+        _ => (500, "服务暂时不可用，请稍后再试"),
+    };
+    let mut error = TurnError::new(StatusCode::from_u16(status).unwrap(), message);
+    if status != 500 {
+        error.code = Some(err.0.into());
+    }
+    error
 }

@@ -1,3 +1,4 @@
+import { amFreezeCron, pmFreezeCron } from "./edition";
 import { handleAdmin } from "./admin";
 import { handlePublicApi } from "./api";
 import type { Env, ExecutionContext, ScheduledController } from "./bindings";
@@ -6,7 +7,7 @@ import { NewsIngestWorkflow, runIngestDirect } from "./ingestWorkflow";
 export { NewsIngestWorkflow };
 
 function workflowInstanceId(cron: string, now: number): string {
-  const kind = cron === "15 0 * * *" ? "am" : cron === "15 10 * * *" ? "pm" : "crawl";
+  const kind = cron === amFreezeCron ? "am" : cron === pmFreezeCron ? "pm" : "crawl";
   return `news-${kind}-${Math.floor(now / 60_000)}`;
 }
 

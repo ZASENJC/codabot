@@ -3,14 +3,17 @@
 use super::TrustedContext;
 #[cfg(feature = "work")]
 use crate::{approval::Asker, profile::Workbench};
-#[cfg(any(feature = "harness", feature = "work"))]
+#[cfg(any(feature = "harness", feature = "work", feature = "docsSession"))]
 use coda_contracts::HostFailure;
 #[cfg(feature = "work")]
 use coda_work::{WorkResult, WorkspaceToolContext};
-#[cfg(any(feature = "harness", feature = "work"))]
+#[cfg(any(feature = "harness", feature = "work", feature = "docsSession"))]
 use std::sync::Arc;
 
 pub(crate) trait ToolAccess: Send + Sync {
+    #[cfg(feature = "docsSession")]
+    fn docsManager(&self) -> Result<Arc<coda_docs::session::DocSessionManager>, HostFailure>;
+
     #[cfg(feature = "bot")]
     fn permissions(&self) -> crate::permissionConnector::PermissionContext;
 

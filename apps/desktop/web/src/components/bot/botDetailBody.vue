@@ -131,6 +131,7 @@
     <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
         <template v-if="menuFile">
+          <dropdownItem v-if="canPreviewMenuFile" command="preview" :icon="IconFileText">预览文档</dropdownItem>
           <dropdownItem command="copyName" :icon="IconCopy">复制文件名</dropdownItem>
           <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
           <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
@@ -156,6 +157,7 @@ import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
 import { copyDialogFileName, copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { canPreviewDocumentInDrawer } from "@/lib/docPreview";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import botAvatar from "./botAvatar.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
@@ -172,6 +174,9 @@ type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const fileMenu = ref<DropdownMenuHandle>();
 const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuFile = shallowRef<ResolvedDialogFile>();
+const canPreviewMenuFile = computed(() =>
+  Boolean(menuFile.value && scope.previewDocument && canPreviewDocumentInDrawer(menuFile.value.path)),
+);
 type DetailTab = "members" | "memory" | "timers" | "library";
 type DetailTabOption = { value: DetailTab; label: string };
 const tabsRef = ref<HTMLElement>();
@@ -383,6 +388,7 @@ async function preview(file: LibraryFile) {
 }
 
 function toggle(file: LibraryFile) {
+  if (file.resolved && scope.previewDocument?.(file.resolved, bot.file)) return;
   opened.value = opened.value === file.key ? undefined : file.key;
   if (opened.value && !previews[file.key]) void preview(file);
 }
@@ -404,7 +410,8 @@ async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {
-    if (command === "copyName") await copyDialogFileName(target);
+    if (command === "preview") scope.previewDocument?.(target, bot.file);
+    else if (command === "copyName") await copyDialogFileName(target);
     else if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {

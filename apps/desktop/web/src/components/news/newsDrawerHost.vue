@@ -162,26 +162,39 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+// News 模块还没加载（抽屉没打开过、也不在 /news）时，由宿主启动后与每 30 分钟静默同步一次云端并读最新一期，
+// 新早晚报出来后触发柄亮起提示点；模块加载后改由 @coda/news 自己定时同步。
+const unreadProbeIntervalMs = 30 * 60_000;
+const newsHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
+
+async function probeUnread() {
+  if (drawerMounted.value || onNews.value) return;
+  try {
+    await fetch("/api/news/refresh", {
+      method: "POST",
+      headers: { ...newsHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "cloud" }),
+    });
+    const res = await fetch("/api/news/editions/latest", { headers: newsHeaders });
+    const payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null = res.ok ? await res.json() : null;
+    if (drawerMounted.value || onNews.value) return;
+    const edition = payload?.data?.edition;
+    if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
+      newsHasUnread.value = edition.readCount < edition.itemCount;
+    }
+  } catch {
+    // 提示点只是辅助，探测失败保持原状。
+  }
+}
+
 let unreadProbeTimer: ReturnType<typeof setTimeout> | undefined;
+let unreadProbeInterval: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   window.addEventListener("resize", onViewportResize);
   window.addEventListener("keydown", onKeydown);
-  if (!isRemoteConnection && !drawerMounted.value && !onNews.value) {
-    unreadProbeTimer = setTimeout(() => {
-      if (drawerMounted.value || onNews.value) return;
-      void fetch("/api/news/editions/latest", {
-        headers: { "x-coda-desktop": "1", "x-coda-workspace": "1" },
-      })
-        .then(res => (res.ok ? res.json() : null))
-        .then((payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null) => {
-          if (drawerMounted.value || onNews.value) return;
-          const edition = payload?.data?.edition;
-          if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
-            newsHasUnread.value = edition.readCount < edition.itemCount;
-          }
-        })
-        .catch(() => {});
-    }, 1800);
+  if (!isRemoteConnection) {
+    unreadProbeTimer = setTimeout(() => void probeUnread(), 1800);
+    unreadProbeInterval = setInterval(() => void probeUnread(), unreadProbeIntervalMs);
   }
 });
 
@@ -190,6 +203,10 @@ onBeforeUnmount(() => {
   if (unreadProbeTimer) {
     clearTimeout(unreadProbeTimer);
     unreadProbeTimer = undefined;
+  }
+  if (unreadProbeInterval) {
+    clearInterval(unreadProbeInterval);
+    unreadProbeInterval = undefined;
   }
   window.removeEventListener("resize", onViewportResize);
   window.removeEventListener("keydown", onKeydown);

@@ -42,6 +42,7 @@ create table if not exists sessionDigests (
   dirtySince text,
   consolidatedAt text,
   exportedIds text,
+  archiveStale integer not null default 0,
   embedding blob,
   embeddingModel text
 );
@@ -237,6 +238,9 @@ pub(super) fn openIn(dataRoot: &Path, dirName: &str) -> MemoryResult<Opened> {
     if !digestColumns.iter().any(|column| column == "exportedIds") {
         tx.execute_batch("alter table sessionDigests add column exportedIds text")?;
     }
+    if !digestColumns.iter().any(|column| column == "archiveStale") {
+        tx.execute_batch("alter table sessionDigests add column archiveStale integer not null default 0")?;
+    }
     if !hadIndex {
         tx.execute(
             "insert into memoriesFts(memoriesFts) values ('rebuild')",
@@ -278,6 +282,8 @@ pub struct SessionDigest {
     pub botName: String,
     pub l0Abstract: String,
     pub fileSha256: String,
+    #[serde(skip)]
+    pub(super) archiveStale: bool,
     pub dirtySince: Option<String>,
     pub consolidatedAt: Option<String>,
 }
@@ -385,8 +391,8 @@ fn scopeToDigestKey(scope: &str) -> Option<String> {
     }
 }
 
-pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
-    let target = if let Some(botFile) = scope.strip_prefix("agent:") {
+fn scopeDigestKey(scope: &str) -> Option<&str> {
+    if let Some(botFile) = scope.strip_prefix("agent:") {
         Some(botFile)
     } else if scope.starts_with("workspace:") {
         Some(scope)
@@ -398,11 +404,26 @@ pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()
         Some("__shared__")
     } else {
         None
-    };
-    if let Some(botFile) = target {
+    }
+}
+
+pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
+    if let Some(botFile) = scopeDigestKey(scope) {
         db.execute(
             "insert into sessionDigests (botFile, dirtySince) values (?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(botFile) do update set dirtySince = coalesce(sessionDigests.dirtySince, excluded.dirtySince)",
             [botFile],
+        )?;
+    }
+    Ok(())
+}
+
+// 摘要没有逐条来源标记。撤回或更正一条事实时，同一写事务内先停用整个范围的旧摘要。
+pub(super) fn invalidateDigest(db: &Connection, scope: &str) -> MemoryResult<()> {
+    markDirtyForScope(db, scope)?;
+    if let Some(key) = scopeDigestKey(scope) {
+        db.execute(
+            "update sessionDigests set l0Abstract = '', embedding = null, embeddingModel = null, archiveStale = 1 where botFile = ?",
+            [key],
         )?;
     }
     Ok(())
@@ -441,6 +462,36 @@ fn checkBudget(
     Ok(())
 }
 
+// 正文相同与向量近似共用强化路径。纯命中不改更新时间，避免打断在途整理。
+pub(super) fn reinforce(
+    db: &Connection,
+    existing: &MemoryEntry,
+    tier: &str,
+    pinned: bool,
+    why: Option<&str>,
+) -> MemoryResult<MemoryEntry> {
+    let nextTier = if tier == "S" || existing.tier == "S" { "S" } else { "A" };
+    let nextPinned = pinned || existing.pinned;
+    let nextWhy = why.or(existing.why.as_deref());
+    if nextPinned && !existing.pinned {
+        checkBudget(db, &existing.scope, &existing.content, Some(&existing.id))?;
+    }
+    if nextTier != existing.tier || nextWhy != existing.why.as_deref() || nextPinned != existing.pinned {
+        db.execute(
+            "update memories set tier = ?, pinned = ?, why = ?, hitCount = hitCount + 1, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), lastHitAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
+            params![nextTier, nextPinned, nextWhy, existing.id],
+        )?;
+        invalidateDigest(db, &existing.scope)?;
+    } else {
+        recordHits(db, std::slice::from_ref(&existing.id))?;
+    }
+    Ok(db.query_row(
+        &format!("select {columns} from memories m where id = ?"),
+        [&existing.id],
+        entry,
+    )?)
+}
+
 pub(super) fn addWithMeta(
     db: &Connection,
     scope: &str,
@@ -472,25 +523,7 @@ pub(super) fn addWithMeta(
             )
             .optional()?
     {
-        let nextTier = if effectiveTier == "S" || existing.tier == "S" {
-            "S"
-        } else {
-            "A"
-        };
-        let nextPinned = pinned || existing.pinned;
-        if nextPinned && !existing.pinned {
-            checkBudget(db, scope, trimmed, Some(&existing.id))?;
-        }
-        db.execute(
-            "update memories set tier = ?, pinned = ?, why = coalesce(?, why), hitCount = hitCount + 1, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), lastHitAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
-            params![nextTier, nextPinned, meta.why, existing.id],
-        )?;
-        markDirtyForScope(db, scope)?;
-        return Ok(db.query_row(
-            &format!("select {columns} from memories m where id = ?"),
-            [existing.id],
-            entry,
-        )?);
+        return reinforce(db, &existing, effectiveTier, pinned, meta.why);
     }
     if pinned {
         checkBudget(db, scope, trimmed, except)?;
@@ -548,7 +581,7 @@ pub(super) fn updateWithMeta(
         "update memories set invalidAt = ?, invalidReason = '更新', supersededBy = ? where id = ?",
         params![new.createdAt, new.id, id],
     )?;
-    markDirtyForScope(db, &old.scope)?;
+    invalidateDigest(db, &old.scope)?;
     Ok(db.query_row(
         &format!("select {columns} from memories m where id = ?"),
         [new.id],
@@ -567,7 +600,7 @@ pub(super) fn invalidate(
         "update memories set invalidAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), invalidReason = ? where id = ?",
         params![reason, id],
     )?;
-    markDirtyForScope(db, &old.scope)?;
+    invalidateDigest(db, &old.scope)?;
     Ok(())
 }
 

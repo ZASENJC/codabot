@@ -1,6 +1,6 @@
 # Coda 通用原生文档引擎（`codaDocs`）立项与架构总纲
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：依赖边界改为「纯 Rust + 许可白名单依赖 + 接口隔离」；测试、样本与基准放仓库外；分期按「读 → 看 → 改 → 生成」重排为 D0a–D5；v1 只交付桌面三端，移动端后续适配），尚未开始实施。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
+> 状态（2026-12-12）：D0a（读取修复）、D0b（画布内置 `fileNode` 与文档拖放）、D0c（`coda-core` 流式原子写入、`container`/`ooxml`/`sandbox`/`session`、`/api/docs/*` 会话骨架与 `@coda/doc-editors` 底座）、**D1（文字与 2D 渲染底座、原生 PDF 查看、Science OCR 零外部 CLI 栅格化、`ext-pdf` 与全仓 PDF 预览）**、**D2（原生 Word 引擎 `codaDocs::word`、Science 文稿引擎下沉、`/api/docs/{create,export}`、Agent `documents` 读写与修订工具、`@coda/doc-editors/word`、`ext-word` 与协作空间 `.docx` 导入导出）**、**D3（原生 Excel 紧凑网格、100 个 P0 函数自研增量公式引擎、按行局部写回、`EXVP` 视口二进制帧、`@coda/doc-editors/{excel,viewer/excel}` HiDPI Canvas 编辑器与只读预览、`ext-excel` 与协作空间调研 `.xlsx` 导入导出）**、**D4（原生 PDF 增量编辑、10 类批注外观流、AcroForm 填表与拍平、页面组织与跨文件提取/合并/拆分、数字签名与 DocMDP 检测、基于 `krilla 0.8.2` 的 Markdown/Word/Excel/协作空间原生 PDF 生成、`@coda/doc-editors/pdf` 编辑器套件、`ext-pdf` 升级与 Agent PDF 工具）** 与 **D5（原生 PPT 引擎 `codaDocs::ppt`、四级继承、187 种 ECMA-376 数据驱动预设几何、SmartArt `drawingN.xml` 与复杂对象保留、局部写回、2D 光栅化与 `krilla` PDF 导出、4 主题 × 8 版式模板化生成与溢出续页拆分、`@coda/doc-editors/{ppt,viewer/ppt}` 编辑器/只读查看器/全屏激光笔放映、`ext-ppt` 与全仓集成）** 均已实现（待三端实机 GUI 验收）。本文档为系列总纲，配套 5 份子设计文档：[`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)（D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，以及随 D1 建立的文字与渲染底座）、[`codaDocsPdfDesign.md`](./codaDocsPdfDesign.md)（D1 PDF 查看、D4 PDF 编辑与生成）、[`codaDocsWordDesign.md`](./codaDocsWordDesign.md)（D2 Word）、[`codaDocsExcelDesign.md`](./codaDocsExcelDesign.md)（D3 Excel）、[`codaDocsPptDesign.md`](./codaDocsPptDesign.md)（D5 PPT）。
 > 权威边界：全仓硬性红线服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 跨语言契约、锁与原生工具规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；产品系列归属与独立 App 构建档边界服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 现状缺口（2026-12-11 对照源码核实）
 
-1. **读取链路断层（线上缺陷）**：附件提示词（[`desktop/inputs.rs`](../crates/codaRuntime/src/desktop/inputs.rs)）告诉模型「Office、OpenDocument、RTF、EPUB、CSV 与 PDF 会解析成 Markdown」，但原生文件工具 `files.read`（[`files/mod.rs`](../crates/codaRuntime/src/files/mod.rs)）只识别图片，其余一律按 UTF-8 宽松解码分页，模型读聊天附件里的 PDF / Office 只能拿到乱码；协作空间 `workspaceAttachmentRead`（[`codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)）对二进制附件只回元数据。现有隔离抽取 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs)（`anydoc` + 受限子进程）只接在 `/api/ai/generate` 与 Science 文稿路由。
+1. **读取链路断层（线上缺陷，D0a 已修复）**：附件提示词（[`desktop/inputs.rs`](../crates/codaRuntime/src/desktop/inputs.rs)）告诉模型「Office、OpenDocument、RTF、EPUB、CSV 与 PDF 会解析成 Markdown」，但原原生文件工具 `files.read`（[`files/mod.rs`](../crates/codaRuntime/src/files/mod.rs)）只识别图片，其余一律按 UTF-8 宽松解码分页，模型读聊天附件里的 PDF / Office 只能拿到乱码；原协作空间 `workspaceAttachmentRead`（[`codaWork/src/tools.rs`](../crates/codaWork/src/tools.rs)）对二进制附件只回元数据。原有隔离抽取 `docExtract.rs`（D0a 已迁至 [`crates/codaDocs/src/extract/`](../crates/codaDocs/src/extract/mod.rs)）此前只接在 `/api/ai/generate` 与 Science 文稿路由。
 2. **Science 重复建设且绕过隔离**：[`manuscriptFormat.rs`](../crates/codaScience/src/manuscriptFormat.rs)（4881 行）单独维护 DOCX / ODT / RTF / 修订写回；Science 的 PDF 检测、文本层与 DOI 抽取（[`ocr.rs`](../crates/codaScience/src/ocr.rs)、[`sources/openalex.rs`](../crates/codaScience/src/sources/openalex.rs)）以及 `.doc` 抽取在宿主进程内直接调用 `lopdf` / `pdf-inspector` / `anydoc`，只有 `catch_unwind`、没有内存上限——而 `docExtract.rs` 引入子进程正是为了防这些库对多层 FlateDecode 的无上限解压。
 3. **PDF 查看与栅格化跨平台不齐**：Science 阅读器用 `<iframe>` 交给 WebView 自带的 PDF 查看器（[`paperInspector.vue`](../packages/science/src/workspace/rightInspector/paperInspector.vue)），WebView2（Windows）与 WKWebView（macOS）可用，Linux WebKitGTK 没有内置查看器；OCR 用的页面栅格化依赖 PATH 中的 `pdftoppm` / `mutool` 或 macOS PDFKit 辅助程序（[`ocr.rs`](../crates/codaScience/src/ocr.rs)），Windows / Linux 未装这些工具时既不能 OCR，也不能把页面给模型看。
 4. **Work 缺少文档能力**：文件面板（`packages/ext/*`）只有图片、Markdown、音视频与纯文本；画布拖放拒绝 Office / PDF 且无 `fileNode`；协作空间在线文档不支持 Word / PDF 导入导出，调研表只有 `.csv`。
@@ -121,16 +121,16 @@ flowchart TB
 | OLE2 / CFBF | `cfb`（MIT） | 已在依赖树 | `container::Cfbf` |
 | XML 流式扫描 | `quick-xml`（MIT） | 已在依赖树 | — |
 | 文本抽取（D0a 起，长期兜底） | `anydoc`（MIT），经抽取子进程调用 | 已在依赖树 | `extract::Extractor` |
-| PDF 解析与渲染（含 JPEG 2000、JBIG2、CCITT） | `hayro` 及其 JPEG 2000 / JBIG2 解码 crate（MIT / Apache-2.0；README 自称实验阶段） | D1 前 spike | `pdf::PdfBackend` |
-| PDF 增量写回 | 优先 `lopdf`（MIT，自带 `IncrementalDocument`）；整文档加载开销不可接受时用自研追加写出器 | 已在依赖树；D4 前 spike | `pdf::incremental` |
-| PDF 生成与字体子集化 | `krilla`（MIT / Apache-2.0） | D4 前 spike | `pdf::writer` |
-| 2D 光栅化 | `vello_cpu`（MIT / Apache-2.0，SIMD + 可选多线程，API 未稳定）；备选 `tiny-skia`（BSD-3-Clause） | D1 前 spike | `render::Rasterizer` |
-| 字体解析与字形整形 | `skrifa`（MIT / Apache-2.0）+ `harfrust`（MIT，HarfBuzz 官方 Rust 移植） | D1 前 spike | `text::Shaper` |
-| 系统字体发现 | 评估 `fontdb`（MIT，纯 Rust 目录扫描）；不满足时自研扫描 | D1 前 spike | `text::FontProvider` |
-| 断行与双向文本 | `unicode-linebreak`（Apache-2.0，新增）、`unicode-bidi`（已在依赖树） | — | `text::layout` |
-| 公式计算 | 先评估 `IronCalc`（MIT / Apache-2.0，自带 xlsx 读写）；不合适再自研 | D3 前 spike | `formula::FormulaBackend` |
-| 旧表格格式只读（xls / xlsb / ods） | `calamine`（MIT） | D3 前 spike | `excel::legacyReader` |
-| 新建 xlsx | `rust_xlsxwriter`（MIT / Apache-2.0） | D3 前 spike | `excel::xlsxWriter` |
+| PDF 解析与渲染（含 JPEG 2000、JBIG2、CCITT） | `hayro 0.10`（`hayro` / `hayro-interpret` / `hayro-syntax` / `hayro-cmap`，MIT / Apache-2.0，纯 Rust 零 C 依赖） | D1 已落地 | `pdf::PdfBackend` |
+| PDF 增量写回与整份重写 | `lopdf 0.45`（MIT，`IncrementalDocument` + `TailCaptureWriter` + `LoadOptions::with_password`）+ `ScopedFiles::appendWithCas` | D4 已落地 | `pdf::incremental` / `pdf::rewrite` |
+| PDF 生成与字体子集化 | `krilla 0.8.2`（MIT / Apache-2.0，`raster-images`，纯 Rust 零 C 依赖）+ `codaDocs::text` 排版 | D4 已落地 | `pdf::writer` |
+| 2D 光栅化 | `vello_cpu 0.4` + `kurbo 0.13`（MIT / Apache-2.0，纯 Rust 零 C 依赖） | D1 已落地 | `render::Rasterizer` |
+| 字体解析与字形整形 | `skrifa`（MIT / Apache-2.0）+ `harfrust`（MIT，HarfBuzz 官方 Rust 移植） | D1 已落地 | `text::Shaper` |
+| 系统字体发现 | `fontdb`（MIT，仅启 `std`/`fs`，不链 fontconfig）+ 跨平台目录扫描与别名/CJK 回退表 | D1 已落地 | `text::FontProvider` |
+| 断行与双向文本 | `unicode-linebreak`（Apache-2.0）、`unicode-bidi` + 自研 CJK 避头尾与标点挤压 | D1 已落地 | `text::layout` |
+| 公式计算 | D3 前 spike 排除 `ironcalc_base 0.9.1`（全表全量重算、缺少中文格式与未支持缓存保护）；自研依赖图 + 100 个 P0 函数增量公式引擎 | D3 已落地 | `formula::FormulaBackend` |
+| 旧表格格式只读（xls / xlsb / ods） | `calamine 0.40`（MIT，纯 Rust 零 C 依赖） | D3 已落地 | `excel::legacyReader` |
+| 新建 xlsx | `rust_xlsxwriter 0.105`（MIT / Apache-2.0，`constant_memory` 纯 Rust 零 C 依赖） | D3 已落地 | `excel::xlsxWriter` |
 | 图片解码与 Tile 编码（PNG / JPEG） | `image`（只启纯 Rust 编解码） | 已在依赖树 | — |
 | **自研** | OOXML 字节区间局部写回与跨块结构检查、会话与操作日志、`/api/docs/*` 协议、隔离执行与安全写回、DocIR / 表格网格 / SlideIR、编辑器、PDF 文本层 / 批注外观流 / 表单写回、PPT 继承与模板生成、Agent 工具 | — | — |
 
@@ -212,6 +212,16 @@ packages/docEditors/
 | **Coda Harness（`/harness`）** | 经 `files.read` 与只读文档工具读取工程内的 Word / Excel / PDF 需求与规格文档 | D0a |
 
 ---
+
+### 5.1 在 Bot 预览中提问
+
+在桌面 Bot 当前单聊打开文档，提问区默认使用当前全文。有明确引用时只使用列出的资料。可选中 Word 或 PDF 正文，或定位到 PDF 页、幻灯片、Excel / CSV 单元格，再点「引用」。也可以点「引用全文」。每次最多五处。点「继续选文档」后在同一单聊打开另一份文件，原问题和已选引用保留。只切换文件、页或单元格不会自动加入新资料。
+
+每处引用单独携带原文件路径、编号和定位信息。摘录超过 1200 个 UTF-16 码元时标明节选。点击编号可重开原文件并定位到页、Word 起始块或单元格，移除用独立的关闭按钮。Word 返回原块时按原索引分批加载并核对块 ID，表格按工作表 ID 和行列定位。定位只指示原位置，内容可能随版本变化。对话草稿以文本显示编号和路径，回到原文的按钮位于预览中的引用列表。
+
+「加入对话」或回车把问题、文件路径和引用追加到原会话草稿，保留已有文字与附件。Shift+回车换行。加入草稿后，按住回车产生的重复按键不会触发发送。快捷问题只填入提问区。用户可检查内容后自行发送，发送前不调用模型。默认提示词要求只读核对和标注出处。仅选一处符合条件的 Word 正文时可显式选择[原生修订请求](./codaDocsWordDesign.md#6-全仓集成)。实际访问仍走现有文档工具及授权。输入框锁定或正在编辑历史消息时拒绝追加，保留问题和引用。群聊、其他卡片的资料库只提供预览。
+
+Bot 分区宽度达到 1440 像素时可在抽屉与并排阅读间切换，普通提问加入对话后保留查看器。更窄时或加入修订请求后收起预览并卸载查看器。点「返回文档提问」可回到提问区。上一次加入草稿的引用仅用于回看，点「沿用引用」才用于下一次提问。关闭预览或切换会话清空临时问题和引用，无持久化引用历史。
 
 ## 6. Agent 原生文档工具组
 

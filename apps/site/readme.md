@@ -2,6 +2,8 @@
 
 `https://codabot.app` 的官网。页面是静态资源（Bun 打包，没有运行时依赖），部署为 Cloudflare Worker：Worker 处理首页语言分流与下载相关的两个路径，其余请求直接由 Assets 返回。视觉依据是 [设计规范](../../docs/designSystem.md) §11.9。
 
+网页入口暂未开放。中英文页面区分 Coda Cloud 的云端单会话和接力访问在线电脑的本机工程。
+
 ```sh
 bun run dev        # 构建后用 wrangler 在 http://127.0.0.1:5191 预览，响应头与线上一致；R2 直接读线上桶（需要 wrangler 登录）
 bun run build      # 输出到 dist/

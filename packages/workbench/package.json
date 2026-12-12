@@ -20,6 +20,7 @@
   "dependencies": {
     "@coda/asr": "workspace:*",
     "@coda/contracts": "workspace:*",
+    "@coda/doc-editors": "workspace:*",
     "@coda/ext-scaffold": "workspace:*",
     "@coda/i18n": "workspace:*",
     "@coda/model-icons": "workspace:*",

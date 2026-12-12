@@ -32,10 +32,13 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 只给管理后台「使用统计」页用：管理端服务端带 `Authorization: Bearer <STATS_SECRET>` 来取。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；完整结果按 `days` 与北京时间自然日在本机房缓存 30 秒，历史聚合部分缓存 5 分钟；跨机房缓存未命中时优先经 D1 读副本会话（`withSession("first-unconstrained")`）复用 `statsSnapshots` 表里的每小时预汇总快照并仅查覆盖索引实时在线，快照缺失或过期时回源重算并异步回写。
 
 - 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与管理后台调用方配置的共享密钥相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
-- 口径：按北京时间切日，会话计入最后一次上报那天；“当前在线”是最近 2 分钟有上报的匿名 ID 数；匿名 ID 首个活跃日为新用户日，次日或第 7 天再出现计为留存（只统计已完整过去的日子）；画布与节点类型取每个匿名 ID 最近一次带画布的上报。
-- 索引与预汇总：`m002IndexesAndSnapshots.sql` 移除未使用的 `sessionsFirstReceivedAt` 索引，将 `sessionsAnonymousId (anonymousId, firstReceivedAt, lastReceivedAt)` 与 `sessionsLastReceivedAt (lastReceivedAt, anonymousId)` 升级为覆盖索引、新增带画布部分索引 `sessionsCanvasLastReceived`，并由每小时定时任务（`0 * * * *`）刷新 7/30/90 天 `statsSnapshots` 预汇总快照。
+- 新版客户端按北京时间每天换会话，跨日结算和旧任务回填携带 `settled: true`，沿用发起时会话的最后一份画布快照，停止计入在线。日期默认按服务端首次收到该会话的时间归属。结算时若首次收件已跨午夜，仅允许按前一北京自然日的客户端起始时间纠正一次。首次收件延迟超过一个自然日仍可能偏移，旧客户端缺失的跨日明细无法还原。
+- 日活、留存、分布、功能和画布只统计有交互采样或任务发起的会话。同日多窗口按匿名 ID 去重，首次活跃日为新用户日，次日或第 7 天再次活跃计为留存（只统计已完整过去的日子）。画布取每个匿名 ID 最近活跃日中带画布的最新快照，无画布时继续往前查。纯心跳只计入最近 2 分钟的在线数据。
+- 先应用 `m003ActiveSessions.sql`，再更新收集端，最后发布客户端。迁移新增可空的结算归属时间 `settledSessionAt` 和活跃时间索引，保留旧记录与旧版写入兼容性。新 Worker 需要此列，未迁移的 D1 应继续使用旧 Worker。`stats.ts` 的 `summaryVersion` 同时区分两层缓存键和 D1 快照内容，旧版快照在首次查询或下次每小时刷新时重算。回退汇总口径时也要更换该版本，保留原始会话数据。
 
 ## 去重与存储
+
+v3 兼容旧客户端。新版上报额外提供可选 `harnessAgent`，服务端存为 `agent.harness`。只统计 Coda、Work 与 Harness 的内置对话，外部内核未接入。终态增加 `paused` 与 `blocked`，缺失时按零处理。收到取消结束帧时，即便前一帧显示目标暂停，也计取消。仅转交、断流或目标未确认结果的请求只计开始。
 
 客户端在一个会话内每次都发**累计值**并递增 `sequence`。`sessions` 表每个 `sessionId` 一行，只有 `sequence` 更大且 `anonymousId` 一致的上报才会覆盖，所以按会话直接求和就是准确总数，不需要取差值。
 
@@ -53,17 +56,11 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ```sql
 -- 最近 30 天每日活跃用户、会话数与人均活跃分钟（按北京时间）
-SELECT date(lastReceivedAt / 1000, 'unixepoch', '+8 hours') AS day,
+SELECT date(coalesce(settledSessionAt, firstReceivedAt) / 1000, 'unixepoch', '+8 hours') AS day,
        count(DISTINCT anonymousId) AS users, count(*) AS sessions,
        round(sum(activeDurationSeconds) / 60.0 / count(DISTINCT anonymousId), 1) AS activeMinutesPerUser
-FROM sessions WHERE lastReceivedAt > (strftime('%s', 'now') - 30 * 86400) * 1000
+FROM sessions WHERE coalesce(settledSessionAt, firstReceivedAt) >= unixepoch('now', '+8 hours', 'start of day', '-29 days', '-8 hours') * 1000
+  AND (activitySamples > 0 OR json_extract(agent, '$.coda.started') > 0
+       OR json_extract(agent, '$.work.started') > 0 OR json_extract(agent, '$.harness.started') > 0)
 GROUP BY day ORDER BY day;
-
--- 客户端与版本分布
-SELECT client, appVersion, count(DISTINCT anonymousId) AS users FROM sessions GROUP BY client, appVersion ORDER BY users DESC;
-
--- Coda 与 Work 的 Agent 成功率
-SELECT sum(json_extract(agent, '$.coda.started')) AS codaStarted, sum(json_extract(agent, '$.coda.success')) AS codaSuccess,
-       sum(json_extract(agent, '$.work.started')) AS workStarted, sum(json_extract(agent, '$.work.success')) AS workSuccess
-FROM sessions;
 ```

@@ -1,6 +1,6 @@
 # Coda 原生 PDF 查看、编辑与生成（D1 / D4：`codaDocs::pdf`）设计
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：解析与渲染改用白名单 crate `hayro` 并隔离在 `PdfBackend` 之后，增量写回优先 `lopdf`，生成改用 `krilla`；拆为 D1 查看与 D4 编辑生成两期；明确不做脱敏；样本回归移出仓库；移动端后续适配），尚未开始实施。D1 前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c，并在 D1 建立该文 §8 的文字与渲染底座；D4 前置 D1。
+> 状态（2026-12-12）：**D1 原生 PDF 查看与 D4 原生 PDF 编辑/生成均已实施**（D1：基于纯 Rust `hayro 0.10` + `vello_cpu 0.4` + `harfrust`/`skrifa`/`fontdb` 文字渲染底座，`PdfBackend`/`HayroPdfBackend`、Tile 与 0.5× 预渲染、多列文本层与正则检索、大纲/批注/AcroForm/安全链接过滤、扫描页判定、Science 零外部 CLI OCR 栅格化与 `paperInspector.vue` 替换 `<iframe>`；D4：基于 `lopdf 0.45` `IncrementalDocument` + `ScopedFiles::appendWithCas` 单遍 CAS 增量保存、`krilla 0.8.2` 纯 Rust 零 C 字体子集化生成、10 类标准批注 `/AP /N` 外观流、AcroForm 填写与拍平、页面旋转/重排/默认整份重写删除/跨文件提取合并拆分、数字签名与 DocMDP 检测保护、加密 PDF 增量重加密与未加密另存、`@coda/doc-editors/pdf` 原生编辑器、`ext-pdf` 升级、Word/Excel/协作空间导出 PDF 与 Agent `docEdit`/`docCreate` PDF 能力；待三端实机 GUI 验收）。D1 前置 [`codaDocsCoreDesign.md`](./codaDocsCoreDesign.md) 的 D0c，D4 前置 D1。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；会话、写回、隔离与 Tile 协议服从 [`docs/codaDocsCoreDesign.md`](./codaDocsCoreDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
@@ -116,7 +116,7 @@ flowchart LR
 
 | `op` | 参数 | 写回方式 |
 | --- | --- | --- |
-| `pdf.annotAdd` | `page`、`kind`（`highlight` / `underline` / `strikeout` / `ink` / `freeText` / `rect` / `ellipse` / `line` / `stamp` / `note`）、`quads` / `points` / `rect`、`color`、`opacity`、`content`、`imageAsset?` | 增量 + 外观流 |
+| `pdf.annotAdd` | `page`、`kind`（`highlight` / `underline` / `strikeout` / `ink` / `freeText` / `rect` / `ellipse` / `line` / `stamp` / `note`）、`quads` / `points` / `rect`、`color`、`opacity`、`content`、`imageBase64?`（PNG/JPEG，≤ 16 MiB，拒绝 SVG/HTML） | 增量 + 外观流 |
 | `pdf.annotUpdate` / `pdf.annotDelete` | `page`、`annotId`、`patch?` | 增量 |
 | `pdf.formFill` | `fields: [{ fieldId, value }]`、`flatten?` | 增量（`flatten` 时把外观流画进页面内容并移除控件） |
 | `pdf.pageRotate` | `pages`、`deltaDegrees`（90 / 180 / 270） | 增量 |
@@ -164,7 +164,13 @@ flowchart LR
 样本与驱动放在维护者受控环境（总纲 §10），不进仓库：
 - **覆盖**：中文电子合同与公章图、未嵌入 CID 字体的电子发票、双栏论文与公式、财报（复杂表格与图表）、AcroForm 表单、灰度与黑白扫描件（CCITT / JBIG2 / JPEG 2000）、多次增量修改的文件、xref 损坏文件、RC4 / AES 加密件、含签名与 DocMDP 的文件；
 - **指标**：解析崩溃率 0%（畸形文件只返回结构化错误，不 panic、不越过内存上限）；文本抽取完整率 ≥ 98%；电子版核心样本与参考渲染的 SSIM ≥ 0.98；增量保存后在常见阅读器中打开无警告、外观一致、原内容无偏移；
-- spike 结论（`hayro` / `lopdf` / `krilla` 的通过率、时延、体积增量）写回本节。
+- **D1 选型验证结论（已落地 `codaDocs` `render` + `pdf` feature）**：
+  - 渲染与解析后端正式采用纯 Rust 零 C 链组合：`hayro 0.10`（含 `hayro-interpret 0.10` / `hayro-syntax 0.10` / `hayro-cmap 0.1`，MIT / Apache-2.0）+ `vello_cpu 0.4`（与 `hayro 0.10` 精确对齐，避免重复依赖）+ `kurbo 0.13` + `harfrust 0.16` + `skrifa 0.50` + `fontdb 0.24`（仅 `std`/`fs`，禁 fontconfig）+ `unicode-linebreak 0.1.5` + `unicode-bidi 0.3` + `image 0.25`（仅 `png`/`jpeg`）；经 `cargo tree -e normal,build -i cc -i pkg-config` 复核无新增 C/C++ 构建路径。
+  - 原生 PDF 查看已支持密码解密与 `403 ENCRYPTED`、未嵌入 CJK CID 字体别名与集合回退、0.5× 预渲染与 512×512 仿射 Tile 裁剪、500k 操作符上限、0..1 归一化多列文本层、正则/子串检索、大纲/页码标签/只读批注与 AcroForm、安全链接过滤与扫描页探测；Science OCR 栅格化已全面迁入 `codaDocs::extract::rasterizePdfPages`，彻底移除 `pdftoppm`/`mutool`/`swift`/`magick` 外部 CLI 依赖。
+  - **D4 选型与仓外回归验证结论（已落地 `codaDocs` `pdf` feature 与 `@coda/doc-editors/pdf`）**：
+    - PDF 生成采用 `krilla 0.8.2`（`default-features = false, features = ["raster-images"]`，MIT / Apache-2.0，纯 Rust 零 C 依赖，经 `cargo tree --locked -p coda-docs --no-default-features --features pdf -e normal,build` 核对零新增 C/C++ 构建路径），排版复用 `codaDocs::text`（中英混排自动优先采非 ASCII 字符以避免拉丁字体缺失中文字形）。
+    - PDF 增量写回采用 `lopdf 0.45.0` `IncrementalDocument` + `TailCaptureWriter`（零拷贝跳过原文件前段）+ `ScopedFiles::appendWithCas`（`WriteQueue(LockKind::Write)` 内单遍读盘 SHA-256 CAS 校验、尾段追加、`sync_all` 及失败截断回滚），加密 PDF 通过 `LoadOptions::with_password` 解包 `/ObjStm` 并沿用原 `EncryptionState` 重加密新增对象。
+    - 仓外 release 回归与基准实测通过：Markdown → PDF（含中英混排标题、避头尾、表格、代码块与 `/Outlines`，约 42 KB / 108.5 ms）、Word DocIR → PDF（约 16.8 KB）、10 列宽表 Excel → PDF（自动横版与列带分页，约 18.4 KB）均在 `HayroPdfBackend` 完整回读中英文文本；10 类批注 + 更新/删除 + 旋转 + 中文水印 + 大纲 + 元数据增量追加后原文件前段字节一字不改；50 MiB PDF 单次增量 `appendWithCas` 实测 24.4 ms（尾段 934 字节，远优于总纲 100 ms 预算）；AcroForm 填表/只读与签名字段拒改/DocMDP `P=2` 守卫（`409 LOSSY_ROUNDTRIP_BLOCKED`）/表单全拍平、删除页默认 Full Rewrite 物理清除被删流、跨文件提取/拆分/合并及 RC4-128 加密 PDF（含 `/ObjStm`）增量保存与未加密另存均验证通过。三端实机 GUI 验收待后续执行。
 
 ### 6.2 PDF 专项指标（桌面，补充总纲 §7.3）
 

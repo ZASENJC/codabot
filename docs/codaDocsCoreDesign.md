@@ -1,6 +1,6 @@
 # Coda 通用文档引擎底座设计（D0a–D0c 与文字渲染底座）
 
-> 状态（2026-12-11）：立项设计定稿（同日审核修订：依赖改为白名单 crate + 内部接口隔离，测试移出仓库，D0 拆为 D0a 读取修复、D0b 画布 `fileNode` 基础版、D0c 会话与写回骨架，文字与渲染底座改随 D1 建立，移动端后续适配），尚未开始实施。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责 `crates/codaDocs` 的公共底座、全仓读取修复、`/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
+> 状态（2026-12-12）：D0a（读取修复）、D0b（画布 `fileNode` 基础版）、D0c（会话与写回骨架）以及随 D1–D3 建立的 `text`/`render` 底座、`/api/docs/*` 全部 11 条路由（含 `tile`、`search`、`create`、`export` 与 `EXVP` 二进制视口帧）与 `@coda/doc-editors` 的 `core`/`viewer`/`word`/`excel` 子入口均已实现（待三端实机 GUI 验收）。本文档隶属 [`docs/codaDocsDesign.md`](./codaDocsDesign.md) 系列，负责 `crates/codaDocs` 的公共底座、全仓读取修复、`/api/docs/*` 会话协议与共享前端包 `packages/docEditors`（`@coda/doc-editors`）基础框架。
 > 权威边界：全局架构、依赖与许可、分期与性能预算服从 [`docs/codaDocsDesign.md`](./codaDocsDesign.md)；全仓规范服从 [`AGENTS.md`](../AGENTS.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。
 
 ---
@@ -90,7 +90,7 @@ crates/codaDocs/
 
 ### 3.1 `container`：ZIP 安全读取与原样拷贝写回
 
-**读取与安全预检**（继承并强化 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 的上限）：
+**读取与安全预检**（继承并强化 [`crates/codaDocs/src/extract/worker.rs`](../crates/codaDocs/src/extract/worker.rs) 的上限）：
 - 打开时只读尾部窗口解析 EOCD / ZIP64 定位器，中央目录条目按 OPC 规范化名称（ASCII 不区分大小写、统一 `/`、去掉开头的 `/`）建索引；
 - 拒绝：条目数 > 10,000；单条目声明或实际解压 > 64 MiB、合计 > 256 MiB（解压时用 `Read::take(limit + 1)` 二次计数）；加密位（提示「文档已加密，请先解除密码保护后重试」）；含 `..`、反斜杠穿越或 NUL 的条目名；
 - **拒绝规范化后重名的条目**：OPC 部件名不区分大小写，同名两份时查看器与写出器可能各取一份；
@@ -162,7 +162,7 @@ PDF 增量保存走现有 `WriteMode::Append`（CAS 同样适用于追加），�
 
 ## 4. D0a 读取修复（先行交付）
 
-1. **新建 `crates/codaDocs`（只开 `read`）**：把 [`docExtract.rs`](../crates/codaRuntime/src/docExtract.rs) 迁入 `extract/`，上限与语义不变（100 MB 输入、单文件 4 MiB 与累计 8 MiB 输出、ZIP 上限、30 秒、并发 2、512 MiB、退出码 74、非桌面平台返回「当前平台不支持原生二进制文档解析」）；`apps/desktop/shell/src/main.rs` 的子进程入口改调 `coda_docs::extract`；`/api/ai/generate` 与 Science 文稿路由改调新位置。
+1. **新建 `crates/codaDocs`（只开 `read`）**：把原 `crates/codaRuntime/src/docExtract.rs` 迁入 [`crates/codaDocs/src/extract/`](../crates/codaDocs/src/extract/mod.rs)，上限与语义不变（100 MB 输入、单文件 4 MiB 与累计 8 MiB 输出、ZIP 上限与路径穿越拦截、30 秒、并发 2、512 MiB、退出码 74、非桌面平台返回「当前平台不支持原生二进制文档解析」）；`apps/desktop/shell/src/main.rs` 的子进程入口改调 `coda_docs::extract`；`/api/ai/generate` 与 Science 文稿路由改调新位置。
 2. **`files.read`**（[`files/mod.rs`](../crates/codaRuntime/src/files/mod.rs)、[`builtinTools/files.rs`](../crates/codaRuntime/src/builtinTools/files.rs)）：
    - `execute` 是在 `spawn_blocking` 里调用的同步函数，抽取要等子进程；因此在 `builtinTools/files.rs` 进入 `spawn_blocking` 之前按扩展名与魔数识别文档格式，命中则异步抽取，再交给现有 `output::page` 按行分页；
    - 输出保留 `anydoc` 给出的页 / Sheet / 幻灯片分隔，缺失的结构标记从 D1 起由各格式后端补齐；

@@ -7,10 +7,12 @@ license.workspace = true
 
 [features]
 default = ["bot", "work", "harness", "science", "news", "remoteDesktop"]
-bot = []
-work = ["dep:coda-work"]
+bot = ["docsSession", "docsPpt", "coda-docs/full"]
+work = ["dep:coda-work", "docsSession", "docsPpt", "coda-docs/full"]
 harness = ["dep:coda-harness", "coda-core/harnessSsh"]
-science = ["dep:coda-science"]
+science = ["dep:coda-science", "docsSession", "coda-docs/pdf", "coda-docs/word"]
+docsSession = ["coda-docs/session", "coda-docs/word", "coda-docs/excel"]
+docsPpt = ["coda-docs/ppt"]
 remoteDesktop = ["coda-core/remoteDesktop"]
 news = ["dep:coda-news"]
 
@@ -28,6 +30,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 iana-time-zone = "0.1"
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "lanTls", "offlineProviders", "storage"] }
+coda-docs = { path = "../codaDocs", default-features = false, features = ["read"] }
 coda-harness = { path = "../codaHarness", optional = true }
 coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
@@ -80,9 +83,8 @@ oxc = { version = "0.160", default-features = false, features = ["ast_visit", "c
 semver = "1"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
-# 二进制文档参考文字抽取（与旧 Bun 版 @firecrawl/anydoc 同源，纯 Rust、无 C 依赖，仅桌面子进程使用）。
-anydoc = "0.2.5"
 coda-core = { path = "../codaCore", features = ["supervisor"] }
+coda-docs = { path = "../codaDocs", features = ["desktopWorker"] }
 rmcp = { version = "3.12", default-features = false, features = ["transport-io"] }
 tokio = { version = "1", features = ["io-std", "signal"] }
 

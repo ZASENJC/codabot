@@ -154,6 +154,7 @@
 
           <docEditorView
             v-else-if="activeSection === 'docs'"
+            :key="JSON.stringify([activeWorkspace.workspaceId, activeDocId])"
             ref="docEditorRef"
             :workspaceId="activeWorkspace.workspaceId"
             :workspaceMode="activeWorkspace.mode"
@@ -169,8 +170,7 @@
             @deleted="onDocDeleted"
             @openTodo="openTodo"
             @openDoc="openDoc"
-            @createFirstDoc="openCreateDocModal(spaces[0]?.id || 'sp-general')"
-            @dirtyChange="docDirty = $event">
+            @createFirstDoc="openCreateDocModal(spaces[0]?.id || 'sp-general')">
             <template v-if="showExpandSidebarBtn" #headerLeading>
               <button
                 type="button"
@@ -376,7 +376,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import {
   IconArrowLeft,
   IconChevronDown,
@@ -423,7 +423,6 @@ const {
   pendingWorkspaceId,
   registerCollabLeaveGuard,
   staysInBackground,
-  confirmDialog,
   toast,
   components: { actionButton, dropdownItem, dropdownMenu, userMenu },
 } = useHost();
@@ -446,7 +445,6 @@ const focusRunbookId = ref<string | undefined>();
 const focusTodoId = ref<string | undefined>();
 
 const docEditorRef = ref<InstanceType<typeof docEditorView>>();
-const docDirty = ref(false);
 
 const sidebarCollapsed = ref(false);
 const mobileNavOpen = ref(false);
@@ -605,13 +603,9 @@ const routeWorkspaceId = computed(() => {
 const openTodoCount = computed(() => todos.value.filter(t => t.status === "todo" || t.status === "doing").length);
 
 async function confirmDiscardIfDirty(): Promise<boolean> {
-  const dirty = docEditorRef.value?.hasUnsavedChanges() ?? docDirty.value;
-  if (!dirty) return true;
-  return confirmDialog.confirm(
-    "当前在线文档有未保存的改动，确定放弃修改并离开当前页面吗？",
-    "未保存的文档更改",
-    { confirmButtonText: "放弃修改并继续", cancelButtonText: "留在当前文档", type: "warning" },
-  ).then(() => true, () => false);
+  const editor = docEditorRef.value;
+  if (!editor) return true;
+  return await editor.confirmDiscardIfDirty() && !unmounted && editor === docEditorRef.value;
 }
 
 // 页面留在后台时 Coda 发来的请求等回到协作空间再处理；明确要求打开的正是当前空间时重放地址里的深链。
@@ -625,7 +619,7 @@ watch(
     if (routeWorkspaceId.value !== id) {
       void router.replace({ path: `/workspace/${encodeURIComponent(id)}`, query: route.query });
     } else if (!loading.value) {
-      applyRouteQueryDeepLink(docs.value);
+      void applyRouteQueryDeepLink(docs.value);
     }
   },
   { immediate: true },
@@ -782,6 +776,7 @@ async function loadWorkspacesAndOverview() {
         loading.value = false;
         return;
       }
+      if (docEditorRef.value?.hasUnsavedChanges()) return;
       activeWorkspace.value = null;
       spaces.value = [];
       docs.value = [];
@@ -810,11 +805,11 @@ async function loadWorkspacesAndOverview() {
     todos.value = todosRes.todos;
 
     const firstNormalDoc = docsRes.docs.find(d => d.docType !== "runbook");
-    if (!activeDocId.value || !docsRes.docs.some(d => d.id === activeDocId.value)) {
+    if (!activeDocId.value || (!docsRes.docs.some(d => d.id === activeDocId.value) && !docEditorRef.value?.hasUnsavedChanges())) {
       activeDocId.value = firstNormalDoc?.id;
     }
-    applyRouteQueryDeepLink(docsRes.docs);
     shownWorkspaceId = targetId;
+    await applyRouteQueryDeepLink(docsRes.docs);
   } catch (err) {
     if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     toast.error(formatWorkspaceError(err, "加载协作空间失败"));
@@ -823,14 +818,14 @@ async function loadWorkspacesAndOverview() {
   }
 }
 
-function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
+async function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
   const secRaw = Array.isArray(route.query.section) ? route.query.section[0] : route.query.section;
   const docRaw = Array.isArray(route.query.docId) ? route.query.docId[0] : route.query.docId;
-  if (typeof secRaw === "string" && ["todos", "docs", "opsKb", "surveys"].includes(secRaw)) {
-    activeSection.value = secRaw as CollabSection;
-  }
+  const key = route.fullPath;
+  if (loading.value && docEditorRef.value?.hasUnsavedChanges()) return;
   if (typeof docRaw === "string" && docRaw.trim()) {
     const id = docRaw.trim();
+    if (id !== activeDocId.value && (!await confirmDiscardIfDirty() || route.fullPath !== key)) return;
     const targetDoc = currentDocs.find(d => d.id === id);
     if (targetDoc?.docType === "runbook") {
       activeSection.value = "opsKb";
@@ -839,6 +834,9 @@ function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
       activeSection.value = "docs";
       activeDocId.value = id;
     }
+  } else if (typeof secRaw === "string" && ["todos", "docs", "opsKb", "surveys"].includes(secRaw)) {
+    if (secRaw !== activeSection.value && (!await confirmDiscardIfDirty() || route.fullPath !== key)) return;
+    activeSection.value = secRaw as CollabSection;
   }
 }
 
@@ -850,12 +848,20 @@ let shownDeepLink = isOnCollabRoute() ? deepLinkKey() : "";
 watch(() => [route.query.section, route.query.docId] as const, () => {
   if (unmounted || !isOnCollabRoute() || deepLinkKey() === shownDeepLink) return;
   shownDeepLink = deepLinkKey();
-  if (loading.value) return;
-  applyRouteQueryDeepLink(docs.value);
+  if (loading.value || routeWorkspaceId.value !== activeWorkspace.value?.workspaceId) return;
+  void applyRouteQueryDeepLink(docs.value);
 });
 
 watch(routeWorkspaceId, id => {
   if (unmounted || !isOnCollabRoute() || (id && id === shownWorkspaceId)) return;
+  if (id && id === activeWorkspace.value?.workspaceId) {
+    void loadWorkspacesAndOverview();
+    return;
+  }
+  activeWorkspace.value = null;
+  docs.value = [];
+  todos.value = [];
+  createDocVisible.value = false;
   activeDocId.value = undefined;
   focusTodoId.value = undefined;
   focusRunbookId.value = undefined;
@@ -920,15 +926,14 @@ onBeforeUnmount(() => {
 });
 
 onBeforeRouteLeave(async to => staysInBackground(to) || confirmDiscardIfDirty());
+onBeforeRouteUpdate((to, from) => to.path === from.path || confirmDiscardIfDirty());
 
 async function leaveToWorkHome() {
-  if (!await confirmDiscardIfDirty()) return;
   await router.push("/work");
 }
 
 async function switchToWorkspace(workspaceId: string) {
   if (workspaceId === activeWorkspace.value?.workspaceId) return;
-  if (!await confirmDiscardIfDirty()) return;
   mobileNavOpen.value = false;
   await router.push(`/workspace/${encodeURIComponent(workspaceId)}`);
 }
@@ -976,8 +981,10 @@ async function openTodo(todoId: string) {
 
 async function refreshDocs() {
   if (!activeWorkspace.value) return;
+  const workspaceId = activeWorkspace.value.workspaceId;
   try {
-    const res = await listDocs({ workspaceId: activeWorkspace.value.workspaceId });
+    const res = await listDocs({ workspaceId });
+    if (unmounted || activeWorkspace.value?.workspaceId !== workspaceId) return;
     docs.value = res.docs;
   } catch {
     // 忽略静默刷新失败。
@@ -990,8 +997,9 @@ function onDocUpdated(updated: WorkspaceDocument) {
   else docs.value.unshift(updated);
 }
 
-function onDocCreated(created: WorkspaceDocument) {
-  docs.value.unshift(created);
+async function onDocCreated(created: WorkspaceDocument) {
+  onDocUpdated(created);
+  if (!await confirmDiscardIfDirty() || unmounted) return;
   activeDocId.value = created.id;
   activeSection.value = "docs";
 }
@@ -1038,17 +1046,22 @@ function openCreateDocModal(spaceId: string, parentId?: string) {
 
 async function submitCreateDoc() {
   if (!activeWorkspace.value || !newDocForm.title.trim()) return;
+  const workspaceId = activeWorkspace.value.workspaceId;
+  const previousEditor = docEditorRef.value;
+  const previousSection = activeSection.value;
   try {
     const { doc } = await createDoc({
-      workspaceId: activeWorkspace.value.workspaceId,
+      workspaceId,
       spaceId: newDocForm.spaceId || spaces.value[0]?.id || "sp-general",
       ...(newDocForm.parentId ? { parentId: newDocForm.parentId } : {}),
       docType: "doc",
       title: newDocForm.title.trim(),
       contentMd: `# ${newDocForm.title.trim()}\n\n`,
     });
+    if (unmounted || activeWorkspace.value?.workspaceId !== workspaceId) return;
     createDocVisible.value = false;
-    onDocCreated(doc);
+    if (previousEditor === docEditorRef.value && previousSection === activeSection.value && isOnCollabRoute()) await onDocCreated(doc);
+    else onDocUpdated(doc);
     toast.success(`已新建文档「${doc.title}」`);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "新建文档失败"));
@@ -1060,17 +1073,18 @@ function onWorkspaceConnected(workspaceId: string) {
 }
 
 function onWorkspaceUpdated(updated: WorkspaceSummary) {
+  if (updated.workspaceId !== activeWorkspace.value?.workspaceId) return;
   activeWorkspace.value = updated;
   const idx = workspaces.value.findIndex(w => w.workspaceId === updated.workspaceId);
   if (idx >= 0) workspaces.value.splice(idx, 1, updated);
 }
 
-function onWorkspaceRemoved(removedId: string) {
+async function onWorkspaceRemoved(removedId: string) {
   workspaces.value = workspaces.value.filter(w => w.workspaceId !== removedId);
-  if (unmounted || !isOnCollabRoute()) return;
+  if (unmounted || !isOnCollabRoute() || activeWorkspace.value?.workspaceId !== removedId) return;
   if (workspaces.value.length) {
     void router.replace(`/workspace/${encodeURIComponent(workspaces.value[0]!.workspaceId)}`);
-  } else {
+  } else if (await confirmDiscardIfDirty()) {
     activeWorkspace.value = null;
   }
 }

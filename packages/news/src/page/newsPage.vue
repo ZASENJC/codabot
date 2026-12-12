@@ -88,6 +88,7 @@
               <div class="groupHead">
                 <span class="groupTitle">我的订阅源</span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel">
@@ -95,7 +96,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                暂未添加自定义 RSS / OPML 订阅源
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -433,6 +434,7 @@
               <div class="groupHead">
                 <span class="groupTitle">我的订阅源</span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel(); narrowNavOpen = false">
@@ -440,7 +442,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                暂未添加自定义 RSS / OPML 订阅源
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -458,7 +460,12 @@
             </div>
           </div>
           <div class="railFooter">
-            <component :is="actionButton" variant="secondary" size="small" class="manageBtn" @click="narrowNavOpen = false; sourceManagerOpen = true">
+            <component
+              :is="actionButton"
+              variant="secondary"
+              size="small"
+              class="manageBtn"
+              @click="narrowNavOpen = false; sourceManagerOpen = true">
               <icon-settings :size="15" aria-hidden="true" />
               <span>管理信源 / 导入 OPML</span>
             </component>
@@ -576,6 +583,24 @@ const searchQuery = computed({
   get: () => store.state.feedSearch,
   set: value => { store.state.feedSearch = value; },
 });
+
+watch(
+  () => store.state.channels,
+  channels => {
+    if (!store.state.bootstrapped) return;
+    if (
+      store.state.selectedChannel
+      && store.state.selectedChannel !== "local"
+      && !channels.some(channel => channel.id === store.state.selectedChannel)
+    ) {
+      store.state.selectedChannel = undefined;
+      if (store.state.activeView === "feed") {
+        void store.loadFeed();
+      }
+    }
+  },
+  { immediate: true },
+);
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(searchQuery, () => {

@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@coda/contracts": "workspace:*",
+    "@coda/doc-editors": "workspace:*",
     "@coda/i18n": "workspace:*",
     "@coda/model-icons": "workspace:*",
     "@tabler/icons-vue": "^3.46.0",

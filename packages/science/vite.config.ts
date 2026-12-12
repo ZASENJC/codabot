@@ -18,6 +18,7 @@ export const sharedModules = {
   axios: "codaScienceHost.axios",
   "@coda/i18n/vue": "codaScienceHost.i18n",
   "@coda/model-icons": "codaScienceHost.modelIcons",
+  "@coda/doc-editors": "codaScienceHost.docEditors",
 };
 
 export default defineConfig({

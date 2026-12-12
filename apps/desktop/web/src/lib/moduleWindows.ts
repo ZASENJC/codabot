@@ -4,6 +4,8 @@ import { toast } from "@/components/ui/toast";
 import { appProduct, appProductName, isStandaloneApp } from "@/lib/appProduct";
 import { harnessRoute, isModuleAvailable, newsRoute, scienceRoute, workRoute } from "@/lib/appMode";
 import { canAutoUpdateLeave, leaveHarness, leaveNews, leaveScience, leaveWork, modeLabel } from "@/lib/modeRoute";
+import { setLayoutUpdating, splitLayout, type LayoutNode } from "@/lib/moduleLayout";
+import { restoreLayout } from "@/lib/moduleSplit";
 import { isDesktop, isMobile, isModuleWindow, isRemoteConnection, moduleWindowId } from "@/lib/platform";
 import { reloadSettings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -81,7 +83,7 @@ const opening = new Set<WindowModule>();
 
 // 把 module 移进独立窗口；已在窗口里时只带到前台。at 是拖出窗口时松手的屏幕坐标，新窗口左上角落在它附近。
 export async function openInWindow(module: WindowModule, at?: { x: number; y: number }) {
-  if (!moduleWindowsSupported || !isModuleAvailable(module) || opening.has(module)) return false;
+  if (!moduleWindowsSupported || !isModuleAvailable(module) || opening.has(module) || updating) return false;
   if (inWindow(module)) {
     await focusWindow(module).catch(() => {});
     return true;
@@ -118,20 +120,18 @@ export async function openInWindow(module: WindowModule, at?: { x: number; y: nu
 // 收回独立窗口：请窗口走完离开流程（主人可在确认里取消），通过后由外壳关闭。返回 false 表示窗口留着。
 async function recall(module: WindowModule) {
   if (!inWindow(module)) return true;
-  // 自动更新的离开流程里（main.ts requestLeave 在 prepareWindowsForUpdate 之后还会调各 leave*）：窗口已走过离开流程，留着随应用重启关闭。
-  if (keepingWindows) return true;
-  let allowed = false;
+  if (updating) return false;
   try {
-    allowed = await callWindow<boolean>(module, "prepareClose");
+    if (await callWindow<boolean>(module, "prepareClose", {}, AbortSignal.timeout(90_000)) !== true) {
+      await focusWindow(module).catch(() => {});
+      return false;
+    }
+    await closeWindow(module);
   } catch {
-    // 窗口没响应（页面加载失败等）：直接关闭，模块已持久化的状态下次照常续上。
-    allowed = true;
-  }
-  if (!allowed) {
+    toast.error(`未能安全收回 ${modeLabel(module)} 窗口，请检查窗口后重试`);
     await focusWindow(module).catch(() => {});
     return false;
   }
-  await closeWindow(module).catch(() => {});
   forgetWindow(module);
   return true;
 }
@@ -170,35 +170,62 @@ export async function recallToMain(module: WindowModule) {
 // 自动更新前（main.ts requestLeave）：各独立窗口走离开流程但不关闭（随应用重启关闭），重启后按记录恢复。
 // 同意之后应用没有在 updateGrace 内重启（外壳等待超时、交接失败等），视为这次更新没走完，恢复正常登记。
 let updating = false;
+let layoutBeforeUpdate: LayoutNode | null = null;
 let updateTimer: number | undefined;
 const closedDuringUpdate = new Set<WindowModule>();
 const updateGrace = 3 * 60_000;
-export async function prepareWindowsForUpdate() {
-  cancelWindowsUpdate();
-  updating = true;
-  for (const module of [...windowModules.value]) {
-    let allowed = false;
-    try { allowed = await callWindow<boolean>(module, "prepareUpdate"); }
-    catch { allowed = true; }
-    if (!allowed || !updating) {
-      cancelWindowsUpdate();
-      return false;
-    }
-  }
-  updateTimer = window.setTimeout(cancelWindowsUpdate, updateGrace);
-  return true;
+let pendingUpdate: Promise<boolean> | undefined;
+export function prepareWindowsForUpdate() {
+  return pendingUpdate ??= prepareUpdate().finally(() => { pendingUpdate = undefined; });
 }
-// 只在 requestLeave 调各 leave* 的这一段里跳过收回；同意更新之后关闭或删除模块仍照常收回它的窗口。
-let keepingWindows = false;
-export async function leaveKeepingWindows(leave: () => Promise<boolean>) {
-  keepingWindows = true;
+
+async function prepareUpdate() {
+  cancelWindowsUpdate();
+  if (opening.size) return false;
+  updating = true;
+  layoutBeforeUpdate = splitLayout.value;
+  setLayoutUpdating(true);
   try {
-    return await leave();
+    // 按实际窗口核对登记，防止主窗口刷新或独立窗口尚未就绪时漏掉确认。
+    if (moduleWindowsSupported) {
+      const windows = await listWindows();
+      if (windows.length !== windowModules.value.length || windows.some(item => !isWindowModule(item.module) || !inWindow(item.module))) return false;
+    }
+    // 外壳最多等待 90 秒。收到 rpcAccepted 后对方页面仍可能失联，离开请求共用本次截止时间。
+    const signal = AbortSignal.timeout(90_000);
+    const id = crypto.randomUUID();
+    const checkHarness = (commit: boolean) => inWindow("harness")
+      ? callWindow<boolean>("harness", "harnessUpdate", { id, commit }, signal)
+      : leaveHarness({ id, commit }, signal);
+    const hasHarness = appProduct === "bot" || appProduct === "harness";
+    if (hasHarness && await checkHarness(false) !== true) return false;
+    // 先等独立窗口，再处理主窗分区。Harness 只在所有窗口同意且没有新增输入后暂停或卸载。
+    for (const module of windowModules.value) {
+      if (module === "harness") continue;
+      if (await callWindow<boolean>(module, "prepareUpdate", {}, signal) !== true) return false;
+    }
+    for (const module of ["work", "science", "news"] as const) {
+      if (inWindow(module) || (appProduct !== "bot" && appProduct !== module)) continue;
+      if (!updating || closedDuringUpdate.size || signal.aborted || !(await leaveModule(module))) return false;
+    }
+    if (!updating || closedDuringUpdate.size || signal.aborted) return false;
+    if (hasHarness && await checkHarness(true) !== true) return false;
+    if (!updating || closedDuringUpdate.size) return false;
+    updateTimer = window.setTimeout(cancelWindowsUpdate, updateGrace);
+    return true;
+  } catch {
+    return false;
   } finally {
-    keepingWindows = false;
+    if (updateTimer === undefined) cancelWindowsUpdate();
   }
 }
 export function cancelWindowsUpdate() {
+  const previous = layoutBeforeUpdate;
+  layoutBeforeUpdate = null;
+  setLayoutUpdating(false);
+  if (previous?.kind === "split" && previous !== splitLayout.value && !closedDuringUpdate.size) {
+    void restoreLayout(previous);
+  }
   if (updateTimer !== undefined) window.clearTimeout(updateTimer);
   updateTimer = undefined;
   updating = false;
@@ -323,8 +350,15 @@ if (isModuleWindow && moduleWindowId) {
     });
   });
 
-  handleWindowCall("prepareClose", () => leaveOwnModule());
-  handleWindowCall("prepareUpdate", async () => (await leaveOwnModule()) && canAutoUpdateLeave.value);
+  handleWindowCall("prepareClose", (_, signal) => own === "harness" ? leaveHarness(undefined, signal) : leaveOwnModule());
+  if (own === "harness") {
+    handleWindowCall("harnessUpdate", async ({ id, commit }, signal) => {
+      if (typeof id !== "string" || !id || typeof commit !== "boolean" || !canAutoUpdateLeave.value) return false;
+      return leaveHarness({ id, commit }, signal);
+    });
+  } else {
+    handleWindowCall("prepareUpdate", async () => (await leaveOwnModule()) && canAutoUpdateLeave.value);
+  }
 
   // 主人点窗口的关闭按钮：外壳先问页面，离开流程通过后再关；取消则窗口留着。
   // 走离开流程期间告诉外壳「页面已接手」，重复点关闭不会跳过保存与确认直接关窗；取消后撤销。
@@ -332,12 +366,21 @@ if (isModuleWindow && moduleWindowId) {
   window.addEventListener("coda:window-close-requested", () => {
     if (closing) return;
     closing = true;
-    void holdWindowClose(own, true).catch(() => {});
-    void leaveOwnModule()
-      .then(allowed => (allowed ? closeWindow(own) : holdWindowClose(own, false)))
-      .catch(() => closeWindow(own))
-      .finally(() => { closing = false; });
+    void closeRequestedWindow().finally(() => { closing = false; });
   });
+
+  async function closeRequestedWindow() {
+    try {
+      await holdWindowClose(own, true);
+      if (await leaveOwnModule()) {
+        await closeWindow(own);
+        return;
+      }
+    } catch {
+      toast.error("未能安全关闭窗口，请重试");
+    }
+    await holdWindowClose(own, false).catch(() => {});
+  }
 
   void router.isReady().then(() => postWindowMessage("main", { type: "windowReady", product: appProduct })).catch(() => {});
 }

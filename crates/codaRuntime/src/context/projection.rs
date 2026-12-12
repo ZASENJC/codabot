@@ -5,7 +5,7 @@ mod attachment;
 mod pruning;
 pub(super) use pruning::{collapseOldestTools, pruneCompactionMessages, shortenOldestTools};
 
-use super::{HistoryView, jsJson};
+use super::{HistoryView, ProjectedMessage, jsJson};
 use anyhow::{Result, anyhow, bail, ensure};
 use attachment::Reference;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -13,6 +13,7 @@ use coda_core::{model::maxModelBodyBytes, storage::ScopedFiles};
 use coda_kernel::{
     KernelError,
     embedded::{CancellationToken, Content, Message, ModelRequest, RequestPurpose},
+    transport::plainToolText,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -165,6 +166,7 @@ struct UserImages {
 
 fn userImages(
     history: &HistoryView,
+    edited: &HashSet<&str>,
     host: &mut (impl ProjectionHost + ?Sized),
     cancel: &CancellationToken,
 ) -> Result<Vec<UserImages>> {
@@ -189,8 +191,6 @@ fn userImages(
         .iter()
         .filter_map(|r| Some((r["id"].as_str()?, r)))
         .collect();
-    // 已选投影使用最后一条压缩之后及保留段中的编辑。原行与投影内容相同也可能是用户主动编辑过。
-    let edited = effectiveEdits(history.branch);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for row in history.branch.iter().filter(|r| {
@@ -240,7 +240,8 @@ fn userImages(
     Ok(out)
 }
 
-fn effectiveEdits(branch: &[Value]) -> HashSet<&str> {
+// 原行与投影内容相同也可能是用户主动编辑过。
+pub(super) fn effectiveEdits(branch: &[Value]) -> HashSet<&str> {
     let boundary = branch.iter().rposition(|r| r["type"] == "compaction");
     let kept = boundary
         .and_then(|i| branch[i]["firstKeptEntryId"].as_str())
@@ -254,6 +255,67 @@ fn effectiveEdits(branch: &[Value]) -> HashSet<&str> {
         })
         .filter_map(|(_, r)| r["targetId"].as_str())
         .collect()
+}
+
+/// 旧裁剪和压缩估算只承认同名、按序且各出现一次的调用与回执。计量点前只核对身份。
+pub(super) fn plainToolLengths(
+    messages: &[ProjectedMessage],
+    start: usize,
+    edited: &HashSet<&str>,
+) -> Vec<Option<usize>> {
+    #[derive(Default)]
+    struct Pair<'a> {
+        name: Option<&'a str>,
+        result: Option<usize>,
+        invalid: bool,
+    }
+    let mut pairs = HashMap::<&str, Pair>::new();
+    for (index, row) in messages.iter().enumerate() {
+        let message = &row.message;
+        if message["role"] == "assistant" {
+            for block in message["content"].as_array().into_iter().flatten() {
+                if block["type"] == "toolCall"
+                    && let Some(id) = block["id"].as_str()
+                    && let Some(name) = block["name"].as_str()
+                {
+                    let pair = pairs.entry(id).or_default();
+                    pair.invalid |= pair.name.replace(name).is_some()
+                        || name.trim().is_empty()
+                        || matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                }
+            }
+        } else if message["role"] == "toolResult"
+            && let Some(id) = message["toolCallId"].as_str()
+        {
+            let pair = pairs.entry(id).or_default();
+            pair.invalid |= pair.result.replace(index).is_some()
+                || pair.name.is_none()
+                || pair.name != message["toolName"].as_str();
+        }
+    }
+    let mut lengths = vec![None; messages.len()];
+    for (id, pair) in pairs {
+        let (Some(index), Some(name)) = (pair.result, pair.name) else {
+            continue;
+        };
+        if index < start || pair.invalid || id.trim().is_empty() {
+            continue;
+        }
+        let row = &messages[index];
+        let message = &row.message;
+        if message["isError"] == false
+            && message.get("structuredContent").is_none()
+            && !edited.contains(row.entryId.as_str())
+            && let Some([part]) = message["content"].as_array().map(Vec::as_slice)
+            && part["type"] == "text"
+            && part.as_object().is_some_and(|o| o.len() == 2)
+            && let Some(text) = part["text"].as_str()
+            && plainToolText(name, &message["details"], text)
+        {
+            lengths[index] = Some(text.encode_utf16().count());
+        }
+    }
+    lengths
 }
 
 struct ToolBody<'a> {
@@ -594,10 +656,12 @@ pub fn projectRequest(
     options: &ProjectionOptions,
     host: &mut (impl ProjectionHost + ?Sized),
     cancel: &CancellationToken,
-) -> Result<ModelRequest> {
+    workspace: &str,
+) -> Result<(ModelRequest, HashSet<String>)> {
     checkCancellation(cancel)?;
+    let mut progress = HashSet::new();
     if request.purpose != RequestPurpose::Generation {
-        return Ok(request);
+        return Ok((request, progress));
     }
     checkUserImageHistory(history.branch)?;
     let mut messages: Vec<_> = history
@@ -605,14 +669,33 @@ pub fn projectRequest(
         .iter()
         .map(|p| Cow::Borrowed(&p.message))
         .collect();
-    if options.prune {
-        pruning::prune(&mut messages, history.branch, options.nowMs, host, cancel)?;
-    }
-    if options.progress {
-        pruning::progress(&mut messages, history.branch, host, options, cancel)?;
+    let edited = effectiveEdits(history.branch);
+    if options.prune || options.progress {
+        let lengths = plainToolLengths(history.messages, 0, &edited);
+        if options.prune {
+            pruning::prune(
+                &mut messages,
+                &lengths,
+                history.branch,
+                options.nowMs,
+                host,
+                cancel,
+                workspace,
+            )?;
+        }
+        if options.progress {
+            progress = pruning::progress(
+                &mut messages,
+                &lengths,
+                history.branch,
+                host,
+                options,
+                cancel,
+            )?;
+        }
     }
     let tools = toolBodies(history, &messages)?;
-    let users = userImages(history, host, cancel)?;
+    let users = userImages(history, &edited, host, cancel)?;
     let mut ordered: Vec<_> = users
         .iter()
         .flat_map(|u| u.refs.iter().map(|r| (u.messageIndex, r)))
@@ -628,5 +711,5 @@ pub fn projectRequest(
     )?;
     apply(&mut request, users, tools, &offloaded, host.files(), cancel)?;
     checkCancellation(cancel)?;
-    Ok(request)
+    Ok((request, progress))
 }

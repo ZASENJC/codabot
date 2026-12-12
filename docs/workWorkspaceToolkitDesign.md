@@ -62,12 +62,12 @@
 | `workspaceSurveySummary` | 字段统计与去 IP 样本摘要 | read | read | everywhere | ✓ | `/api/workspace/surveys/summary` |
 | `workspaceSurveyResponses` | 分页单条样本，物理剥离 `submitterIp` / `submitterIpHash` / `userAgent` | read | read | everywhere | ✓ | `/api/workspace/surveys/responses` |
 | `workspaceSurveyExportCsv` | 去标识 CSV（`ipMode` 仅 `hash` / `none`，上限 1,000,000 字符） | read | read | local | ✓ | `/api/workspace/surveys/exportCsv` |
-| `workspaceAttachmentRead` | 读附件：图片（≤4 MiB）回图、文本（≤512 KiB）回文字，其余回元数据 | read | read | local | ✓ | `GET` `/api/workspace/attachments/read` |
+| `workspaceAttachmentRead` | 读附件：图片（≤4 MiB）回图、文本（≤512 KiB）回文字、桌面端 PDF / Office / OpenDocument / RTF / EPUB 经 `coda-docs` 隔离抽取正文并支持 `offset` / `limit` 分页（标 `truncated`），其余回元数据；结果均标 `untrusted: true` | read | read | local | ✓ | `GET` `/api/workspace/attachments/read` |
 | `workspaceMemberList` | 成员列表（只读，供指派负责人） | read | read | local | | `/api/workspace/members/list` |
 | `workspaceCacheSync` | 刷新在线空间的本机离线只读缓存 | write | read | local | | `/api/workspace/cache/sync` |
 | `workspaceDocDraft` | 新建文档 / 报告草稿（不可建 runbook） | write | docs | everywhere | | `/api/workspace/docs/create` |
 | `workspaceDocSave` | 按 `expectedRevision` CAS 保存；拒绝写 runbook（`W-D5`），变更说明带来源标签 | write | docs | local | | `/api/workspace/docs/save` |
-| `workspaceDocLock` | 获取 / 释放编辑软锁（30–600 秒），持有人为调用方 | write | docs | local | | `/api/workspace/docs/lock`、`/api/workspace/docs/unlock` |
+| `workspaceDocLock` | 获取 / 续期 / 释放编辑软锁（30–600 秒），持有人为调用方，续期和释放须带首次获取返回的 `acquiredAt` | write | docs | local | | `/api/workspace/docs/lock`、`/api/workspace/docs/unlock` |
 | `workspaceDocVerify` | 标记文档已核验 | write | docs | local | | `/api/workspace/docs/verify` |
 | `workspaceSpaceUpsert` | 新建或修改分区 | write | docs | local | | `/api/workspace/spaces/upsert` |
 | `workspaceKbPropose` | 提交运维提案（强制 pending + 密钥扫描；外部来源强制 `localMcp` 来源标注） | write | kb | everywhere | | `/api/workspace/kb/propose` |

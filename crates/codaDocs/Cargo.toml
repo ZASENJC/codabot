@@ -1,0 +1,87 @@
+[package]
+name = "coda-docs"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["read"]
+read = []
+ooxml = ["read", "dep:zip", "dep:cfb", "dep:quick-xml", "dep:flate2", "dep:crc32fast", "dep:rayon"]
+session = ["ooxml", "coda-core/storage", "dep:uuid"]
+render = [
+  "read",
+  "dep:vello_cpu",
+  "dep:kurbo",
+  "dep:harfrust",
+  "dep:skrifa",
+  "dep:fontdb",
+  "dep:unicode-linebreak",
+  "dep:unicode-bidi",
+  "dep:image",
+  "dep:rayon",
+]
+pdf = [
+  "session",
+  "render",
+  "dep:hayro",
+  "dep:hayro-interpret",
+  "dep:hayro-syntax",
+  "dep:hayro-cmap",
+  "dep:lopdf",
+  "dep:krilla",
+  "dep:base64",
+]
+word = ["ooxml", "session"]
+excel = ["ooxml", "session", "dep:calamine", "dep:rust_xlsxwriter", "dep:chrono"]
+ppt = ["ooxml", "session", "render", "dep:base64"]
+desktopWorker = ["read", "coda-core/supervisor", "dep:anydoc", "dep:lopdf", "dep:pdf-inspector"]
+full = ["read", "ooxml", "session", "render", "pdf", "word", "excel", "ppt"]
+
+[dependencies]
+base64 = { version = "0.22", optional = true }
+calamine = { version = "0.40", default-features = false, optional = true }
+cfb = { version = "0.14", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"], optional = true }
+coda-core = { path = "../codaCore", default-features = false }
+crc32fast = { version = "1", optional = true }
+encoding_rs = "0.8"
+flate2 = { version = "1", optional = true }
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs"], optional = true }
+harfrust = { version = "0.16", default-features = false, features = ["std"], optional = true }
+hayro = { version = "0.10", optional = true }
+hayro-cmap = { version = "0.1", optional = true }
+hayro-interpret = { version = "0.10", optional = true }
+hayro-syntax = { version = "0.10", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"], optional = true }
+kurbo = { version = "0.13", optional = true }
+lopdf = { version = "0.45", optional = true }
+parking_lot = "0.12"
+quick-xml = { version = "0.42", optional = true }
+rayon = { version = "1", optional = true }
+regex = "1"
+rust_xlsxwriter = { version = "0.105", default-features = false, features = ["constant_memory"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+skrifa = { version = "0.50", default-features = false, features = ["std"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+unicode-bidi = { version = "0.3", optional = true }
+unicode-linebreak = { version = "0.1.5", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"], optional = true }
+zip = { version = "9.9", default-features = false, features = ["deflate"], optional = true }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+anydoc = { version = "0.2.5", optional = true }
+pdf-inspector = { version = "1.27", optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_System_Threading"] }

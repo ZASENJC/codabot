@@ -19,8 +19,11 @@ use coda_contracts::KernelToolResult;
 use coda_kernel::embedded::CancellationToken;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use std::{
+    num::NonZeroU16,
+    sync::{Arc, OnceLock},
+};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) fn goalRunningError(message: &str) -> TurnError {
     TurnError {
@@ -84,28 +87,66 @@ pub fn updateGoalDescriptor() -> Value {
 
 pub struct ActiveGoalRound {
     state: Arc<Mutex<GoalRecord>>,
-    tx: mpsc::Sender<Value>,
+    segmentLimit: u32,
     history: OnceLock<DriverHistory>,
-    isRoundZero: bool,
-    startBranchLen: usize,
     writeLock: AsyncMutex<()>,
 }
 
 impl ActiveGoalRound {
-    pub fn new(
-        state: Arc<Mutex<GoalRecord>>,
-        tx: mpsc::Sender<Value>,
-        isRoundZero: bool,
-        startBranchLen: usize,
-    ) -> Arc<Self> {
+    pub fn new(state: Arc<Mutex<GoalRecord>>, maxRequests: NonZeroU16) -> Arc<Self> {
+        let segmentLimit = {
+            let goal = state.lock();
+            goal.segmentRequests
+                .saturating_add(u32::from(maxRequests.get()))
+                .min(goal.maxGoalRequests)
+        };
         Arc::new(Self {
             state,
-            tx,
+            segmentLimit,
             history: OnceLock::new(),
-            isRoundZero,
-            startBranchLen,
             writeLock: AsyncMutex::new(()),
         })
+    }
+
+    pub(crate) fn remaining(&self) -> Result<NonZeroU16> {
+        let remaining = self
+            .segmentLimit
+            .saturating_sub(self.state.lock().segmentRequests);
+        NonZeroU16::new(remaining.try_into()?)
+            .ok_or_else(|| coda_kernel::KernelError("REQUEST_LIMIT").into())
+    }
+
+    pub(crate) async fn reserveGeneration(&self) -> Result<()> {
+        let _guard = self.writeLock.lock().await;
+        self.remaining()?;
+        let mut next = {
+            let mut goal = self.state.lock();
+            if !goal.status.isTerminal() {
+                goal.segmentRequests += 1;
+                return Ok(());
+            }
+            goal.clone()
+        };
+        // updateGoal 已落盘，收尾仍可能生成。先把同一终态的最新用量写入本轮日志。
+        next.segmentRequests += 1;
+        next.revision = next.revision.saturating_add(1);
+        next.updatedAt = nowIso();
+        self.persist(&next, GoalActor::Host).await
+    }
+
+    async fn persist(&self, next: &GoalRecord, actor: GoalActor) -> Result<()> {
+        let Some(history) = self.history.get().cloned() else {
+            bail!("当前会话历史尚未就绪，无法更新目标");
+        };
+        let Some(event) = next.status.terminalEvent() else {
+            bail!("目标尚未终结");
+        };
+        let row = encodeGoalRow(event, actor, next);
+        tokio::task::spawn_blocking(move || history.append(row))
+            .await
+            .map_err(|err| anyhow::anyhow!("写入目标状态失败：{err}"))??;
+        *self.state.lock() = next.clone();
+        Ok(())
     }
 
     pub fn attachHistory(&self, history: DriverHistory) {
@@ -151,9 +192,9 @@ impl UpdateGoalExecutor {
         let Some(action) = obj.get("action").and_then(Value::as_str) else {
             bail!("action 必须是 \"complete\" 或 \"blocked\"");
         };
-        let (targetStatus, eventKind) = match action {
-            "complete" => (GoalStatus::Completed, GoalEventKind::Completed),
-            "blocked" => (GoalStatus::Blocked, GoalEventKind::Blocked),
+        let targetStatus = match action {
+            "complete" => GoalStatus::Completed,
+            "blocked" => GoalStatus::Blocked,
             _ => bail!("action 必须是 \"complete\" 或 \"blocked\""),
         };
         let Some(rawSummary) = obj.get("summary").and_then(Value::as_str) else {
@@ -167,16 +208,12 @@ impl UpdateGoalExecutor {
             );
         }
 
-        let Some(history) = self.round.history.get().cloned() else {
-            bail!("当前会话历史尚未就绪，无法更新目标");
-        };
-
         let _guard = self.round.writeLock.lock().await;
         if cancel.is_cancelled() {
             bail!("工具调用已取消");
         }
 
-        let mut base = self.round.state.lock().clone();
+        let base = self.round.state.lock().clone();
         if base.status.isTerminal() {
             bail!("当前会话目标已终结，不能重复更新");
         }
@@ -184,41 +221,10 @@ impl UpdateGoalExecutor {
             bail!("goalId 与当前活动会话目标不匹配");
         }
 
-        if !self.round.isRoundZero {
-            let startIndex = self.round.startBranchLen;
-            let hView = history.clone();
-            let addedRequests = tokio::task::spawn_blocking(move || -> u32 {
-                let Ok((view, leaf)) = hView.view() else {
-                    return 0;
-                };
-                let Ok(branch) = view.branch(leaf.as_deref()) else {
-                    return 0;
-                };
-                runner::countAssistantMessagesSince(&branch, startIndex)
-            })
-            .await
-            .unwrap_or(0);
-            base.segmentRequests = base.segmentRequests.saturating_add(addedRequests);
-        }
-
         let next = base
             .finish(targetStatus, summary.to_owned(), nowIso())
             .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-        let row = encodeGoalRow(eventKind, GoalActor::Model, &next);
-
-        let hAppend = history.clone();
-        tokio::task::spawn_blocking(move || hAppend.append(row))
-            .await
-            .map_err(|err| anyhow::anyhow!("写入目标状态失败：{err}"))??;
-
-        *self.round.state.lock() = next.clone();
-
-        let snapshot = projectGoal(&next, false);
-        let _ = self
-            .round
-            .tx
-            .send(goalEventFrame(eventKind, &snapshot))
-            .await;
+        self.round.persist(&next, GoalActor::Model).await?;
 
         let details = json!({
             "goalId": next.goalId,
@@ -235,6 +241,10 @@ impl UpdateGoalExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for UpdateGoalExecutor {
+    fn effect(&self, _: &str) -> crate::driver::ToolEffect {
+        crate::driver::ToolEffect::Session
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,

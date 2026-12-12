@@ -204,11 +204,12 @@ import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import { useHost } from "../host";
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
+import { extensionCandidates } from "./panels/document/extensions";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 
 const {
-  appMode, pane, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
+  appMode, pane, useMenuCommand, useWorkspaceFiles, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
   hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
   components: { qrCode, userMenu, settings },
 } = useHost();
@@ -335,6 +336,7 @@ function setDocumentPanel(value: Element | ComponentPublicInstance | null) {
 provide("canvas", () => canvasPanelRef.value?.getCanvasContext());
 provide("mentionCanvas", () => canvasPanelRef.value?.mentionSource);
 provide("activateCanvasPanel", () => switchPanel("canvas"));
+provide("openWorkspaceFile", openWorkspaceFile);
 provide("performWorkspaceFileAction", (directory: string, action: "copy" | "rename" | "move" | "delete", path: string, target?: string, entryType: "canvas" | "directory" = "canvas") =>
   documentPanelRef.value ? documentPanelRef.value.performFileAction(directory, action, path, target, entryType) : performFileAction(directory, action, path, target));
 
@@ -482,6 +484,21 @@ onBeforeRouteLeave(async to => {
     return leave;
   }
 });
+
+async function openWorkspaceFile(path: string) {
+  const directory = workspaceStore.project?.directory;
+  if (!directory) throw new Error("请先打开工作区");
+  const label = path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+  const candidates = await extensionCandidates({ kind: "file", directory, path, label });
+  if (candidates.length > 0) {
+    if (!(await switchPanel("document"))) throw new Error("文件面板无法打开");
+    const panel = await waitForControlValue(() => documentPanelRef.value?.ready ? documentPanelRef.value : undefined, controlLifetime.signal);
+    if (directory !== workspaceStore.project?.directory) throw new Error("工作区已切换，请重新打开");
+    await panel.openDocument({ path }, controlLifetime.signal);
+    return;
+  }
+  await useWorkspaceFiles(directory).openFile(path);
+}
 
 async function switchPanel(value: string | number | boolean) {
   if (value !== "canvas" && value !== "document") return false;

@@ -44,7 +44,7 @@ import { useId } from "vue";
 import { IconX } from "@tabler/icons-vue";
 import type { ReceiptView } from "./receiptView";
 
-// 超市小票样式的单日用量：白纸黑字（不随主题变化），按厂商分组列出模型的请求次数、Token 与美元金额，最后用小字写合多少积分。
+// 单日文本模型用量：白纸黑字（不随主题变化），按厂商分组列出请求次数、Token 与估价。
 // 内容来自 receiptView，分享图按同一份内容重画。加 torn 类表示已从打印口撕下，下沿也是锯齿。
 const { view } = defineProps<{ view: ReceiptView }>();
 const emit = defineEmits<{ close: [] }>();
@@ -191,8 +191,11 @@ const titleId = useId();
     .subtotal {
       display: flex;
       justify-content: space-between;
+      gap: var(--uiSpace8);
       margin-top: var(--uiSpace6);
       color: var(--uiTextSecondary);
+
+      span:last-child { white-space: nowrap; }
     }
   }
 
