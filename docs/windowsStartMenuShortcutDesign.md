@@ -1,6 +1,6 @@
 # Windows 开始菜单快捷方式修复立项设计（WS1）
 
-> 状态（2026-12-10）：**WS1 已在立项分支 `plan/windowsStartMenuShortcut` 实现并完成 `makensis.exe` 最小占位编译验证，待 Windows 实机安装/卸载验收**。针对 Windows 安装后在系统搜索中无法检索到应用的问题，在 NSIS 安装脚本补齐开始菜单快捷方式创建，保持安装/卸载对称，并覆盖 Coda Bot 与各独立桌面 App 构建档。
+> 状态（2026-12-13）：WS1 已随 [0.2.9 整合](./integration029.md) 进入 `dev`。**已完成 `makensis.exe` 最小占位编译验证，待 Windows 实机安装/卸载验收**。针对 Windows 安装后在系统搜索中无法检索到应用的问题，在 NSIS 安装脚本补齐开始菜单快捷方式创建，保持安装/卸载对称，并覆盖 Coda Bot 与各独立桌面 App 构建档。
 
 ## 1. 问题与根因
 

@@ -1,6 +1,6 @@
 # Coda 工作连续性与用量可信度修复计划
 
-**状态为九项均已在计划分支实现，待实机与部署验收。** 初始基线为 `7ce664c6`，已同步 `dev` 的 `16e2ed5b`。由 [Draft PR #107](https://github.com/ZASENJC/codabot/pull/107) 跟踪 `plan/productReliability`。下列计划保留最初的复现条件和验收要求，分支上的实现与验证范围见文末。
+相关改动已随 [0.2.9 整合](./integration029.md) 进入 `dev`，待实机与部署验收。 初始基线为 `7ce664c6`，已同步 `dev` 的 `16e2ed5b`。由 [Draft PR #107](https://github.com/ZASENJC/codabot/pull/107) 跟踪 `plan/productReliability`。下列计划保留最初的复现条件和验收要求，分支上的实现与验证范围见文末。
 
 本计划跟踪一条完整的工作过程。用户在 Work 或 Harness 开始任务，中途改稿、切换窗口、断线或纠正偏好，回来后应能确定哪个版本已保存、哪些操作尚未完成、剩余多少预算、哪些费用仍然未知。每一项都能单独交付和验收。
 

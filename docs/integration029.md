@@ -1,6 +1,8 @@
-# 0.2.9 候选整合
+# 0.2.9 整合与验收
 
-基于 [dev 的 0f1f2d2d](https://github.com/ZASENJC/codabot/commit/0f1f2d2ddf71364cf4f0ed53733d17828791bf71) 在 `plan/integrate029` 汇合。0.2.9 是目标版本，立项分支沿用开发基线版本。
+[PR #113](https://github.com/ZASENJC/codabot/pull/113) 同步 `dev` 至 `7460298d` 后以 `99e9027c` 合入。版本在 `dev` 推进至 0.2.9。
+
+Windows 上已通过 Rust 工作区检查（排除 Linux 专用助手）、Clippy、前端类型和生产构建、537 条路由清单校验。已在临时文件验证文档读写与保存冲突，模拟 Codex 首次线程认领和 News 未读状态交接。仍需跨平台安装升级、真实 VPS、远控多屏、模型与云端联调验收。
 
 ## 取舍和验收顺序
 

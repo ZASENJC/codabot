@@ -32,7 +32,7 @@
 | D6 | [6dc14794](https://github.com/ZASENJC/codabot/commit/6dc14794431c47b23aa8e23c7b27520db8dfa194)、[a1eeac70](https://github.com/ZASENJC/codabot/commit/a1eeac705e11ea8d8c1087cfff9f975ea40a579c)。记忆层负责索引与降级，模型层只提供受限绑定。页面和内部读取共享模型目录，不再反向挂载页面源码 | 自定义向量模型、账号切换、缓存与失租 |
 | D7 | [f5a6ca07](https://github.com/ZASENJC/codabot/commit/f5a6ca077c15b8df0a83d6bbd2dcced48861a1c1)。安装器与管理路由共用[清单解析](../crates/codaRuntime/src/plugins/metadata.rs)，以前的两次配置树遍历合并为一次 | 对照已有第三方包的安装和更新 |
 
-**K1 合流**　[候选整合分支](./integration029.md) 已接入成对读取。`localDesktopPage` 由请求类型持有，普通构造和后台请求保持 false，仅由已验证的桌面入口按原条件赋值。此标志不赋予权限。
+**K1 合流**　成对读取已随 [0.2.9 整合](./integration029.md) 进入 `dev`。`localDesktopPage` 由请求类型持有，普通构造和后台请求保持 false，仅由已验证的桌面入口按原条件赋值。此标志不赋予权限。
 
 ### 开发分支与计划分支对照
 

@@ -1,6 +1,6 @@
 # Coda News 官方信源推送完成计划（N1e）
 
-> 状态（2026-12-09）：规划中。F1（代码修复）已在立项分支 `plan/newsOfficialFeed` 完成，通过静态检查与本地 Worker 真实抓取验证，待维护者验证后合入 `dev`；F3 线上部署由维护者执行。
+> 状态（2026-12-13）：F1 相关修复已随 [0.2.9 整合](./integration029.md) 进入 `dev`。本次未验证线上部署，F3 由维护者执行。
 > 权威边界：News 的产品边界、混合聚合架构与安全红线以 [`newsDesign.md`](./newsDesign.md) 为准，本文只规划其中「官方每日推送真实可用」这一阶段（`newsDesign.md` 第 6 节的 N1e）的完成步骤与验收。官方信源清单以 `apps/news/src/sources.ts` 的 `initialSources` 为准。
 
 ---

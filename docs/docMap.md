@@ -43,7 +43,7 @@
 | 远控 | 跨端交接、[远控进程](../crates/codaRemoteDesktop/readme.md)、[自建中转](../deploy/selfHostedTurn/readme.md)、[桌面控制](./remoteDesktopDesign.md)（官方中转待做）、[媒体与多屏](./remoteDesktopMediaDesign.md)（待验） |
 | 生成、自定义供应商、Magpie | [媒体兼容](./mediaCompatibilityLayer.md)（自定义见第 1、4 节）、[供应商](../packages/providers/readme.md)、[音乐](../packages/music/readme.md) |
 | 稳定性 | [Core](../crates/codaCore/readme.md)、Bot 问题反馈、[诊断日志](./diagnosticLogDesign.md)、[Windows 退出](./windowsQuitLingeringDesign.md)与[桌面壳](../apps/desktop/shell/readme.md)（已合入待验）、[连续性与用量](./productReliabilityPlan.md)（待验） |
-| 整合、性能 | [0.2.9 候选](./integration029.md)（待验）、[宿主解耦](./codaDecouplingPlan.md)（主体已合入，双读待验）与[累计性能](./codaDecouplingPlan.md#累计性能实测)、[Runtime 依赖](./codaRuntimeDependencies.md) |
+| 整合、性能 | [0.2.9 整合](./integration029.md)（已合入，实机待验）、[宿主解耦](./codaDecouplingPlan.md)（主体已合入，双读待验）与[累计性能](./codaDecouplingPlan.md#累计性能实测)、[Runtime 依赖](./codaRuntimeDependencies.md) |
 | 构建、安装、发布 | [贡献指南](../CONTRIBUTING.md)、[开发指南](./development.md)、[Windows 快捷方式](./windowsStartMenuShortcutDesign.md)（待验）、Harness Linux [验收](./harnessLinuxTestSpec.md)与[空表](./harnessLinuxTestRecord.md)（实测记录留仓外） |
 
 ## 第 3 步：文档里查不到时

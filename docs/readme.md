@@ -32,7 +32,7 @@
 
 ## 立项设计
 
-- [0.2.9 候选整合](./integration029.md)（待验收）
+- [0.2.9 整合与验收](./integration029.md)（已合入 `dev`，实机待验）
 - [Windows 开始菜单快捷方式](./windowsStartMenuShortcutDesign.md)
 
 - [宿主与 Harness 解耦方案](./codaDecouplingPlan.md)（[累计性能](./codaDecouplingPlan.md#累计性能实测) · [第八批性能](./codaDecouplingPlan.md#本批性能对照)，待实机验收）及 [Runtime 依赖索引](./codaRuntimeDependencies.md)，覆盖生命周期、列表一致性、研讨保存和工具边界。
@@ -52,7 +52,7 @@
 - [Coda Harness 外部 ACP 内核接入](./harnessAcpDesign.md) 与 [本机 DeepSeek Harness 内核](./harnessDshDesign.md)：`agy acp` 与 `dsh --profile acp` 两个本机 ACP 内核。
 - [Coda Harness 本机 Codex CLI 与会话性能优化](./harnessCodexDesign.md)：原生与 Coda 模型通道、输入栏操作、目标、对话管理、计划模式与技能、会话恢复、Claude Code 与 Antigravity 性能优化和跨平台验收。
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：技能与面板动作搜索、ACP 命令来源与键盘交互。
-- [工作连续性与用量可信度修复计划](./productReliabilityPlan.md)（分支已实现，待实机验收）。覆盖草稿与版本保护、独立窗口、远程发送、记忆纠错、生成预算、上下文、费用与统计九项验收。
+- [工作连续性与用量可信度修复计划](./productReliabilityPlan.md)（已合入 `dev`，待实机验收）。覆盖草稿与版本保护、独立窗口、远程发送、记忆纠错、生成预算、上下文、费用与统计九项验收。
 - [Coda Harness 问题修复计划](./harnessFixPlan.md)：五路只读审查汇总的 6 个工作流 48 条修复与执行规则。
 - [受控浏览器安全与能力加固](./browserUseDesign.md)：网页污点、外传闸门、敏感输入交还主人与远程接管面板。
 - [Coda Bot 分层记忆与周期整理](./tieredMemoryDesign.md)：高低熵分层、周期整理、遗忘与旁路提取。
@@ -61,7 +61,7 @@
 - [持久化会话目标与自动续跑](./sessionGoalDesign.md)：`sessionGoal` 与自动续跑。
 - [IM 连接改造（首期 QQ）](./imConnectorDesign.md)：收发分离、权限连接器与 QQ 会话记忆。
 - [客户端诊断日志](./diagnosticLogDesign.md)：后端 `tracing` 落盘、请求编号与问题反馈附带日志。
-- [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（计划分支实现，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
+- [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（已合入 `dev`，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
