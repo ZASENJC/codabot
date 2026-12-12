@@ -118,10 +118,18 @@ pub fn plainToolText(name: &str, details: &Value, text: &str) -> bool {
         && serde_json::from_str::<&serde_json::value::RawValue>(text).is_err()
 }
 
-pub fn minimumModelOutput(protocol: ModelProtocol, level: Option<&str>) -> usize {
+pub fn minimumModelOutput(protocol: ModelProtocol, model: &str, level: Option<&str>) -> usize {
+    let model = model
+        .strip_prefix("custom:")
+        .and_then(|id| id.split_once(':'))
+        .map_or(model, |(_, upstream)| upstream);
     match protocol {
         ModelProtocol::OpenAiResponses => 16,
-        ModelProtocol::AnthropicMessages if level.is_some_and(|l| l != "off") => 2048,
+        ModelProtocol::AnthropicMessages
+            if level.is_some_and(|l| l != "off") && super::adaptiveClaude(model).is_none() =>
+        {
+            2048
+        }
         _ => 1,
     }
 }
@@ -221,6 +229,34 @@ impl Clip {
     }
 }
 
+/// 旧摘要裁剪和逐请求预算都要求完整、不歧义的调用与回执配对。
+pub fn pairedToolResults(messages: &[Message]) -> bool {
+    let mut pending = HashMap::new();
+    let mut seen = HashSet::new();
+    for message in messages {
+        match message {
+            Message::Tool { call_id, name, .. } => {
+                if pending.remove(call_id.as_str()) != Some(name.as_str()) {
+                    return false;
+                }
+            }
+            _ if !pending.is_empty() => return false,
+            Message::Assistant { blocks } => {
+                for block in blocks {
+                    if let Block::ToolCall { call } = block {
+                        if call.id.trim().is_empty() || !seen.insert(call.id.as_str()) {
+                            return false;
+                        }
+                        pending.insert(call.id.as_str(), call.name.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pending.is_empty()
+}
+
 fn plan(
     request: &ModelRequest,
     window: usize,
@@ -232,27 +268,29 @@ fn plan(
         .messages
         .iter()
         .any(|m| matches!(m, Message::Tool { .. }))
+        || !pairedToolResults(&request.messages)
     {
         return Ok(Vec::new());
     }
     let (window, maxOutput) = modelRequestLimits(request, window, maxOutput);
-    let minimum = minimumModelOutput(protocol, request.settings.thinking_level.as_deref());
+    let minimum = minimumModelOutput(
+        protocol,
+        &request.model.id,
+        request.settings.thinking_level.as_deref(),
+    );
     let Some(reserve) = toolOutputReserve(window, maxOutput, minimum) else {
         return Ok(Vec::new());
     };
-    let mut pending = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut paired = true;
     let mut candidates = Vec::new();
     let mut sizes = Vec::new();
     let mut rounding = 0;
-    let total = measure(request, |index, units| match &request.messages[index] {
-        Message::Tool {
+    let total = measure(request, |index, units| {
+        if let Message::Tool {
             call_id,
             name,
             result,
-        } => {
-            paired &= pending.remove(call_id.as_str()) == Some(name.as_str());
+        } = &request.messages[index]
+        {
             let (text, note) = match result.content.as_slice() {
                 [Content::Text { text }] => (text, 0),
                 [Content::Text { text }, Content::Text { text: note }]
@@ -271,18 +309,8 @@ fn plan(
                 sizes.push(body.div_ceil(4));
             }
         }
-        _ if !pending.is_empty() => paired = false,
-        Message::Assistant { blocks } => {
-            for block in blocks {
-                if let Block::ToolCall { call } = block {
-                    paired &= !call.id.trim().is_empty() && seen.insert(call.id.as_str());
-                    pending.insert(call.id.as_str(), call.name.as_str());
-                }
-            }
-        }
-        _ => (),
     })?;
-    if !paired || !pending.is_empty() || candidates.is_empty() {
+    if candidates.is_empty() {
         return Ok(Vec::new());
     }
     let protected = total + rounding - sizes.iter().sum::<usize>();

@@ -10,8 +10,8 @@ use axum::{
     response::Response,
 };
 pub use budget::{
-    budgetToolOutputs, minimumModelOutput, modelRequestLimits, plainToolText, preflightToolOutputs,
-    toolAllowances, toolOutputPrefix, toolOutputReserve,
+    budgetToolOutputs, minimumModelOutput, modelRequestLimits, pairedToolResults, plainToolText,
+    preflightToolOutputs, toolAllowances, toolOutputPrefix, toolOutputReserve,
 };
 use coda::embedded::{
     Block, BoxFuture, CancellationToken, Content, Message, ModelDelta, ModelReply, ModelRequest,
@@ -544,7 +544,7 @@ async fn checkedResponse(response: Response) -> Result<Response> {
 }
 
 struct PreparedRequest {
-    bytes: Vec<u8>,
+    bytes: axum::body::Bytes,
     sessionId: String,
     offlineResponses: bool,
     compaction: bool,
@@ -691,7 +691,7 @@ impl DesktopModelTransport {
         };
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
-        let minimum = minimumModelOutput(self.grant.protocol, level);
+        let minimum = minimumModelOutput(self.grant.protocol, &req.model.id, level);
         // 在线网关按 x-coda-session-id 自行处理缓存，直连上游时才由这里补齐。
         let offline = !matches!(self.grant.target, Target::Online { .. });
         let offlineResponses = responses && offline;
@@ -736,7 +736,10 @@ impl DesktopModelTransport {
                         _ => 16384,
                     };
                     let budget = output.saturating_sub(1024).min(target);
-                    ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
+                    ensure!(
+                        output >= minimum,
+                        crate::KernelError("MODEL_THINKING_BUDGET")
+                    );
                     payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
                 }
             }
@@ -755,7 +758,7 @@ impl DesktopModelTransport {
         let bytes = serde_json::to_vec(&payload)?;
         ensure!(bytes.len() <= maxModelBodyBytes, "请求超过模型代理限制");
         Ok(PreparedRequest {
-            bytes,
+            bytes: bytes.into(),
             sessionId: req.session_id.clone(),
             offlineResponses,
             compaction,
