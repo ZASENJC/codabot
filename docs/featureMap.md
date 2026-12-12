@@ -2,7 +2,7 @@
 
 从用户操作查实现。每行按排查顺序给出入口、相关模块和验证场景，链接相邻不一定代表直接调用。场景是验收建议，实际结果以对应提交记录为准。看系统边界用[项目全景](./projectMap.md)，找领域规范用[文档地图](./docMap.md)，追 Runtime 内部依赖用[依赖快照](./codaRuntimeDependencies.md)。
 
-在仓库根目录运行以下命令，无需启动客户端。无参数列出功能，多词按交集查询，支持路径反查。API 使用清单中的路径模板，产品实际可用范围受编译开关及运行环境限制。
+在已安装工作区依赖的仓库根目录运行以下命令，无需启动客户端。无参数列出功能，多词按交集查询，支持路径反查。API 使用清单中的路径模板，产品实际可用范围受编译开关及运行环境限制。
 
 ```sh
 bun run map
@@ -16,7 +16,15 @@ bun run map --routes /api/harness
 bun run map --tools
 bun run map --crates
 bun run map --packages
+bun run map --section docs/codaDocsCoreDesign.md 3.5
+bun run map --section docs/codaRuntimeDependencies.md model
 ```
+
+`--section 文档路径 [节号或标题]` 只读取仓库内的 Markdown。省略关键词列出一、二级标题。指定关键词时优先匹配完整标题，再按节号或关键词找标题。唯一命中二级及以下标题时显示正文和子节；命中多个或只有一级标题时仅列位置。支持行首带 `#` 的标题，会跳过围栏代码块里的标题示例。
+
+没有 Bun 或尚未安装依赖时，用 `rg -n -F '文档保存' docs/featureMap.md`，再按命中文件查具体符号。查长文先用 `rg -n '^#{2,3} ' docs/codaDocsCoreDesign.md` 确定范围。
+
+排查逻辑优先搜具体符号和目录，例如 `rg -n -F selectDisplay apps/desktop/web/src/components/remoteDesktop`。未知位置可先用 `rg -l -F -g "*.rs" -g "*.ts" -g "*.vue" 关键词 apps crates packages` 列文件，再查看命中行。跨语言调用、样式、字典、人设或清单变更仍需按实际范围补查，不能把筛选结果当作全仓结论。
 
 ## 如何选入口
 
