@@ -20,7 +20,7 @@ import {
   IconUsersGroup,
   IconWorld,
 } from "@tabler/icons-vue";
-import type { AcpDiffBlock, AcpMediaBlock, AcpMessage, AcpPlanEntry, AcpResourceLink, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { AcpDiffBlock, AcpMediaBlock, AcpMessage, AcpPlanEntry, AcpResourceLink, AcpToolCall, TrajectoryLane } from "@coda/contracts/harnessAcp";
 import { collapseDiff, diffLines, type DiffRow } from "../remote/sync/lineDiff";
 
 /** 消息列表的一项：ACP 消息，加上 CC 会话记录才有的分界 / 提示 / 打断（`note`）、排队送达、图片数与斜杠命令标记。 */
@@ -642,6 +642,59 @@ export function formatHarnessMessageTime(value?: string | number, nowMs = Date.n
   return { short, full, iso: date.toISOString() };
 }
 
+export type AcpTrajectoryStep = {
+  key: string;
+  lane: TrajectoryLane;
+  kind: "thinking" | "tool";
+  status: "running" | "pending" | "done" | "error" | "interrupted";
+  label: string;
+  target?: string;
+  targetMono?: boolean;
+  diff?: { added: number; removed: number };
+  duration?: string;
+  durationMs?: number;
+  startedAt?: number;
+  endedAt?: number;
+};
+
+export type AcpTrajectorySummary = {
+  status: "running" | "error" | "done";
+  tickerKey: string;
+  headline: string;
+  detail?: string;
+  detailMono?: boolean;
+  stepCountLabel?: string;
+  toolCount: number;
+  duration?: string;
+  diff?: { added: number; removed: number };
+};
+
+const validTrajectoryLanes = new Set<string>(["thinking", "explore", "search", "edit", "execute", "delegate"]);
+
+export function resolveAcpToolLane(tool: AcpToolCall): TrajectoryLane {
+  if (typeof tool.lane === "string" && validTrajectoryLanes.has(tool.lane)) {
+    return tool.lane as TrajectoryLane;
+  }
+  const leaf = toolLeaf(tool.name).toLowerCase();
+  if (
+    leaf === "invoke_subagent" || leaf === "define_subagent" || leaf === "manage_subagents"
+    || leaf === "send_message" || leaf === "swarm" || leaf === "run_workflow"
+    || leaf === "subagent" || leaf === "subagent_fork" || leaf === "task" || leaf === "agent"
+  ) {
+    return "delegate";
+  }
+  if (tool.diffs?.length) return "edit";
+  if (isTerminalTool(tool)) return "execute";
+  if (tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move") return "edit";
+  if (tool.kind === "search" || tool.kind === "fetch") return "search";
+  if (tool.kind === "read") return "explore";
+  if (leaf === "edit" || leaf === "edit_file" || leaf === "write" || leaf === "write_file") return "edit";
+  if (leaf === "grep" || leaf === "glob" || leaf === "search_web" || leaf === "web_fetch" || leaf === "search_marketplace") return "search";
+  if (leaf === "read" || leaf === "read_file" || leaf === "list_resources" || leaf === "read_resource") return "explore";
+  if (leaf === "job_list" || leaf === "job_output" || leaf === "job_kill" || leaf === "manage_task" || leaf === "schedule") return "execute";
+  return "delegate";
+}
+
 export type AcpProcessItem =
   | {
     kind: "thinking";
@@ -650,6 +703,8 @@ export type AcpProcessItem =
     live: boolean;
     duration: string;
     durationMs: number;
+    startedAt?: number;
+    endedAt?: number;
     snippet: string;
     lineIndex: number;
   }
@@ -678,7 +733,14 @@ export type AcpBlock =
   | { kind: "resourceLink"; key: string; link: AcpResourceLink }
   | { kind: "browser"; key: string }
   | { kind: "tool"; key: string; tool: AcpToolCall }
-  | { kind: "process"; key: string; items: AcpProcessItem[]; summary: AcpProcessSummary };
+  | {
+    kind: "process";
+    key: string;
+    items: AcpProcessItem[];
+    summary: AcpProcessSummary;
+    trajectorySteps: AcpTrajectoryStep[];
+    trajectorySummary: AcpTrajectorySummary;
+  };
 
 function buildAcpProcessSummary(
   items: readonly AcpProcessItem[],
@@ -687,32 +749,46 @@ function buildAcpProcessSummary(
 ): AcpProcessSummary {
   let thinkingCount = 0;
   let toolCount = 0;
-  let totalThinkingMs = 0;
+  let totalDurationMs = 0;
   let hasFailed = false;
+  let runningCount = 0;
   const tools: AcpToolCall[] = [];
   let activeTool: Extract<AcpProcessItem, { kind: "tool" }> | undefined;
 
   for (const item of items) {
     if (item.kind === "thinking") {
       thinkingCount += 1;
-      if (item.durationMs > 0) totalThinkingMs += item.durationMs;
+      if (item.live) runningCount += 1;
+      if (item.durationMs > 0) totalDurationMs += item.durationMs;
       continue;
     }
     toolCount += 1;
     tools.push(item.tool);
+    if (item.tool.startedAt && item.tool.endedAt && item.tool.endedAt >= item.tool.startedAt) {
+      totalDurationMs += item.tool.endedAt - item.tool.startedAt;
+    }
     const st = toolState(item.tool.status);
-    if (st === "running" || st === "pending") activeTool = item;
-    else if (st === "failed") hasFailed = true;
+    if (st === "running" || st === "pending") {
+      runningCount += 1;
+      activeTool = item;
+    } else if (st === "failed") {
+      hasFailed = true;
+    }
   }
 
   const diff = tools.length ? diffTotals(tools) : undefined;
-  const duration = totalThinkingMs > 0 ? formatSeconds(totalThinkingMs) : "";
+  const duration = totalDurationMs > 0 ? formatSeconds(totalDurationMs) : "";
 
   if (activeTool) {
-    const rawHeadline = formatRunningTool ? formatRunningTool(activeTool.tool) : `正在${toolLabel(activeTool.tool)}`;
+    const parallel = runningCount >= 2;
+    const rawHeadline = parallel
+      ? `并行执行 ${runningCount} 项`
+      : formatRunningTool
+        ? formatRunningTool(activeTool.tool)
+        : `正在${toolLabel(activeTool.tool)}`;
     return {
       status: "running",
-      tickerKey: `tool:${activeTool.tool.toolCallId}`,
+      tickerKey: parallel ? `parallel:${runningCount}:${toolCount}` : `tool:${activeTool.tool.toolCallId}`,
       headline: rawHeadline.replace(/…+$/, ""),
       detail: activeTool.target,
       detailMono: true,
@@ -805,11 +881,66 @@ export function buildAcpBlocks(
   const flushProcess = (trailing: boolean) => {
     if (!processItems.length) return;
     const trailingLive = trailing && live;
+    const summary = buildAcpProcessSummary(processItems, trailingLive, formatRunningTool);
+    const trajectorySteps: AcpTrajectoryStep[] = processItems.map(item => {
+      if (item.kind === "thinking") {
+        return {
+          key: item.key,
+          lane: "thinking",
+          kind: "thinking",
+          status: item.live ? "running" : "done",
+          label: item.live ? "正在思考" : "思考",
+          target: item.snippet || undefined,
+          targetMono: false,
+          duration: item.duration || undefined,
+          startedAt: item.startedAt,
+          endedAt: item.endedAt,
+        };
+      }
+      const st = toolState(item.tool.status);
+      const stepStatus = st === "running"
+        ? "running"
+        : st === "pending"
+          ? "pending"
+          : st === "failed"
+            ? "error"
+            : "done";
+      const durMs = item.tool.startedAt && item.tool.endedAt && item.tool.endedAt >= item.tool.startedAt
+        ? item.tool.endedAt - item.tool.startedAt
+        : 0;
+      return {
+        key: item.key,
+        lane: resolveAcpToolLane(item.tool),
+        kind: "tool",
+        status: stepStatus,
+        label: toolLabel(item.tool),
+        target: item.target || undefined,
+        targetMono: true,
+        diff: diffTotals([item.tool]),
+        duration: durMs > 0 ? formatSeconds(durMs) : undefined,
+        durationMs: durMs > 0 ? durMs : undefined,
+        startedAt: item.tool.startedAt,
+        endedAt: item.tool.endedAt,
+      };
+    });
+    const trajectorySummary: AcpTrajectorySummary = {
+      status: summary.status === "failed" ? "error" : summary.status,
+      tickerKey: summary.tickerKey,
+      headline: summary.headline,
+      detail: summary.detail || undefined,
+      detailMono: summary.detailMono,
+      stepCountLabel: summary.stepCountLabel || undefined,
+      toolCount: summary.toolCount,
+      duration: summary.duration || undefined,
+      diff: summary.diff,
+    };
     blocks.push({
       kind: "process",
       key: `${message.id}:process:${processKeySeed}`,
       items: processItems,
-      summary: buildAcpProcessSummary(processItems, trailingLive, formatRunningTool),
+      summary,
+      trajectorySteps,
+      trajectorySummary,
     });
     processItems = [];
     processKeySeed = "";
@@ -853,6 +984,8 @@ export function buildAcpBlocks(
         live: isLive,
         duration: durationMs > 0 ? formatSeconds(durationMs) : "",
         durationMs,
+        startedAt: part.startedAt,
+        endedAt: part.endedAt,
         snippet: snippet?.text ?? "",
         lineIndex: snippet?.lineIndex ?? 0,
       });

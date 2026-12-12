@@ -60,8 +60,8 @@ export function createAcpApi(vendor: AcpVendor) {
     refreshAcpModels: (sessionId: string) =>
       req<{ ok: true }>("POST", sessionPath(sessionId, "models/refresh"), {}),
 
-    sendAcpPrompt: (sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) =>
-      req<AcpPromptResponse>("POST", sessionPath(sessionId, "prompt"), { text, attachments }),
+    sendAcpPrompt: (sessionId: string, text: string, attachments: AcpPromptAttachment[], promptId: string) =>
+      req<AcpPromptResponse>("POST", sessionPath(sessionId, "prompt"), { text, attachments, promptId }),
 
     cancelAcpTurn: (sessionId: string) =>
       req<{ ok: true }>("POST", sessionPath(sessionId, "cancel"), {}),

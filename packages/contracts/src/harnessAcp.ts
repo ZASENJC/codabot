@@ -1,5 +1,8 @@
 // Coda Harness 外部内核（`/api/harness/acp/*`，按供应商接入：官方 `agy acp`、DeepSeek Harness `dsh` 与本机 Codex `codex app-server`）前后端共用契约，
 // 与 `crates/codaHarness/src/acp/api.rs` 逐字段对应。
+import type { TrajectoryLane } from "./agent/toolCalls";
+
+export type { TrajectoryLane };
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
@@ -252,6 +255,12 @@ export type AcpToolCall = {
   media?: AcpMediaBlock[];
   resourceLinks?: AcpResourceLink[];
   terminalIds?: string[];
+  /** 后端分类的语义轨道类别。 */
+  lane?: TrajectoryLane;
+  /** 后端记录的开始时间戳（Unix ms）。 */
+  startedAt?: number;
+  /** 后端记录的结束时间戳（Unix ms）。 */
+  endedAt?: number;
 };
 
 export type AcpPermissionRequest = {
@@ -429,7 +438,7 @@ export type AcpStreamEvent =
       /** 受控浏览器会话 ID 变化（空串表示已关闭清空）。 */
       browserSessionId?: string;
     }
-  | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
+  | { type: "acp.turn.start"; sessionId: string; promptId?: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
   | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }

@@ -12,7 +12,7 @@ use crate::{
 use axum::http::StatusCode;
 use coda_core::storage::WriteMode;
 use coda_science::{
-    error::ScienceResult,
+    error::{ScienceError, ScienceResult},
     roundtable::{RoundtableSession, loadRoundtableSession},
     workspace::{
         ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, removeWorkspaceFile,
@@ -120,8 +120,27 @@ fn writeStoredSession(
 ) -> ScienceResult<()> {
     ensureWorkspaceDirs(dir, lease, &[".coda/sessions"])?;
     let rel = sessionRelPath(&stored.session.sessionId);
-    let text = serde_json::to_string_pretty(stored)?;
+    let text = serde_json::to_string(stored)?;
+    if text.len() > maxJsonReadBytes {
+        return Err(ScienceError::tooLarge("研讨会话已达容量上限，请新建会话"));
+    }
     writeWorkspaceText(dir, lease, &rel, &text, WriteMode::Atomic, None)
+}
+
+/// 单模型、圆桌和追问共享会话文件。写回失败时保留上一版，不能继续发送完成帧。
+pub(super) async fn persistStream(
+    tx: &tokio::sync::mpsc::UnboundedSender<bytes::Bytes>,
+    save: impl FnOnce() -> ScienceResult<()> + Send + 'static,
+) -> bool {
+    let message = match tokio::task::spawn_blocking(save).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(err)) if err.status == 413 => "研讨会话已达容量上限，本轮未保存，请新建会话",
+        _ => "本轮研讨未能保存，请检查工作区占用及磁盘状态",
+    };
+    super::sendNdjsonEvent(tx, &json!({
+        "type": "error", "code": "SESSION_SAVE_FAILED", "message": message
+    }));
+    false
 }
 
 pub(super) fn saveStoredSession(
@@ -305,6 +324,30 @@ pub(super) async fn create(
     .map_err(|_| unavailable())?
 }
 
+/// 正文和思考各自用两个换行拼接，工具按出现顺序单独保存。只在返回历史时还原交错块。
+fn expandParts(message: &Value, mut layout: Vec<Value>) -> Option<Vec<Value>> {
+    let mut text = message.get("content")?.as_str()?;
+    let mut thinking = message.get("thinking").and_then(Value::as_str).unwrap_or_default();
+    let mut tools = message.get("tools").and_then(Value::as_array).into_iter().flatten();
+    for part in &mut layout {
+        let obj = part.as_object_mut()?;
+        let remaining = match obj.get("type")?.as_str()? {
+            "text" => &mut text,
+            "thinking" => &mut thinking,
+            "tool" => {
+                obj.insert("tool".into(), tools.next()?.clone());
+                continue;
+            }
+            _ => return None,
+        };
+        let len = usize::try_from(obj.remove("byteLength")?.as_u64()?).ok()?;
+        let (content, rest) = remaining.split_at_checked(len)?;
+        obj.insert("content".into(), Value::String(content.to_owned()));
+        *remaining = if rest.is_empty() { rest } else { rest.strip_prefix("\n\n")? };
+    }
+    (text.is_empty() && thinking.is_empty() && tools.next().is_none()).then_some(layout)
+}
+
 pub(super) async fn history(
     control: &Control,
     caller: &Caller,
@@ -316,7 +359,14 @@ pub(super) async fn history(
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        let mut stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        for message in &mut stored.messages {
+            if let Some(Value::Array(layout)) = message.as_object_mut().and_then(|obj| obj.remove("partLayout"))
+                && let Some(parts) = expandParts(message, layout)
+            {
+                message["parts"] = Value::Array(parts);
+            }
+        }
         Ok(serde_json::to_value(stored).unwrap_or_else(|_| json!({})))
     })
     .await

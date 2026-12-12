@@ -643,6 +643,96 @@ pub fn extractRichContentPart(content: &Value) -> Option<AcpMessagePart> {
     None
 }
 
+/// 按 ACP `kind` 与工具真实名称归类到轨迹图轨道（`explore` / `search` / `edit` / `execute` / `delegate`）。
+pub fn acpToolLane(kind: &str, name: &str, args: &Value, hasDiffs: bool) -> &'static str {
+    let trimmed = name.trim();
+    let afterDunder = trimmed
+        .rsplit_once("__")
+        .map(|(_, tail)| tail)
+        .unwrap_or(trimmed);
+    let leaf = afterDunder
+        .rsplit([':', '/', '.'])
+        .next()
+        .unwrap_or(afterDunder)
+        .to_ascii_lowercase();
+
+    if matches!(
+        leaf.as_str(),
+        "invoke_subagent"
+            | "define_subagent"
+            | "manage_subagents"
+            | "send_message"
+            | "swarm"
+            | "run_workflow"
+            | "subagent"
+            | "subagent_fork"
+            | "task"
+            | "agent"
+    ) {
+        return "delegate";
+    }
+    if hasDiffs {
+        return "edit";
+    }
+    match kind {
+        "execute" => return "execute",
+        "edit" | "delete" | "move" => return "edit",
+        "search" | "fetch" => return "search",
+        "read" => return "explore",
+        _ => {}
+    }
+    match leaf.as_str() {
+        "bash" | "shell" | "run_command" | "terminal" | "exec" | "job_list" | "job_output"
+        | "job_kill" | "manage_task" | "schedule" => "execute",
+        "edit" | "edit_file" | "write" | "write_file" | "multiedit" | "multi_edit"
+        | "notebookedit" | "notebook_edit" | "apply_patch" => "edit",
+        "grep" | "glob" | "find" | "search" | "search_web" | "web_search" | "websearch"
+        | "web_fetch" | "webfetch" | "search_marketplace" => "search",
+        "read" | "read_file" | "list" | "ls" | "list_dir" | "list_resources" | "read_resource"
+        | "notebookread" => "explore",
+        "call_mcp_tool" => {
+            let innerTool = args
+                .get("ToolName")
+                .or_else(|| args.get("toolName"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !innerTool.is_empty() && !innerTool.eq_ignore_ascii_case("call_mcp_tool") {
+                acpToolLane("other", innerTool, &Value::Null, false)
+            } else {
+                "delegate"
+            }
+        }
+        _ if leaf.starts_with("vps") => {
+            if leaf.contains("terminal") || leaf.contains("exec") || leaf.contains("run") {
+                "execute"
+            } else if leaf.contains("write") || leaf.contains("edit") || leaf.contains("sync") {
+                "edit"
+            } else if leaf.contains("read") || leaf.contains("list") || leaf.contains("stat") {
+                "explore"
+            } else {
+                "delegate"
+            }
+        }
+        _ if leaf.starts_with("workspace") => {
+            if leaf.contains("search") {
+                "search"
+            } else if leaf.contains("create")
+                || leaf.contains("update")
+                || leaf.contains("delete")
+                || leaf.contains("write")
+                || leaf.contains("deploy")
+            {
+                "edit"
+            } else if leaf.contains("list") || leaf.contains("get") || leaf.contains("read") {
+                "explore"
+            } else {
+                "delegate"
+            }
+        }
+        _ => "delegate",
+    }
+}
+
 pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall> {
     let toolCallId = obj.get("toolCallId").and_then(Value::as_str)?.to_owned();
     let name = obj
@@ -787,9 +877,11 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
         None
     };
 
+    let finalName = if name.is_empty() { title.clone() } else { name };
+    let lane = acpToolLane(&kind, &finalName, &args, !diffs.is_empty()).to_owned();
     Some(AcpToolCall {
         toolCallId,
-        name: if name.is_empty() { title.clone() } else { name },
+        name: finalName,
         title,
         kind,
         status,
@@ -801,6 +893,9 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
         media,
         resourceLinks,
         terminalIds,
+        lane: Some(lane),
+        startedAt: None,
+        endedAt: None,
     })
 }
 

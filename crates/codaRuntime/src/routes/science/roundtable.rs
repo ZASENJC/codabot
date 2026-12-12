@@ -1389,10 +1389,13 @@ pub(super) async fn start(
                 stored
                     .messages
                     .push(roundRecordToMessage(&record, &seats, &attachedQuotes));
-                let _ = tokio::task::spawn_blocking(move || {
+                if !super::sessions::persistStream(&tx, move || {
                     saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                 })
-                .await;
+                .await
+                {
+                    return;
+                }
                 sendNdjsonEvent(
                     &tx,
                     &json!({
@@ -1414,10 +1417,13 @@ pub(super) async fn start(
                     stored
                         .messages
                         .push(p.toFailedMessage("cancelled", None, &attachedQuotes));
-                    let _ = tokio::task::spawn_blocking(move || {
+                    if !super::sessions::persistStream(&tx, move || {
                         saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                     })
-                    .await;
+                    .await
+                    {
+                        return;
+                    }
                 }
                 sendNdjsonEvent(
                     &tx,
@@ -1435,10 +1441,13 @@ pub(super) async fn start(
                     stored
                         .messages
                         .push(p.toFailedMessage("error", Some(&err.message), &attachedQuotes));
-                    let _ = tokio::task::spawn_blocking(move || {
+                    if !super::sessions::persistStream(&tx, move || {
                         saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                     })
-                    .await;
+                    .await
+                    {
+                        return;
+                    }
                 }
                 sendNdjsonEvent(
                     &tx,
@@ -1623,7 +1632,7 @@ pub(super) async fn followUp(
                     "content": record.content,
                     "createdAt": record.createdAt,
                 });
-                let _ = tokio::task::spawn_blocking(move || {
+                if !super::sessions::persistStream(&tx, move || {
                     let mut stored = loadOrCreateStoredSession(&dir, &sessionId, "圆桌研讨", "roundtable")?;
                     for msg in stored.messages.iter_mut().rev() {
                         if let Some(rt) = msg.get_mut("roundtable").and_then(Value::as_object_mut)
@@ -1641,7 +1650,10 @@ pub(super) async fn followUp(
                     }
                     saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                 })
-                .await;
+                .await
+                {
+                    return;
+                }
                 sendNdjsonEvent(
                     &tx,
                     &json!({ "type": "done", "cancelled": false, "entryId": entryId }),

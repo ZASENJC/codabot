@@ -265,6 +265,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   // 同一会话的载入请求合并为一个：重复点击不让后端并发重放同一会话。
   const loads = new Map<string, Promise<AcpSessionDetail | null>>();
   // 载入请求途中收到的该会话事件：后端在某一刻拍下快照，途中的回合开始、结束与增量可能在快照之前也可能在之后。
+  const pendingPrompts = new Map<string, string>();
   const loadWatches = new Map<string, { started: boolean; settled: boolean; content: boolean }>();
   // 已有载入在途时又要求强制对齐的会话：等这次完成后再对齐一次。
   const queuedResync = new Set<string>();
@@ -538,6 +539,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         return;
       }
       case "acp.turn.start": {
+        if (event.promptId && pendingPrompts.get(event.promptId) === event.sessionId) {
+          pendingPrompts.delete(event.promptId);
+        }
         flushPendingDeltas(event.sessionId);
         markDraft(event.sessionId, false);
         clearMeter(event.sessionId);
@@ -1242,11 +1246,17 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   }
 
   async function dispatchPrompt(sessionId: string, text: string, attachments: AcpPromptAttachment[] = []) {
+    const promptId = crypto.randomUUID();
+    pendingPrompts.set(promptId, sessionId);
     try {
-      return await api.sendAcpPrompt(sessionId, text, attachments);
+      return (await api.sendAcpPrompt(sessionId, text, attachments, promptId)).accepted;
     } catch (error) {
+      // 开始帧可能先于 HTTP 响应到达。已收到同一请求的开始帧时，超时不再回填或重排。
+      if ((error as { code?: string } | null)?.code === "TIMEOUT" && !pendingPrompts.has(promptId)) return true;
       toast.error(error instanceof Error ? error.message : "发送消息失败");
-      return null;
+      return false;
+    } finally {
+      pendingPrompts.delete(promptId);
     }
   }
 
