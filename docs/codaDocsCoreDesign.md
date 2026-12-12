@@ -199,6 +199,8 @@ PDF 增量保存走现有 `WriteMode::Append`（CAS 同样适用于追加），�
 ```
 协作空间附件为 `{ "kind": "workspaceAttachment", "workspaceId": "...", "attachmentId": "..." }`，只读。
 
+工作区只读查看器和画布缩略图在打开及关闭的请求体顶层都传 `preview: true`。打开时只增加只读引用，关闭时只扣减该类引用，同一调用方打开的可写编辑器仍然有效。未传时保留编辑器入口原有行为。会话的 `reused` 只表示复用同一文档，不表示存在可写编辑器。
+
 响应体：
 ```json
 {

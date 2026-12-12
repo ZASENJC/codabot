@@ -242,14 +242,15 @@ pub(super) async fn handle(
                         relPath,
                         false,
                     )?;
+                    let preview = input.get("preview").and_then(Value::as_bool).unwrap_or(false);
                     let opened = manager
                         .openWorkspaceFile(
                             OpenWorkspaceInput {
                                 ownerKey,
                                 workspaceRoot: root,
                                 relPath: relPath.to_owned(),
-                                readOnly: false,
-                                readOnlyReason: None,
+                                readOnly: preview,
+                                readOnlyReason: preview.then(|| "当前文档以预览方式打开".to_owned()),
                                 password,
                             },
                             None,
@@ -285,8 +286,9 @@ pub(super) async fn handle(
                 .get("force")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let preview = input.get("preview").and_then(Value::as_bool).unwrap_or(false);
             let closed = manager
-                .closeSession(&ownerKey, sid, force)
+                .closeSessionRef(&ownerKey, sid, force, preview)
                 .await
                 .map_err(docFail)?;
             toOut(&closed)
@@ -463,6 +465,7 @@ pub(super) async fn handle(
                         sessionId: sid.to_owned(),
                         sessionVersion,
                         transaction,
+                        requireEditor: false,
                         origin: OpOrigin::Human,
                         ops,
                     },
@@ -527,6 +530,7 @@ pub(super) async fn handle(
                         mode,
                         targetPath,
                         overwriteSaveAs,
+                        expectedSessionVersion: None,
                         acceptLossy,
                         leaseClient,
                     },

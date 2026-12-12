@@ -218,6 +218,8 @@ pub struct PatchSessionInput {
     pub sessionId: String,
     pub sessionVersion: u64,
     pub transaction: Option<String>,
+    /// 仅写入内存的 Agent 改动必须由仍在打开的编辑器承接。
+    pub requireEditor: bool,
     pub origin: OpOrigin,
     pub ops: Vec<DocOp>,
 }
@@ -230,6 +232,8 @@ pub struct SaveSessionInput {
     pub mode: DocSaveMode,
     pub targetPath: Option<String>,
     pub overwriteSaveAs: bool,
+    /// Agent 只保存自己刚提交的版本，不能把随后到达的其他操作一并落盘。
+    pub expectedSessionVersion: Option<u64>,
     pub acceptLossy: bool,
     pub leaseClient: Option<String>,
 }
@@ -280,9 +284,9 @@ impl OwnerRefState {
         }
     }
 
-    fn recordClose(&mut self) {
-        // 优先扣减可写引用，绝不因关闭只读/可写混合句柄之一而把剩余句柄静默提权为可写
-        if self.writableRefs > 0 {
+    fn recordClose(&mut self, preview: bool) {
+        // 明确的预览只扣减只读引用；未标注的旧调用仍优先扣减可写引用。
+        if !preview && self.writableRefs > 0 {
             self.writableRefs -= 1;
         } else if self.readOnlyRefs > 0 {
             self.readOnlyRefs -= 1;
@@ -300,6 +304,16 @@ struct SessionMetaState {
     canonicalWorkspacePath: Option<PathBuf>,
     workspaceRoot: Option<PathBuf>,
     relPath: Option<String>,
+}
+
+impl SessionMetaState {
+    fn editorRefs(&self) -> usize {
+        self.owners
+            .iter()
+            .filter(|(owner, _)| !owner.starts_with("agent:"))
+            .map(|(_, state)| state.writableRefs)
+            .sum()
+    }
 }
 
 struct SessionInner {
@@ -467,6 +481,12 @@ impl DocSessionManager {
     pub fn isSessionOwnedBy(&self, sessionId: &str, ownerKey: &str) -> bool {
         let handle = self.registry.lock().byId.get(sessionId).cloned();
         handle.is_some_and(|h| h.isOwnedBy(ownerKey))
+    }
+
+    /// 只读预览与单次 Agent 工具引用均不能承接仅在内存中的编辑。
+    pub fn hasWorkspaceEditor(&self, sessionId: &str) -> bool {
+        self.registry.lock().byId.get(sessionId)
+            .is_some_and(|h| h.meta.lock().editorRefs() > 0)
     }
 
     /// 列出当前归属指定调用方的全部活跃 `sessionId`（用于事件流订阅初始预填，避免遗漏 `closed`）。
@@ -1321,6 +1341,16 @@ impl DocSessionManager {
         sessionId: &str,
         force: bool,
     ) -> Result<DocCloseResult, DocError> {
+        self.closeSessionRef(ownerKey, sessionId, force, false).await
+    }
+
+    pub async fn closeSessionRef(
+        &self,
+        ownerKey: &str,
+        sessionId: &str,
+        force: bool,
+        preview: bool,
+    ) -> Result<DocCloseResult, DocError> {
         let handle = self.requireOwnedSession(ownerKey, sessionId)?;
         let mut inner = handle.inner.lock().await;
         let dirty = inner.opLog.isDirty();
@@ -1330,20 +1360,23 @@ impl DocSessionManager {
             let mut reg = self.registry.lock();
             let mut meta = handle.meta.lock();
             let totalRefsNow = meta.totalRefs;
+            let editors = meta.editorRefs();
             let Some(ownerState) = meta.owners.get_mut(ownerKey) else {
                 return Err(DocError::forbidden("当前会话不属于该调用方"));
             };
-            if ownerState.total() == 0 {
+            if ownerState.total() == 0 || (preview && ownerState.readOnlyRefs == 0) {
                 return Err(DocError::forbidden("当前会话不属于该调用方"));
             }
-            if totalRefsNow == 1 && dirty && !force {
+            let lastEditor = !preview && !ownerKey.starts_with("agent:")
+                && ownerState.canWrite() && editors == 1;
+            if (totalRefsNow == 1 || lastEditor) && dirty && !force {
                 return Err(DocError::conflict(
                     "UNSAVED_CHANGES",
                     "文档有未保存改动，请先保存或确认放弃修改后再关闭",
                 )
                 .withData(json!({ "dirty": true })));
             }
-            ownerState.recordClose();
+            ownerState.recordClose(preview);
             if ownerState.total() == 0 {
                 meta.owners.remove(ownerKey);
             }
@@ -2290,6 +2323,9 @@ impl DocSessionManager {
                         .unwrap_or_else(|| "当前会话以只读模式打开，无法编辑".to_owned()),
                 ));
             }
+            if input.requireEditor && handle.meta.lock().editorRefs() == 0 {
+                return Err(DocError::conflict("SESSION_VERSION", "目标编辑器已关闭，请重新读取文档"));
+            }
             if input.sessionVersion != inner.sessionVersion {
                 return Err(DocError::conflict(
                     "SESSION_VERSION",
@@ -2445,6 +2481,9 @@ impl DocSessionManager {
             handle.touch();
             let mut inner = handle.inner.lock().await;
 
+            if input.expectedSessionVersion.is_some_and(|version| version != inner.sessionVersion) {
+                return Err(DocError::conflict("SESSION_VERSION", "文档在提交后发生变化，已停止自动保存"));
+            }
             let (workspaceRoot, sourceRelPath, canonicalSourcePath) = match &inner.source {
                 BackingSource::WorkspaceFile {
                     workspaceRoot,

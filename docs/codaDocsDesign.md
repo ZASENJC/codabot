@@ -237,11 +237,12 @@ Bot 分区宽度达到 1440 像素时可在抽屉与并排阅读间切换，普�
    | `docInspect` | 结构摘要：页数 / Sheet / 幻灯片、大纲、表格、修订与批注、表单字段、加密与扫描页 | 读工作区 | D1 起逐格式扩展 |
    | `docRead` | 按页 / 段落区间 / Sheet 区域 / 幻灯片精准读取，返回可寻址 ID | 读工作区 | D1 |
    | `docRender` | 把指定页或幻灯片渲染为图片块，供多模态模型审阅版面 | 读工作区 | D1 |
-   | `docEdit` | 结构化编辑（`ops` 与 `/api/docs/patch` 同构，按格式区分），文件已打开时进入活会话，否则开临时会话编辑并保存 | 改工作区（外部来源或破坏性批量改写升格确认） | D2 |
+   | `docEdit` | 结构化编辑（`ops` 与 `/api/docs/patch` 同构，按格式区分），存在可写编辑器时默认进入其撤销栈，否则默认保存到磁盘 | 改工作区（外部来源或破坏性批量改写升格确认） | D2 |
    | `docCreate` | 从 Markdown / 结构化大纲 / 表格数据生成 `.docx` / `.xlsx` / `.pdf` / `.pptx`（`WriteMode::Exclusive`） | 改工作区 | D2 |
    | `docProposeChanges` | 以 Word 原生修订与批注写入，便于主人逐条审阅 | 改工作区 | D2 |
 
 3. **寻址**：`docRead` 返回的 ID 在同一磁盘 `revision` 内确定（Word 优先用文件自带的 `w14:paraId`，否则用文档顺序号；Excel 用 A1 引用；PPT 用 `(slideId, shapeId, 文档顺序)`），并返回版本标记（磁盘 `revision`，文件已在会话中打开时再加 `sessionVersion`）；`docEdit` 须原样带回，不一致返回 `409`（`ESTALE` 或 `SESSION_VERSION`），由 Agent 重新读取。
+   - `docEdit` 与 `docProposeChanges` 仅在可写编辑器仍打开时允许 `save: false`。只读预览、缩略图和并发工具不算编辑器。需要落盘时拒绝已有未保存修改，并在提交后再次核对会话版本，避免把其他编辑一并写入。工具超时或取消时释放本次调用的临时引用。
 4. **与现有工具的关系**：
    - 现有 `getDocument` / `openDocument` / `writeDocument` / `switchPanel` 操作 Work 页面里打开的文档：`openDocument` 扩展为可打开四类文档面板；`writeDocument` 保持现有语义（文本类文档），二进制文档的改动统一经 `docEdit`。
    - `files.write` / `edit` 遇到「正在打开的文档」继续拒绝（[`files/paths.rs`](../crates/codaRuntime/src/files/paths.rs) 现有保护）；`docEdit` 是改动已打开二进制文档的唯一入口。

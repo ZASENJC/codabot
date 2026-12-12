@@ -39,11 +39,36 @@ const maxDocReadBlocksPerCall: usize = 200;
 
 pub struct DocumentsBuiltinToolPlugin;
 
+/// 工具 future 可能在 open 取得引用后或等候子进程时被超时机制直接丢弃。
+/// 一次调用使用独立归属键，正常关闭后列表为空，取消时只释放本次引用。
+struct AgentReferences {
+    manager: Arc<DocSessionManager>,
+    owner: String,
+}
+
+impl Drop for AgentReferences {
+    fn drop(&mut self) {
+        let sessions = self.manager.ownedSessionIds(&self.owner);
+        if sessions.is_empty() {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let manager = self.manager.clone();
+            let owner = self.owner.clone();
+            runtime.spawn(async move {
+                for id in sessions {
+                    let _ = manager.closeSession(&owner, &id, true).await;
+                }
+            });
+        }
+    }
+}
+
 const documentsPrompt: &str = "\
 Use docInspect first to learn a document's structure (page/slide count, outline, blocks, tables, revisions, comments, sheets, slides, scan pages, PDF signatures/form fields, preserved SmartArt/charts/animations) before reading or editing.
 Use docRead to fetch specific page ranges (PDF), block ranges (Word), cell ranges (Excel), or slide ranges (PPT) with deterministic IDs ((slideId, shapeId, order) for PPT) and revision/sessionVersion tokens.
 Use docRender when you need to visually inspect a PDF page or PPT slide (charts, tables, scanned pages, formulas, or slide layout).
-Use docEdit to apply structured patches (word.* / excel.* / pdf.* / ppt.* / setDocProps; always pass expectedRevision and expectedSessionVersion from docRead/docInspect; if the document is already open in Work, changes flow straight into the live session and are undoable by the user).
+Use docEdit to apply structured patches (word.* / excel.* / pdf.* / ppt.* / setDocProps; always pass expectedRevision and expectedSessionVersion from docRead/docInspect; only a writable editor can keep edits in memory; when only a viewer is open, changes are saved to disk by default).
 PDF watermarks and rectangular/shape annotations are VISUAL OVERLAYS ONLY and DO NOT redact or remove underlying text/images (仅视觉遮盖，不删除原内容); never claim a PDF has been redacted.
 Use docProposeChanges when suggesting edits to a Word document so the user can review and accept/reject native Word track changes and comments.
 Use docCreate to create a new .docx, .xlsx, .pdf, .pptx, .csv, .tsv, or .rtf document from Markdown, structured Word DocIR, sheets, or PPT slides/theme (fails if the target file already exists). After creating a .pptx, call docRender on key slides to verify visual layout if needed.
@@ -304,7 +329,7 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                         },
                         "save": {
                             "type": "boolean",
-                            "description": "Whether to persist to disk immediately (defaults to true for unopened files, false for live open UI sessions)."
+                            "description": "Persist immediately by default unless a writable editor is open. Read-only previews do not count as editors. Save requires a clean starting revision."
                         },
                         "password": {
                             "type": "string",
@@ -467,7 +492,7 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                         },
                         "save": {
                             "type": "boolean",
-                            "description": "Whether to persist to disk immediately (defaults to true for unopened files, false for live open UI sessions)."
+                            "description": "Persist immediately by default unless a writable editor is open. Read-only previews do not count as editors. Save requires a clean starting revision."
                         }
                     },
                     "required": ["path", "expectedRevision", "proposals"],
@@ -540,7 +565,11 @@ impl BuiltinToolPlugin for DocumentsBuiltinToolPlugin {
                 ctx.toolCallId.to_owned()
             };
             // 按单次工具调用派生独立 ownerKey，既能经规范路径复用活会话，又绝不与桌面 UI 的 "local" 引用计数混淆
-            let ownerKey = format!("agent:{toolCallId}");
+            let ownerKey = format!("agent:{}", uuid::Uuid::new_v4());
+            let _references = AgentReferences {
+                manager: manager.clone(),
+                owner: ownerKey.clone(),
+            };
 
             match toolName {
                 "docInspect" => {
@@ -1598,68 +1627,36 @@ async fn applyDocEditOps(
         .await
         .map_err(mapDocErr)?;
 
-    let wasAlreadyOpen = opened.reused;
-
+    let liveEditor = manager.hasWorkspaceEditor(&opened.sessionId);
+    let shouldSave = explicitSave.unwrap_or(!liveEditor);
     if opened.revision != expectedRevision {
-        let _ = manager
-            .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
-            .await;
         return Err(hostFailure(
             409,
             "ESTALE",
-            format!(
-                "文档磁盘版本已变更（期望 {}，当前 {}），请重新调用 docRead 后再编辑",
-                expectedRevision, opened.revision
-            ),
+            format!("文档磁盘版本已变更（期望 {}，当前 {}），请重新调用 docRead 后再编辑", expectedRevision, opened.revision),
         ));
     }
-    if wasAlreadyOpen {
-        match expectedSessionVersion {
-            Some(expectedVer) if expectedVer == opened.sessionVersion => {}
-            Some(expectedVer) => {
-                let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
-                return Err(hostFailure(
-                    409,
-                    "SESSION_VERSION",
-                    format!(
-                        "活会话编辑序号已变更（期望 {}，当前 {}），请重新读取后再编辑",
-                        expectedVer, opened.sessionVersion
-                    ),
-                ));
-            }
-            None => {
-                let _ = manager.closeSession(&ownerKey, &opened.sessionId, false).await;
-                return Err(hostFailure(
-                    409,
-                    "SESSION_VERSION",
-                    format!(
-                        "目标文档当前已在编辑器中打开（sessionVersion: {}），编辑活会话必须提供 expectedSessionVersion，请先调用 docRead/docInspect 获取最新序号",
-                        opened.sessionVersion
-                    ),
-                ));
-            }
-        }
-    } else if let Some(expectedVer) = expectedSessionVersion
-        && opened.sessionVersion != expectedVer
+    if expectedSessionVersion.is_some_and(|version| version != opened.sessionVersion)
+        || (liveEditor && expectedSessionVersion.is_none())
     {
-        let _ = manager.closeSession(&ownerKey, &opened.sessionId, true).await;
         return Err(hostFailure(
             409,
             "SESSION_VERSION",
-            format!(
-                "文档编辑序号不匹配（期望 {}，当前 {}），请重新读取后再编辑",
-                expectedVer, opened.sessionVersion
-            ),
+            format!("请先调用 docRead/docInspect 获取最新序号，并提供 expectedSessionVersion（当前 {}）", opened.sessionVersion),
         ));
     }
-
-    let shouldSave = explicitSave.unwrap_or(!wasAlreadyOpen);
-    if !wasAlreadyOpen && !shouldSave {
-        let _ = manager.closeSession(&ownerKey, &opened.sessionId, true).await;
+    if !liveEditor && !shouldSave {
         return Err(hostFailure(
             400,
             "INVALID_INPUT",
-            "目标文档当前未在编辑器中打开，不允许传 save: false 仅写入临时会话",
+            "目标文档没有可写编辑器，不能仅将变更保存在内存中",
+        ));
+    }
+    if shouldSave && opened.dirty {
+        return Err(hostFailure(
+            409,
+            "UNSAVED_CHANGES",
+            "文档已存在未保存改动，请先在编辑器中保存或撤销这些改动",
         ));
     }
 
@@ -1670,6 +1667,7 @@ async fn applyDocEditOps(
                 sessionId: opened.sessionId.clone(),
                 sessionVersion: opened.sessionVersion,
                 transaction: Some(format!("agent:{toolCallId}")),
+                requireEditor: !shouldSave,
                 origin: OpOrigin::Agent {
                     toolCallId: toolCallId.clone(),
                 },
@@ -1682,7 +1680,7 @@ async fn applyDocEditOps(
         Ok(res) => res,
         Err(err) => {
             let _ = manager
-                .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
+                .closeSession(&ownerKey, &opened.sessionId, !opened.reused)
                 .await;
             return Err(mapDocErr(err));
         }
@@ -1701,6 +1699,7 @@ async fn applyDocEditOps(
                     mode: DocSaveMode::InPlace,
                     targetPath: None,
                     overwriteSaveAs: false,
+                    expectedSessionVersion: Some(patched.sessionVersion),
                     acceptLossy,
                     leaseClient: clientId,
                 },
@@ -1715,7 +1714,7 @@ async fn applyDocEditOps(
             }
             Err(err) => {
                 let _ = manager
-                    .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
+                    .closeSession(&ownerKey, &opened.sessionId, !opened.reused)
                     .await;
                 return Err(mapDocErr(err));
             }
@@ -1723,12 +1722,12 @@ async fn applyDocEditOps(
     }
 
     let _ = manager
-        .closeSession(&ownerKey, &opened.sessionId, !wasAlreadyOpen)
+        .closeSession(&ownerKey, &opened.sessionId, !opened.reused)
         .await;
 
     let mut details = json!({
         "path": relPath,
-        "liveSession": wasAlreadyOpen,
+        "liveSession": liveEditor,
         "savedToDisk": savedToDisk,
         "revision": finalRevision,
         "sessionVersion": patched.sessionVersion,

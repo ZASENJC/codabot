@@ -218,6 +218,7 @@ watch(
         headers: { "content-type": "application/json", "x-coda-workspace": "1" },
         body: JSON.stringify({
           source: { kind: "workspaceFile", directory, path: url },
+          preview: true,
         }),
         signal: controller.signal,
       });
@@ -251,7 +252,7 @@ watch(
         void fetch("/api/docs/close", {
           method: "POST",
           headers: { "content-type": "application/json", "x-coda-workspace": "1" },
-          body: JSON.stringify({ sessionId }),
+          body: JSON.stringify({ sessionId, preview: true, force: true }),
         }).catch(() => {});
       }
     }

@@ -6,6 +6,8 @@ export type DocSource =
   | { kind: "sciencePaper"; directory: string; slug: string };
 
 export interface DocOpenOptions {
+  /** 预览和缩略图只持有只读引用，关闭时必须带回同一标记。 */
+  preview?: boolean;
   signal?: AbortSignal;
   password?: string;
 }
@@ -991,7 +993,7 @@ export interface DocTiptapModules {
 
 export interface DocTransport {
   open(source: DocSource, options?: AbortSignal | DocOpenOptions): Promise<DocOpenResult>;
-  close(sessionId: string, options?: { force?: boolean }): Promise<DocCloseResult>;
+  close(sessionId: string, options?: { force?: boolean; preview?: boolean }): Promise<DocCloseResult>;
   readRange<T = unknown>(req: DocRangeRequest, signal?: AbortSignal): Promise<T | ArrayBuffer>;
   fetchTile(req: DocTileRequest, signal?: AbortSignal): Promise<{ bitmap: ImageBitmap; revision: string }>;
   fetchAsset(sessionId: string, assetId: string, signal?: AbortSignal): Promise<Blob>;

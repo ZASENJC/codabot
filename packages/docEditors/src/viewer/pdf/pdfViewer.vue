@@ -486,7 +486,7 @@ async function closeActiveSession() {
   const sid = sessionId.value;
   sessionId.value = "";
   if (sid) {
-    await host.transport.close(sid, { force: true }).catch(() => {});
+    await host.transport.close(sid, { preview: true, force: true }).catch(() => {});
   }
 }
 
@@ -508,11 +508,12 @@ async function openDocument(password?: string) {
 
   try {
     const opened = await host.transport.open(props.source, {
+      preview: true,
       signal: controller.signal,
       password,
     });
     if (seq !== openSeq) {
-      await host.transport.close(opened.sessionId, { force: true }).catch(() => {});
+      await host.transport.close(opened.sessionId, { preview: true, force: true }).catch(() => {});
       return;
     }
     needsPassword.value = false;

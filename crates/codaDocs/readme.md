@@ -34,7 +34,7 @@ Coda 通用原生文档引擎的基础能力层独立 crate，隶属于客户端
 | `container` | `ooxml` | `ZipPackage`（安全预检、OPC 大小写无关去重拦截、本地头与中央目录一致性核验、按需解压、未改条目 `raw_copy_file` 原样拷贝、>4 MiB 部件 1 MiB 分块并行 Deflate 与 `writePatchedToStream` 流式写出）与 `cfbf`（OLE2 / CFBF 只读解析与加密 OOXML 探测） |
 | `ooxml` | `ooxml` | `opc`（`ContentTypes`、`Relationships`、`resolveOpcTarget` 与 `validateSafeXml` 禁 DTD/XXE、嵌套深度 ≤ 256、属性 ≤ 512）、`xmlPatch`（字节区间局部替换、跨块结构配对检查与属性三方合并）、`docProps`（`docProps/core.xml` 与 `app.xml` 局部修补）与 `theme`（DrawingML 配色变换与 EMU/Twip/Pt/Px 换算） |
 | `sandbox` | 公开入口（`session` + `desktopWorker` 桌面下启用实装） | `--coda-doc-session-worker` 隐藏会话子进程与 `SessionWorkerClient`：长度前缀帧协议（`CDS1`）、取消帧、每 2 秒心跳/堆用量上报与 30 秒无进度强杀看门狗 |
-| `session` | `session` | `DocSessionManager`（同规范路径单会话复用与引用计数、首次编辑生成私有快照、常驻子进程 ≤ 4 与总堆用量 ≤ 1 GiB LRU 挂起/恢复、崩溃自动重建并重放操作日志、同一操作连续两次崩溃丢弃）、`DocOpLog`（事务合并与权威撤销/重做）、`DocEventBus`、`backup`（工程 `.coda/docs/backups/` 或普通目录 `<dataDir>/docBackups/`，`WriteMode::Exclusive` 保留原件 + `.gitignore`）与 `safeWrite`（`Leases::assertWrite` + `WriteQueue(LockKind::Write)` SHA-256 CAS + `ScopedFiles::writeStreamingAtomic`） |
+| `session` | `session` | `DocSessionManager`（同规范路径单会话复用，区分只读预览、可写编辑器和工具临时引用、首次编辑生成私有快照、常驻子进程 ≤ 4 与总堆用量 ≤ 1 GiB LRU 挂起/恢复、崩溃自动重建并重放操作日志、同一操作连续两次崩溃丢弃）、`DocOpLog`（事务合并与权威撤销/重做）、`DocEventBus`、`backup`（工程 `.coda/docs/backups/` 或普通目录 `<dataDir>/docBackups/`，`WriteMode::Exclusive` 保留原件 + `.gitignore`）与 `safeWrite`（`Leases::assertWrite` + `WriteQueue(LockKind::Write)` SHA-256 CAS + `ScopedFiles::writeStreamingAtomic`） |
 
 ## 安全边界与硬上限
 

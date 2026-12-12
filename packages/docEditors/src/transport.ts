@@ -212,15 +212,16 @@ export function createHttpDocTransport(options: HttpDocTransportOptions = {}): D
       const password = isSignal ? undefined : options?.password;
       return postJson<DocOpenResult>(
         "/api/docs/open",
-        password ? { source, password } : { source },
+        { source, password, preview: !isSignal && options?.preview === true },
         signal,
       );
     },
 
-    close(sessionId: string, opts?: { force?: boolean }): Promise<DocCloseResult> {
+    close(sessionId: string, opts?: { force?: boolean; preview?: boolean }): Promise<DocCloseResult> {
       return postJson<DocCloseResult>("/api/docs/close", {
         sessionId,
         force: Boolean(opts?.force),
+        preview: Boolean(opts?.preview),
       });
     },
 

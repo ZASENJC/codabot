@@ -223,6 +223,8 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+let previewRef = false;
+
 async function closeCurrent(force = true) {
   const sid = session.value?.sessionId;
   session.value = null;
@@ -231,7 +233,7 @@ async function closeCurrent(force = true) {
   canRedo.value = false;
   if (!sid) return;
   try {
-    await host.transport.close(sid, { force });
+    await host.transport.close(sid, { force, preview: previewRef });
   } catch {
     // 卸载时忽略关闭错误
   }
@@ -248,11 +250,13 @@ async function openCurrent() {
   loadError.value = "";
   statusBanner.value = null;
   try {
-    const opened = await host.transport.open(props.source, controller.signal);
+    const preview = Boolean(props.readOnly);
+    const opened = await host.transport.open(props.source, { signal: controller.signal, preview });
     if (unmounted || seq !== openSeq) {
-      void host.transport.close(opened.sessionId, { force: true }).catch(() => {});
+      void host.transport.close(opened.sessionId, { force: true, preview }).catch(() => {});
       return;
     }
+    previewRef = preview;
     session.value = opened;
     dirty.value = opened.dirty;
     canUndo.value = opened.canUndo;

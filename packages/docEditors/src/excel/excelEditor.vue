@@ -276,6 +276,7 @@ const inlineInputRef = ref<HTMLInputElement | null>(null);
 const formulaInputRef = ref<HTMLInputElement | null>(null);
 
 const sessionId = ref("");
+let previewRef = false;
 const sessionVersion = ref(0);
 const dirty = ref(false);
 const saving = ref(false);
@@ -705,7 +706,7 @@ async function closeCurrentSession() {
   sessionId.value = "";
   if (sid) {
     try {
-      await host.transport.close(sid, { force: true });
+      await host.transport.close(sid, { force: true, preview: previewRef });
     } catch {
       // 关闭失败不阻断卸载
     }
@@ -730,11 +731,13 @@ async function openAndLoad() {
   localPatchInFlight = 0;
 
   try {
-    const opened = await host.transport.open(props.source, { signal: ctrl.signal });
+    const preview = props.readOnlyMode;
+    const opened = await host.transport.open(props.source, { signal: ctrl.signal, preview });
     if (seq !== openSeq || ctrl.signal.aborted) {
-      void host.transport.close(opened.sessionId, { force: true }).catch(() => {});
+      void host.transport.close(opened.sessionId, { force: true, preview }).catch(() => {});
       return;
     }
+    previewRef = preview;
     sessionId.value = opened.sessionId;
     sessionVersion.value = opened.sessionVersion;
     dirty.value = opened.dirty;

@@ -318,7 +318,7 @@ async function closeCurrentSession() {
   const sid = sessionId.value;
   sessionId.value = "";
   if (sid) {
-    await host.transport.close(sid).catch(() => {});
+    await host.transport.close(sid, { preview: true, force: true }).catch(() => {});
   }
 }
 
@@ -339,9 +339,9 @@ async function openAndLoad() {
   searchHits.value = [];
 
   try {
-    const opened = await host.transport.open(props.source, controller.signal);
+    const opened = await host.transport.open(props.source, { signal: controller.signal, preview: true });
     if (unmounted || seq !== openSeq || controller.signal.aborted) {
-      await host.transport.close(opened.sessionId).catch(() => {});
+      await host.transport.close(opened.sessionId, { preview: true, force: true }).catch(() => {});
       return;
     }
     sessionId.value = opened.sessionId;
