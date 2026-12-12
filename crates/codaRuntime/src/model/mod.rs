@@ -199,7 +199,7 @@ enum Identity {
 struct ResolvedModel {
     identity: Identity,
     description: ModelDescription,
-    usageMeta: crate::routes::usage::UsageModelInfo,
+    usageMeta: crate::usage::UsageModelInfo,
     grant: DesktopModelGrant,
     upstream: String,
     provider: Option<OfflineProviderView>,
@@ -212,7 +212,7 @@ pub struct BoundModel {
     selection: ModelSelection,
     identity: Identity,
     description: ModelDescription,
-    usageMeta: crate::routes::usage::UsageModelInfo,
+    usageMeta: crate::usage::UsageModelInfo,
     transport: DesktopModelTransport,
     revoked: AtomicBool,
 }
@@ -398,10 +398,10 @@ impl ModelTransport for BoundModel {
             // 等待首字或流结束期间可能退出账号、撤销权益或断开桥接。失效结果不能交内核写摘要。
             self.revalidate(&cancel).await?;
             if let (Some(dataDir), Some(usage)) = (&self.authority.usageDataDir, &reply.usage) {
-                crate::routes::usage::recordModelUsage(
+                crate::usage::recordModelUsage(
                     dataDir.clone(),
                     self.usageMeta.clone(),
-                    crate::routes::usage::TokenUsage {
+                    crate::usage::TokenUsage {
                         input: usage.input,
                         output: usage.output,
                         cacheRead: usage.cache_read,

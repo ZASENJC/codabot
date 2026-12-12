@@ -25,6 +25,7 @@ pub mod memory;
 pub mod mobile;
 pub mod model;
 pub mod policy;
+pub(crate) mod pricing;
 pub mod profile;
 #[cfg(feature = "bot")]
 pub mod permissionConnector;
@@ -36,6 +37,7 @@ pub mod shell;
 pub mod steering;
 pub mod tools;
 pub mod turn;
+pub(crate) mod usage;
 #[cfg(feature = "work")]
 pub mod workspaceCollab;
 #[cfg(feature = "work")]
