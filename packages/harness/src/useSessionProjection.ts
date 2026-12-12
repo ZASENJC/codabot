@@ -502,6 +502,8 @@ export function useSessionProjection(options: ProjectionOptions) {
     const project = projectHistory(directory);
     agentState.history = snapshot;
     publishedDirectory = directory;
+    // 首次列表返回前可以先打开草稿。空基线不代表用户删光了左栏会话。
+    if (!previous && !snapshot.length) return;
     const current = sessionsByDirectory[directory];
     const next = applyAgentChanges(current, previous, snapshot);
     if (next === current) return;
