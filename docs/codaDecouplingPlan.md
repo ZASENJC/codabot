@@ -1,8 +1,8 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 首批实现待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 第二批已在立项分支实现，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
-**建议保留现有单进程宿主和产品拆分，先把对象由谁释放、一次操作由谁提交、工具能力由谁授予这三件事固定下来。** 第一批只处理宿主回收和工程切换。两者都能在用户行为上验收，也能给后续迁移建立清晰边界。
+**建议保留现有单进程宿主和产品拆分，先把对象由谁释放、一次操作由谁提交、工具能力由谁授予这三件事固定下来。** 第一批优先处理宿主回收和工程切换。第二批继续拆分页面、外部内核、模型、设置、插件与媒体服务。
 
 | 要做的决定 | 建议 | 验收依据 |
 |---|---|---|
@@ -22,8 +22,28 @@
 | A3 | [b2a4b00f](https://github.com/ZASENJC/codabot/commit/b2a4b00f818cecc56c88fa71ffd5b784dcf7aaaa) 分派器持有惰性群聊注册表，排空后释放，退出时永久关闭旧日志写者 | 群聊在途写入、强制超时、更新换包和 Android 重启 |
 | B1 | [导航修正](https://github.com/ZASENJC/codabot/commit/80ebbc7ed7b636d8a5930ff3e058e97bdce90066) 与 [逻辑提取](https://github.com/ZASENJC/codabot/commit/5c8e9ff0acd2367eac181a724b2ef209b47fc63e) 分开提交。函数级重放中，第二次选择返回忙碌，第一项目标只选中一次 | 分屏、真实外部内核、未保存编辑和跨窗口导航 |
 | D1 | 提前抽出 [请求类型](../crates/codaRuntime/src/request.rs)，消除群聊注册表迁入分派器后产生的直接双向引用，保留旧导出 | 本机、配对、接力与后台调用的设备矩阵 |
+| A4 | [a37c6a97](https://github.com/ZASENJC/codabot/commit/a37c6a9742aeb846ffec39b124c8be6e67cf8cd6)、[582ff25d](https://github.com/ZASENJC/codabot/commit/582ff25d3f4ddcf4ce9582b806c0189d06f591ab)。每个宿主独立绑定媒体引擎。关准入后保留已受理的磁盘提交与批次回滚，三秒只提醒，继续等写入退出 | Android 同进程重启、真实大文件和长时间磁盘阻塞 |
+| B2 | [1624c3f9](https://github.com/ZASENJC/codabot/commit/1624c3f920f2dda469de4e6726ff3765eadf8dfc)、[3e07eecd](https://github.com/ZASENJC/codabot/commit/3e07eecd7fed7133ff417120762c23a47c6642d8)。[会话投影](../packages/harness/src/useSessionProjection.ts)、[归档与删除](../packages/harness/src/useSessionActions.ts)、[三栏布局](../packages/harness/src/useHarnessColumns.ts)、[远端历史](../packages/harness/src/useRemoteHistory.ts)、[远端面板](../packages/harness/src/useRemotePanel.ts)、[终端选择](../packages/harness/src/useSessionTerminals.ts) 从页面移出 | 快捷键仍由页面绑定。分屏、窄屏和外部终端待实机验证 |
+| B3 | [a75ab63d](https://github.com/ZASENJC/codabot/commit/a75ab63d462544cc8586ff6223cf31afbc62d431)。Agy 共用有界转录解析，Dsh 单批读取活动会话标题，拆出时间戳、附件和供应商设置 | 真实供应商断连、历史分页与进程退出。Hub 仍有连接和部分差异分派 |
+| K2 | [a84c98a0](https://github.com/ZASENJC/codabot/commit/a84c98a03c3ce99044fa49dc4635bb7e75ebfb71)。五类保留名共用一份[静态快照](../packages/bot/data/builtinNames.json)。旧同名自定义工具可由主人卸载，保留名不构成发行或授权凭据 | 各独立产品的旧安装与更新，冲突名称需另取名 |
+| K3、K4 | [031ecd14](https://github.com/ZASENJC/codabot/commit/031ecd142317d37d1138de585c0bcab025bc90ea)、[5fd475c2](https://github.com/ZASENJC/codabot/commit/5fd475c22ea0e000248ad37aab6f44bf5afbedab)。策略只定义传输类型，安装确认凭据由审批模块内部签发 | 第三方插件换版本与撤回授权 |
+| D2、D5 | [51c4b702](https://github.com/ZASENJC/codabot/commit/51c4b70258b90f840127a1539a6ed3dd2bfba53e)、[171993cb](https://github.com/ZASENJC/codabot/commit/171993cb421c9c9603cf0e68444f2d03030f6a1a)。提取存储标识、产品启用状态和远控设备能力 | 历史目录、远控换屏与主机身份一致性 |
+| D3、D4 | [b2246623](https://github.com/ZASENJC/codabot/commit/b224662346615fae4574ab2d466514aaa80764fd)、[ec0c9e72](https://github.com/ZASENJC/codabot/commit/ec0c9e72c50c0a12ab7aad31b9136471f1f4f3d8)。用量账本独立校验并排队写入。设置采用单一事务，节点菜单和配置同步清理 | 跨日实机计量、真实节点卸载及并发变更 |
+| D6 | [6dc14794](https://github.com/ZASENJC/codabot/commit/6dc14794431c47b23aa8e23c7b27520db8dfa194)、[a1eeac70](https://github.com/ZASENJC/codabot/commit/a1eeac705e11ea8d8c1087cfff9f975ea40a579c)。记忆层负责索引与降级，模型层只提供受限绑定。页面和内部读取共享模型目录，不再反向挂载页面源码 | 自定义向量模型、账号切换、缓存与失租 |
+| D7 | [f5a6ca07](https://github.com/ZASENJC/codabot/commit/f5a6ca077c15b8df0a83d6bbd2dcced48861a1c1)。安装器与管理路由共用[清单解析](../crates/codaRuntime/src/plugins/metadata.rs)，以前的两次配置树遍历合并为一次 | 对照已有第三方包的安装和更新 |
 
-下一批优先 B2 会话投影与 B3 供应商日志解析。A4、K1–K4、D2–D7 尚未实施。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
+**合流前注意**　K1 对应的双读实现仍在 [另一立项分支](https://github.com/ZASENJC/codabot/tree/plan/kernelReadPairs)，尚未纳入本分支。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
+
+**下一步**　先实测媒体与群聊停服、旧配置及多窗口切换。剩余较多双向引用仍集中在 `desktop`、`registry`、`plugins` 和 `builtinTools`。继续缩小应用操作入口和后台调度器对整个宿主的依赖。静态扫描结果见[当前依赖索引](./codaRuntimeDependencies.md)。
+
+### 第二批验证范围
+
+- 以 `75cb263a` 为本批起点，`harnessPage.vue` 从 5,679 行降到 4,134 行，`acp/hub.rs` 从 5,595 行降到 4,856 行。代码迁至各自的职责模块，不能据此推算启动时间或内存收益。
+- Windows 工作区按现有构建说明排除 Linux 专用远端助手。Bot、Harness、Work、Science 四个构建档编译检查通过。Runtime 和 Harness 完成 Clippy 检查，Runtime 仍有警告。类型检查覆盖 Bot 和 Harness，未执行完整客户端交互。
+- 隔离目录中的并发账本样本共 80 笔，统计 12,960 个 token，其中 6,480 个未计价。四个设置键各更新 12 次，损坏文件保持原样。另核对权限集合、严格版本、配置字段与存储标识。
+- 函数级重放覆盖未读身份、晚到回执、远端焦点、时间戳和停止期间的写入资格。媒体重放只验证准入与排空机制，未调用真实生成服务，也不证明物理掉电下可以完整回滚。
+
+**兼容性**　HTTP 与 C1–C4 格式保持原状。Rust 调用方若直接构造 `NativeServicesConfig` 或调用 `routesWithRegistry`，需传入本实例的媒体服务。远控管理器改为接收设备标识解析和窗口激活回调。外部源码与保留名冲突时即使选择强制安装也会拒绝覆盖，内置工具恢复仍走原生注册表。
 
 ## 1　先固定实施基线
 
@@ -39,7 +59,7 @@
 
 实施时按最终选定的提交逐项核对，已有等价实现就跳过。先做行为合流，再单独提交搬迁。对比 `Cargo.toml` 两个 rev、根锁文件、`CheckedTools` 和嵌入 trait，防止退回旧接口。独立工作树里的进行中改动不纳入这次合流。
 
-### 依赖图告诉了我们什么
+### 立项前的依赖图与删边推演
 
 dev 有 42 个顶层模块、412 个 Rust 文件（不含入口）、277 条有向引用和 40 对双向引用。双读对照分支有 413 个 Rust 文件、281 条显式有向引用、42 对双向引用。两个快照中都有 35 个模块能沿引用链互相到达。按平台和 feature 合并的词法统计包含类型依赖，不等同于运行时调用或内存泄漏。
 
@@ -51,7 +71,9 @@ dev 有 42 个顶层模块、412 个 Rust 文件（不含入口）、277 条有�
 | builtinTools | 18 | 8 | 7 | 文件检索能力和错误映射由执行器提供 |
 | registry | 19 | 10 | 6 | 目录只装配，应用操作走受限调用入口 |
 
-**一个反直觉的结果**是，模拟移除前八条反向引用后，双向关系从 42 对降到 34 对，最大互相可达的模块组仍是 35 个。例如 `driver → approval → plugins → driver` 仍然存在。再分别移除策略、远控、模型三处指向上层的依赖，模拟值才降至 32。这里只删边，未加入新代码，不能当作改造收益承诺。真正的验收是典型需求能否在所属模块内完成。
+**当时的模拟结果**是，模拟移除前八条反向引用后，双向关系从 42 对降到 34 对，最大互相可达的模块组仍是 35 个。例如 `driver → approval → plugins → driver` 仍然存在。再分别移除策略、远控、模型三处指向上层的依赖，模拟值才降至 32。这里只删边，未加入新代码，不能当作改造收益承诺。真正的验收是典型需求能否在所属模块内完成。
+
+下文保留立项时的迁移顺序、原始源码与对照提交中的问题描述。实际执行进度以上方表格为准。
 
 ## 2　目标边界与运行路径
 
@@ -212,7 +234,7 @@ flowchart TD
 **交付顺序**
 
 1. 先检查现有用户插件与新增保留名是否重名。冲突时保留原文件与配置，提示人工处理，不静默覆盖、改名或切换绑定。只统一基础保留集合，各入口继续使用原有磁盘补充和失败策略。
-2. 在现有 TS 元数据导出流程中显式生成排序、去重的 `packages/bot/data/builtinNames.json`，内容仅为在役与退役 ID。随源提交并由 [build.rs 的 staticJsons](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/build.rs#L22) 内嵌。生成与使用同次切换，删除两份手写表。避免在 Cargo 构建时启动 Bun，也不让白名单策略包直接加载新 JSON。
+2. 从仓库根运行 `node packages/bot/exportBuiltinNames.ts`，显式生成排序、去重的 `packages/bot/data/builtinNames.json`，内容仅为在役与退役 ID。随源提交并由 [build.rs 的 staticJsons](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/build.rs#L22) 内嵌。生成与使用同次切换，删除两份手写表。避免在 Cargo 构建时启动 Bun，也不让白名单策略包直接加载新 JSON。
 3. 工具名映射继续走当前策略适配器。Rust 保留可执行代码、参数 Schema 和动态裁剪。实际工具必须是各组允许导出集合的子集。`notionImport` 空导出有效，`files` 可只读裁剪，`harnessRemote` 不因统一清单自动暴露给外部 MCP。保留既有工具声明顺序，不能将静态名称排序传播到模型请求。
 4. 在仓库外核对各构建档的保留名、实际导出、顺序、参数、审查决定和 UI 标签。只有显示用途的卡片不生成可执行工具。回退时生成文件、读取入口与原表同批恢复，不保留双写期。
 
@@ -222,7 +244,7 @@ flowchart TD
 
 ### K4　拆掉驱动、审批和插件形成的间接环
 
-K1 完成后仍存在 `driver → approval → plugins → driver`。[审批确认逻辑](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/approval/mod.rs#L928) 为签发凭据和判断能力集合而引用插件层，[插件执行器](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/plugins/executor.rs#L8) 又需要驱动接口。切断中间一段最合适。
+立项时即使只做 K1 仍会存在 `driver → approval → plugins → driver`。[审批确认逻辑](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/approval/mod.rs#L928) 为签发凭据和判断能力集合而引用插件层，[插件执行器](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/plugins/executor.rs#L8) 又需要驱动接口。切断中间一段最合适。
 
 - 将 [grant.rs](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/plugins/grant.rs#L30) 中的空集判定、子集比较、能力摘要与交集计算整理为仅依赖契约类型的纯函数。审批与安装共用，不改集合语义。
 - 将 `OwnerApproval` 和非空凭据签发放在审批模块，字段与非空构造只对审批内部可见。插件侧仅消费 `permits`、`isConfirmed` 等查询。迁移 `recordGrant` 中直接读取私有字段的代码。零能力凭据仍不能授权非空集合。
