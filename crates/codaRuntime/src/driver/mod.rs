@@ -269,6 +269,9 @@ impl Driver {
             .iter()
             .any(|v| matches!(v, KernelContent::Image { .. }));
         let level = options.thinking_level.map(|level| level.to_string());
+        let _promptScope = (self.config.autoCompact && !compact)
+            .then(|| self.kernel.beginPrompt(&self.session))
+            .transpose()?;
         let op = Arc::new(operation::Operation::new(self, options)?);
         *self.transport.operation.write() = Arc::downgrade(&op);
         let mut prompt = context::PromptContext::new(

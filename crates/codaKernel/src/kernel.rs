@@ -56,6 +56,7 @@ pub(crate) struct Record {
     // 仅指向本次原生运行中新提交的助手行，不从压缩投影或模型提供的标识推断。
     pub intent: Option<usize>,
     pub dispatch: Option<Arc<ToolDispatch>>,
+    pub prompt: Option<PromptContext>,
     bytes: usize,
     // 宿主之后必须接到同一文件的字节（pending 行、重发回滚锚点）。内核写入不得占用。
     reserved: usize,
@@ -165,6 +166,19 @@ pub(crate) struct OpenSession {
     file: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct PromptContext {
+    pub snapshot: Option<Box<crate::embedded::CustomMessage>>,
+}
+
+/// 仅覆盖宿主同一次 prompt 的独立摘要和生成重试，不随历史或下一次授权复用。
+pub struct PromptScope(Arc<OpenSession>);
+impl Drop for PromptScope {
+    fn drop(&mut self) {
+        self.0.record.lock().prompt = None;
+    }
+}
+
 /// 同一工作区/客户端复用一个 Kernel。每个会话的所有调用共用同一嵌入引擎。
 #[derive(Clone)]
 pub struct Kernel {
@@ -176,6 +190,18 @@ pub struct Kernel {
 }
 impl Kernel {
     pub const version: u8 = 2;
+    pub fn beginPrompt(&self, sessionId: &str) -> Result<PromptScope> {
+        let session = self.opened(sessionId)?;
+        {
+            let operation = session.operation.lock();
+            let mut record = session.record.lock();
+            if !matches!(*operation, Operation::Idle) || record.prompt.is_some() {
+                return Err(KernelError("SESSION_BUSY"));
+            }
+            record.prompt = Some(PromptContext::default());
+        }
+        Ok(PromptScope(session))
+    }
     pub fn new(
         workspace: &str,
         files: ScopedFiles,
@@ -286,6 +312,7 @@ impl Kernel {
             leaf: None,
             intent: None,
             dispatch: None,
+            prompt: None,
             reserved: 0,
             disk,
         };
@@ -389,6 +416,7 @@ impl Kernel {
             leaf,
             intent: None,
             dispatch: None,
+            prompt: None,
             bytes: bytes.len(),
             reserved: 0,
             disk,

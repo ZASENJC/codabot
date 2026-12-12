@@ -298,7 +298,15 @@ impl Kernel {
                 }
             };
             let mut operation = session.operation.lock();
-            if matches!(&*operation, Operation::Run {id,..} if id == &runId) {
+            if let Operation::Run { id, runtimeContext, .. } = &mut *operation
+                && id == &runId
+            {
+                // 轮内可能已经压缩。首发超窗重试会换 runId，原快照移回同一宿主调用。
+                if let Some((_, ctx)) = runtimeContext.take()
+                    && let Some(prompt) = session.record.lock().prompt.as_mut()
+                {
+                    prompt.snapshot = Some(ctx);
+                }
                 *operation = Operation::Idle;
             }
             drop(operation);

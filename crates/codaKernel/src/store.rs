@@ -349,6 +349,16 @@ fn interruptedToolRows(messages: &[Message]) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+fn runtimeSnapshot(messages: &[Message]) -> Option<(usize, &crate::embedded::CustomMessage)> {
+    messages
+        .iter()
+        .enumerate()
+        .find_map(|(index, message)| match message {
+            Message::Custom(ctx) if ctx.custom_type == "codaRuntimeContext" => Some((index, ctx)),
+            _ => None,
+        })
+}
+
 impl SessionStore for Store {
     fn load<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Snapshot>> {
         Box::pin(async move {
@@ -363,14 +373,15 @@ impl SessionStore for Store {
             let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
                 let mut rec = record.lock();
                 // 来源五：校验既有媒体路径后才允许追加。轮内压缩重载不再补写。
-                let (mut messages, missingReceipts) = history::messages(&rec, compact)?;
+                let skipContext = compact && rec.prompt.is_none();
+                let (mut messages, missingReceipts) = history::messages(&rec, skipContext)?;
                 for message in &messages {
                     media::checkMessage(&workspace, message)?;
                 }
                 if canRepair && missingReceipts {
                     let mut rows = interruptedToolRows(&messages)?;
                     // 独立压缩会省略运行上下文。仅发现缺口时按续聊视图重核并保留它。
-                    if compact && !rows.is_empty() {
+                    if skipContext && !rows.is_empty() {
                         let (full, _) = history::messages(&rec, false)?;
                         for message in &full {
                             media::checkMessage(&workspace, message)?;
@@ -380,7 +391,22 @@ impl SessionStore for Store {
                     if !rows.is_empty() {
                         let expected = rec.revision().to_owned();
                         rec.save(&expected, rows)?;
-                        messages = history::messages(&rec, compact)?.0;
+                        messages = history::messages(&rec, skipContext)?.0;
+                    }
+                }
+                if canRepair && let Some(prompt) = rec.prompt.as_mut() {
+                    // 只使用当前分支投影出的有效快照。摘要不发送它，生成首次加载时优先用历史里的新快照。
+                    if compact {
+                        if let Some(index) = runtimeSnapshot(&messages).map(|(index, _)| index)
+                            && let Message::Custom(ctx) = messages.remove(index)
+                        {
+                            prompt.snapshot = Some(Box::new(ctx));
+                        }
+                    } else if let Some(ctx) = prompt.snapshot.take()
+                        && runtimeSnapshot(&messages).is_none()
+                    {
+                        media::checkContent(&workspace, &ctx.content)?;
+                        messages.push(Message::Custom(*ctx));
                     }
                 }
                 Ok(Snapshot {
@@ -400,18 +426,10 @@ impl SessionStore for Store {
             let mut snapshot = snapshot?;
             if let Operation::Run { runtimeContext, .. } = &mut *self.operation.lock() {
                 let messages = &mut snapshot.messages;
-                if canRepair {
+                if let Some((i, ctx)) = runtimeSnapshot(messages) {
                     *runtimeContext =
-                        messages
-                            .iter()
-                            .enumerate()
-                            .find_map(|(i, message)| match message {
-                                Message::Custom(ctx) if ctx.custom_type == "codaRuntimeContext" => {
-                                    Some((projectedPosition(&messages[..i]), Box::new(ctx.clone())))
-                                }
-                                _ => None,
-                            });
-                } else if let Some((index, ctx)) = runtimeContext {
+                        Some((projectedPosition(&messages[..i]), Box::new(ctx.clone())));
+                } else if !canRepair && let Some((index, ctx)) = runtimeContext {
                     // 成功压缩后的重载只在本轮内存中接回快照，不另写 C3 或改动修订号。
                     *index = projectedPosition(messages);
                     messages.push(Message::Custom((**ctx).clone()));

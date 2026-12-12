@@ -40,7 +40,7 @@ Tauri 主进程通过本 crate 链接 codacli 的 `coda::EmbeddedEngine`。`Carg
 - `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由宿主处理（`crates/codaRuntime/src/turn`）。
 - 活动 run 的 `before_request` 向宿主询问阈值（`crates/codaRuntime/src/context`）。首轮 token 阈值由轮前检查负责，工具与插话续轮刷新当前分支，把已选批但尚未落盘的输入计入估算。启用压缩时，首轮与续轮生成请求达到 3,800 条消息就会触发压缩。仅已提交历史进入摘要，待提交输入在压缩后接回。摘要指令本身占一条，生成或摘要请求超过 4,000 条时返回 `MODEL_MESSAGE_LIMIT`，提示从较早消息分支继续或新建对话，保留原始历史。
 - `purpose: Compaction` 的请求沿用回合的 `run_id`、模型和预算，单独记录摘要用量。轮内摘要按投影位置和内容核对并排除本轮的 `codaRuntimeContext` 快照，保留同文用户消息。CAS 成功后重载分支，在本轮内存中接回原快照并重新读取工具声明。C3 压缩事件保留 `active`，私有结束帧另带完成、取消或失败状态。仅成功时从新 C3 压缩行读取摘要并通知宿主。
-- `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。轮前阈值、轮内触发时机与工具输出裁剪见[记忆与上下文](../../docs/memoryAndContext.md)。
+- `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。启用自动压缩时，宿主仅在本次生成的 `PromptScope` 内保留当前会话的最新有效运行快照。独立摘要不接收快照，轮前压缩或首发超窗后重试仅在新投影缺失时接回一次。手动独立压缩不建立该作用域。轮前阈值、轮内触发时机与工具输出裁剪见[记忆与上下文](../../docs/memoryAndContext.md)。
 
 ## 使用范围
 
