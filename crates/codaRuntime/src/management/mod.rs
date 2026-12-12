@@ -11,7 +11,7 @@ use crate::{
         DeleteTarget, ForkTarget, HistoryDirectory, Selection, WorkHistory,
         buildForkSnapshotFromRange, locateConversationForkRange,
     },
-    turn::TurnError,
+    turnError::TurnError,
 };
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};

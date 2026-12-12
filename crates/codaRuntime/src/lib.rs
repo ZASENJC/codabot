@@ -42,6 +42,7 @@ pub mod shell;
 pub mod steering;
 pub mod tools;
 pub mod turn;
+pub(crate) mod turnError;
 pub(crate) mod usage;
 #[cfg(feature = "work")]
 pub mod workspaceCollab;

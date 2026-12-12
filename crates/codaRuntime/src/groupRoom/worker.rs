@@ -1080,7 +1080,7 @@ impl DriverHost for GroupMemberDriverHost {
 }
 
 fn groupTurnErrorMessage(err: anyhow::Error, mappedError: Option<String>) -> String {
-    let te = crate::desktop::turnError(err);
+    let te = crate::turnError::turnError(err);
     if te.code.as_deref() == Some("REQUEST_LIMIT") {
         return format!(
             "本轮已连续请求模型 {maxGroupTurnRequests} 次仍未做完，先停在这里；发送新消息可接着做"
@@ -1115,7 +1115,7 @@ fn groupTurnErrorMessage(err: anyhow::Error, mappedError: Option<String>) -> Str
 }
 
 fn preDriverErrorMessage(err: anyhow::Error) -> String {
-    let isTyped = err.downcast_ref::<crate::turn::TurnError>().is_some()
+    let isTyped = err.downcast_ref::<crate::turnError::TurnError>().is_some()
         || err.downcast_ref::<crate::driver::KernelFailure>().is_some()
         || err.downcast_ref::<crate::driver::ToolStopped>().is_some()
         || err.downcast_ref::<coda_kernel::KernelError>().is_some()

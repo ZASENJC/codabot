@@ -1,4 +1,4 @@
-use super::{StatusCode, TurnError};
+use crate::turnError::TurnError;
 use std::sync::Arc;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -11,7 +11,7 @@ pub(crate) struct Shutdown {
 }
 impl Shutdown {
     pub fn error() -> TurnError {
-        TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止")
+        TurnError::stopping()
     }
     pub fn enter(&self) -> Result<OwnedRwLockReadGuard<()>, TurnError> {
         let guard = self

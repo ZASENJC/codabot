@@ -336,12 +336,12 @@ pub(super) async fn execRoutine(ctx: &CollabContext, args: &Value) -> Result<Val
                 #[cfg(feature = "bot")]
                 crate::permissionConnector::forgetRoutine(
                     &data,
-                    &crate::desktop::reads::storeId(&selfFile),
+                    &crate::botIdentity::storeId(&selfFile),
                     &id,
                 );
                 #[cfg(not(feature = "bot"))]
                 let _ = data;
-                Ok::<_, crate::turn::TurnError>(timers)
+                Ok::<_, crate::turnError::TurnError>(timers)
             })
             .await
             .context("删除例行任务失败")?
@@ -1204,7 +1204,7 @@ pub(super) async fn execBotWorkspace(ctx: &CollabContext, args: &Value) -> Resul
     let saved = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
         let expanded = expandTildeDirectory(&dirRaw);
         let normalized = normalizeBotWorkspace(&home, &selfFile, Some(&expanded), |target| {
-            resolveDir(target).map_err(|msg| crate::turn::TurnError::bad(&msg))
+            resolveDir(target).map_err(|msg| crate::turnError::TurnError::bad(&msg))
         })
         .map_err(|e| anyhow!("{}", e.message))?;
         store

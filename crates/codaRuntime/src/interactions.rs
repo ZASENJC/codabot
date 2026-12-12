@@ -6,7 +6,7 @@
 //! 提问随回合存活（Coda 断页后可重新领取），画布与工作台调用随发起页面存活。
 //! 临时会话的 clientTool 已由 `turn::single` 按同样规则实现，这里不重复登记。
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{approval::Asker, tools::trimJs, turn::TurnError};
+use crate::{tools::trimJs, turnError::TurnError};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use coda_kernel::embedded::CancellationToken;
@@ -602,6 +602,23 @@ pub struct QuestionChannel {
     /// V2 后台任务预留标识，随 questionSettled 透传。
     taskId: Option<String>,
     channelId: Uuid,
+}
+
+/// 提问通道，由 `QuestionChannel` 实现。转达和例行任务没有提问通道。
+#[async_trait]
+pub trait Asker: Send + Sync {
+    /// 只接受该通道核对过设备、目录与卡片编号的回答。其他提问器缺省不登记原话。
+    fn ownsAnswer(&self, _answer: &CommittedAnswer) -> bool {
+        false
+    }
+
+    /// 返回旧 QuestionAnswer（`{answer, values?, skipped?}`）；取消、页面结束等返回错误文字。
+    async fn ask(
+        &self,
+        toolCallId: &str,
+        request: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String>;
 }
 
 /// 宿主内置 askUser 收到的单次提交凭据，仅供同一回合、同一次调用消费。

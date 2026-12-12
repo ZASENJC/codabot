@@ -82,7 +82,7 @@ fn singleErrorFromAnyhow(err: anyhow::Error) -> SingleError {
         .downcast_ref::<crate::driver::KernelFailure>()
         .is_some_and(|e| e.noCharge)
         || coda_kernel::transport::proxyFailureDetail(&err).is_some_and(|d| d.noCharge);
-    let te = crate::desktop::turnError(err);
+    let te = crate::turnError::turnError(err);
     let mut out = SingleError::new(te.status, te.message);
     let mut data = serde_json::Map::new();
     if let Some(code) = te.code.filter(|c| !c.is_empty()) {
@@ -245,7 +245,7 @@ impl DriverHost for Output {
                 let noCharge = event["noCharge"].as_bool() == Some(true);
                 let status = code
                     .map(|c| {
-                        crate::desktop::turnError(crate::driver::KernelFailure {
+                        crate::turnError::turnError(crate::driver::KernelFailure {
                             code: c.to_owned(),
                             message: message.to_owned(),
                             status: None,

@@ -139,22 +139,7 @@ pub struct GrantCall<'a> {
     pub codes: &'a [String],
 }
 
-/// 提问通道，G 接 `interactions::QuestionChannel`。转达和例行任务没有提问通道。
-#[async_trait]
-pub trait Asker: Send + Sync {
-    /// 只接受该通道核对过设备、目录与卡片编号的回答。其他提问器缺省不登记原话。
-    fn ownsAnswer(&self, _answer: &CommittedAnswer) -> bool {
-        false
-    }
-
-    /// 返回旧 QuestionAnswer（`{answer, values?, skipped?}`）；取消、页面结束等返回错误文字。
-    async fn ask(
-        &self,
-        toolCallId: &str,
-        request: Value,
-        cancel: &CancellationToken,
-    ) -> Result<Value, String>;
-}
+pub use crate::interactions::Asker;
 
 /// 内核请求审查的一次调用。revision 是这次调用所对应工具注册的修订，执行时须一致。
 #[derive(Clone, Debug)]

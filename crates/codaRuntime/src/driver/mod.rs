@@ -38,38 +38,7 @@ use std::{
 use tools::Callbacks;
 pub use tools::{ApprovedExecutor, DriverTools, UpdateSink, toolResult};
 
-/// 保留内核发出的结构化错误代号、可选 HTTP 状态与原文，避免拼入字符串丢失机器可读的错误类型。
-#[derive(Debug)]
-pub struct KernelFailure {
-    pub code: String,
-    pub message: String,
-    pub status: Option<u16>,
-    pub noCharge: bool,
-}
-impl std::fmt::Display for KernelFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.message.is_empty() {
-            f.write_str(&self.code)
-        } else {
-            f.write_str(&self.message)
-        }
-    }
-}
-impl std::error::Error for KernelFailure {}
-
-/// 工具授权被拒或授权环节失败时内核结束本轮（与迁移前 Bun 路径一致：不把拒绝结果交回模型）。
-/// 这是对主人的明确答复，不是服务故障：`code` 固定为内核代号，`message` 只带可给主人看的拒绝原因。
-#[derive(Debug)]
-pub struct ToolStopped {
-    pub code: &'static str,
-    pub message: String,
-}
-impl std::fmt::Display for ToolStopped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-impl std::error::Error for ToolStopped {}
+pub use crate::turnError::{KernelFailure, ToolStopped};
 
 #[async_trait]
 pub trait DriverHost: Send + Sync {
