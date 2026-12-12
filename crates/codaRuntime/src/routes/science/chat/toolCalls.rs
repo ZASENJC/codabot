@@ -85,58 +85,12 @@ pub(super) fn buildWorkspaceScienceTools(
     tools
 }
 
-#[derive(Default)]
-pub(super) struct Answer {
-    pub(super) thinking: String,
-    pub(super) text: String,
-}
-
-impl Answer {
-    fn callback(
-        answer: &Arc<Mutex<Self>>,
-        tx: &mpsc::UnboundedSender<Bytes>,
-    ) -> ChatStreamCallback {
-        let answer = answer.clone();
-        let tx = tx.clone();
-        Arc::new(move |delta| {
-            let (kind, delta) = match delta {
-                ChatStreamDelta::Thinking(d) => {
-                    answer.lock().thinking.push_str(&d);
-                    ("thinking", d)
-                }
-                ChatStreamDelta::Text(d) => {
-                    answer.lock().text.push_str(&d);
-                    ("text", d)
-                }
-            };
-            sendNdjsonEvent(&tx, &json!({"type":kind,"delta":delta}));
-        })
-    }
-
-    fn fallback(&mut self, tx: &mpsc::UnboundedSender<Bytes>, reply: &ModelReply) {
-        if !self.thinking.trim().is_empty() && !self.text.trim().is_empty() {
-            return;
-        }
-        let (text, thinking) = extractReplyTextAndThinking(reply);
-        if let Some(delta) = thinking
-            && self.thinking.trim().is_empty()
-        {
-            sendNdjsonEvent(tx, &json!({"type":"thinking","delta":delta}));
-            self.thinking = delta;
-        }
-        if !text.is_empty() && self.text.trim().is_empty() {
-            sendNdjsonEvent(tx, &json!({"type":"text","delta":text}));
-            self.text = text;
-        }
-    }
-}
-
 pub(super) struct ChatTurn<'a> {
     pub(super) tx: &'a mpsc::UnboundedSender<Bytes>,
     pub(super) cancel: &'a CancellationToken,
     pub(super) model: &'a ScienceChatApprovalHost,
     pub(super) approval: &'a TurnApproval,
-    pub(super) recorded: Vec<Value>,
+    pub(super) answer: Answer,
 }
 
 pub(super) enum Completion {
@@ -153,20 +107,12 @@ impl ChatTurn<'_> {
         systemPrompt: &str,
         tools: &[ToolDefinition],
         calls: Option<&ToolCalls<'_>>,
-        answer: &Arc<Mutex<Answer>>,
     ) -> Completion {
-        let callback = Answer::callback(answer, self.tx);
         for step in 0..maxChatRequests {
             if self.cancel.is_cancelled() {
                 return Completion::Cancelled;
             }
-            if step > 0 {
-                let mut output = answer.lock();
-                if !output.text.is_empty() && !output.text.ends_with('\n') {
-                    output.text.push_str("\n\n");
-                    sendNdjsonEvent(self.tx, &json!({"type":"text","delta":"\n\n"}));
-                }
-            }
+            let (parts, onDelta) = ModelStep::begin(step, self.tx);
             let response = self
                 .model
                 .chatClient
@@ -181,11 +127,14 @@ impl ChatTurn<'_> {
                         } else {
                             Vec::new()
                         },
-                        onDelta: callback.clone(),
+                        onDelta,
                         cancel: self.cancel,
                     },
                 )
                 .await;
+            parts
+                .lock()
+                .finish(&mut self.answer, response.as_ref().ok());
             let reply = match response {
                 Ok(reply) => reply,
                 Err(err) if self.cancel.is_cancelled() || err.code == "CANCELLED" => {
@@ -193,7 +142,6 @@ impl ChatTurn<'_> {
                 }
                 Err(err) => return Completion::Failed(err.message, err.code),
             };
-            answer.lock().fallback(self.tx, &reply);
             let Some(calls) = calls else {
                 return Completion::Done;
             };
@@ -212,7 +160,7 @@ impl ChatTurn<'_> {
                     params: Value::Object(call.args.clone()),
                     revision: 1,
                 };
-                match self.tool(calls, call).await {
+                match self.tool(calls, call, step).await {
                     Ok(result) => results.push(result),
                     Err(_) if self.cancel.is_cancelled() => return Completion::Cancelled,
                     Err(message) => return Completion::Failed(message, "TOOL_APPROVAL_FAILED"),
@@ -372,13 +320,24 @@ impl ToolCalls<'_> {
 
 impl ChatTurn<'_> {
     /// 只有不可恢复的审批错误才没有模型消息。三种结果都保留一个终态工具记录。
-    async fn tool(&mut self, tools: &ToolCalls<'_>, call: ToolCall) -> Result<Message, String> {
+    async fn tool(
+        &mut self,
+        tools: &ToolCalls<'_>,
+        call: ToolCall,
+        step: usize,
+    ) -> Result<Message, String> {
+        let blockId = format!("t:{step}:tool:{}", call.toolCallId);
         let args = redactSecrets(&call.params);
+        let startedAt = crate::events::nowEpochMs();
+        let lane = crate::events::toolTrajectoryLane(&call.name, &call.params);
+        let mut entry = json!({
+            "id":call.toolCallId, "name":call.name, "status":"running",
+            "lane":lane, "startedAt":startedAt,
+        });
+        entry["args"] = args;
         sendNdjsonEvent(
             self.tx,
-            &json!({"type":"tool","tool":{
-                "id":call.toolCallId,"name":call.name,"status":"running","args":args
-            }}),
+            &json!({"type":"tool","blockId":blockId,"tool":entry}),
         );
         let outcome = tools
             .execute(&call, &self.model.bound, self.approval, self.cancel)
@@ -418,11 +377,18 @@ impl ChatTurn<'_> {
             }
             Err(Failure::Stop(message)) => (failed, json!({"error":message}), Err(message)),
         };
-        let mut entry = json!({"id":call.toolCallId,"name":call.name,"status":status});
-        entry["args"] = args;
+        let durationMs = crate::events::nowEpochMs().saturating_sub(startedAt);
+        entry["status"] = Value::from(status);
+        entry["durationMs"] = Value::from(durationMs);
         entry["result"] = details;
-        sendNdjsonEvent(self.tx, &json!({"type":"tool","tool":entry}));
-        self.recorded.push(entry);
+        sendNdjsonEvent(
+            self.tx,
+            &json!({"type":"tool","blockId":blockId,"tool":entry}),
+        );
+        self.answer.layout.push(json!({
+            "id":blockId, "type":"tool", "startedAt":startedAt, "durationMs":durationMs,
+        }));
+        self.answer.tools.push(entry);
         reply.map(|result| Message::Tool {
             call_id: call.toolCallId,
             name: call.name,

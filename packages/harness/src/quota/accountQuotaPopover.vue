@@ -27,8 +27,8 @@
       <div class="quotaPopoverBody">
         <div class="quotaHead">
           <div class="quotaHeadLeft">
-            <span class="quotaSourceTitle">{{ sourceLabel }}</span>
-            <span v-if="displayTier" class="quotaTierTag">{{ displayTier }}</span>
+            <span class="quotaSourceTitle" :title="sourceLabel">{{ sourceLabel }}</span>
+            <span v-if="displayTier" class="quotaTierTag" :title="displayTier">{{ displayTier }}</span>
           </div>
           <button
             type="button"
@@ -73,7 +73,7 @@
               class="quotaGroup"
               :title="group.description || undefined">
               <div v-if="currentQuota.groups.length > 1 || group.name !== displayTier" class="quotaGroupHead">
-                <span class="quotaGroupName">{{ formatGroupName(group.name) }}</span>
+                <span class="quotaGroupName" :title="formatGroupName(group.name)">{{ formatGroupName(group.name) }}</span>
               </div>
               <div class="quotaBucketList">
                 <div
@@ -82,7 +82,7 @@
                   class="quotaBucket"
                   :title="bucket.description || undefined">
                   <div class="quotaBucketRow">
-                    <span class="quotaBucketName">{{ formatBucketName(bucket) }}</span>
+                    <span class="quotaBucketName" :title="formatBucketName(bucket)">{{ formatBucketName(bucket) }}</span>
                     <span class="quotaBucketVal tabularNums" :data-tone="bucketTone(bucket)">
                       {{ bucketValueText(bucket) }}
                     </span>
@@ -432,6 +432,9 @@ watch(canFetch, ready => {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace10);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--uiTextPrimary);
   -webkit-user-select: none;
   user-select: none;
@@ -441,6 +444,7 @@ watch(canFetch, ready => {
     align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace8);
+    min-width: 0;
 
     .quotaHeadLeft {
       display: flex;
@@ -459,6 +463,10 @@ watch(canFetch, ready => {
 
       .quotaTierTag {
         flex-shrink: 0;
+        max-width: 140px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         padding: 1px var(--uiSpace6);
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillDefault);
@@ -503,12 +511,18 @@ watch(canFetch, ready => {
     display: flex;
     align-items: flex-start;
     gap: var(--uiSpace6);
+    min-width: 0;
     padding: var(--uiSpace8) var(--uiSpace10);
     border-radius: var(--uiRadiusSm);
     font-size: var(--uiFontCaption);
     line-height: 1.45;
+    overflow-wrap: anywhere;
     -webkit-user-select: text;
     user-select: text;
+
+    span {
+      min-width: 0;
+    }
 
     &.muted {
       background: var(--uiFillSubtle);
@@ -546,18 +560,25 @@ watch(canFetch, ready => {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace10);
+    min-width: 0;
 
     .quotaGroup {
       display: flex;
       flex-direction: column;
       gap: var(--uiSpace6);
+      min-width: 0;
 
       .quotaGroupHead {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        min-width: 0;
 
         .quotaGroupName {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
           font-size: 11px;
           font-weight: 600;
           color: var(--uiTextTertiary);
@@ -568,19 +589,27 @@ watch(canFetch, ready => {
         display: flex;
         flex-direction: column;
         gap: var(--uiSpace8);
+        min-width: 0;
 
         .quotaBucket {
           display: flex;
           flex-direction: column;
           gap: 5px;
+          min-width: 0;
 
           .quotaBucketRow {
             display: flex;
             align-items: baseline;
             justify-content: space-between;
             gap: var(--uiSpace8);
+            min-width: 0;
 
             .quotaBucketName {
+              flex: 1 1 auto;
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
               font-size: var(--uiFontCaption);
               font-weight: 500;
               color: var(--uiTextPrimary);
@@ -634,9 +663,11 @@ watch(canFetch, ready => {
           }
 
           .quotaBucketSub {
+            min-width: 0;
             font-size: 11px;
             line-height: 1.35;
             color: var(--uiTextTertiary);
+            overflow-wrap: anywhere;
           }
         }
       }
@@ -665,10 +696,22 @@ watch(canFetch, ready => {
     align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace8);
+    min-width: 0;
     padding-top: var(--uiSpace6);
     border-top: 1px solid var(--uiBorderSubtle);
     font-size: 11px;
     color: var(--uiTextTertiary);
+
+    .quotaFootTime {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .quotaFootMethod {
+      flex-shrink: 0;
+    }
   }
 }
 

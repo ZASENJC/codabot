@@ -47,6 +47,15 @@ impl EventTracker {
                 text.push_str(delta);
             }
         }
+        if kind == "thinking" {
+            if let Some(startedAt) = event.get("startedAt").filter(|v| v.is_number()) {
+                self.parts[index]["startedAt"] = startedAt.clone();
+            }
+            if let Some(durationMs) = event.get("durationMs").and_then(Value::as_u64) {
+                self.parts[index]["durationMs"] = json!(durationMs);
+                self.parts[index]["duration"] = json!((durationMs as f64) / 1000.0);
+            }
+        }
     }
 
     fn trackTool(&mut self, event: &Value) {
@@ -70,6 +79,14 @@ impl EventTracker {
                     .is_some_and(|q| q["permission"] == true)
             {
                 current.remove("question");
+            }
+            let startedAt = current.get("startedAt").cloned();
+            let durationMs = current.get("durationMs").cloned();
+            if let Some(val) = startedAt {
+                self.parts[index]["startedAt"] = val;
+            }
+            if let Some(val) = durationMs {
+                self.parts[index]["durationMs"] = val;
             }
         }
     }

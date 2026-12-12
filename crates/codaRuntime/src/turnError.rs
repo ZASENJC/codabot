@@ -293,9 +293,13 @@ pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                         _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
                     }
                 } else {
+                    // 本地写盘与读取历史失败也可能是 503，只有带状态码的模型失败才提示更换模型。
+                    let modelFailure = kernelFailure.is_some_and(|kf| kf.status.is_some());
                     mapped.unwrap_or_else(|| {
-                        if status >= 500 {
+                        if status >= 500 && modelFailure {
                             format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型")
+                        } else if status >= 500 {
+                            "服务暂时不可用，请稍后再试".into()
                         } else {
                             error.to_string()
                         }

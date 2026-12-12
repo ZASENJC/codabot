@@ -2935,6 +2935,7 @@ impl AcpHub {
         };
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
+            promptId: request.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
             userMessage: Some(userMessage),
         });
         if !steered {
@@ -3943,6 +3944,7 @@ mod tests {
         hub.promptSession(
             &sessB.sessionId,
             AcpPromptRequest {
+                promptId: None,
                 text: "List every path in Active Workspaces and any MARKER_HUB_* strings in your rules. Reply in 1 line, no tool calls.".to_owned(),
                 attachments: Vec::new(),
             },

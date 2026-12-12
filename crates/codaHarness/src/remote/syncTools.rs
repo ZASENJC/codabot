@@ -413,6 +413,8 @@ impl RemoteHub {
     pub async fn gateCard(&self, directory: &str) -> Option<GateCard> {
         let mut bindings = Vec::new();
         for rt in self.reviewBindingsFor(directory) {
+            // 卡片带出的版本标记要和确认时按库现算的一致：恢复回收目录、处理冲突、撤销本批等写库路径不一定刷新内存列表，这里先按库刷新
+            rt.reloadReviews();
             let items = rt.reviews.lock().clone();
             if items.is_empty() {
                 continue;

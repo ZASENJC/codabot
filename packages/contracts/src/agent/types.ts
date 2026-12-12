@@ -1,5 +1,7 @@
-import type { CanvasToolCall, QuestionRequest, ToolCall } from "./toolCalls";
+import type { CanvasToolCall, QuestionRequest, ToolCall, TrajectoryLane } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
+
+export type { TrajectoryLane };
 
 // 宿主提供给会话输入框的本地动作，仅在当前页面执行。
 export type SlashActionItem = {
@@ -85,7 +87,7 @@ export type SessionGoalSnapshot = {
 };
 
 export type AgentEvent =
-  | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean }
+  | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean; startedAt?: number; durationMs?: number }
   | { type: "modelRetry"; attempt: number; code: string }
   | { type: "compaction"; active: boolean }
   | { type: "tool"; blockId: string; tool: AgentToolCall }

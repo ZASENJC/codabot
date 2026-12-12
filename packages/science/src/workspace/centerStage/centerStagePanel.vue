@@ -244,98 +244,118 @@
               </div>
             </div>
 
-            <div v-if="msg.thinking" class="thinkingBlock">
-              <button
-                type="button"
-                class="thinkingToggle"
-                :aria-expanded="!(msg.thinkingCollapsed ?? true)"
-                @click="msg.thinkingCollapsed = !(msg.thinkingCollapsed ?? true)">
-                <component :is="(msg.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
-                <icon-atom :size="13" aria-hidden="true" />
-                <span>思考链</span>
-                <span v-if="msg.thinkingDuration !== undefined" class="tabularNums">{{ msg.thinkingDuration.toFixed(1) }}s</span>
-              </button>
-              <transition name="sciPanelDown">
-                <div v-if="!(msg.thinkingCollapsed ?? true)" class="thinkingBody">
-                  <messageMarkdown :content="msg.thinking" :streaming="Boolean(msg.streaming && !msg.content)" :directory="directory" />
-                </div>
-              </transition>
-            </div>
-
-            <!-- 工具调用状态行与内联授权卡片 -->
-            <div v-if="msg.tools?.length" class="toolCallsList">
-              <div v-for="tool in msg.tools" :key="tool.id" class="toolRowGroup">
+            <!-- 单模型研讨有序展示块：连续思考与工具经多轨轨迹图分流串联；正文、授权卡与生图占位卡原位独立呈现 -->
+            <template v-for="block in buildScienceVisibleBlocks(msg)" :key="block.key">
+              <template v-if="block.kind === 'process'">
                 <component
-                  :is="imageGenCard"
-                  v-if="tool.name === 'generateImage' && isActiveScienceImageGen(tool) && imageGenCard"
-                  class="scienceImageGenCard"
-                  :status="scienceImageGenStatus(tool)"
-                  :aspectRatio="scienceImageGenAspectRatio(tool)" />
-                <details v-else class="toolStatusRow" :data-status="tool.status">
-                  <summary class="toolSummary">
-                    <component :is="spinnerIcon" v-if="tool.status === 'running'" :size="13" class="spin" />
-                    <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
-                    <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
-                    <icon-tool v-else :size="13" aria-hidden="true" />
-                    <span class="toolName">{{ toolDisplayName(tool) }}</span>
-                    <span class="toolState">{{ toolStateLabel(tool.status) }}</span>
-                  </summary>
-                  <div class="toolDetailBox">
-                    <pre v-if="tool.args !== undefined" class="toolPre">{{ formatToolPayload(tool.args) }}</pre>
-                    <pre v-if="tool.result !== undefined" class="toolPre">{{ formatToolPayload(tool.result) }}</pre>
-                  </div>
-                </details>
-                <component
-                  :is="imageGenCard"
-                  v-if="tool.name === 'runScienceFigure' && isActiveScienceImageGen(tool) && imageGenCard"
-                  class="scienceImageGenCard"
-                  :status="scienceImageGenStatus(tool)"
-                  :aspectRatio="scienceImageGenAspectRatio(tool)" />
-
-                <div
-                  v-if="tool.status === 'awaitingApproval' && tool.approval"
-                  class="toolApprovalCard"
-                  role="group"
-                  :aria-label="tool.approval.request.header || tool.approval.request.title || '需要你授权'"
-                  @keydown.stop
-                  @keyup.stop>
-                  <div class="approvalHeader">
-                    <icon-shield-check class="approvalShield" :size="15" aria-hidden="true" />
-                    <div class="approvalBody">
-                      <div v-if="tool.approval.request.header || tool.approval.request.title" class="approvalTitle">
-                        {{ tool.approval.request.header || tool.approval.request.title }}
+                  :is="trajectoryGraph"
+                  v-if="trajectoryGraph"
+                  class="scienceTrajectory"
+                  :steps="block.trajectorySteps"
+                  :summary="block.trajectorySummary">
+                  <template #stepDetail="{ index }">
+                    <template v-if="block.items[index]">
+                      <div v-if="block.items[index]!.kind === 'thinking'" class="thinkingBody scienceStepThinking">
+                        <messageMarkdown
+                          :content="block.items[index]!.content"
+                          :streaming="block.items[index]!.live"
+                          :directory="directory" />
                       </div>
-                      <div class="approvalQuestion">
-                        {{ tool.approval.request.question || "该操作需要你的授权，是否允许执行？" }}
+                      <div v-else class="toolDetailBox">
+                        <pre v-if="block.items[index]!.tool.args !== undefined" class="toolPre">{{ formatToolPayload(block.items[index]!.tool.args) }}</pre>
+                        <pre v-if="block.items[index]!.tool.result !== undefined" class="toolPre">{{ formatToolPayload(block.items[index]!.tool.result) }}</pre>
+                      </div>
+                    </template>
+                  </template>
+                </component>
+                <div v-else class="toolCallsList">
+                  <template v-for="step in block.items" :key="step.key">
+                    <div v-if="step.kind === 'thinking'" class="thinkingBlock">
+                      <button
+                        type="button"
+                        class="thinkingToggle"
+                        :aria-expanded="!(msg.thinkingCollapsed ?? true)"
+                        @click="msg.thinkingCollapsed = !(msg.thinkingCollapsed ?? true)">
+                        <component :is="(msg.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
+                        <icon-atom :size="13" aria-hidden="true" />
+                        <span>思考链</span>
+                      </button>
+                      <div v-if="!(msg.thinkingCollapsed ?? true)" class="thinkingBody">
+                        <messageMarkdown :content="step.content" :streaming="step.live" :directory="directory" />
                       </div>
                     </div>
-                  </div>
-                  <div class="approvalActions">
-                    <actionButton
-                      v-for="choice in approvalOptions(tool.approval.request)"
-                      :key="choice"
-                      :variant="choice === '允许' ? 'ink' : 'secondary'"
-                      size="compact"
-                      compactTouch
-                      :loading="tool.approval.submitting === choice"
-                      :disabled="Boolean(tool.approval.submitting)"
-                      @click="submitToolApproval(tool, choice)">
-                      {{ choice }}
-                    </actionButton>
+                    <details v-else class="toolStatusRow" :data-status="step.tool.status">
+                      <summary class="toolSummary">
+                        <component :is="spinnerIcon" v-if="step.tool.status === 'running'" :size="13" class="spin" />
+                        <icon-alert-circle v-else-if="step.tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
+                        <icon-tool v-else :size="13" aria-hidden="true" />
+                        <span class="toolName">{{ toolDisplayName(step.tool) }}</span>
+                        <span class="toolState">{{ toolStateLabel(step.tool.status) }}</span>
+                      </summary>
+                      <div class="toolDetailBox">
+                        <pre v-if="step.tool.args !== undefined" class="toolPre">{{ formatToolPayload(step.tool.args) }}</pre>
+                        <pre v-if="step.tool.result !== undefined" class="toolPre">{{ formatToolPayload(step.tool.result) }}</pre>
+                      </div>
+                    </details>
+                  </template>
+                </div>
+              </template>
+
+              <component
+                :is="imageGenCard"
+                v-else-if="block.kind === 'imageGen' && imageGenCard"
+                class="scienceImageGenCard"
+                :status="scienceImageGenStatus(block.tool)"
+                :aspectRatio="scienceImageGenAspectRatio(block.tool)" />
+
+              <div
+                v-else-if="block.kind === 'approval' && block.tool.approval"
+                class="toolApprovalCard"
+                role="group"
+                :aria-label="block.tool.approval.request.header || block.tool.approval.request.title || '需要你授权'"
+                @keydown.stop
+                @keyup.stop>
+                <div class="approvalHeader">
+                  <icon-shield-check class="approvalShield" :size="15" aria-hidden="true" />
+                  <div class="approvalBody">
+                    <div v-if="block.tool.approval.request.header || block.tool.approval.request.title" class="approvalTitle">
+                      {{ block.tool.approval.request.header || block.tool.approval.request.title }}
+                    </div>
+                    <div class="approvalQuestion">
+                      {{ block.tool.approval.request.question || "该操作需要你的授权，是否允许执行？" }}
+                    </div>
                   </div>
                 </div>
+                <div class="approvalActions">
+                  <actionButton
+                    v-for="choice in approvalOptions(block.tool.approval.request)"
+                    :key="choice"
+                    :variant="choice === '允许' ? 'ink' : 'secondary'"
+                    size="compact"
+                    compactTouch
+                    :loading="block.tool.approval.submitting === choice"
+                    :disabled="Boolean(block.tool.approval.submitting)"
+                    @click="submitToolApproval(block.tool, choice)">
+                    {{ choice }}
+                  </actionButton>
+                </div>
               </div>
-            </div>
+
+              <div
+                v-else-if="block.kind === 'text'"
+                class="assistantBody"
+                :data-quote-kind="msg.streaming ? undefined : 'reply'"
+                :data-quote-message-id="msg.id"
+                :data-quote-title="msg.modelLabel || (msg.modelId ? modelLabelFor(msg.modelId) : '学术助手')">
+                <messageMarkdown :content="block.content" :streaming="block.streaming" :directory="directory" />
+              </div>
+            </template>
 
             <div
-              v-if="msg.content"
-              class="assistantBody"
-              :data-quote-kind="msg.streaming ? undefined : 'reply'"
-              :data-quote-message-id="msg.id"
-              :data-quote-title="msg.modelLabel || (msg.modelId ? modelLabelFor(msg.modelId) : '学术助手')">
-              <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
-            </div>
-            <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
+              v-if="msg.streaming && !msg.content && !msg.thinking && !msg.tools?.length && !msg.parts?.length"
+              class="thinkingPulse"
+              role="status"
+              aria-label="正在生成回复">
               <component :is="thinkingOrb" />
               <span class="pulseLabel">正在推演回复…</span>
             </div>
@@ -529,6 +549,7 @@ import composerBox from "./composerBox.vue";
 import roundtableTurnView from "./roundtableTurnView.vue";
 import scienceChatLocator, { type ScienceLocatorItem } from "./scienceChatLocator.vue";
 import scienceChatProgress, { type SingleStreamPhase } from "./scienceChatProgress.vue";
+import { buildScienceVisibleBlocks } from "./scienceTrajectory";
 
 const {
   availableModels,
@@ -537,7 +558,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
-  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb, imageGenCard },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb, imageGenCard, trajectoryGraph },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -1101,6 +1122,7 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
     thinking: "",
     thinkingCollapsed: false,
     tools: [],
+    parts: [],
     modelId: payload.modelId,
     modelLabel: modelLabelFor(payload.modelId),
     thinkingLevel: payload.thinkingLevel,
@@ -1117,6 +1139,18 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
   activeStreamKind.value = "single";
   singleStreamPhase.value = "thinking";
   const thinkingStarted = performance.now();
+
+  const syncAggregateProse = () => {
+    const parts = assistantMsg.parts ?? [];
+    assistantMsg.thinking = parts
+      .filter((p): p is Extract<typeof p, { type: "thinking" }> => p.type === "thinking" && Boolean(p.content))
+      .map(p => p.content)
+      .join("\n\n");
+    assistantMsg.content = parts
+      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text" && Boolean(p.content))
+      .map(p => p.content)
+      .join("\n\n");
+  };
 
   try {
     const stream = scienceApi.streamChat(
@@ -1138,23 +1172,70 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
         assistantMsg.entryId = event.entryId;
       } else if (event.type === "thinking") {
         if (!event.done) singleStreamPhase.value = "thinking";
-        assistantMsg.thinking = event.content ?? `${assistantMsg.thinking ?? ""}${event.delta ?? ""}`;
+        assistantMsg.parts ??= [];
+        const blockId = event.blockId || `${assistantMsg.id}:thinking:0`;
+        let part = assistantMsg.parts.find(
+          (p): p is Extract<typeof p, { type: "thinking" }> => p.type === "thinking" && p.id === blockId,
+        );
+        if (!part) {
+          part = reactive({
+            id: blockId,
+            type: "thinking" as const,
+            content: "",
+            startedAt: event.startedAt ?? Date.now(),
+            collapsed: true,
+          });
+          assistantMsg.parts.push(part);
+        }
+        part.content = event.content ?? `${part.content}${event.delta ?? ""}`;
+        if (typeof event.startedAt === "number" && event.startedAt > 0) part.startedAt = event.startedAt;
+        if (typeof event.durationMs === "number" && event.durationMs >= 0) {
+          part.durationMs = event.durationMs;
+        } else if (part.startedAt) {
+          part.durationMs = Math.max(0, Date.now() - part.startedAt);
+        }
+        syncAggregateProse();
         assistantMsg.thinkingDuration = (performance.now() - thinkingStarted) / 1000;
         if (event.done) assistantMsg.thinkingCollapsed = true;
       } else if (event.type === "text") {
         const piece = event.delta ?? event.content ?? "";
         if (piece.trim().length > 0) singleStreamPhase.value = "text";
         assistantMsg.thinkingCollapsed = true;
-        assistantMsg.content = event.content ?? `${assistantMsg.content}${event.delta ?? ""}`;
+        assistantMsg.parts ??= [];
+        const blockId = event.blockId || `${assistantMsg.id}:text:0`;
+        let part = assistantMsg.parts.find(
+          (p): p is Extract<typeof p, { type: "text" }> => p.type === "text" && p.id === blockId,
+        );
+        if (!part) {
+          part = reactive({ id: blockId, type: "text" as const, content: "" });
+          assistantMsg.parts.push(part);
+        }
+        part.content = event.content ?? `${part.content}${event.delta ?? ""}`;
+        syncAggregateProse();
         scrollToBottom();
       } else if (event.type === "tool") {
         assistantMsg.tools ??= [];
-        const existing = assistantMsg.tools.find(t => t.id === event.tool.id);
-        if (existing) {
-          Object.assign(existing, event.tool);
-          if (event.tool.status !== "awaitingApproval") existing.approval = undefined;
+        assistantMsg.parts ??= [];
+        // 同一供应商可跨轮复用工具 ID，只有块 ID 在本条回复内唯一。
+        const blockId = event.blockId || `${assistantMsg.id}:tool:${event.tool.id}`;
+        const existingPart = assistantMsg.parts.find(
+          (p): p is Extract<typeof p, { type: "tool" }> => p.type === "tool" && p.id === blockId,
+        );
+        if (existingPart) {
+          Object.assign(existingPart.tool, event.tool);
+          if (event.tool.status !== "awaitingApproval") existingPart.tool.approval = undefined;
+          if (typeof event.tool.startedAt === "number") existingPart.startedAt = event.tool.startedAt;
+          if (typeof event.tool.durationMs === "number") existingPart.durationMs = event.tool.durationMs;
         } else {
-          assistantMsg.tools.push(event.tool);
+          const tool = reactive({ ...event.tool });
+          assistantMsg.tools.push(tool);
+          assistantMsg.parts.push({
+            id: blockId,
+            type: "tool",
+            tool,
+            startedAt: tool.startedAt,
+            durationMs: tool.durationMs,
+          });
         }
         const hasActiveTool = assistantMsg.tools.some(
           t => t.status === "running" || t.status === "awaitingApproval",
@@ -1176,20 +1257,31 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
       } else if (event.type === "approval") {
         singleStreamPhase.value = "tool";
         assistantMsg.tools ??= [];
-        const existing = assistantMsg.tools.find(t => t.id === event.approval.toolCallId);
+        assistantMsg.parts ??= [];
+        let toolObj = assistantMsg.tools.findLast(t =>
+          t.id === event.approval.toolCallId && (t.status === "running" || t.status === "awaitingApproval"),
+        );
         const approvalState = {
           toolCallId: event.approval.toolCallId,
           request: event.approval.request,
         };
-        if (existing) {
-          existing.status = "awaitingApproval";
-          existing.approval = approvalState;
+        if (toolObj) {
+          toolObj.status = "awaitingApproval";
+          toolObj.approval = approvalState;
         } else {
-          assistantMsg.tools.push({
+          toolObj = reactive({
             id: event.approval.toolCallId,
             name: "tool",
-            status: "awaitingApproval",
+            status: "awaitingApproval" as const,
             approval: approvalState,
+          });
+          assistantMsg.tools.push(toolObj);
+        }
+        if (!assistantMsg.parts.some(p => p.type === "tool" && p.tool === toolObj)) {
+          assistantMsg.parts.push({
+            id: `${assistantMsg.id}:tool:${event.approval.toolCallId}`,
+            type: "tool",
+            tool: toolObj,
           });
         }
         scrollToBottom();
@@ -1763,16 +1855,6 @@ function readScienceToolString(args: unknown, key: string): string {
   if (!args || typeof args !== "object") return "";
   const value = (args as Record<string, unknown>)[key];
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-}
-
-function isActiveScienceImageGen(tool: ScienceToolCall): boolean {
-  if (tool.status !== "running") return false;
-  if (tool.name === "generateImage") return true;
-  if (tool.name === "runScienceFigure") {
-    const action = readScienceToolString(tool.args, "action");
-    return action !== "inspect" && action !== "list";
-  }
-  return false;
 }
 
 function scienceImageGenStatus(tool: ScienceToolCall): string {
@@ -2502,20 +2584,92 @@ defineExpose({
           }
         }
 
+        .scienceTrajectory {
+          margin: var(--uiSpace2) 0;
+        }
+
+        .scienceStepThinking {
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineBodySm);
+        }
+
+        .scienceImageGenCard {
+          margin: var(--uiSpace2) 0;
+        }
+
+        .toolDetailBox {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          margin-top: var(--uiSpace4);
+
+          .toolPre {
+            margin: 0;
+            max-height: 180px;
+            overflow: auto;
+            padding: var(--uiSpace6);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiBgCanvas);
+            font-family: var(--uiFontMono);
+            font-size: var(--uiFontCaption);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+          }
+        }
+
+        .toolApprovalCard {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace8);
+          padding: var(--uiSpace10) var(--uiSpace12);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+          box-shadow: none;
+
+          .approvalHeader {
+            display: flex;
+            align-items: flex-start;
+            gap: var(--uiSpace8);
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+
+            .approvalShield {
+              flex-shrink: 0;
+              margin-top: 2px;
+              color: var(--uiBrandText);
+            }
+
+            .approvalBody {
+              display: flex;
+              flex-direction: column;
+              gap: var(--uiSpace2);
+              min-width: 0;
+
+              .approvalTitle {
+                font-size: var(--uiFontCaption);
+                font-weight: 600;
+                color: var(--uiTextSecondary);
+              }
+
+              .approvalQuestion {
+                overflow-wrap: anywhere;
+              }
+            }
+          }
+
+          .approvalActions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--uiSpace8);
+          }
+        }
+
         .toolCallsList {
           display: flex;
           flex-direction: column;
           gap: var(--uiSpace6);
-
-          .toolRowGroup {
-            display: flex;
-            flex-direction: column;
-            gap: var(--uiSpace6);
-          }
-
-          .scienceImageGenCard {
-            margin: var(--uiSpace2) 0;
-          }
 
           .toolStatusRow {
             padding: var(--uiSpace4) var(--uiSpace8);
@@ -2534,74 +2688,6 @@ defineExpose({
               .toolState { margin-left: auto; font-size: var(--uiFontCaption); }
               .approvalIcon { color: var(--uiBrandText); }
               .errIcon { color: var(--uiDangerIcon); }
-            }
-
-            .toolDetailBox {
-              display: flex;
-              flex-direction: column;
-              gap: var(--uiSpace4);
-              margin-top: var(--uiSpace6);
-
-              .toolPre {
-                margin: 0;
-                max-height: 160px;
-                overflow: auto;
-                padding: var(--uiSpace6);
-                border-radius: var(--uiRadiusSm);
-                background: var(--uiBgCanvas);
-                font-family: var(--uiFontMono);
-                font-size: var(--uiFontCaption);
-                white-space: pre-wrap;
-                overflow-wrap: anywhere;
-              }
-            }
-          }
-
-          .toolApprovalCard {
-            display: flex;
-            flex-direction: column;
-            gap: var(--uiSpace8);
-            padding: var(--uiSpace10) var(--uiSpace12);
-            border-radius: var(--uiRadiusMd);
-            background: var(--uiFillSubtle);
-            box-shadow: none;
-
-            .approvalHeader {
-              display: flex;
-              align-items: flex-start;
-              gap: var(--uiSpace8);
-              color: var(--uiTextPrimary);
-              font-size: var(--uiFontBodySm);
-              line-height: var(--uiLineBodySm);
-
-              .approvalShield {
-                flex-shrink: 0;
-                margin-top: 2px;
-                color: var(--uiBrandText);
-              }
-
-              .approvalBody {
-                display: flex;
-                flex-direction: column;
-                gap: var(--uiSpace2);
-                min-width: 0;
-
-                .approvalTitle {
-                  font-size: var(--uiFontCaption);
-                  font-weight: 600;
-                  color: var(--uiTextSecondary);
-                }
-
-                .approvalQuestion {
-                  overflow-wrap: anywhere;
-                }
-              }
-            }
-
-            .approvalActions {
-              display: flex;
-              flex-wrap: wrap;
-              gap: var(--uiSpace8);
             }
           }
         }

@@ -19,12 +19,15 @@ use std::{
     io,
     net::Ipv4Addr,
     sync::{Arc, RwLock},
+    time::Duration,
 };
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod dispatch;
 mod guard;
 mod staticPage;
+mod streamMux;
 use dispatch::Dispatch;
 pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
 pub use guard::{
@@ -148,6 +151,8 @@ impl Gateway {
     /// On shutdown, close old keep-alive connections and streams, not just the listener.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
         let publicHost = format!("127.0.0.1:{}", self.publicPort);
+        let shutdownToken = CancellationToken::new();
+        let muxTasks = TaskTracker::new();
         let state = Arc::new(GatewayState {
             publicOrigin: format!("http://{publicHost}"),
             publicHost,
@@ -157,6 +162,9 @@ impl Gateway {
             client: Client::builder(TokioExecutor::new())
                 .retry_canceled_requests(false)
                 .build_http(),
+            muxSlots: Arc::new(Semaphore::new(streamMux::maxMuxConnections)),
+            muxTasks: muxTasks.clone(),
+            shutdown: shutdownToken.clone(),
         });
         let app = Router::new().fallback(proxy).with_state(state);
         let mut connections = JoinSet::new();
@@ -175,13 +183,18 @@ impl Gateway {
                     let service = TowerToHyperService::new(app.clone());
                     connections.spawn(async move {
                         let _ = http1::Builder::new().timer(TokioTimer::new())
-                            .serve_connection(TokioIo::new(stream), service).await;
+                            .serve_connection(TokioIo::new(stream), service)
+                            .with_upgrades()
+                            .await;
                     });
                 }
             }
         }
+        shutdownToken.cancel();
+        muxTasks.close();
         drop(self.listener);
         connections.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), muxTasks.wait()).await;
         Ok(())
     }
 }
@@ -193,6 +206,9 @@ struct GatewayState {
     dispatch: Option<Dispatch>,
     staticPage: Option<staticPage::Page>,
     client: Client<HttpConnector, Body>,
+    muxSlots: Arc<Semaphore>,
+    muxTasks: TaskTracker,
+    shutdown: CancellationToken,
 }
 
 fn routeUpstream(
@@ -276,6 +292,9 @@ fn redirectResponse(location: &str) -> Response {
 }
 
 async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Response {
+    if req.uri().path() == streamMux::muxPath {
+        return streamMux::handleUpgrade(state, req);
+    }
     let upstream = state.upstream.read().unwrap().clone();
     if state.dispatch.is_none() && upstream.is_none() {
         return unavailableResponse();

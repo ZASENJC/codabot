@@ -132,12 +132,8 @@ fn retryAfterForError(error: &anyhow::Error) -> Option<Option<u64>> {
     {
         return Some(None);
     }
-    if matches!(
-        transportFailureKind(error),
-        Some(TransportFailureKind::StreamIdleTimeout)
-    ) {
-        return Some(None);
-    }
+    // 空闲超时（300 秒没有新数据）不重试：上游多半仍卡着，再等 3 轮最坏要近 20 分钟且界面没有重试提示，
+    // 隐藏推理还可能每轮都计费；直接报超时，由用户决定重试或换模型
     None
 }
 

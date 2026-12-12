@@ -37,7 +37,7 @@
 
 | ID | 级别 | 问题 | 原因与建议 |
 | --- | --- | --- | --- |
-| X1 | P0 | WSL 工程 Git 面板命令注入（仅 Windows）：`crates/codaRuntime/src/routes/harnessGit.rs:115-135` 用 `wsl.exe -d … --cd … -- env … git <args>`，未加 `--exec`，参数经发行版 shell 解释；文件名 `$(cmd)` 或分支名 `x;cmd` 可执行命令 | 只在 Windows 触发，须在 Windows + WSL 实机修复与验证。方案：改为 `wsl.exe -d <distro> --cd <path> --exec env GIT_…=… git …`（`--exec` 不经 shell）；`isValidBranchName` 拒绝 shell 元字符作为纵深防御；需在 Windows + WSL 实机验证 `--cd` 与 `--exec` 组合、`for-each-ref --format=%(HEAD)` 正常 |
+| X1 | P0 | WSL 工程 Git 面板命令注入（仅 Windows）：`crates/codaRuntime/src/routes/harnessGit.rs:115-135` 用 `wsl.exe -d … --cd … -- env … git <args>`，未加 `--exec`，参数经发行版 shell 解释；文件名 `$(cmd)` 或分支名 `x;cmd` 可执行命令 | 只在 Windows 触发，须在 Windows + WSL 实机修复与验证。方案：改为 `wsl.exe -d <distro> --cd <path> --exec env GIT_…=… git …`（`--exec` 不经 shell）；`isValidBranchName` 拒绝 shell 元字符作为纵深防御；需在 Windows + WSL 实机验证 `--cd` 与 `--exec` 组合、`for-each-ref --format=%(HEAD)` 正常。**2026-12-12 已在 `dev` 修复**：改为 `--exec env … git …`，`isValidBranchName` 另拒绝 `` $ ` ; & \| < > ( ) ' " `` 等 shell 元字符；尚未在 Windows + WSL 实机验证（发布构建机未装 WSL），上面两项仍待实测 |
 | X2 | P1 | Chat Completions 从不回传 `reasoning_content`（`crates/codaKernel/src/transport.rs:680`），DeepSeek 思考模式 / Kimi K2 Thinking 工具续轮可能 400 | 各供应商要求不一（旧 deepseek-reasoner 反而拒绝回传），需真实接口验证后按模型开关 |
 | X3 | P1 | 模型虚构工具名整轮失败 | 校验在 codacli 内核 `embedded/turn.rs` 的 `INVALID_TOOL_CALL`，需改内核 |
 | X4 | P2 | 长会话每次落盘全量重写 + SHA-256、每次请求多次全量解析（`crates/codaKernel/src/kernel.rs:98-110`、`history/native.rs:185`） | 需要改存储结构，单独立项 |

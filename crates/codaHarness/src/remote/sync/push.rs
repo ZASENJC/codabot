@@ -104,25 +104,22 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-fn isReparsePoint(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = meta;
-        false
-    }
+/// 带重解析属性（含 OneDrive 等云文件这类非链接重解析点）。
+#[cfg(windows)]
+fn hasReparseAttr(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
+/// 真目录：不跟随的元数据上 `is_dir()` 在 Windows 只排除链接类重解析点（符号链接、目录联接），
+/// OneDrive 等云目录同样带重解析属性，但不是链接，照常当目录。
 fn isRealDir(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_dir() && !isReparsePoint(meta)
+    meta.file_type().is_dir()
 }
 
+/// 普通文件：`is_file()` 已排除符号链接与目录联接；云文件（非链接重解析点）照常当普通文件。
 fn isRealFile(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_file() && !isReparsePoint(meta)
+    meta.file_type().is_file()
 }
 
 #[cfg(unix)]
@@ -189,8 +186,10 @@ pub(in crate::remote) fn openRegularNoFollow(localRoot: &std::path::Path, rel: &
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
+    // 不带重解析属性的普通文件按 OPEN_REPARSE_POINT 打开：期间被换成链接也只会打开链接本身，下面的类型检查会拒绝。
+    // 云文件带这个标志会绕过云筛选器，改为正常打开，打开后再核对仍是同一个文件。
     #[cfg(windows)]
-    {
+    if !hasReparseAttr(&before) {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
@@ -206,6 +205,13 @@ pub(in crate::remote) fn openRegularNoFollow(localRoot: &std::path::Path, rel: &
     let after = file.metadata()?;
     if !isRealFile(&after) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "非普通文件"));
+    }
+    #[cfg(windows)]
+    if hasReparseAttr(&before) {
+        use std::os::windows::fs::MetadataExt;
+        if !hasReparseAttr(&after) || before.creation_time() != after.creation_time() || before.last_write_time() != after.last_write_time() || before.file_size() != after.file_size() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "文件在读取前被替换"));
+        }
     }
     #[cfg(unix)]
     {

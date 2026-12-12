@@ -334,6 +334,8 @@ fn restoredRow(rt: &Runtime, rel: &str) -> FileRow {
 const pendingMax: usize = 500;
 
 pub(crate) fn pending(rt: &Runtime) -> SyncPending {
+    // 界面拿到的待审版本标记要和确认时按库现算的一致，先按库刷新内存列表（同信任门卡片）
+    rt.reloadReviews();
     let rows = rt.db.pushes().unwrap_or_default();
     let listed: HashSet<String> = rows.iter().map(|r| r.relPath.clone()).collect();
     let mut pushes: Vec<SyncChange> = rows

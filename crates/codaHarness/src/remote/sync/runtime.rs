@@ -71,16 +71,10 @@ impl Drop for TransferGuard<'_> {
     }
 }
 
-/// 待审条目的版本标记：涵盖审阅类型、基准摘要、单调时间戳与落盘元数据，确认请求据此绑定展示过的版本。
+/// 待审条目的版本标记：只取和远端内容有关的审阅类型、基准摘要与单调时间戳，确认请求据此绑定展示过的版本。
+/// 不含本机 mtime / 大小：本机编辑器保存、格式化或切分支碰到文件时后台检测会改写它们，带上就会让已展示的卡片永远确认不了。
 pub(crate) fn reviewVersion(row: &super::db::FileRow) -> String {
-    format!(
-        "{}:{}:{}:{}:{}",
-        row.reviewKind.as_deref().unwrap_or(""),
-        row.baseSha.as_deref().unwrap_or(""),
-        row.reviewAt.unwrap_or(0),
-        row.localMtime.unwrap_or(0),
-        row.localSize.unwrap_or(0)
-    )
+    format!("{}:{}:{}", row.reviewKind.as_deref().unwrap_or(""), row.baseSha.as_deref().unwrap_or(""), row.reviewAt.unwrap_or(0))
 }
 
 pub(crate) struct RtState {

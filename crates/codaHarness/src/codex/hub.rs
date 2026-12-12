@@ -852,24 +852,29 @@ impl CodexHub {
     ) -> Result<AcpListSessionsResponse, AcpError> {
         let canonical = validateCodingDirectory(&req.directory).map_err(mapDirError)?;
         let dirStr = canonical.to_string_lossy().into_owned();
-        let conn = self.ensureConnection(Lane::Native, Some(&dirStr)).await?;
+        // `thread/list` 按 `cwd` 过滤，任一原生进程都能列任意工程：复用已有连接，不为每个工程各起一个常驻进程。
+        let conn = self.ensureConnection(Lane::Native, None).await?;
         let providers = self.meta.lock().knownProviders.clone();
         let limit = req.limit.unwrap_or(100).clamp(1, 200);
 
-        let listRes = conn
-            .request(
-                "thread/list",
-                json!({
-                    "cwd": dirStr,
-                    "archived": false,
-                    "modelProviders": providers,
-                    "limit": limit.saturating_add(20),
-                    "sortKey": "updated_at",
-                }),
-                Some(rpcTimeout),
-            )
-            .await
-            .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?;
+        let params = json!({
+            "cwd": dirStr,
+            "archived": false,
+            "modelProviders": providers,
+            "limit": limit.saturating_add(20),
+            "sortKey": "updated_at",
+        });
+        let listRes = match conn.request("thread/list", params.clone(), Some(rpcTimeout)).await {
+            Ok(v) => v,
+            // 复用的控制连接可能在工程连接就绪时被退休、请求途中断开：换到当前存活的原生连接再列一次
+            Err(_) if conn.isClosed() => self
+                .ensureConnection(Lane::Native, None)
+                .await?
+                .request("thread/list", params, Some(rpcTimeout))
+                .await
+                .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?,
+            Err(err) => return Err(mapRpcError("ACP_LIST_FAILED", err)),
+        };
 
         let hidden = self.hiddenSessions.lock().clone();
         let aliases = self.threadToSession.lock().clone();
@@ -1752,6 +1757,7 @@ impl CodexHub {
             }
             self.broadcast(AcpStreamEvent::TurnStart {
                 sessionId: sessionId.to_owned(),
+                promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
                 userMessage: Some(userMsg),
             });
             return Ok(AcpPromptResponse {
@@ -1789,6 +1795,7 @@ impl CodexHub {
         }
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
+            promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
             userMessage: Some(userMsg),
         });
 
@@ -2812,11 +2819,13 @@ fn appendAssistantText(messages: &mut Vec<AcpMessage>, delta: &str) {
 
 fn appendAssistantThinking(messages: &mut Vec<AcpMessage>, delta: &str) {
     let msg = ensureAssistantMessage(messages);
-    if let Some(AcpMessagePart::Thinking { text }) = msg.parts.last_mut() {
+    if let Some(AcpMessagePart::Thinking { text, .. }) = msg.parts.last_mut() {
         text.push_str(delta);
     } else {
         msg.parts.push(AcpMessagePart::Thinking {
             text: delta.to_owned(),
+            startedAt: Some(nowMs()),
+            endedAt: None,
         });
     }
 }
@@ -2853,6 +2862,12 @@ fn upsertToolCall(messages: &mut Vec<AcpMessage>, incoming: AcpToolCall) -> AcpT
                 if !incoming.locations.is_empty() {
                     tool.locations = incoming.locations;
                     tool.locationDetails = incoming.locationDetails;
+                }
+                if incoming.startedAt.is_some() {
+                    tool.startedAt = incoming.startedAt;
+                }
+                if incoming.endedAt.is_some() {
+                    tool.endedAt = incoming.endedAt;
                 }
                 return (**tool).clone();
             }

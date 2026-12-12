@@ -107,7 +107,7 @@ const visibleTags = computed(() => (props.item.tags ?? []).slice(0, props.compac
   gap: var(--uiSpace6);
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--newsCardBg, var(--uiBgNode));
   box-shadow: none;
   cursor: pointer;
   transition:
@@ -119,12 +119,12 @@ const visibleTags = computed(() => (props.item.tags ?? []).slice(0, props.compac
   }
 
   &:hover {
-    background: var(--uiFillSubtle);
+    background: var(--newsCardActiveBg, var(--uiFillSubtle));
     transform: translateY(-2px);
   }
 
   &.selected {
-    background: var(--uiFillSubtle);
+    background: var(--newsCardActiveBg, var(--uiFillSubtle));
   }
 
   &.read {

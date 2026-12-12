@@ -9,6 +9,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod toolCalls;
+mod trajectory;
 use super::{
     deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
     parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
@@ -56,12 +57,12 @@ use coda_science::{
     tools::{ToolCatalogMode, executeScienceTool, scienceToolDescriptorsForMode},
     workspace::nowIsoUtc,
 };
-use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use toolCalls::{Answer, ChatTurn, Completion, ToolCalls, buildWorkspaceScienceTools};
+use toolCalls::{ChatTurn, Completion, ToolCalls, buildWorkspaceScienceTools};
+use trajectory::{Answer, ModelStep};
 use uuid::Uuid;
 
 /// 单轮研讨最多请求模型的次数，与 Coda 单聊每回合的上限一致；用完仍要调工具时以 `REQUEST_LIMIT` 暂停。
@@ -703,24 +704,14 @@ impl SingleChat {
             cancel: &self.cancel,
             model: &model,
             approval: &approval,
-            recorded: Vec::new(),
+            answer: Answer::default(),
         };
-        let answer = Arc::new(Mutex::new(Answer::default()));
         let completion = turn
-            .run(
-                messages,
-                self.thinkingLevel,
-                &system,
-                &tools,
-                calls.as_ref(),
-                &answer,
-            )
+            .run(messages, self.thinkingLevel, &system, &tools, calls.as_ref())
             .await;
         approval.close();
-        let answer = std::mem::take(&mut *answer.lock());
-        let tools = turn.recorded;
-        self.finish(entryId, createdAt, answer, tools, completion)
-            .await;
+        let answer = turn.answer;
+        self.finish(entryId, createdAt, answer, completion).await;
     }
 
     async fn finish(
@@ -728,7 +719,6 @@ impl SingleChat {
         entryId: String,
         userCreatedAt: String,
         answer: Answer,
-        tools: Vec<Value>,
         completion: Completion,
     ) {
         let Self {
@@ -749,17 +739,16 @@ impl SingleChat {
             Completion::Failed(message, _) => Some(message),
             _ => None,
         };
-        let thinking = (!answer.thinking.trim().is_empty()).then_some(answer.thinking);
         let mut reply = json!({
             "id":format!("a-{entryId}"),"entryId":entryId,"role":"assistant",
-            "content":answer.text,"thinking":thinking,"thinkingCollapsed":true,
-            "tools":null,"modelId":modelId,"thinkingLevel":thinkingLevel,
+            "thinkingCollapsed":true,"modelId":modelId,"thinkingLevel":thinkingLevel,
             "quotes":(!session.quotes.is_empty()).then_some(&session.quotes),
             "cancelled":cancelled.then_some(true),"error":error,"createdAt":nowIsoUtc(),
         });
-        if !tools.is_empty() {
-            reply["tools"] = Value::Array(tools);
-        }
+        reply["content"] = Value::String(answer.text);
+        reply["thinking"] = Value::from((!answer.thinking.is_empty()).then_some(answer.thinking));
+        reply["tools"] = Value::from((!answer.tools.is_empty()).then_some(answer.tools));
+        reply["partLayout"] = Value::from((!answer.layout.is_empty()).then_some(answer.layout));
         if let Err(event) = session.save(userCreatedAt, reply).await {
             sendNdjsonEvent(&tx, &event);
             return;
@@ -767,18 +756,6 @@ impl SingleChat {
         if let Completion::Failed(message, code) = completion {
             sendNdjsonEvent(&tx, &json!({"type":"error","message":message,"code":code}));
             return;
-        }
-        if let Some(content) = thinking {
-            sendNdjsonEvent(
-                &tx,
-                &json!({"type":"thinking","content":content,"done":true}),
-            );
-        }
-        if !answer.text.is_empty() {
-            sendNdjsonEvent(
-                &tx,
-                &json!({"type":"text","content":answer.text,"done":true}),
-            );
         }
         sendNdjsonEvent(
             &tx,
