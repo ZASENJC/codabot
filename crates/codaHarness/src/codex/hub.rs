@@ -857,20 +857,24 @@ impl CodexHub {
         let providers = self.meta.lock().knownProviders.clone();
         let limit = req.limit.unwrap_or(100).clamp(1, 200);
 
-        let listRes = conn
-            .request(
-                "thread/list",
-                json!({
-                    "cwd": dirStr,
-                    "archived": false,
-                    "modelProviders": providers,
-                    "limit": limit.saturating_add(20),
-                    "sortKey": "updated_at",
-                }),
-                Some(rpcTimeout),
-            )
-            .await
-            .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?;
+        let params = json!({
+            "cwd": dirStr,
+            "archived": false,
+            "modelProviders": providers,
+            "limit": limit.saturating_add(20),
+            "sortKey": "updated_at",
+        });
+        let listRes = match conn.request("thread/list", params.clone(), Some(rpcTimeout)).await {
+            Ok(v) => v,
+            // 复用的控制连接可能在工程连接就绪时被退休、请求途中断开：换到当前存活的原生连接再列一次
+            Err(_) if conn.isClosed() => self
+                .ensureConnection(Lane::Native, None)
+                .await?
+                .request("thread/list", params, Some(rpcTimeout))
+                .await
+                .map_err(|err| mapRpcError("ACP_LIST_FAILED", err))?,
+            Err(err) => return Err(mapRpcError("ACP_LIST_FAILED", err)),
+        };
 
         let hidden = self.hiddenSessions.lock().clone();
         let aliases = self.threadToSession.lock().clone();
