@@ -104,13 +104,13 @@ impl Roots {
     pub(in crate::desktop) fn workspacePolicy(
         &self,
         cwd: &Path,
-        openDocuments: impl FnOnce() -> Vec<PathBuf>,
+        openDocuments: impl FnOnce() -> Result<Vec<PathBuf>>,
     ) -> Result<FilePolicySnapshot> {
         let conf = crate::settings::readJson(&self.data, "settings.json")?;
         let mode = self.mode(&conf)?;
         let home = std::env::home_dir().context("缺少用户主目录")?;
         let review = self.review(&conf, &home, cwd, false, false)?;
-        Ok(review.filePolicy(mode, openDocuments()))
+        Ok(review.filePolicy(mode, openDocuments()?))
     }
 
     /// 只有 App 内主人会话可在本轮的保护范围里排除 settings.json。

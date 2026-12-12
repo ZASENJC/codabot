@@ -23,6 +23,20 @@ impl DesktopHost {
 }
 
 impl AppEndpoint for ControlRoutes {
+    #[cfg(feature = "docsSession")]
+    fn docsManager(&self) -> Arc<coda_docs::session::DocSessionManager> {
+        self.control().docsManager()
+    }
+
+    #[cfg(feature = "docsSession")]
+    fn openDocSessionPaths(&self) -> Vec<std::path::PathBuf> {
+        self.control()
+            .docs
+            .get()
+            .map(|manager| manager.openFilePaths())
+            .unwrap_or_default()
+    }
+
     fn invoke(&self, request: Request, source: RequestSource) -> BoxFuture<'_, Response> {
         Box::pin(self.handleVerified(request, source, true))
     }

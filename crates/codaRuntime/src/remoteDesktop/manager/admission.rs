@@ -24,7 +24,7 @@ impl SessionRecord {
         response: &CreateSessionResponse,
         accountKey: String,
         selfReportedDeviceName: String,
-        displayId: Option<String>,
+        display: (Option<String>, Vec<String>),
         viewport: (u32, u32),
         offerSdp: String,
         now: i64,
@@ -43,7 +43,8 @@ impl SessionRecord {
             hostPausedControl: false,
             pinVerified: true,
             pinChallengeActive: None,
-            displayId,
+            displayId: display.0,
+            videoCodecs: display.1,
             viewportWidth,
             viewportHeight,
             offerSdp: Some(offerSdp),
@@ -110,12 +111,6 @@ impl RemoteDesktopManager {
         if !settings.enabled {
             return Err(ManagerError::forbidden("宿主机未开启远程控制"));
         }
-        if !isHostPlatformSupported() {
-            return Err(ManagerError::unavailable(
-                "当前阶段仅支持 Windows 宿主机桌面远程控制",
-            ));
-        }
-
         let offerSdp = request.offerSdp;
         if offerSdp.trim().is_empty() || offerSdp.len() > maxOfferSdpBytes {
             return Err(ManagerError::bad("SDP Offer 无效或超出长度上限"));
@@ -143,6 +138,28 @@ impl RemoteDesktopManager {
             let mut state = self.state.lock();
             checkRateLimit(&mut state.rateLimits, &accountKey)?;
             state.checkPendingSlot(nowMillis())?;
+        }
+
+        // 在限频之后复核可变的系统权限，不让过期的探测结果放行新会话。
+        if request.videoCodecs.len() > 4 || displayId.as_deref() == Some("virtual") {
+            return Err(ManagerError::bad("会话媒体参数无效"));
+        }
+        let mut videoCodecs = Vec::new();
+        if !cfg!(windows) || !request.videoCodecs.is_empty() || displayId.is_some() {
+            let probe = self.getProbe(!cfg!(windows) || displayId.is_some()).await;
+            if displayId.as_ref().is_some_and(|id| !probe.displays.iter().any(|d| d.id == *id)) {
+                return Err(ManagerError::bad("所选显示器已不可用"));
+            }
+            for (codec, name) in [(VideoCodec::Av1, "av1"), (VideoCodec::Hevc, "hevc")] {
+                if request.videoCodecs.contains(&codec) && probe.videoCodecs.contains(&codec) {
+                    videoCodecs.push(name.to_owned());
+                }
+            }
+            if !probe.supported || (request.mode == SessionMode::Control && !probe.controlSupported) {
+                return Err(ManagerError::unavailable(
+                    probe.platformNote.unwrap_or_else(|| "当前桌面不支持请求的远控模式".into()),
+                ));
+            }
         }
 
         // 在锁外加载宿主机权威设备标识与持久 DTLS 证书材料。
@@ -179,7 +196,7 @@ impl RemoteDesktopManager {
             iceServers: buildInitialStunIceServers(&settings),
         };
         let record = SessionRecord::fromOffer(
-            &response, accountKey, deviceName, displayId, viewport, offerSdp, now,
+            &response, accountKey, deviceName, (displayId, videoCodecs), viewport, offerSdp, now,
         );
         let hardLocked = matches!(gate, Some(UnattendedGateState::HardLocked));
         match self.registerSession(record, gate, &mut response)? {

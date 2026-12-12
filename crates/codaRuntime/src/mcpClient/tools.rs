@@ -108,7 +108,10 @@ impl Remote {
                 tokio::select! { _ = cancel.cancelled() => (), _ = approved.cancelled() => () }
             })
             .await
-            .map_err(|error| mcpError(&error, &current))?;
+            .map_err(|error| {
+                approved.uncertain();
+                mcpError(&error, &current)
+            })?;
         let structured = result.structured_content.as_ref().map(redactSecrets);
         let mut content = Vec::new();
         for part in &result.content {

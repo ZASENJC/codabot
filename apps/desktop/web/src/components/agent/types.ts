@@ -90,6 +90,7 @@ export type AgentHistory = { file: string; name: string; modified: string; messa
 export type AgentConversation = {
   modelRetry?: number;
   historyId?: string;
+  leafId?: string | null;
   requestReceipts?: string[];
   file: string;
   name: string;

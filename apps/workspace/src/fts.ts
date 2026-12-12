@@ -107,27 +107,25 @@ export function extractMetaText(metaJson: string): string {
   }
 }
 
-export async function upsertDocumentFts(
+export function documentFtsStatements(
   db: D1Database,
-  doc: { id: string; spaceId: string; docType: string; title: string; contentMd: string; metaJson: string },
-): Promise<void> {
-  await db.batch([
-    db.prepare("DELETE FROM documentsFts WHERE docId = ?").bind(doc.id),
-    db
-      .prepare(
-        "INSERT INTO documentsFts (docId, spaceId, docType, title, contentMd, metaText) VALUES (?, ?, ?, ?, ?, ?)",
-      )
-      .bind(
-        doc.id,
-        doc.spaceId,
-        doc.docType,
-        tokenizeForFts(doc.title),
-        tokenizeForFts(doc.contentMd),
-        tokenizeForFts(extractMetaText(doc.metaJson)),
-      ),
-  ]);
-}
-
-export async function deleteDocumentFts(db: D1Database, docId: string): Promise<void> {
-  await db.prepare("DELETE FROM documentsFts WHERE docId = ?").bind(docId).run();
+  doc: { id: string; spaceId: string; docType: string; title: string; contentMd: string; metaJson: string; deletedAt?: number | null },
+  expectedRevision: number,
+  revId?: string,
+) {
+  const deletion = doc.deletedAt == null ? "IS NULL" : "IS NOT NULL";
+  let condition = `EXISTS (SELECT 1 FROM documents WHERE id = ? AND revision = ? AND deletedAt ${deletion})`;
+  const check = [doc.id, expectedRevision];
+  if (revId) {
+    condition += " AND EXISTS (SELECT 1 FROM docRevisions WHERE id = ? AND docId = ?)";
+    check.push(revId, doc.id);
+  }
+  const remove = db.prepare(`DELETE FROM documentsFts WHERE docId = ? AND ${condition}`).bind(doc.id, ...check);
+  if (doc.deletedAt != null) return [remove];
+  return [
+    remove,
+    db.prepare(`INSERT INTO documentsFts (docId, spaceId, docType, title, contentMd, metaText)
+      SELECT ?, ?, ?, ?, ?, ? WHERE ${condition}`)
+      .bind(doc.id, doc.spaceId, doc.docType, tokenizeForFts(doc.title), tokenizeForFts(doc.contentMd), tokenizeForFts(extractMetaText(doc.metaJson)), ...check),
+  ];
 }

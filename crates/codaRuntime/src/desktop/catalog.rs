@@ -74,10 +74,32 @@ pub(super) struct CatalogInput {
 /// 目录、插件和可用入口都从当前宿主取得。临时会话不装配桌面操作、外部 MCP 或协作入口。
 pub(super) struct Scope {
     pub roots: Roots,
-    openDocuments: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    openDocuments: Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync>,
     plugins: Option<Arc<PluginRuntime>>,
     accountScope: Option<String>,
     access: Option<CatalogAccess>,
+}
+
+/// 每次取策略时重查页面和原生文档会话。不持有控制路由，查询也不启动文档引擎。
+pub(super) fn documentPaths(
+    host: &DesktopHost,
+) -> impl Fn() -> Result<Vec<PathBuf>> + Send + Sync + 'static {
+    let control = host.pageControl.clone();
+    #[cfg(feature = "docsSession")]
+    let router = host.operationRouter();
+    move || {
+        let paths = control
+            .as_ref()
+            .map(|c| c.openDocuments())
+            .unwrap_or_default();
+        #[cfg(feature = "docsSession")]
+        if let Some(router) = &router {
+            let mut all = paths;
+            all.extend(router.enter()?.target.openDocSessionPaths());
+            return Ok(all);
+        }
+        Ok(paths)
+    }
 }
 
 impl Scope {
@@ -88,15 +110,9 @@ impl Scope {
         } else {
             None
         };
-        let control = host.pageControl.clone();
         Self {
             roots: host.catalogRoots(),
-            openDocuments: Arc::new(move || {
-                control
-                    .as_ref()
-                    .map(|c| c.openDocuments())
-                    .unwrap_or_default()
-            }),
+            openDocuments: Arc::new(documentPaths(host)),
             plugins: host.plugins.clone(),
             accountScope,
             access,
@@ -266,7 +282,7 @@ impl Workspace {
                 );
                 let conf = roots.conf()?;
                 let review = roots.review(&conf, &home, &cwd, bot, settingsEditable)?;
-                Ok(review.filePolicy(roots.mode(&conf)?, docs()))
+                Ok(review.filePolicy(roots.mode(&conf)?, docs()?))
             })
         };
         Ok((

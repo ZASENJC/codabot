@@ -21,11 +21,8 @@
           </p>
         </section>
         <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话" data-quote-skip="1">
-          <span class="harnessWelcomeIcon" aria-hidden="true">
-            <icon-terminal-2 :size="24" />
-          </span>
-          <h3>Coda Harness</h3>
-          <p>直接在当前项目目录中阅读代码、编辑文件并运行终端命令。输入需求开始，或使用 @ 引用上下文、/ 选择操作或技能。</p>
+          <component :is="scope.sessionStart" v-if="scope.sessionStart" :directory="directory" />
+          <h3 v-else>Coda</h3>
         </section>
         <section v-else class="welcomeMessage" aria-label="开始新对话">
           <div class="welcomeHeader">
@@ -305,7 +302,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconCornerDownRight, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconCornerDownRight, IconGitFork, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
@@ -1509,7 +1506,7 @@ const welcomeSuggestions = [
     &.hasLocator .messageRow { padding-right: 28px; }
     @media (min-width: 900px) { &.hasLocator.locatorAside .messageRow { padding-right: 12px; } }
 
-    // Harness 空对话：欢迎语在消息区里垂直居中、略偏上（与 Antigravity 内核的空态一致），不再顶在上方留出整片空白。
+    // Harness 空对话与其他内核共用模块提供的新会话视图。
     .messageList:has(> .chatEntry > .harnessWelcome) {
       display: flex;
       flex-direction: column;
@@ -1517,50 +1514,13 @@ const welcomeSuggestions = [
       > .chatEntry:has(> .harnessWelcome) {
         flex: 1 0 auto;
         align-items: center;
-        padding-bottom: 8%;
       }
     }
 
     .harnessWelcome {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: var(--uiSpace12);
-      box-sizing: border-box;
-      width: min(100%, 480px);
-      margin: 0 auto;
-      padding: var(--uiSpace24) var(--uiSpace16);
+      width: 100%;
+      min-width: 0;
       text-align: center;
-      color: var(--uiTextPrimary);
-
-      .harnessWelcomeIcon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 48px;
-        height: 48px;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiFillDefault);
-        box-shadow: none;
-        color: var(--uiTextPrimary);
-      }
-
-      h3 {
-        margin: 0;
-        font-family: var(--uiFontDisplayFamily);
-        font-size: var(--uiFontTitle);
-        font-weight: 600;
-        line-height: var(--uiLineTitle);
-        letter-spacing: -0.012em;
-      }
-
-      p {
-        margin: 0;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontBodySm);
-        line-height: var(--uiLineBodySm);
-      }
     }
 
     .welcomeMessage {

@@ -7,6 +7,12 @@ use std::sync::{Arc, Weak};
 use tokio::sync::OwnedRwLockReadGuard;
 
 pub(crate) trait AppEndpoint: Send + Sync {
+    #[cfg(feature = "docsSession")]
+    fn docsManager(&self) -> Arc<coda_docs::session::DocSessionManager>;
+
+    #[cfg(feature = "docsSession")]
+    fn openDocSessionPaths(&self) -> Vec<std::path::PathBuf>;
+
     fn invoke(&self, request: Request, source: RequestSource) -> BoxFuture<'_, Response>;
 }
 

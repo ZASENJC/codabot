@@ -129,7 +129,7 @@ pub(crate) fn browserPluginParameters(maxAllowedSteps: usize) -> Value {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": maxAllowedSteps,
-                "description": "Maximum browser controller steps for action=\"task\". Default 16."
+                "description": "Maximum browser action attempts for action=\"task\". Default 16."
             }),
         );
     }

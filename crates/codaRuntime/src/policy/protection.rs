@@ -170,7 +170,14 @@ pub(crate) fn collectProtectedPaths(
                 paths.insert(v2Dir.join(format!("{name}.removed")));
                 paths.insert(v2Dir.join("packages").join(name));
             }
-            for name in ["files", "workspace", "askUser", "canvas", "pluginBuilder"] {
+            for name in [
+                "files",
+                "documents",
+                "workspace",
+                "askUser",
+                "canvas",
+                "pluginBuilder",
+            ] {
                 paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
                 paths.insert(v2Dir.join(format!("{name}.disabled")));
             }

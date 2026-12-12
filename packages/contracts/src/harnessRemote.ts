@@ -1541,6 +1541,8 @@ export interface HarnessConvSubagent {
 
 /** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
 export interface HarnessConvCompose {
+  /** 远程 Codex 必填，使用操作发起时的中栏索引号。 */
+  expectedSessionId?: string;
   message?: string;
   /** 本机附件路径（拖入的文件），由后端上传。 */
   files?: string[];
@@ -1582,7 +1584,7 @@ export interface HarnessConvComposeOutcome {
 }
 
 /** 中栏远程 TUI 会话支持的适配器（与 `HarnessRemoteAdapter` 中接入中栏的子集一致）。 */
-export type HarnessCcAdapter = "claudeCode" | "agy";
+export type HarnessCcAdapter = "claudeCode" | "agy" | "codex";
 
 /** 中栏远程 TUI 会话索引的一项（本机只存元数据）。 */
 export interface HarnessCcSession {
@@ -1672,7 +1674,7 @@ export interface HarnessCcHistory {
 export interface HarnessCcHistoryBatchRequest {
   /** 远端工作区绝对路径列表（单次最多 32 个）。 */
   workspaces: string[];
-  /** 需要扫描的适配器列表（缺省为 `["claudeCode", "agy"]`）。 */
+  /** 需要扫描的适配器列表（缺省为 `["claudeCode", "agy", "codex"]`）。 */
   adapters?: HarnessCcAdapter[];
   /** 每个工作区、每个适配器最多返回的主会话条数（缺省 10，上限 100）。 */
   limit?: number;

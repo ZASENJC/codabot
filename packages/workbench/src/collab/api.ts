@@ -234,7 +234,7 @@ async function unwrap<T>(call: Promise<{ data: Envelope<T> }>): Promise<T> {
     if (axios.isAxiosError<{ code?: number; message?: string; data?: { conflict?: boolean; latest?: unknown } }>(err) && err.response?.status === 409) {
       const payload = err.response.data?.data;
       const latest = payload && typeof payload === "object" && "latest" in payload ? payload.latest : payload;
-      if (latest !== undefined) {
+      if (latest !== undefined && latest !== null) {
         throw new CasConflictError(latest, err.response.data?.message || "远端已有更新版本（409 冲突）");
       }
     }
@@ -360,11 +360,11 @@ export function deleteDoc(input: { workspaceId: string; docId: string; expectedR
   return unwrap(axios.post("/api/workspace/docs/delete", input, { headers: requestHeaders }));
 }
 
-export function lockDoc(input: { workspaceId: string; docId: string; force?: boolean }): Promise<{ lock: WorkspaceDocLock }> {
+export function lockDoc(input: { workspaceId: string; docId: string; force?: boolean; acquiredAt?: number }): Promise<{ lock: WorkspaceDocLock }> {
   return unwrap(axios.post("/api/workspace/docs/lock", input, { headers: requestHeaders }));
 }
 
-export function unlockDoc(input: { workspaceId: string; docId: string }): Promise<{ unlocked: boolean }> {
+export function unlockDoc(input: { workspaceId: string; docId: string; acquiredAt: number }): Promise<{ unlocked: boolean }> {
   return unwrap(axios.post("/api/workspace/docs/unlock", input, { headers: requestHeaders }));
 }
 
@@ -799,4 +799,107 @@ export async function selectToolkitDirectory(): Promise<string | null> {
     axios.post("/api/workspaces/selectDirectory", null, { headers: requestHeaders }),
   );
   return raw.native ? raw.directory : null;
+}
+
+// ---- 协作文档 Word（.docx）原生导入导出（复用桌面宿主 /api/docs/export）----
+
+export interface ImportedDocxAsset {
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+function desktopDocHeaders(): Record<string, string> {
+  return {
+    ...requestHeaders,
+    ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktop") === "1"
+      ? { "x-coda-desktop": "1" }
+      : {}),
+  };
+}
+
+export async function importDocxAsMarkdown(docxBase64: string): Promise<{
+  markdown: string;
+  assets: ImportedDocxAsset[];
+  blockCount: number;
+  roundtripBlockers: string[];
+}> {
+  return unwrap(
+    axios.post(
+      "/api/docs/export",
+      { format: "markdownWithAssets", docxBase64 },
+      { headers: desktopDocHeaders() },
+    ),
+  );
+}
+
+export async function exportMarkdownAsDocx(input: { title: string; markdown: string }): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "docx", title: input.title, markdown: input.markdown },
+    { headers: desktopDocHeaders(), responseType: "blob" },
+  );
+  return res.data;
+}
+
+export async function exportMarkdownAsPdf(input: { title: string; markdown: string }): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "pdf", title: input.title, markdown: input.markdown },
+    { headers: desktopDocHeaders(), responseType: "blob" },
+  );
+  return res.data;
+}
+
+export async function exportMarkdownAsPptx(input: { title: string; markdown: string; theme?: string }): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "pptx", title: input.title, markdown: input.markdown, theme: input.theme },
+    { headers: desktopDocHeaders(), responseType: "blob" },
+  );
+  return res.data;
+}
+
+// ---- 协作空间调研 Excel（.xlsx）导入导出（复用桌面宿主 /api/docs/export）----
+
+export interface SurveyFieldExportSpec {
+  id: string;
+  label: string;
+  fieldType: string;
+  options?: string[];
+}
+
+export interface SurveyXlsxExportSpec {
+  title: string;
+  includeIpColumn: boolean;
+  fields: SurveyFieldExportSpec[];
+  rows: Array<Array<string | number | boolean | null>>;
+}
+
+export async function exportSurveyAsXlsx(spec: SurveyXlsxExportSpec): Promise<Blob> {
+  const res = await axios.post<Blob>(
+    "/api/docs/export",
+    { format: "surveyXlsx", ...spec },
+    { headers: desktopDocHeaders(), responseType: "blob" },
+  );
+  return res.data;
+}
+
+export async function importSurveyXlsx(input: {
+  xlsxBase64: string;
+  fileName?: string;
+}): Promise<{
+  sheetName: string;
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+}> {
+  return unwrap(
+    axios.post(
+      "/api/docs/export",
+      { format: "surveyXlsxImport", xlsxBase64: input.xlsxBase64, fileName: input.fileName },
+      { headers: desktopDocHeaders() },
+    ),
+  );
 }

@@ -199,7 +199,7 @@ fn openVaultStore(ctx: VaultContext) -> Result<Vault, HostFailure> {
         .map_err(|err| hostFailure(i64::from(err.status()), err.code(), "凭据库不可用"))
 }
 
-pub trait BuiltinToolPlugin: Send + Sync + 'static {
+pub trait BuiltinToolPlugin: Send + Sync + std::any::Any {
     fn id(&self) -> &'static str;
     fn displayName(&self) -> &'static str;
     fn description(&self) -> &'static str;

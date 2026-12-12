@@ -120,6 +120,7 @@ const state = reactive({
 
 let bootstrapPromise: Promise<void> | undefined;
 let bootstrapSeq = 0;
+let autoSyncTimer: ReturnType<typeof setInterval> | undefined;
 let feedSeq = 0;
 let feedAbort: AbortController | undefined;
 let articleAbort: AbortController | undefined;
@@ -133,6 +134,7 @@ let pulseRetryResolve: (() => void) | undefined;
 let pulseLoopRunning = false;
 
 function syncHostUnread() {
+  if (autoSyncTimer === undefined) return;
   tryUseNewsHost()?.setHasUnread?.(state.unread.editionUnread > 0);
 }
 
@@ -280,6 +282,10 @@ async function bootstrap(force = false): Promise<void> {
         state.selectedModelId = host.defaultModelId.value;
       }
       state.bootstrapped = true;
+      if (!autoSyncTimer) {
+        autoSyncTimer = setInterval(() => void syncCloudIfStale(), autoSyncCheckMs);
+        void syncCloudIfStale();
+      }
       syncHostUnread();
     } catch (error) {
       if (seq !== bootstrapSeq) return;
@@ -391,6 +397,25 @@ async function setMainView(view: NewsMainView): Promise<void> {
   state.activeView = view;
   if (view === "feed" || view === "saved") {
     await loadFeed();
+  }
+}
+
+const autoSyncStaleMs = 30 * 60_000;
+const autoSyncCheckMs = 10 * 60_000;
+
+// 云端每 30 分钟更新、早晚报一天两期：模块加载后每 10 分钟检查一次，本机距上次同步超过 30 分钟就在后台静默同步云端。
+// 只刷新期次与未读数，不重载快讯列表，避免打断正在浏览的位置；失败不弹提示，手动刷新会给出具体原因。
+async function syncCloudIfStale(): Promise<void> {
+  if (state.refreshing || !resolveNewsSettings(tryUseNewsHost()?.settings.value).useOfficialFeed) return;
+  if (state.lastSyncedAt && Date.now() - state.lastSyncedAt < autoSyncStaleMs) return;
+  state.refreshing = true;
+  try {
+    const res = await refreshNews({ scope: "cloud" });
+    if (res.cloudSynced) await bootstrap(true);
+  } catch {
+    // 静默同步失败时保留本机已有内容。
+  } finally {
+    state.refreshing = false;
   }
 }
 

@@ -1,12 +1,14 @@
-// 前后端共用文件类型与文本解码；文档扩展与 anydoc 的映射保持一致。
+// 前后端共用文件类型与文本解码；文档扩展与 codaDocs / anydoc 的映射保持一致。
 export const documentFormats: Record<string, string> = {
   doc: "application/msword",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   docm: "application/vnd.ms-word.document.macroenabled.12",
+  dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
   xls: "application/vnd.ms-excel",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   xlsm: "application/vnd.ms-excel.sheet.macroenabled.12",
   xlsb: "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+  xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
   ppt: "application/vnd.ms-powerpoint",
   pps: "application/vnd.ms-powerpoint",
   pot: "application/vnd.ms-powerpoint",
@@ -14,6 +16,7 @@ export const documentFormats: Record<string, string> = {
   pptm: "application/vnd.ms-powerpoint.presentation.macroenabled.12",
   ppsx: "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
   ppsm: "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+  potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
   odt: "application/vnd.oasis.opendocument.text",
   ods: "application/vnd.oasis.opendocument.spreadsheet",
   odp: "application/vnd.oasis.opendocument.presentation",

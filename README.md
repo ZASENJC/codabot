@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>装在你自己设备上的开源个人 Agent 家族，MIT 许可。</strong><br />
-  单 Rust 宿主、本地数据主权、全链路权限审查；以 <strong>Coda Bot</strong> 为主体，按需装入 <strong>Work</strong>、<strong>Harness</strong>、<strong>Science</strong> 与 <strong>News</strong> 模块，在一个应用里完成对话、多模态创作、编程、科研与间隙资讯伴读。
+  在 <strong>Coda Bot</strong> 里按需使用 Work、Harness、Science 与 News，或按用途独立构建 <strong>Coda for Work</strong>、<strong>Coda Harness</strong>、<strong>Coda for Science</strong>。三款独立桌面应用共用 Rust 核心，分别拥有自己的应用标识和入口。各平台发行与验证情况见下方产品表。
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 - **本地数据主权**：本机对话（桌面 / Android）与跨端接力的工程、会话和记忆留在本地；线上 Web（Coda Cloud）为独立云端会话，正文加密存储，生成结果 24 小时自动清理（详见 [跨端工程交接](./docs/crossDeviceHandoff.md)）。
 - **推理与记忆请求去向**：推理与向量索引请求仅发往所选服务（在线网关或本机/内网自定义供应商）；未选用向量模型（或向量模型不可用）时，对话记忆检索回退本地关键词（详见 [记忆系统](./docs/memoryAndContext.md)）。
 - **系统钥匙串保管凭据**：账号令牌、离线模型 API Key 与局域网私钥由系统钥匙串保管，不落明文配置或日志；从旧版升级保留的历史备份文件在手动清理前仍留在数据目录，切勿直接对外分享（详见 [架构白皮书](./docs/developerWhitepaper.md)）。
-- **在线网关或离线自带 Key（BYOK）**：支持登录账号使用统一网关，也可完全离线接入 OpenAI `/v1` 兼容接口（如 Ollama）或 Anthropic Messages；跨端接力与局域网「设备互联」默认关闭，按需开启。
+- **在线网关或离线自带 Key（BYOK）**：支持登录账号使用统一网关，也可完全离线接入 OpenAI `/v1` 兼容接口（如 Ollama）或 Anthropic Messages；桌面登录后账号接力默认开启，可在「设备互联」中关闭。局域网配对和远程桌面控制另行设置，详见[跨端交接](docs/crossDeviceHandoff.md#4-跨端接力)。
 
 ### 下载安装与平台支持
 
@@ -282,10 +282,11 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | 类别 | 权威文档 | 核心内容 |
 | --- | --- | --- |
 | **全仓唯一总纲** | [AGENTS.md](./AGENTS.md) | 文档同步、小驼峰命名、模块边界、权限审查与公开仓库内容边界 |
+| **按功能找源码** | [功能架构地图](./docs/featureMap.md) | 在仓库根目录运行 `bun run map 文档保存`，从功能名、API 或文件路径查找实现 |
 | **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓目录总索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 边界、C1–C4 跨语言契约与全类型插件规范 |
 | **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v3.0](./docs/designSystem.md) | 产品归属与独立 App 规则；前端视觉与零 Emoji 规范 |
-| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、发布链路、全仓快照与 PR 规范 |
+| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、发布链路、架构全景与 PR 规范 |
 
 ---
 

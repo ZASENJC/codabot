@@ -58,7 +58,11 @@ const allowedEnvKeys: &[&str] = &[
     "HOME",
     "XDG_RUNTIME_DIR",
     "DISPLAY",
+    "XAUTHORITY",
+    "XDG_SESSION_TYPE",
     "WAYLAND_DISPLAY",
+    #[cfg(target_os = "linux")]
+    "DBUS_SESSION_BUS_ADDRESS",
 ];
 
 /// 宿主发往媒体工作进程的 stdio NDJSON 指令（与 `crates/codaRemoteDesktop` 字节级一致）。
@@ -72,6 +76,8 @@ pub enum HostToWorker {
         expectedViewerFingerprint: String,
         offerSdp: String,
         displayId: Option<String>,
+        videoCodecs: Vec<String>,
+        allowVirtualDisplay: bool,
         viewportWidth: u32,
         viewportHeight: u32,
         maxFps: u32,
@@ -237,6 +243,7 @@ pub enum WorkerToHost {
     },
     ModeChanged {
         mode: SessionMode,
+        controlAllowed: bool,
         #[serde(default)]
         hostPausedControl: bool,
     },
@@ -264,7 +271,14 @@ pub enum WorkerToHost {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missingPermission: Option<String>,
     pub supported: bool,
+    pub controlSupported: bool,
+    #[serde(default)]
+    pub videoCodecs: Vec<VideoCodec>,
+    #[serde(default)]
+    pub virtualDisplay: bool,
     pub hardwareH264: bool,
     #[serde(default)]
     pub encoderName: Option<String>,
@@ -276,14 +290,18 @@ pub struct ProbeResult {
 
 impl ProbeResult {
     pub fn toCapabilities(&self) -> HostCapabilities {
-        let codecs = if self.supported {
-            vec![VideoCodec::H264]
-        } else {
-            Vec::new()
-        };
+        let mut codecs = Vec::new();
+        if self.supported {
+            for codec in [VideoCodec::Av1, VideoCodec::Hevc] {
+                if self.videoCodecs.contains(&codec) { codecs.push(codec); }
+            }
+            codecs.push(VideoCodec::H264);
+        }
         HostCapabilities {
             codecs,
             hardwareEncode: self.hardwareH264,
+            controlSupported: self.controlSupported,
+            platform: std::env::consts::OS.to_owned(),
             windowCapture: false,
             audio: false,
             displays: self.displays.clone(),
@@ -403,38 +421,28 @@ fn buildIsolatedCommand(arg: &str) -> Result<Command, String> {
     Ok(command)
 }
 
-/// 当前平台是否支持作为 RD1b 远程控制宿主机。
-pub fn isHostPlatformSupported() -> bool {
-    cfg!(windows)
-}
-
-/// 探测子进程失败或非 Windows 平台时的安全降级结果。
+/// Windows 沿用建连时重试策略。其他桌面端必须先确认系统权限和图形会话可用。
 pub fn fallbackProbeResult() -> ProbeResult {
-    #[cfg(windows)]
-    {
-        ProbeResult {
-            supported: true,
-            hardwareH264: false,
-            encoderName: None,
-            displays: Vec::new(),
-            platformNote: Some("硬件编码能力探测未完成，建立会话时将再次检测".to_owned()),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        ProbeResult {
-            supported: false,
-            hardwareH264: false,
-            encoderName: None,
-            displays: Vec::new(),
-            platformNote: Some("当前阶段（RD1b）仅支持 Windows 宿主机桌面远程控制".to_owned()),
-        }
+    ProbeResult {
+        missingPermission: None,
+        supported: cfg!(windows),
+        controlSupported: cfg!(windows),
+        videoCodecs: Vec::new(),
+        virtualDisplay: false,
+        hardwareH264: false,
+        encoderName: None,
+        displays: Vec::new(),
+        platformNote: Some(if cfg!(windows) {
+            "硬件编码能力探测未完成，建立会话时将再次检测"
+        } else {
+            "无法确认当前桌面采集能力，请检查图形会话和系统权限后刷新。"
+        }.to_owned()),
     }
 }
 
 /// 运行短生命周期能力探测子进程（超时 5 秒，崩溃或非零退出时优雅降级，绝不拖垮宿主）。
 pub async fn runProbe() -> ProbeResult {
-    if !isHostPlatformSupported() {
+    if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
         return fallbackProbeResult();
     }
     tokio::task::spawn_blocking(runProbeBlocking)
@@ -518,7 +526,7 @@ fn runProbeBlocking() -> ProbeResult {
             continue;
         }
         if let Ok(mut parsed) = serde_json::from_str::<ProbeResult>(trimmed) {
-            if !isHostPlatformSupported() {
+            if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
                 parsed.supported = false;
             }
             return parsed;

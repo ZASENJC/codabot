@@ -10,7 +10,7 @@ mod messages;
 
 use super::{
     HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, PinChallengeSpec, RelaySource,
-    RoutePolicy, SelfHostedServer, SessionMode, ViewportSpec,
+    RoutePolicy, SelfHostedServer, SessionMode, VideoCodec, ViewportSpec,
     security::{
         AuditEntry, HostDtlsMaterial, PinVerifyOutcome, SecurityStore, TrustedDevice,
         UnattendedGateState, UnattendedPinStatus, deriveShortCode, extractSdpFingerprint,
@@ -24,8 +24,7 @@ use super::{
         turnCredentialTtlSecs, turnTestCredentialTtlSecs,
     },
     workerClient::{
-        HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost, fallbackProbeResult,
-        isHostPlatformSupported, runProbe,
+        HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost, runProbe,
     },
 };
 use axum::{
@@ -217,6 +216,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub displayId: Option<String>,
     #[serde(default)]
+    pub videoCodecs: Vec<super::VideoCodec>,
+    #[serde(default)]
     pub viewerName: Option<String>,
     #[serde(default)]
     pub deviceName: Option<String>,
@@ -296,6 +297,9 @@ pub struct HostSettingsView {
     pub supported: bool,
     pub hostFingerprint: Option<String>,
     pub hostIdentityError: Option<String>,
+    pub missingPermission: Option<String>,
+    pub virtualDisplayAvailable: bool,
+    pub allowVirtualDisplay: bool,
     pub capabilities: HostCapabilities,
     pub platformNote: Option<String>,
     pub pending: Option<PendingSessionSummary>,
@@ -377,6 +381,7 @@ struct SessionRecord {
     pinVerified: bool,
     pinChallengeActive: Option<String>,
     displayId: Option<String>,
+    videoCodecs: Vec<String>,
     viewportWidth: u32,
     viewportHeight: u32,
     offerSdp: Option<String>,
@@ -597,7 +602,7 @@ impl ManagerState {
 }
 
 struct ProbeCache {
-    result: Option<ProbeResult>,
+    result: Option<(Instant, ProbeResult)>,
 }
 
 struct OnDrop<F: FnOnce()>(Option<F>);
@@ -699,11 +704,14 @@ impl RemoteDesktopManager {
     }
 
     async fn getProbe(&self, forceRefresh: bool) -> ProbeResult {
-        if !forceRefresh && let Some(cached) = self.probeCache.lock().result.clone() {
-            return cached;
+        if !forceRefresh
+            && let Some((at, cached)) = &self.probeCache.lock().result
+            && (cfg!(windows) || at.elapsed() < Duration::from_secs(15))
+        {
+            return cached.clone();
         }
         let fresh = runProbe().await;
-        self.probeCache.lock().result = Some(fresh.clone());
+        self.probeCache.lock().result = Some((Instant::now(), fresh.clone()));
         fresh
     }
 
@@ -725,12 +733,8 @@ impl RemoteDesktopManager {
     pub async fn status(&self, refreshProbe: bool) -> RemoteDesktopStatus {
         self.expirePendingIfNeeded();
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let mut hostFingerprint = None;
         let mut identityNote = None;
@@ -1482,12 +1486,8 @@ impl RemoteDesktopManager {
         self.expirePendingIfNeeded();
 
         let settings = self.settings.get();
-        let supported = isHostPlatformSupported();
-        let probe = if supported {
-            self.getProbe(refreshProbe).await
-        } else {
-            fallbackProbeResult()
-        };
+        let probe = self.getProbe(refreshProbe).await;
+        let supported = probe.supported;
 
         let (hostFingerprint, hostIdentityError) = if settings.enabled {
             match self.loadHostFingerprint().await {
@@ -1543,6 +1543,9 @@ impl RemoteDesktopManager {
             hostFingerprint,
             hostIdentityError,
             capabilities: probe.toCapabilities(),
+            virtualDisplayAvailable: probe.virtualDisplay,
+            allowVirtualDisplay: settings.allowVirtualDisplay,
+            missingPermission: probe.missingPermission,
             platformNote,
             pending,
             activeSession,
@@ -1558,6 +1561,7 @@ impl RemoteDesktopManager {
         &self,
         patch: RemoteDesktopSettingsPatch,
     ) -> Result<HostSettingsView, ManagerError> {
+        let revokeVirtual = patch.allowVirtualDisplay == Some(false) && self.settings.get().allowVirtualDisplay;
         let updated = self.settings.update(patch).map_err(|err| {
             if err.contains("有效期") || err.contains("端口") {
                 ManagerError::bad(err)
@@ -1568,6 +1572,8 @@ impl RemoteDesktopManager {
 
         if !updated.enabled {
             let _ = self.disconnectAll("host_disabled").await;
+        } else if revokeVirtual {
+            let _ = self.disconnectAll("virtual_display_revoked").await;
         }
 
         self.broadcastHostEvent(&self.buildHostSnapshotJson());
@@ -1885,7 +1891,15 @@ impl RemoteDesktopManager {
         } = hostMaterial;
 
         let currentSettings = self.settings.get();
+        let videoCodecs = {
+            let state = self.state.lock();
+            let Some(session) = state.sessions.get(&sessionId) else { return };
+            if session.isClosed() { return; }
+            session.videoCodecs.clone()
+        };
         let initCmd = HostToWorker::Init {
+            videoCodecs,
+            allowVirtualDisplay: currentSettings.allowVirtualDisplay && cfg!(target_os = "macos"),
             sessionId: sessionId.clone(),
             hostCertDerBase64: certDerBase64,
             hostKeyDerBase64: keyDerBase64,

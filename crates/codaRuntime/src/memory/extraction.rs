@@ -347,8 +347,10 @@ impl<'a, 'conn> ExtractionTx<'a, 'conn> {
             writer: self.writer,
             ..self.context.bind(content)
         };
-        if store::updateWithMeta(self.tx, id, self.scopes, tierOverride, why, write).is_ok() {
-            return Ok(true);
+        match store::updateWithMeta(self.tx, id, self.scopes, tierOverride, why, write) {
+            Ok(_) => return Ok(true),
+            Err(err) if err.status == 404 => {}
+            Err(err) => return Err(err),
         }
         let Some(eph) = ephemeral::getById(self.ephTx, id, self.retentionDays)? else {
             return Ok(false);
@@ -386,8 +388,10 @@ impl<'a, 'conn> ExtractionTx<'a, 'conn> {
         let Some(reason) = text(op, "reason", 200) else {
             return Ok(false);
         };
-        if store::invalidate(self.tx, id, self.scopes, reason).is_ok() {
-            return Ok(true);
+        match store::invalidate(self.tx, id, self.scopes, reason) {
+            Ok(()) => return Ok(true),
+            Err(err) if err.status == 404 => {}
+            Err(err) => return Err(err),
         }
         let Some(eph) = ephemeral::getById(self.ephTx, id, self.retentionDays)? else {
             return Ok(false);

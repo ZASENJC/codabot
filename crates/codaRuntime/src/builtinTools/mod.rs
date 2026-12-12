@@ -15,6 +15,8 @@ pub(crate) use crate::browserProtocol::{browserParameters, browserPrompt, browse
 pub(crate) use browser::{BrowserTurnCall, callBrowser};
 mod canvas;
 pub(crate) use canvas::canvasOperations;
+#[cfg(feature = "docsSession")]
+mod documents;
 mod exfilCard;
 pub mod ffmpeg;
 pub mod files;
@@ -82,6 +84,8 @@ use std::{
 /// 各产品在编译期裁剪的唯一原生目录。外壳将同一份目录交给安装器和运行时。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
+    #[cfg(feature = "docsSession")]
+    &documents::DocumentsBuiltinToolPlugin,
     #[cfg(feature = "work")]
     &workspace::WorkspaceBuiltinToolPlugin,
     #[cfg(feature = "work")]
@@ -204,6 +208,45 @@ pub(crate) struct BuiltinToolExecutor {
 
 #[async_trait]
 impl ApprovedExecutor for BuiltinToolExecutor {
+    fn fileSearch(&self, name: &str) -> Option<crate::driver::FileSearch> {
+        let plugin: &dyn std::any::Any = self.plugin;
+        if !matches!(name, "glob" | "grep")
+            || self.plugin.id() != "files"
+            || !plugin.is::<files::FilesBuiltinToolPlugin>()
+            || !self.context.isLocalDevice
+            || !self.context.isOwner
+            || self.context.restricted
+            || self.context.mobile
+        {
+            return None;
+        }
+        let access = self.workspaceAccess.as_ref()?;
+        Some(crate::driver::FileSearch {
+            files: access.files.clone(),
+            policy: access.policy.clone(),
+            builtin: Some(crate::driver::BuiltinSearch {
+                timeout: self.plugin.executionTimeout(name),
+                onError: |error| {
+                    use crate::driver::SearchError;
+                    let failure = match error {
+                        SearchError::BadRequest(message) => badRequest(message),
+                        SearchError::Timeout => hostFailure(504, "TIMEOUT", "工具执行超时"),
+                    };
+                    hostFailureToResult(&failure)
+                },
+            }),
+        })
+    }
+
+    fn effect(&self, name: &str) -> crate::driver::ToolEffect {
+        use crate::driver::ToolEffect;
+        match (self.plugin.id(), name) {
+            ("files", _) => ToolEffect::files(name),
+            ("askUser", "askUser") => ToolEffect::Session,
+            _ => ToolEffect::External,
+        }
+    }
+
     async fn execute(
         &self,
         approved: ApprovedCall,
@@ -290,6 +333,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             _ if stopped => bail!("工具调用已取消"),
             Err(_elapsed) => {
                 callCancel.cancel();
+                approved.uncertain();
                 let timeoutErr = hostFailure(504, "TIMEOUT", "工具执行超时");
                 Ok(approved.finish(hostFailureToResult(&timeoutErr)?, false))
             }
@@ -302,7 +346,17 @@ impl ApprovedExecutor for BuiltinToolExecutor {
                 Ok(approved.finish(output.result, false))
             }
             Ok(Err(error)) if error.code.as_str() == "CANCELLED" => bail!("工具调用已取消"),
-            Ok(Err(error)) => Ok(approved.finish(hostFailureToResult(&error)?, false)),
+            Ok(Err(error)) => {
+                let pageReply =
+                    self.plugin.id() == "canvas" && error.code.as_str() == "UPSTREAM_ERROR";
+                if !pageReply
+                    && (matches!(error.status, 408 | 500 | 502 | 504)
+                        || error.code.as_str() == "TIMEOUT")
+                {
+                    approved.uncertain();
+                }
+                Ok(approved.finish(hostFailureToResult(&error)?, false))
+            }
         }
     }
 }

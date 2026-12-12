@@ -39,7 +39,7 @@ fn launchFlags(request: &OpenTerminal) -> Result<String, RemoteError> {
 }
 
 /// 新建 Claude Code 终端时预先定下会话 id（`--session-id`）；续接已有会话（`resumeSession`）时
-/// Claude Code 以 `--resume`、`agy` 以 `--conversation` 启动。新建 `agy` 不传未创建的 `--conversation`。
+/// Claude Code 以 `--resume`、Codex 以 `resume`、`agy` 以 `--conversation` 启动。后两者新建时不传会话编号。
 fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteError> {
     if request.attachSession.is_some() {
         return Ok(None);
@@ -50,7 +50,7 @@ fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteErro
             Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
             None => Ok(Some(uuid::Uuid::new_v4().to_string())),
         },
-        Launch::Agy => match request.resumeSession.as_deref() {
+        Launch::Agy | Launch::Codex => match request.resumeSession.as_deref() {
             Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
             Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
             None => Ok(None),
@@ -155,7 +155,13 @@ impl RemoteHub {
         let attachedCc = request.attachSession.as_deref().and_then(|name| self.ccSessionByTmux(&request.hostId, name));
         let sessionId = match newClaudeSession(&request)? {
             Some(id) => Some(id),
-            None => attachedCc.as_ref().map(|s| s.lastSessionId.clone().unwrap_or_else(|| s.sessionId.clone())),
+            None => attachedCc.as_ref().and_then(|s| {
+                if s.adapter == super::api::Adapter::Codex && s.hasHistory == Some(false) && s.lastSessionId.is_none() {
+                    None
+                } else {
+                    Some(s.lastSessionId.clone().unwrap_or_else(|| s.sessionId.clone()))
+                }
+            }),
         };
         let attachedTitle = attachedCc.as_ref().map(|s| s.title.clone()).filter(|t| !super::terminal::isDefaultTitle(t));
         let cwdHint = attachedCc.map(|s| s.cwd);

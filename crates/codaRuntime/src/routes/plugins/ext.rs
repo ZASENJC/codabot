@@ -239,7 +239,12 @@ pub(super) async fn handleRead(
     parts: &Parts,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
-    strictObject(input, &["name"])?;
+    strictObject(input, &["name", "revision"])?;
+    if let Some(rev) = input.get("revision")
+        && rev.as_str().is_none_or(|s| s.len() > 160)
+    {
+        return Err(invalidField("revision"));
+    }
     let name = requireExtName(input)?;
     let extDir = control.data.join("ext");
     let filePath = extDir.join(format!("{name}.umd.js"));

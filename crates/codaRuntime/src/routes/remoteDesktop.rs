@@ -405,6 +405,33 @@ pub(super) async fn handle(
             data(&view)
         }
         Op::SettingsSave => {
+            // 仅复用本机主人 POST 守卫，打开固定的系统设置页，不接受 URL 或执行设置写入。
+            if let Some(pane) = queryValue(parts, "openPrivacy") {
+                let payload: serde_json::Value = requiredJson(op, parts, body).await?;
+                if !cfg!(target_os = "macos") || payload != json!({}) {
+                    return Err(invalidBody());
+                }
+                let url = match pane {
+                    "screenRecording" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                    "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                    _ => return Err(invalidBody()),
+                };
+                let opened = tokio::task::spawn_blocking(move || {
+                    std::process::Command::new("/usr/bin/open")
+                        .arg(url)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .is_ok_and(|status| status.success())
+                })
+                .await
+                .unwrap_or(false);
+                if !opened {
+                    return Err(TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法打开 macOS 系统设置").into());
+                }
+                return Ok(Out::Data(json!({ "ok": true })));
+            }
             let patch: RemoteDesktopSettingsPatch = requiredJson(op, parts, body).await?;
             let view = hub.updateSettings(patch).await.map_err(managerFail)?;
             data(&view)

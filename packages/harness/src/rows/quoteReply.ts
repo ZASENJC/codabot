@@ -59,6 +59,7 @@ export function formatQuoteBlock(text: string): string {
 export function formatQuotedPrompt(
   overallReply: string,
   quotes: readonly Pick<HarnessQuoteItem, "text" | "reply">[],
+  bodyFirst = false,
 ): string {
   const overall = overallReply.trim();
   const list = quotes
@@ -69,7 +70,7 @@ export function formatQuotedPrompt(
     .filter(item => Boolean(item.text));
   if (!list.length) return overallReply;
   // 单条且未单独填写回复时保持简洁 Markdown 引用块格式，兼容既有消息形态与正文 @ 提及。
-  if (list.length === 1 && !list[0]!.reply) {
+  if (!bodyFirst && list.length === 1 && !list[0]!.reply) {
     const md = formatQuoteBlock(list[0]!.text);
     return overall ? `${md}\n\n${overall}` : md;
   }

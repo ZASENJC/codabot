@@ -231,16 +231,17 @@
                             alt="Codex"
                             title="Codex（本机）">
                           <span
-                            v-else-if="sess.kernel === 'tui:agy'"
+                            v-else-if="sess.kernel === 'tui:agy' || sess.kernel === 'tui:codex'"
                             class="kernelLogoWrap remote"
                             :class="{ connected: sess.remoteConnected }"
-                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            :title="remoteKernelLabel(sess)">
                             <img
                               class="kernelLogo"
-                              :src="antigravityLogo"
+                              :class="{ monochrome: sess.kernel === 'tui:codex' }"
+                              :src="sess.kernel === 'tui:codex' ? codexLogo : antigravityLogo"
                               width="14"
                               height="14"
-                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                              :alt="remoteKernelLabel(sess)">
                             <svg
                               class="remoteCloudBadge"
                               viewBox="-1 2 26 19"
@@ -459,16 +460,17 @@
                             alt="Codex"
                             title="Codex（本机）">
                           <span
-                            v-else-if="sess.kernel === 'tui:agy'"
+                            v-else-if="sess.kernel === 'tui:agy' || sess.kernel === 'tui:codex'"
                             class="kernelLogoWrap remote"
                             :class="{ connected: sess.remoteConnected }"
-                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            :title="remoteKernelLabel(sess)">
                             <img
                               class="kernelLogo"
-                              :src="antigravityLogo"
+                              :class="{ monochrome: sess.kernel === 'tui:codex' }"
+                              :src="sess.kernel === 'tui:codex' ? codexLogo : antigravityLogo"
                               width="14"
                               height="14"
-                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                              :alt="remoteKernelLabel(sess)">
                             <svg
                               class="remoteCloudBadge"
                               viewBox="-1 2 26 19"
@@ -611,7 +613,7 @@
             仅结束终端
           </dropdownItem>
           <dropdownItem
-            v-if="!isAcpKernel(menuTarget.session.kernel) && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
+            v-if="!isAcpKernel(menuTarget.session.kernel) && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy' && menuTarget.session.kernel !== 'tui:codex'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -1171,7 +1173,7 @@ const menuLabel = computed(() => {
 const canRemoveMenuSession = computed(() => menuTarget.value?.kind === "session" && !props.isGuidePreview);
 const isTuiMenuSession = computed(() => {
   const target = menuTarget.value;
-  return target?.kind === "session" && (target.session.kernel === "tui:claudeCode" || target.session.kernel === "tui:agy");
+  return target?.kind === "session" && (target.session.kernel === "tui:claudeCode" || target.session.kernel === "tui:agy" || target.session.kernel === "tui:codex");
 });
 
 function createPointAnchor(x: number, y: number): MenuAnchor {
@@ -1441,9 +1443,13 @@ async function promptRename(item: HarnessAgentHistory, directory: string) {
   }
 }
 
+function remoteKernelLabel(item: HarnessAgentHistory) {
+  return `远程 ${item.kernel === "tui:codex" ? "Codex" : "Antigravity"}（${item.remoteConnected ? "在线已连接" : "未连接"}）`;
+}
+
 async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
   // 远程 TUI 会话（Claude Code / Antigravity）由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
-  if (item.kernel === "tui:claudeCode" || item.kernel === "tui:agy") {
+  if (item.kernel === "tui:claudeCode" || item.kernel === "tui:agy" || item.kernel === "tui:codex") {
     emit("removeProjectSession", directory, item.file);
     return;
   }

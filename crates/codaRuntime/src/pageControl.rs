@@ -4,7 +4,7 @@
 //! 页面断开、切换工作区或切换工作台时，旧命令与旧结果立即失效。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::request::sameDirectory;
+use crate::{interactions::PageFailure, request::sameDirectory};
 use axum::http::StatusCode;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -147,17 +147,19 @@ pub struct ConnectionSnapshot {
     pub state: ControlState,
 }
 
-#[derive(Debug)]
-struct ControlResult {
-    result: Option<Value>,
-    error: Option<String>,
-}
-
 struct PendingCall {
     id: String,
     directory: Option<String>,
     canvasId: Option<String>,
-    finish: oneshot::Sender<ControlResult>,
+    finish: oneshot::Sender<Result<Value, PageFailure>>,
+}
+
+impl PendingCall {
+    fn interrupt(self, reason: &str) {
+        let _ = self
+            .finish
+            .send(Err(PageFailure::Interrupted(reason.into())));
+    }
 }
 
 struct Connection {
@@ -316,10 +318,7 @@ impl PageControl {
         if let Some(mut conn) = table.remove(id)
             && let Some(pending) = conn.pending.take()
         {
-            let _ = pending.finish.send(ControlResult {
-                result: None,
-                error: Some("Coda Bot 页面已断开，操作已取消".into()),
-            });
+            pending.interrupt("Coda Bot 页面已断开，操作已取消");
         }
     }
 
@@ -370,10 +369,7 @@ impl PageControl {
             } else {
                 "目标工作台已切换，请重新获取 getAppState"
             };
-            let _ = pending.finish.send(ControlResult {
-                result: None,
-                error: Some(reason.into()),
-            });
+            pending.interrupt(reason);
         }
         Ok(())
     }
@@ -405,22 +401,20 @@ impl PageControl {
         if let Some(dir) = pending.directory.as_deref()
             && !sameDirectory(conn.state.directory.as_deref(), dir)
         {
-            let _ = pending.finish.send(ControlResult {
-                result: None,
-                error: Some("工作区已切换，请重新调用 getAppState".into()),
-            });
+            pending.interrupt("工作区已切换，请重新调用 getAppState");
             return Ok(());
         }
         if let Some(canvas) = pending.canvasId.as_deref()
             && conn.state.canvasId.as_deref() != Some(canvas)
         {
-            let _ = pending.finish.send(ControlResult {
-                result: None,
-                error: Some("目标工作台已切换，请重新获取 getAppState".into()),
-            });
+            pending.interrupt("目标工作台已切换，请重新获取 getAppState");
             return Ok(());
         }
-        let _ = pending.finish.send(ControlResult { result, error });
+        let outcome = match error {
+            Some(message) => Err(PageFailure::Rejected(message)),
+            None => Ok(result.unwrap_or(Value::Null)),
+        };
+        let _ = pending.finish.send(outcome);
         Ok(())
     }
 
@@ -429,10 +423,7 @@ impl PageControl {
         let drained: Vec<Connection> = self.connections.lock().drain().map(|(_, v)| v).collect();
         for mut conn in drained {
             if let Some(pending) = conn.pending.take() {
-                let _ = pending.finish.send(ControlResult {
-                    result: None,
-                    error: Some(reason.to_owned()),
-                });
+                pending.interrupt(reason);
             }
             drop(conn.sender);
         }
@@ -462,6 +453,30 @@ impl PageControl {
         expectedCanvasId: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
+        self.callPage(
+            connectionId,
+            expectedInstance,
+            name,
+            args,
+            directory,
+            expectedCanvasId,
+            cancel,
+        )
+        .await
+        .map_err(String::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn callPage(
+        &self,
+        connectionId: &str,
+        expectedInstance: Option<Uuid>,
+        name: &str,
+        args: Value,
+        directory: Option<&str>,
+        expectedCanvasId: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, PageFailure> {
         if cancel.is_cancelled() {
             return Err("控制命令已取消或超时".into());
         }
@@ -556,21 +571,19 @@ impl PageControl {
             }
         };
         match outcome {
-            Some(Ok(ControlResult { result, error })) => {
+            Some(Ok(result)) => {
                 guard.armed = false;
-                if let Some(err) = error {
-                    Err(err)
-                } else {
-                    Ok(result.unwrap_or(Value::Null))
-                }
+                result
             }
             Some(Err(_)) => {
                 guard.armed = false;
-                Err("Coda Bot 页面已断开，操作已取消".into())
+                Err(PageFailure::Interrupted(
+                    "Coda Bot 页面已断开，操作已取消".into(),
+                ))
             }
             None => {
                 // guard drop 负责发送 cancel 帧并清理 pending。
-                Err("控制命令已取消或超时".into())
+                Err(PageFailure::Interrupted("控制命令已取消或超时".into()))
             }
         }
     }

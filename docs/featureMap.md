@@ -1,0 +1,179 @@
+# Coda 功能架构地图
+
+从用户操作查实现。每行按排查顺序给出入口、相关模块和验证场景，链接相邻不一定代表直接调用。场景是验收建议，实际结果以对应提交记录为准。看系统边界用[项目全景](./projectMap.md)，找领域规范用[文档地图](./docMap.md)，追 Runtime 内部依赖用[依赖快照](./codaRuntimeDependencies.md)。
+
+在已安装工作区依赖的仓库根目录运行以下命令，无需启动客户端。无参数列出功能，多词按交集查询，支持路径反查。API 使用清单中的路径模板，产品实际可用范围受编译开关及运行环境限制。
+
+```sh
+bun run map
+bun run map "文档保存"
+bun run map 上下文压缩
+bun run map ACP
+bun run map 远程桌面
+bun run map /api/docs/save
+bun run map session/manager.rs
+bun run map --routes /api/harness
+bun run map --tools
+bun run map --crates
+bun run map --packages
+bun run map --section docs/codaDocsCoreDesign.md 3.5
+bun run map --section docs/codaRuntimeDependencies.md model
+```
+
+`--section 文档路径 [节号或标题]` 只读取仓库内的 Markdown。省略关键词列出一、二级标题。指定关键词时优先匹配完整标题，再按节号或关键词找标题。唯一命中二级及以下标题时显示正文和子节；命中多个或只有一级标题时仅列位置。支持行首带 `#` 的标题，会跳过围栏代码块里的标题示例。
+
+没有 Bun 或尚未安装依赖时，用 `rg -n -F '文档保存' docs/featureMap.md`，再按命中文件查具体符号。查长文先用 `rg -n '^#{2,3} ' docs/codaDocsCoreDesign.md` 确定范围。
+
+排查逻辑优先搜具体符号和目录，例如 `rg -n -F selectDisplay apps/desktop/web/src/components/remoteDesktop`。未知位置可先用 `rg -l -F -g "*.rs" -g "*.ts" -g "*.vue" 关键词 apps crates packages` 列文件，再查看命中行。跨语言调用、样式、字典、人设或清单变更仍需按实际范围补查，不能把筛选结果当作全仓结论。
+
+## 如何选入口
+
+```mermaid
+flowchart TD
+    UI["桌面 / 移动 / Web"] --> Client["Vue 页面和共享包"]
+    Client -->|客户端请求| Dispatch["网关与原生分发"]
+    Client -->|在线服务| Cloud["Lite / Workspace / News 等服务"]
+    Dispatch --> Turn["回合与事件流"]
+    Dispatch --> Service["产品路由"]
+    Turn --> Kernel["模型与上下文"]
+    Turn --> Tools["审批与工具执行"]
+    Tools --> Docs["原生文档会话"]
+    Service --> Docs
+    Docs --> Worker["文档子进程与文件写回"]
+    Service --> Product["Work / Science / Harness / News"]
+    Service --> Remote["远控管理器与媒体进程"]
+    Product -->|按产品同步| Cloud
+```
+
+- **保存问题**先区分原生文件 `/api/docs/save`、协作空间 `/api/workspace/docs/save` 和模型工具 `docEdit`。工具与原生页面共享会话，入口不同。
+- **断线问题**先区分桌面接力、远程桌面、Harness 远程终端与 ACP 内核。相同的“重连”按钮可能对应不同进程。
+- **入口找不到**时先看产品裁剪，再查[路由清单](../packages/contracts/frontendApi.json)、[原生注册表](../crates/codaRuntime/src/builtinTools/mod.rs)和[包目录](./readme.md)。路由清单仅覆盖登记的前端接口。目录查询按清单读取声明，不推断运行时是否已启用。
+
+[宿主与产品](#宿主与产品) · [对话与内核](#对话与内核) · [工具与扩展](#工具与扩展) · [原生文档](#原生文档) · [Work 与协作](#work-与协作) · [Harness 编程](#harness-编程) · [Science 科研](#science-科研) · [远控与资讯](#远控与资讯) · [共享能力](#共享能力) · [云端与交付](#云端与交付)
+
+## 宿主与产品
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 桌面启动 Tauri DesktopHost | [`shell/src/main.rs`](../apps/desktop/shell/src/main.rs) → [`shell/src/lib.rs`](../apps/desktop/shell/src/lib.rs) → [`DesktopHost`](../crates/codaRuntime/src/desktop/mod.rs) → [`web/src/main.ts`](../apps/desktop/web/src/main.ts) | 壳装配宿主，WebView 挂载页面。冷启动后切换产品，核对首页与工作目录。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 原生请求与分发 NativeDispatch 路由 | [`lib/host.ts`](../apps/desktop/web/src/lib/host.ts) → [`codaCore/src/gateway.rs`](../crates/codaCore/src/gateway.rs) → [`NativeDispatch`](../crates/codaRuntime/src/dispatch.rs) → [`Control`](../crates/codaRuntime/src/routes/mod.rs) | 按请求来源分发，排查接口先看方法与路径，再看当前产品是否编入。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 产品裁剪 模块懒加载 Work Science Harness | [`lib/appProduct.ts`](../apps/desktop/web/src/lib/appProduct.ts) → [`lib/moduleBundleInstalled.ts`](../apps/desktop/web/src/lib/moduleBundleInstalled.ts) → [`lib/docEditorsSource.ts`](../apps/desktop/web/src/lib/docEditorsSource.ts) → [`web/vite.config.ts`](../apps/desktop/web/vite.config.ts) | 区分内置和安装模块。首次导入失败后重试，确认编辑器依赖可用。 | [moduleSplitDesign](./moduleSplitDesign.md) |
+| 分屏 拖拽 独立窗口 | [`lib/moduleDrag.ts`](../apps/desktop/web/src/lib/moduleDrag.ts) → [`lib/moduleSplit.ts`](../apps/desktop/web/src/lib/moduleSplit.ts) → [`lib/moduleWindows.ts`](../apps/desktop/web/src/lib/moduleWindows.ts) → [`lib/windowHandoff.ts`](../apps/desktop/web/src/lib/windowHandoff.ts) | 从面板布局追到窗口交接，拖出再合回，检查会话和草稿。 | [moduleSplitDesign](./moduleSplitDesign.md) |
+| 设置 个性化 | [`settings/index.vue`](../apps/desktop/web/src/components/settings/index.vue) → [`stores/settings.ts`](../apps/desktop/web/src/stores/settings.ts) → [`/api/settings/get`](../crates/codaRuntime/src/routes/settings/mod.rs) → [`settings/store.rs`](../crates/codaRuntime/src/routes/settings/store.rs) | 设置读写与页面选择分开定位，重开应用检查持久化。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 桌面更新 升级 | [`components/desktopUpdateDialog.vue`](../apps/desktop/web/src/components/desktopUpdateDialog.vue) → [`stores/desktopUpdate.ts`](../apps/desktop/web/src/stores/desktopUpdate.ts) → [`/api/desktop/update/check`](../crates/codaRuntime/src/routes/update.rs) → [`shell/src/update.rs`](../apps/desktop/shell/src/update.rs) → [`codaCore/src/update.rs`](../crates/codaCore/src/update.rs) | 版本检查、下载、应用分阶段定位。只读排查先看检查结果及当前版本。 | [development](./development.md) |
+| 移动端 Android 配对 手机接力 | [`components/mobileConnect.vue`](../apps/desktop/web/src/components/mobileConnect.vue) → [`/api/mobileLink/pair`](../crates/codaRuntime/src/routes/mobileLink/mod.rs) → [`turn/paired.rs`](../crates/codaRuntime/src/turn/paired.rs) → [`codaMobile/src/android.rs`](../crates/codaMobile/src/android.rs) → [`codaMobile/src/relay.rs`](../crates/codaMobile/src/relay.rs) | 桌面配对与手机宿主分端排查，核对断线重连后的设备状态。 | [mobileCodaDesign](./mobileCodaDesign.md) |
+| 跨设备连接 桌面接力 relay | [`components/relayDialog.vue`](../apps/desktop/web/src/components/relayDialog.vue) → [`/api/connection/connect`](../crates/codaRuntime/src/routes/connection/mod.rs) → [`routes/relay.rs`](../crates/codaRuntime/src/routes/relay.rs) → [`relay/src/index.ts`](../apps/relay/src/index.ts) | 直连与中继是不同入口。切换连接后核对当前执行设备和会话归属。 | [crossDeviceHandoff](./crossDeviceHandoff.md) |
+| 诊断日志 崩溃反馈 | [`/api/diagnostics/previousExit`](../crates/codaRuntime/src/routes/diagnostics.rs) → [`codaCore/src/diagnostics.rs`](../crates/codaCore/src/diagnostics.rs) → [`lib/feedback.ts`](../apps/desktop/web/src/lib/feedback.ts) → [`feedback/src/worker.ts`](../apps/feedback/src/worker.ts) | 本地日志与用户反馈分开存放。排查先看上次退出记录，无需发送反馈。 | [diagnosticLogDesign](./diagnosticLogDesign.md) |
+
+## 对话与内核
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| Bot 单聊 消息发送 流式回复 | [`bot/botChat.vue`](../apps/desktop/web/src/components/bot/botChat.vue) → [`/api/bot`](../crates/codaRuntime/src/turn/mod.rs) → [`preflight`](../crates/codaRuntime/src/desktop/mod.rs) → [`lib/streamMux.ts`](../apps/desktop/web/src/lib/streamMux.ts) | 先确认会话和工作目录，再查流事件。切换会话后迟到回复应留在原会话。 | [botMode](./botMode.md) |
+| 群聊 多机器人 房间 | [`bot/groupRoomChat.vue`](../apps/desktop/web/src/components/bot/groupRoomChat.vue) → [`/api/bot/group/send`](../crates/codaRuntime/src/routes/bot/group.rs) → [`groupRoom/mod.rs`](../crates/codaRuntime/src/groupRoom/mod.rs) → [`desktop/groupMember.rs`](../crates/codaRuntime/src/desktop/groupMember.rs) → [`bot/groupRoomStream.ts`](../apps/desktop/web/src/components/bot/groupRoomStream.ts) | 成员执行和房间事件订阅分别定位。退出再进检查消息顺序与重复。 | [botGroupChatDesign](./botGroupChatDesign.md) |
+| Agent 执行 停止 回合 | [`/api/agent`](../crates/codaRuntime/src/turn/mod.rs) → [`TurnExecution`](../crates/codaRuntime/src/turn/mod.rs) → [`run`](../crates/codaRuntime/src/desktop/execution.rs) → [`driver/mod.rs`](../crates/codaRuntime/src/driver/mod.rs) → [`codaKernel/src/run.rs`](../crates/codaKernel/src/run.rs) | 从回合准备进入驱动与模型执行，取消后检查流是否终止、输入是否恢复。 | [corePluginBotArchitecture](./corePluginBotArchitecture.md) |
+| 会话目标 goal | [`bot/goalStatusBar.vue`](../apps/desktop/web/src/components/bot/goalStatusBar.vue) → [`/api/agent/goal`](../crates/codaRuntime/src/management/mod.rs) → [`desktop/goal.rs`](../crates/codaRuntime/src/desktop/goal.rs) → [`codaRuntime/src/goalState.rs`](../crates/codaRuntime/src/goalState.rs) | 按会话读取目标，切换会话后检查目标与状态是否一致。 | [sessionGoalDesign](./sessionGoalDesign.md) |
+| 历史记录 分支 回退 fork rewind | [`/api/agent/fork`](../crates/codaRuntime/src/management/mod.rs) → [`/api/agent/rewind`](../crates/codaRuntime/src/management/mod.rs) → [`desktop/history.rs`](../crates/codaRuntime/src/desktop/history.rs) → [`History`](../crates/codaRuntime/src/history/mod.rs) → [`codaKernel/src/session.rs`](../crates/codaKernel/src/session.rs) | 定位会话分支与持久化。回退后核对当前分支、旧消息和重开结果。 | [memoryAndContext](./memoryAndContext.md) |
+| 上下文压缩 摘要 compact token | [`context/request.rs`](../crates/codaRuntime/src/context/request.rs) → [`context/projection.rs`](../crates/codaRuntime/src/context/projection.rs) → [`compactPhase`](../crates/codaRuntime/src/context/compact.rs) → [`context/pruning.rs`](../crates/codaRuntime/src/context/pruning.rs) | 请求投影、摘要和裁剪各有入口。长对话检查工具调用与结果成对，结构化回执保持完整。 | [memoryAndContext](./memoryAndContext.md) |
+| 长期记忆 搜索 向量 归档 | [`/api/settings/memory/archive`](../crates/codaRuntime/src/routes/settings/memory.rs) → [`memory/store.rs`](../crates/codaRuntime/src/memory/store.rs) → [`memory/search.rs`](../crates/codaRuntime/src/memory/search.rs) → [`memory/consolidate.rs`](../crates/codaRuntime/src/memory/consolidate.rs) | 区分长期库与临时库，归档后分别核对检索和注入内容。 | [tieredMemoryDesign](./tieredMemoryDesign.md) |
+| 记忆提取 sidecar | [`memory/extraction.rs`](../crates/codaRuntime/src/memory/extraction.rs) → [`sidecar/mod.rs`](../crates/codaRuntime/src/memory/sidecar/mod.rs) → [`memory/ephemeral.rs`](../crates/codaRuntime/src/memory/ephemeral.rs) | 后台提取和临时记忆分开追踪。重启后检查同一段对话是否重复提取。 | [tieredMemoryDesign](./tieredMemoryDesign.md) |
+| 模型选择 自定义供应商 离线模型 | [`components/modelPopover.vue`](../apps/desktop/web/src/components/modelPopover.vue) → [`routes/providers.rs`](../crates/codaRuntime/src/routes/providers.rs) → [`codaCore/src/offlineProviders.rs`](../crates/codaCore/src/offlineProviders.rs) → [`model/mod.rs`](../crates/codaRuntime/src/model/mod.rs) | 核对模型标识与供应商绑定，切换会话确认模型选择恢复。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 模型请求 流式超时 Claude 思考预算 | [`lib/thinkingLevel.ts`](../apps/desktop/web/src/lib/thinkingLevel.ts) → [`context/estimate.rs`](../crates/codaRuntime/src/context/estimate.rs) → [`codaKernel/src/transport.rs`](../crates/codaKernel/src/transport.rs) → [`transport/budget.rs`](../crates/codaKernel/src/transport/budget.rs) | 估算输入和限制输出是两个阶段，核对不同推理模式的预算与空闲超时。 | [memoryAndContext](./memoryAndContext.md) |
+| 用量 费用 账本 dailyUsage | [`bot/dailyUsage.vue`](../apps/desktop/web/src/components/bot/dailyUsage.vue) → [`/api/usage/daily`](../crates/codaRuntime/src/routes/usage.rs) → [`model/mod.rs`](../crates/codaRuntime/src/model/mod.rs) | 对照每日账本与会话回执，分别检查零价、未定价和重复回执。 | [productReliabilityPlan](./productReliabilityPlan.md) |
+
+## 工具与扩展
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 工具注册 调用 审批 权限 | [`registeredBuiltinTools`](../crates/codaRuntime/src/builtinTools/mod.rs) → [`registry/tools.rs`](../crates/codaRuntime/src/registry/tools.rs) → [`approval/mod.rs`](../crates/codaRuntime/src/approval/mod.rs) → [`driver/tools.rs`](../crates/codaRuntime/src/driver/tools.rs) | 核对编译开关、可见目录和审批结果。拒绝调用后确认没有执行副作用。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 文件工具 成对读取 双读 K1 glob grep | [`builtinTools/files.rs`](../crates/codaRuntime/src/builtinTools/files.rs) → [`can_read_pair`](../crates/codaRuntime/src/driver/tools.rs) → [`execute_read_pair`](../crates/codaRuntime/src/driver/tools.rs) → [`FileSearch`](../crates/codaRuntime/src/driver/native.rs) → [`codaKernel/src/media.rs`](../crates/codaKernel/src/media.rs) | 本机 Harness 顶层相邻 glob、grep 可并发。两次读取混合成功失败时核对结果顺序。 | [codaDecouplingPlan](./codaDecouplingPlan.md) |
+| 自定义插件 v2 插件安装 | [`plugins/mod.rs`](../crates/codaRuntime/src/routes/plugins/mod.rs) → [`builtinTools/pluginBuilder.rs`](../crates/codaRuntime/src/builtinTools/pluginBuilder.rs) → [`codaPluginHost/src/module.rs`](../crates/codaPluginHost/src/module.rs) → [`codaPluginHost/src/worker.rs`](../crates/codaPluginHost/src/worker.rs) | 核对清单、加载与执行阶段，禁用后检查工具目录。 | [developerWhitepaper](./developerWhitepaper.md) |
+| MCP 客户端 服务端 工具目录 | [`/api/mcp/servers/list`](../crates/codaRuntime/src/routes/mcp/servers.rs) → [`mcpClient/pool.rs`](../crates/codaRuntime/src/mcpClient/pool.rs) → [`mcpServer/mod.rs`](../crates/codaRuntime/src/mcpServer/mod.rs) → [`registry/mcpTarget.rs`](../crates/codaRuntime/src/registry/mcpTarget.rs) | 区分接入外部服务和对外暴露工具，核对各自连接与目录。 | [workspaceMcpGuide](./workspaceMcpGuide.md) |
+| 浏览器 自动操作 人工接管 | [`builtinTools/browser.rs`](../crates/codaRuntime/src/builtinTools/browser.rs) → [`builtinTools/browserAgent.rs`](../crates/codaRuntime/src/builtinTools/browserAgent.rs) → [`/api/browser/handback`](../crates/codaRuntime/src/routes/browser.rs) → [`codaHost/src/browser.rs`](../crates/codaHost/src/browser.rs) | 浏览器任务和页面控制分别定位，人工接管后检查自动操作是否暂停。 | [browserUseDesign](./browserUseDesign.md) |
+| QQ IM 邮箱 连接器 | [`builtinTools/qqOfficial.rs`](../crates/codaRuntime/src/builtinTools/qqOfficial.rs) → [`background/qqOfficial.rs`](../crates/codaRuntime/src/plugins/background/qqOfficial.rs) → [`builtinTools/mailbox.rs`](../crates/codaRuntime/src/builtinTools/mailbox.rs) → [`builtinTools/permissionConnector.rs`](../crates/codaRuntime/src/builtinTools/permissionConnector.rs) | 区分工具注册与后台消息，核对会话归属、重复投递及授权状态。 | [imConnectorDesign](./imConnectorDesign.md) |
+| 技能 团队 子代理 | [`/api/skills/list`](../crates/codaRuntime/src/routes/skills/mod.rs) → [`registry/skills.rs`](../crates/codaRuntime/src/registry/skills.rs) → [`registry/teams.rs`](../crates/codaRuntime/src/registry/teams.rs) → [`desktop/children.rs`](../crates/codaRuntime/src/desktop/children.rs) | 从目录发现追到子任务状态。父会话切换后检查子任务归属，不据设计稿推断已开放功能。 | [corePluginBotArchitecture](./corePluginBotArchitecture.md) |
+| 媒体生成 图片 视频 音频 音乐 | [`/api/ai/generate`](../crates/codaRuntime/src/routes/ai/generate.rs) → [`builtinTools/mediaGeneration.rs`](../crates/codaRuntime/src/builtinTools/mediaGeneration.rs) → [`music/mod.rs`](../crates/codaRuntime/src/routes/music/mod.rs) → [`media/musicCatalog.rs`](../crates/codaRuntime/src/media/musicCatalog.rs) | 模型入口和音乐目录分别排查，核对任务状态、取消和最终素材引用。 | [mediaCompatibilityLayer](./mediaCompatibilityLayer.md) |
+| 转码 语音识别 FFmpeg ASR | [`builtinTools/ffmpeg.rs`](../crates/codaRuntime/src/builtinTools/ffmpeg.rs) → [`codaHost/src/ffmpeg.rs`](../crates/codaHost/src/ffmpeg.rs) → [`codaHost/src/asr.rs`](../crates/codaHost/src/asr.rs) → [`workbench/src/audioTranscription.ts`](../packages/workbench/src/audioTranscription.ts) | 检查输入媒体、转码或转录任务和前端结果。用短素材核对时长与字幕。 | [mediaCompatibilityLayer](./mediaCompatibilityLayer.md) |
+
+## 原生文档
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 文档打开 只读预览 缩略图 | [`fileNode/src/index.vue`](../packages/nodes/fileNode/src/index.vue) → [`lib/docHost.ts`](../apps/desktop/web/src/lib/docHost.ts) → [`docEditors/src/transport.ts`](../packages/docEditors/src/transport.ts) → [`/api/docs/open`](../crates/codaRuntime/src/routes/docs/mod.rs) → [`openWorkspaceFile`](../crates/codaDocs/src/session/manager.rs) | 文件节点和编辑器可能复用同一会话。对照预览与编辑引用，关闭缩略图不应关闭编辑器。 | [codaDocsCoreDesign](./codaDocsCoreDesign.md) |
+| 文档保存 Word 保存 另存为 冲突 | [`docEditors/src/transport.ts`](../packages/docEditors/src/transport.ts) → [`/api/docs/save`](../crates/codaRuntime/src/routes/docs/mod.rs) → [`saveSession`](../crates/codaDocs/src/session/manager.rs) → [`saveStagedFileToWorkspace`](../crates/codaDocs/src/session/safeWrite.rs) → [`session/backup.rs`](../crates/codaDocs/src/session/backup.rs) | 从请求版本查到文件写入与原件备份。外部修改后保存应报告冲突，原文件内容不被覆盖。 | [codaDocsCoreDesign](./codaDocsCoreDesign.md) |
+| 文档编辑 撤销 关闭 子进程 | [`/api/docs/patch`](../crates/codaRuntime/src/routes/docs/mod.rs) → [`session/opLog.rs`](../crates/codaDocs/src/session/opLog.rs) → [`sandbox/sessionWorker.rs`](../crates/codaDocs/src/sandbox/sessionWorker.rs) → [`/api/docs/close`](../crates/codaRuntime/src/routes/docs/mod.rs) → [`closeSessionRef`](../crates/codaDocs/src/session/manager.rs) | 检查版本、操作日志及预览引用。关闭最后一个编辑器前核对未保存提示。 | [codaDocsCoreDesign](./codaDocsCoreDesign.md) |
+| AI 文档工具 docEdit docInspect docRead docRender docCreate docProposeChanges | [`executeDocEdit`](../crates/codaRuntime/src/builtinTools/documents.rs) → [`patchSession`](../crates/codaDocs/src/session/manager.rs) → [`saveSession`](../crates/codaDocs/src/session/manager.rs) | 工具直接调用会话管理器。只读预览下写回后重开，已有脏编辑时确认工具不会代为保存。 | [codaDocsDesign](./codaDocsDesign.md) |
+| Word 正文 修订 DOCX | [`word/wordEditor.vue`](../packages/docEditors/src/word/wordEditor.vue) → [`word/docxReader.rs`](../crates/codaDocs/src/word/docxReader.rs) → [`buildDocxPatchPlan`](../crates/codaDocs/src/word/docxPatcher.rs) → [`word/trackChanges.rs`](../crates/codaDocs/src/word/trackChanges.rs) | 区分读取、修改与修订记录，插入段落并重开检查结构和样式。 | [codaDocsWordDesign](./codaDocsWordDesign.md) |
+| Excel 单元格 公式 XLSX CSV | [`excel/excelEditor.vue`](../packages/docEditors/src/excel/excelEditor.vue) → [`excel/grid.rs`](../crates/codaDocs/src/excel/grid.rs) → [`patchWorkbookBytes`](../crates/codaDocs/src/excel/xlsxPatcher.rs) → [`excel/csv.rs`](../crates/codaDocs/src/excel/csv.rs) | 核对工作表和地址，修改单元格后重开并检查相邻公式。 | [codaDocsExcelDesign](./codaDocsExcelDesign.md) |
+| PDF 阅读 批注 表单 增量保存 | [`pdf/pdfEditor.vue`](../packages/docEditors/src/pdf/pdfEditor.vue) → [`/api/docs/tile`](../crates/codaRuntime/src/routes/docs/mod.rs) → [`pdf/annot.rs`](../crates/codaDocs/src/pdf/annot.rs) → [`loadLopdfForIncremental`](../crates/codaDocs/src/pdf/incremental.rs) | 瓦片显示与文件写入分别排查。对照页面缩放、批注位置和重开结果。 | [codaDocsPdfDesign](./codaDocsPdfDesign.md) |
+| PPT 幻灯片 渲染 PPTX | [`ppt/pptEditor.vue`](../packages/docEditors/src/ppt/pptEditor.vue) → [`parsePresentationShell`](../crates/codaDocs/src/ppt/pptxReader.rs) → [`ppt/pptxRender.rs`](../crates/codaDocs/src/ppt/pptxRender.rs) → [`ppt/pptxPatcher.rs`](../crates/codaDocs/src/ppt/pptxPatcher.rs) | 按解析、呈现、写回定位，重开后比对页序、文字与形状。 | [codaDocsPptDesign](./codaDocsPptDesign.md) |
+
+## Work 与协作
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| Work 工作台 画布 节点 | [`stores/workspace.ts`](../apps/desktop/web/src/stores/workspace.ts) → [`workbench/src/index.ts`](../packages/workbench/src/index.ts) → [`workbench/src/canvasShortcuts.ts`](../packages/workbench/src/canvasShortcuts.ts) → [`builtinTools/canvas.rs`](../crates/codaRuntime/src/builtinTools/canvas.rs) → [`/api/agent/canvasResult`](../crates/codaRuntime/src/management/mod.rs) | 区分页面快捷键和模型画布操作。切换工程后核对节点与回执归属。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 工作区 工程库 文件导入 | [`lib/workspaceFiles.ts`](../apps/desktop/web/src/lib/workspaceFiles.ts) → [`/api/workspaces/files/importLocal`](../crates/codaRuntime/src/routes/files/importLocal.rs) → [`/api/workspaces/files/library/list`](../crates/codaRuntime/src/routes/files/library.rs) → [`codaWork/src/projects.rs`](../crates/codaWork/src/projects.rs) | 工程文件与库条目分别核对，重新打开后检查相对路径和引用。 | [workWorkspaceDesign](./workWorkspaceDesign.md) |
+| 协作空间 本地 在线 存储 | [`collab/api.ts`](../packages/workbench/src/collab/api.ts) → [`/api/workspace/openLocal`](../crates/codaRuntime/src/routes/workspaceCollab/spaces.rs) → [`codaWork/src/localStore.rs`](../crates/codaWork/src/localStore.rs) → [`codaWork/src/remoteClient.rs`](../crates/codaWork/src/remoteClient.rs) → [`workspace/src/worker.ts`](../apps/workspace/src/worker.ts) | 先判断空间来源，再选本地存储或远程客户端。切换空间后核对列表归属。 | [workWorkspaceDesign](./workWorkspaceDesign.md) |
+| 协作文档保存 版本冲突 | [`collab/docEditorView.vue`](../packages/workbench/src/collab/docEditorView.vue) → [`/api/workspace/docs/save`](../crates/codaRuntime/src/routes/workspaceCollab/docs.rs) → [`/api/workspace/docs/revisions`](../crates/codaRuntime/src/routes/workspaceCollab/docs.rs) → [`collab/docConflictModal.vue`](../packages/workbench/src/collab/docConflictModal.vue) | 协作文档独立于 Office 会话。两端修改同一版时核对冲突提示和历史版本。 | [workWorkspaceDesign](./workWorkspaceDesign.md) |
+| 知识库 待办 问卷 Notion 导入 | [`/api/workspace/kb/search`](../crates/codaRuntime/src/routes/workspaceCollab/kbTodos.rs) → [`/api/workspace/todos/list`](../crates/codaRuntime/src/routes/workspaceCollab/kbTodos.rs) → [`/api/workspace/surveys/list`](../crates/codaRuntime/src/routes/workspaceCollab/surveys.rs) → [`/api/workspace/notion/import`](../crates/codaRuntime/src/routes/workspaceCollab/notion.rs) | 列表、提案与批量导入按空间隔离。取消导入后检查已落库条目。 | [workWorkspaceDesign](./workWorkspaceDesign.md) |
+| 协作工具包 Workspace MCP | [`builtinTools/workspace.rs`](../crates/codaRuntime/src/builtinTools/workspace.rs) → [`codaWork/src/toolCatalog.rs`](../crates/codaWork/src/toolCatalog.rs) → [`/api/workspace/toolkit/events`](../crates/codaRuntime/src/routes/workspaceCollab/toolkit.rs) → [`workspace/src/mcp.ts`](../apps/workspace/src/mcp.ts) | 本机工具目录与云端入口分开，核对工具可见范围和审批事件。 | [workWorkspaceToolkitDesign](./workWorkspaceToolkitDesign.md) |
+
+## Harness 编程
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| Harness 工程与会话 会话指令 | [`stores/harnessWorkspace.ts`](../apps/desktop/web/src/stores/harnessWorkspace.ts) → [`harness/src/harnessPage.vue`](../packages/harness/src/harnessPage.vue) → [`harness/src/useProjectNavigation.ts`](../packages/harness/src/useProjectNavigation.ts) → [`harness/src/useSessionActions.ts`](../packages/harness/src/useSessionActions.ts) → [`harness/src/slashActions.ts`](../packages/harness/src/slashActions.ts) | 切换工程或归档会话后核对当前会话、侧栏和指令目标。 | [harnessSlashCommandsDesign](./harnessSlashCommandsDesign.md) |
+| ACP 连接 重连 提示词 AcpHub | [`acp/acpSession.ts`](../packages/harness/src/acp/acpSession.ts) → [`acp/acpApi.ts`](../packages/harness/src/acp/acpApi.ts) → [`/api/harness/acp/sessions/:sessionId/prompt`](../crates/codaRuntime/src/routes/harnessAcp/mod.rs) → [`AcpHub`](../crates/codaHarness/src/acp/hub.rs) → [`acp/live.rs`](../crates/codaHarness/src/acp/live.rs) | 核对内核、工作目录、会话 ID 与事件流。断线续接后确认旧流不再覆盖新状态。 | [harnessAcpDesign](./harnessAcpDesign.md) |
+| 外部内核 agy Antigravity dsh DeepSeek | [`acp/acpLive.ts`](../packages/harness/src/acp/acpLive.ts) → [`harnessAcp/kernels.rs`](../crates/codaRuntime/src/routes/harnessAcp/kernels.rs) → [`acp/agy.rs`](../crates/codaHarness/src/acp/agy.rs) → [`acp/dsh.rs`](../crates/codaHarness/src/acp/dsh.rs) | 按供应商分支检查内核状态、模型列表与会话恢复。 | [harnessDshDesign](./harnessDshDesign.md) |
+| Codex 本地内核 app-server | [`acp/acpConversation.vue`](../packages/harness/src/acp/acpConversation.vue) → [`codex/host.rs`](../crates/codaHarness/src/codex/host.rs) → [`codex/hub.rs`](../crates/codaHarness/src/codex/hub.rs) → [`codex/mapper.rs`](../crates/codaHarness/src/codex/mapper.rs) | 从进程、会话到事件映射定位，恢复旧线程后核对消息顺序。 | [harnessCodexDesign](./harnessCodexDesign.md) |
+| Git 状态 差异 分支 | [`harness/src/gitApi.ts`](../packages/harness/src/gitApi.ts) → [`/api/harness/git/status`](../crates/codaRuntime/src/routes/harnessGit.rs) → [`/api/harness/git/diff`](../crates/codaRuntime/src/routes/harnessGit.rs) → [`remote/gitApi.rs`](../crates/codaHarness/src/remote/gitApi.rs) | 先分本地仓库和远端主机，核对当前工程、分支与工作区差异。 | [harnessRemoteDesign](./harnessRemoteDesign.md) |
+| 远程终端 SSH VPS | [`harness/src/useSessionTerminals.ts`](../packages/harness/src/useSessionTerminals.ts) → [`/api/harness/remote/terminals`](../crates/codaRuntime/src/routes/harnessRemote/mod.rs) → [`remote/hubTerminals.rs`](../crates/codaHarness/src/remote/hubTerminals.rs) → [`remote/terminal.rs`](../crates/codaHarness/src/remote/terminal.rs) | 确认远端终端与会话绑定。断开再连接，检查历史、尺寸与当前终端。 | [harnessTermViewDesign](./harnessTermViewDesign.md) |
+| 远程同步 镜像 联调 | [`/api/harness/remote/sync/preflight`](../crates/codaRuntime/src/routes/harnessRemote/mod.rs) → [`remote/hubSync.rs`](../crates/codaHarness/src/remote/hubSync.rs) → [`/api/harness/remote/link`](../crates/codaRuntime/src/routes/harnessRemote/mod.rs) → [`remote/linkApi.rs`](../crates/codaHarness/src/remote/linkApi.rs) | 文件同步与联调请求分开定位。核对冲突暂停、恢复及目标工作目录。 | [harnessRemoteLinkDesign](./harnessRemoteLinkDesign.md) |
+| 远程工具包 远端 Agent | [`builtinTools/harnessRemote.rs`](../crates/codaRuntime/src/builtinTools/harnessRemote.rs) → [`harnessRemote/toolkit.rs`](../crates/codaRuntime/src/routes/harnessRemote/toolkit.rs) → [`remote/toolkit.rs`](../crates/codaHarness/src/remote/toolkit.rs) → [`agent/src/main.rs`](../crates/codaHarness/agent/src/main.rs) | 区分宿主工具和可选远端助手。检查授权范围与当前主机一致。 | [harnessRemoteToolkitDesign](./harnessRemoteToolkitDesign.md) |
+
+## Science 科研
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| Science 论文工程 对话 | [`science/src/scienceApp.vue`](../packages/science/src/scienceApp.vue) → [`science/src/api.ts`](../packages/science/src/api.ts) → [`/api/science/projects/open`](../crates/codaRuntime/src/routes/science/projects.rs) → [`/api/science/chat/stream`](../crates/codaRuntime/src/routes/science/chat.rs) → [`codaScience/src/workspace.rs`](../crates/codaScience/src/workspace.rs) | 核对论文工程、会话上下文及流式响应，重开后检查当前项目。 | [scienceDesign](./scienceDesign.md) |
+| 文献检索 Zotero 导入 | [`/api/science/literature/search`](../crates/codaRuntime/src/routes/science/literature.rs) → [`codaScience/src/paperIndex.rs`](../crates/codaScience/src/paperIndex.rs) → [`/api/science/zotero/sync`](../crates/codaRuntime/src/routes/science/zotero.rs) → [`codaScience/src/zotero.rs`](../crates/codaScience/src/zotero.rs) | 区分本地索引和外部文献库，重复同步检查引用与去重。 | [scienceDesign](./scienceDesign.md) |
+| OCR 识别 审校 | [`/api/science/ocrWorkflow/run`](../crates/codaRuntime/src/routes/science/ocrWorkflow.rs) → [`codaScience/src/ocrWorkflow.rs`](../crates/codaScience/src/ocrWorkflow.rs) → [`codaScience/src/ocr.rs`](../crates/codaScience/src/ocr.rs) → [`/api/science/ocrWorkflow/apply`](../crates/codaRuntime/src/routes/science/ocrWorkflow.rs) | 识别与应用结果是两个阶段，取消后核对原稿未被替换。 | [scienceDesign](./scienceDesign.md) |
+| 圆桌讨论 多模型研讨 | [`/api/science/roundtable/start`](../crates/codaRuntime/src/routes/science/roundtable.rs) → [`codaScience/src/roundtable.rs`](../crates/codaScience/src/roundtable.rs) → [`/api/science/roundtable/stop`](../crates/codaRuntime/src/routes/science/roundtable.rs) | 检查参与模型、发言顺序和终止状态，重开后核对记录。 | [scienceDesign](./scienceDesign.md) |
+| 论文写作 导出 科研绘图 | [`/api/science/manuscript/export`](../crates/codaRuntime/src/routes/science/manuscript.rs) → [`codaScience/src/manuscript.rs`](../crates/codaScience/src/manuscript.rs) → [`/api/science/figures/rerun`](../crates/codaRuntime/src/routes/science/figures.rs) → [`codaScience/src/figures.rs`](../crates/codaScience/src/figures.rs) | 稿件导出与图表重跑分别定位，检查产物与当前论文版本。 | [scienceDesign](./scienceDesign.md) |
+
+## 远控与资讯
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 远程桌面 远控 会话建立 主机 | [`remoteDesktop/remoteDesktopApi.ts`](../apps/desktop/web/src/components/remoteDesktop/remoteDesktopApi.ts) → [`/api/remoteDesktop/sessions`](../crates/codaRuntime/src/routes/remoteDesktop.rs) → [`remoteDesktop/manager.rs`](../crates/codaRuntime/src/remoteDesktop/manager.rs) → [`remoteDesktop/workerClient.rs`](../crates/codaRuntime/src/remoteDesktop/workerClient.rs) | 先判断会话是否建立，再排查媒体进程。断线后检查会话回收。 | [remoteDesktopDesign](./remoteDesktopDesign.md) |
+| 屏幕共享 WebRTC 画质 多显示器 | [`remoteDesktop/remoteDesktopViewer.vue`](../apps/desktop/web/src/components/remoteDesktop/remoteDesktopViewer.vue) → [`codaRemoteDesktop/src/worker.rs`](../crates/codaRemoteDesktop/src/worker.rs) → [`codaRemoteDesktop/src/webrtc.rs`](../crates/codaRemoteDesktop/src/webrtc.rs) → [`codaRemoteDesktop/src/quality.rs`](../crates/codaRemoteDesktop/src/quality.rs) → [`codaRemoteDesktop/src/resolution.rs`](../crates/codaRemoteDesktop/src/resolution.rs) | 分别检查显示器选择、分辨率和媒体质量，切屏后核对画面比例。 | [remoteDesktopMediaDesign](./remoteDesktopMediaDesign.md) |
+| 远控输入 鼠标 键盘 指针 | [`remoteDesktop/remoteInput.ts`](../apps/desktop/web/src/components/remoteDesktop/remoteInput.ts) → [`remoteDesktop/remoteCursor.ts`](../apps/desktop/web/src/components/remoteDesktop/remoteCursor.ts) → [`codaRemoteDesktop/src/cursor.rs`](../crates/codaRemoteDesktop/src/cursor.rs) | 检查查看与控制模式，切换缩放后核对指针位置与本机接管。 | [remoteDesktopDesign](./remoteDesktopDesign.md) |
+| News 新闻 快讯 阅读 | [`news/src/store.ts`](../packages/news/src/store.ts) → [`news/src/api.ts`](../packages/news/src/api.ts) → [`/api/news/feed`](../crates/codaRuntime/src/routes/news/mod.rs) → [`codaNews/src/db.rs`](../crates/codaNews/src/db.rs) → [`codaNews/src/reader.rs`](../crates/codaNews/src/reader.rs) | 先对照本地列表与正文，再看同步。离线重开核对缓存内容。 | [newsDesign](./newsDesign.md) |
+| 官方信源 推送 早晚报 | [`news/src/worker.ts`](../apps/news/src/worker.ts) → [`news/src/ingestWorkflow.ts`](../apps/news/src/ingestWorkflow.ts) → [`news/src/edition.ts`](../apps/news/src/edition.ts) → [`codaNews/src/cloudSync.rs`](../crates/codaNews/src/cloudSync.rs) → [`/api/news/editions/latest`](../crates/codaRuntime/src/routes/news/mod.rs) | 云端采集、成报与客户端同步分层，核对同一日期和版本的内容。 | [newsOfficialFeedDesign](./newsOfficialFeedDesign.md) |
+
+## 共享能力
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 账号 登录 同步 | [`components/webLogin.vue`](../apps/desktop/web/src/components/webLogin.vue) → [`routes/account.rs`](../crates/codaRuntime/src/routes/account.rs) → [`codaCore/src/desktopAccount.rs`](../crates/codaCore/src/desktopAccount.rs) → [`codaCore/src/oidc.rs`](../crates/codaCore/src/oidc.rs) | 区分页面登录与桌面账号状态，重开后核对显示身份和同步目标。 | [crossDeviceHandoff](./crossDeviceHandoff.md) |
+| 多语言 i18n 本地化 | [`lib/i18n.ts`](../apps/desktop/web/src/lib/i18n.ts) → [`i18n/src/index.ts`](../packages/i18n/src/index.ts) → [`desktop/locale.rs`](../crates/codaRuntime/src/desktop/locale.rs) | 页面文案和宿主消息分别检查，切换语言后核对已打开窗口。 | [designSystem](./designSystem.md) |
+| 设计系统 主题 动效 | [`tokens/src/index.ts`](../packages/tokens/src/index.ts) → [`lib/reducedMotion.ts`](../apps/desktop/web/src/lib/reducedMotion.ts) → [`web/src/App.vue`](../apps/desktop/web/src/App.vue) | 先看共享变量与减少动效设置，切换主题后检查弹窗与主页面。 | [designSystem](./designSystem.md) |
+| 移动构建 Android iOS | [`scripts/build.ts`](../apps/desktop/mobile/scripts/build.ts) → [`shell/src/mobile.rs`](../apps/desktop/shell/src/mobile.rs) → [`codaMobile/src/lib.rs`](../crates/codaMobile/src/lib.rs) | 按平台区分打包脚本与运行时桥，核对产物目标和入口。 | [mobileCodaDesign](./mobileCodaDesign.md) |
+| 文件扩展 节点 团队模板 | [`ext/readme.md`](../packages/ext/readme.md) → [`nodes/readme.md`](../packages/nodes/readme.md) → [`teams/readme.md`](../packages/teams/readme.md) → [`plugins/mod.rs`](../crates/codaRuntime/src/routes/plugins/mod.rs) | 从各类包清单定位注册入口。核对扩展名、节点类型或团队标识是否可见。 | [developerWhitepaper](./developerWhitepaper.md) |
+
+## 云端与交付
+
+| 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
+| --- | --- | --- | --- |
+| 网站 Web Lite 云端服务 | [`site/src/index.html`](../apps/site/src/index.html) → [`server/src/index.ts`](../apps/lite/server/src/index.ts) → [`lib/cloudClient.ts`](../apps/desktop/web/src/lib/cloudClient.ts) | 官网、在线服务和客户端请求分属不同入口，先确认运行环境与可用产品。 | [cloudRuntime](./cloudRuntime.md) |
+| 匿名统计 遥测 | [`lib/anonymousData.ts`](../apps/desktop/web/src/lib/anonymousData.ts) → [`telemetry/src/worker.ts`](../apps/telemetry/src/worker.ts) → [`telemetry/src/stats.ts`](../apps/telemetry/src/stats.ts) | 区分客户端采集与汇总，先核对用户开关和数据范围。 | [cloudRuntime](./cloudRuntime.md) |
+| 跨语言契约 API 清单 | [`contracts/src/apiInventory.ts`](../packages/contracts/src/apiInventory.ts) → [`contracts/frontendApi.json`](../packages/contracts/frontendApi.json) → [`scripts/validateApiInventory.ts`](../packages/contracts/scripts/validateApiInventory.ts) → [`codaContracts/src/lib.rs`](../crates/codaContracts/src/lib.rs) | 根据路径与方法找实现，契约调整后核对清单和事件类型。 | [developerWhitepaper](./developerWhitepaper.md) |
+| 构建 打包 Windows NSIS 开始菜单 | [`scripts/build.ts`](../apps/desktop/shell/scripts/build.ts) → [`scripts/packageWindows.ts`](../apps/desktop/shell/scripts/packageWindows.ts) → [`codaBundler/src/lib.rs`](../crates/codaBundler/src/lib.rs) | 区分构建脚本、打包器和安装行为，核对安装与卸载后的快捷方式。 | [windowsStartMenuShortcutDesign](./windowsStartMenuShortcutDesign.md) |
+| 版本 发布 更新服务 | [`scripts/version.ts`](../apps/desktop/shell/scripts/version.ts) → [`scripts/release.ts`](../apps/desktop/shell/scripts/release.ts) → [`scripts/publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) → [`updateServer/src/index.ts`](../apps/desktop/updateServer/src/index.ts) | 只读核对版本来源、产物清单和服务入口，定位问题无需执行发布。 | [development](./development.md) |
+
+## 维护方式
+
+功能表是[本地查询命令](./featureMap.ts)的唯一人工索引。沿用四列表格，功能列写用户术语和别名，入口列用仓库相对链接，标签写路径末段、源码符号或完整 API 模板。新增功能或迁移入口时同改该行，避免把行号写死。查询时从当前文件解析声明行，未识别声明时只列文件。
+
+技术目录独立读取 Cargo 工作区的本地依赖、应用与包的 package.json、原生工具注册表和前端接口清单。Cargo 列出包含可选、构建及平台依赖的声明并集，工具按注册表列出插件组。变更路由时按[共享契约说明](../packages/contracts/readme.md)同步清单。

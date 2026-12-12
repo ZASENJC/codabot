@@ -1,6 +1,10 @@
 //! 宿主机键鼠输入注入与防卡键状态跟踪。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -9,13 +13,23 @@ use std::collections::HashSet;
 
 pub const maxTextInputChars: usize = 256;
 
-/// 当前采集显示器在虚拟屏幕物理像素坐标系内的矩形区域。
+/// 当前采集显示器在系统输入坐标系内的矩形区域。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayRect {
     pub left: i32,
     pub top: i32,
     pub width: u32,
     pub height: u32,
+}
+
+#[cfg(not(windows))]
+impl DisplayRect {
+    fn position(self, x: f64, y: f64) -> (i32, i32) {
+        (
+            self.left + (x * f64::from(self.width.saturating_sub(1))).round() as i32,
+            self.top + (y * f64::from(self.height.saturating_sub(1))).round() as i32,
+        )
+    }
 }
 
 impl Default for DisplayRect {
@@ -49,6 +63,12 @@ pub(crate) struct ScancodeSpec {
 
 /// 宿主机桌面输入注入器，维护按下状态并在切回仅查看、失焦或析构时自动释放全部按键防止卡键。
 pub struct InputInjector {
+    #[cfg(target_os = "linux")]
+    platform: Option<linux::XInput>,
+    #[cfg(target_os = "linux")]
+    portal: Option<crate::wayland::PortalInput>,
+    #[cfg(target_os = "macos")]
+    platform: macos::MacInput,
     displayRect: DisplayRect,
     pressedKeys: HashSet<ScancodeSpec>,
     pressedButtons: HashSet<MouseButtonKind>,
@@ -59,12 +79,42 @@ pub struct InputInjector {
 impl InputInjector {
     pub fn new(displayRect: DisplayRect) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            platform: linux::XInput::open(),
+            #[cfg(target_os = "linux")]
+            portal: None,
+            #[cfg(target_os = "macos")]
+            platform: macos::MacInput::default(),
             displayRect,
             pressedKeys: HashSet::new(),
             pressedButtons: HashSet::new(),
             wheelRemX: 0.0,
             wheelRemY: 0.0,
         }
+    }
+
+    pub fn controlIssue(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if crate::wayland::active() {
+            // 探测只反映系统能力，首帧后必须服从本次会话实授的设备。
+            return match &self.portal {
+                Some(input) => (!input.allowed()).then(|| {
+                    "Wayland 未提供本次共享所需的键盘、指针和坐标权限，当前仅可查看。".into()
+                }),
+                None => (!crate::wayland::probe().unwrap_or(false)).then(|| {
+                    "当前 Wayland 门户仅支持查看，连接时需在宿主机授权窗口选择共享屏幕。".into()
+                }),
+            };
+        }
+        #[cfg(target_os = "linux")]
+        if self.platform.is_none() {
+            return Some("X11 未提供 XTEST 输入扩展，当前仅可查看。".into());
+        }
+        #[cfg(target_os = "macos")]
+        if !macos::canControl() {
+            return Some("当前仅可查看。请在宿主机的系统设置 → 隐私与安全性 → 辅助功能中允许 Coda Bot，再重新连接。".into());
+        }
+        None
     }
 
     pub fn setDisplayRect(&mut self, displayRect: DisplayRect) {
@@ -78,7 +128,7 @@ impl InputInjector {
         #[cfg(windows)]
         windows::sendPointerMove(self.displayRect, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         #[cfg(not(windows))]
-        let _ = (self.displayRect, x, y);
+        self.pointer(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     }
 
     pub fn injectMouseButton(&mut self, button: MouseButtonKind, pressed: bool, x: f64, y: f64) {
@@ -95,7 +145,7 @@ impl InputInjector {
         #[cfg(windows)]
         windows::sendMouseButton(self.displayRect, button, pressed, cx, cy);
         #[cfg(not(windows))]
-        let _ = (button, pressed, cx, cy);
+        self.button(button, pressed, Some((cx, cy)));
     }
 
     pub fn injectWheel(&mut self, deltaX: f64, deltaY: f64, x: f64, y: f64) {
@@ -108,10 +158,16 @@ impl InputInjector {
         // 浏览器像素滚轮约定（每格约 100 px -> Win32 WHEEL_DELTA = 120）；
         // 垂直滚动方向与 Win32 相反（deltaY > 0 为向下滚动，Win32 须传负值）。
         const browserPxPerWheelDetent: f64 = 100.0;
-        const win32WheelDelta: f64 = 120.0;
+        let wheelUnits = if cfg!(target_os = "linux") {
+            1.0
+        } else if cfg!(target_os = "macos") {
+            100.0
+        } else {
+            120.0
+        };
 
-        self.wheelRemY += (-deltaY.clamp(-2000.0, 2000.0) / browserPxPerWheelDetent) * win32WheelDelta;
-        self.wheelRemX += (deltaX.clamp(-2000.0, 2000.0) / browserPxPerWheelDetent) * win32WheelDelta;
+        self.wheelRemY += (-deltaY.clamp(-2000.0, 2000.0) / browserPxPerWheelDetent) * wheelUnits;
+        self.wheelRemX += (deltaX.clamp(-2000.0, 2000.0) / browserPxPerWheelDetent) * wheelUnits;
 
         let stepY = self.wheelRemY.trunc() as i32;
         self.wheelRemY -= f64::from(stepY);
@@ -119,12 +175,12 @@ impl InputInjector {
         let stepX = self.wheelRemX.trunc() as i32;
         self.wheelRemX -= f64::from(stepX);
 
-        #[cfg(windows)]
         if stepX != 0 || stepY != 0 {
+            #[cfg(windows)]
             windows::sendMouseWheel(self.displayRect, stepX, stepY, cx, cy);
+            #[cfg(not(windows))]
+            self.scroll(stepX, stepY, cx, cy);
         }
-        #[cfg(not(windows))]
-        let _ = (stepX, stepY, cx, cy);
     }
 
     pub fn injectKey(&mut self, code: &str, pressed: bool) {
@@ -143,7 +199,7 @@ impl InputInjector {
         #[cfg(windows)]
         windows::sendScancodeKey(spec, pressed);
         #[cfg(not(windows))]
-        let _ = (spec, pressed);
+        self.key(spec, pressed);
     }
 
     pub fn injectText(&mut self, text: &str) {
@@ -157,7 +213,7 @@ impl InputInjector {
         #[cfg(windows)]
         windows::sendUnicodeText(&truncated);
         #[cfg(not(windows))]
-        let _ = truncated;
+        self.text(&truncated);
     }
 
     pub fn releaseAll(&mut self) {
@@ -171,7 +227,9 @@ impl InputInjector {
                 windows::sendMouseButtonUpInPlace(button);
             }
             #[cfg(not(windows))]
-            let _ = buttons;
+            for button in buttons {
+                self.button(button, false, None);
+            }
         }
 
         if !self.pressedKeys.is_empty() {
@@ -181,7 +239,9 @@ impl InputInjector {
                 windows::sendScancodeKey(spec, false);
             }
             #[cfg(not(windows))]
-            let _ = keys;
+            for spec in keys {
+                self.key(spec, false);
+            }
         }
     }
 }

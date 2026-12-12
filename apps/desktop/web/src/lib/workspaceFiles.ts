@@ -64,12 +64,13 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data.data;
   }
 
-  // 只读取文件大小，不把内容载入页面内存；缺失时抛出 404，调用方据此判断本地副本是否存在。
+  // 只读取文件大小与修改时间，不把内容载入页面内存；缺失时抛出 404，调用方据此判断本地副本是否存在。
   async function stat(path: string, signal?: AbortSignal) {
     const { headers } = await client.head("/read", { params: { directory: getDirectory(), path }, signal });
     const size = Number(headers["content-length"]);
     if (!Number.isSafeInteger(size) || size < 0) throw new Error("无法读取本地文件大小");
-    return { size };
+    const lastModified = typeof headers["last-modified"] === "string" ? Date.parse(headers["last-modified"]) : Number.NaN;
+    return Number.isFinite(lastModified) ? { size, modifiedAt: lastModified } : { size };
   }
 
   async function read(path: string) {

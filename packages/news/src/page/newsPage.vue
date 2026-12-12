@@ -1,5 +1,5 @@
 <template>
-  <main class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow, maximized: rightMaximized }">
+  <main ref="pageRef" class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow, maximized: rightMaximized }">
     <div v-if="host.hasInsetTitlebar" class="windowDragRegion newsDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <div class="newsShell">
@@ -88,6 +88,7 @@
               <div class="groupHead">
                 <span class="groupTitle">我的订阅源</span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel">
@@ -95,7 +96,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                暂未添加自定义 RSS / OPML 订阅源
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -356,7 +357,12 @@
               </component>
             </div>
 
-            <articleReader v-if="selectedItem" :item="selectedItem" />
+            <articleReader
+              v-if="selectedItem"
+              :key="selectedItem.id"
+              ref="readerRef"
+              :class="{ titleInFlight: titleFlight?.id === selectedItem.id }"
+              :item="selectedItem" />
 
             <div v-else class="readerEmpty">
               <icon-news :size="44" stroke-width="1.25" aria-hidden="true" />
@@ -433,6 +439,7 @@
               <div class="groupHead">
                 <span class="groupTitle">我的订阅源</span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel(); narrowNavOpen = false">
@@ -440,7 +447,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                暂未添加自定义 RSS / OPML 订阅源
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -458,7 +465,12 @@
             </div>
           </div>
           <div class="railFooter">
-            <component :is="actionButton" variant="secondary" size="small" class="manageBtn" @click="narrowNavOpen = false; sourceManagerOpen = true">
+            <component
+              :is="actionButton"
+              variant="secondary"
+              size="small"
+              class="manageBtn"
+              @click="narrowNavOpen = false; sourceManagerOpen = true">
               <icon-settings :size="15" aria-hidden="true" />
               <span>管理信源 / 导入 OPML</span>
             </component>
@@ -488,12 +500,21 @@
       </div>
     </transition>
 
+    <span
+      v-if="titleFlight && !isNarrow && titleFlight.id === selectedItem?.id"
+      :key="titleFlight.id"
+      class="titleFlight"
+      :style="titleFlight.style"
+      aria-hidden="true"
+      @animationend.self="titleFlight = undefined">
+      {{ titleFlight.text }}
+    </span>
     <sourceManagerDialog v-model="sourceManagerOpen" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconBookmark,
   IconFlame,
@@ -577,6 +598,24 @@ const searchQuery = computed({
   set: value => { store.state.feedSearch = value; },
 });
 
+watch(
+  () => store.state.channels,
+  channels => {
+    if (!store.state.bootstrapped) return;
+    if (
+      store.state.selectedChannel
+      && store.state.selectedChannel !== "local"
+      && !channels.some(channel => channel.id === store.state.selectedChannel)
+    ) {
+      store.state.selectedChannel = undefined;
+      if (store.state.activeView === "feed") {
+        void store.loadFeed();
+      }
+    }
+  },
+  { immediate: true },
+);
+
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(searchQuery, () => {
   if (store.state.activeView !== "feed") return;
@@ -630,9 +669,37 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-function selectArticle(item: NewsItem) {
+const pageRef = ref<HTMLElement>();
+const readerRef = ref<InstanceType<typeof articleReader>>();
+const titleFlight = ref<{ id: string; text: string; style: Record<string, string> }>();
+
+async function selectArticle(item: NewsItem, event: Event) {
+  const title = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".cardTitle");
+  const move = !isNarrow.value && selectedItem.value?.id !== item.id && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const from = move && title?.getBoundingClientRect();
+  const fontSize = from && title ? parseFloat(getComputedStyle(title).fontSize) : 0;
+  titleFlight.value = undefined;
   void store.selectItem(item);
   if (isNarrow.value) narrowReaderOpen.value = true;
+  if (!from || !title || !from.width) return;
+
+  await nextTick();
+  const target = readerRef.value?.titleRef;
+  if (!target || !pageRef.value || selectedItem.value?.id !== item.id) return;
+  const page = pageRef.value.getBoundingClientRect();
+  const to = target.getBoundingClientRect();
+  if (!to.width || to.left <= from.left) return;
+  const scale = fontSize / parseFloat(getComputedStyle(target).fontSize);
+  titleFlight.value = {
+    id: item.id,
+    text: title.textContent ?? "",
+    style: {
+      left: `${to.left - page.left}px`,
+      top: `${to.top - page.top}px`,
+      width: `${to.width}px`,
+      "--titleFrom": `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${scale})`,
+    },
+  };
 }
 
 function toggleBookmark(item: NewsItem) {
@@ -763,6 +830,29 @@ onBeforeUnmount(() => {
 
   &.standalone {
     padding-left: var(--uiSpace12);
+  }
+
+  .titleFlight {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    user-select: none;
+    transform-origin: top left;
+    font-size: var(--uiFontTitle);
+    line-height: var(--uiLineTitle);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    font-variation-settings: "ROND" var(--uiRondTitle);
+    animation: newsTitleMove var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
+  }
+
+  @keyframes newsTitleMove {
+    from { transform: var(--titleFrom); }
+    to { transform: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .titleFlight { display: none; }
   }
 
   .newsDragRegion {

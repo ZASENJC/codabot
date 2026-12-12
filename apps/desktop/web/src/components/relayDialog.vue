@@ -72,14 +72,13 @@ import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { appMode, saveMode } from "@/lib/appMode";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
 import { isLinuxDesktop } from "@/lib/platform";
-import { openRemoteDesktopViewer } from "@/components/remoteDesktop/remoteDesktopState";
+import { openBrowserRelay, openRemoteDesktopViewer } from "@/components/remoteDesktop/remoteDesktopState";
 
 type Device = {
   id: string;
@@ -151,10 +150,8 @@ function openDevice(deviceId: string) {
 
 function openRemoteDesktop(device: Device) {
   if (isStandaloneApp || !device.online || !device.enabled || switching.value) return;
-  const relayUrl = new URL(`/api/cloud/relay/open?${new URLSearchParams({ deviceId: device.id, target: "coda" })}`, window.location.origin).toString();
   if (isLinuxDesktop) {
-    window.open(relayUrl, "_blank", "noopener,noreferrer");
-    toast.info("已在系统浏览器打开接力入口，进入后点击右上角「远程桌面」即可查看");
+    openBrowserRelay();
     return;
   }
   if (isWeb) {
@@ -166,7 +163,6 @@ function openRemoteDesktop(device: Device) {
     hostKey: device.id,
     hostName: device.name,
     initialMode: "control",
-    fallbackBrowserUrl: relayUrl,
   });
 }
 

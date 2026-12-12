@@ -2,80 +2,42 @@
   <div class="acpConversation">
     <!-- 主内容区域：引导卡 / 消息流 -->
     <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
-      <!-- 检测中 -->
-      <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
-        <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : isCodex ? "正在检测本机官方 Codex CLI（codex）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
-      </div>
-
-      <!-- DeepSeek Harness 引导卡：未安装 / 不可用，或版本不在支持表内 -->
-      <dshGuide
-        v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
-        :store="store"
-        @switchToCoda="emit('switchToCoda')" />
-
-      <!-- 未安装 / 不可用引导卡 -->
-      <div v-else-if="status && !status.available" class="acpCenterCard">
-        <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+      <sessionStart
+        v-if="!session?.messages.length || needsSetup"
+        :kernel="store.vendor"
+        :name="vendorLabel"
+        :directory="needsSetup ? undefined : directory"
+        :version="status?.binaryVersion || status?.agyVersion"
+        :tier="needsSetup ? undefined : activeTierName"
+        @switchLocation="switchRemote">
+        <div v-if="store.loadingStatus.value && !status" class="acpProgress" role="status">
+          <component :is="spinnerIcon" :size="16" />
+          正在检测…
         </div>
-        <div class="acpCardHead">
-          <icon-terminal-2 :size="20" aria-hidden="true" />
-          <h3>{{ isCodex ? "未检测到官方 Codex CLI（codex）" : "未检测到官方 Antigravity CLI（agy）" }}</h3>
-        </div>
-        <p class="acpCardDesc">
-          {{ status.error || (isCodex ? "请先在本机安装官方 Codex CLI（确保 codex 在 PATH 中），或在下方指定 codex 可执行文件的绝对路径。" : "请先在本机安装官方 Antigravity CLI（确保 agy 在 PATH 中），或在下方指定 agy 可执行文件的绝对路径。") }}
-        </p>
-        <div class="acpPathRow">
-          <textInput
-            v-model="pathDraft"
-            size="small"
-            :placeholder="isCodex ? '例如 /opt/homebrew/bin/codex 或 C:\\...\\codex.exe' : '例如 /opt/homebrew/bin/agy 或 C:\\...\\agy.exe'"
-            :aria-label="`${binaryName} 可执行文件绝对路径`" />
-          <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
-            保存并重检
-          </actionButton>
-        </div>
-        <div class="acpCardActions">
-          <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
-            重新检测
-          </actionButton>
-          <actionButton size="small" @click="emit('switchToCoda')">
-            切回 Coda 内核
-          </actionButton>
-        </div>
-      </div>
-
-      <!-- 已安装但未登录官方认证引导卡（凭据零接触，完全委派本机官方 CLI） -->
-      <div v-else-if="status && features.auth && status.authState === 'authRequired'" class="acpAuthStage">
-        <div class="acpAuthCard" role="region" :aria-label="isCodex ? '登录 Codex 或启用 Coda 模型' : '登录官方 Antigravity 账号'">
-          <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        <dshGuide
+          v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
+          :store="store"
+          @switchToCoda="emit('switchToCoda')" />
+        <div v-else-if="status && !status.available" class="acpSetup">
+          <strong>无法运行 {{ binaryName }}，请检查安装路径</strong>
+          <p v-if="status.error" class="acpCardDesc">{{ status.error }}</p>
+          <div class="acpPathRow">
+            <textInput
+              v-model="pathDraft"
+              size="small"
+              :placeholder="`${binaryName} 可执行文件的绝对路径`"
+              :aria-label="`${binaryName} 可执行文件绝对路径`"
+              @keydown.enter.prevent="applyPathSettings" />
+            <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
+              保存并检测
+            </actionButton>
           </div>
-          <div class="acpAuthIconBox" aria-hidden="true">
-            <modelIcon v-if="modelIcon" :model="isCodex ? 'codex' : 'gemini'" :size="24" />
-            <icon-sparkles v-else :size="22" />
-            <span class="acpAuthWarnBadge" />
+          <div class="acpCardActions">
+            <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">重新检测</actionButton>
+            <actionButton size="small" @click="emit('switchToCoda')">切回 Coda</actionButton>
           </div>
-
-          <div class="acpAuthStatusPill">
-            <span class="acpAuthStatusDot" aria-hidden="true" />
-            <span v-if="isCodex">{{ status.binaryVersion ? `已检测到本机 codex ${status.binaryVersion} · 尚未登录` : "已检测到本机 codex · 尚未登录" }}</span>
-            <span v-else>{{ status.agyVersion ? `已检测到本机 agy ${status.agyVersion} · 尚未登录` : "已检测到本机 agy · 尚未登录" }}</span>
-          </div>
-
-          <h3 class="acpAuthTitle">{{ isCodex ? "登录 Codex 账号或使用 Coda 模型" : "登录官方 Antigravity 账号" }}</h3>
-          <p class="acpAuthDesc">
-            <template v-if="isCodex">
-              登录 ChatGPT / Codex 账号即可使用 Codex 原生模型与工具链，也可在 Coda 设置中登录 Coda 账号或添加自定义供应商经本机模型桥调用。认证全程由本机 <code>codex</code> 完成，Coda 不会读取或保存你的账号凭据。
-            </template>
-            <template v-else>
-              登录完成后即可在 Coda Harness 中直接使用官方 Antigravity 内核与工具链。认证全程由本机官方 <code>agy</code> 完成，Coda 不会读取或保存你的账号凭据。
-            </template>
-          </p>
-
+        </div>
+        <div v-else-if="needsLogin" class="acpAuthCard" role="region" :aria-label="`登录 ${vendorLabel}`">
           <div v-if="isCodex && store.authChallenge.value" class="acpAuthChallengeBox">
             <template v-if="store.authChallenge.value.userCode">
               <span class="acpAuthChallengeLabel">一次性设备码</span>
@@ -86,7 +48,7 @@
               type="button"
               class="acpAuthTextLink"
               @click="openAuthChallengeUrl">
-              在浏览器中打开登录页面
+              打开登录页
             </button>
           </div>
 
@@ -106,7 +68,7 @@
                 v-for="method in secondaryAuthMethods"
                 :key="method.id"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 :disabled="store.authenticating.value"
                 @click="onAuthenticate(method.id)">
@@ -116,7 +78,7 @@
               <actionButton
                 v-if="isCodex"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 @click="onOpenSettings('account')">
                 登录 Coda 账号
@@ -124,78 +86,45 @@
               <actionButton
                 v-if="isCodex"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 @click="onOpenSettings('providers')">
-                添加自定义供应商
+                添加供应商
               </actionButton>
             </div>
           </div>
 
           <div class="acpAuthFooter">
-            <span class="acpAuthFootHint">
-              已在终端执行 <code>{{ isCodex ? "codex login" : "agy --login" }}</code>？
-              <button
-                type="button"
-                class="acpAuthTextLink"
-                :disabled="store.loadingStatus.value"
-                @click="store.refreshStatus(true)">
-                {{ store.loadingStatus.value ? "正在检查…" : "刷新状态" }}
-              </button>
-            </span>
-            <button type="button" class="acpAuthTextLink muted" @click="emit('switchToCoda')">
-              切回 Coda
+            <button type="button" class="acpAuthTextLink" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
+              {{ store.loadingStatus.value ? "正在检查…" : "已在终端登录？刷新状态" }}
             </button>
+            <button type="button" class="acpAuthTextLink" @click="emit('switchToCoda')">切回 Coda</button>
           </div>
         </div>
-      </div>
-
-      <!-- 会话加载中 -->
-      <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
-        <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在载入 {{ vendorLabel }} 会话…</p>
-      </div>
-
-      <!-- 空会话欢迎态 -->
-      <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
-        <template v-if="isDsh">
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">DeepSeek Harness · ACP</span>
-            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">dsh {{ status.binaryVersion }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用 DeepSeek Harness 开始编程</h3>
-          <p class="acpEmptySub">
-            DeepSeek Harness 在本机运行，可以读写本机文件；工具权限按盾牌菜单与授权卡执行。
-          </p>
-          <dshNoModels v-if="noUsableModels" :router="session?.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
-        </template>
-        <template v-else-if="isCodex">
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">Codex · app-server</span>
-            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">codex {{ status.binaryVersion }}</span>
-            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用本机 Codex 内核开始编程</h3>
-          <p class="acpEmptySub">
-            直接调用本机官方 <code>codex app-server</code> 与原生工具链，同时支持 Codex 原生模型与 Coda 账号 / 自定义模型；权限按盾牌菜单与授权卡执行。
-          </p>
-        </template>
-        <template v-else>
-          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
-          </div>
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">Antigravity · ACP v1</span>
-            <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
-            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
-          <p class="acpEmptySub">
-            直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
-          </p>
-        </template>
-      </div>
+        <div v-else-if="store.loadingSession.value" class="acpProgress" role="status">
+          <component :is="spinnerIcon" :size="16" />
+          正在载入会话…
+        </div>
+        <dshNoModels v-else-if="isDsh && noUsableModels" :router="session?.router" @openSettings="onOpenSettings" @recheck="recheckModels" />
+        <codexModelSetup
+          v-else-if="isCodex && noUsableModels && !busy && session?.router?.state !== 'pending'"
+          :loading="activeAuthMethod === 'chatgpt'"
+          @login="onAuthenticate('chatgpt')"
+          @openSettings="onOpenSettings"
+          @recheck="recheckModels" />
+        <div v-else-if="session && isReady && !noUsableModels" class="acpPermissions">
+          <actionButton
+            variant="ghost"
+            size="small"
+            :disabled="store.loadingStatus.value"
+            :title="`本机文件与命令权限：${permissionSummary}`"
+            @click="modePopOpen = true">
+            <component :is="fullAccess ? IconShieldOff : modeIcon(modeOption?.currentValue ?? '')" :size="15" aria-hidden="true" />
+            <span class="permissionLabel" :class="{ warn: permissionWarn }">权限 · {{ permissionSummary }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </actionButton>
+        </div>
+      </sessionStart>
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
@@ -279,21 +208,28 @@
 
         <!-- 会话里没有能选的模型：dsh 展示专用引导卡；codex 给出登录 ChatGPT / Coda / 自定义供应商入口 -->
         <dshNoModels v-if="isDsh && noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
-        <div v-else-if="isCodex && noUsableModels && !busy" class="acpCenterCard" data-quote-skip="1">
-          <div class="acpCardHead">
-            <h3>当前没有可用模型</h3>
-          </div>
-          <p class="acpCardDesc">请使用 ChatGPT 账号登录本机 Codex，或在 Coda 中登录账号 / 配置自定义供应商。</p>
-          <div class="acpCardActions">
-            <actionButton size="small" variant="ink" :loading="activeAuthMethod === 'chatgpt'" @click="onAuthenticate('chatgpt')">
-              使用 ChatGPT 登录
-            </actionButton>
-            <actionButton size="small" @click="emit('openSettings', 'account')">登录 Coda 账号</actionButton>
-            <actionButton size="small" @click="emit('openSettings', 'providers')">添加自定义供应商</actionButton>
-            <actionButton size="small" @click="recheckModels">重新检测</actionButton>
-          </div>
-        </div>
+        <codexModelSetup v-else-if="isCodex && noUsableModels && !busy" :loading="activeAuthMethod === 'chatgpt'" @login="onAuthenticate('chatgpt')" @openSettings="onOpenSettings" @recheck="recheckModels" />
       </div>
+    </div>
+
+    <codexInline
+      v-if="isCodex && codexCommand && session?.sessionId === codexCommand.id"
+      :key="codexCommand.serial"
+      :store="store"
+      :sessionId="codexCommand.id"
+      :initial="codexCommand.name"
+      :seed="codexCommand.seed"
+      @close="codexCommand = undefined" />
+    <div v-if="session?.codexWriterBusy" class="codexGoalBar" role="status">
+      <span>其他 Codex 进程正在使用此会话，当前仅可查看历史。释放占用后可重新连接。</span>
+      <actionButton size="small" :disabled="store.loadingSession.value" @click="store.openSession(session.directory, session.sessionId)">重新连接</actionButton>
+    </div>
+    <div v-else-if="isCodex && goal && session && codexCommand?.name !== 'goal'" class="codexGoalBar">
+      <button type="button" :title="goal.objective" @click="openCodex('goal')">
+        <strong>目标 · {{ goalLabels[goal.status] }}</strong>
+        <span>{{ goal.objective }}</span>
+      </button>
+      <actionButton v-if="goal.status === 'active'" size="small" @click="pauseGoal">暂停目标</actionButton>
     </div>
 
     <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
@@ -362,7 +298,7 @@
           @mouseenter="activeSlashKey = cmd.key"
           @mousedown.prevent
           @click="applySlashCommand(cmd)">
-          <span class="acpSlashName">/{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
+          <span class="acpSlashName">{{ commandPrefix(cmd) }}{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
           <span class="acpSlashDesc">{{ cmd.description }}</span>
           <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : vendorLabel }}</span>
         </button>
@@ -478,12 +414,20 @@
                       <dropdownItem v-if="status?.promptCapabilities?.image" command="image" :icon="IconPhoto">
                         <span class="harnessPlusItemLabel">添加图片</span>
                       </dropdownItem>
-                      <dropdownItem v-if="status?.promptCapabilities?.audio" command="audio" :icon="IconMusic">
+                      <dropdownItem v-if="canAttachAudio" command="audio" :icon="IconMusic">
                         <span class="harnessPlusItemLabel">添加音频</span>
                       </dropdownItem>
                       <dropdownItem command="file" :icon="IconAt">
                         <span class="harnessPlusItemLabel">引用工作区文件</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
+                      </dropdownItem>
+                      <dropdownItem v-if="isCodex" command="review" :icon="IconCheck">
+                        <span class="harnessPlusItemLabel">审查代码</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">/review</kbd>
+                      </dropdownItem>
+                      <dropdownItem v-if="isCodex" command="goal" :icon="IconListCheck">
+                        <span class="harnessPlusItemLabel">会话目标</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">/goal</kbd>
                       </dropdownItem>
                       <dropdownItem v-if="showSlashEntry" command="slash" :icon="IconBook">
                         <span class="harnessPlusItemLabel">调用斜线命令</span>
@@ -646,7 +590,8 @@
                     <button
                       type="button"
                       class="acpThinkingTrigger"
-                      :disabled="store.loadingSession.value"
+                      :class="{ isExplicit: isCodex && extra.id === 'collaborationMode' && extra.currentValue === 'plan' }"
+                      :disabled="store.loadingSession.value || (isCodex && extra.id === 'collaborationMode' && (busy || switchingCollaboration))"
                       :title="`${extra.name}：${currentOptionLabel(extra)}`">
                       <span>{{ currentOptionLabel(extra) }}</span>
                     </button>
@@ -878,7 +823,7 @@
               :variant="busy && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || Boolean(dshSendBlock)))"
+              :disabled="slashMenuOrigin === 'empty' || (!busy && (store.loadingSession.value || switchingCollaboration || Boolean(dshSendBlock)))"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
@@ -985,8 +930,12 @@ import { useHost, type HarnessQuoteItem } from "../host";
 import { acpVendorLabels, type AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpModelMenu from "./acpModelMenu.vue";
+import codexInline from "./codexInline.vue";
+import { codexCommands, goalLabels, type CodexCommandName } from "./codexCommands";
 import acpPlanDock from "./acpPlanDock.vue";
 import acpQueueDock from "./acpQueueDock.vue";
+import sessionStart from "../sessionStart.vue";
+import codexModelSetup from "./codexModelSetup.vue";
 import dshGuide from "./dshGuide.vue";
 import dshNoModels from "./dshNoModels.vue";
 import { groupModelChoices, hasUsableModel, modelIconName } from "./acpModelChoices";
@@ -1009,6 +958,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   switchToCoda: [];
   switchToRemoteAgy: [];
+  switchToRemoteCodex: [];
   sessionCreated: [sessionId: string];
   openFile: [path: string];
   /** 去设置的对应分类：`account`（登录 Coda 账号）或 `providers`（添加自定义供应商）。 */
@@ -1085,6 +1035,10 @@ const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
 // 供应商（agy / dsh / codex）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
 const isDsh = computed(() => props.store.vendor === "dsh");
+function switchRemote() {
+  if (isCodex.value) emit("switchToRemoteCodex");
+  else emit("switchToRemoteAgy");
+}
 const isCodex = computed(() => props.store.vendor === "codex");
 const isGroupedModels = computed(() => isDsh.value || isCodex.value);
 const isPresetPermissions = computed(() => isDsh.value || isCodex.value);
@@ -1092,6 +1046,11 @@ const vendorLabel = computed(() => acpVendorLabels[props.store.vendor]);
 const binaryName = computed(() => props.store.vendor);
 // 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
 const features = computed(() => props.store.features.value);
+const needsLogin = computed(() => features.value.auth && status.value?.authState === "authRequired");
+const needsSetup = computed(() => {
+  if (!status.value) return props.store.loadingStatus.value;
+  return !status.value.available || (isDsh.value && props.store.versionBlocked.value) || needsLogin.value;
+});
 // 不支持回合内追加输入（`dsh`）：回合进行中发的消息先排队，回合结束后自动发出。
 const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
@@ -1198,6 +1157,10 @@ const activeTierName = computed(() => session.value?.tier?.name || status.value?
 
 const configOptions = computed<AcpConfigOption[]>(() => session.value?.configOptions ?? []);
 const modelOption = computed(() => configOptions.value.find(opt => opt.id === "model" || opt.category === "model"));
+const canAttachAudio = computed(() => {
+  const caps = status.value?.promptCapabilities;
+  return caps?.audio && (!isCodex.value || caps.audioModels?.includes(modelOption.value?.currentValue ?? ""));
+});
 const thinkingOption = computed(() => configOptions.value.find(opt => opt.id === "thought_level" || opt.category === "thought_level"));
 const modeOption = computed(() => configOptions.value.find(opt => opt.id === "mode" || opt.category === "mode"));
 const extraConfigOptions = computed(() =>
@@ -1335,12 +1298,54 @@ const secondaryAuthMethods = computed(() =>
   primaryAuthMethods.value.filter(m => m.id !== primaryOauthMethod.value?.id),
 );
 
-type SlashOption = { key: string; name: string; description?: string; hint?: string; action?: SlashActionItem };
+let commandSerial = 0;
+const codexCommand = ref<{ serial: number; id: string; name: CodexCommandName; seed: string }>();
+const goal = computed(() => session.value && props.store.codexGoals[session.value.sessionId]);
+watch(() => [props.directory, session.value?.sessionId, session.value?.codexWriterBusy], () => {
+  codexCommand.value = undefined;
+  if (isCodex.value && session.value && !session.value.codexWriterBusy && !props.store.isDraft(session.value.sessionId)) {
+    void props.store.refreshGoal(session.value.sessionId);
+  }
+}, { immediate: true });
+
+async function pauseGoal() {
+  if (!session.value) return;
+  try {
+    await props.store.codexAction(session.value.sessionId, { action: "changeGoal", status: "paused" });
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : "未能暂停目标");
+  }
+}
+
+async function openCodex(name: CodexCommandName, seed = "") {
+  if (!isCodex.value || props.store.loadingSession.value) return;
+  const directory = props.directory;
+  const current = session.value ?? await props.store.createSession(directory);
+  if (!current || props.directory !== directory || current.sessionId !== props.store.activeSessionId.value) return;
+  await nextTick();
+  codexCommand.value = { serial: ++commandSerial, id: current.sessionId, name, seed };
+}
+
+const codexShortcuts = computed(() => {
+  const mode = extraConfigOptions.value.find(opt => opt.id === "collaborationMode");
+  return [
+    { name: "model", title: "切换模型", available: Boolean(modelOption.value), run: () => { modelPopOpen.value = true; } },
+    { name: "permissions", title: "调整权限", available: Boolean(modeOption.value), run: () => { modePopOpen.value = true; } },
+    { name: "status", title: "查看上下文用量", available: hasUsageInfo.value, run: () => { usagePopOpen.value = true; } },
+    { name: "fork", title: "分叉当前对话", available: Boolean(!busy.value && session.value?.messages.length && features.value.fork), run: () => onPlusCommand("fork") },
+    { name: "plan", title: "切换到计划模式", available: Boolean(mode && !busy.value), run: () => { void onChangeConfig("collaborationMode", "plan"); } },
+    { name: "default", title: "回到默认模式", available: Boolean(mode?.currentValue === "plan" && !busy.value), run: () => { void onChangeConfig("collaborationMode", "default"); } },
+  ].filter(item => item.available);
+});
+
+type SlashOption = { shortcut?: () => void; native?: CodexCommandName; key: string; name: string; description?: string; hint?: string; action?: SlashActionItem };
 const slashListId = useId();
 const slashDismissed = ref(false);
 // 从空输入框打开时，自动插入的 / 及其筛选词只用于菜单；Esc 回到进入前的空草稿。
 const slashMenuOrigin = ref<"empty" | "draft">();
 const bareSlash = /^\/([^\s/]*)$/;
+const bareSkill = /^\$([^\s/]*)$/;
+const commandPrefix = (cmd: SlashOption) => (isCodex.value && !cmd.action && !cmd.native && !cmd.shortcut ? "$" : "/");
 const activeSlashKey = ref("");
 function commandRank(name: string, query: string) {
   const lower = name.toLowerCase();
@@ -1349,16 +1354,23 @@ function commandRank(name: string, query: string) {
 }
 
 const matchingCommands = computed<SlashOption[]>(() => {
-  const match = bareSlash.exec(inputText.value);
+  const skill = isCodex.value && slashMenuOrigin.value !== "draft" && bareSkill.exec(inputText.value);
+  const match = skill || bareSlash.exec(inputText.value);
   if ((!match && !slashMenuOrigin.value) || slashDismissed.value || filePickerOpen.value) return [];
   const query = match?.[1]?.toLowerCase() ?? "";
   const commands = (session.value?.commands ?? [])
     .filter(cmd => cmd.name.toLowerCase().includes(query))
     .map(cmd => ({ ...cmd, key: `acp:${cmd.name}` }));
-  const actions = props.slashActions
+  const actions = (skill ? [] : props.slashActions)
     .filter(item => `${item.name} ${item.title} ${item.description} ${item.keywords}`.toLowerCase().includes(query))
     .map(action => ({ key: `action:${action.name}`, name: action.name, description: action.title, action }));
-  return [...commands, ...actions].sort((a, b) => commandRank(a.name, query) - commandRank(b.name, query));
+  const native = isCodex.value && !skill ? codexCommands
+    .filter(item => item.name.includes(query) || item.title.includes(query))
+    .map(item => ({ key: `codex:${item.name}`, name: item.name, description: item.title, native: item.name })) : [];
+  const shortcuts = isCodex.value && !skill ? codexShortcuts.value
+    .filter(item => item.name.includes(query) || item.title.includes(query))
+    .map(item => ({ key: `codex:${item.name}`, name: item.name, description: item.title, shortcut: item.run })) : [];
+  return [...native, ...shortcuts, ...commands, ...actions].sort((a, b) => commandRank(a.name, query) - commandRank(b.name, query));
 });
 const activeSlashIndex = computed(() => Math.max(0, matchingCommands.value.findIndex(item => item.key === activeSlashKey.value)));
 watch(inputText, value => {
@@ -1381,13 +1393,15 @@ const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item
 const hasSendableDraft = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length || hasQuoteReply.value));
 // dsh / codex 没有能用的模型、或所选模型已不在目录时发出去只会被后端 403：禁用发送并在输入框写明原因。
 const dshSendBlock = computed(() => {
+  if (session.value?.codexWriterBusy) return "只读历史，重新连接后可发送消息";
   if (!isGroupedModels.value || !isReady.value || !session.value || props.store.loadingSession.value) return "";
   if (noUsableModels.value) return session.value.router?.state === "pending" ? "正在连接 Coda 模型路由…" : "还没有可用的模型";
   if (currentModelStale.value) return "所选模型已不可用，请重新选择模型";
   return "";
 });
+const switchingCollaboration = ref(false);
 const canSend = computed(() =>
-  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && hasSendableDraft.value && !dshSendBlock.value),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && !switchingCollaboration.value && hasSendableDraft.value && !dshSendBlock.value),
 );
 
 const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
@@ -1642,6 +1656,10 @@ async function pickConfigOption(configId: string, value: string, kind: string) {
 
 function onPlusCommand(command: string | number) {
   expandComposer(false);
+  if (isCodex.value && (command === "review" || command === "goal")) {
+    void openCodex(command);
+    return;
+  }
   if (command === "image") {
     imageInputRef.value?.click();
     return;
@@ -1817,12 +1835,12 @@ watch(
 );
 
 function authMethodLabel(id: string, fallback: string): string {
-  if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
+  if (id === "oauth-personal") return "使用 Google 登录";
   if (id === "oauth-business") return "使用 Gemini Enterprise 登录";
   if (id === "terminal-login") return "终端贴码登录";
-  if (id === "gemini-api-key") return "使用环境变量 GEMINI_API_KEY";
-  if (id === "chatgpt") return "使用 ChatGPT 账号登录（浏览器）";
-  if (id === "chatgptDeviceCode") return "设备码登录（Device Code）";
+  if (id === "gemini-api-key") return "使用 GEMINI_API_KEY";
+  if (id === "chatgpt") return "使用 ChatGPT 登录";
+  if (id === "chatgptDeviceCode") return "使用设备码登录";
   return fallback;
 }
 
@@ -1885,14 +1903,16 @@ function formatTokens(n: number): string {
 function applySlashCommand(cmd: SlashOption) {
   const draft = slashMenuOrigin.value === "draft" ? inputText.value : "";
   slashMenuOrigin.value = undefined;
-  if (cmd.action) {
+  if (cmd.native || cmd.shortcut || cmd.action) {
     inputText.value = draft;
     slashDismissed.value = true;
-    cmd.action.run();
+    if (cmd.native) void openCodex(cmd.native);
+    else if (cmd.shortcut) cmd.shortcut();
+    else cmd.action?.run();
     return;
   }
   const args = bareSlash.test(draft) ? "" : draft;
-  const nextText = `/${cmd.name} ${args}`;
+  const nextText = `${commandPrefix(cmd)}${cmd.name} ${args}`;
   if (!replaceTextareaText(textareaRef.value, nextText)) inputText.value = nextText;
   textareaRef.value?.focus();
 }
@@ -1983,7 +2003,13 @@ function onPaste(event: ClipboardEvent) {
 
 async function onChangeConfig(configId: string, value: string) {
   if (!session.value) return;
-  await props.store.setConfig(session.value.sessionId, configId, value);
+  const collaboration = isCodex.value && configId === "collaborationMode";
+  if (collaboration) switchingCollaboration.value = true;
+  try {
+    await props.store.setConfig(session.value.sessionId, configId, value);
+  } finally {
+    if (collaboration) switchingCollaboration.value = false;
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -2092,6 +2118,23 @@ async function onSubmit() {
 }
 
 async function submitDraft() {
+  if (isCodex.value && !draftAttachments.value.length && !draftQuotes.value.length && slashMenuOrigin.value !== "empty") {
+    const original = inputText.value;
+    const match = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(inputText.value.trim());
+    const shortcut = match && !match[2] && codexShortcuts.value.find(c => c.name === match[1]);
+    if (shortcut && !props.store.loadingSession.value) {
+      inputText.value = "";
+      shortcut.run();
+      return;
+    }
+    const command = match && codexCommands.find(c => c.name === match[1]);
+    if (command && !props.store.loadingSession.value) {
+      const seed = match?.[2] ?? "";
+      await openCodex(command.name, seed);
+      if (codexCommand.value && inputText.value === original && (!seed || ["review", "rename", "resume", "goal"].includes(command.name))) inputText.value = "";
+      return;
+    }
+  }
   if (!canSend.value) {
     if (dshSendBlock.value && hasSendableDraft.value) {
       toast.warning(dshSendBlock.value);
@@ -2106,7 +2149,7 @@ async function submitDraft() {
   const rawText = inputText.value;
   const savedAttachments = draftAttachments.value.map(item => ({ ...item }));
   const savedQuotes = draftQuotes.value.map(item => ({ ...item }));
-  const text = formatQuotedPrompt(rawText, savedQuotes);
+  const text = formatQuotedPrompt(rawText, savedQuotes, isCodex.value && rawText.trimStart().startsWith("$"));
   const attachments = savedAttachments.map(item => item.payload);
 
   // 不支持回合内追加输入：回合进行中先排队，回合结束后自动发出（显示在输入浮岛上方）。
@@ -2178,6 +2221,30 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 @use "../rows/composerStyle" as composer;
 
 .acpConversation {
+  .codexGoalBar {
+    display: flex;
+    gap: var(--uiSpace8);
+    align-items: center;
+    align-self: center;
+    width: min(100%, 840px);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    button:first-child {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      gap: var(--uiSpace8);
+      font: inherit;
+      font-size: var(--uiFontCaption);
+      color: var(--uiTextSecondary);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      strong { white-space: nowrap; color: var(--uiBrandText); }
+      span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    }
+  }
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -2196,108 +2263,40 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     gap: var(--uiSpace16);
   }
 
-  .acpCenterCard {
-    margin: auto;
-    box-sizing: border-box;
-    max-width: 480px;
-    width: 100%;
-    padding: var(--uiSpace20);
-    border-radius: var(--uiRadiusMd);
-    border: 1px solid var(--uiBorderDefault);
-    background: var(--uiFillSubtle);
+  .acpPermissions,
+  .acpProgress {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+  }
+
+  .acpPermissions {
+    > button { max-width: 100%; }
+
+    .permissionLabel {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &.warn { color: var(--uiWarningText); }
+    }
+  }
+
+  .acpSetup {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
-  }
-
-  .acpAuthStage {
-    margin: auto;
-    box-sizing: border-box;
-    width: 100%;
-    max-width: 432px;
-    padding: var(--uiSpace12);
   }
 
   .acpAuthCard {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    text-align: center;
-    padding: 28px 24px 20px;
-    border-radius: var(--uiRadiusLg);
-    background: var(--uiFillSubtle);
-    box-shadow: none;
     gap: var(--uiSpace12);
-
-    .acpAuthIconBox {
-      position: relative;
-      display: grid;
-      place-items: center;
-      width: 48px;
-      height: 48px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      box-shadow: none;
-      color: var(--uiTextPrimary);
-
-      .acpAuthWarnBadge {
-        position: absolute;
-        right: -3px;
-        bottom: -3px;
-        width: 12px;
-        height: 12px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiWarningIcon);
-        box-shadow: 0 0 0 2.5px var(--uiBgSurface);
-      }
-    }
-
-    .acpAuthStatusPill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 24px;
-      padding: 0 10px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiWarningTint);
-      color: var(--uiWarningText);
-      font-size: var(--uiFontCaption);
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-
-      .acpAuthStatusDot {
-        width: 6px;
-        height: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiWarningIcon);
-        flex-shrink: 0;
-      }
-    }
-
-    .acpAuthTitle {
-      margin: 2px 0 0;
-      font-size: 16px;
-      line-height: 1.35;
-      font-weight: 600;
-      color: var(--uiTextPrimary);
-    }
-
-    .acpAuthDesc {
-      margin: 0;
-      max-width: 360px;
-      font-size: 13px;
-      line-height: 1.6;
-      color: var(--uiTextSecondary);
-
-      code {
-        padding: 1px 5px;
-        border-radius: var(--uiRadiusSm);
-        background: var(--uiFillSubtle);
-        font-family: var(--uiFontMono);
-        font-size: 12px;
-        color: var(--uiTextPrimary);
-      }
-    }
+    width: min(100%, 360px);
+    margin: 0 auto;
+    text-align: center;
 
     .acpAuthPrimaryList {
       display: flex;
@@ -2333,86 +2332,32 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 
     .acpAuthFooter {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--uiSpace10);
-      width: 100%;
-      margin-top: var(--uiSpace6);
-      padding-top: var(--uiSpace12);
-      border-top: 1px solid var(--uiBorderSubtle);
-      font-size: var(--uiFontCaption);
-      color: var(--uiTextTertiary);
-
-      .acpAuthFootHint {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 4px;
-        text-align: left;
-
-        code {
-          font-family: var(--uiFontMono);
-          font-size: 11.5px;
-          color: var(--uiTextSecondary);
-        }
-      }
-
-      .acpAuthTextLink {
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: var(--uiBrandText);
-        font-family: inherit;
-        font-size: var(--uiFontCaption);
-        font-weight: 500;
-        cursor: pointer;
-
-        &:hover:not(:disabled) {
-          text-decoration: underline;
-        }
-
-        &:disabled {
-          opacity: 0.5;
-          cursor: progress;
-        }
-
-        &.muted {
-          color: var(--uiTextSecondary);
-          flex-shrink: 0;
-
-          &:hover:not(:disabled) {
-            color: var(--uiTextPrimary);
-            text-decoration: none;
-          }
-        }
-      }
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: var(--uiSpace12);
     }
-  }
 
-  .acpCardHead {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    color: var(--uiTextPrimary);
+    .acpAuthTextLink {
+      padding: var(--uiSpace4);
+      border: 0;
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontLabel);
+      cursor: pointer;
 
-    h3 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
+      &:hover:not(:disabled) { color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &:disabled { cursor: progress; }
     }
-  }
-
-  .acpCardTitle {
-    margin: 0;
-    font-size: 13px;
-    color: var(--uiTextSecondary);
   }
 
   .acpCardDesc {
     margin: 0;
-    font-size: 13px;
-    line-height: 1.6;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
     color: var(--uiTextSecondary);
+    overflow-wrap: anywhere;
 
     code {
       font-family: var(--uiFontMono);
@@ -2426,11 +2371,11 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     gap: var(--uiSpace8);
 
     > :first-child {
+      min-width: 0;
       flex: 1;
     }
   }
 
-  .acpAuthBtns,
   .acpCardActions {
     display: flex;
     flex-wrap: wrap;
@@ -2457,109 +2402,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
       letter-spacing: 0.12em;
       color: var(--uiTextPrimary);
       user-select: all;
-    }
-  }
-
-  .acpEmptyState {
-    margin: auto;
-    max-width: 460px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--uiSpace10);
-  }
-
-  .acpLocationSwitch {
-    display: inline-flex;
-    align-items: center;
-    align-self: center;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace2);
-    margin-bottom: var(--uiSpace4);
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-
-    .acpLocationBtn {
-      height: 26px;
-      padding: 0 var(--uiSpace12);
-      border: none;
-      border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextSecondary);
-      font: inherit;
-      font-size: var(--uiFontLabel);
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-
-      &:hover:not(.active) {
-        color: var(--uiTextPrimary);
-      }
-
-      &.active {
-        background: var(--uiSegIndicator);
-        color: var(--uiTextPrimary);
-        font-weight: 500;
-        box-shadow: none;
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--uiFocusRing, var(--uiBrand));
-        outline-offset: 1px;
-      }
-    }
-  }
-
-  .acpBadgeLine {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--uiSpace6);
-  }
-
-  .acpEnginePill,
-  .acpMetaPill,
-  .acpSandboxPill {
-    display: inline-flex;
-    align-items: center;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: var(--uiRadiusFull);
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .acpEnginePill {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
-  }
-
-  .acpMetaPill {
-    background: var(--uiFillSubtle);
-    color: var(--uiTextSecondary);
-  }
-
-  .acpSandboxPill {
-    background: var(--uiDiffAddTint);
-    color: var(--uiSuccessText);
-  }
-
-  .acpEmptyTitle {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-    color: var(--uiTextPrimary);
-  }
-
-  .acpEmptySub {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.6;
-    color: var(--uiTextSecondary);
-
-    code {
-      font-family: var(--uiFontMono);
-      font-size: 12px;
     }
   }
 

@@ -4,6 +4,8 @@
 
 `apps/workspace` 是面向 Coda for Work 团队协作空间（Workspace）的自包含 Cloudflare Worker 模板工程，零 `@coda/*`、零 `Bun.*` 与零第三方运行时依赖，仅使用标准 Cloudflare Workers API（`D1Database`、可选 `R2Bucket`、`fetch`、Web Crypto）实现。该目录同时支持用户通过 `wrangler` 独立部署，以及由桌面端 `crates/codaBundler` 在构建期纯 Rust 打包内嵌并一键部署。
 
+文档正文、历史、全文索引及知识库审核在 D1 批事务内提交。软锁续期与释放使用获取回执，升级与同号历史核对见[协作协议](../../docs/workWorkspaceDesign.md#52-版本锁异步协同协议w-d3)。
+
 ## 目录结构
 
 | 路径 | 用途 |

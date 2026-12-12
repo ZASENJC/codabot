@@ -36,6 +36,7 @@ const historyBatchDefault: usize = 10;
 const historyCap: usize = 100;
 const maxBatchWorkspaces: usize = 32;
 /// 远端按工作区批量扫描可读主会话（单次 SSH 合并扫描一批工作区与多个内核）：
+/// - Codex：按工作目录与 UUID 筛选有真人消息的主线程，跳过子代理与上下文注入；
 /// - Claude Code：跳过 `agent-*` 与 `isSidechain`/`agentId` 子代理、筛掉空文件与仅含元数据/隐藏设置命令的记录，字节预过滤减少 JSON 解析；
 /// - Antigravity：只读非凭据 `conversation_summaries.db`（一次打开、按时间倒序流式过滤子代理与 `conversation_parents`），
 ///   对命中工作区的 `brain/<uuid>/.../transcript.jsonl` 校验存在真实 `USER_INPUT`，每个 `(工作区, 适配器)` 找到 `limit + 1` 条后立刻停止。
@@ -304,6 +305,71 @@ if "claudeCode" in adapters:
             has_more = True
         if has_more:
             print("M\t{}\tclaudeCode".format(idx))
+
+if "codex" in adapters and ws_norm:
+    # 一次扫描供同一批目录复用，只读标准日期目录下的 rollout，不跟随链接。
+    root = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "sessions")
+    def codex_files(folder, depth):
+        try:
+            with os.scandir(folder) as entries:
+                for f in entries:
+                    if depth < 3:
+                        if f.is_dir(follow_symlinks=False) and len(f.name) == (4 if depth == 0 else 2) and f.name.isdigit():
+                            yield from codex_files(f.path, depth + 1)
+                    elif f.is_file(follow_symlinks=False):
+                        match = re.fullmatch(r"rollout-[A-Za-z0-9_-]+-([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\.jsonl", f.name)
+                        if match:
+                            stat = f.stat(follow_symlinks=False)
+                            yield (stat.st_mtime, stat.st_size, match.group(1), f.path)
+        except OSError:
+            return
+    counts = [0] * len(ws_norm)
+    by_dir = {}
+    for idx, path in enumerate(ws_norm):
+        for key in (path,ws_real[idx]):
+            by_dir.setdefault(key, set()).add(idx)
+    import heapq
+    skip = ("<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", '# AGENTS.md', "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted", "<skill>", "<app_context>", "<developer_instructions>")
+    for mtime, size, sid, filename in heapq.nlargest(max(512, limit * 12), codex_files(root, 0)):
+        if all(n > limit for n in counts):
+            break
+        try:
+            with open(filename, "rb") as source:
+                header = json.loads(source.readline(1024*1024))
+                meta = header["payload"]
+                if header["type"] != "session_meta" or meta["id"] != sid or meta.get("source") not in ("cli","vscode","appServer","app_server") or meta.get("parent_thread_id"):
+                    continue
+                cwd = norm_path(meta["cwd"])
+                targets = [i for i in by_dir.get(cwd, ()) if counts[i] <= limit]
+                if not targets:
+                    continue
+                title = ""
+                for line in source.read(1024*1024).splitlines():
+                    if b'response_item' not in line or b'"user"' not in line:
+                        continue
+                    rec = json.loads(line)
+                    msg = rec.get("payload") or {}
+                    if rec.get("type") != "response_item" or msg.get("type") != "message" or msg.get("role") != "user":
+                        continue
+                    content = msg.get("content") or []
+                    text = " ".join(b.get("text","") for b in content if b.get("type") in ("input_text","text")).strip()
+                    if text.startswith(skip):
+                        continue
+                    title = " ".join(text.split())[:120]
+                    if not title and any(b.get("type")=="input_image" for b in content):
+                        title = "[图片]"
+                    if title:
+                        break
+                if not title:
+                    continue
+                for idx in targets:
+                    counts[idx] += 1
+                    if counts[idx] > limit:
+                        print("M\t{}\tcodex".format(idx))
+                    else:
+                        print("I\t{}\tcodex\t{}\t{}\t{}\t{}\t{}".format(idx,sid,size,int(mtime),cwd.replace("\t"," "),title))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
 
 if "agy" in adapters and ws_norm:
     root = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli")
@@ -799,20 +865,23 @@ impl RemoteHub {
     /// 否则新起一条），原条目留作已结束的历史（没有对话的由左栏按 `hasHistory` 隐藏）。`agy` 新建后首条消息生成的真实 UUID 只是补上
     /// `lastSessionId`，不算换会话。拆分先于 [`Terminal::setAgentSession`]，前端据此重读索引时已是新状态。
     pub(crate) fn ccFollowTranscript(&self, term: &Terminal, sid: &str) {
-        if !validSessionId(sid) || !matches!(term.agentView().adapter, Adapter::ClaudeCode | Adapter::Agy) {
+        if !validSessionId(sid) || !matches!(term.agentView().adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex) {
             return;
         }
-        // `agy` 新建（启动时没有会话 id）且这个终端还没采纳过任何会话：索引号是本机生成的，首条消息定位到的真实 UUID 只是补上；
+        // Codex 或 agy 新建（启动时没有会话 id）且这个终端还没采纳过任何会话：索引号是本机生成的，首条消息定位到的真实 UUID 只是补上；
         // 接回与续接带着已知会话 id，那时定位到别的会话就是换了会话
         let firstAdopt = term.agentSession().is_none() && term.ctx().sessionId.is_none();
         let switched = self.ccIndex.with(|list| {
             self.claimTerminals(list);
             let Some(at) = list.iter().position(|s| s.terminalId.as_deref() == Some(term.terminalId())) else { return false };
+            if list[at].adapter != term.agentView().adapter {
+                return false;
+            }
             let owner = &mut list[at];
             if owner.lastSessionId.as_deref().unwrap_or(&owner.sessionId) == sid {
                 return false;
             }
-            if owner.adapter == Adapter::Agy && owner.lastSessionId.is_none() && firstAdopt {
+            if matches!(owner.adapter, Adapter::Agy | Adapter::Codex) && owner.lastSessionId.is_none() && firstAdopt {
                 owner.lastSessionId = Some(sid.to_owned());
                 return false;
             }
@@ -822,7 +891,7 @@ impl RemoteHub {
             let template = owner.clone();
             match list.iter_mut().find(|s| s.sessionId == sid || s.lastSessionId.as_deref() == Some(sid)) {
                 // ACT: 那个会话还接着别的终端（两个 CLI 开着同一会话）时不抢它的终端，这个终端只从索引放开，可在草稿态重新接入
-                Some(existing) if existing.terminalId.is_some() => {}
+                Some(existing) if existing.terminalId.is_some() || existing.hostId != template.hostId || existing.adapter != template.adapter => {}
                 // 换回索引里已有的会话（`/resume`，含旧版本把它记成 `lastSessionId` 的原条目）：沿用那一条，只接上终端
                 Some(existing) => {
                     if existing.sessionId == sid {
@@ -888,14 +957,15 @@ impl RemoteHub {
         Ok(item)
     }
 
-    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id` / `--resume`）或 `agy`（新建 / `--conversation`，可带 `--model` / `--effort`），登记索引。
+    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC、Codex（新建 / `resume`）或 `agy`（新建 / `--conversation`，可带 `--model` / `--effort`），登记索引。
     /// 续接索引里已有的会话（含它的 `lastSessionId`）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
     pub async fn ccCreate(self: &Arc<Self>, request: CcCreate) -> Result<CcSession, RemoteError> {
         let adapter = request.adapter;
         let launch = match adapter {
             Adapter::ClaudeCode => Launch::ClaudeCode,
             Adapter::Agy => Launch::Agy,
-            _ => return Err(RemoteError::bad("中栏会话只支持 Claude Code 与 Antigravity")),
+            Adapter::Codex => Launch::Codex,
+            _ => return Err(RemoteError::bad("中栏会话只支持 Claude Code、Codex 与 Antigravity")),
         };
         let cwd = request.cwd.trim().to_owned();
         if !validCwd(&cwd) {
@@ -907,6 +977,15 @@ impl RemoteHub {
         self.hosts.get(&request.hostId).await?;
         let _resuming = match request.resume.as_deref() {
             Some(resume) => {
+                if adapter == Adapter::Codex && super::transcript::locateCodexBySession(self, &request.hostId, resume, Some(&cwd)).await.is_none() {
+                    return Err(RemoteError::bad("该目录没有匹配的远端 Codex 会话记录"));
+                }
+                if self.ccIndex.cached()?.iter().any(|s| {
+                    (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume))
+                        && (s.hostId != request.hostId || s.adapter != adapter)
+                }) {
+                    return Err(RemoteError::bad("这个会话标识已归属其他主机或内核"));
+                }
                 let slot = ResumeSlot::take(self, &request.hostId, resume)?;
                 self.ccCheckResumable(&request.hostId, resume).await?;
                 Some(slot)
@@ -930,11 +1009,13 @@ impl RemoteHub {
         let term = self.terminals.get(&view.terminalId)?;
         let sessionId = match adapter {
             Adapter::ClaudeCode => term.ctx().sessionId.clone().ok_or_else(|| RemoteError::new(500, None, "新终端没有会话标识"))?,
-            // `agy` 新建时不在命令行传入虚拟 UUID，待首条消息写出 `transcript.jsonl` 后经 `lastSessionId` 指向真实 UUID
-            Adapter::Agy => term.ctx().sessionId.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            // Codex 和 agy 在首条消息落盘后通过 lastSessionId 认领真实 UUID。
+            Adapter::Agy | Adapter::Codex => term.ctx().sessionId.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             _ => unreachable!(),
         };
         let now = nowMs();
+        let _binding = term.ctx().locateLock.lock().await;
+        let initialThread = (adapter == Adapter::Codex && request.resume.is_none()).then(|| term.agentSession()).flatten();
         let mut session = CcSession {
             sessionId,
             adapter,
@@ -946,7 +1027,7 @@ impl RemoteHub {
             project: request.project.filter(|p| !p.trim().is_empty()),
             model: request.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
             effort: request.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()),
-            lastSessionId: None,
+            lastSessionId: initialThread,
             hasHistory: Some(request.resume.is_some()),
             createdAt: now,
             updatedAt: now,
@@ -1055,33 +1136,64 @@ impl RemoteHub {
         Ok(())
     }
 
-    /// `POST /cc/attach`（TV5）：把已打开、正在运行 Claude Code 或 Antigravity 的终端（手动启动的也行）认作中栏会话。
+    /// `POST /cc/attach`（TV5）：把已打开、正在运行 Claude Code、Codex 或 Antigravity 的终端（手动启动的也行）认作中栏会话。
     pub async fn ccAttach(self: &Arc<Self>, request: CcAttach) -> Result<CcSession, RemoteError> {
         let term = self.terminals.get(&request.terminalId)?;
         let adapter = term.agentView().adapter;
-        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
-            return Err(RemoteError::conflict("NOT_CLAUDE_CODE", "这个终端里没有运行 Claude Code 或 Antigravity"));
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex) {
+            return Err(RemoteError::conflict("NOT_CLAUDE_CODE", "这个终端里没有运行 Claude Code、Codex 或 Antigravity"));
         }
-        let tr = conversationRef(self, &term).await.ok_or_else(super::transcript::transcriptUnavailable)?;
-        let sessionId = sessionIdOf(&tr.path);
-        if !validSessionId(&sessionId) {
-            return Err(super::transcript::transcriptUnavailable());
+        // 新开的 Codex 在第一次发送之前可能还没有 rollout。先绑定终端，再认领真实线程。
+        if let Some(existing) = self.ccSessionOfTerminal(term.terminalId())
+            && existing.adapter == adapter
+        {
+            return Ok(existing);
         }
+        let tr = conversationRef(self, &term).await;
         let view = term.view();
-        let cwd = view.workDir.or(view.cwd).unwrap_or_default();
+        let mut cwd = view.workDir.or(view.cwd).unwrap_or_default();
+        if adapter == Adapter::Codex {
+            if let Some(tr) = &tr
+                && let Some(work) = super::transcript::readWorkDir(self, term.hostId(), tr).await
+            {
+                cwd = work.path;
+            } else if let Ok(snap) = super::procTree::snapshot(self, &term).await
+                && let Some((Adapter::Codex, proc)) = snap.findAgent()
+                && let Some(path) = super::procTree::processCwd(self,term.hostId(),proc.pid).await
+            {
+                cwd = path;
+            }
+        }
         let mut seedTitle = if super::terminal::isDefaultTitle(&view.title) {
             String::new()
         } else {
             cleanTitle(&view.title)
         };
         if seedTitle.is_empty()
-            && let Some(found) = super::transcript::readSessionTitle(self, term.hostId(), &tr).await
+            && let Some(tr) = &tr
+            && let Some(found) = super::transcript::readSessionTitle(self, term.hostId(), tr).await
         {
             seedTitle = cleanTitle(&found);
             if !seedTitle.is_empty() {
                 term.setSessionTitle(&seedTitle);
             }
         }
+        // 网络读取期间跟踪器可能已采纳真实线程；与首次采纳共用锁，登记前重新核对。
+        let _binding = term.ctx().locateLock.lock().await;
+        let sessionId = if adapter == Adapter::Codex {
+            let visible = super::tracker::codexScreenId(&term);
+            let actual = match visible {
+                Some(id) => Some(id),
+                None => super::tracker::codexProcessThread(self, &term).await,
+            };
+            actual.ok_or_else(|| RemoteError::notFound(
+                "TRANSCRIPT_UNAVAILABLE",
+                "未能确认 Codex 线程。请在右栏用 /statusline 将 Session ID 放在首项，或拉宽终端后重新接入",
+            ))?
+        } else {
+            tr.as_ref().map(|tr|sessionIdOf(&tr.path)).filter(|id|validSessionId(id))
+                .ok_or_else(super::transcript::transcriptUnavailable)?
+        };
         let now = nowMs();
         let session = CcSession {
             sessionId,
@@ -1095,17 +1207,33 @@ impl RemoteHub {
             model: None,
             effort: None,
             lastSessionId: None,
-            hasHistory: None,
+            hasHistory: tr.is_none().then_some(false),
             createdAt: now,
             updatedAt: now,
         };
-        let saved = session.clone();
-        self.ccIndex.with(move |list| {
-            // 同一终端只认一个会话：先去掉之前认领过它的条目
-            list.retain(|s| s.sessionId != saved.sessionId && s.terminalId.as_deref() != saved.terminalId.as_deref());
-            list.push(saved);
-        })?;
-        Ok(session)
+        if term.status() != TerminalStatus::Running || term.agentView().adapter != adapter {
+            return Err(RemoteError::conflict("NOT_CLAUDE_CODE", "终端状态已变化，请重新接入"));
+        }
+        self.ccIndex.with(|list| {
+            self.claimTerminals(list);
+            if let Some(existing) = list.iter().find(|s| s.terminalId == session.terminalId && s.adapter == adapter) {
+                return Ok(existing.clone());
+            }
+            if list.iter().any(|s| {
+                (s.sessionId == session.sessionId || s.lastSessionId.as_deref() == Some(&session.sessionId))
+                    && (s.hostId != session.hostId || s.adapter != adapter || s.terminalId.is_some())
+            }) {
+                return Err(RemoteError::conflict("CC_SESSION_OPEN","会话已归属其他终端或主机"));
+            }
+            // 原终端手动切核后，旧会话只保留历史，不再跟随新程序的输入。
+            for old in list.iter_mut().filter(|s|s.terminalId == session.terminalId) {
+                old.terminalId = None;
+                old.tmuxSession = None;
+            }
+            list.retain(|s| s.sessionId != session.sessionId && s.lastSessionId.as_deref() != Some(&session.sessionId));
+            list.push(session.clone());
+            Ok(session)
+        })?
     }
 
     /// `POST /hosts/:hostId/cc/history`（TV5）：远端最近的 Claude Code（按目录）或 Antigravity（按主机或按目录）有可读历史的主会话。
@@ -1124,8 +1252,17 @@ impl RemoteHub {
         let cap = limit.unwrap_or(historyDefault).clamp(1, historyCap);
         match adapter {
             Adapter::ClaudeCode => self.claudeHistory(hostId, cwd, cap).await,
+            Adapter::Codex => {
+                if !validCwd(cwd) { return Err(RemoteError::bad("远端目录须是绝对路径")); }
+                let group = self.tryBatchPythonChunk(hostId,&[cwd.to_owned()],&[adapter],cap).await?
+                    .and_then(|mut groups|groups.pop());
+                Ok(match group {
+                    Some(group) => CcHistory { items: group.items, hasMore: group.hasMore },
+                    None => CcHistory { items:Vec::new(), hasMore:false },
+                })
+            }
             Adapter::Agy => self.agyHistory(hostId, cwd, filterByCwd, cap).await,
-            _ => Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity")),
+            _ => Err(RemoteError::bad("中栏历史会话只支持 Claude Code、Codex 与 Antigravity")),
         }
     }
 
@@ -1165,13 +1302,13 @@ impl RemoteHub {
         }
         let mut adapters = Vec::new();
         let rawAdapters = if request.adapters.is_empty() {
-            vec![Adapter::ClaudeCode, Adapter::Agy]
+            vec![Adapter::ClaudeCode, Adapter::Agy, Adapter::Codex]
         } else {
             request.adapters
         };
         for adapter in rawAdapters {
-            if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
-                return Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity"));
+            if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex) {
+                return Err(RemoteError::bad("中栏历史会话只支持 Claude Code、Codex 与 Antigravity"));
             }
             if !adapters.contains(&adapter) {
                 adapters.push(adapter);
@@ -1288,6 +1425,7 @@ impl RemoteHub {
             match adapter {
                 Adapter::ClaudeCode => 1,
                 Adapter::Agy => 2,
+                Adapter::Codex => 3,
                 _ => 0,
             }
         };
@@ -1296,6 +1434,7 @@ impl RemoteHub {
             .filter_map(|a| match a {
                 Adapter::ClaudeCode => Some("claudeCode"),
                 Adapter::Agy => Some("agy"),
+                Adapter::Codex => Some("codex"),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1331,6 +1470,7 @@ impl RemoteHub {
                     let Some(adapter) = (match parts.next() {
                         Some("claudeCode") => Some(Adapter::ClaudeCode),
                         Some("agy") => Some(Adapter::Agy),
+                        Some("codex") => Some(Adapter::Codex),
                         _ => None,
                     }) else {
                         continue;
@@ -1366,6 +1506,7 @@ impl RemoteHub {
                     let Some(adapter) = (match parts.next() {
                         Some("claudeCode") => Some(Adapter::ClaudeCode),
                         Some("agy") => Some(Adapter::Agy),
+                        Some("codex") => Some(Adapter::Codex),
                         _ => None,
                     }) else {
                         continue;

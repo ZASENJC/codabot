@@ -136,8 +136,9 @@ export function createBrowserViewer(options: {
   let sessionEnded = false;
   let inputTarget: BrowserInputTarget | undefined;
   let inputController = new AbortController();
+  let tabController: AbortController | undefined;
   let releasePending = Promise.resolve();
-  const inputQueue: { input: BrowserInput; target: BrowserInputTarget; controller: AbortController }[] = [];
+  const inputQueue: { input: BrowserInput; target: BrowserInputTarget; controller: AbortController; tabAction: boolean }[] = [];
   let sendingInput = false;
   const pressedKeys = new Map<string, string>();
   const pressedButtons = new Map<number, 1 | 2>();
@@ -160,10 +161,17 @@ export function createBrowserViewer(options: {
   ));
 
   function resetInput() {
-    navigationPending.value = false;
+    tabController?.abort();
+    tabController = undefined;
+    resetTabInput();
+  }
+
+  function resetTabInput() {
+    // 新 tabId 可能先于标签操作的 HTTP 响应到达。保留在途请求，避免取消触发宿主关闭会话。
+    navigationPending.value = Boolean(tabController);
     const target = inputTarget;
     inputTarget = undefined;
-    inputController.abort();
+    if (inputController !== tabController) inputController.abort();
     inputController = new AbortController();
     inputQueue.length = 0;
     clearTimeout(moveTimer);
@@ -221,7 +229,7 @@ export function createBrowserViewer(options: {
       if (!isValidBrowserSessionState(state, sessionId)) throw new Error("浏览器状态无效");
       if (state.tabId !== liveSession.value?.tabId) {
         frame.value = "";
-        resetInput();
+        resetTabInput();
       }
       liveSession.value = state;
       streamSynced.value = true;
@@ -385,7 +393,7 @@ export function createBrowserViewer(options: {
       ...(current?.tabId ? { tabId: current.tabId } : {}),
     };
     inputTarget = target;
-    const queued = { input, target, controller: inputController };
+    const queued = { input, target, controller: inputController, tabAction };
     // ACT: HTTP 慢于指针移动时只保留尚未发送的最新位置；按下、抬起和键盘事件仍严格排序。
     const previous = inputQueue.at(-1);
     if (input.type === "mouse" && input.event === "move" && previous?.input.type === "mouse" && previous.input.event === "move") {
@@ -401,11 +409,12 @@ export function createBrowserViewer(options: {
     sendingInput = true;
     const fullStateTypes = new Set<BrowserInput["type"]>(["navigate", "back", "forward", "reload", "selectTab", "newTab", "closeTab"]);
     while (inputQueue.length) {
-      const { input, target, controller } = inputQueue.shift()!;
+      const { input, target, controller, tabAction } = inputQueue.shift()!;
       await releasePending;
       if (controller.signal.aborted) continue;
       const wasHuman = liveSession.value?.control === "human";
       if (wasHuman && isUserActionInput(input)) controlHint.value = "";
+      if (tabAction) tabController = controller;
       try {
         const response = await fetch("/api/browser/input", {
           method: "POST",
@@ -414,7 +423,8 @@ export function createBrowserViewer(options: {
           signal: controller.signal,
         });
         const result = await response.json().catch(() => null);
-        if (controller.signal.aborted) continue;
+        // 切页后由新状态帧接管，迟到的响应（包括 404）不得回写旧状态。
+        if (controller !== inputController) continue;
         if (response.status === 404) {
           endSession(result?.message);
           options.onClosed?.(target.sessionId);
@@ -440,12 +450,17 @@ export function createBrowserViewer(options: {
         if (!wasHuman && nextControl === "human") controlHint.value = "已切为我控制，请继续操作";
         inputError.value = "";
       } catch (error) {
-        if (!controller.signal.aborted) {
+        if (controller === inputController) {
           inputError.value = error instanceof Error ? error.message : "网页操作失败";
           resetInput();
         }
       } finally {
-        if (controller === inputController && fullStateTypes.has(input.type)) navigationPending.value = false;
+        if (controller === tabController) {
+          tabController = undefined;
+          navigationPending.value = false;
+        } else if (controller === inputController && fullStateTypes.has(input.type)) {
+          navigationPending.value = false;
+        }
       }
     }
     sendingInput = false;

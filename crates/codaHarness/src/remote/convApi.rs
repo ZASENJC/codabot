@@ -255,6 +255,9 @@ pub struct LiveTool {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComposeRequest {
+    /// 发起操作时的中栏索引号，远程 Codex 用它挡住换线程期间的过期发送。
+    #[serde(default)]
+    pub expectedSessionId: Option<String>,
     /// 消息正文（多行按粘贴写入，回车提交）。
     #[serde(default)]
     pub message: Option<String>,
@@ -351,7 +354,7 @@ fn defaultConvAdapter() -> super::api::Adapter {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CcSession {
-    /// 中栏会话 id（CC 为 `--session-id`，`agy` 新建时为本机索引 id、首条消息后由 `lastSessionId` 指向真实 conversation UUID）。
+    /// 中栏会话 id（CC 为 `--session-id`，`agy` / `codex` 新建时为本机索引 id、首条消息后由 `lastSessionId` 指向真实 conversation UUID）。
     pub sessionId: String,
     /// 所属 CLI 适配器（缺省为 `claudeCode`，兼容已有索引文件）。
     #[serde(default = "defaultConvAdapter")]
@@ -375,7 +378,7 @@ pub struct CcSession {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// 实际会话 id 与 `sessionId` 不同时的实际 id（续接与读历史用它；缺省即 `sessionId`）：`agy` 新建后首条消息生成的真实 UUID，
+    /// 实际会话 id 与 `sessionId` 不同时的实际 id（续接与读历史用它；缺省即 `sessionId`）：`agy` / `codex` 新建后首条消息生成的真实 UUID，
     /// 或旧版本 `/clear` 后记下的最新 id。现在 CLI 换会话时索引拆成两条（`RemoteHub::ccFollowTranscript`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lastSessionId: Option<String>,
@@ -393,13 +396,13 @@ pub struct CcSessionList {
     pub sessions: Vec<CcSession>,
 }
 
-/// `POST /cc/sessions`：在远端新建一个中栏 TUI 会话（受管 tmux 终端，`claudeCode` 或 `agy`）。
+/// `POST /cc/sessions`：在远端新建一个中栏 TUI 会话（受管 tmux 终端，`claudeCode`、`codex` 或 `agy`）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcCreate {
     pub hostId: String,
     pub cwd: String,
-    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    /// 目标 CLI 适配器（`claudeCode`、`codex` 或 `agy`，缺省 `claudeCode`）。
     #[serde(default = "defaultConvAdapter")]
     pub adapter: super::api::Adapter,
     #[serde(default)]
@@ -408,7 +411,7 @@ pub struct CcCreate {
     pub cols: Option<u16>,
     #[serde(default)]
     pub rows: Option<u16>,
-    /// 续接远端已有的 CC 会话（`claude --resume <id>`，TV5）；索引里已有这个会话（或它 `/clear` 后的最新 id）时沿用原条目的标题与归属。
+    /// 续接远端已有的会话（CC 用 `--resume`，Codex 用 `resume`，agy 用 `--conversation`）；索引里已有这个会话（或它 `/clear` 后的最新 id）时沿用原条目的标题与归属。
     #[serde(default)]
     pub resume: Option<String>,
     /// 启动参数 `--model`（别名或模型全名），缺省按 CLI 的默认模型。
@@ -450,7 +453,7 @@ pub struct CcAttach {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcHistoryRequest {
     pub cwd: String,
-    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    /// 目标 CLI 适配器（`claudeCode`、`codex` 或 `agy`，缺省 `claudeCode`）。
     #[serde(default = "defaultConvAdapter")]
     pub adapter: super::api::Adapter,
     /// 是否严格按 `cwd` 过滤（左栏按工程聚合时为 `true`，`agy` 只返回匹配该工作区的可读会话）。

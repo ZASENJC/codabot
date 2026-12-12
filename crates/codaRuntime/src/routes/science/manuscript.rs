@@ -6,13 +6,16 @@ use super::{
     requireDirectoryField, resolveAuthorizedDir, syncIndexBestEffort,
 };
 use crate::{
-    docExtract::{DocFormat, FileKind, classifyFile, extractDocumentText},
     routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
     turn::TurnError,
 };
 use axum::http::StatusCode;
 use base64::Engine as _;
 use coda_core::storage::WriteMode;
+use coda_docs::{
+    extract::extractDocumentText,
+    format::{DocFormat, FileKind, classifyFile},
+};
 use coda_science::{
     manuscript::{
         SuggestionStatus, applyPendingTrackChangesToDocx, listManuscriptSuggestions,
@@ -21,7 +24,7 @@ use coda_science::{
     manuscriptFormat::{
         DocVariant, ManuscriptEditMode, TrackChangeItem, decodeTextWithGbFallback,
         detectDocVariant, ensureOriginalBackup, exportManuscriptDocument,
-        extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
+        extractNativeEditableBytesToMarkdown,
         inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, parseDocxToMarkdown,
         parseRtfToMarkdown, sanitizeDownloadStem, saveNativeManuscriptBytes, tsvToMarkdown,
     },
@@ -116,9 +119,14 @@ pub(super) async fn extractManuscriptForView(
                 {
                     return Ok((md, mode));
                 }
-                let text = extractDocumentText(fileName, bytes, DocFormat::Rtf)
+                let text = extractDocumentText(fileName, bytes, DocFormat::Rtf, None)
                     .await
-                    .map_err(|e| TurnError::new(e.status, e.message))?;
+                    .map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                            e.message,
+                        )
+                    })?;
                 return Ok((text, mode));
             }
             DocVariant::DocxZip => {
@@ -135,10 +143,14 @@ pub(super) async fn extractManuscriptForView(
             DocVariant::Ole2Binary => {}
         }
 
-        let oleText = match extractDocumentText(fileName, bytes.clone(), DocFormat::Doc).await {
-            Ok(extracted) if !extracted.trim().is_empty() => extracted,
-            Ok(_) | Err(_) => extractOle2DocFallback(&bytes).map_err(mapScienceError)?,
-        };
+        let oleText = extractDocumentText(fileName, bytes, DocFormat::Doc, None)
+            .await
+            .map_err(|e| {
+                TurnError::new(
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                    e.message,
+                )
+            })?;
         if oleText.trim().is_empty() {
             return Err(TurnError::new(
                 StatusCode::BAD_REQUEST,
@@ -162,9 +174,14 @@ pub(super) async fn extractManuscriptForView(
             {
                 return Ok((md, mode));
             }
-            let text = extractDocumentText(fileName, bytes, DocFormat::Rtf)
+            let text = extractDocumentText(fileName, bytes, DocFormat::Rtf, None)
                 .await
-                .map_err(|e| TurnError::new(e.status, e.message))?;
+                .map_err(|e| {
+                    TurnError::new(
+                        StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                        e.message,
+                    )
+                })?;
             return Ok((text, mode));
         }
         let md = extractNativeEditableBytesToMarkdown(&bytes, &lower)
@@ -184,9 +201,14 @@ pub(super) async fn extractManuscriptForView(
     }
 
     let extracted = match classifyFile(fileName, "") {
-        Some(FileKind::Document(fmt)) => extractDocumentText(fileName, bytes, fmt)
+        Some(FileKind::Document(fmt)) => extractDocumentText(fileName, bytes, fmt, None)
             .await
-            .map_err(|e| TurnError::new(e.status, e.message))?,
+            .map_err(|e| {
+                TurnError::new(
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                    e.message,
+                )
+            })?,
         Some(FileKind::PlainText) => decodeTextWithGbFallback(&bytes).map_err(mapScienceError)?,
         None => {
             return Err(TurnError::new(

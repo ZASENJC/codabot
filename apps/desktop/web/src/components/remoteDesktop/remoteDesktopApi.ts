@@ -66,6 +66,8 @@ export type DisplayInfo = {
 export type HostCapabilities = {
   codecs: string[];
   hardwareEncode: boolean;
+  controlSupported?: boolean;
+  platform?: string;
   windowCapture: boolean;
   audio: boolean;
   displays: DisplayInfo[];
@@ -92,6 +94,7 @@ export type RemoteDesktopStatus = {
 };
 
 export type CreateSessionPayload = {
+  videoCodecs?: string[];
   offerSdp: string;
   mode: SessionMode;
   viewport: { width: number; height: number; dpr: number };
@@ -202,6 +205,8 @@ export type SavePinPayload = {
 };
 
 export type RemoteDesktopSettingsView = {
+  virtualDisplayAvailable?: boolean;
+  allowVirtualDisplay?: boolean;
   enabled: boolean;
   publicStunEnabled: boolean;
   routePolicy: RoutePolicy;
@@ -212,6 +217,7 @@ export type RemoteDesktopSettingsView = {
   supported: boolean;
   hostFingerprint: string | null;
   hostIdentityError?: string | null;
+  missingPermission?: "screenRecording" | "accessibility" | null;
   capabilities: HostCapabilities;
   trustedDevices: TrustedDevice[];
   audit: AuditEntry[];
@@ -231,6 +237,7 @@ export interface ConfirmSessionResponse {
 }
 
 export type RemoteDesktopSettingsPatch = {
+  allowVirtualDisplay?: boolean;
   enabled?: boolean;
   publicStunEnabled?: boolean;
   routePolicy?: RoutePolicy;
@@ -248,13 +255,46 @@ export type HostSettingsEvent =
   | { type: "sessionClosed"; sessionId?: string; reason?: string }
   | { type: "warning"; code?: string; sessionId?: string; message?: string };
 
+export type VideoFeedback = {
+  packets: number;
+  lost: number;
+  decoded?: number;
+  dropped?: number;
+  decodeMs?: number;
+  rttMs?: number;
+};
+
+export type StreamInfo = {
+  streamId: number;
+  displayId: string | null;
+  displays: DisplayInfo[];
+  virtualDisplay: boolean;
+  codec: string;
+  gpuInput: boolean;
+  encoder: string;
+  hardware: boolean;
+  backend: string;
+  rtpTimestamp?: number | null;
+};
+
+export type VideoPolicy = {
+  gpuInput?: boolean;
+  targetBps: number;
+  fpsLimit: number;
+  bitrateApplied: boolean;
+  reason: "normal" | "network" | "encoder" | "decoder" | "recovering" | "relay";
+};
+
 export type ControlOutgoingMessage =
-  | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean }
-  | { type: "viewport"; width: number; height: number; dpr: number }
+  | { type: "ready"; viewerVersion: string; supportsAbsCaptureTime: boolean; frameAck: boolean }
+  | { type: "viewport"; width: number; height: number; dpr: number; original?: boolean }
+  | { type: "listDisplays" }
+  | { type: "selectDisplay"; displayId: string }
+  | { type: "preferH264" }
   | { type: "pinProof"; proof: string }
   | { type: "setMode"; mode: SessionMode }
   | { type: "requestKeyframe" }
-  | { type: "clientStats"; relayBytes?: number }
+  | { type: "clientStats"; relayBytes?: number; video?: VideoFeedback }
   | { type: "ping"; ts: number }
   | { type: "disconnect"; reason: string };
 
@@ -272,6 +312,9 @@ export type ControlIncomingMessage =
     }
   | {
       type: "ready";
+      video?: StreamInfo;
+      feedbackVersion?: number;
+      pointerSequence?: boolean;
       mode: SessionMode;
       controlAllowed?: boolean;
       hostPausedControl?: boolean;
@@ -284,11 +327,13 @@ export type ControlIncomingMessage =
       width: number;
       height: number;
     }
-  | { type: "displayChanged"; width: number; height: number }
+  | { type: "displayChanged"; width: number; height: number; video?: StreamInfo }
+  | { type: "displays"; displays: DisplayInfo[] }
+  | { type: "displayRejected"; message: string }
   | { type: "mediaPathChanged"; mediaPath: MediaPath }
   | { type: "iceServersRefresh"; iceServers: IceServerConfig[] }
   | { type: "modeChanged"; mode: SessionMode; hostPausedControl?: boolean; byHost?: boolean }
-  | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number }
+  | { type: "stats"; fps: number; encodeMs: number; bitrateBps: number; framesSent: number; policy?: VideoPolicy }
   | { type: "pong"; ts: number }
   | { type: "error"; code: string; message: string }
   | { type: "disconnect"; reason: string };
@@ -296,6 +341,7 @@ export type ControlIncomingMessage =
 export type MouseButtonName = "left" | "right" | "middle" | "back" | "forward";
 
 export type InputOutgoingMessage =
+  | { type: "framePresented"; streamId: number }
   | { type: "key"; code: string; pressed: boolean }
   | { type: "mouseButton"; button: MouseButtonName; pressed: boolean; x: number; y: number }
   | { type: "wheel"; deltaX: number; deltaY: number; x: number; y: number }
@@ -717,11 +763,20 @@ export function subscribeSessionEvents(
 // 宿主机本机管理接口
 // ---------------------------------------------------------------------------
 
-export function fetchRemoteDesktopSettings(signal?: AbortSignal): Promise<RemoteDesktopSettingsView> {
-  return requestJson<RemoteDesktopSettingsView>("/api/remoteDesktop/settings", {
+export function fetchRemoteDesktopSettings(signal?: AbortSignal, refresh = false): Promise<RemoteDesktopSettingsView> {
+  const url = refresh ? "/api/remoteDesktop/settings?refresh=1" : "/api/remoteDesktop/settings";
+  return requestJson<RemoteDesktopSettingsView>(url, {
     method: "GET",
     headers: hostHeaders(false),
     signal,
+  });
+}
+
+export function openRemoteDesktopPrivacy(pane: "screenRecording" | "accessibility") {
+  return requestJson<{ ok: boolean }>(`/api/remoteDesktop/settings?openPrivacy=${pane}`, {
+    method: "POST",
+    headers: hostHeaders(true),
+    body: "{}",
   });
 }
 

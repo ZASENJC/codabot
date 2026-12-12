@@ -4,6 +4,7 @@ mod goal;
 mod output;
 mod preparation;
 mod sidecar;
+use super::goal::ParentRecovery;
 use super::*;
 use crate::{
     context::{
@@ -156,6 +157,8 @@ pub(super) struct Execution {
     pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
+    parentRecovery: OnceLock<ParentRecovery>,
+    replayGate: OnceLock<Arc<crate::history::RecoveryGate>>,
     pub(super) own: Weak<Self>,
     handles: Mutex<Option<DriverHandles>>,
     sink: Mutex<Option<mpsc::Sender<Value>>>,
@@ -205,6 +208,8 @@ impl Execution {
             mcpCanvas: Default::default(),
             recorded: Default::default(),
             inherited: OnceLock::new(),
+            parentRecovery: OnceLock::new(),
+            replayGate: OnceLock::new(),
             own: w.clone(),
             handles: Default::default(),
             sink: Default::default(),
@@ -459,6 +464,13 @@ impl Execution {
             .map(str::to_owned)
             .unwrap_or_else(|| history.id().to_owned());
         let childExec = Self::new(self.host.clone(), self.workspace.clone(), file);
+        // 活跃委派本身尚未回执；只传递跨回合恢复时附带的祖先约束。
+        if let Some(guard) = self.parentRecovery.get() {
+            let _ = childExec.parentRecovery.set(guard.clone());
+        }
+        if let Some(gate) = self.replayGate.get() {
+            let _ = childExec.replayGate.set(gate.clone());
+        }
         *childExec.mcpCanvas.lock() = self.mcpCanvas.lock().clone();
         let mut inherited = self.inherited.get().context("委派缺少父权限")?.clone();
         if inherited.1.is_none() {
@@ -665,6 +677,10 @@ impl Execution {
 }
 #[async_trait]
 impl TurnExecution for Execution {
+    fn preflightHistory(&self, request: &TurnRequest) -> Result<(), TurnError> {
+        self.host.preflightHistory(request, &self.workspace, &self.file)
+    }
+
     async fn append(&self, text: &str) -> Result<(), TurnError> {
         let steering = self
             .steering()

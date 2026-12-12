@@ -234,7 +234,15 @@ fn agentOf(args: &str) -> Option<Adapter> {
         return None;
     }
     if byName("codex") {
-        return Some(Adapter::Codex);
+        // 不把同一终端里的非交互命令认成可从中栏接管输入的 TUI。
+        let first = if isWrapper { words.next().unwrap_or("") } else { script };
+        let batch = matches!(first,
+            "app-server" | "exec-server" | "exec" | "e" | "review" | "login" | "logout" |
+            "mcp" | "plugin" | "app" | "completion" | "update" | "doctor" | "sandbox" |
+            "archive" | "unarchive" | "queue" | "delete" | "features" | "help" | "debug" |
+            "-h" | "--help" | "-V" | "--version"
+        );
+        return (!batch).then_some(Adapter::Codex);
     }
     if program == "agy" && !agySubcommands.contains(&script) {
         let nonInteractive = std::iter::once(script)
@@ -272,7 +280,16 @@ impl ProcSnapshot {
             .into_iter()
             .filter_map(|(depth, p)| agentOf(&p.args).map(|a| (depth, a, p)))
             .min_by_key(|(depth, _, p)| (*depth, p.elapsed))
-            .map(|(_, a, p)| (a, p))
+            .map(|(_, a, p)| {
+                // npm 启动器通常是 node 进程，真正持有 rollout 的是它直接启动的原生 Codex。
+                if a == Adapter::Codex && p.args.split_whitespace().next().is_some_and(|arg| matches!(baseName(arg), "node" | "bun")) {
+                    let mut children = self.procs.iter().filter(|child| child.ppid == p.pid && agentOf(&child.args) == Some(Adapter::Codex));
+                    if let Some(child) = children.next() && children.next().is_none() {
+                        return (a, child);
+                    }
+                }
+                (a, p)
+            })
     }
 
     /// 「在等什么」：优先列出 CLI Agent 进程的后代，否则列出根进程的后代（不含根与 Agent 本身）。

@@ -146,6 +146,7 @@ provide(agentScopeKey, {
     return item && !item.members ? [{ file: item.file, name: item.name, storeId: item.storeId }] : [];
   }),
   command: prompt => parentScope.command?.(prompt) ?? false,
+  previewDocument: file => parentScope.previewDocument?.(file, bot.file) ?? false,
 });
 const scope = parentScope;
 const session = ref<AgentConversation>();
@@ -525,7 +526,12 @@ watch(() => [active, session.value, view.value, queuedDraftPrompt.value] as cons
   }
 }, { immediate: true });
 
-defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt });
+async function appendDocumentDraft(prompt: string) {
+  if (!active || !session.value || !view.value || bot.members) return false;
+  return view.value.fillPrompt(prompt, { append: true });
+}
+
+defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt, appendDocumentDraft });
 </script>
 
 <style scoped lang="scss">

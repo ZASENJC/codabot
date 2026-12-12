@@ -56,6 +56,9 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.appVersion": JSON.stringify(appVersion),
       "import.meta.env.VITE_CODA_HOST": JSON.stringify(isWebBuild ? "web" : ""),
       "import.meta.env.VITE_CODA_PRODUCT": JSON.stringify(appProduct),
+      "import.meta.env.VITE_CODA_RELAY_WEB_ORIGIN": JSON.stringify(
+        isWebBuild ? "" : new URL(process.env.CODA_DESKTOP_WORKBENCH_ORIGIN?.trim() || "https://web.codabot.app").origin,
+      ),
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(workbenchMode),
       "import.meta.env.VITE_CODA_HARNESS": JSON.stringify(harnessMode),
       "import.meta.env.VITE_CODA_SCIENCE": JSON.stringify(scienceMode),
@@ -77,6 +80,10 @@ export default defineConfig(({ mode }) => {
         },
       } : undefined,
     },
+    optimizeDeps: {
+      // 预打包 @coda/doc-editors 等按需动态模块依赖，避免开发态首次打开文档时触发二次优化导致 vue 实例分叉。
+      include: ["vue", "@tabler/icons-vue"],
+    },
     resolve: {
       dedupe: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "element-plus", "axios", "@form-create/element-ui"],
       alias: [
@@ -97,6 +104,9 @@ export default defineConfig(({ mode }) => {
           : []),
         ...(disabledNews
           ? [{ find: /^@\/lib\/newsSource$/, replacement: fileURLToPath(new URL("./src/lib/newsUnavailable.ts", import.meta.url)) }]
+          : []),
+        ...(isWebBuild
+          ? [{ find: /^@\/lib\/docEditorsSource$/, replacement: fileURLToPath(new URL("./src/lib/docEditorsUnavailable.ts", import.meta.url)) }]
           : []),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },

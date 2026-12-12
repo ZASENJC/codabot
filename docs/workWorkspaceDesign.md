@@ -240,7 +240,7 @@ sequenceDiagram
 | `spaces` | 协作空间分区 | `id`、`name`、`kind`（`general \| docs \| opsKb \| research`）、`description`、`sortOrder`、`createdAt` |
 | `documents` | 在线文档、运维词条与调研报告 | `id`、`spaceId`、`parentId`、`docType`（`doc \| runbook \| report`）、`title`、`contentMd`、`contentJson`、**`revision`**（整数递增）、`metaJson`（运维服务名/环境/标签/维护人/`lastVerifiedAt`/来源溯源）、`publicSlug`、`publicConfigJson`、`updatedBy`、`updatedAt`、`deletedAt` |
 | `documentsFts` | 全文检索虚表 | SQLite / D1 FTS5（索引 `title`、`contentMd`、`metaText`，支持中文预分词与前缀检索） |
-| `docLocks` | 软编辑锁（仅在线模式生效） | `docId`（主键）、`holderId`、`holderName`、`acquiredAt`、`expiresAt` |
+| `docLocks` | 软编辑锁（在线编辑器与本地工具） | `docId`（主键）、`holderId`、`holderName`、`acquiredAt`、`expiresAt` |
 | `docRevisions` | 历史版本快照 | `id`、`docId`、`revision`、`title`、`contentMd`、`changeSummary`、`authorId`、`createdAt` |
 | `kbProposals` | **运维知识库强制审稿箱** | `id`、`spaceId`、`targetDocId`（空为新建，非空为修订）、`baseRevision`、`proposedTitle`、`proposedMd`、`metaJson`、`sourceKind`（`codaBot \| localMcp \| remoteMcp \| manual`）、`sourceDetail`、**`secretScanFlagsJson`**、`status`（`pending \| approved \| rejected`）、`submittedBy`、`reviewedBy`、`reviewNote`、`publishedDocId`、`createdAt`、`reviewedAt` |
 | `todos` | TODO 文档便签 | `id`、`spaceId`、`title`、`bodyMd`、`status`（`todo \| doing \| done \| archived`）、`priority`（`low \| medium \| high \| urgent`）、`assigneeId`、`tagsJson`、`dueAt`、`linkedDocId`、**`revision`**、`sortOrder`、`updatedAt` |
@@ -256,12 +256,16 @@ Worker 另有限频专用表 `rateLimits`（不进本地库与归档）。
 
 1. **软编辑锁（Advisory Lease，体验防撞）**：
    - 用户在桌面端将某篇在线文档切换为「编辑态」时，调用 `POST /api/v1/docs/:id/lock` 申请 60 秒 TTL 软锁（客户端每 25 秒自动续期，退出编辑或切页立即释放）。
+   - 首次获取返回 `acquiredAt`，同一文档的代次严格递增。锁仍有效时，任何成员（含持有者本人）再次发起首次获取均返回 `409`，须等待释放或过期，或明确强制接管。续期（`renewLock`）和释放（`releaseLock`）携带首次回执的 `acquiredAt`，只作用于当前成员持有、代次相同且未过期的锁。释放保留失效行，防止同一毫秒重开后重用代次。工具 `workspaceDocLock` 续期采用 `action=acquire` 并携带代次，释放必须提供代次。
+   - 旧 Worker 会忽略代次。新版宿主对续期和释放使用新路径，旧 Worker 上由 TTL 自动过期，不回退到无条件释放。新版 Worker 也拒绝缺少代次的旧解锁请求。自建空间须同步更新 Worker 才能使用完整的锁协议。
    - 其他成员打开该文档时默认进入**只读态**，顶部展示清晰提示条「`<姓名>` 正在编辑（`<相对时间>` 活跃）」，可点击「刷新最新」或在确认对方已离开时点击「强制接管编辑」。
 2. **硬版本锁（Optimistic CAS，数据防丢）**：
    - 文档保存、TODO 卡片更新与调研表结构修改均必须携带 `expectedRevision`。
    - 服务端在单个 SQL 语句中原子校验并递增版本：
      `UPDATE documents SET ..., revision = revision + 1 WHERE id = ? AND revision = ?`
    - 若影响行数为 0，服务端返回 **`409 Conflict`**，响应体附带当前远端最新 `revision`、`updatedBy`、`contentMd` 与 `contentJson`。
+   - 在线保存、恢复、知识库核验和审稿修订在同一 D1 批事务内写入历史、全文索引与正文。各步核对同一旧版本和未删除状态，审核另核对待审状态，成功回执取自本次写入。离线 SQLite 在提交事务前取得回执。历史只保存标题与 Markdown，恢复时清空结构化正文，单独改写 Markdown 时也不沿用过时缓存。
+   - 存量同号快照保留原样，按版本号恢复时遇到多条记录拒绝自动选择。先以只读查询核对明细，本地和在线均可按文档与快照 ID 精确恢复，纯数字字符串也视为快照 ID。查询示例为 `SELECT docId, revision, id, title, contentMd, authorId, createdAt FROM docRevisions WHERE (docId, revision) IN (SELECT docId, revision FROM docRevisions GROUP BY docId, revision HAVING COUNT(*) > 1) ORDER BY docId, revision, createdAt`。
    - 前端收到 `409` 时**禁止静默覆写或丢失本地草稿**，立即弹出「版本冲突处理」视图：展示本地版本与远端最新版的双栏 Diff，提供「合并后保存」「另存为新文档副本」「放弃本地并加载远端」三个明确选项。
 3. **结构化条目低冲突特性**：
    - TODO 便签按单条卡片做 CAS，多人同时修改不同卡片互不干扰；

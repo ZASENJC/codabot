@@ -731,7 +731,7 @@ pub async fn executeScienceTool(
         "listScienceProjects" => execListScienceProjects(ctx, args),
         "createScienceProject" => execCreateScienceProject(ctx, args),
         "scienceKnowledge" => execScienceKnowledge(ctx, mode, args, cancel).await,
-        "scienceManuscript" => execScienceManuscript(ctx, mode, args),
+        "scienceManuscript" => execScienceManuscript(ctx, mode, args, cancel).await,
         "runScienceFigure" => execRunScienceFigure(ctx, mode, args, cancel).await,
         "scienceOcrWorkflow" => execScienceOcrWorkflow(ctx, mode, args, cancel).await,
         "openInScience" | "openScienceProject" => execOpenInScience(ctx, args, cancel).await,
@@ -1440,11 +1440,15 @@ fn manuscriptToolPath(workspace: &Path, raw: &str) -> ScienceResult<String> {
     Ok(rel)
 }
 
-fn execScienceManuscript(
+async fn execScienceManuscript(
     ctx: &ScienceToolContext,
     mode: ToolCatalogMode,
     args: &Value,
+    cancel: &CancellationToken,
 ) -> ScienceResult<Value> {
+    if cancel.is_cancelled() {
+        return Err(ScienceError::cancelled());
+    }
     let workspace = resolveTargetWorkspace(ctx, mode, args)?;
     let action = args
         .get("action")
@@ -1462,8 +1466,15 @@ fn execScienceManuscript(
             let path = manuscriptToolPath(&workspace, path)?;
             let startLine = args.get("startLine").and_then(Value::as_u64).map(|n| n as usize);
             let endLine = args.get("endLine").and_then(Value::as_u64).map(|n| n as usize);
-            let heading = args.get("heading").and_then(Value::as_str);
-            let res = readManuscriptDoc(&workspace, &path, startLine, endLine, heading)?;
+            let heading = args.get("heading").and_then(Value::as_str).map(str::to_owned);
+            let res = tokio::task::spawn_blocking(move || {
+                readManuscriptDoc(&workspace, &path, startLine, endLine, heading.as_deref())
+            })
+            .await
+            .map_err(|_| ScienceError::bad("读取文稿后台任务中断"))??;
+            if cancel.is_cancelled() {
+                return Err(ScienceError::cancelled());
+            }
             Ok(serde_json::to_value(res)?)
         }
         "listSuggestions" => {
@@ -1502,16 +1513,25 @@ fn execScienceManuscript(
             let source = args
                 .get("source")
                 .and_then(Value::as_str)
-                .or(defaultSource);
-            let sessionId = args.get("sessionId").and_then(Value::as_str);
-            let res = proposeManuscriptEdit(
-                &workspace,
-                ctx.clientId.as_deref(),
-                &path,
-                edits,
-                source,
-                sessionId,
-            )?;
+                .or(defaultSource)
+                .map(str::to_owned);
+            let sessionId = args.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+            let clientId = ctx.clientId.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                proposeManuscriptEdit(
+                    &workspace,
+                    clientId.as_deref(),
+                    &path,
+                    edits,
+                    source.as_deref(),
+                    sessionId.as_deref(),
+                )
+            })
+            .await
+            .map_err(|_| ScienceError::bad("提交文稿建议后台任务中断"))??;
+            if cancel.is_cancelled() {
+                return Err(ScienceError::cancelled());
+            }
             Ok(serde_json::to_value(res)?)
         }
         "create" => {

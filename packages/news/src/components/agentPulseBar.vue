@@ -21,6 +21,7 @@
 
     <component
       :is="popoverPanel"
+      popperClass="newsDrawerOverlay"
       v-if="extraCount > 0"
       v-model:visible="moreOpen"
       placement="bottom-end"

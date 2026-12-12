@@ -392,11 +392,11 @@
         <div class="toolbarEnd">
           <actionButton v-if="canWrite && workspaceMode === 'local'" variant="secondary" size="medium" @click="importModalVisible = true">
             <icon-file-upload :size="15" aria-hidden="true" />
-            <span>导入 CSV</span>
+            <span>{{ isDesktop ? "导入 CSV / Excel" : "导入 CSV" }}</span>
           </actionButton>
           <actionButton variant="ink" size="medium" @click="exportModalVisible = true">
             <icon-download :size="15" aria-hidden="true" />
-            <span>导出 CSV</span>
+            <span>{{ isDesktop ? "导出数据" : "导出 CSV" }}</span>
           </actionButton>
         </div>
       </div>
@@ -431,7 +431,15 @@
                 </button>
               </td>
               <td v-for="field in activeSurvey.fields" :key="field.id" class="answerCell">
-                {{ formatAnswer(row.answers?.[field.id]) }}
+                <button
+                  v-if="field.type === 'attachment' && extractAttachmentAnswer(row.answers?.[field.id])"
+                  type="button"
+                  class="attachmentPreviewLink"
+                  @click="openAttachmentPreview(extractAttachmentAnswer(row.answers?.[field.id])!)"
+                >
+                  {{ extractAttachmentAnswer(row.answers?.[field.id])!.fileName }}
+                </button>
+                <template v-else>{{ formatAnswer(row.answers?.[field.id]) }}</template>
               </td>
             </tr>
           </tbody>
@@ -507,24 +515,38 @@
     </div>
 
     <!-- 导入 CSV 样本弹窗 -->
-    <collabModal v-model="importModalVisible" title="导入本地 CSV 调研样本" width="560px">
+    <attachmentPreviewModal
+      v-model="attachmentPreviewVisible"
+      :workspaceId="workspaceId"
+      :attachmentId="attachmentPreviewTarget.attachmentId"
+      :fileName="attachmentPreviewTarget.fileName" />
+
+    <collabModal v-model="importModalVisible" :title="isDesktop ? '导入本地 CSV / Excel 调研样本' : '导入本地 CSV 调研样本'" width="560px">
       <div class="csvModalBody">
         <div class="fieldGroup">
-          <label class="fieldLabel">选择 CSV 文件或直接粘贴内容（首行表头匹配题目标题或字段 ID）</label>
-          <input type="file" accept=".csv,text/csv" @change="onImportCsvFile" />
+          <label class="fieldLabel">{{
+            isDesktop
+              ? "选择 CSV / Excel（.xlsx / .xls / .ods）文件或直接粘贴内容（首行表头匹配题目标题或字段 ID）"
+              : "选择 CSV 文件或直接粘贴内容（首行表头匹配题目标题或字段 ID）"
+          }}</label>
+          <input
+            type="file"
+            :accept="isDesktop ? '.csv,.tsv,.xlsx,.xlsm,.xls,.ods,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : '.csv,text/csv'"
+            :disabled="parsingImportFile"
+            @change="onImportCsvFile" />
         </div>
-        <textarea v-model="importCsvText" class="textareaInput" rows="9" placeholder="粘贴 CSV 文本…" />
+        <textarea v-model="importCsvText" class="textareaInput" rows="9" :placeholder="parsingImportFile ? '正在解析工作簿…' : '粘贴 CSV 文本…'" />
         <div class="modalFooterRow">
           <actionButton variant="secondary" size="medium" @click="importModalVisible = false">取消</actionButton>
-          <actionButton variant="ink" size="medium" :loading="importingCsv" :disabled="!importCsvText.trim()" @click="submitImportCsv">
+          <actionButton variant="ink" size="medium" :loading="importingCsv || parsingImportFile" :disabled="!importCsvText.trim() || parsingImportFile" @click="submitImportCsv">
             确认导入样本
           </actionButton>
         </div>
       </div>
     </collabModal>
 
-    <!-- 导出 CSV（三档 IP 隐私模式）弹窗 -->
-    <collabModal v-model="exportModalVisible" title="导出调研样本 CSV" width="460px">
+    <!-- 导出 CSV / Excel（三档 IP 隐私模式）弹窗 -->
+    <collabModal v-model="exportModalVisible" :title="isDesktop ? '导出调研样本（CSV / Excel）' : '导出调研样本 CSV'" width="480px">
       <div class="csvModalBody">
         <p class="exportDesc">请选择导出文件中对受访者来源 IP 的脱敏处理档位：</p>
         <label class="radioCard" :class="{ active: exportIpMode === 'raw' }">
@@ -548,9 +570,16 @@
             <span>彻底移除 IP 与哈希列，适合对外分享数据表</span>
           </div>
         </label>
+        <p v-if="isDesktop" class="exportDesc">Excel（.xlsx）导出包含「原始样本」与带真实汇总公式的「统计概览」双工作表，同样遵守上方 IP 脱敏档位。</p>
         <div class="modalFooterRow">
-          <actionButton variant="secondary" size="medium" @click="exportModalVisible = false">取消</actionButton>
-          <actionButton variant="ink" size="medium" :loading="exportingCsv" @click="submitExportCsv">
+          <actionButton variant="secondary" size="medium" :disabled="exportingCsv || exportingXlsx" @click="exportModalVisible = false">取消</actionButton>
+          <actionButton v-if="isDesktop" variant="secondary" size="medium" :loading="exportingCsv" :disabled="exportingXlsx" @click="submitExportCsv">
+            导出 CSV
+          </actionButton>
+          <actionButton v-if="isDesktop" variant="ink" size="medium" :loading="exportingXlsx" :disabled="exportingCsv" @click="submitExportXlsx">
+            导出 Excel (.xlsx)
+          </actionButton>
+          <actionButton v-else variant="ink" size="medium" :loading="exportingCsv" @click="submitExportCsv">
             导出并保存
           </actionButton>
         </div>
@@ -586,12 +615,16 @@ import {
 import { useHost } from "../host";
 import collabModal from "./collabModal.vue";
 import {
+  attachmentReadUrl,
   createDoc,
   deleteSurvey,
+  exportSurveyAsXlsx,
   exportSurveyCsv,
+  fileToBase64,
   formatWorkspaceError,
   getSurveySummary,
   importSurveyCsv,
+  importSurveyXlsx,
   isCasConflictError,
   listSurveyResponses,
   listSurveys,
@@ -608,6 +641,7 @@ import {
   type WorkspaceSurvey,
 } from "./api";
 import { prepareSurveyCover, surveyCoverDataUrl } from "./surveyCover";
+import attachmentPreviewModal from "./attachmentPreviewModal.vue";
 
 const props = defineProps<{
   workspaceId: string;
@@ -621,7 +655,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ openDoc: [docId: string] }>();
 
-const { ai, confirmDialog, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
+const { ai, confirmDialog, isDesktop, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
 
 const surveys = ref<WorkspaceSurvey[]>([]);
 const selectedSurveyId = ref("");
@@ -634,6 +668,53 @@ const canDelete = computed(() => canWrite.value && (props.workspaceMode !== "onl
 const deletingSurvey = ref(false);
 const processingCover = ref(false);
 const coverInput = ref<HTMLInputElement | null>(null);
+const attachmentPreviewVisible = ref(false);
+const attachmentPreviewTarget = ref({ attachmentId: "", fileName: "" });
+
+function extractAttachmentAnswer(val: unknown): { attachmentId: string; fileName: string } | null {
+  if (!val) return null;
+  if (typeof val === "object" && !Array.isArray(val)) {
+    const rec = val as Record<string, unknown>;
+    const id = typeof rec.attachmentId === "string"
+      ? rec.attachmentId
+      : typeof rec.id === "string"
+        ? rec.id
+        : "";
+    if (!id) return null;
+    const fileName = typeof rec.fileName === "string"
+      ? rec.fileName
+      : typeof rec.name === "string"
+        ? rec.name
+        : id;
+    return { attachmentId: id, fileName };
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.includes("attachmentId=")) {
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        const id = parsed.searchParams.get("attachmentId")?.trim() || "";
+        if (id) return { attachmentId: id, fileName: parsed.searchParams.get("fileName") || id };
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+const previewableAttachmentExtRe =
+  /\.(pdf|docx|docm|dotx|doc|rtf|odt|xlsx|xlsm|xltx|xlsb|xls|ods|csv|tsv|pptx|pptm|ppsx|ppsm|potx|ppt|pps|pot|odp)$/i;
+
+function openAttachmentPreview(target: { attachmentId: string; fileName: string }) {
+  if (isDesktop && previewableAttachmentExtRe.test(target.fileName)) {
+    attachmentPreviewTarget.value = target;
+    attachmentPreviewVisible.value = true;
+    return;
+  }
+  const url = attachmentReadUrl(props.workspaceId, target.attachmentId);
+  window.open(url, "_blank", "noopener,noreferrer");
+}
 
 function onSelectSurvey(cmd: unknown) { if (typeof cmd === "string") selectedSurveyId.value = cmd; }
 function onSelectDraftSpace(cmd: unknown) { if (typeof cmd === "string") draft.spaceId = cmd; }
@@ -718,10 +799,12 @@ const respValidityFilter = ref<"all" | "valid" | "invalid">("all");
 const importModalVisible = ref(false);
 const importCsvText = ref("");
 const importingCsv = ref(false);
+const parsingImportFile = ref(false);
 
 const exportModalVisible = ref(false);
 const exportIpMode = ref<"raw" | "hash" | "none">("hash");
 const exportingCsv = ref(false);
+const exportingXlsx = ref(false);
 
 const selectedModelId = ref("");
 const aiBusy = ref(false);
@@ -1028,9 +1111,86 @@ function formatAnswer(val: unknown): string {
   return String(val);
 }
 
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function rowsToCsvText(rows: string[][]): string {
+  return rows.map(row => row.map(cell => escapeCsvCell(cell ?? "")).join(",")).join("\r\n");
+}
+
+function parseCsvRows(raw: string): string[][] {
+  const text = raw.replace(/^\uFEFF/, "");
+  const out: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r") {
+      if (text[i + 1] === "\n") i++;
+      row.push(field);
+      out.push(row);
+      row = [];
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      out.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    out.push(row);
+  }
+  return out;
+}
+
 async function onImportCsvFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
   if (!file) return;
+  if (isDesktop && /\.(xlsx|xlsm|xltx|xlsb|xls|ods|tsv)$/i.test(file.name)) {
+    if (file.size > 20 * 1024 * 1024) {
+      toast.warning("导入的表格文件不能超过 20 MB");
+      return;
+    }
+    parsingImportFile.value = true;
+    try {
+      const xlsxBase64 = await fileToBase64(file);
+      const parsed = await importSurveyXlsx({ xlsxBase64, fileName: file.name });
+      importCsvText.value = rowsToCsvText([parsed.headers, ...parsed.rows]);
+      toast.success(`已解析工作表「${parsed.sheetName}」（${parsed.totalRows} 条样本），请确认后导入`);
+    } catch (err) {
+      toast.error(formatWorkspaceError(err, "解析表格文件失败"));
+    } finally {
+      parsingImportFile.value = false;
+    }
+    return;
+  }
   importCsvText.value = await file.text();
 }
 
@@ -1048,7 +1208,7 @@ async function submitImportCsv() {
     toast.success(`成功导入 ${res.importedCount} 条样本`);
     await loadResponses();
   } catch (err) {
-    toast.error(formatWorkspaceError(err, "导入 CSV 失败"));
+    toast.error(formatWorkspaceError(err, "导入样本失败"));
   } finally {
     importingCsv.value = false;
   }
@@ -1070,6 +1230,85 @@ async function submitExportCsv() {
     toast.error(formatWorkspaceError(err, "导出 CSV 失败"));
   } finally {
     exportingCsv.value = false;
+  }
+}
+
+async function submitExportXlsx() {
+  if (!activeSurvey.value || exportingXlsx.value) return;
+  exportingXlsx.value = true;
+  try {
+    const survey = activeSurvey.value;
+    const ipMode = exportIpMode.value;
+    const { csv } = await exportSurveyCsv({
+      workspaceId: props.workspaceId,
+      surveyId: survey.id,
+      ipMode,
+    });
+    const parsedRows = parseCsvRows(csv);
+    const headerRow = parsedRows[0] ?? [];
+    const colIdx = new Map<string, number>();
+    headerRow.forEach((name, idx) => colIdx.set(name.trim(), idx));
+
+    const includeIpColumn = ipMode !== "none";
+    const fieldSpecs = survey.fields.map(f => ({
+      id: f.id,
+      label: f.label,
+      fieldType: f.type,
+      options: (f.options ?? []).map(o => o.label),
+    }));
+
+    const outRows: Array<Array<string | number | boolean | null>> = [];
+    for (let r = 1; r < parsedRows.length; r++) {
+      const cells = parsedRows[r]!;
+      if (cells.length === 1 && !cells[0]?.trim()) continue;
+      const cellAt = (name: string) => {
+        const idx = colIdx.get(name);
+        return idx === undefined ? "" : (cells[idx] ?? "");
+      };
+      const id = cellAt("id");
+      const rawTs = Number(cellAt("submittedAt"));
+      const submittedAt = Number.isFinite(rawTs) && rawTs > 0 ? formatTime(rawTs) : cellAt("submittedAt");
+      const isInvalid = cellAt("flaggedInvalid").toLowerCase() === "true";
+      const country = ipMode === "none" ? "" : cellAt("submitterCountry");
+      const statusText = isInvalid ? "无效" : "有效";
+      const regionStatus = country ? `${country} · ${statusText}` : statusText;
+
+      const row: Array<string | number | boolean | null> = [id, submittedAt, regionStatus];
+      if (includeIpColumn) {
+        if (ipMode === "raw") {
+          row.push(cellAt("submitterIp"));
+        } else {
+          const masked = cellAt("submitterIpMasked");
+          const hash = cellAt("submitterIpHash");
+          row.push([masked, hash ? hash.slice(0, 12) : ""].filter(Boolean).join(" / "));
+        }
+      }
+      for (const field of survey.fields) {
+        const rawVal = cellAt(field.id);
+        if ((field.type === "number" || field.type === "rating") && rawVal.trim() !== "") {
+          const num = Number(rawVal);
+          row.push(Number.isFinite(num) ? num : rawVal);
+        } else {
+          row.push(rawVal || null);
+        }
+      }
+      outRows.push(row);
+    }
+
+    const blob = await exportSurveyAsXlsx({
+      title: survey.title,
+      includeIpColumn,
+      fields: fieldSpecs,
+      rows: outRows,
+    });
+    const safeName = (survey.title || "survey").replace(/[\\/:*?"<>|]+/g, "_");
+    await saveFile(blob, `${safeName}.xlsx`);
+    exportModalVisible.value = false;
+    toast.success("Excel 调研工作簿导出完成（含原始样本与公式统计概览）");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出 Excel 失败"));
+  } finally {
+    exportingXlsx.value = false;
   }
 }
 
@@ -1961,6 +2200,20 @@ onBeforeUnmount(() => {
 
     strong { font-size: var(--uiFontBodySm); color: var(--uiTextPrimary); }
     span { font-size: var(--uiFontCaption); color: var(--uiTextTertiary); }
+  }
+}
+
+.attachmentPreviewLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--uiBrandText);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.85;
   }
 }
 

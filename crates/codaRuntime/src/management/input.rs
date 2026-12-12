@@ -1,5 +1,10 @@
 use super::{TurnError, Value, WorkAction};
 
+pub(super) enum GoalWrite {
+    Cancel { goalId: String, revision: u64 },
+    Resolve(crate::history::RecoveryDecision),
+}
+
 pub(super) struct Input {
     pub directory: String,
     pub file: Option<String>,
@@ -9,9 +14,7 @@ pub(super) struct Input {
     pub entryId: Option<String>,
     pub ids: Option<Vec<String>>,
     pub reply: Option<String>,
-    pub goalId: Option<String>,
-    pub revision: Option<u64>,
-    pub goalAction: Option<String>,
+    pub goalWrite: Option<GoalWrite>,
     pub id: Option<String>,
 }
 fn invalid() -> TurnError {
@@ -29,7 +32,7 @@ impl Input {
             action,
             WorkAction::Get
                 | WorkAction::GoalGet
-                | WorkAction::GoalCancel
+                | WorkAction::GoalWrite
                 | WorkAction::Rename
                 | WorkAction::Archive
                 | WorkAction::Message
@@ -63,9 +66,7 @@ impl Input {
             entryId: None,
             ids: None,
             reply: None,
-            goalId: None,
-            revision: None,
-            goalAction: None,
+            goalWrite: None,
             id: None,
         };
         match action {
@@ -75,7 +76,21 @@ impl Input {
                     .map(|s| text(s, 1024).map(str::to_owned))
                     .transpose()?
             }
-            WorkAction::GoalCancel => {
+            WorkAction::GoalWrite if v["action"] == "resolve" => {
+                if v.as_object().ok_or_else(invalid)?.keys().any(|key| {
+                    !matches!(key.as_str(), "directory" | "sessionFile" | "action" | "decision")
+                }) {
+                    return Err(invalid());
+                }
+                let decision = &v["decision"];
+                for key in ["sessionId", "intentId", "callId", "revision"] {
+                    text(&decision[key], 1024)?;
+                }
+                request.goalWrite = Some(GoalWrite::Resolve(
+                    serde_json::from_value(decision.clone()).map_err(|_| invalid())?,
+                ));
+            }
+            WorkAction::GoalWrite => {
                 let obj = v.as_object().ok_or_else(invalid)?;
                 for (key, value) in obj {
                     if !matches!(
@@ -86,11 +101,9 @@ impl Input {
                         return Err(invalid());
                     }
                 }
-                let goalAction = obj
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .filter(|s| *s == "cancel")
-                    .ok_or_else(invalid)?;
+                if v["action"] != "cancel" {
+                    return Err(invalid());
+                }
                 let rawGoalId = obj
                     .get("goalId")
                     .and_then(Value::as_str)
@@ -106,9 +119,10 @@ impl Input {
                     .and_then(Value::as_u64)
                     .filter(|&n| n >= 1)
                     .ok_or_else(invalid)?;
-                request.goalId = Some(goalId.to_owned());
-                request.revision = Some(revision);
-                request.goalAction = Some(goalAction.to_owned());
+                request.goalWrite = Some(GoalWrite::Cancel {
+                    goalId: goalId.to_owned(),
+                    revision,
+                });
             }
             WorkAction::Rename => {
                 let name = v["name"]

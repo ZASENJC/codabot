@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const defaultCloudBaseUrl: &str = "https://news.codabot.app";
 const cloudSyncDebounceMs: i64 = 15_000;
+const maxFeedSyncPages: usize = 3;
 
 pub fn resolveCloudBaseUrl(settingsOverride: Option<&str>) -> String {
     if let Ok(envUrl) = std::env::var("CODA_NEWS_CLOUD_URL") {
@@ -45,6 +46,8 @@ struct CloudEditionResponse {
 #[serde(rename_all = "camelCase")]
 struct CloudFeedResponse {
     items: Vec<NewsItem>,
+    #[serde(default)]
+    nextCursor: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -161,7 +164,7 @@ pub async fn syncCloud(
     match outbound
         .fetchCloud(
             cloudBaseUrl,
-            "/v1/feed?limit=60",
+            "/v1/feed?limit=100",
             FetchHeaders {
                 accept: Some("application/json"),
                 ifNoneMatch: feedEtag.as_deref(),
@@ -174,8 +177,62 @@ pub async fn syncCloud(
         Ok(FetchOutcome::Ok { bytes, etag, .. }) => {
             anyReachable = true;
             if let Ok(parsed) = serde_json::from_slice::<CloudFeedResponse>(&bytes) {
-                feedItems = Some(parsed.items);
-                metaPatch.feedEtag = etag;
+                let mut collected = parsed.items;
+                let mut nextCursor = parsed.nextCursor;
+                let mut page = 1usize;
+                let mut paginationComplete = true;
+                while let Some(cursor) = nextCursor.take().filter(|c| !c.trim().is_empty()) {
+                    if page >= maxFeedSyncPages {
+                        break;
+                    }
+                    page += 1;
+                    let encodedCursor: String = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("limit", "100")
+                        .append_pair("cursor", cursor.trim())
+                        .finish();
+                    let nextPath = format!("/v1/feed?{encodedCursor}");
+                    match outbound
+                        .fetchCloud(
+                            cloudBaseUrl,
+                            &nextPath,
+                            FetchHeaders {
+                                accept: Some("application/json"),
+                                ifNoneMatch: None,
+                                ifModifiedSince: None,
+                            },
+                            cancel,
+                        )
+                        .await
+                    {
+                        Ok(FetchOutcome::Ok { bytes: nextBytes, .. }) => {
+                            if let Ok(nextParsed) = serde_json::from_slice::<CloudFeedResponse>(&nextBytes) {
+                                collected.extend(nextParsed.items);
+                                nextCursor = nextParsed.nextCursor;
+                            } else {
+                                paginationComplete = false;
+                                report.warnings.push(NewsRefreshError {
+                                    sourceId: "cloud:feed".to_owned(),
+                                    message: format!("分页 {page} 响应解析失败"),
+                                });
+                                break;
+                            }
+                        }
+                        Ok(FetchOutcome::NotModified) => {}
+                        Err(err) if err.status == 499 => return Err(err),
+                        Err(err) => {
+                            paginationComplete = false;
+                            report.warnings.push(NewsRefreshError {
+                                sourceId: "cloud:feed".to_owned(),
+                                message: err.message,
+                            });
+                            break;
+                        }
+                    }
+                }
+                feedItems = Some(collected);
+                if paginationComplete {
+                    metaPatch.feedEtag = etag;
+                }
             } else if let Ok(list) = serde_json::from_slice::<Vec<NewsItem>>(&bytes) {
                 feedItems = Some(list);
                 metaPatch.feedEtag = etag;

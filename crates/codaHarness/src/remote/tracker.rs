@@ -116,6 +116,29 @@ fn observeNow(term: &Terminal) -> (bool, u64, Option<Duration>, bool, Option<Str
     (recognized, screen.frameSeq, graceLeft, hasBox, screenTitle)
 }
 
+pub(crate) fn codexScreenId(term: &Terminal) -> Option<String> {
+    if term.agentView().adapter != Adapter::Codex || term.inTmuxScrollback() {
+        return None;
+    }
+    super::liveRegion::codexSessionId(&term.screenNow().contents)
+}
+
+/// 手动启动的 CLI 不一定配置状态栏。只能按当前交互进程持有的记录确认线程。
+pub(crate) async fn codexProcessThread(hub: &RemoteHub, term: &Terminal) -> Option<String> {
+    let snap = procTree::snapshot(hub, term).await.ok()?;
+    let (Adapter::Codex, proc) = snap.findAgent()? else { return None };
+    let tr = transcript::codexOfPid(hub, term.hostId(), proc.pid).await?;
+    transcript::codexSessionIdOf(&tr.path).map(str::to_owned)
+}
+
+// 新线程还没写出首条消息时也要立即停读旧文件。调用方持有 locateLock。
+fn bindCodex(hub: &RemoteHub, term: &Terminal, sid: &str) {
+    if term.agentSession().as_deref() != Some(sid) {
+        term.ctx().setTranscript(None);
+        hub.ccFollowTranscript(term, sid);
+    }
+}
+
 /// 将 Claude Code 输入框顶分隔线上观察到的会话名同步到终端标签；仅在确实看到输入框时更新，避免 `/usage` 等全屏浮层误判为标题消失。
 fn applyScreenTitle(hub: &Arc<RemoteHub>, term: &Arc<Terminal>, hasBox: bool, screenTitle: Option<&str>) {
     if term.agentView().adapter != Adapter::ClaudeCode || !hasBox {
@@ -162,6 +185,12 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
     let now = term.agentView().state;
     let adapter = term.agentView().adapter;
     applyScreenTitle(hub, term, hasBox, screenTitle.as_deref());
+    if adapter == Adapter::Codex && hasBox
+        && let Ok(_guard) = term.ctx().locateLock.try_lock()
+        && let Some(id) = codexScreenId(term)
+    {
+        bindCodex(hub, term, &id);
+    }
     if before != now && adapter != Adapter::Generic {
         if matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
             // 一轮结束或停下等人（含刚接入时第一次认出）：刷新会话记录中的工作目录与会话标题
@@ -296,13 +325,16 @@ fn switchTo(term: &Terminal, adapter: Adapter, manual: bool) {
 /// 终端当前适配器的会话记录；尚未定位时按需单飞定位（带节流），没有会话记录的适配器返回 `None`。
 pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<TranscriptRef> {
     let ctx = term.ctx();
-    if let Some(found) = ctx.transcript() {
+    let adapter = term.agentView().adapter;
+    if adapter != Adapter::Codex && let Some(found) = ctx.transcript() {
         return Some(found);
     }
-    let adapter = term.agentView().adapter;
     Format::of(adapter)?;
     // 单飞合并：同时到达的 `conversationPage` 与 `transcriptTail` 共享同一次定位结果，避免后者撞节流误报 `404`
     let _guard = ctx.locateLock.lock().await;
+    if adapter == Adapter::Codex && let Some(id) = codexScreenId(term) {
+        bindCodex(hub, term, &id);
+    }
     if let Some(found) = ctx.transcript() {
         return Some(found);
     }
@@ -310,6 +342,13 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
         return None;
     }
     let found = locate(hub, term, adapter).await?;
+    if term.agentView().adapter != adapter { return None; }
+    if adapter == Adapter::Codex && let Some(id) = codexScreenId(term)
+        && transcript::codexSessionIdOf(&found.path) != Some(id.as_str())
+    {
+        bindCodex(hub, term, &id);
+        return None;
+    }
     adoptTranscript(hub, term, Some(found.clone()));
     Some(found)
 }
@@ -317,7 +356,7 @@ pub(crate) async fn transcriptFor(hub: &RemoteHub, term: &Terminal) -> Option<Tr
 /// 换上定位到的会话记录；会话换了时先由中栏会话索引拆分（[`RemoteHub::ccFollowTranscript`]）。
 pub(crate) fn adoptTranscript(hub: &RemoteHub, term: &Terminal, found: Option<TranscriptRef>) {
     if let Some(tr) = &found
-        && matches!(tr.format, Format::Claude | Format::Agy)
+        && matches!(tr.format, Format::Claude | Format::Agy | Format::Codex)
     {
         hub.ccFollowTranscript(term, &sessionIdOf(&tr.path));
     }
@@ -349,6 +388,10 @@ async fn locateById(hub: &RemoteHub, term: &Terminal, adapter: Adapter, sid: &st
             let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
             transcript::locateClaudeBySessionHint(hub, term.hostId(), sid, cwd).await
         }
+        Adapter::Codex => {
+            let view = term.view();
+            transcript::locateCodexBySession(hub,term.hostId(),sid,view.workDir.as_deref().or(view.cwd.as_deref())).await
+        }
         Adapter::Agy => transcript::locateAgyBySessionId(hub, term.hostId(), sid).await,
         _ => None,
     }
@@ -357,9 +400,17 @@ async fn locateById(hub: &RemoteHub, term: &Terminal, adapter: Adapter, sid: &st
 async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<TranscriptRef> {
     let hostId = term.hostId();
     // 已知的会话：终端最近采纳过的优先，其次是启动或接回时的 id（后者不随 `/clear`、`/new`、`/resume` 更新）
-    let hint = term.agentSession().or_else(|| term.ctx().sessionId.clone()).filter(|_| matches!(adapter, Adapter::ClaudeCode | Adapter::Agy));
+    let hint = term.agentSession().or_else(|| term.ctx().sessionId.clone()).filter(|_| matches!(adapter, Adapter::ClaudeCode | Adapter::Agy | Adapter::Codex));
+    if let Some(sid) = codexScreenId(term) {
+        return locateById(hub,term,adapter,&sid).await;
+    }
     let snap = procTree::snapshot(hub, term).await.ok();
     let agent = snap.as_ref().and_then(|s| s.findAgent()).filter(|(found, _)| *found == adapter).map(|(_, proc)| proc);
+    if adapter == Adapter::Codex && let Some(proc) = agent
+        && let Some(found) = transcript::codexOfPid(hub, hostId, proc.pid).await
+    {
+        return Some(found);
+    }
     if let Some(sid) = hint.as_deref() {
         // 老会话文件在换会话后仍在：进程已登记当前会话就只认登记的（新文件尚未落盘就先不定位，§13），
         // 读不到登记（旧版 CLI、一时读失败）才按已知会话找
@@ -372,11 +423,12 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
                         return found;
                     }
                 }
-                _ => {
+                Adapter::Agy => {
                     if let Some(current) = transcript::agySessionOfPid(hub, hostId, proc.pid).await {
                         return locateById(hub, term, adapter, &current).await;
                     }
                 }
+                _ => {}
             }
         }
         if let Some(found) = locateById(hub, term, adapter, sid).await {
@@ -397,10 +449,8 @@ async fn locate(hub: &RemoteHub, term: &Terminal, adapter: Adapter) -> Option<Tr
     };
     match adapter {
         Adapter::ClaudeCode => transcript::locateClaudeByProcess(hub, hostId, &hint).await,
-        Adapter::Codex => {
-            let cwd = procTree::processCwd(hub, hostId, proc.pid).await?;
-            transcript::locateCodex(hub, hostId, &cwd, startedAt, &excludePaths).await
-        }
+        // 共享目录内的其他终端可能同时落盘，禁止按目录和时间猜测 Codex 线程。
+        Adapter::Codex => None,
         Adapter::Agy => transcript::locateAgy(hub, hostId, &hint).await,
         Adapter::Generic => None,
     }

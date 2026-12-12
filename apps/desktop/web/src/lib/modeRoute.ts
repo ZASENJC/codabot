@@ -220,14 +220,13 @@ export async function leaveWork() {
   if (inWindow("work")) return recallWindow("work");
   // 首次导航前（设置刚加载）不导航，由路由守卫直接进入目标页面。
   if (router.currentRoute.value.path === "/") return true;
+  // 收起分区会先切换活动页面，放弃协作文档的确认必须在此之前完成。
+  const hasCollab = isCollabPath(router.currentRoute.value.path) || isCollabPath(keptWorkPageRoute.value?.path ?? "");
+  if (hasCollab && collabLeaveGuard && !(await collabLeaveGuard())) return false;
   if (!await closePane("work")) return false;
   if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return false;
-  // 协作空间在前台或留在后台都要先确认未保存的文档。
   const onCollab = isCollabPath(router.currentRoute.value.path);
-  if (onCollab || isCollabPath(keptWorkPageRoute.value?.path ?? "")) {
-    if (collabLeaveGuard && !(await collabLeaveGuard())) return false;
-    if (onCollab && appProduct === "work" && isNavigationFailure(await router.push("/work"))) return false;
-  }
+  if (onCollab && appProduct === "work" && isNavigationFailure(await router.push("/work"))) return false;
   if (appProduct === "work") return router.currentRoute.value.path !== "/workbench" && !isCollabPath(router.currentRoute.value.path);
   if (!onCoda.value && !onHarness.value && isNavigationFailure(await router.push("/coda"))) return false;
   // 留在后台的首页与协作空间随之卸下；画布工作台在下面另行保存并释放。
@@ -241,31 +240,25 @@ export async function leaveWork() {
   return true;
 }
 
-let harnessLeaveGuard: (() => Promise<boolean>) | null = null;
-export function registerHarnessLeaveGuard(guard: (() => Promise<boolean>) | null) {
+type HarnessUpdate = { id: string; commit: boolean };
+type HarnessLeaveGuard = (update?: HarnessUpdate, signal?: AbortSignal) => Promise<boolean>;
+let harnessLeaveGuard: HarnessLeaveGuard | null = null;
+export function registerHarnessLeaveGuard(guard: HarnessLeaveGuard | null) {
   harnessLeaveGuard = guard;
 }
 
-// 关闭 Harness 前离开 /harness 回到 Coda（不再留在后台，由页面离开守卫确认未保存修改与暂停进行中的对话）；页面留在后台或独立 App 重启前直接经同一守卫确认。
-// 主人取消时保留页面记忆并返回 false。
-export async function leaveHarness() {
+// 在更改分屏布局前确认。导航期间保留路由，让页面的路由守卫跳过重复确认；成功后才卸载。
+export async function leaveHarness(update?: HarnessUpdate, signal?: AbortSignal) {
   if (inWindow("harness")) return recallWindow("harness");
-  if (appProduct === "harness") {
-    return harnessLeaveGuard ? await harnessLeaveGuard() : true;
-  }
+  if (appProduct === "harness") return harnessLeaveGuard ? await harnessLeaveGuard(update, signal) : false;
+  if (keptHarnessRoute.value && (!harnessLeaveGuard || !(await harnessLeaveGuard(update, signal)))) return false;
+  if (update && !update.commit) return true;
   if (router.currentRoute.value.path === "/") {
     harnessRoute.value = undefined;
     return true;
   }
   if (!await closePane("harness")) return false;
-  const saved = harnessRoute.value;
-  if (onHarness.value) {
-    harnessRoute.value = undefined;
-    if (!isNavigationFailure(await router.push("/coda"))) return true;
-    harnessRoute.value = saved;
-    return false;
-  }
-  if (saved && harnessLeaveGuard && !(await harnessLeaveGuard())) return false;
+  if (onHarness.value && isNavigationFailure(await router.push("/coda"))) return false;
   harnessRoute.value = undefined;
   return true;
 }

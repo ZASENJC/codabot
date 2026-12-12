@@ -485,7 +485,62 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
     extractDetailed(adapter, contents, cols).view
 }
 
+/// Codex 的输入框上方是最后一个 `•` 正文或工具块，以及包含 Esc 提示的活动行。
+/// 只在自己的提示符与活动行同时可辨认时展示，避免把旧输出或授权菜单认作新回复。
+fn codexLive(contents: &str, cols: u16) -> ExtractOutcome {
+    let rows: Vec<_> = contents.lines().collect();
+    let Some(span) = promptBox(Adapter::Codex, &rows) else {
+        return ExtractOutcome::default();
+    };
+    let region = &rows[..span.top];
+    let Some(busy) = region
+        .iter()
+        .rposition(|line| line.to_ascii_lowercase().contains("esc to interrupt"))
+    else {
+        return ExtractOutcome::default();
+    };
+    let status = region[busy].trim().trim_start_matches(['•', '◦', '⠋']).trim();
+    let verb = status.split('(').next().unwrap_or_default().trim();
+    let mut live = LiveView {
+        spinner: Some(LiveSpinner {
+            verb: if verb.is_empty() {
+                "Working".to_owned()
+            } else {
+                verb.chars().take(100).collect()
+            },
+            detail: status.split_once('(').map(|(_, tail)| tail.trim_end_matches(')').to_owned()),
+        }),
+        ..LiveView::default()
+    };
+    let task = region[..busy].iter().rposition(|l| l.trim_start().starts_with('›'));
+    let lines = &region[task.map_or(0, |i| i + 1)..busy];
+    if let Some(index) = lines.iter().rposition(|l| l.starts_with("• ")) {
+        let title = lines[index].trim_start_matches("• ").trim();
+        let rest = &lines[index + 1..];
+        if rest.iter().any(|line| line.trim_start().starts_with('└'))
+            || title.starts_with("Running ")
+            || title.starts_with("Ran ")
+            || title.starts_with("Explored")
+        {
+            live.tool = Some(LiveTool {
+                title: title.to_owned(),
+                lines: rest.iter().filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned()).collect(),
+            });
+        } else if !title.is_empty() {
+            let mut body = vec![title];
+            body.extend(rest.iter().map(|s| s.strip_prefix("  ").unwrap_or(s)));
+            live.text = Some(unwrap(&body, cols as usize));
+        }
+    }
+    ExtractOutcome {
+        view: Some(live),
+        turnKey: task.map(|i| hashStr(region[i])),
+        ..ExtractOutcome::default()
+    }
+}
+
 fn extractDetailed(adapter: Adapter, contents: &str, cols: u16) -> ExtractOutcome {
+    if adapter == Adapter::Codex { return codexLive(contents, cols); }
     if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
         return ExtractOutcome::default();
     }
@@ -756,8 +811,39 @@ pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static st
     }
 }
 
+/// 只认真实输入框下方状态栏的首项，不能从对话正文里提取 UUID。
+pub(crate) fn codexSessionId(contents: &str) -> Option<String> {
+    let rows: Vec<_> = contents.lines().collect();
+    let span = promptBox(Adapter::Codex, &rows)?;
+    let first = rows[span.footerTop + 1..].iter().find(|row| !row.trim().is_empty())?;
+    let id = first.split('·').next()?.trim();
+    if id.len() != 36 { return None; }
+    uuid::Uuid::parse_str(id).ok().map(|uuid| uuid.to_string())
+}
+
 /// `agy` 终端页脚右侧的模型名与思考强度（如 `auto · Gemini 4 Neon · high · 2 subagent(s)` → `(Some("Gemini 4 Neon"), Some("high"))`）。
 pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<String>, Option<String>) {
+    if adapter == Adapter::Codex {
+        let rows: Vec<_> = contents.lines().collect();
+        if let Some(span) = promptBox(adapter, &rows) {
+            for row in rows[span.footerTop + 1..].iter().take(3) {
+                let mut parts = row.split('·').map(str::trim);
+                let Some(mut prefix) = parts.next() else { continue };
+                if uuid::Uuid::parse_str(prefix).is_ok() {
+                    let Some(model) = parts.next() else { continue };
+                    prefix = model;
+                }
+                let mut fields = prefix.split_whitespace();
+                let Some(model) = fields.next() else { continue };
+                let effort = fields
+                    .next()
+                    .filter(|e| matches!(*e, "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "none"));
+                if model.to_ascii_lowercase().starts_with("gpt-") || model.contains("codex") || effort.is_some() {
+                    return (Some(model.to_owned()), effort.map(str::to_owned));
+                }
+            }
+        }
+    }
     if adapter != Adapter::Agy {
         return (None, None);
     }
@@ -765,7 +851,9 @@ pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<Str
     if promptBox(adapter, &rows).is_none() {
         return (None, None);
     }
-    let Some((_, parts)) = agyFooterSegments(&rows) else { return (None, None) };
+    let Some((_, parts)) = agyFooterSegments(&rows) else {
+        return (None, None);
+    };
     let rest = match parts.first().and_then(|t| agyModeToken(t)) {
         Some(_) => &parts[1..],
         None => &parts[..],
