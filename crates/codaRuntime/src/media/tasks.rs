@@ -27,6 +27,7 @@ use super::{
     },
     videoChannels::{CompatVideoRequest, VideoInputKind, VideoMediaInput},
 };
+use crate::turnError::TurnError;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot, GatewayModelsResult},
     offlineProviders::{OfflineModelType, OfflineProviderProtocol, OfflineProviderStore},
@@ -58,7 +59,7 @@ pub trait BackgroundActivityHost: Send + Sync {
     fn acquire(
         &self,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), crate::turn::TurnError>> + Send + '_>,
+        Box<dyn std::future::Future<Output = Result<(), TurnError>> + Send + '_>,
     >;
     fn changed(&self);
 }
@@ -88,9 +89,9 @@ impl BackgroundActivity {
 
     pub async fn enter(
         self: &Arc<Self>,
-    ) -> Result<BackgroundActivityGuard, crate::turn::TurnError> {
+    ) -> Result<BackgroundActivityGuard, TurnError> {
         let host = self.host.read().as_ref()
-            .map(|host| host.upgrade().ok_or_else(crate::turn::shutdown::Shutdown::error))
+            .map(|host| host.upgrade().ok_or_else(TurnError::stopping))
             .transpose()?;
         let tracked = host.is_some();
         let guard = BackgroundActivityGuard {

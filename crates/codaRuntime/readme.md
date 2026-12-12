@@ -54,6 +54,10 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 `desktop::memory::{tickIfDue, runConsolidation, runTargetConsolidation}` 负责周期、目标枚举和模型选择。`memory::consolidate` 在锁内读取快照，释放锁后才为非空目标请求模型，提交前复核版本和租约。旧的调度调用点需从 `memory` 改为 `desktop::memory`。
 
+## 媒体动作
+
+媒体实例只接收已解析的音乐操作。`routes/music/service.rs` 在宿主装配时注入当前账号与工具配置，复用工程绑定、上传和作品目录操作。插件入口仍从 `ServiceContext` 取得已授权工作区。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

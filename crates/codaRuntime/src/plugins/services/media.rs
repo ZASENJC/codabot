@@ -10,6 +10,7 @@ use super::{
     schema::{Shape, int, optional, parse, required, text},
 };
 use crate::media::{
+    NativeMediaTasks,
     musicCatalog::validateMusicDraft,
     validation::{buildCustomMediaModelEntry, validateMediaGenerationRequest},
 };
@@ -32,6 +33,21 @@ pub trait MediaTasks: Send + Sync {
         action: &'a str,
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<Value, HostFailure>>;
+}
+
+impl MediaTasks for NativeMediaTasks {
+    fn call<'a>(
+        &'a self,
+        context: &'a ServiceContext,
+        action: &'a str,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
+        Box::pin(async move {
+            let directory = context.workspaceId.as_deref()
+                .ok_or_else(|| forbidden("当前宿主回合未开放媒体服务"))?;
+            self.execute(directory.into(), context.restricted, context.isOwner, action, args).await
+        })
+    }
 }
 
 const sites: &[&str] = &["coda", "siteA", "siteB"];

@@ -6,21 +6,8 @@ use super::{
     tasks::{MediaTaskEngine, readProjectManifestAllowOffline},
     validation::validateMediaGenerationRequest,
 };
-use crate::{
-    plugins::MediaTasks,
-    routes::{
-        Fail,
-        music::{
-            manifest::{ProjectOrigin, accountFail, readProject},
-            upload::{createInDirectory, removeInDirectory, statusInDirectory},
-            works,
-        },
-    },
-    settings::SettingsStore,
-};
 use coda_contracts::{HostFailure, HostId};
-use coda_core::{desktopAccount::WorkbenchCloudAction, oidc::Tenant};
-use coda_host::{BoxFuture, ServiceContext};
+use coda_core::oidc::Tenant;
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -28,18 +15,49 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// 仅允许已解析的音乐业务操作。调用方不能提交任意云端动作或自行指定工程 ID。
+pub(crate) enum MusicRequest {
+    ConnectionStatus,
+    Works,
+    UploadCreate {
+        requestId: String,
+        path: String,
+        op: Option<String>,
+    },
+    UploadStatus(String),
+    UploadRemove(String),
+    BilibiliResolve(String),
+    BilibiliExtract {
+        requestId: String,
+        id: String,
+        page: i64,
+    },
+}
+
+#[async_trait::async_trait]
+pub(crate) trait MusicService: Send + Sync {
+    async fn run(
+        &self,
+        workspace: PathBuf,
+        siteId: Option<Tenant>,
+        request: MusicRequest,
+    ) -> Result<Value, HostFailure>;
+}
+
 pub struct NativeMediaTasks {
     engine: Arc<MediaTaskEngine>,
-    /// 数据根与设置存储，用于在音乐来源上传时惰性解析本机 FFmpeg 程序（上传预处理）。
-    ffmpeg: Option<(PathBuf, Arc<SettingsStore>)>,
+    music: Box<dyn MusicService>,
 }
 
 impl NativeMediaTasks {
-    pub fn new(
+    pub(crate) fn bind(
         engine: Arc<MediaTaskEngine>,
-        ffmpeg: Option<(PathBuf, Arc<SettingsStore>)>,
+        music: impl MusicService + 'static,
     ) -> Arc<Self> {
-        Arc::new(Self { engine, ffmpeg })
+        Arc::new(Self {
+            engine,
+            music: Box::new(music),
+        })
     }
 
     /// 供原生媒体工具（`registry/media.rs`）直调，支持取消信号透传并复用同一 `MediaTaskEngine`。
@@ -78,12 +96,13 @@ impl NativeMediaTasks {
         match action {
             "listModels" => {
                 let dirClone = workspace.clone();
-                let project = tokio::task::spawn_blocking(move || {
-                    readProjectManifestAllowOffline(&dirClone)
-                })
-                .await
-                .map_err(|_| hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试"))?
-                .map_err(|e| mapMediaError(e, None))?;
+                let project =
+                    tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirClone))
+                        .await
+                        .map_err(|_| {
+                            hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+                        })?
+                        .map_err(|e| mapMediaError(e, None))?;
                 let models = self
                     .engine
                     .listMediaModels(Some(&project), None, allowCustom, false)
@@ -92,36 +111,28 @@ impl NativeMediaTasks {
             }
             "musicConnectionStatus" => {
                 let requested = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
-                let _ = readProject(&workspace, requested, self.engine.account())
-                    .await
-                    .map_err(mapRouteFail)?;
-                return Ok(json!({ "configured": false, "connected": false }));
+                return self
+                    .music
+                    .run(workspace, requested, MusicRequest::ConnectionStatus)
+                    .await;
             }
             _ => {}
         }
-        let context = ServiceContext {
-            instanceId: "nativeMedia".into(),
-            pluginId: "mediaGeneration".into(),
-            callId: uuid::Uuid::new_v4().to_string(),
-            workspaceId: Some(directory.to_owned()),
-            codaId: None,
-            isOwner,
-            restricted,
-            accountScope: None,
-        };
-        self.execute(&context, action, args).await
+        self.execute(workspace, restricted, isOwner, action, args)
+            .await
     }
 }
 
 fn hostFail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
     HostFailure {
         status,
-        code: HostId::try_from(code).unwrap_or_else(|_| HostId::try_from("UPSTREAM_ERROR").unwrap()),
+        code: HostId::try_from(code)
+            .unwrap_or_else(|_| HostId::try_from("UPSTREAM_ERROR").unwrap()),
         message: message.into(),
     }
 }
 
-fn byStatus(status: i64, message: impl Into<String>) -> HostFailure {
+pub(crate) fn byStatus(status: i64, message: impl Into<String>) -> HostFailure {
     let code = match status {
         400 => "INVALID_INPUT",
         401 => "UNAUTHORIZED",
@@ -146,11 +157,6 @@ fn mapMediaError(err: MediaFailure, reqId: Option<&str>) -> HostFailure {
     byStatus(i64::from(err.status), err.clientMessage())
 }
 
-fn mapRouteFail(fail: Fail) -> HostFailure {
-    let te = fail.turnError();
-    byStatus(i64::from(te.status.as_u16()), te.message.clone())
-}
-
 fn parseTenantOpt(raw: Option<&str>) -> Result<Option<Tenant>, HostFailure> {
     match raw {
         None => Ok(None),
@@ -162,18 +168,16 @@ fn parseTenantOpt(raw: Option<&str>) -> Result<Option<Tenant>, HostFailure> {
 }
 
 impl NativeMediaTasks {
-    async fn execute(
+    pub(crate) async fn execute(
         &self,
-        context: &ServiceContext,
+        workspace: PathBuf,
+        restricted: bool,
+        isOwner: bool,
         action: &str,
         mut args: Map<String, Value>,
     ) -> Result<Value, HostFailure> {
-        let Some(workspaceStr) = context.workspaceId.as_deref() else {
-            return Err(hostFail(403, "FORBIDDEN", "当前宿主回合未开放媒体服务"));
-        };
-        let workspace = PathBuf::from(workspaceStr);
-        // 受限会话（配对或接力非本机主人）不允许使用离线自定义供应商模型。
-        let allowCustom = !context.restricted && context.isOwner;
+        // 配对或接力非本机主人不允许使用离线自定义供应商模型。
+        let allowCustom = !restricted && isOwner;
         // 借助 CancellationToken 桥接异步 future drop 取消：外层超时或撤销 drop future 时自动取消任务。
         let cancel = CancellationToken::new();
         let _dropCancel = cancel.clone().drop_guard();
@@ -186,10 +190,13 @@ impl NativeMediaTasks {
                     .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
                     .to_owned();
                 let dirClone = workspace.clone();
-                let _ = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirClone))
-                    .await
-                    .map_err(|_| hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试"))?
-                    .map_err(|e| mapMediaError(e, None))?;
+                let _ =
+                    tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirClone))
+                        .await
+                        .map_err(|_| {
+                            hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+                        })?
+                        .map_err(|e| mapMediaError(e, None))?;
                 let statuses = self
                     .engine
                     .statusMedia(&workspace, std::slice::from_ref(&requestId), allowCustom)
@@ -235,12 +242,13 @@ impl NativeMediaTasks {
                     .cloned()
                     .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少音乐输入参数"))?;
                 let dirClone = workspace.clone();
-                let project = tokio::task::spawn_blocking(move || {
-                    readProjectManifestAllowOffline(&dirClone)
-                })
-                .await
-                .map_err(|_| hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试"))?
-                .map_err(|e| mapMediaError(e, None))?;
+                let project =
+                    tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirClone))
+                        .await
+                        .map_err(|_| {
+                            hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试")
+                        })?
+                        .map_err(|e| mapMediaError(e, None))?;
                 let models = self
                     .engine
                     .listMediaModels(Some(&project), None, allowCustom, false)
@@ -295,152 +303,70 @@ impl NativeMediaTasks {
                     .map_err(|e| mapMediaError(e, None))?;
                 Ok(json!({ "taskId": requestId }))
             }
-            "musicWorks" => {
-                let (manifest, effectiveSite) =
-                    readProject(&workspace, None, self.engine.account())
-                        .await
-                        .map_err(mapRouteFail)?;
-                if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-                    return Err(hostFail(409, "CONFLICT", "工程尚未绑定，请先联网准备工程"));
-                }
-                let account = self.engine.account().ok_or_else(|| {
-                    hostFail(500, "UPSTREAM_ERROR", "客户端 SSO 服务地址不能为空")
-                })?;
-                let _ = account.me().await.map_err(|e| mapRouteFail(accountFail(e)))?;
-                let projectId = manifest.projectId;
-                let dirClone = workspace.clone();
-                tokio::task::spawn_blocking(move || {
-                    works::list(&dirClone, &projectId, effectiveSite)
-                })
-                .await
-                .map_err(|_| hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试"))?
-                .map_err(mapRouteFail)
+            _ => {
+                let (site, request) = musicRequest(action, &args)?;
+                self.music.run(workspace, site, request).await
             }
-            "musicUploadCreate" => {
-                let requestId = args
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
-                    .to_owned();
-                let sourcePath = args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 path"))?
-                    .to_owned();
-                let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
-                // 可选操作类型，供分轨提取类非二次创作操作豁免上传预处理（对照 HTTP 路由）。
-                let op = args
-                    .get("op")
-                    .and_then(Value::as_str)
-                    .filter(|s| s.len() <= 64)
-                    .map(str::to_owned);
-                createInDirectory(
-                    workspace,
-                    requestId,
-                    sourcePath,
-                    siteId,
-                    self.engine.account(),
-                    self.ffmpeg.clone(),
-                    op,
-                )
-                .await
-                .map_err(mapRouteFail)
-            }
-            "musicUploadContent" | "musicUploadStatus" => {
-                let requestId = args
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
-                    .to_owned();
-                let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
-                statusInDirectory(workspace, requestId, siteId, self.engine.account())
-                    .await
-                    .map_err(mapRouteFail)
-            }
-            "musicUploadRemove" => {
-                let requestId = args
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
-                    .to_owned();
-                let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
-                removeInDirectory(workspace, requestId, siteId, self.engine.account())
-                    .await
-                    .map_err(mapRouteFail)
-            }
-            "musicBilibiliResolve" => {
-                let link = args
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 input"))?
-                    .to_owned();
-                self.musicCloudCall(
-                    &workspace,
-                    WorkbenchCloudAction::MusicBilibiliResolve,
-                    json!({ "input": link }),
-                )
-                .await
-            }
-            "musicBilibiliExtract" => {
-                let requestId = args
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
-                    .to_owned();
-                let id = args
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 id"))?
-                    .to_owned();
-                let page = args
-                    .get("page")
-                    .and_then(Value::as_i64)
-                    .filter(|&n| n >= 1)
-                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "无效的 page"))?;
-                self.musicCloudCall(
-                    &workspace,
-                    WorkbenchCloudAction::MusicBilibiliExtract,
-                    json!({ "requestId": requestId, "id": id, "page": page }),
-                )
-                .await
-            }
-            _ => Err(hostFail(403, "FORBIDDEN", "当前宿主回合未开放此媒体动作")),
         }
-    }
-
-    async fn musicCloudCall(
-        &self,
-        workspace: &Path,
-        action: WorkbenchCloudAction,
-        mut body: Value,
-    ) -> Result<Value, HostFailure> {
-        let (manifest, effectiveSite) = readProject(workspace, None, self.engine.account())
-            .await
-            .map_err(mapRouteFail)?;
-        if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-            return Err(hostFail(409, "CONFLICT", "工程尚未绑定，请先联网准备工程"));
-        }
-        let account = self
-            .engine
-            .account()
-            .ok_or_else(|| hostFail(500, "UPSTREAM_ERROR", "客户端 SSO 服务地址不能为空"))?;
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("projectId".into(), json!(manifest.projectId));
-        }
-        account
-            .workbenchCloudJson(effectiveSite, action, body)
-            .await
-            .map_err(|e| mapRouteFail(accountFail(e)))
     }
 }
 
-impl MediaTasks for NativeMediaTasks {
-    fn call<'a>(
-        &'a self,
-        context: &'a ServiceContext,
-        action: &'a str,
-        args: Map<String, Value>,
-    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
-        Box::pin(self.execute(context, action, args))
+fn musicRequest(
+    action: &str,
+    args: &Map<String, Value>,
+) -> Result<(Option<Tenant>, MusicRequest), HostFailure> {
+    let required = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| hostFail(400, "INVALID_INPUT", format!("缺少 {key}")))
+    };
+    let site = || parseTenantOpt(args.get("siteId").and_then(Value::as_str));
+    match action {
+        "musicWorks" => Ok((None, MusicRequest::Works)),
+        "musicUploadCreate" => {
+            let requestId = required("requestId")?;
+            let path = required("path")?;
+            let op = args
+                .get("op")
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 64)
+                .map(str::to_owned);
+            Ok((
+                site()?,
+                MusicRequest::UploadCreate {
+                    requestId,
+                    path,
+                    op,
+                },
+            ))
+        }
+        "musicUploadContent" | "musicUploadStatus" => {
+            let id = required("requestId")?;
+            Ok((site()?, MusicRequest::UploadStatus(id)))
+        }
+        "musicUploadRemove" => {
+            let id = required("requestId")?;
+            Ok((site()?, MusicRequest::UploadRemove(id)))
+        }
+        "musicBilibiliResolve" => Ok((None, MusicRequest::BilibiliResolve(required("input")?))),
+        "musicBilibiliExtract" => {
+            let requestId = required("requestId")?;
+            let id = required("id")?;
+            let page = args
+                .get("page")
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| hostFail(400, "INVALID_INPUT", "无效的 page"))?;
+            Ok((
+                None,
+                MusicRequest::BilibiliExtract {
+                    requestId,
+                    id,
+                    page,
+                },
+            ))
+        }
+        _ => Err(hostFail(403, "FORBIDDEN", "当前宿主回合未开放此媒体动作")),
     }
 }
