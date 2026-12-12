@@ -17,7 +17,7 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use coda_contracts::KernelToolResult;
 use coda_core::lease::Leases;
 use coda_kernel::embedded::CancellationToken;
-use serde::Deserialize;
+use crate::builtinTools::canvasOperations;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -25,22 +25,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use uuid::Uuid;
-
-#[derive(Clone, Deserialize)]
-pub(crate) struct CanvasOperationSpec {
-    pub name: String,
-    pub label: String,
-    pub description: String,
-    pub parameters: Value,
-}
-
-pub(crate) fn canvasOperations() -> &'static [CanvasOperationSpec] {
-    static ops: LazyLock<Vec<CanvasOperationSpec>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/canvasOperations.json")))
-            .expect("内置工作台操作声明无效")
-    });
-    &ops
-}
 
 fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
     static validators: LazyLock<HashMap<String, jsonschema::Validator>> = LazyLock::new(|| {

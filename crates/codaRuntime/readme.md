@@ -98,6 +98,10 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 `browserProtocol.rs` 定义浏览器单步操作与结果格式。内置端独自调度多步任务，外部工具包仅使用单步操作，并在使用时向当前宿主查询浏览器桥、端口和启用状态。
 
+## 工具声明与适配
+
+画布操作声明归 `builtinTools/canvas.rs`。媒体描述符、权限裁剪和动作映射归 `builtinTools/mediaGeneration/operations.rs`。注册表复用它们并保留原有媒体导出及后备执行器。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

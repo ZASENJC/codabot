@@ -1,11 +1,12 @@
-//! 原生内置工具 `mediaGeneration`：直接复用 `registry::media` 与 `NativeMediaTasks`（`.coda/tasks.json` 单一写者）。
+//! 原生内置工具 `mediaGeneration`：与后备执行器共用 `NativeMediaTasks`（`.coda/tasks.json` 单一写者）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, badRequest,
     cancelledFailure, forbidden, hostFailure, makeSpec,
 };
-use crate::registry::media::{MediaPermissions, executeMediaTool, mediaDescriptors};
+mod operations;
+pub use operations::{MediaPermissions, executeMediaTool, isMediaToolName, mediaDescriptors};
 use coda_contracts::HostFailure;
 use coda_host::BoxFuture;
 use serde_json::{Map, Value, json};
