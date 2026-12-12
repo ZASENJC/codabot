@@ -15,8 +15,9 @@ use crate::{
     model::ModelAuthority,
     routes::{
         Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, RemoteClient, RemoteClientConfig,
-        SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
+    settings::SettingsStore,
     turn::TurnError,
 };
 use async_trait::async_trait;

@@ -13,7 +13,7 @@ use crate::{
     desktop::DesktopHost,
     dispatch::NativeDispatch,
     plugins::{CallKind, PluginRuntime, TrustedContext, currentAccountScope},
-    routes::SettingsStore,
+    settings::SettingsStore,
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_core::desktopAccount::DesktopAccountAuthority;

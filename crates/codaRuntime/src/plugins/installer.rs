@@ -10,7 +10,7 @@ use super::{
     manifest,
     services::outbound,
 };
-use crate::routes::SettingsStore;
+use crate::settings::SettingsStore;
 use coda_contracts::{HostCapabilities, PluginManifestV2};
 use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteQueue};
 use coda_kernel::embedded::CancellationToken;

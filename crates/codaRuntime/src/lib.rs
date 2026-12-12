@@ -36,6 +36,7 @@ pub mod permissionConnector;
 pub mod qqChatMemory;
 #[cfg(feature = "science")]
 pub mod science;
+pub(crate) mod settings;
 pub mod shell;
 pub mod steering;
 pub mod tools;

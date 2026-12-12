@@ -9,13 +9,14 @@ use super::{
 use crate::{
     plugins::MediaTasks,
     routes::{
-        Fail, SettingsStore,
+        Fail,
         music::{
             manifest::{ProjectOrigin, accountFail, readProject},
             upload::{createInDirectory, removeInDirectory, statusInDirectory},
             works,
         },
     },
+    settings::SettingsStore,
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_core::{desktopAccount::WorkbenchCloudAction, oidc::Tenant};

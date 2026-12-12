@@ -5,7 +5,7 @@
 use crate::{
     delegation::team::{Member, Team},
     plugins::installer::{parseStrictSemver, requireNewerVersion, unpackZip},
-    routes::SettingsStore,
+    settings::{SettingsStore, StoreError},
 };
 use anyhow::{Context, Result};
 use coda_core::{
@@ -1661,7 +1661,7 @@ pub fn saveRemoteTeam(
             }
             let obj = remotes.as_object_mut().expect("object");
             if obj.keys().any(|k| k.eq_ignore_ascii_case(name)) {
-                return Err(crate::routes::StoreError {
+                return Err(StoreError {
                     status: 409,
                     code: Some("EEXIST"),
                     message: "已存在同名团队或远端连接".into(),

@@ -12,7 +12,7 @@ use crate::{
     dispatch::NativeDispatch,
     history::HistoryDirectory,
     plugins::{PluginRuntime, currentAccountScope, openPluginKv, services::outbound},
-    routes::SettingsStore,
+    settings::SettingsStore,
 };
 use axum::body::to_bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
