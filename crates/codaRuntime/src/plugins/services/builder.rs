@@ -800,12 +800,7 @@ fn syncWorkspaceSubtree(
     cancel: &CancellationToken,
 ) -> Result<(), HostFailure> {
     let current = (access.policy)().map_err(|e| upstream(e.to_string()))?;
-    let policy = FilePolicy {
-        mode: current.mode,
-        protectedPaths: &current.protectedPaths,
-        openDocuments: &current.openDocuments,
-        builtinSkills: &current.builtinSkills,
-    };
+    let policy = current.asPolicy();
     let (oldFiles, oldDirs) = listWorkspaceFilesTree(&access.files, &policy, subRoot, cancel);
     let expectedLower: BTreeSet<String> = entries.keys().map(|k| k.to_ascii_lowercase()).collect();
     for oldFile in oldFiles {
@@ -877,12 +872,7 @@ fn installWorkspaceSkill(
     cancel: &CancellationToken,
 ) -> Result<(), HostFailure> {
     let current = (access.policy)().map_err(|e| upstream(e.to_string()))?;
-    let policy = FilePolicy {
-        mode: current.mode,
-        protectedPaths: &current.protectedPaths,
-        openDocuments: &current.openDocuments,
-        builtinSkills: &current.builtinSkills,
-    };
+    let policy = current.asPolicy();
     access
         .files
         .executeWorkspaceFiles(
@@ -1115,12 +1105,7 @@ fn inspectAction(
     }
 
     let current = (access.policy)().map_err(|e| upstream(e.to_string()))?;
-    let policy = FilePolicy {
-        mode: current.mode,
-        protectedPaths: &current.protectedPaths,
-        openDocuments: &current.openDocuments,
-        builtinSkills: &current.builtinSkills,
-    };
+    let policy = current.asPolicy();
 
     if let Ok(Value::Array(wsSkills)) = access.files.executeWorkspaceFiles(
         &json!({ "action": "list", "path": "skill" }),

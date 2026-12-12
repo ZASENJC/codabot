@@ -7,7 +7,7 @@
 use super::{BuiltinCallContext, BuiltinManageContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec};
 use crate::{
     driver::toolResult,
-    files::{FilePolicy, WorkspaceMode},
+    files::WorkspaceMode,
     plugins::background::{self, qqOfficial::QqOfficialBackground},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1893,12 +1893,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         if current.mode != WorkspaceMode::ReadWrite {
                             return Err(fail(403, "FORBIDDEN", "当前工作区文件工具为只读模式"));
                         }
-                        let policy = FilePolicy {
-                            mode: current.mode,
-                            protectedPaths: &current.protectedPaths,
-                            openDocuments: &current.openDocuments,
-                            builtinSkills: &current.builtinSkills,
-                        };
+                        let policy = current.asPolicy();
                         match files.createExclusive(&saveRel, &bytes, &policy, &cancel) {
                             Ok(rel) => Ok(rel),
                             Err(err) if err.contains("EEXIST") => Ok(saveRel),

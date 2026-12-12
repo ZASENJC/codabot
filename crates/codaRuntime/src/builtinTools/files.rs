@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     driver::toolResult,
-    files::{FilePolicy, ImageOptions, WorkspaceMode},
+    files::{FilePolicySnapshot, ImageOptions, WorkspaceMode},
     plugins::artifact::{matchesBundledHash, sha256Hex},
     privateFile::writeAtomicFile,
 };
@@ -204,23 +204,20 @@ impl BuiltinToolPlugin for FilesBuiltinToolPlugin {
                 .get("readOnly")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let policySnapshot = (access.policy)().map_err(|err| {
+            let mut policySnapshot = (access.policy)().map_err(|err| {
                 hostFailure(403, "FORBIDDEN", format!("读取工作区文件策略失败：{err}"))
             })?;
-            let effectiveMode = if configReadOnly || policySnapshot.mode == WorkspaceMode::ReadOnly
-            {
-                WorkspaceMode::ReadOnly
-            } else {
-                policySnapshot.mode
-            };
-            if effectiveMode == WorkspaceMode::Unavailable {
+            if configReadOnly {
+                policySnapshot.mode = WorkspaceMode::ReadOnly;
+            }
+            if policySnapshot.mode == WorkspaceMode::Unavailable {
                 return Err(hostFailure(
                     403,
                     "FORBIDDEN",
                     "工作区文件工具未启用或当前对话不可用",
                 ));
             }
-            if effectiveMode == WorkspaceMode::ReadOnly
+            if policySnapshot.mode == WorkspaceMode::ReadOnly
                 && matches!(toolName, "write" | "edit" | "downloadImage")
             {
                 return Err(hostFailure(403, "FORBIDDEN", "工作区已只读"));
@@ -242,12 +239,7 @@ impl BuiltinToolPlugin for FilesBuiltinToolPlugin {
             let cancel = ctx.cancel.clone();
             let argsValue = Value::Object(args);
             let value = tokio::task::spawn_blocking(move || {
-                let policy = FilePolicy {
-                    mode: effectiveMode,
-                    protectedPaths: &policySnapshot.protectedPaths,
-                    openDocuments: &policySnapshot.openDocuments,
-                    builtinSkills: &policySnapshot.builtinSkills,
-                };
+                let policy = policySnapshot.asPolicy();
                 files.execute(
                     &nameOwned,
                     &argsValue,
@@ -368,7 +360,7 @@ fn validatePublicHttpsImageUrl(raw: &str) -> Result<(Url, String, u16), HostFail
 
 async fn executeDownloadImage(
     files: Arc<crate::files::WorkspaceFiles>,
-    policySnapshot: crate::driver::DriverFilePolicy,
+    policySnapshot: FilePolicySnapshot,
     args: Map<String, Value>,
     cancel: CancellationToken,
 ) -> Result<BuiltinToolOutput, HostFailure> {
@@ -457,12 +449,7 @@ async fn executeDownloadImage(
 
     let cancelWrite = cancel.clone();
     let savedPath = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let policy = FilePolicy {
-            mode: policySnapshot.mode,
-            protectedPaths: &policySnapshot.protectedPaths,
-            openDocuments: &policySnapshot.openDocuments,
-            builtinSkills: &policySnapshot.builtinSkills,
-        };
+        let policy = policySnapshot.asPolicy();
         let ts = chrono::Utc::now().timestamp_millis();
         for attempt in 0..5 {
             let randPart = Uuid::new_v4().simple().to_string();

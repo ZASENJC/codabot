@@ -4,8 +4,8 @@
 pub use crate::request::ResolveDirectory;
 use crate::{
     approval::ApprovedCall,
-    driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
-    files::{FilePolicy, WorkspaceFiles, WorkspaceMode},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
+    files::{FilePolicyProvider, WorkspaceFiles, WorkspaceMode},
     interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
     pageControl::PageControl,
     profile::Workbench,
@@ -539,7 +539,7 @@ impl ApprovedExecutor for RuntimeInfoExecutor {
 /// `workspaceFiles` 原生执行器（与 `FileExecutor` 共用同一份 `WorkspaceFiles` 与动态策略）。
 pub struct WorkspaceFilesExecutor {
     pub files: Arc<WorkspaceFiles>,
-    pub policy: Arc<dyn Fn() -> Result<DriverFilePolicy> + Send + Sync>,
+    pub policy: FilePolicyProvider,
 }
 
 #[async_trait]
@@ -558,12 +558,7 @@ impl ApprovedExecutor for WorkspaceFilesExecutor {
             ensure!(approved.name() == "workspaceFiles", "TOOL_NOT_ACTIVE");
             let outcome = files.executeWorkspaceFiles(
                 approved.params(),
-                &FilePolicy {
-                    mode: current.mode,
-                    protectedPaths: &current.protectedPaths,
-                    openDocuments: &current.openDocuments,
-                    builtinSkills: &current.builtinSkills,
-                },
+                &current.asPolicy(),
                 &cancel,
             );
             match outcome {

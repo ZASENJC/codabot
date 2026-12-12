@@ -9,10 +9,10 @@ use crate::{
     approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
     delegation::Delegation,
     driver::{
-        ApprovedExecutor, DriverFilePolicy, DriverHandles, DriverTools, FileExecutor,
+        ApprovedExecutor, DriverHandles, DriverTools, FileExecutor,
         MemoryExecutor, ShellExecutor, UpdateSink,
     },
-    files::{FileGrant, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    files::{FileGrant, FilePolicySnapshot, ImageOptions, WorkspaceFiles, WorkspaceMode},
     interactions::PageInteractions,
     mcpClient::McpClients,
     memory::{MemoryContext, MemoryStore},
@@ -116,6 +116,26 @@ pub(crate) fn reviewContext(
     };
     roots.review(home, cwd, false, false)
 }
+
+/// 普通回合和对外 MCP 使用相同的受保护路径与技能集合。各入口负责取得当前模式和打开的文档。
+pub(super) fn filePolicy(
+    mut review: crate::policy::TrustedReviewContext,
+    mode: WorkspaceMode,
+    openDocuments: Vec<PathBuf>,
+) -> FilePolicySnapshot {
+    FilePolicySnapshot {
+        mode,
+        protectedPaths: review.protectedPluginPaths.into_iter().map(PathBuf::from).collect(),
+        openDocuments,
+        builtinSkills: review
+            .builtinNames
+            .remove(&crate::policy::BuiltinKind::Skill)
+            .into_iter()
+            .flatten()
+            .collect(),
+    }
+}
+
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
     pub approval: Arc<TurnApproval>,
@@ -302,23 +322,8 @@ async fn assemble(
                 workspaceAvailable,
                 "此对话未提供工作目录，无法使用文件或媒体操作"
             );
-            let r = roots.review(&home, &cwd, bot, settingsEditable)?;
-            Ok(DriverFilePolicy {
-                mode: roots.mode(&roots.conf()?)?,
-                protectedPaths: r
-                    .protectedPluginPaths
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect(),
-                openDocuments: docs()?,
-                builtinSkills: r
-                    .builtinNames
-                    .get(&crate::policy::BuiltinKind::Skill)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect(),
-            })
+            let review = roots.review(&home, &cwd, bot, settingsEditable)?;
+            Ok(filePolicy(review, roots.mode(&roots.conf()?)?, docs()?))
         })
     };
     let mut metadata = BTreeMap::new();

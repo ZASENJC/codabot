@@ -7,12 +7,12 @@ use crate::science::toolBridge::{
 };
 use crate::{
     approval::{redactResult, redactSecrets},
-    driver::{ApprovedExecutor, DriverFilePolicy},
-    files::{FileGrant, FilePolicy, ImageOptions, WorkspaceFiles},
+    driver::ApprovedExecutor,
+    files::{FileGrant, ImageOptions, WorkspaceFiles},
     interactions::{CanvasCaller, PageInteractions},
     mcpServer::{CallContext, SourceFuture, ToolSource},
     plugins::{PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
-    policy::{BuiltinKind, PermissionMode, TrustedReviewContext},
+    policy::{PermissionMode, TrustedReviewContext},
     profile::Workbench,
     registry::{
         control::{ConnectionSnapshot, PageControl, PageControlCanvasCaller},
@@ -48,10 +48,9 @@ use rmcp::{
     },
 };
 use serde_json::{Map, Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[cfg(feature = "science")]
+use std::path::PathBuf;
+use std::{path::Path, sync::Arc};
 use uuid::Uuid;
 
 struct NativeMcpSource {
@@ -228,18 +227,7 @@ impl NativeMcpSource {
                 .map_err(|e| e.to_string())?;
                 let openDocs = self.pageControl.openDocuments();
                 let review = self.reviewContextFor(&dir).map_err(|e| e.to_string())?;
-                let protected: Vec<PathBuf> = review
-                    .protectedPluginPaths
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect();
-                let builtinSkills: Vec<String> = review
-                    .builtinNames
-                    .get(&BuiltinKind::Skill)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect();
+                let snapshot = super::catalog::filePolicy(review, mode, openDocs);
                 let grant = FileGrant {
                     workspace: dir,
                     clientId,
@@ -252,12 +240,7 @@ impl NativeMcpSource {
                 let toolName = name.to_owned();
                 let result = tokio::task::spawn_blocking(move || {
                     let files = WorkspaceFiles::open(grant)?;
-                    let policy = FilePolicy {
-                        mode,
-                        protectedPaths: &protected,
-                        openDocuments: &openDocs,
-                        builtinSkills: &builtinSkills,
-                    };
+                    let policy = snapshot.asPolicy();
                     if toolName == "workspaceFiles" {
                         files.executeWorkspaceFiles(&args, &policy, &cancel)
                     } else {
@@ -812,22 +795,7 @@ impl NativeMcpSource {
                 &home,
                 &dir,
             )?;
-            Ok(DriverFilePolicy {
-                mode,
-                protectedPaths: review
-                    .protectedPluginPaths
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect(),
-                openDocuments: pageControl.openDocuments(),
-                builtinSkills: review
-                    .builtinNames
-                    .get(&BuiltinKind::Skill)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect(),
-            })
+            Ok(super::catalog::filePolicy(review, mode, pageControl.openDocuments()))
         });
         let workspaceAccess = Some(WorkspaceAccess {
             files,

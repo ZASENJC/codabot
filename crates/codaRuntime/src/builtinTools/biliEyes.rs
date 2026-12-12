@@ -10,7 +10,7 @@
 use super::{BuiltinCallContext, BuiltinManageContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec};
 use crate::{
     driver::toolResult,
-    files::{FilePolicy, WorkspaceMode},
+    files::WorkspaceMode,
     plugins::WorkspaceAccess,
 };
 use coda_contracts::{
@@ -1161,12 +1161,7 @@ async fn writeWorkspaceBytes(
         if current.mode != WorkspaceMode::ReadWrite {
             return Err(fail(403, "FORBIDDEN", "当前工作区文件工具为只读模式"));
         }
-        let policy = FilePolicy {
-            mode: current.mode,
-            protectedPaths: &current.protectedPaths,
-            openDocuments: &current.openDocuments,
-            builtinSkills: &current.builtinSkills,
-        };
+        let policy = current.asPolicy();
         files
             .createExclusive(&path, &data, &policy, &token)
             .map(|_| ())
@@ -1184,12 +1179,7 @@ async fn removeWorkspaceFile(access: &WorkspaceAccess, relPath: &str) {
         let Ok(current) = policyFn() else {
             return;
         };
-        let policy = FilePolicy {
-            mode: current.mode,
-            protectedPaths: &current.protectedPaths,
-            openDocuments: &current.openDocuments,
-            builtinSkills: &current.builtinSkills,
-        };
+        let policy = current.asPolicy();
         let cancel = CancellationToken::new();
         let _ = files.executeWorkspaceFiles(
             &json!({ "action": "remove", "path": path, "recursive": false }),
