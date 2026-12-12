@@ -14,12 +14,10 @@ pub(crate) use caller::WorkspaceCaller;
 pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantKind, GrantView};
 
 use crate::{
-    desktop::DesktopHost,
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
         access::{GrantAdmission, GrantAuthority},
     },
-    profile::Workbench,
     workspaceCollab::WorkspaceHub,
 };
 use coda_work::{
@@ -49,16 +47,25 @@ pub(crate) const opsKbSkillUri: &str = "coda://workspace/ops-kb-skill";
 
 pub(crate) struct WorkspaceToolkit {
     data: PathBuf,
-    desktop: Arc<DesktopHost>,
+    resolveHub: Box<dyn Fn() -> Option<Arc<WorkspaceHub>> + Send + Sync>,
     grants: GrantBook,
     port: AtomicU16,
     me: Weak<WorkspaceToolkit>,
 }
 
 impl WorkspaceToolkit {
-    pub(crate) fn new(data: PathBuf, desktop: Arc<DesktopHost>) -> Arc<Self> {
+    pub(crate) fn new(
+        data: PathBuf,
+        resolveHub: impl Fn() -> Option<Arc<WorkspaceHub>> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let grants = GrantBook::open(data.join("workspace"));
-        Arc::new_cyclic(|me| Self { data, desktop, grants, port: AtomicU16::new(0), me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            data,
+            resolveHub: Box::new(resolveHub),
+            grants,
+            port: AtomicU16::new(0),
+            me: me.clone(),
+        })
     }
 
     pub(crate) fn grants(&self) -> &GrantBook {
@@ -67,10 +74,7 @@ impl WorkspaceToolkit {
 
     /// Work 模块已下载、非移动端且协作空间枢纽可用时返回与 Work 界面同一个枢纽。
     pub(crate) fn hub(&self) -> Option<Arc<WorkspaceHub>> {
-        if self.desktop.isMobile() || self.desktop.workbench().ok()? == Workbench::Missing {
-            return None;
-        }
-        self.desktop.workspaceHub().ok()
+        (self.resolveHub)()
     }
 
     pub(crate) fn endpointUrl(&self) -> Option<String> {

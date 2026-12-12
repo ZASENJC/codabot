@@ -64,6 +64,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 协作空间授权收件箱归 `workspaceCollab` 持有。`HostCfDeployCardBridge` 通过回调发出脱敏进度值，内置工具负责文本和详情组装，不向协作模块传入执行驱动。
 
+Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿主，每次请求都重新核对平台与 Work 安装状态，宿主释放后不再提供协作服务。
+
 ## 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。

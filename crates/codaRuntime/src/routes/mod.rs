@@ -577,7 +577,16 @@ impl Control {
     #[cfg(feature = "work")]
     pub(crate) fn workspaceToolkit(&self) -> Arc<crate::workspaceToolkit::WorkspaceToolkit> {
         self.workspaceToolkit
-            .get_or_init(|| crate::workspaceToolkit::WorkspaceToolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .get_or_init(|| {
+                let host = Arc::downgrade(&self.desktopHost);
+                crate::workspaceToolkit::WorkspaceToolkit::new(self.data.clone(), move || {
+                    let host = host.upgrade()?;
+                    if host.isMobile() || host.workbench().ok()? == crate::profile::Workbench::Missing {
+                        return None;
+                    }
+                    host.workspaceHub().ok()
+                })
+            })
             .clone()
     }
 
