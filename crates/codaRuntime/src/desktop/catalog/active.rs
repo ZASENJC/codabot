@@ -274,7 +274,9 @@ impl Live {
         }
         // setTools 已推进 C 的状态；后续发现或落盘失败时必须撤回旧许可。
         *self.active.write() = None;
-        let discovered = self.probe.get(cancel).await?;
+        let conf = self.probe.roots.conf()?;
+        let mode = self.probe.roots.mode(&conf)?;
+        let discovered = self.probe.get(&conf, mode).await;
         ensure!(
             self.native
                 .as_ref()

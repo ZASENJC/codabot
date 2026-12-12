@@ -34,6 +34,8 @@
 
 `pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
 
+`DesktopHost::mcpSource` 返回同一宿主的来源与页面控制。`registry/discovery.rs` 统一读取内置和 v2 插件状态，`registry/mcpSource.rs` 负责对外清单、目标校验和单次审批，`desktop/mcpSource.rs` 负责执行。回合按插件名排列，对外清单保留独立管理工具优先及编译期注册顺序。
+
 ### 模块包校验
 
 `productState/bundle.rs` 负责签名包规格、目录指针、移除标志、验签与内容哈希。产品可用性和下载管理共用验证逻辑，安装缓存与写入仍归原管理服务。

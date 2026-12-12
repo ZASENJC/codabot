@@ -5,7 +5,7 @@ pub use crate::request::ResolveDirectory;
 use crate::{
     approval::ApprovedCall,
     driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
-    files::{FilePolicy, WorkspaceFiles},
+    files::{FilePolicy, WorkspaceFiles, WorkspaceMode},
     interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
     pageControl::PageControl,
     profile::Workbench,
@@ -25,6 +25,31 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use uuid::Uuid;
+
+/// 桌面目录与 MCP 共享文件插件的身份、启停与只读判定。
+pub(crate) fn resolveWorkspaceMode(
+    data: &Path,
+    bundleTools: Option<&Path>,
+    conf: &Value,
+) -> Result<WorkspaceMode> {
+    let Some((_, true)) = crate::plugins::installedTool(crate::builtinTools::catalog, data, bundleTools, "files")? else {
+        return Ok(WorkspaceMode::Unavailable);
+    };
+    let cfg = conf.pointer("/toolConfigs/files");
+    if let Some(value) = cfg {
+        anyhow::ensure!(value.is_object(), "工作区配置无效");
+    }
+    let ro = cfg
+        .and_then(|v| v.get("readOnly"))
+        .map(|v| v.as_bool().context("工作区只读配置无效"))
+        .transpose()?
+        .unwrap_or(false);
+    Ok(if ro {
+        WorkspaceMode::ReadOnly
+    } else {
+        WorkspaceMode::ReadWrite
+    })
+}
 
 fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
     static validators: LazyLock<HashMap<String, jsonschema::Validator>> = LazyLock::new(|| {

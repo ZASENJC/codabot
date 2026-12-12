@@ -156,7 +156,7 @@
 | 出口 | 认证 | 可见工具 | 授权卡 |
 | --- | --- | --- | --- |
 | Coda 回合（折叠组 `workspace`） | 本机主人会话 | 全部 35 个（`localOwner` 另需本机主人与 Work 启用） | 本回合提问通道 |
-| 本机 `/mcp` 全局令牌 | 设置 → MCP 的全局令牌 | 出口非 `botOnly` 的 32 个（`registry/mcpSource.rs::workspaceToolOnMcp` 以目录为准） | 外部授权收件箱 |
+| 本机 `/mcp` 全局令牌 | 设置 → MCP 的全局令牌 | 出口非 `botOnly` 的 32 个（`registry/discovery.rs::workspaceToolOnMcp` 以目录为准） | 外部授权收件箱 |
 | 本机 `/mcp` 授权会话（`coda_wst_`） | 作用域令牌；HTTP `Authorization: Bearer`，或 `--coda-mcp-stdio --runtime <数据目录>/workspace/toolkitRuntime.json --token-env CODA_WORKSPACE_TOKEN` | 授权子集内的工具，且只在授权空间内 | 外部授权收件箱 |
 | 远端 Worker `/mcp` | Agent Token `coda_ws_agent_`（scope 见下） | 出口为 `everywhere` 的 15 个 | 无（远端不提供任何需授权卡的工具） |
 

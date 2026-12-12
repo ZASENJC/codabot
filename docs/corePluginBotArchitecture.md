@@ -68,7 +68,7 @@ flowchart LR
   client --> remote["外部 MCP 服务"]
 ```
 
-对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `registry/mcpSource.rs` 的 `NativeMcpSource` 包装 `registry/tools.rs`（Android 手机本机工具目录为空，`/mcp*` 返回 403）。例外按 [`AGENTS.md`「工具化与 MCP」](../AGENTS.md#工具化与-mcpcoda-对话可调用详见-cratescodaruntimereadmemd)：全局 MCP 令牌看不到 `harnessRemote`，该组只经作用域授权开放（`mcpServer/access.rs` 认 `coda_hrt_` 令牌，授权在 `harnessAccess/mod.rs`）；协作空间工具包（`coda_wst_` 令牌，授权在 `workspaceToolkit/grants.rs`）与桌面受控浏览器工具包（`coda_brt_` 令牌，`browserToolkit/`）同样支持作用域授权与 ACP 注入；`todoPlan`、`subAgent` / `report`、`updateGoal`、`bashOutput` / `bashStop` 等会话内编排原语不经对外 MCP 暴露。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
+对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `desktop/mcpSource.rs` 的 `NativeMcpSource` 调用 `registry/mcpSource.rs`，与对话共用 `registry/discovery.rs` 和 `registry/tools.rs`（Android 手机本机工具目录为空，`/mcp*` 返回 403）。例外按 [`AGENTS.md`「工具化与 MCP」](../AGENTS.md#工具化与-mcpcoda-对话可调用详见-cratescodaruntimereadmemd)：全局 MCP 令牌看不到 `harnessRemote`，该组只经作用域授权开放（`mcpServer/access.rs` 认 `coda_hrt_` 令牌，授权在 `harnessAccess/mod.rs`）；协作空间工具包（`coda_wst_` 令牌，授权在 `workspaceToolkit/grants.rs`）与桌面受控浏览器工具包（`coda_brt_` 令牌，`browserToolkit/`）同样支持作用域授权与 ACP 注入；`todoPlan`、`subAgent` / `report`、`updateGoal`、`bashOutput` / `bashStop` 等会话内编排原语不经对外 MCP 暴露。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
 
 
 ## 插件怎样接入
@@ -172,7 +172,7 @@ flowchart LR
 | 工具统一注册（原生内置工具 + 自定义 v2 插件） | [registry/tools.rs](../crates/codaRuntime/src/registry/tools.rs)、[tools.rs](../crates/codaRuntime/src/tools.rs)、[plugins/](../crates/codaRuntime/src/plugins/mod.rs)、[builtinTools/](../crates/codaRuntime/src/builtinTools/mod.rs) |
 | 调用审查、授权卡与模型选择 | [approval/](../crates/codaRuntime/src/approval/mod.rs)、[interactions.rs](../crates/codaRuntime/src/interactions.rs) |
 | 工作台页面桥接 | [interactions.rs](../crates/codaRuntime/src/interactions.rs)、[pageControl.rs](../crates/codaRuntime/src/pageControl.rs)（连接与命令）、[mcpServer/control.rs](../crates/codaRuntime/src/mcpServer/control.rs)（HTTP 适配）、[registry/control.rs](../crates/codaRuntime/src/registry/control.rs)（画布适配） |
-| 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[registry/mcpSource.rs](../crates/codaRuntime/src/registry/mcpSource.rs)、[harnessToolkit/](../crates/codaRuntime/src/harnessToolkit/mod.rs)（远程工具包）、[harnessAccess/](../crates/codaRuntime/src/harnessAccess/mod.rs)（作用域授权） |
+| 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[共享目录](../crates/codaRuntime/src/registry/discovery.rs)、[MCP 清单](../crates/codaRuntime/src/registry/mcpSource.rs)、[桌面来源](../crates/codaRuntime/src/desktop/mcpSource.rs)、[harnessToolkit/](../crates/codaRuntime/src/harnessToolkit/mod.rs)（远程工具包）、[harnessAccess/](../crates/codaRuntime/src/harnessAccess/mod.rs)（作用域授权） |
 | 内置工具、自定义插件、节点、团队与扩展规范 | [白皮书](./developerWhitepaper.md)、[原生工具与构建去 Bun 设计](./nativeToolsAndRustBuildDesign.md)、[工具脚手架](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
 
 详细行为参见 [Coda 本体与模块入口](./botMode.md)、[记忆与上下文](./memoryAndContext.md) 与 [跨端接力](./crossDeviceHandoff.md)。

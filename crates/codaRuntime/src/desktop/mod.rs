@@ -15,6 +15,7 @@ pub(crate) use locale::Language;
 #[cfg(feature = "bot")]
 mod mailbox;
 mod mcpRun;
+mod mcpSource;
 pub(crate) mod operations;
 pub mod memory;
 pub(crate) mod model;

@@ -4,7 +4,7 @@ mod active;
 mod collab;
 mod discovery;
 mod state;
-use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess};
+use crate::plugins::{PluginRuntime, TrustedContext, WorkspaceAccess};
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
     delegation::Delegation,
@@ -287,7 +287,7 @@ async fn assemble(
         mediaFallback: nativeRegistry && media.is_some(),
         plugins: input.plugins.clone(),
     };
-    let mut discovered = probe.get(cancel).await?;
+    let mut discovered = probe.get(&conf, mode).await;
     let gates = discovered.gates();
     let mut executors = Executors::new();
     let filePolicy = {

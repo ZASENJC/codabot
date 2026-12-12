@@ -67,23 +67,7 @@ impl Roots {
         Ok(result)
     }
     pub fn mode(&self, conf: &Value) -> Result<WorkspaceMode> {
-        let Some((_, true)) = self.plugin("files")? else {
-            return Ok(WorkspaceMode::Unavailable);
-        };
-        let cfg = conf.pointer("/toolConfigs/files");
-        if let Some(v) = cfg {
-            ensure!(v.is_object(), "工作区配置无效");
-        }
-        let ro = cfg
-            .and_then(|v| v.get("readOnly"))
-            .map(|v| v.as_bool().context("工作区只读配置无效"))
-            .transpose()?
-            .unwrap_or(false);
-        Ok(if ro {
-            WorkspaceMode::ReadOnly
-        } else {
-            WorkspaceMode::ReadWrite
-        })
+        crate::registry::tools::resolveWorkspaceMode(&self.data, self.bundle.as_deref(), conf)
     }
     pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
         crate::plugins::installedTool(crate::builtinTools::catalog, &self.data, self.bundle.as_deref(), id)
