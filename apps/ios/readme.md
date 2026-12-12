@@ -1,0 +1,35 @@
+# Coda Bot · iOS 与 iPadOS
+
+最低系统 26。原生应用由 `codaIos.xcodeproj` 中的 Swift / UIKit 入口和 `coda-ios` Rust 静态库组成，复用根 Cargo workspace。产品范围、设备授权和验收清单见[立项设计](../../docs/iosNativeDesign.md)，跨端接口生成见[开发白皮书](../../docs/developerWhitepaper.md)。
+
+## 入口
+
+| 位置 | 职责 |
+| --- | --- |
+| `app/application.swift`、`app/controls.swift` | 五入口导航、设备选择、iPad 分栏、系统编辑器和通用列表 |
+| `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消与宿主生命周期 |
+| `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
+| `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 模块网格、可排序底栏、输入与录音动效、像素状态 |
+| `app/providerEditor.swift` | 本机供应商配置、读取模型目录和确认单个模型测试 |
+| `app/bot.swift`、`app/conversation.swift`、`app/attachments.swift`、`app/settings.swift` | 角色、房间、模型、附件、语音、授权卡、记忆与账号 |
+| `app/work.swift`、`app/harness.swift`、`app/terminal.swift`、`app/science.swift`、`app/news.swift` | 电脑接力界面，程序与项目在电脑执行 |
+| `buildRust.sh`、`src/bin/iosRelease.rs` | Xcode 构建阶段、iOS 本地构建与签名导出 |
+
+## 开发
+
+在 Apple 芯片 Mac 安装支持 iOS 26 的 Xcode 和模拟器运行时。在仓库根目录执行下列命令。
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xed apps/ios/codaIos.xcodeproj
+```
+
+选择 `codaIos` 和 iPhone 或 iPad 模拟器。Xcode 解析锁定的 SwiftTerm 后，如提示启用构建插件，请先核对来源、版本和生成器。Xcode 构建阶段会自动链接对应目标的 Cargo 产物。使用命令行时让 Xcode 根据目标选择 SDK，避免给在 Mac 上运行的包插件强制指定手机 SDK。
+
+```sh
+xcodebuild -project apps/ios/codaIos.xcodeproj -scheme codaIos -configuration Debug -destination 'generic/platform=iOS Simulator' build
+```
+
+模拟器调试保留 Xcode 默认的本地签名和应用标识，供系统钥匙串识别。关闭签名会导致凭据无法保存。构建参数中仅对未签名的通用真机产物禁用签名。
+
+应用显示名为 Coda Bot。Debug 使用独立开发标识，Release 使用原 iOS 产品标识。测试用模拟器与真机分别验收。SwiftTerm 使用 MIT 许可证，来源与版本见 [SwiftTerm 1.99.6](https://github.com/migueldeicaza/SwiftTerm/tree/v1.99.6)。签名和导出参数见[开发与构建](../../docs/development.md#原生-ios-构建)。

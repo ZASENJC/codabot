@@ -43,6 +43,8 @@ mod workspaceCollab;
 #[cfg(feature = "harness")]
 mod harnessAcp;
 #[cfg(feature = "harness")]
+mod harnessRelay;
+#[cfg(feature = "harness")]
 mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
@@ -244,6 +246,8 @@ pub struct Control {
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
     #[cfg(feature = "harness")]
     kernels: harnessAcp::Kernels,
+    #[cfg(feature = "harness")]
+    harnessRelay: harnessRelay::Manager,
     #[cfg(any(feature = "harness", feature = "work"))]
     toolkits: toolkits::Toolkits,
     #[cfg(feature = "science")]
@@ -341,6 +345,8 @@ impl Control {
             harnessRemote: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
             kernels: harnessAcp::Kernels::default(),
+            #[cfg(feature = "harness")]
+            harnessRelay: harnessRelay::Manager::default(),
             #[cfg(any(feature = "harness", feature = "work"))]
             toolkits,
             #[cfg(feature = "science")]
@@ -414,6 +420,8 @@ impl Control {
 
     /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
     pub async fn shutdownHarness(&self) {
+        #[cfg(feature = "harness")]
+        self.harnessRelay.reset();
         // 等最后一次端口发布完成，再删除工具包运行文件。
         if let Some(client) = self.remoteClient.get() {
             client.clearGatewayListeners();
@@ -570,6 +578,34 @@ impl Control {
         let started = Arc::new(crate::policy::BotPolicy::start().map_err(|_| unavailable())?);
         *slot = Some(started.clone());
         Ok(started)
+    }
+
+    fn clientCapabilities(&self) -> Result<Value, Fail> {
+        use crate::profile::{Workbench, ScienceState};
+        use coda_contracts::{ClientCapabilities, ClientModule};
+        let work = self.desktopHost.workbench().map_err(|_| unavailable())?;
+        let science = self.scienceState();
+        #[cfg(feature = "harness")]
+        let harness = workbench::harnessInstalled(self);
+        #[cfg(not(feature = "harness"))]
+        let harness = false;
+        let current = self.settings.read().map_err(|_| unavailable())?;
+        let enabled = |name: &str| current.get("settings").and_then(|s| s.get(name))
+            .and_then(|s| s.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
+        Ok(json!(ClientCapabilities {
+            modules: coda_contracts::clientRoutes::products.iter().map(|&(id, setting)| {
+                let (installed, active) = match id {
+                    "bot" => (cfg!(feature = "bot"), true),
+                    "work" => (work != Workbench::Missing, work == Workbench::Enabled),
+                    "harness" => (harness, enabled(setting)),
+                    "science" => (science != ScienceState::Missing, science == ScienceState::Enabled),
+                    "news" => (cfg!(feature = "news") && !self.desktopHost.isMobile(), enabled(setting)),
+                    _ => (false, false),
+                };
+                ClientModule {id:id.to_owned(), installed, enabled:installed && active}
+            }).collect(),
+            native_relay: cfg!(feature = "harness") && self.mobileLink.is_some(),
+        }))
     }
 
     pub fn scienceState(&self) -> crate::profile::ScienceState {
@@ -740,6 +776,8 @@ impl Control {
 
 #[derive(Clone, Copy)]
 enum Route {
+    Capabilities,
+    ReleaseNotes,
     Account(account::Op),
     AvatarRead,
     AvatarSave,
@@ -810,6 +848,8 @@ enum Route {
     /// A1：Harness 外部 ACP 内核路由（首期官方 `agy acp`，仅 `harness` feature，仅本机桌面主人）。
     #[cfg(feature = "harness")]
     HarnessAcp(harnessAcp::Op),
+    #[cfg(feature = "harness")]
+    HarnessRelay(harnessRelay::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
     /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
@@ -830,6 +870,8 @@ impl Route {
         use account::Op as A;
         use settings::Op as S;
         Some(match path.as_str() {
+            "/api/client/capabilities" if get => Self::Capabilities,
+            "/api/client/releasenotes" if get => Self::ReleaseNotes,
             "/api/desktop/account/status" if get => Self::Account(A::Status),
             "/api/desktop/account/me" if get => Self::Account(A::Me),
             "/api/desktop/account/entitlement" if get => Self::Account(A::Entitlement),
@@ -937,6 +979,10 @@ impl Route {
                         return Some(Self::Browser(op));
                     }
                     #[cfg(feature = "harness")]
+                    if let Some(op) = harnessRelay::Op::lookup(method, other) {
+                        return Some(Self::HarnessRelay(op));
+                    }
+                    #[cfg(feature = "harness")]
                     if let Some(op) = harnessRemote::Op::lookup(method, other) {
                         return Some(Self::HarnessRemote(op));
                     }
@@ -1001,7 +1047,7 @@ impl Route {
         }
         // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
         #[cfg(feature = "harness")]
-        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_)) {
+        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_) | Self::HarnessRelay(_)) {
             return false;
         }
         #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
@@ -1010,7 +1056,9 @@ impl Route {
         }
         !matches!(
             self,
-            Self::Lease(_)
+            Self::Capabilities
+                | Self::ReleaseNotes
+                | Self::Lease(_)
                 | Self::Settings(_)
                 | Self::Files(_)
                 | Self::Music(_)
@@ -1029,6 +1077,7 @@ impl Route {
     }
     fn noStore(self) -> bool {
         match self {
+            Self::Capabilities | Self::ReleaseNotes => true,
             Self::Files(op) => op.noStore(),
             Self::Music(op) => op.noStore(),
             Self::Desktop(op) => op.noStore(),
@@ -1066,6 +1115,8 @@ impl Route {
             Self::HarnessRemote(op) => op.noStore(),
             #[cfg(feature = "harness")]
             Self::HarnessAcp(op) => op.noStore(),
+            #[cfg(feature = "harness")]
+            Self::HarnessRelay(_) => true,
             Self::Agent(op) => op.noStore(),
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
@@ -1097,6 +1148,16 @@ impl ControlRoutes {
         dispatch: Arc<NativeDispatch>,
         inner: Arc<dyn NativeRoutes>,
     ) -> Arc<Self> {
+        #[cfg(feature = "harness")]
+        {
+            let weak = Arc::downgrade(&control);
+            let _ = dispatch.handoff.set(Box::new(move |source,body,answer| {
+                if let Some(control) = weak.upgrade() {
+                    harnessRelay::checkDesktopInput(&control,source,body,answer)?;
+                }
+                Ok(())
+            }));
+        }
         Arc::new(Self {
             control,
             dispatch,
@@ -1310,6 +1371,8 @@ impl ControlRoutes {
             Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
             #[cfg(feature = "docsSession")]
             Route::Docs(op) => docs::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessRelay(op) => harnessRelay::handle(op, self, caller, &parts, body).await,
             Route::Agent(op) => agent::handle(op, control, caller, &parts, body).await,
             Route::Connection(op) => connection::handle(op, control, &parts, body, caller).await,
             #[cfg(feature = "work")]
@@ -1353,6 +1416,15 @@ impl ControlRoutes {
             Route::FetchModels => fetchModels::handle(control, &input).await,
             Route::TestModel => fetchModels::testModel(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
+            Route::ReleaseNotes => update::currentNotes(control,caller).await,
+            Route::Capabilities => {
+                guard::appRequest(caller)?;
+                if matches!(caller.source, RequestSource::Paired(_)) {return Err(TurnError::forbidden("配对设备不可访问模块状态").into());}
+                let control = self.control.clone();
+                let data = tokio::task::spawn_blocking(move || control.clientCapabilities())
+                    .await.map_err(|_| unavailable())??;
+                Ok((data,"成功"))
+            }
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
             Route::Settings(op) => {
                 settings::handle(op, control, caller, &parts.headers, &*self.locale, &input).await
@@ -1394,7 +1466,7 @@ impl ControlRoutes {
             | Route::Agent(_)
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
-            Route::HarnessRemote(_) | Route::HarnessAcp(_) => Err(unavailable()),
+            Route::HarnessRemote(_) | Route::HarnessAcp(_) | Route::HarnessRelay(_) => Err(unavailable()),
             #[cfg(feature = "docsSession")]
             Route::Docs(_) => Err(unavailable()),
             #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]

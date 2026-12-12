@@ -24,6 +24,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, ref } from "vue";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import { permissionChoices } from "@coda/bot";
@@ -61,7 +62,7 @@ async function answer(choice: string) {
   if (!callId || submitting.value || !waiting.value) return;
   submitting.value = choice;
   try {
-    await botRequest("post", "/api/agent/answer", { directory: scope.directory(), callId, answer: choice });
+    await botRequest("post", clientApi.agentAnswer.path, { directory: scope.directory(), callId, answer: choice });
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {

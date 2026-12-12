@@ -208,6 +208,12 @@ impl NativeLink {
         self.inbound.attachControlRoutes(routes);
     }
 
+    #[cfg(feature = "harness")]
+    pub(crate) fn relayEnabled(&self) -> bool {
+        let state = self.state.lock();
+        state.relayRunning && state.relayEnabled
+    }
+
     pub fn localDeviceId(&self) -> &str {
         self.localDeviceId
             .get_or_init(|| getUniqueDeviceId(&self.dataDir))

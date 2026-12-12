@@ -8,6 +8,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./pixelStatus": "./src/pixelStatus.ts",
     "./tokens.css": "./src/tokens.css",
     "./autoDark.css": "./src/autoDark.css"
   },

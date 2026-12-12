@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import { watch } from "vue";
 import type { SiteEntitlement } from "@coda/identity/types";
@@ -194,7 +195,7 @@ export async function signOutAccount(siteId: TenantId) {
     await logout();
     return true;
   }
-  const { data } = await axios.post<{ data: { upstreamSignedOut: boolean } }>("/api/desktop/account/logout", { siteId }, { headers: localHeaders, timeout: 30000 });
+  const { data } = await axios.post<{ data: { upstreamSignedOut: boolean } }>(clientApi.desktopAccountLogout.path, { siteId }, { headers: localHeaders, timeout: 30000 });
   invalidateDesktopAccountCache();
   selectSite(siteId);
   window.dispatchEvent(new Event("coda:account-authenticated"));

@@ -436,7 +436,7 @@ impl Execution {
                     sink.clone(),
                     signals.questionsReleased.clone(),
                     signals.cancelled.clone(),
-                ))
+                ).withHarnessEpoch(ctx.harnessEpoch))
             }),
             canvas: (profile.hasCanvas() && mcpCaller.is_none()).then(|| page(PageKind::Canvas)),
             canvasCaller: profile.hasCanvas().then_some(mcpCaller).flatten(),
@@ -698,6 +698,17 @@ impl TurnExecution for Execution {
     }
     fn appendableChild(&self) -> bool {
         self.childFile.load(Ordering::Acquire)
+    }
+    #[cfg(feature = "harness")]
+    fn harnessOwner(&self) -> Option<Owner> {
+        if self.isBot.load(Ordering::Acquire) || self.childFile.load(Ordering::Acquire) {
+            return None;
+        }
+        self.pages.lock().as_ref().map(|p| Owner {
+            directory: self.workspace.clone(),
+            sessionId: p.target.sessionId.clone(),
+            runId: p.target.runId.clone(),
+        })
     }
     fn pendingQuestion(&self) -> bool {
         self.pages.lock().as_ref().is_some_and(|p| {

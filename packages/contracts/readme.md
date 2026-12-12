@@ -16,6 +16,9 @@
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science / News 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`、`News`）、固定一级入口顺序与包/设置键元数据 |
+| `@coda/contracts/clientPolicy` | [src/clientPolicy.ts](./src/clientPolicy.ts) | 多端共用数据类型与可信接力操作权限分级 |
+| `@coda/contracts/clientApi` | [src/clientApi.ts](./src/clientApi.ts) | 从 C4 的 client 登记生成的接口清单，和 Swift、Rust 一同输出 |
+| `@coda/contracts/harnessRelay` | [src/harnessRelay.ts](./src/harnessRelay.ts) | 可信设备申请、批准、撤销与会话收回的管理视图及接力事件。仅限原生设备，详见[立项设计](../../docs/iosNativeDesign.md) |
 | `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，按供应商 `agy` / `dsh` / `codex`，请求带查询参数 `vendor`，含 Codex 会话写入占用标记 `codexWriterBusy`、本机输入栏操作、目标事件与远程内核标识）前后端共用契约 |
 | `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，含远程工具包外部授权卡（`toolkit.approval` / `toolkit.approvalResolved` 事件、`/toolkit/approvals`）与对外 MCP 授权（`/toolkit/grants`） |
 | `@coda/contracts/news` | [src/news.ts](./src/news.ts) | Coda News（`/api/news/*`）前后端共用契约：频道/早晚报/快讯条目/正文清洗/三口吻流式锐评/OPML 与 4 源 Agent 脉搏快照 |
@@ -49,7 +52,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json`，并交叉核对协作空间工具目录 `crates/codaWork/src/toolCatalog.rs` 与路由归类等登记点，防止漂移。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json`、Rust 路由、Swift 与 TypeScript 入口和原生像素帧是否同步，并交叉核对协作空间工具目录 `crates/codaWork/src/toolCatalog.rs` 与路由归类等登记点，防止漂移。 |
 
 ## 相关规范
 

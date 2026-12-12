@@ -27,6 +27,8 @@ pub struct RequestContext {
     /// 仅用于筛选本机桌面优化，不能授予页面或工具权限。
     #[cfg_attr(not(feature = "harness"), allow(dead_code))]
     pub(crate) localDesktopPage: bool,
+    // 只能由验签并持有当前会话控制权的入口写入，绝不从页面、接力头或请求体读取。
+    pub(crate) harnessEpoch: Option<uuid::Uuid>,
     pub lease: Option<String>,
     pub language: Option<String>,
     locale: Arc<dyn LocaleService>,
@@ -38,6 +40,7 @@ impl RequestContext {
             localOwner: true,
             localDesktopPage: false,
             lease,
+            harnessEpoch: None,
             language: None,
             locale,
         }
@@ -53,6 +56,7 @@ impl RequestContext {
             localOwner,
             localDesktopPage: false,
             lease,
+            harnessEpoch: None,
             language: None,
             locale,
         }

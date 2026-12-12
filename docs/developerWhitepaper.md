@@ -13,7 +13,7 @@
 2. **变更闭环铁律**：进行任何功能新增、重构或契约/路由修改前，必须先按 [`docs/docMap.md`](./docMap.md) 阅读本白皮书与目标目录 `readme.md`；修改完成后必须在同一次改动中实时同步对应文档并清理过期描述。
 3. **当前多端运行形态**：
    - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与 19 个**原生内置插件**（18 个工具组与一个界面插件）（含工作区文件工具 `"files"`、权限连接器 `"permissionConnector"`、Coda for Work 协作空间 35 工具组 `"workspace"`（唯一目录 `crates/codaWork/src/toolCatalog.rs`，另经作用域授权 `coda_wst_` 与 ACP 注入开放，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）、Coda for Work 协作空间可自由开关的纯界面内置插件 `"notionImport"`（0 大模型工具）及仅 `harness` feature 编入的远程 VPS 工具组 `harnessRemote`（24 个 `vps*` 工具），组 ID 以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）由 `crates/codaRuntime/src/builtinTools/` 原生承载，专属 `.vue` 卡片、浮窗与配置面板在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（路线见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役，不得恢复**。
-   - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），卡牌舞台 MVP 未连接电脑时运行本机 `Platform::Phone` 纯聊天回合，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
+   - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），卡牌舞台 MVP 未连接电脑时运行本机 `Platform::Phone` 纯聊天回合，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。原生 iOS 由 `apps/ios` 直接调用 `MobileHost::startNative`，不启动 WebView 网关。手机本机不加载插件或对外 MCP。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅提供 Coda Cloud 与跨端接力入口，不运行桌面工具或团队插件。
 
 ---
@@ -22,7 +22,7 @@
 
 ### 2.1 Cargo Workspace 与命名约定
 
-- **统一锁文件**：所有客户端 Rust 包（当前共 16 个成员：`apps/desktop/shell`、`crates/` 下 14 个顶层 crate 与远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）；R4 规划的 `codaTask` 尚未创建）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。
+- **统一锁文件**：所有客户端 Rust 包（当前共 17 个成员：`apps/ios`、`apps/desktop/shell`、`crates/` 下 14 个顶层 crate 与远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）；R4 规划的 `codaTask` 尚未创建）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。
 - **命名规则**：
   - 目录名使用**小驼峰**（如 `crates/codaCore`、`crates/codaPluginHost`）。
   - Cargo 包名使用 Cargo 惯例短横线小写（如 `coda-core`、`coda-plugin-host`）。
@@ -31,7 +31,7 @@
 
 ### 2.2 模块划分与单向依赖边界
 
-客户端 Rust 按职责拆分为 13 个顶层业务/基础 crate、1 个编译期辅助 crate（`coda-bundler`）、1 个远端助手（`coda-harness-agent`）与 1 个桌面外壳（共 16 个 workspace 成员；R4 规划的任务编排 crate `coda-task` 尚未创建，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
+客户端 Rust 按职责拆分为 13 个顶层业务/基础 crate、1 个编译期辅助 crate（`coda-bundler`）、1 个远端助手（`coda-harness-agent`）与桌面、原生 iOS 两个外壳（共 17 个 workspace 成员；R4 规划的任务编排 crate `coda-task` 尚未创建，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
 
 | Crate（目录） | 依赖下层 | 核心职责与边界 |
 | --- | --- | --- |
@@ -49,8 +49,9 @@
 | [`coda-news`](../crates/codaNews/readme.md)（`crates/codaNews`） | `coda-core` | Coda News 原生本地资讯与伴读引擎（`<data>/news/news.db` SQLite 离线镜像、RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` SSRF 校验、HTML 转 Clean Markdown 及三口吻/双语缓存，由 `coda-runtime` `news` feature 可选链接） |
 | [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | `coda-core`（可选 `relay`） | 移动端协议校验、Android Kotlin 前台服务桥（`MobileHandle`）、iOS 登录与回环接力适配 |
 | [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集与 H.264 与可选 HEVC / AV1 编码、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
-| [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面与 Android 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
+| [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`docs`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面、Android 与 iOS 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
 | [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-docs`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**唯一组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
+| [`coda-ios`](../apps/ios/readme.md)（`apps/ios`） | `coda-runtime` 的 `bot` 组合与 `coda-core` | Swift / UIKit 的本机 Rust 静态库，数据目录、任务和签名接力由 Rust 控制 |
 
 ### 2.3 凭据隔离与钥匙串硬错误准则
 
@@ -135,7 +136,11 @@
 - 所有字符串与自由 JSON 键必须为合法 Unicode 纯量；线路、存档与旧会话迁移严格拒绝孤立代理码（仅可信生产端在构造新正文前可用 `prepareKernelWriteText` / `prepareKernelToolResult` 替换为 `U+FFFD`，结构 ID/leaf 字段禁止替换）。
 - `codaKernel/1.1` 的 `audio`、`video`、`resource` 块仅保存工作区内相对路径与元数据，宿主必须在用户输入、插话追加、工具结果、助手回复、历史加载及单次请求投影覆盖全部入口校验路径边界与符号链接，越界一律报 `INVALID_MEDIA_PATH`。
 
-### 3.4 重新生成 Rust 契约类型与校验要求
+### 3.4 重新生成跨端契约类型与校验要求
+
+共享接口一次登记。C4 清单 `frontendApi.json` 用 `client.id` 给跨端入口命名，用 `client.channel` 约束调用去向。`local` 只在手机本机，`bot` 在手机或所选电脑执行，`relay` 要求同账号接力，`trusted` 还需设备签名，`desktop` 只供电脑本机。未登记项不进入 UIKit 业务通道。具体业务仍经权威路由的权限、租约、目录和模型检查。
+
+跨端数据结构及 Harness 操作分级在 `packages/contracts/src/clientPolicy.ts` 定义，产品顺序沿用 `productModules.ts`。导出时同步生成 `clientSchema.json`、Rust 的 `generated.rs` 与 `clientRoutes.rs`、Vue 端 `clientApi.ts` 与 UIKit 端 `clientApi.swift`。变更时须更新所有适用端消费点。已有的 `validate:inventory` 从同一份输入核对三端调用入口、操作权限和原生像素帧，不写回文件。原生 UI 只保存界面状态，模块安装、启停和当前控制权以执行宿主为准。新增设备不能传入自己的权限判定或绕开设备证明。
 
 修改 `packages/contracts/src/` 下的契约 Schema 或桌面路由后，在仓库根目录显式执行（不隐式绑入日常 `build` 或 CI；R4 合入后校验统一收归 `cargo xtask contracts`）：
 

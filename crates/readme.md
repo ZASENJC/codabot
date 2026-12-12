@@ -1,13 +1,15 @@
 # 客户端 Rust 核心模块目录（`crates`）
 
-本目录存放客户端原生 Rust 核心 crate，与桌面外壳 [`apps/desktop/shell`](../apps/desktop/shell/readme.md) 共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
+原生 iOS 的组合入口在 [apps/ios](../apps/ios/readme.md)，按特性复用本目录的运行时。旧 iOS 接力适配只服务原有 Tauri 外壳。跨端接口生成见[开发白皮书](../docs/developerWhitepaper.md)。
+
+本目录存放客户端原生 Rust 核心 crate，与桌面外壳及原生 iOS 入口共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
 
 ## 模块职责与依赖层级（自底向上）
 
 | 目录（小驼峰） | Cargo 包名 | 依赖本目录模块 | 核心职责 | 说明文档 |
 | --- | --- | --- | --- | --- |
 | `codaBundler/` | `coda-bundler` | — | 编译期纯 Rust `oxc` TS 转译、浏览器预检函数提取与 `@coda/bot` 白名单 ESM 打包（供 `build.rs` 消除对 Bun 的调用） | [codaBundler/readme.md](./codaBundler/readme.md) |
-| `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言契约生成类型（`generated.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
+| `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言类型与路由登记（`generated.rs`、`clientRoutes.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
 | `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
 | `codaDocs/` | `coda-docs` | `coda-core` | 通用原生文档引擎（基础能力层，D0a–D5 已实现 `read` / `ooxml` / `session` / `render` / `pdf` / `word` / `excel` / `ppt` / `desktopWorker` / `full`：24 种文档格式识别与抽取/光栅化子进程 `--coda-doc-extract-worker`、ZIP/CFBF 安全容器与原样拷贝写回、文字整形与 2D 光栅化、原生 PDF 查看/批注表单与 `krilla` 生成、原生 Word DocIR 局部写回与修订批注、原生 Excel 紧凑网格与 100 函数增量公式引擎、原生 PPT 四级继承/187 预设形状/局部写回与模板化生成、常驻会话子进程 `--coda-doc-session-worker` 与安全流式写回） | [codaDocs/readme.md](./codaDocs/readme.md) |
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |

@@ -1,0 +1,341 @@
+import UIKit
+
+@main
+final class CodaApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: "Coda", sessionRole: session.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var revision: Int64 = 0
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        self.window = window
+        window.tintColor = .label
+        window.rootViewController = StartupPage()
+        window.makeKeyAndVisible()
+    }
+
+    private func active(_ value: Bool) {
+        revision += 1
+        codaIosLifecycle(revision, value)
+    }
+    func sceneDidBecomeActive(_ scene: UIScene) { active(true) }
+    func sceneDidEnterBackground(_ scene: UIScene) { active(false) }
+}
+
+private final class StartupPage: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        start()
+    }
+
+    private func start() {
+        contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
+        Task { [self] in
+            do {
+                try await Native.start()
+                guard let window = view.window else { return }
+                window.rootViewController = RootTabs()
+            } catch {
+                var failed = UIContentUnavailableConfiguration.empty()
+                failed.text = "无法打开 Coda"
+                failed.secondaryText = error.localizedDescription
+                failed.button.title = "重试"
+                failed.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.start() }
+                contentUnavailableConfiguration = failed
+            }
+        }
+    }
+}
+
+final class RootTabs: UIViewController, UISplitViewControllerDelegate {
+    private let dock = ModuleDock()
+    private var selectedIndex = 0 { didSet { display() } }
+    private var active: UIViewController?
+    private var terminalVisible = false
+    private var keyboardVisible = false
+    private(set) var computer: Record = [:]
+    var remote: API? { computer.text("deviceId").nilIfEmpty.map { API(device: $0) } }
+    private var pages: [UINavigationController] = []
+    private var columns: [UISplitViewController] = []
+    private var botPage: BotPage!
+    private var computerBot: BotPage?
+    private var connectionRefresh: Task<Void, Never>?
+    private var openingModule: Task<Void, Never>?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        botPage = BotPage(root: self, api: API())
+        pages = ClientProduct.allCases.map { product in
+            UINavigationController(rootViewController: product == .bot ? botPage : UIViewController())
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            columns = pages.enumerated().map { i, nav in
+                let split = UISplitViewController(style: .doubleColumn)
+                split.delegate = self
+                split.preferredDisplayMode = .oneBesideSecondary
+                split.preferredSplitBehavior = .tile
+                split.minimumPrimaryColumnWidth = 248
+                split.maximumPrimaryColumnWidth = 345
+                split.preferredPrimaryColumnWidthFraction = 0.32
+                if i == 0 {
+                    split.displayModeButtonVisibility = .never
+                    split.setViewController(UINavigationController(rootViewController: botPage.sessionList(sidebar: true)), for: .primary)
+                    split.setViewController(nav, for: .secondary)
+                } else {
+                    split.setViewController(nav, for: .primary)
+                }
+                return split
+            }
+        }
+        dock.frame = view.bounds
+        dock.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dock.select = { [weak self] product in self?.chooseModule(product) }
+        view.addSubview(dock)
+        display()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged),
+                                               name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        refreshConnection()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshConnection),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    func splitViewController(_ split: UISplitViewController,
+                             topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
+        if split === columns.first { return .secondary }
+        return split.viewController(for: .secondary) == nil ? .primary : proposed
+    }
+
+    private func showBot(_ page: BotPage) {
+        pages[0].setViewControllers([page], animated: false)
+        if let split = columns.first {
+            split.setViewController(UINavigationController(rootViewController: page.sessionList(sidebar: true)), for: .primary)
+            split.show(.secondary)
+        }
+        page.updateLocation()
+    }
+
+    @objc private func refreshConnection() {
+        connectionRefresh?.cancel()
+        connectionRefresh = Task {
+            guard let status = try? await API().json(.connectionConnection), !Task.isCancelled else { return }
+            let value = status.text("kind") == "relay" ? status : [:]
+            if value.text("deviceId") != computer.text("deviceId") {
+                switchComputer(value)
+            } else {
+                computer = value
+                computerBot?.updateLocation()
+            }
+        }
+    }
+
+    private func display() {
+        let next: UIViewController = columns.isEmpty ? pages[selectedIndex] : columns[selectedIndex]
+        dock.selected = ClientProduct.allCases[selectedIndex]
+        if active === next { return }
+        if let old = active {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+        }
+        active = next
+        addChild(next)
+        setTerminalVisible(false)
+        next.view.frame = view.bounds
+        next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(next.view, belowSubview: dock)
+        next.didMove(toParent: self)
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    override var childForStatusBarStyle: UIViewController? { active }
+
+    func setTerminalVisible(_ visible: Bool) {
+        terminalVisible = visible
+        active?.additionalSafeAreaInsets.bottom = visible ? 0 : ModuleDock.height
+        dock.isHidden = visible || keyboardVisible
+    }
+
+    @objc private func keyboardChanged(_ note: Notification) {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let window = view.window else { return }
+        let rect = view.convert(end, from: window.screen.coordinateSpace)
+        keyboardVisible = rect.intersects(view.bounds) && rect.maxY >= view.bounds.maxY - 1 && rect.height > 1
+        dock.isHidden = terminalVisible || keyboardVisible
+    }
+
+    private func chooseModule(_ product: ClientProduct) {
+        openingModule?.cancel()
+        guard let index = ClientProduct.allCases.firstIndex(of: product) else { return }
+        if product == .bot { selectedIndex = index; return }
+        guard remote != nil else {
+            selectComputer(from: self) { [weak self] in self?.openModule(index) }
+            return
+        }
+        openModule(index)
+    }
+
+    private func prepareModule(_ index: Int) {
+        guard let api = remote, pages[index].viewControllers.first?.title == nil else { return }
+        let page: UIViewController
+        switch ClientProduct.allCases[index] {
+        case .bot: return
+        case .work: page = WorkPage(api)
+        case .harness: page = HarnessPage(api)
+        case .science: page = SciencePage(api)
+        case .news: page = NewsPage(api)
+        }
+        page.navigationItem.leftBarButtonItem = buttonItem("desktopcomputer", "切换电脑") { [weak self] in
+            guard let self else { return }
+            selectComputer(from: self) { [weak self] in self?.openModule(index) }
+        }
+        page.navigationItem.prompt = computer.text("name")
+        pages[index].setViewControllers([page], animated: false)
+    }
+
+    private func openModule(_ index: Int) {
+        guard let api = remote else { return }
+        openingModule?.cancel()
+        let product = ClientProduct.allCases[index]
+        openingModule = performTask { [self] in
+            do {
+                let host: ClientCapabilities = try await api.typed(.clientCapabilities)
+                guard let module = host.modules.first(where: { $0.id == product.rawValue }), module.installed else {
+                    throw ServiceError("请先在电脑上安装 \(product.title)")
+                }
+                if !module.enabled { throw ServiceError("请在电脑的「设置 → 模块」启用 \(product.title)") }
+                if product == .harness && !host.nativeRelay { throw ServiceError("电脑不支持可信接力，请更新桌面端") }
+            } catch let e as ServiceError where e.status == 404 {
+                if product == .harness { throw ServiceError("电脑尚不支持可信接力，请更新桌面端") }
+            }
+            try api.validate()
+            prepareModule(index)
+            selectedIndex = index
+        }
+    }
+
+    func selectComputer(from presenter: UIViewController, completion: @escaping () -> Void) {
+        let picker = DevicePage(root: self, completion: completion)
+        presenter.sheet(picker)
+    }
+
+    func switchComputer(_ device: Record) {
+        openingModule?.cancel()
+        Native.disconnect()
+        computer = device
+        connectionRefresh?.cancel()
+        if selectedIndex != 0 { selectedIndex = 0 }
+        if computerBot != nil {
+            showBot(botPage)
+            computerBot?.stopWatching()
+            computerBot = nil
+        }
+        for nav in pages.dropFirst() { nav.setViewControllers([UIViewController()], animated: false) }
+        for split in columns.dropFirst() { split.setViewController(nil, for: .secondary) }
+        botPage.updateLocation()
+    }
+
+    func switchBot() {
+        if pages[0].viewControllers.first !== botPage {
+            showBot(botPage)
+            return
+        }
+        guard let api = remote else {
+            selectComputer(from: self) { [weak self] in self?.switchBot() }
+            return
+        }
+        if computerBot == nil { computerBot = BotPage(root: self, api: api) }
+        if let computerBot {
+            showBot(computerBot)
+        }
+    }
+
+    func resetAccount() {
+        Native.invalidate()
+        botPage.stopWatching()
+        botPage = BotPage(root: self, api: API())
+        switchComputer([:])
+        showBot(botPage)
+    }
+}
+
+final class DevicePage: ListPage {
+    private weak var root: RootTabs?
+    private var connecting = false
+    private let completion: () -> Void
+
+    init(root: RootTabs, completion: @escaping () -> Void) {
+        self.root = root
+        self.completion = completion
+        super.init("连接电脑")
+        source = { [weak self] in
+            guard let self, let root = self.root else { return [] }
+            let info = try await API().json(.connectionDevices)
+            if !info.flag("signedIn") {
+                return [Section("", [Item("登录 Coda 账号", "使用和电脑相同的账号", symbol: "person.crop.circle") { [weak self] in
+                    guard let self else { return }
+                    let settings = SettingsPage(root)
+                    settings.onChange = { [weak self] in self?.reload() }
+                    navigationController?.pushViewController(settings, animated: true)
+                }])]
+            }
+            let devices = info.rows("devices").filter { !$0.text("deviceId").isEmpty }
+            let entries = devices.map { target -> Item in
+                let available = target.flag("online") && target.flag("enabled")
+                let status = !target.flag("enabled") ? "电脑未开启接力" : target.flag("online") ? "在线" : "离线"
+                let name = target.text("name", "电脑")
+                if !available { return Item(name, status, symbol: "desktopcomputer") }
+                return Item(name, target.flag("primary") ? "主力机 · 在线" : status, symbol: "desktopcomputer") { [weak self] in
+                    self?.connect(target.text("deviceId"))
+                }
+            }
+            var result = [Section("同账号设备", entries, footer: info.text("error").nilIfEmpty ?? "在电脑的「设置 → 设备互联」开启接力。连接电脑不会自动切换手机上的 Bot。")]
+            if root.remote != nil {
+                result.append(Section("", [Item("断开连接", root.computer.text("name"), symbol: "link.badge.plus") { [weak self] in self?.connect(nil) }]))
+            }
+            return result
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private func connect(_ id: String?) {
+        guard !connecting, let root else { return }
+        connecting = true
+        isModalInPresentation = true
+        tableView.isUserInteractionEnabled = false
+        navigationItem.leftBarButtonItem?.isEnabled = false
+        navigationItem.prompt = id == nil ? "正在断开…" : "正在连接…"
+        performTask { [self] in
+            defer {
+                connecting = false
+                isModalInPresentation = false
+                tableView.isUserInteractionEnabled = true
+                navigationItem.leftBarButtonItem?.isEnabled = true
+                navigationItem.prompt = nil
+            }
+            let api = API()
+            if let id {
+                _ = try await api.json(.connectionConnect, ["deviceId": id])
+                let state = try await api.json(.connectionConnection)
+                guard state.text("deviceId") == id, state.text("kind") == "relay" else {
+                    throw ServiceError("设备连接已变化，请重新选择")
+                }
+                root.switchComputer(state)
+            } else {
+                _ = try await api.json(.connectionDisconnect, [:])
+                root.switchComputer([:])
+            }
+            dismiss(animated: true) { [completion] in if id != nil { completion() } }
+        }
+    }
+}

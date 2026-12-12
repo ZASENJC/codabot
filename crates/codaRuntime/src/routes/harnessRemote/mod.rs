@@ -316,7 +316,7 @@ impl Op {
 }
 
 /// `RemoteError` 映射为 `{ code, data: { code }, message }` 信封（与 `TurnError.code` 同一渲染）。
-fn remoteFail(error: RemoteError) -> Fail {
+pub(super) fn remoteFail(error: RemoteError) -> Fail {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let code = error.code.map(str::to_owned);
     // 带出错主机时信封 `data` 为 `{ code, hostId }`（如经跳板连接时指纹变化的那一跳），其余同 `TurnError` 的 `{ code }`。
@@ -538,7 +538,9 @@ pub(super) async fn handle(
         }
         Op::TerminalClose => {
             let mode = closeMode(parts)?;
-            hub.closeTerminal(&idAt(parts, 1)?, mode)
+            let id = idAt(parts, 1)?;
+            control.harnessRelay.reclaim(&super::harnessRelay::terminalKey(&id));
+            hub.closeTerminal(&id, mode)
                 .await
                 .map_err(remoteFail)?;
             ok()
@@ -546,15 +548,30 @@ pub(super) async fn handle(
         Op::TerminalInput => {
             let input: TerminalInput = required(op, parts, body).await?;
             let terminalId = idAt(parts, 1)?;
+            let resource = super::harnessRelay::terminalKey(&terminalId);
+            if matches!(input.origin, coda_harness::remote::api::InputOrigin::Key | coda_harness::remote::api::InputOrigin::Paste) {
+                if control.harnessRelay.reclaim(&resource) {
+                    return Ok(Out::Data(json!({"applied":input.inputSeq,"reclaimed":true})));
+                }
+            } else if control.harnessRelay.hasControl(&resource) {
+                return Ok(Out::Data(json!({"applied":input.inputSeq,"reclaimed":false})));
+            }
             data(&hub.input(&terminalId, input).await.map_err(remoteFail)?)
         }
         Op::TerminalResize => {
             let size: Resize = required(op, parts, body).await?;
-            hub.resize(&idAt(parts, 1)?, size).await.map_err(remoteFail)?;
+            let id = idAt(parts, 1)?;
+            if !control.harnessRelay.hasControl(&super::harnessRelay::terminalKey(&id)) {
+                hub.resize(&id, size).await.map_err(remoteFail)?;
+            }
             ok()
         }
         Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
-        Op::TerminalReclaim => data(&hub.reclaim(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::TerminalReclaim => {
+            let id = idAt(parts, 1)?;
+            control.harnessRelay.reclaim(&super::harnessRelay::terminalKey(&id));
+            data(&hub.reclaim(&id).await.map_err(remoteFail)?)
+        }
         Op::Conversation => {
             let before = numParam(parts, "before")?;
             let after = numParam(parts, "after")?;
@@ -568,6 +585,9 @@ pub(super) async fn handle(
         Op::Compose => {
             let request: ComposeRequest = required(op, parts, body).await?;
             let terminalId = idAt(parts, 1)?;
+            if control.harnessRelay.reclaim(&super::harnessRelay::terminalKey(&terminalId)) {
+                return Err(TurnError::busy("已收回终端，请确认后重新发送").into());
+            }
             data(&hub.compose(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::CcSessions => data(&hub.ccSessions().map_err(remoteFail)?),

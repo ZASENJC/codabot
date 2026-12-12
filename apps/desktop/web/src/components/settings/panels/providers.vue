@@ -431,6 +431,8 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
+import type { ProviderProbe, ProviderTestResult } from "@coda/contracts/clientPolicy";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconAlertCircleFilled,
@@ -622,7 +624,7 @@ const loadProviders = async () => {
   loading.value = true;
   errorMessage.value = "";
   try {
-    const res = await fetch("/api/desktop/providers/list", {
+    const res = await fetch(clientApi.desktopProvidersList.path, {
       method: "GET",
       headers: desktopHeaders,
     });
@@ -890,7 +892,7 @@ const handleTestModel = async (item: ProviderModelItem) => {
     [item.id]: { status: "testing" },
   };
   try {
-    const payload: Record<string, unknown> = {
+    const payload: ProviderProbe = {
       baseUrl,
       protocol: formProtocol.value,
       modelId: item.id,
@@ -904,8 +906,8 @@ const handleTestModel = async (item: ProviderModelItem) => {
     } else if (formApiKey.value.trim()) {
       payload.apiKey = formApiKey.value.trim();
     }
-    const res = await fetch("/api/desktop/providers/testModel", {
-      method: "POST",
+    const res = await fetch(clientApi.desktopProvidersTestModel.path, {
+      method: clientApi.desktopProvidersTestModel.method,
       headers: desktopHeaders,
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -916,7 +918,7 @@ const handleTestModel = async (item: ProviderModelItem) => {
     if (!res.ok || !json || json.code !== 200 || !json.data) {
       throw new Error(json?.message || "测试模型失败，请检查 Base URL、API Key 或网络");
     }
-    const outcome = json.data as { ok?: boolean; latencyMs?: number; mode?: string; detail?: string };
+    const outcome = json.data as ProviderTestResult;
     modelTestStates.value = {
       ...modelTestStates.value,
       [item.id]: outcome.ok
@@ -994,7 +996,7 @@ const handleFetchRemoteModels = async () => {
   fetchingRemote.value = true;
   remoteFetchError.value = "";
   try {
-    const payload: Record<string, unknown> = { baseUrl, protocol: formProtocol.value };
+    const payload: ProviderProbe = { baseUrl, protocol: formProtocol.value };
     if (editingId.value) {
       payload.id = editingId.value;
     }
@@ -1003,8 +1005,8 @@ const handleFetchRemoteModels = async () => {
     } else if (formApiKey.value.trim()) {
       payload.apiKey = formApiKey.value.trim();
     }
-    const res = await fetch("/api/desktop/providers/fetchModels", {
-      method: "POST",
+    const res = await fetch(clientApi.desktopProvidersFetchModels.path, {
+      method: clientApi.desktopProvidersFetchModels.method,
       headers: desktopHeaders,
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -1075,7 +1077,7 @@ const handleSaveProvider = async () => {
       payload.apiKey = formApiKey.value.trim();
     }
 
-    const res = await fetch("/api/desktop/providers/save", {
+    const res = await fetch(clientApi.desktopProvidersSave.path, {
       method: "POST",
       headers: desktopHeaders,
       body: JSON.stringify(payload),
@@ -1105,7 +1107,7 @@ const handleToggleEnabled = async (item: OfflineProviderView) => {
   errorMessage.value = "";
   const nextEnabled = !item.enabled;
   try {
-    const res = await fetch("/api/desktop/providers/save", {
+    const res = await fetch(clientApi.desktopProvidersSave.path, {
       method: "POST",
       headers: desktopHeaders,
       body: JSON.stringify({
@@ -1131,7 +1133,7 @@ const handleConfirmRemove = async (id: string) => {
   removingId.value = id;
   errorMessage.value = "";
   try {
-    const res = await fetch("/api/desktop/providers/remove", {
+    const res = await fetch(clientApi.desktopProvidersRemove.path, {
       method: "POST",
       headers: desktopHeaders,
       body: JSON.stringify({ id }),

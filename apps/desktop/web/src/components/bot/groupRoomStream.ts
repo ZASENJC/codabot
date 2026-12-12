@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import { reactive, ref } from "vue";
 import type { AgentQuestion, AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage, GroupMessageReplyTo } from "@/components/agent/types";
@@ -543,7 +544,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
     messages.value.push(optimistic);
 
     try {
-      const res = await botRequest<{ messageId: string; seq: number }>("post", "/api/bot/group/send", {
+      const res = await botRequest<{ messageId: string; seq: number }>("post", clientApi.botGroupSend.path, {
         sessionFile: groupFile(),
         prompt: trimmed,
         attachments: (attachments ?? []).map(({ name, path, mimeType }) => ({ name, path, mimeType })),
@@ -560,7 +561,7 @@ export function useGroupRoom(groupFile: () => string, directory: () => string) {
   }
 
   async function stop(memberFile?: string) {
-    await botRequest("post", "/api/bot/group/stop", {
+    await botRequest("post", clientApi.botGroupStop.path, {
       sessionFile: groupFile(),
       ...(memberFile ? { memberFile } : {}),
     });

@@ -83,6 +83,7 @@ struct TermState {
     autoTitle: bool,
     titleSource: TitleSource,
     lastApplied: Option<u64>,
+    lastDeviceInput: Option<(uuid::Uuid, u64)>,
     lastHumanInput: Option<Instant>,
     /// 最近一次输入（真人或 Harness）、改尺寸或接回的时间：空闲自动结束据此计时（见 `idleClose`）。
     /// 输出不在这里计：有的 TUI 空闲时也原样重画，`idleClose` 改按屏幕内容有没有变化判断。
@@ -888,42 +889,90 @@ impl Terminal {
 
     /// 写入输入：按 `inputSeq` 去重（`≤` 已应用的丢弃，空缺允许），同一终端内串行写入以保持顺序。
     pub async fn input(&self, input: TerminalInput) -> Result<InputAck, RemoteError> {
+        self.writeInput(input, None, || Some(())).await
+    }
+
+    pub(super) async fn writeInput<P>(
+        &self,
+        input: TerminalInput,
+        epoch: Option<uuid::Uuid>,
+        permit: impl Fn() -> Option<P> + Send + Sync,
+    ) -> Result<InputAck, RemoteError> {
         let bytes = decodeInput(&input)?;
         let gate = self.inputGate.clone().lock_owned().await;
-        {
-            let st = self.state.lock();
-            if st.status == TerminalStatus::Ended {
-                return Err(endedError());
-            }
-            if let Some(last) = st.lastApplied.filter(|last| input.inputSeq <= *last) {
-                return Ok(InputAck { applied: last, reclaimed: false });
-            }
-        }
-        // 接管期间真人的按键或粘贴：只用于收回控制权，这一次输入不发往远端，也不发送任何中断
         let human = matches!(input.origin, InputOrigin::Key | InputOrigin::Paste);
-        if human && self.reclaim() {
-            let mut st = self.state.lock();
-            st.lastApplied = Some(input.inputSeq);
-            st.lastHumanInput = Some(Instant::now());
-            return Ok(InputAck { applied: input.inputSeq, reclaimed: true });
-        }
-        let bytes = match input.origin {
-            InputOrigin::Key | InputOrigin::Paste => self.leavingScrollback(bytes),
-            InputOrigin::Mouse => {
-                self.noteWheel(&bytes);
-                bytes
+        let bytes = {
+            let _authority = permit().ok_or_else(reclaimedError)?;
+            {
+                let st = self.state.lock();
+                if st.status == TerminalStatus::Ended {
+                    return Err(endedError());
+                }
+                let applied = match epoch {
+                    None => st.lastApplied,
+                    Some(id) => st.lastDeviceInput.filter(|v| v.0 == id).map(|v| v.1),
+                };
+                if let Some(last) = applied.filter(|last| input.inputSeq <= *last) {
+                    return Ok(InputAck {
+                        applied: last,
+                        reclaimed: false,
+                    });
+                }
             }
-            InputOrigin::Focus => bytes,
+            // 真人首次按键仅收回工具控制权，不发到远端。
+            if human && self.reclaim() {
+                let mut st = self.state.lock();
+                if let Some(id) = epoch {
+                    st.lastDeviceInput = Some((id, input.inputSeq));
+                } else {
+                    st.lastApplied = Some(input.inputSeq);
+                }
+                st.lastHumanInput = Some(Instant::now());
+                return Ok(InputAck {
+                    applied: input.inputSeq,
+                    reclaimed: true,
+                });
+            }
+            match input.origin {
+                InputOrigin::Key | InputOrigin::Paste => self.leavingScrollback(bytes),
+                InputOrigin::Mouse => {
+                    self.noteWheel(&bytes);
+                    bytes
+                }
+                InputOrigin::Focus => bytes,
+            }
         };
-        // 写完后仍在闸门内更新已应用序号，保持同一终端内的顺序
-        let _gate = if bytes.is_empty() { gate } else { self.writeWhole(gate, Bytes::from(bytes)).await? };
+        // 设备请求不交给独立任务。等待通道可写后先复核授权，失效时不再向 SSH 提交字节。
+        let _gate = if bytes.is_empty() {
+            gate
+        } else if epoch.is_some() {
+            let control = self.control();
+            let mut write = control.write(Bytes::from(bytes));
+            std::future::poll_fn(|cx| {
+                let Some(_authority) = permit() else {
+                    return std::task::Poll::Ready(Err(reclaimedError()));
+                };
+                write.as_mut().poll(cx)
+            })
+            .await?;
+            gate
+        } else {
+            self.writeWhole(gate, Bytes::from(bytes)).await?
+        };
         let mut st = self.state.lock();
-        st.lastApplied = Some(input.inputSeq);
+        if let Some(id) = epoch {
+            st.lastDeviceInput = Some((id, input.inputSeq));
+        } else {
+            st.lastApplied = Some(input.inputSeq);
+        }
         st.lastActivity = Instant::now();
         if human {
             st.lastHumanInput = Some(Instant::now());
         }
-        Ok(InputAck { applied: input.inputSeq, reclaimed: false })
+        Ok(InputAck {
+            applied: input.inputSeq,
+            reclaimed: false,
+        })
     }
 
     /// 同步调整远端 PTY 与本地网格尺寸，并广播 `term.state`。
@@ -1056,6 +1105,7 @@ impl TerminalRegistry {
             autoTitle,
             titleSource: if autoTitle { TitleSource::Default } else { TitleSource::Authoritative },
             lastApplied: None,
+            lastDeviceInput: None,
             lastHumanInput: None,
             lastActivity: Instant::now(),
             holder: Holder::Human,

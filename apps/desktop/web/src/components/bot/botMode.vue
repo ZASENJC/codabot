@@ -136,6 +136,7 @@
 </template>
 
 <script setup lang="ts">
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash, IconX } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -375,7 +376,7 @@ async function ensureWorkspaceDeployerBot(): Promise<BotSummary | undefined> {
   if (existing) return existing;
   if (workbenchAvailable.value) {
     try {
-      const created = await botRequest<BotSummary>("post", "/api/bot/create", {
+      const created = await botRequest<BotSummary>("post", clientApi.botCreate.path, {
         name: "协作空间向导",
         preset: "workspaceDeployer",
       });
@@ -577,7 +578,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const state = await botRequest<{ directory: string }>("get", "/api/bot/state");
+    const state = await botRequest<{ directory: string }>("get", clientApi.botState.path);
     botDirectory.value = state.directory;
     await loadBots();
     directory.value = state.directory;

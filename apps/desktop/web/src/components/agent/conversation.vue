@@ -126,6 +126,7 @@
 <script setup lang="ts">
 import { settings } from "@/stores/settings";
 import kernelPicker from "@/components/bot/kernelPicker.vue";
+import { clientApi } from "@coda/contracts/clientApi";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
@@ -734,7 +735,7 @@ function stopMessage(reason: "user" | "detach" = "user") {
   const sessionFile = activeSessionFile();
   // Coda 的回复在服务端独立运行，断开连接不会停止，须显式通知服务端。
   if (scope.kind === "bot" && sessionFile) {
-    void fetch("/api/bot", {
+    void fetch(clientApi.bot.path, {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({ sessionFile, stop: true }),
@@ -949,7 +950,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     requestController.signal.throwIfAborted();
     if (scope.kind === "bot" && userMessage) pendingSends.remember(clientRequestId, userMessage, source?.unconfirmed ? source.id : undefined);
     posted = true;
-    const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
+    const response = await fetch(scope.kind === "bot" ? clientApi.bot.path : "/api/agent", {
       method: "POST",
       headers: {
         "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId(),
@@ -1190,7 +1191,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     // Coda 的提问随回复留在服务端，回到对话后照常作答，只在主人点停止时结束。
     if (scope.kind !== "bot" || stopRequested) {
       for (const callId of pendingQuestions.values()) {
-        void fetch("/api/agent/answer", {
+        void fetch(clientApi.agentAnswer.path, {
           method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
           body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
         }).catch(() => {});
@@ -1251,7 +1252,7 @@ async function appendMessage() {
     const clientRequestId = crypto.randomUUID();
     pendingSends.remember(clientRequestId, userMessage);
     try {
-      const response = await fetch("/api/bot", {
+      const response = await fetch(clientApi.bot.path, {
         method: "POST",
         headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
         body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true }),

@@ -147,6 +147,7 @@
       },
       "devDependencies": {
         "@coda/file": "workspace:*",
+        "@coda/tokens": "workspace:*",
       },
     },
     "packages/docEditors": {

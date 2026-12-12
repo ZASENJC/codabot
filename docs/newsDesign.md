@@ -1,5 +1,7 @@
 # Coda News 立项与架构设计
 
+> 原生 iOS 只通过[电脑接力](./iosNativeDesign.md)阅读和操作资讯，不在手机安装资讯模块或启用聚合引擎。
+
 > 状态（2026-12-11）：N0 定稿（`N-D1`～`N-D12`），N1 桌面内置模块 MVP（N1a–N1d）已随 `v0.2.1` 合入 `dev`，云端 `coda-news` Worker（`news.codabot.app`）已部署并迁至 APAC D1（开启全局 Read Replication 与 Cloudflare Workflows `NewsIngestWorkflow`）；双平台桌面 GUI 点测待做，N2（签名包按需下载、`"news"` 折叠工具组与 `routine` 早晚报）未开工。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 

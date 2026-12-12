@@ -22,6 +22,7 @@ flowchart TB
     ui["Vue 页面与产品包"]
     desktop["桌面 Tauri 与回环网关"]
     phone["Android 移动网关"]
+    ios["iOS / iPadOS UIKit 与 Rust 宿主"]
     routes["ControlRoutes 与 NativeDispatch"]
     turn["回合与驱动"]
     domains["产品服务"]
@@ -42,6 +43,8 @@ flowchart TB
   relay <-->|桌面发起的连接| desktop
   desktop --> routes
   phone -->|本机允许的端点| routes
+  ios -->|本机 Bot| routes
+  ios -->|设备接力| relay
   routes --> turn
   routes --> domains
   turn --> kernel
@@ -68,6 +71,8 @@ flowchart TB
 桌面程序从 [main.rs](../apps/desktop/shell/src/main.rs) 进入。编译插件、文档处理、MCP stdio、远控媒体等工作模式可在这里分流。看到进程却找不到窗口时，先确认它运行的是哪种模式。
 
 正常桌面启动沿 [desktop.rs](../apps/desktop/shell/src/desktop.rs) → [child.rs](../apps/desktop/shell/src/child.rs) → [native.rs](../apps/desktop/shell/src/native.rs) 查找。外壳管理窗口和生命周期，`Native::start` 装配服务、路由与静态页面。退出、更新交接和后台资源释放从 `child.rs` 追踪。
+
+原生客户端从 [UIKit](../apps/ios/readme.md) 经 [进程内入口](../crates/codaRuntime/src/mobile/native.rs) 选择本机或主工作机。见[原生设计](./iosNativeDesign.md)。
 
 ## Rust 宿主与对话回合
 

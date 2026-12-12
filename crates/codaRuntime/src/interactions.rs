@@ -133,6 +133,8 @@ impl SettleReason {
 enum Slot {
     Question {
         channelId: Uuid,
+        harnessEpoch: Option<Uuid>,
+        desktopOnly: bool,
         card: Value,
         cancelRun: CancellationToken,
         cancelRunOnCardCancel: bool,
@@ -265,6 +267,7 @@ fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
     let mut card = request.as_object().cloned().unwrap_or_default();
     card.remove("answered");
     card.remove("permissionAnswer");
+    card.remove("relayOnce");
     card.insert("type".into(), json!("question"));
     card.insert("toolCallId".into(), json!(toolCallId));
     card.insert("callId".into(), json!(callId));
@@ -326,6 +329,19 @@ impl Interactions {
         Arc::default()
     }
 
+    #[cfg(feature = "harness")]
+    pub(crate) fn desktopOnly(&self, callId: &str) -> bool {
+        self.pending.lock().get(callId).is_some_and(|entry| {
+            matches!(
+                entry.slot,
+                Slot::Question {
+                    desktopOnly: true,
+                    ..
+                }
+            )
+        })
+    }
+
     /// 重新打开 Coda 时恢复该会话仍在等待的提问卡（不含已结算的）。
     pub fn cards(&self, directory: &Path, sessionId: &str, origin: &Origin) -> Vec<Value> {
         self.pending
@@ -334,7 +350,17 @@ impl Interactions {
             .filter(|e| {
                 e.owner.directory == directory
                     && e.owner.sessionId == sessionId
-                    && &e.origin == origin
+                    && (if matches!(
+                        e.slot,
+                        Slot::Question {
+                            harnessEpoch: Some(_),
+                            ..
+                        }
+                    ) {
+                        matches!(origin, Origin::Local)
+                    } else {
+                        &e.origin == origin
+                    })
                     && e.ended().is_none()
             })
             .filter_map(|e| match &e.slot {
@@ -501,20 +527,79 @@ impl Interactions {
         &self,
         directory: &Path,
         callId: &str,
+        context: &crate::request::RequestContext,
+        input: &AnswerInput,
+    ) -> Result<Option<Value>, TurnError> {
+        self.resolveBoundAnswer(
+            directory,
+            callId,
+            &context.source,
+            input,
+            None,
+            context.localOwner,
+        )
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn answerHarness(
+        &self,
+        owner: &Owner,
+        callId: &str,
         origin: &Origin,
         input: &AnswerInput,
+    ) -> Result<Option<Value>, TurnError> {
+        self.resolveBoundAnswer(&owner.directory, callId, origin, input, Some(owner), false)
+    }
+
+    fn resolveBoundAnswer(
+        &self,
+        directory: &Path,
+        callId: &str,
+        origin: &Origin,
+        input: &AnswerInput,
+        takeover: Option<&Owner>,
+        localOwner: bool,
     ) -> Result<Option<Value>, TurnError> {
         let missing = || notFound("提问不存在或已结束");
         let mut pending = self.pending.lock();
         let result = {
             let entry = pending.get(callId).ok_or_else(missing)?;
-            let Slot::Question { card, .. } = &entry.slot else {
+            let Slot::Question {
+                card,
+                desktopOnly,
+                harnessEpoch,
+                ..
+            } = &entry.slot
+            else {
                 return Err(missing());
             };
             if entry.owner.directory != directory || entry.ended().is_some() {
                 return Err(missing());
             }
-            checkSource(&entry.origin, origin, missing(), "提问")?;
+            if let Some(owner) = takeover {
+                if *desktopOnly {
+                    return Err(TurnError::forbidden("此项授权只能在电脑本机处理"));
+                }
+                if &entry.owner != owner
+                    || !matches!(origin, Origin::Relay(_))
+                    || !(matches!(entry.origin, Origin::Local)
+                        || harnessEpoch.is_some() && entry.origin == *origin)
+                {
+                    return Err(missing());
+                }
+                if isTrue(card.get("permission"))
+                    && !input.cancelled
+                    && !matches!(input.answer.as_deref(), Some("允许" | "拒绝"))
+                {
+                    return Err(TurnError::forbidden("手机只能对本次操作作出决定"));
+                }
+            } else if harnessEpoch.is_some() {
+                if !localOwner || !matches!(origin, Origin::Local) {
+                    return Err(missing());
+                }
+            } else {
+                checkSource(&entry.origin, origin, missing(), "提问")?;
+            }
             if input.cancelled {
                 None
             } else if input.skipped {
@@ -537,7 +622,11 @@ impl Interactions {
             {
                 cancelRun.cancel();
             }
-            let _ = settle(entry, Err(questionCancelled.into()), SettleReason::Cancelled);
+            let _ = settle(
+                entry,
+                Err(questionCancelled.into()),
+                SettleReason::Cancelled,
+            );
             return Ok(None);
         };
         let settleReason = if input.skipped {
@@ -616,6 +705,7 @@ impl Interactions {
 
 /// 一次回合的提问通道。Coda 的提问在断页后仍等待，停止或回合结束才释放；Work 断页即停止。
 pub struct QuestionChannel {
+    harnessEpoch: Option<Uuid>,
     hub: Arc<Interactions>,
     owner: Owner,
     origin: Origin,
@@ -694,7 +784,13 @@ impl QuestionChannel {
             timeout: None,
             taskId: None,
             channelId: Uuid::new_v4(),
+            harnessEpoch: None,
         }
+    }
+
+    pub(crate) fn withHarnessEpoch(mut self, epoch: Option<Uuid>) -> Self {
+        self.harnessEpoch = epoch;
+        self
     }
 
     /// 配置非授权提问卡（如 `askUser`）的通道超时；授权卡始终不应用此超时。
@@ -788,6 +884,8 @@ impl Asker for QuestionChannel {
             owner: self.owner.clone(),
             origin: self.origin.clone(),
             slot: Slot::Question {
+                harnessEpoch: self.harnessEpoch,
+                desktopOnly: isPermission && !isTrue(request.get("relayOnce")),
                 card: card.clone(),
                 channelId: self.channelId,
                 cancelRun: self.cancelRun.clone(),

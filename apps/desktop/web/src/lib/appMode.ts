@@ -9,7 +9,9 @@ import {
   type ProductModuleMeta,
 } from "@coda/contracts/productModules";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isMobile } from "@/lib/platform";
+import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
+import { clientApi } from "@coda/contracts/clientApi";
+import { clientSchemas, type ClientCapabilities } from "@coda/contracts/clientPolicy";
 import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { harnessBundleInstalled, harnessDisabled, harnessDownloadable } from "@/lib/harnessState";
 import { newsBundleInstalled, newsDisabled, newsDownloadable } from "@/lib/newsState";
@@ -61,7 +63,20 @@ export function saveMode(value: AppMode | undefined) {
   } catch { /* 只在本次会话生效 */ }
 }
 
+const relayState = shallowRef<ClientCapabilities>();
+// 接力先以当前执行端为准。旧电脑没有此入口时沿用原来的设置和模块状态。
+export async function refreshRelayCapabilities() {
+  if (isWeb || isMobile || !(isRemoteConnection || isCloudRelay)) return;
+  const { path, method } = clientApi.clientCapabilities;
+  const response = await fetch(path, { method, headers: { "x-coda-workspace": "1" }, cache: "no-store" });
+  if (!response.ok) return;
+  const parsed = clientSchemas.clientCapabilities.safeParse((await response.json()).data);
+  if (parsed.success) relayState.value = parsed.data;
+}
+
 export function isModuleEnabled(id: ProductModuleId): boolean {
+  const remote = relayState.value?.modules.find(entry => entry.id === id);
+  if (remote) return remote.enabled && remote.installed;
   const key = productModules[id].settingsKey;
   const section = settings.value[key] as { enabled?: unknown } | undefined;
   return section?.enabled !== false;

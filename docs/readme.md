@@ -64,6 +64,7 @@
 - [远控媒体与显示器升级](./remoteDesktopMediaDesign.md)（已合入 `dev`，待实机验收），覆盖动态尺寸、GPU 传递、Wayland、多编码协商、物理与虚拟显示器。
 - [Coda Bot 宿主机桌面远程控制](./remoteDesktopDesign.md)：常驻、局域网查看、虚拟指针，以及键鼠控制（RD1c）与自建 TURN 查看端中转（RD2a，已合入 `dev`，含 [`deploy/selfHostedTurn/`](../deploy/selfHostedTurn/readme.md)，待 Windows 跨网与多缩放实机验收）与规划中的官方有限中转节点（RD2c，`RD-D19`）。
 - [Coda News](./newsDesign.md)：科技 / AI 资讯伴侣模块、`apps/news` 聚合与全局伴随抽屉。
+- [Coda Bot 原生 iOS 与 Harness 可信接力](./iosNativeDesign.md)（原生目标已实现，跨机联验待完成）。手机 Bot、四模块接力、电脑端设备授权与会话控制。
 - [Coda Bot Android 重构（卡牌舞台）](./mobileCodaDesign.md)：Android 卡牌舞台 MVP。
 - [Windows 退出后残留进程（#76）](./windowsQuitLingeringDesign.md)：退出排空限时、MCP 桥接进程随宿主退出与 Job 托管。
 
@@ -79,6 +80,7 @@
 | --- | --- |
 | [apps/desktop/shell](../apps/desktop/shell/readme.md) | Tauri 2 桌面外壳，单 Rust 宿主：窗口、本机回环网关与原生业务资源的组合根 |
 | [apps/desktop/web](../apps/desktop/web/readme.md) | Vue 3 前端，桌面、Android、设备互联与线上 Web 共用 |
+| [apps/ios](../apps/ios/readme.md) | 原生 iOS 和 iPadOS 26 客户端，Swift / UIKit 与进程内 Rust 宿主 |
 | [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android ARM64 客户端（Kotlin 前台服务 + 进程内单 Rust 宿主） |
 | [apps/desktop/updateServer](../apps/desktop/updateServer/readme.md) | 独立本地更新静态服务 |
 | [apps/lite/server](../apps/lite/server/readme.md) | 线上 Web 工作台后端，OIDC 机密客户端（BFF） |
@@ -100,7 +102,7 @@
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
 | [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows、macOS、Linux X11 / Wayland 采集、H.264 与可选 HEVC / AV1 编码、STUN 反射、键鼠注入、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面、Android 与 iOS 全部原生业务：回合、审查、上下文与双库分层记忆、原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与前端登记路由 |
 
 ### 共享包（`packages/`）
 

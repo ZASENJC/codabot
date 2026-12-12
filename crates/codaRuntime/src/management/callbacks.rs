@@ -17,7 +17,7 @@ pub(super) async fn handle(
             .await?;
         return Ok(host
             .interactions()
-            .answer(&target.workspace, &id, &context.source, &input)?
+            .answer(&target.workspace, &id, context, &input)?
             .unwrap_or(Value::Null));
     }
     let invalid = || TurnError::bad("参数错误");

@@ -1,5 +1,7 @@
 # `@coda/news`
 
+`src/api.ts` 和 [原生 iOS](../../apps/ios/readme.md) 消费同一套[资讯接口与阅读状态契约](../contracts/readme.md)。iOS 连接电脑执行，不加载本前端包。
+
 Coda News 前端独立模块包，为桌面端 Coda Bot 提供 `/news` 全页三栏刊物工作台与全局伴随抽屉（`newsDrawer`）双形态界面，只通过 `.` 暴露公开入口。
 
 ## 规范依据

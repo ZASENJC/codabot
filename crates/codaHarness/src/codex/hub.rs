@@ -2248,6 +2248,16 @@ impl CodexHub {
             .is_some_and(|inj| inj.tainted(&grant))
     }
 
+    pub(crate) fn relayView(&self, sessionId: &str) -> Result<(AcpSessionDetail, bool), AcpError> {
+        let meta = self.meta.lock().clone();
+        let (permissions, questions) = self.pendingForSession(sessionId);
+        let sessions = self.sessions.lock();
+        let state = sessions.get(sessionId).ok_or_else(|| AcpError::notFound("ACP_SESSION_NOT_FOUND", "会话已关闭"))?;
+        let restricted = state.preset == fullAccessPreset || decodeModelValue(&state.modelValue)
+            .is_some_and(|(route, model)| route == "coda-custom" || model.starts_with("custom:"));
+        Ok((state.toDetail(&meta, self.hasModelHost(), permissions, questions), restricted))
+    }
+
     fn pendingForSession(&self, sessionId: &str) -> (Vec<AcpPermissionRequest>, Vec<AcpElicitRequest>) {
         let perms = self
             .pendingPermissions

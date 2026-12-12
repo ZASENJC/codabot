@@ -1,3 +1,4 @@
+import { clientApi } from "@coda/contracts/clientApi";
 import { computed, reactive, ref, watch } from "vue";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
@@ -76,7 +77,7 @@ export function markGroupDoneNotified(file: string) {
 
 export async function loadBots() {
   const current = ++generation;
-  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", "/api/bot/list");
+  const list = await botRequest<{ bots: BotSummary[]; folders: BotFolder[]; dockOrder?: string[] }>("get", clientApi.botList.path);
   if (current === generation) {
     const groupBusyMembers = new Set(list.bots.flatMap(bot => bot.members && bot.running ? bot.members : []));
     if (initializedRunningSnapshot) {
@@ -261,7 +262,7 @@ export function canPickMember(file: string) {
 export const renamingCard = ref<string>();
 
 export async function renameBot(directory: string | undefined, file: string, name: string) {
-  await botRequest("patch", "/api/agent/rename", { directory, sessionFile: file, name });
+  await botRequest("patch", clientApi.agentRename.path, { directory, sessionFile: file, name });
   await loadBots();
 }
 
@@ -281,7 +282,7 @@ export async function updateBotAvatar(
 }
 
 export async function addGroupMembers(file: string, members: string[]) {
-  const updated = await botRequest<BotSummary>("post", "/api/bot/members/save", { file, members });
+  const updated = await botRequest<BotSummary>("post", clientApi.botMembersSave.path, { file, members });
   await loadBots();
   return updated;
 }

@@ -1,3 +1,5 @@
+import type { WorkspaceDocumentSave, WorkspaceTodoChange } from "@coda/contracts/clientPolicy";
+import { clientApi } from "@coda/contracts/clientApi";
 import axios from "axios";
 import type {
   CasConflictPayload,
@@ -244,7 +246,7 @@ async function unwrap<T>(call: Promise<{ data: Envelope<T> }>): Promise<T> {
 
 // 空间注册与连接
 export function listWorkspaces(): Promise<{ workspaces: WorkspaceSummary[] }> {
-  return unwrap(axios.get("/api/workspace/list", { headers: requestHeaders }));
+  return unwrap(axios.get(clientApi.workspaceList.path, { headers: requestHeaders }));
 }
 
 export function createLocalWorkspace(input: { directory: string; name: string }): Promise<{ workspace: WorkspaceSummary }> {
@@ -301,7 +303,7 @@ export function getWorkspaceOverview(input: { workspaceId: string }): Promise<{
   spaces: WorkspaceSpace[];
   offlineReadOnly: boolean;
 }> {
-  return unwrap(axios.post("/api/workspace/overview", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceOverview.path, input, { headers: requestHeaders }));
 }
 
 export function listSpaces(input: { workspaceId: string }): Promise<{ spaces: WorkspaceSpace[] }> {
@@ -321,11 +323,11 @@ export function upsertSpace(input: {
 
 // 在线文档、软锁、CAS 版本锁与分享
 export function listDocs(input: { workspaceId: string; spaceId?: string; docType?: WorkspaceDocType }): Promise<{ docs: WorkspaceDocument[] }> {
-  return unwrap(axios.post("/api/workspace/docs/list", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsList.path, input, { headers: requestHeaders }));
 }
 
 export function getDoc(input: { workspaceId: string; docId: string }): Promise<{ doc: WorkspaceDocument }> {
-  return unwrap(axios.post("/api/workspace/docs/get", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsGet.path, input, { headers: requestHeaders }));
 }
 
 export function createDoc(input: {
@@ -339,21 +341,17 @@ export function createDoc(input: {
   meta?: RunbookMeta;
   changeSummary?: string;
 }): Promise<{ doc: WorkspaceDocument }> {
-  return unwrap(axios.post("/api/workspace/docs/create", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsCreate.path, input, { headers: requestHeaders }));
 }
 
-export function saveDoc(input: {
-  workspaceId: string;
-  docId: string;
-  expectedRevision: number;
+export function saveDoc(input: WorkspaceDocumentSave & {
   title?: string;
-  contentMd?: string;
   contentJson?: Record<string, unknown> | null;
   meta?: RunbookMeta;
   parentId?: string | null;
   changeSummary?: string;
 }): Promise<{ doc: WorkspaceDocument }> {
-  return unwrap(axios.post("/api/workspace/docs/save", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsSave.path, input, { headers: requestHeaders }));
 }
 
 export function deleteDoc(input: { workspaceId: string; docId: string; expectedRevision: number }): Promise<{ deleted: boolean }> {
@@ -361,11 +359,11 @@ export function deleteDoc(input: { workspaceId: string; docId: string; expectedR
 }
 
 export function lockDoc(input: { workspaceId: string; docId: string; force?: boolean; acquiredAt?: number }): Promise<{ lock: WorkspaceDocLock }> {
-  return unwrap(axios.post("/api/workspace/docs/lock", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsLock.path, input, { headers: requestHeaders }));
 }
 
 export function unlockDoc(input: { workspaceId: string; docId: string; acquiredAt: number }): Promise<{ unlocked: boolean }> {
-  return unwrap(axios.post("/api/workspace/docs/unlock", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceDocsUnlock.path, input, { headers: requestHeaders }));
 }
 
 export function listDocRevisions(input: { workspaceId: string; docId: string }): Promise<{ revisions: WorkspaceDocRevision[] }> {
@@ -417,7 +415,7 @@ export function kbSearch(input: {
   tag?: string;
   limit?: number;
 }): Promise<{ runbooks: WorkspaceDocument[] }> {
-  return unwrap(axios.post("/api/workspace/kb/search", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceKbSearch.path, input, { headers: requestHeaders }));
 }
 
 export function kbListProposals(input: {
@@ -439,7 +437,7 @@ export function kbPropose(input: {
   sourceKind?: KbProposalSourceKind;
   sourceDetail?: string;
 }): Promise<{ proposal: KbProposal }> {
-  return unwrap(axios.post("/api/workspace/kb/propose", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceKbPropose.path, input, { headers: requestHeaders }));
 }
 
 export function kbReview(input: {
@@ -464,12 +462,10 @@ export function listTodos(input: {
   assigneeId?: string;
   tag?: string;
 }): Promise<{ todos: WorkspaceTodo[] }> {
-  return unwrap(axios.post("/api/workspace/todos/list", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceTodosList.path, input, { headers: requestHeaders }));
 }
 
-export function upsertTodo(input: {
-  workspaceId: string;
-  id?: string;
+export function upsertTodo(input: WorkspaceTodoChange & {
   spaceId: string;
   title: string;
   bodyMd?: string;
@@ -481,9 +477,8 @@ export function upsertTodo(input: {
   dueAt?: number | null;
   linkedDocId?: string | null;
   sortOrder?: number;
-  expectedRevision?: number;
 }): Promise<{ todo: WorkspaceTodo }> {
-  return unwrap(axios.post("/api/workspace/todos/upsert", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceTodosUpsert.path, input, { headers: requestHeaders }));
 }
 
 export function deleteTodo(input: { workspaceId: string; todoId: string; expectedRevision?: number }): Promise<{ deleted: boolean }> {
@@ -492,7 +487,7 @@ export function deleteTodo(input: { workspaceId: string; todoId: string; expecte
 
 // 用户调研
 export function listSurveys(input: { workspaceId: string; spaceId?: string }): Promise<{ surveys: WorkspaceSurvey[] }> {
-  return unwrap(axios.post("/api/workspace/surveys/list", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceSurveysList.path, input, { headers: requestHeaders }));
 }
 
 export function getSurvey(input: { workspaceId: string; surveyId: string }): Promise<{ survey: WorkspaceSurvey }> {
@@ -537,7 +532,7 @@ export function listSurveyResponses(input: {
   limit?: number;
   offset?: number;
 }): Promise<{ responses: SurveyResponseRecord[] }> {
-  return unwrap(axios.post("/api/workspace/surveys/responses", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceSurveysResponses.path, input, { headers: requestHeaders }));
 }
 
 export function setSurveyResponseValidity(input: {
@@ -550,7 +545,7 @@ export function setSurveyResponseValidity(input: {
 }
 
 export function getSurveySummary(input: { workspaceId: string; surveyId: string }): Promise<{ summary: SurveySummaryData | Record<string, unknown> }> {
-  return unwrap(axios.post("/api/workspace/surveys/summary", input, { headers: requestHeaders }));
+  return unwrap(axios.post(clientApi.workspaceSurveysSummary.path, input, { headers: requestHeaders }));
 }
 
 export function importSurveyCsv(input: { workspaceId: string; surveyId: string; csvText: string }): Promise<{ importedCount: number }> {

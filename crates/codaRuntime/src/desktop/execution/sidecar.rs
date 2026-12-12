@@ -26,7 +26,7 @@ pub(super) struct SidecarTurnPlan {
 
 impl SidecarTurnPlan {
     pub(super) fn prepare(input: SidecarPrepare<'_>) -> Option<Self> {
-        let eligible = !input.exec.host.isMobile()
+        let eligible = (!input.exec.host.isMobile() || cfg!(target_os = "ios"))
             && !input.isChildTurn
             && !crate::memory::isScienceWorkspaceDir(&input.exec.workspace)
             && input.profile.ownerContext()
