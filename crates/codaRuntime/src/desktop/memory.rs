@@ -103,7 +103,7 @@ async fn extract(
         bail!("整理策略没有返回提示词")
     };
     // 向量调用始终锚定原会话句柄，避免提取模型切到 custom: 时丢失原账号快照。
-    let embedder = model.embedding(&store).await?;
+    let embedder = store.embedder(&model).await?;
     completeAndApply(store, snapshot, &activeModel, embedder, prompt, &policy, cancel).await
 }
 

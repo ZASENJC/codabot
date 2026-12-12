@@ -5,6 +5,7 @@ mod archive;
 pub mod consolidate;
 mod context;
 mod document;
+mod embedding;
 mod ephemeral;
 mod extraction;
 mod qqChat;

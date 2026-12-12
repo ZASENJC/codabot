@@ -794,7 +794,7 @@ async fn assemble(
             Source::Host,
             vec![context.descriptor()],
             Arc::new(MemoryExecutor {
-                embedder: input.model.embedding(&store).await?,
+                embedder: store.embedder(&input.model).await?,
                 store,
                 context,
                 standing,

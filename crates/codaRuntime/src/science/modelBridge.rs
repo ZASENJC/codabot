@@ -10,7 +10,7 @@ use crate::{
     memory::MemoryStore,
     model::{
         BoundModel, CatalogDefaults, ModelAuthority, ModelInputs, ModelSelection, ProjectBinding,
-        ProviderCatalog, embedTexts, resolveScienceEmbeddingModel,
+        ProviderCatalog, embedTexts,
     },
     turn::TurnError,
 };
@@ -843,16 +843,20 @@ impl ScienceEmbedder for AuthorityScienceEmbedder {
     }
 }
 
-/// 若全局记忆配置或账号网关提供了可用向量模型，构造供 `codaScience` 混合检索使用的向量计算器。
+/// 网关暂未开放向量服务。Science 仅在本机主人启用自定义向量模型时使用混合检索。
 pub async fn resolveScienceEmbedder(
     authority: Option<&ModelAuthority>,
     memory: &MemoryStore,
     localOwner: bool,
 ) -> Option<(Arc<dyn ScienceEmbedder>, String)> {
     let authority = authority?;
-    let modelId = resolveScienceEmbeddingModel(authority, memory, localOwner).await?;
+    let configured = memory.embeddingModel().ok()??;
+    let modelId = configured.trim();
+    if !localOwner || !modelId.starts_with("custom:") {
+        return None;
+    }
     Some((
         Arc::new(AuthorityScienceEmbedder::new(authority.clone(), localOwner)),
-        modelId,
+        modelId.to_owned(),
     ))
 }

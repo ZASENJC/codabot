@@ -896,7 +896,7 @@ pub(super) async fn remove(
     if retainedMemories > 0
         && let Some(ref model) = control.model
     {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

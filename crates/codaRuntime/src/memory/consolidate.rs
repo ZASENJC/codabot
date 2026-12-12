@@ -1044,11 +1044,7 @@ pub async fn runTargetConsolidation(
         target.assertWriteLease()?;
     }
     if let Some(authority) = host.model() {
-        authority.spawnIndexMemoriesWithLease(
-            store.clone(),
-            localOwner,
-            target.leaseClient.clone(),
-        );
+        store.spawnIndexMemories(authority, localOwner, target.leaseClient.clone());
     }
 
     if target.requiresWorkspaceLease() {
@@ -1233,7 +1229,7 @@ async fn runConsolidationWithCancel(
     let _ = tokio::task::spawn_blocking(move || pruneStore.pruneOrphanExtractionCursors()).await;
 
     if let Some(authority) = host.model() {
-        authority.spawnIndexMemories(store.clone(), localOwner);
+        store.spawnIndexMemories(authority, localOwner, None);
     }
 
     let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);

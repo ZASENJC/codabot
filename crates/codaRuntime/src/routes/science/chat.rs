@@ -901,7 +901,7 @@ pub(super) async fn stream(
                             let raw = match tc.name.as_str() {
                                 "memory" => textToolResult(
                                     if let Some((ref sciStore, ref sciMemCtx, _)) = sciWorkspaceMemory {
-                                        let memEmbedder = bound.embedding(sciStore).await.ok().flatten();
+                                        let memEmbedder = sciStore.embedder(&bound).await.ok().flatten();
                                         let res = sciStore
                                             .execute(sciMemCtx, approved.params().clone(), memEmbedder)
                                             .await
@@ -911,11 +911,7 @@ pub(super) async fn stream(
                                             .map_err(|e| e.message);
                                         if res.is_ok() {
                                             let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
-                                            authority.spawnIndexMemoriesWithLease(
-                                                sciStore.clone(),
-                                                isLocal,
-                                                sciLease,
-                                            );
+                                            sciStore.spawnIndexMemories(&authority, isLocal, sciLease);
                                         }
                                         res
                                     } else {

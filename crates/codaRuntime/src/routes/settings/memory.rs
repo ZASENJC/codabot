@@ -157,7 +157,7 @@ fn resolveTargetAndStore(
 pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
     guard::appRequest(caller)?;
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
 
     let relayOnly = matches!(caller.source, RequestSource::Relay(_));
@@ -364,8 +364,8 @@ pub(super) async fn archiveGet(
         .map_err(|_| unavailable())?
         .map_err(memFail)?;
     if let Some(ref model) = control.model {
-        model.spawnIndexMemoriesWithLease(
-            store,
+        store.spawnIndexMemories(
+            model,
             caller.allowLocalCustom(),
             lease.map(str::to_owned),
         );
@@ -407,8 +407,8 @@ pub(super) async fn archiveSave(
     .map_err(memFail)?;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemoriesWithLease(
-            store,
+        store.spawnIndexMemories(
+            model,
             caller.allowLocalCustom(),
             lease.map(str::to_owned),
         );
@@ -682,8 +682,8 @@ pub(super) async fn promote(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemoriesWithLease(
-            targetStore,
+        targetStore.spawnIndexMemories(
+            model,
             caller.allowLocalCustom(),
             lease.map(str::to_owned),
         );

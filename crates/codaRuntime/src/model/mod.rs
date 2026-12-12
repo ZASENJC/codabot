@@ -5,8 +5,9 @@ mod embedding;
 #[path = "../desktop/reads/models.rs"]
 mod list;
 mod routes;
+pub(crate) use embedding::CustomEmbedder;
 #[cfg(feature = "science")]
-pub(crate) use embedding::{embedTexts, resolveScienceEmbeddingModel};
+pub(crate) use embedding::embedTexts;
 pub(crate) use routes::isEmbedding;
 
 use anyhow::{Context as _, Result, ensure};

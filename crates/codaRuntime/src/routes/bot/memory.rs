@@ -52,7 +52,7 @@ pub(super) async fn getSessionMemory(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
     Ok(view)
 }
@@ -101,7 +101,7 @@ pub(super) async fn saveSessionMemory(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
+        control.memory.spawnIndexMemories(model, caller.allowLocalCustom(), None);
     }
     Ok(saved)
 }

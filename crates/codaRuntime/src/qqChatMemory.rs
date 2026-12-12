@@ -834,7 +834,7 @@ async fn extractGroupBatch(host: Arc<DesktopHost>, targetId: &str, lines: &[Stri
     else {
         bail!("整理策略没有返回提示词")
     };
-    let embedder = model.embedding(&store).await?;
+    let embedder = store.embedder(&model).await?;
     crate::desktop::memory::completeAndApply(store, snapshot, &model, embedder, prompt, &policy, &cancel).await
 }
 
