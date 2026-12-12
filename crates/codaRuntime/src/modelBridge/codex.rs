@@ -1,6 +1,6 @@
 //! 本机 Codex（`codex app-server`）模型桥入口：提供回环 `POST /codex/v1/responses`（OpenAI Responses SSE），
 //! 把 Codex 的生成请求转换为 Coda 内核 `ModelRequest`，经 `BoundModel`（账号模型与自定义供应商模型）发往上游并流式回写 Responses SSE。
-//! 凭据与协议转换始终留在 Rust，子进程只拿到每进程随机令牌（经环境变量注入，并由 `shell_environment_policy.exclude` 禁止子 shell 继承）。
+//! 凭据与协议转换始终留在 Rust，子进程只拿到每进程随机令牌（经环境变量注入，并由 `shell_environment_policy.set` 在子 shell 里置空）。
 
 use super::{
     catalog::{self, Computed, codaRoute, customRoute},

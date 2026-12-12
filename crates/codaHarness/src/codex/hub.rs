@@ -852,7 +852,8 @@ impl CodexHub {
     ) -> Result<AcpListSessionsResponse, AcpError> {
         let canonical = validateCodingDirectory(&req.directory).map_err(mapDirError)?;
         let dirStr = canonical.to_string_lossy().into_owned();
-        let conn = self.ensureConnection(Lane::Native, Some(&dirStr)).await?;
+        // `thread/list` 按 `cwd` 过滤，任一原生进程都能列任意工程：复用已有连接，不为每个工程各起一个常驻进程。
+        let conn = self.ensureConnection(Lane::Native, None).await?;
         let providers = self.meta.lock().knownProviders.clone();
         let limit = req.limit.unwrap_or(100).clamp(1, 200);
 

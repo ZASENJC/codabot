@@ -4,8 +4,8 @@
 //! - 版本校验采取宽容策略（仅确认 `--version` 与 `app-server --help` 可用，不锁死版本号）。
 //! - 原生通道使用用户未改动的 `CODEX_HOME` / `config.toml`（仅追加 `-c analytics.enabled=false`）；
 //! - Coda 模型桥通道追加 `-c model_provider="coda"` 与回环 `model_providers.coda.*`，令牌只经进程环境变量
-//!   `CODA_CODEX_BRIDGE_TOKEN` 注入，同时设置 `shell_environment_policy.exclude=["CODA_CODEX_BRIDGE_TOKEN"]`
-//!   防止 Codex 启动的子 shell 继承令牌。
+//!   `CODA_CODEX_BRIDGE_TOKEN` 注入，同时设置 `shell_environment_policy.set.CODA_CODEX_BRIDGE_TOKEN=""`
+//!   让 Codex 启动的子 shell 拿到空值（只加一个键，不覆盖用户自己的 `exclude` 与 `set`）。
 
 use super::host::CodexBridgeTicket;
 use crate::acp::{
@@ -295,7 +295,8 @@ pub fn buildCodaLaunchSpec(
         "-c".to_owned(),
         format!("model_providers.coda.env_key={}", tomlStringLiteral(bridgeTokenEnv)),
         "-c".to_owned(),
-        format!("shell_environment_policy.exclude=[{}]", tomlStringLiteral(bridgeTokenEnv)),
+        // 只往 `set` 表里加一个键把令牌置空：`-c` 对数组整体替换，写 `exclude` 会冲掉用户自己配置的排除名单。
+        format!("shell_environment_policy.set.{bridgeTokenEnv}=\"\""),
     ]);
     Ok(LaunchSpec {
         program: launcher.program,

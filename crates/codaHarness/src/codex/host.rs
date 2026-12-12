@@ -39,7 +39,7 @@ pub struct CodexBridgeTicket {
     pub id: String,
     /// 如 `http://127.0.0.1:<port>/codex/v1`（供 Codex 拼 `/responses`）。
     pub baseUrl: String,
-    /// 256 位随机运行令牌：只经进程环境变量传入，并用 `shell_environment_policy.exclude` 禁止子 shell 继承。
+    /// 256 位随机运行令牌：只经进程环境变量传入，并用 `shell_environment_policy.set` 在子 shell 里置空。
     pub token: Zeroizing<String>,
     pub catalog: CodexCodaCatalog,
 }
