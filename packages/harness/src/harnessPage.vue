@@ -792,7 +792,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRef, watch } from "vue";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
@@ -820,7 +820,6 @@ import {
   type HarnessNewsDraft,
   type HarnessPulseTarget,
   type HarnessQuoteItem,
-  type HarnessToast,
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
@@ -861,6 +860,7 @@ import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, stateLabel, syncTone, type SyncTone } from "./remote/sync/syncFormat";
+import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
@@ -972,53 +972,6 @@ const archiveToasts = new Map<string, { close(): void }>();
 const sessionsByDirectory = reactive<Record<string, HarnessAgentHistory[]>>({});
 const loadingDirectories = reactive<Record<string, boolean>>({});
 const sessionLoadSeq = new Map<string, number>();
-
-type ProjectAction =
-  | { kind: "select"; directory: string; file: string }
-  | { kind: "newChat" | "remove"; directory: string }
-  | { kind: "open"; directory: string; silent: boolean };
-
-type NavigationResult = "done" | "busy" | "cancelled" | "failed";
-
-// 每页只接受一个切换。持有请求直到选中目标会话，避免确认、历史加载或外部预取期间被覆盖。
-function useProjectNavigation(
-  run: (action: ProjectAction, signal: AbortSignal) => Promise<NavigationResult>,
-  toast: HarnessToast,
-) {
-  const pending = shallowRef<ProjectAction>();
-  const switchingDirectory = computed(() => Boolean(pending.value));
-  const lifetime = new AbortController();
-  let result: Promise<NavigationResult>;
-
-  function navigate(action: ProjectAction): Promise<NavigationResult> {
-    if (lifetime.signal.aborted || !action.directory) return Promise.resolve("cancelled");
-    const active = pending.value;
-    if (active) {
-      if (active.kind === action.kind && active.directory === action.directory
-        && (active.kind !== "open" || (action.kind === "open" && active.silent === action.silent))
-        && (active.kind !== "select" || (action.kind === "select" && active.file === action.file))) return result;
-      toast.info("正在打开工程或会话，请稍后重试");
-      return Promise.resolve("busy");
-    }
-    result = Promise.resolve().then(() => lifetime.signal.aborted ? "cancelled" as const : run(action, lifetime.signal))
-      .catch(error => {
-        if (lifetime.signal.aborted) return "cancelled" as const;
-        toast.error(error instanceof Error ? error.message : "打开工程或会话失败");
-        return "failed" as const;
-      })
-      .finally(() => {
-        if (pending.value === action) pending.value = undefined;
-      });
-    pending.value = action;
-    return result;
-  }
-
-  onBeforeUnmount(() => {
-    lifetime.abort();
-    pending.value = undefined;
-  });
-  return { navigate, pending, switchingDirectory };
-}
 
 function consumePendingDirectory(): string {
   if (!pendingDirectory?.value) return "";
@@ -3499,25 +3452,6 @@ async function openDirectory(directory: string, silent: boolean, signal: AbortSi
   }
 }
 
-async function waitForHistory(signal: AbortSignal) {
-  // 等子组件先切到新工程并发布 loading。载入失败也会结束 loading，但 initialized 仍为 false。
-  await nextTick();
-  if (signal.aborted) return false;
-  const loading = () => agentState.loading || agentState.historyLoading;
-  if (loading()) {
-    await new Promise<void>(resolve => {
-      const finish = () => {
-        stop();
-        signal.removeEventListener("abort", finish);
-        resolve();
-      };
-      const stop = watch(loading, busy => { if (!busy) finish(); }, { flush: "post" });
-      signal.addEventListener("abort", finish, { once: true });
-    });
-  }
-  return !signal.aborted && agentState.initialized;
-}
-
 async function runProjectAction(action: ProjectAction, signal: AbortSignal): Promise<NavigationResult> {
   if (action.kind === "remove") return removeProject(action.directory, signal);
   // 使用宿主目录原值，避免把 Unix 文件名中的反斜杠当成路径分隔符。
@@ -3537,7 +3471,7 @@ async function runProjectAction(action: ProjectAction, signal: AbortSignal): Pro
   const external = action.kind === "select"
     ? isAcpFileKey(action.file) || parseTuiFileKey(action.file)
     : isAcpKernel(activeKernel.value) || isRemoteTuiKernel(activeKernel.value);
-  if (!external && (switching || action.kind === "select") && !(await waitForHistory(signal))) {
+  if (!external && (switching || action.kind === "select") && !(await waitForHistory(signal, agentState))) {
     return signal.aborted ? "cancelled" : "failed";
   }
   return action.kind === "select" ? selectSession(action.file, signal) : createChat(signal);
