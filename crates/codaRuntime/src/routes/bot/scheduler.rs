@@ -462,8 +462,7 @@ async fn deliverGroupTimer(
     checkRelayAccount(account, timer).await?;
     // 旧任务缺少 restricted 记录时按来源判定，与单聊路径一致：非本机创建的任务按受限设备处理。
     let restricted = timer.restricted.unwrap_or(!timer.localClient);
-    host.groupRooms()
-        .getOrOpen(file)
+    host.openGroupRoom(file)
         .and_then(|room| {
             room.deliverTimer(
                 id.to_owned(),

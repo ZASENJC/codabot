@@ -513,6 +513,7 @@ impl MobileHost {
 
     pub async fn shutdown(&self) {
         self.lifecycle.closeAccepting();
+        self.dispatch.closeAdmission();
         self.shutdownToken.cancel();
         self.remoteClient.shutdown();
         self.controlRoutes.control().shutdownA2a();

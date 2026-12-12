@@ -69,22 +69,20 @@ const defaultThinkingFallback: Option<&str> = None;
 
 /// 确保目标成员有一个活跃的 `MemberWorker` 正在消费其队列（幂等、并发安全）。
 pub fn spawnMemberWorkerIfNeeded(room: Arc<GroupRoom>, memberFile: String) {
-    let shouldSpawn = {
+    let Some(guard) = room.host.shutdownEnter() else {
+        return;
+    };
+    {
         let mut st = room.state.lock();
         let slot = st.members.entry(memberFile.clone()).or_default();
-        if slot.workerRunning || slot.queue.is_empty() {
-            false
-        } else {
-            slot.workerRunning = true;
-            true
+        if room.shutdown.is_cancelled() || slot.workerRunning || slot.queue.is_empty() {
+            return;
         }
-    };
-    if !shouldSpawn {
-        return;
+        slot.workerRunning = true;
     }
 
     tokio::spawn(async move {
-        let _shutdownGuard = room.host.shutdownEnter();
+        let _shutdownGuard = guard;
         // 回合 panic 时循环被展开跳出，靠这个守卫复位 `workerRunning` 并接着消费剩余队列；正常退出前在锁内解除。
         let mut running = WorkerRunningGuard {
             room: room.clone(),

@@ -131,6 +131,7 @@ impl Backend {
             self.stopStep.store(2, Ordering::Release);
             let mut slot = self.native.lock().unwrap();
             if let Some(native) = slot.as_ref() {
+                native.routes.closeAdmission();
                 self.stopStep.store(3, Ordering::Release);
                 if let Some(scheduler) = &native.botScheduler {
                     scheduler.stop();

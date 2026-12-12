@@ -24,8 +24,10 @@ impl Shutdown {
         }
         Ok(guard)
     }
-    pub async fn drain(&self) {
+    pub fn closeAdmission(&self) {
         self.stopped.cancel();
+    }
+    pub async fn drain(&self) {
         drop(self.tasks.write().await);
     }
 }

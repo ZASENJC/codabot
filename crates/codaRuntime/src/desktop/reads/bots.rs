@@ -220,6 +220,15 @@ fn statModified(files: &ScopedFiles, rel: &str) -> Result<Option<String>, TurnEr
     }
 }
 
+fn groupRunning(host: &DesktopHost, file: &str, group: bool) -> bool {
+    if group {
+        host.existingGroupRooms().is_some_and(|hub| hub.isGroupActive(file))
+    } else {
+        host.activity().isActive(file)
+            || host.existingGroupRooms().is_some_and(|hub| hub.isMemberActiveAnywhere(file))
+    }
+}
+
 fn buildListCards(
     host: &DesktopHost,
     home: &Path,
@@ -310,12 +319,7 @@ fn buildListCards(
                 None
             }
         };
-        let groupRunning = !paired
-            && (if reg["bots"][file]["members"].is_array() {
-                host.groupRooms().isGroupActive(file)
-            } else {
-                host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
-            });
+        let groupRunning = !paired && groupRunning(host, file, reg["bots"][file]["members"].is_array());
         let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
         metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
         bots.push(card);
@@ -391,11 +395,7 @@ pub(crate) fn readBotSummary(
             existingMembers.insert(m);
         }
     }
-    let groupRunning = if meta["members"].is_array() {
-        host.groupRooms().isGroupActive(file)
-    } else {
-        host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
-    };
+    let groupRunning = groupRunning(host, file, meta["members"].is_array());
     let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
     metadata(&mut card, meta, false, workbench, &existingMembers);
     Ok(Some(card))

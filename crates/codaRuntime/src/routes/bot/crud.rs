@@ -659,7 +659,9 @@ pub(super) async fn remove(
                     "它正在回复，请等回复结束后再删除",
                 ));
             }
-            host.groupRooms().evictIfIdle(&file)?;
+            if let Some(hub) = host.existingGroupRooms() {
+                hub.evictIfIdle(&file)?;
+            }
 
             let keys = [
                 PathKey::resolve(&sessionPath).map_err(|e| {
@@ -1118,7 +1120,9 @@ pub(super) async fn personaSave(
             }
             return Err(err);
         }
-        host.groupRooms().notifyRosterOrConfigChanged(&file);
+        if let Some(hub) = host.existingGroupRooms() {
+            hub.notifyRosterOrConfigChanged(&file);
+        }
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })
@@ -1163,7 +1167,9 @@ pub(super) async fn workspaceSave(
             resolveWorkspace(&dataDir, &botsRoot, &callerClone, target)
         })?;
         store.saveWorkspace(&file, normalized)?;
-        host.groupRooms().notifyRosterOrConfigChanged(&file);
+        if let Some(hub) = host.existingGroupRooms() {
+            hub.notifyRosterOrConfigChanged(&file);
+        }
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })
@@ -1195,7 +1201,9 @@ pub(super) async fn membersSave(
             .filter_map(|item| item["file"].as_str().map(str::to_owned))
             .collect();
         store.addGroupMembers(&file, &members, &validSingleFiles)?;
-        host.groupRooms().notifyRosterOrConfigChanged(&file);
+        if let Some(hub) = host.existingGroupRooms() {
+            hub.notifyRosterOrConfigChanged(&file);
+        }
         let (updated, _) = findBotSync(&host, &home, &file)?;
         Ok(updated)
     })

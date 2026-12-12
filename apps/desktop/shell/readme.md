@@ -1,6 +1,6 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
-桌面与 Android 统一由 `Control::setRemoteClient` 绑定实例内的远端切换与端口通知。外壳保留显式停服顺序，不在回调里持有整套控制面。
+桌面与 Android 统一由 `Control::setRemoteClient` 绑定实例内的远端切换与端口通知。桌面退出时先关闭公开网关，再由 `NativeDispatch::closeAdmission` 拒绝新任务，随后按原顺序停止各服务并排空存量任务。
 
 `@coda/desktop` 是 Coda Bot 的 Tauri 2 桌面外壳。桌面只运行一个 Rust 宿主，安装包不含 Bun：外壳管理窗口、本机回环网关、全部原生业务资源（`crates/codaRuntime`）的生命周期与更新交接。
 

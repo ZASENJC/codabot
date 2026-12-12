@@ -139,18 +139,18 @@ impl ManagementHost for DesktopHost {
             .collect()
     }
     fn beforeMutateGroupFile(&self, _target: &HistoryTarget, file: &str) -> Result<(), TurnError> {
-        match self.groupRooms.get() {
+        match self.existingGroupRooms() {
             Some(hub) => hub.releaseWriterForMutation(file),
             None => Ok(()),
         }
     }
     fn onSessionRenamed(&self, _target: &HistoryTarget, file: &str) {
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.notifyRosterOrConfigChanged(file);
         }
     }
     fn onMessagesDeleted(&self, _target: &HistoryTarget, file: &str, deletedIds: &[String]) {
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.onMessagesDeleted(file, deletedIds);
         }
     }

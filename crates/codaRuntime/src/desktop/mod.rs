@@ -98,7 +98,6 @@ pub struct DesktopHost {
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
     activity: Arc<crate::activity::ActivityRegistry>,
-    groupRooms: Arc<std::sync::OnceLock<Arc<crate::groupRoom::GroupRoomHub>>>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     // 未装配、显式无控制面（routes）和已装配三个状态，弱引用失效不能按未启用处理。
     operationRouter: Arc<std::sync::OnceLock<Option<OperationRouter>>>,
@@ -203,13 +202,14 @@ impl DesktopHost {
         &self.activity
     }
 
-    pub fn groupRooms(&self) -> Arc<crate::groupRoom::GroupRoomHub> {
-        if let Some(existing) = self.groupRooms.get() {
-            return existing.clone();
-        }
-        let created = crate::groupRoom::GroupRoomHub::new(self.clone());
-        let _ = self.groupRooms.set(created.clone());
-        self.groupRooms.get().cloned().unwrap_or(created)
+    pub(crate) fn existingGroupRooms(&self) -> Option<Arc<crate::groupRoom::GroupRoomHub>> {
+        self.dispatch()?.existingGroupRooms()
+    }
+
+    pub(crate) fn openGroupRoom(&self, file: &str) -> Result<Arc<crate::groupRoom::GroupRoom>, TurnError> {
+        self.dispatch()
+            .ok_or_else(crate::turn::shutdown::Shutdown::error)?
+            .openGroupRoom(file)
     }
 
     pub(crate) fn botsDir(&self) -> &Path {
@@ -557,7 +557,6 @@ pub fn routesWithRegistry(
         pageControl,
         botRegistry,
         activity: crate::activity::ActivityRegistry::new(),
-        groupRooms: Arc::new(std::sync::OnceLock::new()),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -981,8 +980,7 @@ impl DesktopHost {
         self.active(home, file).is_some()
             || self.activity.isActive(file)
             || self
-                .groupRooms
-                .get()
+                .existingGroupRooms()
                 .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
@@ -996,8 +994,7 @@ impl DesktopHost {
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
         if self.activity.isActive(file)
             || self
-                .groupRooms
-                .get()
+                .existingGroupRooms()
                 .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
         {
             return true;
@@ -1076,12 +1073,12 @@ impl DesktopHost {
             writer
                 .append(json!({"type":"session_info","name":name}))
                 .map_err(turnError)?;
-            if let Some(hub) = self.groupRooms.get() {
+            if let Some(hub) = self.existingGroupRooms() {
                 hub.notifyRosterOrConfigChanged(file);
             }
             return Ok(name.to_owned());
         }
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.releaseWriterForMutation(file)?;
         }
         let dir = self.openSessionsDirectorySync(home)?;
@@ -1089,7 +1086,7 @@ impl DesktopHost {
             .take(file, crate::history::Selection::Last)
             .map_err(turnError)?;
         history.rename(name).map_err(turnError)?;
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.notifyRosterOrConfigChanged(file);
         }
         Ok(name.to_owned())

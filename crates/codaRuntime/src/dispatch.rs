@@ -1,8 +1,9 @@
 //! 对话端点按方法和路径接管。只有入口认证器能提供来源，正文只包含业务参数。
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::desktop::{DesktopHost, reads};
+use crate::groupRoom::{GroupRoom, GroupRoomHub};
 use crate::management::{self, ManagementHost, WorkAction};
-use crate::turn::{Entry, TurnError, Turns, single::SingleSessions};
+use crate::turn::{Entry, TurnError, Turns, shutdown::Shutdown, single::SingleSessions};
 use axum::{
     body::to_bytes,
     extract::Request,
@@ -10,6 +11,7 @@ use axum::{
     response::Response,
 };
 use coda_core::gateway::{NativeRoutes, PageOrigin};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -112,6 +114,7 @@ pub struct NativeDispatch {
     single: SingleSessions,
     management: Option<Arc<dyn ManagementHost>>,
     reads: Option<Arc<DesktopHost>>,
+    groupRooms: Mutex<Option<Arc<GroupRoomHub>>>,
     locale: Arc<dyn LocaleService>,
 }
 impl NativeDispatch {
@@ -122,18 +125,48 @@ impl NativeDispatch {
             single,
             management: None,
             reads: None,
+            groupRooms: Mutex::new(None),
             locale,
         }
     }
 
+    pub(crate) fn existingGroupRooms(&self) -> Option<Arc<GroupRoomHub>> {
+        self.groupRooms.lock().clone()
+    }
+
+    pub(crate) fn openGroupRoom(&self, file: &str) -> Result<Arc<GroupRoom>, TurnError> {
+        let shutdown = &self.turns.shutdown;
+        let _entry = shutdown.enter()?;
+        let hub = {
+            let mut slot = self.groupRooms.lock();
+            if shutdown.stopped.is_cancelled() {
+                return Err(Shutdown::error());
+            }
+            let host = self.reads.as_deref().ok_or_else(Shutdown::error)?;
+            slot.get_or_insert_with(|| GroupRoomHub::new(host.clone(), shutdown.stopped.clone()))
+                .clone()
+        };
+        hub.getOrOpen(file)
+    }
+
+    /// 先撤销新请求和后台任务的准入，等服务各自开始停止后再排空存量守卫。
+    pub fn closeAdmission(&self) {
+        self.turns.shutdown.closeAdmission();
+    }
+
     pub async fn shutdown(&self) -> Result<(), TurnError> {
-        if let Some(host) = &self.reads {
-            host.groupRooms().shutdown().await;
-        }
+        self.closeAdmission();
+        let groups = match self.existingGroupRooms() {
+            Some(hub) => hub.shutdown().await,
+            None => Ok(()),
+        };
         self.turns.shutdown.drain().await;
+        self.groupRooms.lock().take();
         let (history, single) =
             tokio::join!(self.turns.settleRepairs(), self.single.shutdownSessions());
-        history.and(single.map_err(|e| TurnError::new(e.status, e.message)))
+        history
+            .and(single.map_err(|e| TurnError::new(e.status, e.message)))
+            .and(groups)
     }
     pub fn withReads(mut self, host: Arc<DesktopHost>) -> Self {
         self.reads = Some(host);
