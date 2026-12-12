@@ -102,6 +102,7 @@ pub struct DesktopHost {
     botRegistry: Arc<crate::bot::registry::BotRegistryStore>,
     activity: Arc<crate::activity::ActivityRegistry>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
+    rooms: Weak<reads::RoomSlot>,
     // 未装配、显式无控制面（routes）和已装配三个状态，弱引用失效不能按未启用处理。
     operationRouter: Arc<std::sync::OnceLock<Option<OperationRouter>>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
@@ -210,13 +211,25 @@ impl DesktopHost {
     }
 
     pub(crate) fn existingGroupRooms(&self) -> Option<Arc<crate::groupRoom::GroupRoomHub>> {
-        self.dispatch()?.existingGroupRooms()
+        self.rooms.upgrade()?.lock().clone()
     }
 
     pub(crate) fn openGroupRoom(&self, file: &str) -> Result<Arc<crate::groupRoom::GroupRoom>, TurnError> {
-        self.dispatch()
-            .ok_or_else(crate::turn::shutdown::Shutdown::error)?
-            .openGroupRoom(file)
+        use crate::turn::shutdown::Shutdown;
+        let dispatch = self.dispatch().ok_or_else(Shutdown::error)?;
+        let shutdown = &dispatch.turns().shutdown;
+        let _entry = shutdown.enter()?;
+        let rooms = self.rooms.upgrade().ok_or_else(Shutdown::error)?;
+        let hub = {
+            let mut slot = rooms.lock();
+            if shutdown.stopped.is_cancelled() {
+                return Err(Shutdown::error());
+            }
+            slot.get_or_insert_with(|| {
+                crate::groupRoom::GroupRoomHub::new(self.clone(), shutdown.stopped.clone())
+            }).clone()
+        };
+        hub.getOrOpen(file)
     }
 
     pub(crate) fn botsDir(&self) -> &Path {
@@ -553,6 +566,8 @@ pub fn routesWithRegistry(
     );
     crate::builtinTools::migrateLegacyWorkspaceToolToFiles(&data, &bots);
     let botRegistry = Arc::new(crate::bot::registry::BotRegistryStore::new(bots.clone()));
+    // 仅装配根创建一对强弱句柄。房间持有的宿主副本不会延长注册表寿命。
+    let rooms = Arc::new(reads::RoomSlot::default());
     let host = Arc::new(DesktopHost {
         data: data.clone(),
         bots,
@@ -568,6 +583,7 @@ pub fn routesWithRegistry(
         botRegistry,
         activity: crate::activity::ActivityRegistry::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
+        rooms: Arc::downgrade(&rooms),
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
@@ -592,7 +608,7 @@ pub fn routesWithRegistry(
     let dispatch = Arc::new(
         NativeDispatch::new(turns, single, Arc::new(locale::Language))
             .withManagement(host.clone())
-            .withReads(host.clone()),
+            .withHost(reads::DesktopEndpoints { host: host.clone(), rooms: Some(rooms) }),
     );
     let erasedDispatch: Arc<dyn std::any::Any + Send + Sync> = dispatch.clone();
     let _ = host.dispatch.set(Arc::downgrade(&erasedDispatch));
