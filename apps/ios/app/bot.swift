@@ -230,12 +230,18 @@ final class BotPage: ConversationPage {
         }
         busy = session.flag("running") || queued[currentFile] != nil
         if busy, let card = lines.last(where: { $0.question != nil })?.question {
-            setStatus(card.flag("permission") ? "等你授权…" : "等你回答…", .asking)
+            showPending(card)
         } else if busy && lines.last?.role == "assistant" {
             setStatus("正在回复…", .writing)
         } else { setStatus(busy ? "正在思考…" : "") }
         canWrite = true
         render(initial)
+    }
+
+    override func questionRestriction(_ card: Record) -> String? {
+        if let restriction = super.questionRestriction(card) { return restriction }
+        guard room, let origin = card.text("origin").nilIfEmpty else { return nil }
+        return origin == (api.device == nil ? "local" : "relay") ? nil : "请在发起群聊的设备上处理"
     }
 
     private func roomEvent(_ e: Record) {
@@ -254,12 +260,14 @@ final class BotPage: ConversationPage {
             roomMembers = e.rows("members")
             let active = roomMembers.filter { $0.text("phase") != "idle" }
             busy = !active.isEmpty
-            if let pending = e.rows("pendingCards").first {
-                setStatus(pending.flag("permission") ? "等你授权…" : "等你回答…", .asking)
-            } else { setStatus(active.isEmpty ? "" : active.map { $0.text("name") }.joined(separator: "、") + " 正在回复", .thinking) }
-            for card in e.rows("pendingCards") where !lines.contains(where: { $0.id == card.text("callId") }) {
-                lines.append(.prompt(card))
+            // roomSync 带完整待答列表，成员状态增量则不带卡片。
+            if let pending = e["pendingCards"] as? [Record] {
+                lines.removeAll { $0.question != nil }
+                lines += pending.filter { !$0.flag("answered") }.map(Line.prompt)
             }
+            if let pending = lines.last(where: { $0.question != nil })?.question {
+                showPending(pending)
+            } else { setStatus(active.isEmpty ? "" : active.map { $0.text("name") }.joined(separator: "、") + " 正在回复", .thinking) }
         case "roomMessage": appendMessage(e.object("message"))
         case "memberStreamStart":
             let member = bots.first { $0.text("file") == e.text("memberFile") }
@@ -396,7 +404,7 @@ final class BotPage: ConversationPage {
         present(alert, animated: true)
     }
 
-    override var modelContext: String { generation.uuidString }
+    override var conversationContext: String { generation.uuidString }
     override func modelActions() async throws -> [UIMenuElement] {
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []

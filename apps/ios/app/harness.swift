@@ -355,14 +355,17 @@ private final class CodingPage: ConversationPage {
         title = view.text("title", title ?? "编程会话")
         busy = view.flag("running")
         lines = Line.history(view.rows("messages"))
-        if !view.rows("permissions").isEmpty || !view.rows("cards").isEmpty || !view.rows("questions").isEmpty {
-            setStatus(control.active ? "等待处理请求…" : "接管后可处理请求", .asking)
-        } else if busy && lines.last?.role == "assistant" {
-            setStatus("正在回复…", .writing)
-        } else { setStatus(busy ? "正在执行…" : "", .running) }
         for card in view.rows("cards") where !lines.contains(where: { $0.id == card.text("callId") }) {
             lines.append(.prompt(card))
         }
+        let cards = lines.compactMap(\.question)
+        if !view.rows("permissions").isEmpty || !view.rows("questions").isEmpty || cards.contains(where: { questionRestriction($0) == nil }) {
+            setStatus(control.active ? "等待处理请求…" : "接管后可处理请求", .asking)
+        } else if let restricted = cards.first {
+            showPending(restricted)
+        } else if busy && lines.last?.role == "assistant" {
+            setStatus("正在回复…", .writing)
+        } else { setStatus(busy ? "正在执行…" : "", .running) }
         let models = view.rows("models")
         if coda {
             if modelId.isEmpty { modelId = view.text("modelId") }
@@ -389,7 +392,7 @@ private final class CodingPage: ConversationPage {
         render(initial)
     }
 
-    override var modelContext: String { control.epoch ?? "" }
+    override var conversationContext: String { control.epoch ?? "" }
     override func modelActions() async throws -> [UIMenuElement] {
         if coda { return try await super.modelActions() }
         guard let epoch = control.epoch else { return [] }
@@ -423,25 +426,23 @@ private final class CodingPage: ConversationPage {
         performTask { [control] in try await control.send(.cancel) }
     }
 
-    override func askQuestion(_ q: Record) {
-        if q.flag("desktopOnly") {
-            showError(ServiceError("请交还控制权，在电脑上处理此审批。"))
-            return
-        }
-        guard !coda else { super.askQuestion(q); return }
-        guard canWrite else { showError(ServiceError("请先接管会话")); return }
-        let request = q.text("requestId")
+    override func askQuestion(_ q: Record, reply: @escaping (Record) -> Void) {
+        guard !coda else { super.askQuestion(q, reply: reply); return }
         if q.flag("permission") {
-            let options = q.rows("options")
+            let choices = q.rows("options").filter {
+                !$0.text("optionId").isEmpty && ["allow_once", "reject_once"].contains($0.text("kind"))
+            }
             let alert = UIAlertController(title: q.text("title"), message: q.text("question"), preferredStyle: .alert)
-            for choice in options {
-                alert.addAction(UIAlertAction(title: choice.text("name"), style: .default) { [weak self] _ in
-                    self?.performTask { try await self?.control.send(.answer, ["requestId": request, "optionId": choice.text("optionId")]) }
+            for choice in choices {
+                let reject = choice.text("kind") == "reject_once"
+                let name = choice.text("name", reject ? "拒绝" : "允许一次")
+                alert.addAction(UIAlertAction(title: name, style: reject ? .destructive : .default) { _ in
+                    reply(["optionId": choice.text("optionId")])
                 })
             }
-            alert.addAction(UIAlertAction(title: "拒绝请求", style: .destructive) { [weak self] _ in
-                self?.performTask { try await self?.control.send(.answer, ["requestId": request, "cancelled": true]) }
-            })
+            if !choices.contains(where: { $0.text("kind") == "reject_once" }) {
+                alert.addAction(UIAlertAction(title: "拒绝请求", style: .destructive) { _ in reply(["cancelled": true]) })
+            }
             alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         } else {
@@ -449,21 +450,21 @@ private final class CodingPage: ConversationPage {
             let alert = UIAlertController(title: "回答问题", message: q.text("message"), preferredStyle: .alert)
             let keys = props.isEmpty ? ["answer"] : props.keys.sorted()
             for key in keys { alert.addTextField { $0.placeholder = (props[key] as? Record)?.text("title", key) ?? key } }
-            alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak self, weak alert] _ in
+            alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak alert] _ in
                 let values = Dictionary(uniqueKeysWithValues: zip(keys, alert?.textFields?.map { $0.text ?? "" } ?? []))
-                self?.performTask { try await self?.control.send(.elicit, ["requestId": request, "action": "accept", "content": values]) }
+                reply(["action": "accept", "content": values])
             })
-            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { [weak self] _ in
-                self?.performTask { try await self?.control.send(.elicit, ["requestId": request, "action": "cancel"]) }
-            })
+            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { _ in reply(["action": "cancel"]) })
             alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
             present(alert, animated: true)
         }
     }
 
     override func answer(_ q: Record, _ input: Record) async throws {
+        guard let epoch = control.epoch else { throw CancellationError() }
         var response = input
-        response["callId"] = q["callId"]
-        try await control.send(.answer, response)
+        let key = coda ? "callId" : "requestId"
+        response[key] = q[key]
+        try await control.send(coda || q.flag("permission") ? .answer : .elicit, response, expected: epoch)
     }
 }
