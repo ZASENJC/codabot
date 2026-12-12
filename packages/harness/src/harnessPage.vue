@@ -840,11 +840,7 @@ import antigravityLogo from "./acp/antigravityLogo.svg";
 import codexLogo from "./acp/codexLogo.svg";
 import deepseekLogo from "./acp/deepseekLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
-import {
-  createCcStore,
-  parseTuiFileKey,
-  sessionAdapter,
-} from "./cc/ccSession";
+import { parseTuiFileKey } from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal from "./harnessSearchModal.vue";
@@ -852,15 +848,13 @@ import { availableSlashActions, type HarnessCommandId } from "./slashActions";
 import { installScrollReveal } from "./scrollReveal";
 import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
-import { closeTerminal, errorMessage as remoteErrorMessage } from "./remote/remoteApi";
-import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
+import { useRemotePanel } from "./useRemotePanel";
+import { useSessionTerminals } from "./useSessionTerminals";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
-import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
-import { normalizePath, samePath, stateLabel, syncTone, type SyncTone } from "./remote/sync/syncFormat";
+import { normalizePath, samePath } from "./remote/sync/syncFormat";
 import { useProjectNavigation, waitForHistory, type ProjectAction, type NavigationResult } from "./useProjectNavigation";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
-import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import accountQuotaPopover from "./quota/accountQuotaPopover.vue";
@@ -1277,36 +1271,14 @@ const {
   toggleCenterRightSwap, toggleInspectorMaximize, closeRightDrawer, toggleLeftSidebar, expandRight, collapseRight, toggleRightSidebar,
 } = useHarnessColumns(() => Boolean(rightInspectorRef.value?.isDirty()));
 
-const tabStorageKey = "coda.harness.inspectorTab";
-
-function loadSavedTab(): HarnessInspectorTab {
-  if (typeof localStorage === "undefined") return "git";
-  try {
-    const raw = localStorage.getItem(tabStorageKey);
-    if (raw === "files" || raw === "git" || raw === "memory" || raw === "remote" || raw === "remoteFiles") return raw;
-  } catch { /* 忽略存储异常 */ }
-  return "git";
-}
-
-function saveTab(tab: HarnessInspectorTab) {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(tabStorageKey, tab);
-  } catch { /* 忽略存储异常 */ }
-}
-
-const inspectorTab = ref<HarnessInspectorTab>(isGuidePreview.value ? "git" : loadSavedTab());
-const remoteSession = createRemoteSession();
-const syncStore = useSyncStore();
-// 中栏远程 Claude Code 内核（harnessTermViewDesign §6）：会话索引与当前会话的会话记录，经远程事件流推送。
-const ccStore = createCcStore(remoteSession);
-const emptyRemoteOpen = ref(false);
-const emptyRemoteTab = ref<RemotePanelView>("terminal");
-
-// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处（动态「浏览器」栏不持久化也不覆盖本地默认标签）。
-const isRemoteTab = (tab: HarnessInspectorTab) => tab === "remote" || tab === "remoteFiles";
-const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) || inspectorTab.value === "browser" ? "git" : inspectorTab.value);
-const lastRemoteTab = ref<HarnessInspectorTab>(inspectorTab.value === "remoteFiles" ? "remoteFiles" : "remote");
+const {
+  remoteSession, ccStore, syncStore, inspectorTab, lastLocalTab, remoteFaceOpen, emptyRemoteOpen, emptyRemoteTab,
+  mirrorOf, currentMirror, currentMirrorTitle, mirrorReviewPopoverOpen, mirrorPendingCount, openMirrorReview,
+  overallTone, toneOf, toneText, reconnectTarget, reconnectMirror, focusMirrorTerminal, focusRemoteTarget,
+  openCcTerminal, openRemoteForCc, toggleRemoteInspector, toggleEmptyRemote, openRemoteAdd, disposeRemotePanel,
+} = useRemotePanel({
+  currentDirectory, activeKernel, allAcpStores, hasWorkspace, isGuidePreview, effectiveNarrow, rightSidebarOpen, expandRight,
+});
 
 const browserTabOpen = ref(false);
 const browserTabSessionId = ref<string | undefined>(undefined);
@@ -1324,15 +1296,6 @@ const activeBrowserSummary = computed(() => {
 const browserRunning = computed(() => activeBrowserSummary.value?.status === "running");
 const browserAttention = computed(() => activeBrowserSummary.value?.attention === "sensitiveInput");
 const browserControl = computed<"agent" | "human" | undefined>(() => activeBrowserSummary.value?.control);
-
-watch(inspectorTab, next => {
-  if (!isGuidePreview.value && next !== "browser") saveTab(next);
-  if (isRemoteTab(next)) lastRemoteTab.value = next;
-  else if (next !== "browser") lastLocalTab.value = next;
-  if (isRemoteTab(next) && !isGuidePreview.value) {
-    remoteSession.start();
-  }
-});
 
 // 页面在屏上（分屏时非活动分区也算）：渲染、已读标记与浏览器预览按它；快捷键与切换工程等交接仍只认活动分区（appMode）。
 const pageVisible = computed(() => pane?.isVisible() ?? appMode.value === "harness");
@@ -1367,8 +1330,6 @@ const rightToggleTitle = computed(() => {
   const hint = appShortcutHint?.("harness.toggleRight");
   return hint ? `${label} (${hint})` : label;
 });
-// 中栏顶栏的远程面开关：右栏展开着、且正停在远程面时亮起。
-const remoteFaceOpen = computed(() => rightSidebarOpen.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
 function openGitInspector() {
   inspectorTab.value = "git";
   expandRight();
@@ -1653,16 +1614,6 @@ function onBranchSwitched(branch: string) {
   }
 }
 
-provide(remoteSessionKey, remoteSession);
-// ACP 会话（agy / dsh）注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以它们在线期间常驻事件流。
-watch(
-  () => !isGuidePreview.value
-    && allAcpStores.some(store => Boolean(store.status.value?.connected && store.status.value.remoteToolkit)),
-  on => {
-    if (on) remoteSession.start();
-  },
-  { immediate: true },
-);
 const availableActions = computed(() => availableSlashActions(isGuidePreview.value));
 const sessionSlashActions = computed(() => availableActions.value.map(({ id, name, title, description, keywords }) => ({
   name, title, description, keywords, run: () => onSearchCommand(id),
@@ -1675,176 +1626,14 @@ provide(agentScopeKey, {
   openBrowserInSidebar,
 });
 
-// ---- 镜像工程与远程 VPS 侧边栏状态联动 ----
-// 工程的镜像状态：工程目录本身的同步优先，其次落在工程子目录里的
-const mirrorOf = (directory: string) => syncStore.forProject(directory)[0];
-const currentMirror = computed(() => (currentDirectory.value ? mirrorOf(currentDirectory.value) : undefined));
-const pendingReviewMirrors = computed(() => (
-  currentDirectory.value
-    ? syncStore.forProject(currentDirectory.value).filter(item => item.counts.pendingReview > 0)
-    : []
-));
-const mirrorPendingCount = computed(() =>
-  pendingReviewMirrors.value.reduce((sum, item) => sum + item.counts.pendingReview, 0),
-);
-const mirrorReviewPopoverOpen = ref(false);
-
-watch([activeKernel, currentDirectory, mirrorPendingCount], ([kernel, , count]) => {
-  if (!isAcpKernel(kernel) || count <= 0) mirrorReviewPopoverOpen.value = false;
+const { onOpenSessionTerminal, onCloseSessionTerminal } = useSessionTerminals({
+  ccStore, remoteSession, selectProjectSession, openCcTerminal,
+  isCurrent: (directory, file) => directory === currentDirectory.value && displaySessionFile.value === file,
 });
-
-function openMirrorReview() {
-  const target = pendingReviewMirrors.value[0];
-  if (!target) return;
-  mirrorReviewPopoverOpen.value = false;
-  syncStore.openDetail(target.binding.bindingId, "review");
-  if (effectiveNarrow.value) {
-    inspectorTab.value = "remote";
-    rightDrawerOpen.value = true;
-    leftDrawerOpen.value = false;
-  }
-}
-const toneOf = (directory: string): SyncTone => {
-  const mirror = mirrorOf(directory);
-  if (!mirror) return "offline";
-  // 主机未连接时同步引擎可能还没来得及上报离线，这里按连接状态兜底显示灰点。
-  return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? syncTone(mirror) : "offline";
-};
-const toneText = (directory: string) => {
-  const mirror = mirrorOf(directory);
-  return mirror ? stateLabel(mirror, toneOf(directory)) : "未连接";
-};
-const currentMirrorTitle = computed(() => {
-  const mirror = currentMirror.value;
-  if (!mirror) return "";
-  return `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}\n${toneText(currentDirectory.value)}`;
-});
-const overallTone = computed<SyncTone | "">(() => {
-  const tones = syncStore.list.value.map(item => syncTone(item));
-  for (const tone of ["error", "paused", "attention", "transferring", "pending"] as const) if (tones.includes(tone)) return tone;
-  return tones.length ? (tones.includes("synced") ? "synced" : "offline") : "";
-});
-const reconnectTarget = computed(() => {
-  if (isGuidePreview.value) return undefined;
-  const mirror = currentMirror.value;
-  if (!mirror) return undefined;
-  return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? undefined : mirror;
-});
-
-function reconnectMirror(hostId: string) {
-  if (hasWorkspace.value) {
-    inspectorTab.value = "remote";
-    expandRight();
-  } else {
-    emptyRemoteTab.value = "terminal";
-    emptyRemoteOpen.value = true;
-  }
-  remoteSession.start();
-  syncStore.pendingConnectHostId.value = hostId;
-}
-
-// 左 → 右对齐：切到镜像工程且主机在线时选中该主机的终端标签页。
-function focusMirrorTerminal(directory: string) {
-  const mirror = mirrorOf(directory);
-  if (!mirror || remoteSession.hostStates.value[mirror.binding.hostId]?.status !== "connected") return;
-  remoteSession.selectHost(mirror.binding.hostId);
-}
-
-// 中栏 CC 会话的「去终端」：打开右栏远程面并切到该会话的主机与终端（harnessTermViewDesign §6.3、§6.5）。
-function openCcTerminal(hostId: string, terminalId: string) {
-  inspectorTab.value = "remote";
-  expandRight();
-  remoteSession.start();
-  remoteSession.selectTerminal(terminalId, hostId);
-}
-
-// 左栏「打开终端」（`TV-D19`）：先在中栏选中这个会话；终端开着就切过去，已结束或远端历史会话在原目录续接后打开新终端。
-async function onOpenSessionTerminal(directory: string, file: string) {
-  const tui = parseTuiFileKey(file);
-  if (!tui) return;
-  const session = ccStore.sessionById(tui.sessionId);
-  if (!session) return;
-  if (!ccStore.isOpen(session) && remoteSession.hostStates.value[session.hostId]?.status !== "connected") {
-    const alias = remoteSession.hosts.value.find(item => item.hostId === session.hostId)?.alias;
-    toast.warning(`${alias || "主机"} 未连接，连上后才能打开终端`);
-    return;
-  }
-  if (await selectProjectSession(directory, file) !== "done") return;
-  const target = await ccStore.openInTerminal(tui.sessionId);
-  if (target && directory === currentDirectory.value && displaySessionFile.value === file) openCcTerminal(target.hostId, target.terminalId);
-}
 
 function onOpenSessionTerminalFromDrawer(directory: string, file: string) {
   leftDrawerOpen.value = false;
   void onOpenSessionTerminal(directory, file);
-}
-
-// 左栏「仅结束终端」：只结束远程 TUI 会话所在的终端（受管 tmux 连同远端会话一起结束，CLI 随之退出），
-// 会话留在左栏、记录由后端在终端结束后补同步进本机缓存，之后可「打开终端」在原目录续接（与 `TV-D18` 空闲自动结束同一效果）。
-async function onCloseSessionTerminal(_directory: string, file: string) {
-  const tui = parseTuiFileKey(file);
-  const session = tui ? ccStore.sessionById(tui.sessionId) : undefined;
-  const terminal = session ? ccStore.terminalOf(session) : undefined;
-  if (!session || !terminal || !ccStore.isOpen(session)) {
-    toast.warning("这个会话的终端已经结束");
-    return;
-  }
-  const cliName = sessionAdapter(session) === "agy" ? "Antigravity" : "Claude Code";
-  const working = terminal.agent.state === "working";
-  const message = `${working ? `${cliName} 正在工作中，结束会中断当前回合。` : ""}结束后远端终端里的 ${cliName} 会退出，左栏照常保留这个会话，之后可用「打开终端」在原目录续接。`;
-  try {
-    await confirmDialog.confirm(message, "结束终端", { type: "warning", confirmButtonText: "结束终端" });
-  } catch {
-    return;
-  }
-  try {
-    await closeTerminal(terminal.terminalId, "kill");
-  } catch (error) {
-    toast.error(remoteErrorMessage(error, "结束终端失败"));
-  }
-  await remoteSession.refresh();
-}
-
-// CC 草稿态还没有主机：打开右栏远程面添加主机。
-function openRemoteForCc() {
-  inspectorTab.value = "remote";
-  expandRight();
-  remoteSession.start();
-  remoteSession.pendingAddHost.value = true;
-}
-
-// 右栏跟随（§6.3）：中栏切到某个远程 TUI 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
-watch(
-  () => (isRemoteTuiKernel(activeKernel.value) ? ccStore.activeSession.value?.terminalId : undefined),
-  terminalId => {
-    const session = ccStore.activeSession.value;
-    if (!terminalId || !session || !remoteFaceOpen.value || inspectorTab.value !== "remote") return;
-    remoteSession.selectTerminal(terminalId, session.hostId);
-  },
-);
-
-function toggleRemoteInspector() {
-  if (isGuidePreview.value) return;
-  if (remoteFaceOpen.value) {
-    inspectorTab.value = lastLocalTab.value;
-    return;
-  }
-  inspectorTab.value = lastRemoteTab.value;
-  expandRight();
-  remoteSession.start();
-}
-
-function toggleEmptyRemote() {
-  emptyRemoteOpen.value = !emptyRemoteOpen.value;
-  if (emptyRemoteOpen.value) remoteSession.start();
-}
-
-// 首页「连接远程 VPS」：打开远程标签；已有主机时弹出添加主机对话框，还没有主机时先展示本机 ~/.ssh/config 导入列表。
-function openRemoteAdd() {
-  emptyRemoteTab.value = "terminal";
-  emptyRemoteOpen.value = true;
-  remoteSession.pendingAddHost.value = true;
-  remoteSession.start();
 }
 
 function onArchiveProject(directory: string) {
@@ -1921,15 +1710,6 @@ watch(currentDirectory, directory => {
 watch(() => displayProjects.value.map(item => item.directory), directories => {
   syncStore.projectDirectories.value = directories;
 }, { immediate: true });
-
-// 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
-watch(hasWorkspace, (opened, prev) => {
-  if (opened && !prev && emptyRemoteOpen.value) {
-    inspectorTab.value = emptyRemoteTab.value === "files" ? "remoteFiles" : "remote";
-    expandRight();
-    emptyRemoteOpen.value = false;
-  }
-});
 
 const { hasMoreSessionsByDirectory, loadingMoreSessionsByDirectory, onExpandProjectMore, syncAllBoundRemoteHistory } =
   useRemoteHistory({ displayProjects, currentDirectory, isGuidePreview, remoteSession, ccStore, allAcpStores });
@@ -2517,58 +2297,9 @@ watch(agentVisible, visible => {
 });
 
 const mountedReady = ref(false);
-const pendingRemoteFocus = ref<{ hostId?: string; terminalId?: string } | null>(null);
-
-function applyRemoteFocus(focus: { hostId?: string; terminalId?: string }): boolean {
-  const hosts = remoteSession.hosts.value;
-  const terminals = remoteSession.terminals.value;
-  const terminal = focus.terminalId
-    ? terminals.find(item => item.terminalId === focus.terminalId)
-    : undefined;
-  const resolvedHostId = terminal?.hostId ?? focus.hostId;
-  if (terminal) {
-    if (!hosts.some(item => item.hostId === terminal.hostId)) return false;
-    remoteSession.selectTerminal(terminal.terminalId);
-    return true;
-  }
-  if (!focus.terminalId && resolvedHostId && hosts.some(item => item.hostId === resolvedHostId)) {
-    if (remoteSession.selectedHostId.value !== resolvedHostId) remoteSession.selectHost(resolvedHostId);
-    return true;
-  }
-  return false;
-}
-
-watch(
-  () => [remoteSession.hosts.value, remoteSession.terminals.value, pendingRemoteFocus.value] as const,
-  ([_hosts, _terminals, focus]) => {
-    if (!focus) return;
-    if (applyRemoteFocus(focus)) {
-      pendingRemoteFocus.value = null;
-    }
-  },
-  { immediate: true },
-);
-
 function applyPulseTarget(target: HarnessPulseTarget) {
-  if (target.source === "remote" && target.approvalId && !target.terminalId && !target.hostId) {
-    remoteSession.start();
-    return;
-  }
   if (target.source === "remote" || target.terminalId || target.hostId) {
-    if (hasWorkspace.value) {
-      inspectorTab.value = "remote";
-      expandRight();
-    } else {
-      emptyRemoteTab.value = "terminal";
-      emptyRemoteOpen.value = true;
-    }
-    pendingRemoteFocus.value = { hostId: target.hostId, terminalId: target.terminalId };
-    remoteSession.start();
-    void remoteSession.refresh().then(() => {
-      if (pendingRemoteFocus.value && !applyRemoteFocus(pendingRemoteFocus.value)) {
-        pendingRemoteFocus.value = null;
-      }
-    });
+    focusRemoteTarget(target);
     return;
   }
   const directory = target.directory || currentDirectory.value;
@@ -2822,16 +2553,6 @@ onMounted(() => {
   window.addEventListener("keydown", onWindowKeydown);
   if (pageRef.value) disposeScrollReveal = installScrollReveal(pageRef.value);
   if (!isGuidePreview.value) {
-    void Promise.all([remoteSession.refresh(), syncStore.load(), ccStore.load()]).then(() => {
-      // 已有连接、终端或同步绑定时常驻事件流，使顶栏连接数与同步状态实时更新；否则等用户打开远程标签再连。
-      if (remoteSession.connectedCount.value || remoteSession.terminals.value.length || syncStore.list.value.length || ccStore.sessions.value.length) {
-        remoteSession.start();
-      }
-    });
-    // 外部来源（对外 MCP 授权）的主人授权卡走远程事件流：有授权时也常驻事件流，否则外部调用会因无人接卡被拒。
-    void listToolkitGrants().then(list => {
-      if (list.length) remoteSession.start();
-    }, () => undefined);
     void acpStore.refreshStatus(false);
     // dsh / codex 只做轻量探测（`connect=0`，不拉起进程），探测到才在顶栏显示对应的内核段。
     void dshStore.refreshStatus(false);
@@ -2868,8 +2589,7 @@ onBeforeUnmount(() => {
   if (syncStore.hooks.openSession === openSessionHook) syncStore.hooks.openSession = undefined;
   if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
   unregisterLinkHooks();
-  remoteSession.stop();
-  ccStore.dispose();
+  disposeRemotePanel();
   for (const store of allAcpStores) store.stop();
   disposeScrollReveal?.();
   disposeScrollReveal = undefined;
