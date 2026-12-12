@@ -118,6 +118,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 ### 插件清单
 
+[构建入口](./src/plugins/services/builder.rs) 统一校验名称和包元数据。[工具构建](./src/plugins/services/builder/tool.rs) 先试加载，自动说明按实际导出项重新生成并二次打包。[技能构建](./src/plugins/services/builder/skill.rs) 复用规范化正文和附加资源完成打包及可选安装。
+
 [原生工具契约](./src/plugins/builtin.rs) 由插件宿主定义，[内置工具](./src/builtinTools/mod.rs) 实现并注册。外壳把 `builtinTools::catalog` 交给 `PluginRuntimeConfig.builtins`。安装器用 `ToolInstallation` 绑定运行时与发行目录，离线调用显式提供编译期目录。设置列表在一次请求内复用发行名，安装、卸载和执行重新检查当前状态。
 
 [回合能力](./src/plugins/toolAccess.rs) 按产品特性提供权限连接器、Harness 和协作空间的调用入口。桌面负责装配，后台调用没有页面回合能力。

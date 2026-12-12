@@ -1,6 +1,9 @@
 //! `pluginBuilder` 原生服务（3 个动作：`inspect`、`build`、`install`，归属 N2-D）。
 //! 直接在 Rust 宿主内编译生成可加载的 v2 工具插件（`schemaVersion: 2, apiVersion: 2, backend: "esm"`）
 //! 与流程技能包（`SKILL.md` + `.skill.zip`），共用 N1 `WorkspaceFiles` 读写工作区与原生安装器落盘。
+mod skill;
+mod tool;
+
 use super::{
     WorkspaceAccess,
     common::{badRequest, byStatus, failure, forbidden, upstream},
@@ -67,36 +70,6 @@ const allowedKeys: &[&str] = &[
     "config",
 ];
 
-const reservedLeafs: &[&str] = &[
-    "con",
-    "prn",
-    "aux",
-    "nul",
-    "conin$",
-    "conout$",
-    "com1",
-    "com2",
-    "com3",
-    "com4",
-    "com5",
-    "com6",
-    "com7",
-    "com8",
-    "com9",
-    "lpt1",
-    "lpt2",
-    "lpt3",
-    "lpt4",
-    "lpt5",
-    "lpt6",
-    "lpt7",
-    "lpt8",
-    "lpt9",
-    "constructor",
-    "prototype",
-    "__proto__",
-];
-
 static secretFieldRe: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$")
         .expect("static regex")
@@ -154,11 +127,7 @@ fn validateHttpsRepository(raw: Option<&str>) -> Result<Option<String>, HostFail
 }
 
 fn camelSegment(seg: &str) -> bool {
-    !seg.is_empty()
-        && seg.len() <= 64
-        && seg.as_bytes()[0].is_ascii_lowercase()
-        && seg.bytes().all(|b| b.is_ascii_alphanumeric())
-        && !reservedLeafs.contains(&seg.to_ascii_lowercase().as_str())
+    seg.len() <= 64 && validToolId(seg)
 }
 
 fn normalizeExtraFiles(
@@ -321,345 +290,6 @@ fn validateConfigRules(raw: Option<&Value>) -> Result<Vec<Value>, HostFailure> {
     Ok(items.clone())
 }
 
-fn stripMarkdownCodeFences(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut inFence: Option<&str> = None;
-    for line in input.lines() {
-        let trimmed = line.trim_start();
-        if let Some(fence) = inFence {
-            if trimmed.starts_with(fence) {
-                inFence = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") {
-            inFence = Some("```");
-            continue;
-        }
-        if trimmed.starts_with("~~~") {
-            inFence = Some("~~~");
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-fn validateSevenChapterReadme(readme: &str) -> Result<String, HostFailure> {
-    let trimmed = readme.trim();
-    if trimmed.is_empty() {
-        return Err(badRequest("工具插件 readme.md 不能为空"));
-    }
-    if trimmed.encode_utf16().count() > 200_000 {
-        return Err(badRequest("工具插件 readme.md 不能超过 200000 个字符"));
-    }
-    let plain = stripMarkdownCodeFences(trimmed);
-    let mut headings = BTreeSet::new();
-    for line in plain.lines() {
-        if let Some(rest) = line.strip_prefix("##")
-            && rest.starts_with(char::is_whitespace)
-        {
-            let title = rest.trim();
-            if !title.is_empty() {
-                headings.insert(title.to_owned());
-            }
-        }
-    }
-    let missing: Vec<&str> = requiredChapters
-        .iter()
-        .copied()
-        .filter(|chapter| !headings.contains(*chapter))
-        .collect();
-    if !missing.is_empty() {
-        let joined = missing
-            .iter()
-            .map(|c| format!("## {c}"))
-            .collect::<Vec<_>>()
-            .join("、");
-        return Err(badRequest(format!(
-            "工具插件 readme.md 缺少规范要求的标准章节：{joined}"
-        )));
-    }
-    Ok(format!("{trimmed}\n"))
-}
-
-fn toKebabSuffix(camel: &str) -> String {
-    let mut out = String::with_capacity(camel.len() + 8);
-    let chars: Vec<char> = camel.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        if c.is_ascii_uppercase()
-            && i > 0
-            && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit())
-        {
-            out.push('-');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
-}
-
-fn escapeCell(value: &str) -> String {
-    value
-        .replace('|', "\\|")
-        .replace(['\r', '\n'], " ")
-        .trim()
-        .to_owned()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn buildDefaultReadme(
-    name: &str,
-    displayName: &str,
-    description: &str,
-    version: &str,
-    author: &str,
-    repository: Option<&str>,
-    license: &str,
-    configRules: &[Value],
-    exportedTools: Option<&[ExportedToolInfo]>,
-) -> String {
-    let pkgName = format!("@coda/tool-{}", toKebabSuffix(name));
-    let toolSection = match exportedTools {
-        Some(list) if !list.is_empty() => {
-            let mut lines = vec![
-                format!("`createTools({{ config }})` 注册 {} 个工具：", list.len()),
-                String::new(),
-            ];
-            for tool in list {
-                lines.push(format!("- `{}`：{}", tool.name, tool.description.trim()));
-            }
-            lines.join("\n")
-        }
-        _ => format!(
-            "`createTools({{ config }})` 默认导出 `{name}` v2 工具能力，输入参数通过 JSON Schema 严格校验后执行并返回结构化文本与 `details`。"
-        ),
-    };
-
-    let mut ruleRows = Vec::new();
-    for item in configRules {
-        if let Some(rule) = item.as_object()
-            && let (Some(field), Some(kind)) = (
-                rule.get("field").and_then(Value::as_str),
-                rule.get("type").and_then(Value::as_str),
-            )
-        {
-            let sensitive = rule.get("sensitive") == Some(&Value::Bool(true))
-                || rule
-                    .get("props")
-                    .and_then(Value::as_object)
-                    .and_then(|p| p.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("password");
-            let defaultLabel = if sensitive {
-                "`\"\"`（敏感凭据脱敏保存）".to_owned()
-            } else {
-                let rawVal = rule.get("value").cloned().unwrap_or(Value::Null);
-                format!("`{}`", escapeCell(&rawVal.to_string()))
-            };
-            let title = rule
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(field);
-            let info = rule
-                .get("info")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(escapeCell)
-                .unwrap_or_else(|| {
-                    if sensitive {
-                        "敏感配置项，对外输出自动脱敏".into()
-                    } else {
-                        "按插件配置规则校验".into()
-                    }
-                });
-            ruleRows.push(format!(
-                "| `{}` | `{}` | `{}` | {} | {} |",
-                escapeCell(field),
-                escapeCell(kind),
-                escapeCell(title),
-                defaultLabel,
-                info
-            ));
-        }
-    }
-    let configSection = if ruleRows.is_empty() {
-        "本工具无外部表单配置项（`configRules: []`）。".to_owned()
-    } else {
-        let mut lines = vec![
-            "| 字段 (`field`) | 控件类型 (`type`) | 标题 (`title`) | 默认值 (`value`) | 校验与说明 |"
-                .to_owned(),
-            "| --- | --- | --- | --- | --- |".to_owned(),
-        ];
-        lines.extend(ruleRows);
-        lines.join("\n")
-    };
-
-    let repoDisplay = repository
-        .map(|r| format!("`{r}`"))
-        .unwrap_or_else(|| "未指定（本地构建插件）".to_owned());
-
-    format!(
-        "# {displayName}（`{pkgName}`）\n\n\
-## 清单与标识\n\n\
-| 字段 | 值 |\n\
-| --- | --- |\n\
-| `schemaVersion` / `apiVersion` | `2` / `2` |\n\
-| `type` / `backend` | `\"tool\"` / `\"esm\"` |\n\
-| `name` | `{}` |\n\
-| 包名 | `{pkgName}` |\n\
-| `displayName` | `{}` |\n\
-| `version` | `{}` |\n\
-| `author` | `{}` |\n\
-| `repository` | `{}` |\n\
-| `license` | `{}` |\n\
-| `components` / `configComponent` | `[]` / `false` |\n\
-| 构建产物与运行目录 | `plugins/{name}/{name}.tool.js` / `data/toolsV2/{name}.tool.js` |\n\n\
-## 功能职责\n\n\
-{}\n\n\
-## 接口与能力\n\n\
-{toolSection}\n\n\
-## 配置规则\n\n\
-{configSection}\n\n\
-## 运行环境与边界\n\n\
-- 在宿主隔离的 QuickJS v2 插件运行时执行，所有宿主能力仅经 `@coda/host` 且受主人安装时确认的能力授权约束。\n\
-- 敏感配置项在管理接口与对外输出中自动脱敏。\n\n\
-## 构建与开发\n\n\
-源码保存在工作区 `plugins/{name}/`，可在对话中通过 `pluginBuilder` 重新构建与升级版本。\n\n\
-## 仓库与许可\n\n\
-- `repository`：{repoDisplay}\n\
-- `license`：`{license}`\n",
-        json!(name),
-        json!(displayName),
-        json!(version),
-        json!(author),
-        json!(repository.unwrap_or("")),
-        json!(license),
-        description.trim()
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn buildV2HeaderLine(
-    name: &str,
-    displayName: &str,
-    description: &str,
-    version: &str,
-    author: &str,
-    repository: Option<&str>,
-    license: &str,
-    prompt: &str,
-    readme: &str,
-    configRules: &[Value],
-    capabilities: &HostCapabilities,
-) -> Result<String, HostFailure> {
-    let mut obj = Map::new();
-    obj.insert("schemaVersion".into(), json!(2));
-    obj.insert("apiVersion".into(), json!(2));
-    obj.insert("type".into(), json!("tool"));
-    obj.insert("backend".into(), json!("esm"));
-    obj.insert("name".into(), json!(name));
-    obj.insert("displayName".into(), json!(displayName));
-    obj.insert("description".into(), json!(description));
-    obj.insert("version".into(), json!(version));
-    if !author.is_empty() {
-        obj.insert("author".into(), json!(author));
-    }
-    if let Some(repo) = repository {
-        obj.insert("repository".into(), json!(repo));
-    }
-    if !license.is_empty() {
-        obj.insert("license".into(), json!(license));
-    }
-    obj.insert("readme".into(), json!(readme));
-    obj.insert(
-        "capabilities".into(),
-        serde_json::to_value(capabilities).map_err(|_| badRequest("capabilities 无法序列化"))?,
-    );
-    if !prompt.is_empty() {
-        obj.insert("prompt".into(), json!(prompt));
-    }
-    obj.insert("components".into(), json!([]));
-    obj.insert("configComponent".into(), json!(false));
-    obj.insert("configRules".into(), Value::Array(configRules.to_vec()));
-    let encoded = serde_json::to_string(&Value::Object(obj))
-        .map_err(|_| badRequest("插件清单序列化失败"))?
-        .replace('/', "\\u002f");
-    Ok(format!("/*! codaTool:{encoded} */"))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn buildScaffoldFiles(
-    name: &str,
-    displayName: &str,
-    description: &str,
-    version: &str,
-    author: &str,
-    repository: Option<&str>,
-    license: &str,
-    prompt: &str,
-    configRules: &[Value],
-    capabilities: &HostCapabilities,
-) -> (String, String, String) {
-    let pkgName = format!("@coda/tool-{}", toKebabSuffix(name));
-    let packageJson = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&json!({
-            "name": pkgName,
-            "version": version,
-            "license": license,
-            "private": true,
-            "type": "module",
-            "scripts": {
-                "build:v2": "bun buildV2.ts",
-                "typecheck": "tsc"
-            },
-            "dependencies": {
-                "@coda/host": "workspace:*"
-            },
-            "devDependencies": {
-                "@coda/tools-scaffold": "workspace:*"
-            }
-        }))
-        .unwrap()
-    );
-    let tsconfigJson = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&json!({
-            "extends": "../../../tsconfig.base.json",
-            "include": ["buildV2.ts", "src"]
-        }))
-        .unwrap()
-    );
-    let mut cfg = Map::new();
-    cfg.insert("name".into(), json!(name));
-    cfg.insert("displayName".into(), json!(displayName));
-    cfg.insert("description".into(), json!(description));
-    cfg.insert("entry".into(), json!("src/index.ts"));
-    cfg.insert("outDir".into(), json!("../../../build/toolsV2"));
-    cfg.insert(
-        "capabilities".into(),
-        serde_json::to_value(capabilities).unwrap_or_else(|_| json!({})),
-    );
-    if !prompt.is_empty() {
-        cfg.insert("prompt".into(), json!(prompt));
-    }
-    if !author.is_empty() {
-        cfg.insert("author".into(), json!(author));
-    }
-    if let Some(repo) = repository {
-        cfg.insert("repository".into(), json!(repo));
-    }
-    if !configRules.is_empty() {
-        cfg.insert("configRules".into(), Value::Array(configRules.to_vec()));
-    }
-    let buildV2Ts = format!(
-        "import {{ createToolConfig }} from \"@coda/tools-scaffold\";\n\nawait createToolConfig({}, import.meta.url);\n",
-        serde_json::to_string_pretty(&Value::Object(cfg)).unwrap()
-    );
-    (packageJson, tsconfigJson, buildV2Ts)
-}
-
 fn redactSavedConfig(config: &Map<String, Value>, configRules: &[Value]) -> Value {
     let mut sensitiveFields = BTreeSet::new();
     for item in configRules {
@@ -688,75 +318,6 @@ fn redactSavedConfig(config: &Map<String, Value>, configRules: &[Value]) -> Valu
         }
     }
     Value::Object(out)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn normalizeSkillMarkdown(
-    name: &str,
-    displayName: &str,
-    description: &str,
-    version: &str,
-    author: &str,
-    repository: Option<&str>,
-    license: &str,
-    instructions: &str,
-) -> Result<String, HostFailure> {
-    if !validSkillName(name) {
-        return Err(badRequest("技能名称无效"));
-    }
-    if description.trim().is_empty() || description.encode_utf16().count() > 1024 {
-        return Err(badRequest("技能 description 必须为 1 至 1024 字符"));
-    }
-    let normalized = instructions
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let trimmed = normalized.trim();
-    let body = if let Some(rest) = trimmed.strip_prefix("---\n") {
-        if let Some(end) = rest.find("\n---") {
-            let yamlHeader = &rest[..end];
-            if yamlHeader
-                .lines()
-                .any(|line| line.trim_start().starts_with("github:"))
-            {
-                return Err(badRequest(
-                    "技能 frontmatter 中的旧 github 字段已移除，请改用 repository",
-                ));
-            }
-            rest[end + 4..].trim()
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
-    if body.is_empty() {
-        return Err(badRequest("技能 instructions 正文不能为空"));
-    }
-    let mut lines = vec![
-        "---".to_owned(),
-        format!("name: {name}"),
-        format!("description: {}", json!(description.trim())),
-        "metadata:".to_owned(),
-        format!("  version: {}", json!(version)),
-        format!("  displayName: {}", json!(displayName.trim())),
-    ];
-    if !author.is_empty() {
-        lines.push(format!("  author: {}", json!(author)));
-    }
-    if let Some(repo) = repository {
-        lines.push(format!("  repository: {}", json!(repo)));
-    }
-    lines.push(format!("  license: {}", json!(license)));
-    lines.push("---".to_owned());
-    lines.push(String::new());
-    lines.push(body.to_owned());
-    lines.push(String::new());
-    let markdown = lines.join("\n");
-    if markdown.encode_utf16().count() > 200_000 {
-        return Err(badRequest("技能 SKILL.md 总长度不能超过 200000 字符"));
-    }
-    Ok(markdown)
 }
 
 fn listWorkspaceFilesTree(
@@ -1251,407 +812,134 @@ fn inspectAction(
     Ok(wrapResult(details))
 }
 
+/// 工具与技能使用同一份已校验的包信息。直接借用输入里的文本，只保留规范化后的版本和仓库地址。
+struct BuildPackage<'a> {
+    name: &'a str,
+    displayName: &'a str,
+    description: &'a str,
+    version: String,
+    author: &'a str,
+    repository: Option<String>,
+    license: &'a str,
+    install: bool,
+    force: bool,
+    sourceDir: String,
+}
+
+impl<'a> BuildPackage<'a> {
+    fn parse(name: &'a str, args: &'a Map<String, Value>) -> Result<Self, HostFailure> {
+        let displayName = optionalStr(args, "displayName", 100)?
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| badRequest("build 需要提供插件显示名称 displayName"))?;
+        let description = optionalStr(args, "description", 4000)?
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| badRequest("build 需要提供功能说明 description"))?;
+        let rawVersion = optionalStr(args, "version", 64)?
+            .map(str::trim)
+            .unwrap_or("0.1.0");
+        let version = parseStrictSemver(rawVersion)
+            .map_err(mapInstallerError)?
+            .to_string();
+        let author = optionalStr(args, "author", 100)?
+            .map(str::trim)
+            .unwrap_or("");
+        let repository = validateHttpsRepository(optionalStr(args, "repository", 2048)?)?;
+        let license = optionalStr(args, "license", 64)?
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("MIT");
+        let install = optionalBool(args, "install")?.unwrap_or(false);
+        let force = optionalBool(args, "force")?.unwrap_or(false);
+        let sourceDir = format!("plugins/{name}");
+        Ok(Self {
+            name,
+            displayName,
+            description,
+            version,
+            author,
+            repository,
+            license,
+            install,
+            force,
+            sourceDir,
+        })
+    }
+
+    async fn writeSources(
+        &self,
+        access: &WorkspaceAccess,
+        entries: BTreeMap<String, Vec<u8>>,
+        cancel: &CancellationToken,
+        interrupted: &'static str,
+    ) -> Result<(), HostFailure> {
+        let access = access.clone();
+        let root = self.sourceDir.clone();
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || syncWorkspaceSubtree(&access, &root, &entries, &cancel))
+            .await
+            .map_err(|_| upstream(interrupted))?
+    }
+}
+
 async fn buildAction(
     scope: &BuilderContext<'_>,
-    args: Map<String, Value>,
+    args: &Map<String, Value>,
 ) -> Result<Value, HostFailure> {
-    let Some(access) = scope.workspaceAccess.cloned() else {
+    let Some(access) = scope.workspaceAccess else {
         return Err(forbidden("当前宿主回合未开放插件构建工作区"));
     };
-    let kind = optionalStr(&args, "kind", 32)?
-        .ok_or_else(|| badRequest("请提供插件类型 kind（\"tool\" 或 \"skill\"）"))?
-        .to_owned();
-    if !matches!(kind.as_str(), "tool" | "skill") {
+    let kind = optionalStr(args, "kind", 32)?
+        .ok_or_else(|| badRequest("请提供插件类型 kind（\"tool\" 或 \"skill\"）"))?;
+    if !matches!(kind, "tool" | "skill") {
         return Err(badRequest("kind 必须是 \"tool\" 或 \"skill\""));
     }
-    let name = optionalStr(&args, "name", 96)?
+    let name = optionalStr(args, "name", 96)?
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| badRequest("请提供小驼峰插件名称 name"))?
-        .to_owned();
+        .ok_or_else(|| badRequest("请提供小驼峰插件名称 name"))?;
     let cfg = scope.runtime.config();
     let installation = ToolInstallation::forRuntime(scope.runtime);
     if kind == "tool" {
-        if !validToolId(&name) {
-            return Err(badRequest("工具名称必须是不超过 96 字符的小驼峰且不能使用保留字"));
+        if !validToolId(name) {
+            return Err(badRequest(
+                "工具名称必须是不超过 96 字符的小驼峰且不能使用保留字",
+            ));
         }
-        if installation.isReservedTool(&name) {
+        if installation.isReservedTool(name) {
             return Err(forbidden(format!(
                 "禁止改动或覆盖系统内置工具插件“{name}”；如需定制请使用新的小驼峰名称"
             )));
         }
-        if isReservedHostToolName(&name) {
+        if isReservedHostToolName(name) {
             return Err(badRequest(format!(
                 "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
             )));
         }
     } else {
-        if !validSkillName(&name) || !validToolId(&name) {
-            return Err(badRequest("技能名称必须是不超过 64 字符的小驼峰且不能使用保留字"));
+        if !validSkillName(name) || !validToolId(name) {
+            return Err(badRequest(
+                "技能名称必须是不超过 64 字符的小驼峰且不能使用保留字",
+            ));
         }
-        if isBuiltinSkill(cfg.productBundle.as_deref(), cfg.builtinDir.as_deref(), &name) {
+        if isBuiltinSkill(
+            cfg.productBundle.as_deref(),
+            cfg.builtinDir.as_deref(),
+            name,
+        ) {
             return Err(forbidden(format!(
                 "禁止改动或覆盖系统内置技能“{name}”；如需定制请使用新的小驼峰名称"
             )));
         }
     }
 
-    let displayName = optionalStr(&args, "displayName", 100)?
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| badRequest("build 需要提供插件显示名称 displayName"))?
-        .to_owned();
-    let description = optionalStr(&args, "description", 4000)?
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| badRequest("build 需要提供功能说明 description"))?
-        .to_owned();
-    let rawVersion = optionalStr(&args, "version", 64)?
-        .map(str::trim)
-        .unwrap_or("0.1.0");
-    let version = parseStrictSemver(rawVersion)
-        .map_err(mapInstallerError)?
-        .to_string();
-    let author = optionalStr(&args, "author", 100)?
-        .map(str::trim)
-        .unwrap_or("")
-        .to_owned();
-    let repository = validateHttpsRepository(optionalStr(&args, "repository", 2048)?)?;
-    let license = optionalStr(&args, "license", 64)?
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("MIT")
-        .to_owned();
-    let installFlag = optionalBool(&args, "install")?.unwrap_or(false);
-    let force = optionalBool(&args, "force")?.unwrap_or(false);
-    let sourceDir = format!("plugins/{name}");
-
+    let package = BuildPackage::parse(name, args)?;
     if kind == "tool" {
-        let code = optionalStr(&args, "code", 200_000)?
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| badRequest("构建工具插件（kind=\"tool\"）需要提供 src/index.ts 源码参数 code"))?
-            .to_owned();
-        let extraFiles = normalizeExtraFiles(args.get("files"), "src")?;
-        let prompt = optionalStr(&args, "prompt", 20_000)?
-            .map(str::trim)
-            .unwrap_or("")
-            .to_owned();
-        let configRules = validateConfigRules(args.get("configRules"))?;
-        let capabilities: HostCapabilities = match args.get("capabilities") {
-            Some(val) => serde_json::from_value(val.clone())
-                .map_err(|_| badRequest("capabilities 不是有效的 v2 HostCapabilities 结构"))?,
-            None => HostCapabilities::default(),
-        };
-        grant::validateUserCapabilities(&capabilities).map_err(forbidden)?;
-
-        let customReadme = optionalStr(&args, "readme", 100_000)?.map(str::to_owned);
-        let mut readme = match &customReadme {
-            Some(raw) => validateSevenChapterReadme(raw)?,
-            None => validateSevenChapterReadme(&buildDefaultReadme(
-                &name,
-                &displayName,
-                &description,
-                &version,
-                &author,
-                repository.as_deref(),
-                &license,
-                &configRules,
-                None,
-            ))?,
-        };
-
-        let compiledJs = compiler::compileV2Tool(&code, &extraFiles, scope.cancel)
-            .await
-            .map_err(mapCompilerError)?;
-        let header = buildV2HeaderLine(
-            &name,
-            &displayName,
-            &description,
-            &version,
-            &author,
-            repository.as_deref(),
-            &license,
-            &prompt,
-            &readme,
-            &configRules,
-            &capabilities,
-        )?;
-        let mut bundledSource = format!("{header}\n{compiledJs}");
-        if bundledSource.len() > maxArtifactBytes {
-            return Err(byStatus(413, "打包后的工具文件超过 20 MB 上限"));
-        }
-
-        let initialConfig = match args.get("config") {
-            Some(Value::Object(map)) => Some(map.clone()),
-            Some(_) => return Err(badRequest("config 必须是对象")),
-            None => None,
-        };
-
-        // 始终在独立子进程静态校验并在隔离 QuickJS 中试加载，保证产出包可直接加载运行。
-        let dry = installer::dryRunV2Tool(
-            &cfg.dataRoot,
-            &name,
-            &bundledSource,
-            initialConfig.as_ref(),
-            &BTreeSet::new(),
-            scope.cancel,
-        )
-        .await
-        .map_err(mapInstallerError)?;
-
-        if customReadme.is_none() {
-            readme = validateSevenChapterReadme(&buildDefaultReadme(
-                &name,
-                &displayName,
-                &description,
-                &version,
-                &author,
-                repository.as_deref(),
-                &license,
-                &configRules,
-                Some(&dry.exportedTools),
-            ))?;
-            let nextHeader = buildV2HeaderLine(
-                &name,
-                &displayName,
-                &description,
-                &version,
-                &author,
-                repository.as_deref(),
-                &license,
-                &prompt,
-                &readme,
-                &configRules,
-                &capabilities,
-            )?;
-            bundledSource = format!("{nextHeader}\n{compiledJs}");
-            if bundledSource.len() > maxArtifactBytes {
-                return Err(byStatus(413, "打包后的工具文件超过 20 MB 上限"));
-            }
-        }
-
-        let mut installOutcome = None;
-        if installFlag {
-            if !scope.isOwner || scope.restricted {
-                return Err(forbidden("只有主人可以在本机安装工具插件"));
-            }
-            let confirmer = scope
-                .capabilityConfirmer
-                .ok_or_else(|| forbidden("当前宿主回合未提供主人能力确认通道"))?;
-            let ownerApproval = confirmer
-                .confirm(&name, &capabilities, scope.cancel)
-                .await
-                .map_err(forbidden)?;
-            let outcome = installer::installToolV2(
-                installation,
-                InstallToolRequest {
-                    name: name.clone(),
-                    source: bundledSource.clone(),
-                    force,
-                    guardBuiltin: true,
-                    initialConfig: initialConfig.clone(),
-                    approvedCapabilities: capabilities.clone(),
-                    ownerApproval,
-                    sourceLabel: "pluginBuilder".to_owned(),
-                },
-                scope.cancel,
-            )
-            .await
-            .map_err(mapInstallerError)?;
-            installOutcome = Some(outcome);
-        }
-
-        let (packageJson, tsconfigJson, buildV2Ts) = buildScaffoldFiles(
-            &name,
-            &displayName,
-            &description,
-            &version,
-            &author,
-            repository.as_deref(),
-            &license,
-            &prompt,
-            &configRules,
-            &capabilities,
-        );
-        let artifactPath = format!("{sourceDir}/{name}.tool.js");
-        let docPath = format!("{sourceDir}/readme.md");
-        let mut wsEntries = BTreeMap::new();
-        wsEntries.insert(format!("{sourceDir}/package.json"), packageJson.into_bytes());
-        wsEntries.insert(
-            format!("{sourceDir}/tsconfig.json"),
-            tsconfigJson.into_bytes(),
-        );
-        wsEntries.insert(format!("{sourceDir}/buildV2.ts"), buildV2Ts.into_bytes());
-        wsEntries.insert(docPath.clone(), readme.into_bytes());
-        wsEntries.insert(format!("{sourceDir}/src/index.ts"), code.into_bytes());
-        for (rel, text) in extraFiles {
-            wsEntries.insert(format!("{sourceDir}/{rel}"), text.into_bytes());
-        }
-        wsEntries.insert(artifactPath.clone(), bundledSource.into_bytes());
-
-        let accessClone = access.clone();
-        let subRoot = sourceDir.clone();
-        let cancel = scope.cancel.clone();
-        tokio::task::spawn_blocking(move || syncWorkspaceSubtree(&accessClone, &subRoot, &wsEntries, &cancel))
-            .await
-            .map_err(|_| upstream("写入工作区插件源码被中断"))??;
-
-        let mut details = json!({
-            "action": "build",
-            "kind": "tool",
-            "format": "v2",
-            "name": name,
-            "displayName": displayName,
-            "version": version,
-            "sourceDir": sourceDir,
-            "docPath": docPath,
-            "artifactPath": artifactPath,
-            "exportedTools": dry.exportedTools,
-            "installed": installOutcome.is_some(),
-            "activationNote": if installOutcome.is_some() {
-                "v2 工具插件已安装并启用，从下一条消息起即可直接调用。"
-            } else {
-                "已在当前工作区生成完整 v2 插件源码与 .tool.js 安装包（尚未安装到本机 Coda）。"
-            }
-        });
-        if let Some(outcome) = installOutcome {
-            details["enabled"] = json!(true);
-            details["sha256"] = json!(outcome.sha256);
-            details["grantedCapabilities"] =
-                serde_json::to_value(&outcome.grantedCapabilities).unwrap_or_else(|_| json!({}));
-            if let Some(saved) = outcome.savedConfig {
-                details["savedConfig"] = redactSavedConfig(&saved, &configRules);
-            }
-        }
-        return Ok(wrapResult(details));
+        package.buildTool(scope, access, args, installation).await
+    } else {
+        package.buildSkill(scope, access, args).await
     }
-
-    // kind == "skill"
-    let instructions = optionalStr(&args, "instructions", 100_000)?
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| badRequest("构建技能包（kind=\"skill\"）需要提供流程规范正文参数 instructions"))?
-        .to_owned();
-    let extraRefs = normalizeExtraFiles(args.get("references"), "references")?;
-    let markdown = normalizeSkillMarkdown(
-        &name,
-        &displayName,
-        &description,
-        &version,
-        &author,
-        repository.as_deref(),
-        &license,
-        &instructions,
-    )?;
-
-    let mut zipEntries = BTreeMap::new();
-    let mut totalBytes = markdown.len();
-    zipEntries.insert(format!("{name}/SKILL.md"), markdown.as_bytes().to_vec());
-    for (rel, text) in &extraRefs {
-        totalBytes = totalBytes.saturating_add(text.len());
-        if totalBytes > maxArtifactBytes {
-            return Err(byStatus(413, "技能资源总大小超过 20 MB 上限"));
-        }
-        zipEntries.insert(format!("{name}/{rel}"), text.as_bytes().to_vec());
-    }
-    let zipBytes = installer::packZip(&zipEntries).map_err(mapInstallerError)?;
-    if zipBytes.len() > maxArtifactBytes {
-        return Err(byStatus(413, "技能压缩包超过 20 MB 上限"));
-    }
-    installer::unpackZip(&zipBytes, maxArtifactBytes, installer::maxArchiveEntries)
-        .map_err(mapInstallerError)?;
-
-    let skillScope = optionalStr(&args, "skillScope", 16)?.unwrap_or("global");
-    if !matches!(skillScope, "global" | "workspace") {
-        return Err(badRequest("skillScope 必须是 \"global\" 或 \"workspace\""));
-    }
-
-    let mut installed = false;
-    if installFlag {
-        if skillScope == "workspace" {
-            let accessClone = access.clone();
-            let skillName = name.clone();
-            let skillVer = version.clone();
-            let mdClone = markdown.clone();
-            let refsClone = extraRefs.clone();
-            let cancel = scope.cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                installWorkspaceSkill(
-                    &accessClone,
-                    &skillName,
-                    &skillVer,
-                    &mdClone,
-                    &refsClone,
-                    force,
-                    &cancel,
-                )
-            })
-            .await
-            .map_err(|_| upstream("工作区技能安装被中断"))??;
-        } else {
-            if !scope.isOwner {
-                return Err(forbidden("只有主人可以在本机安装全局技能插件"));
-            }
-            let dataRoot = cfg.dataRoot.clone();
-            let productBundle = cfg.productBundle.clone();
-            let builtinDir = cfg.builtinDir.clone();
-            let fileName = format!("{name}.zip");
-            let bytes = zipBytes.clone();
-            let cancel = scope.cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                installer::installGlobalSkill(
-                    &dataRoot,
-                    productBundle.as_deref(),
-                    builtinDir.as_deref(),
-                    &fileName,
-                    &bytes,
-                    force,
-                    true,
-                    &cancel,
-                )
-            })
-            .await
-            .map_err(|_| upstream("全局技能安装被中断"))?
-            .map_err(mapInstallerError)?;
-        }
-        installed = true;
-    }
-
-    let artifactPath = format!("{sourceDir}/{name}.skill.zip");
-    let docPath = format!("{sourceDir}/SKILL.md");
-    let mut wsEntries = BTreeMap::new();
-    wsEntries.insert(docPath.clone(), markdown.into_bytes());
-    for (rel, text) in extraRefs {
-        wsEntries.insert(format!("{sourceDir}/{rel}"), text.into_bytes());
-    }
-    wsEntries.insert(artifactPath.clone(), zipBytes);
-    let accessClone = access.clone();
-    let subRoot = sourceDir.clone();
-    let cancel = scope.cancel.clone();
-    tokio::task::spawn_blocking(move || syncWorkspaceSubtree(&accessClone, &subRoot, &wsEntries, &cancel))
-        .await
-        .map_err(|_| upstream("写入工作区技能源码被中断"))??;
-
-    let mut details = json!({
-        "action": "build",
-        "kind": "skill",
-        "name": name,
-        "displayName": displayName,
-        "version": version,
-        "sourceDir": sourceDir,
-        "docPath": docPath,
-        "artifactPath": artifactPath,
-        "installed": installed,
-        "activationNote": if installed {
-            "技能包已安装启用，当前会话立即生效。"
-        } else {
-            "已在当前工作区生成完整 SKILL.md 源码与 .skill.zip 安装包（尚未安装到本机 Coda）。"
-        }
-    });
-    if installed {
-        details["enabled"] = json!(true);
-        details["skillScope"] = json!(skillScope);
-    }
-    Ok(wrapResult(details))
 }
 
 async fn installAction(
@@ -1927,7 +1215,7 @@ pub(crate) async fn executeNative(
     }
     match action {
         "inspect" => inspectAction(scope, &args),
-        "build" => buildAction(scope, args).await,
+        "build" => buildAction(scope, &args).await,
         "install" => installAction(scope, args).await,
         _ => Err(forbidden("未知的插件构建器操作")),
     }
