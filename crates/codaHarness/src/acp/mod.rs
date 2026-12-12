@@ -10,6 +10,7 @@
 //! - 远程工具包经 ACP 公开字段 `mcpServers` 注入（`A-D11`，见 `inject`），不注入其他 Coda 内部工具。
 
 pub mod agy;
+mod agyLog;
 pub mod api;
 pub mod dsh;
 pub mod dshHost;
@@ -20,7 +21,9 @@ pub mod inject;
 mod live;
 pub mod mapper;
 pub mod process;
+mod prompt;
 pub mod protocol;
+mod timestamp;
 pub mod vendor;
 
 pub use hub::{AcpEventStream, AcpHub, AcpPulseSnapshot};

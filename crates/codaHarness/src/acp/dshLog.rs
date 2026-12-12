@@ -7,10 +7,14 @@
 //! - 流式解压、逐行宽容解析：未知事件、缺字段、半行（写入中或崩溃）一律跳过，不让一行坏数据拖垮整个会话。
 //! - 列表信息按（日志路径、修改时间、大小）缓存，不重复解压。
 
-use super::api::{AcpDiffBlock, AcpMessage, AcpMessagePart, AcpToolCall};
+use super::AcpError;
+use super::api::{
+    AcpDiffBlock, AcpListSessionsResponse, AcpMessage, AcpMessagePart, AcpSessionSummary, AcpToolCall,
+};
+use super::timestamp::nowMs;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -369,9 +373,15 @@ pub fn selectConversations(
     sessionIds: &[String],
     cap: Option<usize>,
 ) -> (Vec<(usize, DshSummary)>, bool) {
-    let mut files: Vec<(usize, LogFile)> = sessionIds
-        .iter()
-        .enumerate()
+    selectIndexed(sessionIds.iter().map(String::as_str).enumerate(), cap)
+}
+
+// 保留候选原下标，过滤已在内存的会话和重复项时无需复制整份 ID 列表。
+fn selectIndexed<'a>(
+    candidates: impl Iterator<Item = (usize, &'a str)>,
+    cap: Option<usize>,
+) -> (Vec<(usize, DshSummary)>, bool) {
+    let mut files: Vec<(usize, LogFile)> = candidates
         .filter_map(|(index, id)| locate(id).map(|file| (index, file)))
         .collect();
     files.sort_by_key(|(_, file)| std::cmp::Reverse(file.mtimeMs));
@@ -397,6 +407,71 @@ pub fn selectConversations(
         }
     }
     (matched, hasMore)
+}
+
+/// 将 Hub 在锁内截取的活动摘要与 CLI 返回的历史候选合并。目录归属由调用方先行确认。
+/// 所有日志 I/O 只占一个阻塞任务，不为每个活动会话串行创建任务。
+pub(super) async fn listSessions(
+    directory: String,
+    listed: Vec<String>,
+    active: Vec<AcpSessionSummary>,
+    limit: Option<usize>,
+    morePages: bool,
+) -> Result<AcpListSessionsResponse, AcpError> {
+    tokio::task::spawn_blocking(move || {
+        let mut seen: HashSet<_> = active.iter().map(|s| s.sessionId.as_str()).collect();
+        let candidates = listed
+            .iter()
+            .map(String::as_str)
+            .enumerate()
+            .filter(|&(_, id)| seen.insert(id));
+        let cap = limit.map(|n| n.clamp(1, 200));
+        let (picked, moreLogs) = selectIndexed(candidates, cap);
+        let mut sessions = Vec::with_capacity(picked.len() + active.len());
+        for (index, summary) in picked {
+            sessions.push(AcpSessionSummary {
+                sessionId: listed[index].clone(),
+                cwd: directory.clone(),
+                title: summary.title,
+                updatedAt: summary.updatedAt,
+                running: false,
+                background: false,
+            });
+        }
+        for mut item in active {
+            // 活动回合的日志写入有节流，时间用当前值。有标题时无需再解压。
+            let busy = item.running || item.background;
+            let logged = if busy && !item.title.is_empty() {
+                None
+            } else {
+                summary(&item.sessionId)
+            };
+            item.updatedAt = match &logged {
+                Some(summary) if !busy => summary.updatedAt.clone(),
+                _ => isoFromMs(nowMs() as i64),
+            };
+            if item.title.is_empty()
+                && let Some(summary) = logged
+            {
+                item.title = summary.title;
+            }
+            sessions.push(item);
+        }
+        sessions.sort_by(|a, b| b.updatedAt.cmp(&a.updatedAt));
+        let hasMore = morePages || moreLogs || cap.is_some_and(|n| sessions.len() > n);
+        if let Some(cap) = cap {
+            sessions.truncate(cap);
+        }
+        AcpListSessionsResponse { sessions, hasMore }
+    })
+    .await
+    .map_err(|_| AcpError::badGateway("ACP_LIST_FAILED", "读取 dsh 会话日志的任务被中断"))
+}
+
+/// 日志读取失败仍可通过 session/resume 继续会话。
+pub(super) async fn replay(sessionId: &str) -> Option<DshProjection> {
+    let id = sessionId.to_owned();
+    tokio::task::spawn_blocking(move || project(&id)).await.ok().flatten()
 }
 
 /// 助手消息里各块的粗略字节数，用于控制内存。
@@ -720,7 +795,7 @@ pub fn project(sessionId: &str) -> Option<DshProjection> {
             .get("time")
             .or_else(|| value.get("createdAt"))
             .or_else(|| value.get("timestamp"))
-            .and_then(super::hub::parseTimestampValue)
+            .and_then(super::timestamp::parseTimestampValue)
             .unwrap_or(0);
         let Some(data) = value.get("data") else {
             if value.get("type").and_then(Value::as_str) == Some("session")

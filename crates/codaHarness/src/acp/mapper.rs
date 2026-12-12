@@ -914,3 +914,17 @@ fn hexVal(b: u8) -> Option<u8> {
         _ => None,
     }
 }
+
+pub(super) fn isReadableHistoryUpdate(kind: &str, update: &serde_json::Map<String, Value>) -> bool {
+    match kind {
+        "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" => update
+            .get("content")
+            .is_some_and(|c| {
+                extractContentText(c).is_some_and(|text| !text.trim().is_empty())
+                    || extractRichContentPart(c).is_some()
+            }),
+        "tool_call" | "tool_call_update" => parseToolCall(update).is_some(),
+        "plan" | "plan_update" => parsePlanUpdate(update).is_some_and(|items| !items.is_empty()),
+        _ => false,
+    }
+}
