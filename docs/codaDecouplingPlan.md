@@ -36,7 +36,7 @@
 
 ### 第五批　拆开群聊、桌面、工具、插件和注册表
 
-以同步 dev 后的 [4bddaa35](https://github.com/ZASENJC/codabot/commit/4bddaa35e5ef538766f9eb2cb76c48fac3de4957) 为起点，代码截至 [15323060](https://github.com/ZASENJC/codabot/commit/1532306036840cd804466d2d98fd1683b5498b94)。在 `codaRuntime/src` 的 56 个顶层模块中，五对双向引用已全部转为单向，最大强连通分量从 5 降至 1。词法扫描和 Rust 语法树复核对 456 个文件给出相同的 284 条显式引用。按[拓扑顺序](./codaRuntimeDependencies.md#拓扑顺序)逐条检查，间接路径也没有跨顶层模块的环。
+以同步 dev 后的 [4bddaa35](https://github.com/ZASENJC/codabot/commit/4bddaa35e5ef538766f9eb2cb76c48fac3de4957) 为起点，代码截至 [c9415897](https://github.com/ZASENJC/codabot/commit/c9415897dfd5a6f461b659f2dc25d43e95cba7c3)。在 `codaRuntime/src` 的 56 个顶层模块中，五对双向引用已全部转为单向，最大强连通分量从 5 降至 1。在 465 个 Rust 文件中，词法扫描和语法树复核都识别出 284 条显式模块引用。按[拓扑顺序](./codaRuntimeDependencies.md#拓扑顺序)逐条检查，间接路径也没有跨顶层模块的环。
 
 下图只画本批改动涉及的主要引用。箭头指向提供类型或实现的一方。桌面在构造时传入回调，实际运行时可以从房间调用宿主。
 
@@ -61,18 +61,22 @@ flowchart LR
 | [76758df4](https://github.com/ZASENJC/codabot/commit/76758df468fad70a1457f7e9330057bddec29038) | [后台服务](../crates/codaRuntime/src/desktop/background.rs) 按当前实例取得 QQ 线程、记忆和入站回合。邮箱仅取得主会话写入句柄 | 续跑不改投、备选模型选择顺序、忙碌重试和写锁内去重 |
 | [cdd739a4](https://github.com/ZASENJC/codabot/commit/cdd739a4680113023b21e841837f1a0eb5f75153) | [插件宿主](../crates/codaRuntime/src/plugins/builtin.rs) 定义契约，[产品注册表](../crates/codaRuntime/src/builtinTools/mod.rs) 提供当前构建的实现。设置页一次请求最多读一次发行名集合 | 保留名与发行身份分开，启停和卸载在操作时重新核对 |
 | [15323060](https://github.com/ZASENJC/codabot/commit/1532306036840cd804466d2d98fd1683b5498b94) | 桌面和对外 MCP 共用[插件发现](../crates/codaRuntime/src/registry/discovery.rs)。对外清单保留独立管理工具的优先级，多个声明共用同一 v2 实例 | Work 和 Science 三态、文件只读、故障回退、调用时的页面和租约复查 |
+| [eb2737a4](https://github.com/ZASENJC/codabot/commit/eb2737a4e4168507737373dd75b2d17204d62f91) | [制品摘要](../crates/codaRuntime/src/plugins/artifact.rs)、[归档](../crates/codaRuntime/src/plugins/archive.rs) 和[事务恢复](../crates/codaRuntime/src/plugins/installRecovery.rs) 独立于安装器，启动对账只接收 ID 和默认禁用标志。原生工具和 v2 预检共用[配置遍历](../crates/codaRuntime/src/plugins/configRules.rs) | 旧版短哈希、声明但无默认值的字段、取消、回退及重启恢复 |
+| [c9415897](https://github.com/ZASENJC/codabot/commit/c9415897dfd5a6f461b659f2dc25d43e95cba7c3) | QQ 网关保留连接和会话锁。[消息](../crates/codaRuntime/src/plugins/background/qqOfficial/message.rs)、[群上下文](../crates/codaRuntime/src/plugins/background/qqOfficial/context.rs)、[模型选择](../crates/codaRuntime/src/plugins/background/qqOfficial/model.rs) 和[编码](../crates/codaRuntime/src/plugins/background/qqOfficial/qr.rs) 按输入值独立处理 | 最近 30 条有效发言仍按时间正序返回，匹配到模型后停止读取其他会话 |
 
 **Rust 接入变化**　`PluginRuntimeConfig` 新增 `builtins`。安装入口使用 `ToolInstallation` 绑定目录和运行时，离线时显式传入内置目录。对外 MCP 通过 `DesktopHost::mcpSource()` 取得来源和配对的页面控制。群聊与后台由宿主装配，原生工具的调用上下文只提供当前构建支持的宿主操作。仓库内调用方已同步。C1–C4 和网络协议未调整。
 
-**验证记录**　Windows 上逐笔检查五个代码快照。最终工作区按规范排除 Linux 专用助手，另检查最小 Runtime、仅 Bot 特性和 Harness、Work、Science 独立桌面构建。契约清单覆盖 525 条路由，协作空间的 35 个工具和 63 条路由一致。Runtime 与桌面 Clippy 均完成，Runtime 仍有 16 条警告。
+**验证记录**　Windows 上逐笔编译前五个代码快照，插件内部拆分后用最终版本重新运行构建和行为对照。最终工作区按规范排除 Linux 专用助手，另检查最小 Runtime、仅 Bot 特性和 Harness、Work、Science 独立桌面构建。契约清单覆盖 525 条路由，协作空间的 35 个工具和 63 条路由一致。Runtime 与桌面 Clippy 均完成，Runtime 仍有 16 条警告。
 
 - 在独立临时目录中分别链接本批起点和最终运行时，按数组原顺序比较 9 组 MCP 工具清单。只归一化 JSON 对象键序，名称、描述、参数表和操作结果一致。初始 91 项，停用文件工具后 84 项，重启用后 91 项。卸载搜索后 90 项，重装后 91 项。损坏标记、后台只读、缺失设置、无插件运行时分别为 21、86、91、30 项。结果取决于构建档及服务装配，不是产品固定工具数。
 - 同一进程做 10 轮双实例隔离，分别改变文件工具启停和移动端标志，关闭一侧后在原目录重开。加上无页面控制场景，共创建 31 个宿主。释放后，所检查的宿主、分派器、插件运行时和记忆库的弱引用均未再升级成功。
+- 分别验证工具和技能在替换中、已提交、有旧版、无旧版组合下的 8 种恢复状态，每种连续执行两次恢复。Markdown、ZIP、TAR、TGZ 和 TAR.GZ 安装、拒绝版本回退和取消后的文件保留均已核对。零能力 v2 插件经过实际编译子进程和 QuickJS 试装，覆盖嵌套默认值、条件分支及已保存配置。9,589 组名称的四类判定和旧版一致，147 组内容的随包短哈希与旧实现和本地 Bun 一致。
+- 分离 QQ 消息处理后，与旧版决策逻辑对照 10,500 组模型选择和读取次数、1,503 组群上下文、340 组二维码输入，结果相同。
 - 上述检查没有连接真实账号、外部 MCP 客户端、浏览器、邮箱或 QQ。仍需验证群聊在途打断、真实模型回执、跨设备租约、移动端和其他桌面平台。弱引用结果只覆盖本次装配的对象。
 
-**维护成本**　`groupRoom/worker.rs` 从 2,054 行减到 1,518 行，`desktop` 目录净增 1,614 行，其中 [MCP 来源](../crates/codaRuntime/src/desktop/mcpSource.rs) 占 1,030 行。整个 Runtime 源目录本批净增 584 行。后续应把新增业务判断留在对应模块，避免桌面装配再次积累策略。[QQ 后台](../crates/codaRuntime/src/plugins/background/qqOfficial.rs) 仍有 5,495 行，连接生命周期、配置和消息处理值得在相关业务改动时继续拆分。尚无证据表明整机内存或端到端延迟下降。
+**维护成本**　`groupRoom/worker.rs` 从 2,054 行减到 1,518 行，`desktop` 目录净增 1,614 行，其中 [MCP 来源](../crates/codaRuntime/src/desktop/mcpSource.rs) 占 1,030 行。[安装器](../crates/codaRuntime/src/plugins/installer.rs) 由 3,192 行减至 2,260 行，[QQ 后台](../crates/codaRuntime/src/plugins/background/qqOfficial.rs) 由 5,495 行减至 4,662 行，这两组数字以补充拆分前的 `15323060` 为基线。整个 Runtime 源目录相对 `4bddaa35` 净增 751 行。后续应把新增业务判断留在对应模块，避免桌面装配再次积累策略。QQ 连接生命周期、配置和回复调度仍在同一文件。尚无证据表明整机内存或端到端延迟下降。
 
-**回退**　完整回退本批时按表中提交逆序操作，保留同步 dev 的合并提交。只回退第五项时，恢复第四项中的 MCP 构造和配置读取路径，继续使用注入的内置目录。先前第四批的 `8f5a16a5` 与 `1b44eb1b` 需要一起挑选或回退，前者导出的画布声明在后者定义。
+**回退**　完整回退本批时按表中提交逆序操作，保留同步 dev 的合并提交。安装器和 QQ 两项补充可以独立回退。回退第五项时恢复第四项中的 MCP 构造和配置读取路径，继续使用注入的内置目录。先前第四批的 `8f5a16a5` 与 `1b44eb1b` 需要一起挑选或回退，前者导出的画布声明在后者定义。
 
 ### 第四批　分离 Bot 业务、桌面宿主和控制路由
 
