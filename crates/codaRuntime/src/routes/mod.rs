@@ -795,7 +795,7 @@ impl Control {
             .and_then(|c| c.bundleTools.as_deref())
     }
 
-    #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
+    #[cfg(feature = "work")]
     pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
         self.teamsConfig
             .get()

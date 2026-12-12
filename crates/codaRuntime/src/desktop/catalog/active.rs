@@ -40,50 +40,77 @@ pub(super) struct Live {
     settingsEditable: bool,
 }
 impl Live {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(super) async fn open(
+        input: CatalogInput,
+        workspace: Workspace,
         probe: discovery::Discovery,
-        run: Option<RunTools>,
-        catalog: ToolCatalog,
-        executors: Executors,
-        claims: Claims,
-        file: Option<String>,
-        cwd: PathBuf,
-        home: PathBuf,
-        model: Arc<BoundModel>,
-        policy: Arc<BotPolicy>,
-        native: Option<NativeGate>,
-        delegation: Option<Arc<Delegation>>,
-        allowed: Option<Vec<String>>,
-        metadata: BTreeMap<String, Value>,
-        checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
-        checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
-        settingsEditable: bool,
-    ) -> Self {
-        Self {
+        tools: RegisteredTools,
+        selected: selection::SelectedTools,
+        gates: BTreeMap<String, (String, u64)>,
+    ) -> Result<OpenedCatalog> {
+        // 只保留运行时重查所需的回调和句柄，初次装配的完整上下文到此为止。
+        let live = Arc::new(Self {
             probe,
-            run: Mutex::new(run),
-            catalog,
-            executors,
-            claims,
-            file,
-            cwd,
-            home,
-            model,
-            policy,
-            native,
-            delegation,
-            allowed,
-            metadata,
-            checkWorkbench,
-            checkScience,
+            run: Mutex::new(selected.run),
+            catalog: tools.catalog,
+            executors: tools.executors,
+            metadata: tools.metadata,
+            claims: workspace.claims,
+            cwd: workspace.cwd,
+            home: workspace.home,
+            file: input.file,
+            model: input.model,
+            policy: input.policy.clone(),
+            native: input.plugins.map(|runtime| NativeGate {
+                runtime,
+                plugins: gates,
+            }),
+            delegation: input.delegation,
+            allowed: input.allowedTools,
+            checkWorkbench: input
+                .access
+                .as_ref()
+                .map(|access| access.checkWorkbench.clone()),
+            checkScience: input
+                .access
+                .as_ref()
+                .map(|access| access.checkScience.clone()),
+            settingsEditable: input.profile.editsSettings(),
             active: RwLock::new(None),
             approval: OnceLock::new(),
             syncGate: OnceLock::new(),
             handles: OnceLock::new(),
-            settingsEditable,
+        });
+        let (tools, active) = live.bind(&selected.snapshot).await?;
+        *live.active.write() = Some(active);
+        let approval = Arc::new(TurnApproval::new(ApprovalOptions {
+            target: input.target,
+            host: live.clone(),
+            policy: input.policy,
+            question: selected.asker,
+            standing: input.standing,
+            ownerWords: input.ownerWords,
+            profile: input.profile,
+            initialGuard: input.initialGuard,
+        }));
+        live.approval.set(Arc::downgrade(&approval)).ok();
+        #[cfg(feature = "harness")]
+        if let Some(access) = input.access {
+            live.syncGate
+                .set(crate::desktop::syncGate::syncGateFor(
+                    access.host.as_ref().clone(),
+                ))
+                .ok();
         }
+        Ok(OpenedCatalog {
+            descriptors: tools.descriptors(),
+            tools,
+            approval,
+            live,
+            goal: input.goal,
+        })
     }
+
     pub async fn bind(
         self: &Arc<Self>,
         snapshot: &ToolSnapshot,
@@ -196,7 +223,10 @@ impl Live {
         {
             let wb = check()?;
             if name == "openInWorkspace" {
-                ensure!(wb == Workbench::Enabled, "Coda for Work 界面已关闭或尚未下载");
+                ensure!(
+                    wb == Workbench::Enabled,
+                    "Coda for Work 界面已关闭或尚未下载"
+                );
             } else {
                 ensure!(wb != Workbench::Missing, "Coda for Work 尚未下载或已删除");
             }
@@ -294,10 +324,12 @@ impl ApprovalHost for Live {
         self.revision(target, name).ok()
     }
     async fn reviewContext(&self) -> Result<TrustedReviewContext> {
-        let mut context = self
-            .probe
-            .roots
-            .review(&self.home, &self.cwd, self.file.is_some(), self.settingsEditable)?;
+        let mut context = self.probe.roots.review(
+            &self.home,
+            &self.cwd,
+            self.file.is_some(),
+            self.settingsEditable,
+        )?;
         if let Some((team, _)) = self.delegation.as_ref().and_then(|d| d.teamMember()) {
             context.isBuiltinTeamContext = context
                 .builtinNames

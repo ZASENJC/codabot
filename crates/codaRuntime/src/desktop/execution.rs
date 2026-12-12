@@ -53,7 +53,6 @@ pub(super) type ActiveView = (WorkHistory, Option<String>, Vec<Value>);
 
 #[derive(Clone)]
 pub(super) struct McpCanvasBinding {
-    pub info: Value,
     pub caller: Arc<dyn CanvasCaller>,
     pub pinned: (String, Uuid),
 }
@@ -69,7 +68,6 @@ struct DriveOptions<'a> {
     skipExtraction: bool,
     contextWindow: Option<u32>,
     maxOutputTokens: Option<u32>,
-    canvas: Option<Value>,
 }
 
 struct DriveOutcome {
@@ -548,7 +546,6 @@ impl Execution {
                     skipExtraction: false,
                     contextWindow: req.and_then(|r| r.input.contextWindow),
                     maxOutputTokens: req.and_then(|r| r.input.maxOutputTokens),
-                    canvas: req.and_then(|r| r.input.canvas.clone()),
                 },
             )
             .await?;
@@ -815,35 +812,9 @@ impl Execution {
             }
             value
         });
-        let (mcpCanvasInfo, mcpPinned) = self
-            .mcpCanvas
-            .lock()
-            .as_ref()
-            .map(|b| (Some(b.info.clone()), Some(b.pinned.clone())))
-            .unwrap_or((None, None));
-        let resolveDirectory = {
-            let host = self.host.clone();
-            let context = ctx.clone();
-            Arc::new(move |dir: &str| {
-                host.resolveWorkspace(&context, dir)
-                    .map_err(|e| e.message)
-            }) as Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>
-        };
-        let checkWorkbench = {
-            let host = self.host.clone();
-            Arc::new(move || host.workbench())
-                as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
-        };
-        let checkScience = {
-            let host = self.host.clone();
-            Arc::new(move || host.science())
-                as Arc<dyn Fn() -> Result<crate::profile::ScienceState> + Send + Sync>
-        };
-        let accountScope = if self.host.plugins.is_some() {
-            crate::plugins::currentAccountScope(self.host.account().map(Arc::as_ref)).await
-        } else {
-            None
-        };
+        let mcpPinned = self.mcpCanvas.lock().as_ref().map(|binding| binding.pinned.clone());
+        let access = self.host.catalogAccess(ctx);
+        let accountScope = self.host.pluginAccountScope().await;
         let standing = if child.is_none() {
             self.standingGrants(opts.request, botFile.as_deref(), &policy)
         } else {
@@ -852,11 +823,8 @@ impl Execution {
         let catalog = catalog::open(
             catalog::CatalogInput {
                 standing,
-                data: self.host.data.clone(),
-                bots: self.host.bots.clone(),
+                roots: self.host.catalogRoots(),
                 file: botFile,
-                bundleTools: self.host.bundleTools.clone(),
-                protectedRoots: self.host.protectedRoots.clone(),
                 openDocuments: self.host.openDocuments(),
                 profile: resource.profile.clone(),
                 target: target.clone(),
@@ -871,22 +839,15 @@ impl Execution {
                 model: model.clone(),
                 policy: policy.clone(),
                 pages,
-                canvas: opts.canvas.or(mcpCanvasInfo),
-                connectionId: mcpPinned.as_ref().map(|(id, _)| id.clone()),
                 ownerWords: words,
                 loadedGroups: groups,
                 delegation: Some(Arc::new(delegated.clone())),
                 allowedTools: child.as_ref().map(|c| c.tools.clone()),
                 collab,
-                mcp: self.host.mcp.clone(),
                 plugins: self.host.plugins.clone(),
-                pageControl: self.host.pageControl.clone(),
-                resolveDirectory: Some(resolveDirectory),
-                checkWorkbench: Some(checkWorkbench),
-                checkScience: Some(checkScience),
                 pinnedWorkPage: mcpPinned,
                 accountScope,
-                host: Some(self.host.clone()),
+                access: Some(access),
                 source: ctx.source.clone(),
                 lease: ctx.lease.clone(),
                 initialGuard: if linkRecord.is_some() {

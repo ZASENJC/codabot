@@ -206,14 +206,6 @@ impl DesktopHost {
         self.mcp.as_ref()
     }
 
-    pub(crate) fn bundleTools(&self) -> Option<&PathBuf> {
-        self.bundleTools.as_ref()
-    }
-
-    pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
-        &self.protectedRoots
-    }
-
     pub(crate) fn sessionClient(&self) -> &str {
         &self.sessionClient
     }

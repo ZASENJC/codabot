@@ -128,10 +128,7 @@ impl TemporaryDriver for DesktopHost {
         let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         catalog::singleDescriptors(
             catalog::SingleProbe {
-                data: self.data.clone(),
-                bots: self.bots.clone(),
-                bundleTools: self.bundleTools.clone(),
-                protectedRoots: self.protectedRoots.clone(),
+                roots: self.catalogRoots(),
                 profile: s.profile.clone(),
                 policy,
                 target: RunTarget {
@@ -192,18 +189,11 @@ impl TemporaryDriver for DesktopHost {
         }
         let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         let page = Arc::new(Page(run.clone()));
-        let accountScope = if self.plugins.is_some() {
-            crate::plugins::currentAccountScope(self.account().map(Arc::as_ref)).await
-        } else {
-            None
-        };
+        let accountScope = self.pluginAccountScope().await;
         let input = catalog::CatalogInput {
             standing: None,
-            data: self.data.clone(),
-            bots: self.bots.clone(),
+            roots: self.catalogRoots(),
             file: None,
-            bundleTools: self.bundleTools.clone(),
-            protectedRoots: self.protectedRoots.clone(),
             openDocuments: self.openDocuments(),
             profile: s.profile.clone(),
             target: RunTarget {
@@ -226,22 +216,15 @@ impl TemporaryDriver for DesktopHost {
                 singleQuestion: Some(page.clone()),
                 ..Default::default()
             }),
-            canvas: None,
-            connectionId: None,
             ownerWords: vec![],
             loadedGroups: vec![],
             delegation: None,
-            mcp: None,
             allowedTools: None,
             collab: None,
             plugins: self.plugins.clone(),
-            pageControl: None,
-            resolveDirectory: None,
-            checkWorkbench: None,
-            checkScience: None,
             pinnedWorkPage: None,
             accountScope,
-            host: None,
+            access: None,
             source: context.source.clone(),
             lease: context.lease.clone(),
             initialGuard: Default::default(),

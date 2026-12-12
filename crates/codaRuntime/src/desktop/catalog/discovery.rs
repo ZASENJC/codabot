@@ -1,4 +1,5 @@
 use super::*;
+use crate::tools::Registration;
 use crate::registry::discovery::{Discovered, Surface};
 pub(super) struct Discovery {
     pub roots: Roots,
@@ -59,10 +60,7 @@ impl Discovery {
 }
 
 pub(crate) struct SingleProbe {
-    pub data: PathBuf,
-    pub bots: PathBuf,
-    pub bundleTools: Option<PathBuf>,
-    pub protectedRoots: Vec<PathBuf>,
+    pub roots: Roots,
     pub profile: Profile,
     pub policy: Arc<BotPolicy>,
     pub target: RunTarget,
@@ -73,12 +71,7 @@ pub(crate) async fn singleDescriptors(
     refs: &[SingleReference],
     _cancel: &CancellationToken,
 ) -> Result<Vec<ToolDescriptor>> {
-    let roots = Roots {
-        data: probe.data,
-        bots: probe.bots,
-        bundle: probe.bundleTools,
-        protected: probe.protectedRoots,
-    };
+    let roots = probe.roots;
     let conf = roots.conf()?;
     let mode = roots.mode(&conf)?;
     let d = Discovery {
@@ -94,7 +87,7 @@ pub(crate) async fn singleDescriptors(
         for raw in mode.descriptors() {
             catalog
                 .tools
-                .push(registration(Source::Plugin("files".into()), &raw)?);
+                .push(registrationFromRaw(Source::Plugin("files".into()), &raw)?);
         }
     }
     Ok(crate::tools::singleAgentTools(

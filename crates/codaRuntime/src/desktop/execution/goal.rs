@@ -237,7 +237,6 @@ impl Execution {
                     skipExtraction: !isRoundZero,
                     contextWindow: request.input.contextWindow,
                     maxOutputTokens: request.input.maxOutputTokens,
-                    canvas: request.input.canvas.clone(),
                 },
             );
             tokio::pin!(future);

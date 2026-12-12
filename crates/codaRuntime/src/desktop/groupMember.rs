@@ -25,7 +25,7 @@ use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
 use serde_json::{Value, json};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 use tokio::sync::OwnedRwLockReadGuard;
@@ -381,35 +381,17 @@ impl MemberCatalog {
             sessionId: memberSessionId.to_owned(),
             runId: runId.to_owned(),
         };
-        let resolveDirectory = {
-            let host = host.clone();
-            let ctx = ctx.clone();
-            Arc::new(move |dir: &str| host.resolveWorkspace(&ctx, dir).map_err(|e| e.message))
-                as Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>
-        };
-        let checkWorkbench = {
-            let host = host.clone();
-            Arc::new(move || host.workbench())
-                as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
-        };
-        let checkScience = {
-            let host = host.clone();
-            Arc::new(move || host.science())
-                as Arc<dyn Fn() -> Result<crate::profile::ScienceState> + Send + Sync>
-        };
-        let accountScope = if host.plugins().is_some() {
-            crate::plugins::currentAccountScope(host.account().map(Arc::as_ref)).await
-        } else {
-            None
-        };
+        let access = host.catalogAccess(ctx);
+        let accountScope = host.pluginAccountScope().await;
 
         catalog::open(
             catalog::CatalogInput {
-                data: host.dataDir().to_path_buf(),
-                bots: request.botsHome().to_path_buf(),
+                // 房间打开时已固定 Bot 根，后续成员与日志写者沿用同一目录。
+                roots: catalog::Roots {
+                    bots: request.botsHome().to_path_buf(),
+                    ..host.catalogRoots()
+                },
                 file: Some(memberFile.to_owned()),
-                bundleTools: host.bundleTools().cloned(),
-                protectedRoots: host.protectedRoots().to_vec(),
                 openDocuments: host.openDocuments(),
                 profile: self.profile,
                 target,
@@ -418,22 +400,15 @@ impl MemberCatalog {
                 model,
                 policy: self.policy,
                 pages: tools.pages,
-                canvas: None,
-                connectionId: None,
                 ownerWords: trigger.ownerWords.clone(),
                 loadedGroups: Vec::new(),
                 delegation: None,
                 allowedTools: None,
                 collab: Some(json!({ "file": memberFile, "depth": trigger.cascadeDepth })),
-                mcp: host.mcpClients().cloned(),
                 plugins: host.plugins().cloned(),
-                pageControl: host.pageControl().cloned(),
-                resolveDirectory: Some(resolveDirectory),
-                checkWorkbench: Some(checkWorkbench),
-                checkScience: Some(checkScience),
                 pinnedWorkPage: None,
                 accountScope,
-                host: Some(host.clone()),
+                access: Some(access),
                 source: trigger.authority.origin.clone(),
                 lease: None,
                 // 群成员回合没有权限连接器长期授权。

@@ -182,10 +182,6 @@ impl DesktopHost {
         if self.workbench().ok()? == Workbench::Missing {
             return None;
         }
-        let info = json!({
-            "id": conn.state.canvasId.as_deref().unwrap_or("mcp"),
-            "tools": conn.state.tools
-        });
         let caller = Arc::new(PageControlCanvasCaller {
             control: control.clone(),
             connectionId: conn.id.clone(),
@@ -194,7 +190,6 @@ impl DesktopHost {
             canvasId: expectedCanvasId.map(str::to_owned),
         });
         Some(McpCanvasBinding {
-            info,
             caller,
             pinned: (conn.id.clone(), conn.instanceId),
         })
