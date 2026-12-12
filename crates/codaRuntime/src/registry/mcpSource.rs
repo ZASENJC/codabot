@@ -215,7 +215,7 @@ impl NativeMcpSource {
         let mut nativePlugins = BTreeMap::<String, ReadyPlugin>::new();
         let mut builtinPlugins = BTreeMap::<String, ReadyBuiltinMcp>::new();
         let mut nativeWorkspace = false;
-        if self.plugins.is_some() {
+        if let Some(runtime) = &self.plugins {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
                 if id == "workspace" && workbench == Workbench::Missing {
@@ -225,6 +225,9 @@ impl NativeMcpSource {
                     nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
+                if id == "mediaGeneration" && runtime.services().nativeMedia().is_none() {
+                    continue;
+                }
                 // 远程 VPS 原生工具与纯界面 Notion 导入插件不对外 MCP 暴露。
                 if matches!(id, "harnessRemote" | "notionImport") {
                     continue;
@@ -325,7 +328,7 @@ impl NativeMcpSource {
             }
         }
         if !owned.contains("mediaGeneration")
-            && crate::media::defaultNativeMedia().is_some()
+            && self.desktop.nativeMedia().is_some()
             && crate::registry::media::isMediaPluginEnabled(
                 &self.data,
                 self.bundleTools.as_deref(),
@@ -845,7 +848,7 @@ impl NativeMcpSource {
                         .await;
                 }
                 if tool.source == Source::Plugin("mediaGeneration".into())
-                    && let Some(tasks) = crate::media::defaultNativeMedia()
+                    && let Some(tasks) = self.desktop.nativeMedia()
                 {
                     let resolved = self.resolveTarget(&target, true)?;
                     let dir = resolved.directory.expect("requireDirectory");
@@ -865,7 +868,7 @@ impl NativeMcpSource {
                         .unwrap_or_else(|_| json!({}));
                     let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
                     let out = crate::registry::media::executeMediaTool(
-                        &tasks, &dir, false, true, perms, name, &args, &cancel,
+                        tasks, &dir, false, true, perms, name, &args, &cancel,
                     )
                     .await
                     .map_err(|e| e.to_string())?;

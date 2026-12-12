@@ -761,12 +761,20 @@ impl Native {
             }),
             None,
         ));
+        // 插件、对话工具和 HTTP 路由共享当前宿主的媒体引擎，先于 MCP 监听装配。
+        let mediaEngine =
+            coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
+        let mediaService = coda_runtime::media::NativeMediaTasks::new(
+            mediaEngine.clone(),
+            Some((roots.data.clone(), settings.clone())),
+        );
         let plugins = {
             let mut services = PluginServices::native(NativeServicesConfig {
                 dataRoot: roots.data.clone(),
                 account: account.clone(),
                 providers: Some(providers.clone()),
                 model: model.clone(),
+                media: Some(mediaService.clone()),
                 overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
                 profile: vaultProfile.clone(),
             })
@@ -854,6 +862,7 @@ impl Native {
             mcpClients.clone(),
             plugins.clone(),
             pageControl.clone(),
+            Some(mediaService),
         )
         .map_err(io::Error::other)?;
         desktopHost.setVaultProfile(vaultProfile.clone());
@@ -952,16 +961,8 @@ impl Native {
             Some(mcp) => mcp.routes(routes.clone()),
             None => routes.clone(),
         };
-        // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：Coda Bot 档由 Rust 原生接管 Bot 本体管理路由与例行任务调度器；独立 App 不启用。
         let nativeBot = cfg!(feature = "product-bot");
-        let mediaEngine =
-            coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
-        let mediaService = coda_runtime::media::NativeMediaTasks::new(
-            mediaEngine.clone(),
-            Some((roots.data.clone(), settings.clone())),
-        );
-        coda_runtime::media::installDefaultNativeMedia(mediaService);
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),

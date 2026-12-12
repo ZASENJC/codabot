@@ -11,7 +11,7 @@ mod update;
 
 use crate::{
     dispatch::NativeDispatch,
-    media::{BackgroundActivityHost, MediaTaskEngine, NativeMediaTasks, installDefaultNativeMedia},
+    media::{BackgroundActivityHost, MediaTaskEngine, NativeMediaTasks},
     model::ModelAuthority,
     routes::{
         Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, RemoteClient, RemoteClientConfig,
@@ -342,6 +342,11 @@ impl MobileHost {
             .map_err(|err| io::Error::other(err.message))?;
         let memory = crate::desktop::memory::open(&config.dataDir).map_err(io::Error::other)?;
 
+        let mediaEngine = MediaTaskEngine::new(account.clone(), providers.clone());
+        let mediaService = NativeMediaTasks::new(
+            mediaEngine.clone(),
+            Some((config.dataDir.clone(), settings.clone())),
+        );
         let (dispatch, desktopHost) = crate::desktop::routesWithRegistry(
             config.dataDir.clone(),
             config.botHome.clone(),
@@ -353,6 +358,7 @@ impl MobileHost {
             None,
             None,
             None,
+            Some(mediaService),
         )
         .map_err(io::Error::other)?;
         desktopHost.setMobile(true);
@@ -360,15 +366,9 @@ impl MobileHost {
             desktopHost.setUserHome(parent.to_path_buf());
         }
 
-        let mediaEngine = MediaTaskEngine::new(account.clone(), providers.clone());
         dispatch
             .turns()
             .setBackground(mediaEngine.backgroundActivity().clone());
-        let mediaService = NativeMediaTasks::new(
-            mediaEngine.clone(),
-            Some((config.dataDir.clone(), settings.clone())),
-        );
-        installDefaultNativeMedia(mediaService);
 
         let shell: Arc<dyn Shell> = Arc::new(MobileShell {
             updateInfo: LocalUpdateInfo {

@@ -3,7 +3,7 @@ pub(super) struct Discovery {
     pub roots: Roots,
     pub profile: Profile,
     pub target: RunTarget,
-    pub nativeRegistry: bool,
+    pub mediaFallback: bool,
     pub plugins: Option<Arc<PluginRuntime>>,
 }
 #[derive(Clone)]
@@ -104,7 +104,7 @@ impl Discovery {
             return Ok(result);
         }
         let mut owned = std::collections::BTreeSet::new();
-        if self.plugins.is_some() {
+        if let Some(runtime) = &self.plugins {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
                 if id == "notionImport" {
@@ -118,6 +118,9 @@ impl Discovery {
                     result.nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
+                if id == "mediaGeneration" && runtime.services().nativeMedia().is_none() {
+                    continue;
+                }
                 #[cfg(feature = "harness")]
                 if id == "harnessRemote"
                     && !crate::productState::isHarnessEnabled(&self.roots.data)
@@ -200,9 +203,8 @@ impl Discovery {
                 result.catalog.plugins.insert(item.id, state);
             }
         }
-        if self.nativeRegistry
+        if self.mediaFallback
             && !owned.contains("mediaGeneration")
-            && crate::media::defaultNativeMedia().is_some()
             && crate::registry::media::isMediaPluginEnabled(
                 &self.roots.data,
                 self.roots.bundle.as_deref(),
@@ -250,7 +252,7 @@ pub(crate) async fn singleDescriptors(
         roots,
         profile: probe.profile.clone(),
         target: probe.target,
-        nativeRegistry: false,
+        mediaFallback: false,
         plugins: probe.plugins,
     };
     let discovered = d.get(cancel).await?;

@@ -65,17 +65,19 @@ pub trait BackgroundActivityHost: Send + Sync {
 
 #[derive(Default)]
 pub struct BackgroundActivity {
-    host: parking_lot::RwLock<Option<Arc<dyn BackgroundActivityHost>>>,
+    host: parking_lot::RwLock<Option<std::sync::Weak<dyn BackgroundActivityHost>>>,
     pendingRequests: AtomicUsize,
 }
 
 impl BackgroundActivity {
+    /// MobileHost 持有保活回调，回调本身持有媒体引擎，反向引用只在本次调用时升级。
     pub fn setHost(&self, host: Arc<dyn BackgroundActivityHost>) {
-        *self.host.write() = Some(host);
+        *self.host.write() = Some(Arc::downgrade(&host));
     }
 
     pub fn notifyChanged(&self) {
-        if let Some(h) = self.host.read().clone() {
+        let host = self.host.read().as_ref().and_then(std::sync::Weak::upgrade);
+        if let Some(h) = host {
             h.changed();
         }
     }
@@ -87,7 +89,9 @@ impl BackgroundActivity {
     pub async fn enter(
         self: &Arc<Self>,
     ) -> Result<BackgroundActivityGuard, crate::turn::TurnError> {
-        let host = self.host.read().clone();
+        let host = self.host.read().as_ref()
+            .map(|host| host.upgrade().ok_or_else(crate::turn::shutdown::Shutdown::error))
+            .transpose()?;
         let tracked = host.is_some();
         let guard = BackgroundActivityGuard {
             activity: Arc::clone(self),

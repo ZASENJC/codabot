@@ -1,5 +1,7 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
+每次装配创建本实例的媒体引擎。控制面使用该引擎，原生工具、插件服务、回合目录和 MCP 共用相应的 `NativeMediaTasks`，不读取进程级默认服务。
+
 桌面与 Android 统一由 `Control::setRemoteClient` 绑定实例内的远端切换与端口通知。桌面退出时先关闭公开网关，再由 `NativeDispatch::closeAdmission` 拒绝新任务，随后按原顺序停止各服务并排空存量任务。
 
 `@coda/desktop` 是 Coda Bot 的 Tauri 2 桌面外壳。桌面只运行一个 Rust 宿主，安装包不含 Bun：外壳管理窗口、本机回环网关、全部原生业务资源（`crates/codaRuntime`）的生命周期与更新交接。

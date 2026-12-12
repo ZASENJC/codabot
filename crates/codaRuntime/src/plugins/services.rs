@@ -159,6 +159,10 @@ pub struct PluginServices {
 }
 
 impl PluginServices {
+    pub(crate) fn nativeMedia(&self) -> Option<&crate::media::NativeMediaTasks> {
+        self.native.as_ref()?.media.as_deref()
+    }
+
     /// 全部能力暂不可用。N2-B、N2-C 各自替换自己负责的那一项。
     pub fn unavailable() -> Self {
         let none = Arc::new(Unavailable);

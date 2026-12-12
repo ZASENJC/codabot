@@ -199,10 +199,10 @@ impl BuiltinToolPlugin for MediaGenerationPlugin {
                 return Err(badRequest("音乐生成参数 input 无效"));
             }
 
-            let tasks = crate::media::defaultNativeMedia()
+            let tasks = ctx.services.nativeMedia()
                 .ok_or_else(|| hostFailure(503, "SERVICE_UNAVAILABLE", "媒体生成服务暂不可用"))?;
             let result = executeMediaTool(
-                &tasks,
+                tasks,
                 workspace,
                 ctx.trusted.restricted,
                 ctx.trusted.isOwner,

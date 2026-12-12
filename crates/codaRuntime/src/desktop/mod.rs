@@ -96,6 +96,7 @@ pub struct DesktopHost {
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
+    media: Option<Arc<crate::media::NativeMediaTasks>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
     activity: Arc<crate::activity::ActivityRegistry>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
@@ -120,6 +121,10 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
+    pub(crate) fn nativeMedia(&self) -> Option<&Arc<crate::media::NativeMediaTasks>> {
+        self.media.as_ref()
+    }
+
     pub fn setMobile(&self, mobile: bool) {
         self.mobile
             .store(mobile, std::sync::atomic::Ordering::Release);
@@ -519,6 +524,7 @@ pub fn routes(
         mcp,
         plugins,
         None,
+        None,
     )?;
     let _ = host.operationRouter.set(None);
     Ok(dispatch)
@@ -537,6 +543,7 @@ pub fn routesWithRegistry(
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
+    media: Option<Arc<crate::media::NativeMediaTasks>>,
 ) -> Result<(Arc<NativeDispatch>, Arc<DesktopHost>)> {
     ensure!(
         data.is_absolute() && bots.is_absolute(),
@@ -555,6 +562,7 @@ pub fn routesWithRegistry(
         mcp,
         plugins,
         pageControl,
+        media,
         botRegistry,
         activity: crate::activity::ActivityRegistry::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),

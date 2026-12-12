@@ -291,11 +291,12 @@ async fn assemble(
         .and_then(|d| d.memberSelection())
         .map(<[String]>::to_vec);
     let _ = (&workspace, &store, &bound, &input.connectionId, &input.canvas);
+    let media = input.host.as_ref().and_then(|host| host.nativeMedia());
     let probe = discovery::Discovery {
         roots: roots.clone(),
         profile: input.profile.clone(),
         target: input.target.clone(),
-        nativeRegistry,
+        mediaFallback: nativeRegistry && media.is_some(),
         plugins: input.plugins.clone(),
     };
     let mut discovered = probe.get(cancel).await?;
@@ -442,7 +443,7 @@ async fn assemble(
     }
     if discovered.nativeMedia
         && input.profile.hasWorkspace()
-        && let Some(tasks) = crate::media::defaultNativeMedia()
+        && let Some(tasks) = media.cloned()
     {
         let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
         let descriptors = crate::registry::media::mediaDescriptors(perms);

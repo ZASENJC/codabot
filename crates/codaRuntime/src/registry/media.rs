@@ -1,6 +1,6 @@
 //! N3-D：媒体生成 17 项工具的原生注册与执行器。
 //!
-//! 硬约束：仅在桌面原生媒体引擎（`defaultNativeMedia().is_some()`）已持有 `.coda/tasks.json` 唯一写权，
+//! 硬约束：仅在当前宿主已注入原生媒体引擎并持有 `.coda/tasks.json` 唯一写权，
 //! 且 `mediaGeneration` 未由 N2 `PluginRuntime` 装配为 v2 插件时启用，
 //! 避免制造 `.coda/tasks.json` 双写者或同名工具重复注册。
 //! Coda、Work 与对外 `/mcp` 共用本模块的描述符与执行函数。

@@ -34,30 +34,6 @@ pub struct NativeMediaTasks {
     ffmpeg: Option<(PathBuf, Arc<SettingsStore>)>,
 }
 
-static sharedMediaTasks: parking_lot::RwLock<Option<Arc<dyn MediaTasks>>> =
-    parking_lot::RwLock::new(None);
-static sharedNativeMedia: parking_lot::RwLock<Option<Arc<NativeMediaTasks>>> =
-    parking_lot::RwLock::new(None);
-
-/// 注册进程级共享媒体任务服务，供 `plugins/services/media.rs` 的 `Pending` 自动转交 15 个动作。
-pub fn installDefaultMediaTasks(tasks: Arc<dyn MediaTasks>) {
-    *sharedMediaTasks.write() = Some(tasks);
-}
-
-/// N4-E1 开启时同时注册具体的 `NativeMediaTasks`，供原生媒体工具注册表直调而不制造双写者。
-pub fn installDefaultNativeMedia(tasks: Arc<NativeMediaTasks>) {
-    *sharedNativeMedia.write() = Some(tasks.clone());
-    *sharedMediaTasks.write() = Some(tasks);
-}
-
-pub(crate) fn defaultMediaTasks() -> Option<Arc<dyn MediaTasks>> {
-    sharedMediaTasks.read().clone()
-}
-
-pub(crate) fn defaultNativeMedia() -> Option<Arc<NativeMediaTasks>> {
-    sharedNativeMedia.read().clone()
-}
-
 impl NativeMediaTasks {
     pub fn new(
         engine: Arc<MediaTaskEngine>,
