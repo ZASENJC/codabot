@@ -332,8 +332,7 @@
                 <span>连接主机</span>
               </button>
 
-              <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；Antigravity 段常驻，支持本机 ACP 与远程 TUI 切换，远程 Claude Code 段常驻），
-                   置于分支选择旁并保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
+              <!-- 内核切换条与分支选择器保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
               <div
                 v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
                 ref="kernelSwitchRef"
@@ -352,14 +351,15 @@
                   class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'codacli' }"
                   :aria-pressed="activeKernel === 'codacli'"
+                  aria-label="Coda"
                   :title="kernelSwitchTitle('codacli')"
                   @click="selectKernel('codacli')">
-                  Coda
+                  <img :src="codaLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
                 <button
                   ref="agySwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'acp:agy' || activeKernel === 'tui:agy' }"
                   :aria-pressed="activeKernel === 'acp:agy' || activeKernel === 'tui:agy'"
                   aria-label="Antigravity"
@@ -375,7 +375,7 @@
                 <button
                   ref="ccSwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'tui:claudeCode' }"
                   :aria-pressed="activeKernel === 'tui:claudeCode'"
                   aria-label="Claude Code"
@@ -383,12 +383,30 @@
                   @click="selectKernel('tui:claudeCode')">
                   <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
+                <!-- 本机与远程 Codex 共享一个图标；远程主机不依赖本机安装。 -->
+                <button
+                  v-if="codexKernelVisible"
+                  ref="codexSwitchBtnRef"
+                  type="button"
+                  class="kernelSwitchBtn"
+                  :class="{ active: codexActive }"
+                  :aria-pressed="codexActive"
+                  aria-label="Codex"
+                  :title="kernelSwitchTitle(codexActive ? activeKernel : codexSwitchTarget)"
+                  @click="!codexActive && selectKernel(codexSwitchTarget)">
+                  <img :src="codexLogo" class="kernelLogo monochrome" alt="" aria-hidden="true" />
+                  <span
+                    v-if="codexAuthRequired && (codexActive ? activeKernel : codexSwitchTarget) === 'acp:codex'"
+                    class="kernelWarnDot"
+                    title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
+                    aria-hidden="true" />
+                </button>
                 <!-- DeepSeek Harness 段：本机探测到 dsh 才出现（探测只读状态，不拉起进程） -->
                 <button
                   v-if="dshKernelVisible"
                   ref="dshSwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn logo"
+                  class="kernelSwitchBtn"
                   :class="{ active: activeKernel === 'acp:dsh' }"
                   :aria-pressed="activeKernel === 'acp:dsh'"
                   aria-label="DeepSeek Harness"
@@ -399,24 +417,6 @@
                     v-if="dshStore.versionBlocked.value"
                     class="kernelWarnDot"
                     title="本机 DeepSeek Harness 的版本暂未经 Coda 验证"
-                    aria-hidden="true" />
-                </button>
-                <!-- 本机 Codex 段：本机探测到 codex 才出现（探测只读状态，不拉起进程） -->
-                <button
-                  v-if="codexKernelVisible"
-                  ref="codexSwitchBtnRef"
-                  type="button"
-                  class="kernelSwitchBtn logo"
-                  :class="{ active: activeKernel === 'acp:codex' }"
-                  :aria-pressed="activeKernel === 'acp:codex'"
-                  aria-label="Codex"
-                  :title="kernelSwitchTitle('acp:codex')"
-                  @click="selectKernel('acp:codex')">
-                  <img :src="codexLogo" class="kernelLogo monochrome" alt="" aria-hidden="true" />
-                  <span
-                    v-if="codexAuthRequired"
-                    class="kernelWarnDot"
-                    title="尚未登录本机 Codex 账号（也可使用 Coda 模型）"
                     aria-hidden="true" />
                 </button>
               </div>
@@ -484,17 +484,20 @@
                 @openFile="onOpenFileFromAcp"
                 @openSettings="openSettingsPanel"
                 @switchToCoda="selectKernel('codacli')"
-                @switchToRemoteAgy="selectKernel('tui:agy', true)" />
+                @switchToRemoteAgy="selectKernel('tui:agy', true)"
+                @switchToRemoteCodex="selectKernel('tui:codex', true)" />
               <ccConversation
                 v-if="isRemoteTuiKernel(activeKernel)"
                 ref="ccViewRef"
                 :directory="currentDirectory"
                 :store="ccStore"
-                :adapter="activeKernel === 'tui:agy' ? 'agy' : 'claudeCode'"
+                :key="activeKernel"
+                :adapter="remoteAdapter"
                 :localAgyAvailable="acpKernelAvailable"
                 @openTerminal="openCcTerminal"
                 @openRemote="openRemoteForCc"
                 @switchToLocalAgy="selectKernel('acp:agy', true)"
+                @switchToLocalCodex="selectKernel('acp:codex', true)"
                 @draftHostChange="ccDraftHostId = $event" />
               <selectionQuoteMenu
                 :root="piStageRef"
@@ -828,6 +831,7 @@ import {
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
+import sessionStart from "./sessionStart.vue";
 import acpConversation from "./acp/acpConversation.vue";
 import {
   acpVendorLabels,
@@ -840,7 +844,7 @@ import antigravityLogo from "./acp/antigravityLogo.svg";
 import codexLogo from "./acp/codexLogo.svg";
 import deepseekLogo from "./acp/deepseekLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
-import { parseTuiFileKey } from "./cc/ccSession";
+import { parseTuiFileKey, sessionAdapter, tuiFileKey } from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal from "./harnessSearchModal.vue";
@@ -850,6 +854,7 @@ import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { useRemotePanel } from "./useRemotePanel";
 import { useSessionTerminals } from "./useSessionTerminals";
+import { openTerminalChatKey } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { normalizePath, samePath } from "./remote/sync/syncFormat";
@@ -1014,6 +1019,9 @@ const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.val
 
 const piStageRef = ref<HTMLElement>();
 const activeKernel = ref<HarnessKernelId>("codacli");
+const preferredCodexKernel = ref<"acp:codex" | "tui:codex" | null>(null);
+const codexActive = computed(() => activeKernel.value === "acp:codex" || activeKernel.value === "tui:codex");
+const remoteAdapter = computed(() => activeKernel.value === "tui:codex" ? "codex" : activeKernel.value === "tui:agy" ? "agy" : "claudeCode");
 const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
 const acpViewRef = ref<{
   focusInput?: () => void;
@@ -1059,6 +1067,7 @@ async function onQuoteReply(quote: HarnessQuoteItem, done?: (accepted: boolean) 
     done?.(accepted);
   }
 }
+const codaLogo = "/logoMark.svg";
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
@@ -1081,7 +1090,7 @@ function updateKernelThumb() {
       ? ccSwitchBtnRef.value
       : activeKernel.value === "acp:dsh"
         ? dshSwitchBtnRef.value
-        : activeKernel.value === "acp:codex"
+        : codexActive.value
           ? codexSwitchBtnRef.value
           : codaSwitchBtnRef.value;
   if (!btn || btn.offsetWidth <= 0) {
@@ -1125,13 +1134,14 @@ const codexStore = createAcpSessionStore({ vendor: "codex", onTurnSettled: id =>
 const acpStores: Record<AcpVendor, AcpSessionStore> = { agy: acpStore, dsh: dshStore, codex: codexStore };
 const allAcpStores = Object.values(acpStores);
 
-// 顶栏 DeepSeek / Codex 段：本机探测到才显示（已选中它时不隐藏，免得内核段凭空消失）。
+// Codex 本机轻量探测与远端主机各自决定可用性。
 const dshKernelVisible = computed(() =>
   !isGuidePreview.value && (dshStore.detected.value || activeKernel.value === "acp:dsh"),
 );
 const codexKernelVisible = computed(() =>
-  !isGuidePreview.value && (codexStore.detected.value || activeKernel.value === "acp:codex"),
+  !isGuidePreview.value && (codexActive.value || codexStore.detected.value || remoteSession.hosts.value.length > 0),
 );
+const codexSwitchTarget = computed(() => preferredCodexKernel.value ?? (codexStore.detected.value ? "acp:codex" : "tui:codex"));
 const codexAuthRequired = computed(() =>
   Boolean(codexStore.status.value?.available) && codexStore.status.value?.authState === "authRequired",
 );
@@ -1145,10 +1155,10 @@ const agySwitchTarget = computed<"acp:agy" | "tui:agy">(() =>
 );
 
 const ccDraftHostId = ref("");
-// 账号额度由 agy、codex 与远程 TUI 内核提供，dsh 没有；本机外部内核还要看状态里的 `vendorFeatures.usage`。
-const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh"> | null>(() => {
+// 仅本机 Antigravity / Codex、远程 Antigravity / Claude Code 支持账号额度；本机还需检查 usage 能力。
+const activeQuotaKernel = computed<Exclude<HarnessKernelId, "codacli" | "acp:dsh" | "tui:codex"> | null>(() => {
   const kernel = activeKernel.value;
-  if (kernel === "codacli" || kernel === "acp:dsh") return null;
+  if (kernel === "codacli" || kernel === "acp:dsh" || kernel === "tui:codex") return null;
   if (kernel === "acp:agy" && acpStore.features.value.usage === false) return null;
   if (kernel === "acp:codex" && codexStore.features.value.usage === false) return null;
   return kernel;
@@ -1202,14 +1212,6 @@ const activeQuotaModel = computed(() => {
 });
 const activeAcpTier = computed(() =>
   acpStore.activeSession.value?.tier?.name || acpStore.status.value?.tier?.name || "",
-);
-
-watch(
-  [activeKernel, acpAuthRequired, codexAuthRequired, agySwitchTarget, dshKernelVisible, codexKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef, codexSwitchBtnRef],
-  () => {
-    void nextTick(updateKernelThumb);
-  },
-  { immediate: true },
 );
 
 const agentView = ref<AgentHandle>();
@@ -1614,6 +1616,32 @@ function onBranchSwitched(branch: string) {
   }
 }
 
+
+watch(
+  [activeKernel, acpAuthRequired, codexAuthRequired, agySwitchTarget, dshKernelVisible, codexKernelVisible, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef, dshSwitchBtnRef, codexSwitchBtnRef],
+  () => {
+    void nextTick(updateKernelThumb);
+  },
+  { immediate: true },
+);
+
+provide(openTerminalChatKey, async terminalId => {
+  const directory = currentDirectory.value;
+  if (!directory) {
+    toast.info("请先打开工程，再将终端接入中栏");
+    return;
+  }
+  const target = remoteSession.terminals.value.find(t => t.terminalId === terminalId);
+  if (!target || target.agent.adapter === "generic" || target.status !== "running") return;
+  const existing = ccStore.sessions.value.find(s => s.terminalId === terminalId && sessionAdapter(s) === target.agent.adapter);
+  const id = existing?.sessionId ?? await ccStore.attachTerminal(terminalId, directory, false);
+  if (!id || directory !== currentDirectory.value || remoteSession.activeTerminal.value?.terminalId !== terminalId) return;
+  const item = ccStore.sessionById(id);
+  if (!item || sessionAdapter(item) !== target.agent.adapter) return;
+  if (effectiveNarrow.value && rightDrawerOpen.value && !(await closeRightDrawer())) return;
+  inspectorMaximized.value = false;
+  await selectProjectSession(item.project || directory, tuiFileKey(sessionAdapter(item), id));
+});
 const availableActions = computed(() => availableSlashActions(isGuidePreview.value));
 const sessionSlashActions = computed(() => availableActions.value.map(({ id, name, title, description, keywords }) => ({
   name, title, description, keywords, run: () => onSearchCommand(id),
@@ -1621,6 +1649,7 @@ const sessionSlashActions = computed(() => availableActions.value.map(({ id, nam
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
+  sessionStart,
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
   beginHistoryRead: projection.beginAgentHistoryRead,
@@ -1824,7 +1853,7 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   if (target === "acp:codex" && codexAuthRequired.value) {
     return "本机已检测到 codex，尚未登录 Codex 账号（点击查看登录引导或启用 Coda 模型）";
   }
-  const label = target === "acp:agy"
+  const label = target === "tui:codex" ? "远程 Codex" : target === "acp:agy"
     ? "官方 Antigravity (本机 ACP)"
     : target === "acp:dsh"
       ? "DeepSeek Harness（本机）"
@@ -1844,9 +1873,12 @@ function selectAgyKernel() {
   selectKernel(agySwitchTarget.value);
 }
 
-function selectKernel(target: HarnessKernelId, rememberAgyPreference = false) {
+function selectKernel(target: HarnessKernelId, rememberLocation = false) {
   if (switchingDirectory.value) return;
-  if (rememberAgyPreference && (target === "acp:agy" || target === "tui:agy")) {
+  if (rememberLocation && (target === "acp:codex" || target === "tui:codex")) {
+    preferredCodexKernel.value = target;
+  }
+  if (rememberLocation && (target === "acp:agy" || target === "tui:agy")) {
     preferredAgyKernel.value = target;
   }
   if (activeKernel.value === target) return;
@@ -1939,7 +1971,7 @@ async function selectSession(file: string, signal: AbortSignal): Promise<Navigat
   const tui = parseTuiFileKey(file);
   const acp = parseAcpTarget(file);
   if (tui) {
-    activeKernel.value = tui.adapter === "agy" ? "tui:agy" : "tui:claudeCode";
+    activeKernel.value = `tui:${tui.adapter}`;
     ccStore.select(tui.sessionId);
     remoteSession.start();
   } else if (acp) {
@@ -3151,71 +3183,46 @@ onBeforeUnmount(() => {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 5px;
             height: 22px;
-            padding: 0 var(--uiSpace8);
+            padding: 0 var(--uiSpace6);
             border: 0;
             border-radius: var(--uiRadiusFull);
             background: transparent;
-            color: var(--uiTextSecondary);
-            font-size: var(--uiFontCaption);
-            font-weight: 500;
-            line-height: 1;
-            white-space: nowrap;
             cursor: pointer;
-            transition: color var(--uiDurationFast) var(--uiEaseStandard);
-
-            .kernelWarnDot {
-              width: 6px;
-              height: 6px;
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiWarningIcon);
-              flex-shrink: 0;
-            }
-
-            &:hover:not(.active) {
-              color: var(--uiTextPrimary);
-            }
 
             &:focus-visible {
               outline: none;
               background: var(--uiFocusPlate);
-              color: var(--uiTextPrimary);
             }
 
-            &.active {
-              color: var(--uiTextPrimary);
-              font-weight: 600;
-            }
+            .kernelLogo {
+              width: 16px;
+              height: 16px;
+              object-fit: contain;
+              opacity: 0.72;
+              transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
-            // 外部内核段只显示标志（16px），提示点挂在标志右上角。
-            &.logo {
-              padding: 0 var(--uiSpace6);
-
-              .kernelLogo {
-                width: 16px;
-                height: 16px;
-                opacity: 0.72;
-                transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-
-                &.monochrome {
-                  .dark & {
-                    filter: invert(1);
-                  }
+              &.monochrome {
+                .dark & {
+                  filter: invert(1);
                 }
               }
+            }
 
-              .kernelWarnDot {
-                position: absolute;
-                top: 2px;
-                right: 2px;
-              }
+            .kernelWarnDot {
+              position: absolute;
+              top: 2px;
+              right: 2px;
+              width: 6px;
+              height: 6px;
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiWarningIcon);
+            }
 
-              &.active .kernelLogo,
-              &:hover .kernelLogo,
-              &:focus-visible .kernelLogo {
-                opacity: 1;
-              }
+            &.active .kernelLogo,
+            &:hover .kernelLogo,
+            &:focus-visible .kernelLogo {
+              opacity: 1;
             }
           }
 

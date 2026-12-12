@@ -7,7 +7,7 @@ use super::api::DialogKind;
 
 pub(crate) const patterns: Patterns = Patterns {
     promptGlyph: '›',
-    busy: &["esc to interrupt"],
+    busy: &["esc to interrupt", "waiting for startup"],
     spinnerGlyphs: &[],
     placeholders: &[
         "ask codex to do anything",

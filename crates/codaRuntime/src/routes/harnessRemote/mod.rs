@@ -469,6 +469,7 @@ fn historyLookup(parts: &Parts) -> Result<Option<HistoryLookup>, Fail> {
     let adapter = match adapter {
         None | Some("claudeCode") => Adapter::ClaudeCode,
         Some("agy") => Adapter::Agy,
+        Some("codex") => Adapter::Codex,
         Some(_) => return Err(invalidBody()),
     };
     let cwd = match cwd {

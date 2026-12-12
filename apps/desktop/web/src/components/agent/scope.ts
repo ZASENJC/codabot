@@ -1,4 +1,4 @@
-import { inject, type InjectionKey } from "vue";
+import { inject, type Component, type InjectionKey } from "vue";
 import type { SlashActionItem } from "@coda/contracts/agent/types";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentHistory } from "./types";
@@ -13,6 +13,7 @@ export type AgentScope = {
   // Harness 左栏也会读取和修改历史，发起请求时领取本次回执的提交函数。
   beginHistoryRead?(directory: string): (listed: AgentHistory[]) => AgentHistory[] | undefined;
   beginRename?(directory: string, file: string): (name: string) => boolean;
+  sessionStart?: Component;
   slashActions?(): readonly SlashActionItem[];
   workspace?(): string | undefined;
   storeId?(): string | undefined;

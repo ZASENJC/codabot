@@ -1,5 +1,5 @@
 <template>
-  <main class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow, maximized: rightMaximized }">
+  <main ref="pageRef" class="newsPage" :class="{ standalone: host.isStandaloneApp, narrow: isNarrow, maximized: rightMaximized }">
     <div v-if="host.hasInsetTitlebar" class="windowDragRegion newsDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <div class="newsShell">
@@ -356,7 +356,12 @@
               </component>
             </div>
 
-            <articleReader v-if="selectedItem" :item="selectedItem" />
+            <articleReader
+              v-if="selectedItem"
+              :key="selectedItem.id"
+              ref="readerRef"
+              :class="{ titleInFlight: titleFlight?.id === selectedItem.id }"
+              :item="selectedItem" />
 
             <div v-else class="readerEmpty">
               <icon-news :size="44" stroke-width="1.25" aria-hidden="true" />
@@ -488,12 +493,21 @@
       </div>
     </transition>
 
+    <span
+      v-if="titleFlight && !isNarrow && titleFlight.id === selectedItem?.id"
+      :key="titleFlight.id"
+      class="titleFlight"
+      :style="titleFlight.style"
+      aria-hidden="true"
+      @animationend.self="titleFlight = undefined">
+      {{ titleFlight.text }}
+    </span>
     <sourceManagerDialog v-model="sourceManagerOpen" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconBookmark,
   IconFlame,
@@ -630,9 +644,37 @@ function setSavedFilter(filter: NewsSavedFilter) {
   void store.loadFeed();
 }
 
-function selectArticle(item: NewsItem) {
+const pageRef = ref<HTMLElement>();
+const readerRef = ref<InstanceType<typeof articleReader>>();
+const titleFlight = ref<{ id: string; text: string; style: Record<string, string> }>();
+
+async function selectArticle(item: NewsItem, event: Event) {
+  const title = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".cardTitle");
+  const move = !isNarrow.value && selectedItem.value?.id !== item.id && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const from = move && title?.getBoundingClientRect();
+  const fontSize = from && title ? parseFloat(getComputedStyle(title).fontSize) : 0;
+  titleFlight.value = undefined;
   void store.selectItem(item);
   if (isNarrow.value) narrowReaderOpen.value = true;
+  if (!from || !title || !from.width) return;
+
+  await nextTick();
+  const target = readerRef.value?.titleRef;
+  if (!target || !pageRef.value || selectedItem.value?.id !== item.id) return;
+  const page = pageRef.value.getBoundingClientRect();
+  const to = target.getBoundingClientRect();
+  if (!to.width || to.left <= from.left) return;
+  const scale = fontSize / parseFloat(getComputedStyle(target).fontSize);
+  titleFlight.value = {
+    id: item.id,
+    text: title.textContent ?? "",
+    style: {
+      left: `${to.left - page.left}px`,
+      top: `${to.top - page.top}px`,
+      width: `${to.width}px`,
+      "--titleFrom": `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${scale})`,
+    },
+  };
 }
 
 function toggleBookmark(item: NewsItem) {
@@ -763,6 +805,29 @@ onBeforeUnmount(() => {
 
   &.standalone {
     padding-left: var(--uiSpace12);
+  }
+
+  .titleFlight {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    user-select: none;
+    transform-origin: top left;
+    font-size: var(--uiFontTitle);
+    line-height: var(--uiLineTitle);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    font-variation-settings: "ROND" var(--uiRondTitle);
+    animation: newsTitleMove var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
+  }
+
+  @keyframes newsTitleMove {
+    from { transform: var(--titleFrom); }
+    to { transform: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .titleFlight { display: none; }
   }
 
   .newsDragRegion {

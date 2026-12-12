@@ -3358,6 +3358,7 @@ impl AcpHub {
             plan: state.plan.clone(),
             focus: state.focus.clone(),
             stopReason: state.stopReason.clone(),
+            codexWriterBusy: None,
             router: self.routerOf(state),
             browserSessionId: state.browserSessionId.clone(),
             live: state.live.snapshot(),

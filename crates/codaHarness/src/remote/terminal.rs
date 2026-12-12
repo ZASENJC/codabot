@@ -100,6 +100,8 @@ struct TermState {
 pub struct ControlLease {
     term: Arc<Terminal>,
     epoch: u64,
+    /// 中栏发送绑定的真实线程。等待回显、上传或排队期间可能已换会话。
+    pub(super) codexThread: Option<String>,
 }
 
 impl ControlLease {
@@ -539,7 +541,7 @@ impl Terminal {
         if busy {
             return Err(RemoteError::conflict("CONTROL_BUSY", "该终端正由另一个对话回合接管"));
         }
-        Ok(ControlLease { term: self.clone(), epoch })
+        Ok(ControlLease { term: self.clone(), epoch, codexThread: None })
     }
 
     /// 该回合持有接管（非借用）时取得其凭据；不改变控制权，真人收回后返回 `None`。
@@ -548,7 +550,7 @@ impl Terminal {
         let held = matches!(&st.holder, Holder::Harness { runId: r, borrowed: false, .. } if r == runId);
         let epoch = *self.controlEpoch.borrow();
         drop(st);
-        held.then(|| ControlLease { term: self.clone(), epoch })
+        held.then(|| ControlLease { term: self.clone(), epoch, codexThread: None })
     }
 
     /// 接管换个持有键（目标与起始时间不变）：仅当由 `from` 接管（非借用）时生效；真人收回后不生效。
@@ -580,7 +582,7 @@ impl Terminal {
     pub(crate) fn humanLease(self: &Arc<Self>) -> (ControlLease, bool) {
         let reclaimed = self.reclaim();
         let epoch = *self.controlEpoch.borrow();
-        (ControlLease { term: self.clone(), epoch }, reclaimed)
+        (ControlLease { term: self.clone(), epoch, codexThread: None }, reclaimed)
     }
 
     /// 真人收回控制权（点「收回」或在接管期间按键）：Harness 尚未执行的动作随凭据失效而取消。
@@ -596,6 +598,17 @@ impl Terminal {
         }
         if self.status() == TerminalStatus::Ended {
             return Err(endedError());
+        }
+        if let Some(expected) = lease.codexThread.as_deref() {
+            // 输入闸门内用同一帧核验每次写入，包含最后一个回车和回显重试。
+            let st = self.state.lock();
+            let visible = super::liveRegion::codexSessionId(&st.screen.now().contents);
+            if st.agent.adapter != Adapter::Codex
+                || st.agentSession.as_deref().is_some_and(|id| id != expected)
+                || visible.as_deref().is_some_and(|id| id != expected)
+            {
+                return Err(RemoteError::conflict("AGENT_BUSY", "Codex 已切换线程，已停止输入"));
+            }
         }
         self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes.to_vec()))).await?;
         self.state.lock().lastActivity = Instant::now();

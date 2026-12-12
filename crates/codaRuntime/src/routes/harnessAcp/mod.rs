@@ -18,7 +18,7 @@ use axum::{
     http::{Method, StatusCode, header, request::Parts},
 };
 use coda_harness::acp::{
-    AcpError, AcpVendorId,
+    AcpError, AcpVendorId, KernelHub,
     api::{
         AcpAuthRequest, AcpCloseSessionRequest, AcpCreateSessionRequest, AcpElicitReplyRequest,
         AcpListSessionsRequest, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPromptRequest,
@@ -51,6 +51,7 @@ pub(super) enum Op {
     SessionPermission,
     SessionElicit,
     SessionFork,
+    SessionCodex,
     SessionModelsRefresh,
     Events,
 }
@@ -97,6 +98,7 @@ impl Op {
                 Self::SessionPermission
             }
             ("POST", ["sessions", id, "elicit"]) if validSessionId(id) => Self::SessionElicit,
+            ("POST", ["sessions", id, "codex"]) if validSessionId(id) => Self::SessionCodex,
             ("POST", ["sessions", id, "fork"]) if validSessionId(id) => Self::SessionFork,
             ("POST", ["sessions", id, "models", "refresh"]) if validSessionId(id) => {
                 Self::SessionModelsRefresh
@@ -295,6 +297,14 @@ pub(super) async fn handle(
             let req: AcpElicitReplyRequest = required(op, parts, body).await?;
             hub.replyElicit(&sid, req).map_err(acpFail)?;
             ok()
+        }
+        Op::SessionCodex => {
+            let KernelHub::Codex(codex) = hub else {
+                return Err(acpFail(AcpError::unsupported("此操作只适用于本机 Codex")));
+            };
+            let sid = sessionIdFromParts(parts)?;
+            let req: coda_harness::codex::hub::CodexAction = required(op, parts, body).await?;
+            Ok(Out::Data(codex.action(&sid, req).await.map_err(acpFail)?))
         }
         Op::SessionFork => {
             let sid = sessionIdFromParts(parts)?;

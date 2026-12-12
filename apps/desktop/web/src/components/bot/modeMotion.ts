@@ -319,15 +319,15 @@ function prepareHarnessMask(
   initialRadius: number,
 ) {
   if (!document.documentElement.classList.contains("macGlass")) return undefined;
-  const harness = botElement.parentElement?.querySelector<HTMLElement>(":scope > .harnessLayer:not(.background)") ?? undefined;
-  if (!harness) return undefined;
+  // Bot 在分区容器内。把遮罩参数挂到各层共同的父元素，切换途中挂载的前景层也能同步裁切。
+  const host = botElement.closest(".botPaneHost")?.parentElement;
+  if (!host) return undefined;
   clearLingeringHarness();
-  harness.classList.add(harnessWipingClass);
-  const harnessRect = harness.getBoundingClientRect();
-  harness.style.setProperty("--modeWipeX", `${(origin.x - harnessRect.left).toFixed(2)}px`);
-  harness.style.setProperty("--modeWipeY", `${(origin.y - harnessRect.top).toFixed(2)}px`);
-  harness.style.setProperty("--modeWipeR", `${initialRadius.toFixed(2)}px`);
-  return harness;
+  host.classList.add(harnessWipingClass);
+  host.style.setProperty("--modeWipeX", `${origin.x.toFixed(2)}px`);
+  host.style.setProperty("--modeWipeY", `${origin.y.toFixed(2)}px`);
+  host.style.setProperty("--modeWipeR", `${initialRadius.toFixed(2)}px`);
+  return host;
 }
 
 function startCircleWipe(

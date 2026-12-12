@@ -5,9 +5,9 @@
     tabindex="0"
     role="button"
     :aria-pressed="selected"
-    @click="emit('select', item)"
-    @keydown.enter.prevent="emit('select', item)"
-    @keydown.space.prevent="emit('select', item)">
+    @click="emit('select', item, $event)"
+    @keydown.enter.self.prevent="emit('select', item, $event)"
+    @keydown.space.self.prevent="emit('select', item, $event)">
     <div class="metaRow">
       <span v-if="!item.readAt" class="unreadDot" aria-label="未读" />
       <span class="sourceBadge">{{ item.sourceName }}</span>
@@ -83,7 +83,7 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{
-  select: [item: NewsItem];
+  select: [item: NewsItem, event: Event];
   toggleBookmark: [item: NewsItem];
   toggleReadLater: [item: NewsItem];
   dismiss: [item: NewsItem];

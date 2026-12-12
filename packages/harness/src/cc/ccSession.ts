@@ -1,4 +1,4 @@
-// 中栏远程 TUI 内核（Claude Code 与 Antigravity）的前端状态（设计 harnessTermViewDesign §4、§6）：会话索引、
+// 中栏远程 TUI 内核（Claude Code、Codex 与 Antigravity）的前端状态（设计 harnessTermViewDesign §4、§6）：会话索引、
 // 当前会话的会话记录（分页 + `term.transcript` 增量推送 + `term.live` 实时层）、中栏发送与新建；
 // TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
 // 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录续接（`--resume` / `--conversation`，§6.2）。
@@ -35,11 +35,11 @@ export const ccSessionPrefix = "tui:claudeCode:";
 export const agyTuiSessionPrefix = "tui:agy:";
 
 export function sessionAdapter(session: Pick<HarnessCcSession, "adapter"> | undefined): HarnessCcAdapter {
-  return session?.adapter === "agy" ? "agy" : "claudeCode";
+  return session?.adapter ?? "claudeCode";
 }
 
 export function tuiFileKey(adapter: HarnessCcAdapter | undefined, sessionId: string): string {
-  return `${adapter === "agy" ? agyTuiSessionPrefix : ccSessionPrefix}${sessionId}`;
+  return `tui:${adapter ?? "claudeCode"}:${sessionId}`;
 }
 
 export function ccFileKey(sessionId: string): string {
@@ -48,6 +48,10 @@ export function ccFileKey(sessionId: string): string {
 
 export function parseTuiFileKey(file: string | undefined): { adapter: HarnessCcAdapter; sessionId: string } | null {
   if (!file) return null;
+  if (file.startsWith("tui:codex:")) {
+    const id = file.slice("tui:codex:".length);
+    return id.length > 0 ? { adapter: "codex", sessionId: id } : null;
+  }
   if (file.startsWith(agyTuiSessionPrefix)) {
     const id = file.slice(agyTuiSessionPrefix.length);
     return id.length > 0 ? { adapter: "agy", sessionId: id } : null;
@@ -138,9 +142,9 @@ const agyFallbackModels: CcModelChoice[] = [
 ];
 
 const modelsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
-  adapter === "agy" ? `coda.harness.agy.models:${hostId}` : `coda.harness.cc.models:${hostId}`;
+  `coda.harness.${adapter === "claudeCode" ? "cc" : adapter}.models:${hostId}`;
 const modelEffortsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
-  adapter === "agy" ? `coda.harness.agy.modelEfforts:${hostId}` : `coda.harness.cc.modelEfforts:${hostId}`;
+  `coda.harness.${adapter === "claudeCode" ? "cc" : adapter}.modelEfforts:${hostId}`;
 const modelsCacheKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") => `${adapter}:${hostId}`;
 // 本次运行里见过的选择器选项与各模型支持的思考强度档位（按主机与适配器），切换或看到选择器后随之更新；重启后从 localStorage 读回。
 const knownModels = reactive<Record<string, readonly string[]>>({});
@@ -232,6 +236,7 @@ export function parseModelOption(line: string): CcModelChoice & { current: boole
 
 /** 这台主机上最近一次见到的模型选择器选项（没有时用缺省列表）。 */
 export function modelChoices(hostId: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): CcModelChoice[] {
+  if (adapter === "codex") return [];
   const fallback = adapter === "agy" ? agyFallbackModels : fallbackModels;
   if (!hostId) return fallback;
   const known = knownModels[modelsCacheKey(hostId, adapter)];
@@ -688,10 +693,12 @@ export function createCcStore(remote: RemoteSession) {
 
   function terminalOf(session: HarnessCcSession): HarnessRemoteTerminal | undefined {
     const direct = session.terminalId ? terminalsById.value.get(session.terminalId) : undefined;
+    if (direct?.status === "running" && direct.agent.adapter !== sessionAdapter(session)) return undefined;
     if (direct && direct.status !== "ended") return direct;
     if (session.tmuxSession) {
       const live = remote.terminals.value.find(
-        item => item.hostId === session.hostId && item.sessionName === session.tmuxSession && item.status !== "ended",
+        item => item.hostId === session.hostId && item.sessionName === session.tmuxSession && item.status !== "ended"
+          && (item.status !== "running" || item.agent.adapter === sessionAdapter(session)),
       );
       if (live) return live;
     }
@@ -836,7 +843,7 @@ export function createCcStore(remote: RemoteSession) {
     if (sessions.value.some(other => isReattachClaimed(other.sessionId) && other.hostId === current.hostId && other.tmuxSession === current.tmuxSession)) return;
     reattachInFlight.add(sessionId);
     void api
-      .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current) === "agy" ? "agy" : "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
+      .openTerminal({ hostId: current.hostId, launch: sessionAdapter(current), persistence: "tmux", cols: 120, rows: 36, attachSession: current.tmuxSession })
       .then(terminal => {
         reattachInFlight.delete(sessionId);
         if (disposed) return;
@@ -921,7 +928,7 @@ export function createCcStore(remote: RemoteSession) {
     return `${name} · ${time}`;
   }
 
-  const historyAdapters: readonly HarnessCcAdapter[] = ["claudeCode", "agy"];
+  const historyAdapters: readonly HarnessCcAdapter[] = ["claudeCode", "agy", "codex"];
 
   function rebuildProjectRemoteHistory(project: string) {
     const targets = projectTargetList.get(project) ?? [];
@@ -1230,7 +1237,8 @@ export function createCcStore(remote: RemoteSession) {
       const effectiveId = session.lastSessionId ?? session.sessionId;
       if (scan.ids.has(effectiveId)) return true;
       // 远端未截断扫描结果里查无此会话，说明远端记录为空或已不存在，左栏不再列出
-      if (!scan.truncated && !open) return false;
+      // Codex 全局日期目录的近期扫描不证明更早的线程已删除，远端没有 Python 时也保留已有索引。
+      if (adapter !== "codex" && !scan.truncated && !open) return false;
     }
     return true;
   }
@@ -1261,7 +1269,7 @@ export function createCcStore(remote: RemoteSession) {
         name: title(item),
         modified: new Date(item.updatedAt).toISOString(),
         messageCount: 1,
-        kernel: adapter === "agy" ? "tui:agy" : "tui:claudeCode",
+        kernel: `tui:${adapter}` as const,
         remoteConnected: isConnected(item),
       };
     });
@@ -1597,6 +1605,9 @@ export function createCcStore(remote: RemoteSession) {
 
   async function compose(terminalId: string, body: HarnessConvCompose): Promise<CcSendResult> {
     try {
+      if (terminalsById.value.get(terminalId)?.agent.adapter === "codex") {
+        body = { ...body, expectedSessionId: body.expectedSessionId ?? activeSessionId.value };
+      }
       return { ok: true, outcome: await api.composeInput(terminalId, body) };
     } catch (error) {
       return { ok: false, code: api.errorCode(error), message: api.errorMessage(error, "发送失败") };
@@ -1618,13 +1629,16 @@ export function createCcStore(remote: RemoteSession) {
    * 中栏发送：工作中按 CC 原生排队发出；斜杠命令原样作为命令发送。
    * `terminalId` 为发起发送时所在会话的终端：上传附件或等 CC 启动期间左栏可能已切到别的会话，不能发给届时选中的会话。
    */
-  function send(text: string, options: { terminalId: string; uploaded?: string[]; files?: string[]; clearPrompt?: boolean }): Promise<CcSendResult> {
+  function send(text: string, options: { terminalId: string; sessionId: string; uploaded?: string[]; files?: string[]; clearPrompt?: boolean }): Promise<CcSendResult> {
     const terminal = terminalsById.value.get(options.terminalId);
     if (!terminal) return Promise.resolve({ ok: false, code: "TERMINAL_NOT_FOUND", message: "这个会话的终端已经关闭" });
     const command = !options.uploaded?.length && !options.files?.length ? slashCommand(text) : undefined;
     const body: HarnessConvCompose = command
       ? { command, clearPrompt: options.clearPrompt }
       : { message: text, uploaded: options.uploaded, files: options.files, queue: terminal.agent.state === "working", clearPrompt: options.clearPrompt };
+    if (terminal.agent.adapter === "codex" || sessionById(options.sessionId)?.adapter === "codex") {
+      body.expectedSessionId = options.sessionId;
+    }
     return compose(terminal.terminalId, body);
   }
 
@@ -1781,13 +1795,13 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
-  async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
-    const mine = ++selectionSeq;
+  async function attachTerminal(terminalId: string, project?: string, selectAfter = true): Promise<string | undefined> {
+    const mine = selectAfter ? ++selectionSeq : selectionSeq;
     try {
       const session = await api.attachCcSession({ terminalId, project });
       loadSeq += 1;
-      sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
-      if (mine === selectionSeq) activeSessionId.value = session.sessionId;
+      sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.terminalId !== terminalId)];
+      if (selectAfter && mine === selectionSeq) activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
       warnStartFailure(api.errorMessage(error, "接入这个终端失败"), api.errorCode(error));
@@ -1852,8 +1866,8 @@ export function createCcStore(remote: RemoteSession) {
     /** 会话已建好、第一条消息却没发出去（启动超时、CLI 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
     onUnsent?: (sessionId: string) => void;
   }): Promise<string | undefined> {
-    const adapter: HarnessCcAdapter = input.adapter === "agy" ? "agy" : "claudeCode";
-    const cliName = adapter === "agy" ? "Antigravity" : "Claude Code";
+    const adapter = input.adapter ?? "claudeCode";
+    const cliName = adapter === "codex" ? "Codex" : adapter === "agy" ? "Antigravity" : "Claude Code";
     const mine = ++selectionSeq;
     const openingKey = input.replaces ?? activeSessionId.value;
     setStartPhase(openingKey, "opening");
@@ -1865,8 +1879,8 @@ export function createCcStore(remote: RemoteSession) {
         adapter,
         project: input.project,
         resume: input.resume,
-        model: launchModel(input.launch?.model, adapter),
-        effort: input.launch?.effort,
+        model: adapter === "codex" ? undefined : launchModel(input.launch?.model, adapter),
+        effort: adapter === "codex" ? undefined : input.launch?.effort,
       });
     } catch (error) {
       setStartPhase(openingKey, "");
@@ -1916,7 +1930,7 @@ export function createCcStore(remote: RemoteSession) {
         input.onUnsent?.(key);
         return key;
       }
-      const result = await send(input.text, { terminalId, uploaded });
+      const result = await send(input.text, { terminalId, sessionId: key, uploaded });
       if (!result.ok) {
         warnStartFailure(result.message, result.code);
         input.onUnsent?.(key);

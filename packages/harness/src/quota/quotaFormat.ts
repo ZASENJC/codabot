@@ -59,21 +59,18 @@ export function formatBucketName(bucket: HarnessQuotaBucket): string {
 export function remainingPercentOf(bucket: HarnessQuotaBucket): number | null {
   if (bucket.disabled) return null;
   if (typeof bucket.remainingFraction === "number" && Number.isFinite(bucket.remainingFraction)) {
-    return Math.round(Math.min(1, Math.max(0, bucket.remainingFraction)) * 100);
+    return Math.min(1, Math.max(0, bucket.remainingFraction)) * 100;
   }
   if (typeof bucket.usedPercent === "number" && Number.isFinite(bucket.usedPercent)) {
-    return Math.round(Math.min(100, Math.max(0, 100 - bucket.usedPercent)));
+    return Math.min(100, Math.max(0, 100 - bucket.usedPercent));
   }
   return null;
 }
 
-export function usedPercentOf(bucket: HarnessQuotaBucket): number | null {
-  if (bucket.disabled) return null;
-  if (typeof bucket.usedPercent === "number" && Number.isFinite(bucket.usedPercent)) {
-    return Math.round(Math.min(100, Math.max(0, bucket.usedPercent)));
-  }
-  const rem = remainingPercentOf(bucket);
-  return rem === null ? null : 100 - rem;
+export function formatPercent(percent: number): string {
+  if (percent > 0 && percent < 1) return "<1%";
+  if (percent > 99 && percent < 100) return ">99%";
+  return `${Math.round(percent)}%`;
 }
 
 export function bucketTone(bucket: HarnessQuotaBucket): QuotaTone {
@@ -106,6 +103,7 @@ export function formatResetLabel(bucket: HarnessQuotaBucket, nowMs = Date.now())
     const ms = Date.parse(bucket.resetTime);
     if (Number.isFinite(ms)) {
       const diffMs = ms - nowMs;
+      if (diffMs <= 0) return "重置时间已过，请刷新";
       if (diffMs <= 60_000) return "即将重置";
       const totalMins = Math.ceil(diffMs / 60_000);
       const days = Math.floor(totalMins / (60 * 24));
@@ -132,30 +130,24 @@ export function formatFetchedAt(fetchedAt: number, nowMs = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((nowMs - fetchedAt) / 1000));
   if (diffSec < 15) return "刚刚更新";
   if (diffSec < 60) return `${diffSec} 秒前更新`;
-  const target = new Date(fetchedAt);
-  return `更新于 ${pad2(target.getHours())}:${pad2(target.getMinutes())}`;
+  return `更新于 ${formatLocalClock(fetchedAt, nowMs)}`;
 }
 
-function preferGroupForModel(
+export function preferGroupForModel(
   groups: readonly HarnessQuotaGroup[],
   source: string,
   activeModel: string,
 ): HarnessQuotaGroup | undefined {
   if (!groups.length) return undefined;
   const lower = activeModel.trim().toLowerCase();
-  if (source === "acp:agy") {
-    return groups.find(g => g.name.toLowerCase().includes("gemini")) ?? groups[0];
+  if (source === "acp:agy" || source === "tui:agy") {
+    const family = /claude|opus|sonnet|haiku/.test(lower) ? "claude" : lower.includes("gpt") ? "gpt" : "gemini";
+    return groups.find(group => group.name.toLowerCase().includes(family)) ?? groups[0];
   }
-  if (source === "tui:agy") {
-    if (lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("haiku") || lower.includes("gpt")) {
-      return groups.find(g => {
-        const n = g.name.toLowerCase();
-        return n.includes("claude") || n.includes("gpt");
-      }) ?? groups[0];
-    }
-    if (lower.includes("gemini") || lower.includes("orchestrator") || !lower) {
-      return groups.find(g => g.name.toLowerCase().includes("gemini")) ?? groups[0];
-    }
+  if (source === "acp:codex") {
+    return groups.find(group => lower && group.name.toLowerCase() === lower)
+      ?? groups.find(group => /^codex(?: 额度)?$/i.test(group.name))
+      ?? groups[0];
   }
   return groups[0];
 }
@@ -167,41 +159,22 @@ export function primaryPillSummary(
 ): QuotaPillSummary | null {
   if (!quota || !quota.groups.length) return null;
   const preferred = preferGroupForModel(quota.groups, quota.source, activeModel);
-  const candidates = preferred ? [preferred, ...quota.groups.filter(g => g !== preferred)] : quota.groups;
-
-  for (const group of candidates) {
-    let chosen: { bucket: HarnessQuotaBucket; rem: number } | null = null;
-    for (const bucket of group.buckets) {
-      if (bucket.window === "extra") continue;
-      const rem = remainingPercentOf(bucket);
-      if (rem === null) continue;
-      if (!chosen || rem < chosen.rem) {
-        chosen = { bucket, rem };
-      }
+  if (!preferred) return null;
+  let chosen: { bucket: HarnessQuotaBucket; rem: number } | undefined;
+  for (const bucket of preferred.buckets) {
+    if (bucket.window === "extra") continue;
+    if (quota.source === "tui:claudeCode") {
+      const family = bucket.name.match(/sonnet|opus|haiku/i)?.[0];
+      if (family && !activeModel.toLowerCase().includes(family.toLowerCase())) continue;
     }
-    if (chosen) {
-      return {
-        percent: chosen.rem,
-        tone: bucketTone(chosen.bucket),
-        bucketName: formatBucketName(chosen.bucket),
-        groupName: formatGroupName(group.name),
-      };
-    }
+    const rem = remainingPercentOf(bucket);
+    if (rem !== null && (!chosen || rem < chosen.rem)) chosen = { bucket, rem };
   }
-
-  // 兜底：若分组内仅剩额外用量或全部窗口停用
-  for (const group of candidates) {
-    for (const bucket of group.buckets) {
-      const rem = remainingPercentOf(bucket);
-      if (rem !== null) {
-        return {
-          percent: rem,
-          tone: bucketTone(bucket),
-          bucketName: formatBucketName(bucket),
-          groupName: formatGroupName(group.name),
-        };
-      }
-    }
-  }
-  return null;
+  if (!chosen) return null;
+  return {
+    percent: chosen.rem,
+    tone: bucketTone(chosen.bucket),
+    bucketName: formatBucketName(chosen.bucket),
+    groupName: formatGroupName(preferred.name),
+  };
 }

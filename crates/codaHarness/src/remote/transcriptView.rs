@@ -177,7 +177,7 @@ pub(crate) fn mapSubagentRecordFor(format: Format, rec: &Value, offset: u64, lim
     match format {
         Format::Claude => mapAny(rec, offset, limits),
         Format::Agy => mapAgySubagentRecord(rec, offset, limits),
-        Format::Codex => Vec::new(),
+        Format::Codex => mapCodex(rec, offset, limits),
     }
 }
 
@@ -748,7 +748,7 @@ pub(crate) fn foldMetaFor(format: Format, rec: &Value, meta: &mut ConvMeta) {
     match format {
         Format::Claude => foldMeta(rec, meta),
         Format::Agy => foldAgyMeta(rec, meta),
-        Format::Codex => {}
+        Format::Codex => foldCodex(rec, meta),
     }
 }
 
@@ -756,7 +756,161 @@ fn mapRecordFor(format: Format, rec: &Value, offset: u64, limits: Limits) -> Vec
     match format {
         Format::Claude => mapRecord(rec, offset, limits),
         Format::Agy => mapAgyRecord(rec, offset, limits),
-        Format::Codex => Vec::new(),
+        Format::Codex => mapCodex(rec, offset, limits),
+    }
+}
+
+/// 仅消费 response_item 的可见内容。同一消息的 event_msg 副本不重复展示。
+fn mapCodex(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
+    let Some(body) = codexBody(rec, limits) else { return Vec::new() };
+    vec![ConvEntry {
+        id: format!("{offset}:0"),
+        offset,
+        at: str(rec, "timestamp").map(str::to_owned),
+        body,
+    }]
+}
+
+fn codexBody(rec: &Value, limits: Limits) -> Option<ConvBody> {
+    let payload = &rec["payload"];
+    match str(rec, "type")? {
+        "event_msg" => {
+            return match str(payload, "type")? {
+                "task_complete" => Some(ConvBody::TurnEnd {
+                    durationMs: payload["duration_ms"].as_u64().unwrap_or_default(),
+                }),
+                "turn_aborted" => Some(ConvBody::Interrupted {}),
+                "error" => Some(ConvBody::Notice {
+                    text: clip(str(payload, "message")?, limits.text).0,
+                    level: "error".to_owned(),
+                }),
+                _ => None,
+            };
+        }
+        "compacted" => {
+            return Some(ConvBody::Divider {
+                reason: "compact".to_owned(),
+            });
+        }
+        "response_item" => {}
+        _ => return None,
+    }
+    let callId = || {
+        str(payload, "call_id")
+            .or_else(|| str(payload, "id"))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    match str(payload, "type")? {
+        "message" => {
+            let role = str(payload, "role")?;
+            if !matches!(role, "user" | "assistant") {
+                return None;
+            }
+            let content = &payload["content"];
+            let raw = super::transcript::contentText(content);
+            if raw.trim().is_empty() || (role == "user" && super::transcript::isInjected(&raw)) {
+                return None;
+            }
+            let (text, truncated) = clip(&raw, limits.text);
+            if role == "user" {
+                let images = content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| matches!(str(b, "type"), Some("image" | "input_image")))
+                    .count() as u32;
+                Some(ConvBody::User {
+                    text,
+                    images,
+                    queued: false,
+                })
+            } else {
+                Some(ConvBody::Text {
+                    text,
+                    messageId: str(payload, "id").map(str::to_owned),
+                    aborted: false,
+                    truncated,
+                })
+            }
+        }
+        "reasoning" => {
+            // 只读供显示的摘要，不回放加密载荷、原始思维或开发者消息。
+            let summary = payload["summary"]
+                .as_array()?
+                .iter()
+                .filter_map(|p| str(p, "text"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!summary.is_empty()).then(|| ConvBody::Thinking {
+                text: clip(&summary, limits.text).0,
+            })
+        }
+        "function_call" | "custom_tool_call" | "local_shell_call" | "web_search_call" => {
+            let raw = payload
+                .get("arguments")
+                .or_else(|| payload.get("input"))
+                .or_else(|| payload.get("action"))
+                .unwrap_or(&Value::Null);
+            let decoded = raw
+                .as_str()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| raw.clone());
+            let (input, truncated) = clipValue(decoded, limits.input);
+            let defaultName = if payload["type"] == "web_search_call" {
+                "web_search"
+            } else {
+                "exec_command"
+            };
+            Some(ConvBody::ToolUse {
+                toolUseId: callId()?,
+                name: str(payload, "name").unwrap_or(defaultName).to_owned(),
+                input,
+                truncated,
+            })
+        }
+        "function_call_output" | "custom_tool_call_output" => {
+            let output = &payload["output"];
+            let raw = output.as_str().map(str::to_owned).unwrap_or_else(|| {
+                let text = super::transcript::contentText(output.get("content").unwrap_or(output));
+                if text.is_empty() { output.to_string() } else { text }
+            });
+            let (text, truncated) = clip(&stripAnsi(&raw), limits.result);
+            let isError =
+                flag(payload, "is_error") || flag(output, "is_error") || output["exit_code"].as_i64().is_some_and(|n| n != 0);
+            Some(ConvBody::ToolResult {
+                toolUseId: callId()?,
+                text,
+                isError,
+                truncated,
+                extra: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn foldCodex(rec: &Value, meta: &mut ConvMeta) {
+    let p = &rec["payload"];
+    let set = |slot: &mut Option<String>, value: Option<&str>| {
+        if let Some(v) = value.filter(|s| !s.is_empty() && s.len() < 1024) {
+            *slot = Some(v.to_owned());
+        }
+    };
+    match str(rec, "type") {
+        Some("session_meta" | "turn_context") => {
+            set(&mut meta.cwd, str(p, "cwd"));
+            set(&mut meta.gitBranch, str(&p["git"], "branch"));
+            set(&mut meta.model, str(p, "model"));
+            set(&mut meta.effort, str(p, "effort").or_else(|| str(p, "reasoning_effort")));
+            set(&mut meta.permissionMode, str(&p["sandbox_policy"], "type"));
+        }
+        Some("event_msg") if p["type"] == "token_count" => {
+            if let Some(n) = p["info"]["last_token_usage"]["input_tokens"].as_u64() {
+                meta.contextTokens = Some(n);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -41,6 +41,10 @@ const moduleSettingsRegistry: Partial<Record<ManagedModuleId, ModuleSettingsEntr
     subtitle: "管理远程联调「智能允许」用的判断模型。",
     component: defineAsyncComponent(() => import("./harness.vue")),
   },
+  news: {
+    subtitle: "管理 Coda News 在其他页面的显示方式。",
+    component: defineAsyncComponent(() => import("./news.vue")),
+  },
   science: {
     subtitle: "管理 OCR 识别引擎、中文基础审校与三审三校模型配置。",
     component: defineAsyncComponent(() => import("./ocr.vue")),

@@ -180,7 +180,17 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, cla
             Some(_) => return Err(RemoteError::bad("会话标识无效")),
             None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude{flags}\""),
         },
-        Launch::Codex => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}codex\""),
+        Launch::Codex => {
+            // 仅本次启动显示真实线程号。共享 daemon 下，前台 CLI 不一定持有会话文件。
+            let status = r#"-c 'tui.status_line=[\"session-id\",\"model-with-reasoning\",\"current-dir\"]'"#;
+            let suffix = if let Some(id) = sessionId.filter(|_| resume) {
+                let id = uuid::Uuid::parse_str(id).map_err(|_| RemoteError::bad("Codex 会话标识无效"))?;
+                format!(" resume {id}")
+            } else {
+                String::new()
+            };
+            format!(r#"{pre}{exec}{sh} -i -c "${{codaLaunch}}codex {status}{suffix}""#)
+        }
         Launch::Agy => match sessionId {
             Some(id) if validSessionId(id) && resume => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}agy --conversation {id}{flags}\""),
             Some(_) if resume => return Err(RemoteError::bad("会话标识无效")),

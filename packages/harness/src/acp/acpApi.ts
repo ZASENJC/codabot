@@ -8,6 +8,8 @@ import type {
   AcpSettingsUpdateRequest,
   AcpStatusResponse,
   AcpVendor,
+  CodexAction,
+  CodexActionResult,
   HarnessAccountQuota,
 } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
@@ -71,6 +73,9 @@ export function createAcpApi(vendor: AcpVendor) {
 
     replyAcpElicit: (sessionId: string, requestId: string, action: "accept" | "decline" | "cancel", content?: unknown) =>
       req<{ ok: true }>("POST", sessionPath(sessionId, "elicit"), { requestId, action, content }),
+
+    codexAction: (sessionId: string, body: CodexAction, signal?: AbortSignal) =>
+      req<CodexActionResult>("POST", sessionPath(sessionId, "codex"), body, signal),
 
     forkAcpSession: (sessionId: string) =>
       req<AcpSessionDetail>("POST", sessionPath(sessionId, "fork"), {}),

@@ -23,7 +23,7 @@ export function useBottomFollow(options: {
 
   function scrollToEnd() {
     const el = options.scrollRef.value;
-    if (!el) return;
+    if (!el || !options.contentRef.value) return;
     el.scrollTop = el.scrollHeight;
     lastTop = el.scrollTop;
     if (el.clientHeight > 0) lastClientHeight = el.clientHeight;
@@ -102,7 +102,7 @@ export function useBottomFollow(options: {
 
   function onScroll() {
     const el = options.scrollRef.value;
-    if (!el || el.clientHeight <= 0) return;
+    if (!el || !options.contentRef.value || el.clientHeight <= 0) return;
     if (settling) {
       if (following.value) scrollToEnd();
       else {
@@ -133,7 +133,7 @@ export function useBottomFollow(options: {
             heightChanged = true;
           }
         }
-        if (!heightChanged) return;
+        if (!heightChanged || !options.contentRef.value) return;
         if (syncViewportHeight()) return;
         if (following.value) scrollToEnd();
       })
@@ -141,9 +141,19 @@ export function useBottomFollow(options: {
 
   watch(
     [options.scrollRef, options.contentRef],
-    elements => {
+    ([viewport, messages]) => {
       observer?.disconnect();
-      for (const el of elements) if (el) observer?.observe(el);
+      if (!viewport) return;
+      // 新会话显示的是配置和历史入口，不能被消息贴底逻辑卷走。
+      if (!messages) {
+        viewport.scrollTop = 0;
+        lastTop = 0;
+        lastClientHeight = 0;
+        following.value = true;
+        return;
+      }
+      observer?.observe(viewport);
+      observer?.observe(messages);
     },
     { immediate: true },
   );

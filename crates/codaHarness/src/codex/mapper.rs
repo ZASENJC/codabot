@@ -21,6 +21,32 @@ pub const codexOwnRouteId: &str = "codex";
 pub const defaultPreset: &str = "workspace-write";
 pub const fullAccessPreset: &str = "danger-full-access";
 
+pub(super) fn collaborationOption(mode: Option<&str>) -> AcpConfigOption {
+    AcpConfigOption {
+        id: "collaborationMode".to_owned(),
+        name: "协作模式".to_owned(),
+        category: None,
+        currentValue: mode.unwrap_or("default").to_owned(),
+        options: [
+            ("default", "默认模式", "按任务需要直接执行"),
+            (
+                "plan",
+                "计划模式",
+                "先探索和提问，确认方案后切回默认模式执行",
+            ),
+        ]
+        .into_iter()
+        .map(|(value, name, description)| AcpConfigChoice {
+            value: value.to_owned(),
+            name: name.to_owned(),
+            description: Some(description.to_owned()),
+            group: None,
+            groupName: None,
+        })
+        .collect(),
+    }
+}
+
 pub fn codexFeatures() -> VendorFeatures {
     VendorFeatures {
         replay: true,
@@ -59,6 +85,7 @@ pub struct NativeModelEntry {
     pub supportedReasoningEfforts: Vec<(String, String)>,
     pub defaultReasoningEffort: Option<String>,
     pub vision: bool,
+    pub audio: bool,
     pub isDefault: bool,
     pub hidden: bool,
 }
@@ -91,7 +118,11 @@ pub fn effortLabel(raw: &str) -> String {
     }
 }
 
-pub fn parseModelList(resp: &Value) -> Vec<NativeModelEntry> {
+pub fn parseModelList(resp: &Value, config: &Value) -> Vec<NativeModelEntry> {
+    let configuredEffort = config["model_reasoning_effort"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut out = Vec::new();
     for item in resp["data"].as_array().into_iter().flatten() {
         let model = item["model"]
@@ -114,7 +145,7 @@ pub fn parseModelList(resp: &Value) -> Vec<NativeModelEntry> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let supportedReasoningEfforts = item["supportedReasoningEfforts"]
+        let supportedReasoningEfforts: Vec<_> = item["supportedReasoningEfforts"]
             .as_array()
             .into_iter()
             .flatten()
@@ -126,8 +157,9 @@ pub fn parseModelList(resp: &Value) -> Vec<NativeModelEntry> {
                 Some((eff.to_owned(), effortLabel(eff)))
             })
             .collect();
-        let defaultReasoningEffort = item["defaultReasoningEffort"]
-            .as_str()
+        let defaultReasoningEffort = configuredEffort
+            .filter(|effort| supportedReasoningEfforts.iter().any(|(id, _)| id == effort))
+            .or_else(|| item["defaultReasoningEffort"].as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
@@ -142,9 +174,35 @@ pub fn parseModelList(resp: &Value) -> Vec<NativeModelEntry> {
             supportedReasoningEfforts,
             defaultReasoningEffort,
             vision,
+            audio: item["inputModalities"].as_array().is_some_and(|arr| arr.iter().any(|v| v == "audio")),
             isDefault: item["isDefault"] == true,
             hidden: item["hidden"] == true,
         });
+    }
+    // 自定义 provider 也可能拿到内置目录，不能用其中的默认模型替换用户指定的模型。
+    if let Some(provider) = config["model_provider"].as_str()
+        && !matches!(provider, "" | "openai" | "coda")
+        && let Some(model) = config["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && !out.iter().any(|m| m.model == model || m.id == model)
+    {
+        out.insert(
+            0,
+            NativeModelEntry {
+                id: model.to_owned(),
+                model: model.to_owned(),
+                displayName: model.to_owned(),
+                description: Some("来自 Codex 本机配置，模型目录未列出".to_owned()),
+                supportedReasoningEfforts: Vec::new(),
+                defaultReasoningEffort: configuredEffort.map(str::to_owned),
+                vision: false,
+                audio: false,
+                isDefault: false,
+                hidden: false,
+            },
+        );
     }
     out
 }
@@ -551,7 +609,7 @@ fn mapStatus(raw: Option<&str>) -> String {
         "inProgress" | "in_progress" | "running" | "pending" => "in_progress".to_owned(),
         "completed" | "success" | "succeeded" => "completed".to_owned(),
         "failed" | "error" => "failed".to_owned(),
-        "declined" | "cancelled" | "canceled" | "aborted" => "failed".to_owned(),
+        "declined" | "cancelled" | "canceled" | "aborted" | "interrupted" => "failed".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -657,7 +715,7 @@ fn summarizeMcpResult(item: &Value) -> Option<String> {
 }
 
 /// 将 Codex `ThreadItem` 映射为 `AcpToolCall`（仅工具类条目）。
-pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
+pub fn mapItemToToolCall(item: &Value, completed: bool) -> Option<AcpToolCall> {
     let itemType = item["type"].as_str()?;
     let id = item["id"].as_str().unwrap_or("").to_owned();
     if id.is_empty() {
@@ -665,6 +723,7 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
     }
     let startedAt = item["startedAtMs"].as_u64();
     let endedAt = item["completedAtMs"].as_u64();
+    let finished = completed || endedAt.is_some();
     match itemType {
         "commandExecution" => {
             let command = item["command"].as_str().unwrap_or("").to_owned();
@@ -751,18 +810,48 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 endedAt,
             })
         }
-        "dynamicToolCall" => {
-            let tool = item["tool"].as_str().unwrap_or("tool").to_owned();
+        "dynamicToolCall" | "subAgentActivity" | "contextCompaction" | "enteredReviewMode"
+        | "sleep" => {
+            let tool = item["tool"].as_str().unwrap_or(itemType).to_owned();
+            let title = match itemType {
+                "subAgentActivity" => {
+                    let agent = item["agentPath"].as_str().unwrap_or_default();
+                    let action = match item["kind"].as_str()? {
+                        "started" => "已启动",
+                        "interacted" => "已交互",
+                        "interrupted" => "已中断",
+                        "completed" => "已完成",
+                        _ => return None,
+                    };
+                    format!("{agent} {action}").trim().to_owned()
+                }
+                "enteredReviewMode" => item["review"].as_str().unwrap_or_default().to_owned(),
+                "sleep" => format!("{} ms", item["durationMs"].as_u64()?),
+                "contextCompaction" => String::new(),
+                _ => tool.clone(),
+            };
+            let output = item["contentItems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             let status = mapStatus(item["status"].as_str());
             let lane = classifyCodexToolLane("other", &tool);
             Some(AcpToolCall {
                 toolCallId: id,
-                name: tool.clone(),
-                title: tool,
+                name: tool,
+                title,
                 kind: "other".to_owned(),
-                status,
+                status: match itemType {
+                    "dynamicToolCall" => status,
+                    "subAgentActivity" if item["kind"] == "interrupted" => "failed".to_owned(),
+                    "contextCompaction" | "sleep" if !finished => "in_progress".to_owned(),
+                    _ => "completed".to_owned(),
+                },
                 args: item["arguments"].clone(),
-                output: None,
+                output: (!output.is_empty()).then_some(output),
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -776,7 +865,7 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
         }
         "webSearch" => {
             let query = item["query"].as_str().unwrap_or("").to_owned();
-            let status = if endedAt.is_some() || item["results"].is_array() {
+            let status = if finished || item["results"].is_array() {
                 "completed"
             } else {
                 "in_progress"
@@ -843,6 +932,19 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
             } else {
                 tool.clone()
             };
+            let output = item["agentsStates"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(agent, state)| {
+                    let status = state["status"].as_str().unwrap_or_default();
+                    let message = state["message"].as_str().unwrap_or_default();
+                    format!("{agent} · {status}\n{message}")
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
             Some(AcpToolCall {
                 toolCallId: id,
                 name: tool,
@@ -850,7 +952,7 @@ pub fn mapItemToToolCall(item: &Value) -> Option<AcpToolCall> {
                 kind: "other".to_owned(),
                 status,
                 args: json!({ "prompt": prompt, "model": item["model"] }),
-                output: None,
+                output: (!output.is_empty()).then_some(output),
                 diffs: Vec::new(),
                 locations: Vec::new(),
                 locationDetails: Vec::new(),
@@ -875,6 +977,14 @@ fn extractUserMessage(item: &Value, createdAt: u64) -> AcpMessage {
                 if let Some(t) = block["text"].as_str() {
                     texts.push(t.to_owned());
                 }
+            }
+            "audio" | "localAudio" => {
+                attachments.push(AcpMessageAttachment {
+                    kind: "audio".to_owned(),
+                    name: "音频".to_owned(),
+                    path: None,
+                    mimeType: None,
+                });
             }
             "localImage" => {
                 let path = block["path"].as_str().unwrap_or("").to_owned();
@@ -937,6 +1047,15 @@ fn reasoningTextFromItem(item: &Value) -> String {
     lines.join("\n")
 }
 
+pub(super) fn assistantText(item: &Value) -> Option<&str> {
+    let field = match item["type"].as_str()? {
+        "agentMessage" | "plan" => "text",
+        "exitedReviewMode" => "review",
+        _ => return None,
+    };
+    item[field].as_str().filter(|s| !s.is_empty())
+}
+
 /// 将 `thread/read(includeTurns: true)` 返回的 `turns[]` 完整回放为 `Vec<AcpMessage>`。
 pub fn replayTurns(turns: &[Value]) -> Vec<AcpMessage> {
     let mut messages = Vec::new();
@@ -992,19 +1111,8 @@ pub fn replayTurns(turns: &[Value]) -> Vec<AcpMessage> {
                         });
                     }
                 }
-                "agentMessage" => {
-                    if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
-                        if assistantParts.is_empty() {
-                            assistantTime = itemTs;
-                        }
-                        assistantTexts.push(text.to_owned());
-                        assistantParts.push(AcpMessagePart::Text {
-                            text: text.to_owned(),
-                        });
-                    }
-                }
-                "plan" => {
-                    if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
+                "agentMessage" | "plan" | "exitedReviewMode" => {
+                    if let Some(text) = assistantText(item) {
                         if assistantParts.is_empty() {
                             assistantTime = itemTs;
                         }
@@ -1015,7 +1123,8 @@ pub fn replayTurns(turns: &[Value]) -> Vec<AcpMessage> {
                     }
                 }
                 _ => {
-                    if let Some(tool) = mapItemToToolCall(item) {
+                    let finished = turn["status"] != "inProgress";
+                    if let Some(tool) = mapItemToToolCall(item, finished) {
                         if assistantParts.is_empty() {
                             assistantTime = itemTs;
                         }
@@ -1398,36 +1507,67 @@ pub fn parseTokenUsage(params: &Value) -> (Option<AcpUsage>, Option<AcpContextUs
     (usage, contextUsage)
 }
 
-pub fn parseSkillsCommands(resp: &Value) -> Vec<AcpSlashCommand> {
+#[derive(Clone)]
+pub(super) struct CodexSkill {
+    pub command: AcpSlashCommand,
+    path: String,
+}
+
+pub(super) fn parseSkills(entry: &Value) -> Vec<CodexSkill> {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for entry in resp["data"].as_array().into_iter().flatten() {
-        for skill in entry["skills"].as_array().into_iter().flatten() {
-            if skill["enabled"] == false {
-                continue;
+    entry["skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|skill| skill["enabled"] != false)
+        .filter_map(|skill| {
+            let name = skill["name"].as_str()?.trim();
+            let path = skill["path"].as_str()?;
+            if name.is_empty()
+                || name.contains(char::is_whitespace)
+                || path.trim().is_empty()
+                || !seen.insert(name)
+            {
+                return None;
             }
-            let Some(name) = skill["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if !seen.insert(name.to_owned()) {
-                continue;
-            }
-            out.push(AcpSlashCommand {
-                name: name.to_owned(),
-                hint: None,
-                description: skill["description"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned(),
-            });
+            let description = [
+                &skill["interface"]["shortDescription"],
+                &skill["shortDescription"],
+                &skill["description"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+            Some(CodexSkill {
+                command: AcpSlashCommand {
+                    name: name.to_owned(),
+                    hint: None,
+                    description: description.to_owned(),
+                },
+                path: path.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// 只解析正文开头连续的 $技能，路径只取该工程的 skills/list，不扫描附件与引用正文。
+pub(super) fn skillInputs(text: &str, skills: &[CodexSkill]) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut inputs = Vec::new();
+    for token in text.split_whitespace() {
+        let Some(name) = token.strip_prefix('$') else {
+            break;
+        };
+        let Some(skill) = skills.iter().find(|s| s.command.name == name) else {
+            break;
+        };
+        if seen.insert(name) {
+            inputs.push(json!({ "type": "skill", "name": name, "path": skill.path }));
         }
     }
-    out
+    inputs
 }
 
 pub fn parseAccountInfo(resp: &Value) -> (bool, Option<AcpTierInfo>, Option<String>) {
