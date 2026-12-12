@@ -1278,6 +1278,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-ios"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "coda-core",
+ "coda-runtime",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "coda-kernel"
 version = "0.1.0"
 dependencies = [

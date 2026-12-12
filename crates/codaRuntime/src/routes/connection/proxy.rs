@@ -359,6 +359,15 @@ impl RemoteClient {
         req: Request,
         publicOrigin: &str,
     ) -> Response {
+        self.requestForDevice(req, publicOrigin, None).await
+    }
+
+    pub(crate) async fn requestForDevice(
+        self: &Arc<Self>,
+        req: Request,
+        publicOrigin: &str,
+        target: Option<&str>,
+    ) -> Response {
         let acceptLang = req
             .headers()
             .get(header::ACCEPT_LANGUAGE)
@@ -377,6 +386,12 @@ impl RemoteClient {
         let Some(connection) = self.state.lock().active.clone() else {
             return showConnectionError("当前未连接远端设备。", isRoot, acceptLang.as_deref());
         };
+
+        if let Some(id) = target
+            && !matches!(&connection, RemoteConnection::Relay(r) if r.deviceId == id)
+        {
+            return (StatusCode::CONFLICT, Json(json!({"message":"连接的电脑已变化，请重新打开"}))).into_response();
+        }
 
         let pathAndQuery = req
             .uri()

@@ -694,6 +694,31 @@ impl MemoryStore {
         Ok(removed)
     }
 
+    /// 手机无工具检索入口，给单聊补充当前角色的摘要与最近持久记忆，和群聊隔离。
+    pub(crate) fn phoneMemories(&self, file: &str) -> MemoryResult<Vec<String>> {
+        let state = self.lock()?;
+        state.settings.requireEnabled()?;
+        let db = state.db()?;
+        let mut remaining = 6000usize;
+        let mut result = Vec::new();
+        if let Some(summary) = Self::readDigestRow(db, file)?.map(|row| row.l0Abstract)
+            && !summary.trim().is_empty() {
+            let text = summary.chars().take(1200).collect::<String>();
+            remaining -= text.chars().count();
+            result.push(text);
+        }
+        let mut stmt = db.prepare(
+            "select content from memories where scope = ? and invalidAt is null order by (pinned = 1 or tier = 'S') desc, updatedAt desc limit 30",
+        )?;
+        for row in stmt.query_map([format!("agent:{file}")], |r| r.get::<_,String>(0))? {
+            let text = row?.chars().take(remaining).collect::<String>();
+            remaining -= text.chars().count();
+            result.push(text);
+            if remaining == 0 { break; }
+        }
+        Ok(result)
+    }
+
     pub fn pinnedMemories(&self, scope: &str) -> MemoryResult<Vec<String>> {
         let state = self.lock()?;
         state.settings.requireEnabled()?;

@@ -210,7 +210,11 @@ impl BotSession<'_> {
                     .memory
                     .reconcileTargetIfPresent(&ArchiveTarget::botSession(&host.bots, file, &name));
             }
-            let selfItems = host.memory.pinnedMemories(&format!("agent:{file}"))?;
+            let selfItems = if profile.phoneMemory() {
+                host.memory.phoneMemories(file)?
+            } else {
+                host.memory.pinnedMemories(&format!("agent:{file}"))?
+            };
             let mut room = Vec::new();
             for (id, _) in rooms {
                 room.extend(host.memory.pinnedMemories(&format!("room:{id}"))?);

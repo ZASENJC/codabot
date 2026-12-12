@@ -1,0 +1,614 @@
+import UIKit
+
+final class BotPage: ConversationPage {
+    private weak var root: RootTabs?
+    private var bots: [Record] = []
+    private var current: Record = [:]
+    private var directory = ""
+    private var draft: [String: (String, [Attachment])] = [:]
+    private var files: [Attachment] = []
+    private var queued: [String: Task<Void, Never>] = [:]
+    private var restoring: Task<Void, Never>?
+    private let location = UIButton(type: .system)
+    private let speech = SpeechInput()
+    private var microphone: UIButton!
+    private var dictation: UUID?
+    private var heldMic = false
+    private var finishingSpeech: Task<Void, Never>?
+    private var paperclip: UIButton!
+    private var generation = UUID()
+    private var latestSequence = 0
+    private var roomMembers: [Record] = []
+    private var posting = false
+    private weak var sidebarList: ListPage?
+    private var room: Bool { current["members"] is [String] }
+    var currentFile: String { current.text("file") }
+    override var allowAppend: Bool { room && !posting }
+    override var hasInput: Bool { !posting && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
+    private var selectionKey: String { "bot." + (api.device ?? "local") }
+
+    init(root: RootTabs, api: API) {
+        self.root = root
+        super.init(api)
+        title = "Coda"
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.leftBarButtonItem = buttonItem("sidebar.left", "会话与设置") { [weak self] in
+            guard let self else { return }
+            if let split = splitViewController, !split.isCollapsed {
+                if split.displayMode == .secondaryOnly { split.show(.primary) } else { split.hide(.primary) }
+            } else { sheet(sessionList(sidebar: false)) }
+        }
+        navigationItem.rightBarButtonItems = [
+            buttonItem("square.and.pencil", "新建角色或群聊") { [weak self] in self?.create() },
+            buttonItem("ellipsis", "会话选项") { [weak self] in self?.options() }
+        ]
+        navigationItem.titleView = location
+        paperclip = addTool("plus", "附件", leading: true) {}
+        paperclip.showsMenuAsPrimaryAction = true
+        microphone = addTool("mic", "语音输入") { [weak self] in self?.dictate() }
+        microphone.accessibilityHint = "轻点开始录音，或长按说话、松手转写"
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdMic))
+        hold.minimumPressDuration = 0.3
+        hold.allowableMovement = 28
+        microphone.addGestureRecognizer(hold)
+        surface.finish.addAction(UIAction { [weak self] _ in self?.finishSpeech() }, for: .touchUpInside)
+        configureAttachments()
+        updateLocation()
+        canWrite = false
+        NotificationCenter.default.addObserver(self, selector: #selector(pauseSpeech), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        reload()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopSpeech()
+    }
+
+    override func stopWatching() {
+        super.stopWatching()
+        stopSpeech()
+        restoring?.cancel()
+        queued.values.forEach { $0.cancel() }
+        queued.removeAll()
+    }
+
+    func updateLocation() {
+        guard isViewLoaded else { return }
+        let local = api.device == nil
+        let device = root?.computer ?? [:]
+        var config = UIButton.Configuration.plain()
+        config.title = current.text("name", "Coda")
+        config.subtitle = local ? "本机" : "\(device.text("name", "电脑")) · \(device.flag("online", true) ? device.text("transport") == "lan" ? "内网" : "接力" : "离线")"
+        config.titleAlignment = .center
+        config.titleLineBreakMode = .byTruncatingTail
+        config.image = icon("chevron.down")?.applyingSymbolConfiguration(.init(pointSize: 10))
+        config.imagePlacement = .trailing
+        config.imagePadding = 6
+        config.contentInsets = .zero
+        location.configuration = config
+        location.sizeToFit()
+        location.showsMenuAsPrimaryAction = true
+        location.menu = UIMenu(children: [
+            UIAction(title: local ? "切换到电脑 Bot" : "回到手机 Bot", image: icon(local ? "desktopcomputer" : "iphone")) { [weak self] _ in self?.root?.switchBot() },
+            UIAction(title: "选择接力电脑", image: icon("network")) { [weak self] _ in
+                guard let self, let root else { return }
+                root.selectComputer(from: self) {}
+            },
+            UIAction(title: "刷新会话", image: icon("arrow.clockwise")) { [weak self] _ in self?.reload() },
+            UIAction(title: "设置", image: icon("gearshape")) { [weak self] _ in self?.settings() }
+        ])
+    }
+
+    private func settings() {
+        guard let root else { return }
+        sheet(SettingsPage(root))
+    }
+
+    private func reload(file: String? = nil) {
+        restoring?.cancel()
+        restoring = performTask { [self] in
+            let state = try await api.json(.botState)
+            let list = try await api.json(.botList).rows("bots")
+            directory = state.text("directory")
+            bots = list
+            guard !directory.isEmpty, let bot = list.first(where: {
+                $0.text("file") == (file ?? currentFile.nilIfEmpty ?? UserDefaults.standard.string(forKey: selectionKey))
+            }) ?? list.first(where: { $0.flag("isDefault") }) ?? list.first else {
+                throw ServiceError("没有可打开的会话")
+            }
+            select(bot)
+        }
+    }
+
+    private func select(_ bot: Record) {
+        stopSpeech()
+        if !currentFile.isEmpty { draft[currentFile] = (field.text, files) }
+        liveTask?.cancel()
+        generation = UUID()
+        current = bot
+        sidebarList?.reload()
+        placeholder.text = "给 \(bot.text("name", "Coda")) 发消息"
+        latestSequence = 0
+        roomMembers = []
+        posting = false
+        field.text = draft[currentFile]?.0 ?? ""
+        files = draft[currentFile]?.1 ?? []
+        configureAttachments()
+        UserDefaults.standard.set(currentFile, forKey: selectionKey)
+        avatar = bot.text("avatar", "codaAvatar")
+        lines = []
+        modelId = ""
+        modelButton.setTitle(room ? "群成员" : "选择模型", for: .normal)
+        busy = bot.flag("running")
+        canWrite = false
+        textViewDidChange(field)
+        updateLocation()
+        render()
+        observe()
+    }
+
+    override func resume() {
+        if currentFile.isEmpty { reload() } else if queued[currentFile] == nil { observe() }
+    }
+
+    private func observe() {
+        liveTask?.cancel()
+        let file = currentFile
+        let token = generation
+        let api = api
+        let target = ClientSession(directory: directory, sessionFile: file)
+        let params = ["directory": target.directory, "sessionFile": target.sessionFile]
+        liveTask = Task { [weak self] in
+            do {
+                let session = try await api.json(.agentGet, query: params)
+                guard self?.generation == token else { return }
+                self?.applyHistory(session)
+                if self?.room == true {
+                    while !Task.isCancelled && self != nil {
+                        var query = ["sessionFile": file]
+                        if let seq = self?.latestSequence, seq > 0 { query["sinceSeq"] = String(seq) }
+                        try await api.stream(.botGroupEvents, query: query) { [weak self] event in
+                            guard self?.generation == token else { throw CancellationError() }
+                            self?.roomEvent(event)
+                        }
+                        try await Task.sleep(for: .seconds(2))
+                    }
+                } else {
+                    while self?.busy == true && self?.queued[file] == nil {
+                        try await Task.sleep(for: .seconds(2))
+                        let latest = try await api.json(.agentGet, query: params)
+                        guard self?.generation == token else { return }
+                        self?.applyHistory(latest)
+                    }
+                }
+            } catch is CancellationError {
+            } catch {
+                if self?.generation == token { self?.setStatus(error.localizedDescription + " · 点顶部刷新") }
+            }
+        }
+    }
+
+    private func applyHistory(_ session: Record) {
+        let initial = lines.isEmpty
+        let history = session.rows("messages")
+        lines = Line.history(history)
+        latestSequence = history.map { $0.object("groupMessage").number("seq") }.max() ?? 0
+        if lines.isEmpty {
+            table.backgroundView = Welcome(bot: current)
+        }
+        if !room, let id = session.text("modelId").nilIfEmpty, !(api.device != nil && id.hasPrefix("custom:")) {
+            modelId = id
+            modelButton.setTitle(modelName(id), for: .normal)
+        }
+        busy = session.flag("running") || queued[currentFile] != nil
+        if busy, let card = lines.last(where: { $0.question != nil })?.question {
+            setStatus(card.flag("permission") ? "等你授权…" : "等你回答…", .asking)
+        } else if busy && lines.last?.role == "assistant" {
+            setStatus("正在回复…", .writing)
+        } else { setStatus(busy ? "正在思考…" : "") }
+        canWrite = true
+        render(initial)
+    }
+
+    private func roomEvent(_ e: Record) {
+        func appendMessage(_ row: Record) {
+            let meta = row.object("groupMessage")
+            let seq = meta.number("seq")
+            if seq > 0 && seq <= latestSequence { return }
+            let segment = meta.text("segmentId")
+            if !segment.isEmpty { lines.removeAll { $0.id == segment } }
+            latestSequence = max(seq, latestSequence)
+            lines += Line.history([row])
+        }
+        switch e.text("type") {
+        case "roomSync", "memberStates":
+            e.rows("messages").forEach(appendMessage)
+            roomMembers = e.rows("members")
+            let active = roomMembers.filter { $0.text("phase") != "idle" }
+            busy = !active.isEmpty
+            if let pending = e.rows("pendingCards").first {
+                setStatus(pending.flag("permission") ? "等你授权…" : "等你回答…", .asking)
+            } else { setStatus(active.isEmpty ? "" : active.map { $0.text("name") }.joined(separator: "、") + " 正在回复", .thinking) }
+            for card in e.rows("pendingCards") where !lines.contains(where: { $0.id == card.text("callId") }) {
+                lines.append(.prompt(card))
+            }
+        case "roomMessage": appendMessage(e.object("message"))
+        case "memberStreamStart":
+            let member = bots.first { $0.text("file") == e.text("memberFile") }
+            lines.append(Line("", name: e.text("memberName"), id: e.text("segmentId"),
+                              note: e.object("replyTo").text("preview"), reference: e.object("replyTo").text("id"),
+                              avatar: member?.text("avatar")))
+        case "memberStreamDelta":
+            increment(["type": "text", "blockId": e.text("segmentId"), "delta": e.text("delta")])
+            return
+        case "groupCascadeInterrupted": setStatus("群聊连续回复已达上限，请发送新消息后继续")
+        case "allSkipped": setStatus("本轮没有成员发言，可用 @ 指定成员")
+        case "roomMessagesDeleted": observe(); return
+        case "question", "questionSettled": increment(e); return
+        default: return
+        }
+        render()
+    }
+
+    func sessionList(sidebar: Bool) -> ListPage {
+        let page = ListPage("会话")
+        if sidebar { sidebarList = page }
+        page.source = { [weak self, weak page] in
+            guard let self else { return [] }
+            let list = try await api.json(.botList).rows("bots")
+            bots = list
+            let entries = list.map { bot -> Item in
+                let selected = bot.text("file") == self.currentFile
+                let roleIcon = bot["members"] == nil ? bot.text("avatar", "codaAvatar") : "person.2"
+                return Item(bot.text("name", "Coda"), bot.text("preview"),
+                            symbol: roleIcon,
+                            accessory: selected ? .checkmark : .disclosureIndicator) { [weak self, weak page] in
+                    if sidebar { self?.select(bot); page?.splitViewController?.show(.secondary) }
+                    else { page?.dismiss(animated: true) { self?.select(bot) } }
+                }
+            }
+            return [Section(api.device == nil ? "本机" : root?.computer.text("name") ?? "电脑", entries)]
+        }
+        page.navigationItem.rightBarButtonItem = buttonItem("gearshape", "设置") { [weak root, weak page] in
+            if let root { page?.navigationController?.pushViewController(SettingsPage(root), animated: true) }
+        }
+        return page
+    }
+
+    private func create() {
+        let alert = UIAlertController(title: "新建", message: nil, preferredStyle: .actionSheet)
+        alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
+        alert.addAction(UIAlertAction(title: "新建角色", style: .default) { [weak self] _ in self?.newBot([]) })
+        alert.addAction(UIAlertAction(title: "新建群聊", style: .default) { [weak self] _ in self?.members([]) })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func newBot(_ members: [String]) {
+        ask(members.isEmpty ? "角色名称" : "群聊名称", button: "新建") { [weak self] name in
+            guard let self else { return }
+            performTask {
+                var input: Record = ["name": name]
+                if !members.isEmpty { input["members"] = members }
+                if !self.modelId.isEmpty && members.isEmpty { input["modelId"] = self.modelId }
+                let bot = try await self.api.json(.botCreate, input)
+                self.reload(file: bot.text("file"))
+            }
+        }
+    }
+
+    private func members(_ selected: [String]) {
+        let choices = bots.filter { $0["members"] == nil && !selected.contains($0.text("file")) }
+            .map { Item($0.text("name"), id: $0.text("file")) }
+        let creating = selected.isEmpty
+        if creating && choices.count < 2 { showError(ServiceError("请先创建至少两个角色并分别选择模型")); return }
+        guard selected.count < 12 else { showError(ServiceError("群聊成员已达上限")); return }
+        guard !choices.isEmpty else { showError(ServiceError("所有角色都已在群聊中")); return }
+        let file = currentFile
+        choose(creating ? "群聊成员 · 每位成员独立调用模型" : "添加群聊成员", rows: choices, multiple: true) { [weak self] added in
+            guard let self, !added.isEmpty else { return }
+            let ids = selected + added
+            guard (2...12).contains(ids.count) else { showError(ServiceError("群聊需要 2 至 12 位成员")); return }
+            if creating { newBot(ids) }
+            else {
+                performTask {
+                    _ = try await self.api.json(.botMembersSave, ["file": file, "members": added])
+                    self.reload(file: file)
+                }
+            }
+        }
+    }
+
+    private func options() {
+        guard !currentFile.isEmpty else { return }
+        let file = currentFile
+        let alert = UIAlertController(title: current.text("name"), message: nil, preferredStyle: .actionSheet)
+        alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.last
+        func add(_ name: String, _ action: @escaping () -> Void) {
+            alert.addAction(UIAlertAction(title: name, style: .default) { _ in action() })
+        }
+        add("重命名") { [self] in
+            ask("新名称", value: current.text("name")) { name in
+                self.performTask {
+                    _ = try await self.api.json(.agentRename, [
+                        "directory": self.directory, "sessionFile": file, "name": name
+                    ])
+                    self.reload(file: file)
+                }
+            }
+        }
+        if room {
+            add("添加成员") { [self] in members(current["members"] as? [String] ?? []) }
+        } else {
+            add("角色人设") { [self] in
+                sheet(TextPage("角色人设", text: current.text("persona")) { [self] value in
+                    var input: Record = ["file": file, "action": value.trimmed.isEmpty ? "reset" : "set"]
+                    input["persona"] = value.trimmed.nilIfEmpty
+                    _ = try await api.json(.botPersonaSave, input)
+                    reload(file: file)
+                })
+            }
+            add("角色记忆") { [self] in
+                performTask { [self] in
+                    let view = try await api.json(.botMemoryRead, query: ["file": file])
+                    let archive = view.text("content")
+                    guard let split = archive.range(of: "\n---\n"), archive.hasPrefix("---\n") else {
+                        throw ServiceError("记忆档案结构不兼容，请保留原档案")
+                    }
+                    let visible = String(archive[split.upperBound...]).trimmed
+                    let metadata = String(archive[..<split.upperBound])
+                    sheet(TextPage("角色记忆", text: visible) { [api] value in
+                        _ = try await api.json(.botMemoryWrite, ["file": file, "content": metadata + "\n" + value + "\n",
+                                                                  "revision": view.text("revision")])
+                    })
+                }
+            }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    override func pickModel() {
+        if room {
+            let members = current["members"] as? [String] ?? []
+            let choices = bots.filter { members.contains($0.text("file")) }.map { Item($0.text("name"), id: $0.text("name")) }
+            choose("提及成员", rows: choices) { [weak self] names in
+                guard let self, let name = names.first else { return }
+                field.insertText("@\(name) ")
+                field.becomeFirstResponder()
+            }
+        } else { super.pickModel() }
+    }
+
+    override func selectModel(_ id: String) async throws {
+        let file = currentFile
+        _ = try await api.json(.botModelSave, ["file": file, "modelId": id])
+        if currentFile == file { try await super.selectModel(id) }
+    }
+
+    override func submit() {
+        guard hasInput, !currentFile.isEmpty else { return }
+        if modelId.isEmpty && !room { pickModel(); return }
+        let file = currentFile, token = generation, message = field.text.trimmed
+        let localFiles = files, group = room, model = modelId
+        let requestId = UUID().uuidString.lowercased()
+        let origin = api
+        let dir = directory
+        posting = true
+        if !group {
+            liveTask?.cancel()
+            beginBackground()
+            busy = true
+        }
+        setStatus(localFiles.isEmpty ? "正在发送…" : "正在上传附件…")
+        field.text = ""
+        files.removeAll()
+        configureAttachments()
+        textViewDidChange(field)
+        if !group {
+            if !message.isEmpty { lines.append(Line(message, role: "user", id: requestId)) }
+            lines += localFiles.map { Line($0.name, role: "file") }
+            render(true)
+        }
+        queued[file] = Task { [weak self] in
+            var accepted = false
+            var completed = false
+            var problem: Error?
+            defer {
+                self?.queued[file] = nil
+                if !group { self?.endBackground() }
+                if self?.currentFile == file {
+                    self?.posting = false
+                    self?.updateActions()
+                    if !group {
+                        self?.busy = false
+                        self?.observe()
+                    } else if problem == nil { self?.setStatus("") }
+                }
+                if let problem, !(problem is CancellationError) {
+                    if !accepted {
+                        if self?.currentFile == file {
+                            if let text = self?.field.text { self?.field.text = message + (text.isEmpty ? "" : "\n" + text) }
+                            self?.files.insert(contentsOf: localFiles, at: 0)
+                            self?.configureAttachments()
+                            self?.updateActions()
+                        } else {
+                            let old = self?.draft[file] ?? ("", [])
+                            self?.draft[file] = (message + old.0, localFiles + old.1)
+                        }
+                    }
+                    self?.showError(problem)
+                }
+            }
+            do {
+                let attachments = try await origin.upload(localFiles, directory: dir)
+                var body: Record = ["sessionFile": file, "prompt": message, "clientRequestId": requestId]
+                if !attachments.isEmpty { body["attachments"] = attachments }
+                if group {
+                    _ = try await origin.json(.botGroupSend, body)
+                    accepted = true
+                } else {
+                    body["modelId"] = model
+                    try await origin.stream(.bot, body) { [weak self] frame in
+                        if ["accepted", "userMessage"].contains(frame.text("type")) { accepted = true }
+                        if frame.text("type") == "done" { completed = true }
+                        if frame.text("type") == "error" {
+                            problem = ServiceError(frame.text("message", "本轮未完成") + (frame.flag("noCharge") ? "（本次未扣费）" : ""))
+                        }
+                        if self?.generation == token {
+                            if frame.text("type") == "accepted" { self?.setStatus("正在思考…", .thinking) }
+                            self?.increment(frame)
+                        }
+                    }
+                    if !completed && problem == nil { throw ServiceError("回复流中断，已重新读取会话，请先核对结果") }
+                }
+            } catch { problem = error }
+        }
+    }
+
+    override func stopTurn() {
+        let file = currentFile
+        func stop(_ member: String?) {
+            performTask { [self] in
+                var input: Record = ["sessionFile": file]
+                if room {
+                    input["memberFile"] = member
+                    _ = try await api.json(.botGroupStop, input)
+                } else {
+                    input["stop"] = true
+                    _ = try await api.json(.bot, input)
+                }
+            }
+        }
+        if room {
+            let active = roomMembers.filter { $0.text("phase") != "idle" }
+            choose("停止回复", rows: [Item("全群停止", id: "all")] + active.map { Item($0.text("name"), id: $0.text("memberFile")) }) {
+                stop($0.first == "all" ? nil : $0.first)
+            }
+        } else { stop(nil) }
+    }
+
+    override func answer(_ q: Record, _ input: Record) async throws {
+        var body = input
+        body["directory"] = directory
+        body["callId"] = q.text("callId")
+        _ = try await api.json(.agentAnswer, body)
+        if queued[currentFile] == nil && !room { observe() }
+    }
+
+    func attach(_ item: Attachment) throws {
+        guard files.count < 8, files.reduce(0, { $0 + $1.data.count }) + item.data.count <= 60 * 1024 * 1024 else {
+            throw ServiceError("每次最多选择 8 个附件，总计不超过 60 MB")
+        }
+        files.append(item)
+        configureAttachments()
+        updateActions()
+    }
+
+    private func configureAttachments() {
+        paperclip.menu = UIMenu(children: [
+            UIAction(title: "照片", image: icon("photo")) { [weak self] _ in self?.pickPhoto() },
+            UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile() }
+        ] + files.map { file in
+            UIAction(title: "移除 \(file.name)", image: icon("minus.circle")) { [weak self] _ in
+                self?.files.removeAll { $0.path == file.path }
+                self?.configureAttachments()
+                self?.updateActions()
+            }
+        })
+        paperclip.setImage(icon(files.isEmpty ? "plus" : "\(files.count).circle.fill"), for: .normal)
+        paperclip.accessibilityValue = "\(files.count) 个附件"
+    }
+
+    override func openFile(_ file: Record) {
+        let path = file.text("path")
+        guard path.hasPrefix("assets/"), !path.contains(".."), !path.contains("\\") else { return }
+        performTask { [self] in
+            let bytes = try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": path])
+            present(try Preview.make(bytes, name: file.text("name", "附件")), animated: true)
+        }
+    }
+
+    @objc private func pauseSpeech() { stopSpeech() }
+
+    private func stopSpeech() {
+        finishingSpeech?.cancel()
+        finishingSpeech = nil
+        dictation = nil
+        heldMic = false
+        speech.cancel()
+        if isViewLoaded {
+            surface.setVoice(false)
+            updateActions()
+        }
+    }
+
+    @objc private func holdMic(_ sender: UILongPressGestureRecognizer) {
+        switch sender.state {
+        case .began:
+            heldMic = true
+            dictate()
+        case .ended:
+            if heldMic { finishSpeech() }
+        case .cancelled, .failed:
+            if heldMic { stopSpeech() }
+        default: break
+        }
+    }
+
+    private func finishSpeech() {
+        heldMic = false
+        guard let id = dictation, speech.recording else { stopSpeech(); return }
+        speech.finish()
+        surface.setVoice(false)
+        updateActions()
+        // 等待系统补完最后一个词。回到草稿后，任何手动编辑都优先于迟到的识别结果。
+        finishingSpeech = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled && self?.dictation == id { self?.stopSpeech() }
+        }
+    }
+
+    private func dictate() {
+        guard canWrite, !posting, !currentFile.isEmpty else { return }
+        if dictation != nil { finishSpeech(); return }
+        let id = UUID()
+        dictation = id
+        let prefix = field.text ?? ""
+        var previous = prefix
+        field.resignFirstResponder()
+        surface.setVoice(true)
+        updateActions()
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        Task { [weak self, speech] in
+            guard self?.dictation == id else { return }
+            do {
+                try await speech.begin(level: { [weak self] value in
+                    if self?.dictation == id && self?.surface.listening == true { self?.surface.light.adjustLevel(value) }
+                }) { [weak self] text, done, error in
+                    guard let self, dictation == id else { return }
+                    if field.text != previous { stopSpeech(); return }
+                    if let text, !text.isEmpty {
+                        previous = prefix + text
+                        field.text = previous
+                        surface.preview(text)
+                        textViewDidChange(field)
+                    }
+                    let showFailure = error != nil && speech.recording && previous == prefix
+                    if done { stopSpeech() }
+                    if showFailure, let error { showError(error) }
+                }
+                guard let self, dictation == id else { return }
+                surface.startTimer()
+            } catch {
+                guard let self, dictation == id else { return }
+                stopSpeech()
+                showError(error)
+            }
+        }
+    }
+}

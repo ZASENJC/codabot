@@ -9,7 +9,7 @@
 | 分支 | `dev` |
 | 提交 | 2026-12-13 `51c10bcb`（已含 Runtime 宿主解耦和会话一致性修复、纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4、宿主机桌面远控 RD1a/RD1b/RD1c-1、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy` 与本机 DeepSeek Harness `dsh`、对话回退与分支、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」、桌面静默更新与 Rust 新后端客户端适配） |
 | 版本 | `0.2.8`（根 `package.json`，`0.x.y` 仍属内测开发版） |
-| 阶段 | 桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；产品线进度见第 11 节 |
+| 阶段 | 桌面、Android 与 iOS 均为进程内单 Rust 宿主，安装包不含 Bun；产品线进度见第 11 节 |
 
 ## 1. 全景
 
@@ -17,6 +17,7 @@
 flowchart TB
   subgraph clients["客户端（用户设备）"]
     desktop["Tauri 桌面 Coda Bot<br/>apps/desktop/shell + crates/*<br/>单 Rust 宿主"]
+    ios["iOS / iPadOS<br/>apps/ios · UIKit 与单 Rust 宿主"]
     android["Android APK<br/>apps/desktop/mobile + crates/*<br/>单 Rust 宿主"]
     browser["浏览器<br/>线上 Web / 接力页面"]
   end
@@ -40,6 +41,9 @@ flowchart TB
   end
 
   desktop --> web
+  ios --> relay
+  ios --> gateway
+  ios --> sso
   android --> web
   browser --> web
   web -. 按需下载 .-> workbench
@@ -75,7 +79,7 @@ flowchart TB
 | `.github/workflows/` | 仅 `pr.yml`（校验开向 `main` 的 PR 来自 `dev`） |
 | `build/`、`target/`、`data/`、`.tauriDev/`、`work/` 等 | 产物与本机数据，均被 `.gitignore` 忽略 |
 
-工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`（其余 Worker 不在 Bun workspaces 内）；Cargo workspace 覆盖 `apps/desktop/shell`、`crates/` 下 13 个顶层 crate 与 `crates/codaHarness/agent` 远端助手，共 15 个成员。
+工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`（其余 Worker 不在 Bun workspaces 内）；Cargo workspace 覆盖 `apps/desktop/shell`、`crates/` 下 13 个顶层 crate 与 `crates/codaHarness/agent` 远端助手，及原生 iOS 应用，共 16 个成员。
 
 ## 3. 客户端 Rust 宿主
 

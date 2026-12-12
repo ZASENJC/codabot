@@ -115,7 +115,10 @@ impl OfflineProviderError {
         };
         Self {
             status: err.status(),
-            code: err.code(),
+            code: match err {
+                VaultError::Unavailable => "PROVIDER_VAULT_UNAVAILABLE",
+                _ => err.code(),
+            },
             message: message.to_owned(),
         }
     }
