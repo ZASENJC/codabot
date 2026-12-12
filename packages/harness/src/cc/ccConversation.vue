@@ -1443,8 +1443,7 @@ function mergeDraft(existing: CcDraft | undefined, failed: CcDraft): CcDraft {
 /** 发送失败时把内容合并放回发起它的会话：仍停在那个会话就合入当前输入框，否则合并存为它的草稿，并提示用户。 */
 function restoreDraft(sessionKey: string, draft: CcDraft) {
   if (!hasDraftValue(draft)) return;
-  const isDraftSlot = !sessionKey || sessionKey.startsWith("draft:");
-  if (!isDraftSlot && !props.store.sessionById(sessionKey)) return;
+  // 不按 sessionById 判断会话已删：远端历史会话在主机断线时会暂时从列表消失，丢掉就是丢用户输入；真删除由 store.remove() 清草稿
   const normalized: CcDraft = {
     text: draft.text,
     files: [...draft.files],
@@ -1905,13 +1904,8 @@ onBeforeUnmount(() => {
       quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
     });
   }
+  // 卸载时不按 sessionById 判断会话已删（远端历史会话断线时会暂时查不到），一律合并保存
   const slotKey = draftSlotKey.value;
-  const isDraftSlot = !slotKey || slotKey.startsWith("draft:");
-  const gone = !isDraftSlot && !props.store.sessionById(slotKey);
-  if (gone) {
-    drafts.delete(slotKey);
-    return;
-  }
   const merged = mergeDraft(drafts.get(slotKey), leaving);
   if (hasDraftValue(merged)) drafts.set(slotKey, merged);
   else drafts.delete(slotKey);
