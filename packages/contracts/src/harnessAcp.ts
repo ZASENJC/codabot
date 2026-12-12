@@ -429,7 +429,7 @@ export type AcpStreamEvent =
       /** 受控浏览器会话 ID 变化（空串表示已关闭清空）。 */
       browserSessionId?: string;
     }
-  | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
+  | { type: "acp.turn.start"; sessionId: string; promptId?: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
   | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }

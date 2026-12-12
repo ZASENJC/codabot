@@ -80,7 +80,7 @@ pub(crate) fn stripHopHeaders(headers: &mut HeaderMap, request: bool) -> Result<
     Ok(())
 }
 
-fn singleHeader(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, StatusCode> {
+pub(super) fn singleHeader(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, StatusCode> {
     let mut values = headers.get_all(name).iter();
     let first = values
         .next()
@@ -130,7 +130,7 @@ pub fn validateRequest(
         refererSuffix: suffix.map(String::from),
         foreignReferer: referer.is_some() && suffix.is_none(),
     };
-    // No C4 route requires a WebSocket upgrade. Do not open a general-purpose tunnel.
+    // 普通路由禁止 WebSocket 升级（回环常驻流多路复用仅限专用路径 `/_coda/streamMux`，由网关入口单独校验并处理）。
     if headers.contains_key(header::UPGRADE) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -139,7 +139,7 @@ pub fn validateRequest(
     Ok(validated)
 }
 
-fn stripInternalHeaders(headers: &mut HeaderMap) {
+pub(super) fn stripInternalHeaders(headers: &mut HeaderMap) {
     headers.remove(internalAuthHeader);
     for &name in internalIdentityHeaders {
         headers.remove(name);

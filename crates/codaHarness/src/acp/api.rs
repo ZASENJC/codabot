@@ -435,6 +435,9 @@ pub enum AcpPromptAttachment {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPromptRequest {
+    /// 仅关联当前请求与开始帧，不作为会话、消息或权限标识。
+    #[serde(default)]
+    pub promptId: Option<String>,
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -692,6 +695,8 @@ pub enum AcpStreamEvent {
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {
         sessionId: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        promptId: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         userMessage: Option<AcpMessage>,
     },

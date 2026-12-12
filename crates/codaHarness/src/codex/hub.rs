@@ -1757,6 +1757,7 @@ impl CodexHub {
             }
             self.broadcast(AcpStreamEvent::TurnStart {
                 sessionId: sessionId.to_owned(),
+                promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
                 userMessage: Some(userMsg),
             });
             return Ok(AcpPromptResponse {
@@ -1794,6 +1795,7 @@ impl CodexHub {
         }
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
+            promptId: req.promptId.filter(|id| Uuid::parse_str(id).is_ok()),
             userMessage: Some(userMsg),
         });
 

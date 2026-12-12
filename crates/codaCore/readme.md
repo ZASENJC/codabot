@@ -16,7 +16,7 @@
 2. 每个请求按宿主注入的 `ExecutionDevice`（`withNativeRoutes` 的设备选择函数，由连接管理器提供）决定在本机执行还是转给所连电脑；公开请求头不能改变执行设备或声明接力身份。
 3. 安装版没有上游：原生路由与静态页之外的请求回 503。开发构建（`debug_assertions`）设置 `CODA_DEV_VITE_PORT` 时以 `GatewayHost::attachUpstream(vitePort)` 把原生路由以外的请求转给 Vite。宿主退出或更新交接由外壳 `apps/desktop/shell/src/child.rs` 依次排空并 `Leases::releaseAll()`。
 
-入口只有一个固定的数字回环目标，不使用系统代理、不跟随重定向、不合成身份凭据。它核对 socket、Host 及非空 Origin；外来 Referer 保留为不可能同源的 `about:invalid`，不会因头被删除而放行。此入口不接受 CONNECT 或 Upgrade，桌面的对外接力 WebSocket 由 Rust `RelayAgent` 持有，收到的请求交本机原生路由处理。
+入口只有一个固定的数字回环目标，不使用系统代理、不跟随重定向、不合成身份凭据。它核对 socket、Host 及非空 Origin；外来 Referer 保留为不可能同源的 `about:invalid`，不会因头被删除而放行。普通路由不接受 CONNECT 或 Upgrade；仅专用路径 `GET /_coda/streamMux`（`gateway/streamMux.rs`）在严格核对同源 `Host` / `Origin` 后接受回环 WebSocket 升级，用于在单一连接上多路复用桌面端只读 `GET` 常驻事件流（`.../events`、`.../stream` 与 `/api/desktop/musicPulse`，每条虚拟流仍按网关守卫清洗请求头并经 `NativeRoutes` 分派，上限 16 连接 × 64 虚拟流），避免后台保活页面的常驻流耗尽 WebView HTTP/1.1 同源 6 并发槽位。桌面的对外接力 WebSocket 仍由 Rust `RelayAgent` 持有，收到的请求交本机原生路由处理。
 
 Bun sidecar 时期的代理与控制通道接口（`Gateway::bind` / `bindWithAuth`、`x-coda-internal-auth` 等）已全部删除，不得恢复：`Gateway` 只能经 `bindDetached()` / `bindDetachedPreferred(...)` 创建，`supervisor` 只保留 `GatewayHost` 与 `processGroup`。
 
