@@ -2,12 +2,17 @@ import UIKit
 
 /// 复用角色自己的开场白。没有开场白的角色只显示头像和名称。
 final class Welcome: UIView {
-    init(bot: Record) {
+    init(bot: Record, portraits: BotPortraits?) {
         super.init(frame: .zero)
         let group = bot["members"] != nil
-        let image = group ? icon("person.2.fill") : roleImage(bot.text("avatar", "codaAvatar"))
-        let avatar = UIImageView(image: image)
-        avatar.contentMode = .scaleAspectFit
+        let key = bot.text("avatar", "codaAvatar")
+        let avatar = UIImageView()
+        if group { avatar.image = icon("person.2.fill") }
+        else {
+            avatar.image = portraits?.image(key) { [weak avatar] image in avatar?.image = image }
+                ?? roleImage(key) ?? ClientProduct.bot.logo
+        }
+        avatar.contentMode = group ? .scaleAspectFit : .scaleAspectFill
         avatar.tintColor = .secondaryLabel
         avatar.backgroundColor = .secondarySystemBackground
         avatar.layer.cornerRadius = 46

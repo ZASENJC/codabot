@@ -2,7 +2,9 @@ import UIKit
 
 final class BotPage: ConversationPage {
     private weak var root: RootTabs?
-    private var bots: [Record] = []
+    private var bots: [Record] = [] {
+        didSet { portraits?.update(directory: directory, bots: bots) }
+    }
     private var current: Record = [:]
     private var directory = ""
     private var draft: [String: (String, [Attachment])] = [:]
@@ -43,6 +45,7 @@ final class BotPage: ConversationPage {
     init(root: RootTabs, api: API) {
         self.root = root
         super.init(api)
+        portraits = BotPortraits(api: api)
         title = "Coda"
     }
     required init?(coder: NSCoder) { nil }
@@ -103,6 +106,7 @@ final class BotPage: ConversationPage {
 
     override func stopWatching() {
         super.stopWatching()
+        portraits?.update(directory: "", bots: [])
         attachmentPicker = nil
         importing = false
         generation = UUID()
@@ -128,7 +132,7 @@ final class BotPage: ConversationPage {
         button.isHidden = room
         let context = generation, key = kernelKey
         let selected = kernels.first { $0.0 == kernel } ?? kernels[0]
-        button.setImage(icon(selected.2), for: .normal)
+        button.setImage(icon(selected.2) ?? icon("cpu"), for: .normal)
         button.accessibilityValue = selected.1
         button.menu = UIMenu(title: "主工作机内核", children: kernels.map { entry in
             UIAction(title: entry.1, image: icon(entry.2), state: selected.0 == entry.0 ? .on : .off) { [weak self] _ in
@@ -238,6 +242,7 @@ final class BotPage: ConversationPage {
         configureAttachments()
         UserDefaults.standard.set(currentFile, forKey: selectionKey)
         avatar = bot.text("avatar", "codaAvatar")
+        table.backgroundView = nil
         lines = []
         modelId = ""
         modelButton.setTitle(room ? "群成员" : "选择模型", for: .normal)
@@ -298,10 +303,10 @@ final class BotPage: ConversationPage {
     private func applyHistory(_ session: Record) {
         let initial = lines.isEmpty
         let history = session.rows("messages")
-        lines = Line.history(history)
+        lines = Line.history(history, portraits: portraits?.byMember ?? [:])
         latestSequence = history.map { $0.object("groupMessage").number("seq") }.max() ?? 0
         if lines.isEmpty {
-            table.backgroundView = Welcome(bot: current)
+            table.backgroundView = Welcome(bot: current, portraits: portraits)
         }
         if !room, let id = session.text("modelId").nilIfEmpty, !(api.device != nil && id.hasPrefix("custom:")) {
             modelId = id
@@ -331,7 +336,7 @@ final class BotPage: ConversationPage {
             let segment = meta.text("segmentId")
             if !segment.isEmpty { lines.removeAll { $0.id == segment } }
             latestSequence = max(seq, latestSequence)
-            lines += Line.history([row])
+            lines += Line.history([row], portraits: portraits?.byMember ?? [:])
         }
         switch e.text("type") {
         case "roomSync", "memberStates":
@@ -367,6 +372,7 @@ final class BotPage: ConversationPage {
 
     func sessionList(sidebar: Bool) -> ListPage {
         let page = ListPage("会话")
+        page.portraits = portraits
         if sidebar { sidebarList = page }
         page.source = { [weak self, weak page] in
             guard let self else { return [] }

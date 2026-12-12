@@ -101,7 +101,8 @@ extension UIViewController {
 }
 
 func roleImage(_ name: String) -> UIImage? {
-    name == "codaAvatar" ? ClientProduct.bot.logo : UIImage(named: name)
+    guard !name.isEmpty, !name.contains("/"), !name.contains("\\") else { return nil }
+    return name == "codaAvatar" ? ClientProduct.bot.logo : UIImage(named: name)
 }
 
 func icon(_ symbol: String) -> UIImage? { UIImage(systemName: symbol) }
@@ -147,6 +148,7 @@ class ListPage: UITableViewController {
     var request: Task<Void, Never>?
     var source: (() async throws -> [Section])?
     var emptyMessage: String?
+    var portraits: BotPortraits?
     private var operation = UUID()
 
     init(_ title: String, empty: String? = nil, source: (() async throws -> [Section])? = nil) {
@@ -228,7 +230,18 @@ class ListPage: UITableViewController {
         config.secondaryText = row.detail.nilIfEmpty
         config.secondaryTextProperties.numberOfLines = 4
         config.secondaryTextProperties.color = .secondaryLabel
-        if let name = row.symbol, let asset = roleImage(name) {
+        let requestId = operation
+        let asset = row.symbol.flatMap { name in
+            portraits?.image(name) { [weak self, weak cell] image in
+                guard let self, let cell, operation == requestId, self.tableView.indexPath(for: cell) == indexPath,
+                      sections.indices.contains(indexPath.section), sections[indexPath.section].items.indices.contains(indexPath.row),
+                      sections[indexPath.section].items[indexPath.row].symbol == name,
+                      var content = cell.contentConfiguration as? UIListContentConfiguration else { return }
+                content.image = image
+                cell.contentConfiguration = content
+            } ?? roleImage(name)
+        }
+        if let asset {
             config.image = asset
             config.imageProperties.maximumSize = CGSize(width: 38, height: 38)
             config.imageProperties.cornerRadius = 19

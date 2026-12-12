@@ -24,7 +24,7 @@ struct Line {
         self.avatar = avatar
     }
 
-    static func history(_ messages: [Record]) -> [Line] {
+    static func history(_ messages: [Record], portraits: [String: String] = [:]) -> [Line] {
         messages.flatMap { message -> [Line] in
             let group = message.object("groupMessage")
             let speaker = message.object("memberSpeaker")
@@ -41,7 +41,8 @@ struct Line {
             if !text.isEmpty {
                 result.append(Line(text, role: role, name: speaker.text("name", message.text("name")),
                                    id: id, note: reply.text("preview", reply.text("text")),
-                                   reference: reply.text("id").nilIfEmpty, avatar: speaker.text("avatar").nilIfEmpty))
+                                   reference: reply.text("id").nilIfEmpty,
+                                   avatar: portraits[speaker.text("file")] ?? speaker.text("avatar").nilIfEmpty))
             }
             for part in parts where part.text("type") == "tool" {
                 let tool = part.object("tool")
@@ -114,6 +115,7 @@ private final class Bubble: UITableViewCell {
     private let label = UILabel()
     private let note = UILabel()
     private let badge = UIImageView()
+    private var portraitId: String?
     private let stack = UIStackView()
     private let glass = UIVisualEffectView()
     private var leading: NSLayoutConstraint!
@@ -147,7 +149,7 @@ private final class Bubble: UITableViewCell {
         stack.addArrangedSubview(label)
         stack.addArrangedSubview(note)
         stack.addArrangedSubview(body)
-        badge.contentMode = .scaleAspectFit
+        badge.contentMode = .scaleAspectFill
         badge.layer.cornerRadius = 15
         badge.clipsToBounds = true
         for item in [glass, badge, stack] { item.translatesAutoresizingMaskIntoConstraints = false }
@@ -178,7 +180,7 @@ private final class Bubble: UITableViewCell {
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ line: Line, defaultAvatar: String, restriction: String?) {
+    func apply(_ line: Line, defaultAvatar: String, portraits: BotPortraits?, restriction: String?) {
         let mine = line.role == "user"
         let action = (line.question != nil && restriction == nil) || line.file != nil
         let secondary = line.role == "tool" || line.role == "thinking"
@@ -204,7 +206,12 @@ private final class Bubble: UITableViewCell {
         note.text = caption.nilIfEmpty ?? (line.reference != nil ? "查看引用" : nil)
         note.isHidden = note.text == nil
         badge.isHidden = mine || secondary || line.question != nil || line.file != nil || error
-        if !badge.isHidden { badge.image = roleImage(line.avatar ?? defaultAvatar) ?? ClientProduct.bot.logo }
+        portraitId = badge.isHidden ? nil : (line.avatar ?? defaultAvatar)
+        if let name = portraitId {
+            badge.image = portraits?.image(name) { [weak self] image in
+                if self?.portraitId == name { self?.badge.image = image }
+            } ?? roleImage(name) ?? ClientProduct.bot.logo
+        } else { badge.image = nil }
         leading.constant = badge.isHidden ? 16 : 52
         glass.isUserInteractionEnabled = !action && line.reference == nil
         body.isSelectable = !action
@@ -260,6 +267,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var lines: [Line] = []
     private var displayed: [Line] = []
     private var displayedAvatar = ""
+    var portraits: BotPortraits?
     var avatar = "codaAvatar"
     var modelId = ""
     private var changingModel = false
@@ -393,6 +401,18 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         NotificationCenter.default.addObserver(self, selector: #selector(resume), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let available = tools.bounds.width
+        guard available > 0 else { return }
+        let compact = available < 316
+        let spacing: CGFloat = compact ? 4 : 8
+        guard tools.spacing != spacing else { return }
+        tools.spacing = spacing
+        let margin: CGFloat = compact ? 7 : 13
+        modelButton.configuration?.contentInsets = .init(top: 4, leading: margin, bottom: 4, trailing: margin)
+    }
+
     @objc func resume() {}
     func stopWatching() {
         liveTask?.cancel()
@@ -420,7 +440,10 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         button.accessibilityLabel = title
         button.setImage(icon(symbol), for: .normal)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        // 隐藏群聊不使用的内核按钮时，让 UIStackView 能收起它的宽度。
+        let width = button.widthAnchor.constraint(equalToConstant: 40)
+        width.priority = UILayoutPriority(999)
+        width.isActive = true
         button.heightAnchor.constraint(equalToConstant: 40).isActive = true
         tools.insertArrangedSubview(button, at: leading ? 0 : max(0, tools.arrangedSubviews.count - 2))
         return button
@@ -591,7 +614,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         guard displayed.indices.contains(indexPath.row),
               let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
         let line = displayed[indexPath.row]
-        cell.apply(line, defaultAvatar: displayedAvatar, restriction: line.question.flatMap(questionRestriction))
+        cell.apply(line, defaultAvatar: displayedAvatar, portraits: portraits, restriction: line.question.flatMap(questionRestriction))
         return cell
     }
 

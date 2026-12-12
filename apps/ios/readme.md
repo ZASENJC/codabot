@@ -12,6 +12,7 @@
 | `app/transport.swift`、`bridge.h`、`src/lib.rs` | 进程内调用、受限分块通道、取消与宿主生命周期 |
 | `app/clientApi.swift`、`app/pixelFrames.json` | 跨端契约和设计资源的生成结果，不直接修改 |
 | `app/moduleDock.swift`、`app/composerLight.swift`、`app/pixelStatus.swift` | 原生标签栏、模块菜单和拖放编辑、输入与录音动效、像素状态 |
+| `app/botPortraits.swift` | 按当前执行端和角色目录读取自定义头像，供列表、开场和群聊消息复用 |
 | `app/modelMenu.swift`、`app/providerEditor.swift` | 原生模型选择、供应商配置、读取模型目录和确认单个模型测试 |
 | `app/bot.swift`、`app/conversation.swift`、`app/settings.swift` | 角色、房间、模型、交互卡与回复校验、记忆与账号 |
 | `app/attachments.swift`、`app/attachmentStrip.swift` | 系统照片与文件选择、草稿附件预览与移除、语音输入 |
