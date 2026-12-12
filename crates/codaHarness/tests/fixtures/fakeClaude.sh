@@ -136,13 +136,16 @@ submit() {
   fi
   startTurn "$text"
 }
-stty raw -echo; printf '\e[?2004h'; touch "$file"
+stty raw -echo min 0 time 2; printf '\e[?2004h'; touch "$file"
+# 按字节读且不改终端设置：bash 的 read -n/-s 读取期间会强制打开 ICRNL，回车会变成 \n，与 Ctrl+J 无法区分。
+# 每次最多等 0.2 秒（接近原来的 0.25 秒刷新节奏）；读到的字节存进变量 $1（命令替换会吞掉末尾换行，故补一个点再去掉）。
+readByte() { local got; got=$(dd bs=1 count=1 2>/dev/null; printf .); got=${got%.}; printf -v "$1" '%s' "$got"; [ -n "$got" ]; }
 draw
 paste=0
 while true; do
-  if IFS= read -rsn1 -d '' -t 0.25 c; then
+  if readByte c; then
     if [ "$c" = $'\e' ]; then
-      seq=""; while IFS= read -rsn1 -d '' -t 0.03 d; do seq+="$d"; case "$seq" in *'~'|*[A-Za-z]) break;; esac; done
+      seq=""; while readByte d; do seq+="$d"; case "$seq" in *'~'|*[A-Za-z]) break;; esac; done
       case "$dialog:$seq" in
         *:'[200~') paste=1;; *:'[201~') paste=0;;
         perm:) answerPerm no;;
