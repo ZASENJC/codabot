@@ -66,7 +66,8 @@
               :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
               :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
               :runningFiles="displayRunningFiles"
-              :unreadSessionKeys="unreadSessionKeys"
+              :sessionRunning="sessionRunning"
+              :sessionUnread="sessionUnread"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
               reserveLeft
@@ -140,7 +141,8 @@
                 :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
                 :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
                 :runningFiles="displayRunningFiles"
-                :unreadSessionKeys="unreadSessionKeys"
+                :sessionRunning="sessionRunning"
+                :sessionUnread="sessionUnread"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 showCollapseButton
@@ -794,7 +796,7 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
-import axios from "axios";
+import { useSessionActions, useSessionPreferences } from "./useSessionActions";
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -810,12 +812,13 @@ import {
   IconSettings,
   IconUsersGroup,
 } from "@tabler/icons-vue";
-import { clamp, formatShortPath, projectBaseName } from "./format";
+import { acpDirectoryOf, isRemoteTuiKernel, useSessionProjection } from "./useSessionProjection";
+import { useRemoteHistory } from "./useRemoteHistory";
+import { useHarnessColumns } from "./useHarnessColumns";
+import { formatShortPath, projectBaseName } from "./format";
 import {
   useHost,
   type AgentHandle,
-  type HarnessAgentHistory,
-  type HarnessAgentState,
   type HarnessProject,
   type HarnessNewsDraft,
   type HarnessPulseTarget,
@@ -828,11 +831,9 @@ import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import acpConversation from "./acp/acpConversation.vue";
 import {
   acpVendorLabels,
-  acpVendorOfKernel,
   createAcpSessionStore,
   isAcpFileKey,
   isAcpKernel,
-  parseAcpFileKey,
   type AcpSessionStore,
 } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
@@ -843,9 +844,6 @@ import {
   createCcStore,
   parseTuiFileKey,
   sessionAdapter,
-  tuiFileKey,
-  type BoundWorkspaceEntry,
-  type RemoteHistoryTarget,
 } from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
@@ -879,11 +877,8 @@ const {
   pendingDirectory,
   pendingPulseTarget,
   pendingNewsDraft,
-  useWorkspaceFiles,
-  leaseClientId,
   hasInsetTitlebar,
   isStandaloneApp = false,
-  narrowScreen,
   pane,
   appMode,
   useMenuCommand,
@@ -907,15 +902,8 @@ const previewProjects = [
   { name: "design-tokens", directory: "~/Code/coda/packages/tokens" },
   { name: "worker-collab", directory: "~/Code/coda/apps/workspace" },
 ];
-const previewHistory: HarnessAgentHistory[] = [
-  { file: "preview-1.jsonl", name: "修复模型上下文窗口推断", modified: new Date(Date.now() - 180_000).toISOString(), messageCount: 6 },
-  { file: "preview-2.jsonl", name: "梳理三栏代码与 Diff 检视", modified: new Date(Date.now() - 3_600_000).toISOString(), messageCount: 4 },
-];
-
 const projectOrderStorageKey = "coda.harness.projectOrder";
 const pinnedProjectsStorageKey = "coda.harness.pinnedProjects";
-const pinnedSessionsStorageKey = "coda.harness.pinnedSessions";
-const archivedSessionsStorageKey = "coda.harness.archivedSessions";
 
 function loadSavedStringArray(key: string): string[] {
   if (typeof localStorage === "undefined") return [];
@@ -936,43 +924,11 @@ function saveStringArray(key: string, values: readonly string[]) {
   } catch { /* 忽略存储异常 */ }
 }
 
-function loadSavedStringMap(key: string): Record<string, string[]> {
-  if (typeof localStorage === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const clean: Record<string, string[]> = {};
-    for (const [dir, list] of Object.entries(parsed)) {
-      if (typeof dir === "string" && Array.isArray(list)) {
-        const files = list.filter((item): item is string => typeof item === "string" && item.length > 0);
-        if (files.length) clean[dir] = files;
-      }
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-
-function saveStringMap(key: string, map: Record<string, string[]>) {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(key, JSON.stringify(map));
-  } catch { /* 忽略存储异常 */ }
-}
-
 const projectList = toRef(workspaceStore, "projectList");
 const stableProjectOrder = ref<string[]>(loadSavedStringArray(projectOrderStorageKey));
 const pinnedProjects = ref<string[]>(loadSavedStringArray(pinnedProjectsStorageKey));
-const pinnedSessions = ref<Record<string, string[]>>(loadSavedStringMap(pinnedSessionsStorageKey));
-const archivedExternalSessions = ref<Record<string, string[]>>(loadSavedStringMap(archivedSessionsStorageKey));
-const archiveToasts = new Map<string, { close(): void }>();
-const sessionsByDirectory = reactive<Record<string, HarnessAgentHistory[]>>({});
-const loadingDirectories = reactive<Record<string, boolean>>({});
-const sessionLoadSeq = new Map<string, number>();
-
+const preferences = useSessionPreferences();
+const { pinnedSessions, archivedExternalSessions, onTogglePinSession } = preferences;
 function consumePendingDirectory(): string {
   if (!pendingDirectory?.value) return "";
   const dir = pendingDirectory.value;
@@ -1065,7 +1021,6 @@ const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.val
 const piStageRef = ref<HTMLElement>();
 const activeKernel = ref<HarnessKernelId>("codacli");
 const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
-const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy";
 const acpViewRef = ref<{
   focusInput?: () => void;
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean;
@@ -1157,15 +1112,6 @@ watch(kernelSwitchRef, (el, prev) => {
   void nextTick(updateKernelThumb);
 });
 
-function acpDirectoryOf(store: AcpSessionStore, sessionId: string): string | undefined {
-  const openDir = store.openSessions[sessionId]?.directory;
-  if (openDir) return openDir;
-  for (const [dir, list] of Object.entries(store.sessionsByDirectory)) {
-    if (list.some(item => item.sessionId === sessionId)) return dir;
-  }
-  return undefined;
-}
-
 // 回合结束：刷新右栏 Git 状态与该工程的会话列表（各供应商共用）。
 function onAcpTurnSettled(store: AcpSessionStore, sessionId: string) {
   const dir = acpDirectoryOf(store, sessionId) || currentDirectory.value;
@@ -1184,19 +1130,6 @@ const dshStore = createAcpSessionStore({ vendor: "dsh", onTurnSettled: id => onA
 const codexStore = createAcpSessionStore({ vendor: "codex", onTurnSettled: id => onAcpTurnSettled(codexStore, id) });
 const acpStores: Record<AcpVendor, AcpSessionStore> = { agy: acpStore, dsh: dshStore, codex: codexStore };
 const allAcpStores = Object.values(acpStores);
-
-// 当前内核是 ACP 内核时对应的存储（Coda 与远程 TUI 内核时为 null）。
-const activeAcpStore = computed<AcpSessionStore | null>(() => {
-  const vendor = acpVendorOfKernel(activeKernel.value);
-  return vendor ? acpStores[vendor] : null;
-});
-const activeAcpLabel = computed(() => acpVendorLabels[activeAcpStore.value?.vendor ?? "agy"]);
-
-// 文件键 → 所属存储、内核与会话 id。
-function parseAcpTarget(file: string | undefined) {
-  const key = parseAcpFileKey(file);
-  return key ? { store: acpStores[key.vendor], kernel: acpStores[key.vendor].kernel, sessionId: key.sessionId } : null;
-}
 
 // 顶栏 DeepSeek / Codex 段：本机探测到才显示（已选中它时不隐藏，免得内核段凭空消失）。
 const dshKernelVisible = computed(() =>
@@ -1285,46 +1218,6 @@ watch(
   { immediate: true },
 );
 
-function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
-  const activeRunning = directory === currentDirectory.value ? agentState.runningFiles : [];
-  const filteredCodacli = codacliList.filter(
-    item =>
-      (item.messageCount ?? 0) > 0
-      || activeRunning.includes(item.file)
-      || unreadSessionKeySet.value.has(harnessSessionKey(directory, item.file)),
-  );
-  const archivedExternal = new Set(archivedExternalSessions.value[directory] ?? []);
-  const acpList = allAcpStores.flatMap(store => store.historyItemsForDirectory(directory)).map(item =>
-    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
-  );
-  const ccList = ccStore.historyItemsForProject(directory).map(item =>
-    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
-  );
-  if (!acpList.length && !ccList.length) return filteredCodacli;
-  return [...filteredCodacli, ...acpList, ...ccList].sort((a, b) => {
-    const ta = a.modified ? Date.parse(a.modified) : 0;
-    const tb = b.modified ? Date.parse(b.modified) : 0;
-    return tb - ta;
-  });
-}
-
-const displaySessionsByDirectory = computed<Readonly<Record<string, readonly HarnessAgentHistory[]>>>(() => {
-  if (!currentDirectory.value && isGuidePreview.value) {
-    return { [previewProjects[0]!.directory]: previewHistory };
-  }
-  const merged: Record<string, HarnessAgentHistory[]> = {};
-  const dirs = new Set<string>([
-    ...Object.keys(sessionsByDirectory),
-    ...allAcpStores.flatMap(store => Object.keys(store.sessionsByDirectory)),
-    ...ccStore.sessions.value.flatMap(item => (item.project ? [item.project] : [])),
-    ...Object.keys(ccStore.remoteHistoryByProject),
-  ]);
-  for (const dir of dirs) {
-    merged[dir] = mergeDirectoryHistory(dir, sessionsByDirectory[dir] ?? []);
-  }
-  return merged;
-});
-
 const agentView = ref<AgentHandle>();
 const directoryPickerRef = ref<WorkspacePickerHandle>();
 const rightInspectorRef = ref<InstanceType<typeof harnessInspectorPanel>>();
@@ -1360,18 +1253,6 @@ const displayProjectName = computed(() => {
   return displayProjects.value.find(item => item.directory === dir)?.name || projectBaseName(dir);
 });
 
-const agentState = reactive<HarnessAgentState>({
-  name: "新对话",
-  sessionFile: undefined,
-  parentFile: undefined,
-  subAgents: [],
-  history: [],
-  runningFiles: [],
-  loading: false,
-  historyLoading: false,
-  initialized: false,
-});
-
 const gitSummary = reactive<GitSummary>({
   isRepo: false,
   branch: "",
@@ -1382,161 +1263,21 @@ const gitSummary = reactive<GitSummary>({
 let gitSummaryAbort: AbortController | undefined;
 let gitSummarySeq = 0;
 
-const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
-  currentDirectory.value
-    ? mergeDirectoryHistory(currentDirectory.value, agentState.history)
-    : isGuidePreview.value
-      ? previewHistory
-      : [],
-);
-const displaySessionFile = computed(() => {
-  if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
-  const acp = activeAcpStore.value;
-  if (acp) {
-    // 选中的会话还在载入时也按它显示（左栏高亮、标题），不退回新对话。
-    const sessionId = acp.activeSessionId.value;
-    const active = acp.activeSession.value;
-    if (!sessionId || (acp.isDraft(sessionId) && !active?.messages.length)) return undefined;
-    return acp.fileKey(sessionId);
-  }
-  if (isRemoteTuiKernel(activeKernel.value)) {
-    const sessionId = ccStore.activeSessionId.value;
-    if (!sessionId) return undefined;
-    const adapter = ccStore.activeSession.value ? sessionAdapter(ccStore.activeSession.value) : activeKernel.value === "tui:agy" ? "agy" : "claudeCode";
-    return tuiFileKey(adapter, sessionId);
-  }
-  return agentState.sessionFile;
-});
-const displaySessionName = computed(() => {
-  if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
-  const acp = activeAcpStore.value;
-  if (acp) {
-    const sessionId = acp.activeSessionId.value;
-    const loadingTitle = sessionId && !acp.activeSession.value
-      ? acp.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
-      : "";
-    return acp.activeSession.value?.title || loadingTitle || "新对话";
-  }
-  if (isRemoteTuiKernel(activeKernel.value)) {
-    const session = ccStore.activeSession.value;
-    return session ? ccStore.title(session) : "新对话";
-  }
-  return agentState.name;
-});
-function harnessSessionKey(directory: string, file: string): string {
-  return `${directory}::${file}`;
-}
-
-const unreadSessionKeySet = ref<Set<string>>(new Set());
-const unreadSessionKeys = computed<readonly string[]>(() => [...unreadSessionKeySet.value]);
-
-const displayRunningFiles = computed<readonly string[]>(() => [
-  ...agentState.runningFiles,
-  ...allAcpStores.flatMap(store => store.runningFileKeys.value),
-  ...ccStore.runningFileKeys.value,
-]);
-const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
-
-// 正在实际推进回合的会话（覆盖 codacli、本机 agy / dsh ACP 与远程 TUI），用于检测「后台结束且未查看」的未读蓝点。
-const displayWorkingEntries = computed<ReadonlyMap<string, { directory: string; file: string }>>(() => {
-  const map = new Map<string, { directory: string; file: string }>();
-  if (currentDirectory.value) {
-    for (const file of agentState.runningFiles) {
-      if (!file || file === "__draft__") continue;
-      map.set(harnessSessionKey(currentDirectory.value, file), { directory: currentDirectory.value, file });
-    }
-  }
-  for (const store of allAcpStores) {
-    for (const sessionId of store.busyIds.value) {
-      const dir = acpDirectoryOf(store, sessionId) || currentDirectory.value;
-      if (!dir) continue;
-      const file = store.fileKey(sessionId);
-      map.set(harnessSessionKey(dir, file), { directory: dir, file });
-    }
-  }
-  for (const item of ccStore.sessions.value) {
-    if (!item.project) continue;
-    const terminal = ccStore.terminalOf(item);
-    if (!terminal || (terminal.status !== "running" && terminal.status !== "reconnecting") || terminal.agent.state !== "working") continue;
-    const file = tuiFileKey(sessionAdapter(item), item.sessionId);
-    map.set(harnessSessionKey(item.project, file), { directory: item.project, file });
-  }
-  return map;
-});
-const isCurrentSessionDraft = computed(() => {
-  const acp = activeAcpStore.value;
-  if (acp) {
-    const sessionId = acp.activeSessionId.value;
-    const active = acp.activeSession.value;
-    return !sessionId || (acp.isDraft(sessionId) && !active?.messages.length);
-  }
-  if (isRemoteTuiKernel(activeKernel.value)) return !ccStore.activeSessionId.value;
-  return !agentState.sessionFile;
-});
-
-// 三栏布局状态（左栏无底色透明，中栏与右栏共用一张底板，右栏自带圆角分割底板）
-const columnWidthStorageKey = "coda.harness.columnWidths";
-const swapStorageKey = "coda.harness.swapCenterRight";
-const tabStorageKey = "coda.harness.inspectorTab";
-const defaultLeftWidth = 248;
-const minLeftWidth = 200;
-const maxLeftWidth = 400;
-const defaultRightWidth = 440;
-const minInspectorWidth = 320;
-const maxRightWidth = 780;
-const minChatWidth = 360;
-const columnGapWidth = 12;
-const workspaceOuterX = 24;
-// 可用宽度不超过此值时左右栏收为抽屉，只留中栏。
-const narrowLayoutWidth = 1100;
-
-type ResizeSide = "left" | "right";
-type ActiveResizeState = {
-  side: ResizeSide;
-  pointerId: number;
-  target: HTMLElement;
-  dockEl: HTMLElement | null;
-  styleProp: "width" | "flexBasis";
-  startX: number;
-  startWidth: number;
-  minWidth: number;
-  maxWidth: number;
-  currentWidth: number;
-};
-
 const pageRef = ref<HTMLElement>();
-const workspaceRef = ref<HTMLElement>();
-const leftDockRef = ref<HTMLElement>();
-const centerDockRef = ref<HTMLElement>();
-const rightDockRef = ref<HTMLElement>();
-const containerWidth = ref(0);
-const resizingSide = ref<ResizeSide | null>(null);
-const mediaNarrow = ref(false);
-
-// 默认三栏全开。
-const leftCollapsed = ref(false);
-const rightCollapsed = ref(false);
-const leftDrawerOpen = ref(false);
-const rightDrawerOpen = ref(false);
 const narrowDrawerSlotRef = ref<HTMLElement>();
-const inspectorMaximized = ref(false);
-const maximizedChatOpen = ref(false);
+let disposeScrollReveal: (() => void) | undefined;
+const {
+  workspaceRef, leftDockRef, centerDockRef, rightDockRef, resizingSide, effectiveNarrow,
+  leftDrawerOpen, rightDrawerOpen, inspectorMaximized, maximizedChatOpen, centerRightSwapped,
+  leftDockHidden, rightResizerHidden, rightDockHidden, centerDockHidden, rightCollapsed,
+  leftSidebarOpen, rightSidebarOpen, stageReserveLeft, stageReserveRight, inspectorReserveLeft, inspectorReserveRight,
+  minLeftWidth, maxLeftWidth, minRightSlotWidth, maxRightWidth, effectiveColumnWidths,
+  leftDockStyle, leftDockInnerStyle, centerDockStyle, rightDockStyle, rightDockInnerStyle,
+  onResizerPointerDown, onResizerPointerMove, finishResize, resetColumnWidth, onResizerKeydown,
+  toggleCenterRightSwap, toggleInspectorMaximize, closeRightDrawer, toggleLeftSidebar, expandRight, collapseRight, toggleRightSidebar,
+} = useHarnessColumns(() => Boolean(rightInspectorRef.value?.isDirty()));
 
-function loadSavedSwap(): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    return localStorage.getItem(swapStorageKey) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function saveSwap(swapped: boolean) {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(swapStorageKey, swapped ? "1" : "0");
-  } catch { /* 忽略存储异常 */ }
-}
+const tabStorageKey = "coda.harness.inspectorTab";
 
 function loadSavedTab(): HarnessInspectorTab {
   if (typeof localStorage === "undefined") return "git";
@@ -1554,37 +1295,7 @@ function saveTab(tab: HarnessInspectorTab) {
   } catch { /* 忽略存储异常 */ }
 }
 
-function loadSavedColumnWidths() {
-  const fallback = { left: defaultLeftWidth, right: defaultRightWidth };
-  if (typeof localStorage === "undefined") return fallback;
-  try {
-    const raw = localStorage.getItem(columnWidthStorageKey);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { left?: unknown; right?: unknown } | null;
-    const left = typeof parsed?.left === "number" && Number.isFinite(parsed.left)
-      ? clamp(Math.round(parsed.left), minLeftWidth, maxLeftWidth)
-      : defaultLeftWidth;
-    const right = typeof parsed?.right === "number" && Number.isFinite(parsed.right)
-      ? clamp(Math.round(parsed.right), minInspectorWidth, maxRightWidth)
-      : defaultRightWidth;
-    return { left, right };
-  } catch {
-    return fallback;
-  }
-}
-
-function saveColumnWidths(left: number, right: number) {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(columnWidthStorageKey, JSON.stringify({ left: Math.round(left), right: Math.round(right) }));
-  } catch { /* 忽略存储异常 */ }
-}
-
-const centerRightSwapped = ref(loadSavedSwap());
 const inspectorTab = ref<HarnessInspectorTab>(isGuidePreview.value ? "git" : loadSavedTab());
-const initialColumnWidths = loadSavedColumnWidths();
-const leftWidth = ref(initialColumnWidths.left);
-const rightWidth = ref(initialColumnWidths.right);
 const remoteSession = createRemoteSession();
 const syncStore = useSyncStore();
 // 中栏远程 Claude Code 内核（harnessTermViewDesign §6）：会话索引与当前会话的会话记录，经远程事件流推送。
@@ -1623,140 +1334,22 @@ watch(inspectorTab, next => {
   }
 });
 
-// 三栏收起为抽屉的断点按分区宽度判断（分屏时视口媒体查询看的是整个窗口）；宿主不提供分区上下文时沿用视口媒体查询。
 // 页面在屏上（分屏时非活动分区也算）：渲染、已读标记与浏览器预览按它；快捷键与切换工程等交接仍只认活动分区（appMode）。
 const pageVisible = computed(() => pane?.isVisible() ?? appMode.value === "harness");
-const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || (pane ? pane.size().width <= narrowLayoutWidth : mediaNarrow.value));
-const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
-const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
-const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
-const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
-const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
-const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
 const gitTabVisible = computed(() => rightSidebarOpen.value && inspectorTab.value === "git");
 
-const viewedSessionKey = computed<string | undefined>(() => {
-  if (!pageVisible.value || centerDockHidden.value) return undefined;
-  if (!currentDirectory.value || !displaySessionFile.value) return undefined;
-  if (activeKernel.value === "codacli" && agentState.parentFile) return undefined;
-  return harnessSessionKey(currentDirectory.value, displaySessionFile.value);
+const projection = useSessionProjection({
+  currentDirectory, displayProjects, activeKernel, acpStores, ccStore, archivedExternalSessions, isGuidePreview,
+  previewDirectory: previewProjects[0]!.directory,
+  viewed: computed(() => pageVisible.value && !centerDockHidden.value),
 });
+const {
+  agentState, onAgentStateChange, loadingDirectories, loadProjectSessions, refreshAllProjectSessions,
+  displaySessionsByDirectory, displayHistory, displaySessionFile, displaySessionName, displayRunningFiles, isAnySessionRunning,
+  isCurrentSessionDraft, hasListedUnread, sessionRunning, sessionUnread, parseAcpTarget, activeAcpStore,
+} = projection;
+const activeAcpLabel = computed(() => acpVendorLabels[activeAcpStore.value?.vendor ?? "agy"]);
 
-function clearUnreadSession(directory: string, file: string) {
-  const key = harnessSessionKey(directory, file);
-  if (!unreadSessionKeySet.value.has(key)) return;
-  const next = new Set(unreadSessionKeySet.value);
-  next.delete(key);
-  unreadSessionKeySet.value = next;
-}
-
-function clearUnreadDirectory(directory: string) {
-  const prefix = `${directory}::`;
-  let changed = false;
-  const next = new Set<string>();
-  for (const key of unreadSessionKeySet.value) {
-    if (key.startsWith(prefix)) changed = true;
-    else next.add(key);
-  }
-  if (changed) unreadSessionKeySet.value = next;
-}
-
-watch(displayRunningFiles, files => {
-  if (!unreadSessionKeySet.value.size || !files.length) return;
-  const runningSet = new Set(files);
-  let changed = false;
-  const next = new Set(unreadSessionKeySet.value);
-  for (const key of next) {
-    const sep = key.indexOf("::");
-    if (sep < 0) continue;
-    const dir = key.slice(0, sep);
-    const file = key.slice(sep + 2);
-    const isExternal = Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
-    if (runningSet.has(file) && (isExternal || dir === currentDirectory.value)) {
-      next.delete(key);
-      changed = true;
-    }
-  }
-  if (changed) unreadSessionKeySet.value = next;
-});
-
-let prevWorkingEntries: ReadonlyMap<string, { directory: string; file: string }> = new Map();
-watch(
-  displayWorkingEntries,
-  next => {
-    let unreadChanged = false;
-    const nextUnread = new Set(unreadSessionKeySet.value);
-    for (const key of next.keys()) {
-      if (nextUnread.delete(key)) unreadChanged = true;
-    }
-    for (const [key, entry] of prevWorkingEntries) {
-      if (next.has(key)) continue;
-      if (key === viewedSessionKey.value) continue;
-      const acp = parseAcpTarget(entry.file);
-      const tui = parseTuiFileKey(entry.file);
-      if (acp) {
-        if ((archivedExternalSessions.value[entry.directory] ?? []).includes(entry.file)) continue;
-        const detail = acp.store.openSessions[acp.sessionId];
-        if (acp.store.isDraft(acp.sessionId) && !detail?.messages.length) continue;
-        const inList = acp.store.sessionsByDirectory[entry.directory]?.some(item => item.sessionId === acp.sessionId);
-        if (!inList && !detail?.messages.length) continue;
-      } else if (tui) {
-        if ((archivedExternalSessions.value[entry.directory] ?? []).includes(entry.file)) continue;
-        const session = ccStore.sessionById(tui.sessionId);
-        const terminal = session ? ccStore.terminalOf(session) : undefined;
-        if (!terminal || terminal.status !== "running") continue;
-        if (terminal.agent.state !== "idle" && terminal.agent.state !== "awaitingHuman") continue;
-      } else {
-        // 切换工程会中止原工程的 codacli 流，不误标为已完成未读。
-        if (entry.directory !== currentDirectory.value) continue;
-        const matched = sessionsByDirectory[entry.directory]?.find(item => item.file === entry.file)
-          ?? agentState.history.find(item => item.file === entry.file);
-        if (!matched || matched.archived) continue;
-      }
-      if (!nextUnread.has(key)) {
-        nextUnread.add(key);
-        unreadChanged = true;
-      }
-    }
-    if (unreadChanged) unreadSessionKeySet.value = nextUnread;
-    prevWorkingEntries = new Map(next);
-  },
-  { immediate: true },
-);
-
-watch(
-  viewedSessionKey,
-  key => {
-    if (!key || !unreadSessionKeySet.value.has(key)) return;
-    const next = new Set(unreadSessionKeySet.value);
-    next.delete(key);
-    unreadSessionKeySet.value = next;
-  },
-  { immediate: true },
-);
-const stageReserveLeft = computed(() =>
-  effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
-);
-const stageReserveRight = computed(() =>
-  effectiveNarrow.value || rightCollapsed.value || centerRightSwapped.value || inspectorMaximized.value,
-);
-const inspectorReserveLeft = computed(() =>
-  !effectiveNarrow.value && (inspectorMaximized.value || (centerRightSwapped.value && leftCollapsed.value)),
-);
-const inspectorReserveRight = computed(() =>
-  !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
-);
-// 左栏开关的蓝点只算左栏里列得出的未读会话：终端已关、主机断开等暂时不列出的条目不留一个点不掉的点。
-const hasListedUnread = computed(() =>
-  unreadSessionKeys.value.some(key => {
-    const sep = key.indexOf("::");
-    const directory = key.slice(0, sep);
-    const file = key.slice(sep + 2);
-    const listed = displaySessionsByDirectory.value[directory]
-      ?? (directory === currentDirectory.value ? displayHistory.value : []);
-    return listed.some(item => item.file === file && !item.archived);
-  }),
-);
 const leftToggleLabel = computed(() => {
   if (leftSidebarOpen.value) return "收起左栏";
   return hasListedUnread.value ? "展开左栏（有已完成未查看的对话）" : "展开左栏";
@@ -1776,291 +1369,6 @@ const rightToggleTitle = computed(() => {
 });
 // 中栏顶栏的远程面开关：右栏展开着、且正停在远程面时亮起。
 const remoteFaceOpen = computed(() => rightSidebarOpen.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
-const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
-const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
-
-const effectiveColumnWidths = computed(() => {
-  const minMiddle = minMiddleWidth.value;
-  const minRight = minRightSlotWidth.value;
-  let left = clamp(leftWidth.value, minLeftWidth, maxLeftWidth);
-  let right = clamp(rightWidth.value, minRight, maxRightWidth);
-  if (effectiveNarrow.value || containerWidth.value <= 0) {
-    return { left, right };
-  }
-  const leftOpen = !leftCollapsed.value;
-  const rightOpen = !rightCollapsed.value;
-  const resizerTotal = (leftOpen ? columnGapWidth : 0) + (rightOpen ? columnGapWidth : 0);
-  const available = Math.max(0, containerWidth.value - workspaceOuterX - minMiddle - resizerTotal);
-  if (leftOpen && !rightOpen) {
-    left = Math.max(minLeftWidth, Math.min(left, available));
-  } else if (!leftOpen && rightOpen) {
-    right = Math.max(minRight, Math.min(right, available));
-  } else if (leftOpen && rightOpen && left + right > available) {
-    const excess = left + right - available;
-    const leftSlack = Math.max(0, left - minLeftWidth);
-    const rightSlack = Math.max(0, right - minRight);
-    const totalSlack = leftSlack + rightSlack;
-    if (totalSlack > 0) {
-      const takeLeft = Math.min(leftSlack, Math.round(excess * (leftSlack / totalSlack)));
-      const takeRight = Math.min(rightSlack, excess - takeLeft);
-      left -= takeLeft;
-      right -= takeRight;
-      const remainder = left + right - available;
-      if (remainder > 0) {
-        const extraRight = Math.min(Math.max(0, right - minRight), remainder);
-        right -= extraRight;
-        const extraLeft = Math.min(Math.max(0, left - minLeftWidth), remainder - extraRight);
-        left -= extraLeft;
-      }
-    }
-  }
-  return { left: Math.round(left), right: Math.round(right) };
-});
-
-// 直接写入非继承属性 width / flexBasis（不用继承的自定义属性），避免拖拽每帧触发整棵子树的样式失效。
-const leftDockStyle = computed<Record<string, string>>(() => ({
-  width: leftDockHidden.value ? "0px" : `${effectiveColumnWidths.value.left}px`,
-}));
-
-const leftDockInnerStyle = computed<Record<string, string>>(() => ({
-  width: `${effectiveColumnWidths.value.left}px`,
-}));
-
-const centerDockStyle = computed<Record<string, string> | undefined>(() =>
-  !effectiveNarrow.value && centerRightSwapped.value && !inspectorMaximized.value
-    ? { flexBasis: `${effectiveColumnWidths.value.right}px` }
-    : undefined,
-);
-
-const rightDockStyle = computed<Record<string, string> | undefined>(() =>
-  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
-    ? { width: rightDockHidden.value ? "0px" : `${effectiveColumnWidths.value.right}px` }
-    : undefined,
-);
-
-const rightDockInnerStyle = computed<Record<string, string> | undefined>(() =>
-  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
-    ? { width: `calc(${effectiveColumnWidths.value.right}px - var(--harnessRightPlateInset))` }
-    : undefined,
-);
-
-function setPanelResizingClass(active: boolean) {
-  if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("panelResizing", active);
-  }
-}
-
-let narrowQuery: MediaQueryList | undefined;
-let workspaceObserver: ResizeObserver | undefined;
-let disposeScrollReveal: (() => void) | undefined;
-let activeResize: ActiveResizeState | null = null;
-let resizeRafId: number | null = null;
-
-function maxAllowedWidth(side: ResizeSide): number {
-  const total = containerWidth.value || workspaceRef.value?.clientWidth || pane?.size().width || (typeof window !== "undefined" ? window.innerWidth : 1280);
-  const minMiddle = minMiddleWidth.value;
-  if (side === "left") {
-    const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
-    const resizers = columnGapWidth * (1 + (!rightCollapsed.value ? 1 : 0));
-    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - workspaceOuterX - minMiddle - other - resizers)));
-  }
-  const minRight = minRightSlotWidth.value;
-  const other = !leftCollapsed.value ? effectiveColumnWidths.value.left : 0;
-  const resizers = columnGapWidth * (1 + (!leftCollapsed.value ? 1 : 0));
-  return Math.max(minRight, Math.min(maxRightWidth, Math.floor(total - workspaceOuterX - minMiddle - other - resizers)));
-}
-
-function syncCompressedWidths() {
-  const effective = effectiveColumnWidths.value;
-  if (!leftCollapsed.value && leftWidth.value !== effective.left) leftWidth.value = effective.left;
-  if (!rightCollapsed.value && rightWidth.value !== effective.right) rightWidth.value = effective.right;
-}
-
-function flushResizeFrame() {
-  resizeRafId = null;
-  if (!activeResize) return;
-  const width = activeResize.currentWidth;
-  if (activeResize.dockEl) {
-    activeResize.dockEl.style[activeResize.styleProp] = `${width}px`;
-  }
-}
-
-function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
-  if (activeResize) return;
-  if (event.pointerType === "mouse" && event.button !== 0) return;
-  event.preventDefault();
-  syncCompressedWidths();
-  const target = event.currentTarget as HTMLElement;
-  try { target.setPointerCapture(event.pointerId); } catch { /* 忽略模拟事件 */ }
-  const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
-  const minWidth = side === "left" ? minLeftWidth : minRightSlotWidth.value;
-  const maxWidth = maxAllowedWidth(side);
-  const useFlexBasis = side === "right" && centerRightSwapped.value;
-  const dockEl = side === "left"
-    ? (leftDockRef.value ?? null)
-    : (useFlexBasis ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
-  activeResize = {
-    side,
-    pointerId: event.pointerId,
-    target,
-    dockEl,
-    styleProp: useFlexBasis ? "flexBasis" : "width",
-    startX: event.clientX,
-    startWidth,
-    minWidth,
-    maxWidth,
-    currentWidth: startWidth,
-  };
-  setPanelResizingClass(true);
-  resizingSide.value = side;
-}
-
-function onResizerPointerMove(event: PointerEvent) {
-  if (!activeResize || event.pointerId !== activeResize.pointerId) return;
-  const delta = event.clientX - activeResize.startX;
-  const raw = activeResize.side === "left" ? activeResize.startWidth + delta : activeResize.startWidth - delta;
-  const next = clamp(Math.round(raw), activeResize.minWidth, activeResize.maxWidth);
-  if (next === activeResize.currentWidth) return;
-  activeResize.currentWidth = next;
-  if (resizeRafId === null) {
-    resizeRafId = requestAnimationFrame(flushResizeFrame);
-  }
-}
-
-function finishResize(event?: PointerEvent, layoutChanged = false) {
-  if (!activeResize) return;
-  if (event && event.pointerId !== activeResize.pointerId) return;
-  if (resizeRafId !== null) {
-    cancelAnimationFrame(resizeRafId);
-    resizeRafId = null;
-  }
-  const finished = activeResize;
-  activeResize = null;
-  try {
-    if (finished.target.hasPointerCapture(finished.pointerId)) {
-      finished.target.releasePointerCapture(finished.pointerId);
-    }
-  } catch { /* 忽略已释放指针 */ }
-  if (finished.dockEl && !layoutChanged) {
-    finished.dockEl.style[finished.styleProp] = `${finished.currentWidth}px`;
-  }
-  if (finished.side === "left") {
-    leftWidth.value = finished.currentWidth;
-  } else {
-    rightWidth.value = finished.currentWidth;
-  }
-  setPanelResizingClass(false);
-  resizingSide.value = null;
-  saveColumnWidths(leftWidth.value, rightWidth.value);
-}
-
-function resetColumnWidth(side: ResizeSide) {
-  if (side === "left") {
-    leftWidth.value = clamp(defaultLeftWidth, minLeftWidth, maxAllowedWidth("left"));
-  } else {
-    rightWidth.value = clamp(defaultRightWidth, minRightSlotWidth.value, maxAllowedWidth("right"));
-  }
-  saveColumnWidths(leftWidth.value, rightWidth.value);
-}
-
-function onResizerKeydown(side: ResizeSide, event: KeyboardEvent) {
-  const step = event.shiftKey ? 48 : 16;
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    event.preventDefault();
-    syncCompressedWidths();
-    const delta = event.key === "ArrowRight" ? step : -step;
-    if (side === "left") {
-      leftWidth.value = clamp(effectiveColumnWidths.value.left + delta, minLeftWidth, maxAllowedWidth("left"));
-    } else {
-      rightWidth.value = clamp(effectiveColumnWidths.value.right - delta, minRightSlotWidth.value, maxAllowedWidth("right"));
-    }
-    saveColumnWidths(leftWidth.value, rightWidth.value);
-    return;
-  }
-  if (event.key === "Home" || event.key === "0") {
-    event.preventDefault();
-    resetColumnWidth(side);
-  }
-}
-
-function toggleCenterRightSwap() {
-  centerRightSwapped.value = !centerRightSwapped.value;
-  saveSwap(centerRightSwapped.value);
-}
-
-function toggleInspectorMaximize() {
-  inspectorMaximized.value = !inspectorMaximized.value;
-  if (inspectorMaximized.value) {
-    rightCollapsed.value = false;
-  } else {
-    maximizedChatOpen.value = false;
-  }
-}
-
-let pendingRightDrawerConfirm: Promise<boolean> | null = null;
-async function closeRightDrawer(): Promise<boolean> {
-  if (!rightDrawerOpen.value) return true;
-  if (!rightInspectorRef.value?.isDirty()) {
-    rightDrawerOpen.value = false;
-    return true;
-  }
-  if (!pendingRightDrawerConfirm) {
-    pendingRightDrawerConfirm = confirmDialog
-      .confirm("右侧文件编辑器存在未保存修改，收起抽屉前建议先保存，是否继续收起？", "收起检视抽屉", {
-        type: "warning",
-        confirmButtonText: "继续收起",
-        cancelButtonText: "取消",
-      })
-      .then(() => true, () => false)
-      .finally(() => {
-        pendingRightDrawerConfirm = null;
-      });
-  }
-  const confirmed = await pendingRightDrawerConfirm;
-  if (!confirmed) return false;
-  rightDrawerOpen.value = false;
-  return true;
-}
-
-function toggleLeftSidebar() {
-  if (effectiveNarrow.value) {
-    if (leftDrawerOpen.value) {
-      leftDrawerOpen.value = false;
-    } else if (rightDrawerOpen.value) {
-      void closeRightDrawer().then(ok => {
-        if (ok && effectiveNarrow.value) leftDrawerOpen.value = true;
-      });
-    } else {
-      leftDrawerOpen.value = true;
-    }
-    return;
-  }
-  if (!leftDockHidden.value) {
-    leftCollapsed.value = true;
-    return;
-  }
-  inspectorMaximized.value = false;
-  maximizedChatOpen.value = false;
-  leftCollapsed.value = false;
-}
-
-function expandRight() {
-  if (effectiveNarrow.value) {
-    rightDrawerOpen.value = true;
-    leftDrawerOpen.value = false;
-  } else {
-    rightCollapsed.value = false;
-  }
-}
-
-function toggleRightSidebar() {
-  if (rightSidebarOpen.value) {
-    collapseRight();
-  } else {
-    expandRight();
-  }
-}
-
 function openGitInspector() {
   inspectorTab.value = "git";
   expandRight();
@@ -2505,31 +1813,6 @@ function openRemoteForCc() {
   remoteSession.pendingAddHost.value = true;
 }
 
-// 从左栏删除中栏远程 TUI 会话（Claude Code / Antigravity，§6.2）：终端还开着时一并结束远端 CLI。
-// 终端自己结束不走这里，会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从远端历史续接。
-async function closeCcSession(sessionId: string): Promise<boolean> {
-  const item = ccStore.sessionById(sessionId);
-  const isAgy = sessionAdapter(item) === "agy";
-  const cliName = isAgy ? "Antigravity" : "Claude Code";
-  const historyHint = isAgy ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话";
-  const running = Boolean(item && ccStore.isOpen(item));
-  const message = running
-    ? `删除后左栏不再列出这个会话，远端终端里的 ${cliName} 会一并结束。远端的会话记录保留，新建会话时可从「${historyHint}」续接。`
-    : `删除后左栏不再列出这个会话。远端的会话记录保留，新建会话时可从「${historyHint}」续接。`;
-  try {
-    await confirmDialog.confirm(message, `删除 ${cliName} 会话`, { type: "warning", confirmButtonText: "删除" });
-  } catch {
-    return false;
-  }
-  try {
-    await ccStore.remove(sessionId, running);
-    return true;
-  } catch (error) {
-    toast.error(error instanceof Error && error.message ? error.message : "删除会话失败");
-    return false;
-  }
-}
-
 // 右栏跟随（§6.3）：中栏切到某个远程 TUI 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
 watch(
   () => (isRemoteTuiKernel(activeKernel.value) ? ccStore.activeSession.value?.terminalId : undefined),
@@ -2539,17 +1822,6 @@ watch(
     remoteSession.selectTerminal(terminalId, session.hostId);
   },
 );
-
-// 收起右栏：放大态一并还原，免得收起后仍铺满。
-function collapseRight() {
-  if (effectiveNarrow.value) {
-    void closeRightDrawer();
-    return;
-  }
-  inspectorMaximized.value = false;
-  maximizedChatOpen.value = false;
-  rightCollapsed.value = true;
-}
 
 function toggleRemoteInspector() {
   if (isGuidePreview.value) return;
@@ -2659,110 +1931,8 @@ watch(hasWorkspace, (opened, prev) => {
   }
 });
 
-/** 已绑定工作区条目（仅同步绑定）：连上远程主机后默认只按工作区批量读取前 10 条主会话。 */
-function boundRemoteWorkspaceEntries(): BoundWorkspaceEntry[] {
-  const entries: BoundWorkspaceEntry[] = [];
-  const dirs = new Set<string>(displayProjects.value.map(item => item.directory));
-  if (currentDirectory.value) dirs.add(currentDirectory.value);
-  for (const directory of dirs) {
-    for (const item of syncStore.forProject(directory)) {
-      const cwd = item.binding.remotePath?.trim();
-      if (item.binding.hostId && cwd?.startsWith("/")) {
-        entries.push({ project: directory, hostId: item.binding.hostId, cwd });
-      }
-    }
-  }
-  return entries;
-}
-
-/** 点击某工程「展开更多」时纳入的全部远端目录（绑定工作区 + 已保存执行位置 + 索引记录）。 */
-function expandedRemoteTargetsFor(directory: string): RemoteHistoryTarget[] {
-  if (!directory) return [];
-  const targets: RemoteHistoryTarget[] = [];
-  for (const item of syncStore.forProject(directory)) {
-    const cwd = item.binding.remotePath?.trim();
-    if (item.binding.hostId && cwd?.startsWith("/")) {
-      targets.push({ hostId: item.binding.hostId, cwd });
-    }
-  }
-  try {
-    const saved = JSON.parse(localStorage.getItem(`coda.harness.cc.location:${directory}`) ?? "{}") as { hostId?: string; cwd?: string };
-    if (saved.hostId && typeof saved.cwd === "string" && saved.cwd.trim().startsWith("/")) {
-      targets.push({ hostId: saved.hostId, cwd: saved.cwd.trim() });
-    }
-  } catch {
-    // 忽略损坏的本地执行位置缓存
-  }
-  for (const session of ccStore.sessionsForProject(directory)) {
-    if (session.hostId && session.cwd.startsWith("/")) {
-      targets.push({ hostId: session.hostId, cwd: session.cwd });
-    }
-  }
-  return targets;
-}
-
-function syncAllBoundRemoteHistory(force = false) {
-  if (isGuidePreview.value && !currentDirectory.value) return;
-  ccStore.syncBoundHistories(boundRemoteWorkspaceEntries(), {
-    activeProject: currentDirectory.value,
-    force,
-  });
-}
-
-function onExpandProjectMore(directory: string) {
-  if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
-  for (const store of allAcpStores) void store.loadDirectorySessions(directory, { expand: true, allowUnknown: true });
-  void ccStore.expandProjectHistory(directory, expandedRemoteTargetsFor(directory));
-}
-
-const hasMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>>>(() => {
-  if (!currentDirectory.value && isGuidePreview.value) return {};
-  const map: Record<string, boolean> = {};
-  for (const project of displayProjects.value) {
-    const dir = project.directory;
-    if (allAcpStores.some(store => store.hasMoreForDirectory(dir)) || ccStore.hasMoreForProject(dir)) {
-      map[dir] = true;
-    }
-  }
-  return map;
-});
-
-const loadingMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>>>(() => {
-  const map: Record<string, boolean> = {};
-  for (const project of displayProjects.value) {
-    const dir = project.directory;
-    if (allAcpStores.some(store => store.loadingMoreByDirectory[dir]) || ccStore.loadingMoreByProject[dir]) {
-      map[dir] = true;
-    }
-  }
-  return map;
-});
-
-const remoteHistoryWatchKey = computed(() => {
-  if (isGuidePreview.value && !currentDirectory.value) return "";
-  const connected = Object.entries(remoteSession.hostStates.value)
-    .filter(([, state]) => state.status === "connected")
-    .map(([id]) => id)
-    .sort()
-    .join(",");
-  const bindings = boundRemoteWorkspaceEntries()
-    .map(entry => `${entry.project}|${entry.hostId}:${entry.cwd.replace(/\/+$/, "") || "/"}`)
-    .sort()
-    .join(";");
-  return `${connected}#${currentDirectory.value}#${bindings}`;
-});
-
-let remoteHistoryTimer: ReturnType<typeof setTimeout> | undefined;
-watch(
-  remoteHistoryWatchKey,
-  () => {
-    if (remoteHistoryTimer) clearTimeout(remoteHistoryTimer);
-    remoteHistoryTimer = setTimeout(() => {
-      syncAllBoundRemoteHistory(false);
-    }, 120);
-  },
-  { immediate: true },
-);
+const { hasMoreSessionsByDirectory, loadingMoreSessionsByDirectory, onExpandProjectMore, syncAllBoundRemoteHistory } =
+  useRemoteHistory({ displayProjects, currentDirectory, isGuidePreview, remoteSession, ccStore, allAcpStores });
 
 // 各供应商就绪（已探测到且已认证）后读取各工程的历史会话；若当前正停在该内核的空态则自动补建草稿。
 for (const store of allAcpStores) {
@@ -2778,55 +1948,6 @@ for (const store of allAcpStores) {
       }
     },
   );
-}
-
-async function loadProjectSessions(directory: string) {
-  if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
-  const seq = (sessionLoadSeq.get(directory) ?? 0) + 1;
-  sessionLoadSeq.set(directory, seq);
-  loadingDirectories[directory] = true;
-  try {
-    const { data } = await axios.get<{ code: number; data?: HarnessAgentHistory[]; message?: string }>("/api/agent/list", {
-      params: { directory },
-      headers: { "x-coda-workspace": "1" },
-    });
-    if (sessionLoadSeq.get(directory) !== seq) return;
-    if (data.code === 200 && Array.isArray(data.data)) {
-      sessionsByDirectory[directory] = data.data;
-    }
-    for (const store of allAcpStores) void store.loadDirectorySessions(directory);
-  } catch {
-    if (sessionLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
-      sessionsByDirectory[directory] = [];
-    }
-  } finally {
-    if (sessionLoadSeq.get(directory) === seq) {
-      loadingDirectories[directory] = false;
-    }
-  }
-}
-
-function refreshAllProjectSessions() {
-  if (isGuidePreview.value && !currentDirectory.value) return;
-  for (const project of displayProjects.value) {
-    void loadProjectSessions(project.directory);
-  }
-}
-
-function onAgentStateChange(state: HarnessAgentState) {
-  agentState.name = state.name;
-  agentState.sessionFile = state.sessionFile;
-  agentState.parentFile = state.parentFile;
-  agentState.subAgents = state.subAgents;
-  agentState.history = state.history;
-  agentState.runningFiles = state.runningFiles;
-  agentState.loading = state.loading;
-  agentState.historyLoading = state.historyLoading;
-  agentState.initialized = state.initialized;
-  // 切换工程加载中不覆写已缓存列表，避免目标工程会话列表闪烁消失。
-  if (currentDirectory.value && (state.initialized || (!state.loading && !state.historyLoading && state.history.length > 0))) {
-    sessionsByDirectory[currentDirectory.value] = [...state.history];
-  }
 }
 
 function onAgentTurnSettled() {
@@ -3069,215 +2190,8 @@ function onSelectProjectSessionFromDrawer(directory: string, file: string) {
   onSelectProjectSession(directory, file);
 }
 
-function onRenameSession(file: string, name: string) {
-  void agentView.value?.renameConversation?.(file, name);
-}
-
-async function onRenameProjectSession(directory: string, file: string, name: string) {
-  if (!directory || !file) return;
-  if (directory === currentDirectory.value) {
-    onRenameSession(file, name);
-    return;
-  }
-  const nextName = name.trim();
-  if (!nextName || nextName.length > 80) return;
-  try {
-    const headers: Record<string, string> = { "x-coda-workspace": "1" };
-    const lease = leaseClientId?.();
-    if (lease) headers["x-coda-lease"] = lease;
-    const { data } = await axios.patch<{ code: number; data?: { name: string }; message?: string }>(
-      "/api/agent/rename",
-      { directory, sessionFile: file, name: nextName },
-      { headers },
-    );
-    if (data.code !== 200) throw new Error(data.message || "重命名对话失败");
-    const list = sessionsByDirectory[directory];
-    if (list) {
-      const target = list.find(item => item.file === file);
-      if (target) target.name = data.data?.name ?? nextName;
-    }
-  } catch (error) {
-    toast.error(axios.isAxiosError(error)
-      ? error.response?.data?.message || "重命名对话失败"
-      : error instanceof Error ? error.message : "重命名对话失败");
-  }
-}
-
-function prunePinnedSession(directory: string, file: string) {
-  const list = pinnedSessions.value[directory];
-  if (!list || !list.includes(file)) return;
-  const nextList = list.filter(item => item !== file);
-  const nextMap = { ...pinnedSessions.value };
-  if (nextList.length) nextMap[directory] = nextList;
-  else delete nextMap[directory];
-  pinnedSessions.value = nextMap;
-  saveStringMap(pinnedSessionsStorageKey, nextMap);
-}
-
-function setArchivedExternalSession(directory: string, file: string, archived: boolean) {
-  const current = archivedExternalSessions.value[directory] ?? [];
-  const exists = current.includes(file);
-  if (exists === archived) return;
-  const nextList = archived ? [file, ...current] : current.filter(item => item !== file);
-  const nextMap = { ...archivedExternalSessions.value };
-  if (nextList.length) nextMap[directory] = nextList;
-  else delete nextMap[directory];
-  archivedExternalSessions.value = nextMap;
-  saveStringMap(archivedSessionsStorageKey, nextMap);
-}
-
-function pruneArchivedExternalSession(directory: string, file: string) {
-  setArchivedExternalSession(directory, file, false);
-}
-
-function archiveToastKey(directory: string, file: string): string {
-  return `${directory}\0${file}`;
-}
-
-function dismissArchiveToast(directory?: string, file?: string) {
-  if (directory && file) {
-    const key = archiveToastKey(directory, file);
-    const handle = archiveToasts.get(key);
-    if (handle) {
-      archiveToasts.delete(key);
-      handle.close();
-    }
-    return;
-  }
-  if (directory) {
-    const prefix = `${directory}\0`;
-    for (const [key, handle] of archiveToasts.entries()) {
-      if (key.startsWith(prefix)) {
-        archiveToasts.delete(key);
-        handle.close();
-      }
-    }
-    return;
-  }
-  for (const handle of archiveToasts.values()) {
-    handle.close();
-  }
-  archiveToasts.clear();
-}
-
-function showArchiveUndoToast(directory: string, file: string, onUndo: () => Promise<void> | void) {
-  const key = archiveToastKey(directory, file);
-  dismissArchiveToast(directory, file);
-  if (!toast.archive) {
-    toast.success("已归档对话");
-    return;
-  }
-  const handle = toast.archive({
-    onUndo: async () => {
-      archiveToasts.delete(key);
-      await onUndo();
-    },
-    onComplete: () => {
-      archiveToasts.delete(key);
-    },
-  });
-  archiveToasts.set(key, handle);
-}
-
-function updateCachedCodacliArchive(directory: string, file: string, archived: boolean) {
-  const list = sessionsByDirectory[directory];
-  if (!list || !list.some(item => item.file === file)) return;
-  sessionsByDirectory[directory] = list.map(item => (item.file === file ? { ...item, archived } : item));
-}
-
-async function patchCodacliArchive(directory: string, file: string, archived: boolean) {
-  const headers: Record<string, string> = { "x-coda-workspace": "1" };
-  const lease = leaseClientId?.();
-  if (lease) headers["x-coda-lease"] = lease;
-  const { data } = await axios.patch<{ code: number; data?: { file: string; archived: boolean }; message?: string }>(
-    "/api/agent/archive",
-    { directory, sessionFile: file, archived },
-    { headers },
-  );
-  if (data.code !== 200) throw new Error(data.message || (archived ? "归档对话失败" : "取消归档失败"));
-  return { file: data.data?.file ?? file, archived: data.data?.archived ?? archived };
-}
-
-async function onArchiveProjectSession(directory: string, file: string, archived: boolean) {
-  if (!directory || !file || (isGuidePreview.value && !currentDirectory.value)) return;
-  const isExternal = Boolean(isAcpFileKey(file) || parseTuiFileKey(file));
-  const running = displayRunningFiles.value.includes(file)
-    && (directory === currentDirectory.value || isExternal);
-  if (archived && running) {
-    toast.warning("对话正在进行中，请等待结束后再归档");
-    return;
-  }
-
-  if (isExternal) {
-    const wasCurrent = directory === currentDirectory.value && file === displaySessionFile.value;
-    setArchivedExternalSession(directory, file, archived);
-    dismissArchiveToast(directory, file);
-    if (archived) {
-      clearUnreadSession(directory, file);
-      if (wasCurrent) {
-        const acp = parseAcpTarget(file);
-        if (acp) acp.store.clearActiveDraft();
-        else ccStore.clearActive();
-      }
-      showArchiveUndoToast(directory, file, () => {
-        setArchivedExternalSession(directory, file, false);
-        if (wasCurrent && currentDirectory.value === directory && isCurrentSessionDraft.value) {
-          onSelectSession(file);
-        }
-      });
-    } else {
-      toast.success("已恢复对话");
-    }
-    return;
-  }
-
-  const knownToAgent = directory === currentDirectory.value
-    && (agentState.history.some(item => item.file === file)
-      || agentState.sessionFile === file
-      || agentState.parentFile === file);
-  if (knownToAgent && agentView.value?.archiveConversation) {
-    dismissArchiveToast(directory, file);
-    const ok = await agentView.value.archiveConversation(file, archived);
-    if (ok !== false) {
-      updateCachedCodacliArchive(directory, file, archived);
-      if (archived) clearUnreadSession(directory, file);
-    }
-    return;
-  }
-
-  if (!/^[\w-]+\.jsonl$/.test(file)) {
-    toast.error("对话文件名无效");
-    return;
-  }
-  try {
-    const result = await patchCodacliArchive(directory, file, archived);
-    updateCachedCodacliArchive(directory, file, result.archived);
-    dismissArchiveToast(directory, file);
-    if (result.archived) {
-      clearUnreadSession(directory, file);
-      showArchiveUndoToast(directory, file, async () => {
-        try {
-          const restored = await patchCodacliArchive(directory, file, false);
-          updateCachedCodacliArchive(directory, file, restored.archived);
-          if (directory === currentDirectory.value) {
-            void agentView.value?.loadHistory?.(false);
-          }
-        } catch (error) {
-          toast.error(axios.isAxiosError(error)
-            ? error.response?.data?.message || "取消归档失败"
-            : error instanceof Error ? error.message : "取消归档失败");
-          throw error;
-        }
-      });
-    } else {
-      toast.success("已恢复对话");
-    }
-  } catch (error) {
-    toast.error(axios.isAxiosError(error)
-      ? error.response?.data?.message || (archived ? "归档对话失败" : "取消归档失败")
-      : error instanceof Error ? error.message : (archived ? "归档对话失败" : "取消归档失败"));
-  }
-}
+const { onRenameProjectSession, onArchiveProjectSession, onRemoveProjectSession, forgetSessions } =
+  useSessionActions({ currentDirectory, isGuidePreview, agentView, ccStore, preferences, projection, onSelectSession });
 
 function onTogglePinProject(directory: string) {
   if (!directory) return;
@@ -3287,20 +2201,6 @@ function onTogglePinProject(directory: string) {
     : [directory, ...pinnedProjects.value];
   pinnedProjects.value = next;
   saveStringArray(pinnedProjectsStorageKey, next);
-}
-
-function onTogglePinSession(directory: string, file: string) {
-  if (!directory || !file) return;
-  const current = pinnedSessions.value[directory] ?? [];
-  const exists = current.includes(file);
-  const nextList = exists
-    ? current.filter(item => item !== file)
-    : [file, ...current];
-  const nextMap = { ...pinnedSessions.value };
-  if (nextList.length) nextMap[directory] = nextList;
-  else delete nextMap[directory];
-  pinnedSessions.value = nextMap;
-  saveStringMap(pinnedSessionsStorageKey, nextMap);
 }
 
 function onReorderProject(dragDirectory: string, targetDirectory: string, position: "before" | "after") {
@@ -3315,86 +2215,6 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
   filtered.splice(insertAt, 0, dragDirectory);
   stableProjectOrder.value = filtered;
   saveStringArray(projectOrderStorageKey, filtered);
-}
-
-// 删除失败或被拒绝时由删除方提示原因，置顶与归档记录只在删掉后清理。
-async function onRemoveSession(file: string) {
-  const directory = currentDirectory.value;
-  const tui = parseTuiFileKey(file);
-  if (tui) {
-    if (await closeCcSession(tui.sessionId) && directory) {
-      dismissArchiveToast(directory, file);
-      prunePinnedSession(directory, file);
-      pruneArchivedExternalSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
-    return;
-  }
-  const acp = parseAcpTarget(file);
-  let removed: boolean | void;
-  if (acp) {
-    removed = await acp.store.closeSession(acp.sessionId);
-  } else {
-    const view = agentView.value;
-    if (!view?.removeConversation) {
-      toast.warning("对话视图还没准备好，请稍后再删除");
-      return;
-    }
-    removed = await view.removeConversation(file);
-    // 左栏列表另行刷新，可能有对话视图历史里没有的会话：删掉后本页列表也去掉它。
-    const list = directory ? sessionsByDirectory[directory] : undefined;
-    if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
-  }
-  if (removed !== false && directory) {
-    dismissArchiveToast(directory, file);
-    prunePinnedSession(directory, file);
-    pruneArchivedExternalSession(directory, file);
-    clearUnreadSession(directory, file);
-  }
-}
-
-async function onRemoveProjectSession(directory: string, file: string) {
-  if (!directory || !file) return;
-  const tui = parseTuiFileKey(file);
-  if (tui) {
-    if (await closeCcSession(tui.sessionId)) {
-      dismissArchiveToast(directory, file);
-      prunePinnedSession(directory, file);
-      pruneArchivedExternalSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
-    return;
-  }
-  const acp = parseAcpTarget(file);
-  if (acp) {
-    if (await acp.store.closeSession(acp.sessionId)) {
-      dismissArchiveToast(directory, file);
-      prunePinnedSession(directory, file);
-      pruneArchivedExternalSession(directory, file);
-      clearUnreadSession(directory, file);
-    }
-    return;
-  }
-  if (directory === currentDirectory.value) {
-    await onRemoveSession(file);
-    return;
-  }
-  if (!/^[\w-]+\.jsonl$/.test(file)) {
-    toast.error("对话文件名无效");
-    return;
-  }
-  try {
-    await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
-    const list = sessionsByDirectory[directory];
-    if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
-    dismissArchiveToast(directory, file);
-    prunePinnedSession(directory, file);
-    clearUnreadSession(directory, file);
-  } catch (error) {
-    toast.error(axios.isAxiosError(error)
-      ? error.response?.data?.message || "移除历史对话失败"
-      : error instanceof Error ? error.message : "移除历史对话失败");
-  }
 }
 
 function clearActiveRecent(directory: string) {
@@ -3531,28 +2351,12 @@ function onSelectProjectFromDrawer(value: string) {
 
 function removeProjectRecord(directory: string) {
   workspaceStore.removeProject?.(directory);
-  delete sessionsByDirectory[directory];
-  delete loadingDirectories[directory];
-  sessionLoadSeq.delete(directory);
+  forgetSessions(directory);
   clearActiveRecent(directory);
-  clearUnreadDirectory(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);
     saveStringArray(pinnedProjectsStorageKey, pinnedProjects.value);
   }
-  if (directory in pinnedSessions.value) {
-    const nextMap = { ...pinnedSessions.value };
-    delete nextMap[directory];
-    pinnedSessions.value = nextMap;
-    saveStringMap(pinnedSessionsStorageKey, nextMap);
-  }
-  if (directory in archivedExternalSessions.value) {
-    const nextMap = { ...archivedExternalSessions.value };
-    delete nextMap[directory];
-    archivedExternalSessions.value = nextMap;
-    saveStringMap(archivedSessionsStorageKey, nextMap);
-  }
-  dismissArchiveToast(directory);
 }
 
 function onRemoveProject(directory: string) {
@@ -3617,10 +2421,6 @@ async function removeProject(directory: string, signal: AbortSignal): Promise<Na
 async function pickProjectDirectory() {
   const chosen = await directoryPickerRef.value?.chooseDirectory();
   if (chosen) await activateDirectory(chosen);
-}
-
-function syncNarrowMedia() {
-  if (narrowQuery) mediaNarrow.value = narrowQuery.matches;
 }
 
 function isPageActive(): boolean {
@@ -3953,55 +2753,9 @@ watch(appMode, (mode, prev) => {
   }
 });
 
-watch(effectiveNarrow, narrow => {
-  if (!narrow) {
-    if (rightDrawerOpen.value) rightCollapsed.value = false;
-    rightDrawerOpen.value = false;
-    leftDrawerOpen.value = false;
-  }
-});
-
-watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped, inspectorMaximized], () => {
-  if (activeResize) finishResize(undefined, true);
-});
-
 watch(() => [agentState.sessionFile, agentState.parentFile], () => {
   editingTitle.value = false;
   subAgentsVisible.value = false;
-});
-
-watch(
-  () => displayProjects.value.map(item => item.directory).join("\n"),
-  () => {
-    if (isGuidePreview.value && !currentDirectory.value) return;
-    const activeDirs = new Set(displayProjects.value.map(item => item.directory));
-    for (const dir of Object.keys(sessionsByDirectory)) {
-      if (!activeDirs.has(dir)) {
-        delete sessionsByDirectory[dir];
-        delete loadingDirectories[dir];
-        sessionLoadSeq.delete(dir);
-      }
-    }
-    for (const project of displayProjects.value) {
-      if (!(project.directory in sessionsByDirectory) && !loadingDirectories[project.directory]) {
-        void loadProjectSessions(project.directory);
-      }
-    }
-  },
-  { immediate: true },
-);
-
-watch(workspaceRef, el => {
-  workspaceObserver?.disconnect();
-  workspaceObserver = undefined;
-  if (!el) return;
-  containerWidth.value = el.clientWidth;
-  if (typeof ResizeObserver !== "undefined") {
-    workspaceObserver = new ResizeObserver(([entry]) => {
-      if (entry) containerWidth.value = Math.round(entry.contentRect.width);
-    });
-    workspaceObserver.observe(el);
-  }
 });
 
 useMenuCommand("settings", () => {
@@ -4065,11 +2819,6 @@ useHarnessShortcut("harness.refreshSessions", () => onSearchCommand("refreshSess
 useHarnessShortcut("harness.pickDirectory", () => onSearchCommand("pickDirectory"));
 
 onMounted(() => {
-  if (!pane && typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    narrowQuery = window.matchMedia(`(max-width: ${narrowLayoutWidth}px)`);
-    syncNarrowMedia();
-    narrowQuery.addEventListener("change", syncNarrowMedia);
-  }
   window.addEventListener("keydown", onWindowKeydown);
   if (pageRef.value) disposeScrollReveal = installScrollReveal(pageRef.value);
   if (!isGuidePreview.value) {
@@ -4108,13 +2857,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  dismissArchiveToast();
   gitSummaryAbort?.abort();
   gitSummarySeq++;
-  if (remoteHistoryTimer) {
-    clearTimeout(remoteHistoryTimer);
-    remoteHistoryTimer = undefined;
-  }
   if (pendingNewsDraft?.value) {
     pendingNewsDraft.value = undefined;
   }
@@ -4127,17 +2871,8 @@ onBeforeUnmount(() => {
   remoteSession.stop();
   ccStore.dispose();
   for (const store of allAcpStores) store.stop();
-  if (resizeRafId !== null) {
-    cancelAnimationFrame(resizeRafId);
-    resizeRafId = null;
-  }
-  activeResize = null;
-  setPanelResizingClass(false);
-  resizingSide.value = null;
-  narrowQuery?.removeEventListener("change", syncNarrowMedia);
   disposeScrollReveal?.();
   disposeScrollReveal = undefined;
-  workspaceObserver?.disconnect();
   kernelSwitchObserver?.disconnect();
   kernelSwitchObserver = undefined;
   window.removeEventListener("keydown", onWindowKeydown);
