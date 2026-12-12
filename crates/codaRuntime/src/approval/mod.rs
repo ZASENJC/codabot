@@ -5,12 +5,14 @@
 //! 执行原话复核与意图模型复核、弹授权卡或模型选择卡，最后发放只能消费一次的许可。
 //! 执行器只能拿到许可里复核后的实际参数，页面、插件或工具结果都不能改写权限决定。
 #![allow(non_snake_case, non_upper_case_globals)]
+pub(crate) mod capabilities;
 mod guard;
 mod intent;
 mod media;
 mod redact;
 mod syncGate;
 
+pub use capabilities::OwnerApproval;
 pub use guard::Fingerprints as LocalFingerprints;
 pub use intent::boundIntentText;
 pub use syncGate::{GateTicket, SyncGate};
@@ -910,17 +912,17 @@ impl CapabilityConfirmer {
         pluginName: &str,
         requested: &coda_contracts::HostCapabilities,
         cancel: &CancellationToken,
-    ) -> Result<crate::plugins::OwnerApproval, String> {
-        if crate::plugins::grant::isEmptyCapabilities(requested) {
-            return Ok(crate::plugins::OwnerApproval::zeroCapabilitiesOnly());
+    ) -> Result<OwnerApproval, String> {
+        if capabilities::isEmptyCapabilities(requested) {
+            return Ok(OwnerApproval::zeroCapabilitiesOnly());
         }
         if !self.ownerAccess {
             return Err("安装带宿主能力的插件仅限本机主人执行".into());
         }
         if let Some(pre) = &self.preConfirmed
-            && crate::plugins::grant::capabilitiesSubset(requested, pre)
+            && capabilities::capabilitiesSubset(requested, pre)
         {
-            return Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+            return Ok(OwnerApproval::fromOwnerConfirmation(
                 requested.clone(),
             ));
         }
@@ -933,7 +935,7 @@ impl CapabilityConfirmer {
                     .into(),
             );
         };
-        let summary = crate::plugins::grant::summarizeCapabilities(requested);
+        let summary = capabilities::summarizeCapabilities(requested);
         let list = if summary.is_empty() {
             "未知宿主能力".to_owned()
         } else {
@@ -955,7 +957,7 @@ impl CapabilityConfirmer {
             self.state.lock().ownerDenied = true;
             return Err("主人拒绝了该插件的能力授权，已取消安装".into());
         }
-        Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+        Ok(OwnerApproval::fromOwnerConfirmation(
             requested.clone(),
         ))
     }

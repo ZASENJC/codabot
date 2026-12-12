@@ -8,6 +8,8 @@
 
 `policy/dto.rs` 定义 `BotToolPolicy` 和 `ToolGroup` 的序列化形状，`tools` 保留原导出、运行时来源核对、绑定过滤和分组展开。策略只提供候选范围。
 
+非空 `OwnerApproval` 只能由审批模块签发。`approval/capabilities.rs` 统一能力集合运算。`plugins/grant.rs` 继续核对制品摘要、版本与持久授权，零能力凭据不授予非空能力。
+
 ## 宿主生命周期
 
 请求来源、租约与语言服务类型由 [request.rs](./src/request.rs) 定义。回合、管理操作和群聊直接使用这些类型。`dispatch` 保留旧导出，并负责根据已认证入口构造上下文与翻译 HTTP 错误。后台请求仍是本机来源，且没有本机主人权限。
