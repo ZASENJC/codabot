@@ -16,8 +16,7 @@ pub(super) struct NativeGate {
 pub(super) struct Live {
     probe: discovery::Discovery,
     run: Mutex<Option<RunTools>>,
-    catalog: ToolCatalog,
-    executors: Executors,
+    registered: RegisteredTools,
     claims: Claims,
     file: Option<String>,
     cwd: PathBuf,
@@ -27,7 +26,6 @@ pub(super) struct Live {
     native: Option<NativeGate>,
     delegation: Option<Arc<Delegation>>,
     allowed: Option<Vec<String>>,
-    metadata: BTreeMap<String, Value>,
     checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     #[cfg_attr(not(feature = "science"), allow(dead_code))]
     checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
@@ -52,9 +50,7 @@ impl Live {
         let live = Arc::new(Self {
             probe,
             run: Mutex::new(selected.run),
-            catalog: tools.catalog,
-            executors: tools.executors,
-            metadata: tools.metadata,
+            registered: tools,
             claims: workspace.claims,
             cwd: workspace.cwd,
             home: workspace.home,
@@ -128,6 +124,7 @@ impl Live {
             )
         });
         for reg in &snapshot.tools {
+            let binding = self.registered.bindings.get(reg.name());
             let exec: Arc<dyn ApprovedExecutor> = if reg.source == Source::LoadTools {
                 Arc::new(GroupExecutor(Arc::downgrade(self)))
             } else if let Some((_, d)) = delegated.as_ref().filter(|(names, _)| {
@@ -136,17 +133,15 @@ impl Live {
             }) {
                 d.clone()
             } else {
-                self.executors
-                    .get(reg.name())
-                    .cloned()
-                    .context("该工具没有原生执行器")?
+                binding.context("该工具没有原生执行器")?.executor.clone()
             };
             let mut descriptor = serde_json::to_value(&reg.descriptor)?;
-            if let Some(raw) = self.metadata.get(reg.name()) {
-                for key in ["label", "executionMode"] {
-                    if let Some(v) = raw.get(key) {
-                        descriptor[key] = v.clone();
-                    }
+            if let Some(binding) = binding {
+                if let Some(label) = &binding.label {
+                    descriptor["label"] = label.clone();
+                }
+                if let Some(mode) = &binding.executionMode {
+                    descriptor["executionMode"] = mode.clone();
                 }
             }
             tools.insert(descriptor, exec)?;
@@ -206,7 +201,7 @@ impl Live {
         } else if let Source::Plugin(ref id) = source {
             let (_, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
             if matches!(
-                self.catalog.plugins.get(id),
+                self.registered.catalog.plugins.get(id),
                 Some(PluginState::Ready { builtin: true, .. })
             ) {
                 ensure!(builtin, "内置工具发行身份已变更");
@@ -238,7 +233,7 @@ impl Live {
             );
         }
         if let Some(check) = &self.checkWorkbench
-            && !self.executors.contains_key(name)
+            && !self.registered.bindings.contains_key(name)
         {
             if name == "openInHarness" {
                 ensure!(check()? == Workbench::Enabled, "工作台已关闭或尚未下载");
@@ -288,7 +283,7 @@ impl Live {
         let before = run.current()?.revision;
         run.setTools(
             &self.probe.target,
-            &self.catalog,
+            &self.registered.catalog,
             ToolChange::Expand(names),
             &self.policy,
             Cancellation::new(),
@@ -369,11 +364,13 @@ impl ApprovalHost for Live {
             params: json!({}),
         };
         approval.review(&call, cancel).await?;
-        let executor = self
-            .executors
+        let binding = self
+            .registered
+            .bindings
             .get("listMediaModels")
             .context("缺少媒体目录原生执行器")?;
-        let result = executor
+        let result = binding
+            .executor
             .execute(approval.take(&call)?, cancel.clone(), Arc::new(|_| {}))
             .await?;
         ensure!(result.is_error != Some(true), "媒体模型目录读取失败");

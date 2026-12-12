@@ -21,8 +21,8 @@ use crate::{
     profile::{Profile, ScienceState, Workbench},
     registry::tools::{ResolveDirectory, registrationFromRaw},
     tools::{
-        Bindings, PluginState, RunTarget, RunTools, SingleReference, Source, ToolCatalog,
-        ToolChange, ToolSnapshot,
+        Bindings, PluginState, RunTarget, RunTools, SingleReference, Source, ToolChange,
+        ToolSnapshot,
     },
 };
 use active::Live;
@@ -41,7 +41,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
 };
-type Executors = BTreeMap<String, Arc<dyn ApprovedExecutor>>;
 type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
 pub(super) struct CatalogInput {
     /// 权限连接器（IM 主人回合与例行任务运行），其余回合为 None。

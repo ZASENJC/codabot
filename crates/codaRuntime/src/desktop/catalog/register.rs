@@ -1,5 +1,5 @@
 //! 有序工具清单与同名执行器、展示信息。插件描述由发现阶段给出，额外工具在登记时追加。
-use super::{CatalogInput, Executors, Workspace};
+use super::{CatalogInput, Workspace};
 use crate::{
     driver::{ApprovedExecutor, FileExecutor, MemoryExecutor, ShellExecutor},
     files::{FileGrant, ImageOptions, WorkspaceFiles, WorkspaceMode},
@@ -11,24 +11,48 @@ use crate::{
     shell::{self, ShellMode},
     tools::{Source, ToolCatalog},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use coda_kernel::embedded::CancellationToken;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::Arc,
+};
+
+/// 展开工具时从当前声明生成描述，只保留声明之外的两个展示字段。
+pub(super) struct BoundTool {
+    pub executor: Arc<dyn ApprovedExecutor>,
+    pub label: Option<Value>,
+    pub executionMode: Option<Value>,
+}
+
+impl BoundTool {
+    pub fn displayFrom(&mut self, mut descriptor: Value) {
+        self.label = descriptor.get_mut("label").map(Value::take);
+        self.executionMode = descriptor.get_mut("executionMode").map(Value::take);
+    }
+}
 
 pub(super) struct RegisteredTools {
     pub(super) catalog: ToolCatalog,
-    pub(super) executors: Executors,
-    pub(super) metadata: BTreeMap<String, Value>,
+    pub(super) bindings: BTreeMap<String, BoundTool>,
 }
 
 impl RegisteredTools {
-    fn bind(&mut self, name: &str, executor: Arc<dyn ApprovedExecutor>) -> Result<()> {
-        ensure!(
-            self.executors.insert(name.to_owned(), executor).is_none(),
-            "重复的原生工具"
-        );
-        Ok(())
+    /// 重名时原条目保持不变，由调用方给出对应来源的冲突信息。
+    pub(super) fn bind(
+        &mut self,
+        name: &str,
+        executor: Arc<dyn ApprovedExecutor>,
+    ) -> Option<&mut BoundTool> {
+        let Entry::Vacant(slot) = self.bindings.entry(name.to_owned()) else {
+            return None;
+        };
+        Some(slot.insert(BoundTool {
+            executor,
+            label: None,
+            executionMode: None,
+        }))
     }
 
     pub(super) fn host(
@@ -47,8 +71,9 @@ impl RegisteredTools {
     ) -> Result<()> {
         for raw in descriptors {
             let reg = registrationFromRaw(source.clone(), &raw)?;
-            self.bind(reg.name(), executor.clone())?;
-            self.metadata.insert(reg.name().into(), raw);
+            self.bind(reg.name(), executor.clone())
+                .context("重复的原生工具")?
+                .displayFrom(raw);
             self.catalog.tools.push(reg);
         }
         Ok(())
@@ -63,8 +88,7 @@ impl RegisteredTools {
     ) -> Result<Self> {
         let mut tools = Self {
             catalog: discovered.catalog,
-            executors: Executors::new(),
-            metadata: BTreeMap::new(),
+            bindings: BTreeMap::new(),
         };
         tools.bindPlugins(input, ws, &discovered.builtin, &discovered.native)?;
         if !discovered.nativeWorkspace && !input.profile.chatOnly() {
@@ -177,18 +201,11 @@ impl RegisteredTools {
                     workspaceAccess: builtinWorkspaceAccess.clone(),
                 });
             for spec in &builtinPlugin.tools {
-                let toolName = spec.descriptor.name.to_string();
-                self.bind(&toolName, executor.clone())?;
-                let mut meta = serde_json::Map::new();
-                if let Some(ref label) = spec.label {
-                    meta.insert("label".into(), json!(label));
-                }
-                if let Some(ref mode) = spec.executionMode {
-                    meta.insert("executionMode".into(), json!(mode));
-                }
-                if !meta.is_empty() {
-                    self.metadata.insert(toolName, Value::Object(meta));
-                }
+                let binding = self
+                    .bind(spec.descriptor.name.as_str(), executor.clone())
+                    .context("重复的原生工具")?;
+                binding.label = spec.label.clone().map(Value::String);
+                binding.executionMode = spec.executionMode.clone().map(Value::String);
             }
         }
         for plugin in native {
@@ -204,7 +221,8 @@ impl RegisteredTools {
                 workspaceAccess,
             );
             for tool in &plugin.tools {
-                self.bind(tool.name.as_str(), executor.clone())?;
+                self.bind(tool.name.as_str(), executor.clone())
+                    .context("重复的原生工具")?;
             }
         }
 
@@ -305,14 +323,9 @@ impl RegisteredTools {
                     codaEnabled: tool.codaEnabled,
                 };
                 let reg = registrationFromRaw(source, &tool.descriptor)?;
-                self.metadata
-                    .insert(reg.name().into(), json!({"label":tool.label}));
-                ensure!(
-                    self.executors
-                        .insert(reg.name().into(), tool.executor)
-                        .is_none(),
-                    "外部 MCP 工具名称冲突"
-                );
+                self.bind(reg.name(), tool.executor)
+                    .context("外部 MCP 工具名称冲突")?
+                    .label = Some(json!(tool.label));
                 self.catalog.tools.push(reg);
             }
         }

@@ -45,11 +45,9 @@ impl RegisteredTools {
                         .any(|r| r.name() == name && r.source == Source::Client),
                     "未授权的页面工具"
                 );
-                self.metadata.insert(name.clone(), raw);
-                ensure!(
-                    self.executors.insert(name, executor).is_none(),
-                    "页面工具冲突"
-                );
+                self.bind(&name, executor)
+                    .context("页面工具冲突")?
+                    .displayFrom(raw);
             }
             (None, fixedSnapshot(tools), selection.asker)
         } else if input.isMember() {

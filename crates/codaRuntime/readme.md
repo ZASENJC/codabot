@@ -86,6 +86,8 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 [回合目录](./src/desktop/catalog.rs) 依次核对文件授权、发现插件、登记工具、选择可见集合，再交给 [Live](./src/desktop/catalog/active.rs) 激活。插件、记忆和回合工具在 [register.rs](./src/desktop/catalog/register.rs) 登记，页面、应用操作及协作工具由 [host.rs](./src/desktop/catalog/host.rs) 绑定。[selection.rs](./src/desktop/catalog/selection.rs) 区分临时会话、团队白名单和普通回合可展开工具。
 
+`RegisteredTools` 用有序清单保留声明顺序，按工具名将执行器、标签与执行模式绑定为一条记录。重名时拒绝新绑定。动态展开只从当前声明和已绑定的展示字段生成描述，仍须核对版本、插件代次及当前权限。
+
 [文件策略](./src/files/mod.rs) 在执行前通过 `FilePolicyProvider` 取得当前快照，文件执行器通过 `asPolicy()` 借用路径、打开文档和内置技能集合。普通回合和对外 MCP 共用 [catalog::filePolicy](./src/desktop/catalog.rs) 从审查结果取得这些集合，仍按各自入口实时检查工作区模式。旧的 `driver::DriverFilePolicy` 导出指向同一类型。
 
 安装器、保护路径、节点、扩展及团队管理共用 `packages/bot/data/builtinNames.json` 保留名。动态发行目录仍由各入口合并。外部源码与系统保留 ID 冲突时拒绝覆盖，已有文件和配置不做自动迁移。内置工具恢复继续按当前构建已注册的 ID 处理。
