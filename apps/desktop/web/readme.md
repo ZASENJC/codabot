@@ -21,7 +21,7 @@
 
 ## 模块边界
 
-桌面 Bot 单聊的[内核选择器](./src/components/bot/kernelPicker.vue)经共用对话输入栏发送明确选择，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。
+桌面 Bot 单聊的[内核选择器](./src/components/bot/kernelPicker.vue)经共用对话输入栏发送明确选择，见[单聊本地内核](../../../docs/botLocalKernelsDesign.md)。不依赖 Harness 前端。图片、音频和文件复用消息输入栏和 Bot 上传流程，见[附件输入](../../../docs/botLocalKernelsDesign.md#附件输入)。
 
 [内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 

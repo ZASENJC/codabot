@@ -24,13 +24,26 @@
 
 ## 实现入口与限制
 
-- [选择和持久化](../apps/desktop/web/src/components/bot/kernelPicker.vue)经原有设置接口保存。发送时只附 `localKernel`（`codex`、`codexCoda` 或 `agy`），未指定时保持内置内核。CLI 需预装并登录，外部回合支持文字，附件、提及、插话、自动续跑与复杂表单仍交给 Coda。
+- [选择和持久化](../apps/desktop/web/src/components/bot/kernelPicker.vue)经原有设置接口保存。发送时只附 `localKernel`（`codex`、`codexCoda` 或 `agy`），未指定时保持内置内核。CLI 需预装并登录，外部回合支持文字、图片、音频和文件，可只发附件。提及、视频、插话、自动续跑与复杂表单仍交给 Coda。
 - [宿主](../crates/codaRuntime/src/desktop/execution/localKernel.rs)按回合创建中枢，结束即停服。可恢复的线程按 Bot、目录、内核、完全访问状态、记忆可用性及桥接模型隔离。[交接](../crates/codaRuntime/src/desktop/execution/localKernel/handoff.rs)按文本估算预算，超长对话的按需摘要最多取近期约 32 KB，回忆工具可翻查更早记录。当前选择的 Coda 模型可用且符合来源限制时才用于摘要。
 - [只读工具](../crates/codaRuntime/src/desktop/recall.rs)提供 `readConversation` 和 `recallMemory`。前者支持关键词与倒序分页。仅在可绑定提取模型并满足原旁路条件时登记提取，有原生工具活动的回合按污点跳过。
 - 完全访问的原生 CLI 可以在自身权限范围内直接读取本机文件。回忆工具的来源限制只约束宿主主动提供的内容，不能替代操作系统沙盒。
 
+## 附件输入
+
+[输入栏](../apps/desktop/web/src/components/agent/conversation/messageInput.vue)沿用 Bot 的选择、粘贴、拖入和上传流程。由[宿主](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs)在本机授权后、交接摘要及消息落盘前，从 `assets/chat` 下读取本条记录引用的上传文件。旧版文字授权在首次发送附件时补充确认，拒绝仍保留文字许可。每条至多 20 个，原始文件合计至多 20 MiB。文件按内核能力投影，不能从 HTTP 提交 Rust 内部资源变体或任意绝对路径。
+
+| 输入 | Codex 原生 | Codex 使用 Coda 模型 | Antigravity |
+| --- | --- | --- | --- |
+| 图片 | 视觉模型的图片块 | 模型目录支持视觉时经模型桥发送 | ACP 声明支持图片时发送图片块 |
+| 音频 | 所选模型明确声明音频输入时直接发送，单个 12 MiB | 暂不支持 | ACP 声明支持音频时直接发送，单个 16 MiB |
+| 文本、代码、文档 | 文本直接解码，文档由本机引擎抽取正文后随文件名发送 | 同原生 Codex | 支持嵌入时使用 ACP 资源块，文档传原始字节，其他情况下发送正文 |
+
+单图上限 16 MiB，普通文件上限 10 MiB，解码或抽取后每份正文上限 512 KiB。音频不做语音转写，无法读取时给出错误。已上传的文件在草稿恢复时复用。原始附件按 Bot 引用保留在本机，使用 `codaUserMessage` 回放和重发。自动交接和查原话仅带名称，不再次发送历史附件字节。对方 CLI 的原生历史可能保存文件内容。
+
 ## 验收
 
+- 检查纯附件、多图混合文字、音频原始输入、PDF 和 Office 文档、超限或不支持时保留草稿、历史重开及重发。确认外部绑定工作区下的附件不需要复制进用户工程。
 - 两个 Bot 交替选择内核，重新打开，核对选择、目录和会话不串用。切换不发送时确认无生成。
 - Coda → Codex → agy → Coda，核对新消息只出现一次、最近约束和历史原话可找回。覆盖长历史、摘要失败、离线模型、重发、线程丢失和中断恢复。
 - 检查原生和模型桥隔离、完全访问开关变化、原生授权拒绝、停止、CLI 缺失和登录过期。检查记忆关闭、越权检索、过期令牌及群聊隔离。

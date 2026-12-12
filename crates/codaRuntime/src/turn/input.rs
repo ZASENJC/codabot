@@ -144,8 +144,9 @@ impl TurnInput {
         }
         if let Some(kernel) = input.localKernel.as_deref()
             && (!matches!(kernel, "codex" | "codexCoda" | "agy") || input.stop || input.append
-                || input.goal.is_some() || input.hasReferences() || trimmedPrompt.is_empty()) {
-            return Err(TurnError::bad("外部内核只支持单聊文字回合"));
+                || input.goal.is_some() || input.mentions.as_ref().is_some_and(|m| !m.is_empty())
+                || (trimmedPrompt.is_empty() && !input.hasReferences())) {
+            return Err(TurnError::bad("外部内核仅支持单聊文字和附件，不支持提及或目标"));
         }
         if !input.stop && input.modelId.is_none() && !matches!(input.localKernel.as_deref(),Some("codex" | "agy")) {
             return Err(TurnError::bad("请先选择模型"));

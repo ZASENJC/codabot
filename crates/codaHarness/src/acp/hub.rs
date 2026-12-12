@@ -477,6 +477,10 @@ pub struct AcpHub {
 }
 
 impl AcpHub {
+    pub fn botInputCapabilities(&self) -> AcpPromptCapabilities {
+        self.meta.lock().promptCapabilities.clone()
+    }
+
     /// 单聊独占的进程使用宿主本轮权限，不持久化，也不读取 Harness 权限预设。
     pub fn forBot(root: PathBuf, version: &str, full: bool) -> Arc<Self> {
         let hub = Self::new(root, version, Arc::new(super::agy::AgyVendor));

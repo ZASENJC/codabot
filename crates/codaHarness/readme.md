@@ -6,7 +6,7 @@ Codex 工具调用沿用 ACP 轨迹分类，合并同一调用的开始和结束
 
 ## 公开模块与职责
 
-[桌面 Bot 单聊](../../docs/botLocalKernelsDesign.md)也使用本 crate 的 ACP 与 Codex 中枢。宿主按回合独立装配，工程页面不持有 Bot 授权。
+[桌面 Bot 单聊](../../docs/botLocalKernelsDesign.md)也使用本 crate 的 ACP 与 Codex 中枢。宿主按回合独立装配，工程页面不持有 Bot 授权。单聊文件通过宿主内部资源变体交给协议适配器，能力见[输入矩阵](../../docs/botLocalKernelsDesign.md#附件输入)。
 
 - `src/lib.rs`：
   - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 7 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。

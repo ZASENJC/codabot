@@ -81,6 +81,17 @@ pub(super) fn buildPromptBlocks(
                     mimeType: Some(mime.to_owned()),
                 });
             }
+            AcpPromptAttachment::Resource { name, uri, mimeType, body } => {
+                let mut resource = json!({"uri":uri,"mimeType":mimeType});
+                match body {
+                    super::api::ResourceBody::Text(text) => resource["text"] = json!(text),
+                    super::api::ResourceBody::Blob(data) => resource["blob"] = json!(data),
+                }
+                blocks.push(json!({"type":"resource","resource":resource}));
+                display.push(AcpMessageAttachment {
+                    kind: "file".into(), name: name.clone(), path: None, mimeType: Some(mimeType.clone()),
+                });
+            }
             AcpPromptAttachment::File { path } => {
                 let rel = path.trim();
                 if rel.is_empty() {

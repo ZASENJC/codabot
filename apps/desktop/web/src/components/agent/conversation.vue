@@ -104,7 +104,7 @@
         :contextWindow="contextWindow"
         :placeholder="placeholder"
         :inputHistory="inputHistory"
-        :nativeModel="kernel === 'codex' || kernel === 'agy'"
+        :localKernel="externalKernel"
         :showGoalToggle="showGoalToggle && !externalKernel"
         :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined"
         @modelPicked="saveModel"
@@ -883,7 +883,20 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   }
   const localKernel = externalKernel.value;
   if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
-  if (localKernel && (attachments.length || mentions.length)) return toast.warning("本地外部内核暂只支持文字，请移除附件和提及或切回 Coda");
+  if (localKernel && mentions.length) return toast.warning("外部内核不支持提及，请改用附件或切回 Coda");
+  if (localKernel && attachments.length) {
+    let total = 0;
+    for (const item of attachments) {
+      const audio = item.mimeType.startsWith("audio/");
+      if (item.mimeType.startsWith("video/")) return toast.warning("外部内核不支持视频附件，请切回 Coda");
+      if (audio && localKernel === "codexCoda") return toast.warning("Codex 的 Coda 模型通道不支持音频，请换用支持音频的原生模型");
+      const limit = audio ? (localKernel === "agy" ? 16 : 12) : item.mimeType.startsWith("image/") ? 16 : 10;
+      const size = item.file?.size ?? 0;
+      if (size > limit * 1024 * 1024) return toast.warning(`${item.name} 超过 ${limit} MiB 上限`);
+      total += size;
+    }
+    if (total > 20 * 1024 * 1024) return toast.warning("外部内核每条消息的附件合计不能超过 20 MiB");
+  }
   const model = selectedModelChoice.value;
   if (!directory) return toast.warning("请先打开项目");
   if (!model && (!localKernel || localKernel === "codexCoda")) return toast.warning("请先选择模型");
@@ -1127,7 +1140,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     const restoreUnsentDraft = async () => {
       if (!savedDraft || !userMessage || input.value !== instance || editingId.value !== undefined || instance.hasUserDraft()) return false;
       messages.value = messages.value.filter(item => item !== userMessage);
-      await instance.restoreDraft(savedDraft, { focus: props.active });
+      // 上传成功的项已有工作区路径，未完成的项仍保留 File。重发只需上传后者。
+      const restoredDraft = localKernel ? { ...savedDraft, attachments: attachments.map(item => ({ ...item })) } : savedDraft;
+      await instance.restoreDraft(restoredDraft, { focus: props.active });
       return true;
     };
     if (requestController.signal.aborted) {
@@ -1158,7 +1173,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       if (!accepted && !forwarded) {
         messages.value = messages.value.filter(item => item !== reply);
       }
-      const restored = needsRecovery && !accepted && !forwarded && await restoreUnsentDraft();
+      const restored = (needsRecovery || (localKernel && attachments.length > 0)) && !accepted && !forwarded && await restoreUnsentDraft();
       if (directResendSource && source) source.error = message;
       else if (userMessage && !restored) userMessage.error = message;
       toast.error(message);

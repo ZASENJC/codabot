@@ -1,4 +1,5 @@
 //! 桌面主人单聊的外部内核入口。沿用 Turns 占用和 History 锁，外部线程从不接收页面指定的目录或线程号。
+mod attachments;
 mod handoff;
 mod native;
 use super::super::recall::{Injector, Recall};
@@ -129,7 +130,11 @@ impl LocalTurn<'_> {
             _ => bail!("未知本地内核"),
         };
         let file = format!("{}.json", self.kernel);
-        if root.read(&file, 64).is_ok_and(|v| v == b"true") {
+        // 老版 true 只涵盖文字。首次传附件时补充授权，拒绝仍保留原有文字许可。
+        let withAttachments = br#"{"version":2,"attachments":true}"#;
+        if root.read(&file, 64).is_ok_and(|v| {
+            v == withAttachments || (v == b"true" && !self.request.input.hasReferences())
+        }) {
             return Ok(());
         }
         let channel = channel.context("请在本机对话页确认授权")?;
@@ -143,7 +148,7 @@ impl LocalTurn<'_> {
         };
         let question = json!({
             "title":format!("允许「{name}」使用{channelName}？"),
-            "question":format!("「{name}」将通过{channelName}对话。必要的单聊记录（含之前的离线对话）、角色信息和按需检索的跨会话记忆可能交给模型服务，CLI 也可能保留历史。{mode}原生工具由 CLI 控制，继承完全访问时可直接读写文件和执行命令，不经 Coda 逐项审查。是否允许此 Bot 使用该通道？"),
+            "question":format!("「{name}」将通过{channelName}对话。本次及后续发送的附件、必要的单聊记录（含之前的离线对话）、角色信息和按需检索的跨会话记忆可能交给模型服务，CLI 也可能保留历史。{mode}原生工具由 CLI 控制，继承完全访问时可直接读写文件和执行命令，不经 Coda 逐项审查。是否允许此 Bot 使用该通道？"),
             "options":["允许","拒绝"],"permission":true,
         });
         let (answer, _) = channel
@@ -158,7 +163,7 @@ impl LocalTurn<'_> {
             approved && !self.signals.cancelled.is_cancelled(),
             "未授权本地内核，消息没有发送"
         );
-        root.write(&file, b"true", coda_core::storage::WriteMode::Atomic, None)?;
+        root.write(&file, withAttachments, coda_core::storage::WriteMode::Atomic, None)?;
         Ok(())
     }
 

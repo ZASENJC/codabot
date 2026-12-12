@@ -36,7 +36,14 @@ fn visible(work: &WorkHistory, leaf: Option<&str>, file: &str) -> Result<Vec<Val
         {
             continue;
         }
-        if let Some(text) = m["content"].as_str().filter(|s| !s.is_empty()) {
+        let text = attachments::withNames(
+            m["content"].as_str().unwrap_or_default(),
+            m["attachments"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        );
+        if !text.is_empty() {
             lines.push(json!({"id":m["entryId"],"role":m["role"],"text":text}));
         }
     }

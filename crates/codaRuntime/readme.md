@@ -60,7 +60,7 @@
 
 ## 对话、身份与权限
 
-[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[回忆授权](./src/desktop/recall.rs)单独注册到 MCP，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
+[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[单聊附件](./src/desktop/execution/localKernel/attachments.rs)按上传目录和模型能力读取。[回忆授权](./src/desktop/recall.rs)单独注册到 MCP，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
 
 ### Bot 登记与资料
 

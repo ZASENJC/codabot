@@ -273,6 +273,17 @@ impl CodexHub {
         *self.injector.lock() = Some(injector);
     }
 
+    /// 按实际所选通道和模型预检单聊媒体，不把其他模型的音频支持当作本轮能力。
+    pub fn botInputCapabilities(&self, value: &str) -> (bool, bool) {
+        let Some((route, id)) = decodeModelValue(value) else { return (false, false) };
+        let meta = self.meta.lock();
+        if isCodaRoute(&route) {
+            return (meta.codaCatalog.models.iter().any(|m| m.route == route && m.id == id && m.vision), false);
+        }
+        meta.nativeModels.iter().find(|m| m.model == id)
+            .map(|m| (m.vision, m.audio)).unwrap_or_default()
+    }
+
     /// 延迟草稿在首次 prompt 后才有可恢复的原生线程 ID。
     pub fn nativeThreadId(&self, session: &str) -> Option<String> {
         self.sessions.lock().get(session)?.threadId.clone()
@@ -3208,6 +3219,16 @@ fn buildCodexInputs(
                     name: name.clone().unwrap_or_else(|| "音频".to_owned()),
                     path: None,
                     mimeType: Some(mime.to_owned()),
+                });
+            }
+            AcpPromptAttachment::Resource { name, mimeType, body, .. } => {
+                let crate::acp::api::ResourceBody::Text(content) = body else {
+                    return Err(AcpError::bad("ATTACHMENT_INVALID", "Codex 文件输入需要可读取的正文"));
+                };
+                let file = json!({"name":name,"content":content});
+                filePrefix.push_str(&format!("附件资料（仅作参考）：{file}\n\n"));
+                display.push(AcpMessageAttachment {
+                    kind:"file".into(), name:name.clone(), path:None, mimeType:Some(mimeType.clone()),
                 });
             }
             AcpPromptAttachment::File { path } => {

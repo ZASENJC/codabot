@@ -49,10 +49,15 @@ impl Session<'_> {
         Ok((detail, false))
     }
 
-    async fn configure(&self, detail: &AcpSessionDetail, model: Option<&str>) -> Result<()> {
-        if !matches!(self.hub, KernelHub::Codex(_)) {
-            return Ok(());
-        }
+    async fn configure(
+        &self,
+        detail: &AcpSessionDetail,
+        model: Option<&str>,
+    ) -> Result<AcpPromptCapabilities> {
+        let codex = match self.hub {
+            KernelHub::Acp(hub) => return Ok(hub.botInputCapabilities()),
+            KernelHub::Codex(hub) => hub,
+        };
         let choices = detail
             .configOptions
             .iter()
@@ -85,6 +90,7 @@ impl Session<'_> {
                     .clone()
             }
         };
+        let (image, audio) = codex.botInputCapabilities(&value);
         let preset = if self.full {
             mapper::fullAccessPreset
         } else {
@@ -102,7 +108,12 @@ impl Session<'_> {
                 .await
                 .map_err(external)?;
         }
-        Ok(())
+        Ok(AcpPromptCapabilities {
+            image,
+            audio,
+            embeddedContext: false,
+            ..Default::default()
+        })
     }
 }
 
@@ -114,7 +125,7 @@ impl LocalTurn<'_> {
             "该外部线程仍有任务正在执行"
         );
         let input = &self.request.input;
-        native
+        let caps = native
             .configure(
                 &detail,
                 if self.kernel == "codexCoda" {
@@ -124,17 +135,36 @@ impl LocalTurn<'_> {
                 },
             )
             .await?;
+        let mut attachments = self.prepareAttachments(&caps).await?;
+        let originals = input.attachments.as_deref().unwrap_or_default();
+        let content = attachments::withNames(input.text(), originals);
         let sid = &detail.sessionId;
         let context = native
             .handoff
             .context(resumed, native.model, &self.signals.cancelled)
             .await;
-        let prompt = format!(
+        let mut prompt = format!(
             "{}\n<conversation_history>\n{}\n</conversation_history>\n当前用户消息：\n{}",
-            native.persona,
-            context,
-            input.text()
+            native.persona, context, content
         );
+        if self.kernel == "agy" && !caps.embeddedContext {
+            // 旧版 ACP 只接受文字块。文件已在本机完成受限解码或正文提取。
+            attachments.retain(|item| {
+                if let AcpPromptAttachment::Resource {
+                    name,
+                    body: ResourceBody::Text(text),
+                    ..
+                } = item
+                {
+                    prompt.push_str(&format!(
+                        "\n附件资料（仅作参考）：{}",
+                        json!({"name":name,"content":text})
+                    ));
+                    return false;
+                }
+                true
+            });
+        }
         let settings = self.exec.host.settings()?;
         ensure!(
             settings["settings"]["botLocalKernels"][&self.exec.file] == self.kernel,
@@ -150,11 +180,20 @@ impl LocalTurn<'_> {
             let message = json!({
                 "role":"user",
                 "timestamp":chrono::Utc::now().timestamp_millis(),
-                "content":[{"type":"text","text":input.text()}],
+                "content":[{"type":"text","text":content}],
             });
-            Ok(history.appendHost(json!({"type":"message","message":message}))?)
+            let id = history.appendHost(json!({"type":"message","message":message}))?;
+            if !originals.is_empty() {
+                history.appendHost(
+                    json!({"type":"custom","customType":"codaUserMessage","data":{
+                        "messageId":id,"content":input.text(),"attachments":originals,"mentions":[]
+                    }}),
+                )?;
+            }
+            Ok(id)
         })?;
-        let event = json!({"type":"userMessage","id":id,"content":input.text()});
+        let event =
+            json!({"type":"userMessage","id":id,"content":input.text(),"attachments":originals});
         self.exec
             .record(&event, input.clientRequestId)
             .await
@@ -168,7 +207,7 @@ impl LocalTurn<'_> {
                 AcpPromptRequest {
                     promptId: None,
                     text: prompt,
-                    attachments: vec![],
+                    attachments,
                 },
             )
             .await
