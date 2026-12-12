@@ -9,6 +9,7 @@ pub struct TurnInput {
     pub prompt: Option<String>,
     pub directory: Option<String>,
     pub sessionFile: Option<String>,
+    pub localKernel: Option<String>,
     pub modelId: Option<String>,
     pub thinkingLevel: Option<String>,
     pub contextWindow: Option<u32>,
@@ -46,8 +47,11 @@ impl TurnInput {
         let invalid = || TurnError::bad("参数错误");
         let fields = value.as_object_mut().ok_or_else(invalid)?;
         // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
+        if fields.contains_key("localKernel") && (entry != Entry::Bot || !cfg!(feature = "harness")) {
+            return Err(TurnError::forbidden("此入口不支持本地内核"));
+        }
         let allowed = match entry {
-            Entry::Bot => &["clientRequestId", "append", "stop", "goal"][..],
+            Entry::Bot => &["clientRequestId", "append", "stop", "goal", "localKernel"][..],
             Entry::Work => &["directory", "canvas", "harness", "linkMessageId", "goal", "stop"][..],
         };
         fields.retain(|name, _| {
@@ -138,7 +142,12 @@ impl TurnInput {
                 }
             }
         }
-        if !input.stop && input.modelId.is_none() {
+        if let Some(kernel) = input.localKernel.as_deref()
+            && (!matches!(kernel, "codex" | "codexCoda" | "agy") || input.stop || input.append
+                || input.goal.is_some() || input.hasReferences() || trimmedPrompt.is_empty()) {
+            return Err(TurnError::bad("外部内核只支持单聊文字回合"));
+        }
+        if !input.stop && input.modelId.is_none() && !matches!(input.localKernel.as_deref(),Some("codex" | "agy")) {
             return Err(TurnError::bad("请先选择模型"));
         }
         input.prompt = Some(trimmedPrompt);

@@ -8,7 +8,7 @@ pub(super) struct SidecarPrepare<'a> {
     pub profile: &'a crate::profile::Profile,
     pub req: Option<&'a TurnRequest>,
     pub isChildTurn: bool,
-    pub emitter: &'a OutputHost,
+    pub extraction: Option<(Arc<crate::memory::MemoryStore>, crate::memory::MemoryContext, Arc<crate::model::BoundModel>)>,
     pub prevLeaf: Option<&'a str>,
 }
 
@@ -42,8 +42,7 @@ impl SidecarTurnPlan {
             return None;
         }
         let (store, memCtx, boundModel) = input
-            .emitter
-            .extractionTuple()
+            .extraction
             .filter(|(_, memCtx, _)| crate::memory::sidecar::isEligibleContext(memCtx))?;
 
         let prevLeaf = input.prevLeaf.map(str::to_owned);
@@ -88,11 +87,11 @@ impl SidecarTurnPlan {
     pub(super) fn finish(
         self,
         workspace: &Path,
-        finished: &Result<History>,
+        finished: Option<&History>,
         succeeded: bool,
         approvalTainted: bool,
     ) {
-        if let Ok(finHistory) = finished {
+        if let Some(finHistory) = finished {
             let endLeaf = finHistory.leaf().map(str::to_owned);
             let tainted =
                 approvalTainted || turnBranchTainted(finHistory, self.prevLeaf.as_deref());

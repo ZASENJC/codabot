@@ -267,6 +267,17 @@ impl MemoryContext {
         self
     }
 
+    /// 仅主人单聊的宿主入口调用。群成员使用同一 agent 作用域，不能据作用域反推来源。
+    pub(crate) fn markSoloSource(&mut self) {
+        if let Some(file) = &self.source {
+            self.source = Some(format!("solo:{file}"));
+        }
+    }
+
+    pub(super) fn sessionSource(&self) -> Option<&str> {
+        self.source.as_deref().map(|s| s.strip_prefix("solo:").unwrap_or(s))
+    }
+
     pub(super) fn readable(&self, scope: Option<MemoryScope>) -> Vec<String> {
         if self.isolated {
             // 垂直隔离库（论文工作区、QQ 会话）只有一个作用域，与工具参数无关。

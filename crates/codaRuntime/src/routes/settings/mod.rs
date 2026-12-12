@@ -190,6 +190,7 @@ async fn saveSettings(
     guard::appRequest(caller)?;
     let incoming = validate::validateSettingsSave(input, &caller.language, locale)?.clone();
     let source = caller.source.clone();
+    let canPickKernel = guard::strictLocalWith(caller, "仅限桌面本机切换内核").is_ok() && !caller.agentOperation;
     let store = control.settings.clone();
     let memory = control.memory.clone();
 
@@ -236,6 +237,9 @@ async fn saveSettings(
                     restored
                 }
             };
+            if next.get("botLocalKernels") != currentStored.get("botLocalKernels") && !canPickKernel {
+                return Err(StoreError::forbidden("仅限桌面本机切换内核"));
+            }
             restricted::sanitizePersistedBotLastModel(&mut next, &currentStored);
             store::stripLegacyKeys(&mut next);
             restricted::cleanNodeMenu(&mut next, store.dataDir())?;

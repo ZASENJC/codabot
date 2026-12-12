@@ -385,6 +385,15 @@ impl History {
 
     /// 仅用户行被接收后保留新叶。早退时在旧叶追加模型行，使重新打开仍指向原分支。
     pub fn finishResend(&mut self, accepted: bool, provider: &str, modelId: &str) -> Result<()> {
+        self.completeResend(accepted, json!({"type":"model_change","provider":provider,"modelId":modelId}))
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn finishLocalResend(&mut self, accepted: bool) -> Result<()> {
+        self.completeResend(accepted, json!({"type":"custom","customType":"codaResendRollback"}))
+    }
+
+    fn completeResend(&mut self, accepted: bool, rollback: Value) -> Result<()> {
         self.writable()?;
         let (old, marker) = self
             .resend
@@ -395,10 +404,7 @@ impl History {
                 .as_ref()
                 .is_some_and(|m| Some(m.anchorId()) == self.leaf())
         {
-            let mut row = self.hostEntry(
-                json!({"type":"model_change","provider":provider,"modelId":modelId}),
-                Some(old),
-            )?;
+            let mut row = self.hostEntry(rollback, Some(old))?;
             let mut line = row.to_string();
             if let Some(marker) = marker {
                 row["id"] = json!(marker.anchorId());

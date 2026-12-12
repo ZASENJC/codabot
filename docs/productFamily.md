@@ -103,6 +103,8 @@ flowchart TB
 
 ### 4.1 Coda Bot
 
+桌面本机主人可在单聊输入栏选择 Codex 或 Antigravity。页面和聊天记录归 Bot，Rust 适配与 Harness 共用，独立授权，不依赖其前端包。[单聊立项与验收](./botLocalKernelsDesign.md)
+
 - **现状**：
   - Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）、Science（`/science`）与 News（`/news`）通过左侧垂直居中竖向一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
   - 首次启动直接落在 Coda，本机设备另有一次性的设置引导（`components/setupGuide/`，介绍各入口并记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
@@ -158,7 +160,7 @@ flowchart TB
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
   - 三种形态：Coda Bot 模块（已完成）、独立 App Coda Harness（共用构建档与 `coda-harness` 底座已就绪，产品本身待单独立项，7.6）、终端 CLI（codacli 终端程序，7.5）。
   - 远程 VPS 侧边栏与本地工作树镜像（待实机验收，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 与 7.11）：侧边栏提供纯 Rust SSH 真实 TUI（运行远端 Claude Code / Codex，文件与截图可直接拖入；人机同控：真人直接操作，或经授权交给本地 Harness 接管并随时立即收回，只经远端 CLI 的原生交互 TUI 操控，不做无头委派）、零驱动工作树镜像同步（不做 OS 级挂盘）以及严格单向隔离边界（禁止远端触碰本机环境，同步内容在本机执行前经主人确认）。
-  - 外部 ACP 内核接入（`agy` 的 macOS / Windows 专项待实机复验，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：仅限桌面端 Harness 会话面板，顶栏切换 `codacli`、官方 `agy acp`（按工程目录隔离 `ConnPool`）、本机 `dsh` 或远程 Claude Code，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），使用内核原生工具，经 ACP `mcpServers` 注入远程工具包（`A-D11`）、协作空间工具包（`workspaceToolkit`）与受控浏览器工具包（`browserToolkit`），左栏多内核会话合流显示。
+  - 外部 ACP 内核接入（`agy` 的 macOS / Windows 专项待实机复验，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：工程入口仅限桌面端 Harness 会话面板，顶栏切换 `codacli`、官方 `agy acp`（按工程目录隔离 `ConnPool`）、本机 `dsh` 或远程 Claude Code，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），使用内核原生工具，经 ACP `mcpServers` 注入远程工具包（`A-D11`）、协作空间工具包（`workspaceToolkit`）与受控浏览器工具包（`browserToolkit`），左栏多内核会话合流显示。
   - 本机 DeepSeek Harness 内核（DS1–DS3 已合入，DS4 三端实机与真实账号模型验收待做，详见 [`harnessDshDesign.md`](./harnessDshDesign.md) 与 7.14）：只启动用户自行安装、未修改且在支持版本表内的 `dsh --profile acp`；`dsh` 用自己的原生工具与权限预设，Coda 只读它的会话日志用于展示历史；经内嵌的「Coda 模型路由」插件与宿主本机模型桥使用 Coda 账号模型与自定义模型，凭据与协议转换只在 Rust。
   - 不进线上 Web（D7）。
 
@@ -316,7 +318,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.12 A0：Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项摘要
 
-唯一以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准。要点（`A-D1`～`A-D13`、`C-1`～`C-6`）：仅限桌面端 Harness 会话面板；只调用本机未修改的官方 `agy acp` 与公开参数白名单，如实申报 `clientInfo`，凭据零接触，不做模型代理；后端在 `crates/codaHarness/src/acp/`（仅 `harness` feature），子进程由 `coda_core::supervisor` 托管，单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`；单会话固定绑定单内核，顶栏切换条即时切核，左栏多内核会话合流；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`。
+唯一以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准。要点（`A-D1`～`A-D13`、`C-1`～`C-6`）：工程入口仅限桌面端 Harness 会话面板；只调用本机未修改的官方 `agy acp` 与公开参数白名单，如实申报 `clientInfo`，凭据零接触，不做模型代理；后端在 `crates/codaHarness/src/acp/`（仅 `harness` feature），子进程由 `coda_core::supervisor` 托管，单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`；单会话固定绑定单内核，顶栏切换条即时切核，左栏多内核会话合流；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`。
 
 ### 7.13 N0：Coda News 立项摘要
 

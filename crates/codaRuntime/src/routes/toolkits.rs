@@ -113,6 +113,10 @@ impl Toolkits {
 
     pub(super) fn register(&self, access: &Access) {
         #[cfg(feature = "harness")]
+        if let Some(host) = self.host.upgrade() {
+            access.addGrantAuthority(crate::desktop::recall::prefix, host.recall.clone());
+        }
+        #[cfg(feature = "harness")]
         access.addGrantAuthority(crate::harnessAccess::tokenPrefix, self.harness().clone());
         #[cfg(all(
             feature = "harness",

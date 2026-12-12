@@ -15,7 +15,7 @@
 
 - **一份实现，多处对接**：内置工具、自定义插件与业务模块对外提供的能力，一律以统一工具声明（`name`、`description`、JSON Schema 参数、取消感知执行器；内置工具在 `crates/codaRuntime` 原生实现，自定义 v2 插件经 `ToolPluginV2.createTools` 声明），每项能力只有一份实现。
   Coda、内置 Agent（Work / Harness / Science）与对外 MCP 都由宿主从同一份工具注册（`crates/codaRuntime/src/registry/tools.rs` 与 `ToolCatalog`）对接，不另写 MCP 专用或 Coda 专用实现，也不在 Skill 或提示词里复制工具逻辑。
-  新增或改动的能力必须同时能在 Coda 对话中调用、经对外 MCP 暴露，否则视为未完成。例外两类：① Harness 远程 VPS 工具组 `harnessRemote`（远端终端操控、文件、端口、Git 审阅与镜像同步，见 [`docs/harnessRemoteDesign.md`](../harnessRemoteDesign.md) 与 [`docs/harnessRemoteToolkitDesign.md`](../harnessRemoteToolkitDesign.md)）：全局 MCP 令牌的会话看不到这些工具；对外只经作用域授权开放——agy 会话由 Coda 随会话自动授权（ACP `mcpServers` 注入），其他 MCP 客户端由主人在 Harness 远程面板「⋯ → 外部 Agent 授权」按客户端签发 `coda_hrt_` 令牌（限定工具子集、主机范围与本机工程目录，可吊销）。
+  新增或改动的能力必须同时能在 Coda 对话中调用、经对外 MCP 暴露，否则视为未完成。另按[单聊本地内核](./bot.md#单聊本地内核)隔离内部回忆接口与主人专属切换操作。其余例外两类：① Harness 远程 VPS 工具组 `harnessRemote`（远端终端操控、文件、端口、Git 审阅与镜像同步，见 [`docs/harnessRemoteDesign.md`](../harnessRemoteDesign.md) 与 [`docs/harnessRemoteToolkitDesign.md`](../harnessRemoteToolkitDesign.md)）：全局 MCP 令牌的会话看不到这些工具；对外只经作用域授权开放——agy 会话由 Coda 随会话自动授权（ACP `mcpServers` 注入），其他 MCP 客户端由主人在 Harness 远程面板「⋯ → 外部 Agent 授权」按客户端签发 `coda_hrt_` 令牌（限定工具子集、主机范围与本机工程目录，可吊销）。
   外部来源需要主人授权的调用只在 Coda Harness 页面弹卡，外部客户端自己的确认不算数；接管随 MCP / ACP 会话结束交还；发往远端的文字做密钥特征扫描、本机路径限授权目录。主机与凭据编辑、信任指纹、批准信任门待审、tmux 与远端助手同意、结束远端会话、删除绑定、OSC 52、清理痕迹只给真人，不做成工具。
   ② **会话内控制与编排原语**：由宿主注入、离开当前对话回合即无语义的工具（如 `todoPlan`、`subAgent` / `report`、`updateGoal`、权限连接器的会话内授予 `permissionConnector`，以及 Harness 会话后台服务的 `bashOutput` / `bashStop`）只在 Coda 对话与内置 Agent 回合内开放，不经对外 MCP 暴露，但仍须在 `reviewToolCall()` 登记风险类别。
   纯人机或系统设施（远程桌面、设备接力、账号与设置管理等）不是模型工具，不适用本节；若后续把这类设施做成 Agent 可调用工具（如远程桌面 RD5），须像 `harnessRemote` 一样在本节单独登记例外。

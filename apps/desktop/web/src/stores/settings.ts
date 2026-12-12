@@ -687,7 +687,9 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
     }
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
     const { data } = await axios.put<{ code: number; data: { nodeMenu?: StoredNodeMenuItem[] | null } | null }>(
-      "/api/settings/save", { settings: { ...settings.value, ...patch } }, { headers: { "x-coda-workspace": "1" } },
+      "/api/settings/save", { settings: { ...settings.value, ...patch } }, {
+        headers: { "x-coda-workspace": "1", ...(patch?.botLocalKernels ? { "x-coda-desktop": "1" } : {}) },
+      },
     );
     if (data.code !== 200) throw new Error("保存设置失败");
     if (patch) {

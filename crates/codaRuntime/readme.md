@@ -60,6 +60,8 @@
 
 ## 对话、身份与权限
 
+[单聊外部内核](./src/desktop/execution/localKernel.rs)在现有回合内接入本机 Codex 和 agy。[回忆授权](./src/desktop/recall.rs)单独注册到 MCP，生命周期和交接约束见[立项设计](../../docs/botLocalKernelsDesign.md)。
+
 ### Bot 登记与资料
 
 `bot/registry.rs` 是 `bots.json` 的单一写者。头像、角色卡与工作区文件解析由 `bot/` 下的共享实现负责，管理路由和协作工具共用相同的校验及大小限制。`routes::bot::registry` 继续导出登记类型。

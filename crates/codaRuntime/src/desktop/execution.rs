@@ -1,5 +1,7 @@
 #[cfg(feature = "harness")]
 mod link;
+#[cfg(feature = "harness")]
+mod localKernel;
 mod goal;
 mod output;
 mod preparation;
@@ -662,7 +664,7 @@ impl Execution {
         if let Some(plan) = turn.sidecar {
             plan.finish(
                 &self.workspace,
-                &finished,
+                finished.as_ref().ok(),
                 result.is_ok(),
                 approval.isTainted(),
             );
@@ -725,6 +727,7 @@ impl TurnExecution for Execution {
             } else {
                 return Err(TurnError::ended());
             }
+            *self.recorded.lock() = Some(id);
         }
         Ok(())
     }
@@ -795,6 +798,10 @@ impl TurnExecution for Execution {
             && bg.wasAccepted(&history.work().map_err(turnError)?)
         {
             return Ok(());
+        }
+        #[cfg(feature = "harness")]
+        if let Some(kernel) = request.input.localKernel.as_deref() {
+            return self.runLocalKernel(kernel, history, request, signals, output).await;
         }
         // 全新会话建档后立即告诉页面档名（之后 drive 里还会再发一次，页面按档名幂等处理）：
         // 绑定模型等步骤失败时页面已记住这个会话，重发沿用它，不会每失败一次就在会话列表里多留一个空会话。

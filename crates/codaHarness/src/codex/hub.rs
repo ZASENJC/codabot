@@ -273,6 +273,11 @@ impl CodexHub {
         *self.injector.lock() = Some(injector);
     }
 
+    /// 延迟草稿在首次 prompt 后才有可恢复的原生线程 ID。
+    pub fn nativeThreadId(&self, session: &str) -> Option<String> {
+        self.sessions.lock().get(session)?.threadId.clone()
+    }
+
     pub fn setModelHost(&self, host: Arc<dyn CodexModelHost>) {
         *self.modelHost.lock() = Some(host);
     }

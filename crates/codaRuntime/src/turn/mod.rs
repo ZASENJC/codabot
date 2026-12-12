@@ -563,6 +563,9 @@ impl Turns {
             Ok(input) => input,
             Err(err) => return context.error(err),
         };
+        if input.localKernel.is_some() && (!context.localDesktopPage || !context.localOwner || context.source != RequestSource::Local) {
+            return context.error(TurnError::forbidden("仅限本机桌面主人单聊"));
+        }
         let paired = matches!(context.source, RequestSource::Paired(_));
         if paired && input.goal.is_some() {
             return context.error(TurnError::forbidden("共享连接不支持会话目标"));
@@ -805,6 +808,7 @@ impl Turns {
                 Slot::Existing(_) if request.background.is_some() || execution.relayedMessage() => {
                     Err(crate::steering::relayBusy())
                 }
+                Slot::Existing(_) if request.input.localKernel.is_some() => Err(TurnError::busy("请等待当前回复完成后再切换内核")),
                 Slot::Existing(_) if request.input.linkMessageId.is_some() => Err(Self::linkBusy()),
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
                 Slot::New(lease) => {

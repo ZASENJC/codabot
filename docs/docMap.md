@@ -30,6 +30,7 @@
 | 原生工具、MCP | 白皮书 §3.2、4–6 章、[Runtime](../crates/codaRuntime/readme.md)、[原生工具与构建](./nativeToolsAndRustBuildDesign.md)、[宿主](../crates/codaHost/readme.md)与[接口](../packages/host/readme.md) |
 | 插件 | 白皮书第 4–6 章、对应脚手架或规范（[工具](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[扩展](../packages/extScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[技能](../packages/skills/readme.md)） |
 | 对话、权限 | [Bot](./botMode.md)、[审查链路](./corePluginBotArchitecture.md)、[上下文](./memoryAndContext.md)、[分层记忆](./tieredMemoryDesign.md)（已合入） |
+| Bot 单聊本地内核 | [立项与验收](./botLocalKernelsDesign.md)（实机待验）、[Bot 规则](./rules/bot.md#单聊本地内核)、[外部内核](./rules/harness.md) |
 | Bot 专项 | Bot、Runtime 及[Bot 包](../packages/bot/readme.md)，[群聊](./botGroupChatDesign.md)待验、[分叉](./subagentForkDesign.md) F1 与[目标](./sessionGoalDesign.md) G1–2 默认开放、[IM 与 QQ](./imConnectorDesign.md)待验 |
 | 浏览器 | [受控浏览器](./browserUseDesign.md)（上传下载推迟）、Harness 远程 §8.2、§9 和 Runtime |
 | Work | [后端](../crates/codaWork/readme.md)、[协作空间](./workWorkspaceDesign.md)、[工具包](./workWorkspaceToolkitDesign.md)（已合入待验）、[MCP 指南](./workspaceMcpGuide.md) |

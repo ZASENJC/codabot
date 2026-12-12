@@ -239,7 +239,7 @@ impl MemoryStore {
                 let (items, retrieval, degraded) = self
                     .searchHybridItems(
                         &context.readable(args.scope),
-                        context.source.as_deref(),
+                        context.sessionSource(),
                         args.query.as_deref().unwrap_or_default(),
                         options,
                         embedder,
@@ -489,7 +489,7 @@ impl MemoryStore {
                     return Ok(json!({ "updated": context.show(&row), "promoted": true }));
                 }
                 let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
-                ephemeral::updateContent(ephDb, id, newContent)?;
+                ephemeral::updateContent(ephDb, id, newContent, context.source.as_deref())?;
                 if let Some(updated) = ephemeral::getById(ephDb, id, retentionDays)? {
                     return Ok(json!({ "updated": context.showEphemeral(&updated) }));
                 }

@@ -190,7 +190,7 @@ impl BotSession<'_> {
         let memory = profile
             .botMemoryAccess(policy, Cancellation::new())?
             .map(|access| {
-                botMemoryContext(
+                let mut context = botMemoryContext(
                     &host.bots,
                     BotMemoryBinding {
                         botFile: file,
@@ -202,7 +202,11 @@ impl BotSession<'_> {
                         allowPinned: profile.ownerMemory(),
                     },
                     access,
-                )
+                );
+                if !isGroup && bg.is_none() && profile.ownerContext() {
+                    context.markSoloSource();
+                }
+                context
             });
         let pinned = if profile.ownerMemory() {
             if !isGroup {

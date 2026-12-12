@@ -265,7 +265,7 @@ impl DriveOptions<'_> {
 }
 
 impl Execution {
-    fn turnResources(
+    pub(super) fn turnResources(
         &self,
         ctx: &RequestContext,
         request: Option<&TurnRequest>,
@@ -552,7 +552,7 @@ impl Execution {
             profile: &resource.profile,
             req: opts.request,
             isChildTurn: child.is_some() || isChild,
-            emitter: &emitter,
+            extraction: emitter.extractionTuple(),
             prevLeaf: prevLeaf.as_deref(),
         });
         let config = DriverConfig {

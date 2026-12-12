@@ -104,12 +104,15 @@
         :contextWindow="contextWindow"
         :placeholder="placeholder"
         :inputHistory="inputHistory"
-        :showGoalToggle="showGoalToggle"
+        :nativeModel="kernel === 'codex' || kernel === 'agy'"
+        :showGoalToggle="showGoalToggle && !externalKernel"
         :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined"
         @modelPicked="saveModel"
         @submit="submitMessage"
         @stop="stopMessage('user')"
-        @openKeyboard="!editingId && list?.scrollToBottom()" />
+        @openKeyboard="!editingId && list?.scrollToBottom()">
+        <kernelPicker v-if="kernelKey" v-model:saving="switchingKernel" :model="kernel" :file="kernelKey" :disabled="locked || remoteRunning || busy || goalMode || hasActiveGoal || modelSaving" />
+      </messageInput>
     </div>
     <goalStartDialog
       v-model="goalConfirmVisible"
@@ -121,6 +124,8 @@
 </template>
 
 <script setup lang="ts">
+import { settings } from "@/stores/settings";
+import kernelPicker from "@/components/bot/kernelPicker.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { locale, translate } from "@coda/i18n/vue";
@@ -165,6 +170,14 @@ const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; sett
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
+const kernelKey = computed(() => scope.kind === "bot" && props.sessionFile && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
+  ? props.sessionFile : "");
+const switchingKernel = ref(false);
+const kernel = computed<"codacli" | "codex" | "codexCoda" | "agy">(() => {
+  const id = (settings.value.botLocalKernels as Record<string, unknown> | undefined)?.[kernelKey.value];
+  return kernelKey.value && (id === "codex" || id === "codexCoda" || id === "agy") ? id : "codacli";
+});
+const externalKernel = computed(() => kernelKey.value && kernel.value !== "codacli" ? kernel.value : undefined);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
@@ -511,9 +524,9 @@ const {
   onSettled: () => emit("settled"),
 });
 
-const sendBlocked = computed(() => recoveryBlocked.value || !!writingGoal.value);
+const sendBlocked = computed(() => switchingKernel.value || recoveryBlocked.value || !!writingGoal.value);
 const locked = computed(() => interactionLocked.value || sendBlocked.value);
-const appendable = computed(() => scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
+const appendable = computed(() => !externalKernel.value && scope.kind === "bot" && (busy.value || remoteRunning.value) && !asking.value && !props.disabled && !sendBlocked.value);
 
 defineExpose({
   receiveEvent,
@@ -577,7 +590,7 @@ async function sendPrompt(prompt: string) {
 function submitMessage() {
   if (modelSaving.value || sendBlocked.value) return;
   if (runLocalCommand()) return;
-  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendMessage();
+  if (busy.value || (scope.kind === "bot" && remoteRunning.value)) return appendable.value ? appendMessage() : undefined;
   if (editingId.value) return sendMessage(messages.value.find(item => item.id === editingId.value));
   if (sessionGoalEligible.value && goalMode.value) {
     openGoalStartConfirm();
@@ -868,9 +881,12 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     toast.warning(`会话目标描述需在 ${minGoalObjectiveChars}–${maxGoalObjectiveChars} 字之间`);
     return;
   }
+  const localKernel = externalKernel.value;
+  if (localKernel && (goalRequest || resend || remoteRunning.value)) return toast.warning("请等当前回合结束或切回 Coda");
+  if (localKernel && (attachments.length || mentions.length)) return toast.warning("本地外部内核暂只支持文字，请移除附件和提及或切回 Coda");
   const model = selectedModelChoice.value;
   if (!directory) return toast.warning("请先打开项目");
-  if (!model) return toast.warning("请先选择模型");
+  if (!model && (!localKernel || localKernel === "codexCoda")) return toast.warning("请先选择模型");
 
   const savedDraft = !source && !resend && hasUserBubble ? instance.snapshotDraft() : undefined;
   const requestController = new AbortController();
@@ -895,6 +911,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
     source.error = undefined;
     if (ownsStream) messages.value.push(reply);
   }
+  // 外部内核首次授权在接收原话前发卡，重发也要给授权卡留出可见的回复气泡。
+  if (localKernel && source && ownsStream && !messages.value.includes(reply)) messages.value.push(reply);
   const clientRequestId = crypto.randomUUID();
   let posted = false;
   let accepted = false;
@@ -922,14 +940,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       method: "POST",
       headers: {
         "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId(),
-        ...(scope.surface === "harness" && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
+        ...(localKernel || scope.surface === "harness" && isTauriShell && isDesktop && !isMobile && !isRemoteConnection
           && !goalRequest && !source && !resend ? { "x-coda-desktop": "1" } : {}),
       },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
           ? {
-            clientRequestId,
+            clientRequestId, localKernel,
             ...(goalRequest ? { goal: goalRequest } : {}),
           }
           : {
@@ -940,7 +958,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
             ...(scope.surface === "harness" && userMessage?.link?.messageId ? { linkMessageId: userMessage?.link?.messageId } : {}),
             ...(goalRequest ? { goal: goalRequest } : {}),
           }),
-        modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
+        modelId: model?.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
       }),
