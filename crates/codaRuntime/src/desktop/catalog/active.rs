@@ -99,7 +99,6 @@ impl Live {
                 .ok();
         }
         Ok(OpenedCatalog {
-            descriptors: tools.descriptors(),
             tools,
             approval,
             live,

@@ -142,7 +142,7 @@ impl Driver {
     ) -> Result<Self> {
         ensure!(!cancel.is_cancelled(), KernelError("ABORTED"));
         ensure!(
-            model.description().toolCalls || tools.descriptors().is_empty(),
+            model.description().toolCalls || tools.isEmpty(),
             "MODEL_TOOLS_UNSUPPORTED"
         );
         let cancel = cancel.child_token();

@@ -876,7 +876,7 @@ impl Execution {
                 resource.pinned,
                 resource.qqSection,
                 &policy,
-                !catalog.descriptors.is_empty(),
+                !catalog.tools.isEmpty(),
             )
             .await?;
         let branch = run.branch(leafBeforePrompt.as_deref())?;
@@ -988,7 +988,7 @@ impl Execution {
         )?;
         ensure!(!signals.cancelled.is_cancelled(), KernelError("ABORTED"));
         ensure!(
-            model.description().toolCalls || catalog.tools.descriptors().is_empty(),
+            model.description().toolCalls || catalog.tools.isEmpty(),
             "MODEL_TOOLS_UNSUPPORTED"
         );
         let history = slot.take(!opts.manageRegistration)?;

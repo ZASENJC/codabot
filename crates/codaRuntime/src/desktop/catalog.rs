@@ -122,7 +122,6 @@ impl DesktopHost {
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
     pub approval: Arc<TurnApproval>,
-    pub descriptors: Vec<Value>,
     live: Arc<Live>,
     goal: Option<Arc<crate::goal::ActiveGoalRound>>,
 }

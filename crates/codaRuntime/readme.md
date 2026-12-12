@@ -36,6 +36,8 @@
 
 ### 页面控制与 MCP
 
+[驱动工具](./src/driver/tools.rs) 持有描述、校验器和执行器。普通回合直接判断工具集合是否为空，临时会话借用描述核对选项，驱动刷新时才复制完整清单。
+
 `pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
 
 `DesktopHost::mcpSource` 返回同一宿主的来源与页面控制。`registry/discovery.rs` 统一读取内置和 v2 插件状态，[清单与单次审批](./src/registry/mcpSource.rs) 按筛选后声明的插件 ID 查找实现。每个插件只保留一份绑定，目录与执行共用筛选出的注册项。列举时构造全部参数结构，调用时只构造并校验命中的一项。[目标解析](./src/registry/mcpTarget.rs) 按本次请求核对页面、目录、画布和租约。回合按插件名排列，对外清单保留独立管理工具优先及编译期注册顺序。

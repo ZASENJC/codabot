@@ -245,7 +245,15 @@ impl TemporaryDriver for DesktopHost {
         let opened = catalog::single(input, &s.references, clients, Some(page), &cancel)
             .await
             .map_err(public)?;
-        let descriptors:Vec<Value>=opened.descriptors.iter().map(|d|json!({"name":d["name"],"description":d["description"],"parameters":d["parameters"]})).collect();
+        let descriptors = opened
+            .tools
+            .iterDescriptors()
+            .map(|d| json!({
+                "name": d["name"],
+                "description": d["description"],
+                "parameters": d["parameters"]
+            }))
+            .collect();
         if serde_json::to_value(expected).map_err(|e| public(e.into()))?
             != Value::Array(descriptors)
         {
