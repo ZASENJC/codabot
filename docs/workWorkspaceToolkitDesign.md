@@ -127,7 +127,7 @@
 
 ## 4. 外部授权收件箱（`WT-D5`）
 
-- **后端**：`crates/codaRuntime/src/workspaceToolkit/inbox.rs::WorkspaceApprovals`，挂在 `WorkspaceHub` 上；同时最多 20 张待批（`TOO_MANY_APPROVALS` / 429），参数预览截断到 16 KiB；询问方被取消或授权被吊销时撤卡并广播 `approvalResolved`。
+- **后端**由 `WorkspaceHub` 持有一份 [WorkspaceApprovals](../crates/codaRuntime/src/workspaceCollab/inbox.rs)。工具包调用方、外部 MCP 与桌面订阅共用这份收件箱。同时最多 20 张待批（`TOO_MANY_APPROVALS` / 429），参数预览截断到 16 KiB。询问方被取消或授权被吊销时撤卡并广播 `approvalResolved`。
 - **主人在线**：以事件流订阅者计数判定；没有订阅时外部询问立即失败 `OWNER_UNAVAILABLE`（409），不挂起。
 - **路由**：`GET /api/workspace/toolkit/events`（SSE：首帧 `snapshot`，随后 `approval` / `approvalResolved`，20 秒心跳）、`/api/workspace/toolkit/approvals/list`、`/api/workspace/toolkit/approvals/answer`（选项必须是卡片列出的），全部 `isLocalClientOnly`。
 - **前端**：`apps/desktop/web/src/components/builtinTools/workspace/workspaceApprovalStack.vue` 挂在桌面 `App.vue` 根部并 `Teleport` 到 `body`，在本机桌面（`hostCapabilities.workspaceApprovals`）且已下载 Work 时订阅；无论当前在 Coda、Work、Harness 还是 Science 页面，卡片都在右下角弹出；断线按 2→30 秒退避重连，以快照为准。

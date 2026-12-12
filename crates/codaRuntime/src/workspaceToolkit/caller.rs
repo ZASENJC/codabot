@@ -3,8 +3,9 @@
 //! ACP 注入）的授权卡走 Coda 桌面的协作空间外部授权收件箱，外部客户端自己的确认一律不算。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::{grants::Grant, inbox::{WorkspaceApprovalAsk, WorkspaceApprovals}};
+use super::grants::Grant;
 use crate::approval::Asker;
+use crate::workspaceCollab::{WorkspaceApprovalAsk, WorkspaceApprovals};
 use async_trait::async_trait;
 use coda_work::{
     WorkError, WorkResult, WorkspaceCallerBridge, WorkspaceLocalFile, WorkspaceOwnerCard, ownerCardAllow, ownerCardDeny,

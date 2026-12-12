@@ -12,7 +12,7 @@ use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, hostFailure,
 };
 use crate::{
-    driver::toolResult,
+    driver::{UpdateSink, toolResult},
     profile::Workbench,
     approval::Asker,
     workspaceCollab::{HostCfDeployCardBridge, HostWorkspaceOpener},
@@ -28,6 +28,15 @@ use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 pub struct WorkspaceBuiltinToolPlugin;
+
+fn cfProgressSink(update: &UpdateSink) -> Arc<dyn Fn(Value) + Send + Sync> {
+    let update = update.clone();
+    Arc::new(move |payload| {
+        if let Ok(partial) = toolResult(toolPayload(payload)) {
+            update(partial);
+        }
+    })
+}
 
 fn workspaceToolLabel(name: &str) -> &'static str {
     match name {
@@ -253,7 +262,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 })),
                 cfCardBridge: Some(Arc::new(HostCfDeployCardBridge {
                     cfCards: hub.cfCards().clone(),
-                    update: ctx.update.cloned(),
+                    update: ctx.update.map(cfProgressSink),
                 })),
                 caller: Some(Arc::new(caller)),
             };
