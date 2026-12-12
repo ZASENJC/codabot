@@ -1,6 +1,6 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 规划中 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-12 · 首批实现待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
 **建议保留现有单进程宿主和产品拆分，先把对象由谁释放、一次操作由谁提交、工具能力由谁授予这三件事固定下来。** 第一批只处理宿主回收和工程切换。两者都能在用户行为上验收，也能给后续迁移建立清晰边界。
 
@@ -10,6 +10,20 @@
 | 何时拆 crate | 先在 `codaRuntime` 内划清依赖。独立编译确有收益再搬出 | 候选模块不引用上层对象，已有两个独立使用者或明确构建收益 |
 | 保留哪些设计 | 产品 feature、前端宿主注入、内嵌 codacli、C1–C4、项目租约和单一写队列 | 独立产品可编译，旧会话、插件、工程能直接使用 |
 | 暂缓什么 | 大规模目录搬迁、通用事件总线、统一服务容器、整仓异步框架改造 | 每次变更能说清删掉了哪个反向依赖或哪个重复写入点 |
+
+### 当前进度
+
+[草稿 PR #110](https://github.com/ZASENJC/codabot/pull/110) 跟踪本分支，尚未合入 dev。以下记录区分已改动的代码和仍需验证的产品行为。
+
+| 项目 | 分支上的实现 | 仍需验收 |
+|---|---|---|
+| A1 | [6f2e7bd0](https://github.com/ZASENJC/codabot/commit/6f2e7bd0e5e6251a169b31af426900c8851c6f64) 将端口与切换回调改成实例级弱引用 | 两端重启、真实工具包端口与切换电脑 |
+| A2 | [012704c3](https://github.com/ZASENJC/codabot/commit/012704c374991ea078c04458af57b10d0440dc14) 调用时短暂取得路由与准入守卫。无控制面构造与已停服明确区分 | 停服时的在途工具和待审工作区。后续再缩小调用接口 |
+| A3 | [b2a4b00f](https://github.com/ZASENJC/codabot/commit/b2a4b00f818cecc56c88fa71ffd5b784dcf7aaaa) 分派器持有惰性群聊注册表，排空后释放，退出时永久关闭旧日志写者 | 群聊在途写入、强制超时、更新换包和 Android 重启 |
+| B1 | [导航修正](https://github.com/ZASENJC/codabot/commit/80ebbc7ed7b636d8a5930ff3e058e97bdce90066) 与 [逻辑提取](https://github.com/ZASENJC/codabot/commit/5c8e9ff0acd2367eac181a724b2ef209b47fc63e) 分开提交。函数级重放中，第二次选择返回忙碌，第一项目标只选中一次 | 分屏、真实外部内核、未保存编辑和跨窗口导航 |
+| D1 | 提前抽出 [请求类型](../crates/codaRuntime/src/request.rs)，消除群聊注册表迁入分派器后产生的直接双向引用，保留旧导出 | 本机、配对、接力与后台调用的设备矩阵 |
+
+下一批优先 B2 会话投影与 B3 供应商日志解析。A4、K1–K4、D2–D7 尚未实施。与双读分支合流时需把 `localDesktopPage` 放在请求类型中，普通构造和后台请求保持 false，仅在已验证的桌面入口按原条件赋值。此标志不赋予权限。
 
 ## 1　先固定实施基线
 
@@ -83,7 +97,7 @@ flowchart TD
 
 ### A2　解除应用操作路由的反向所有权
 
-当前路径为 [DesktopHost → OperationRouter](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/desktop/mod.rs#L62) → [ControlRoutes → Control](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/mod.rs#L1202) → [DesktopHost](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/mod.rs#L279)。类型擦除减少编译器展开，强引用仍然存在。
+改造前的路径为 [DesktopHost → OperationRouter](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/desktop/mod.rs#L62) → [ControlRoutes → Control](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/mod.rs#L1202) → [DesktopHost](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/routes/mod.rs#L279)。类型擦除减少编译器展开，强引用仍然存在。
 
 | 位置 | 改法 | 不能丢的语义 |
 |---|---|---|
@@ -100,7 +114,7 @@ flowchart TD
 - 把惰性 Hub 放到 `NativeDispatch`。宿主用已有弱 dispatch 访问。房间可继续持有宿主副本，副本不再持有 Hub。迁完检查所有直接访问 `self.groupRooms.get()` 的地方。
 - 分开「只看已存在」与「需要时打开」。列表、运行查询、通知和 shutdown 只看已存在。发送、调度及打开事件流按原规则创建。宿主已关闭时对写操作返回停服错误。
 - [getOrOpen](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/groupRoom/mod.rs#L1185) 在读取名单前和拿锁插入前都检查关闭状态。关闭与插入共享同一个短临界区。对首次创建也要保证停服后不会晚发布 Hub。
-- 复用 [Shutdown](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/turn/shutdown.rs#L16) 将关准入与等待排空分开。先拒绝新任务，锁内冻结并取走房间，锁外取消、等待和关闭写者，再等待存量守卫退出，最后结算历史修复和临时会话。不持房间表锁等待 I/O。
+- 复用 [Shutdown](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/turn/shutdown.rs#L16) 将关准入与等待排空分开。先拒绝新任务，锁内克隆房间快照，锁外取消、等待和关闭写者。保留房间表供在途历史操作检查冲突，存量守卫退出后释放注册表，再结算历史修复和临时会话。不持房间表锁等待 I/O。
 - [房间 stop](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/crates/codaRuntime/src/groupRoom/mod.rs#L1033) 有等待上限。超时必须阻止旧任务继续提交，保留失败状态，不能将超时当作已回收。操作冲突仍返回原有 409，不能同时启动两个写者。
 
 **平台差异**　保留[桌面逆序关闭](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/child.rs#L117)，其中一个步骤失败仍清理剩余服务。普通退出与更新换包使用各自原有排空规则。Android 覆盖[启动被取消、stopHost、同进程重启](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/apps/desktop/shell/src/mobile.rs#L247)。iOS 瘦客户端不创建本机运行时。三个强环是已核对的持有路径，尚无真实设备内存增长曲线，也未断言它们是进程残留的根因。
@@ -133,7 +147,7 @@ flowchart TD
 **建议采用最先接受的请求优先。** 已经弹出未保存确认或正在打开工程时，同一目标合并到原请求，不同目标返回忙碌并在入口给出反馈。拒绝的点击不排队、不预取、不清掉已接受的动作。这是拟定的交互选择，区别于最后点击优先，目的是让用户确认的目录与实际打开的目录一致。
 
 1. 第一个提交在原页面内修正顺序。左栏、窄屏抽屉、新对话、Pulse、工具触发、目录选择与静默恢复共用一次准入。连同「仍在当前目录」的快捷路径也要先判断有无进行中的切换。
-2. 取得切换权后才写入本次意图。保存请求序号、目标目录、动作和带内核前缀的文件键。确认取消、打开失败、组件卸载时只清理本次意图。每个异步回执校验请求序号，目录用现有 `samePath` 及宿主返回的规范路径。
+2. 取得切换权后才写入本次意图。以本次动作对象标识请求，保存目标目录、动作和带内核前缀的文件键。确认取消、打开失败、组件卸载时只清理本次意图。使用宿主返回的目录原值判断工程身份，不能把 Unix 文件名中的反斜杠折叠成路径分隔符。
 3. 外部内核沿用预取和加载去重，不能让预取结果直接改选中项。内置会话等历史就绪，成功消费一次或明确失败后解除忙碌。加载报错、项目删除和页面离开均要有结束路径。旧回执不得清除新请求。
 4. 第二个提交再将以上逻辑原样提取到页面级 `useProjectNavigation`。只接收确认、打开工程、选择会话等必需函数。返回明确的已完成、已取消、忙碌或失败结果，跨窗口调用者不得把「收到请求」当作「已切换」。
 
@@ -262,7 +276,7 @@ A、B、K、D 对应宿主、Harness、内核与工具、Runtime 业务四个方
 
 **验证环境**　遵循 [codabot 检查边界](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/AGENTS.md#L198)，行为验证交给仓库外软测与隔离副本。使用调试器、现有诊断和进程句柄观察对象与任务回收，找不到观察证据就标记未验证。不要为本方案在业务仓新增测试专用导出、自检脚本或发布门禁。不能用真实用户数据做断电或回退实验。
 
-**构建选择**　实施时对受影响组合运行现有检查。默认工作区检查不能代替独立 feature 构建。以下为命令示例，本次方案编写未执行。
+**构建选择**　实施时对受影响组合运行现有检查。默认工作区检查不能代替独立 feature 构建。以下列出可选命令，具体执行情况见草稿 PR。
 
 ```powershell
 # 在 codabot 根目录，按本批触及范围选用

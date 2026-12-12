@@ -4,6 +4,18 @@
 
 每行表示一个模块显式引用另一个模块。先看「双向」和涉及文件数，点击源码位置核查。类型引用、重导出、具体调用都计入，所有权环须另外检查字段、闭包和构造路径。
 
+## 首批改后复扫
+
+以 dev 的 `d595fcc8` 为实现基线，单独对比本分支。下方详细位置表固定在双读对照提交，便于该分支合流时复核，不能据此把双读改动计入本次成果。
+
+| 实现阶段 | 模块 | 有向边 | 双向对 | 最大强连通分量 |
+|---|---:|---:|---:|---:|
+| dev 基线 | 42 | 277 | 40 | 35 |
+| A1–A3 和 B1（`5c8e9ff0`） | 42 | 279 | 41 | 35 |
+| 加入 D1（`ce8ee3ae`） | 43 | 280 | 38 | 35 |
+
+分派器接手群聊生命周期后，群聊对请求类型的引用使两个模块互相依赖。D1 让群聊、回合、管理和交互层直接引用独立请求类型，保留分派器的兼容导出。同步审查错误由桌面适配层传播，内置工具不再为此引入回合类型。总引用增加 3 条，直接双向对减少 2 对，大循环仍存在。对象能否回收还要看实际启停和在途任务。
+
 ## 三个快照
 
 | 快照 | 模块 | 源文件 | 有向边 | 双向对 | 最大强连通分量 |
@@ -14,7 +26,7 @@
 
 `219a9231` 相对双读前新增 `driver → plugins`、`driver → builtinTools`，没有移除旧边。
 
-`219a9231` 相对 dev多出 `context → turn`、`driver → plugins`、`driver → builtinTools`、`driver → turn`，没有移除 dev 的引用。
+`219a9231` 相对 dev 多出 `context → turn`、`driver → plugins`、`driver → builtinTools`、`driver → turn`，没有移除 dev 的引用。
 
 `219a9231` 最大强连通分量内的顶层模块为 `approval`、`browserToolkit`、`builtinTools`、`context`、`delegation`、`desktop`、`dispatch`、`driver`、`events`、`goal`、`groupRoom`、`harnessToolkit`、`history`、`interactions`、`management`、`mcpClient`、`mcpServer`、`media`、`memory`、`model`、`modelBridge`、`permissionConnector`、`plugins`、`policy`、`profile`、`qqChatMemory`、`registry`、`remoteDesktop`、`routes`、`science`、`steering`、`tools`、`turn`、`workspaceCollab`、`workspaceToolkit`。
 
