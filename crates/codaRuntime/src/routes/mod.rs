@@ -28,6 +28,8 @@ mod operations;
 mod providers;
 mod relay;
 mod shell;
+#[cfg(any(feature = "harness", feature = "work"))]
+mod toolkits;
 mod update;
 pub(crate) mod usage;
 #[cfg(feature = "harness")]
@@ -238,32 +240,14 @@ pub struct Control {
     /// 远程 VPS 中枢：首次使用时创建（钥匙串 profile 由启动期注入），应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
-    /// 外部内核中枢，一个供应商一个：官方 `agy acp`、DeepSeek Harness `dsh` 与本机 Codex `codex app-server`。
-    /// 首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
-    harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
-    #[cfg(feature = "harness")]
-    harnessDsh: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
-    #[cfg(feature = "harness")]
-    harnessCodex: std::sync::OnceLock<Arc<coda_harness::codex::CodexHub>>,
-    /// 本机模型桥（回环 HTTP，`dsh` 的「Coda 模型路由」插件经它用账号与自定义供应商模型生成）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
-    #[cfg(feature = "harness")]
-    modelBridge: std::sync::OnceLock<Arc<crate::modelBridge::ModelBridge>>,
-    /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(feature = "harness")]
-    harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
-    /// 受控浏览器工具包（`coda_brt_` 随会话签发、`/mcp` 授权与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-    browserToolkit: std::sync::OnceLock<Arc<crate::browserToolkit::BrowserToolkit>>,
-    /// 协作空间工具包对外开放（`coda_wst_` 授权登记、`/mcp` 授权会话与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
-    #[cfg(feature = "work")]
-    workspaceToolkit: std::sync::OnceLock<Arc<crate::workspaceToolkit::WorkspaceToolkit>>,
+    kernels: harnessAcp::Kernels,
+    #[cfg(any(feature = "harness", feature = "work"))]
+    toolkits: toolkits::Toolkits,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
     scienceRuns: Arc<crate::science::ScienceRunRegistry>,
-    #[cfg(feature = "science")]
-    scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(feature = "science")]
     botPolicy: parking_lot::Mutex<Option<Arc<crate::policy::BotPolicy>>>,
     #[cfg(feature = "news")]
@@ -319,6 +303,8 @@ impl Control {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let audio = audio::AudioManager::new(data.clone(), settings.clone(), ffmpeg.clone(), None);
         let botRegistry = desktopHost.botRegistry().clone();
+        #[cfg(any(feature = "harness", feature = "work"))]
+        let toolkits = toolkits::Toolkits::new(data.clone(), &desktopHost);
         Arc::new(Self {
             data,
             bots,
@@ -349,17 +335,13 @@ impl Control {
             #[cfg(feature = "harness")]
             harnessRemote: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
-            harnessAcp: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessDsh: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessCodex: std::sync::OnceLock::new(),
+            kernels: harnessAcp::Kernels::default(),
+            #[cfg(any(feature = "harness", feature = "work"))]
+            toolkits,
             #[cfg(feature = "science")]
             science: Default::default(),
             #[cfg(feature = "science")]
             scienceRuns: Arc::new(crate::science::ScienceRunRegistry::default()),
-            #[cfg(feature = "science")]
-            scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             botPolicy: parking_lot::Mutex::new(None),
             #[cfg(feature = "news")]
@@ -378,14 +360,6 @@ impl Control {
             nativeBot,
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            modelBridge: std::sync::OnceLock::new(),
-            #[cfg(feature = "harness")]
-            harnessToolkit: std::sync::OnceLock::new(),
-            #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-            browserToolkit: std::sync::OnceLock::new(),
-            #[cfg(feature = "work")]
-            workspaceToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
@@ -427,25 +401,9 @@ impl Control {
             hub.shutdown().await;
         }
         #[cfg(feature = "harness")]
-        for hub in self.acpHubs() {
-            hub.shutdown().await;
-        }
-        #[cfg(feature = "harness")]
-        if let Some(bridge) = self.modelBridge.get() {
-            bridge.shutdown();
-        }
-        #[cfg(feature = "harness")]
-        if let Some(toolkit) = self.harnessToolkit.get() {
-            toolkit.shutdown();
-        }
-        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-        if let Some(toolkit) = self.browserToolkit.get() {
-            toolkit.shutdown();
-        }
-        #[cfg(feature = "work")]
-        if let Some(toolkit) = self.workspaceToolkit.get() {
-            toolkit.shutdown();
-        }
+        self.kernels.shutdown().await;
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.shutdown();
     }
 
     /// 优雅关闭远程桌面活跃会话与媒体工作进程；未启用远控或中枢尚未创建时无事可做。
@@ -468,149 +426,6 @@ impl Control {
                     mobileLink::identity::getUniqueDeviceId,
                     move || shell.activateWindow(),
                 )
-            })
-            .clone()
-    }
-
-    /// 取指定供应商的外部内核中枢（首次使用时创建）。
-    #[cfg(feature = "harness")]
-    pub(crate) fn acpHub(&self, vendor: coda_harness::acp::AcpVendorId) -> coda_harness::acp::KernelHub {
-        use coda_harness::acp::{AcpVendorId, KernelHub};
-        match vendor {
-            AcpVendorId::Agy => KernelHub::Acp(
-                self.harnessAcp
-                    .get_or_init(|| self.newAcpHub(Arc::new(coda_harness::acp::agy::AgyVendor)))
-                    .clone(),
-            ),
-            AcpVendorId::Dsh => KernelHub::Acp(
-                self.harnessDsh
-                    .get_or_init(|| {
-                        let vendor = coda_harness::acp::dsh::DshVendor::new(self.data.join("harness"));
-                        // 模型桥作为宿主：启动 `dsh` 前登记、装「Coda 模型路由」插件，权限预设与目录刷新也走它。
-                        vendor.setModelHost(self.modelBridge());
-                        self.newAcpHub(Arc::new(vendor))
-                    })
-                    .clone(),
-            ),
-            AcpVendorId::Codex => KernelHub::Codex(
-                self.harnessCodex
-                    .get_or_init(|| self.newCodexHub())
-                    .clone(),
-            ),
-        }
-    }
-
-    /// 已创建的全部外部内核中枢（停服关闭与脉搏汇总用）。
-    #[cfg(feature = "harness")]
-    pub(crate) fn acpHubs(&self) -> Vec<coda_harness::acp::KernelHub> {
-        use coda_harness::acp::KernelHub;
-        let mut list = Vec::new();
-        if let Some(h) = self.harnessAcp.get() {
-            list.push(KernelHub::Acp(h.clone()));
-        }
-        if let Some(h) = self.harnessDsh.get() {
-            list.push(KernelHub::Acp(h.clone()));
-        }
-        if let Some(h) = self.harnessCodex.get() {
-            list.push(KernelHub::Codex(h.clone()));
-        }
-        list
-    }
-
-    #[cfg(feature = "harness")]
-    fn newCodexHub(&self) -> Arc<coda_harness::codex::CodexHub> {
-        let hub = coda_harness::codex::CodexHub::new(
-            self.data.join("harness"),
-            env!("CARGO_PKG_VERSION"),
-        );
-        hub.setModelHost(self.modelBridge());
-        hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
-            self.harnessToolkit(),
-            #[cfg(feature = "work")]
-            self.workspaceToolkit(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            self.browserToolkit(),
-        ));
-        hub
-    }
-
-    #[cfg(feature = "harness")]
-    fn newAcpHub(&self, vendor: Arc<dyn coda_harness::acp::AcpVendor>) -> Arc<coda_harness::acp::AcpHub> {
-        let hub = coda_harness::acp::AcpHub::new(
-            self.data.join("harness"),
-            env!("CARGO_PKG_VERSION"),
-            vendor,
-        );
-        // 远程工具包、协作空间工具包与受控浏览器工具包经 `mcpServers` 注入内核会话（`A-D11`、workWorkspaceToolkitDesign §6），
-        // 各供应商的中枢共用同一套注入实现。
-        hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
-            self.harnessToolkit(),
-            #[cfg(feature = "work")]
-            self.workspaceToolkit(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            self.browserToolkit(),
-        ));
-        hub
-    }
-
-    /// 本机模型桥：实现 `DshModelHost`，供 `AcpHub` 启动 `dsh` 前登记。
-    #[cfg(feature = "harness")]
-    pub(crate) fn modelBridge(&self) -> Arc<crate::modelBridge::ModelBridge> {
-        self.modelBridge
-            .get_or_init(|| crate::modelBridge::ModelBridge::new(self.model.clone()))
-            .clone()
-    }
-
-    // 每次调用均向当前实例申请准入。客户端可迟于工具包就绪，不缓存首次查询结果。
-    #[cfg(feature = "harness")]
-    fn toolkitPort(&self) -> impl Fn() -> Option<u16> + Send + Sync + 'static {
-        let host = Arc::downgrade(&self.desktopHost);
-        move || host.upgrade()?.activeToolkit().ok()?.target.port()
-    }
-
-    #[cfg(feature = "harness")]
-    pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
-        self.harnessToolkit
-            .get_or_init(|| {
-                let host = Arc::downgrade(&self.desktopHost);
-                crate::harnessToolkit::Toolkit::new(
-                    self.data.clone(),
-                    move || Some(host.upgrade()?.activeToolkit().ok()?.target.hub()),
-                    self.toolkitPort(),
-                )
-            })
-            .clone()
-    }
-
-    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-    pub(crate) fn browserToolkit(&self) -> Arc<crate::browserToolkit::BrowserToolkit> {
-        self.browserToolkit
-            .get_or_init(|| {
-                let host = Arc::downgrade(&self.desktopHost);
-                let owner = host.clone();
-                let data = self.data.clone();
-                crate::browserToolkit::BrowserToolkit::new(
-                    move || host.upgrade()?.activeToolkit().ok()?.target.browser(),
-                    move || owner.upgrade().is_some_and(|host| !host.isMobile())
-                        && crate::builtinTools::isEnabled(&data, "browser"),
-                    self.toolkitPort(),
-                )
-            })
-            .clone()
-    }
-
-    #[cfg(feature = "work")]
-    pub(crate) fn workspaceToolkit(&self) -> Arc<crate::workspaceToolkit::WorkspaceToolkit> {
-        self.workspaceToolkit
-            .get_or_init(|| {
-                let host = Arc::downgrade(&self.desktopHost);
-                crate::workspaceToolkit::WorkspaceToolkit::new(self.data.clone(), move || {
-                    let host = host.upgrade()?;
-                    if host.isMobile() || host.workbench().ok()? == crate::profile::Workbench::Missing {
-                        return None;
-                    }
-                    host.workspaceHub().ok()
-                })
             })
             .clone()
     }
@@ -657,15 +472,6 @@ impl Control {
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
     pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
         // Control 已持有客户端。客户端的回调只能借用当前实例的服务。
-        #[cfg(feature = "harness")]
-        {
-            let toolkit = Arc::downgrade(&self.harnessToolkit());
-            client.onLocalGatewayPort(Box::new(move |port| {
-                if let Some(toolkit) = toolkit.upgrade() {
-                    toolkit.publishEndpoint(port);
-                }
-            }));
-        }
         #[cfg(feature = "work")]
         {
             let server = Arc::downgrade(&self.a2aServer);
@@ -674,13 +480,9 @@ impl Control {
                     server.shutdown();
                 }
             }));
-            let toolkit = Arc::downgrade(&self.workspaceToolkit());
-            client.onLocalGatewayPort(Box::new(move |port| {
-                if let Some(toolkit) = toolkit.upgrade() {
-                    toolkit.publishEndpoint(port);
-                }
-            }));
         }
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.listen(&client);
         let _ = self.remoteClient.set(client);
     }
 
@@ -700,18 +502,8 @@ impl Control {
     pub(crate) fn scienceOutbound(
         &self,
     ) -> Result<Arc<coda_science::outbound::ScienceOutbound>, Fail> {
-        if let Some(existing) = self.scienceOutbound.get() {
-            return Ok(existing.clone());
-        }
-        let created = Arc::new(
-            coda_science::outbound::ScienceOutbound::new().map_err(|_| unavailable())?,
-        );
-        let _ = self.scienceOutbound.set(created.clone());
-        Ok(self
-            .scienceOutbound
-            .get()
-            .cloned()
-            .unwrap_or(created))
+        // 科研页面、回合工具与 MCP 共用当前宿主的惰性出站客户端。
+        self.desktopHost.scienceOutbound().map_err(|_| unavailable())
     }
 
     #[cfg(feature = "news")]
@@ -842,13 +634,8 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
-        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）、受控浏览器工具包与协作空间工具包（workWorkspaceToolkitDesign §5）。
-        #[cfg(feature = "harness")]
-        access.addGrantAuthority(crate::harnessAccess::tokenPrefix, self.harnessToolkit());
-        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
-        access.addGrantAuthority(crate::browserToolkit::tokenPrefix, self.browserToolkit());
-        #[cfg(feature = "work")]
-        access.addGrantAuthority(crate::workspaceToolkit::grants::tokenPrefix, self.workspaceToolkit());
+        #[cfg(any(feature = "harness", feature = "work"))]
+        self.toolkits.register(&access);
         let _ = self.pageControl.set(pageControl);
         let _ = self.mcpAccess.set(access);
     }

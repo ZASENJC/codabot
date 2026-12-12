@@ -194,7 +194,7 @@
 | `crates/codaRuntime/src/harnessToolkit/` | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、授权会话专用 `ToolkitMcpSource`、运行信息文件（外部来源的卡片经 `RemoteCaller::askOwner` 直达收件箱） | T2 / T3 |
 | `crates/codaRuntime/src/mcpServer/{access,http,handler,session,source,stdio}.rs` | 授权令牌鉴权（`authorizeMcp`）、会话身份绑定与吊销即关会话、`CallContext.ended`、来源自带 `instructions`；stdio 桥 `--runtime` 可配 `--token-env` | T2 |
 | `crates/codaRuntime/src/registry/discovery.rs`、`desktop/mcpSource/workspace.rs`、`mcpServer/source.rs` | 全局令牌会话的列举和执行都拒绝 `harnessRemote`，`toMcpCallToolResult` 供授权会话复用 | T2 |
-| `crates/codaRuntime/src/routes/connection/runtime.rs`、`routes/mod.rs` | 网关端口确定时回调工具包写运行信息文件；停服吊销全部 ACP 授权 | T2 |
+| `crates/codaRuntime/src/routes/connection/runtime.rs`、[routes/toolkits.rs](../crates/codaRuntime/src/routes/toolkits.rs) | 网关端口确定后通知工具包写入运行信息，停服时先解除端口监听，再关闭已启动的内核和工具包 | T2 |
 | `crates/codaHarness/src/acp/hub.rs` | `mcpServers` 注入接口、会话关闭回调、`tainted` 标注授权卡 | T2 |
 | `crates/codaHarness/src/remote/api.rs`（`Event`） | `toolkit.approval`、`toolkit.approvalResolved` | T2 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 收件箱 2 条路由（T2）；授权管理 `GET/POST /toolkit/grants`、`DELETE /toolkit/grants/:grantId`（T3） | T2 / T3 |
