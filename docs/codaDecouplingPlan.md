@@ -1,6 +1,6 @@
 # Coda 架构优化与解耦实施方案
 
-2026-12-12 · 已同步 dev 并复测，待实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
+2026-12-13 · 已同步 dev 并复测，待审查和实机验收 · 立项分支 `plan/runtimeDecoupling` · [Runtime 依赖索引与源码位置](./codaRuntimeDependencies.md)
 
 **分支累计收益集中在会话列表、历史定位和工具列举。** [开发分支与计划分支对照](#开发分支与计划分支对照) 使用同步后的同一开发基线。第八批修复回合收尾、会话乱序和研讨保存问题，单批影响见[列表计算](#列表计算)和[本批性能对照](#本批性能对照)。启动与内存按各自的基线解读。
 
@@ -13,7 +13,7 @@
 
 ### 当前进度
 
-[草稿 PR #110](https://github.com/ZASENJC/codabot/pull/110) 跟踪本分支，尚未合入 dev。以下记录区分已改动的代码和仍需验证的产品行为。
+[PR #110](https://github.com/ZASENJC/codabot/pull/110) 将 `plan/runtimeDecoupling` 提交到 `dev` 审查，尚未合入。下表列出分项提交和待验收的产品行为。
 
 | 项目 | 分支上的实现 | 仍需验收 |
 |---|---|---|
@@ -619,7 +619,7 @@ A、B、K、D 对应宿主、Harness、内核与工具、Runtime 业务四个方
 
 **验证环境**　遵循 [codabot 检查边界](https://github.com/ZASENJC/codabot/blob/219a923126a3b989bb5c694279333ff4cf87cd67/AGENTS.md#L198)，行为验证交给仓库外软测与隔离副本。使用调试器、现有诊断和进程句柄观察对象与任务回收，找不到观察证据就标记未验证。不要为本方案在业务仓新增测试专用导出、自检脚本或发布门禁。不能用真实用户数据做断电或回退实验。
 
-**构建选择**　实施时对受影响组合运行现有检查。默认工作区检查不能代替独立 feature 构建。以下列出可选命令，具体执行情况见草稿 PR。
+**构建选择**　实施时对受影响组合运行现有检查。默认工作区检查不能代替独立 feature 构建。以下列出可选命令，实际执行情况见 [PR #110](https://github.com/ZASENJC/codabot/pull/110)。
 
 ```powershell
 # 在 codabot 根目录，按本批触及范围选用
