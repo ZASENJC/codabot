@@ -887,8 +887,7 @@ pub async fn broadcastResourceRefresh(
 
 /// 包装对外 MCP 参数：将原工具 schema 放入 `{ target?, args }` 并把根 `$ref` 重写到 `#/properties/args`。
 pub fn wrapMcpSchema(raw: &Value) -> Value {
-    let rewritten = rewriteRootRefs(raw);
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "target": {
@@ -910,12 +909,14 @@ pub fn wrapMcpSchema(raw: &Value) -> Value {
                     }
                 },
                 "additionalProperties": false
-            },
-            "args": rewritten
+            }
         },
         "required": ["args"],
         "additionalProperties": false
-    })
+    });
+    // 直接移入已改写的结构，避免 json! 再序列化一次。
+    schema["properties"]["args"] = rewriteRootRefs(raw);
+    schema
 }
 
 fn rewriteRootRefs(value: &Value) -> Value {

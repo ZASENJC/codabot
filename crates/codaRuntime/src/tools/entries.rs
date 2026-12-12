@@ -93,13 +93,11 @@ pub fn mcpTools(
     if !matches!(profile.entry(), Entry::Mcp) {
         return Err(invalid("仅 MCP 入口可装配对外工具"));
     }
-    let independent: Vec<_> = catalog
+    let independent = catalog
         .tools
         .iter()
-        .filter(|t| t.source == Source::Mcp && mcpVisible(profile, t.name()))
-        .cloned()
-        .collect();
-    checkNames(&independent)?;
+        .filter(|t| t.source == Source::Mcp && mcpVisible(profile, t.name()));
+    checkNames(independent.clone())?;
     let rules = policy.botToolPolicy(cancel)?;
     match catalog.base(profile, &rules, false) {
         Ok(tools) => Ok(McpTools {
@@ -107,7 +105,7 @@ pub fn mcpTools(
             pluginError: None,
         }),
         Err(error) => Ok(McpTools {
-            tools: independent,
+            tools: independent.cloned().collect(),
             pluginError: Some(error),
         }),
     }

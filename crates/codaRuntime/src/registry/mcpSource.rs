@@ -4,7 +4,7 @@ use super::{
     teams::listEnabledTeams,
     tools::{
         mcpIndependentDescriptors, registrationFromRaw, resolveWorkspaceMode,
-        runtimeInfoDescriptor, workspaceFilesDescriptor, wrapMcpSchema,
+        runtimeInfoDescriptor, workspaceFilesDescriptor,
     },
 };
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     plugins::{PluginRuntime, ReadyPlugin, builtin::BuiltinToolPlugin},
     policy::{BotPolicy, TrustedReviewContext},
     profile::{Entry, Platform, Profile, ScienceState, Workbench},
-    tools::{Registration, RunTarget, Source},
+    tools::{McpTools, Registration, RunTarget, Source},
 };
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
@@ -30,28 +30,51 @@ pub(crate) struct McpCatalog {
 }
 
 /// 工具清单按注册来源绑定执行器。插件名相同的多个声明共享同一个实现。
-#[derive(Clone)]
 pub(crate) enum McpPlugin {
     Builtin {
         plugin: &'static dyn BuiltinToolPlugin,
         config: Arc<Map<String, Value>>,
     },
-    Native(Arc<ReadyPlugin>),
-}
-
-pub(crate) struct ListedTool {
-    pub(crate) name: String,
-    pub(crate) source: Source,
-    pub(crate) description: String,
-    pub(crate) inputSchema: Value,
-    pub(crate) wrapped: bool,
-    pub(crate) plugin: Option<McpPlugin>,
+    Native(Box<ReadyPlugin>),
 }
 
 pub(crate) struct McpCatalogListing {
     pub(crate) workbench: Workbench,
-    pub(crate) tools: Vec<ListedTool>,
-    pub(crate) pluginError: Option<String>,
+    pub(crate) selected: McpTools,
+    pub(crate) bindings: BTreeMap<String, McpPlugin>,
+}
+
+/// 保持编译期和 v2 插件的声明顺序。同一个插件的所有声明共用一个执行绑定。
+fn bindPlugins(discovered: &mut Discovered) -> BTreeMap<String, McpPlugin> {
+    let mut bindings = BTreeMap::new();
+    for ready in discovered.builtin.drain(..) {
+        let id = ready.plugin.id();
+        bindings.insert(
+            id.to_owned(),
+            McpPlugin::Builtin {
+                plugin: ready.plugin,
+                config: ready.config,
+            },
+        );
+        for spec in ready.tools {
+            discovered.catalog.tools.push(Registration {
+                source: Source::Plugin(id.to_owned()),
+                descriptor: spec.descriptor,
+                guidelines: spec.guidelines,
+            });
+        }
+    }
+    for plugin in discovered.native.drain(..) {
+        for desc in &plugin.tools {
+            discovered.catalog.tools.push(Registration {
+                source: Source::Plugin(plugin.id.clone()),
+                descriptor: desc.clone(),
+                guidelines: vec![],
+            });
+        }
+        bindings.insert(plugin.id.clone(), McpPlugin::Native(Box::new(plugin)));
+    }
+    bindings
 }
 
 impl McpCatalog {
@@ -104,35 +127,8 @@ impl McpCatalog {
                 hasNativeMedia,
             )
             .await;
+        let bindings = bindPlugins(&mut discovered);
         let mut catalog = discovered.catalog;
-        let mut bindings = BTreeMap::new();
-        for ready in discovered.builtin {
-            let id = ready.plugin.id();
-            bindings.insert(
-                id.to_owned(),
-                McpPlugin::Builtin {
-                    plugin: ready.plugin,
-                    config: ready.config,
-                },
-            );
-            for spec in ready.tools {
-                catalog.tools.push(Registration {
-                    source: Source::Plugin(id.to_owned()),
-                    descriptor: spec.descriptor,
-                    guidelines: spec.guidelines,
-                });
-            }
-        }
-        for plugin in discovered.native {
-            for desc in &plugin.tools {
-                catalog.tools.push(Registration {
-                    source: Source::Plugin(plugin.id.clone()),
-                    descriptor: desc.clone(),
-                    guidelines: vec![],
-                });
-            }
-            bindings.insert(plugin.id.clone(), McpPlugin::Native(Arc::new(plugin)));
-        }
         if !discovered.nativeWorkspace {
             for raw in mode.descriptors() {
                 catalog
@@ -163,35 +159,11 @@ impl McpCatalog {
             .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
 
         let policy = self.policy()?;
-        let filtered = crate::tools::mcpTools(profile, &catalog, &policy, Cancellation::new())?;
-
-        let mut tools = Vec::with_capacity(filtered.tools.len());
-        for reg in filtered.tools {
-            let name = reg.name().to_owned();
-            let rawSchema = serde_json::to_value(&reg.descriptor.parameters)?;
-            let wrapped = name != "getAppState";
-            let inputSchema = if wrapped {
-                wrapMcpSchema(&rawSchema)
-            } else {
-                rawSchema
-            };
-            let plugin = match &reg.source {
-                Source::Plugin(id) => bindings.get(id).cloned(),
-                _ => None,
-            };
-            tools.push(ListedTool {
-                name,
-                source: reg.source,
-                description: reg.descriptor.description,
-                inputSchema,
-                wrapped,
-                plugin,
-            });
-        }
+        let selected = crate::tools::mcpTools(profile, &catalog, &policy, Cancellation::new())?;
         Ok(McpCatalogListing {
             workbench,
-            tools,
-            pluginError: filtered.pluginError.map(|e| e.message),
+            selected,
+            bindings,
         })
     }
 }
@@ -211,7 +183,7 @@ pub(crate) fn validateUpdateSettingsPatch(args: &Value) -> Result<(), String> {
             _ => false,
         }
     }
-    if hasRedacted(&Value::Object(patch.clone())) {
+    if patch.values().any(hasRedacted) {
         return Err("不能将脱敏占位符保存为设置，请填写实际值".into());
     }
     Ok(())

@@ -14,12 +14,12 @@ use crate::{
     profile::{Entry, Platform, Profile},
     registry::{
         control::PageControl,
-        mcpSource::{ListedTool, McpCatalog, McpCatalogListing},
+        mcpSource::{McpCatalog, McpCatalogListing, McpPlugin},
         mcpTarget::McpTarget,
         skills::{listSkillResources, readSkillResource},
-        tools::executeRuntimeInfo,
+        tools::{executeRuntimeInfo, wrapMcpSchema},
     },
-    tools::{RunTarget, Source},
+    tools::{Registration, RunTarget, Source},
 };
 use anyhow::Result;
 use coda_kernel::embedded::CancellationToken;
@@ -50,6 +50,16 @@ impl McpCall<'_> {
             runId: Uuid::new_v4().to_string(),
         }
     }
+}
+
+/// 列举时为全部工具生成参数结构，执行时只为本次命中的注册生成。两处使用同一份包装规则。
+fn inputSchema(tool: &Registration) -> Result<Value> {
+    let raw = serde_json::to_value(&tool.descriptor.parameters)?;
+    Ok(if tool.name() == "getAppState" {
+        raw
+    } else {
+        wrapMcpSchema(&raw)
+    })
 }
 
 struct NativeMcpSource {
@@ -95,8 +105,8 @@ impl NativeMcpSource {
         std::fs::create_dir_all(&workspaceRoot)
             .map_err(|e| format!("无法准备工作区根目录：{e}"))?;
         let mut out = json!({"connections":self.pageControl.listConnections(),"workspaceRoot":workspaceRoot.to_string_lossy()});
-        if let Some(err) = &listing.pluginError {
-            out["pluginError"] = json!(err);
+        if let Some(err) = &listing.selected.pluginError {
+            out["pluginError"] = json!(err.message);
         }
         Ok(out)
     }
@@ -104,16 +114,18 @@ impl NativeMcpSource {
     async fn executeListed(
         &self,
         listing: &McpCatalogListing,
-        tool: &ListedTool,
+        tool: &Registration,
+        plugin: Option<&McpPlugin>,
         arguments: JsonObject,
         context: &CallContext,
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         let mut input = Value::Object(arguments);
-        if let Ok(validator) = jsonschema::draft7::new(&tool.inputSchema) {
+        let schema = inputSchema(tool).map_err(|e| e.to_string())?;
+        if let Ok(validator) = jsonschema::draft7::new(&schema) {
             validator.validate(&input).map_err(|err| err.to_string())?;
         }
-        if !tool.wrapped {
+        if tool.name() == "getAppState" {
             return self.appState(listing);
         }
         // 借用 target，移出 args，避免复制整个请求及其大字段。
@@ -128,7 +140,7 @@ impl NativeMcpSource {
             return Err("缺少有效的 args 对象".into());
         }
         let call = McpCall {
-            name: &tool.name,
+            name: tool.name(),
             args,
             target,
             sessionId: &context.sessionId,
@@ -154,12 +166,12 @@ impl NativeMcpSource {
             #[cfg(feature = "science")]
             name if isScienceToolName(name) => self.science(call).await,
             "read" | "write" | "edit" | "ls" | "glob" | "grep" | "workspaceFiles"
-                if tool.plugin.is_none() =>
+                if plugin.is_none() =>
             {
                 self.files(call).await
             }
             _ => {
-                if let (Some(plugin), Some(runtime)) = (&tool.plugin, &self.desktop.plugins) {
+                if let (Some(plugin), Some(runtime)) = (plugin, &self.desktop.plugins) {
                     return self.plugin(call, plugin, runtime, listing.workbench).await;
                 }
                 if matches!(&tool.source, Source::Plugin(id) if id == "mediaGeneration")
@@ -180,15 +192,20 @@ impl ToolSource for NativeMcpSource {
                 .assembleListing()
                 .await
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            let mut tools = Vec::with_capacity(listing.tools.len());
-            for item in listing.tools {
-                let mut schemaObj = match item.inputSchema {
+            let mut tools = Vec::with_capacity(listing.selected.tools.len());
+            for item in listing.selected.tools {
+                let schema = inputSchema(&item)
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                let mut schemaObj = match schema {
                     Value::Object(map) => map,
                     _ => Map::new(),
                 };
                 schemaObj.insert("type".into(), json!("object"));
-                let tool = Tool::new(item.name, item.description, Arc::new(schemaObj));
-                tools.push(tool);
+                tools.push(Tool::new(
+                    String::from(item.descriptor.name),
+                    item.descriptor.description,
+                    Arc::new(schemaObj),
+                ));
             }
             Ok(ListToolsResult {
                 tools,
@@ -208,20 +225,26 @@ impl ToolSource for NativeMcpSource {
             let cancel = CancellationToken::new();
             let _cancelOnDrop = cancel.clone().drop_guard();
 
-            let listing = self
+            let mut listing = self
                 .assembleListing()
                 .await
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            let Some(tool) = listing.tools.iter().find(|t| t.name == name) else {
+            let Some(tool) = listing.selected.tools.iter().find(|t| t.name() == name) else {
                 return Err(ErrorData::invalid_params(
                     format!("工具不存在或已停用：{name}"),
                     None,
                 ));
             };
 
+            // 长任务和故障回退都不能延长无关插件的寿命。
+            let plugin = match &tool.source {
+                Source::Plugin(id) => listing.bindings.remove(id),
+                _ => None,
+            };
+            listing.bindings.clear();
             // 只有未找到工具属于协议错误。参数和执行错误按 MCP 约定写入工具结果。
             match self
-                .executeListed(&listing, tool, arguments, &context, &cancel)
+                .executeListed(&listing, tool, plugin.as_ref(), arguments, &context, &cancel)
                 .await
             {
                 Ok(value) => Ok(crate::mcpServer::toMcpCallToolResult(value)),

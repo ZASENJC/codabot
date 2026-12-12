@@ -101,7 +101,7 @@ fn invalid(message: &str) -> PluginError {
     PluginError::invalid(message)
 }
 
-fn checkNames(tools: &[Registration]) -> Result<()> {
+fn checkNames<'a>(tools: impl IntoIterator<Item = &'a Registration>) -> Result<()> {
     let mut names = HashSet::new();
     for tool in tools {
         if !names.insert(tool.name()) {

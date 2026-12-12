@@ -134,10 +134,11 @@ impl NativeMcpSource {
         workspace.checkWrite()?;
         let result = if call.name == "runTeam" {
             let tools = listing
+                .selected
                 .tools
                 .iter()
                 .filter(|t| t.source != Source::Mcp)
-                .map(|t| t.name.clone())
+                .map(|t| t.name().to_owned())
                 .collect();
             let policy = self.catalog.policy().map_err(|e| e.to_string())?;
             self.desktop
