@@ -21,7 +21,7 @@
 
 ## 模块边界
 
-[内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。
+[内置会话组件](./src/components/agent/index.vue) 在发出历史列表和改名请求前读取 [AgentScope](./src/components/agent/scope.ts) 中的可选回调。Harness 借此协调宿主与左栏回执，未提供回调的页面保留本地处理。内置编程对话通过可选的 `AgentScope.sessionStart` 渲染 Harness 提供的新会话视图，不导入模块内部组件。
 
 - **Harness 会话指令**：内置会话输入框经 `AgentScope.slashActions` 取用当前页面操作，输入 `/` 可检索操作及工程技能。选择操作立即在页面执行，选择技能把 `/skill:<名称> ` 插入草稿。操作列表见 [Harness 模块说明](../../../packages/harness/readme.md)。
 

@@ -2,13 +2,12 @@
   <!-- DeepSeek Harness 引导卡：本机没有 dsh（或指定的路径不可用）、已安装的版本不在 Coda 的支持版本表内时显示，两种情况都不启动 dsh -->
   <div class="dshGuide" role="region" :aria-label="title">
     <div class="dshGuideHead">
-      <img :src="deepseekLogo" class="dshGuideLogo" width="20" height="20" alt="" aria-hidden="true" />
       <h3>{{ title }}</h3>
     </div>
 
     <template v-if="versionBlocked">
       <p class="dshGuideDesc">
-        本机的 DeepSeek Harness 版本还没有经过 Coda 验证，为避免行为不一致，暂不启动它。新版本要等 Coda 验证后随更新放行；现在可以安装已验证的版本：
+        请安装已验证的版本，或等待 Coda 更新。
       </p>
       <dl class="dshGuideFacts">
         <div>
@@ -22,7 +21,7 @@
       </dl>
     </template>
     <p v-else class="dshGuideDesc">
-      {{ status?.error || "请先在本机安装 DeepSeek Harness（需要 Node.js ≥ 24.9），或在下方指定 dsh 可执行文件的绝对路径：" }}
+      {{ status?.error || "安装需要 Node.js 24.9 或更高版本。" }}
     </p>
 
     <div class="dshGuideCommand">
@@ -30,17 +29,17 @@
       <actionButton variant="ghost" size="small" @click="copyCommand">{{ copied ? "已复制" : "复制" }}</actionButton>
     </div>
 
-    <p class="dshGuideNote">安装或更新到支持的版本后，原来的 DeepSeek Harness 会话会重新出现在左栏。</p>
+    <p class="dshGuideNote">安装后重新检测即可恢复左栏历史会话。</p>
 
     <div class="dshGuidePath">
       <textInput
         v-model="pathDraft"
         size="small"
-        placeholder="例如 /usr/local/bin/dsh 或 C:\Users\…\AppData\Roaming\npm\dsh.cmd"
+        placeholder="dsh 可执行文件的绝对路径"
         aria-label="dsh 可执行文件绝对路径"
         @keydown.enter.prevent="applyPath" />
       <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPath">
-        保存并重检
+        保存并检测
       </actionButton>
     </div>
 
@@ -49,7 +48,7 @@
         重新检测
       </actionButton>
       <actionButton size="small" variant="secondary" @click="emit('switchToCoda')">
-        切回 Coda 内核
+        切回 Coda
       </actionButton>
     </div>
   </div>
@@ -59,7 +58,6 @@
 import { computed, ref, watch } from "vue";
 import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
-import deepseekLogo from "./deepseekLogo.svg";
 
 const props = defineProps<{
   store: AcpSessionStore;
@@ -84,8 +82,8 @@ const verified = computed(() => status.value?.versionCheck?.verified ?? []);
 const currentVersion = computed(() => status.value?.versionCheck?.current || status.value?.binaryVersion || "");
 const installCommand = computed(() => `npm i -g @deepseek-ai/dsh@${verified.value[0] ?? fallbackVersion}`);
 const title = computed(() => {
-  if (versionBlocked.value) return "此版本的 DeepSeek Harness 暂未验证";
-  return status.value?.binaryPath ? "DeepSeek Harness 暂不可用" : "未检测到 DeepSeek Harness（dsh）";
+  if (versionBlocked.value) return "当前版本尚未验证";
+  return status.value?.binaryPath ? "无法运行 dsh" : "未找到 dsh";
 });
 
 const pathDraft = ref("");
@@ -125,33 +123,14 @@ async function applyPath() {
 
 <style lang="scss" scoped>
 .dshGuide {
-  margin: auto;
-  box-sizing: border-box;
-  max-width: 480px;
-  width: 100%;
-  padding: var(--uiSpace20);
-  border-radius: var(--uiRadiusMd);
-  border: 1px solid var(--uiBorderDefault);
-  background: var(--uiFillSubtle);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);
 
-  .dshGuideHead {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    color: var(--uiTextPrimary);
-
-    h3 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-    }
-  }
-
-  .dshGuideLogo {
-    flex-shrink: 0;
+  .dshGuideHead h3 {
+    margin: 0;
+    font-size: var(--uiFontBodySm);
+    font-weight: 600;
   }
 
   .tabularNums {
@@ -160,7 +139,7 @@ async function applyPath() {
 
   .dshGuideDesc {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--uiFontBodySm);
     line-height: 1.6;
     color: var(--uiTextSecondary);
   }
@@ -181,7 +160,7 @@ async function applyPath() {
     > div {
       display: flex;
       gap: var(--uiSpace12);
-      font-size: 13px;
+      font-size: var(--uiFontBodySm);
       line-height: 1.5;
     }
 
@@ -224,6 +203,7 @@ async function applyPath() {
 
     > :first-child {
       flex: 1;
+      min-width: 0;
     }
   }
 

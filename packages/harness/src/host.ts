@@ -162,6 +162,7 @@ export type HarnessAgentScope = {
   directory(): string | undefined;
   beginHistoryRead?(directory: string): (listed: HarnessAgentHistory[]) => HarnessAgentHistory[] | undefined;
   beginRename?(directory: string, file: string): (name: string) => boolean;
+  sessionStart?: Component;
   slashActions?(): readonly SlashActionItem[];
   openBrowserInSidebar?(sessionId?: string): boolean;
 };

@@ -2,80 +2,42 @@
   <div class="acpConversation">
     <!-- 主内容区域：引导卡 / 消息流 -->
     <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
-      <!-- 检测中 -->
-      <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
-        <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : isCodex ? "正在检测本机官方 Codex CLI（codex）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
-      </div>
-
-      <!-- DeepSeek Harness 引导卡：未安装 / 不可用，或版本不在支持表内 -->
-      <dshGuide
-        v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
-        :store="store"
-        @switchToCoda="emit('switchToCoda')" />
-
-      <!-- 未安装 / 不可用引导卡 -->
-      <div v-else-if="status && !status.available" class="acpCenterCard">
-        <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+      <sessionStart
+        v-if="!session?.messages.length || needsSetup"
+        :kernel="store.vendor"
+        :name="vendorLabel"
+        :directory="needsSetup ? undefined : directory"
+        :version="status?.binaryVersion || status?.agyVersion"
+        :tier="needsSetup ? undefined : activeTierName"
+        @switchLocation="emit('switchToRemoteAgy')">
+        <div v-if="store.loadingStatus.value && !status" class="acpProgress" role="status">
+          <component :is="spinnerIcon" :size="16" />
+          正在检测…
         </div>
-        <div class="acpCardHead">
-          <icon-terminal-2 :size="20" aria-hidden="true" />
-          <h3>{{ isCodex ? "未检测到官方 Codex CLI（codex）" : "未检测到官方 Antigravity CLI（agy）" }}</h3>
-        </div>
-        <p class="acpCardDesc">
-          {{ status.error || (isCodex ? "请先在本机安装官方 Codex CLI（确保 codex 在 PATH 中），或在下方指定 codex 可执行文件的绝对路径。" : "请先在本机安装官方 Antigravity CLI（确保 agy 在 PATH 中），或在下方指定 agy 可执行文件的绝对路径。") }}
-        </p>
-        <div class="acpPathRow">
-          <textInput
-            v-model="pathDraft"
-            size="small"
-            :placeholder="isCodex ? '例如 /opt/homebrew/bin/codex 或 C:\\...\\codex.exe' : '例如 /opt/homebrew/bin/agy 或 C:\\...\\agy.exe'"
-            :aria-label="`${binaryName} 可执行文件绝对路径`" />
-          <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
-            保存并重检
-          </actionButton>
-        </div>
-        <div class="acpCardActions">
-          <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
-            重新检测
-          </actionButton>
-          <actionButton size="small" @click="emit('switchToCoda')">
-            切回 Coda 内核
-          </actionButton>
-        </div>
-      </div>
-
-      <!-- 已安装但未登录官方认证引导卡（凭据零接触，完全委派本机官方 CLI） -->
-      <div v-else-if="status && features.auth && status.authState === 'authRequired'" class="acpAuthStage">
-        <div class="acpAuthCard" role="region" :aria-label="isCodex ? '登录 Codex 或启用 Coda 模型' : '登录官方 Antigravity 账号'">
-          <div v-if="!isCodex" class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+        <dshGuide
+          v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
+          :store="store"
+          @switchToCoda="emit('switchToCoda')" />
+        <div v-else-if="status && !status.available" class="acpSetup">
+          <strong>无法运行 {{ binaryName }}，请检查安装路径</strong>
+          <p v-if="status.error" class="acpCardDesc">{{ status.error }}</p>
+          <div class="acpPathRow">
+            <textInput
+              v-model="pathDraft"
+              size="small"
+              :placeholder="`${binaryName} 可执行文件的绝对路径`"
+              :aria-label="`${binaryName} 可执行文件绝对路径`"
+              @keydown.enter.prevent="applyPathSettings" />
+            <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
+              保存并检测
+            </actionButton>
           </div>
-          <div class="acpAuthIconBox" aria-hidden="true">
-            <modelIcon v-if="modelIcon" :model="isCodex ? 'codex' : 'gemini'" :size="24" />
-            <icon-sparkles v-else :size="22" />
-            <span class="acpAuthWarnBadge" />
+          <div class="acpCardActions">
+            <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">重新检测</actionButton>
+            <actionButton size="small" @click="emit('switchToCoda')">切回 Coda</actionButton>
           </div>
-
-          <div class="acpAuthStatusPill">
-            <span class="acpAuthStatusDot" aria-hidden="true" />
-            <span v-if="isCodex">{{ status.binaryVersion ? `已检测到本机 codex ${status.binaryVersion} · 尚未登录` : "已检测到本机 codex · 尚未登录" }}</span>
-            <span v-else>{{ status.agyVersion ? `已检测到本机 agy ${status.agyVersion} · 尚未登录` : "已检测到本机 agy · 尚未登录" }}</span>
-          </div>
-
-          <h3 class="acpAuthTitle">{{ isCodex ? "登录 Codex 账号或使用 Coda 模型" : "登录官方 Antigravity 账号" }}</h3>
-          <p class="acpAuthDesc">
-            <template v-if="isCodex">
-              登录 ChatGPT / Codex 账号即可使用 Codex 原生模型与工具链，也可在 Coda 设置中登录 Coda 账号或添加自定义供应商经本机模型桥调用。认证全程由本机 <code>codex</code> 完成，Coda 不会读取或保存你的账号凭据。
-            </template>
-            <template v-else>
-              登录完成后即可在 Coda Harness 中直接使用官方 Antigravity 内核与工具链。认证全程由本机官方 <code>agy</code> 完成，Coda 不会读取或保存你的账号凭据。
-            </template>
-          </p>
-
+        </div>
+        <div v-else-if="needsLogin" class="acpAuthCard" role="region" :aria-label="`登录 ${vendorLabel}`">
           <div v-if="isCodex && store.authChallenge.value" class="acpAuthChallengeBox">
             <template v-if="store.authChallenge.value.userCode">
               <span class="acpAuthChallengeLabel">一次性设备码</span>
@@ -86,7 +48,7 @@
               type="button"
               class="acpAuthTextLink"
               @click="openAuthChallengeUrl">
-              在浏览器中打开登录页面
+              打开登录页
             </button>
           </div>
 
@@ -106,7 +68,7 @@
                 v-for="method in secondaryAuthMethods"
                 :key="method.id"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 :disabled="store.authenticating.value"
                 @click="onAuthenticate(method.id)">
@@ -116,7 +78,7 @@
               <actionButton
                 v-if="isCodex"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 @click="onOpenSettings('account')">
                 登录 Coda 账号
@@ -124,78 +86,45 @@
               <actionButton
                 v-if="isCodex"
                 class="acpAuthSecondaryBtn"
-                variant="default"
+                variant="secondary"
                 size="small"
                 @click="onOpenSettings('providers')">
-                添加自定义供应商
+                添加供应商
               </actionButton>
             </div>
           </div>
 
           <div class="acpAuthFooter">
-            <span class="acpAuthFootHint">
-              已在终端执行 <code>{{ isCodex ? "codex login" : "agy --login" }}</code>？
-              <button
-                type="button"
-                class="acpAuthTextLink"
-                :disabled="store.loadingStatus.value"
-                @click="store.refreshStatus(true)">
-                {{ store.loadingStatus.value ? "正在检查…" : "刷新状态" }}
-              </button>
-            </span>
-            <button type="button" class="acpAuthTextLink muted" @click="emit('switchToCoda')">
-              切回 Coda
+            <button type="button" class="acpAuthTextLink" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
+              {{ store.loadingStatus.value ? "正在检查…" : "已在终端登录？刷新状态" }}
             </button>
+            <button type="button" class="acpAuthTextLink" @click="emit('switchToCoda')">切回 Coda</button>
           </div>
         </div>
-      </div>
-
-      <!-- 会话加载中 -->
-      <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
-        <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在载入 {{ vendorLabel }} 会话…</p>
-      </div>
-
-      <!-- 空会话欢迎态 -->
-      <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
-        <template v-if="isDsh">
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">DeepSeek Harness · ACP</span>
-            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">dsh {{ status.binaryVersion }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用 DeepSeek Harness 开始编程</h3>
-          <p class="acpEmptySub">
-            DeepSeek Harness 在本机运行，可以读写本机文件；工具权限按盾牌菜单与授权卡执行。
-          </p>
-          <dshNoModels v-if="noUsableModels" :router="session?.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
-        </template>
-        <template v-else-if="isCodex">
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">Codex · app-server</span>
-            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">codex {{ status.binaryVersion }}</span>
-            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用本机 Codex 内核开始编程</h3>
-          <p class="acpEmptySub">
-            直接调用本机官方 <code>codex app-server</code> 与原生工具链，同时支持 Codex 原生模型与 Coda 账号 / 自定义模型；权限按盾牌菜单与授权卡执行。
-          </p>
-        </template>
-        <template v-else>
-          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
-          </div>
-          <div class="acpBadgeLine">
-            <span class="acpEnginePill">Antigravity · ACP v1</span>
-            <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
-            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-          </div>
-          <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
-          <p class="acpEmptySub">
-            直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
-          </p>
-        </template>
-      </div>
+        <div v-else-if="store.loadingSession.value" class="acpProgress" role="status">
+          <component :is="spinnerIcon" :size="16" />
+          正在载入会话…
+        </div>
+        <dshNoModels v-else-if="isDsh && noUsableModels" :router="session?.router" @openSettings="onOpenSettings" @recheck="recheckModels" />
+        <codexModelSetup
+          v-else-if="isCodex && noUsableModels && !busy && session?.router?.state !== 'pending'"
+          :loading="activeAuthMethod === 'chatgpt'"
+          @login="onAuthenticate('chatgpt')"
+          @openSettings="onOpenSettings"
+          @recheck="recheckModels" />
+        <div v-else-if="session && isReady && !noUsableModels" class="acpPermissions">
+          <actionButton
+            variant="ghost"
+            size="small"
+            :disabled="store.loadingStatus.value"
+            :title="`本机文件与命令权限：${permissionSummary}`"
+            @click="modePopOpen = true">
+            <component :is="fullAccess ? IconShieldOff : modeIcon(modeOption?.currentValue ?? '')" :size="15" aria-hidden="true" />
+            <span class="permissionLabel" :class="{ warn: permissionWarn }">权限 · {{ permissionSummary }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </actionButton>
+        </div>
+      </sessionStart>
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
@@ -279,20 +208,7 @@
 
         <!-- 会话里没有能选的模型：dsh 展示专用引导卡；codex 给出登录 ChatGPT / Coda / 自定义供应商入口 -->
         <dshNoModels v-if="isDsh && noUsableModels && !busy" inline :router="session.router" @openSettings="emit('openSettings', $event)" @recheck="recheckModels" />
-        <div v-else-if="isCodex && noUsableModels && !busy" class="acpCenterCard" data-quote-skip="1">
-          <div class="acpCardHead">
-            <h3>当前没有可用模型</h3>
-          </div>
-          <p class="acpCardDesc">请使用 ChatGPT 账号登录本机 Codex，或在 Coda 中登录账号 / 配置自定义供应商。</p>
-          <div class="acpCardActions">
-            <actionButton size="small" variant="ink" :loading="activeAuthMethod === 'chatgpt'" @click="onAuthenticate('chatgpt')">
-              使用 ChatGPT 登录
-            </actionButton>
-            <actionButton size="small" @click="emit('openSettings', 'account')">登录 Coda 账号</actionButton>
-            <actionButton size="small" @click="emit('openSettings', 'providers')">添加自定义供应商</actionButton>
-            <actionButton size="small" @click="recheckModels">重新检测</actionButton>
-          </div>
-        </div>
+        <codexModelSetup v-else-if="isCodex && noUsableModels && !busy" :loading="activeAuthMethod === 'chatgpt'" @login="onAuthenticate('chatgpt')" @openSettings="onOpenSettings" @recheck="recheckModels" />
       </div>
     </div>
 
@@ -992,6 +908,8 @@ import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type
 import acpModelMenu from "./acpModelMenu.vue";
 import acpPlanDock from "./acpPlanDock.vue";
 import acpQueueDock from "./acpQueueDock.vue";
+import sessionStart from "../sessionStart.vue";
+import codexModelSetup from "./codexModelSetup.vue";
 import dshGuide from "./dshGuide.vue";
 import dshNoModels from "./dshNoModels.vue";
 import { groupModelChoices, hasUsableModel, modelIconName } from "./acpModelChoices";
@@ -1097,6 +1015,11 @@ const vendorLabel = computed(() => acpVendorLabels[props.store.vendor]);
 const binaryName = computed(() => props.store.vendor);
 // 供应商能力（缺省当 agy 全有）：没有的部件（计划、提问表单、分叉、登录与退出登录等）不显示。
 const features = computed(() => props.store.features.value);
+const needsLogin = computed(() => features.value.auth && status.value?.authState === "authRequired");
+const needsSetup = computed(() => {
+  if (!status.value) return props.store.loadingStatus.value;
+  return !status.value.available || (isDsh.value && props.store.versionBlocked.value) || needsLogin.value;
+});
 // 不支持回合内追加输入（`dsh`）：回合进行中发的消息先排队，回合结束后自动发出。
 const steeringQueued = computed(() => !features.value.steering);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
@@ -1823,12 +1746,12 @@ watch(
 );
 
 function authMethodLabel(id: string, fallback: string): string {
-  if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
+  if (id === "oauth-personal") return "使用 Google 登录";
   if (id === "oauth-business") return "使用 Gemini Enterprise 登录";
   if (id === "terminal-login") return "终端贴码登录";
-  if (id === "gemini-api-key") return "使用环境变量 GEMINI_API_KEY";
-  if (id === "chatgpt") return "使用 ChatGPT 账号登录（浏览器）";
-  if (id === "chatgptDeviceCode") return "设备码登录（Device Code）";
+  if (id === "gemini-api-key") return "使用 GEMINI_API_KEY";
+  if (id === "chatgpt") return "使用 ChatGPT 登录";
+  if (id === "chatgptDeviceCode") return "使用设备码登录";
   return fallback;
 }
 
@@ -2202,108 +2125,40 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     gap: var(--uiSpace16);
   }
 
-  .acpCenterCard {
-    margin: auto;
-    box-sizing: border-box;
-    max-width: 480px;
-    width: 100%;
-    padding: var(--uiSpace20);
-    border-radius: var(--uiRadiusMd);
-    border: 1px solid var(--uiBorderDefault);
-    background: var(--uiFillSubtle);
+  .acpPermissions,
+  .acpProgress {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+  }
+
+  .acpPermissions {
+    > button { max-width: 100%; }
+
+    .permissionLabel {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &.warn { color: var(--uiWarningText); }
+    }
+  }
+
+  .acpSetup {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
-  }
-
-  .acpAuthStage {
-    margin: auto;
-    box-sizing: border-box;
-    width: 100%;
-    max-width: 432px;
-    padding: var(--uiSpace12);
   }
 
   .acpAuthCard {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    text-align: center;
-    padding: 28px 24px 20px;
-    border-radius: var(--uiRadiusLg);
-    background: var(--uiFillSubtle);
-    box-shadow: none;
     gap: var(--uiSpace12);
-
-    .acpAuthIconBox {
-      position: relative;
-      display: grid;
-      place-items: center;
-      width: 48px;
-      height: 48px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      box-shadow: none;
-      color: var(--uiTextPrimary);
-
-      .acpAuthWarnBadge {
-        position: absolute;
-        right: -3px;
-        bottom: -3px;
-        width: 12px;
-        height: 12px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiWarningIcon);
-        box-shadow: 0 0 0 2.5px var(--uiBgSurface);
-      }
-    }
-
-    .acpAuthStatusPill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 24px;
-      padding: 0 10px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiWarningTint);
-      color: var(--uiWarningText);
-      font-size: var(--uiFontCaption);
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-
-      .acpAuthStatusDot {
-        width: 6px;
-        height: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiWarningIcon);
-        flex-shrink: 0;
-      }
-    }
-
-    .acpAuthTitle {
-      margin: 2px 0 0;
-      font-size: 16px;
-      line-height: 1.35;
-      font-weight: 600;
-      color: var(--uiTextPrimary);
-    }
-
-    .acpAuthDesc {
-      margin: 0;
-      max-width: 360px;
-      font-size: 13px;
-      line-height: 1.6;
-      color: var(--uiTextSecondary);
-
-      code {
-        padding: 1px 5px;
-        border-radius: var(--uiRadiusSm);
-        background: var(--uiFillSubtle);
-        font-family: var(--uiFontMono);
-        font-size: 12px;
-        color: var(--uiTextPrimary);
-      }
-    }
+    width: min(100%, 360px);
+    margin: 0 auto;
+    text-align: center;
 
     .acpAuthPrimaryList {
       display: flex;
@@ -2339,86 +2194,32 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 
     .acpAuthFooter {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--uiSpace10);
-      width: 100%;
-      margin-top: var(--uiSpace6);
-      padding-top: var(--uiSpace12);
-      border-top: 1px solid var(--uiBorderSubtle);
-      font-size: var(--uiFontCaption);
-      color: var(--uiTextTertiary);
-
-      .acpAuthFootHint {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 4px;
-        text-align: left;
-
-        code {
-          font-family: var(--uiFontMono);
-          font-size: 11.5px;
-          color: var(--uiTextSecondary);
-        }
-      }
-
-      .acpAuthTextLink {
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: var(--uiBrandText);
-        font-family: inherit;
-        font-size: var(--uiFontCaption);
-        font-weight: 500;
-        cursor: pointer;
-
-        &:hover:not(:disabled) {
-          text-decoration: underline;
-        }
-
-        &:disabled {
-          opacity: 0.5;
-          cursor: progress;
-        }
-
-        &.muted {
-          color: var(--uiTextSecondary);
-          flex-shrink: 0;
-
-          &:hover:not(:disabled) {
-            color: var(--uiTextPrimary);
-            text-decoration: none;
-          }
-        }
-      }
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: var(--uiSpace12);
     }
-  }
 
-  .acpCardHead {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    color: var(--uiTextPrimary);
+    .acpAuthTextLink {
+      padding: var(--uiSpace4);
+      border: 0;
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontLabel);
+      cursor: pointer;
 
-    h3 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
+      &:hover:not(:disabled) { color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &:disabled { cursor: progress; }
     }
-  }
-
-  .acpCardTitle {
-    margin: 0;
-    font-size: 13px;
-    color: var(--uiTextSecondary);
   }
 
   .acpCardDesc {
     margin: 0;
-    font-size: 13px;
-    line-height: 1.6;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
     color: var(--uiTextSecondary);
+    overflow-wrap: anywhere;
 
     code {
       font-family: var(--uiFontMono);
@@ -2432,11 +2233,11 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     gap: var(--uiSpace8);
 
     > :first-child {
+      min-width: 0;
       flex: 1;
     }
   }
 
-  .acpAuthBtns,
   .acpCardActions {
     display: flex;
     flex-wrap: wrap;
@@ -2463,109 +2264,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
       letter-spacing: 0.12em;
       color: var(--uiTextPrimary);
       user-select: all;
-    }
-  }
-
-  .acpEmptyState {
-    margin: auto;
-    max-width: 460px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--uiSpace10);
-  }
-
-  .acpLocationSwitch {
-    display: inline-flex;
-    align-items: center;
-    align-self: center;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace2);
-    margin-bottom: var(--uiSpace4);
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillDefault);
-
-    .acpLocationBtn {
-      height: 26px;
-      padding: 0 var(--uiSpace12);
-      border: none;
-      border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextSecondary);
-      font: inherit;
-      font-size: var(--uiFontLabel);
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-
-      &:hover:not(.active) {
-        color: var(--uiTextPrimary);
-      }
-
-      &.active {
-        background: var(--uiSegIndicator);
-        color: var(--uiTextPrimary);
-        font-weight: 500;
-        box-shadow: none;
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--uiFocusRing, var(--uiBrand));
-        outline-offset: 1px;
-      }
-    }
-  }
-
-  .acpBadgeLine {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--uiSpace6);
-  }
-
-  .acpEnginePill,
-  .acpMetaPill,
-  .acpSandboxPill {
-    display: inline-flex;
-    align-items: center;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: var(--uiRadiusFull);
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .acpEnginePill {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
-  }
-
-  .acpMetaPill {
-    background: var(--uiFillSubtle);
-    color: var(--uiTextSecondary);
-  }
-
-  .acpSandboxPill {
-    background: var(--uiDiffAddTint);
-    color: var(--uiSuccessText);
-  }
-
-  .acpEmptyTitle {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-    color: var(--uiTextPrimary);
-  }
-
-  .acpEmptySub {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.6;
-    color: var(--uiTextSecondary);
-
-    code {
-      font-family: var(--uiFontMono);
-      font-size: 12px;
     }
   }
 

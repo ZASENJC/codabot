@@ -828,6 +828,7 @@ import {
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { AcpVendor, HarnessKernelId } from "@coda/contracts/harnessAcp";
 import type { AppShortcutId } from "@coda/contracts/appShortcuts";
+import sessionStart from "./sessionStart.vue";
 import acpConversation from "./acp/acpConversation.vue";
 import {
   acpVendorLabels,
@@ -1622,6 +1623,7 @@ const sessionSlashActions = computed(() => availableActions.value.map(({ id, nam
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
+  sessionStart,
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
   beginHistoryRead: projection.beginAgentHistoryRead,
