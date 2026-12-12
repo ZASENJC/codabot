@@ -1,4 +1,4 @@
-//! 节点、扩展和 v1 工具的严格清单、工具客户端与配置表单解析。
+//! 工具与技能安装名称、节点、扩展和 v1 工具清单、工具客户端与配置表单解析。
 //! 安装同步与管理路由共用，不读取磁盘、不执行插件，不裁定内置身份。
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -39,11 +39,73 @@ const commonKeys: &[&str] = &[
     "environments",
 ];
 
+/// 运行时已有插件和标记文件沿用旧名称规则，新安装另有长度和保留名限制。
+pub(crate) fn validId(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub(super) const reservedPluginNames: &[&str] = &[
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "conin$",
+    "conout$",
+    "com1",
+    "com2",
+    "com3",
+    "com4",
+    "com5",
+    "com6",
+    "com7",
+    "com8",
+    "com9",
+    "lpt1",
+    "lpt2",
+    "lpt3",
+    "lpt4",
+    "lpt5",
+    "lpt6",
+    "lpt7",
+    "lpt8",
+    "lpt9",
+    "constructor",
+    "prototype",
+    "__proto__",
+];
+
+/// 安装工具与恢复事务时还要排除保留名。清单的 validCamelName 只检查语法。
+pub(crate) fn validToolId(name: &str) -> bool {
+    validCamelName(name) && !reservedPluginNames.contains(&name.to_ascii_lowercase().as_str())
+}
+
+pub(crate) fn validSkillName(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return false;
+    }
+    let mut prevDash = false;
+    for &b in bytes {
+        if b == b'-' {
+            if prevDash {
+                return false;
+            }
+            prevDash = true;
+        } else if b.is_ascii_alphanumeric() {
+            prevDash = false;
+        } else {
+            return false;
+        }
+    }
+    !prevDash && !reservedPluginNames.contains(&name.to_ascii_lowercase().as_str())
+}
+
 pub(crate) fn validCamelName(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= maxNameLen
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric())
+    name.len() <= maxNameLen && validId(name)
 }
 
 pub(crate) fn validExtName(name: &str) -> bool {
@@ -531,18 +593,9 @@ fn configFields(rules: &[Map<String, Value>]) -> Vec<(&Map<String, Value>, bool)
         out: &mut Vec<(&'a Map<String, Value>, bool)>,
     ) {
         out.push((rule, conditional));
-        if let Some(children) = rule.get("children").and_then(Value::as_array) {
-            for child in children.iter().filter_map(Value::as_object) {
-                visit(child, conditional, out);
-            }
-        }
-        if let Some(controls) = rule.get("control").and_then(Value::as_array) {
-            for control in controls {
-                if let Some(branch) = control.get("rule").and_then(Value::as_array) {
-                    for child in branch.iter().filter_map(Value::as_object) {
-                        visit(child, true, out);
-                    }
-                }
+        for (items, branch) in super::configRules::branches(rule.get("children"), rule.get("control")) {
+            for child in items.iter().filter_map(Value::as_object) {
+                visit(child, conditional || branch, out);
             }
         }
     }

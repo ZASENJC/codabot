@@ -308,15 +308,11 @@ fn validateConfigRules(raw: Option<&Value>) -> Result<Vec<Value>, HostFailure> {
                     }
                 }
             }
-            if let Some(children) = rule.get("children").and_then(Value::as_array) {
-                visit(children, fields)?;
-            }
-            if let Some(controls) = rule.get("control").and_then(Value::as_array) {
-                for branch in controls {
-                    if let Some(sub) = branch.get("rule").and_then(Value::as_array) {
-                        visit(sub, fields)?;
-                    }
-                }
+            for (items, _) in crate::plugins::configRules::branches(
+                rule.get("children"),
+                rule.get("control"),
+            ) {
+                visit(items, fields)?;
             }
         }
         Ok(())

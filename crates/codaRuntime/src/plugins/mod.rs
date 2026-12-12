@@ -13,13 +13,18 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod archive;
+pub(crate) mod artifact;
 #[cfg(feature = "bot")]
 pub mod background;
 pub mod builtin;
 pub(crate) mod builtinState;
 pub(crate) mod compiler;
+mod configRules;
 pub(crate) mod executor;
 pub(crate) mod grant;
+mod installError;
+mod installRecovery;
 mod installed;
 pub mod installer;
 pub(crate) mod manifest;
@@ -65,7 +70,7 @@ use coda_plugin_host::{
 use coda_kernel::embedded::CancellationToken;
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use self::{artifact::sha256Hex, metadata::validId};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -208,11 +213,6 @@ pub struct PluginRuntime {
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
 
-pub(crate) fn validId(id: &str) -> bool {
-    id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 /// 账号实例的实例标识；全局实例就是插件标识。
 fn instanceKey(id: &str, account: Option<&str>) -> String {
     account.map_or_else(|| id.to_owned(), |a| format!("{id}@{a}"))
@@ -239,7 +239,7 @@ impl PluginRuntime {
         // 启动先恢复未提交的升级/安装事务，再同步未改动的随包内置 v2 插件，最后对账原生内置工具状态与遗留清理。
         installer::recoverInterrupted(&config.dataRoot);
         installer::syncBundledV2(&config.installDir, config.builtinDir.as_deref(), config.builtins);
-        builtinState::reconcileStartup(config.builtins, &config.dataRoot, config.builtinDir.as_deref());
+        config.builtins.reconcileStartup(&config.dataRoot, config.builtinDir.as_deref());
         let skills = Arc::new(SkillService::new(
             config.dataRoot.clone(),
             config.productBundle.as_deref(),
@@ -426,10 +426,7 @@ impl PluginRuntime {
             let validated = plugin
                 .validateConfig(merged)
                 .map_err(|msg| hostFailure(503, "PLUGIN_UNAVAILABLE", &msg))?;
-            let configRevision = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&validated).unwrap_or_default())
-            );
+            let configRevision = sha256Hex(&serde_json::to_vec(&validated).unwrap_or_default());
             let callId = format!("manage-{}", uuid::Uuid::new_v4().simple());
             let ctx = builtin::BuiltinManageContext {
                 pluginId: plugin.id(),
@@ -463,10 +460,7 @@ impl PluginRuntime {
         let stop = Cancellation::new();
         // 后台实例的管理调用不经页面传配置修订号，这里只是实例级修订号（当前实例配置的 sha256），
         // 与 `tools/action` 的页面修订号（工具字节 + 原始配置）算法不同，二者不可互相比较。
-        let configRevision = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&*ready.config).unwrap_or_default())
-        );
+        let configRevision = sha256Hex(&serde_json::to_vec(&*ready.config).unwrap_or_default());
         let run = ready.loaded.handle.manage(ManageRequest {
             invocation: Arc::new(invocation),
             config: (*ready.config).clone(),
@@ -560,7 +554,7 @@ impl PluginRuntime {
             .ok()?;
         let builtin = self.isBuiltin(id, &bytes);
         Some(Installed {
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            sha256: sha256Hex(&bytes),
             builtin,
         })
     }
@@ -597,7 +591,7 @@ impl PluginRuntime {
                 id: id.to_owned(),
                 instanceId: key.to_owned(),
                 manifest: parsed.manifest,
-                revision: format!("{:x}", Sha256::digest(&bytes)),
+                revision: sha256Hex(&bytes),
                 builtin,
                 stamp,
                 product,
@@ -809,7 +803,7 @@ impl PluginRuntime {
         let merged = manifest::config(&parsed.manifest, Some(&Value::Object(config)));
 
         // 若全局实例已就绪且磁盘字节未变，直接复用现有句柄。
-        let revision = format!("{:x}", Sha256::digest(&bytes));
+        let revision = sha256Hex(&bytes);
         let liveHandle = self
             .live
             .read()

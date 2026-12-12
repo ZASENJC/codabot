@@ -1,8 +1,7 @@
 //! 内置工具的停用、卸载和首装标记，以及历史随包插件对账。
 use super::{
-    builtin::BuiltinCatalog,
-    installer::{matchesBundledHash, sha256Hex},
-    validId,
+    artifact::{matchesBundledHash, sha256Hex},
+    metadata::validId,
 };
 use crate::privateFile::writeAtomicFile;
 use serde_json::Value;
@@ -97,12 +96,11 @@ pub(crate) fn isCodaBotToolHeader(bytes: &[u8]) -> bool {
 /// 1. 处理 `disabledOnFirstInstall`（仅全新数据目录首次启动时写入 `<data>/tools/<id>.disabled` 与 `.initialized`，绝不覆盖老用户状态）；
 /// 2. 清理 `<data>/toolsV2/<id>.tool.js` 遗留内置文件；若检测到用户非官方自定义同名文件，备份为 `<id>.userBackup.tool.js` 后移除原文件，避免遮蔽。
 pub(crate) fn reconcileStartup(
-    builtins: BuiltinCatalog,
+    plugins: impl ExactSizeIterator<Item = (&'static str, bool)>,
     dataRoot: &Path,
     builtinDir: Option<&Path>,
 ) {
-    let plugins = builtins.all();
-    if plugins.is_empty() {
+    if plugins.len() == 0 {
         return;
     }
     let toolsDir = dataRoot.join("tools");
@@ -112,13 +110,12 @@ pub(crate) fn reconcileStartup(
     let bundledV1 = readBundledHashes(&toolsDir.join("bundled.json"));
     let configuredIds = readConfiguredToolIds(&dataRoot.join("settings.json"));
 
-    for &plugin in plugins {
-        let id = plugin.id();
+    for (id, disabledOnFirstInstall) in plugins {
         if !validId(id) {
             continue;
         }
 
-        if plugin.disabledOnFirstInstall() {
+        if disabledOnFirstInstall {
             let initPath = toolsDir.join(format!("{id}.initialized"));
             if !pathExistsOrSymlink(&initPath) {
                 let hasPriorTrace = pathExistsOrSymlink(&toolsDir.join(format!("{id}.disabled")))

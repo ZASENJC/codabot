@@ -92,7 +92,9 @@ Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名�
 
 [回合能力](./src/plugins/toolAccess.rs) 按产品特性提供权限连接器、Harness 和协作空间的调用入口。桌面负责装配，后台调用没有页面回合能力。
 
-`plugins/metadata.rs` 统一节点、扩展、工具客户端与旧版工具清单的严格解析。安装同步和管理路由复用名称、版本、配置表单及内容校验。路由负责内置身份与错误响应，解析成功不授予运行权限。
+`plugins/metadata.rs` 统一安装名称、节点、扩展、工具客户端与旧版工具清单的严格解析。安装同步和管理路由复用名称、版本、配置表单及内容校验。路由负责内置身份与错误响应，解析成功不授予运行权限。
+
+`plugins/installer.rs` 负责包的安装顺序、持锁范围与即时回滚。[归档处理](./src/plugins/archive.rs) 解析 ZIP 和 TAR，[事务恢复](./src/plugins/installRecovery.rs) 负责日志及重启后的恢复。两者都不依赖安装器或插件运行时。[制品摘要](./src/plugins/artifact.rs) 供安装、管理和历史迁移使用，[表单遍历](./src/plugins/configRules.rs) 共用子项和条件分支的访问顺序。
 
 ### 工具声明与适配
 

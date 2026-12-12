@@ -1,8 +1,11 @@
 //! 原生工具的宿主契约和只读目录。具体工具由产品装配，运行时只消费本次注入的目录。
-pub use super::builtinState::{isDisabled, isRemoved};
 use super::{
     CallKind, PluginRuntime, PluginServices, TrustedContext, WorkspaceAccess, hostFailure,
     openPluginKv, toolAccess::ToolAccess,
+};
+pub use super::{
+    builtinState::{isDisabled, isRemoved},
+    configRules::mergeRuleDefaults,
 };
 use crate::{
     approval::CapabilityConfirmer,
@@ -35,6 +38,14 @@ impl BuiltinCatalog {
 
     pub fn contains(self, id: &str) -> bool {
         self.get(id).is_some()
+    }
+
+    pub(crate) fn reconcileStartup(self, dataRoot: &Path, builtinDir: Option<&Path>) {
+        let defaults = self
+            .all()
+            .iter()
+            .map(|tool| (tool.id(), tool.disabledOnFirstInstall()));
+        super::builtinState::reconcileStartup(defaults, dataRoot, builtinDir);
     }
 
     /// 每次都检查实际标记。未知名称、卸载、停用和读取失败均不可执行。
@@ -268,36 +279,4 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
             ))
         })
     }
-}
-
-/// 递归提取 `configRules` 中的 `field` 与默认 `value`，并用 `saved` 逐字段覆盖（与 `installer::collectConfigRuleDefaults` 一致）。
-pub fn mergeRuleDefaults(rules: &[Value], saved: Option<&Value>) -> Map<String, Value> {
-    let mut merged = Map::new();
-    fn visit(items: &[Value], defaults: &mut Map<String, Value>) {
-        for item in items {
-            let Some(rule) = item.as_object() else {
-                continue;
-            };
-            if let Some(field) = rule.get("field").and_then(Value::as_str)
-                && let Some(val) = rule.get("value")
-            {
-                defaults.insert(field.to_owned(), val.clone());
-            }
-            if let Some(children) = rule.get("children").and_then(Value::as_array) {
-                visit(children, defaults);
-            }
-            if let Some(controls) = rule.get("control").and_then(Value::as_array) {
-                for branch in controls {
-                    if let Some(sub) = branch.get("rule").and_then(Value::as_array) {
-                        visit(sub, defaults);
-                    }
-                }
-            }
-        }
-    }
-    visit(rules, &mut merged);
-    if let Some(Value::Object(savedMap)) = saved {
-        merged.extend(savedMap.clone());
-    }
-    merged
 }

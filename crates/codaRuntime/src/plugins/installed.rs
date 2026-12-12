@@ -1,10 +1,13 @@
 //! 产品里插件安装状态的事实源：桌面端以 `<data>/toolsV2/<id>.tool.js` 为主，
 //! 兼容 `<data>/toolsV2/<id>.disabled` 与历史 `<data>/tools/<id>.disabled` 停用标记。
 //! 桌面已停用 v1，仅存在 `<data>/tools/<id>.tool.js` 而无 v2 产物时按未启用处理。
-use super::builtin::{BuiltinCatalog, isDisabled, isRemoved};
+use super::{
+    artifact::sha256Hex,
+    builtin::{BuiltinCatalog, isDisabled, isRemoved},
+    metadata::validId,
+};
 use anyhow::{Result, ensure};
 use coda_core::storage::{ScopedFiles, StorageError};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 fn optional<T>(value: Result<T, StorageError>) -> Result<Option<T>> {
@@ -42,11 +45,7 @@ pub(crate) fn installedTool(
             true,
         )));
     }
-    ensure!(
-        id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            && id.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "插件标识无效"
-    );
+    ensure!(validId(id), "插件标识无效");
     let files = ScopedFiles::openUnleased(data)?;
     if optional(files.stat(&format!("toolsV2/{id}.disabled")))?.is_some()
         || optional(files.stat(&format!("tools/{id}.disabled")))?.is_some()
@@ -70,5 +69,5 @@ pub(crate) fn installedTool(
         }
         _ => false,
     };
-    Ok(Some((format!("{:x}", Sha256::digest(bytes)), builtin)))
+    Ok(Some((sha256Hex(&bytes), builtin)))
 }

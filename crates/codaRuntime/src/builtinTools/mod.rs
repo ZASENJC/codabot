@@ -132,7 +132,7 @@ pub fn isEnabled(dataRoot: &Path, id: &str) -> bool {
 }
 
 pub fn reconcileStartup(dataRoot: &Path, builtinDir: Option<&Path>) {
-    crate::plugins::builtinState::reconcileStartup(catalog, dataRoot, builtinDir);
+    catalog.reconcileStartup(dataRoot, builtinDir);
 }
 
 pub(crate) fn cancelledFailure() -> HostFailure {

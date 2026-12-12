@@ -264,7 +264,7 @@ bun run typecheck
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | 按需（带对话卡片或设置配置面板时） | 以动态 `import()` 登记 `.vue` 组件按需懒加载映射 |
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（仅当需向自定义第三方 v2 插件开放新 C1 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
 | `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `connectorBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础工具、预设推荐（可声明 `requiresModule`）、对所有 Coda 开放且不进插件绑定的连接器插件（后台连接器另接 `codaRuntime/src/plugins/background/`，收到的消息交给插件设置里的接收 Coda） |
-| `crates/codaRuntime/src/plugins/installer.rs`（或 `builtinTools` 默认态表） | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不启用项 |
+| `crates/codaRuntime/src/plugins/builtinState.rs` 和各工具的 `disabledOnFirstInstall` | 按需 | 启动对账只在首次安装时写入默认禁用状态，保留已有用户选择 |
 | `crates/codaRuntime/readme.md` | **必须** | 同步更新原生内置工具目录与边界说明 |
 
 ### 6.2 新增内置节点、扩展、团队与技能登记表

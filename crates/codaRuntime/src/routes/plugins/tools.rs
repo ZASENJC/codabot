@@ -23,6 +23,7 @@ use crate::{
     dispatch::RequestSource,
     plugins::{
         OwnerApproval, PluginRuntime, ToolInstallation, TrustedContext,
+        artifact::sha256Hex,
         builtin::{isRemoved, mergeRuleDefaults},
         installer::{self, InstallToolOutcome, containsRedactedPlaceholder, maxArtifactBytes},
         manifest as v2Manifest,
@@ -88,10 +89,6 @@ fn toolInstallation(control: &Control) -> ToolInstallation<'_> {
             crate::builtinTools::catalog,
         ),
     }
-}
-
-fn sha256Hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn requireToolName(input: &Map<String, Value>) -> Result<String, Fail> {

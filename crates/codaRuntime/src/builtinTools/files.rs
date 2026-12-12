@@ -13,7 +13,7 @@ use super::{
 use crate::{
     driver::toolResult,
     files::{FilePolicy, ImageOptions, WorkspaceMode},
-    plugins::installer::{matchesBundledHash, sha256Hex},
+    plugins::artifact::{matchesBundledHash, sha256Hex},
     privateFile::writeAtomicFile,
 };
 use coda_contracts::HostFailure;
