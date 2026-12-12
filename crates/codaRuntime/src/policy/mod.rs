@@ -20,8 +20,17 @@ use limits::{
 use review::ReviewRequest;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+
+/// 编译时内嵌全部构建档共用的保留名。运行时可追加发行目录，不能据此授予插件能力。
+pub(crate) fn reservedNames(kind: BuiltinKind) -> &'static BTreeSet<String> {
+    static names: LazyLock<BTreeMap<BuiltinKind, BTreeSet<String>>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/builtinNames.json")))
+            .expect("内置名称清单无效")
+    });
+    names.get(&kind).expect("内置名称清单缺少插件类别")
+}
 
 const policyPoolMaxWorkers: usize = 4;
 const policyPoolPrewarmWorkers: usize = 3;

@@ -6,6 +6,8 @@
 
 ## 工具策略与绑定
 
+安装器、保护路径、节点、扩展及团队管理共用 `packages/bot/data/builtinNames.json` 保留名。动态发行目录仍由各入口合并。外部源码与系统保留 ID 冲突时拒绝覆盖，已有文件和配置不做自动迁移。内置工具恢复继续按当前构建已注册的 ID 处理。
+
 `policy/dto.rs` 定义 `BotToolPolicy` 和 `ToolGroup` 的序列化形状，`tools` 保留原导出、运行时来源核对、绑定过滤和分组展开。策略只提供候选范围。
 
 非空 `OwnerApproval` 只能由审批模块签发。`approval/capabilities.rs` 统一能力集合运算。`plugins/grant.rs` 继续核对制品摘要、版本与持久授权，零能力凭据不授予非空能力。

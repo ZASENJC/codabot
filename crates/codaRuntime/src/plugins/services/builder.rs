@@ -13,7 +13,7 @@ use crate::{
         PluginRuntime, compiler, grant,
         installer::{
             self, ExportedToolInfo, InstallToolRequest, InstallerError, builtinSkillNames,
-            builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isBuiltinTool,
+            builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isReservedTool,
             isReservedHostToolName, maxArtifactBytes, parseSkillFrontmatter, parseStrictSemver,
             requireNewerVersion, reservedHostToolNames, validSkillName, validToolId,
         },
@@ -1300,7 +1300,7 @@ async fn buildAction(
         if !validToolId(&name) {
             return Err(badRequest("工具名称必须是不超过 96 字符的小驼峰且不能使用保留字"));
         }
-        if isBuiltinTool(
+        if isReservedTool(
             &cfg.dataRoot,
             cfg.productBundle.as_deref(),
             cfg.builtinDir.as_deref(),
@@ -1716,7 +1716,7 @@ async fn installAction(
         if !validToolId(&name) {
             return Err(badRequest("工具名称无效"));
         }
-        if isBuiltinTool(
+        if isReservedTool(
             &cfg.dataRoot,
             cfg.productBundle.as_deref(),
             cfg.builtinDir.as_deref(),

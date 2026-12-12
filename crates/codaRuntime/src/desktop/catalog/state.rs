@@ -162,7 +162,7 @@ pub(crate) fn collectProtectedPaths(
         (BuiltinKind::Skill, "skills"),
         (BuiltinKind::Agent, "agents"),
     ] {
-        let mut entries = staticNames(kind);
+        let mut entries = crate::policy::reservedNames(kind).clone();
         let source = bundle.and_then(|p| p.parent()).map(|p| p.join(folder));
         let mut sources: Vec<_> = source.into_iter().collect();
         for root in extraProtected {
@@ -329,52 +329,4 @@ pub(crate) fn collectProtectedPaths(
         builtinNames,
         paths: expanded.into_iter().collect(),
     })
-}
-
-/// QJS 也拒绝修改这些静态名称。即使文件尚未安装，仍须保护对应的落盘位置。
-fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
-    let names: &[&str] = match kind {
-        BuiltinKind::Tool => &[
-            "files",
-            "workspace",
-            "askUser",
-            "canvas",
-            "webSearch",
-            "webFetch",
-            "browser",
-            "ffmpeg",
-            "mediaGeneration",
-            "skillOperator",
-            "pluginBuilder",
-            "fishPet",
-            "biliEyes",
-            "mailbox",
-            "qqOfficial",
-            "qqOnebot",
-            "permissionConnector",
-            // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
-            "assetOperator",
-        ],
-        BuiltinKind::Node => &[
-            "audioGenerationNode",
-            "audioNode",
-            "director3dNode",
-            "frameAnalysisNode",
-            "imageGenerationNode",
-            "imageNode",
-            "textNode",
-            "videoGenerationNode",
-            "videoNode",
-        ],
-        BuiltinKind::Ext => &[
-            "ext-canvasNode",
-            "ext-image",
-            "ext-md",
-            "ext-media",
-            "ext-txt",
-        ],
-        BuiltinKind::Skill => &["canvas", "episodeWorkflow", "memoryImport", "workflow"],
-        BuiltinKind::Agent => &["storyboardTeam"],
-    };
-    names.iter().map(|name| (*name).to_owned()).collect()
 }

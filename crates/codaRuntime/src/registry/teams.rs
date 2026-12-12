@@ -44,7 +44,6 @@ const commonManifestKeys: &[&str] = &[
     "readme",
     "environments",
 ];
-const staticBuiltinTeams: &[&str] = &["storyboardTeam"];
 
 #[derive(Debug, Clone)]
 pub struct TeamError {
@@ -1077,7 +1076,7 @@ pub fn isBuiltinTeam(
     bundleTools: Option<&Path>,
     protectedRoots: &[PathBuf],
 ) -> bool {
-    if staticBuiltinTeams
+    if crate::policy::reservedNames(crate::policy::BuiltinKind::Agent)
         .iter()
         .any(|builtin| builtin.eq_ignore_ascii_case(name))
     {

@@ -10,7 +10,10 @@ use super::{
     manifest, metadata,
     services::outbound,
 };
-use crate::settings::SettingsStore;
+use crate::{
+    policy::{BuiltinKind, reservedNames},
+    settings::SettingsStore,
+};
 use coda_contracts::{HostCapabilities, PluginManifestV2};
 use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteQueue};
 use coda_kernel::embedded::CancellationToken;
@@ -60,34 +63,6 @@ pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
     mutex.lock_owned().await
 }
 
-pub(crate) const staticBuiltinTools: &[&str] = &[
-    "files",
-    "workspace",
-    "harnessRemote",
-    "askUser",
-    "canvas",
-    "webSearch",
-    "webFetch",
-    "browser",
-    "ffmpeg",
-    "mediaGeneration",
-    "skillOperator",
-    "pluginBuilder",
-    "fishPet",
-    "biliEyes",
-    "mailbox",
-    "qqOfficial",
-    "qqOnebot",
-    // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
-    "assetOperator",
-];
-
-pub(crate) const staticBuiltinSkills: &[&str] = &[
-    "canvas",
-    "episodeWorkflow",
-    "memoryImport",
-    "workflow",
-];
 const coreBotTools: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
 
 const reservedPluginNames: &[&str] = &[
@@ -325,15 +300,21 @@ pub(crate) fn builtinToolNames(
     productBundle: Option<&Path>,
     builtinDir: Option<&Path>,
 ) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinTools
+    let mut names = distributedToolNames(dataRoot, productBundle, builtinDir);
+    names.extend(reservedNames(BuiltinKind::Tool).iter().cloned());
+    names
+}
+
+// 旧的同名自定义插件仍允许主人从列表卸载。保留名本身不证明发行身份。
+fn distributedToolNames(
+    dataRoot: &Path,
+    productBundle: Option<&Path>,
+    builtinDir: Option<&Path>,
+) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = crate::builtinTools::BuiltinToolRegistry::all()
         .iter()
-        .map(|s| (*s).to_owned())
+        .map(|p| p.id().to_owned())
         .collect();
-    names.extend(
-        crate::builtinTools::BuiltinToolRegistry::all()
-            .iter()
-            .map(|p| p.id().to_owned()),
-    );
     for root in [productBundle, builtinDir].into_iter().flatten() {
         if let Ok(files) = ScopedFiles::openUnleased(root)
             && let Ok(entries) = files.list("")
@@ -363,10 +344,7 @@ pub(crate) fn builtinSkillNames(
     productBundle: Option<&Path>,
     builtinDir: Option<&Path>,
 ) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinSkills
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let mut names = reservedNames(BuiltinKind::Skill).clone();
     for candidate in [productBundle, builtinDir].into_iter().flatten() {
         if let Some(parent) = candidate.parent() {
             for sub in [parent.join("skills"), parent.join("../packages/skills")] {
@@ -385,13 +363,24 @@ pub(crate) fn builtinSkillNames(
     names
 }
 
-pub(crate) fn isBuiltinTool(
+pub(crate) fn isReservedTool(
     dataRoot: &Path,
     productBundle: Option<&Path>,
     builtinDir: Option<&Path>,
     name: &str,
 ) -> bool {
     builtinToolNames(dataRoot, productBundle, builtinDir)
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(name))
+}
+
+pub(crate) fn isBuiltinTool(
+    dataRoot: &Path,
+    productBundle: Option<&Path>,
+    builtinDir: Option<&Path>,
+    name: &str,
+) -> bool {
+    distributedToolNames(dataRoot, productBundle, builtinDir)
         .iter()
         .any(|item| item.eq_ignore_ascii_case(name))
 }
@@ -1265,12 +1254,15 @@ pub async fn installToolV2(
             "工具名称必须为不超过 96 字符的小驼峰且不能使用保留字",
         ));
     }
-    if request.guardBuiltin && isBuiltinTool(dataRoot, productBundle, builtinDir, &name) {
+    if request.guardBuiltin && isReservedTool(dataRoot, productBundle, builtinDir, &name) {
         return Err(InstallerError::forbidden(format!(
             "禁止改动或覆盖系统内置工具插件“{name}”；如需定制，请使用新的小驼峰名称创建独立插件"
         )));
     }
-    if isReservedHostToolName(&name) {
+    // 本入口只安装外部源码。内置插件按 ID 恢复，不能通过 force 替换其源文件。
+    if reservedNames(BuiltinKind::Tool).iter().any(|id| id.eq_ignore_ascii_case(&name))
+        || isReservedHostToolName(&name)
+    {
         return Err(InstallerError::bad(format!(
             "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
         )));
@@ -1308,22 +1300,20 @@ pub async fn installToolV2(
     )
     .await?;
 
-    if !isBuiltinTool(dataRoot, productBundle, builtinDir, &name) {
-        grant::validateUserCapabilities(&dry.manifest.capabilities)
-            .map_err(InstallerError::forbidden)?;
-        grant::validateUserCapabilities(&request.approvedCapabilities)
-            .map_err(InstallerError::forbidden)?;
-        if !grant::isEmptyCapabilities(&dry.manifest.capabilities) {
-            let effective = grant::intersectCapabilities(
-                &dry.manifest.capabilities,
-                &request.approvedCapabilities,
-            );
-            if !request.ownerApproval.isConfirmed() || !request.ownerApproval.permits(&effective) {
-                let labels = grant::summarizeCapabilities(&dry.manifest.capabilities).join("、");
-                return Err(InstallerError::forbidden(format!(
-                    "插件“{name}”申请了宿主能力（{labels}），必须经主人逐次确认后才能安装；请通过对话内插件构建器授权确认"
-                )));
-            }
+    grant::validateUserCapabilities(&dry.manifest.capabilities)
+        .map_err(InstallerError::forbidden)?;
+    grant::validateUserCapabilities(&request.approvedCapabilities)
+        .map_err(InstallerError::forbidden)?;
+    if !grant::isEmptyCapabilities(&dry.manifest.capabilities) {
+        let effective = grant::intersectCapabilities(
+            &dry.manifest.capabilities,
+            &request.approvedCapabilities,
+        );
+        if !request.ownerApproval.isConfirmed() || !request.ownerApproval.permits(&effective) {
+            let labels = grant::summarizeCapabilities(&dry.manifest.capabilities).join("、");
+            return Err(InstallerError::forbidden(format!(
+                "插件“{name}”申请了宿主能力（{labels}），必须经主人逐次确认后才能安装；请通过对话内插件构建器授权确认"
+            )));
         }
     }
 
@@ -1699,7 +1689,9 @@ pub(crate) async fn uninstallToolV2Locked(
     }
     let nativeBuiltin = crate::builtinTools::BuiltinToolRegistry::contains(name);
     let builtin = nativeBuiltin || isBuiltinTool(dataRoot, productBundle, builtinDir, name);
-    if guardBuiltin && builtin {
+    if guardBuiltin
+        && (builtin || reservedNames(BuiltinKind::Tool).iter().any(|id| id.eq_ignore_ascii_case(name)))
+    {
         return Err(InstallerError::forbidden(format!(
             "禁止卸载系统内置工具插件“{name}”"
         )));

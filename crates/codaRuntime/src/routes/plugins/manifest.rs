@@ -3,32 +3,13 @@
 use super::badRequest;
 use crate::{
     plugins::{installer::maxArtifactBytes, metadata},
+    policy::{BuiltinKind, reservedNames},
     routes::{Fail, files::fsPath::fail},
 };
 use axum::http::StatusCode;
 use coda_core::storage::{FileKind, ScopedFiles};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, path::Path};
-
-pub(super) const staticBuiltinNodes: &[&str] = &[
-    "audioGenerationNode",
-    "audioNode",
-    "director3dNode",
-    "frameAnalysisNode",
-    "imageGenerationNode",
-    "imageNode",
-    "textNode",
-    "videoGenerationNode",
-    "videoNode",
-];
-
-pub(super) const staticBuiltinExts: &[&str] = &[
-    "ext-canvasNode",
-    "ext-image",
-    "ext-md",
-    "ext-media",
-    "ext-txt",
-];
 
 pub(super) const retiredBundledTools: &[&str] = &["qqOnebot"];
 
@@ -94,7 +75,7 @@ fn readBundledJsonKeys(dir: &Path) -> Vec<String> {
 }
 
 pub(super) fn builtinNodeNames(dataRoot: &Path, bundleDir: Option<&Path>) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinNodes.iter().map(|s| (*s).to_owned()).collect();
+    let mut names = reservedNames(BuiltinKind::Node).clone();
     if let Some(root) = bundleDir
         && let Ok(files) = ScopedFiles::openUnleased(root)
         && let Ok(entries) = files.list("")
@@ -119,7 +100,7 @@ pub(super) fn isBuiltinNode(dataRoot: &Path, bundleDir: Option<&Path>, name: &st
 }
 
 pub(super) fn builtinExtNames(dataRoot: &Path, bundleDir: Option<&Path>) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinExts.iter().map(|s| (*s).to_owned()).collect();
+    let mut names = reservedNames(BuiltinKind::Ext).clone();
     if let Some(root) = bundleDir
         && let Ok(files) = ScopedFiles::openUnleased(root)
         && let Ok(entries) = files.list("")
