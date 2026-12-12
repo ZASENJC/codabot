@@ -30,6 +30,7 @@ impl Signer {
         let action = match parts.uri.path() {
             "/api/bot/relay/pair" => "botPair",
             "/api/bot/relay/turn" => "botTurn",
+            "/api/bot/relay/snapshot" => "botSnapshot",
             "/api/bot/relay/answer" => "botAnswer",
             "/api/bot/relay/sync" => "botSync",
             "/api/harness/relay/pair" => "pair",

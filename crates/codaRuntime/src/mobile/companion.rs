@@ -192,7 +192,9 @@ impl MobileHost {
                 return Ok(reply(json!({"status":"unbound"})));
             }
             let name = value["name"].as_str().unwrap_or("Coda iOS");
-            let response = connection.send(path, json!({"name":name,"bind":value["bind"]==true})).await?;
+            let response = connection
+                .send(path, json!({"name":name,"bind":value["bind"]==true}))
+                .await?;
             let data = to_bytes(response.into_body(), 32768)
                 .await
                 .map_err(|_| changed())?;
@@ -245,7 +247,9 @@ impl MobileHost {
                 .await?;
                 Ok(reply(result))
             }
-            "/api/bot/relay/turn" | "/api/bot/relay/answer" => connection.send(path, value).await,
+            "/api/bot/relay/turn" | "/api/bot/relay/snapshot" | "/api/bot/relay/answer" => {
+                connection.send(path, value).await
+            }
             _ => Err(unbound()),
         }
     }

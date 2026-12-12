@@ -41,6 +41,7 @@ pub fn channel(method: &str, path: &str) -> Option<Channel> {
         ("POST", "/api/bot/relay/sync") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/turn") => Some(Channel::Trusted),
         ("POST", "/api/bot/relay/answer") => Some(Channel::Trusted),
+        ("POST", "/api/bot/relay/snapshot") => Some(Channel::Trusted),
         ("GET", "/api/bot/state") => Some(Channel::Bot),
         ("GET", "/api/client/releaseNotes") => Some(Channel::Local),
         ("GET", "/api/client/capabilities") => Some(Channel::Relay),

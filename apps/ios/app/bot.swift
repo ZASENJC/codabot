@@ -7,6 +7,9 @@ final class BotPage: ConversationPage {
     private var directory = ""
     private var draft: [String: (String, [Attachment])] = [:]
     private var files: [Attachment] = []
+    private var importing = false
+    private var syncPending = false
+    private weak var attachmentPicker: UIViewController?
     private var queued: [String: Task<Void, Never>] = [:]
     private var restoring: Task<Void, Never>?
     private let location = UIButton(type: .system)
@@ -25,6 +28,7 @@ final class BotPage: ConversationPage {
     private var heldMic = false
     private var finishingSpeech: Task<Void, Never>?
     private var paperclip: UIButton!
+    private let attachmentStrip = AttachmentStrip()
     private var generation = UUID()
     private var latestSequence = 0
     private var roomMembers: [Record] = []
@@ -33,7 +37,7 @@ final class BotPage: ConversationPage {
     private var room: Bool { current["members"] is [String] }
     var currentFile: String { current.text("file") }
     override var allowAppend: Bool { room && !posting }
-    override var hasInput: Bool { !posting && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
+    override var hasInput: Bool { !posting && !importing && dictation == nil && (!field.text.trimmed.isEmpty || !files.isEmpty) }
     private var selectionKey: String { "bot." + (api.device ?? "local") }
 
     init(root: RootTabs, api: API) {
@@ -62,6 +66,22 @@ final class BotPage: ConversationPage {
             kernelButton = addTool("cpu", "主工作机内核", leading: true) {}
             kernelButton?.showsMenuAsPrimaryAction = true
         }
+        composer.insertArrangedSubview(attachmentStrip, at: 0)
+        attachmentStrip.preview = { [weak self] path in
+            guard let self, let file = files.first(where: { $0.path == path }) else { return }
+            withAttachmentContext { [weak self] token in
+                let page = try await Preview.make(file.data, name: file.name)
+                guard let self, token == generation, files.contains(where: { $0.path == path }),
+                      viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+                present(page, animated: true)
+            }
+        }
+        attachmentStrip.remove = { [weak self] path in
+            guard let self, let index = files.firstIndex(where: { $0.path == path }) else { return }
+            files.remove(at: index)
+            configureAttachments()
+            updateActions()
+        }
         microphone = addTool("mic", "语音输入") { [weak self] in self?.dictate() }
         microphone.accessibilityHint = "轻点开始录音，或长按说话、松手转写"
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdMic))
@@ -83,6 +103,9 @@ final class BotPage: ConversationPage {
 
     override func stopWatching() {
         super.stopWatching()
+        attachmentPicker = nil
+        importing = false
+        generation = UUID()
         stopSpeech()
         restoring?.cancel()
         queued.values.forEach { $0.cancel() }
@@ -92,30 +115,29 @@ final class BotPage: ConversationPage {
     func syncChanged(_ merged: Bool) {
         guard isViewLoaded else { return }
         updateLocation()
-        guard merged else { return }
+        if merged { syncPending = true }
+        guard syncPending, !busy, !posting, !importing, queued.isEmpty, dictation == nil,
+              attachmentPicker == nil, presentedViewController == nil, !field.isFirstResponder else { return }
+        syncPending = false
         sidebarList?.reload()
-        if !busy && !posting && queued.isEmpty && dictation == nil { reload() }
-    }
-
-    override func updateActions() {
-        super.updateActions()
-        kernelButton?.isEnabled = !busy && !posting && canWrite && dictation == nil
+        reload(fromSync: true)
     }
 
     private func configureKernel() {
         guard let button = kernelButton else { return }
         button.isHidden = room
+        let context = generation, key = kernelKey
         let selected = kernels.first { $0.0 == kernel } ?? kernels[0]
         button.setImage(icon(selected.2), for: .normal)
         button.accessibilityValue = selected.1
         button.menu = UIMenu(title: "主工作机内核", children: kernels.map { entry in
             UIAction(title: entry.1, image: icon(entry.2), state: selected.0 == entry.0 ? .on : .off) { [weak self] _ in
-                guard let self, !busy, !posting, !room else { return }
+                guard let self, generation == context, kernelKey == key, !busy, !posting, !room, !importing, attachmentPicker == nil, presentedViewController == nil else { return }
                 if entry.0 != "codacli", root?.continuity.ready != true {
                     root?.bindBot(from: self)
                     return
                 }
-                UserDefaults.standard.set(entry.0, forKey: kernelKey)
+                UserDefaults.standard.set(entry.0, forKey: key)
                 updateLocation()
             }
         })
@@ -177,11 +199,16 @@ final class BotPage: ConversationPage {
         sheet(SettingsPage(root))
     }
 
-    private func reload(file: String? = nil) {
+    private func reload(file: String? = nil, fromSync: Bool = false) {
+        let context = generation
         restoring?.cancel()
         restoring = performTask { [self] in
             let state = try await api.json(.botState)
             let list = try await api.json(.botList).rows("bots")
+            if fromSync && (generation != context || busy || posting || importing || attachmentPicker != nil || presentedViewController != nil || field.isFirstResponder || dictation != nil) {
+                syncPending = true
+                return
+            }
             directory = state.text("directory")
             bots = list
             guard !directory.isEmpty, let bot = list.first(where: {
@@ -205,6 +232,8 @@ final class BotPage: ConversationPage {
         roomMembers = []
         posting = false
         field.text = draft[currentFile]?.0 ?? ""
+        attachmentPicker = nil
+        importing = false
         files = draft[currentFile]?.1 ?? []
         configureAttachments()
         UserDefaults.standard.set(currentFile, forKey: selectionKey)
@@ -231,9 +260,14 @@ final class BotPage: ConversationPage {
         let api = api
         let target = ClientSession(directory: directory, sessionFile: file)
         let params = ["directory": target.directory, "sessionFile": target.sessionFile]
+        let signed = !room && api.device != nil && root?.continuity.ready == true
+        func snapshot() async throws -> Record {
+            if signed { return try await api.json(.botRelaySnapshot, ["sessionFile": file]) }
+            return try await api.json(.agentGet, query: params)
+        }
         liveTask = Task { [weak self] in
             do {
-                let session = try await api.json(.agentGet, query: params)
+                let session = try await snapshot()
                 guard self?.generation == token else { return }
                 self?.applyHistory(session)
                 if self?.room == true {
@@ -249,7 +283,7 @@ final class BotPage: ConversationPage {
                 } else {
                     while self?.busy == true && self?.queued[file] == nil {
                         try await Task.sleep(for: .seconds(2))
-                        let latest = try await api.json(.agentGet, query: params)
+                        let latest = try await snapshot()
                         guard self?.generation == token else { return }
                         self?.applyHistory(latest)
                     }
@@ -275,12 +309,18 @@ final class BotPage: ConversationPage {
         }
         busy = session.flag("running") || queued[currentFile] != nil
         if busy, let card = lines.last(where: { $0.question != nil })?.question {
-            setStatus(card.flag("permission") ? "等你授权…" : "等你回答…", .asking)
+            showPending(card)
         } else if busy && lines.last?.role == "assistant" {
             setStatus("正在回复…", .writing)
         } else { setStatus(busy ? "正在思考…" : "") }
         canWrite = true
         render(initial)
+    }
+
+    override func questionRestriction(_ card: Record) -> String? {
+        if let restriction = super.questionRestriction(card) { return restriction }
+        guard room, let origin = card.text("origin").nilIfEmpty else { return nil }
+        return origin == (api.device == nil ? "local" : "relay") ? nil : "请在发起群聊的设备上处理"
     }
 
     private func roomEvent(_ e: Record) {
@@ -299,12 +339,14 @@ final class BotPage: ConversationPage {
             roomMembers = e.rows("members")
             let active = roomMembers.filter { $0.text("phase") != "idle" }
             busy = !active.isEmpty
-            if let pending = e.rows("pendingCards").first {
-                setStatus(pending.flag("permission") ? "等你授权…" : "等你回答…", .asking)
-            } else { setStatus(active.isEmpty ? "" : active.map { $0.text("name") }.joined(separator: "、") + " 正在回复", .thinking) }
-            for card in e.rows("pendingCards") where !lines.contains(where: { $0.id == card.text("callId") }) {
-                lines.append(.prompt(card))
+            // roomSync 带完整待答列表，成员状态增量则不带卡片。
+            if let pending = e["pendingCards"] as? [Record] {
+                lines.removeAll { $0.question != nil }
+                lines += pending.filter { !$0.flag("answered") }.map(Line.prompt)
             }
+            if let pending = lines.last(where: { $0.question != nil })?.question {
+                showPending(pending)
+            } else { setStatus(active.isEmpty ? "" : active.map { $0.text("name") }.joined(separator: "、") + " 正在回复", .thinking) }
         case "roomMessage": appendMessage(e.object("message"))
         case "memberStreamStart":
             let member = bots.first { $0.text("file") == e.text("memberFile") }
@@ -441,7 +483,7 @@ final class BotPage: ConversationPage {
         present(alert, animated: true)
     }
 
-    override var modelContext: String { generation.uuidString }
+    override var conversationContext: String { generation.uuidString }
     override func modelActions() async throws -> [UIMenuElement] {
         guard room else { return try await super.modelActions() }
         let members = current["members"] as? [String] ?? []
@@ -543,7 +585,7 @@ final class BotPage: ConversationPage {
                     _ = try await origin.json(.botGroupSend, body)
                     accepted = true
                 } else {
-                    if !model.isEmpty && !model.hasPrefix("custom:") || origin.device == nil { body["modelId"] = model }
+                    if !model.isEmpty && (origin.device == nil || !model.hasPrefix("custom:")) { body["modelId"] = model }
                     if selected != "codacli" { body["localKernel"] = selected }
                     try await origin.stream(selected == "codacli" ? .bot : .botRelayTurn, body) { [weak self] frame in
                         if ["accepted", "userMessage"].contains(frame.text("type")) { accepted = true }
@@ -588,40 +630,86 @@ final class BotPage: ConversationPage {
         var body = input
         body["directory"] = directory
         body["callId"] = q.text("callId")
-        _ = try await api.json(kernel == "codacli" ? .agentAnswer : .botRelayAnswer, body)
+        _ = try await api.json(q.flag("signedBot") ? .botRelayAnswer : .agentAnswer, body)
         if queued[currentFile] == nil && !room { observe() }
     }
 
-    func attach(_ item: Attachment) throws {
-        guard files.count < 8, files.reduce(0, { $0 + $1.data.count }) + item.data.count <= 60 * 1024 * 1024 else {
-            throw ServiceError("每次最多选择 8 个附件，总计不超过 60 MB")
+    override func updateActions() {
+        super.updateActions()
+        kernelButton?.isEnabled = !busy && !posting && canWrite && !importing && dictation == nil
+        paperclip?.isEnabled = canWrite && !posting && !importing && files.count < Attachment.countLimit
+    }
+
+    func presentAttachmentPicker(_ picker: UIViewController) {
+        guard paperclip.isEnabled else { return }
+        attachmentPicker = picker
+        present(picker, animated: true)
+    }
+
+    private func withAttachmentContext(_ action: @escaping @MainActor (UUID) async throws -> Void) {
+        let token = generation
+        performTask { [weak self] in
+            guard self?.generation == token else { return }
+            do { try await action(token) }
+            catch {
+                if self?.generation == token { throw error }
+            }
         }
-        files.append(item)
-        configureAttachments()
+    }
+
+    func importAttachments<Selection>(from picker: UIViewController, items: [Selection],
+                                      load: @escaping (Selection) async throws -> Attachment) {
+        guard attachmentPicker === picker else { return }
+        attachmentPicker = nil
+        guard !items.isEmpty, !importing, !posting else { return }
+        guard files.count + items.count <= Attachment.countLimit else {
+            showError(ServiceError("每次最多选择 \(Attachment.countLimit) 个附件"))
+            return
+        }
+        importing = true
         updateActions()
+        withAttachmentContext { [self] token in
+            defer {
+                if token == generation {
+                    importing = false
+                    configureAttachments()
+                    updateActions()
+                }
+            }
+            // 选中的一批按原顺序加入。读取失败或会话已切换时，不改动已有草稿。
+            var batch: [Attachment] = []
+            var bytes = 0
+            for selection in items {
+                guard token == generation else { return }
+                let file = try await load(selection)
+                guard token == generation else { return }
+                bytes += file.data.count
+                guard files.count + items.count <= Attachment.countLimit,
+                      files.reduce(bytes, { $0 + $1.data.count }) <= Attachment.byteLimit else {
+                    throw ServiceError("每次最多选择 \(Attachment.countLimit) 个附件，总计不超过 60 MB")
+                }
+                batch.append(file)
+            }
+            files.append(contentsOf: batch)
+        }
     }
 
     private func configureAttachments() {
-        paperclip.menu = UIMenu(children: [
-            UIAction(title: "照片", image: icon("photo")) { [weak self] _ in self?.pickPhoto() },
-            UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile() }
-        ] + files.map { file in
-            UIAction(title: "移除 \(file.name)", image: icon("minus.circle")) { [weak self] _ in
-                self?.files.removeAll { $0.path == file.path }
-                self?.configureAttachments()
-                self?.updateActions()
-            }
-        })
-        paperclip.setImage(icon(files.isEmpty ? "plus" : "\(files.count).circle.fill"), for: .normal)
+        let remaining = max(0, Attachment.countLimit - files.count)
+        paperclip.menu = attachmentMenu(remaining: remaining, computer: api.device != nil && !room)
         paperclip.accessibilityValue = "\(files.count) 个附件"
+        attachmentStrip.display(files)
     }
 
     override func openFile(_ file: Record) {
         let path = file.text("path")
         guard path.hasPrefix("assets/"), !path.contains(".."), !path.contains("\\") else { return }
-        performTask { [self] in
+        withAttachmentContext { [self] token in
             let bytes = try await api.data(.workspacesFilesRead, query: ["directory": directory, "path": path])
-            present(try Preview.make(bytes, name: file.text("name", "附件")), animated: true)
+            guard generation == token else { return }
+            let page = try await Preview.make(bytes, name: file.text("name", "附件"))
+            guard generation == token, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+            present(page, animated: true)
         }
     }
 

@@ -276,10 +276,14 @@ fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
 
 /// 远端只显示本机专属授权的等待状态，电脑保留原始审批信息和选项。
 pub(crate) fn projectDeviceCard(card:&mut Value) {
-    if card["desktopOnly"] == true && card["answered"]!=true{
-        *card=json!({"type":"question","callId":card["callId"],"toolCallId":card["toolCallId"],
-            "title":"需要在电脑确认","question":"此项授权只能在主工作机处理","options":[],"permission":true,"desktopOnly":true});
-    }
+    if card["desktopOnly"] == true { hideCard(card); }
+}
+
+fn hideCard(card:&mut Value) {
+    // 结算也不携带原始选项、输入或决定。保留关联 ID 让已有卡片结束等待。
+    *card=json!({"type":"question","callId":card["callId"],"toolCallId":card["toolCallId"],
+        "title":"仅发起端可处理","question":"请在有权限的设备上处理此请求","options":[],
+        "permission":card["permission"]==true,"answered":card["answered"]==true,"desktopOnly":true});
 }
 
 /// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧、通用 questionSettled 事件并交付结果。
@@ -348,6 +352,26 @@ impl Interactions {
                 }
             )
         })
+    }
+
+    pub(crate) fn projectBotCard(&self, context:&crate::request::RequestContext,card:&mut Value){
+        let Some(id)=card["callId"].as_str() else{return};
+        let pending=self.pending.lock();
+        let visible=pending.get(id).is_some_and(|entry|{
+            let Slot::Question{desktopOnly,..}=&entry.slot else{return false};
+            if entry.ended().is_some(){return false}
+            if *desktopOnly && matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")){
+                return context.localOwner && matches!(context.source,Origin::Local);
+            }
+            if matches!(&entry.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) {
+                entry.origin == context.questionOrigin()
+            } else {
+                entry.origin == context.source
+            }
+        });
+        if !visible && (card["answered"]!=true || !matches!(context.source,Origin::Local)) {
+            hideCard(card);
+        }
     }
 
     /// 重新打开 Coda 时恢复该会话仍在等待的提问卡（不含已结算的）。
@@ -887,7 +911,9 @@ impl Asker for QuestionChannel {
         }
         let callId = Uuid::new_v4().to_string();
         let mut card = cardEvent(&request, toolCallId, &callId);
-        if matches!(&self.origin,Origin::Relay(scope) if scope.starts_with("botDevice:")) && isTrue(request.get("permission")){
+        let signed=matches!(&self.origin,Origin::Relay(scope) if scope.starts_with("botDevice:"));
+        if signed {card["signedBot"]=json!(true);}
+        if signed && isTrue(request.get("permission")){
             card["desktopOnly"] = json!(!isTrue(request.get("relayOnce")));
             if let Some(options)=card["options"].as_array_mut(){
                 options.retain(|item|matches!(item.as_str(),Some("允许"|"允许一次"|"拒绝")) || !isTrue(request.get("relayOnce")));

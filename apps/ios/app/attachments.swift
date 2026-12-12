@@ -8,13 +8,15 @@ import PDFKit
 import UniformTypeIdentifiers
 
 struct Attachment {
+    static let countLimit = 8
+    static let byteLimit = 60 * 1024 * 1024
     let name: String
     let mime: String
     let data: Data
     let path: String
 
     init(name: String, mime: String, data: Data) throws {
-        guard !data.isEmpty, data.count <= 60 * 1024 * 1024 else { throw ServiceError("附件必须非空且不超过 60 MB") }
+        guard !data.isEmpty, data.count <= Self.byteLimit else { throw ServiceError("附件必须非空且不超过 60 MB") }
         self.data = data
         self.name = String(name.prefix(180))
         self.mime = mime
@@ -28,11 +30,12 @@ struct Attachment {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let props = try url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey, .isRegularFileKey])
-            guard props.isRegularFile == true, (props.fileSize ?? 0) <= 60 * 1024 * 1024 else {
+            guard props.isRegularFile == true, (props.fileSize ?? 0) <= Self.byteLimit else {
                 throw ServiceError("请选择不超过 60 MB 的文件")
             }
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
-            let type = props.contentType ?? .data
+            let inferred = UTType(filenameExtension: url.pathExtension)
+            let type = props.contentType ?? inferred ?? .data
             if type.conforms(to: .image) {
                 guard let jpg = UIImage(data: bytes)?.jpegData(compressionQuality: 0.88) else { throw ServiceError("无法读取这张图片") }
                 return try Attachment(name: url.deletingPathExtension().lastPathComponent + ".jpg", mime: "image/jpeg", data: jpg)
@@ -48,7 +51,8 @@ struct Attachment {
             if isText && (String(data: bytes, encoding: .utf8)?.utf16.count ?? Int.max) > 100000 {
                 throw ServiceError("文本附件需为 UTF-8，最多十万字")
             }
-            return try Attachment(name: url.lastPathComponent, mime: isText ? "text/plain" : (type.preferredMIMEType ?? "application/octet-stream"), data: bytes)
+            let mime = type.preferredMIMEType ?? inferred?.preferredMIMEType ?? "application/octet-stream"
+            return try Attachment(name: url.lastPathComponent, mime: isText ? "text/plain" : mime, data: bytes)
         }.value
     }
 }
@@ -70,13 +74,16 @@ extension API {
 
 final class Preview: QLPreviewController, QLPreviewControllerDataSource {
     private var file: URL?
-    static func make(_ data: Data, name: String) throws -> Preview {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let title = (name as NSString).lastPathComponent
-        let url = folder.appendingPathComponent(["", ".", "..", "/"].contains(title) ? "附件" : title)
-        do { try data.write(to: url, options: [.atomic, .completeFileProtection]) }
-        catch { try? FileManager.default.removeItem(at: folder); throw error }
+    static func make(_ data: Data, name: String) async throws -> Preview {
+        let url = try await Task.detached(priority: .userInitiated) {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let title = (name as NSString).lastPathComponent
+            let url = folder.appendingPathComponent(["", ".", "..", "/"].contains(title) ? "附件" : title)
+            do { try data.write(to: url, options: [.atomic, .completeFileProtection]) }
+            catch { try? FileManager.default.removeItem(at: folder); throw error }
+            return url
+        }.value
         let controller = Preview()
         controller.file = url
         controller.dataSource = controller
@@ -166,39 +173,55 @@ final class SpeechInput {
 }
 
 extension BotPage: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-    func pickPhoto() {
-        var config = PHPickerConfiguration()
-        config.filter = .images
-        config.selectionLimit = 1
-        let picker = PHPickerViewController(configuration: config)
-        picker.delegate = self
-        present(picker, animated: true)
+    func attachmentMenu(remaining: Int, computer: Bool) -> UIMenu {
+        var actions = [
+            UIAction(title: "照片", image: icon("photo")) { [weak self] _ in
+                guard let self, remaining > 0 else { return }
+                var config = PHPickerConfiguration()
+                config.filter = .images
+                config.selectionLimit = remaining
+                config.selection = .ordered
+                let picker = PHPickerViewController(configuration: config)
+                picker.delegate = self
+                presentAttachmentPicker(picker)
+            },
+            UIAction(title: "文件", image: icon("folder")) { [weak self] _ in self?.pickFile([.data]) }
+        ]
+        if computer {
+            actions.append(UIAction(title: "音频", image: icon("waveform")) { [weak self] _ in self?.pickFile([.audio]) })
+            actions.append(UIAction(title: "PDF 与 Office 文档", image: icon("doc.richtext")) { [weak self] _ in
+                let office = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"].compactMap { UTType(filenameExtension: $0) }
+                self?.pickFile([.pdf] + office)
+            })
+        }
+        return UIMenu(children: actions)
     }
-    func pickFile() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+
+    private func pickFile(_ types: [UTType]) {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = true
         picker.delegate = self
-        present(picker, animated: true)
+        presentAttachmentPicker(picker)
     }
+
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        let origin = currentFile
-        results.first?.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] item, error in
-            let data = (item as? UIImage)?.jpegData(compressionQuality: 0.88)
-            Task { @MainActor [weak self] in
-                guard let self, self.currentFile == origin else { return }
-                do {
-                    guard let data else { throw error ?? ServiceError("照片读取失败") }
-                    try self.attach(Attachment(name: "照片.jpg", mime: "image/jpeg", data: data))
-                } catch { self.showError(error) }
+        importAttachments(from: picker, items: results) { result in
+            let bytes: Data = try await withCheckedThrowingContinuation { continuation in
+                result.itemProvider.loadObject(ofClass: UIImage.self) { item, error in
+                    guard let jpeg = (item as? UIImage)?.jpegData(compressionQuality: 0.88) else {
+                        continuation.resume(throwing: error ?? ServiceError("照片读取失败"))
+                        return
+                    }
+                    continuation.resume(returning: jpeg)
+                }
             }
+            return try Attachment(name: "照片.jpg", mime: "image/jpeg", data: bytes)
         }
     }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
-        let origin = currentFile
-        performTask { [self] in
-            let item = try await Attachment.load(url, local: api.device == nil)
-            if currentFile == origin { try attach(item) }
-        }
+        let local = api.device == nil
+        importAttachments(from: controller, items: urls) { try await Attachment.load($0, local: local) }
     }
 }

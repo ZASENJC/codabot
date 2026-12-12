@@ -69,6 +69,7 @@ flowchart TD
 
 | 功能与检索词 | 排查入口 | 影响与验证 | 参考 |
 | --- | --- | --- | --- |
+| Bot 授权卡 设备恢复 | [卡片](../apps/ios/app/conversation.swift) → [来源校验](../crates/codaRuntime/src/interactions.rs) | 对比普通读取和签名快照的权限 | [授权卡恢复](./botContinuity.md#授权卡恢复) |
 | Bot 主工作机 对话合并 可信设备 | [手机](../apps/ios/app/botContinuity.swift) → [签名入口](../crates/codaRuntime/src/mobile/companion.rs) → [电脑](../crates/codaRuntime/src/routes/harnessRelay/bot.rs) → [合并](../crates/codaRuntime/src/continuity/merge.rs) | 账号归属、撤销、离线增量和删除冲突 | [对话同步](./botContinuity.md) |
 | Bot 外部内核 附件 图片 音频 文件 | [附件读取](../crates/codaRuntime/src/desktop/execution/localKernel/attachments.rs) → [ACP](../crates/codaHarness/src/acp/prompt.rs) / [Codex](../crates/codaHarness/src/codex/hub.rs) | 核对能力、文件边界、回放与重发 | [输入矩阵](./botLocalKernelsDesign.md#附件输入) |
 | Bot 单聊 切换内核 Codex agy 回忆 | [内核选择](../apps/desktop/web/src/components/bot/kernelPicker.vue) → [发送](../apps/desktop/web/src/components/agent/conversation.vue) → [交接](../crates/codaRuntime/src/desktop/execution/localKernel.rs) → [回忆](../crates/codaRuntime/src/desktop/recall.rs) | 仅桌面本机，检查线程、授权与统一历史 | [设计](./botLocalKernelsDesign.md) |
@@ -165,7 +166,9 @@ flowchart TD
 | 账号 登录 同步 | [`components/webLogin.vue`](../apps/desktop/web/src/components/webLogin.vue) → [`routes/account.rs`](../crates/codaRuntime/src/routes/account.rs) → [`codaCore/src/desktopAccount.rs`](../crates/codaCore/src/desktopAccount.rs) → [`codaCore/src/oidc.rs`](../crates/codaCore/src/oidc.rs) | 区分页面登录与桌面账号状态，重开后核对显示身份和同步目标。 | [crossDeviceHandoff](./crossDeviceHandoff.md) |
 | 多语言 i18n 本地化 | [`lib/i18n.ts`](../apps/desktop/web/src/lib/i18n.ts) → [`i18n/src/index.ts`](../packages/i18n/src/index.ts) → [`desktop/locale.rs`](../crates/codaRuntime/src/desktop/locale.rs) | 页面文案和宿主消息分别检查，切换语言后核对已打开窗口。 | [designSystem](./designSystem.md) |
 | 设计系统 主题 动效 | [`tokens/src/index.ts`](../packages/tokens/src/index.ts) → [`lib/reducedMotion.ts`](../apps/desktop/web/src/lib/reducedMotion.ts) → [`web/src/App.vue`](../apps/desktop/web/src/App.vue) | 先看共享变量与减少动效设置，切换主题后检查弹窗与主页面。 | [designSystem](./designSystem.md) |
-| 移动构建 Android iOS | [`scripts/build.ts`](../apps/desktop/mobile/scripts/build.ts) → [`shell/src/mobile.rs`](../apps/desktop/shell/src/mobile.rs) → [`codaMobile/src/lib.rs`](../crates/codaMobile/src/lib.rs) | 按平台区分打包脚本与运行时桥，核对产物目标和入口。 | [mobileCodaDesign](./mobileCodaDesign.md) |
+| 原生 iOS Bot 模型选择 授权卡 附件预览 语音 | [Bot](../apps/ios/app/bot.swift) → [会话与授权](../apps/ios/app/conversation.swift) / [模型菜单](../apps/ios/app/modelMenu.swift) / [系统选择器](../apps/ios/app/attachments.swift) / [草稿附件](../apps/ios/app/attachmentStrip.swift) | 核对键盘与菜单位置、同名文件、预览移除和切换会话后的草稿与授权卡归属。 | [原生界面](./designSystem.md#133-原生-ios-与-ipados) |
+| 原生 iOS 构建 | [原生工程](../apps/ios/readme.md) → [Rust 桥](../apps/ios/src/lib.rs) → [本地构建](../apps/ios/src/bin/iosRelease.rs) | 分开核对模拟器本地签名和真机目标的签名导出。 | [原生 iOS](./iosNativeDesign.md) |
+| Android 与兼容移动构建 | [`scripts/build.ts`](../apps/desktop/mobile/scripts/build.ts) → [`shell/src/mobile.rs`](../apps/desktop/shell/src/mobile.rs) → [`codaMobile/src/lib.rs`](../crates/codaMobile/src/lib.rs) | 按平台区分打包脚本与运行时桥，核对产物目标和入口。 | [mobileCodaDesign](./mobileCodaDesign.md) |
 | 文件扩展 节点 团队模板 | [`ext/readme.md`](../packages/ext/readme.md) → [`nodes/readme.md`](../packages/nodes/readme.md) → [`teams/readme.md`](../packages/teams/readme.md) → [`plugins/mod.rs`](../crates/codaRuntime/src/routes/plugins/mod.rs) | 从各类包清单定位注册入口。核对扩展名、节点类型或团队标识是否可见。 | [developerWhitepaper](./developerWhitepaper.md) |
 
 ## 云端与交付

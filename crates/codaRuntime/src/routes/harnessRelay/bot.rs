@@ -41,6 +41,27 @@ pub(super) async fn dispatch(
         revoked: client.cancel.clone(),
     });
     match op {
+        Op::BotSnapshot => {
+            let file = input["sessionFile"]
+                .as_str()
+                .filter(|s| crate::bot::registry::isValidBotFile(s))
+                .ok_or_else(bad)?;
+            let meta = control.desktopHost.readBotMeta(file).map_err(|_| unavailable())?;
+            if !meta.is_object() || meta["members"].is_array() {
+                return Err(bad());
+            }
+            let value = crate::management::handle(
+                control.desktopHost.clone(),
+                crate::management::WorkAction::Get,
+                &ctx,
+                json!({"directory":control.bots,"sessionFile":file}),
+            )
+            .await?;
+            if !control.botRelay.valid(snapshot, client) {
+                return Err(denied());
+            }
+            Ok(Out::Data(value))
+        }
         Op::BotAnswer => {
             // 不接受手机提供的本机目录。仅能回答这台设备签发的回合卡片。
             input

@@ -114,7 +114,7 @@ final class RootTabs: UIViewController, UISplitViewControllerDelegate {
         refreshConnection()
         NotificationCenter.default.addObserver(self, selector: #selector(pauseSync), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshConnection),
-                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     func splitViewController(_ split: UISplitViewController,

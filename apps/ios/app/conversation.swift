@@ -62,8 +62,9 @@ struct Line {
 
     static func prompt(_ q: Record) -> Line {
         let title = q.text("title", q.flag("permission") ? "需要授权" : "需要回答")
+        let note = q.text("memberName")
         return Line(q.text("question", q.text("message", title)), role: "question", name: title,
-                    id: q.text("callId", UUID().uuidString), question: q)
+                    id: q.text("callId", UUID().uuidString), note: note, question: q)
     }
 }
 
@@ -177,9 +178,9 @@ private final class Bubble: UITableViewCell {
     }
     required init?(coder: NSCoder) { nil }
 
-    func apply(_ line: Line, defaultAvatar: String) {
+    func apply(_ line: Line, defaultAvatar: String, restriction: String?) {
         let mine = line.role == "user"
-        let action = line.question != nil || line.file != nil
+        let action = (line.question != nil && restriction == nil) || line.file != nil
         let secondary = line.role == "tool" || line.role == "thinking"
         let error = line.role == "error"
         if position != mine {
@@ -199,9 +200,10 @@ private final class Bubble: UITableViewCell {
         note.textColor = contrast
         label.text = line.name
         label.isHidden = line.name.isEmpty
-        note.text = line.note.nilIfEmpty ?? (line.reference != nil ? "查看引用" : nil)
+        let caption = [line.note.nilIfEmpty, restriction].compactMap { $0 }.joined(separator: " · ")
+        note.text = caption.nilIfEmpty ?? (line.reference != nil ? "查看引用" : nil)
         note.isHidden = note.text == nil
-        badge.isHidden = mine || secondary || action || error
+        badge.isHidden = mine || secondary || line.question != nil || line.file != nil || error
         if !badge.isHidden { badge.image = roleImage(line.avatar ?? defaultAvatar) ?? ClientProduct.bot.logo }
         leading.constant = badge.isHidden ? 16 : 52
         glass.isUserInteractionEnabled = !action && line.reference == nil
@@ -261,6 +263,9 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var avatar = "codaAvatar"
     var modelId = ""
     private var changingModel = false
+    private var answering: Set<String> = []
+    private weak var questionPanel: UIViewController?
+    private var openedQuestion: (card: Record, context: String)?
     var catalog: [ClientModel] = []
     var busy = false {
         didSet {
@@ -424,6 +429,7 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     var allowAppend: Bool { false }
     func updateActions() {
         guard isViewLoaded else { return }
+        closeExpiredQuestion()
         stop.isHidden = !busy
         stop.isEnabled = canWrite
         send.isHidden = busy && !allowAppend
@@ -458,32 +464,33 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         modelId = id
         modelButton.setTitle(modelName(id), for: .normal)
     }
-    var modelContext: String { "" }
+    var conversationContext: String { "" }
     func pickModel() {
         guard modelButton.isEnabled, !modelButton.isHidden else { return }
         modelMenu.reveal()
     }
     func modelActions() async throws -> [UIMenuElement] {
-        let context = modelContext
+        let context = conversationContext
         let models = try await api.models()
-        guard context == modelContext, canWrite, !busy else { return [] }
+        guard context == conversationContext, canWrite, !busy else { return [] }
         guard !models.isEmpty else {
             throw ServiceError(api.device == nil ? "暂无可用模型，请先登录或添加供应商" : "电脑账号当前没有可用模型")
         }
         catalog = models
         return ModelMenu.choices(models, selected: modelId) { [weak self] id in
-            guard let self, context == modelContext, !changingModel, !busy, canWrite, id != modelId else { return }
+            guard let self, context == conversationContext, !changingModel, !busy, canWrite, id != modelId else { return }
             changingModel = true
             updateActions()
             performTask {
                 defer { self.changingModel = false; self.updateActions() }
-                guard context == self.modelContext, self.canWrite, !self.busy else { return }
+                guard context == self.conversationContext, self.canWrite, !self.busy else { return }
                 try await self.selectModel(id)
             }
         }
     }
 
     func render(_ toBottom: Bool = false) {
+        closeExpiredQuestion()
         rendering?.cancel()
         rendering = nil
         if !lines.isEmpty { table.backgroundView = nil }
@@ -497,7 +504,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let changed = displayed.indices.compactMap { i -> IndexPath? in
                 let a = previous[i], b = displayed[i]
                 if a.id == b.id && a.text == b.text && a.role == b.role && a.note == b.note &&
-                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference {
+                    a.name == b.name && a.avatar == b.avatar && a.reference == b.reference &&
+                    a.question.flatMap(questionRestriction) == b.question.flatMap(questionRestriction) {
                     return nil
                 }
                 return IndexPath(row: i, section: 0)
@@ -513,6 +521,15 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         }
     }
 
+    func questionRestriction(_ card: Record) -> String? {
+        card.flag("desktopOnly") ? "仅可在电脑上处理" : nil
+    }
+
+    func showPending(_ question: Record) {
+        let prompt = question.flag("permission") ? "等你授权…" : "等你回答…"
+        setStatus(questionRestriction(question) ?? prompt, .asking)
+    }
+
     func increment(_ event: Record) {
         let type = event.text("type")
         let id = event.text("blockId", event.text("id", type))
@@ -526,18 +543,25 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
             let content = event.text("content", (index.map { lines[$0].text } ?? "") + event.text("delta"))
             let row = Line(content, role: type, id: id)
             if let index { lines[index].text = content } else { lines.append(row) }
-        case "question":
-            setStatus(event.flag("permission") ? "等你授权…" : "等你回答…", .asking)
-            if !lines.contains(where: { $0.id == event.text("callId") }) { lines.append(.prompt(event)) }
-        case "questionSettled":
-            setStatus("正在思考…", .thinking)
-            lines.removeAll { $0.id == event.text("callId") }
+        case "question", "questionSettled":
+            let callId = event.text("callId")
+            guard !callId.isEmpty else { return }
+            let position = lines.firstIndex { $0.question != nil && $0.id == callId }
+            if type == "questionSettled" || event.flag("answered") {
+                if let position { lines.remove(at: position) }
+                if let pending = lines.last(where: { $0.question != nil })?.question { showPending(pending) }
+                else { setStatus("正在思考…", .thinking) }
+            } else {
+                showPending(event)
+                if let position { lines[position] = .prompt(event) } else { lines.append(.prompt(event)) }
+            }
+            closeExpiredQuestion()
         case "tool":
             let tool = event.object("tool")
             let name = tool.text("name")
             let question = tool.object("question")
             if !question.isEmpty && !question.flag("answered") {
-                setStatus(question.flag("permission") ? "等你授权…" : "等你回答…", .asking)
+                showPending(question)
             } else if tool.text("status") != "running" {
                 setStatus("正在思考…", .thinking)
             } else {
@@ -566,7 +590,8 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard displayed.indices.contains(indexPath.row),
               let cell = tableView.dequeueReusableCell(withIdentifier: "bubble", for: indexPath) as? Bubble else { return UITableViewCell() }
-        cell.apply(displayed[indexPath.row], defaultAvatar: displayedAvatar)
+        let line = displayed[indexPath.row]
+        cell.apply(line, defaultAvatar: displayedAvatar, restriction: line.question.flatMap(questionRestriction))
         return cell
     }
 
@@ -574,42 +599,99 @@ class ConversationPage: UIViewController, UITableViewDelegate, UITableViewDataSo
         guard displayed.indices.contains(indexPath.row) else { return }
         let line = displayed[indexPath.row]
         if let file = line.file { openFile(file) }
-        else if let q = line.question { askQuestion(q) }
+        else if let q = line.question { openQuestion(q) }
         else if let reference = line.reference, let index = displayed.firstIndex(where: { $0.id == reference }) {
             tableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .middle, animated: true)
         }
     }
 
-    func askQuestion(_ q: Record) {
+    private func canAnswer(_ card: Record, context: String) -> Bool {
+        let id = card.text("callId")
+        guard canWrite, context == conversationContext, !id.isEmpty,
+              questionRestriction(card) == nil, !card.flag("answered") else { return false }
+        // 重连会重新计算截止时间，快照也不含增量事件号。其余请求内容必须一致。
+        func content(_ record: Record) -> Record {
+            record.filter { $0.key != "eventId" && $0.key != "deadlineMs" }
+        }
+        return lines.contains { line in
+            guard line.id == id, let current = line.question, questionRestriction(current) == nil else { return false }
+            return NSDictionary(dictionary: content(current)).isEqual(to: content(card))
+        }
+    }
+
+    private func closeExpiredQuestion() {
+        guard let panel = questionPanel else { openedQuestion = nil; return }
+        guard let openedQuestion, !canAnswer(openedQuestion.card, context: openedQuestion.context) else { return }
+        questionPanel = nil
+        self.openedQuestion = nil
+        if !panel.isBeingDismissed { panel.dismiss(animated: true) }
+    }
+
+    private func openQuestion(_ q: Record) {
+        guard questionRestriction(q) == nil, presentedViewController == nil else { return }
         guard canWrite else { showError(ServiceError("请先接管当前会话")); return }
-        let title = q.text("title", "需要回答")
-        let alert = UIAlertController(title: title, message: q.text("question", q.text("message")), preferredStyle: .alert)
-        func reply(_ input: Record) {
-            performTask { [weak self] in
-                guard let self, canWrite else { return }
-                try await answer(q, input)
-                lines.removeAll { $0.id == q.text("callId") }
+        let context = conversationContext
+        let id = q.text("callId")
+        guard !answering.contains(id), canAnswer(q, context: context) else { return }
+        // 界面展示时与实际提交前都要核对请求，电脑可能在这期间处理或收回。
+        askQuestion(q) { [weak self] input in
+            self?.performTask { [weak self] in
+                guard let self, canAnswer(q, context: context), answering.insert(id).inserted else { return }
+                defer { answering.remove(id) }
+                do { try await answer(q, input) }
+                catch {
+                    if canAnswer(q, context: context) { throw error }
+                    return
+                }
+                guard context == conversationContext else { return }
+                lines.removeAll { $0.question != nil && $0.id == id }
                 render()
             }
         }
-        let options = (q["options"] as? [String]) ?? q.rows("botChoice").map { $0.text("label", $0.text("name")) }
-        if q.flag("multiple") && !options.isEmpty {
+        questionPanel = presentedViewController
+        openedQuestion = (q, context)
+    }
+
+    func askQuestion(_ q: Record, reply: @escaping (Record) -> Void) {
+        let permission = q.flag("permission")
+        let title = q.text("title", permission ? "需要授权" : "需要回答")
+        var message = q.text("question", q.text("message"))
+        if permission, let args = q["toolArgs"] {
+            // 只展示宿主随卡片提供的内容，不从工具历史补入原始参数。
+            if let text = args as? String, !text.isEmpty {
+                message += "\n\n" + text
+            } else if JSONSerialization.isValidJSONObject(args),
+                      let data = try? JSONSerialization.data(withJSONObject: args, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+                message += "\n\n" + String(decoding: data, as: UTF8.self)
+            }
+        }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        let names = (q["options"] as? [String]) ?? (permission ? [] : q.rows("botChoice").map { $0.text("label", $0.text("name")) })
+        var seen = Set<String>()
+        let options = names.filter { !$0.isEmpty && seen.insert($0).inserted }
+        if !permission && q.flag("multiple") && !options.isEmpty {
             choose(title, rows: options.map { Item($0, id: $0) }, multiple: true) { ids in
                 if !ids.isEmpty { reply(["answer": ids.joined(separator: "、")]) }
             }
             return
         }
-        if !options.isEmpty {
-            for name in options { alert.addAction(UIAlertAction(title: name, style: .default) { _ in reply(["answer": name]) }) }
-        } else if !q.flag("permission") {
+        for name in options {
+            let reject = permission && name == "拒绝"
+            alert.addAction(UIAlertAction(title: name, style: reject ? .destructive : .default) { _ in
+                reply(["answer": name])
+            })
+        }
+        if options.isEmpty && !permission {
             alert.addTextField()
             alert.addAction(UIAlertAction(title: "回答", style: .default) { [weak alert] _ in
                 if let value = alert?.textFields?.first?.text?.trimmed.nilIfEmpty { reply(["answer": value]) }
             })
         }
-        alert.addAction(UIAlertAction(title: q.flag("permission") ? "拒绝" : "跳过", style: .destructive) { _ in
-            reply(q.flag("permission") ? ["cancelled": true] : ["skipped": true])
-        })
+        if permission && !options.contains("拒绝") {
+            alert.addAction(UIAlertAction(title: "拒绝", style: .destructive) { _ in reply(["cancelled": true]) })
+        } else if !permission {
+            alert.addAction(UIAlertAction(title: "跳过", style: .destructive) { _ in reply(["skipped": true]) })
+        }
         alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
         present(alert, animated: true)
     }

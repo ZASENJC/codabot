@@ -21,6 +21,7 @@ export const clientApi = {
   botRelaySync: {"method":"POST","path":"/api/bot/relay/sync","channel":"trusted"},
   botRelayTurn: {"method":"POST","path":"/api/bot/relay/turn","channel":"trusted"},
   botRelayAnswer: {"method":"POST","path":"/api/bot/relay/answer","channel":"trusted"},
+  botRelaySnapshot: {"method":"POST","path":"/api/bot/relay/snapshot","channel":"trusted"},
   botState: {"method":"GET","path":"/api/bot/state","channel":"bot"},
   clientReleaseNotes: {"method":"GET","path":"/api/client/releaseNotes","channel":"local"},
   clientCapabilities: {"method":"GET","path":"/api/client/capabilities","channel":"relay"},

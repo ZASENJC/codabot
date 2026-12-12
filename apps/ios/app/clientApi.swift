@@ -70,6 +70,7 @@ struct Endpoint {
     static let botRelaySync = Endpoint(method: "POST", path: "/api/bot/relay/sync")
     static let botRelayTurn = Endpoint(method: "POST", path: "/api/bot/relay/turn")
     static let botRelayAnswer = Endpoint(method: "POST", path: "/api/bot/relay/answer")
+    static let botRelaySnapshot = Endpoint(method: "POST", path: "/api/bot/relay/snapshot")
     static let botState = Endpoint(method: "GET", path: "/api/bot/state")
     static let clientReleaseNotes = Endpoint(method: "GET", path: "/api/client/releaseNotes")
     static let clientCapabilities = Endpoint(method: "GET", path: "/api/client/capabilities")
