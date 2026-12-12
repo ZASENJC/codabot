@@ -9,7 +9,7 @@ pub(crate) mod works;
 pub(crate) use netease::NeteaseCache;
 
 use super::{
-    Caller, Control, Fail,
+    Caller, Control, Fail, Out,
     files::{fsPath, pairedGuard, sendFile},
     invalidField, text,
 };
@@ -17,7 +17,6 @@ use crate::{media::service::MusicRequest, request::RequestSource, turnError::Tur
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
-    response::Response,
 };
 use coda_core::oidc::Tenant;
 use manifest::{isValidUuid, parseTenant, publicMusicConfig, readProject, safeInt};
@@ -75,11 +74,6 @@ impl Op {
     pub(super) fn noStore(self) -> bool {
         self != Self::LyricsAsset
     }
-}
-
-pub(super) enum Out {
-    Data(Value),
-    Raw(Response),
 }
 
 fn percentDecode(raw: &str) -> Option<String> {

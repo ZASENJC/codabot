@@ -1149,129 +1149,12 @@ impl ControlRoutes {
             localClient,
             appPage,
             workspacePage,
-            language: language.clone(),
+            language,
         };
-        let success = |data: Value, message: &str| {
-            Json(json!({
-                "code": 200,
-                "data": data,
-                "message": self.locale.translate(&language, message),
-            }))
-            .into_response()
-        };
-        let renderOut = |out: Out| match out {
-            Out::Data(data) => success(data, "成功"),
-            Out::Raw(response) => response,
-        };
-        let outcome = match route {
-            Route::Files(op) => self
-                .files(op, &parts, body, &caller)
-                .await
-                .map(|out| match out {
-                    files::Out::Data(data) => success(data, "成功"),
-                    files::Out::Raw(response) => response,
-                }),
-            Route::Music(op) => self
-                .music(op, &parts, body, &caller)
-                .await
-                .map(|out| match out {
-                    music::Out::Data(data) => success(data, "成功"),
-                    music::Out::Raw(response) => response,
-                }),
-            Route::Desktop(op) => self
-                .desktopRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
-            Route::Diagnostics(op) => self
-                .diagnosticsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
-            Route::Workbench(op) => self
-                .workbenchRoute(op, &parts, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessGit(op) => self
-                .harnessGitRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "work")]
-            Route::WorkspaceCollab(op) => self
-                .workspaceCollabRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "science")]
-            Route::Science(op) => self
-                .scienceRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "news")]
-            Route::News(op) => self
-                .newsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Route::Ffmpeg(op) => self
-                .ffmpegRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Ai(op) => self
-                .aiRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "bot")]
-            Route::Bot(op) => self
-                .botRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Mcp(op) if op.isRaw() => self
-                .mcpRawRoute(op, parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Browser(op) => self
-                .browserRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Plugins(op) => self
-                .pluginsRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessRemote(op) => self
-                .harnessRemoteRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "harness")]
-            Route::HarnessAcp(op) => self
-                .harnessAcpRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Agent(op) => self
-                .agentRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Connection(op) => self
-                .connectionRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(feature = "work")]
-            Route::A2aServer => self
-                .a2aServerRoute(&parts, body, &caller)
-                .await
-                .map(renderOut),
-            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
-            Route::RemoteDesktop(op) => self
-                .remoteDesktopRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            _ => self
-                .run(route, &parts, body, &caller)
-                .await
-                .map(|(data, message)| success(data, message)),
-        };
-        let mut response = outcome.unwrap_or_else(|fail| self.failure(fail, &language));
+        let mut response = self
+            .dispatchRoute(route, parts, body, &caller)
+            .await
+            .unwrap_or_else(|fail| self.failure(fail, &caller.language));
         let headers = response.headers_mut();
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -1296,7 +1179,7 @@ impl ControlRoutes {
                 .headers_mut()
                 .append(header::VARY, HeaderValue::from_static("Accept-Language"));
         }
-        if let Ok(value) = HeaderValue::from_str(&language) {
+        if let Ok(value) = HeaderValue::from_str(&caller.language) {
             response
                 .headers_mut()
                 .insert(header::CONTENT_LANGUAGE, value);
@@ -1327,266 +1210,94 @@ impl ControlRoutes {
         }
     }
 
-    async fn files(
+    /// 每个接管的请求先按设备来源检查，再由具体处理器决定如何读取请求体。
+    async fn dispatchRoute(
         &self,
-        op: files::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<files::Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        files::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn music(
-        &self,
-        op: music::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<music::Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        music::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn desktopRoute(
-        &self,
-        op: desktop::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        desktop::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn diagnosticsRoute(
-        &self,
-        op: diagnostics::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        let input = input(parts, body).await?;
-        diagnostics::handle(op, caller, &input).await
-    }
-
-    async fn updateRoute(
-        &self,
-        op: update::Op,
-        parts: &axum::http::request::Parts,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        update::handle(op, &self.control, caller, parts).await
-    }
-
-    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
-    async fn workbenchRoute(
-        &self,
-        op: workbench::Op,
-        parts: &axum::http::request::Parts,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        workbench::handle(op, &self.control, caller, parts).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessGitRoute(
-        &self,
-        op: harnessGit::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessGit::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "work")]
-    async fn workspaceCollabRoute(
-        &self,
-        op: workspaceCollab::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        workspaceCollab::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "science")]
-    async fn scienceRoute(
-        &self,
-        op: science::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        science::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "news")]
-    async fn newsRoute(
-        &self,
-        op: news::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        news::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    async fn ffmpegRoute(
-        &self,
-        op: ffmpeg::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        ffmpeg::handle(op, &self.control, caller, &*self.locale, parts, body).await
-    }
-
-    async fn aiRoute(
-        &self,
-        op: ai::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        ai::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "bot")]
-    async fn botRoute(
-        &self,
-        op: bot::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        let map = input(parts, body).await?;
-        bot::handle(op, &self.control, caller, &map).await
-    }
-
-    async fn mcpRawRoute(
-        &self,
-        op: mcp::Op,
+        route: Route,
         parts: axum::http::request::Parts,
         body: Body,
         caller: &Caller,
-    ) -> Result<Out, Fail> {
+    ) -> Result<Response, Fail> {
         devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
+        let control = &self.control;
+        let success = |data: Value, message: &str| {
+            Json(json!({
+                "code": 200,
+                "data": data,
+                "message": self.locale.translate(&caller.language, message),
+            }))
+            .into_response()
+        };
+        let out = match route {
+            Route::Files(op) => files::handle(op, control, caller, &parts, body).await,
+            Route::Music(op) => music::handle(op, control, caller, &parts, body).await,
+            Route::Desktop(op) => desktop::handle(op, control, caller, &parts, body).await,
+            Route::Update(op) => update::handle(op, control, caller, &parts).await,
+            Route::Diagnostics(op) => {
+                let input = input(&parts, body).await?;
+                diagnostics::handle(op, caller, &input).await
+            }
+            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+            Route::Workbench(op) => workbench::handle(op, control, caller, &parts).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(op) => harnessGit::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "work")]
+            Route::WorkspaceCollab(op) => {
+                workspaceCollab::handle(op, control, caller, &parts, body).await
+            }
+            #[cfg(feature = "science")]
+            Route::Science(op) => science::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "news")]
+            Route::News(op) => news::handle(op, control, caller, &parts, body).await,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Route::Ffmpeg(op) => {
+                ffmpeg::handle(op, control, caller, &*self.locale, &parts, body).await
+            }
+            Route::Ai(op) => ai::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "bot")]
+            Route::Bot(op) => {
+                let map = input(&parts, body).await?;
+                bot::handle(op, control, caller, &map).await
+            }
+            Route::Mcp(op) if op.isRaw() => {
+                mcp::handleRaw(op, control, caller, &*self.locale, parts, body).await
+            }
+            Route::Browser(op) => {
+                browser::handle(op, control, &self.dispatch, caller, &parts, body).await
+            }
+            Route::Plugins(op) => plugins::handle(op, control, caller, &parts, body).await,
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(op) => {
+                harnessRemote::handle(op, control, caller, &parts, body).await
+            }
+            #[cfg(feature = "harness")]
+            Route::HarnessAcp(op) => harnessAcp::handle(op, control, caller, &parts, body).await,
+            Route::Agent(op) => agent::handle(op, control, caller, &parts, body).await,
+            Route::Connection(op) => connection::handle(op, control, &parts, body, caller).await,
+            #[cfg(feature = "work")]
+            Route::A2aServer => teams::a2aServer::handle(control, &parts, body, caller).await,
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(op) => {
+                remoteDesktop::handle(op, control, caller, &parts, body).await
+            }
+            _ => {
+                let (data, message) = self.jsonRoute(route, &parts, body, caller).await?;
+                return Ok(success(data, message));
+            }
+        }?;
+        Ok(match out {
+            Out::Data(data) => success(data, "成功"),
+            Out::Raw(response) => response,
+        })
     }
 
-    async fn browserRoute(
-        &self,
-        op: browser::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
-    }
-
-    async fn pluginsRoute(
-        &self,
-        op: plugins::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        plugins::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessRemoteRoute(
-        &self,
-        op: harnessRemote::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessRemote::handle(op, &self.control, caller, parts, body).await
-    }
-
-    #[cfg(feature = "harness")]
-    async fn harnessAcpRoute(
-        &self,
-        op: harnessAcp::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        harnessAcp::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn agentRoute(
-        &self,
-        op: agent::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        agent::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn connectionRoute(
-        &self,
-        op: connection::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        connection::handle(op, &self.control, parts, body, caller).await
-    }
-
-    #[cfg(feature = "work")]
-    async fn a2aServerRoute(
-        &self,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        teams::a2aServer::handle(&self.control, parts, body, caller).await
-    }
-
-    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
-    async fn remoteDesktopRoute(
-        &self,
-        op: remoteDesktop::Op,
-        parts: &axum::http::request::Parts,
-        body: Body,
-        caller: &Caller,
-    ) -> Result<Out, Fail> {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
-        remoteDesktop::handle(op, &self.control, caller, parts, body).await
-    }
-
-    async fn run(
+    async fn jsonRoute(
         &self,
         route: Route,
         parts: &axum::http::request::Parts,
         body: Body,
         caller: &Caller,
     ) -> Reply {
-        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         if route.isDesktop() {
             if parts.method == Method::POST && !(caller.appPage && caller.desktop) {
                 return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。").into());
