@@ -456,10 +456,12 @@ impl Control {
     pub(crate) fn remoteDesktopHub(&self) -> Arc<remoteDesktop::Hub> {
         self.remoteDesktop
             .get_or_init(|| {
+                let shell = self.shell.clone();
                 remoteDesktop::Hub::new(
                     self.data.clone(),
                     self.vaultProfile().to_owned(),
-                    self.shell.clone(),
+                    mobileLink::identity::getUniqueDeviceId,
+                    move || shell.activateWindow(),
                 )
             })
             .clone()

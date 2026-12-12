@@ -4,28 +4,25 @@
 //! 以及媒体工作进程的异步监管与异常隔离。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::{
-    remoteDesktop::{
-        HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, PinChallengeSpec,
-        RelaySource, RoutePolicy, SelfHostedServer, SessionMode, ViewportSpec,
-        security::{
-            AuditEntry, HostDtlsMaterial, PinVerifyOutcome, SecurityStore, TrustedDevice,
-            UnattendedGateState, UnattendedPinStatus, deriveShortCode, extractSdpFingerprint,
-            fingerprintsMatch, generateRandomHex16, generateRandomHex32,
-        },
-        settings::{
-            ManualTurnConfigInput, RemoteDesktopSettingsPatch,
-            SettingsHandle, buildInitialStunIceServers, buildSessionTurnIceServers,
-            collectWorkerStunServers, issueTurnCredential, maxRelayAcquiresPerSession,
-            parseManualTurnConfig, parseTurnConnectionString, turnBootstrapCredentialTtlSecs,
-            turnCredentialRefreshLeadSecs, turnCredentialTtlSecs, turnTestCredentialTtlSecs,
-        },
-        workerClient::{
-            HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
-            fallbackProbeResult, isHostPlatformSupported, runProbe,
-        },
+use super::{
+    HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, PinChallengeSpec,
+    RelaySource, RoutePolicy, SelfHostedServer, SessionMode, ViewportSpec,
+    security::{
+        AuditEntry, HostDtlsMaterial, PinVerifyOutcome, SecurityStore, TrustedDevice,
+        UnattendedGateState, UnattendedPinStatus, deriveShortCode, extractSdpFingerprint,
+        fingerprintsMatch, generateRandomHex16, generateRandomHex32,
     },
-    routes::Shell,
+    settings::{
+        ManualTurnConfigInput, RemoteDesktopSettingsPatch,
+        SettingsHandle, buildInitialStunIceServers, buildSessionTurnIceServers,
+        collectWorkerStunServers, issueTurnCredential, maxRelayAcquiresPerSession,
+        parseManualTurnConfig, parseTurnConnectionString, turnBootstrapCredentialTtlSecs,
+        turnCredentialRefreshLeadSecs, turnCredentialTtlSecs, turnTestCredentialTtlSecs,
+    },
+    workerClient::{
+        HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
+        fallbackProbeResult, isHostPlatformSupported, runProbe,
+    },
 };
 use axum::{
     body::{Body, Bytes},
@@ -39,9 +36,9 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -589,10 +586,11 @@ impl Drop for ApprovingGuard {
 /// 宿主机桌面远程控制中枢（经 `Arc<Self>` 在控制面路由与后台任务间共享）。
 pub struct RemoteDesktopManager {
     dataDir: PathBuf,
-    hostDeviceId: OnceLock<String>,
+    hostDeviceId: tokio::sync::OnceCell<String>,
+    deviceId: fn(&Path) -> String,
     settings: SettingsHandle,
     security: Arc<SecurityStore>,
-    shell: Arc<dyn Shell>,
+    activateWindow: Box<dyn Fn() + Send + Sync>,
     probeCache: Mutex<ProbeCache>,
     state: Mutex<ManagerState>,
     hostStreams: Mutex<HashMap<u64, mpsc::UnboundedSender<String>>>,
@@ -601,15 +599,21 @@ pub struct RemoteDesktopManager {
 }
 
 impl RemoteDesktopManager {
-    pub fn new(dataDir: PathBuf, vaultProfile: String, shell: Arc<dyn Shell>) -> Arc<Self> {
+    pub fn new(
+        dataDir: PathBuf,
+        vaultProfile: String,
+        deviceId: fn(&Path) -> String,
+        activateWindow: impl Fn() + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let settings = SettingsHandle::new(dataDir.clone());
         let security = Arc::new(SecurityStore::new(dataDir.clone(), vaultProfile));
         Arc::new(Self {
             dataDir,
-            hostDeviceId: OnceLock::new(),
+            hostDeviceId: tokio::sync::OnceCell::new(),
+            deviceId,
             settings,
             security,
-            shell,
+            activateWindow: Box::new(activateWindow),
             probeCache: Mutex::new(ProbeCache { result: None }),
             state: Mutex::new(ManagerState::default()),
             hostStreams: Mutex::new(HashMap::new()),
@@ -619,18 +623,16 @@ impl RemoteDesktopManager {
     }
 
     async fn resolveHostDeviceId(&self) -> String {
-        if let Some(cached) = self.hostDeviceId.get() {
-            return cached.clone();
-        }
-        let dataDir = self.dataDir.clone();
-        let resolved = tokio::task::spawn_blocking(move || {
-            crate::routes::mobileLink::identity::getUniqueDeviceId(&dataDir)
-        })
-        .await
-        .unwrap_or_else(|_| {
-            crate::routes::mobileLink::identity::getUniqueDeviceId(&self.dataDir)
-        });
-        self.hostDeviceId.get_or_init(|| resolved).clone()
+        self.hostDeviceId
+            .get_or_init(|| async {
+                let dataDir = self.dataDir.clone();
+                let deviceId = self.deviceId;
+                tokio::task::spawn_blocking(move || deviceId(&dataDir))
+                    .await
+                    .unwrap_or_else(|_| deviceId(&self.dataDir))
+            })
+            .await
+            .clone()
     }
 
     async fn getProbe(&self, forceRefresh: bool) -> ProbeResult {
@@ -1080,7 +1082,7 @@ impl RemoteDesktopManager {
                     "pending": summary,
                 }));
                 // 唤醒无窗常驻的宿主机窗口以展示确认弹窗。
-                self.shell.activateWindow();
+                (self.activateWindow)();
 
                 // 启动 60 秒确认超时定时器。
                 let manager = Arc::clone(self);
