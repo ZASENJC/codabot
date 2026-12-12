@@ -19,6 +19,7 @@ pub mod mcpServer;
 pub mod events;
 pub mod files;
 pub mod goal;
+pub mod goalState;
 pub mod groupRoom;
 pub mod history;
 pub mod interactions;

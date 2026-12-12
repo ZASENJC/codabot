@@ -2,7 +2,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub mod runner;
-pub mod state;
+pub use crate::goalState as state;
 
 pub use runner::*;
 pub use state::*;

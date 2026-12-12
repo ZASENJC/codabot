@@ -1,3 +1,5 @@
+//! 会话目标的持久化格式、分支还原和状态转换，供历史、事件和目标执行器共用。
+#![allow(non_snake_case, non_upper_case_globals)]
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

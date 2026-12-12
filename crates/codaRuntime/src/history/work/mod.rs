@@ -215,8 +215,8 @@ impl WorkHistory {
             .filter(|r| isCustom(r, "codaRequestReceipt"))
             .filter_map(|r| r["data"]["requestId"].as_str())
             .collect();
-        let goal = crate::goal::reduceGoal(&branch, &self.rows)
-            .map(|record| crate::goal::projectGoal(&record, running && goalRunning));
+        let goal = crate::goalState::reduceGoal(&branch, &self.rows)
+            .map(|record| crate::goalState::projectGoal(&record, running && goalRunning));
         let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
         if let Some(parent) = self
             .parentSession()
@@ -229,9 +229,9 @@ impl WorkHistory {
         Ok(result)
     }
 
-    pub fn sessionGoal(&self, leaf: Option<&str>) -> Result<Option<crate::goal::GoalRecord>> {
+    pub fn sessionGoal(&self, leaf: Option<&str>) -> Result<Option<crate::goalState::GoalRecord>> {
         let branch = self.branch(leaf)?;
-        Ok(crate::goal::reduceGoal(&branch, &self.rows))
+        Ok(crate::goalState::reduceGoal(&branch, &self.rows))
     }
 
     pub fn loadedToolGroups(&self, leaf: Option<&str>) -> Result<Vec<String>> {
