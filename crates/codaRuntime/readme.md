@@ -2,111 +2,9 @@
 
 客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`、`coda-news`，对外提供对话回合、科研工作区原生后端、资讯聚合与伴读引擎、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
-## 模型用量
+## 装配与生命周期
 
-[用量账本](./src/usage.rs) 独立负责 `dailyUsage.json` 的校验、聚合及异步写入。并发写在同一 `WriteQueue` 中有界排队，锁内按同一作用域读取并原子替换。记录按收到用量时的本地日期归档，未计价量单独累计，解析失败保留旧文件。HTTP 路由只负责本机主人准入、参数及错误映射。媒体与账本共用 [定价判定](./src/pricing.rs)。
-
-## 工具策略与绑定
-
-安装器、保护路径、节点、扩展及团队管理共用 `packages/bot/data/builtinNames.json` 保留名。动态发行目录仍由各入口合并。外部源码与系统保留 ID 冲突时拒绝覆盖，已有文件和配置不做自动迁移。内置工具恢复继续按当前构建已注册的 ID 处理。
-
-`policy/dto.rs` 定义 `BotToolPolicy` 和 `ToolGroup` 的序列化形状，`tools` 保留原导出、运行时来源核对、绑定过滤和分组展开。策略只提供候选范围。
-
-非空 `OwnerApproval` 只能由审批模块签发。`approval/capabilities.rs` 统一能力集合运算。`plugins/grant.rs` 继续核对制品摘要、版本与持久授权，零能力凭据不授予非空能力。
-
-## 记忆与模型
-
-`memory/embedding.rs` 负责向量检索降级、后台索引调度和租约核对。`model/embedding.rs` 只提供已绑定的自定义向量请求，凭据、供应商和目标地址保留在模型层。
-
-`model/catalog.rs` 提供统一文本模型目录和无凭据的快照。页面只在 `desktop/reads/models.rs` 转换响应和缓存标志，插件调用继续按原来源与刷新要求读取。
-
-## 身份与模块状态
-
-Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名哈希与 UUID 格式。`productState.rs` 只读现有启用设置，供签名包路由、工具发现与远程工具包共用。没有显式关闭时行为不变。
-
-## 设置存储
-
-`settings.rs` 是 `settings.json` 的唯一写者。启动清理与按键更新共用锁内事务，坏文件保留原样。路由保留设备限制和节点菜单逻辑。节点卸载先释放节点文件锁，再在一次设置事务中更新菜单并移除对应配置。
-
-## 插件清单
-
-`plugins/metadata.rs` 统一节点、扩展、工具客户端与旧版工具清单的严格解析。安装同步和管理路由复用名称、版本、配置表单及内容校验。路由负责内置身份与错误响应，解析成功不授予运行权限。
-
-## 会话目标
-
-`goalState.rs` 持有会话目标格式、状态转换、分支还原及请求上限。历史投影和事件展示只使用这一层。`goal` 保留续跑决策、工具执行器和 `goal::state` 导出。
-
-## 回合错误与提问
-
-`turnError.rs` 集中定义执行错误和网关、存储、内核错误的映射。`turn::TurnError`、`driver::KernelFailure`、`driver::ToolStopped` 保留原公开路径。HTTP 和事件封装仍归入口层。`interactions` 共同定义提问接口与单次回答凭据，审批只消费通过来源核对的回答。
-
-## 页面控制与 MCP
-
-`pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
-
-## 连接器与模型授权
-
-`request::ConnectorTurn` 只承载已核对的连接器会话标识，`delegation::background` 保留旧导出。设备访问级别、主人身份和来源审查仍在入口与回合策略中判定。
-
-工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约。
-
-科研工具直接使用页面控制和当前请求提供的目录解析器。`registry::tools::ResolveDirectory` 保留兼容导出。
-
-## 记忆整理
-
-`desktop::memory::{tickIfDue, runConsolidation, runTargetConsolidation}` 负责周期、目标枚举和模型选择。`memory::consolidate` 在锁内读取快照，释放锁后才为非空目标请求模型，提交前复核版本和租约。旧的调度调用点需从 `memory` 改为 `desktop::memory`。
-
-## 媒体动作
-
-媒体实例只接收已解析的音乐操作。`routes/music/service.rs` 在宿主装配时注入当前账号与工具配置，复用工程绑定、上传和作品目录操作。插件入口仍从 `ServiceContext` 取得已授权工作区。
-
-## 宿主私有文件
-
-`privateFile::writeAtomicFile` 只做同目录临时写入、权限设置、同步与原子替换，沿用 Windows 专属访问控制和 Unix 文件权限。路径来源、队列和业务锁仍归各调用方。
-
-## 协作工具包
-
-协作空间授权收件箱归 `workspaceCollab` 持有。`HostCfDeployCardBridge` 通过回调发出脱敏进度值，内置工具负责文本和详情组装，不向协作模块传入执行驱动。
-
-Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿主，每次请求都重新核对平台与 Work 安装状态，宿主释放后不再提供协作服务。
-
-## Bot 登记与资料
-
-`bot/registry.rs` 是 `bots.json` 的单一写者。头像、角色卡与工作区文件解析由 `bot/` 下的共享实现负责，管理路由和协作工具共用相同的校验及大小限制。`routes::bot::registry` 继续导出登记类型。
-
-## QQ 会话记忆
-
-`qqChatMemory` 按白名单选择会话和受限快照。`desktop/memory/qq.rs` 通过 `ChatMemoryHost` 绑定主 Coda 目录、设置、会话库及群提炼请求，不让 QQ 记忆模块读取完整宿主对象。
-
-## 后台续跑
-
-例行任务批准后的补跑复用 `BotScheduler::routineResumer`。插件只传递已处理的请求和批准说明，调度器复核目标、账号与停用状态。QQ 接收者和备选模型来自同一登记快照，补跑时原接收者失效则终止。
-
-## 权限连接器
-
-`DesktopHost::permissionContext()` 提供同一实例的状态目录、记忆库、登记表和实时开关校验。审批层不再持有完整桌面宿主。待批卡写入使用既有停服守卫，等待重试期间不占用守卫。
-
-## 模块包校验
-
-`productState/bundle.rs` 负责签名包规格、目录指针、移除标志、验签与内容哈希。产品可用性和下载管理共用验证逻辑，安装缓存与写入仍归原管理服务。
-
-## 分派与房间
-
-`dispatch.rs` 负责读路径识别、来源与权限判断。`desktop/reads.rs` 通过 `DispatchHost` 提供读取和房间停服操作。主分派器的适配器持有房间槽，宿主仅有弱句柄。附加只读入口不能关闭原宿主的房间。
-
-## 浏览器协议
-
-`browserProtocol.rs` 定义浏览器单步操作与结果格式。内置端独自调度多步任务，外部工具包仅使用单步操作，并在使用时向当前宿主查询浏览器桥、端口和启用状态。
-
-## 工具声明与适配
-
-画布操作声明归 `builtinTools/canvas.rs`。媒体描述符、权限裁剪和动作映射归 `builtinTools/mediaGeneration/operations.rs`。注册表复用它们并保留原有媒体导出及后备执行器。
-
-## 进程内应用操作
-
-`desktop/operations.rs` 按应用、远端团队与工具包分开定义能力。`routes/operations.rs` 实现并绑定三类弱句柄。调用前统一核对停服状态，应用请求仍经 `ControlRoutes::handleVerified`，远端网络等待只持有本次任务配置。
-
-## 宿主生命周期
+### 宿主生命周期
 
 媒体服务在构造 `NativeServicesConfig` 和调用 `desktop::routesWithRegistry` 时显式注入，均来自当前宿主同一份引擎。无媒体服务时不能回退到其他实例。邮箱分派与 Android 后台活跃通知仅弱持有各自的宿主。
 
@@ -118,7 +16,117 @@ Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿
 
 `DesktopHost` 与应用操作执行器只保存控制路由的弱句柄。调用前取得当前实例的准入守卫与短期路由引用，应用操作仍走 `handleVerified`。完整宿主未就绪或进入停服时，同步审查和指令装配返回错误。仅创建分派器的 `desktop::routes` 明确不带控制面。
 
-每个 `NativeDispatch` 惰性持有一份群聊注册表，`DesktopHost` 经弱引用访问。桌面与 Android 停服时先调用 `closeAdmission`，停止后台服务后由 `shutdown` 排空存量任务。查询、停服与历史变更不会为未使用的群聊创建房间。房间写者的关闭规则见[群聊设计](../../docs/botGroupChatDesign.md#49-宿主持有与停服)。
+主分派器通过 `DesktopEndpoints` 惰性持有一份群聊注册表，`DesktopHost` 经弱引用访问。桌面与 Android 停服时先调用 `closeAdmission`，停止后台服务后由 `shutdown` 排空存量任务。查询、停服与历史变更不会为未使用的群聊创建房间。房间写者的关闭规则见[群聊设计](../../docs/botGroupChatDesign.md#49-宿主持有与停服)。
+
+### 分派与房间
+
+`dispatch.rs` 负责读路径识别、来源与权限判断。`desktop/reads.rs` 通过 `DispatchHost` 提供读取和房间停服操作。主分派器的适配器持有房间槽，宿主仅有弱句柄。附加只读入口不能关闭原宿主的房间。
+
+### 进程内应用操作
+
+`desktop/operations.rs` 按应用、远端团队与工具包分开定义能力。`routes/operations.rs` 实现并绑定三类弱句柄。调用前统一核对停服状态，应用请求仍经 `ControlRoutes::handleVerified`，远端网络等待只持有本次任务配置。
+
+### 页面控制与 MCP
+
+`pageControl.rs` 持有页面连接、修订号和待处理命令。目录绑定与语言解析归 `request`，`mcpServer/control.rs` 负责 HTTP、事件流及回执，`registry/control.rs` 保留画布适配与原类型导出。工具包共用 MCP 层的结果转换，不依赖整个工具注册表。
+
+### 模块包校验
+
+`productState/bundle.rs` 负责签名包规格、目录指针、移除标志、验签与内容哈希。产品可用性和下载管理共用验证逻辑，安装缓存与写入仍归原管理服务。
+
+## 对话、身份与权限
+
+### Bot 登记与资料
+
+`bot/registry.rs` 是 `bots.json` 的单一写者。头像、角色卡与工作区文件解析由 `bot/` 下的共享实现负责，管理路由和协作工具共用相同的校验及大小限制。`routes::bot::registry` 继续导出登记类型。
+
+### 身份与模块状态
+
+Bot 专属目录的生成与校验共用 `botIdentity.rs`，保留旧文件名哈希与 UUID 格式。`productState.rs` 只读现有启用设置，供签名包路由、工具发现与远程工具包共用。没有显式关闭时行为不变。
+
+### 连接器与模型授权
+
+`request::ConnectorTurn` 只承载已核对的连接器会话标识，`delegation::background` 保留旧导出。设备访问级别、主人身份和来源审查仍在入口与回合策略中判定。
+
+工程清单绑定由 `model/project.rs` 统一解析。回合和本机模型桥都按原目录句柄读取最新 `.coda.json` 并执行现有清单契约。
+
+科研工具直接使用页面控制和当前请求提供的目录解析器。`registry::tools::ResolveDirectory` 保留兼容导出。
+
+### 后台续跑
+
+例行任务批准后的补跑复用 `BotScheduler::routineResumer`。插件只传递已处理的请求和批准说明，调度器复核目标、账号与停用状态。QQ 接收者和备选模型来自同一登记快照，补跑时原接收者失效则终止。
+
+### 权限连接器
+
+`DesktopHost::permissionContext()` 提供同一实例的状态目录、记忆库、登记表和实时开关校验。审批层不再持有完整桌面宿主。待批卡写入使用既有停服守卫，等待重试期间不占用守卫。
+
+### 会话目标
+
+`goalState.rs` 持有会话目标格式、状态转换、分支还原及请求上限。历史投影和事件展示只使用这一层。`goal` 保留续跑决策、工具执行器和 `goal::state` 导出。
+
+### 回合错误与提问
+
+`turnError.rs` 集中定义执行错误和网关、存储、内核错误的映射。`turn::TurnError`、`driver::KernelFailure`、`driver::ToolStopped` 保留原公开路径。HTTP 和事件封装仍归入口层。`interactions` 共同定义提问接口与单次回答凭据，审批只消费通过来源核对的回答。
+
+## 工具和插件
+
+### 工具策略与绑定
+
+安装器、保护路径、节点、扩展及团队管理共用 `packages/bot/data/builtinNames.json` 保留名。动态发行目录仍由各入口合并。外部源码与系统保留 ID 冲突时拒绝覆盖，已有文件和配置不做自动迁移。内置工具恢复继续按当前构建已注册的 ID 处理。
+
+`policy/dto.rs` 定义 `BotToolPolicy` 和 `ToolGroup` 的序列化形状，`tools` 保留原导出、运行时来源核对、绑定过滤和分组展开。策略只提供候选范围。
+
+非空 `OwnerApproval` 只能由审批模块签发。`approval/capabilities.rs` 统一能力集合运算。`plugins/grant.rs` 继续核对制品摘要、版本与持久授权，零能力凭据不授予非空能力。
+
+### 插件清单
+
+`plugins/metadata.rs` 统一节点、扩展、工具客户端与旧版工具清单的严格解析。安装同步和管理路由复用名称、版本、配置表单及内容校验。路由负责内置身份与错误响应，解析成功不授予运行权限。
+
+### 工具声明与适配
+
+画布操作声明归 `builtinTools/canvas.rs`。媒体描述符、权限裁剪和动作映射归 `builtinTools/mediaGeneration/operations.rs`。注册表复用它们并保留原有媒体导出及后备执行器。
+
+### 浏览器协议
+
+`browserProtocol.rs` 定义浏览器单步操作与结果格式。内置端独自调度多步任务，外部工具包仅使用单步操作，并在使用时向当前宿主查询浏览器桥、端口和启用状态。
+
+### 协作工具包
+
+协作空间授权收件箱归 `workspaceCollab` 持有。`HostCfDeployCardBridge` 通过回调发出脱敏进度值，内置工具负责文本和详情组装，不向协作模块传入执行驱动。
+
+Work 工具包只保存查询协作空间的回调。装配层弱持有当前宿主，每次请求都重新核对平台与 Work 安装状态，宿主释放后不再提供协作服务。
+
+### 媒体动作
+
+媒体实例只接收已解析的音乐操作。`routes/music/service.rs` 在宿主装配时注入当前账号与工具配置，复用工程绑定、上传和作品目录操作。插件入口仍从 `ServiceContext` 取得已授权工作区。
+
+## 记忆和持久化
+
+### 记忆与模型
+
+`memory/embedding.rs` 负责向量检索降级、后台索引调度和租约核对。`model/embedding.rs` 只提供已绑定的自定义向量请求，凭据、供应商和目标地址保留在模型层。
+
+`model/catalog.rs` 提供统一文本模型目录和无凭据的快照。页面只在 `desktop/reads/models.rs` 转换响应和缓存标志，插件调用继续按原来源与刷新要求读取。
+
+### 记忆整理
+
+`desktop::memory::{tickIfDue, runConsolidation, runTargetConsolidation}` 负责周期、目标枚举和模型选择。`memory::consolidate` 在锁内读取快照，释放锁后才为非空目标请求模型，提交前复核版本和租约。旧的调度调用点需从 `memory` 改为 `desktop::memory`。
+
+### QQ 会话记忆
+
+`qqChatMemory` 按白名单选择会话和受限快照。`desktop/memory/qq.rs` 通过 `ChatMemoryHost` 绑定主 Coda 目录、设置、会话库及群提炼请求，不让 QQ 记忆模块读取完整宿主对象。
+
+### 模型用量
+
+[用量账本](./src/usage.rs) 独立负责 `dailyUsage.json` 的校验、聚合及异步写入。并发写在同一 `WriteQueue` 中有界排队，锁内按同一作用域读取并原子替换。记录按收到用量时的本地日期归档，未计价量单独累计，解析失败保留旧文件。HTTP 路由只负责本机主人准入、参数及错误映射。媒体与账本共用 [定价判定](./src/pricing.rs)。
+
+### 设置存储
+
+`settings.rs` 是 `settings.json` 的唯一写者。启动清理与按键更新共用锁内事务，坏文件保留原样。路由保留设备限制和节点菜单逻辑。节点卸载先释放节点文件锁，再在一次设置事务中更新菜单并移除对应配置。
+
+### 宿主私有文件
+
+`privateFile::writeAtomicFile` 只做同目录临时写入、权限设置、同步与原子替换，沿用 Windows 专属访问控制和 Unix 文件权限。路径来源、队列和业务锁仍归各调用方。
 
 ## 产品特性门控
 
