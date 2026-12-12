@@ -18,7 +18,11 @@ use super::preflight::remoteDirtyPaths;
 use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::worktree::{self, RemoteWorktree};
+use coda_core::lease::Leases;
+use coda_core::path::isSymlinkMeta;
+use coda_core::storage::{LockKind, PathKey, ScopedFiles, WriteGuard, WriteQueue};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -318,23 +322,26 @@ fn synced(row: Option<&FileRow>, meta: &std::fs::Metadata, abs: &Path, rel: &str
     entryOf(meta, abs, rel).is_ok_and(|e| row.localSize == Some(e.size as i64) && row.localMtime == Some(e.mtimeMs))
 }
 
-fn collectKeep(root: &Path, rows: &HashMap<String, FileRow>) -> Keep {
+fn collectKeep(root: &Path, rows: &HashMap<String, FileRow>) -> io::Result<Keep> {
     let mut keep = Keep { files: Vec::new(), bytes: 0, nested: None };
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        for entry in read.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| io::Error::other("文件名无法识别"))?;
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if prefix.is_empty() && matches!(name.as_str(), ".git" | ".agent" | ".coda" | ".coda.json") {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let meta = std::fs::symlink_metadata(entry.path())?;
             if meta.is_dir() {
                 if cacheDirs.contains(&name.as_str()) {
                     continue;
                 }
-                if entry.path().join(".git").exists() {
+                if isSymlinkMeta(&meta) {
+                    return Err(io::Error::other("本机工作树含目录链接"));
+                }
+                if entry.path().join(".git").try_exists()? {
                     keep.nested.get_or_insert(rel);
                     continue;
                 }
@@ -349,7 +356,7 @@ fn collectKeep(root: &Path, rows: &HashMap<String, FileRow>) -> Keep {
         }
     }
     keep.files.sort();
-    keep
+    Ok(keep)
 }
 
 /// 移动一个文件或符号链接（跨文件系统时复制后删除）。
@@ -380,7 +387,8 @@ fn copyOne(from: &Path, to: &Path, meta: &std::fs::Metadata) -> std::io::Result<
 
 fn copyTree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)?.flatten() {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
         let meta = std::fs::symlink_metadata(entry.path())?;
         let target = to.join(entry.file_name());
         if meta.is_dir() { copyTree(&entry.path(), &target)? } else { copyOne(&entry.path(), &target, &meta)? }
@@ -393,39 +401,208 @@ fn sessionFile(name: &str) -> bool {
     stem.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
 }
 
-/// 把工作树工程的 `.agent/` 并入主工程：会话文件与附件放进主工程的同名目录（重名的留在归档目录），其余内容整体移入归档目录。
-/// 返回并入的会话数。
-fn mergeAgent(local: &Path, mainAgent: &Path, archive: &Path) -> std::io::Result<u32> {
+/// 缺失可接受，读错误、断链与 Windows 重解析点都不能当成空目录或空闲目标。
+fn archiveMeta(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if isSymlinkMeta(&meta) => Err(io::Error::other("归档路径含链接")),
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn archiveLock(keys: &[PathKey], scope: Option<&str>) -> io::Result<WriteGuard> {
+    WriteQueue::global().acquireLocal(keys, LockKind::Write, true, scope, None).map_err(|_| io::Error::other("文件正被使用"))
+}
+
+struct ArchiveLease(Leases);
+
+impl Drop for ArchiveLease {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+fn lockSource(local: &Path) -> io::Result<(WriteGuard, Option<ArchiveLease>)> {
+    if let Some(parent) = local.parent() {
+        archiveMeta(parent)?;
+    }
+    if !archiveMeta(local)?.is_some_and(|m| m.is_dir()) {
+        return Err(io::Error::other("本机工作树目录无效"));
+    }
+    // 普通目录没有跨进程工程租约。受管工程只申请空闲占用，不替用户接管。
+    let lease = if archiveMeta(&local.join(".coda.json"))?.is_some() {
+        let lease = Leases::open(local, &uuid::Uuid::new_v4().to_string()).map_err(io::Error::other)?;
+        lease.claim().map_err(|_| io::Error::other("工作树工程正被占用或无法核验占用"))?;
+        Some(ArchiveLease(lease))
+    } else {
+        None
+    };
+    let guard = archiveLock(&[PathKey::resolve(local).map_err(io::Error::other)?], None)?;
+    Ok((guard, lease))
+}
+
+fn scanSessions(sessions: &Path) -> io::Result<Option<Vec<String>>> {
+    if archiveMeta(sessions)?.is_none() {
+        return Ok(None);
+    }
+    let mut targets = Vec::new();
+    let mut dirs = vec![sessions.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let file = entry.file_name().into_string().map_err(|_| io::Error::other("会话文件名无法识别"))?;
+            let meta = archiveMeta(&entry.path())?.ok_or_else(|| io::Error::other("会话文件已变化"))?;
+            let lower = file.to_ascii_lowercase();
+            if lower.ends_with(".jsonl.pending") || lower.ends_with(".jsonl.resend") {
+                return Err(io::Error::other("工作树有未合并的会话日志，请先恢复会话"));
+            }
+            if meta.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            if SystemTime::now().duration_since(meta.modified()?).is_ok_and(|age| age < busyWindow) {
+                return Err(io::Error::other("工作树会话刚刚还在写入"));
+            }
+            if dir == sessions && meta.is_file() && sessionFile(&file) {
+                targets.push(file);
+            }
+        }
+    }
+    targets.sort();
+    Ok(Some(targets))
+}
+
+struct MergeTargets {
+    _guard: WriteGuard,
+    files: ScopedFiles,
+    sessions: Option<Vec<String>>,
+}
+
+fn checkTarget(target: &Path) -> io::Result<bool> {
+    let exists = archiveMeta(target)?.is_some();
+    if target.extension().is_some_and(|ext| ext == "jsonl") && (archiveMeta(&target.with_extension("jsonl.pending"))?.is_some() || archiveMeta(&target.with_extension("jsonl.resend"))?.is_some()) {
+        return Err(io::Error::other("主工程同名会话有未合并的日志，请先恢复会话"));
+    }
+    Ok(exists)
+}
+
+/// 源工作树已独占。对主工程只锁要写入的目标，允许主工程内其他会话继续运行。
+fn lockMerge(local: &Path, main: &Path, archive: &Path) -> io::Result<MergeTargets> {
+    let from = local.join(".agent");
+    let to = main.join(".agent");
+    let scope = uuid::Uuid::new_v4().to_string();
+    let files = ScopedFiles::openUnleasedScoped(main, &scope).map_err(io::Error::other)?;
+    let dest = files.rootKey().joinParts(&[".agent"]);
+    let mut keys = vec![dest.joinParts(&["archive", "worktrees"])];
+    if archiveMeta(&from)?.is_some() {
+        for entry in std::fs::read_dir(&from)? {
+            archiveMeta(&entry?.path())?;
+        }
+    }
+    let sessions = scanSessions(&from.join("sessions"))?;
+    for file in sessions.as_deref().unwrap_or_default() {
+        keys.push(dest.joinParts(&["sessions", file]));
+        if file.ends_with(".jsonl") {
+            for suffix in ["pending", "resend"] {
+                keys.push(dest.joinParts(&["sessions", &format!("{file}.{suffix}")]));
+            }
+        }
+    }
+    if archiveMeta(&from.join("attachments"))?.is_some() {
+        for item in std::fs::read_dir(from.join("attachments"))? {
+            archiveMeta(&item?.path())?;
+        }
+        keys.push(dest.joinParts(&["attachments"]));
+    }
+    let guard = archiveLock(&keys, Some(&scope))?;
+    if !archiveMeta(main)?.is_some_and(|m| m.is_dir()) {
+        return Err(io::Error::other("主工程目录无效"));
+    }
+    for path in [to.clone(), to.join("sessions"), to.join("attachments"), to.join("archive"), to.join("archive/worktrees")] {
+        if archiveMeta(&path)?.is_some_and(|meta| !meta.is_dir()) {
+            return Err(io::Error::other("主工程的归档目录无效"));
+        }
+    }
+    if archiveMeta(archive)?.is_some() {
+        return Err(io::Error::other("同名归档已存在"));
+    }
+    for file in sessions.as_deref().unwrap_or_default() {
+        checkTarget(&to.join("sessions").join(file))?;
+    }
+    Ok(MergeTargets { _guard: guard, files, sessions })
+}
+
+/// 已打开的目录句柄仍可发布日志。只允许整目录同卷改名，原件始终和日志留在一起。
+fn mergeSessions(source: &Path, mainAgent: &Path, archive: &Path, targets: &MergeTargets) -> io::Result<u32> {
+    let Some(expected) = &targets.sessions else { return Ok(0) };
+    let name = archive.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("归档目录名无效"))?;
+    let kept = archive.join("agent").join("sessions");
+    std::fs::create_dir_all(archive)?;
+    std::fs::create_dir(archive.join("agent"))?;
+    std::fs::rename(source, &kept)?;
+    let verify = || -> io::Result<()> {
+        if scanSessions(&kept)?.as_ref() != Some(expected) || archiveMeta(source)?.is_some() {
+            return Err(io::Error::other("归档期间会话目录已变化"));
+        }
+        Ok(())
+    };
+    let result = (|| {
+        verify()?;
+        let mut count = 0;
+        let dest = mainAgent.join("sessions");
+        for file in expected {
+            if checkTarget(&dest.join(file))? {
+                continue;
+            }
+            std::fs::create_dir_all(&dest)?;
+            // 同目录临时文件写完才独占发布，不覆盖主工程已有的会话。
+            let from = format!(".agent/archive/worktrees/{name}/agent/sessions/{file}");
+            targets.files.copy(&from, &format!(".agent/sessions/{file}"), true).map_err(io::Error::other)?;
+            count += u32::from(file.ends_with(".jsonl"));
+        }
+        verify()?;
+        Ok(count)
+    })();
+    if result.is_err() && matches!(archiveMeta(source), Ok(None)) {
+        // 不能还原时保留归档内完整目录，绝不逐个搬回或覆盖新建的源会话。
+        let _ = std::fs::rename(&kept, source);
+    }
+    result
+}
+
+/// 仅在源工作树与合并目标持锁时调用。重名文件保留在归档目录。
+fn mergeAgent(local: &Path, mainAgent: &Path, archive: &Path, targets: &MergeTargets) -> io::Result<u32> {
     let agent = local.join(".agent");
-    let Ok(read) = std::fs::read_dir(&agent) else { return Ok(0) };
-    let mut sessions = 0;
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    let sessions = mergeSessions(&agent.join("sessions"), mainAgent, archive, targets)?;
+    if archiveMeta(&agent)?.is_none() {
+        return Ok(sessions);
+    }
+    for entry in std::fs::read_dir(&agent)? {
+        let entry = entry?;
+        let name = entry.file_name();
         let kept = archive.join("agent").join(&name);
-        if !matches!(name.as_str(), "sessions" | "attachments") || !entry.path().is_dir() {
+        if name == "sessions" {
+            return Err(io::Error::other("归档期间又有新会话"));
+        }
+        if name != "attachments" {
             moveEntry(&entry.path(), &kept)?;
             continue;
         }
-        for item in std::fs::read_dir(entry.path())?.flatten() {
-            let file = item.file_name().to_string_lossy().into_owned();
-            let isFile = item.file_type().is_ok_and(|t| t.is_file());
-            let mergeable = isFile && (name == "attachments" || sessionFile(&file));
+        for item in std::fs::read_dir(entry.path())? {
+            let item = item?;
+            let file = item.file_name();
             let target = mainAgent.join(&name).join(&file);
-            if mergeable && !target.exists() {
+            if item.file_type()?.is_file() && archiveMeta(&target)?.is_none() {
                 moveEntry(&item.path(), &target)?;
-                sessions += u32::from(name == "sessions" && file.ends_with(".jsonl"));
             } else {
                 moveEntry(&item.path(), &kept.join(&file))?;
             }
         }
+        std::fs::remove_dir(entry.path())?;
     }
+    std::fs::remove_dir(agent)?;
     Ok(sessions)
-}
-
-/// 最近被写过的会话文件（还有对话在运行）。
-fn sessionsBusy(local: &Path) -> bool {
-    let Ok(read) = std::fs::read_dir(local.join(".agent").join("sessions")) else { return false };
-    read.flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).any(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < busyWindow))
 }
 
 /// `20261206-153012`（UTC）。
@@ -497,8 +674,8 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         return Err(RemoteError::conflict("WORKTREE_LOCKED", "远端工作树已被锁定（git worktree lock），请先解锁"));
     }
 
-    let rows = {
-        let _guard = rt.op.lock().await;
+    let op = rt.op.lock().await;
+    {
         if alive && !rt.isPaused() {
             rt.dirty.lock().fullLocal = true;
             runCycle(hub, rt, CycleOptions::default()).await?;
@@ -509,10 +686,6 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         if let Some(message) = archiveBlocked(&rt.snapshot().counts) {
             return Err(RemoteError::conflict("ARCHIVE_BLOCKED", message));
         }
-        rt.db.all()?
-    };
-    if sessionsBusy(&local) {
-        return Err(RemoteError::conflict("ARCHIVE_BUSY", "这个工程的对话刚刚还在写入，请等对话结束后再归档"));
     }
     let both = request.scope == SyncArchiveScope::Both && alive;
     if both && !request.stashRemote {
@@ -523,8 +696,21 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
             return Err(RemoteError::conflict("ARCHIVE_REMOTE_DIRTY", format!("远端工作树有 {} 个未提交改动（{samples}{more}）：确认后先存入 git stash（可在任一工作树用 git stash list 找回）再删除", dirty.len())));
         }
     }
-    let scanRoot = local.clone();
-    let keep = tokio::task::spawn_blocking(move || collectKeep(&scanRoot, &rows)).await.map_err(|_| RemoteError::new(500, None, "扫描本机文件异常"))?;
+    let main = PathBuf::from(&origin.localMain);
+    hub.lockBinding(rt)?;
+    let mainAgent = main.join(".agent");
+    let archiveDir = mainAgent.join("archive").join("worktrees").join(format!("{}-{}", origin.name, stamp(nowMs())));
+    let rows = rt.db.all()?;
+    let (scanRoot, scanMain, scanArchive) = (local.clone(), main.clone(), archiveDir.clone());
+    let (keep, rows, sourceGuard, targets) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let source = lockSource(&scanRoot)?;
+        let keep = collectKeep(&scanRoot, &rows)?;
+        let targets = lockMerge(&scanRoot, &scanMain, &scanArchive)?;
+        Ok((keep, rows, source, targets))
+    })
+    .await
+    .map_err(|_| RemoteError::new(500, None, "扫描本机文件异常"))?
+    .map_err(|e| RemoteError::conflict("ARCHIVE_BUSY", format!("暂时不能归档：{e}")))?;
     if let Some(nested) = &keep.nested {
         return Err(RemoteError::conflict("ARCHIVE_BLOCKED", format!("本机工作树里有嵌套仓库「{nested}」，请先把它移走再归档")));
     }
@@ -534,18 +720,22 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     }
 
     // 先停同步，再动本机文件：否则搬走的文件会被当成本机删除推到远端
-    hub.deleteBindingImpl(&rt.id).await?;
-    let mainAgent = Path::new(&origin.localMain).join(".agent");
-    let archiveDir = mainAgent.join("archive").join("worktrees").join(format!("{}-{}", origin.name, stamp(nowMs())));
+    rt.abortTasks();
+    hub.deleteBindingLocal(rt)?;
+    let binding = Arc::new(rt.lock.lock().take().ok_or_else(|| RemoteError::conflict("ARCHIVE_BUSY", "同步绑定锁已释放，未移动本机文件"))?);
+    drop(op);
     let (localRoot, dir, files) = (local.clone(), archiveDir.clone(), keep.files.clone());
+    let moving = binding.clone();
     let moved = tokio::task::spawn_blocking(move || -> std::io::Result<u32> {
+        let _guards = (moving, sourceGuard);
         for rel in &files {
             moveEntry(&localRoot.join(rel), &dir.join("files").join(rel))?;
         }
-        mergeAgent(&localRoot, &mainAgent, &dir)
+        mergeAgent(&localRoot, &mainAgent, &dir, &targets)
     })
-    .await
-    .map_err(|_| RemoteError::new(500, None, "保留本机文件异常"))?;
+    .await;
+    hub.clearBindingRemote(&b).await;
+    let moved = moved.map_err(|_| RemoteError::new(500, None, "保留本机文件异常"))?;
     let sessions = moved.map_err(|e| RemoteError::new(500, None, format!("同步已停止，但保留本机文件时出错（{e}），本机工作树没有删除")))?;
     let archiveDirectory = archiveDir.exists().then(|| pathText(&archiveDir));
 
@@ -559,15 +749,23 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
         remoteStash = stashed.then_some(message);
         remoteRemoved = true;
     }
-    let (main, target, isGit) = (PathBuf::from(&origin.localMain), local.clone(), origin.localGit);
-    let removed = tokio::task::spawn_blocking(move || {
-        if isGit && gitLocal::removeWorktree(&main, &target) && !target.exists() {
-            return true;
+    // 网络操作不能持文件锁。再次独占源工作树，期间若又有会话或本机改动，原地保留。
+    let (target, isGit) = (local.clone(), origin.localGit);
+    let removed = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+        let _binding = binding;
+        let _source = lockSource(&target)?;
+        let remaining = collectKeep(&target, &rows)?;
+        if remaining.nested.is_some() || !remaining.files.is_empty() || archiveMeta(&target.join(".agent"))?.is_some() {
+            return Err(io::Error::other("归档期间又有本机改动"));
         }
-        std::fs::remove_dir_all(&target).is_ok()
+        if isGit && gitLocal::removeWorktree(&main, &target) && !target.exists() {
+            return Ok(true);
+        }
+        Ok(std::fs::remove_dir_all(&target).is_ok())
     })
     .await
-    .unwrap_or(false);
+    .map_err(|_| RemoteError::new(500, None, "删除本机工作树异常"))?
+    .map_err(|e| RemoteError::conflict("ARCHIVE_BUSY", format!("同步已停止、本机文件已保留，未删除工作树：{e}")))?;
     if !removed {
         return Err(RemoteError::new(500, None, format!("同步已停止、本机文件已保留，但删除本机工作树目录 {} 失败，请手动删除", pathText(&local))));
     }
