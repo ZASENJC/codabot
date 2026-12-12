@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::Arc,
     time::UNIX_EPOCH,
 };
 
@@ -18,9 +18,54 @@ pub struct LogFile {
     pub size: u64,
 }
 
-fn locatedCache() -> &'static Mutex<HashMap<String, PathBuf>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+/// 切换数据目录后，旧查询只更新自己持有的路径表。每批只核对一次根目录。
+struct Locations {
+    root: PathBuf,
+    paths: Mutex<HashMap<String, Arc<Path>>>,
+}
+
+impl Locations {
+    fn current() -> Option<Arc<Self>> {
+        static cache: Mutex<Option<Arc<Locations>>> = Mutex::new(None);
+        let root = dshHome()?.join("sessions");
+        let mut active = cache.lock();
+        if let Some(current) = active.as_ref().filter(|c| c.root == root) {
+            return Some(current.clone());
+        }
+        let next = Arc::new(Self {
+            root,
+            paths: Mutex::default(),
+        });
+        *active = Some(next.clone());
+        Some(next)
+    }
+
+    fn cached(&self, id: &str) -> Option<LogFile> {
+        let path = self.paths.lock().get(id).cloned()?;
+        if let Some(file) = statLog(&path) {
+            return Some(file);
+        }
+        // 查文件时不持锁，另一批请求可能已经补上了新路径。
+        let mut paths = self.paths.lock();
+        if paths.get(id).is_some_and(|p| Arc::ptr_eq(p, &path)) {
+            paths.remove(id);
+        }
+        None
+    }
+
+    fn inProject(&self, project: &Path, id: &str) -> Option<LogFile> {
+        let file = statLog(&project.join(id).join(logFileName))?;
+        let mut paths = self.paths.lock();
+        // 同一 ID 的另一批查找可能已先完成，迟到的结果不能覆盖新条目。
+        if paths.contains_key(id) {
+            return Some(file);
+        }
+        if paths.len() >= maxCacheEntries {
+            paths.clear();
+        }
+        paths.insert(id.to_owned(), Arc::from(file.path.as_path()));
+        Some(file)
+    }
 }
 
 /// `dsh` 的数据目录：环境变量 `DSH_HOME`（须为绝对路径），否则用户主目录下的 `.dsh`。
@@ -61,39 +106,17 @@ fn statLog(path: &Path) -> Option<LogFile> {
     })
 }
 
-fn cachedLog(root: &Path, id: &str) -> Option<LogFile> {
-    let path = locatedCache().lock().get(id).cloned()?;
-    if path.parent()?.parent()?.parent()? != root {
-        return None;
-    }
-    if let Some(file) = statLog(&path) {
-        return Some(file);
-    }
-    locatedCache().lock().remove(id);
-    None
-}
-
-fn projectLog(project: &Path, id: &str) -> Option<LogFile> {
-    let file = statLog(&project.join(id).join(logFileName))?;
-    let mut cache = locatedCache().lock();
-    if cache.len() >= maxCacheEntries {
-        cache.clear();
-    }
-    cache.insert(id.to_owned(), file.path.clone());
-    Some(file)
-}
-
 /// 单个会话按原目录顺序查找，命中即停止。
 pub fn locate(sessionId: &str) -> Option<LogFile> {
     if !validSessionId(sessionId) {
         return None;
     }
-    let root = dshHome()?.join("sessions");
-    cachedLog(&root, sessionId).or_else(|| {
-        std::fs::read_dir(root)
+    let locations = Locations::current()?;
+    locations.cached(sessionId).or_else(|| {
+        std::fs::read_dir(&locations.root)
             .ok()?
             .flatten()
-            .find_map(|entry| projectLog(&entry.path(), sessionId))
+            .find_map(|entry| locations.inProject(&entry.path(), sessionId))
     })
 }
 
@@ -113,42 +136,43 @@ fn availableNames(project: &Path, pending: usize) -> Option<HashSet<String>> {
     Some(names)
 }
 
-/// 一次列表只枚举一次工程根。每个 ID 命中第一个日志后退出后续查找，文件操作都在缓存锁外。
-pub(super) fn locateBatch<'a>(ids: impl Iterator<Item = &'a str>) -> HashMap<&'a str, LogFile> {
-    let mut found = HashMap::new();
-    let Some(root) = dshHome().map(|home| home.join("sessions")) else {
-        return found;
+/// 每个输入保留一个位置。无需读日志的活动会话传 None，未命中的位置也保持为空。
+/// 一批只枚举一次工程根，文件 I/O 均在缓存锁外。
+pub(super) fn locateBatch<'a>(ids: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<LogFile>> {
+    let Some(locations) = Locations::current() else {
+        return ids.map(|_| None).collect();
     };
+    let mut files = Vec::with_capacity(ids.size_hint().0);
     let mut pending = Vec::new();
-    for id in ids.filter(|id| validSessionId(id)) {
-        if let Some(file) = cachedLog(&root, id) {
-            found.insert(id, file);
-        } else {
-            pending.push((id, id.to_ascii_lowercase()));
-        }
+    for id in ids {
+        let file = id.filter(|id| validSessionId(id)).and_then(|id| {
+            let file = locations.cached(id);
+            if file.is_none() {
+                pending.push((files.len(), id, id.to_ascii_lowercase()));
+            }
+            file
+        });
+        files.push(file);
     }
     if pending.is_empty() {
-        return found;
+        return files;
     }
-    let Ok(projects) = std::fs::read_dir(root) else {
-        return found;
+    let Ok(projects) = std::fs::read_dir(&locations.root) else {
+        return files;
     };
     for project in projects.flatten() {
         let project = project.path();
         let names = availableNames(&project, pending.len());
-        pending.retain(|(id, lower)| {
+        pending.retain(|(index, id, lower)| {
             if names.as_ref().is_some_and(|set| !set.contains(lower)) {
                 return true;
             }
-            let Some(file) = projectLog(&project, id) else {
-                return true;
-            };
-            found.insert(*id, file);
-            false
+            files[*index] = locations.inProject(&project, id);
+            files[*index].is_none()
         });
         if pending.is_empty() {
             break;
         }
     }
-    found
+    files
 }

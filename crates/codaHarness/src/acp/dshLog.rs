@@ -297,18 +297,19 @@ pub fn selectConversations(
     sessionIds: &[String],
     cap: Option<usize>,
 ) -> (Vec<(usize, DshSummary)>, bool) {
-    let logs = locateBatch(sessionIds.iter().map(String::as_str));
-    selectIndexed(sessionIds.iter().map(String::as_str).enumerate(), &logs, cap)
+    let logs = locateBatch(sessionIds.iter().map(|id| Some(id.as_str())));
+    selectIndexed(&logs, cap)
 }
 
-// 保留候选原下标，过滤已在内存的会话和重复项时无需复制整份 ID 列表。
-fn selectIndexed<'a>(
-    candidates: impl Iterator<Item = (usize, &'a str)>,
-    logs: &HashMap<&str, LogFile>,
+// 同一修改时间保持输入顺序，返回值仍是本批输入中的原始位置。
+fn selectIndexed(
+    logs: &[Option<LogFile>],
     cap: Option<usize>,
 ) -> (Vec<(usize, DshSummary)>, bool) {
-    let mut files: Vec<_> = candidates
-        .filter_map(|(index, id)| logs.get(id).map(|file| (index, file)))
+    let mut files: Vec<_> = logs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, file)| file.as_ref().map(|file| (index, file)))
         .collect();
     files.sort_by_key(|(_, file)| std::cmp::Reverse(file.mtimeMs));
     let mut matched = Vec::new();
@@ -349,20 +350,19 @@ pub(super) async fn listSessions(
         let candidates = listed
             .iter()
             .map(String::as_str)
-            .enumerate()
-            .filter(|&(_, id)| seen.insert(id))
+            .filter(|&id| seen.insert(id))
             .collect::<Vec<_>>();
-        let activeIds = active
-            .iter()
-            .filter(|s| !(s.running || s.background) || s.title.is_empty())
-            .map(|s| s.sessionId.as_str());
-        let logs = locateBatch(candidates.iter().map(|&(_, id)| id).chain(activeIds));
+        let activeIds = active.iter().map(|s| {
+            (!(s.running || s.background) || s.title.is_empty()).then_some(s.sessionId.as_str())
+        });
+        let logs = locateBatch(candidates.iter().copied().map(Some).chain(activeIds));
+        let (candidateLogs, activeLogs) = logs.split_at(candidates.len());
         let cap = limit.map(|n| n.clamp(1, 200));
-        let (picked, moreLogs) = selectIndexed(candidates.into_iter(), &logs, cap);
+        let (picked, moreLogs) = selectIndexed(candidateLogs, cap);
         let mut sessions = Vec::with_capacity(picked.len() + active.len());
         for (index, summary) in picked {
             sessions.push(AcpSessionSummary {
-                sessionId: listed[index].clone(),
+                sessionId: candidates[index].to_owned(),
                 cwd: directory.clone(),
                 title: summary.title,
                 updatedAt: summary.updatedAt,
@@ -370,11 +370,8 @@ pub(super) async fn listSessions(
                 background: false,
             });
         }
-        let activeLogs: Vec<_> = active
-            .iter()
-            .map(|s| logs.get(s.sessionId.as_str()).map(summaryOf))
-            .collect();
-        for (mut item, logged) in active.into_iter().zip(activeLogs) {
+        for (mut item, file) in active.into_iter().zip(activeLogs) {
+            let logged = file.as_ref().map(summaryOf);
             // 活动回合的日志写入有节流，时间用当前值。有标题时无需再解压。
             let busy = item.running || item.background;
             item.updatedAt = match &logged {
