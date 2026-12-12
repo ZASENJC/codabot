@@ -7,6 +7,10 @@
 //! - 流式解压、逐行宽容解析：未知事件、缺字段、半行（写入中或崩溃）一律跳过，不让一行坏数据拖垮整个会话。
 //! - 列表信息按（日志路径、修改时间、大小）缓存，不重复解压。
 
+mod locator;
+pub use locator::{LogFile, locate};
+use locator::locateBatch;
+
 use super::AcpError;
 use super::api::{
     AcpDiffBlock, AcpListSessionsResponse, AcpMessage, AcpMessagePart, AcpSessionSummary, AcpToolCall,
@@ -19,10 +23,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 
-const logFileName: &str = "session.v4.jsonl.zstd";
 /// 本模块认得的日志格式版本（头行 `version`），其他版本不投影。
 const supportedLogVersion: u64 = 4;
 /// 投影结果在内存里保留的文本量上限：超出后丢弃最早的消息，保留末尾（最近的回合）。
@@ -40,14 +42,6 @@ const maxExtraProbes: usize = 8;
 /// 日志格式版本不认识时给出的单条提示。
 const unsupportedNotice: &str = "此版本的历史格式暂不支持展示，可以继续对话";
 const truncatedNotice: &str = "（历史较长，仅显示最近的部分）";
-
-/// 日志文件位置与指纹。
-#[derive(Clone, Debug)]
-pub struct LogFile {
-    pub path: PathBuf,
-    pub mtimeMs: i64,
-    pub size: u64,
-}
 
 /// 列表用的会话摘要。
 #[derive(Clone, Debug)]
@@ -74,76 +68,6 @@ type SummaryCache = HashMap<PathBuf, (i64, u64, DshSummary)>;
 fn summaryCache() -> &'static Mutex<SummaryCache> {
     static CACHE: OnceLock<Mutex<SummaryCache>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
-}
-
-fn locatedCache() -> &'static Mutex<HashMap<String, PathBuf>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-
-/// `dsh` 的数据目录：环境变量 `DSH_HOME`（须为绝对路径），否则用户主目录下的 `.dsh`。
-fn dshHome() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("DSH_HOME").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(value);
-        return path.is_absolute().then_some(path);
-    }
-    #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE");
-    #[cfg(not(windows))]
-    let home = std::env::var_os("HOME");
-    home.filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join(".dsh"))
-}
-
-/// `sessionId` 来自页面请求，拼进路径前只放行 UUID 一类的字符。
-fn validSessionId(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn statLog(path: &Path) -> Option<LogFile> {
-    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    let mtimeMs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    Some(LogFile {
-        path: path.to_path_buf(),
-        mtimeMs,
-        size: meta.len(),
-    })
-}
-
-/// 按 `sessionId` 找日志：先看上次找到的位置，找不到再扫 `sessions/` 下一层目录。
-pub fn locate(sessionId: &str) -> Option<LogFile> {
-    if !validSessionId(sessionId) {
-        return None;
-    }
-    let cached = locatedCache().lock().get(sessionId).cloned();
-    if let Some(path) = cached {
-        if let Some(file) = statLog(&path) {
-            return Some(file);
-        }
-        locatedCache().lock().remove(sessionId);
-    }
-    let sessionsDir = dshHome()?.join("sessions");
-    for entry in std::fs::read_dir(&sessionsDir).ok()?.flatten() {
-        let candidate = entry.path().join(sessionId).join(logFileName);
-        if let Some(file) = statLog(&candidate) {
-            let mut cache = locatedCache().lock();
-            if cache.len() >= maxCacheEntries {
-                cache.clear();
-            }
-            cache.insert(sessionId.to_owned(), file.path.clone());
-            return Some(file);
-        }
-    }
-    None
 }
 
 /// 逐行读 zstd 日志。回调返回 `false` 提前结束；读取出错（半截帧等）按文件结束处理。返回是否因解压总量超限而中止。
@@ -373,16 +297,18 @@ pub fn selectConversations(
     sessionIds: &[String],
     cap: Option<usize>,
 ) -> (Vec<(usize, DshSummary)>, bool) {
-    selectIndexed(sessionIds.iter().map(String::as_str).enumerate(), cap)
+    let logs = locateBatch(sessionIds.iter().map(String::as_str));
+    selectIndexed(sessionIds.iter().map(String::as_str).enumerate(), &logs, cap)
 }
 
 // 保留候选原下标，过滤已在内存的会话和重复项时无需复制整份 ID 列表。
 fn selectIndexed<'a>(
     candidates: impl Iterator<Item = (usize, &'a str)>,
+    logs: &HashMap<&str, LogFile>,
     cap: Option<usize>,
 ) -> (Vec<(usize, DshSummary)>, bool) {
-    let mut files: Vec<(usize, LogFile)> = candidates
-        .filter_map(|(index, id)| locate(id).map(|file| (index, file)))
+    let mut files: Vec<_> = candidates
+        .filter_map(|(index, id)| logs.get(id).map(|file| (index, file)))
         .collect();
     files.sort_by_key(|(_, file)| std::cmp::Reverse(file.mtimeMs));
     let mut matched = Vec::new();
@@ -395,13 +321,13 @@ fn selectIndexed<'a>(
                 break;
             }
             extraProbes += 1;
-            if summaryOf(&file).hasConversation {
+            if summaryOf(file).hasConversation {
                 hasMore = true;
                 break;
             }
             continue;
         }
-        let summary = summaryOf(&file);
+        let summary = summaryOf(file);
         if summary.hasConversation {
             matched.push((index, summary));
         }
@@ -424,9 +350,15 @@ pub(super) async fn listSessions(
             .iter()
             .map(String::as_str)
             .enumerate()
-            .filter(|&(_, id)| seen.insert(id));
+            .filter(|&(_, id)| seen.insert(id))
+            .collect::<Vec<_>>();
+        let activeIds = active
+            .iter()
+            .filter(|s| !(s.running || s.background) || s.title.is_empty())
+            .map(|s| s.sessionId.as_str());
+        let logs = locateBatch(candidates.iter().map(|&(_, id)| id).chain(activeIds));
         let cap = limit.map(|n| n.clamp(1, 200));
-        let (picked, moreLogs) = selectIndexed(candidates, cap);
+        let (picked, moreLogs) = selectIndexed(candidates.into_iter(), &logs, cap);
         let mut sessions = Vec::with_capacity(picked.len() + active.len());
         for (index, summary) in picked {
             sessions.push(AcpSessionSummary {
@@ -438,14 +370,13 @@ pub(super) async fn listSessions(
                 background: false,
             });
         }
-        for mut item in active {
+        let activeLogs: Vec<_> = active
+            .iter()
+            .map(|s| logs.get(s.sessionId.as_str()).map(summaryOf))
+            .collect();
+        for (mut item, logged) in active.into_iter().zip(activeLogs) {
             // 活动回合的日志写入有节流，时间用当前值。有标题时无需再解压。
             let busy = item.running || item.background;
-            let logged = if busy && !item.title.is_empty() {
-                None
-            } else {
-                summary(&item.sessionId)
-            };
             item.updatedAt = match &logged {
                 Some(summary) if !busy => summary.updatedAt.clone(),
                 _ => isoFromMs(nowMs() as i64),
