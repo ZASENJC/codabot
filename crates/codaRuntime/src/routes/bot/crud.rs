@@ -22,7 +22,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use coda_core::storage::{LockKind, PathKey, WriteQueue};
+use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, StorageError, WriteQueue};
 use coda_plugin_host::Cancellation;
 use serde_json::{Map, Value, json};
 use std::{
@@ -486,61 +486,37 @@ pub(super) async fn create(
     .map_err(Fail::from)
 }
 
-fn removeGroupThreadsSync(home: &Path, file: &str) -> Result<(), TurnError> {
-    let sessionsDir = home.join(".agent").join("sessions");
-    let groupsRoot = sessionsDir.join("groups");
-    let stem = file.strip_suffix(".jsonl").unwrap_or(file);
-    let mut targets = Vec::new();
-    if let Ok(entries) = fs::read_dir(&groupsRoot) {
-        for entry in entries.flatten() {
-            let Ok(groupName) = entry.file_name().into_string() else {
-                continue;
-            };
-            if format!("{groupName}.jsonl") == file {
-                targets.push(groupsRoot.join(&groupName));
-            }
-            targets.push(groupsRoot.join(&groupName).join(file));
-        }
-    }
-    targets.push(sessionsDir.join("qq").join(stem));
-    targets.push(sessionsDir.join("devices").join(file));
+fn removalError(error: StorageError) -> TurnError {
+    TurnError::new(
+        StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error.to_string(),
+    )
+}
 
-    let keys: Vec<PathKey> = targets
-        .iter()
-        .filter_map(|p| PathKey::resolve(p).ok())
-        .collect();
-    let _guard = if !keys.is_empty() {
-        Some(
-            WriteQueue::global()
-                .acquireLocal(&keys, LockKind::Write, true, None, None)
-                .map_err(|e| {
-                    TurnError::new(
-                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                        e.to_string(),
-                    )
-                })?,
-        )
-    } else {
-        None
+/// 仅 QQ 专属目录和本群旧目录整体移除。其他群只移除该成员的线程，主会话最后删除。
+fn botThreadTargets(files: &ScopedFiles, file: &str) -> Result<Vec<(String, bool)>, TurnError> {
+    let sessions = ".agent/sessions";
+    let stem = file.strip_suffix(".jsonl").unwrap_or(file);
+    let groups = match files.list(&format!("{sessions}/groups")) {
+        Ok(entries) => entries,
+        Err(e) if e.code() == "ENOENT" => Vec::new(),
+        Err(e) => return Err(removalError(e)),
     };
-    for target in &targets {
-        match fs::symlink_metadata(target) {
-            Ok(m) if m.is_dir() => {
-                let _ = fs::remove_dir_all(target);
-            }
-            Ok(_) => {
-                let _ = fs::remove_file(target);
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(TurnError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("清理群聊线程失败：{e}"),
-                ));
-            }
+    let mut targets = Vec::new();
+    for group in groups {
+        if group.kind != FileKind::Directory {
+            continue;
+        }
+        let dir = format!("{sessions}/groups/{}", group.name);
+        targets.push((format!("{dir}/{file}"), false));
+        if group.name == stem {
+            targets.push((dir, true));
         }
     }
-    Ok(())
+    targets.push((format!("{sessions}/qq/{stem}"), true));
+    targets.push((format!("{sessions}/devices/{file}"), false));
+    targets.push((format!("{sessions}/{file}"), false));
+    Ok(targets)
 }
 
 /// 禁用 `fishPet` 工具插件：原生注册时直接写 `tools/fishPet.disabled`，
@@ -661,35 +637,39 @@ pub(super) async fn remove(
             }
             host.groupRooms().evictIfIdle(&file)?;
 
-            let keys = [
-                PathKey::resolve(&sessionPath).map_err(|e| {
-                    TurnError::new(
-                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                        e.to_string(),
-                    )
-                })?,
-                PathKey::resolve(&botDir).map_err(|e| {
-                    TurnError::new(
-                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                        e.to_string(),
-                    )
-                })?,
-            ];
+            let scope = uuid::Uuid::new_v4().to_string();
+            let files = ScopedFiles::openUnleasedScoped(&home, &scope).map_err(removalError)?;
+            let targets = botThreadTargets(&files, &file)?;
+            let journals: Vec<_> = targets
+                .iter()
+                .filter(|(_, recursive)| !*recursive)
+                .flat_map(|(path, _)| [format!("{path}.pending"), format!("{path}.resend")])
+                .collect();
+            let mut keys = vec![PathKey::resolve(&botDir).map_err(removalError)?];
+            for path in targets.iter().map(|(path, _)| path).chain(&journals) {
+                keys.push(files.rootKey().joinParts(&path.split('/').collect::<Vec<_>>()));
+            }
             let lock = WriteQueue::global()
-                .acquireLocal(&keys, LockKind::Write, true, None, None)
-                .map_err(|e| {
-                    TurnError::new(
-                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                        e.to_string(),
-                    )
-                })?;
+                .acquireLocal(&keys, LockKind::Write, true, Some(&scope), None)
+                .map_err(removalError)?;
+            // 在迁移或删除任何内容前核对全部单文件线程，避免留下含已确认输入或工具回执的孤立日志。
+            for journal in journals {
+                match files.stat(&journal) {
+                    Err(e) if e.code() == "ENOENT" => {}
+                    Err(e) => return Err(removalError(e)),
+                    Ok(_) => return Err(TurnError::new(
+                        StatusCode::CONFLICT,
+                        "存在未合并的会话日志，请先恢复会话再删除",
+                    )),
+                }
+            }
 
             // 删除前经 ScopedFiles 完整读取并校验所有勾选技能，缺失、符号链接或体积越界一律中止删除。
             let mut pendingSkills: Vec<(String, String)> = Vec::new();
             if let Some(ref slugs) = retainSkillSet
                 && !slugs.is_empty()
             {
-                let botScoped = coda_core::storage::ScopedFiles::openUnleased(&botDir)
+                let botScoped = ScopedFiles::openUnleasedScoped(&botDir, &scope)
                     .map_err(|e| {
                         TurnError::new(
                             StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
@@ -841,14 +821,12 @@ pub(super) async fn remove(
                 .into_owned();
 
             let deleteFilesRes: Result<(), TurnError> = (|| {
-                removeGroupThreadsSync(&home, &file)?;
-                if let Err(e) = fs::remove_file(&sessionPath)
-                    && e.kind() != ErrorKind::NotFound
-                {
-                    return Err(TurnError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("删除会话文件失败：{e}"),
-                    ));
+                for (path, recursive) in &targets {
+                    if let Err(e) = files.remove(path, *recursive)
+                        && e.code() != "ENOENT"
+                    {
+                        return Err(removalError(e));
+                    }
                 }
                 if let Err(e) = fs::remove_dir_all(&botDir)
                     && e.kind() != ErrorKind::NotFound

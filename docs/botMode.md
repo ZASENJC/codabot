@@ -214,7 +214,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `POST /api/bot/workspace/save` | 设定绑定或解绑指定单个 Coda 的默认文件夹工作区（`directory` 传空或 `null` 时解绑），同时登记为对外 MCP 应用管理操作 `saveBotWorkspace` |
 | `POST /api/bot/members/save` | 向已创建的群聊新增成员（`file` 群聊会话、`members` 新增单个 Coda 列表，总数最多 12 位），同时登记为对外 MCP 应用管理操作 `addBotGroupMembers`；本地配对受限连接禁止修改 |
 | `POST /api/bot/intro` | 按名称（及专属 `persona`）生成并保存启动推荐，NDJSON 流（`text` 增量、`intro` 结果、`done` / `error`）；默认 Coda 返回 400 |
-| `DELETE /api/bot/remove` | 删除 bot 或群聊及其登记，可带 `retainMemoryIds`、`retainSkills` 在同一事务内把勾选的 S 级记忆与沉淀技能归并到全局；默认 Coda 返回 403 |
+| `DELETE /api/bot/remove` | 删除 bot 或群聊及其登记，可带 `retainMemoryIds`、`retainSkills` 在同一事务内把勾选的 S 级记忆与沉淀技能归并到全局。默认 Coda 返回 403。主会话、设备线程或待单独删除的旧群聊成员线程存在未合并的 `.pending` 或 `.resend` 时返回 409，恢复会话后再删除。 |
 | `GET /api/bot/removePreview` | 删除前预览待归并的 S 级记忆与会话沉淀技能 |
 | `GET` / `PUT /api/bot/memory` | 读取或按 `revision` 保存单个 Coda 的会话记忆档案（`/api/settings/memory/archive` 的兼容别名） |
 | `POST /api/bot/skill/copyGlobal` | 把会话沉淀技能复制到全局技能库（`/api/settings/memory/skillCopy` 的兼容别名） |
