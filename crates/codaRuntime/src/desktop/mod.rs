@@ -5,6 +5,7 @@ pub use crate::policy::protectedPaths;
 mod children;
 mod execution;
 mod goal;
+mod groupMember;
 mod history;
 pub(crate) mod inputs;
 mod locale;
@@ -175,7 +176,7 @@ impl DesktopHost {
                 return Err(Shutdown::error());
             }
             slot.get_or_insert_with(|| {
-                crate::groupRoom::GroupRoomHub::new(self.clone(), shutdown.stopped.clone())
+                crate::groupRoom::GroupRoomHub::new(self.roomServices(), shutdown.stopped.clone())
             }).clone()
         };
         hub.getOrOpen(file)
@@ -234,36 +235,6 @@ impl DesktopHost {
     pub(crate) fn readBotMeta(&self, file: &str) -> Result<Value> {
         let reg = readJson(&self.bots, "bots.json")?;
         Ok(reg["bots"][file].clone())
-    }
-
-    pub(crate) fn loadGroupRoster(
-        &self,
-        groupFile: &str,
-    ) -> Result<Vec<crate::groupRoom::mention::RosterMember>> {
-        let reg = readJson(&self.bots, "bots.json")?;
-        let Some(members) = reg["bots"][groupFile]["members"].as_array() else {
-            anyhow::bail!("目标会话不是群聊");
-        };
-        let ctx = RequestContext::local(None, Arc::new(locale::Language));
-        let mut out = Vec::new();
-        for item in members {
-            let Some(mFile) = item.as_str() else {
-                continue;
-            };
-            // 仅保留仍登记在册的非群聊单个成员。
-            if !reg["bots"][mFile].is_object() || reg["bots"][mFile]["members"].is_array() {
-                continue;
-            }
-            let name = self
-                .botName(mFile, &ctx)
-                .unwrap_or_else(|_| mFile.trim_end_matches(".jsonl").to_owned());
-            out.push(crate::groupRoom::mention::RosterMember {
-                file: mFile.to_owned(),
-                name,
-                storeId: reads::storeId(mFile),
-            });
-        }
-        Ok(out)
     }
 
     pub(crate) async fn defaultBotModelId(&self) -> Result<String> {

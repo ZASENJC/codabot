@@ -8,6 +8,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub mod gate;
+pub(crate) mod host;
+mod input;
 pub mod mention;
 pub mod state;
 pub mod tools;
@@ -15,7 +17,6 @@ pub mod writer;
 
 use crate::{
     approval::LocalFingerprints,
-    desktop::DesktopHost,
     request::RequestSource,
     events::{SnapshotBus, openSnapshotStream},
     history::roomMessage::{
@@ -26,6 +27,7 @@ use crate::{
 };
 use axum::{http::StatusCode, response::Response};
 use coda_kernel::embedded::CancellationToken;
+use host::RoomServices;
 use mention::{MentionParseResult, RosterMember, parseMentions};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -76,7 +78,7 @@ pub struct GroupStopRequest {
 }
 
 pub struct GroupRoom {
-    pub host: DesktopHost,
+    services: Arc<RoomServices>,
     pub botsHome: PathBuf,
     pub groupFile: String,
     pub writer: RoomLogWriter,
@@ -97,16 +99,16 @@ pub(crate) fn originLabel(origin: &RequestSource) -> &'static str {
 
 impl GroupRoom {
     fn new(
-        host: DesktopHost,
+        services: Arc<RoomServices>,
         groupFile: String,
         roster: Vec<RosterMember>,
         shutdown: CancellationToken,
     ) -> Arc<Self> {
-        let botsHome = coda_core::path::canonicalizePath(host.botsDir())
-            .unwrap_or_else(|_| host.botsDir().to_path_buf());
-        let sessionClient = host.sessionClient().to_owned();
+        let botsHome = coda_core::path::canonicalizePath(&services.botsHome)
+            .unwrap_or_else(|_| services.botsHome.clone());
+        let sessionClient = services.sessionClient.clone();
         let room = Arc::new(Self {
-            host,
+            services,
             botsHome: botsHome.clone(),
             groupFile: groupFile.clone(),
             writer: RoomLogWriter::new(botsHome, groupFile, sessionClient),
@@ -140,17 +142,11 @@ impl GroupRoom {
     }
 
     pub fn groupDisplayName(&self) -> String {
-        let ctx = crate::request::RequestContext::local(
-            None,
-            Arc::new(crate::desktop::Language),
-        );
-        self.host
-            .botName(&self.groupFile, &ctx)
-            .unwrap_or_else(|_| "群聊".into())
+        self.services.adapter.displayName(&self.groupFile)
     }
 
     pub fn refreshRoster(&self) {
-        if let Ok(next) = self.host.loadGroupRoster(&self.groupFile) {
+        if let Ok(next) = self.services.adapter.roster(&self.groupFile) {
             let changed = self.state.lock().updateRoster(next.clone());
             if changed {
                 self.bus.publish(
@@ -410,7 +406,7 @@ impl GroupRoom {
         origin: RequestSource,
         localClient: bool,
     ) -> Result<(String, u64), TurnError> {
-        let _entry = self.host.shutdownEnter().ok_or_else(Shutdown::error)?;
+        let _entry = self.services.adapter.enter().ok_or_else(Shutdown::error)?;
         if self.shutdown.is_cancelled() {
             return Err(Shutdown::error());
         }
@@ -841,7 +837,7 @@ impl GroupRoom {
         prompt: String,
         authority: TriggerAuthority,
     ) -> Result<(String, u64), TurnError> {
-        let _entry = self.host.shutdownEnter().ok_or_else(Shutdown::error)?;
+        let _entry = self.services.adapter.enter().ok_or_else(Shutdown::error)?;
         if self.shutdown.is_cancelled() {
             return Err(Shutdown::error());
         }
@@ -991,8 +987,8 @@ impl GroupRoom {
         for (mFile, memberName, runId, replyTo) in activeRuns {
             let sid = self.memberSessionId(&mFile, &runId);
             let memberCards = self
-                .host
-                .interactions()
+                .services
+                .interactions
                 .cardsForSessionWithOrigin(&self.botsHome, &sid);
             for (mut c, cardOrigin, deadlineMs) in memberCards {
                 if let Some(obj) = c.as_object_mut() {
@@ -1097,7 +1093,7 @@ impl GroupRoom {
         if self.state.lock().isAnyMemberActive() {
             return;
         }
-        let Some(guard) = self.host.shutdownEnter() else {
+        let Some(guard) = self.services.adapter.enter() else {
             return;
         };
         if self.summaryRunning.swap(true, Ordering::AcqRel) {
@@ -1186,17 +1182,17 @@ fn ownerEntryToUi(entry: &RoomEntry) -> Value {
     out
 }
 
-/// 每个 NativeDispatch 惰性持有一份。DesktopHost 只通过弱引用访问分派器。
+/// 主分派器惰性持有一份，所有已打开房间共享同一组服务。
 pub struct GroupRoomHub {
-    host: DesktopHost,
+    services: Arc<RoomServices>,
     stopped: CancellationToken,
     rooms: Mutex<HashMap<String, Arc<GroupRoom>>>,
 }
 
 impl GroupRoomHub {
-    pub(crate) fn new(host: DesktopHost, stopped: CancellationToken) -> Arc<Self> {
+    pub(crate) fn new(services: RoomServices, stopped: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
-            host,
+            services: Arc::new(services),
             stopped,
             rooms: Mutex::new(HashMap::new()),
         })
@@ -1214,8 +1210,9 @@ impl GroupRoomHub {
             return Ok(existing);
         }
         let roster = self
-            .host
-            .loadGroupRoster(groupFile)
+            .services
+            .adapter
+            .roster(groupFile)
             .map_err(|e| TurnError::bad(&e.to_string()))?;
         let mut rooms = self.rooms.lock();
         // 读名册期间可能已开始停服。关停快照和插入新房间受同一把锁保护。
@@ -1226,7 +1223,7 @@ impl GroupRoomHub {
             return Ok(existing);
         }
         let room = GroupRoom::new(
-            self.host.clone(),
+            self.services.clone(),
             groupFile.to_owned(),
             roster,
             self.stopped.child_token(),
