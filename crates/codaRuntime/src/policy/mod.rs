@@ -12,7 +12,6 @@ pub use review::{
     BuiltinKind, PermissionMode, ReviewDecision, ReviewInput, TrustedReviewContext, validReviewCode,
 };
 
-use crate::tools::BotToolPolicy;
 use coda_plugin_host::policy::{PolicyOp, PolicyWorker};
 use coda_plugin_host::{Cancellation, PluginError, Result};
 use limits::{

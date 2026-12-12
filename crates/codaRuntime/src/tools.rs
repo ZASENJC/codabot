@@ -8,19 +8,9 @@ use crate::profile::{BotChannel, BotSeat, Entry, Profile, ScienceState, Workbenc
 use coda_contracts::ToolDescriptor;
 use coda_plugin_host::{Cancellation, PluginError, Result};
 pub use entries::{McpTools, SingleReference, TeamMember, mcpTools, singleAgentTools, teamTools};
-pub use groups::{RunTarget, RunTools, ToolChange, ToolGroup, ToolSnapshot, loadedToolGroups};
-use serde::{Deserialize, Serialize};
+pub use groups::{RunTarget, RunTools, ToolChange, ToolSnapshot, loadedToolGroups};
+pub use crate::policy::{BotToolPolicy, ToolGroup};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-
-#[derive(Clone, Default, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct BotToolPolicy {
-    pub botToolGroups: Vec<ToolGroup>,
-    pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
-    pub connectorBotToolPlugins: Vec<String>,
-    pub coreBotToolPlugins: Vec<String>,
-    pub readOnlyTools: Vec<String>,
-}
 
 #[derive(Clone, Default, Debug)]
 pub struct Bindings {
