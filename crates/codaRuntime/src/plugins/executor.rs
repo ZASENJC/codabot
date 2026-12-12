@@ -6,7 +6,7 @@ use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::ApprovedCall,
     driver::{ApprovedExecutor, UpdateSink, toolResult},
-    files::{FilePolicy, ImageOptions, WorkspaceMode},
+    files::{ImageOptions, WorkspaceMode},
     interactions::PageInteractions,
 };
 use anyhow::{Result, anyhow, bail};
@@ -218,12 +218,7 @@ pub(crate) async fn executeDownloadImage(
     let token = cancel.clone();
     let saved = tokio::task::spawn_blocking(move || {
         let current = policyFn().map_err(|e| e.to_string())?;
-        let policy = FilePolicy {
-            mode: current.mode,
-            protectedPaths: &current.protectedPaths,
-            openDocuments: &current.openDocuments,
-            builtinSkills: &current.builtinSkills,
-        };
+        let policy = current.asPolicy();
         match files.createExclusive(&dest, &bytes, &policy, &token) {
             Ok(rel) => Ok(rel),
             Err(err) if err.contains("EEXIST") => Ok(dest),
@@ -267,12 +262,7 @@ impl PluginExecutor {
                     files.execute(
                         &name,
                         &params,
-                        &FilePolicy {
-                            mode: current.mode,
-                            protectedPaths: &current.protectedPaths,
-                            openDocuments: &current.openDocuments,
-                            builtinSkills: &current.builtinSkills,
-                        },
+                        &current.asPolicy(),
                         &image,
                         &runCancel,
                     )

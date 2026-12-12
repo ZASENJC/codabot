@@ -13,16 +13,26 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod archive;
+pub(crate) mod artifact;
 #[cfg(feature = "bot")]
 pub mod background;
+pub mod builtin;
+pub(crate) mod builtinState;
 pub(crate) mod compiler;
+mod configRules;
 pub(crate) mod executor;
 pub(crate) mod grant;
+mod installError;
+mod installRecovery;
 mod installed;
 pub mod installer;
 pub(crate) mod manifest;
+#[cfg_attr(not(feature = "work"), allow(dead_code))]
+pub(crate) mod metadata;
 pub mod routes;
 pub(crate) mod services;
+pub(crate) mod toolAccess;
 
 #[cfg(feature = "bot")]
 pub use background::BackgroundPlugins;
@@ -31,7 +41,7 @@ pub use executor::PluginExecutor;
 pub use grant::{GrantRecord, OwnerApproval};
 pub(crate) use installed::installedTool;
 pub use installer::{
-    ExportedToolInfo, InstallSkillOutcome, InstallToolOutcome, InstallToolRequest, InstallerError,
+    ExportedToolInfo, InstallSkillOutcome, InstallToolOutcome, InstallToolRequest, InstallerError, ToolInstallation,
     installGlobalSkill, installOfflineToolV2, installRemoteToolV2, installToolV2,
     recoverInterrupted, reinstallBuiltinTool, setToolEnabled, syncBundledDirectories,
     syncBundledExt, syncBundledNodes, syncBundledV2, uninstallToolV2,
@@ -60,7 +70,7 @@ use coda_plugin_host::{
 use coda_kernel::embedded::CancellationToken;
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use self::{artifact::sha256Hex, metadata::validId};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -71,6 +81,8 @@ use tokio::sync::{Mutex, Semaphore};
 const maxPluginFileBytes: usize = 20 * 1024 * 1024;
 
 pub struct PluginRuntimeConfig {
+    /// 本产品的原生实现目录。安装、配置、调用与后台使用同一份编译期选择。
+    pub builtins: builtin::BuiltinCatalog,
     /// v2 字节的来源目录（`<id>.tool.js`）。安装、停用与卸载状态不看这里。
     pub installDir: PathBuf,
     /// 产品随包 v1 工具目录，用来核对 `<dataRoot>/tools` 里的安装文件是否仍是发行原件。
@@ -201,17 +213,12 @@ pub struct PluginRuntime {
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
 
-pub(crate) fn validId(id: &str) -> bool {
-    id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 /// 账号实例的实例标识；全局实例就是插件标识。
 fn instanceKey(id: &str, account: Option<&str>) -> String {
     account.map_or_else(|| id.to_owned(), |a| format!("{id}@{a}"))
 }
 
-pub(crate) fn hostFailure(status: i64, code: &str, message: &str) -> HostFailure {
+pub(crate) fn hostFailure(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
     HostFailure {
         status,
         code: HostId::try_from(code).expect("static host code"),
@@ -231,8 +238,8 @@ impl PluginRuntime {
     pub fn new(config: PluginRuntimeConfig, services: PluginServices) -> Arc<Self> {
         // 启动先恢复未提交的升级/安装事务，再同步未改动的随包内置 v2 插件，最后对账原生内置工具状态与遗留清理。
         installer::recoverInterrupted(&config.dataRoot);
-        installer::syncBundledV2(&config.installDir, config.builtinDir.as_deref());
-        crate::builtinTools::reconcileStartup(&config.dataRoot, config.builtinDir.as_deref());
+        installer::syncBundledV2(&config.installDir, config.builtinDir.as_deref(), config.builtins);
+        config.builtins.reconcileStartup(&config.dataRoot, config.builtinDir.as_deref());
         let skills = Arc::new(SkillService::new(
             config.dataRoot.clone(),
             config.productBundle.as_deref(),
@@ -280,16 +287,19 @@ impl PluginRuntime {
     }
 
     #[cfg(feature = "bot")]
-    pub fn attachDesktopHost(&self, host: Arc<crate::desktop::DesktopHost>) {
+    pub(crate) fn attachMailboxDelivery(
+        &self,
+        delivery: &Arc<dyn services::mailbox::MailboxDelivery>,
+    ) {
         if let Some(native) = &self.services.native {
-            native.attachDesktopHost(host);
+            native.attachMailboxDelivery(delivery);
         }
     }
 
     /// 核对指定插件在磁盘上是否处于已安装且未禁用状态。
     pub fn isPluginEnabled(&self, id: &str) -> bool {
-        if crate::builtinTools::BuiltinToolRegistry::contains(id) {
-            return crate::builtinTools::isEnabled(&self.config.dataRoot, id);
+        if self.config.builtins.contains(id) {
+            return self.config.builtins.isEnabled(&self.config.dataRoot, id);
         }
         validId(id) && self.installed(id).is_some()
     }
@@ -319,11 +329,11 @@ impl PluginRuntime {
         kind: CallKind,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<coda_contracts::KernelToolResult, HostFailure> {
-        if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(pluginId) {
-            if !crate::builtinTools::isEnabled(&self.config.dataRoot, pluginId) {
+        if let Some(plugin) = self.config.builtins.get(pluginId) {
+            if !self.config.builtins.isEnabled(&self.config.dataRoot, pluginId) {
                 return Err(hostFailure(404, "NOT_FOUND", "插件未安装或已停用"));
             }
-            let merged = crate::builtinTools::mergeRuleDefaults(
+            let merged = builtin::mergeRuleDefaults(
                 &plugin.configRules(),
                 conf.pointer(&format!("/toolConfigs/{pluginId}")),
             );
@@ -331,7 +341,7 @@ impl PluginRuntime {
                 .validateConfig(merged)
                 .map_err(|msg| hostFailure(503, "PLUGIN_UNAVAILABLE", &msg))?;
             let callId = format!("bg-{}", uuid::Uuid::new_v4().simple());
-            let ctx = crate::builtinTools::BuiltinCallContext {
+            let ctx = builtin::BuiltinCallContext {
                 pluginId: plugin.id(),
                 trusted: context,
                 config: &validated,
@@ -405,23 +415,20 @@ impl PluginRuntime {
         kind: CallKind,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value, HostFailure> {
-        if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(pluginId) {
-            if !crate::builtinTools::isEnabled(&self.config.dataRoot, pluginId) {
+        if let Some(plugin) = self.config.builtins.get(pluginId) {
+            if !self.config.builtins.isEnabled(&self.config.dataRoot, pluginId) {
                 return Err(hostFailure(404, "NOT_FOUND", "插件未安装或已停用"));
             }
-            let merged = crate::builtinTools::mergeRuleDefaults(
+            let merged = builtin::mergeRuleDefaults(
                 &plugin.configRules(),
                 conf.pointer(&format!("/toolConfigs/{pluginId}")),
             );
             let validated = plugin
                 .validateConfig(merged)
                 .map_err(|msg| hostFailure(503, "PLUGIN_UNAVAILABLE", &msg))?;
-            let configRevision = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&validated).unwrap_or_default())
-            );
+            let configRevision = sha256Hex(&serde_json::to_vec(&validated).unwrap_or_default());
             let callId = format!("manage-{}", uuid::Uuid::new_v4().simple());
-            let ctx = crate::builtinTools::BuiltinManageContext {
+            let ctx = builtin::BuiltinManageContext {
                 pluginId: plugin.id(),
                 trusted: context,
                 config: &validated,
@@ -453,10 +460,7 @@ impl PluginRuntime {
         let stop = Cancellation::new();
         // 后台实例的管理调用不经页面传配置修订号，这里只是实例级修订号（当前实例配置的 sha256），
         // 与 `tools/action` 的页面修订号（工具字节 + 原始配置）算法不同，二者不可互相比较。
-        let configRevision = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&*ready.config).unwrap_or_default())
-        );
+        let configRevision = sha256Hex(&serde_json::to_vec(&*ready.config).unwrap_or_default());
         let run = ready.loaded.handle.manage(ManageRequest {
             invocation: Arc::new(invocation),
             config: (*ready.config).clone(),
@@ -489,7 +493,7 @@ impl PluginRuntime {
             return vec![];
         };
         let mut wanted = scan(&files);
-        wanted.retain(|id, _| !crate::builtinTools::BuiltinToolRegistry::contains(id));
+        wanted.retain(|id, _| !self.config.builtins.contains(id));
         // 读取失败按未安装处理：撤销原生实例，由桥目录一侧报告原因。
         let installed: BTreeMap<&String, Installed> = wanted
             .keys()
@@ -550,7 +554,7 @@ impl PluginRuntime {
             .ok()?;
         let builtin = self.isBuiltin(id, &bytes);
         Some(Installed {
-            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            sha256: sha256Hex(&bytes),
             builtin,
         })
     }
@@ -587,7 +591,7 @@ impl PluginRuntime {
                 id: id.to_owned(),
                 instanceId: key.to_owned(),
                 manifest: parsed.manifest,
-                revision: format!("{:x}", Sha256::digest(&bytes)),
+                revision: sha256Hex(&bytes),
                 builtin,
                 stamp,
                 product,
@@ -724,7 +728,7 @@ impl PluginRuntime {
         let files = ScopedFiles::openUnleased(&self.config.installDir)
             .map_err(|_| (503, "插件目录不可用".into()))?;
         let mut wanted = scan(&files);
-        wanted.retain(|id, _| !crate::builtinTools::BuiltinToolRegistry::contains(id));
+        wanted.retain(|id, _| !self.config.builtins.contains(id));
         let Some(&stamp) = wanted.get(id) else {
             return Err((404, "工具不存在".into()));
         };
@@ -772,13 +776,13 @@ impl PluginRuntime {
         if !validId(id) {
             return Err((400, "工具名称无效".into()));
         }
-        if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(id) {
-            if crate::builtinTools::isRemoved(&self.config.dataRoot, id)
+        if let Some(plugin) = self.config.builtins.get(id) {
+            if builtin::isRemoved(&self.config.dataRoot, id)
                 .map_err(|msg| (409, msg))?
             {
                 return Err((404, "工具不存在".into()));
             }
-            let merged = crate::builtinTools::mergeRuleDefaults(
+            let merged = builtin::mergeRuleDefaults(
                 &plugin.configRules(),
                 Some(&Value::Object(config)),
             );
@@ -799,7 +803,7 @@ impl PluginRuntime {
         let merged = manifest::config(&parsed.manifest, Some(&Value::Object(config)));
 
         // 若全局实例已就绪且磁盘字节未变，直接复用现有句柄。
-        let revision = format!("{:x}", Sha256::digest(&bytes));
+        let revision = sha256Hex(&bytes);
         let liveHandle = self
             .live
             .read()
@@ -847,27 +851,27 @@ impl PluginRuntime {
         context: TrustedContext,
         cancel: CancellationToken,
     ) -> Result<Value, (u16, String)> {
-        if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(id) {
+        if let Some(plugin) = self.config.builtins.get(id) {
             if !validId(id) {
                 return Err((400, "工具名称无效".into()));
             }
-            if crate::builtinTools::isRemoved(&self.config.dataRoot, id)
+            if builtin::isRemoved(&self.config.dataRoot, id)
                 .map_err(|msg| (409, msg))?
             {
                 return Err((404, "工具不存在".into()));
             }
-            if crate::builtinTools::isDisabled(&self.config.dataRoot, id)
+            if builtin::isDisabled(&self.config.dataRoot, id)
                 .map_err(|msg| (409, msg))?
             {
                 return Err((403, "工具已禁用或未安装".into()));
             }
-            let merged = crate::builtinTools::mergeRuleDefaults(
+            let merged = builtin::mergeRuleDefaults(
                 &plugin.configRules(),
                 conf.pointer(&format!("/toolConfigs/{id}")),
             );
             let validated = plugin.validateConfig(merged).map_err(|msg| (400, msg))?;
             let callId = format!("manage-{}", uuid::Uuid::new_v4());
-            let ctx = crate::builtinTools::BuiltinManageContext {
+            let ctx = builtin::BuiltinManageContext {
                 pluginId: plugin.id(),
                 trusted: &context,
                 config: &validated,
@@ -1161,7 +1165,7 @@ impl PluginRuntime {
             let bundle = self.config.productBundle.clone();
             let (botsRoot, extra) = self.protectedRoots.read().clone();
             Arc::new(move |key| {
-                let paths = crate::desktop::protectedPaths(
+                let paths = crate::policy::protectedPaths(
                     &dataRoot,
                     &botsRoot,
                     bundle.as_deref(),

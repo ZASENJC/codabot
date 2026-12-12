@@ -93,7 +93,7 @@ pub(super) async fn collectPulseSnapshot(control: &Arc<Control>) -> NewsPulseSna
     let pendingQuestions = control.desktopHost.interactions().pendingQuestionsSnapshot();
 
     #[cfg(feature = "harness")]
-    let acpSnaps: Vec<_> = control.acpHubs().iter().map(|hub| hub.pulseSnapshot()).collect();
+    let acpSnaps: Vec<_> = control.kernels.started().map(|hub| hub.pulseSnapshot()).collect();
     #[cfg(feature = "harness")]
     let remoteHub = control.harnessRemote.get().cloned();
 

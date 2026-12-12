@@ -1,10 +1,5 @@
-//! 自定义头像与角色卡文件校验、图片魔数/缩放、内容寻址原子写入与孤儿头像清理。
-//! 对照 `utils/bot/registry.ts`、`utils/bot/qqMedia.ts`（`inspectImageBytes`）与 `utils/bot/collab.ts`（`resolveBotInputFile`）。
-use super::registry::{
-    BotRegistry, BotRegistryStore, botAvatarIds, expandTildeDirectory, findBotPreset,
-    isBotStoreId, isBuiltinBotAvatarId, isCustomBotAvatar, pickBotAvatarViaPolicy,
-};
-use crate::turn::TurnError;
+//! 头像媒体校验、缩放、内容寻址写入和孤儿文件清理。
+use crate::turnError::TurnError;
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use coda_core::storage::{LockKind, PathKey, WriteQueue};
@@ -14,7 +9,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{Cursor, ErrorKind},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
@@ -22,7 +17,6 @@ use uuid::Uuid;
 pub(crate) const maxBotAvatarBytes: usize = 5 * 1024 * 1024;
 pub(crate) const maxBotAvatarDimension: u32 = 8192;
 pub(crate) const maxAvatarBase64Length: usize = maxBotAvatarBytes.div_ceil(3) * 4 + 128;
-pub(crate) const maxCharacterCardBytes: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ImageMeta {
@@ -465,12 +459,29 @@ pub(crate) fn writePreparedBotAvatar(
     atomicWriteBytes(&targetPath, &prepared.bytes)
 }
 
+pub(crate) fn isCustomBotAvatar(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("assets/avatars/") else {
+        return false;
+    };
+    let Some((hash, ext)) = rest.split_once('.') else {
+        return false;
+    };
+    hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && matches!(ext, "png" | "jpg" | "webp" | "gif")
+}
+
 fn isAvatarFileName(name: &str) -> bool {
     isCustomBotAvatar(&format!("assets/avatars/{name}"))
 }
 
 /// 清理 `~/.coda/assets/avatars` 下已不被任何 Coda 引用的内容寻址头像文件。
-pub(crate) fn pruneUnusedBotAvatars(home: &Path, registry: &BotRegistry) -> Result<(), TurnError> {
+pub(super) fn pruneUnusedBotAvatars<'a>(
+    home: &Path,
+    references: impl Iterator<Item = &'a str>,
+) -> Result<(), TurnError> {
     let realHome = match coda_core::path::canonicalizePath(home) {
         Ok(p) => p,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -484,10 +495,7 @@ pub(crate) fn pruneUnusedBotAvatars(home: &Path, registry: &BotRegistry) -> Resu
     let Some(dir) = resolveSafeAvatarsDir(&realHome, false)? else {
         return Ok(());
     };
-    let referenced: HashSet<&str> = registry
-        .bots
-        .values()
-        .filter_map(|meta| meta.avatar.as_deref())
+    let referenced: HashSet<&str> = references
         .filter(|a| isCustomBotAvatar(a))
         .filter_map(|a| a.strip_prefix("assets/avatars/"))
         .collect();
@@ -519,223 +527,4 @@ pub(crate) fn pruneUnusedBotAvatars(home: &Path, registry: &BotRegistry) -> Resu
         let _ = fs::remove_file(&fullPath);
     }
     Ok(())
-}
-
-/// 保存或重置单个 Coda 的头像，在写盘后自动清理孤儿头像文件。
-pub(crate) fn saveBotAvatarValue(
-    store: &BotRegistryStore,
-    file: &str,
-    mutation: BotAvatarMutation,
-) -> Result<String, TurnError> {
-    let (avatar, _) = store.updateAndPruneAvatars(|home, _, registry| {
-        let isGroup = registry
-            .bots
-            .get(file)
-            .is_some_and(|meta| meta.members.is_some());
-        if isGroup {
-            return Err(TurnError::bad("群聊使用成员的头像，不支持直接设置群头像"));
-        }
-        match &mutation {
-            BotAvatarMutation::Reset => {
-                let meta = registry.bots.get(file).cloned().unwrap_or_default();
-                if meta.isDefault == Some(true) {
-                    registry.bots.entry(file.to_owned()).or_default().avatar = None;
-                    return Ok("codaAvatar".to_owned());
-                }
-                if let Some(preset) = findBotPreset(meta.preset.as_deref())
-                    && let Some(presetAvatar) = preset["avatar"].as_str()
-                {
-                    registry.bots.entry(file.to_owned()).or_default().avatar =
-                        Some(presetAvatar.to_owned());
-                    return Ok(presetAvatar.to_owned());
-                }
-                let pool = botAvatarIds();
-                if let Some(cur) = meta.avatar.as_deref()
-                    && pool.contains(&cur)
-                {
-                    return Ok(cur.to_owned());
-                }
-                let otherUsed: Vec<Option<String>> = registry
-                    .bots
-                    .iter()
-                    .filter(|(otherFile, _)| otherFile.as_str() != file)
-                    .map(|(_, otherMeta)| otherMeta.avatar.clone())
-                    .collect();
-                let picked = pickBotAvatarViaPolicy(otherUsed)?;
-                registry.bots.entry(file.to_owned()).or_default().avatar = Some(picked.clone());
-                Ok(picked)
-            }
-            BotAvatarMutation::Builtin(avatarId) => {
-                if !isBuiltinBotAvatarId(avatarId) {
-                    return Err(TurnError::bad(&format!("未知的内置头像形象：{avatarId}")));
-                }
-                let entry = registry.bots.entry(file.to_owned()).or_default();
-                if entry.isDefault == Some(true) && avatarId == "codaAvatar" {
-                    entry.avatar = None;
-                    return Ok("codaAvatar".to_owned());
-                }
-                entry.avatar = Some(avatarId.clone());
-                Ok(avatarId.clone())
-            }
-            BotAvatarMutation::Custom(prepared) => {
-                writePreparedBotAvatar(home, prepared)?;
-                let entry = registry.bots.entry(file.to_owned()).or_default();
-                entry.avatar = Some(prepared.relativePath.clone());
-                Ok(prepared.relativePath.clone())
-            }
-        }
-    })?;
-    Ok(avatar)
-}
-
-fn relativeWithinRoot(root: &Path, target: &Path) -> Option<PathBuf> {
-    coda_core::path::stripLogicalPrefix(root, target)
-}
-
-fn resolveWithinSafe(root: &Path, rel: &Path) -> Result<PathBuf, TurnError> {
-    let mut joined = root.to_path_buf();
-    for comp in rel.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(part) => joined.push(part),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(TurnError::forbidden("只能操作当前工作区内的文件"));
-            }
-        }
-    }
-    let realTarget = match coda_core::path::canonicalizePath(&joined) {
-        Ok(p) => p,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(joined),
-        Err(e) => return Err(TurnError::bad(&format!("无法解析文件路径：{e}"))),
-    };
-    if relativeWithinRoot(root, &realTarget).is_none() {
-        return Err(TurnError::forbidden("只能操作当前工作区内的文件"));
-    }
-    Ok(realTarget)
-}
-
-fn assertNotProtectedBotFile(
-    realHome: &Path,
-    targetPath: &Path,
-    label: &str,
-) -> Result<(), TurnError> {
-    let realTarget = coda_core::path::canonicalizePath(targetPath)
-        .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, format!("找不到{label}文件")))?;
-    let Some(rel) = relativeWithinRoot(realHome, &realTarget) else {
-        return Ok(());
-    };
-    let relStr = rel.to_string_lossy().replace('\\', "/").to_lowercase();
-    if relStr == ".coda.json"
-        || relStr == "bots.json"
-        || relStr == ".agent"
-        || (relStr.starts_with(".agent/") && !relStr.starts_with(".agent/attachments/"))
-    {
-        return Err(TurnError::forbidden(&format!(
-            "不能读取 Coda 内部配置文件作为{label}"
-        )));
-    }
-    Ok(())
-}
-
-/// 解析角色卡或头像本地文件并做边界与大小校验（对齐 `resolveBotInputFile`）。
-pub(crate) fn resolveBotInputFile(
-    home: &Path,
-    storeId: Option<&str>,
-    rawPath: &str,
-    workspace: Option<&str>,
-    label: &str,
-    maxBytes: usize,
-    maxLabel: &str,
-) -> Result<(PathBuf, Vec<u8>), TurnError> {
-    let realHome = coda_core::path::canonicalizePath(home)
-        .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let realWorkspace = workspace.and_then(|w| {
-        let cleaned = coda_core::path::normalizeDirectoryInput(w);
-        coda_core::path::canonicalizePath(Path::new(&cleaned)).ok()
-    });
-    let trimmed = expandTildeDirectory(rawPath);
-    let candidatePath = Path::new(&trimmed);
-
-    let resolvedPath = if candidatePath.is_absolute() {
-        let absTarget = coda_core::path::canonicalizePath(candidatePath)
-            .unwrap_or_else(|_| candidatePath.to_path_buf());
-        if let Some(ws) = &realWorkspace
-            && let Some(wsRel) = relativeWithinRoot(ws, &absTarget)
-        {
-            resolveWithinSafe(ws, &wsRel)?
-        } else if let Some(homeRel) = relativeWithinRoot(&realHome, &absTarget) {
-            resolveWithinSafe(&realHome, &homeRel)?
-        } else {
-            return Err(TurnError::forbidden("只能操作当前工作区内的文件"));
-        }
-    } else {
-        let mut normalized = trimmed.replace('\\', "/");
-        while let Some(rest) = normalized.strip_prefix("./") {
-            normalized = rest.to_owned();
-        }
-        while let Some(rest) = normalized.strip_prefix("../") {
-            normalized = rest.to_owned();
-        }
-        if normalized.is_empty() {
-            return Err(TurnError::bad(&format!("请指定有效的{label}文件路径")));
-        }
-        let lower = normalized.to_lowercase();
-        let firstSeg = normalized.split('/').next().unwrap_or("");
-        let isHomeRelative = lower.starts_with("assets/")
-            || lower.starts_with("shared/")
-            || lower.starts_with(".agent/attachments/")
-            || isBotStoreId(firstSeg);
-        let relPath = Path::new(&normalized);
-        let mut found = None;
-        if !isHomeRelative
-            && let Some(ws) = &realWorkspace
-            && let Ok(cand) = resolveWithinSafe(ws, relPath)
-            && fs::metadata(&cand).is_ok_and(|m| m.is_file())
-        {
-            found = Some(cand);
-        }
-        if found.is_none()
-            && !isHomeRelative
-            && let Some(sid) = storeId
-            && let Ok(storeRoot) = coda_core::path::canonicalizePath(&realHome.join(sid))
-            && let Ok(cand) = resolveWithinSafe(&storeRoot, relPath)
-            && fs::metadata(&cand).is_ok_and(|m| m.is_file())
-        {
-            found = Some(cand);
-        }
-        match found {
-            Some(p) => p,
-            None => resolveWithinSafe(&realHome, relPath)?,
-        }
-    };
-
-    let meta = fs::metadata(&resolvedPath).map_err(|e| {
-        if e.kind() == ErrorKind::NotFound {
-            TurnError::new(StatusCode::NOT_FOUND, format!("找不到{label}文件：{rawPath}"))
-        } else {
-            TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-        }
-    })?;
-    if !meta.is_file() {
-        return Err(TurnError::bad(&format!("{label}路径必须是普通文件")));
-    }
-    assertNotProtectedBotFile(&realHome, &resolvedPath, label)?;
-    if meta.len() > maxBytes as u64 {
-        return Err(TurnError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("{label}文件不能超过 {maxLabel}"),
-        ));
-    }
-    let key = PathKey::resolve(&resolvedPath)
-        .map_err(|e| TurnError::new(StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT), e.to_string()))?;
-    let _guard = WriteQueue::global()
-        .acquireLocal(&[key], LockKind::Read, true, None, Some(Duration::from_secs(10)))
-        .map_err(|e| TurnError::new(StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT), e.to_string()))?;
-    let bytes = fs::read(&resolvedPath).map_err(|e| {
-        TurnError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("读取{label}文件失败：{e}"),
-        )
-    })?;
-    Ok((resolvedPath, bytes))
 }

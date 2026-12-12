@@ -114,8 +114,8 @@ impl<'a> Relations<'a> {
                 {
                     links.links.insert(text(d, "messageId"), d);
                 }
-                crate::goal::goalRoundCustomType => {
-                    if let Some(data) = crate::goal::decodeGoalRoundRow(row) {
+                crate::goalState::goalRoundCustomType => {
+                    if let Some(data) = crate::goalState::decodeGoalRoundRow(row) {
                         links.goalRounds.insert(
                             data.messageId,
                             json!({

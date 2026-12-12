@@ -11,9 +11,15 @@ use super::{
     shell::{Shell, WorkbenchSource},
     update::workbenchSourceUrls,
 };
-use crate::turn::TurnError;
+use crate::{
+    productState::bundle::{
+        BundleKind, VerifiedInstalled, pointerPath, readPointerDir, removedPath, rootDir,
+        verifiedStaged, verifyDirectory,
+    },
+    turn::TurnError,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
-use coda_core::update::{ModuleSpec, VerifiedModule};
+use coda_core::update::VerifiedModule;
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -32,16 +38,6 @@ const maxSignatureBytes: usize = 16 * 1024;
 const signatureTimeout: Duration = Duration::from_secs(30);
 const fileTimeout: Duration = Duration::from_secs(5 * 60);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BundleKind {
-    #[cfg(feature = "work")]
-    Workbench,
-    #[cfg(feature = "harness")]
-    Harness,
-    #[cfg(feature = "science")]
-    Science,
-}
-
 const allKinds: &[BundleKind] = &[
     #[cfg(feature = "work")]
     BundleKind::Workbench,
@@ -52,39 +48,6 @@ const allKinds: &[BundleKind] = &[
 ];
 
 impl BundleKind {
-    fn spec(self) -> ModuleSpec<'static> {
-        match self {
-            #[cfg(feature = "work")]
-            Self::Workbench => coda_work::workbenchSpec,
-            #[cfg(feature = "harness")]
-            Self::Harness => coda_harness::harnessSpec,
-            #[cfg(feature = "science")]
-            Self::Science => coda_science::scienceSpec,
-        }
-    }
-
-    fn dirName(self) -> &'static str {
-        match self {
-            #[cfg(feature = "work")]
-            Self::Workbench => "workbench",
-            #[cfg(feature = "harness")]
-            Self::Harness => "harness",
-            #[cfg(feature = "science")]
-            Self::Science => "science",
-        }
-    }
-
-    fn sigName(self) -> &'static str {
-        match self {
-            #[cfg(feature = "work")]
-            Self::Workbench => "workbench.sig.json",
-            #[cfg(feature = "harness")]
-            Self::Harness => "harness.sig.json",
-            #[cfg(feature = "science")]
-            Self::Science => "science.sig.json",
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             #[cfg(feature = "work")]
@@ -101,7 +64,7 @@ impl BundleKind {
             #[cfg(feature = "work")]
             Self::Workbench => "/settings/workbench/enabled",
             #[cfg(feature = "harness")]
-            Self::Harness => "/settings/harness/enabled",
+            Self::Harness => crate::productState::harnessEnabledPointer,
             #[cfg(feature = "science")]
             Self::Science => "/settings/science/enabled",
         }
@@ -136,7 +99,7 @@ impl BundleKind {
         match self {
             #[cfg(feature = "work")]
             Self::Workbench => {
-                let settings = readSettingsJson(data);
+                let settings = crate::productState::readSettingsJson(data);
                 let hasProjects = settings
                     .get("knownProjects")
                     .and_then(Value::as_array)
@@ -148,7 +111,7 @@ impl BundleKind {
                 hasProjects || choseWork
             }
             #[cfg(feature = "harness")]
-            Self::Harness => readSettingsJson(data)
+            Self::Harness => crate::productState::readSettingsJson(data)
                 .pointer("/settings/codaWork/harness")
                 .is_some(),
             #[cfg(feature = "science")]
@@ -205,15 +168,6 @@ impl Op {
     }
 }
 
-#[derive(Clone)]
-struct VerifiedInstalled {
-    directoryName: String,
-    directory: PathBuf,
-    version: String,
-    hostVersion: u32,
-    revision: String,
-}
-
 struct State {
     cached: Option<VerifiedInstalled>,
     downloading: bool,
@@ -251,29 +205,6 @@ fn managerFor(control: &Control, kind: BundleKind) -> &Arc<ModuleBundleManager> 
     }
 }
 
-#[cfg(any(feature = "work", feature = "science"))]
-fn isBundleInstalled(data: &Path, kind: BundleKind, appVersion: &str) -> bool {
-    if removedPath(data, kind).exists() {
-        return false;
-    }
-    let Some(dirName) = readPointerDir(data, kind) else {
-        return false;
-    };
-    verifyDirectory(data, kind, &dirName, appVersion).is_some()
-}
-
-/// 供 `DesktopHost::workbench()` 与路由共用的磁盘签名包校验：复用 `coda_work::workbenchSpec` 单一真值。
-#[cfg(feature = "work")]
-pub(crate) fn isWorkbenchInstalled(data: &Path, appVersion: &str) -> bool {
-    isBundleInstalled(data, BundleKind::Workbench, appVersion)
-}
-
-/// 供 `DesktopHost::science()` 与路由共用的磁盘签名包校验：需存在 `current.json`、未标记 `removed` 且双文件验签通过。
-#[cfg(feature = "science")]
-pub(crate) fn isScienceInstalled(data: &Path, appVersion: &str) -> bool {
-    isBundleInstalled(data, BundleKind::Science, appVersion)
-}
-
 #[cfg(feature = "science")]
 pub(crate) fn resolveScienceState(control: &Control) -> crate::profile::ScienceState {
     use crate::profile::ScienceState;
@@ -301,96 +232,8 @@ pub(crate) fn resolveScienceState(control: &Control) -> crate::profile::ScienceS
     }
 }
 
-fn validDirName(name: &str) -> bool {
-    name.as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-}
-
-fn rootDir(data: &Path, kind: BundleKind) -> PathBuf {
-    data.join(kind.dirName())
-}
-
-fn pointerPath(data: &Path, kind: BundleKind) -> PathBuf {
-    rootDir(data, kind).join("current.json")
-}
-
-fn removedPath(data: &Path, kind: BundleKind) -> PathBuf {
-    rootDir(data, kind).join("removed")
-}
-
-fn readSettingsJson(data: &Path) -> Value {
-    fs::read(data.join("settings.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .unwrap_or_else(|| json!({}))
-}
-
 fn isBundleEnabled(data: &Path, kind: BundleKind) -> bool {
-    readSettingsJson(data).pointer(kind.settingsPointer()) != Some(&Value::Bool(false))
-}
-
-/// Harness 模块是否在设置中启用（设置里关闭后，Harness 原生工具不再展开）。
-#[cfg(feature = "harness")]
-pub(crate) fn isHarnessEnabled(data: &Path) -> bool {
-    isBundleEnabled(data, BundleKind::Harness)
-}
-
-fn readPointerDir(data: &Path, kind: BundleKind) -> Option<String> {
-    let path = pointerPath(data, kind);
-    let _guard = fsPath::readLock(&path).ok()?;
-    let bytes = fs::read(&path).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
-    let dir = value.get("directory")?.as_str()?;
-    validDirName(dir).then(|| dir.to_owned())
-}
-
-fn verifyDirectory(
-    data: &Path,
-    kind: BundleKind,
-    dirName: &str,
-    appVersion: &str,
-) -> Option<VerifiedInstalled> {
-    checkDirectory(data, kind, dirName, |sig| kind.spec().verify(sig, appVersion).ok())
-}
-
-/// 读出版本目录的签名交给 `verify`，再核对两个文件的哈希。
-fn checkDirectory(
-    data: &Path,
-    kind: BundleKind,
-    dirName: &str,
-    verify: impl FnOnce(&[u8]) -> Option<VerifiedModule>,
-) -> Option<VerifiedInstalled> {
-    let spec = kind.spec();
-    let directory = rootDir(data, kind).join(dirName);
-    let sigPath = directory.join(kind.sigName());
-    let jsPath = directory.join(spec.jsName);
-    let cssPath = directory.join(spec.cssName);
-    let sigBytes = {
-        let _g = fsPath::readLock(&sigPath).ok()?;
-        fs::read(&sigPath).ok()?
-    };
-    let verified = verify(&sigBytes)?;
-    let jsBytes = {
-        let _g = fsPath::readLock(&jsPath).ok()?;
-        fs::read(&jsPath).ok()?
-    };
-    let cssBytes = {
-        let _g = fsPath::readLock(&cssPath).ok()?;
-        fs::read(&cssPath).ok()?
-    };
-    verified.verifyFiles(&jsBytes[..], &cssBytes[..]).ok()?;
-    let revision = verified.jsSha256().get(..16)?.to_owned();
-    Some(VerifiedInstalled {
-        directoryName: dirName.to_owned(),
-        directory,
-        version: verified.version().to_owned(),
-        hostVersion: verified.hostVersion(),
-        revision,
-    })
+    crate::productState::enabled(data, kind.settingsPointer())
 }
 
 /// 检查磁盘当前安装（以 `current.json` 为单一事实源；目录名未变时复用内存验签结果）。
@@ -735,7 +578,7 @@ fn stagedDir(data: &Path, kind: BundleKind, version: &str) -> Option<String> {
     bundleDirs(data, kind)
         .into_iter()
         .filter(|name| bundleDirVersion(name) == Some(version))
-        .find(|name| checkDirectory(data, kind, name, |sig| kind.spec().verifyStaged(sig, version).ok()).is_some())
+        .find(|name| verifiedStaged(data, kind, name, version))
 }
 
 /// 应用内更新下载完安装包后，顺带预取新版本 `targetVersion` 的模块包（只处理已安装且未删除、当前没在下载或删除的模块）：

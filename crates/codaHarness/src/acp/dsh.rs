@@ -9,7 +9,7 @@
 
 use super::AcpError;
 use super::agy::augmentedPathEnv;
-use super::api::AcpSettings;
+use super::api::{AcpSettings, AcpSettingsUpdateRequest};
 use super::dshHost::{DshModelHost, DshPluginEvent, DshTicket};
 use super::process::runQuickCommandEnv;
 use super::vendor::{
@@ -544,6 +544,15 @@ impl AcpVendor for DshVendor {
 
     fn modelHost(&self) -> Option<Arc<dyn DshModelHost>> {
         self.host.lock().clone()
+    }
+
+    fn applyVendorSettings(&self, settings: &mut AcpSettings, patch: &AcpSettingsUpdateRequest) {
+        if let Some(path) = &patch.path {
+            settings.path = path.trim().to_owned();
+        }
+        if let Some(preset) = &patch.preset {
+            settings.preset = preset.trim().to_owned();
+        }
     }
 
     fn configuredPath<'a>(&self, settings: &'a AcpSettings) -> &'a str {

@@ -6,12 +6,12 @@ mod input;
 pub mod single;
 use crate::interactions::{Interactions, PageChannel, PageKind};
 use crate::{
-    dispatch::RequestContext,
+    request::RequestContext,
     history::{
         DeleteTarget, ForkTarget, HistoryDirectory, Selection, WorkHistory,
         buildForkSnapshotFromRange, locateConversationForkRange,
     },
-    turn::TurnError,
+    turnError::TurnError,
 };
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
@@ -185,7 +185,7 @@ pub(crate) async fn handle(
             | WorkAction::ServiceOutput
             | WorkAction::ServiceStop
             | WorkAction::ServiceSessions
-    ) && !(matches!(context.source, crate::dispatch::RequestSource::Local) && context.localOwner)
+    ) && !(matches!(context.source, crate::request::RequestSource::Local) && context.localOwner)
     {
         return Err(TurnError::forbidden(
             "后台服务只能在本机 Harness 页面查看或停止",

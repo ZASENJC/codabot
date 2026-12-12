@@ -12,9 +12,8 @@ impl ManagementHost for DesktopHost {
         kind: PageKind,
     ) -> Vec<(PathBuf, Arc<PageChannel>)> {
         self.runs
-            .lock()
-            .values()
-            .filter_map(DesktopHost::upgradeRun)
+            .executions()
+            .into_iter()
             .filter_map(|e| e.page(context, kind))
             .collect()
     }
@@ -99,7 +98,7 @@ impl ManagementHost for DesktopHost {
         file: &str,
     ) -> Result<Option<ActiveHistory>, TurnError> {
         let rel = target.directory.threadName(file);
-        let Some(exec) = self.active(&target.workspace, &rel) else {
+        let Some(exec) = self.runs.get(&target.workspace, &rel) else {
             return Ok(None);
         };
         Ok(exec
@@ -120,7 +119,8 @@ impl ManagementHost for DesktopHost {
     ) -> Result<Option<String>, TurnError> {
         let rel = target.directory.threadName(file);
         let Some(writer) = self
-            .active(&target.workspace, &rel)
+            .runs
+            .get(&target.workspace, &rel)
             .and_then(|e| e.writer())
         else {
             return Ok(None);
@@ -131,26 +131,21 @@ impl ManagementHost for DesktopHost {
         Ok(Some(name.into()))
     }
     fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String> {
-        self.runs
-            .lock()
-            .iter()
-            .filter(|((dir, _), e)| dir == &target.workspace && e.strong_count() > 0)
-            .map(|((_, file), _)| file.clone())
-            .collect()
+        self.runs.files(&target.workspace)
     }
     fn beforeMutateGroupFile(&self, _target: &HistoryTarget, file: &str) -> Result<(), TurnError> {
-        match self.groupRooms.get() {
+        match self.existingGroupRooms() {
             Some(hub) => hub.releaseWriterForMutation(file),
             None => Ok(()),
         }
     }
     fn onSessionRenamed(&self, _target: &HistoryTarget, file: &str) {
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.notifyRosterOrConfigChanged(file);
         }
     }
     fn onMessagesDeleted(&self, _target: &HistoryTarget, file: &str, deletedIds: &[String]) {
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.onMessagesDeleted(file, deletedIds);
         }
     }

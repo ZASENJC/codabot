@@ -188,7 +188,20 @@ function appendAssistantRichPart(session: AcpSessionDetail, part: AcpMessagePart
   insertCommitted(session, part);
 }
 
-// 每个供应商一个会话存储：自己的事件流、会话表与左栏历史；请求都带 `vendor`，文件键前缀与内核标识随供应商。
+type DirectoryLoad = {
+  controller: AbortController;
+  // 仅记录本次请求发出后的变化。null 表示关闭已确认，不影响后续重开。
+  changes: Map<string, Partial<AcpSessionSummary> | null>;
+};
+
+type LoadWatch = {
+  turn?: "started" | "settled";
+  title?: string;
+  content: boolean;
+  resync: boolean;
+};
+
+// 每个供应商一个会话存储，自己的事件流、会话表与左栏历史。请求都带 vendor。
 export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettled?: (sessionId: string) => void }) {
   const { vendor } = options;
   const { toast } = useHost();
@@ -242,7 +255,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     return tpsBySession[sessionId] ?? null;
   }
   const loadingMoreByDirectory = reactive<Record<string, boolean>>({});
-  const directoryLoadSeq = new Map<string, number>();
+  const directoryLoads = new Map<string, DirectoryLoad>();
   // 刚经显式刷新/展开从 unknown 建连并拉完列表的目录：短时一次性跳过紧随其后的 authState watch 自动重拉。
   const justLoadedUnknownDirs = new Map<string, number>();
   const unknownListDedupMs = 5_000;
@@ -255,20 +268,16 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   let controller: AbortController | undefined;
   let backoff = 500;
   let started = false;
+  let stopAfterClose = false;
+  let pendingCreations = 0;
 
   // 事件流每次（重）连上加一。本页缓存的会话记下最后一次与后端对齐时的值：相同说明此后它的事件一条不落，内容以本页为准。
   let streamEpoch = 0;
   const syncedEpoch = new Map<string, number>();
-  // 每次经事件流、快照或关闭写下某会话的运行/后台态时递增，避免在途的目录列表快照回写覆盖较新事件。
-  let stateEventSeq = 0;
-  const sessionStateSeq = new Map<string, number>();
-  // 同一会话的载入请求合并为一个：重复点击不让后端并发重放同一会话。
-  const loads = new Map<string, Promise<AcpSessionDetail | null>>();
-  // 载入请求途中收到的该会话事件：后端在某一刻拍下快照，途中的回合开始、结束与增量可能在快照之前也可能在之后。
+  // 同一会话共用一份在途详情及事件记录，关闭时一起失效。
+  const loads = new Map<string, { task: Promise<AcpSessionDetail | null>; watch: LoadWatch }>();
+  // 通过请求 ID 判断超时前是否已收到同一会话的开始事件。
   const pendingPrompts = new Map<string, string>();
-  const loadWatches = new Map<string, { started: boolean; settled: boolean; content: boolean }>();
-  // 已有载入在途时又要求强制对齐的会话：等这次完成后再对齐一次。
-  const queuedResync = new Set<string>();
   // 流式途中拍的快照可能缺几段增量：这一回合结束后再对齐一次。
   const resyncAfterTurn = new Set<string>();
   // 每次切换选中的会话加一：只有最后一次选择决定显示哪个会话、是否显示载入中。
@@ -321,13 +330,15 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     return draftIds.value.has(sessionId);
   }
 
-  function touchSessionState(sessionId: string) {
-    stateEventSeq += 1;
-    sessionStateSeq.set(sessionId, stateEventSeq);
+  function noteListChange(sessionId: string, change: Partial<AcpSessionSummary> | null) {
+    for (const { changes } of directoryLoads.values()) {
+      const previous = changes.get(sessionId);
+      if (previous !== null) changes.set(sessionId, change && { ...previous, ...change });
+    }
   }
 
-  function markRunning(sessionId: string, active: boolean, recordSeq = true) {
-    if (recordSeq) touchSessionState(sessionId);
+  function markRunning(sessionId: string, active: boolean, recordChange = true) {
+    if (recordChange) noteListChange(sessionId, { running: active });
     if (runningIds.value.has(sessionId) !== active) {
       const next = new Set(runningIds.value);
       if (active) next.add(sessionId);
@@ -346,10 +357,10 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   function markBackground(
     sessionId: string,
     active: boolean,
-    opts: { notify?: boolean; recordSeq?: boolean } = {},
+    opts: { notify?: boolean; recordChange?: boolean } = {},
   ) {
-    const { notify = true, recordSeq = true } = opts;
-    if (recordSeq) touchSessionState(sessionId);
+    const { notify = true, recordChange = true } = opts;
+    if (recordChange) noteListChange(sessionId, { background: active });
     const was = backgroundIds.value.has(sessionId);
     const detail = openSessions[sessionId];
     if (detail) detail.background = active;
@@ -370,10 +381,11 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   function watchLoad(event: AcpStreamEvent) {
     const sessionId = "sessionId" in event ? event.sessionId : undefined;
-    const watch = sessionId ? loadWatches.get(sessionId) : undefined;
+    const watch = sessionId ? loads.get(sessionId)?.watch : undefined;
     if (!watch) return;
-    if (event.type === "acp.turn.start") watch.started = true;
-    else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.settled = true;
+    if (event.type === "acp.turn.start") watch.turn = "started";
+    else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.turn = "settled";
+    else if (event.type === "acp.session.updated" && event.title !== undefined) watch.title = event.title;
     else if (
       event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part"
       || event.type === "acp.live.delta" || event.type === "acp.live.commit" || event.type === "acp.live.drop"
@@ -515,11 +527,13 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
           }
         }
         if (event.title !== undefined) {
+          const updatedAt = new Date().toISOString();
+          noteListChange(event.sessionId, { title: event.title, updatedAt });
           for (const list of Object.values(sessionsByDirectory)) {
             const target = list.find(item => item.sessionId === event.sessionId);
             if (target) {
               target.title = event.title;
-              target.updatedAt = new Date().toISOString();
+              target.updatedAt = updatedAt;
             }
           }
         }
@@ -757,12 +771,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   async function runStreamLoop(signal: AbortSignal) {
     while (!signal.aborted) {
       try {
-        await api.streamAcpEvents(applyEvent, signal);
+        await api.streamAcpEvents(event => {
+          if (!signal.aborted) applyEvent(event);
+        }, signal);
       } catch {
         // 断线自动指数退避重连
       }
-      streamOnline.value = false;
       if (signal.aborted) break;
+      streamOnline.value = false;
       await sleep(backoff, signal);
       backoff = Math.min(reconnectMaxMs, backoff * 2);
     }
@@ -780,11 +796,19 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     controller?.abort();
     controller = undefined;
     started = false;
+    stopAfterClose = false;
     streamOnline.value = false;
   }
 
   function hasActiveSessions(): boolean {
     return Object.keys(openSessions).length > 0 || runningIds.value.size > 0 || backgroundIds.value.size > 0;
+  }
+
+  // 关闭最后一个会话时，等在途详情、补载和新建都完成后再判断是否仍需事件流。
+  function finishPendingStop() {
+    if (!stopAfterClose || loads.size || pendingCreations) return;
+    stopAfterClose = false;
+    if (!hasActiveSessions()) stop();
   }
 
   // 后端以 409 `DSH_VERSION_UNSUPPORTED` 拒绝启动：记下并重取状态，返回是否属于这种错误（调用方不再另行提示）。
@@ -874,6 +898,46 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     }
   }
 
+  function mergeDirectorySessions(directory: string, sessions: AcpSessionSummary[], load: DirectoryLoad) {
+    const returned = new Set<string>();
+    const rows: AcpSessionSummary[] = [];
+    for (const item of sessions) {
+      const id = item.sessionId;
+      const change = load.changes.get(id);
+      if (change === null) continue;
+      if (change) Object.assign(item, change);
+      markRunning(id, Boolean(item.running), false);
+      markBackground(id, Boolean(item.background), { notify: false, recordChange: false });
+      returned.add(id);
+      rows.push(item);
+    }
+    // 回合开始、分叉等事件可能先于旧列表落地。仅补入本工程里尚未返回的条目。
+    const previous = sessionsByDirectory[directory] ?? [];
+    const extras: AcpSessionSummary[] = [];
+    for (const id of new Set([...busyIds.value, ...load.changes.keys()])) {
+      if (returned.has(id)) continue;
+      const prev = previous.find(item => item.sessionId === id);
+      // 关闭后只能保留用户重开并重新发言产生的新条目，不能凭迟到的忙碌事件补回。
+      if (load.changes.get(id) === null) {
+        if (prev) extras.push(prev);
+        continue;
+      }
+      const running = runningIds.value.has(id);
+      const background = backgroundIds.value.has(id);
+      if (prev) {
+        extras.push({ ...prev, running, background });
+      } else if (running || background) {
+        const detail = openSessions[id];
+        if (detail?.directory !== directory) continue;
+        extras.push({
+          sessionId: id, cwd: directory, title: detail.title || `${label} 对话`,
+          updatedAt: new Date().toISOString(), running, background,
+        });
+      }
+    }
+    return extras.length ? [...extras, ...rows] : rows;
+  }
+
   async function loadDirectorySessions(
     directory: string,
     options: { limit?: number; expand?: boolean; force?: boolean; allowUnknown?: boolean } = {},
@@ -890,48 +954,22 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         if (Date.now() - loadedAt < unknownListDedupMs) return;
       }
     }
-    const limit = options.expand
+    // 普通刷新如果接手了尚未完成的展开，也要接手它的条数和加载状态。
+    const expanding = options.expand || loadingMoreByDirectory[directory];
+    const limit = expanding
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
     if (options.expand && !options.force && (loadedLimitByDirectory[directory] ?? 0) >= limit) return;
     const wasUnknown = status.value.authState === "unknown";
-    const seq = (directoryLoadSeq.get(directory) ?? 0) + 1;
-    directoryLoadSeq.set(directory, seq);
-    const beforeSeq = stateEventSeq;
-    if (options.expand) loadingMoreByDirectory[directory] = true;
+    const load: DirectoryLoad = { controller: new AbortController(), changes: new Map() };
+    directoryLoads.get(directory)?.controller.abort();
+    directoryLoads.set(directory, load);
+    if (expanding) loadingMoreByDirectory[directory] = true;
     try {
-      const res = await api.listAcpSessions(directory, limit);
-      if (directoryLoadSeq.get(directory) !== seq) return;
-      const returnedIds = new Set<string>();
-      for (const item of res.sessions) {
-        returnedIds.add(item.sessionId);
-        if ((sessionStateSeq.get(item.sessionId) ?? 0) > beforeSeq) {
-          item.running = runningIds.value.has(item.sessionId);
-          item.background = backgroundIds.value.has(item.sessionId);
-        } else {
-          markRunning(item.sessionId, Boolean(item.running), false);
-          markBackground(item.sessionId, Boolean(item.background), { notify: false, recordSeq: false });
-        }
-      }
-      const prevList = sessionsByDirectory[directory] ?? [];
-      const liveExtras: AcpSessionSummary[] = [];
-      for (const sid of busyIds.value) {
-        if (returnedIds.has(sid)) continue;
-        const detail = openSessions[sid];
-        const prev = prevList.find(item => item.sessionId === sid);
-        if (detail?.directory !== directory && !prev) continue;
-        liveExtras.push(prev
-          ? { ...prev, running: runningIds.value.has(sid), background: backgroundIds.value.has(sid) }
-          : {
-            sessionId: detail!.sessionId,
-            cwd: detail!.directory,
-            title: detail!.title || `${label} 对话`,
-            updatedAt: new Date().toISOString(),
-            running: runningIds.value.has(sid),
-            background: backgroundIds.value.has(sid),
-          });
-      }
-      sessionsByDirectory[directory] = liveExtras.length ? [...liveExtras, ...res.sessions] : res.sessions;
+      const res = await api.listAcpSessions(directory, limit, load.controller.signal);
+      if (directoryLoads.get(directory) !== load) return;
+      const rows = mergeDirectorySessions(directory, res.sessions, load);
+      sessionsByDirectory[directory] = rows;
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
       if (wasUnknown || status.value?.authState === "unknown") {
@@ -941,22 +979,22 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         }
         start();
         void refreshStatus(false);
-      } else if (res.sessions.some(item => item.running || item.background)) {
+      } else if (rows.some(item => item.running || item.background)) {
         start();
       }
     } catch (error) {
+      if (directoryLoads.get(directory) !== load) return;
       // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
       if ((error as { code?: string } | null)?.code === "ACP_AUTH_REQUIRED" && status.value) {
         status.value = { ...status.value, authState: "authRequired" };
         void refreshStatus(true);
       }
       void handleVersionRejected(error);
-      if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
-        sessionsByDirectory[directory] = [];
-      }
+      if (!(directory in sessionsByDirectory)) sessionsByDirectory[directory] = [];
     } finally {
-      if (options.expand && directoryLoadSeq.get(directory) === seq) {
-        loadingMoreByDirectory[directory] = false;
+      if (directoryLoads.get(directory) === load) {
+        directoryLoads.delete(directory);
+        if (expanding) loadingMoreByDirectory[directory] = false;
       }
     }
   }
@@ -967,6 +1005,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   async function createSession(directory: string): Promise<AcpSessionDetail | null> {
     start();
+    pendingCreations++;
     const mine = ++selection;
     loadingSession.value = true;
     try {
@@ -989,6 +1028,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       return null;
     } finally {
       if (mine === selection) loadingSession.value = false;
+      pendingCreations--;
+      finishPendingStop();
     }
   }
 
@@ -1000,11 +1041,12 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     detail: AcpSessionDetail,
     epoch: number,
     force: boolean,
-    watch: { started: boolean; settled: boolean; content: boolean },
+    watch: LoadWatch,
   ): { detail: AcpSessionDetail; resync: boolean } {
     const sessionId = detail.sessionId;
     flushPendingDeltas(sessionId);
-    if (!detail.title) {
+    if (watch.title !== undefined) detail.title = watch.title;
+    else if (!detail.title) {
       const summary = sessionsByDirectory[detail.directory]?.find(item => item.sessionId === sessionId);
       if (summary?.title) detail.title = summary.title;
     }
@@ -1034,10 +1076,10 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     else syncedEpoch.delete(sessionId);
     let running = detail.running;
     let resync = false;
-    if (watch.settled) {
+    if (watch.turn === "settled") {
       running = false;
       resync = true;
-    } else if (watch.started) {
+    } else if (watch.turn === "started") {
       running = true;
       resyncAfterTurn.add(sessionId);
     } else if ((watch.content || !intact) && running) {
@@ -1064,36 +1106,37 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   ): Promise<AcpSessionDetail | null> {
     const pending = loads.get(sessionId);
     if (pending) {
-      if (opts.force) queuedResync.add(sessionId);
-      return pending;
+      if (opts.force) pending.watch.resync = true;
+      return pending.task;
     }
     const epoch = streamEpoch;
-    const watch = { started: false, settled: false, content: false };
-    loadWatches.set(sessionId, watch);
-    let resync = false;
+    const watch: LoadWatch = { content: false, resync: false };
+    const current = () => loads.get(sessionId)?.watch === watch;
     const task = (async () => {
       try {
         const detail = await api.openAcpSession(directory, sessionId, "load");
+        if (!current()) return null;
         const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
-        resync = applied.resync;
+        if (applied.resync) watch.resync = true;
         if (!status.value || !status.value.connected) void refreshStatus(false);
         return applied.detail;
       } catch (error) {
+        if (!current()) return null;
         const err = error as { code?: string; message?: string };
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
-        } else if (!(await handleVersionRejected(error)) && !opts.quiet) {
+        } else if (!(await handleVersionRejected(error)) && current() && !opts.quiet) {
           toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
-      } finally {
-        loads.delete(sessionId);
-        loadWatches.delete(sessionId);
       }
     })();
-    loads.set(sessionId, task);
-    void task.then(() => {
-      if (queuedResync.delete(sessionId) || resync) void loadSession(directory, sessionId, { force: true, quiet: true });
+    loads.set(sessionId, { task, watch });
+    void task.finally(() => {
+      if (!current()) return;
+      loads.delete(sessionId);
+      if (watch.resync) void loadSession(directory, sessionId, { force: true, quiet: true });
+      else finishPendingStop();
     });
     return task;
   }
@@ -1145,6 +1188,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       toast.error(error instanceof Error && error.message ? error.message : "移除会话失败");
       return false;
     }
+    // 关闭只撤销当时在途的请求。后续重开同一 ID 时，旧快照及其补载不能接管新会话。
+    loads.delete(sessionId);
+    noteListChange(sessionId, null);
     pendingDeltas.delete(sessionId);
     delete openSessions[sessionId];
     forgetLive(sessionId);
@@ -1166,7 +1212,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       }
     }
     if (activeSessionId.value === sessionId) selectSession("");
-    if (!hasActiveSessions()) stop();
+    stopAfterClose = !hasActiveSessions();
+    finishPendingStop();
     return true;
   }
 
@@ -1351,6 +1398,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   async function forkSession(sessionId: string): Promise<AcpSessionDetail | null> {
     start();
+    pendingCreations++;
     const mine = ++selection;
     loadingSession.value = true;
     try {
@@ -1361,6 +1409,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       if (detail.directory) {
         const list = sessionsByDirectory[detail.directory] ?? [];
         if (!list.some(item => item.sessionId === detail.sessionId)) {
+          noteListChange(detail.sessionId, { title: detail.title });
           sessionsByDirectory[detail.directory] = [
             {
               sessionId: detail.sessionId,
@@ -1382,6 +1431,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       return null;
     } finally {
       if (mine === selection) loadingSession.value = false;
+      pendingCreations--;
+      finishPendingStop();
     }
   }
 

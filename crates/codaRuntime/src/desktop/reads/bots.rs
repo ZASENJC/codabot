@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     history::{HistoryDirectory, WorkHistory},
     profile::Workbench,
-    routes::bot::registry::{
+    bot::registry::{
         BotRegistry, cardsJson, defaultCodaName, isValidBotFile, registryToValue,
     },
 };
@@ -14,33 +14,6 @@ use std::{
 
 fn valid(file: &str) -> bool {
     isValidBotFile(file)
-}
-pub(crate) fn storeId(file: &str) -> String {
-    if let Some(stem) = file.strip_suffix(".jsonl")
-        && let Some(s) = stem.get(stem.len().saturating_sub(36)..)
-        && s.len() == 36
-        && let Ok(id) = Uuid::parse_str(s)
-    {
-        return format!("cd-{id}");
-    }
-    let hex: String = (0..4)
-        .map(|seed| {
-            format!(
-                "{:08x}",
-                file.chars()
-                    .fold(0x811c9dc5u32 ^ seed, |h, c| (h ^ c as u32)
-                        .wrapping_mul(0x01000193))
-            )
-        })
-        .collect();
-    format!(
-        "cd-{}-{}-4{}-8{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[13..16],
-        &hex[17..20],
-        &hex[20..]
-    )
 }
 fn strings(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
@@ -220,6 +193,15 @@ fn statModified(files: &ScopedFiles, rel: &str) -> Result<Option<String>, TurnEr
     }
 }
 
+fn groupRunning(host: &DesktopHost, file: &str, group: bool) -> bool {
+    if group {
+        host.existingGroupRooms().is_some_and(|hub| hub.isGroupActive(file))
+    } else {
+        host.activity().isActive(file)
+            || host.existingGroupRooms().is_some_and(|hub| hub.isMemberActiveAnywhere(file))
+    }
+}
+
 fn buildListCards(
     host: &DesktopHost,
     home: &Path,
@@ -261,7 +243,7 @@ fn buildListCards(
     let names = entries.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut bots = Vec::new();
     for file in &entries {
-        let active = host.active(home, file);
+        let active = host.runs.get(home, file);
         let view = active
             .as_ref()
             .map(|run| run.view())
@@ -288,14 +270,12 @@ fn buildListCards(
         } else {
             file.clone()
         };
-        let running = host.active(home, &thread).is_some();
-        let modified = if running {
+        let threadRun = host.runs.get(home, &thread);
+        let running = threadRun.is_some();
+        let modified = if let Some(run) = threadRun {
             if paired {
-                host.active(home, &thread)
-                    .map(|r| r.view())
-                    .transpose()
+                run.view()
                     .map_err(turnError)?
-                    .flatten()
                     .and_then(|(v, _)| v.summary(file)["modified"].as_str().map(str::to_owned))
             } else {
                 work.summary(file)["modified"].as_str().map(str::to_owned)
@@ -310,12 +290,7 @@ fn buildListCards(
                 None
             }
         };
-        let groupRunning = !paired
-            && (if reg["bots"][file]["members"].is_array() {
-                host.groupRooms().isGroupActive(file)
-            } else {
-                host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
-            });
+        let groupRunning = !paired && groupRunning(host, file, reg["bots"][file]["members"].is_array());
         let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
         metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
         bots.push(card);
@@ -355,7 +330,7 @@ pub(crate) fn readBotSummary(
         host.internalClient(),
     )
     .map_err(turnError)?;
-    let active = host.active(home, file);
+    let active = host.runs.get(home, file);
     let view = active
         .as_ref()
         .map(|run| run.view())
@@ -391,11 +366,7 @@ pub(crate) fn readBotSummary(
             existingMembers.insert(m);
         }
     }
-    let groupRunning = if meta["members"].is_array() {
-        host.groupRooms().isGroupActive(file)
-    } else {
-        host.groupRooms().isMemberActiveAnywhere(file) || host.activity().isActive(file)
-    };
+    let groupRunning = groupRunning(host, file, meta["members"].is_array());
     let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
     metadata(&mut card, meta, false, workbench, &existingMembers);
     Ok(Some(card))

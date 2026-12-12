@@ -57,8 +57,8 @@
 ### 3.2 收：只交给接收 Coda
 
 - QQ 插件设置新增 `inboundCoda`（存 Coda 的 `storeId`，改名不受影响），留空表示主 Coda。指定的 Coda 被删除或变成群聊时回退到主 Coda，设置面板给出提示。
-- `plugins/background/qqOfficial.rs` 的 `prepareInboundTarget()` 只按 `inboundCoda` 选目标，没有其他回退链。
-- 「在 QQ 内使用的模型」留空时跟随接收 Coda 的会话模型。
+- `prepareInboundTarget()` 经 [桌面适配器](../crates/codaRuntime/src/desktop/background.rs) 使用[同一份登记快照](../crates/codaRuntime/src/bot/inbound.rs)。新消息按指定接收者、默认私聊、首个私聊的顺序选择。续跑只能回原接收者，原会话失效时终止。备选会话仅提供模型选择，不会收到消息。
+- [入站模型选择](../crates/codaRuntime/src/plugins/background/qqOfficial/model.rs) 优先使用配置的可用模型。需要跟随会话时，依次查询接收 Coda、全局最近模型和其他私聊，匹配后停止读取。仅在没有可用匹配时按原有目录和历史记录回退。
 - 后台线程在 `.agent/sessions/qq/<接收 Coda>/` 下，换接收 Coda 后从新线程开始，旧线程保留。会话记忆固定放在主 Coda 里（§7.2），不随接收 Coda 变化。`tmp/` 与 `表情包/` 跟随接收 Coda 的专属文件夹。
 - 「QQ 触发了对话」提示条（`codaNotice`）写进接收 Coda 的主会话。
 
@@ -71,6 +71,8 @@
 ## 4. 权限连接器插件（IC2）
 
 ### 4.1 定位
+
+权限判定使用宿主绑定的 `PermissionContext`。内置注册、启用与卸载状态仍按每次调用核对，外部输入不能指定状态目录或审批来源。
 
 - 内置工具插件 `permissionConnector`（界面名「权限连接器」），在 `crates/codaRuntime/src/builtinTools/` 原生实现，默认安装并启用。
 - 负责：保存授权、主人在各 IM 会话里的身份与待批请求；提供授权判定（由宿主审查路径调用，§5.7）；提供会话内授予工具（§6.4）；提供插件设置里的管理面板（§9）。
@@ -197,6 +199,8 @@
 
 ### 6.2 App 里的待批卡
 
+卡片投递由 `desktop/permissions.rs` 处理。会话忙时每 5 秒重试，最多 120 次。停服时退出等待，未投递的记录仍可在设置里处理，重启时不会自动补发卡片。
+
 - 待批卡写进主会话：来自 QQ 的写进接收 Coda，来自例行任务的写进任务所属的 Coda。做法是追加一条 `codaGrantRequest` 自定义条目（写法参照邮箱提醒写 `codaNotice` 的 `plugins/services/mailbox.rs`），卡牌栏照常显示未读。
 - 卡上显示来源、要做什么（命令或参数，可展开）、风险原因，选项按来源给出：
 
@@ -211,6 +215,8 @@
 - 同一请求在权限连接器设置的待批列表里也能处理；任一处处理后两处同步变为已处理。
 
 ### 6.3 批准后自动继续
+
+桌面装配时向 `BackgroundPlugins::start` 注入 `BotScheduler::routineResumer`。批准后的例行补跑沿用原任务标识与账户核对，遇忙每 10 秒重试，最多 30 次，停服时中止等待。
 
 - **QQ**：在原 QQ 线程追加一个后台回合，提示「主人已在 Coda App 批准：……，继续完成刚才的任务」。发送者仍是主人，群聊里的主人原话检查用原始消息文本，回复发回原 QQ 会话。QQ 开放平台对被动回复有时间窗口（插件自动关联被动回复 `msg_id`），窗口时长与超时后能否改发主动消息在 IC3 实测核对；发不出去时把结果显示在待批卡上。
   - 实现：续跑前重新确认发起人仍被认作主人（带上原消息的统一 ID）；在原来的 Coda 与线程里跑，原 Coda 已删除时不改投别的 Coda；会话正忙时每轮先等约 10 秒、再隔 10 秒重试，共 15 轮，约 5 分钟。回复先按原消息被动回复，失败再改发主动消息，仍失败时待批卡写「已继续，但回复没能发到 QQ」。续跑回合的请求编号由待批编号决定，重复批准不会重复跑。群聊主人回合先做原话检查，不是主人这条消息要的操作直接拒绝，不登记待批。
@@ -290,10 +296,11 @@
 ### 7.6 实现
 
 - 模块 `crates/codaRuntime/src/qqChatMemory.rs`（`bot` 特性）：白名单与开关（`toolConfigs.qqOfficial.chatMemory`，最多 200 个会话，ID 只认 `[A-Za-z0-9_-]`，备注最多 40 字）、会话目录与信息文件（`.memory/chat.json`；目录名撞名时加 ID 摘要，拒绝符号链接）、回合接入、群聊攒批提炼、跨会话查询、定期整理目标与旧版迁移。记忆库层新增 `MemoryStore::openQqChat()`（库放在会话目录的 `.memory/`）、`MemoryContext::forQqChat()`（隔离上下文，作用域 `qq:chat`，档案目标 `ArchiveTarget::qqChat()`）；宿主按会话目录缓存打开的库，每次取用按「设置 → 记忆」与「向量检索」开关重新配置。
+- 宿主适配由 [desktop/memory/qq.rs](../crates/codaRuntime/src/desktop/memory/qq.rs) 实现。连接器记忆通过 `ChatMemoryHost` 取得主 Coda 目录、会话配置与缓存库。群聊攒批和白名单复查留在 QQ 模块，仅在取得受限快照后交给宿主绑定模型和执行提炼。
 - 回合接入（`desktop/resources.rs`）：白名单里的会话，主人回合且开了「记忆工具」时 `memory` 工具改读写本会话库；私聊开了「自动提取」时压缩摘要提炼进本会话库，群聊不走线程压缩；关了「临时记忆」时工具与提炼都不写临时记忆。会话记忆段落经 `qqGroupMemorySection` 进运行时上下文；私聊也带（新增 `QqMemory::CurrentChat`）。
 - 群聊提炼：群里的公开发言与 Coda 发到群里的回复在内存里按群攒批（最多留 120 条），满 30 条或最早一条等了 30 分钟且攒够 6 条时在后台提炼，单次最多 2 分钟；同一群同时只跑一批。
 - 跨会话查询：应用内主人回合与主人 QQ 私聊按问话匹配（白名单 ID、备注或已知名字，或「某群说了什么」一类问法），最多带 3 个会话，群聊另附还没整理的最近 15 条发言。
-- 定期整理：`consolidate::tickIfDue` 在主记忆库之后逐个处理开了「定期整理」的白名单会话，各自按自己的上次整理时间排期。
+- 定期整理：`desktop::memory::tickIfDue` 在主记忆库之后逐个处理开了「定期整理」的白名单会话，各自按自己的上次整理时间排期。
 - 设置面板：QQ 插件设置新增「QQ 会话记忆」分组（`chatMemorySection.vue`），从最近有消息的会话（插件 KV 里的消息记录）或手填 ID 加入白名单；会话列表经 `chatMemoryList` / `chatMemoryDelete` 管理动作读取与删除，记忆面板与「立即整理」走 `/api/settings/memory/*` 的 `kind: "qqChat"`（`directory` 为会话目录名）。Coda 代为保存 QQ 配置时不能改 `chatMemory`，代为调用的管理动作不能列出或删除会话记忆；保存或扫码连接时没带 `chatMemory` 沿用原值。
 - 迁移：QQ 插件自动启动时把 `.agent/qqMemories/qqOfficial-*.json`（`formatVersion` 1）导入对应群：群约定为 `rule`、群记忆为 `fact`（都是 A 级），最近摘要在会话摘要为空时写入；导入后改名为 `.migrated`，这些群加入白名单（备注取旧群名）。
 - 限制：攒批中的群聊发言只在内存里，重启后丢失；旁路提取（sidecar）不处理 QQ 会话；沉淀技能只经本会话的记忆检索出现，不复制到全局；群聊提炼用的模型不随 QQ 回合，模型不可用时这一批丢弃。

@@ -2,7 +2,7 @@
 //! `/mcp` 另认作用域授权令牌：远程工具包 `coda_hrt_`（设计 harnessRemoteToolkitDesign §5.3）与协作空间工具包 `coda_wst_`
 //! （workWorkspaceToolkitDesign §5）。授权令牌不依赖全局 MCP 开关，同样要求回环 `Host`；授权会话只看得到授权子集内的工具。
 use super::source::ToolSource;
-use crate::registry::control::PageControl;
+use crate::{pageControl::PageControl, settings::SettingsStore};
 use axum::http::{HeaderMap, header};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -82,7 +82,7 @@ impl Access {
     }
 
     fn read(&self) -> Option<Settings> {
-        let value = crate::desktop::readJson(&self.data, "settings.json").ok()?;
+        let value = Value::Object(SettingsStore::open(&self.data).ok()?.read().ok()?);
         let mcp = &value["settings"]["mcp"];
         Some(Settings {
             enabled: mcp["enabled"] == Value::Bool(true),

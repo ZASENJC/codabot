@@ -131,12 +131,14 @@ impl Backend {
             self.stopStep.store(2, Ordering::Release);
             let mut slot = self.native.lock().unwrap();
             if let Some(native) = slot.as_ref() {
+                native.routes.closeAdmission();
                 self.stopStep.store(3, Ordering::Release);
                 if let Some(scheduler) = &native.botScheduler {
                     scheduler.stop();
                 }
                 self.stopStep.store(4, Ordering::Release);
                 native.control.control().shutdownA2a();
+                runtime.block_on(native.control.control().shutdownMedia());
                 self.stopStep.store(5, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownHarness());
                 self.stopStep.store(6, Ordering::Release);

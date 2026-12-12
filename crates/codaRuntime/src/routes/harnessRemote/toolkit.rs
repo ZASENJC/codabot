@@ -4,7 +4,7 @@
 
 use super::{Control, Fail, Out, data, invalidBody, ok, remoteFail};
 use crate::{
-    harnessToolkit::{ClientGrantSpec, GrantView, Subset},
+    harnessAccess::{ClientGrantSpec, GrantView, Subset},
     turn::TurnError,
 };
 use axum::http::StatusCode;
@@ -68,12 +68,8 @@ fn conflict(message: String) -> Fail {
     TurnError { status: StatusCode::CONFLICT, message, code: Some("CONFLICT".to_owned()) }.into()
 }
 
-fn view(control: &Control, grantId: &str) -> Option<GrantView> {
-    control.harnessToolkit().grants().listClients().into_iter().find(|g| g.grantId == grantId)
-}
-
 pub(super) fn list(control: &Control) -> Result<Out, Fail> {
-    data(&control.harnessToolkit().grants().listClients())
+    data(&control.toolkits.harness().grants().listClients())
 }
 
 pub(super) async fn create(control: &Control, hub: &RemoteHub, request: GrantCreate) -> Result<Out, Fail> {
@@ -100,12 +96,14 @@ pub(super) async fn create(control: &Control, hub: &RemoteHub, request: GrantCre
         }
     };
     let localRoot = coda_harness::validateCodingDirectory(&request.directory).map_err(|_| bad("工程目录须是存在的本机绝对路径"))?;
-    let toolkit = control.harnessToolkit();
+    let toolkit = control.toolkits.harness();
     let (grant, token) = toolkit
         .grants()
         .issueClient(ClientGrantSpec { name, subsets, hosts, localRoot })
         .map_err(conflict)?;
-    let grant = view(control, &grant.grantId).ok_or_else(invalidBody)?;
+    let grant = toolkit.grants().listClients().into_iter()
+        .find(|item| item.grantId == grant.grantId)
+        .ok_or_else(invalidBody)?;
     let (command, args) = toolkit.stdioEntry().map_or((None, Vec::new()), |(c, a)| (Some(c), a));
     data(&GrantIssued {
         grant,
@@ -115,7 +113,7 @@ pub(super) async fn create(control: &Control, hub: &RemoteHub, request: GrantCre
 }
 
 pub(super) fn revoke(control: &Control, grantId: &str) -> Result<Out, Fail> {
-    let removed = control.harnessToolkit().grants().revoke(grantId).map_err(conflict)?;
+    let removed = control.toolkits.harness().grants().revoke(grantId).map_err(conflict)?;
     if !removed {
         return Err(TurnError { status: StatusCode::NOT_FOUND, message: "授权不存在或已吊销".to_owned(), code: Some("NOT_FOUND".to_owned()) }.into());
     }

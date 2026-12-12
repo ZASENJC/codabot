@@ -1,3 +1,10 @@
+mod consolidate;
+#[cfg(feature = "bot")]
+mod qq;
+#[cfg(feature = "bot")]
+pub(crate) use consolidate::ConsolidationModelInputs;
+pub use consolidate::{runConsolidation, runTargetConsolidation, tickIfDue};
+
 use crate::{
     memory::{ExtractionMode, ExtractionOutcome, MemoryContext, MemoryExtraction, MemoryStore},
     model::BoundModel,
@@ -15,7 +22,7 @@ use uuid::Uuid;
 /// 在启动宿主前打开记忆库并应用初始设置。
 pub fn open(data: &Path) -> Result<Arc<MemoryStore>> {
     let store = MemoryStore::openAfterDrain(data, || Ok(()))?;
-    let settings = super::readJson(data, "settings.json")?;
+    let settings = crate::settings::readJson(data, "settings.json")?;
     store.configureFull(crate::memory::parseSettingsConfig(&settings))?;
     let _ = store.pruneExpiredEphemeral();
     Ok(Arc::new(store))
@@ -103,7 +110,7 @@ async fn extract(
         bail!("整理策略没有返回提示词")
     };
     // 向量调用始终锚定原会话句柄，避免提取模型切到 custom: 时丢失原账号快照。
-    let embedder = model.embedding(&store).await?;
+    let embedder = store.embedder(&model).await?;
     completeAndApply(store, snapshot, &activeModel, embedder, prompt, &policy, cancel).await
 }
 

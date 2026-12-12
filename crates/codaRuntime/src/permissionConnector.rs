@@ -9,8 +9,9 @@
 
 use crate::{
     approval::{GrantCall, LoadedMemoryCard, StandingGrants, redactSecrets},
-    desktop::DesktopHost,
-    history::Selection,
+    bot::registry::BotRegistryStore,
+    botIdentity::storeId,
+    memory::MemoryStore,
     policy::{
         BotPolicy, GrantScope, PolicyInput, PolicyOutput, StandingGrantCall, StandingGrantRule,
         validReviewCode,
@@ -28,7 +29,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -61,8 +61,19 @@ fn statePath(data: &Path) -> PathBuf {
     stateDir(data).join("state.json")
 }
 
-pub fn isEnabled(data: &Path) -> bool {
-    crate::builtinTools::isEnabled(data, pluginId)
+/// 由宿主按实例装配。每次判定都查询真实注册与磁盘标记，不缓存启动时的启用状态。
+#[derive(Clone)]
+pub struct PermissionContext {
+    pub(crate) data: PathBuf,
+    pub(crate) enabled: fn(&Path, &str) -> bool,
+    pub(crate) memory: Arc<MemoryStore>,
+    pub(crate) registry: Arc<BotRegistryStore>,
+}
+
+impl PermissionContext {
+    pub fn isEnabled(&self) -> bool {
+        (self.enabled)(&self.data, pluginId)
+    }
 }
 
 fn nowMs() -> i64 {
@@ -319,7 +330,7 @@ fn load(data: &Path) -> Result<State> {
 
 fn save(data: &Path, state: &State) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(state)?;
-    crate::plugins::installer::writeAtomicFile(&statePath(data), &bytes)
+    crate::privateFile::writeAtomicFile(&statePath(data), &bytes)
         .context("无法保存权限连接器数据")
 }
 
@@ -381,17 +392,18 @@ fn ownerKey(currentOwner: &str) -> Option<String> {
 /// 群里这位发送者是不是主人：平台给的统一 ID 与主人一致，或该群里认领过；两者都只在主人没换绑时有效。
 /// 插件停用或没有绑定主人时一律否。
 pub fn isGroupOwner(
-    data: &Path,
+    context: &PermissionContext,
     connector: &str,
     currentOwner: &str,
     groupId: &str,
     memberId: &str,
     unionId: Option<&str>,
 ) -> bool {
+    let data = context.data.as_path();
     let Some(key) = ownerKey(currentOwner) else {
         return false;
     };
-    if memberId.is_empty() || !isEnabled(data) {
+    if memberId.is_empty() || !context.isEnabled() {
         return false;
     }
     let Ok(state) = read(data) else {
@@ -414,12 +426,13 @@ pub fn isGroupOwner(
 }
 
 /// 主人私聊时平台给出统一 ID 就记下（只在变化时写盘）。
-pub fn recordOwnerUnion(data: &Path, connector: &str, currentOwner: &str, unionId: &str) {
+pub fn recordOwnerUnion(context: &PermissionContext, connector: &str, currentOwner: &str, unionId: &str) {
+    let data = context.data.as_path();
     let unionId = unionId.trim();
     let Some(key) = ownerKey(currentOwner) else {
         return;
     };
-    if unionId.is_empty() || unionId.len() > 256 || !isEnabled(data) {
+    if unionId.is_empty() || unionId.len() > 256 || !context.isEnabled() {
         return;
     }
     if read(data).is_ok_and(|state| {
@@ -446,7 +459,7 @@ pub fn recordOwnerUnion(data: &Path, connector: &str, currentOwner: &str, unionI
 /// 码对了且已绑定主人就记为候选，等主人在设置里确认；码对了但还没绑定主人只记下提示；码不对累计次数，到上限作废；
 /// 已有候选或已作废时直接吞掉。都不在群里回复（候选除外），免得暴露认领状态。没有进行中的认领时不写盘。
 pub fn tryClaim(
-    data: &Path,
+    context: &PermissionContext,
     connector: &str,
     currentOwner: &str,
     groupId: &str,
@@ -454,11 +467,12 @@ pub fn tryClaim(
     senderName: &str,
     text: &str,
 ) -> ClaimOutcome {
+    let data = context.data.as_path();
     let code = text.trim();
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) || memberId.is_empty() {
         return ClaimOutcome::NotClaim;
     }
-    if !isEnabled(data) {
+    if !context.isEnabled() {
         return ClaimOutcome::NotClaim;
     }
     let now = nowMs();
@@ -540,9 +554,9 @@ pub enum GrantSource {
 }
 
 pub struct DesktopStandingGrants {
-    data: PathBuf,
+    context: PermissionContext,
     policy: Arc<BotPolicy>,
-    host: DesktopHost,
+    deliver: Box<dyn Fn(String, Value) + Send + Sync>,
     file: String,
     coda: String,
     source: GrantSource,
@@ -551,22 +565,22 @@ pub struct DesktopStandingGrants {
 }
 
 impl DesktopStandingGrants {
-    pub fn new(
-        data: PathBuf,
+    pub(crate) fn new(
+        context: PermissionContext,
         policy: Arc<BotPolicy>,
-        host: DesktopHost,
+        deliver: impl Fn(String, Value) + Send + Sync + 'static,
         file: &str,
         source: GrantSource,
     ) -> Option<Arc<Self>> {
-        if !isEnabled(&data) {
+        if !context.isEnabled() {
             return None;
         }
         Some(Arc::new(Self {
-            data,
+            context,
             policy,
-            host,
+            deliver: Box::new(deliver),
             file: file.to_owned(),
-            coda: crate::desktop::reads::storeId(file),
+            coda: storeId(file),
             source,
             memoryCards: Mutex::new(Vec::new()),
         }))
@@ -654,12 +668,12 @@ impl StandingGrants for DesktopStandingGrants {
         let tool = call.tool.to_owned();
         let digestValue = argsDigest(call.params);
         // 一次性许可：同来源、同工具、参数完全一致，用过即作废（没有命中时不写盘）。
-        let data = self.data.clone();
+        let context = self.context.clone();
         let permit = blocking(move || {
-            if !isEnabled(&data) {
+            if !context.isEnabled() {
                 bail!("权限连接器已停用");
             }
-            update(&data, |state| {
+            update(&context.data, |state| {
                 let found = state.permits.iter().position(|permit| {
                     permit.sourceKey == sourceKey
                         && permit.tool == tool
@@ -680,8 +694,8 @@ impl StandingGrants for DesktopStandingGrants {
                 return false;
             }
         }
-        let data = self.data.clone();
-        let memory = self.host.memory().clone();
+        let data = self.context.data.clone();
+        let memory = self.context.memory.clone();
         let loaded: Vec<String> = self
             .memoryCards
             .lock()
@@ -748,7 +762,7 @@ impl StandingGrants for DesktopStandingGrants {
         let Ok(Ok(PolicyOutput::MatchStandingGrant(Some(id)))) = matched else {
             return false;
         };
-        let data = self.data.clone();
+        let data = self.context.data.clone();
         let usedId = id.clone();
         let recorded = blocking(move || {
             update(&data, |state| {
@@ -815,7 +829,7 @@ impl StandingGrants for DesktopStandingGrants {
             codes,
             memoryCards: self.memoryCards.lock().clone(),
         };
-        let data = self.data.clone();
+        let data = self.context.data.clone();
         let saved = blocking(move || {
             update(&data, |state| {
                 if let Some(existing) = state.pending.iter().find(|item| {
@@ -844,7 +858,7 @@ impl StandingGrants for DesktopStandingGrants {
             Ok((pending, created)) => {
                 if created {
                     tracing::info!(pending = %pending.id, tool = %pending.tool, "权限连接器登记待批请求");
-                    deliverCard(self.host.clone(), pending);
+                    (self.deliver)(pending.file.clone(), cardRow(&pending));
                 }
                 format!(
                     "「{}」{}，需要主人授权。已把这个请求发到 Coda App 等主人批准，批准后会自动继续；先在回复里告诉主人要做什么、在等批准，不要换别的工具或写法绕过。",
@@ -908,44 +922,6 @@ fn cardRow(pending: &Pending) -> Value {
     })
 }
 
-/// 写进 Coda 主会话；会话正忙时每 5 秒重试，最多 10 分钟。写不进去时待批请求仍在设置的待批列表里。
-fn deliverCard(host: DesktopHost, pending: Pending) {
-    tokio::spawn(async move {
-        for _ in 0..120 {
-            let hostClone = host.clone();
-            let row = cardRow(&pending);
-            let file = pending.file.clone();
-            let outcome = tokio::task::spawn_blocking(move || -> Result<bool> {
-                let home = hostClone.ensureBotHome().map_err(|e| anyhow::anyhow!(e.message))?;
-                if hostClone.isSessionActive(&home, &file) {
-                    return Ok(false);
-                }
-                let dir = hostClone
-                    .openSessionsDirectorySync(&home)
-                    .map_err(|e| anyhow::anyhow!(e.message))?;
-                let mut history = match dir.take(&file, Selection::Last) {
-                    Ok(history) => history,
-                    Err(err) if err.0 == "EBUSY" || err.0 == "SESSION_BUSY" => return Ok(false),
-                    Err(err) => bail!("打不开 Coda 会话：{}", err.0),
-                };
-                history.appendHost(row)?;
-                Ok(true)
-            })
-            .await;
-            match outcome {
-                Ok(Ok(true)) => return,
-                Ok(Ok(false)) => tokio::time::sleep(Duration::from_secs(5)).await,
-                Ok(Err(err)) => {
-                    tracing::warn!("权限连接器待批卡写入 Coda 会话失败：{err:#}");
-                    return;
-                }
-                Err(_) => return,
-            }
-        }
-        tracing::warn!("权限连接器待批卡写入超时：Coda 会话一直在回复");
-    });
-}
-
 // ---------------------------------------------------------------------------
 // 管理动作（设置面板与待批卡；只经本机主人与同账号接力）
 // ---------------------------------------------------------------------------
@@ -960,11 +936,11 @@ pub trait Continuation: Send + Sync {
 /// `<coda>:<例行任务 ID>` → （标题、所属会话文件）。
 type RoutineTitles = BTreeMap<String, (String, String)>;
 
-fn routineTitles(host: &DesktopHost) -> RoutineTitles {
+fn routineTitles(registry: &BotRegistryStore) -> RoutineTitles {
     let mut titles = BTreeMap::new();
-    if let Ok(registry) = host.botRegistry().read() {
+    if let Ok(registry) = registry.read() {
         for (file, meta) in &registry.bots {
-            let coda = crate::desktop::reads::storeId(file);
+            let coda = storeId(file);
             for timer in &meta.timers {
                 titles.insert(
                     format!("{coda}:{}", timer.id),
@@ -1143,10 +1119,10 @@ fn followMemoryCards(data: &Path, memory: &crate::memory::MemoryStore) -> Result
     Ok(state)
 }
 
-fn readForView(data: &Path, host: &DesktopHost) -> Result<(bool, RoutineTitles, State)> {
-    let enabled = isEnabled(data);
-    let titles = routineTitles(host);
-    let state = followMemoryCards(data, host.memory())?;
+fn readForView(context: &PermissionContext) -> Result<(bool, RoutineTitles, State)> {
+    let enabled = context.isEnabled();
+    let titles = routineTitles(&context.registry);
+    let state = followMemoryCards(&context.data, &context.memory)?;
     Ok((enabled, titles, state))
 }
 
@@ -1185,24 +1161,23 @@ fn knownConnector(id: &str) -> Result<()> {
 
 /// 设置面板与待批卡的管理动作。`continuation` 为空时（后台插件未就绪）批准照常记下，只是不自动续跑。
 pub async fn manage(
-    data: &Path,
-    host: &DesktopHost,
+    context: &PermissionContext,
     continuation: Option<Arc<dyn Continuation>>,
     action: &str,
     input: &Map<String, Value>,
 ) -> Result<Value> {
-    let dataOwned = data.to_path_buf();
+    let dataOwned = context.data.clone();
+    let enabled = context.enabled;
     match action {
         "state" => {
-            let hostOwned = host.clone();
-            let (enabled, titles, state) =
-                blocking(move || readForView(&dataOwned, &hostOwned)).await?;
+            let context = context.clone();
+            let (enabled, titles, state) = blocking(move || readForView(&context)).await?;
             Ok(stateView(enabled, &titles, &state))
         }
         "pending" => {
             let id = strField(input, "id", 64)?.to_owned();
             let (enabled, state) =
-                blocking(move || Ok((isEnabled(&dataOwned), read(&dataOwned)?))).await?;
+                blocking(move || Ok((enabled(&dataOwned, pluginId), read(&dataOwned)?))).await?;
             let pending = state
                 .pending
                 .iter()
@@ -1260,7 +1235,7 @@ pub async fn manage(
             let codeDigest = digest(code.as_bytes());
             let expiresAt = nowMs() + claimTtlMs;
             blocking(move || {
-                ensure!(isEnabled(&dataOwned), "权限连接器已停用");
+                ensure!(enabled(&dataOwned, pluginId), "权限连接器已停用");
                 update(&dataOwned, |state| {
                     state.claim = Some(Claim {
                         connector,
@@ -1323,7 +1298,7 @@ pub async fn manage(
             .await?;
             Ok(json!({ "cancelled": true }))
         }
-        "resolve" => resolve(data, host, continuation, input).await,
+        "resolve" => resolve(context, continuation, input).await,
         _ => bail!("未知的权限连接器操作：{action}"),
     }
 }
@@ -1334,8 +1309,7 @@ pub async fn manage(
 /// - `once`：只给自动续跑的那个回合发一张一次性许可；
 /// - `deny`：只把卡标为已拒绝，不发消息。
 async fn resolve(
-    data: &Path,
-    host: &DesktopHost,
+    context: &PermissionContext,
     continuation: Option<Arc<dyn Continuation>>,
     input: &Map<String, Value>,
 ) -> Result<Value> {
@@ -1349,14 +1323,13 @@ async fn resolve(
         .get("scope")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let dataOwned = data.to_path_buf();
+    let contextOwned = context.clone();
     let decisionOwned = decision.clone();
-    let hostOwned = host.clone();
     let canContinue = continuation.is_some();
     let pending = blocking(move || {
-        ensure!(isEnabled(&dataOwned), "权限连接器已停用");
-        let titles = routineTitles(&hostOwned);
-        update(&dataOwned, |state| {
+        ensure!(contextOwned.isEnabled(), "权限连接器已停用");
+        let titles = routineTitles(&contextOwned.registry);
+        update(&contextOwned.data, |state| {
             let index = state
                 .pending
                 .iter()
@@ -1417,7 +1390,7 @@ async fn resolve(
     if decision != "deny"
         && let Some(continuation) = continuation
     {
-        let data = data.to_path_buf();
+        let data = context.data.clone();
         let resumed = pending.clone();
         tokio::spawn(async move {
             let note = approvalNote(&resumed, &decision);
@@ -1539,8 +1512,7 @@ fn addGrant(
 
 /// 会话内授予（§6.4）：主人已在授权卡上确认。例行任务必须属于这个 Coda 且存在。
 pub async fn grantFromConversation(
-    data: &Path,
-    host: &DesktopHost,
+    context: &PermissionContext,
     scope: GrantScope,
     tool: &str,
     codes: Vec<String>,
@@ -1555,9 +1527,8 @@ pub async fn grantFromConversation(
     );
     ensure!(tool != pluginId, "不能给权限连接器自己授权");
     let (enabled, titles) = {
-        let data = data.to_path_buf();
-        let host = host.clone();
-        blocking(move || Ok((isEnabled(&data), routineTitles(&host)))).await?
+        let context = context.clone();
+        blocking(move || Ok((context.isEnabled(), routineTitles(&context.registry)))).await?
     };
     ensure!(enabled, "权限连接器已停用");
     let title = match &scope {
@@ -1592,7 +1563,7 @@ pub async fn grantFromConversation(
         codes: Vec::new(),
         memoryCards: Vec::new(),
     };
-    let dataOwned = data.to_path_buf();
+    let dataOwned = context.data.clone();
     let scopeOwned = scope.clone();
     blocking(move || {
         update(&dataOwned, |state| {
@@ -1602,7 +1573,7 @@ pub async fn grantFromConversation(
     .await?;
     tracing::info!(tool, "权限连接器会话内授予");
     let state = blocking({
-        let data = data.to_path_buf();
+        let data = context.data.clone();
         move || read(&data)
     })
     .await?;

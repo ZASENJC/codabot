@@ -3,13 +3,14 @@
 //! - 持久化/上游任务动作（15）：`getStatus`、`generateImage`、`generateVideo`、`generateAudio`、
 //!   `generateMusic`、`getMusicStatus`、`recoverMusic`、`stopMusic`、`musicWorks`、`musicUploadCreate`、
 //!   `musicUploadContent`、`musicUploadStatus`、`musicUploadRemove`、`musicBilibiliResolve`、`musicBilibiliExtract`。
-//!   由 N4-E1 的 `crate::media::NativeMediaTasks` 通过 `setDefaultTasks`（或 `NativeServices::withMedia`）注入，
+//!   当前宿主通过 `NativeServicesConfig` 注入 `crate::media::NativeMediaTasks`，
 //!   与 `/api/ai/media/*`、`/api/ai/music/*` 共用同一份媒体任务引擎。
 use super::{
-    common::{badRequest, byStatus, forbidden, unavailable},
+    common::{badRequest, byStatus, forbidden},
     schema::{Shape, int, optional, parse, required, text},
 };
 use crate::media::{
+    NativeMediaTasks,
     musicCatalog::validateMusicDraft,
     validation::{buildCustomMediaModelEntry, validateMediaGenerationRequest},
 };
@@ -34,20 +35,18 @@ pub trait MediaTasks: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, HostFailure>>;
 }
 
-/// 缺省处理器：已注入共享 `MediaTasks` 时直接转交，未注入时返回 503。
-pub(super) struct Pending;
-
-impl MediaTasks for Pending {
+impl MediaTasks for NativeMediaTasks {
     fn call<'a>(
         &'a self,
         context: &'a ServiceContext,
         action: &'a str,
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<Value, HostFailure>> {
-        if let Some(tasks) = crate::media::service::defaultMediaTasks() {
-            return Box::pin(async move { tasks.call(context, action, args).await });
-        }
-        Box::pin(async { Err(unavailable("媒体任务尚未原生接入（归属 N4-E）")) })
+        Box::pin(async move {
+            let directory = context.workspaceId.as_deref()
+                .ok_or_else(|| forbidden("当前宿主回合未开放媒体服务"))?;
+            self.execute(directory.into(), context.restricted, context.isOwner, action, args).await
+        })
     }
 }
 

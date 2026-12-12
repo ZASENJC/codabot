@@ -244,10 +244,11 @@ flowchart LR
   - 规则同 `A-D5`：只列含有历史对话内容的主会话，与 `agy`、CC 一致。Coda 读会话日志判定：存在 `user/message`（`source.kind` 为 `user`）或 `turn/start` 才列；标题取最新的 `session/title`。
   - 排除用户在左栏移除的会话。
   - 默认 10 条，可展开更多。`origin: subagent` 的会话由 `dsh` 自己排除。
+  - [日志定位](../crates/codaHarness/src/acp/dshLog/locator.rs) 按当前数据根复用命中路径，一次列表至多枚举一次工程根。按输入位置匹配活动会话和历史候选，始终核对文件修改时间与大小。缺失项在下一次查询重新检查。
 - **Coda 之外建的会话**：同工程目录下用户自己用 `dsh` 建的会话同样列出，可续接，续接后可以改选 Coda 模型。
-- **内容**：打开未在当前进程里活动的会话时：
-  1. 先 `session/resume`（重连 MCP，不回放）。
-  2. 再只读 `dsh` 的会话日志生成展示：`$DSH_HOME/sessions/<按 cwd 编码>/<sessionId>/session.v4.jsonl.zstd`（zstd 压缩的 JSONL；`codaHarness` 已依赖 `zstd`，不新增 crate）。旁边的 `session.lock` 是 `dsh` 的写租约，读者不取锁。
+- **载入历史**
+  1. 对未在当前进程里活动的会话，先只读 `sessions/<按 cwd 编码>/<sessionId>/session.v4.jsonl.zstd`，在内存中生成待用的历史记录。读取期间不获取写租约。
+  2. 发出 `session/resume` 重连 MCP。该请求不回放历史。仅在续接成功且会话仍绑定当前连接时采用已读到的记录。日志读取失败仍允许续接。
   3. 投影规则：
      - 用户消息：`user/message` 中 `source.kind == "user"` 的；`runtime-context`、`user-approval` 等合成消息不显示。
      - 助手消息：`assistant/message.data.message.content[]` 的 `reasoning`（思考）、`text`、`tool-call` 块，按流中出现顺序；`interrupted` 标为已中断。

@@ -26,7 +26,7 @@ struct ListedSkill {
 }
 
 fn disabledSkills(data: &Path) -> HashSet<String> {
-    crate::desktop::readJson(data, "settings.json")
+    crate::settings::readJson(data, "settings.json")
         .ok()
         .and_then(|v| v["disabledSkills"].as_array().cloned())
         .into_iter()

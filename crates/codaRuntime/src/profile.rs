@@ -66,7 +66,7 @@ pub enum BotChannel {
     /// sender 已由连接器对照绑定账号判定，会话取自已验证的入站事件。
     Connector {
         sender: Sender,
-        chat: crate::delegation::background::ConnectorTurn,
+        chat: crate::request::ConnectorTurn,
     },
     /// 旧记录缺少 restricted 时，沿用调度器按 localClient 推导的保守边界。
     Routine {
@@ -162,6 +162,37 @@ impl Profile {
     pub fn withScience(mut self, science: ScienceState) -> Self {
         self.science = science;
         self
+    }
+
+    /// MCP 画布由已验连接提供，不向该入口开放通用页面提问。
+    pub(crate) fn bindMcpCanvas(&mut self) {
+        if self.workbench == Workbench::Missing {
+            return;
+        }
+        let memory = self.ownerMemory();
+        if let Entry::Work { bridges, .. } = &mut self.entry {
+            bridges.canvas = true;
+            bridges.question = false;
+            self.platform = Platform::Desktop;
+            self.memoryEnabled = memory;
+        }
+    }
+
+    /// MCP 与 A2A 团队复用工作区已解析的产品、记忆开关，只改变团队实际拥有的页面通道。
+    pub(crate) fn forTeam(self, localClient: bool, canvas: bool) -> Self {
+        Self {
+            platform: Platform::Desktop,
+            entry: Entry::Work {
+                device: Device::Local,
+                localClient,
+                child: false,
+                bridges: PageBridges {
+                    canvas,
+                    ..Default::default()
+                },
+            },
+            ..self
+        }
     }
 
     /// Work 子文件沿用父页面、设备、工作区与记忆授权，只增加向父回合上报的身份。

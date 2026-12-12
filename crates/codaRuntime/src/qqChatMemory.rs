@@ -4,14 +4,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::{
-    delegation::background::ConnectorTurn,
-    desktop::DesktopHost,
     memory::{ArchiveTarget, ExtractionMode, MemoryContext, MemoryStore, QqChatOverview},
-    policy::{BotPolicy, PolicyInput, PolicyOutput},
+    request::ConnectorTurn,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use coda_kernel::embedded::CancellationToken;
-use coda_plugin_host::Cancellation;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +18,62 @@ use std::{
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
+
+/// 会话记忆只读取白名单、记忆开关和提取模型选择，不持有完整宿主设置。
+pub struct ChatSettings {
+    config: Config,
+    memoryEnabled: bool,
+    extractorModel: Option<String>,
+    lastModel: Option<String>,
+}
+
+impl ChatSettings {
+    pub(crate) fn read(settings: &Value) -> Self {
+        let memory = crate::memory::parseSettingsConfig(settings);
+        Self {
+            config: readConfig(settings),
+            memoryEnabled: memory.enabled,
+            extractorModel: memory.extractorModel,
+            lastModel: settings["settings"]["botLastModel"]["modelId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    /// 设置中的提取模型优先，其次是插件的模型和最近使用的模型。
+    fn extractionModel(&self, hint: &str) -> Option<String> {
+        self.extractorModel.clone()
+            .or_else(|| (!hint.trim().is_empty()).then(|| hint.trim().to_owned()))
+            .or_else(|| self.lastModel.clone())
+    }
+}
+
+/// 仅在群聊白名单、开关和受限快照都核对通过后交给宿主。
+pub struct GroupExtraction {
+    pub(crate) dir: PathBuf,
+    pub(crate) modelId: String,
+    pub(crate) store: Arc<MemoryStore>,
+    pub(crate) snapshot: crate::memory::MemoryExtraction,
+    pub(crate) material: String,
+    pub(crate) name: String,
+    pub(crate) features: Features,
+}
+
+// 根目录和记忆库只能由已装配的宿主决定，外部实现不能替换目录解析或提炼。
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
+#[async_trait::async_trait]
+pub trait ChatMemoryHost: sealed::Sealed + Send + Sync + 'static {
+    fn mainStore(&self) -> Result<(PathBuf, String)>;
+    fn chatSettings(&self) -> Result<ChatSettings>;
+    fn openChatStore(&self, dir: &Path, vector: bool) -> Result<Arc<MemoryStore>>;
+    async fn closeChatStore(&self, dir: &Path);
+    async fn extractGroup(&self, batch: GroupExtraction) -> Result<()>;
+}
 
 /// 主 Coda 专属文件夹下放 QQ 会话记忆的目录名。
 pub const folderName: &str = "QQ记忆";
@@ -216,21 +268,13 @@ fn isLink(path: &Path) -> bool {
 }
 
 /// 主 Coda 的 QQ 记忆根目录 `<Coda 主目录>/<主 Coda 文件夹>/QQ记忆`；换接收 Coda 不影响。
-pub fn rootDir(host: &DesktopHost) -> Result<PathBuf> {
-    let home = host
-        .ensureBotHome()
-        .map_err(|err| anyhow!(err.message))?;
-    let registry = host
-        .botRegistry()
-        .read()
-        .map_err(|err| anyhow!(err.message))?;
-    let file = registry
-        .bots
-        .iter()
-        .find(|(_, meta)| meta.members.is_none() && meta.isDefault == Some(true))
-        .map(|(file, _)| file.clone())
-        .context("找不到主 Coda")?;
-    let codaDir = home.join(crate::desktop::reads::storeId(&file));
+pub fn rootDir(host: &(impl ChatMemoryHost + ?Sized)) -> Result<PathBuf> {
+    let (home, storeId) = host.mainStore()?;
+    checkedRoot(&home, &storeId)
+}
+
+fn checkedRoot(home: &Path, storeId: &str) -> Result<PathBuf> {
+    let codaDir = home.join(storeId);
     let root = codaDir.join(folderName);
     if isLink(&codaDir) || isLink(&root) {
         bail!("QQ 记忆目录不能是符号链接");
@@ -282,7 +326,7 @@ pub fn readMeta(dir: &Path) -> Option<ChatMeta> {
 
 fn writeMeta(dir: &Path, meta: &ChatMeta) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(meta)?;
-    crate::plugins::installer::writeAtomicFile(&dir.join(metaRel), &bytes)
+    crate::privateFile::writeAtomicFile(&dir.join(metaRel), &bytes)
         .context("无法写入 QQ 会话记忆信息")
 }
 
@@ -374,7 +418,7 @@ pub fn displayName(kind: ChatType, targetId: &str, note: Option<&str>, meta: Opt
 
 /// 记忆面板用：按目录名解析会话目录、显示名与当前开关。
 pub fn resolvePanelTarget(
-    host: &DesktopHost,
+    host: &impl ChatMemoryHost,
     dirName: &str,
 ) -> Result<(PathBuf, String, Features)> {
     if !validDirName(dirName) {
@@ -383,7 +427,7 @@ pub fn resolvePanelTarget(
     let root = rootDir(host)?;
     let dir = root.join(dirName);
     let meta = readMeta(&dir).context("这个 QQ 会话没有记忆")?;
-    let config = readConfig(&host.settings()?);
+    let config = host.chatSettings()?.config;
     let note = config
         .entry(meta.chatType.asStr(), &meta.targetId)
         .map(|entry| entry.note.clone());
@@ -407,7 +451,7 @@ pub struct TurnMemory {
 
 /// 白名单里的 QQ 会话才有记忆；「设置 → 记忆」关闭时一律没有。
 pub fn turnMemory(
-    host: &DesktopHost,
+    host: &impl ChatMemoryHost,
     settings: &Value,
     chat: &ConnectorTurn,
     senderName: &str,
@@ -429,7 +473,7 @@ pub fn turnMemory(
     let dir = ensureChatDir(&root, kind, &chat.targetId, knownName)?;
     let meta = readMeta(&dir);
     let name = displayName(kind, &chat.targetId, Some(&entry.note), meta.as_ref());
-    let store = host.qqChatMemoryStore(&dir, features.vector)?;
+    let store = host.openChatStore(&dir, features.vector)?;
     let speaker = if owner { "主人" } else { senderName };
     let context = |writable: bool| {
         MemoryContext::forQqChat(&dir, &name, isGroup, speaker, writable, features.pinned, features.skills)
@@ -511,7 +555,7 @@ static groupQuestion: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// 跨会话查询（§7.1）：主人在 App 或 QQ 私聊里问到「某群说了什么」、或点名白名单里的会话时，只读带上那几个会话的记忆。
 /// `exclude` 为当前所在的 QQ 会话（它的记忆已在本会话段落里）。
 pub fn crossQuerySection(
-    host: &DesktopHost,
+    host: &impl ChatMemoryHost,
     settings: &Value,
     query: &str,
     exclude: Option<(&str, &str)>,
@@ -566,7 +610,7 @@ pub fn crossQuerySection(
     };
     let mut sections = Vec::new();
     for (entry, chat) in targets.into_iter().take(crossQueryLimit) {
-        let Ok(store) = host.qqChatMemoryStore(&chat.dir, config.features.vector) else {
+        let Ok(store) = host.openChatStore(&chat.dir, config.features.vector) else {
             continue;
         };
         let Ok(overview) = store.qqChatOverview(sectionFacts) else {
@@ -613,12 +657,11 @@ pub fn crossQuerySection(
 }
 
 /// `qqOfficial` 工具的 `readGroupMemory`：只读白名单里的会话，按 ID、备注或已知名字过滤。
-pub fn readForTool(host: &DesktopHost, targetId: &str, query: &str) -> Result<Value> {
-    let settings = host.settings()?;
-    if !crate::memory::parseSettingsConfig(&settings).enabled {
+pub fn readForTool(host: &(impl ChatMemoryHost + ?Sized), targetId: &str, query: &str) -> Result<Value> {
+    let ChatSettings { config, memoryEnabled, .. } = host.chatSettings()?;
+    if !memoryEnabled {
         return Ok(json!({ "enabled": false, "chats": [] }));
     }
-    let config = readConfig(&settings);
     if !config.features.crossQuery {
         return Ok(json!({ "enabled": false, "reason": "QQ 插件设置里关闭了跨会话查询", "chats": [] }));
     }
@@ -640,7 +683,7 @@ pub fn readForTool(host: &DesktopHost, targetId: &str, query: &str) -> Result<Va
         {
             continue;
         }
-        let Ok(store) = host.qqChatMemoryStore(&dir, config.features.vector) else {
+        let Ok(store) = host.openChatStore(&dir, config.features.vector) else {
             continue;
         };
         let Ok(overview) = store.qqChatOverview(sectionFacts) else {
@@ -689,7 +732,13 @@ fn pendingGroupLines(targetId: &str, limit: usize) -> Vec<String> {
 }
 
 /// 记一条群里的公开发言；白名单外、关了自动提取或记忆关闭时什么也不做。攒够一批就在后台提炼。
-pub fn noteGroupLine(host: &Arc<DesktopHost>, settings: &Value, targetId: &str, line: String, modelHint: &str) {
+pub fn noteGroupLine(
+    host: &Arc<impl ChatMemoryHost + ?Sized>,
+    settings: &Value,
+    targetId: &str,
+    line: String,
+    modelHint: &str,
+) {
     if !crate::memory::parseSettingsConfig(settings).enabled {
         return;
     }
@@ -741,52 +790,29 @@ pub fn noteGroupLine(host: &Arc<DesktopHost>, settings: &Value, targetId: &str, 
     });
 }
 
-static policySlot: LazyLock<Mutex<Option<Arc<BotPolicy>>>> = LazyLock::new(|| Mutex::new(None));
-
-fn sharedPolicy() -> Result<Arc<BotPolicy>> {
-    let mut slot = policySlot.lock();
-    if let Some(existing) = slot.as_ref() {
-        return Ok(existing.clone());
-    }
-    let started = Arc::new(BotPolicy::start()?);
-    *slot = Some(started.clone());
-    Ok(started)
-}
-
-/// 提炼用的模型：「设置 → 记忆」的提取模型 → QQ 插件的模型 → 最近使用的模型。
-fn extractionModelId(settings: &Value, memory: &crate::memory::MemoryConfig, hint: &str) -> Option<String> {
-    memory
-        .extractorModel
-        .clone()
-        .or_else(|| (!hint.trim().is_empty()).then(|| hint.trim().to_owned()))
-        .or_else(|| {
-            settings["settings"]["botLastModel"]["modelId"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-}
-
-async fn extractGroupBatch(host: Arc<DesktopHost>, targetId: &str, lines: &[String], hint: &str) -> Result<()> {
+async fn extractGroupBatch(
+    host: Arc<impl ChatMemoryHost + ?Sized>,
+    targetId: &str,
+    lines: &[String],
+    hint: &str,
+) -> Result<()> {
     let hostForPrep = host.clone();
     let target = targetId.to_owned();
     let material = lines.join("\n");
     let materialForPrep = material.clone();
     let prepared = tokio::task::spawn_blocking(move || -> Result<Option<_>> {
-        let settings = hostForPrep.settings()?;
-        let memory = crate::memory::parseSettingsConfig(&settings);
-        let config = readConfig(&settings);
+        let settings = hostForPrep.chatSettings()?;
+        let config = &settings.config;
         let Some(entry) = config.entry("group", &target).cloned() else {
             return Ok(None);
         };
-        if !memory.enabled || !config.features.extraction {
+        if !settings.memoryEnabled || !config.features.extraction {
             return Ok(None);
         }
-        let root = rootDir(&hostForPrep)?;
+        let root = rootDir(hostForPrep.as_ref())?;
         let dir = ensureChatDir(&root, ChatType::Group, &target, "")?;
         let name = displayName(ChatType::Group, &target, Some(&entry.note), readMeta(&dir).as_ref());
-        let store = hostForPrep.qqChatMemoryStore(&dir, config.features.vector)?;
+        let store = hostForPrep.openChatStore(&dir, config.features.vector)?;
         let context = MemoryContext::forQqChat(&dir, &name, true, "群聊记录", true, false, config.features.skills)
             .withoutEphemeral(!config.features.ephemeral)
             .withRestrictedExtraction(true);
@@ -796,46 +822,17 @@ async fn extractGroupBatch(host: Arc<DesktopHost>, targetId: &str, lines: &[Stri
         else {
             return Ok(None);
         };
-        Ok(Some((settings, memory, config.features, dir, name, store, snapshot)))
+        Ok(Some((settings, dir, name, store, snapshot)))
     })
     .await
     .context("QQ 群聊记忆提炼任务中断")??;
-    let Some((settings, memory, features, dir, name, store, snapshot)) = prepared else {
+    let Some((settings, dir, name, store, snapshot)) = prepared else {
         return Ok(());
     };
-    let modelId = extractionModelId(&settings, &memory, hint).context("没有可用于整理记忆的模型")?;
-    let authority = host.model().context("模型服务还没就绪")?;
-    let cancel = CancellationToken::new();
-    let inputs: Arc<dyn crate::model::ModelInputs> = Arc::new(
-        crate::memory::consolidate::ConsolidationModelInputs::new(dir.clone(), modelId, true),
-    );
-    let model = Arc::new(
-        tokio::time::timeout(
-            Duration::from_secs(20),
-            authority.open(inputs, &dir.to_string_lossy(), &cancel),
-        )
-        .await
-        .context("打开整理模型超时")??,
-    );
-    let policy = sharedPolicy()?;
-    let input = PolicyInput::BuildQqGroupMemoryExtraction {
-        summary: material,
-        group: format!("QQ 群「{name}」"),
-        existing: snapshot
-            .candidates()
-            .iter()
-            .cloned()
-            .map(serde_json::from_value)
-            .collect::<Result<_, _>>()?,
-        rules: features.rules,
-        ephemeral: features.ephemeral,
-    };
-    let PolicyOutput::BuildQqGroupMemoryExtraction(prompt) = policy.callBot(input, Cancellation::new())?
-    else {
-        bail!("整理策略没有返回提示词")
-    };
-    let embedder = model.embedding(&store).await?;
-    crate::desktop::memory::completeAndApply(store, snapshot, &model, embedder, prompt, &policy, &cancel).await
+    let modelId = settings.extractionModel(hint).context("没有可用于整理记忆的模型")?;
+    host.extractGroup(GroupExtraction {
+        dir, modelId, store, snapshot, material, name, features: settings.config.features,
+    }).await
 }
 
 // ---------------------------------------------------------------------------
@@ -843,12 +840,11 @@ async fn extractGroupBatch(host: Arc<DesktopHost>, targetId: &str, lines: &[Stri
 // ---------------------------------------------------------------------------
 
 /// 白名单里开了「定期整理」、已有记忆的会话：（库、档案目标）。
-pub fn consolidationTargets(host: &DesktopHost) -> Vec<(Arc<MemoryStore>, ArchiveTarget)> {
-    let Ok(settings) = host.settings() else {
+pub fn consolidationTargets(host: &impl ChatMemoryHost) -> Vec<(Arc<MemoryStore>, ArchiveTarget)> {
+    let Ok(ChatSettings { config, memoryEnabled, .. }) = host.chatSettings() else {
         return Vec::new();
     };
-    let config = readConfig(&settings);
-    if !config.features.consolidation || !crate::memory::parseSettingsConfig(&settings).enabled {
+    if !config.features.consolidation || !memoryEnabled {
         return Vec::new();
     }
     let Ok(root) = rootDir(host) else {
@@ -861,7 +857,7 @@ pub fn consolidationTargets(host: &DesktopHost) -> Vec<(Arc<MemoryStore>, Archiv
             let dir = findChatDir(&root, entry.chatType, &entry.targetId)?;
             let meta = readMeta(&dir);
             let name = displayName(entry.chatType, &entry.targetId, Some(&entry.note), meta.as_ref());
-            let store = host.qqChatMemoryStore(&dir, config.features.vector).ok()?;
+            let store = host.openChatStore(&dir, config.features.vector).ok()?;
             Some((store, ArchiveTarget::qqChat(&dir, &name, config.features.skills)))
         })
         .collect()
@@ -872,16 +868,17 @@ pub fn consolidationTargets(host: &DesktopHost) -> Vec<(Arc<MemoryStore>, Archiv
 // ---------------------------------------------------------------------------
 
 /// 会话列表：白名单与所有已有记忆的会话，带条目数与最近更新。
-pub fn listForPanel(host: &DesktopHost, recent: &[(ChatType, String, String, i64)]) -> Result<Value> {
-    let settings = host.settings()?;
-    let memoryEnabled = crate::memory::parseSettingsConfig(&settings).enabled;
-    let config = readConfig(&settings);
+pub fn listForPanel(
+    host: &(impl ChatMemoryHost + ?Sized),
+    recent: &[(ChatType, String, String, i64)],
+) -> Result<Value> {
+    let ChatSettings { config, memoryEnabled, .. } = host.chatSettings()?;
     let root = rootDir(host)?;
     let mut rows: BTreeMap<(ChatType, String), Value> = BTreeMap::new();
     for chat in listChats(&root) {
         let entry = config.entry(chat.meta.chatType.asStr(), &chat.meta.targetId);
         let overview = host
-            .qqChatMemoryStore(&chat.dir, config.features.vector)
+            .openChatStore(&chat.dir, config.features.vector)
             .ok()
             .and_then(|store| store.qqChatOverview(0).ok());
         rows.insert(
@@ -930,19 +927,23 @@ pub fn listForPanel(host: &DesktopHost, recent: &[(ChatType, String, String, i64
 }
 
 /// 删除某个会话的全部记忆（整个会话目录）；先关掉缓存里的库。
-pub async fn deleteChat(host: &DesktopHost, dirName: &str) -> Result<()> {
+pub async fn deleteChat(host: &(impl ChatMemoryHost + Clone), dirName: &str) -> Result<()> {
+    deleteSharedChat(Arc::new(host.clone()), dirName).await
+}
+
+pub(crate) async fn deleteSharedChat(host: Arc<dyn ChatMemoryHost>, dirName: &str) -> Result<()> {
     if !validDirName(dirName) {
         bail!("无效的 QQ 会话");
     }
     let root = {
         let host = host.clone();
-        tokio::task::spawn_blocking(move || rootDir(&host)).await??
+        tokio::task::spawn_blocking(move || rootDir(host.as_ref())).await??
     };
     let dir = root.join(dirName);
     if readMeta(&dir).is_none() {
         bail!("这个 QQ 会话没有记忆");
     }
-    host.closeQqChatMemoryStore(&dir).await;
+    host.closeChatStore(&dir).await;
     tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir))
         .await?
         .context("删除 QQ 会话记忆失败")?;
@@ -978,15 +979,15 @@ struct LegacyGroup {
 
 /// 把 `<Coda 主目录>/.agent/qqMemories/*.json` 导入对应群的新记忆库，旧文件改名为 `.migrated`。
 /// 返回迁入的群 ID（调用方把它们加入记忆白名单）。主 Coda 不存在或记忆库打不开时保留旧文件，下次再试。
-pub fn migrateLegacy(host: &DesktopHost) -> Vec<(String, String)> {
-    let Ok(home) = host.ensureBotHome() else {
+pub fn migrateLegacy(host: &(impl ChatMemoryHost + ?Sized)) -> Vec<(String, String)> {
+    let Ok((home, storeId)) = host.mainStore() else {
         return Vec::new();
     };
     let legacyDir = home.join(".agent").join("qqMemories");
     let Ok(entries) = std::fs::read_dir(&legacyDir) else {
         return Vec::new();
     };
-    let Ok(root) = rootDir(host) else {
+    let Ok(root) = checkedRoot(&home, &storeId) else {
         return Vec::new();
     };
     let mut migrated = Vec::new();
@@ -1011,7 +1012,7 @@ pub fn migrateLegacy(host: &DesktopHost) -> Vec<(String, String)> {
         let name = if legacy.groupName.trim() == groupId { "" } else { legacy.groupName.trim() };
         let result = (|| -> Result<usize> {
             let dir = ensureChatDir(&root, ChatType::Group, &groupId, name)?;
-            let store = host.qqChatMemoryStore(&dir, true)?;
+            let store = host.openChatStore(&dir, true)?;
             let rules: Vec<String> = legacy.rules.iter().map(|item| item.content.clone()).collect();
             let facts: Vec<String> = legacy.entries.iter().map(|item| item.content.clone()).collect();
             store

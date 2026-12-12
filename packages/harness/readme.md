@@ -11,6 +11,13 @@
 内部文件只经公开入口取用，`package.json` 的 `exports` 不开放深层路径。主要内部结构：
 
 - `src/harnessPage.vue`：空态入口与三栏编程工作区容器。
+  - `src/useProjectNavigation.ts` 负责工程切换的准入和历史等待。工程导航按本页先接受的请求执行。同一目标复用结果，其他切换在确认、打开目录和载入目标会话期间提示稍后重试。内置会话等对应历史载入，外部会话可预取，移除工程和新建对话共用准入。页面卸载会取消本次目录校验和历史等待。
+  - `src/useSessionProjection.ts` 合并内置、ACP 和远端 TUI 会话，维护运行和未读状态。列表按工程独立刷新。宿主与左栏按请求发起顺序采纳成功的历史读取，宿主快照只应用相对上次发布的成员和字段变化，保留独立刷新后的顺序。列表等长时复用未变化行的独立副本，宿主原地修改不会改写上次快照。与本地更新并发的旧响应只能按文件补齐消息数和修改时间，不能覆盖会话增删、改名或归档。后续正常刷新可完整替换历史，包括剪枝后减少的消息数。移除工程与卸载后旧请求失效。未读按工程和内核会话键区分，远端还核对主机和工作目录。
+  - `src/useSessionActions.ts` 管理会话的置顶、重命名、归档、撤销及移除。宿主和左栏改名共用成功回执顺序。仅左栏可见的内置会话可通过带租约的请求改名。保留原持久化键，外部内核归档只更新本地记录。撤销按发起归档时的工程和会话执行。
+  - `src/useRemotePanel.ts` 管理页面唯一的远程事件流与 TUI 存储，提供镜像审阅、重连、侧栏切换及 Pulse 聚焦。卸载时清除待聚焦目标，释放联调钩子后关闭事件流，延迟返回的初始探测不会重启订阅。
+  - `src/useSessionTerminals.ts` 处理左栏打开终端与仅结束终端。续接先走工程导航，目标仍被选中才展示对应终端。会话移除与归档仍由会话操作模块负责。
+  - `src/useRemoteHistory.ts` 按已连接主机、工作区绑定和当前工程触发历史同步，合并分页状态。请求复用与缓存仍由各内核会话存储负责。
+  - `src/useHarnessColumns.ts` 维护三栏尺寸、拖动、折叠和抽屉状态，离开组件时释放指针捕获、媒体查询监听和尺寸观察器。
   - 布局：左右栏可拖宽（双击复位、键盘微调、`localStorage` 记忆）、折叠展开、中右互换、右栏一键放大（默认 `Cmd/Ctrl+Shift+M`，放大态在共用底板内滑出保活对话抽屉）；左右侧栏开关固定在工作区最左 / 最右侧，不随侧栏收放或互换位移（左栏收起且有后台结束未查看的会话时，左侧开关右上角显示未读蓝点）；`≤ 1100px` 窄屏改为左右侧滑抽屉，其中右栏检视面板通过 `<Teleport defer>` + `v-show` 单实例保活（跨 `1100px` 断点与开关抽屉均不卸载、保留未保存修改与状态），窄屏有未保存修改时收起右抽屉 / 点遮罩 / 切左抽屉 / 新建对话前弹框确认，且焦点在编辑器、终端或可见浮层内时 `Esc` 不收起抽屉；滚动条经 `src/scrollReveal.ts` 平时隐藏、滚动或拖动时显示。
   - 新建对话（默认 `Cmd/Ctrl+N`）：先收起搜索、侧栏抽屉、子代理与标题编辑浮层，右栏放大态时滑出对话抽屉；ACP 草稿经 `pendingAcpDrafts` 合并并发创建并核对切换后的工程与内核，完成后展开并聚焦当前内核输入框；设置弹窗打开时不响应。非输入态按 `Space` 聚焦会话输入框。
   - 进入或重启后默认停在新对话页，不自动打开最近会话；点进任意内核会话定位到最新消息，消息流贴底跟随（`src/rows/useBottomFollow.ts` 等：停在底部附近时新内容自动滚到底，上滚即停，滚回、发消息或切会话恢复；输入浮岛增高时消息区底缘同步上移）。
@@ -36,6 +43,7 @@
 - 远程 VPS 桥：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `writeClipboard(text)`（桌面网页宿主走原生剪贴板；不提供时用 `navigator.clipboard`）、`onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。
 - 会话后台服务桥（可选）：`services`，包含 `list`、`output`、`stop` 与可选的 `sessions`（工程内挂着运行中服务的会话，左栏标记用），对应 `/api/agent/services*`，仅本机主人页面可用。`src/sessionServices.vue` 用它在会话顶栏的镜像标签旁显示「▶ N 个进程」胶囊（镜像标签只留云图标与同步状态点），点开列出 codacli 的 `bash` 以 `background` 启动、挂在当前会话上的进程，可打开本机地址、查看输出、停止或移除；宿主不提供时不显示（设计见 `docs/harnessRemoteDesign.md` §8.5）。
 - 外部 ACP 内核桥：`acp`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/acp`，宿主带分级兜底超时：`/auth` 330s、发送消息 150s、`/status` 与列/建/开/分叉会话 90s、其余 45s）与 `stream(path, onEvent, signal)`（单条多路复用 NDJSON 事件流）。前端实现在 `src/acp/`，设计见 [`docs/harnessAcpDesign.md`](../../docs/harnessAcpDesign.md)（通用与 `agy`）与 [`docs/harnessDshDesign.md`](../../docs/harnessDshDesign.md) §6（`dsh`）：
+  - `acpSession.ts` 按目录管理在途列表。普通刷新接手展开时保留 100 条的请求范围和加载状态。关闭成功会使当时在途的列表条目、详情与补载失效，不影响后续重开。详情与新建都结束后再判断是否需要关闭事件流。请求超时时，若已收到同一会话、同一请求的开始事件，输入不再回填或重排。
   - 供应商：`acpApi.ts` 的 `createAcpApi(vendor)` 让所有请求与事件流带查询参数 `vendor`；`acpSession.ts` 的 `createAcpSessionStore({ vendor, onTurnSettled })` 每个供应商一个存储，文件键 `acp:<供应商>:<sessionId>`、内核标识 `acp:<供应商>`（`parseAcpFileKey` 支持 `agy` / `dsh` / `codex` 三种前缀）；`harnessPage.vue` 建 `agy`、`dsh` 与 `codex` 三个存储，`acpConversation.vue` 按供应商重建挂载，部件按状态里的 `vendorFeatures`（缺省当 `agy` 全有）裁剪：没有 `plan` / `elicit` / `fork` / `auth` / `usage` 的供应商不显示计划停靠卡、提问卡、分叉、登录与退出、额度。
   - 会话存储：页面先做轻量本机探测，只在 ACP 已连接或有活跃 / 后台会话时才开 `/events` 长连接；流式增量按帧（`requestAnimationFrame`）合并、遇非增量事件先同步冲刷；打开会话时本页有缓存即显示、后台再与后端对齐，同一会话的载入请求合并、只有最后一次选择生效，跨工程点会话不等 Coda 内核读完历史，事件流排满被后端摘掉后重连即对齐运行中的会话（设计 §4.3、§6）；快照对齐保留已有的非零时间戳。输入框草稿按「工程 + 会话」记在本次运行内（`acpDrafts.ts`，按供应商分开；内置内核用宿主 `agent/conversation/draftMemory.ts`）。
   - 顶栏内核切换条 `[ Coda | Antigravity | Claude Code | DeepSeek | Codex ]`：Antigravity 段常驻，草稿态可切「本机 (ACP) / 远程主机 (TUI)」（本机已装 `agy` 默认本机，否则远程；已装未登录时亮提示点并显示居中登录引导卡）；DeepSeek 段（`src/acp/deepseekLogo.svg`，鲸鱼标志取自 MIT 许可的 `@deepseek-ai/dsh-web-frontend`，只作识别）与 Codex 段（`src/acp/codexLogo.svg`）仅在对应轻量状态（`GET /status?connect=0`，不拉起进程）探测到本机已安装对应 CLI 时显示（`dsh` 版本不在支持表内或 `codex` 双端均未认证时亮提示点）。草稿态即时切核，已有历史的会话点另一内核直接开新对话；切核与空草稿不占左栏，真实发出首条后才出现（左栏按内核显示对应徽章；同工程下外部建的可回放会话一并列出）。

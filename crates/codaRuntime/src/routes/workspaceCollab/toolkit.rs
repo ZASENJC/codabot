@@ -68,7 +68,7 @@ pub(super) async fn handle(
             ok(json!({ "answered": true }))
         }
         Op::ToolkitGrantsList => {
-            let toolkit = control.workspaceToolkit();
+            let toolkit = control.toolkits.workspace();
             let (command, args) = toolkit.stdioEntry().map_or((None, Vec::new()), |(c, a)| (Some(c), a));
             ok(json!({
                 "grants": toolkit.grants().listClients(),
@@ -79,7 +79,7 @@ pub(super) async fn handle(
         Op::ToolkitGrantsCreate => create(control, hub, input, cancel).await,
         Op::ToolkitGrantsRevoke => {
             let grantId = reqStr(input, "grantId", 80)?;
-            let removed = control.workspaceToolkit().grants().revoke(grantId).map_err(conflict)?;
+            let removed = control.toolkits.workspace().grants().revoke(grantId).map_err(conflict)?;
             if !removed {
                 return Err(TurnError { status: StatusCode::NOT_FOUND, message: "授权不存在或已吊销".to_owned(), code: Some("NOT_FOUND".to_owned()) }.into());
             }
@@ -142,7 +142,7 @@ async fn create(
     if subsets.contains(&WorkspaceToolSubset::Files) && localRoot.is_none() {
         return Err(bad("勾选「本机文件上传」时须指定本机目录"));
     }
-    let toolkit = control.workspaceToolkit();
+    let toolkit = control.toolkits.workspace();
     let (grant, token) = toolkit
         .grants()
         .issueClient(ClientGrantSpec { name, subsets: subsets.into_iter().collect(), workspaces, localRoot })

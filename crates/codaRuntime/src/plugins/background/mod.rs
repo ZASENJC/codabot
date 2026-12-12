@@ -10,13 +10,17 @@ pub(crate) mod mailbox;
 pub(crate) mod qqOfficial;
 
 use crate::{
-    desktop::DesktopHost,
-    dispatch::NativeDispatch,
-    plugins::{CallKind, PluginRuntime, TrustedContext, currentAccountScope},
-    routes::SettingsStore,
+    bot::registry::BotRegistry,
+    permissionConnector::{Pending, PermissionContext},
+    plugins::{
+        CallKind, PluginRuntime, TrustedContext, currentAccountScope,
+        services::mailbox::MailboxDelivery,
+    },
+    settings::SettingsStore,
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_core::desktopAccount::DesktopAccountAuthority;
+use futures_util::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::{
@@ -28,6 +32,22 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const watchdogInterval: Duration = Duration::from_secs(1);
+
+/// 宿主注入的例行任务续跑入口。插件只转交已处理的待批记录与批准说明。
+pub type RoutineResumer = Box<
+    dyn for<'a> Fn(&'a Pending, &'a str) -> BoxFuture<'a, anyhow::Result<String>> + Send + Sync,
+>;
+
+/// 启动时分发给各实例。每次读取新登记快照，后台无权修改登记表。
+pub(crate) type ReadBots = Arc<dyn Fn() -> Option<BotRegistry> + Send + Sync>;
+
+pub(crate) struct BackgroundServices {
+    pub(crate) readBots: ReadBots,
+    pub(crate) permissions: PermissionContext,
+    pub(crate) delivery: Arc<dyn MailboxDelivery>,
+    pub(crate) qq: qqOfficial::QqInbound,
+    pub(crate) resumeRoutine: RoutineResumer,
+}
 
 static backgroundRegistry: OnceLock<Mutex<HashMap<PathBuf, Weak<BackgroundPlugins>>>> =
     OnceLock::new();
@@ -54,13 +74,13 @@ pub(crate) fn forDataRoot(dataRoot: &Path) -> Option<Arc<BackgroundPlugins>> {
 
 pub struct BackgroundPlugins {
     runtime: Arc<PluginRuntime>,
-    desktopHost: Arc<DesktopHost>,
+    readBots: ReadBots,
+    permissions: PermissionContext,
     settings: Arc<SettingsStore>,
     account: Option<Arc<DesktopAccountAuthority>>,
     mailbox: Arc<mailbox::MailboxBackground>,
     qqOfficial: Arc<qqOfficial::QqOfficialBackground>,
-    /// 权限连接器批准后补跑例行任务用。
-    dispatch: Arc<NativeDispatch>,
+    resumeRoutine: RoutineResumer,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: CancellationToken,
 }
@@ -75,18 +95,16 @@ fn fail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
 
 impl BackgroundPlugins {
     #[allow(clippy::too_many_arguments)]
-    pub fn start(
+    pub(crate) fn startWithServices(
         handle: &tokio::runtime::Handle,
         dataRoot: PathBuf,
         profile: String,
         runtime: Arc<PluginRuntime>,
-        desktopHost: Arc<DesktopHost>,
-        dispatch: Arc<NativeDispatch>,
+        services: BackgroundServices,
         settings: Arc<SettingsStore>,
         account: Option<Arc<DesktopAccountAuthority>>,
         isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
-        runtime.attachDesktopHost(desktopHost.clone());
         let routes = runtime
             .routes()
             .unwrap_or_else(|| Arc::new(crate::plugins::LoopbackRouteManager::new()));
@@ -94,7 +112,8 @@ impl BackgroundPlugins {
             dataRoot.clone(),
             profile.clone(),
             runtime.clone(),
-            desktopHost.clone(),
+            services.readBots.clone(),
+            services.delivery,
             routes,
             account.clone(),
         );
@@ -102,20 +121,21 @@ impl BackgroundPlugins {
             dataRoot.clone(),
             profile,
             runtime.clone(),
-            desktopHost.clone(),
-            dispatch.clone(),
+            services.qq,
+            services.permissions.clone(),
             settings.clone(),
             account.clone(),
             isLocal.clone(),
         );
         let bg = Arc::new(Self {
             runtime: runtime.clone(),
-            desktopHost,
+            readBots: services.readBots,
+            permissions: services.permissions,
             settings,
             account,
             mailbox: mailboxBg,
             qqOfficial: qqBg,
-            dispatch,
+            resumeRoutine: services.resumeRoutine,
             isLocal,
             cancel: CancellationToken::new(),
         });
@@ -162,11 +182,7 @@ impl BackgroundPlugins {
         if !self.runtime.isPluginEnabled("fishPet") {
             return;
         }
-        let hasFish = self
-            .desktopHost
-            .botRegistry()
-            .read()
-            .ok()
+        let hasFish = (self.readBots)()
             .is_some_and(|reg| reg.bots.values().any(|m| m.preset.as_deref() == Some("fish")));
         if !hasFish {
             return;
@@ -341,8 +357,7 @@ impl BackgroundPlugins {
             // 停用时只读动作照常返回（面板显示已停用），其余动作由模块自己拒绝。
             let continuation: Arc<dyn crate::permissionConnector::Continuation> = self.clone();
             return crate::permissionConnector::manage(
-                &self.runtime.config().dataRoot,
-                &self.desktopHost,
+                &self.permissions,
                 Some(continuation),
                 action,
                 &input,
@@ -356,8 +371,7 @@ impl BackgroundPlugins {
             }
             if pluginId == "fishPet" && matches!(action, "open" | "openOverlay" | "toggle") {
                 crate::plugins::setToolEnabled(
-                    &self.runtime.config().dataRoot,
-                    Some(&self.runtime),
+                    crate::plugins::ToolInstallation::forRuntime(&self.runtime),
                     "fishPet",
                     true,
                     false,
@@ -540,20 +554,6 @@ impl crate::permissionConnector::Continuation for BackgroundPlugins {
         pending: &crate::permissionConnector::Pending,
         note: &str,
     ) -> anyhow::Result<String> {
-        let crate::permissionConnector::PendingSource::Routine { routineId, .. } = &pending.source
-        else {
-            anyhow::bail!("不是例行任务的请求");
-        };
-        crate::routes::bot::scheduler::continueRoutine(
-            &self.desktopHost,
-            &self.dispatch,
-            self.account.as_deref(),
-            &pending.file,
-            routineId,
-            &pending.id,
-            note,
-        )
-        .await
-        .map_err(anyhow::Error::msg)
+        (self.resumeRoutine)(pending, note).await
     }
 }

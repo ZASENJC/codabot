@@ -8,6 +8,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub mod gate;
+pub(crate) mod host;
+mod input;
 pub mod mention;
 pub mod state;
 pub mod tools;
@@ -15,17 +17,17 @@ pub mod writer;
 
 use crate::{
     approval::LocalFingerprints,
-    desktop::DesktopHost,
-    dispatch::RequestSource,
+    request::RequestSource,
     events::{SnapshotBus, openSnapshotStream},
     history::roomMessage::{
         RoomMsgKind, RoomMsgValue, RoomReplyTo, RoomSpeaker, RoomSummaryRecord, RoomTimerMeta,
         projectGroupMsgForUi, truncatePreview,
     },
-    turn::TurnError,
+    turn::{TurnError, shutdown::Shutdown},
 };
 use axum::{http::StatusCode, response::Response};
 use coda_kernel::embedded::CancellationToken;
+use host::RoomServices;
 use mention::{MentionParseResult, RosterMember, parseMentions};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -76,7 +78,7 @@ pub struct GroupStopRequest {
 }
 
 pub struct GroupRoom {
-    pub host: DesktopHost,
+    services: Arc<RoomServices>,
     pub botsHome: PathBuf,
     pub groupFile: String,
     pub writer: RoomLogWriter,
@@ -96,19 +98,24 @@ pub(crate) fn originLabel(origin: &RequestSource) -> &'static str {
 }
 
 impl GroupRoom {
-    pub fn new(host: DesktopHost, groupFile: String, roster: Vec<RosterMember>) -> Arc<Self> {
-        let botsHome = coda_core::path::canonicalizePath(host.botsDir())
-            .unwrap_or_else(|_| host.botsDir().to_path_buf());
-        let sessionClient = host.sessionClient().to_owned();
+    fn new(
+        services: Arc<RoomServices>,
+        groupFile: String,
+        roster: Vec<RosterMember>,
+        shutdown: CancellationToken,
+    ) -> Arc<Self> {
+        let botsHome = coda_core::path::canonicalizePath(&services.botsHome)
+            .unwrap_or_else(|_| services.botsHome.clone());
+        let sessionClient = services.sessionClient.clone();
         let room = Arc::new(Self {
-            host,
+            services,
             botsHome: botsHome.clone(),
             groupFile: groupFile.clone(),
             writer: RoomLogWriter::new(botsHome, groupFile, sessionClient),
             state: Mutex::new(RoomState::new(roster)),
             bus: Arc::new(SnapshotBus::new()),
             sharedFingerprints: Arc::new(Mutex::new(LocalFingerprints::default())),
-            shutdown: CancellationToken::new(),
+            shutdown,
             summaryRunning: AtomicBool::new(false),
         });
         // 空闲 30s 自动释放底层 `WriteGuard(Owner)`（§4.1）。
@@ -135,17 +142,11 @@ impl GroupRoom {
     }
 
     pub fn groupDisplayName(&self) -> String {
-        let ctx = crate::dispatch::RequestContext::local(
-            None,
-            Arc::new(crate::desktop::Language),
-        );
-        self.host
-            .botName(&self.groupFile, &ctx)
-            .unwrap_or_else(|_| "群聊".into())
+        self.services.adapter.displayName(&self.groupFile)
     }
 
     pub fn refreshRoster(&self) {
-        if let Ok(next) = self.host.loadGroupRoster(&self.groupFile) {
+        if let Ok(next) = self.services.adapter.roster(&self.groupFile) {
             let changed = self.state.lock().updateRoster(next.clone());
             if changed {
                 self.bus.publish(
@@ -405,6 +406,10 @@ impl GroupRoom {
         origin: RequestSource,
         localClient: bool,
     ) -> Result<(String, u64), TurnError> {
+        let _entry = self.services.adapter.enter().ok_or_else(Shutdown::error)?;
+        if self.shutdown.is_cancelled() {
+            return Err(Shutdown::error());
+        }
         let prompt = req.prompt.trim().to_owned();
         if prompt.is_empty() && req.attachments.is_empty() {
             return Err(TurnError::bad("请输入消息内容"));
@@ -832,6 +837,10 @@ impl GroupRoom {
         prompt: String,
         authority: TriggerAuthority,
     ) -> Result<(String, u64), TurnError> {
+        let _entry = self.services.adapter.enter().ok_or_else(Shutdown::error)?;
+        if self.shutdown.is_cancelled() {
+            return Err(Shutdown::error());
+        }
         self.refreshRoster();
         let entry = self
             .writer
@@ -978,8 +987,8 @@ impl GroupRoom {
         for (mFile, memberName, runId, replyTo) in activeRuns {
             let sid = self.memberSessionId(&mFile, &runId);
             let memberCards = self
-                .host
-                .interactions()
+                .services
+                .interactions
                 .cardsForSessionWithOrigin(&self.botsHome, &sid);
             for (mut c, cardOrigin, deadlineMs) in memberCards {
                 if let Some(obj) = c.as_object_mut() {
@@ -1030,7 +1039,7 @@ impl GroupRoom {
     }
 
     /// `POST /api/bot/group/stop`：支持单成员或全群停止（清防抖、清队列、限时等待在途 worker 收束）。
-    pub async fn stop(&self, memberFile: Option<&str>) {
+    pub async fn stop(&self, memberFile: Option<&str>) -> bool {
         let mut cancels = Vec::new();
         let mut settledTokens = Vec::new();
         {
@@ -1071,8 +1080,9 @@ impl GroupRoom {
                 settled.cancelled().await;
             }
         };
-        let _ = tokio::time::timeout(stopWaitTimeout, waitAll).await;
+        let settled = tokio::time::timeout(stopWaitTimeout, waitAll).await.is_ok();
         self.broadcastMemberStates();
+        settled
     }
 
     /// 房间进入空闲后，若累积足够多非污点可见消息，在后台按冷却生成 `codaGroupSummary` 滚动纪要（§4.3.2 / §5）。
@@ -1083,11 +1093,15 @@ impl GroupRoom {
         if self.state.lock().isAnyMemberActive() {
             return;
         }
+        let Some(guard) = self.services.adapter.enter() else {
+            return;
+        };
         if self.summaryRunning.swap(true, Ordering::AcqRel) {
             return;
         }
         let room = self.clone();
         tokio::spawn(async move {
+            let _guard = guard;
             let _reset = ResetFlag(&room.summaryRunning);
             let Ok((latestSeq, prevSummary, entries)) = room.writer.unsummarizedVisibleEntries()
             else {
@@ -1168,33 +1182,52 @@ fn ownerEntryToUi(entry: &RoomEntry) -> Value {
     out
 }
 
-/// 进程内所有群聊房间的总注册表，挂载在 `DesktopHost` 上。
+/// 主分派器惰性持有一份，所有已打开房间共享同一组服务。
 pub struct GroupRoomHub {
-    host: DesktopHost,
+    services: Arc<RoomServices>,
+    stopped: CancellationToken,
     rooms: Mutex<HashMap<String, Arc<GroupRoom>>>,
 }
 
 impl GroupRoomHub {
-    pub fn new(host: DesktopHost) -> Arc<Self> {
+    pub(crate) fn new(services: RoomServices, stopped: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
-            host,
+            services: Arc::new(services),
+            stopped,
             rooms: Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn getOrOpen(&self, groupFile: &str) -> Result<Arc<GroupRoom>, TurnError> {
-        if let Some(existing) = self.rooms.lock().get(groupFile).cloned() {
+    pub(crate) fn existing(&self, groupFile: &str) -> Option<Arc<GroupRoom>> {
+        self.rooms.lock().get(groupFile).cloned()
+    }
+
+    pub(crate) fn getOrOpen(&self, groupFile: &str) -> Result<Arc<GroupRoom>, TurnError> {
+        if self.stopped.is_cancelled() {
+            return Err(Shutdown::error());
+        }
+        if let Some(existing) = self.existing(groupFile) {
             return Ok(existing);
         }
         let roster = self
-            .host
-            .loadGroupRoster(groupFile)
+            .services
+            .adapter
+            .roster(groupFile)
             .map_err(|e| TurnError::bad(&e.to_string()))?;
         let mut rooms = self.rooms.lock();
+        // 读名册期间可能已开始停服。关停快照和插入新房间受同一把锁保护。
+        if self.stopped.is_cancelled() {
+            return Err(Shutdown::error());
+        }
         if let Some(existing) = rooms.get(groupFile).cloned() {
             return Ok(existing);
         }
-        let room = GroupRoom::new(self.host.clone(), groupFile.to_owned(), roster);
+        let room = GroupRoom::new(
+            self.services.clone(),
+            groupFile.to_owned(),
+            roster,
+            self.stopped.child_token(),
+        );
         rooms.insert(groupFile.to_owned(), room.clone());
         Ok(room)
     }
@@ -1225,7 +1258,7 @@ impl GroupRoomHub {
                 ));
             }
             room.shutdown.cancel();
-            room.writer.forceClose();
+            room.writer.retire();
             self.rooms.lock().remove(file);
             return Ok(());
         }
@@ -1295,14 +1328,21 @@ impl GroupRoomHub {
     }
 
     /// 停服时停止所有活跃群聊并等待在途成员 worker 收束（§4.8.3）。
-    pub async fn shutdown(&self) {
-        let rooms: Vec<Arc<GroupRoom>> = self.rooms.lock().values().cloned().collect();
-        for room in &rooms {
-            room.shutdown.cancel();
-        }
+    pub(crate) async fn shutdown(&self) -> Result<(), TurnError> {
+        // 关准入时各房间的子令牌已同步取消；给在途成员保留最后的结算窗口。
+        // 已准入的历史操作仍需查询这些房间的活动状态，排空后再由分派器释放。
+        let rooms: Vec<_> = self.rooms.lock().values().cloned().collect();
+        let mut settled = true;
         for room in rooms {
-            room.stop(None).await;
-            room.writer.forceClose();
+            settled &= room.stop(None).await;
+            room.writer.retire();
         }
+        if !settled {
+            return Err(TurnError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "群聊停止时等待成员结算超时",
+            ));
+        }
+        Ok(())
     }
 }

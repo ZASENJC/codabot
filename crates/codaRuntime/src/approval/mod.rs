@@ -5,12 +5,14 @@
 //! 执行原话复核与意图模型复核、弹授权卡或模型选择卡，最后发放只能消费一次的许可。
 //! 执行器只能拿到许可里复核后的实际参数，页面、插件或工具结果都不能改写权限决定。
 #![allow(non_snake_case, non_upper_case_globals)]
+pub(crate) mod capabilities;
 mod guard;
 mod intent;
 mod media;
 mod redact;
 mod syncGate;
 
+pub use capabilities::OwnerApproval;
 pub use guard::Fingerprints as LocalFingerprints;
 pub use intent::boundIntentText;
 pub use syncGate::{GateTicket, SyncGate};
@@ -137,22 +139,7 @@ pub struct GrantCall<'a> {
     pub codes: &'a [String],
 }
 
-/// 提问通道，G 接 `interactions::QuestionChannel`。转达和例行任务没有提问通道。
-#[async_trait]
-pub trait Asker: Send + Sync {
-    /// 只接受该通道核对过设备、目录与卡片编号的回答。其他提问器缺省不登记原话。
-    fn ownsAnswer(&self, _answer: &CommittedAnswer) -> bool {
-        false
-    }
-
-    /// 返回旧 QuestionAnswer（`{answer, values?, skipped?}`）；取消、页面结束等返回错误文字。
-    async fn ask(
-        &self,
-        toolCallId: &str,
-        request: Value,
-        cancel: &CancellationToken,
-    ) -> Result<Value, String>;
-}
+pub use crate::interactions::Asker;
 
 /// 内核请求审查的一次调用。revision 是这次调用所对应工具注册的修订，执行时须一致。
 #[derive(Clone, Debug)]
@@ -910,17 +897,17 @@ impl CapabilityConfirmer {
         pluginName: &str,
         requested: &coda_contracts::HostCapabilities,
         cancel: &CancellationToken,
-    ) -> Result<crate::plugins::OwnerApproval, String> {
-        if crate::plugins::grant::isEmptyCapabilities(requested) {
-            return Ok(crate::plugins::OwnerApproval::zeroCapabilitiesOnly());
+    ) -> Result<OwnerApproval, String> {
+        if capabilities::isEmptyCapabilities(requested) {
+            return Ok(OwnerApproval::zeroCapabilitiesOnly());
         }
         if !self.ownerAccess {
             return Err("安装带宿主能力的插件仅限本机主人执行".into());
         }
         if let Some(pre) = &self.preConfirmed
-            && crate::plugins::grant::capabilitiesSubset(requested, pre)
+            && capabilities::capabilitiesSubset(requested, pre)
         {
-            return Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+            return Ok(OwnerApproval::fromOwnerConfirmation(
                 requested.clone(),
             ));
         }
@@ -933,7 +920,7 @@ impl CapabilityConfirmer {
                     .into(),
             );
         };
-        let summary = crate::plugins::grant::summarizeCapabilities(requested);
+        let summary = capabilities::summarizeCapabilities(requested);
         let list = if summary.is_empty() {
             "未知宿主能力".to_owned()
         } else {
@@ -955,7 +942,7 @@ impl CapabilityConfirmer {
             self.state.lock().ownerDenied = true;
             return Err("主人拒绝了该插件的能力授权，已取消安装".into());
         }
-        Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+        Ok(OwnerApproval::fromOwnerConfirmation(
             requested.clone(),
         ))
     }

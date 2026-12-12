@@ -1,5 +1,5 @@
 //! Coda 协作工具的描述符与 JSON Schema。
-use crate::routes::bot::registry::{botAvatarIds, maxGroupMembers, maxPersonaLength};
+use crate::bot::registry::{botAvatarIds, maxGroupMembers, maxPersonaLength};
 use serde_json::{Value, json};
 
 pub(super) fn listBotsDescriptor() -> Value {

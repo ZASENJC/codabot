@@ -3,16 +3,14 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    CollabCloudRelay, CollabContext, botMembers, ensureStrictKeys, extractEmbeddedStoreId,
-    findBotInList, isGroupBot, jsonUpdate, listAllBots, maxCollabDepth, normalizeBotLookupName,
-    reqTrimmedString,
+    CollabContext, botMembers, ensureStrictKeys, extractEmbeddedStoreId, findBotInList, isGroupBot,
+    jsonUpdate, listAllBots, maxCollabDepth, normalizeBotLookupName, reqTrimmedString,
 };
 use crate::{
     approval::Asker,
-    delegation::background::{BackgroundRequest, BackgroundTurn, CloudRelay, Relay, RelayKind},
+    delegation::background::{BackgroundRequest, BackgroundTurn, Relay, RelayKind},
     dispatch::NativeDispatch,
     driver::UpdateSink,
-    history::HistoryDirectory,
     policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,19 +23,6 @@ use std::{
     sync::Arc,
 };
 use uuid::Uuid;
-
-pub(crate) struct NativeBotTurnOptions {
-    pub host: crate::desktop::DesktopHost,
-    pub home: std::path::PathBuf,
-    pub requestId: Uuid,
-    pub targetFile: String,
-    pub relay: Relay,
-    pub modelId: String,
-    pub localClient: bool,
-    pub restricted: bool,
-    pub depth: u32,
-    pub cloudRelay: Option<CollabCloudRelay>,
-}
 
 fn formatRelayPrompt(relay: &Relay) -> String {
     let fallback = || relay.content.clone();
@@ -80,10 +65,37 @@ fn summarizeProgressViaPolicy(text: &str) -> Option<String> {
     }
 }
 
+async fn messageTurn(ctx: &CollabContext, file: &str, relay: Relay) -> BackgroundTurn {
+    let relayForPrompt = relay.clone();
+    let prompt = tokio::task::spawn_blocking(move || formatRelayPrompt(&relayForPrompt))
+        .await
+        .unwrap_or_else(|_| relay.content.clone());
+    BackgroundTurn {
+        requestId: Uuid::new_v4(),
+        file: file.to_owned(),
+        thread: file.to_owned(),
+        intent: Some(relay.content.clone()),
+        relay,
+        prompt,
+        modelId: ctx.modelId.clone(),
+        thinkingLevel: None,
+        contextWindow: None,
+        maxOutputTokens: None,
+        localClient: ctx.localClient,
+        restricted: ctx.restricted,
+        connector: None,
+        routineId: None,
+        sender: None,
+        cloudRelay: ctx.cloudRelay.clone(),
+        depth: Some(ctx.depth + 1),
+        queryText: None,
+    }
+}
+
 /// 进程内通过 `NativeDispatch::background` 驱动目标 Coda 回合，流式读取 NDJSON 事件。
-pub(crate) async fn runNativeBotTurn<F>(
+async fn runNativeBotTurn<F>(
     dispatch: Arc<NativeDispatch>,
-    opts: NativeBotTurnOptions,
+    turn: BackgroundTurn,
     cancel: &CancellationToken,
     mut onEvent: F,
 ) -> Result<String>
@@ -93,40 +105,9 @@ where
     if cancel.is_cancelled() {
         bail!("已中断");
     }
-    let _ = (&opts.host, &opts.home);
-    let thread = opts.targetFile.clone();
-    let relayForPrompt = opts.relay.clone();
-    let prompt = tokio::task::spawn_blocking(move || formatRelayPrompt(&relayForPrompt))
-        .await
-        .unwrap_or_else(|_| opts.relay.content.clone());
-
-    let requestId = opts.requestId;
-    let bgTurn = BackgroundTurn {
-        requestId,
-        file: opts.targetFile,
-        thread,
-        relay: opts.relay.clone(),
-        prompt,
-        modelId: opts.modelId,
-        thinkingLevel: None,
-        contextWindow: None,
-        maxOutputTokens: None,
-        localClient: opts.localClient,
-        restricted: opts.restricted,
-        connector: None,
-        routineId: None,
-        sender: None,
-        cloudRelay: opts.cloudRelay.map(|c| CloudRelay {
-            userId: c.userId,
-            tenant: c.tenant,
-        }),
-        depth: Some(opts.depth),
-        intent: Some(opts.relay.content),
-        queryText: None,
-    };
-
+    let requestId = turn.requestId;
     let response = dispatch
-        .background(BackgroundRequest::Run(Box::new(bgTurn)))
+        .background(BackgroundRequest::Run(Box::new(turn)))
         .await;
     let status = response.status();
     if !status.is_success() {
@@ -314,21 +295,11 @@ pub(super) async fn execReadBotChat(
     let botFile = target["file"].as_str().context("目标缺少 file")?.to_owned();
     let botName = target["name"].as_str().unwrap_or_default().to_owned();
 
-    let host = ctx.host.clone();
-    let home = ctx.home.clone();
+    let sessions = ctx.sessions.clone();
     let fileClone = botFile.clone();
-    let detail = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let dir = HistoryDirectory::open(
-            home.to_str().context("工作目录无效")?,
-            ".agent/sessions",
-            host.internalClient(),
-        )?;
-        let loaded = dir.read(&fileClone)?;
-        let leaf = loaded.work.lastLeaf().map(str::to_owned);
-        Ok(loaded.work.detail(&fileClone, leaf.as_deref())?)
-    })
-    .await
-    .context("读取对话记录失败")??;
+    let detail = tokio::task::spawn_blocking(move || sessions.readChat(&fileClone))
+        .await
+        .context("读取对话记录失败")??;
 
     let mut items: Vec<Value> = Vec::new();
     for msg in detail["messages"].as_array().into_iter().flatten() {
@@ -665,8 +636,6 @@ pub(super) async fn execMessageBot(
         .dispatch
         .upgrade()
         .context("对话调度器不可用，无法转达消息")?;
-    let requestId = Uuid::new_v4();
-
     let baseDetails = json!({
         "bot": targetName,
         "file": targetFile,
@@ -688,20 +657,13 @@ pub(super) async fn execMessageBot(
         monitor: false,
     };
 
+    if cancel.is_cancelled() {
+        bail!("已中断");
+    }
+    let turn = messageTurn(ctx, &targetFile, relay).await;
     let replyText = runNativeBotTurn(
         dispatch,
-        NativeBotTurnOptions {
-            host: ctx.host.clone(),
-            home: ctx.home.clone(),
-            requestId,
-            targetFile: targetFile.clone(),
-            relay,
-            modelId: ctx.modelId.clone(),
-            localClient: ctx.localClient,
-            restricted: ctx.restricted,
-            depth: ctx.depth + 1,
-            cloudRelay: ctx.cloudRelay.clone(),
-        },
+        turn,
         cancel,
         |ev| match ev["type"].as_str().unwrap_or_default() {
             "thinking" => {

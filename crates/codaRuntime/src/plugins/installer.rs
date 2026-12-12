@@ -4,30 +4,36 @@
 //! - 严格 SemVer 2.0.0 版本回退拒绝（非强制安装必须严格高于现有版本）；
 //! - 原子目录替换 + 事务日志（`.staging/<id>.journal.json`），安装中止或升级中断后重启自动恢复旧版本；
 //! - 非内置包的安装时主人能力授权记录（`grants.json`，精确绑定 SHA-256 与版本号）。
+pub(crate) use super::{
+    archive::{maxArchiveEntries, packZip, unpackTarArchive, unpackZip},
+    metadata::{validSkillName, validToolId},
+};
+pub use super::{installError::InstallerError, installRecovery::recoverInterrupted};
 use super::{
-    PluginRuntime, compiler,
+    PluginRuntime,
+    artifact::{matchesBundledHash, sha256Hex},
+    builtin::{BuiltinCatalog, isRemoved, mergeRuleDefaults},
+    compiler,
     grant::{self, OwnerApproval},
-    manifest,
+    installRecovery::{UpgradeJournal, recoverNamedJournal},
+    manifest, metadata,
     services::outbound,
 };
-use crate::routes::SettingsStore;
+use crate::{
+    policy::{BuiltinKind, reservedNames},
+    privateFile::writeAtomicFile,
+    settings::SettingsStore,
+};
 use coda_contracts::{HostCapabilities, PluginManifestV2};
 use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteQueue};
 use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::{Cancellation, PluginHost, PluginSession};
-use flate2::{
-    Compression,
-    read::{DeflateDecoder, GzDecoder},
-    write::DeflateEncoder,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, LazyLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -35,7 +41,6 @@ use url::Url;
 use uuid::Uuid;
 
 pub(crate) const maxArtifactBytes: usize = 20 * 1024 * 1024;
-pub(crate) const maxArchiveEntries: usize = 2000;
 const lockWait: Duration = Duration::from_secs(10);
 const remoteTimeout: Duration = Duration::from_secs(30);
 const maxRedirects: usize = 5;
@@ -60,116 +65,7 @@ pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
     mutex.lock_owned().await
 }
 
-pub(crate) const staticBuiltinTools: &[&str] = &[
-    "files",
-    "workspace",
-    "harnessRemote",
-    "askUser",
-    "canvas",
-    "webSearch",
-    "webFetch",
-    "browser",
-    "ffmpeg",
-    "mediaGeneration",
-    "skillOperator",
-    "pluginBuilder",
-    "fishPet",
-    "biliEyes",
-    "mailbox",
-    "qqOfficial",
-    "qqOnebot",
-    // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
-    "assetOperator",
-];
-
-pub(crate) const staticBuiltinSkills: &[&str] = &[
-    "canvas",
-    "episodeWorkflow",
-    "memoryImport",
-    "workflow",
-];
 const coreBotTools: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
-
-const reservedPluginNames: &[&str] = &[
-    "con",
-    "prn",
-    "aux",
-    "nul",
-    "conin$",
-    "conout$",
-    "com1",
-    "com2",
-    "com3",
-    "com4",
-    "com5",
-    "com6",
-    "com7",
-    "com8",
-    "com9",
-    "lpt1",
-    "lpt2",
-    "lpt3",
-    "lpt4",
-    "lpt5",
-    "lpt6",
-    "lpt7",
-    "lpt8",
-    "lpt9",
-    "constructor",
-    "prototype",
-    "__proto__",
-];
-
-#[derive(Debug, Clone)]
-pub struct InstallerError {
-    pub status: i64,
-    pub message: String,
-}
-
-impl InstallerError {
-    pub(crate) fn bad(message: impl Into<String>) -> Self {
-        Self {
-            status: 400,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
-        Self {
-            status: 403,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn conflict(message: impl Into<String>) -> Self {
-        Self {
-            status: 409,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn tooLarge(message: impl Into<String>) -> Self {
-        Self {
-            status: 413,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn gateway(status: i64, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for InstallerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for InstallerError {}
 
 impl From<compiler::CompilerError> for InstallerError {
     fn from(value: compiler::CompilerError) -> Self {
@@ -228,22 +124,6 @@ struct PackageMeta {
     installedAtMs: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpgradeJournal {
-    id: String,
-    kind: String,
-    phase: String,
-    stagingDir: String,
-    backupDir: String,
-    targetDir: String,
-    hadPrevious: bool,
-    previousSha256: Option<String>,
-    newSha256: String,
-    #[serde(default)]
-    previousGrant: Option<grant::GrantRecord>,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BundledEntry {
     hash: String,
@@ -255,52 +135,10 @@ fn nowMs() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-pub(crate) fn sha256Hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-pub(crate) fn validToolId(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 96
-        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name.bytes().all(|b| b.is_ascii_alphanumeric())
-        && !reservedPluginNames.contains(&name.to_ascii_lowercase().as_str())
-}
-
-pub(crate) fn validSkillName(name: &str) -> bool {
-    if name.is_empty() || name.len() > 64 {
-        return false;
-    }
-    let bytes = name.as_bytes();
-    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
-        return false;
-    }
-    let mut prevDash = false;
-    for &b in bytes {
-        if b == b'-' {
-            if prevDash {
-                return false;
-            }
-            prevDash = true;
-        } else if b.is_ascii_alphanumeric() {
-            prevDash = false;
-        } else {
-            return false;
-        }
-    }
-    !prevDash && !reservedPluginNames.contains(&name.to_ascii_lowercase().as_str())
-}
-
 /// 严格 SemVer 2.0.0 解析。
 pub(crate) fn parseStrictSemver(raw: &str) -> Result<semver::Version, InstallerError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 100 || trimmed != raw {
-        return Err(InstallerError::bad(
-            "版本号必须是严格 SemVer 2.0.0（例如 0.1.0）",
-        ));
-    }
-    semver::Version::parse(trimmed)
-        .map_err(|_| InstallerError::bad("版本号必须是严格 SemVer 2.0.0（例如 0.1.0）"))
+    metadata::strictSemver(raw)
+        .ok_or_else(|| InstallerError::bad("版本号必须是严格 SemVer 2.0.0（例如 0.1.0）"))
 }
 
 /// 非强制安装时必须严格高于现有版本，明确拒绝同版本覆盖与版本回退。
@@ -326,53 +164,112 @@ pub(crate) fn requireNewerVersion(
     Ok(())
 }
 
-pub(crate) fn builtinToolNames(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinTools
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    names.extend(
-        crate::builtinTools::BuiltinToolRegistry::all()
+/// 工具管理共用安装路径与原生工具注册表。未启动插件运行时时须显式传入注册表。
+#[derive(Clone, Copy)]
+pub struct ToolInstallation<'a> {
+    dataRoot: &'a Path,
+    productBundle: Option<&'a Path>,
+    builtinDir: Option<&'a Path>,
+    runtime: Option<&'a Arc<PluginRuntime>>,
+    pub(crate) builtins: BuiltinCatalog,
+}
+
+impl<'a> ToolInstallation<'a> {
+    pub fn forRuntime(runtime: &'a Arc<PluginRuntime>) -> Self {
+        let cfg = runtime.config();
+        Self::attached(
+            &cfg.dataRoot,
+            cfg.productBundle.as_deref(),
+            cfg.builtinDir.as_deref(),
+            runtime,
+        )
+    }
+
+    /// 管理路由的发行目录来自控制面，可以与运行时读取插件字节的目录不同。
+    pub fn attached(
+        dataRoot: &'a Path,
+        productBundle: Option<&'a Path>,
+        builtinDir: Option<&'a Path>,
+        runtime: &'a Arc<PluginRuntime>,
+    ) -> Self {
+        Self {
+            dataRoot,
+            productBundle,
+            builtinDir,
+            runtime: Some(runtime),
+            builtins: runtime.config().builtins,
+        }
+    }
+
+    pub fn offline(
+        dataRoot: &'a Path,
+        productBundle: Option<&'a Path>,
+        builtinDir: Option<&'a Path>,
+        builtins: BuiltinCatalog,
+    ) -> Self {
+        Self {
+            dataRoot,
+            productBundle,
+            builtinDir,
+            runtime: None,
+            builtins,
+        }
+    }
+
+    /// 按原有 ASCII 不区分大小写规则比较。保留名本身不证明发行身份，
+    /// 旧的同名自定义插件仍允许主人从列表卸载。
+    pub(crate) fn distributedToolNames(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self
+            .builtins
+            .all()
             .iter()
-            .map(|p| p.id().to_owned()),
-    );
-    for root in [productBundle, builtinDir].into_iter().flatten() {
-        if let Ok(files) = ScopedFiles::openUnleased(root)
-            && let Ok(entries) = files.list("")
-        {
-            for entry in entries {
-                if entry.kind == FileKind::File
-                    && let Some(id) = entry.name.strip_suffix(".tool.js")
-                {
-                    names.insert(id.to_owned());
+            .map(|p| p.id().to_ascii_lowercase())
+            .collect();
+        for root in [self.productBundle, self.builtinDir].into_iter().flatten() {
+            if let Ok(files) = ScopedFiles::openUnleased(root)
+                && let Ok(entries) = files.list("")
+            {
+                for entry in entries {
+                    if entry.kind == FileKind::File
+                        && let Some(id) = entry.name.strip_suffix(".tool.js")
+                    {
+                        names.insert(id.to_ascii_lowercase());
+                    }
                 }
             }
         }
-    }
-    for folder in ["tools", "toolsV2"] {
-        let dir = dataRoot.join(folder);
-        if let Ok(files) = ScopedFiles::openUnleased(&dir)
-            && let Ok(bytes) = files.read("bundled.json", 2 * 1024 * 1024)
-            && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes)
-        {
-            names.extend(map.keys().cloned());
+        for folder in ["tools", "toolsV2"] {
+            let dir = self.dataRoot.join(folder);
+            if let Ok(files) = ScopedFiles::openUnleased(&dir)
+                && let Ok(bytes) = files.read("bundled.json", 2 * 1024 * 1024)
+                && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes)
+            {
+                names.extend(map.keys().map(|name| name.to_ascii_lowercase()));
+            }
         }
+        names
     }
-    names
+
+    pub(crate) fn reservedToolNames(&self) -> BTreeSet<String> {
+        let mut names = self.distributedToolNames();
+        names.extend(
+            reservedNames(BuiltinKind::Tool)
+                .iter()
+                .map(|id| id.to_ascii_lowercase()),
+        );
+        names
+    }
+
+    pub(crate) fn isReservedTool(&self, name: &str) -> bool {
+        self.reservedToolNames().contains(&name.to_ascii_lowercase())
+    }
 }
 
 pub(crate) fn builtinSkillNames(
     productBundle: Option<&Path>,
     builtinDir: Option<&Path>,
 ) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = staticBuiltinSkills
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let mut names = reservedNames(BuiltinKind::Skill).clone();
     for candidate in [productBundle, builtinDir].into_iter().flatten() {
         if let Some(parent) = candidate.parent() {
             for sub in [parent.join("skills"), parent.join("../packages/skills")] {
@@ -389,17 +286,6 @@ pub(crate) fn builtinSkillNames(
         }
     }
     names
-}
-
-pub(crate) fn isBuiltinTool(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    name: &str,
-) -> bool {
-    builtinToolNames(dataRoot, productBundle, builtinDir)
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn isBuiltinSkill(
@@ -609,50 +495,6 @@ pub(crate) fn containsRedactedPlaceholder(value: &Value) -> bool {
     }
 }
 
-fn collectConfigRuleDefaults(
-    manifest: &PluginManifestV2,
-) -> (Map<String, Value>, BTreeSet<String>) {
-    let mut defaults = Map::new();
-    let mut declaredFields = BTreeSet::new();
-    fn visit(items: &[Value], defaults: &mut Map<String, Value>, fields: &mut BTreeSet<String>) {
-        for item in items {
-            let Some(rule) = item.as_object() else {
-                continue;
-            };
-            if let Some(field) = rule.get("field").and_then(Value::as_str) {
-                fields.insert(field.to_owned());
-                if let Some(val) = rule.get("value") {
-                    defaults.insert(field.to_owned(), val.clone());
-                }
-            }
-            if let Some(children) = rule.get("children").and_then(Value::as_array) {
-                visit(children, defaults, fields);
-            }
-            if let Some(controls) = rule.get("control").and_then(Value::as_array) {
-                for branch in controls {
-                    if let Some(sub) = branch.get("rule").and_then(Value::as_array) {
-                        visit(sub, defaults, fields);
-                    }
-                }
-            }
-        }
-    }
-    let rules: Vec<Value> = manifest
-        .config_rules
-        .iter()
-        .map(|entry| {
-            Value::Object(
-                entry
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.0.clone()))
-                    .collect(),
-            )
-        })
-        .collect();
-    visit(&rules, &mut defaults, &mut declaredFields);
-    (defaults, declaredFields)
-}
-
 fn extractOptionalClientCode(
     source: &str,
     manifest: &PluginManifestV2,
@@ -756,7 +598,7 @@ pub(crate) async fn dryRunV2Tool(
         ));
     }
 
-    let (pureDefaults, declaredFields) = collectConfigRuleDefaults(&parsed.manifest);
+    let (pureDefaults, declaredFields) = super::configRules::installationDefaults(&parsed.manifest);
     let host = PluginHost::new();
     let instanceId = format!("dryrun-{name}-{}", Uuid::new_v4());
     let handle = host
@@ -905,105 +747,6 @@ pub(crate) async fn dryRunV2Tool(
     result
 }
 
-/// 原子写文件（同目录临时文件 + 仅当前用户可读写：unix 0600、Windows 受保护 DACL + sync_all + rename）。
-pub(crate) fn writeAtomicFile(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("目标路径缺少父目录"))?;
-    fs::create_dir_all(parent)?;
-    let fileName = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-    let tmp = parent.join(format!(".{fileName}.{}.tmp", Uuid::new_v4()));
-    {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        // Windows 没有 0o600：写入内容前先把临时文件改成只有当前用户可访问，改名就位后权限随文件保留。
-        #[cfg(windows)]
-        if let Err(err) = restrictToOwner(&tmp) {
-            drop(file);
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
-}
-
-/// Windows 上与 unix `0o600` 对应的私有文件权限：受保护的 DACL 只允许当前用户与 SYSTEM 访问，
-/// 不继承上级目录（如安装目录旁的 `data/`）给 `Users` 的读取权限。
-/// ACT: 卷本身不支持 ACL（FAT / exFAT 返回 ERROR_INVALID_FUNCTION 或 ERROR_NOT_SUPPORTED）时无权限可设，照常写入；
-/// 其余失败一律报错，不写出其他本机用户可读的文件。
-#[cfg(windows)]
-fn restrictToOwner(path: &Path) -> std::io::Result<()> {
-    use std::{io::Error, os::windows::ffi::OsStrExt, ptr::null_mut};
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, HANDLE, LocalFree},
-        Security::{
-            Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-            DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-            SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
-        },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-    // SAFETY: 只调用 Win32 查询与设置接口；令牌信息缓冲区按返回长度分配并按 8 字节对齐，
-    // 系统分配的 SID 字符串与安全描述符用完即以 LocalFree 释放。
-    unsafe {
-        let mut token: HANDLE = 0;
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return Err(Error::last_os_error());
-        }
-        let mut len = 0u32;
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
-        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
-        let queried = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len);
-        let queryError = Error::last_os_error();
-        CloseHandle(token);
-        if queried == 0 {
-            return Err(queryError);
-        }
-        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-        let mut sidText: *mut u16 = null_mut();
-        if ConvertSidToStringSidW(user.User.Sid, &mut sidText) == 0 {
-            return Err(Error::last_os_error());
-        }
-        let mut sidLen = 0;
-        while *sidText.add(sidLen) != 0 {
-            sidLen += 1;
-        }
-        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sidText, sidLen));
-        LocalFree(sidText.cast());
-        let sddl: Vec<u16> = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)").encode_utf16().chain(Some(0)).collect();
-        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
-            return Err(Error::last_os_error());
-        }
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let applied = SetFileSecurityW(wide.as_ptr(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor);
-        let applyError = Error::last_os_error();
-        LocalFree(descriptor);
-        if applied == 0 {
-            let code = applyError.raw_os_error().unwrap_or_default() as u32;
-            if code != ERROR_INVALID_FUNCTION && code != ERROR_NOT_SUPPORTED {
-                return Err(applyError);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn ensureNotSymlink(path: &Path, label: &str) -> Result<(), InstallerError> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -1011,221 +754,6 @@ fn ensureNotSymlink(path: &Path, label: &str) -> Result<(), InstallerError> {
         return Err(InstallerError::forbidden(format!("{label}不能是符号链接")));
     }
     Ok(())
-}
-
-/// 启动时恢复所有未提交的升级/安装事务（仅限宿主单实例启动期调用，不在并发安装期间全量扫描）。
-pub fn recoverInterrupted(dataRoot: &Path) {
-    recoverKind(dataRoot, "toolsV2");
-    recoverKind(dataRoot, "skills");
-}
-
-fn validStagingRunId(runId: &str) -> bool {
-    !runId.is_empty()
-        && runId.len() <= 160
-        && runId != "."
-        && runId != ".."
-        && runId
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-fn isSymlinkPath(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-}
-
-fn validateJournal(
-    expectedKind: &str,
-    journalPath: &Path,
-    baseDir: &Path,
-    journal: &UpgradeJournal,
-) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
-    if journal.kind != expectedKind || !matches!(journal.phase.as_str(), "replacing" | "committed") {
-        return None;
-    }
-    let fileStem = journalPath
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_suffix(".journal.json"))?;
-    if fileStem != journal.id {
-        return None;
-    }
-    let expectedStagingLeaf = match expectedKind {
-        "tool" => {
-            if !validToolId(&journal.id) || journal.targetDir != format!("packages/{}", journal.id) {
-                return None;
-            }
-            "pkg"
-        }
-        "skill" => {
-            if !validSkillName(&journal.id) || journal.targetDir != journal.id {
-                return None;
-            }
-            "new"
-        }
-        _ => return None,
-    };
-    let stagingRun = journal
-        .stagingDir
-        .strip_prefix(".staging/")?
-        .strip_suffix(&format!("/{expectedStagingLeaf}"))?;
-    let backupRun = journal
-        .backupDir
-        .strip_prefix(".staging/")?
-        .strip_suffix("/backup")?;
-    if stagingRun != backupRun || !validStagingRunId(stagingRun) {
-        return None;
-    }
-    for raw in [&journal.targetDir, &journal.stagingDir, &journal.backupDir] {
-        let p = Path::new(raw);
-        if p.is_absolute()
-            || raw.contains('\\')
-            || p.components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return None;
-        }
-    }
-    let targetDir = baseDir.join(&journal.targetDir);
-    let stagingDir = baseDir.join(&journal.stagingDir);
-    let backupDir = baseDir.join(&journal.backupDir);
-    let runDir = baseDir.join(".staging").join(stagingRun);
-    if isSymlinkPath(journalPath)
-        || isSymlinkPath(baseDir)
-        || isSymlinkPath(&baseDir.join(".staging"))
-        || isSymlinkPath(&runDir)
-        || isSymlinkPath(&stagingDir)
-        || isSymlinkPath(&backupDir)
-        || isSymlinkPath(&targetDir)
-    {
-        return None;
-    }
-    if expectedKind == "tool" {
-        let packagesDir = baseDir.join("packages");
-        let published = baseDir.join(format!("{}.tool.js", journal.id));
-        if isSymlinkPath(&packagesDir) || isSymlinkPath(&published) {
-            return None;
-        }
-    }
-    Some((targetDir, stagingDir, backupDir, runDir))
-}
-
-fn recoverJournalFile(
-    dataRoot: &Path,
-    expectedKind: &str,
-    baseDir: &Path,
-    stagingRoot: &Path,
-    journalPath: &Path,
-) {
-    if isSymlinkPath(journalPath) {
-        let _ = fs::remove_file(journalPath);
-        return;
-    }
-    let Ok(raw) = fs::read(journalPath) else {
-        let _ = fs::remove_file(journalPath);
-        return;
-    };
-    let Ok(journal) = serde_json::from_slice::<UpgradeJournal>(&raw) else {
-        let _ = fs::remove_file(journalPath);
-        return;
-    };
-    let Some((targetDir, stagingDir, backupDir, runDir)) =
-        validateJournal(expectedKind, journalPath, baseDir, &journal)
-    else {
-        // 非法或疑似伪造事务日志：只删除日志文件本身，不做恢复、不写授权、不删目录。
-        let _ = fs::remove_file(journalPath);
-        return;
-    };
-    let _ = &stagingDir;
-    if journal.phase != "committed" {
-        if journal.hadPrevious && backupDir.exists() {
-            if targetDir.exists() {
-                let _ = fs::remove_dir_all(&targetDir);
-            }
-            if let Some(parent) = targetDir.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if fs::rename(&backupDir, &targetDir).is_ok() && journal.kind == "tool" {
-                let restoredBundle = targetDir.join("plugin.tool.js");
-                if !isSymlinkPath(&restoredBundle)
-                    && let Ok(bytes) = fs::read(&restoredBundle)
-                {
-                    let published = baseDir.join(format!("{}.tool.js", journal.id));
-                    let _ = writeAtomicFile(&published, &bytes);
-                }
-            }
-        } else if !journal.hadPrevious {
-            if targetDir.exists() {
-                let _ = fs::remove_dir_all(&targetDir);
-            }
-            if journal.kind == "tool" {
-                let published = baseDir.join(format!("{}.tool.js", journal.id));
-                if let Ok(bytes) = fs::read(&published)
-                    && sha256Hex(&bytes) == journal.newSha256
-                {
-                    let _ = fs::remove_file(&published);
-                }
-            }
-        }
-        if journal.kind == "tool"
-            && let Err(err) =
-                grant::restoreGrant(dataRoot, &journal.id, journal.previousGrant.as_ref())
-        {
-            tracing::warn!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
-        }
-    }
-    if runDir.starts_with(stagingRoot) && runDir != stagingRoot && !isSymlinkPath(&runDir) {
-        let _ = fs::remove_dir_all(&runDir);
-    }
-    let _ = fs::remove_file(journalPath);
-}
-
-/// 仅在已持有同名 `WriteQueue` 写锁后调用，只恢复当前同名插件/技能遗留的单个事务日志，不干扰其他并发安装。
-fn recoverNamedJournal(dataRoot: &Path, folder: &str, id: &str) {
-    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
-    let baseDir = dataRoot.join(folder);
-    let stagingRoot = baseDir.join(".staging");
-    let journalPath = stagingRoot.join(format!("{id}.journal.json"));
-    if fs::symlink_metadata(&journalPath).is_ok_and(|m| m.is_file()) {
-        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
-    }
-}
-
-fn recoverKind(dataRoot: &Path, folder: &str) {
-    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
-    let baseDir = dataRoot.join(folder);
-    let stagingRoot = baseDir.join(".staging");
-    if isSymlinkPath(&baseDir) || isSymlinkPath(&stagingRoot) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(&stagingRoot) else {
-        return;
-    };
-    let mut journals = Vec::new();
-    let mut otherDirs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".journal.json")
-            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
-        {
-            journals.push(path);
-        } else {
-            otherDirs.push(path);
-        }
-    }
-    for journalPath in journals {
-        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
-    }
-    for orphan in otherDirs {
-        let Ok(meta) = fs::symlink_metadata(&orphan) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            let _ = fs::remove_file(&orphan);
-        } else {
-            let _ = fs::remove_dir_all(&orphan);
-        }
-    }
 }
 
 fn readInstalledToolVersion(dataRoot: &Path, name: &str) -> Option<(String, String)> {
@@ -1255,13 +783,13 @@ fn readInstalledToolVersion(dataRoot: &Path, name: &str) -> Option<(String, Stri
 
 /// 安装或升级一个 v2 工具插件（原子替换 + 版本回退拒绝 + 中断可恢复 + 主人授权记录）。
 pub async fn installToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     request: InstallToolRequest,
     cancel: &CancellationToken,
 ) -> Result<InstallToolOutcome, InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if cancel.is_cancelled() {
         return Err(InstallerError::conflict("安装已取消"));
     }
@@ -1271,12 +799,15 @@ pub async fn installToolV2(
             "工具名称必须为不超过 96 字符的小驼峰且不能使用保留字",
         ));
     }
-    if request.guardBuiltin && isBuiltinTool(dataRoot, productBundle, builtinDir, &name) {
+    if request.guardBuiltin && installation.isReservedTool(&name) {
         return Err(InstallerError::forbidden(format!(
             "禁止改动或覆盖系统内置工具插件“{name}”；如需定制，请使用新的小驼峰名称创建独立插件"
         )));
     }
-    if isReservedHostToolName(&name) {
+    // 本入口只安装外部源码。内置插件按 ID 恢复，不能通过 force 替换其源文件。
+    if reservedNames(BuiltinKind::Tool).iter().any(|id| id.eq_ignore_ascii_case(&name))
+        || isReservedHostToolName(&name)
+    {
         return Err(InstallerError::bad(format!(
             "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
         )));
@@ -1314,22 +845,20 @@ pub async fn installToolV2(
     )
     .await?;
 
-    if !isBuiltinTool(dataRoot, productBundle, builtinDir, &name) {
-        grant::validateUserCapabilities(&dry.manifest.capabilities)
-            .map_err(InstallerError::forbidden)?;
-        grant::validateUserCapabilities(&request.approvedCapabilities)
-            .map_err(InstallerError::forbidden)?;
-        if !grant::isEmptyCapabilities(&dry.manifest.capabilities) {
-            let effective = grant::intersectCapabilities(
-                &dry.manifest.capabilities,
-                &request.approvedCapabilities,
-            );
-            if !request.ownerApproval.isConfirmed() || !request.ownerApproval.permits(&effective) {
-                let labels = grant::summarizeCapabilities(&dry.manifest.capabilities).join("、");
-                return Err(InstallerError::forbidden(format!(
-                    "插件“{name}”申请了宿主能力（{labels}），必须经主人逐次确认后才能安装；请通过对话内插件构建器授权确认"
-                )));
-            }
+    grant::validateUserCapabilities(&dry.manifest.capabilities)
+        .map_err(InstallerError::forbidden)?;
+    grant::validateUserCapabilities(&request.approvedCapabilities)
+        .map_err(InstallerError::forbidden)?;
+    if !grant::isEmptyCapabilities(&dry.manifest.capabilities) {
+        let effective = grant::intersectCapabilities(
+            &dry.manifest.capabilities,
+            &request.approvedCapabilities,
+        );
+        if !request.ownerApproval.isConfirmed() || !request.ownerApproval.permits(&effective) {
+            let labels = grant::summarizeCapabilities(&dry.manifest.capabilities).join("、");
+            return Err(InstallerError::forbidden(format!(
+                "插件“{name}”申请了宿主能力（{labels}），必须经主人逐次确认后才能安装；请通过对话内插件构建器授权确认"
+            )));
         }
     }
 
@@ -1422,24 +951,15 @@ pub async fn installToolV2(
 
     let hadPrevious = targetPkgDir.exists() || publishedPath.exists();
     let previousGrant = grant::readGrantRaw(dataRoot, &name);
-    let journal = UpgradeJournal {
-        id: name.clone(),
-        kind: "tool".to_owned(),
-        phase: "replacing".to_owned(),
-        stagingDir: format!(".staging/{runId}/pkg"),
-        backupDir: format!(".staging/{runId}/backup"),
-        targetDir: format!("packages/{name}"),
+    let journal = UpgradeJournal::tool(
+        &name,
+        &runId,
         hadPrevious,
-        previousSha256: existing.as_ref().map(|(_, sha)| sha.clone()),
-        newSha256: newSha256.clone(),
-        previousGrant: previousGrant.clone(),
-    };
-    let journalBytes = serde_json::to_vec_pretty(&journal)
-        .map_err(|e| InstallerError::gateway(500, format!("无法序列化事务日志：{e}")))?;
-    if let Err(err) = writeAtomicFile(&journalPath, &journalBytes) {
-        let _ = fs::remove_dir_all(&runDir);
-        return Err(InstallerError::gateway(500, format!("写入事务日志失败：{err}")));
-    }
+        existing.as_ref().map(|(_, sha)| sha.clone()),
+        &newSha256,
+        previousGrant.clone(),
+    );
+    journal.write(&journalPath, &runDir)?;
 
     // 备份旧包：优先原子 rename 既有 packages/<name>，若仅有旧单文件则先备份旧单文件；失败直接中止安装。
     if targetPkgDir.exists() {
@@ -1534,13 +1054,7 @@ pub async fn installToolV2(
     let _ = fs::remove_file(dataRoot.join("tools").join(format!("{name}.removed")));
 
     // 提交事务并清理暂存/旧版本备份。
-    let mut committed = journal;
-    committed.phase = "committed".to_owned();
-    if let Ok(bytes) = serde_json::to_vec_pretty(&committed) {
-        let _ = writeAtomicFile(&journalPath, &bytes);
-    }
-    let _ = fs::remove_file(&journalPath);
-    let _ = fs::remove_dir_all(&runDir);
+    journal.commit(&journalPath, &runDir);
 
     Ok(InstallToolOutcome {
         name,
@@ -1555,10 +1069,7 @@ pub async fn installToolV2(
 /// 离线安装 v2 工具包：支持 `.tool.js` 原始字节或包含单个 `<name>.tool.js` 的 `.zip` 离线包，不联网。
 #[allow(clippy::too_many_arguments)]
 pub async fn installOfflineToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     fileName: &str,
     bytes: &[u8],
     force: bool,
@@ -1604,10 +1115,7 @@ pub async fn installOfflineToolV2(
     };
 
     installToolV2(
-        dataRoot,
-        productBundle,
-        builtinDir,
-        runtime,
+        installation,
         InstallToolRequest {
             name,
             source,
@@ -1626,10 +1134,7 @@ pub async fn installOfflineToolV2(
 /// 远端安装 v2 工具包：沿用公网 URL 校验、禁私网、限 20 MB、30 秒超时与最多 5 次重定向规则。
 #[allow(clippy::too_many_arguments)]
 pub async fn installRemoteToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     url: &str,
     fileName: Option<&str>,
     force: bool,
@@ -1659,10 +1164,7 @@ pub async fn installRemoteToolV2(
     }
     let bytes = downloadRemote(&parsed, maxArtifactBytes, "工具", cancel).await?;
     installOfflineToolV2(
-        dataRoot,
-        productBundle,
-        builtinDir,
-        runtime,
+        installation,
         &resolvedName,
         &bytes,
         force,
@@ -1677,10 +1179,7 @@ pub async fn installRemoteToolV2(
 
 /// 卸载工具插件（统一清理 `toolsV2` 与 `tools` 两侧产物、停用标记、授权记录与 `toolConfigs`）。
 pub async fn uninstallToolV2(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<(), InstallerError> {
@@ -1688,31 +1187,34 @@ pub async fn uninstallToolV2(
         return Err(InstallerError::bad("工具名称无效"));
     }
     let _toolLock = lockTool(name).await;
-    uninstallToolV2Locked(dataRoot, productBundle, builtinDir, runtime, name, guardBuiltin).await
+    uninstallToolV2Locked(installation, name, guardBuiltin).await
 }
 
 /// 供已持有 `lockTool(name)` 的路由处理器调用，保证磁盘卸载与后台实例撤销处于同一串行区间。
 pub(crate) async fn uninstallToolV2Locked(
-    dataRoot: &Path,
-    productBundle: Option<&Path>,
-    builtinDir: Option<&Path>,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<(), InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
-    let nativeBuiltin = crate::builtinTools::BuiltinToolRegistry::contains(name);
-    let builtin = nativeBuiltin || isBuiltinTool(dataRoot, productBundle, builtinDir, name);
-    if guardBuiltin && builtin {
+    let nativeBuiltin = installation.builtins.contains(name);
+    let builtin = nativeBuiltin
+        || installation
+            .distributedToolNames()
+            .contains(&name.to_ascii_lowercase());
+    if guardBuiltin
+        && (builtin || reservedNames(BuiltinKind::Tool).iter().any(|id| id.eq_ignore_ascii_case(name)))
+    {
         return Err(InstallerError::forbidden(format!(
             "禁止卸载系统内置工具插件“{name}”"
         )));
     }
-    if nativeBuiltin
-        && crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)?
-    {
+    if nativeBuiltin && isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
         return Err(InstallerError::gateway(404, "工具不存在"));
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
@@ -1791,8 +1293,7 @@ pub(crate) async fn uninstallToolV2Locked(
 
 /// 启用或停用工具插件；启用时经 `PluginRuntime` 校验配置并启动实例，停用时立即撤销活跃实例。
 pub async fn setToolEnabled(
-    dataRoot: &Path,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     enabled: bool,
     guardCore: bool,
@@ -1801,17 +1302,19 @@ pub async fn setToolEnabled(
         return Err(InstallerError::bad("工具名称无效"));
     }
     let _toolLock = lockTool(name).await;
-    setToolEnabledLocked(dataRoot, runtime, name, enabled, guardCore).await
+    setToolEnabledLocked(installation, name, enabled, guardCore).await
 }
 
 /// 供已持有 `lockTool(name)` 的路由处理器调用，保证启停与后台实例同步处于同一串行区间。
 pub(crate) async fn setToolEnabledLocked(
-    dataRoot: &Path,
-    runtime: Option<&Arc<PluginRuntime>>,
+    installation: ToolInstallation<'_>,
     name: &str,
     enabled: bool,
     guardCore: bool,
 ) -> Result<(), InstallerError> {
+    let ToolInstallation {
+        dataRoot, runtime, ..
+    } = installation;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
@@ -1827,8 +1330,8 @@ pub(crate) async fn setToolEnabledLocked(
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
     let legacyDir = dataRoot.join("tools");
-    if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) {
-        if crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
+    if let Some(plugin) = installation.builtins.get(name) {
+        if isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
             return Err(InstallerError::gateway(404, "工具未安装"));
         }
         let disabledV2 = toolsV2Dir.join(format!("{name}.disabled"));
@@ -1861,10 +1364,7 @@ pub(crate) async fn setToolEnabledLocked(
                         message: msg,
                     })?;
             } else {
-                let merged = crate::builtinTools::mergeRuleDefaults(
-                    &plugin.configRules(),
-                    Some(&Value::Object(saved)),
-                );
+                let merged = mergeRuleDefaults(&plugin.configRules(), Some(&Value::Object(saved)));
                 plugin
                     .validateConfig(merged)
                     .map_err(InstallerError::bad)?;
@@ -1962,14 +1462,15 @@ pub(crate) async fn setToolEnabledLocked(
 
 /// 供设置页恢复已卸载的原生内置工具（清除 `.removed` 与 `.disabled` 标记并返回安装结果）。
 pub async fn reinstallBuiltinTool(
-    dataRoot: &Path,
+    installation: ToolInstallation<'_>,
     name: &str,
     guardBuiltin: bool,
 ) -> Result<InstallToolOutcome, InstallerError> {
+    let dataRoot = installation.dataRoot;
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
-    let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) else {
+    let Some(plugin) = installation.builtins.get(name) else {
         return Err(InstallerError::gateway(404, "未找到该内置工具"));
     };
     if guardBuiltin {
@@ -1999,7 +1500,7 @@ pub async fn reinstallBuiltinTool(
             }
         }
     }
-    let defaults = crate::builtinTools::mergeRuleDefaults(&plugin.configRules(), None);
+    let defaults = mergeRuleDefaults(&plugin.configRules(), None);
     let validated = plugin.validateConfig(defaults).unwrap_or_default();
     let exportedTools = plugin
         .describeTools(&validated)
@@ -2023,7 +1524,7 @@ pub async fn reinstallBuiltinTool(
 /// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项；
 /// 同时尊重 `<data>/tools/<name>.removed` 历史卸载标记，对首次安装的 `fishPet` 写入 `.disabled`，
 /// 并清理已退役的内置包（`qqOnebot`）。
-pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
+pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>, builtins: BuiltinCatalog) {
     let Some(sourceDir) = builtinDir else {
         return;
     };
@@ -2083,7 +1584,7 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         let Some(name) = fileName.strip_suffix(".tool.js") else {
             continue;
         };
-        if !validToolId(name) || crate::builtinTools::BuiltinToolRegistry::contains(name) {
+        if !validToolId(name) || builtins.contains(name) {
             continue;
         }
         if targetCanonical.join(format!("{name}.removed")).exists()
@@ -2153,81 +1654,6 @@ struct BundledUmdEntry {
     hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
-}
-
-fn wyhashMum(a: u64, b: u64) -> u64 {
-    let prod = u128::from(a).wrapping_mul(u128::from(b));
-    (prod as u64) ^ ((prod >> 64) as u64)
-}
-
-/// 兼容旧 Bun 版 `Bun.hash(source).toString(16)`（wyhash final4，seed=0）。
-fn wyhash64(data: &[u8]) -> u64 {
-    const s0: u64 = 0xa076_1d64_78bd_642f;
-    const s1: u64 = 0xe703_7ed1_a0b4_28db;
-    const s2: u64 = 0x8ebc_6af0_9c88_c6e3;
-    const s3: u64 = 0x5899_65cc_7537_4cc3;
-    let r8 = |offset: usize| -> u64 {
-        u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
-    };
-    let r4 = |offset: usize| -> u64 {
-        u64::from(u32::from_le_bytes(
-            data[offset..offset + 4].try_into().unwrap(),
-        ))
-    };
-    let mut seed = wyhashMum(s0, s1);
-    let len = data.len();
-    let (a, b) = if len <= 16 {
-        if len >= 4 {
-            let a = (r4(0) << 32) | r4((len >> 3) << 2);
-            let b = (r4(len - 4) << 32) | r4(len - 4 - ((len >> 3) << 2));
-            (a, b)
-        } else if len > 0 {
-            let a = (u64::from(data[0]) << 16)
-                | (u64::from(data[len >> 1]) << 8)
-                | u64::from(data[len - 1]);
-            (a, 0)
-        } else {
-            (0, 0)
-        }
-    } else {
-        let mut i = len;
-        let mut p = 0usize;
-        if i > 48 {
-            let mut see1 = seed;
-            let mut see2 = seed;
-            while i > 48 {
-                seed = wyhashMum(r8(p) ^ s1, r8(p + 8) ^ seed);
-                see1 = wyhashMum(r8(p + 16) ^ s2, r8(p + 24) ^ see1);
-                see2 = wyhashMum(r8(p + 32) ^ s3, r8(p + 40) ^ see2);
-                p += 48;
-                i -= 48;
-            }
-            seed ^= see1 ^ see2;
-        }
-        while i > 16 {
-            seed = wyhashMum(r8(p) ^ s1, r8(p + 8) ^ seed);
-            p += 16;
-            i -= 16;
-        }
-        (r8(p + i - 16), r8(p + i - 8))
-    };
-    let prod = u128::from(a ^ s1).wrapping_mul(u128::from(b ^ seed));
-    let lo = prod as u64;
-    let hi = (prod >> 64) as u64;
-    wyhashMum(lo ^ s0 ^ (len as u64), hi ^ s1)
-}
-
-pub(crate) fn matchesBundledHash(recorded: &str, bytes: &[u8], sha256: &str) -> bool {
-    if recorded == sha256 {
-        return true;
-    }
-    if (1..=16).contains(&recorded.len())
-        && recorded.bytes().all(|b| b.is_ascii_hexdigit())
-        && let Ok(expected) = u64::from_str_radix(recorded, 16)
-    {
-        return wyhash64(bytes) == expected;
-    }
-    false
 }
 
 /// 启动同步随包单文件 UMD 插件（节点 / 扩展），对齐旧 `initializeBundled.ts`：
@@ -2370,8 +1796,8 @@ pub fn syncBundledNodes(targetDir: &Path, sourceDir: Option<&Path>, revision: Op
         targetDir,
         sourceDir,
         revision,
-        crate::routes::plugins::manifest::validCamelName,
-        crate::routes::plugins::manifest::parseNodeVersion,
+        metadata::validCamelName,
+        metadata::parseNodeVersion,
     );
 }
 
@@ -2381,8 +1807,8 @@ pub fn syncBundledExt(targetDir: &Path, sourceDir: Option<&Path>, revision: Opti
         targetDir,
         sourceDir,
         revision,
-        crate::routes::plugins::manifest::validExtName,
-        crate::routes::plugins::manifest::parseExtVersion,
+        metadata::validExtName,
+        metadata::parseExtVersion,
     );
 }
 
@@ -2480,433 +1906,6 @@ pub fn syncBundledDirectories(targetDir: &Path, sourceDir: Option<&Path>) {
         .write(true)
         .create_new(true)
         .open(markerPath);
-}
-
-// ---------------------------------------------------------------------------
-// 安全 ZIP / TAR 打包与解包原语
-// ---------------------------------------------------------------------------
-
-fn safeArchiveSegment(part: &str) -> bool {
-    if part.is_empty()
-        || part == "."
-        || part == ".."
-        || part.ends_with(['.', ' '])
-        || part.chars().any(|c| c < ' ' || "\\/<>:\"|?*".contains(c))
-    {
-        return false;
-    }
-    let base = part
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_lowercase();
-    !reservedPluginNames.contains(&base.as_str())
-}
-
-fn normalizeArchivePath(raw: &str, isDir: bool) -> Result<String, InstallerError> {
-    let mut path = raw;
-    while let Some(rest) = path.strip_prefix("./") {
-        path = rest.trim_start_matches('/');
-    }
-    if isDir {
-        path = path.strip_suffix('/').unwrap_or(path);
-    }
-    if path.is_empty() && isDir {
-        return Ok(String::new());
-    }
-    if path.is_empty()
-        || path.encode_utf16().count() > 1024
-        || !path.split('/').all(safeArchiveSegment)
-    {
-        return Err(InstallerError::bad("归档包包含不安全的文件路径"));
-    }
-    Ok(path.to_owned())
-}
-
-#[derive(Default)]
-struct ArchivePathGuard {
-    entries: HashSet<String>,
-    nodes: HashMap<String, (String, bool)>,
-}
-
-impl ArchivePathGuard {
-    fn add(&mut self, original: &str, isDir: bool) -> Result<String, InstallerError> {
-        let path = normalizeArchivePath(original, isDir)?;
-        if !self.entries.insert(path.to_ascii_lowercase()) {
-            return Err(InstallerError::bad("归档包包含重名文件或目录"));
-        }
-        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-        for index in 1..=parts.len() {
-            let nested = parts[..index].join("/");
-            let dirFlag = index < parts.len() || isDir;
-            let node = self
-                .nodes
-                .entry(nested.to_ascii_lowercase())
-                .or_insert_with(|| (nested.clone(), dirFlag));
-            if node.0 != nested || node.1 != dirFlag {
-                return Err(InstallerError::bad("归档包包含冲突的文件或目录路径"));
-            }
-        }
-        Ok(path)
-    }
-}
-
-fn readLe16(data: &[u8], offset: usize) -> Result<u16, InstallerError> {
-    let slice = data
-        .get(offset..offset + 2)
-        .ok_or_else(|| InstallerError::bad("ZIP 归档格式无效"))?;
-    Ok(u16::from_le_bytes([slice[0], slice[1]]))
-}
-
-fn readLe32(data: &[u8], offset: usize) -> Result<u32, InstallerError> {
-    let slice = data
-        .get(offset..offset + 4)
-        .ok_or_else(|| InstallerError::bad("ZIP 归档格式无效"))?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-/// 限量安全解包普通 ZIP（拒绝 ZIP64、加密、符号链接、重叠条目、路径穿越与大小写冲突）。
-pub(crate) fn unpackZip(
-    data: &[u8],
-    byteLimit: usize,
-    entryLimit: usize,
-) -> Result<BTreeMap<String, Vec<u8>>, InstallerError> {
-    let last = data
-        .len()
-        .checked_sub(22)
-        .ok_or_else(|| InstallerError::bad("ZIP 归档结尾无效"))?;
-    let end = (data.len().saturating_sub(65557)..=last)
-        .rev()
-        .find(|&pos| {
-            readLe32(data, pos).is_ok_and(|sig| sig == 0x0605_4b50)
-                && readLe16(data, pos + 20)
-                    .is_ok_and(|comment| pos + 22 + usize::from(comment) == data.len())
-        })
-        .ok_or_else(|| InstallerError::bad("ZIP 归档结尾无效"))?;
-    let count = readLe16(data, end + 10)?;
-    let start = readLe32(data, end + 16)? as usize;
-    if readLe16(data, end + 4)? != 0
-        || readLe16(data, end + 6)? != 0
-        || readLe16(data, end + 8)? != count
-        || count == 0xffff
-        || start.checked_add(readLe32(data, end + 12)? as usize) != Some(end)
-    {
-        return Err(InstallerError::bad("请使用未分卷的普通 ZIP 包，不支持 ZIP64"));
-    }
-    let count = usize::from(count);
-    if count > entryLimit {
-        return Err(InstallerError::bad(format!(
-            "归档包最多包含 {entryLimit} 个文件和目录"
-        )));
-    }
-    struct ZipItem {
-        path: String,
-        directory: bool,
-        size: usize,
-        checksum: u32,
-        deflated: bool,
-        start: usize,
-        end: usize,
-        header: usize,
-    }
-    let mut guard = ArchivePathGuard::default();
-    let mut items = Vec::with_capacity(count);
-    let mut total = 0usize;
-    let mut offset = start;
-    for _ in 0..count {
-        if offset + 46 > end || readLe32(data, offset)? != 0x0201_4b50 {
-            return Err(InstallerError::bad("ZIP 目录无效"));
-        }
-        let flags = readLe16(data, offset + 8)?;
-        let method = readLe16(data, offset + 10)?;
-        let checksum = readLe32(data, offset + 16)?;
-        let compressed = readLe32(data, offset + 20)?;
-        let size = readLe32(data, offset + 24)?;
-        let nameLen = usize::from(readLe16(data, offset + 28)?);
-        let extraLen = usize::from(readLe16(data, offset + 30)?);
-        let commentLen = usize::from(readLe16(data, offset + 32)?);
-        let next = offset + 46 + nameLen + extraLen + commentLen;
-        let header = readLe32(data, offset + 42)? as usize;
-        if next > end || header.saturating_add(30) > start || readLe16(data, offset + 34)? != 0 {
-            return Err(InstallerError::bad("ZIP 文件头无效"));
-        }
-        if flags & !0x080e != 0 || !matches!(method, 0 | 8) {
-            return Err(InstallerError::bad(
-                "ZIP 包不能加密，仅支持存储或 Deflate 压缩",
-            ));
-        }
-        let nameSlice = data
-            .get(offset + 46..offset + 46 + nameLen)
-            .ok_or_else(|| InstallerError::bad("ZIP 文件名越界"))?;
-        let original = std::str::from_utf8(nameSlice)
-            .map_err(|_| InstallerError::bad("ZIP 文件名不是有效的 UTF-8"))?
-            .trim_start_matches('\u{feff}');
-        let attrs = readLe32(data, offset + 38)?;
-        let kind = (attrs >> 16) & 0xf000;
-        let directory = original.ends_with('/') || (attrs & 0x10 != 0) || kind == 0x4000;
-        if !matches!(kind, 0 | 0x4000 | 0x8000) {
-            return Err(InstallerError::bad("ZIP 包不能包含链接、设备或其他特殊文件"));
-        }
-        let path = guard.add(original, directory)?;
-        total = total.saturating_add(size as usize);
-        if size == u32::MAX || compressed == u32::MAX || total > byteLimit {
-            return Err(InstallerError::tooLarge(format!(
-                "ZIP 包解压后不能超过 {} MB",
-                byteLimit / 1024 / 1024
-            )));
-        }
-        if (directory && size != 0) || (method == 0 && compressed != size) {
-            return Err(InstallerError::bad("ZIP 文件大小无效"));
-        }
-        if readLe32(data, header)? != 0x0403_4b50
-            || readLe16(data, header + 6)? != flags
-            || readLe16(data, header + 8)? != method
-            || usize::from(readLe16(data, header + 26)?) != nameLen
-        {
-            return Err(InstallerError::bad("ZIP 条目头不一致"));
-        }
-        let contentStart = header + 30 + nameLen + usize::from(readLe16(data, header + 28)?);
-        let contentEnd = contentStart.saturating_add(compressed as usize);
-        if contentEnd > start
-            || data.get(header + 30..header + 30 + nameLen) != Some(nameSlice)
-        {
-            return Err(InstallerError::bad("ZIP 条目数据越界或文件名不一致"));
-        }
-        if flags & 8 == 0
-            && (readLe32(data, header + 14)? != checksum
-                || readLe32(data, header + 18)? != compressed
-                || readLe32(data, header + 22)? != size)
-        {
-            return Err(InstallerError::bad("ZIP 条目大小或校验值不一致"));
-        }
-        items.push(ZipItem {
-            path,
-            directory,
-            size: size as usize,
-            checksum,
-            deflated: method == 8,
-            start: contentStart,
-            end: contentEnd,
-            header,
-        });
-        offset = next;
-    }
-    if offset != end {
-        return Err(InstallerError::bad("ZIP 目录长度不一致"));
-    }
-    items.sort_by_key(|item| item.header);
-    let mut result = BTreeMap::new();
-    let mut prevEnd = 0usize;
-    for item in items {
-        if item.header < prevEnd {
-            return Err(InstallerError::bad("ZIP 包包含重叠条目"));
-        }
-        prevEnd = item.end;
-        let raw = data
-            .get(item.start..item.end)
-            .ok_or_else(|| InstallerError::bad("ZIP 条目截断"))?;
-        let content = if item.deflated {
-            let limit = item.size.max(1);
-            let mut out = Vec::new();
-            DeflateDecoder::new(raw)
-                .take(limit as u64 + 1)
-                .read_to_end(&mut out)
-                .ok()
-                .filter(|_| out.len() <= limit)
-                .ok_or_else(|| InstallerError::bad("ZIP 包损坏或实际解压大小超过声明值"))?;
-            out
-        } else {
-            raw.to_vec()
-        };
-        if content.len() != item.size || crc32fast::hash(&content) != item.checksum {
-            return Err(InstallerError::bad("ZIP 文件大小或 CRC-32 校验失败"));
-        }
-        let base = item.path.rsplit('/').next().unwrap_or_default();
-        if !item.directory && !item.path.starts_with("__MACOSX/") && base != ".DS_Store" {
-            result.insert(item.path, content);
-        }
-    }
-    Ok(result)
-}
-
-/// 生成标准普通 Deflate ZIP（非 ZIP64，UTF-8 文件名标记 0x0800）。
-pub(crate) fn packZip(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, InstallerError> {
-    if entries.len() > maxArchiveEntries {
-        return Err(InstallerError::bad("ZIP 条目过多"));
-    }
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (path, content) in entries {
-        let nameBytes = path.as_bytes();
-        let nameLen = u16::try_from(nameBytes.len())
-            .map_err(|_| InstallerError::bad("ZIP 文件名过长"))?;
-        let rawSize = u32::try_from(content.len())
-            .map_err(|_| InstallerError::tooLarge("ZIP 条目过大"))?;
-        let crc = crc32fast::hash(content);
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::new(6));
-        encoder
-            .write_all(content)
-            .map_err(|e| InstallerError::gateway(500, format!("ZIP 压缩失败：{e}")))?;
-        let compressed = encoder
-            .finish()
-            .map_err(|e| InstallerError::gateway(500, format!("ZIP 压缩失败：{e}")))?;
-        let compSize = u32::try_from(compressed.len())
-            .map_err(|_| InstallerError::tooLarge("ZIP 压缩数据过大"))?;
-        let localOffset = u32::try_from(out.len())
-            .map_err(|_| InstallerError::tooLarge("ZIP 总大小超出普通 ZIP 上限"))?;
-        let flags: u16 = 0x0800; // UTF-8
-        let method: u16 = 8; // Deflate
-
-        // Local file header
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&flags.to_le_bytes());
-        out.extend_from_slice(&method.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&compSize.to_le_bytes());
-        out.extend_from_slice(&rawSize.to_le_bytes());
-        out.extend_from_slice(&nameLen.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(nameBytes);
-        out.extend_from_slice(&compressed);
-
-        // Central directory header
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&((3u16 << 8) | 20u16).to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&flags.to_le_bytes());
-        central.extend_from_slice(&method.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&compSize.to_le_bytes());
-        central.extend_from_slice(&rawSize.to_le_bytes());
-        central.extend_from_slice(&nameLen.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        let externalAttrs: u32 = (0o100_644u32) << 16;
-        central.extend_from_slice(&externalAttrs.to_le_bytes());
-        central.extend_from_slice(&localOffset.to_le_bytes());
-        central.extend_from_slice(nameBytes);
-    }
-    let cdOffset = u32::try_from(out.len())
-        .map_err(|_| InstallerError::tooLarge("ZIP 总大小超出上限"))?;
-    let cdSize = u32::try_from(central.len())
-        .map_err(|_| InstallerError::tooLarge("ZIP 目录超出上限"))?;
-    let count = u16::try_from(entries.len())
-        .map_err(|_| InstallerError::bad("ZIP 条目过多"))?;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&cdSize.to_le_bytes());
-    out.extend_from_slice(&cdOffset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
-}
-
-/// 限量安全解包普通 USTAR `.tar` / `.tar.gz` / `.tgz`（拒绝链接、设备与 PAX/GNU 扩展）。
-pub(crate) fn unpackTarArchive(
-    bytes: &[u8],
-    byteLimit: usize,
-    entryLimit: usize,
-) -> Result<BTreeMap<String, Vec<u8>>, InstallerError> {
-    let owned: Vec<u8>;
-    let tar: &[u8] = if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let mut out = Vec::new();
-        GzDecoder::new(bytes)
-            .take(byteLimit as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|_| InstallerError::bad("技能压缩包损坏"))?;
-        if out.len() > byteLimit {
-            return Err(InstallerError::tooLarge("技能包解压后不能超过 20 MB"));
-        }
-        owned = out;
-        &owned
-    } else {
-        bytes
-    };
-    if tar.len() > byteLimit || !tar.len().is_multiple_of(512) {
-        return Err(InstallerError::bad("技能压缩包无效或解压后超过 20 MB"));
-    }
-    let field = |header: &[u8], start: usize, len: usize| -> Result<String, InstallerError> {
-        let slice = &header[start..start + len];
-        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        let text = std::str::from_utf8(&slice[..end])
-            .map_err(|_| InstallerError::bad("技能包文件名不是有效的 UTF-8"))?;
-        Ok(text.to_owned())
-    };
-    let mut guard = ArchivePathGuard::default();
-    let mut result = BTreeMap::new();
-    let mut offset = 0usize;
-    let mut count = 0usize;
-    while offset < tar.len() {
-        let header = &tar[offset..offset + 512];
-        if header.iter().all(|&b| b == 0) {
-            if tar[offset..].iter().any(|&b| b != 0) {
-                return Err(InstallerError::bad("技能包结尾包含额外数据"));
-            }
-            break;
-        }
-        count += 1;
-        if count > entryLimit {
-            return Err(InstallerError::bad(format!(
-                "技能包最多包含 {entryLimit} 个文件和目录"
-            )));
-        }
-        let checksumStr = field(header, 148, 8)?;
-        let checksumTrim = checksumStr.trim();
-        let expected = u32::from_str_radix(checksumTrim, 8)
-            .map_err(|_| InstallerError::bad("技能包文件头无效"))?;
-        let sum: u32 = header
-            .iter()
-            .enumerate()
-            .map(|(i, &b)| if (148..156).contains(&i) { 32u32 } else { u32::from(b) })
-            .sum();
-        if expected != sum {
-            return Err(InstallerError::bad("技能包文件头校验失败"));
-        }
-        let sizeStr = field(header, 124, 12)?;
-        let size = usize::from_str_radix(sizeStr.trim(), 8)
-            .map_err(|_| InstallerError::bad("技能包文件大小无效"))?;
-        let typeflag = header[156];
-        let isDir = typeflag == b'5';
-        if !matches!(typeflag, 0 | b'0' | b'5') {
-            return Err(InstallerError::bad(
-                "技能包不能包含链接、设备或 PAX/GNU 扩展条目，请使用普通 tar 格式",
-            ));
-        }
-        let padded = size.div_ceil(512) * 512;
-        if (isDir && size != 0) || offset + 512 + padded > tar.len() {
-            return Err(InstallerError::bad("技能包文件大小无效"));
-        }
-        let magic = field(header, 257, 6)?;
-        let prefix = if magic == "ustar" {
-            field(header, 345, 155)?
-        } else {
-            String::new()
-        };
-        let name = field(header, 0, 100)?;
-        let original = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let path = guard.add(&original, isDir)?;
-        if !isDir {
-            let content = tar[offset + 512..offset + 512 + size].to_vec();
-            result.insert(path, content);
-        }
-        offset += 512 + padded;
-    }
-    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -3129,24 +2128,8 @@ pub fn installGlobalSkill(
         }
     }
 
-    let journal = UpgradeJournal {
-        id: name.to_owned(),
-        kind: "skill".to_owned(),
-        phase: "replacing".to_owned(),
-        stagingDir: format!(".staging/{runId}/new"),
-        backupDir: format!(".staging/{runId}/backup"),
-        targetDir: name.to_owned(),
-        hadPrevious: existingEntry.is_some(),
-        previousSha256: None,
-        newSha256: sha256Hex(bytes),
-        previousGrant: None,
-    };
-    let journalBytes = serde_json::to_vec_pretty(&journal)
-        .map_err(|e| InstallerError::gateway(500, format!("无法序列化事务日志：{e}")))?;
-    if let Err(err) = writeAtomicFile(&journalPath, &journalBytes) {
-        let _ = fs::remove_dir_all(&runDir);
-        return Err(InstallerError::gateway(500, format!("写入事务日志失败：{err}")));
-    }
+    let journal = UpgradeJournal::skill(name, &runId, existingEntry.is_some(), sha256Hex(bytes));
+    journal.write(&journalPath, &runDir)?;
 
     if existingEntry.is_some()
         && let Err(err) = fs::rename(&targetDir, &backupDir)
@@ -3177,13 +2160,7 @@ pub fn installGlobalSkill(
         });
     }
 
-    let mut committed = journal;
-    committed.phase = "committed".to_owned();
-    if let Ok(bytes) = serde_json::to_vec_pretty(&committed) {
-        let _ = writeAtomicFile(&journalPath, &bytes);
-    }
-    let _ = fs::remove_file(&journalPath);
-    let _ = fs::remove_dir_all(&runDir);
+    journal.commit(&journalPath, &runDir);
 
     Ok(InstallSkillOutcome {
         name: name.to_owned(),

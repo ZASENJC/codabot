@@ -47,6 +47,26 @@ pub struct BotScheduler {
 }
 
 impl BotScheduler {
+    /// 与常规定时执行共用同一宿主和入口。后台协调器不持有调度器，也不创建第二个时钟。
+    #[cfg(feature = "bot")]
+    pub fn routineResumer(
+        host: &Arc<DesktopHost>,
+        account: Option<Arc<DesktopAccountAuthority>>,
+    ) -> crate::plugins::background::RoutineResumer {
+        let host = Arc::downgrade(host);
+        Box::new(move |pending, note| {
+            let host = host.upgrade();
+            let account = account.clone();
+            Box::pin(async move {
+                let host = host.ok_or_else(TurnError::stopping)?;
+                let dispatch = host.dispatch().ok_or_else(TurnError::stopping)?;
+                continueRoutine(&host, &dispatch, account.as_deref(), pending, note)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            })
+        })
+    }
+
     /// 在数据目录就绪后启动单一调度时钟。`isLocal` 为 false（连接远程电脑）时跳过本机例行任务执行。
     pub fn start(
         handle: &tokio::runtime::Handle,
@@ -175,7 +195,7 @@ async fn runTick(
         let hostClone = host.clone();
         let childCancel = cancel.child_token();
         *memoryTask = Some(tokio::spawn(async move {
-            crate::memory::tickIfDue(&hostClone, startedAt, childCancel).await;
+            crate::desktop::memory::tickIfDue(&hostClone, startedAt, childCancel).await;
         }));
     }
     if cancel.is_cancelled() {
@@ -462,8 +482,7 @@ async fn deliverGroupTimer(
     checkRelayAccount(account, timer).await?;
     // 旧任务缺少 restricted 记录时按来源判定，与单聊路径一致：非本机创建的任务按受限设备处理。
     let restricted = timer.restricted.unwrap_or(!timer.localClient);
-    host.groupRooms()
-        .getOrOpen(file)
+    host.openGroupRoom(file)
         .and_then(|room| {
             room.deliverTimer(
                 id.to_owned(),
@@ -550,15 +569,21 @@ async fn fireTimer(
 }
 
 /// 权限连接器批准后立即补跑一次这条例行任务，不改变下一次的定时；会话正忙时每 10 秒重试，最多 5 分钟。
-pub(crate) async fn continueRoutine(
+#[cfg(feature = "bot")]
+async fn continueRoutine(
     host: &Arc<DesktopHost>,
     dispatch: &Arc<NativeDispatch>,
     account: Option<&DesktopAccountAuthority>,
-    file: &str,
-    id: &str,
-    pendingId: &str,
+    pending: &crate::permissionConnector::Pending,
     note: &str,
 ) -> Result<String, String> {
+    let crate::permissionConnector::PendingSource::Routine { routineId: id, .. } = &pending.source
+    else {
+        return Err("不是例行任务的请求".into());
+    };
+    let stopped = &dispatch.turns().shutdown.stopped;
+    let file = pending.file.as_str();
+    let id = id.as_str();
     let timer = host
         .botRegistry()
         .read()
@@ -574,10 +599,19 @@ pub(crate) async fn continueRoutine(
         return Err("这条例行任务已停用，没有补跑".into());
     }
     for _ in 0..30 {
-        let resume = GrantResume { pendingId, note };
+        if stopped.is_cancelled() {
+            return Err(TurnError::stopping().message);
+        }
+        let resume = GrantResume {
+            pendingId: &pending.id,
+            note,
+        };
         match runTimerBackground(host, dispatch, account, file, id, &timer, "", Some(resume)).await {
             Ok(()) => return Ok("已补跑这条例行任务，结果见例行任务报告".into()),
-            Err(err) if err.busy => tokio::time::sleep(Duration::from_secs(10)).await,
+            Err(err) if err.busy => tokio::select! {
+                _ = stopped.cancelled() => return Err(TurnError::stopping().message),
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            },
             Err(err) => return Err(err.message),
         }
     }

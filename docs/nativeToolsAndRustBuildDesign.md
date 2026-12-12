@@ -25,7 +25,11 @@
 
 ### 2.2 统一原生内置工具抽象与权限红线
 
-`crates/codaRuntime/src/builtinTools/mod.rs` 定义统一接口 `BuiltinToolPlugin`（`id`、`displayName`、`description`、`version`、`prompt`、`configRules`、`validateConfig`、工具描述符、执行器与可选管理动作）与注册表 `BuiltinToolRegistry`，按当前会话上下文（`TrustedContext`：工作区、租约、`isOwner`、`restricted`、`mobile`、启用状态与配置快照）产出 `Registration` 与 `ApprovedExecutor`，同时供给 Coda 对话与例行任务、Work / Harness / Science 回合与临时会话、对外 `/mcp`。
+[插件宿主](../crates/codaRuntime/src/plugins/builtin.rs) 定义统一接口 `BuiltinToolPlugin`（`id`、`displayName`、`description`、`version`、`prompt`、`configRules`、`validateConfig`、工具描述符、执行器与可选管理动作）。[产品注册表](../crates/codaRuntime/src/builtinTools/mod.rs) 通过 `BuiltinToolRegistry` 提供查询，按当前会话上下文（`TrustedContext`：工作区、租约、`isOwner`、`restricted`、`mobile`、启用状态与配置快照）产出 `Registration` 与 `ApprovedExecutor`，同时供给 Coda 对话与例行任务、Work / Harness / Science 回合与临时会话、对外 `/mcp`。
+
+[启动对账](../crates/codaRuntime/src/plugins/builtinState.rs) 只接收编译期工具 ID 和首次安装禁用标志。安装、迁移和工具管理共用[制品摘要](../crates/codaRuntime/src/plugins/artifact.rs)。兼容旧版随包记录的短哈希仅用于核对历史副本。当前制品修订仍使用 SHA-256。
+
+[表单遍历](../crates/codaRuntime/src/plugins/configRules.rs) 先访问父项和 `children`，再按声明顺序访问 `control` 中的分支。原生默认值按已保存配置覆盖。v2 安装预检还要收集未设置默认值的字段名，供旧配置不兼容时裁剪。v2 已安装实例仍按 `manifest::config` 读取顶层默认值和已存配置。
 
 - 每次调用都先经 `packages/bot` 的 `reviewToolCall()`（`PolicyWorker`）审查并消费一次性 `ApprovedCall`，原生化不跳过审查、意图复核、参数脱敏或工作区边界检查。
 - 原 C1 门禁承担的物理隔离（出站域名白名单与禁私网重定向、受保护目录写守卫与 `WriteQueue` 锁、挂钟超时与 `CancellationToken` 取消传播）在各原生执行器内复用同一套 `codaCore` / `codaRuntime` 原语强制执行，细则见白皮书 §3.2。

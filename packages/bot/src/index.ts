@@ -709,12 +709,21 @@ export const builtinExtPlugins = [
 export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "memoryImport", "workflow"] as const;
 export const builtinTeamPlugins = ["storyboardTeam"] as const;
 
+// 保留名只用于防止同名覆盖。退役工具不再导出，但其配置和历史绑定仍属于原工具。
+export const reservedPluginNames: Readonly<Record<BuiltinPluginKind, readonly string[]>> = {
+  tool: [...Object.keys(builtinToolPlugins), "qqOnebot", "assetOperator"],
+  node: builtinNodePlugins,
+  ext: builtinExtPlugins,
+  skill: builtinSkillPlugins,
+  agent: builtinTeamPlugins,
+};
+
 const staticBuiltinLowerSets: Readonly<Record<BuiltinPluginKind, ReadonlySet<string>>> = {
-  tool: new Set(Object.keys(builtinToolPlugins).map(item => item.toLowerCase())),
-  node: new Set(builtinNodePlugins.map(item => item.toLowerCase())),
-  ext: new Set(builtinExtPlugins.map(item => item.toLowerCase())),
-  skill: new Set(builtinSkillPlugins.map(item => item.toLowerCase())),
-  agent: new Set(builtinTeamPlugins.map(item => item.toLowerCase())),
+  tool: new Set(reservedPluginNames.tool.map(item => item.toLowerCase())),
+  node: new Set(reservedPluginNames.node.map(item => item.toLowerCase())),
+  ext: new Set(reservedPluginNames.ext.map(item => item.toLowerCase())),
+  skill: new Set(reservedPluginNames.skill.map(item => item.toLowerCase())),
+  agent: new Set(reservedPluginNames.agent.map(item => item.toLowerCase())),
 };
 
 export function isStaticBuiltinPlugin(kind: BuiltinPluginKind, name: string): boolean {

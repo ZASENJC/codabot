@@ -1,12 +1,15 @@
 //! 一次产品回合共享一个绑定。宿主提供可信设备来源和经项目契约验证的清单，
 //! 模型权威自己读取权益、供应商或本机桥接，密钥不参与可序列化的模型描述。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod catalog;
 mod embedding;
-#[path = "../desktop/reads/models.rs"]
-mod list;
+mod project;
 mod routes;
+pub(crate) use project::project;
+pub(crate) use catalog::{CatalogError, official};
+pub(crate) use embedding::CustomEmbedder;
 #[cfg(feature = "science")]
-pub(crate) use embedding::{embedTexts, resolveScienceEmbeddingModel};
+pub(crate) use embedding::embedTexts;
 pub(crate) use routes::isEmbedding;
 
 use anyhow::{Context as _, Result, ensure};
@@ -199,7 +202,7 @@ enum Identity {
 struct ResolvedModel {
     identity: Identity,
     description: ModelDescription,
-    usageMeta: crate::routes::usage::UsageModelInfo,
+    usageMeta: crate::usage::UsageModelInfo,
     grant: DesktopModelGrant,
     upstream: String,
     provider: Option<OfflineProviderView>,
@@ -212,7 +215,7 @@ pub struct BoundModel {
     selection: ModelSelection,
     identity: Identity,
     description: ModelDescription,
-    usageMeta: crate::routes::usage::UsageModelInfo,
+    usageMeta: crate::usage::UsageModelInfo,
     transport: DesktopModelTransport,
     revoked: AtomicBool,
 }
@@ -398,10 +401,10 @@ impl ModelTransport for BoundModel {
             // 等待首字或流结束期间可能退出账号、撤销权益或断开桥接。失效结果不能交内核写摘要。
             self.revalidate(&cancel).await?;
             if let (Some(dataDir), Some(usage)) = (&self.authority.usageDataDir, &reply.usage) {
-                crate::routes::usage::recordModelUsage(
+                crate::usage::recordModelUsage(
                     dataDir.clone(),
                     self.usageMeta.clone(),
-                    crate::routes::usage::TokenUsage {
+                    crate::usage::TokenUsage {
                         input: usage.input,
                         output: usage.output,
                         cacheRead: usage.cache_read,

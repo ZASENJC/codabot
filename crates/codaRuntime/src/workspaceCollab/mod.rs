@@ -4,10 +4,10 @@
 //! 供原生内置工具（`builtinTools::workspace`）、`/api/workspace/*` 路由、本机 MCP 与协作空间工具包授权会话共用。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::{
-    driver::{UpdateSink, toolResult},
-    registry::control::PageControl,
-};
+mod inbox;
+pub(crate) use inbox::{WorkspaceApprovalAsk, WorkspaceApprovals};
+
+use crate::pageControl::PageControl;
 use async_trait::async_trait;
 use coda_kernel::embedded::CancellationToken;
 use coda_work::{
@@ -15,7 +15,7 @@ use coda_work::{
     NotionImporter, WorkError, WorkResult, WorkspaceAdapter, WorkspacePageOpener,
 };
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -76,7 +76,7 @@ pub struct WorkspaceHub {
     notion: Arc<NotionImporter>,
     cfCards: Arc<CfCardRegistry>,
     /// 外部来源的主人授权卡收件箱（workWorkspaceToolkitDesign §4），只在 Coda 桌面订阅时可用。
-    approvals: Arc<crate::workspaceToolkit::inbox::WorkspaceApprovals>,
+    approvals: Arc<WorkspaceApprovals>,
 }
 
 impl WorkspaceHub {
@@ -89,7 +89,7 @@ impl WorkspaceHub {
             deployer,
             notion,
             cfCards: Arc::new(CfCardRegistry::default()),
-            approvals: Arc::new(crate::workspaceToolkit::inbox::WorkspaceApprovals::new()),
+            approvals: Arc::new(WorkspaceApprovals::new()),
         })
     }
 
@@ -109,14 +109,15 @@ impl WorkspaceHub {
         &self.cfCards
     }
 
-    pub(crate) fn approvals(&self) -> &Arc<crate::workspaceToolkit::inbox::WorkspaceApprovals> {
+    pub(crate) fn approvals(&self) -> &Arc<WorkspaceApprovals> {
         &self.approvals
     }
 }
 
 pub struct HostCfDeployCardBridge {
     pub cfCards: Arc<CfCardRegistry>,
-    pub update: Option<UpdateSink>,
+    /// 只提交卡片数据。回合工具负责转换为内核的进度回执。
+    pub update: Option<Arc<dyn Fn(Value) + Send + Sync>>,
 }
 
 #[async_trait]
@@ -137,17 +138,11 @@ impl CfDeployCardBridge for HostCfDeployCardBridge {
         };
 
         if let Some(sink) = &self.update {
-            let payload = json!({
+            sink(json!({
                 "cardRequestId": cardRequestId,
                 "accountId": optionalAccountId,
                 "waiting": true,
-            });
-            if let Ok(partial) = toolResult(json!({
-                "content": [{ "type": "text", "text": payload.to_string() }],
-                "details": payload,
-            })) {
-                sink(partial);
-            }
+            }));
         }
 
         tokio::select! {
@@ -175,18 +170,12 @@ impl CfDeployCardBridge for HostCfDeployCardBridge {
         deployer
             .deployWithProgress(adapter, sessionId, params, cancel, move |progress| {
                 if let Some(update) = &sink {
-                    let payload = json!({
+                    update(json!({
                         "deploying": true,
                         "step": progress.step,
                         "totalSteps": progress.totalSteps,
                         "message": progress.message,
-                    });
-                    if let Ok(partial) = toolResult(json!({
-                        "content": [{ "type": "text", "text": payload.to_string() }],
-                        "details": payload,
-                    })) {
-                        update(partial);
-                    }
+                    }));
                 }
             })
             .await

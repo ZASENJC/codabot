@@ -2,6 +2,7 @@
 mod link;
 mod goal;
 mod output;
+mod preparation;
 mod sidecar;
 use super::*;
 use crate::{
@@ -53,76 +54,94 @@ pub(super) type ActiveView = (WorkHistory, Option<String>, Vec<Value>);
 
 #[derive(Clone)]
 pub(super) struct McpCanvasBinding {
-    pub info: Value,
     pub caller: Arc<dyn CanvasCaller>,
     pub pinned: (String, Uuid),
 }
 
-struct DriveOptions<'a> {
+pub(super) struct DriveOptions<'a> {
+    modelId: &'a str,
+    thinking: Option<&'a str>,
+    text: &'a str,
+    child: Option<&'a ChildTurn>,
     entry: Entry,
     request: Option<&'a TurnRequest>,
     maxRequests: NonZeroU16,
     goalRound: Option<crate::goal::GoalRoundMeta>,
     goalHandle: Option<Arc<crate::goal::ActiveGoalRound>>,
     initialGuard: crate::approval::InitialTurnGuard,
-    manageRegistration: bool,
-    skipExtraction: bool,
     contextWindow: Option<u32>,
     maxOutputTokens: Option<u32>,
-    canvas: Option<Value>,
+}
+
+impl<'a> DriveOptions<'a> {
+    pub(super) fn prompt(modelId: &'a str, thinking: Option<&'a str>, text: &'a str) -> Self {
+        Self {
+            modelId,
+            thinking,
+            text,
+            child: None,
+            entry: Entry::Work,
+            request: None,
+            maxRequests: NonZeroU16::new(crate::goal::maxRequestsPerRound).unwrap(),
+            goalRound: None,
+            goalHandle: None,
+            initialGuard: Default::default(),
+            contextWindow: None,
+            maxOutputTokens: None,
+        }
+    }
+
+    fn fromRequest(request: &'a TurnRequest, modelId: &'a str, text: &'a str) -> Self {
+        Self {
+            entry: request.entry,
+            request: Some(request),
+            contextWindow: request.input.contextWindow,
+            maxOutputTokens: request.input.maxOutputTokens,
+            ..Self::prompt(modelId, request.input.thinkingLevel.as_deref(), text)
+        }
+    }
 }
 
 struct DriveOutcome {
-    history: Option<History>,
+    history: History,
     result: Result<()>,
     tainted: bool,
     ownerDenied: bool,
 }
 
 enum HistorySlot<'a> {
-    Owned(Option<Box<History>>),
+    Owned(Box<History>),
     Direct(&'a Execution),
 }
 
 impl HistorySlot<'_> {
     fn withRef<T>(&self, f: impl FnOnce(&History) -> Result<T>) -> Result<T> {
         match self {
-            Self::Owned(history) => f(history.as_deref().context("会话历史不可用")?),
+            Self::Owned(history) => f(history),
             Self::Direct(exec) => exec.withDirectHistory(f),
         }
     }
 
     fn withMut<T>(&mut self, f: impl FnOnce(&mut History) -> Result<T>) -> Result<T> {
         match self {
-            Self::Owned(history) => f(history.as_deref_mut().context("会话历史不可用")?),
+            Self::Owned(history) => f(history),
             Self::Direct(exec) => exec.withDirectHistoryMut(f),
         }
     }
 
-    fn take(&mut self, fallback: bool) -> Result<History> {
+    /// 驱动只接管一次历史。目标续跑在驱动绑定前仍需给并发读者提供最近的视图。
+    fn intoHistory(self) -> Result<History> {
         match self {
-            Self::Owned(history) => history.take().map(|h| *h).context("会话历史不可用"),
+            Self::Owned(history) => Ok(*history),
             Self::Direct(exec) => {
                 let mut dh = exec.directHistory.lock();
                 let slot = dh.take().context("会话历史不可用")?;
                 let history = Arc::try_unwrap(slot)
                     .map(Mutex::into_inner)
                     .map_err(|_| anyhow!("会话历史正在使用中"))?;
-                if fallback {
-                    *exec.fallbackView.lock() =
-                        Some((history.work()?, history.leaf().map(str::to_owned)));
-                }
+                *exec.fallbackView.lock() =
+                    Some((history.work()?, history.leaf().map(str::to_owned)));
                 Ok(history)
-            }
-        }
-    }
-
-    fn putBack(&mut self, history: History) -> Option<History> {
-        match self {
-            Self::Owned(_) => Some(history),
-            Self::Direct(exec) => {
-                *exec.directHistory.lock() = Some(Arc::new(Mutex::new(history)));
-                None
             }
         }
     }
@@ -137,7 +156,7 @@ pub(super) struct Execution {
     pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
-    own: Weak<Self>,
+    pub(super) own: Weak<Self>,
     handles: Mutex<Option<DriverHandles>>,
     sink: Mutex<Option<mpsc::Sender<Value>>>,
     tracker: Mutex<EventTracker>,
@@ -150,6 +169,27 @@ pub(super) struct Execution {
     /// 会话目标续跑循环正在运行（含轮间）；普通回合为 false，目标快照只在此时投影为运行中。
     goalRunning: AtomicBool,
 }
+/// 开始执行前已完成绑定的资源。目录持有运行期的工具状态，读者守卫在退出和取消时解除绑定。
+struct OpenTurn {
+    _binding: UnbindHistory,
+    driver: Driver,
+    options: RunOptions,
+    catalog: catalog::OpenedCatalog,
+    stats: Value,
+    sidecar: Option<sidecar::SidecarTurnPlan>,
+    #[cfg(feature = "harness")]
+    link: Option<link::LinkTurn>,
+}
+
+struct UnbindHistory(Option<crate::history::HistoryReader>);
+impl Drop for UnbindHistory {
+    fn drop(&mut self) {
+        if let Some(reader) = &self.0 {
+            reader.unbind();
+        }
+    }
+}
+
 impl Execution {
     pub(super) fn new(host: DesktopHost, workspace: PathBuf, file: String) -> Arc<Self> {
         let startedAtMs = std::time::SystemTime::now()
@@ -420,8 +460,7 @@ impl Execution {
             .unwrap_or_else(|| history.id().to_owned());
         let childExec = Self::new(self.host.clone(), self.workspace.clone(), file);
         *childExec.mcpCanvas.lock() = self.mcpCanvas.lock().clone();
-        let inherited = self.inherited.get().context("委派缺少父权限")?.clone();
-        let mut inherited = inherited;
+        let mut inherited = self.inherited.get().context("委派缺少父权限")?.clone();
         if inherited.1.is_none() {
             inherited.0.profile = inherited.0.profile.workChild();
         }
@@ -434,20 +473,19 @@ impl Execution {
         };
         let (tx, mut rx) = mpsc::channel(256);
         childExec.setSink(tx.clone());
-        let prompt = child.prompt.clone();
-        let routing = child.routing.clone();
+        let routing = &child.routing;
         let mut finalText = String::new();
         let mut status = "completed".to_owned();
         let run = childExec.drive(
             ctx,
             signals,
             history,
-            modelId,
-            thinking,
-            None,
-            prompt,
-            Some(child),
             tx,
+            DriveOptions {
+                child: Some(&child),
+                initialGuard: child.initialGuard.clone(),
+                ..DriveOptions::prompt(modelId, thinking, &child.prompt)
+            },
         );
         tokio::pin!(run);
         let mut interactions = output::MemberEvents::new(childExec.file.clone());
@@ -509,54 +547,20 @@ impl Execution {
             },
         ))
     }
-    #[allow(clippy::too_many_arguments)]
+
     pub(super) async fn drive(
         &self,
         ctx: &RequestContext,
         signals: TurnSignals,
         history: History,
-        modelId: &str,
-        thinking: Option<&str>,
-        req: Option<&TurnRequest>,
-        text: String,
-        child: Option<ChildTurn>,
         tx: mpsc::Sender<Value>,
+        opts: DriveOptions<'_>,
     ) -> Result<(History, Result<()>)> {
-        let initialGuard = child
-            .as_ref()
-            .map(|c| c.initialGuard.clone())
-            .unwrap_or_default();
-        let entry = req.map_or(Entry::Work, |r| r.entry);
-        let outcome = self
-            .driveWith(
-                ctx,
-                signals,
-                HistorySlot::Owned(Some(Box::new(history))),
-                modelId,
-                thinking,
-                text,
-                child,
-                tx,
-                DriveOptions {
-                    entry,
-                    request: req,
-                    maxRequests: NonZeroU16::new(crate::goal::maxRequestsPerRound).unwrap(),
-                    goalRound: None,
-                    goalHandle: None,
-                    initialGuard,
-                    manageRegistration: true,
-                    skipExtraction: false,
-                    contextWindow: req.and_then(|r| r.input.contextWindow),
-                    maxOutputTokens: req.and_then(|r| r.input.maxOutputTokens),
-                    canvas: req.and_then(|r| r.input.canvas.clone()),
-                },
-            )
-            .await?;
-        Ok((
-            outcome.history.context("会话历史缺失")?,
-            outcome.result,
-        ))
+        let slot = HistorySlot::Owned(Box::new(history));
+        let outcome = self.driveWith(ctx, signals, slot, tx, opts).await?;
+        Ok((outcome.history, outcome.result))
     }
+
     /// 权限连接器：IM 主人回合与例行任务运行（后台、无提问通道）按来源装配长期授权查询与待批。
     #[cfg(feature = "bot")]
     fn standingGrants(
@@ -591,14 +595,7 @@ impl Execution {
             },
             _ => return None,
         };
-        crate::permissionConnector::DesktopStandingGrants::new(
-            self.host.data.clone(),
-            policy.clone(),
-            self.host.clone(),
-            file?,
-            source,
-        )
-        .map(|grants| grants as Arc<dyn crate::approval::StandingGrants>)
+        self.host.standingGrants(policy.clone(), file?, source)
     }
 
     #[cfg(not(feature = "bot"))]
@@ -611,493 +608,46 @@ impl Execution {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn driveWith(
         &self,
         ctx: &RequestContext,
         signals: TurnSignals,
-        mut slot: HistorySlot<'_>,
-        modelId: &str,
-        thinking: Option<&str>,
-        text: String,
-        child: Option<ChildTurn>,
+        slot: HistorySlot<'_>,
         tx: mpsc::Sender<Value>,
         opts: DriveOptions<'_>,
     ) -> Result<DriveOutcome> {
-        let allowLocalConnectorModel = matches!(ctx.source, RequestSource::Local)
-            && opts
-                .request
-                .and_then(|r| r.background.as_ref())
-                .is_some_and(|bg| bg.connector.is_some() && !bg.restricted && bg.cloudRelay.is_none());
-        let model = self
-            .host
-            .bindModelWithAccess(
-                ctx,
-                &self.workspace,
-                modelId,
-                None,
-                allowLocalConnectorModel,
-                &signals.cancelled,
-            )
-            .await?;
-        let files =
-            Leases::open(&self.workspace, self.host.workspaceClient(&self.workspace, ctx))?
-                .scope("")?;
-        let mut attachments = if let Some(r) = opts.request {
-            let saved = if let Some(id) = r.input.resendFrom.as_deref() {
-                slot.withMut(|history| Ok(history.startResend(id)?))?
-            } else {
-                vec![]
-            };
-            inputs::content(&files, &r.input, &saved)?
-        } else {
-            inputs::Content {
-                model: text.clone(),
-                attachments: vec![],
-                mentions: vec![],
-                media: vec![],
-            }
-        };
-        let (sessionId, workView) =
-            slot.withRef(|history| Ok((history.id().to_owned(), history.work()?)))?;
-        let target = RunTarget {
-            sessionId,
-            runId: Uuid::new_v4().to_string(),
-        };
-        // 远程联调：来信回合按编号认领原文并从第一步起带污点；联调会话的真人回合也登记（接管随会话延续）
-        #[cfg(feature = "harness")]
-        let linkTurn = if child.is_none() {
-            link::begin(&self.host, opts.request, &self.workspace, &self.file, &target.runId)?
-        } else {
-            None
-        };
-        #[cfg(feature = "harness")]
-        let linkRecord = linkTurn.as_ref().and_then(|l| l.start.as_ref()).map(|start| {
-            attachments.model = start.prompt.clone();
-            start.record.clone()
-        });
-        #[cfg(not(feature = "harness"))]
-        let linkRecord: Option<Value> = None;
-        let policy = Arc::new(BotPolicy::start()?);
-        let isChild = workView.parentSession().is_some();
-        let isForkChild = child.as_ref().is_some_and(|c| c.forked)
-            || (isChild
-                && workView
-                    .subAgentInfo()
-                    .is_some_and(|r| r["data"]["context"].as_str() == Some("fork")));
-        self.childFile.store(isChild, Ordering::Release);
-        let (resource, botFile) = if let Some(inherited) = self.inherited.get() {
-            inherited.clone()
-        } else {
-            let mut r = slot.withRef(|history| {
-                self.host
-                    .resources(ctx, &self.workspace, history, opts.request, &policy, isChild)
-            })?;
-            if opts.request.is_none()
-                && self.mcpCanvas.lock().is_some()
-                && r.profile.workbench() != crate::profile::Workbench::Missing
-                && let crate::profile::Entry::Work {
-                    device,
-                    localClient,
-                    child,
-                    mut bridges,
-                } = r.profile.entry().clone()
-            {
-                bridges.canvas = true;
-                bridges.question = false;
-                let prevScience = r.profile.science();
-                r.profile = crate::profile::Profile::new(
-                    crate::profile::Platform::Desktop,
-                    crate::profile::Entry::Work {
-                        device,
-                        localClient,
-                        child,
-                        bridges,
-                    },
-                    r.profile.workbench(),
-                    r.profile.ownerMemory(),
-                )
-                .withScience(prevScience);
-            }
-            let f = opts
-                .request
-                .filter(|r| r.entry == Entry::Bot)
-                .and_then(|r| r.input.sessionFile.clone());
-            let _ = self.inherited.set((r.clone(), f.clone()));
-            (r, f)
-        };
-        let pages = self.pages(ctx, &signals, &resource.profile, &target, tx.clone());
-        let (directory, _) = self.directory(ctx)?;
-        let children = Arc::new(super::children::Children::new(
-            self.own.upgrade().context("会话已结束")?,
-            ctx.clone(),
-            modelId.into(),
-            thinking.map(str::to_owned),
-        ));
-        let isWorkTopLevel = matches!(
-            resource.profile.entry(),
-            crate::profile::Entry::Work { child: false, .. }
-        ) && child.is_none()
-            && !isChild
-            && resource.profile.ownerContext();
-        let parentHistory = isWorkTopLevel.then(crate::history::HistoryReader::new);
-        let mut base = Delegation::work(
-            self.workspace.to_string_lossy().into_owned(),
-            directory,
-            self.file.clone(),
-            json!({"modelId":modelId,"providerId":"newApi","thinkingLevel":thinking}),
-            vec![],
-            children.clone(),
-        );
-        if self.host.pageControl.is_some() {
-            base = base.withTeams(crate::registry::teams::listEnabledTeams(&self.host.data));
-        }
-        if let Some(reader) = &parentHistory {
-            base = base.withHistory(reader.clone());
-        }
-        base = base.withWorkTopLevel(isWorkTopLevel);
-        let delegated = if let Some(c) = &child {
-            c.routing.clone().withHost(children)
-        } else if isChild {
-            let resumed =
-                slot.withRef(|history| Ok(WorkChild::resume(history, &signals.cancelled)?))?;
-            base.withChild(resumed)?
-        } else {
-            base
-        };
-        let reasoning = json!({"thinkingLevel":thinking,"contextWindow":opts.contextWindow,"maxOutputTokens":opts.maxOutputTokens});
-        let (prior, groups, run, leafBeforePrompt) = slot.withMut(|history| {
-            let previous = history.work()?;
-            let prior = previous.detail(
-                self.file.rsplit('/').next().unwrap_or(&self.file),
-                history.leaf(),
-            )?;
-            if prior["modelId"] != modelId {
-                history.appendHost(
-                    json!({"type":"model_change","provider":"newApi","modelId":modelId}),
-                )?;
-            }
-            if previous
-                .branch(history.leaf())
-                .ok()
-                .and_then(|rows| {
-                    rows.iter()
-                        .rev()
-                        .find(|r| r["customType"] == "codaReasoning")
-                        .map(|r| r["data"].clone())
-                })
-                .as_ref()
-                != Some(&reasoning)
-            {
-                history.appendHost(
-                    json!({"type":"custom","customType":"codaReasoning","data":reasoning}),
-                )?;
-            }
-            let run = history.work()?;
-            let leaf = history.leaf().map(str::to_owned);
-            let groups = run.loadedToolGroups(leaf.as_deref())?;
-            Ok((prior, groups, run, leaf))
-        })?;
-        // 任务正文和成员说明可由模型或团队包生成，不能充当已验主人的授权依据。
-        let words = opts.request.map_or_else(Vec::new, |request| match &request.background {
-            Some(bg) => bg.intent.clone().into_iter().collect(),
-            None if resource.profile.ownerContext() && resource.profile.sender().owner => {
-                vec![request.input.text().to_owned()]
-            }
-            None => vec![],
-        });
-        let isBot = opts.entry == Entry::Bot;
-        let collab = (isBot
-            && resource.profile.ownerContext()
-            && !resource.profile.chatOnly()
-            && child.is_none())
-        .then(|| {
-            let background = opts.request.and_then(|r| r.background.as_ref());
-            let mut value =
-                json!({"file":botFile,"depth":background.and_then(|b|b.depth).unwrap_or(0)});
-            if let RequestSource::Relay(scope) = &ctx.source
-                && let Some((tenant, userId)) = scope.split_once(':')
-            {
-                value["cloudRelay"] = json!({"tenant":tenant,"userId":userId});
-            }
-            value
-        });
-        let (mcpCanvasInfo, mcpPinned) = self
-            .mcpCanvas
-            .lock()
-            .as_ref()
-            .map(|b| (Some(b.info.clone()), Some(b.pinned.clone())))
-            .unwrap_or((None, None));
-        let resolveDirectory = {
-            let host = self.host.clone();
-            let context = ctx.clone();
-            Arc::new(move |dir: &str| {
-                host.resolveWorkspace(&context, dir)
-                    .map_err(|e| e.message)
-            }) as Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>
-        };
-        let checkWorkbench = {
-            let host = self.host.clone();
-            Arc::new(move || host.workbench())
-                as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
-        };
-        let checkScience = {
-            let host = self.host.clone();
-            Arc::new(move || host.science())
-                as Arc<dyn Fn() -> Result<crate::profile::ScienceState> + Send + Sync>
-        };
-        let accountScope = if self.host.plugins.is_some() {
-            crate::plugins::currentAccountScope(self.host.account().map(Arc::as_ref)).await
-        } else {
-            None
-        };
-        let standing = if child.is_none() {
-            self.standingGrants(opts.request, botFile.as_deref(), &policy)
-        } else {
-            None
-        };
-        let catalog = catalog::open(
-            catalog::CatalogInput {
-                standing,
-                data: self.host.data.clone(),
-                bots: self.host.bots.clone(),
-                file: botFile,
-                bundleTools: self.host.bundleTools.clone(),
-                protectedRoots: self.host.protectedRoots.clone(),
-                openDocuments: self.host.openDocuments(),
-                profile: resource.profile.clone(),
-                target: target.clone(),
-                fileGrant: resource.fileGrant,
-                memory: resource.memory.clone().map(|m| {
-                    let store = match &resource.qqChat {
-                        Some(qq) if qq.tool => qq.store.clone(),
-                        _ => self.host.memory.clone(),
-                    };
-                    (store, m)
-                }),
-                model: model.clone(),
-                policy: policy.clone(),
-                pages,
-                canvas: opts.canvas.or(mcpCanvasInfo),
-                connectionId: mcpPinned.as_ref().map(|(id, _)| id.clone()),
-                ownerWords: words,
-                loadedGroups: groups,
-                delegation: Some(Arc::new(delegated.clone())),
-                allowedTools: child.as_ref().map(|c| c.tools.clone()),
-                collab,
-                mcp: self.host.mcp.clone(),
-                plugins: self.host.plugins.clone(),
-                pageControl: self.host.pageControl.clone(),
-                resolveDirectory: Some(resolveDirectory),
-                checkWorkbench: Some(checkWorkbench),
-                checkScience: Some(checkScience),
-                pinnedWorkPage: mcpPinned,
-                accountScope,
-                host: Some(self.host.clone()),
-                source: ctx.source.clone(),
-                lease: ctx.lease.clone(),
-                initialGuard: if linkRecord.is_some() {
-                    crate::approval::InitialTurnGuard::remoteOrigin()
-                } else {
-                    opts.initialGuard
-                },
-                goal: opts.goalHandle.clone(),
-                services: resource.profile.hasHarnessShell().then(|| {
-                    crate::shell::services::Owner {
-                        workspace: self.workspace.clone(),
-                        file: self.file.clone(),
-                    }
-                }),
-                extraHostTools: Vec::new(),
-            },
-            &signals.cancelled,
-        )
-        .await?;
-        let (system, mut sections) = self
-            .host
-            .prompt(
-                &self.workspace,
-                &resource.profile,
-                resource.identity,
-                resource.pinned,
-                resource.qqSection,
-                &policy,
-                !catalog.descriptors.is_empty(),
-            )
-            .await?;
-        let branch = run.branch(leafBeforePrompt.as_deref())?;
-        if !isChild
-            && child.is_none()
-            && resource.profile.ownerContext()
-            && !resource.profile.restricted()
-            && !resource.profile.chatOnly()
-            && let Some(goal) = crate::goal::reduceGoal(&branch, run.rows())
-            && let Some(section) = crate::goal::runtimeContextSection(&goal)
-        {
-            sections.push(section);
-        }
-        let body = sections
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let previous = branch
-            .into_iter()
-            .rev()
-            .take_while(|r| r["type"] != "compaction")
-            .find(|r| r["customType"] == "codaRuntimeContext")
-            .and_then(|r| r["details"]["body"].as_str());
-        if previous != Some(&body) && !(previous.is_none() && body.is_empty()) {
-            let content = if body.is_empty() {
-                "<system-reminder>\nCurrent session context: none. Earlier session context no longer applies.\n</system-reminder>".into()
-            } else {
-                let intro = if previous.is_some() {
-                    "The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries."
-                } else {
-                    "The following information describes your current session."
-                };
-                let escaped = regex::Regex::new(r"(?i)</system-reminder\s*>")?
-                    .replace_all(&body, |c: &regex::Captures| format!("<\\{}", &c[0][1..]));
-                format!("<system-reminder>\n{intro}\n\n{escaped}\n</system-reminder>")
-            };
-            slot.withMut(|history| {
-                history.appendHost(json!({"type":"custom_message","customType":"codaRuntimeContext","content":content,"display":false,"details":{"body":body}}))?;
-                Ok(())
-            })?;
-        }
-        self.isBot.store(isBot, Ordering::Release);
-        let mut host = OutputHost::new(
-            files,
-            policy.clone(),
-            model.description().vision,
-            isBot,
-            tx.clone(),
-        );
-        host.route = Some(delegated);
-        host.extraction = if isForkChild || opts.skipExtraction {
-            None
-        } else if let Some(qq) = resource.qqChat {
-            qq.extraction.map(|m| (qq.store, m, model.clone()))
-        } else {
-            resource
-                .memory
-                .map(|m| (self.host.memory.clone(), m, model.clone()))
-        };
-        let public = if !attachments.attachments.is_empty() || !attachments.mentions.is_empty() {
-            Some(
-                json!({"content":text,"attachments":attachments.attachments,"mentions":attachments.mentions}),
-            )
-        } else {
-            None
-        };
-        host.original = Mutex::new(Some(Original {
-            receipt: opts.request.and_then(|r| r.input.clientRequestId),
-            recorded: self.recorded.clone(),
-            public,
-            background: opts.request.and_then(|r| r.background.clone()),
-            link: linkRecord,
-            goalRound: opts.goalRound,
-        }));
-        let emitter = Arc::new(host);
-        let prevLeaf = slot.withRef(|history| Ok(history.leaf().map(str::to_owned)))?;
-        let sidecarPlan = sidecar::SidecarTurnPlan::prepare(sidecar::SidecarPrepare {
-            exec: self,
-            ctx,
-            profile: &resource.profile,
-            req: opts.request.filter(|_| !opts.skipExtraction),
-            isChildTurn: child.is_some() || isChild,
-            emitter: &emitter,
-            prevLeaf: prevLeaf.as_deref(),
-        });
-        let approval = catalog.approval.clone();
-        let config = DriverConfig {
-            approval: approval.clone(),
-            target: if isBot {
-                EventTarget::Bot
-            } else {
-                EventTarget::Agent
-            },
-            maxRequests: opts.maxRequests,
-            runId: target.runId.clone(),
-            autoCompact: child.as_ref().is_none_or(|_| isChild),
-        };
-        let resolvedModelId = model.description().modelId.as_str();
-        let mut modelOption = json!({"modelId":resolvedModelId});
-        if let Some((p, id)) = resolvedModelId
-            .strip_prefix("custom:")
-            .and_then(|s| s.split_once(':'))
-        {
-            modelOption = json!({"modelId":id,"customProviderId":p});
-        }
-        let runOpts: RunOptions = serde_json::from_value(
-            json!({"model":modelOption,"content":attachments.runContent(),"runId":target.runId,"systemPrompt":system,"thinkingLevel":thinking.map(|v|if v=="ultra"{"xhigh"}else{v}),"contextWindow":opts.contextWindow,"maxOutputTokens":opts.maxOutputTokens}),
-        )?;
-        ensure!(!signals.cancelled.is_cancelled(), KernelError("ABORTED"));
-        ensure!(
-            model.description().toolCalls || catalog.tools.descriptors().is_empty(),
-            "MODEL_TOOLS_UNSUPPORTED"
-        );
-        let history = slot.take(!opts.manageRegistration)?;
-        let driver = Driver::open(
-            history,
-            model.clone(),
-            config,
-            catalog.tools.clone(),
-            emitter.clone(),
-            signals.cancelled.clone(),
-        )?;
-        struct UnbindHistory(Option<crate::history::HistoryReader>);
-        impl Drop for UnbindHistory {
-            fn drop(&mut self) {
-                if let Some(reader) = &self.0 {
-                    reader.unbind();
-                }
-            }
-        }
-        let handles = driver.handles();
-        if let Some(reader) = &parentHistory {
-            let viewHistory = handles.history.clone();
-            reader.bind(Arc::new(move || viewHistory.view()));
-        }
-        let _unbindHistory = UnbindHistory(parentHistory);
-        let _ = emitter.history.set(handles.history.clone());
-        catalog.attach(handles.clone())?;
-        *self.handles.lock() = Some(handles);
-        let key = (self.workspace.clone(), self.file.clone());
-        if opts.manageRegistration
-            && let Some(arc) = self.own.upgrade()
-        {
-            self.host.registerRun(key.clone(), arc);
-        }
-        if let Some(ref plan) = sidecarPlan {
+        // 目标续跑由外层登记整个循环，普通回合只登记驱动存活的区间。
+        let manageRegistration = matches!(slot, HistorySlot::Owned(_));
+        let turn = self.openTurn(ctx, &signals, slot, &tx, opts).await?;
+        let registration = manageRegistration.then(|| self.host.runs.register(self));
+        if let Some(ref plan) = turn.sidecar {
             plan.onTurnStarted();
         }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
                 .await?;
-            tx.send(json!({"type":"stats","stats":prior["stats"]}))
+            tx.send(json!({"type":"stats","stats":turn.stats}))
                 .await?;
-            driver.run(runOpts).await
+            turn.driver.run(turn.options).await
         }
         .await;
-        let finished = driver.finish().await;
+        let finished = turn.driver.finish().await;
+        let approval = &turn.catalog.approval;
         #[cfg(feature = "harness")]
-        if let Some(turn) = linkTurn {
-            turn.finish(
+        if let Some(link) = turn.link {
+            link.finish(
                 finished.as_ref().ok(),
                 &approval.turnGuard(),
                 signals.cancelled.is_cancelled(),
                 result.as_ref().err().map(|e| e.to_string()),
             );
         }
-        if finished.is_ok() || !opts.manageRegistration {
+        if finished.is_ok() || !manageRegistration {
             self.handles.lock().take();
         }
-        if opts.manageRegistration {
-            self.host.runs.lock().remove(&key);
-        }
+        drop(registration);
         self.pages.lock().take();
-        if let Some(plan) = sidecarPlan {
+        if let Some(plan) = turn.sidecar {
             plan.finish(
                 &self.workspace,
                 &finished,
@@ -1105,14 +655,8 @@ impl Execution {
                 approval.isTainted(),
             );
         }
-        let hist = finished?;
-        let history = if opts.manageRegistration {
-            slot.putBack(hist)
-        } else {
-            Some(hist)
-        };
         Ok(DriveOutcome {
-            history,
+            history: finished?,
             result,
             tainted: approval.isTainted(),
             ownerDenied: approval.ownerDenied(),
@@ -1254,12 +798,8 @@ impl TurnExecution for Execution {
             &request.context,
             signals.clone(),
             history,
-            modelId,
-            request.input.thinkingLevel.as_deref(),
-            Some(request),
-            request.input.text().into(),
-            None,
             tx,
+            DriveOptions::fromRequest(request, modelId, request.input.text()),
         );
         tokio::pin!(future);
         let result = loop {

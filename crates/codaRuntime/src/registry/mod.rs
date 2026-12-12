@@ -3,7 +3,9 @@
 
 pub mod collab;
 pub mod control;
-pub mod mcpSource;
+pub(crate) mod discovery;
+pub(crate) mod mcpSource;
+pub(crate) mod mcpTarget;
 pub mod media;
 pub mod operations;
 pub mod otherMemory;

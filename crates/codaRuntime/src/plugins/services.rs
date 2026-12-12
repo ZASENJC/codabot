@@ -39,17 +39,15 @@ use coda_host::{
     AsrBridge, AsrContext, BoxFuture, BrowserBridge, BrowserContext, FfmpegBridge, FfmpegContext,
     Invocation, ServiceBridge, ServiceContext,
 };
-use crate::{driver::DriverFilePolicy, files::WorkspaceFiles};
+use crate::files::{FilePolicyProvider, WorkspaceFiles};
 use serde_json::Value;
 use std::sync::Arc;
-
-pub type PolicyProvider = Arc<dyn Fn() -> anyhow::Result<DriverFilePolicy> + Send + Sync>;
 
 /// 当前回合授予的工作区文件与保护策略，由宿主按已验证入口构造，不来自路由或插件参数。
 #[derive(Clone)]
 pub struct WorkspaceAccess {
     pub files: Arc<WorkspaceFiles>,
-    pub policy: PolicyProvider,
+    pub policy: FilePolicyProvider,
     pub vision: bool,
 }
 
@@ -159,6 +157,10 @@ pub struct PluginServices {
 }
 
 impl PluginServices {
+    pub(crate) fn nativeMedia(&self) -> Option<&crate::media::NativeMediaTasks> {
+        self.native.as_ref()?.media.as_deref()
+    }
+
     /// 全部能力暂不可用。N2-B、N2-C 各自替换自己负责的那一项。
     pub fn unavailable() -> Self {
         let none = Arc::new(Unavailable);

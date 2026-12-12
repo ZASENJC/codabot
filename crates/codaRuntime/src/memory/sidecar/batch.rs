@@ -260,7 +260,7 @@ impl SidecarExtractor {
         };
 
         // 向量调用始终锚定原会话句柄，避免提取模型切到 custom: 时丢失原账号快照。
-        let embedder = match job.model.embedding(&job.store).await {
+        let embedder = match job.store.embedder(&job.model).await {
             Ok(emb) => emb,
             Err(err) if err.status == 503 => return Err(BatchOutcome::Silent),
             Err(_) => None,

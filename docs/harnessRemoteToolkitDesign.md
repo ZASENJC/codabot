@@ -174,7 +174,7 @@
 | 信任门（同步来的可执行配置与指令文件） | Coda 审查拦截 | 横幅提醒（`A-D9` 原有） | 不覆盖：外部 Agent 自行读写本机文件；签发说明里写明 |
 | 凭据 | 不出 Rust | 同左 | 同左 |
 
-**密钥特征扫描**（`crates/codaRuntime/src/harnessToolkit/secrets.rs`）：私钥块、AWS / GitHub / GitLab / Slack / Google / Stripe / Hugging Face / npm 令牌、模型服务 API 密钥、JWT、`coda_hrt_` 令牌、带凭据的连接串与「password / secret / token = …」赋值；命中即弹外传卡并只标出命中的特征类别（不回显原文），接管与「本会话都允许」不豁免。
+**密钥特征扫描**（`crates/codaRuntime/src/harnessAccess/secrets.rs`）：私钥块、AWS / GitHub / GitLab / Slack / Google / Stripe / Hugging Face / npm 令牌、模型服务 API 密钥、JWT、`coda_hrt_` 令牌、带凭据的连接串与「password / secret / token = …」赋值；命中即弹外传卡并只标出命中的特征类别（不回显原文），接管与「本会话都允许」不豁免。
 
 ---
 
@@ -190,10 +190,11 @@
 | `crates/codaRuntime/src/approval/guard.rs` | 只读新工具登记为污点源，传输、同步控制与处理登记为条件污点源 | T1 |
 | `crates/codaRuntime/src/plugins/installer.rs`、`src/tools/entries.rs` | 新工具名进保留名单（插件与 MCP 来源不得占用）与团队成员排除名单 | T1 |
 | `crates/codaHarness/src/remote/{api,hubSync}.rs`、`sync/worktreeProject.rs` | `sync.worktreeArchived` 事件，归档注明来源 | T1 |
-| `crates/codaRuntime/src/harnessToolkit/`（新） | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、`grants.rs` 授权登记与令牌校验、`secrets.rs` 密钥特征扫描、授权会话专用 `ToolkitMcpSource`、运行信息文件（外部来源的卡片经 `RemoteCaller::askOwner` 直达收件箱） | T2 / T3 |
+| `crates/codaRuntime/src/harnessAccess/` | 授权登记、令牌校验与密钥特征扫描，供工具包、联调和原生调用共同使用 |
+| `crates/codaRuntime/src/harnessToolkit/` | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、授权会话专用 `ToolkitMcpSource`、运行信息文件（外部来源的卡片经 `RemoteCaller::askOwner` 直达收件箱） | T2 / T3 |
 | `crates/codaRuntime/src/mcpServer/{access,http,handler,session,source,stdio}.rs` | 授权令牌鉴权（`authorizeMcp`）、会话身份绑定与吊销即关会话、`CallContext.ended`、来源自带 `instructions`；stdio 桥 `--runtime` 可配 `--token-env` | T2 |
-| `crates/codaRuntime/src/registry/mcpSource.rs` | 全局令牌会话仍拒绝 `harnessRemote`；`toMcpCallToolResult` 供授权会话复用 | T2 |
-| `crates/codaRuntime/src/routes/connection/runtime.rs`、`routes/mod.rs` | 网关端口确定时回调工具包写运行信息文件；停服吊销全部 ACP 授权 | T2 |
+| `crates/codaRuntime/src/registry/discovery.rs`、`desktop/mcpSource/workspace.rs`、`mcpServer/source.rs` | 全局令牌会话的列举和执行都拒绝 `harnessRemote`，`toMcpCallToolResult` 供授权会话复用 | T2 |
+| `crates/codaRuntime/src/routes/connection/runtime.rs`、[routes/toolkits.rs](../crates/codaRuntime/src/routes/toolkits.rs) | 网关端口确定后通知工具包写入运行信息，停服时先解除端口监听，再关闭已启动的内核和工具包 | T2 |
 | `crates/codaHarness/src/acp/hub.rs` | `mcpServers` 注入接口、会话关闭回调、`tainted` 标注授权卡 | T2 |
 | `crates/codaHarness/src/remote/api.rs`（`Event`） | `toolkit.approval`、`toolkit.approvalResolved` | T2 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 收件箱 2 条路由（T2）；授权管理 `GET/POST /toolkit/grants`、`DELETE /toolkit/grants/:grantId`（T3） | T2 / T3 |
@@ -221,7 +222,7 @@
 首轮验收的 7 个缺陷均已修复，修复只经 Linux 编译与静态检查（缺陷 #5 的 Windows 代码另做了 `x86_64-pc-windows-msvc` 交叉 `cargo check` / `clippy`），复验通过后把 §11 对应项改为复验结论：
 
 - **#4（高危，项 3）**：外部来源调用 `vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsExec` 曾绕过主人卡；现由执行器补弹（§7）。
-- **#5（中高，项 12）**：Windows 非用户目录安装下授权文件与运行信息文件曾被其他本机用户可读；现由 `plugins/installer.rs` 的 `writeAtomicFile` 设受保护 DACL（§5.1，卷不支持 ACL 时照常写入）。
+- **#5（中高，项 12）**：Windows 非用户目录安装下授权文件与运行信息文件曾被其他本机用户可读；现由 [私有文件写入模块](../crates/codaRuntime/src/privateFile.rs) 的 `writeAtomicFile` 设受保护 DACL（§5.1，卷不支持 ACL 时照常写入）。
 - **#1（中，项 1）**：关闭 `remoteToolkit` 曾断开已打开的 `agy` 会话；现只在 `agyPath` / `sandbox` / `fullAccess` 变化时重启进程（§6）。
 - **#2（中，项 2）**：`agy` 意外退出曾不吊销授权、不交还接管（§3.2）。
 - **#3（低中，项 3）**：待批超过 20 张时错误码曾丢失；现由 `RemoteCaller::askOwner` 直达收件箱，`TOO_MANY_APPROVALS`（429）与 `OWNER_UNAVAILABLE`（503）原样返回（§4）。

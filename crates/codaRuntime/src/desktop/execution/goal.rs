@@ -8,12 +8,10 @@ use crate::goal::{
 
 struct GoalRunGuard<'a> {
     execution: &'a Execution,
-    key: (PathBuf, String),
 }
 
 impl Drop for GoalRunGuard<'_> {
     fn drop(&mut self) {
-        self.execution.host.runs.lock().remove(&self.key);
         self.execution.goalRunning.store(false, Ordering::Release);
         self.execution.pages.lock().take();
         self.execution.handles.lock().take();
@@ -221,23 +219,14 @@ impl Execution {
                 &request.context,
                 signals.clone(),
                 HistorySlot::Direct(self),
-                modelId,
-                request.input.thinkingLevel.as_deref(),
-                text,
-                None,
                 tx,
                 DriveOptions {
-                    entry: request.entry,
                     request: isRoundZero.then_some(request),
                     maxRequests,
                     goalRound,
                     goalHandle: Some(roundHandle.clone()),
                     initialGuard,
-                    manageRegistration: false,
-                    skipExtraction: !isRoundZero,
-                    contextWindow: request.input.contextWindow,
-                    maxOutputTokens: request.input.maxOutputTokens,
-                    canvas: request.input.canvas.clone(),
+                    ..DriveOptions::fromRequest(request, modelId, &text)
                 },
             );
             tokio::pin!(future);
@@ -285,7 +274,7 @@ impl Execution {
 
         let (roundRes, tainted, ownerDenied) = match driveOutcome {
             Ok(outcome) => {
-                self.resetRoundTransientState(outcome.history, false);
+                self.resetRoundTransientState(Some(outcome.history), false);
                 (outcome.result, outcome.tainted, outcome.ownerDenied)
             }
             Err(err) => {
@@ -412,8 +401,7 @@ impl Execution {
             .resources(
                 &request.context,
                 &self.workspace,
-                &history,
-                Some(request),
+                Some((request, &workView)),
                 &policy,
                 false,
             )
@@ -450,15 +438,10 @@ impl Execution {
             .appendHost(encodeGoalRow(initialEvent, GoalActor::Owner, &initialGoal))
             .map_err(turnError)?;
         *self.directHistory.lock() = Some(Arc::new(Mutex::new(history)));
-        let key = (self.workspace.clone(), self.file.clone());
         self.goalRunning.store(true, Ordering::Release);
-        if let Some(arc) = self.own.upgrade() {
-            self.host.registerRun(key.clone(), arc);
-        }
-        let _runGuard = GoalRunGuard {
-            execution: self,
-            key,
-        };
+        // 续跑全程只登记一次。守卫逆序释放，先撤销登记，再清理目标、页面与历史。
+        let _runGuard = GoalRunGuard { execution: self };
+        let _registration = self.host.runs.register(self);
 
         output
             .emit(goalEventFrame(

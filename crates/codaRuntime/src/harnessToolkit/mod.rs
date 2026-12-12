@@ -1,19 +1,13 @@
 //! Harness 远程工具包对外开放（设计 harnessRemoteToolkitDesign §3–§7，仅 `harness` feature）：
 //! 同一份 `vps*` 执行器（`builtinTools::harnessRemote`）经三个出口使用——Coda 回合、ACP 会话（agy）与对外 MCP 授权。
-//! - [`Toolkit`]：授权登记（[`grants`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）与 ACP 注入（[`McpInjector`]）；
+//! - [`Toolkit`]：授权登记（[`crate::harnessAccess`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）与 ACP 注入（[`McpInjector`]）；
 //! - 外部来源的主人授权卡走 Coda 桌面的外部授权收件箱（`coda_harness::remote::toolkit`，由 `RemoteCaller::askOwner` 直接调用）；
 //! - [`ToolkitMcpSource`]：授权会话的 MCP 工具来源，只列授权子集内的工具。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-mod grants;
-mod secrets;
-
-pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset, tokenPrefix};
-pub(crate) use secrets::secretHits;
-
 use crate::{
     builtinTools::{RemoteCaller, runExternal, toolkitInstructions, toolkitSpecs},
-    desktop::DesktopHost,
+    harnessAccess::{Grant, GrantBook, GrantKind},
     mcpServer::{
         CallContext, SourceFuture, ToolSource,
         access::{GrantAdmission, GrantAuthority},
@@ -44,15 +38,26 @@ const serverName: &str = "coda-remote";
 
 pub(crate) struct Toolkit {
     data: PathBuf,
-    desktop: Arc<DesktopHost>,
+    resolveHub: Box<dyn Fn() -> Option<Arc<RemoteHub>> + Send + Sync>,
+    gatewayPort: Box<dyn Fn() -> Option<u16> + Send + Sync>,
     grants: GrantBook,
     me: Weak<Toolkit>,
 }
 
 impl Toolkit {
-    pub(crate) fn new(data: PathBuf, desktop: Arc<DesktopHost>) -> Arc<Self> {
+    pub(crate) fn new(
+        data: PathBuf,
+        resolveHub: impl Fn() -> Option<Arc<RemoteHub>> + Send + Sync + 'static,
+        gatewayPort: impl Fn() -> Option<u16> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         let grants = GrantBook::open(data.join("harness"));
-        Arc::new_cyclic(|me| Self { data, desktop, grants, me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            data,
+            resolveHub: Box::new(resolveHub),
+            gatewayPort: Box::new(gatewayPort),
+            grants,
+            me: me.clone(),
+        })
     }
 
     pub(crate) fn grants(&self) -> &GrantBook {
@@ -61,21 +66,15 @@ impl Toolkit {
 
     /// Harness 模块启用且中枢已装配时返回与侧边栏同一个中枢。
     pub(crate) fn hub(&self) -> Option<Arc<RemoteHub>> {
-        if !crate::routes::workbench::isHarnessEnabled(&self.data) {
+        if !crate::productState::isHarnessEnabled(&self.data) {
             return None;
         }
-        Some(self.desktop.operationRouter()?.control().control().harnessHub())
-    }
-
-    fn gatewayPort(&self) -> Option<u16> {
-        let router = self.desktop.operationRouter()?;
-        let port = router.control().control().remoteClient()?.localGatewayPort();
-        (port != 0).then_some(port)
+        (self.resolveHub)()
     }
 
     /// 当前 `/mcp` 地址（公开入口尚未启动时为 `None`）。
     pub(crate) fn endpointUrl(&self) -> Option<String> {
-        self.gatewayPort().map(|port| format!("http://127.0.0.1:{port}/mcp"))
+        (self.gatewayPort)().map(|port| format!("http://127.0.0.1:{port}/mcp"))
     }
 
     fn runtimePath(&self) -> PathBuf {
@@ -101,7 +100,7 @@ impl Toolkit {
         }
         let info = json!({ "pid": std::process::id(), "url": format!("http://127.0.0.1:{port}/mcp"), "token": "" });
         if let Ok(bytes) = serde_json::to_vec(&info) {
-            let _ = crate::plugins::installer::writeAtomicFile(&self.runtimePath(), &bytes);
+            let _ = crate::privateFile::writeAtomicFile(&self.runtimePath(), &bytes);
         }
     }
 
@@ -142,7 +141,7 @@ impl McpInjector for Toolkit {
             return None;
         }
         self.hub()?;
-        let port = self.gatewayPort()?;
+        let port = (self.gatewayPort)()?;
         let (command, mut args) = stdioCommand()?;
         let (grant, token) = self.grants.issueAcp(Path::new(cwd))?;
         args.extend(["--url".to_owned(), format!("http://127.0.0.1:{port}/mcp"), "--token-env".to_owned(), tokenEnv.to_owned()]);
@@ -199,8 +198,8 @@ impl ToolkitMcpSource {
     /// 租约键与结束令牌（§3.1）：ACP 授权随 agy 会话（授权吊销即结束）；对外 MCP 授权随 MCP 会话。
     fn lease(&self, context: &CallContext) -> (String, CancellationToken) {
         match self.grant.kind {
-            grants::GrantKind::Acp => (format!("acp:{}", self.grant.grantId), self.grant.revoked.clone()),
-            grants::GrantKind::Client => (format!("mcp:{}:{}", self.grant.grantId, context.sessionId), context.ended.clone()),
+            GrantKind::Acp => (format!("acp:{}", self.grant.grantId), self.grant.revoked.clone()),
+            GrantKind::Client => (format!("mcp:{}:{}", self.grant.grantId, context.sessionId), context.ended.clone()),
         }
     }
 }
@@ -259,7 +258,7 @@ impl ToolSource for ToolkitMcpSource {
             };
             let value = serde_json::to_value(crate::approval::redactResult(output.result))
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            Ok(crate::registry::mcpSource::toMcpCallToolResult(value))
+            Ok(crate::mcpServer::toMcpCallToolResult(value))
         })
     }
 

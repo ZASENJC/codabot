@@ -1,26 +1,41 @@
 //! 桌面组合根。公开入口、私有后台投递与回合查询共享同一个宿主注册表。
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(feature = "bot")]
+mod background;
 pub(crate) mod catalog;
-pub use catalog::protectedPaths;
+pub use crate::policy::protectedPaths;
 mod children;
 mod execution;
 mod goal;
+mod groupMember;
 mod history;
 pub(crate) mod inputs;
 mod locale;
 pub(crate) use locale::Language;
+#[cfg(feature = "bot")]
+mod mailbox;
 mod mcpRun;
+mod mcpSource;
+pub(crate) mod operations;
 pub mod memory;
 pub(crate) mod model;
+mod modules;
+#[cfg(feature = "bot")]
+mod permissions;
 pub(crate) mod reads;
 mod resources;
+mod runs;
 mod single;
+#[cfg(feature = "harness")]
+mod syncGate;
+mod toolAccess;
 use crate::{
     dispatch::{NativeDispatch, RequestContext, RequestSource},
     history::{HistoryDirectory, WorkHistory},
     interactions::Interactions,
     management::{ActiveHistory, HistoryTarget, ManagementHost, WorkAction},
     model::ModelAuthority,
+    settings::readJson,
     turn::{
         Entry, PairedRoots, PreparedTurn, TurnError, TurnHost, TurnRequest, TurnSignals, Turns,
         single::SingleSessions,
@@ -36,6 +51,7 @@ use coda_core::{
 use coda_kernel::KernelError;
 use execution::Execution;
 use parking_lot::Mutex;
+use runs::ActiveRunSnapshot;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -44,36 +60,9 @@ use std::{
 };
 use uuid::Uuid;
 
-// `runs`、`dispatch` 与 `OperationRouter` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch / ControlRoutes` 的具体类型环，
+// `runs` 与 `dispatch` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch` 的具体类型环，
 // 避免 rustc 在检查含 `&DesktopHost` 的 `async fn` 时于多路自反图上反复展开 `Send`/`Sync` 自动 trait 证明。
 type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
-type Runs = Arc<Mutex<HashMap<(PathBuf, String), AnyWeak>>>;
-
-#[derive(Clone, Debug)]
-#[cfg_attr(not(feature = "news"), allow(dead_code))]
-pub(crate) struct ActiveRunSnapshot {
-    pub workspace: PathBuf,
-    pub file: String,
-    pub startedAtMs: i64,
-    pub isBot: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct OperationRouter {
-    control: Arc<dyn std::any::Any + Send + Sync>,
-}
-
-impl OperationRouter {
-    pub(crate) fn new(control: Arc<crate::routes::ControlRoutes>) -> Self {
-        Self { control }
-    }
-
-    pub(crate) fn control(&self) -> &crate::routes::ControlRoutes {
-        self.control
-            .downcast_ref::<crate::routes::ControlRoutes>()
-            .expect("OperationRouter 仅存放 ControlRoutes")
-    }
-}
 
 #[derive(Clone)]
 pub struct DesktopHost {
@@ -81,7 +70,7 @@ pub struct DesktopHost {
     bots: PathBuf,
     model: Option<ModelAuthority>,
     interactions: Arc<Interactions>,
-    runs: Runs,
+    runs: Arc<runs::RunRegistry>,
     sessionClient: String,
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
@@ -91,11 +80,13 @@ pub struct DesktopHost {
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
-    botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
+    media: Option<Arc<crate::media::NativeMediaTasks>>,
+    botRegistry: Arc<crate::bot::registry::BotRegistryStore>,
     activity: Arc<crate::activity::ActivityRegistry>,
-    groupRooms: Arc<std::sync::OnceLock<Arc<crate::groupRoom::GroupRoomHub>>>,
     dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
-    operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
+    rooms: Weak<reads::RoomSlot>,
+    // 未装配、显式无控制面（routes）和已装配三个状态，弱引用失效不能按未启用处理。
+    operations: Arc<std::sync::OnceLock<Option<operations::Bindings>>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
     vaultProfile: Arc<std::sync::OnceLock<String>>,
@@ -115,6 +106,10 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
+    pub(crate) fn nativeMedia(&self) -> Option<&Arc<crate::media::NativeMediaTasks>> {
+        self.media.as_ref()
+    }
+
     pub fn setMobile(&self, mobile: bool) {
         self.mobile
             .store(mobile, std::sync::atomic::Ordering::Release);
@@ -162,63 +157,38 @@ impl DesktopHost {
         let _ = self.browser.set(browser);
     }
 
-    /// 注入控制路由，供原生 `appOperation` 进程内零 HTTP 直调全部 40 项应用操作。
-    pub fn setOperationRouter(&self, control: Arc<crate::routes::ControlRoutes>) {
-        let _ = self.operationRouter.set(OperationRouter::new(control));
-    }
-
-    pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {
-        self.operationRouter.get().cloned()
-    }
-
-    /// 信任门用的 Harness 中枢：未启用或没有任何同步绑定时返回 `None`，不会为此创建中枢。
-    #[cfg(feature = "harness")]
-    pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
-        self.operationRouter()?
-            .control()
-            .control()
-            .harnessHubForGate()
-    }
-
     pub fn activity(&self) -> &Arc<crate::activity::ActivityRegistry> {
         &self.activity
     }
 
-    pub fn groupRooms(&self) -> Arc<crate::groupRoom::GroupRoomHub> {
-        if let Some(existing) = self.groupRooms.get() {
-            return existing.clone();
-        }
-        let created = crate::groupRoom::GroupRoomHub::new(self.clone());
-        let _ = self.groupRooms.set(created.clone());
-        self.groupRooms.get().cloned().unwrap_or(created)
+    pub(crate) fn existingGroupRooms(&self) -> Option<Arc<crate::groupRoom::GroupRoomHub>> {
+        self.rooms.upgrade()?.lock().clone()
+    }
+
+    pub(crate) fn openGroupRoom(&self, file: &str) -> Result<Arc<crate::groupRoom::GroupRoom>, TurnError> {
+        use crate::turn::shutdown::Shutdown;
+        let dispatch = self.dispatch().ok_or_else(Shutdown::error)?;
+        let shutdown = &dispatch.turns().shutdown;
+        let _entry = shutdown.enter()?;
+        let rooms = self.rooms.upgrade().ok_or_else(Shutdown::error)?;
+        let hub = {
+            let mut slot = rooms.lock();
+            if shutdown.stopped.is_cancelled() {
+                return Err(Shutdown::error());
+            }
+            slot.get_or_insert_with(|| {
+                crate::groupRoom::GroupRoomHub::new(self.roomServices(), shutdown.stopped.clone())
+            }).clone()
+        };
+        hub.getOrOpen(file)
     }
 
     pub(crate) fn botsDir(&self) -> &Path {
         &self.bots
     }
 
-    pub(crate) fn memoryStore(&self) -> &Arc<crate::memory::MemoryStore> {
-        &self.memory
-    }
-
-    pub(crate) fn plugins(&self) -> Option<&Arc<crate::plugins::PluginRuntime>> {
-        self.plugins.as_ref()
-    }
-
     pub(crate) fn mcpClients(&self) -> Option<&Arc<crate::mcpClient::McpClients>> {
         self.mcp.as_ref()
-    }
-
-    pub(crate) fn bundleTools(&self) -> Option<&PathBuf> {
-        self.bundleTools.as_ref()
-    }
-
-    pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
-        &self.protectedRoots
-    }
-
-    pub(crate) fn sessionClient(&self) -> &str {
-        &self.sessionClient
     }
 
     pub(crate) fn userHomeDir(&self) -> Option<PathBuf> {
@@ -246,36 +216,6 @@ impl DesktopHost {
     pub(crate) fn readBotMeta(&self, file: &str) -> Result<Value> {
         let reg = readJson(&self.bots, "bots.json")?;
         Ok(reg["bots"][file].clone())
-    }
-
-    pub(crate) fn loadGroupRoster(
-        &self,
-        groupFile: &str,
-    ) -> Result<Vec<crate::groupRoom::mention::RosterMember>> {
-        let reg = readJson(&self.bots, "bots.json")?;
-        let Some(members) = reg["bots"][groupFile]["members"].as_array() else {
-            anyhow::bail!("目标会话不是群聊");
-        };
-        let ctx = RequestContext::local(None, Arc::new(locale::Language));
-        let mut out = Vec::new();
-        for item in members {
-            let Some(mFile) = item.as_str() else {
-                continue;
-            };
-            // 仅保留仍登记在册的非群聊单个成员。
-            if !reg["bots"][mFile].is_object() || reg["bots"][mFile]["members"].is_array() {
-                continue;
-            }
-            let name = self
-                .botName(mFile, &ctx)
-                .unwrap_or_else(|_| mFile.trim_end_matches(".jsonl").to_owned());
-            out.push(crate::groupRoom::mention::RosterMember {
-                file: mFile.to_owned(),
-                name,
-                storeId: reads::storeId(mFile),
-            });
-        }
-        Ok(out)
     }
 
     pub(crate) async fn defaultBotModelId(&self) -> Result<String> {
@@ -489,7 +429,7 @@ pub fn routes(
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
 ) -> Result<Arc<NativeDispatch>> {
-    let (dispatch, _) = routesWithRegistry(
+    let (dispatch, host) = routesWithRegistry(
         data,
         bots,
         model,
@@ -500,7 +440,9 @@ pub fn routes(
         mcp,
         plugins,
         None,
+        None,
     )?;
+    let _ = host.operations.set(None);
     Ok(dispatch)
 }
 
@@ -517,13 +459,16 @@ pub fn routesWithRegistry(
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
+    media: Option<Arc<crate::media::NativeMediaTasks>>,
 ) -> Result<(Arc<NativeDispatch>, Arc<DesktopHost>)> {
     ensure!(
         data.is_absolute() && bots.is_absolute(),
         "宿主数据根必须是绝对目录"
     );
     crate::builtinTools::migrateLegacyWorkspaceToolToFiles(&data, &bots);
-    let botRegistry = Arc::new(crate::routes::bot::BotRegistryStore::new(bots.clone()));
+    let botRegistry = Arc::new(crate::bot::registry::BotRegistryStore::new(bots.clone()));
+    // 仅装配根创建一对强弱句柄。房间持有的宿主副本不会延长注册表寿命。
+    let rooms = Arc::new(reads::RoomSlot::default());
     let host = Arc::new(DesktopHost {
         data: data.clone(),
         bots,
@@ -535,11 +480,12 @@ pub fn routesWithRegistry(
         mcp,
         plugins,
         pageControl,
+        media,
         botRegistry,
         activity: crate::activity::ActivityRegistry::new(),
-        groupRooms: Arc::new(std::sync::OnceLock::new()),
         dispatch: Arc::new(std::sync::OnceLock::new()),
-        operationRouter: Arc::new(std::sync::OnceLock::new()),
+        rooms: Arc::downgrade(&rooms),
+        operations: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
         vaultProfile: Arc::new(std::sync::OnceLock::new()),
@@ -563,269 +509,21 @@ pub fn routesWithRegistry(
     let dispatch = Arc::new(
         NativeDispatch::new(turns, single, Arc::new(locale::Language))
             .withManagement(host.clone())
-            .withReads(host.clone()),
+            .withHost(reads::DesktopEndpoints { host: host.clone(), rooms: Some(rooms) }),
     );
     let erasedDispatch: Arc<dyn std::any::Any + Send + Sync> = dispatch.clone();
     let _ = host.dispatch.set(Arc::downgrade(&erasedDispatch));
     Ok((dispatch, host))
 }
 
-pub(crate) fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
-    let error = error.into();
-    if let Some(te) = error.downcast_ref::<TurnError>() {
-        return te.clone();
-    }
-    if let Some(kind) = coda_kernel::transport::transportFailureKind(&error) {
-        use coda_kernel::transport::TransportFailureKind;
-        let (status, code, message) = match kind {
-            TransportFailureKind::OutputTruncated => (
-                StatusCode::BAD_GATEWAY,
-                "MODEL_OUTPUT_TRUNCATED",
-                "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试",
-            ),
-            TransportFailureKind::StreamIdleTimeout => (
-                StatusCode::GATEWAY_TIMEOUT,
-                "MODEL_STREAM_TIMEOUT",
-                "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型",
-            ),
-            TransportFailureKind::StreamTimeout => (
-                StatusCode::GATEWAY_TIMEOUT,
-                "MODEL_STREAM_TIMEOUT",
-                "模型单次回复总时长超时（超过 60 分钟），请精简任务或切换模型重试",
-            ),
-            TransportFailureKind::ContentRefused => (
-                StatusCode::BAD_GATEWAY,
-                "MODEL_CONTENT_REFUSED",
-                "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试",
-            ),
-            TransportFailureKind::InvalidStreamResponse => (
-                StatusCode::BAD_GATEWAY,
-                "MODEL_INVALID_RESPONSE",
-                "模型返回了不完整或无法解析的响应，请稍后重试或切换模型",
-            ),
-        };
-        return TurnError {
-            status,
-            message: message.into(),
-            code: Some(code.into()),
-        };
-    }
-    let proxy = coda_kernel::transport::proxyFailureStatus(&error);
-    let kernelFailure = error.downcast_ref::<crate::driver::KernelFailure>();
-    let code = error
-        .downcast_ref::<KernelError>()
-        .map(|e| e.0)
-        .or_else(|| error.downcast_ref::<StorageError>().map(StorageError::code))
-        .or_else(|| {
-            error
-                .downcast_ref::<crate::driver::ToolStopped>()
-                .map(|e| e.code)
-        })
-        .or_else(|| kernelFailure.map(|e| e.code.as_str()));
-    let status = match code {
-        // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
-        Some("TOOL_DENIED") => 403,
-        Some("TOOL_REVIEW" | "REQUEST_LIMIT") => 409,
-        Some("ENOENT" | "MODEL_OFFLINE") => 404,
-        Some(
-            "EEXIST"
-            | "ESTALE"
-            | "EBUSY"
-            | "LEASE_HELD"
-            | "LEASE_LOST"
-            | "leaseHeld"
-            | "leaseLost"
-            | "HISTORY_READONLY"
-            | "MODEL_GRANT_CHANGED"
-            | "SESSION_BUSY"
-            | "DUPLICATE_RUN"
-            | "EMPTY_SESSION"
-            | "INCOMPLETE_TOOL_TURN",
-        ) => 409,
-        Some("EACCES" | "EPERM") => 403,
-        Some(
-            "EINVAL"
-            | "INVALID_RESEND_TARGET"
-            | "INVALID_SESSION_FILE"
-            | "INVALID_MEDIA_PATH"
-            | "UNSUPPORTED_SYSTEM_HISTORY"
-            | "ENDPOINT_NOT_SUPPORTED"
-            | "MODEL_CONTEXT_LIMIT"
-            | "MODEL_RESPONSES_MIN_OUTPUT"
-            | "MODEL_THINKING_BUDGET"
-            | "MODEL_VISION_UNSUPPORTED"
-            | "MODEL_IMAGE_FORMAT"
-            | "MODEL_IMAGE_ROLE",
-        ) => 400,
-        Some("EFBIG" | "MODEL_IMAGES_TOO_LARGE" | "SESSION_TOO_LARGE") => 413,
-        Some("upstream_rate_limited" | "rate_limited" | "too_many_concurrent_requests") => 429,
-        Some("ABORTED" | "CANCELLED") => 499,
-        Some("ENOSPC") => 507,
-        Some("EIO" | "SESSION_WRITE") => 500,
-        Some("MODEL_STREAM_TIMEOUT") => 504,
-        Some(
-            "INVALID_TOOL_ARGUMENTS"
-            | "UNDECLARED_TOOL"
-            | "MODEL_COMPLETE"
-            | "MODEL_OUTPUT_TRUNCATED"
-            | "MODEL_CONTENT_REFUSED"
-            | "MODEL_INVALID_RESPONSE"
-            | "EMBEDDED_ENGINE"
-            | "KERNEL_WORKER",
-        ) => 502,
-        _ => error
-            .downcast_ref::<StorageError>()
-            .map(StorageError::status)
-            .or_else(|| {
-                error
-                    .downcast_ref::<coda_core::model::ModelError>()
-                    .map(|e| e.status())
-            })
-            .or_else(|| {
-                error
-                    .downcast_ref::<coda_core::desktopAccount::DesktopAccountError>()
-                    .map(|e| e.status())
-            })
-            .or_else(|| {
-                error
-                    .downcast_ref::<coda_core::offlineProviders::OfflineProviderError>()
-                    .map(|e| e.status())
-            })
-            .or_else(|| kernelFailure.and_then(|e| e.status))
-            .or_else(|| proxy.map(|(s, _)| s.as_u16()))
-            .unwrap_or(503),
-    };
-    let kernelMessage = kernelFailure
-        .map(|e| e.message.trim())
-        .filter(|s| !s.is_empty());
-    let proxyDetail = coda_kernel::transport::proxyFailureDetail(&error);
-    let resolvedCode = code.or_else(|| proxyDetail.and_then(|d| d.code));
-    let message = match resolvedCode {
-        Some("REQUEST_LIMIT") => format!(
-            "本轮已连续请求模型 {} 次仍未做完，先停在这里；发送「继续」可接着做",
-            crate::goal::maxRequestsPerRound
-        ),
-        Some("MODEL_COMPLETE") => "模型生成过程中断，请稍后重试或切换模型".into(),
-        Some("MODEL_OUTPUT_TRUNCATED") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
-            "模型输出达到上限被截断，可发送「继续」让模型接着输出，或精简问题后重试".into()
-        }),
-        Some("MODEL_STREAM_TIMEOUT") => kernelMessage.map(str::to_owned).unwrap_or_else(|| {
-            "模型响应长时间无输出超时（超过 300 秒未收到新数据），请稍后重试或切换模型".into()
-        }),
-        Some("MODEL_CONTENT_REFUSED") => kernelMessage
-            .map(str::to_owned)
-            .unwrap_or_else(|| "模型拒绝或过滤了本次输出，请调整提示内容或切换模型重试".into()),
-        Some("MODEL_INVALID_RESPONSE") => kernelMessage
-            .map(str::to_owned)
-            .unwrap_or_else(|| "模型返回了不完整或无法解析的响应，请稍后重试或切换模型".into()),
-        Some("ENOSPC") => kernelMessage
-            .filter(|s| *s != "ENOSPC")
-            .map(str::to_owned)
-            .unwrap_or_else(|| "磁盘空间不足，无法写入会话文件。".into()),
-        Some("EIO" | "SESSION_WRITE") => kernelMessage
-            .filter(|s| !matches!(*s, "EIO" | "SESSION_WRITE"))
-            .map(str::to_owned)
-            .unwrap_or_else(|| "写入会话文件失败，请检查磁盘状态后重试。".into()),
-        Some("INVALID_MEDIA_PATH") => kernelMessage
-            .filter(|s| *s != "INVALID_MEDIA_PATH")
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                "会话中的媒体引用路径无效或越出工作区，已拒绝读取。请保留原会话并新建对话。".into()
-            }),
-        Some("UNSUPPORTED_SYSTEM_HISTORY") => {
-            "会话仅可读取（旧会话的系统提示分段或工具声明格式无法完整回放）。请新建会话继续。"
-                .into()
-        }
-        Some("MODEL_CONTEXT_LIMIT") => {
-            "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型".into()
-        }
-        Some("MODEL_RESPONSES_MIN_OUTPUT") => {
-            "所选协议至少需要 16 个输出 token，请提高输出上限或压缩对话".into()
-        }
-        Some("MODEL_THINKING_BUDGET") => {
-            "剩余输出预算不足以启用思考，请关闭思考、压缩对话或提高输出上限".into()
-        }
-        Some("MODEL_VISION_UNSUPPORTED") => {
-            "所选模型未声明图像输入能力，请选择支持图片的模型或新建纯文字对话".into()
-        }
-        Some("MODEL_IMAGE_FORMAT") => {
-            "该格式不能作为模型图片输入，请改用 PNG、JPEG、WebP 或 GIF".into()
-        }
-        Some("MODEL_IMAGES_TOO_LARGE") => "本轮图片超过请求大小上限，请减少图片或新建对话".into(),
-        Some("MODEL_IMAGE_ROLE") => "仅支持用户消息或工具结果中的图片".into(),
-        Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
-            "模型返回了无效的工具调用，请重试或切换模型".into()
-        }
-        Some("MODEL_OFFLINE") => "模型已下线，请重选".into(),
-        Some("ENDPOINT_NOT_SUPPORTED") => "该模型不支持当前协议".into(),
-        _ => {
-            if let Some(msg) = kernelMessage
-                .filter(|s| kernelFailure.is_some_and(|kf| kf.status.is_some()) || !s.is_ascii())
-            {
-                msg.to_owned()
-            } else {
-                let mapped = coda_core::desktopAccount::mapGatewayErrorMessage(
-                    status,
-                    resolvedCode,
-                    proxyDetail.and_then(|d| d.message),
-                    proxyDetail.and_then(|d| d.retryAfterSecs),
-                );
-                if proxyDetail.is_some() && status >= 500 {
-                    match mapped {
-                        Some(msg)
-                            if msg != "服务暂时不可用，请稍后再试"
-                                && msg != "模型上游暂时异常，请稍后再试" =>
-                        {
-                            if msg.contains(&format!("HTTP {status}")) {
-                                msg
-                            } else {
-                                format!("{msg}（HTTP {status}），请稍后重试或切换模型")
-                            }
-                        }
-                        _ => format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型"),
-                    }
-                } else {
-                    // 只有带状态码的内核模型失败才说「模型服务」；会话写盘、读历史等普通错误也会走到这里（无状态码时按 503 计），
-                    // 说成模型异常会把人引去换模型
-                    let modelFailure = kernelFailure.is_some_and(|kf| kf.status.is_some());
-                    mapped.unwrap_or_else(|| {
-                        if status >= 500 && modelFailure {
-                            format!("模型服务暂时异常（HTTP {status}），请稍后重试或切换模型")
-                        } else if status >= 500 {
-                            "服务暂时不可用，请稍后再试".into()
-                        } else {
-                            error.to_string()
-                        }
-                    })
-                }
-            }
-        }
-    };
-    TurnError {
-        status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-        message,
-        code: resolvedCode.map(str::to_owned),
-    }
-}
+pub(crate) use crate::turnError::turnError;
+
 fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8>>> {
     match files.read(name, max) {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.code() == "ENOENT" => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-pub(crate) fn readJson(dir: &Path, name: &str) -> Result<Value> {
-    let files = ScopedFiles::openUnleased(dir)?;
-    optional(&files, name, 16 * 1024 * 1024)?
-        .map(|v| serde_json::from_slice(&v))
-        .transpose()?
-        .map_or_else(
-            || Ok(json!({})),
-            |v: Value| {
-                ensure!(v.is_object(), "配置必须是对象");
-                Ok(v)
-            },
-        )
 }
 fn canonicalDirectory(path: &Path) -> Result<PathBuf, TurnError> {
     if coda_core::path::isWindowsPosixPath(&path.to_string_lossy()) {
@@ -849,19 +547,6 @@ fn canonicalDirectory(path: &Path) -> Result<PathBuf, TurnError> {
 impl DesktopHost {
     pub(crate) fn settings(&self) -> Result<Value> {
         readJson(&self.data, "settings.json")
-    }
-    fn upgradeRun(weak: &AnyWeak) -> Option<Arc<Execution>> {
-        weak.upgrade()?.downcast::<Execution>().ok()
-    }
-    fn registerRun(&self, key: (PathBuf, String), exec: Arc<Execution>) {
-        let erased: Arc<dyn std::any::Any + Send + Sync> = exec;
-        self.runs.lock().insert(key, Arc::downgrade(&erased));
-    }
-    fn active(&self, workspace: &Path, file: &str) -> Option<Arc<Execution>> {
-        self.runs
-            .lock()
-            .get(&(workspace.to_owned(), file.into()))
-            .and_then(Self::upgradeRun)
     }
     fn shared(&self) -> Result<Vec<PathBuf>, TurnError> {
         let conf = self.settings().map_err(turnError)?;
@@ -930,7 +615,7 @@ impl DesktopHost {
             self.client(context)
         }
     }
-    pub fn botRegistry(&self) -> &Arc<crate::routes::bot::BotRegistryStore> {
+    pub fn botRegistry(&self) -> &Arc<crate::bot::registry::BotRegistryStore> {
         &self.botRegistry
     }
     #[cfg_attr(not(feature = "news"), allow(dead_code))]
@@ -943,59 +628,27 @@ impl DesktopHost {
     }
     #[cfg_attr(not(feature = "news"), allow(dead_code))]
     pub(crate) fn activeRunsSnapshot(&self) -> Vec<ActiveRunSnapshot> {
-        let runs = self.runs.lock();
-        let mut out = Vec::new();
-        for ((workspace, file), weak) in runs.iter() {
-            if let Some(exec) = Self::upgradeRun(weak)
-                && !exec.childFile.load(std::sync::atomic::Ordering::Acquire)
-            {
-                out.push(ActiveRunSnapshot {
-                    workspace: workspace.clone(),
-                    file: file.clone(),
-                    startedAtMs: exec.startedAtMs,
-                    isBot: exec.isBot.load(std::sync::atomic::Ordering::Acquire),
-                });
-            }
-        }
-        out
+        self.runs.snapshot()
     }
     pub(crate) fn internalClient(&self) -> &str {
         &self.sessionClient
     }
-    pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
-        self.active(home, file).is_some()
-            || self.activity.isActive(file)
+    fn hasChatActivity(&self, file: &str) -> bool {
+        self.activity.isActive(file)
             || self
-                .groupRooms
-                .get()
+                .existingGroupRooms()
                 .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
+    }
+    pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
+        self.runs.get(home, file).is_some() || self.hasChatActivity(file)
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn hasAnyActiveRuns(&self) -> bool {
-        self.runs
-            .lock()
-            .values()
-            .any(|weak| weak.upgrade().is_some())
+        self.runs.hasActive()
     }
 
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
-        if self.activity.isActive(file)
-            || self
-                .groupRooms
-                .get()
-                .is_some_and(|hub| hub.isGroupActive(file) || hub.isMemberActiveAnywhere(file))
-        {
-            return true;
-        }
-        let stem = file.strip_suffix(".jsonl").unwrap_or(file);
-        let qqPrefix = format!("qq/{stem}/");
-        let deviceThread = format!("devices/{file}");
-        let runs = self.runs.lock();
-        runs.iter().any(|((ws, key), weak)| {
-            ws == home
-                && weak.upgrade().is_some()
-                && (key == file || key == &deviceThread || key.starts_with(&qqPrefix))
-        })
+        self.hasChatActivity(file) || self.runs.hasBotThreads(home, file)
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn readSessionLastModelSync(
@@ -1003,7 +656,7 @@ impl DesktopHost {
         home: &Path,
         file: &str,
     ) -> Option<(Option<String>, Option<String>)> {
-        if let Some(exec) = self.active(home, file)
+        if let Some(exec) = self.runs.get(home, file)
             && let Ok(Some((work, leaf, _))) = exec.activeSnapshot()
         {
             let targetLeaf = leaf.as_deref().or_else(|| work.lastLeaf());
@@ -1055,18 +708,18 @@ impl DesktopHost {
         file: &str,
         name: &str,
     ) -> Result<String, TurnError> {
-        if let Some(active) = self.active(home, file)
+        if let Some(active) = self.runs.get(home, file)
             && let Some(writer) = active.writer()
         {
             writer
                 .append(json!({"type":"session_info","name":name}))
                 .map_err(turnError)?;
-            if let Some(hub) = self.groupRooms.get() {
+            if let Some(hub) = self.existingGroupRooms() {
                 hub.notifyRosterOrConfigChanged(file);
             }
             return Ok(name.to_owned());
         }
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.releaseWriterForMutation(file)?;
         }
         let dir = self.openSessionsDirectorySync(home)?;
@@ -1074,7 +727,7 @@ impl DesktopHost {
             .take(file, crate::history::Selection::Last)
             .map_err(turnError)?;
         history.rename(name).map_err(turnError)?;
-        if let Some(hub) = self.groupRooms.get() {
+        if let Some(hub) = self.existingGroupRooms() {
             hub.notifyRosterOrConfigChanged(file);
         }
         Ok(name.to_owned())
@@ -1114,7 +767,7 @@ impl DesktopHost {
         &self,
         home: &Path,
         file: &str,
-        registry: Option<&crate::routes::bot::BotRegistry>,
+        registry: Option<&crate::bot::registry::BotRegistry>,
     ) -> Result<Option<Value>, TurnError> {
         reads::readBotSummary(self, home, file, registry)
     }

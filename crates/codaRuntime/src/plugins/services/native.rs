@@ -1,4 +1,4 @@
-//! 进程级业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
+//! 宿主实例内的业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
 //! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`pluginBuilder`
 //! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这四个服务一律 403。
 //!
@@ -7,20 +7,18 @@
 //!   `pluginBuilder`(3，原生 v2 编译、安装与工作区源码同步)、`search`(1)、`modelCatalog`(1)、
 //!   `companionWindow`(6，按插件实例隔离，互动三项见 `companion.rs` 的 ACT)、
 //!   `media` 只读两项（`listModels`、`musicConnectionStatus`）；
-//! - 返回 503（16）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
-//!   `mailboxDelivery`(1，归属 N2-B2 的后台入口)。
+//! - `media` 持久化/上游任务 15 项复用本宿主引擎；`mailboxDelivery` 由 Bot 后台处理。
 use super::{
     InstanceLifecycle, catalog,
-    common::{arguments, badRequest, forbidden},
+    common::{arguments, badRequest, forbidden, unavailable},
     companion::{Companion, OverlayWindows, emptyArguments, stateArgument},
     media::{self, MediaTasks},
     search,
 };
 #[cfg(feature = "bot")]
 use super::{companion::CompanionActionHandler, mailbox};
-#[cfg(feature = "bot")]
-use crate::desktop::DesktopHost;
 use crate::{
+    media::NativeMediaTasks,
     model::ModelAuthority,
     plugins::routes::LoopbackRouteManager,
 };
@@ -38,6 +36,7 @@ pub struct NativeServicesConfig {
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Option<Arc<OfflineProviderStore>>,
     pub model: Option<ModelAuthority>,
+    pub media: Option<Arc<NativeMediaTasks>>,
     /// 悬浮窗口由外壳管理；没有时桌宠只有本机悬浮页服务，`nativeWindow` 为假。
     pub overlay: Option<Arc<dyn OverlayWindows>>,
     /// 区分开发与正式的存储命名空间，同 `OfflineProviderStore` 的凭据库配置。
@@ -50,10 +49,10 @@ pub struct NativeServices {
     model: Option<ModelAuthority>,
     companion: Companion,
     routes: Arc<LoopbackRouteManager>,
-    // 类型擦除断开 `DesktopHost → PluginRuntime → PluginServices → NativeServices → DesktopHost` 环。
+    // 后台宿主拥有插件运行时，邮箱只能在调用时临时升级弱引用。
     #[cfg(feature = "bot")]
-    desktopHost: parking_lot::RwLock<Option<Arc<dyn std::any::Any + Send + Sync>>>,
-    media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
+    delivery: parking_lot::RwLock<Option<std::sync::Weak<dyn mailbox::MailboxDelivery>>>,
+    pub(crate) media: Option<Arc<NativeMediaTasks>>,
 }
 
 impl NativeServices {
@@ -65,21 +64,14 @@ impl NativeServices {
             companion: Companion::new(config.dataRoot.clone(), config.overlay.clone()),
             routes,
             #[cfg(feature = "bot")]
-            desktopHost: parking_lot::RwLock::new(None),
-            media: parking_lot::RwLock::new(Arc::new(media::Pending)),
+            delivery: parking_lot::RwLock::new(None),
+            media: config.media.clone(),
         })
     }
 
-    /// N4-E 实现媒体任务后注入，同一组方法也给 `/api/ai/media/*` 使用。
-    pub fn withMedia(&self, tasks: Arc<dyn MediaTasks>) {
-        *self.media.write() = tasks;
-    }
-
-    /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
     #[cfg(feature = "bot")]
-    pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
-        let erased: Arc<dyn std::any::Any + Send + Sync> = host;
-        *self.desktopHost.write() = Some(erased);
+    pub(crate) fn attachMailboxDelivery(&self, delivery: &Arc<dyn mailbox::MailboxDelivery>) {
+        *self.delivery.write() = Some(Arc::downgrade(delivery));
     }
 
     /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
@@ -124,7 +116,7 @@ impl NativeServices {
                         media::musicConnectionStatus(workspace, siteId)
                     }
                     _ => {
-                        let tasks = self.media.read().clone();
+                        let tasks = self.media.as_deref().ok_or_else(|| unavailable("媒体生成服务暂不可用"))?;
                         tasks.call(context, &action, args).await
                     }
                 }
@@ -132,12 +124,8 @@ impl NativeServices {
             HostServiceInputService::MailboxDelivery => {
                 #[cfg(feature = "bot")]
                 {
-                    let host = self
-                        .desktopHost
-                        .read()
-                        .as_ref()
-                        .and_then(|h| h.clone().downcast::<DesktopHost>().ok());
-                    mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
+                    let delivery = self.delivery.read().as_ref().and_then(std::sync::Weak::upgrade);
+                    mailbox::handleServiceCall(delivery.as_ref(), context, &action, args).await
                 }
                 #[cfg(not(feature = "bot"))]
                 {

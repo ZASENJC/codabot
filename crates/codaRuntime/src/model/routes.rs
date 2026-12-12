@@ -142,7 +142,7 @@ impl ModelAuthority {
             upstream: upstream.into(),
             group: meta["group"].as_str().map(str::to_owned),
         };
-        let usageMeta = crate::routes::usage::UsageModelInfo {
+        let usageMeta = crate::usage::UsageModelInfo {
             modelId: resolvedId.to_owned(),
             label: spec
                 .label
@@ -235,7 +235,7 @@ impl ModelAuthority {
             createdAt: view.createdAt,
             updatedAt: view.updatedAt,
         };
-        let usageMeta = crate::routes::usage::UsageModelInfo {
+        let usageMeta = crate::usage::UsageModelInfo {
             modelId: model.modelId.clone(),
             label: if entry.label.trim().is_empty() {
                 id.to_owned()
@@ -295,7 +295,7 @@ impl ModelAuthority {
             deviceAccess: "localOwner".into(),
             bridge: bridge.clone(),
         };
-        let usageMeta = crate::routes::usage::UsageModelInfo {
+        let usageMeta = crate::usage::UsageModelInfo {
             modelId: model.modelId.clone(),
             label: entry
                 .name
@@ -421,7 +421,7 @@ fn levels(
 }
 fn resolved(
     model: ModelDescription,
-    usageMeta: crate::routes::usage::UsageModelInfo,
+    usageMeta: crate::usage::UsageModelInfo,
     target: Target,
     identity: Identity,
     upstream: &str,
